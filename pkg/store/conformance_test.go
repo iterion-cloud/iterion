@@ -22,13 +22,23 @@ import (
 //   - LockRun is exclusive — a second LockRun fails until Unlock.
 //   - Capabilities() reports a non-empty set for any real backend.
 
-// runStoreFactory returns a fresh, empty store for one subtest. Cleanup
-// is the harness's responsibility (t.TempDir for FS, drop+recreate for
-// Mongo).
+// runStoreFactory returns a fresh, empty store for one subtest.
+// Cleanup is the harness's responsibility (t.TempDir for FS).
 type runStoreFactory func(t *testing.T) RunStore
 
 func conformanceSuite(t *testing.T, factory runStoreFactory) {
-	t.Run("CreateLoadRoundTrip", func(t *testing.T) { testCreateLoad(t, factory(t)) })
+	conformanceSuiteWithOpts(t, factory, conformanceOpts{InitialStatus: RunStatusRunning})
+}
+
+// conformanceOpts and conformanceSuiteWithOpts mirror the exported
+// names in pkg/store/storetest so the FS-side suite stays in lockstep
+// with the cross-backend harness.
+type conformanceOpts struct {
+	InitialStatus RunStatus
+}
+
+func conformanceSuiteWithOpts(t *testing.T, factory runStoreFactory, opts conformanceOpts) {
+	t.Run("CreateLoadRoundTrip", func(t *testing.T) { testCreateLoad(t, factory(t), opts) })
 	t.Run("StatusTransitions", func(t *testing.T) { testStatusTransitions(t, factory(t)) })
 	t.Run("EventSeqMonotone", func(t *testing.T) { testEventSeqMonotone(t, factory(t)) })
 	t.Run("EventSeqUnderConcurrency", func(t *testing.T) { testEventSeqConcurrent(t, factory(t)) })
@@ -37,7 +47,7 @@ func conformanceSuite(t *testing.T, factory runStoreFactory) {
 	t.Run("CapabilitiesReported", func(t *testing.T) { testCapabilitiesReported(t, factory(t)) })
 }
 
-func testCreateLoad(t *testing.T, s RunStore) {
+func testCreateLoad(t *testing.T, s RunStore, opts conformanceOpts) {
 	t.Helper()
 	in := map[string]interface{}{"foo": "bar"}
 	r, err := s.CreateRun(context.Background(), "run_1", "demo", in)
@@ -47,8 +57,8 @@ func testCreateLoad(t *testing.T, s RunStore) {
 	if r.ID != "run_1" {
 		t.Errorf("ID: got %q", r.ID)
 	}
-	if r.Status != RunStatusRunning {
-		t.Errorf("Status: got %q want running", r.Status)
+	if r.Status != opts.InitialStatus {
+		t.Errorf("Status: got %q want %q", r.Status, opts.InitialStatus)
 	}
 	r2, err := s.LoadRun(context.Background(), "run_1")
 	if err != nil {
