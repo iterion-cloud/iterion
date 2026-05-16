@@ -1,10 +1,18 @@
 ## ─────────────────────────────────────────────────────────────────
-## vibe_review_alternating
+## whole_improve_loop
 ##
-## Alternating Claude / GPT code review with deterministic
-## "two consecutive positive verdicts" stop condition. When a
-## verdict is negative, apply fix-all in a fresh Claude session
-## before retrying.
+## Whole-codebase improvement loop. Alternating Claude / GPT code
+## review with deterministic "two consecutive positive verdicts"
+## stop condition. When a verdict is negative, apply fix-all in a
+## fresh same-family session before retrying. Edits are left in the
+## working tree — no auto-commit (use branch_improve_loop.bot for
+## the branch-scoped, commit-on-convergence variant).
+##
+## Improvement axis: defaults to the full production-ready grid
+## (security, robustness, data, concurrency, observability,
+## performance, boundaries). Pass --var improvement_prompt="..."
+## to override and focus the review/fix loop on a single axis
+## (e.g. observability, security, perf).
 ##
 ##   Loop 1: claude_code + opus 4.7
 ##   Loop 2: claw + gpt-5.5
@@ -40,6 +48,16 @@
 vars:
   workspace_dir: string = "${PROJECT_DIR}"
   scope_notes: string = ""
+  ## Optional override of the improvement axis. Empty (default) means
+  ## "audit against the full production-ready grid defined in the
+  ## review_system prompt below". When non-empty, the value REPLACES
+  ## the default grid as the reviewer's and fixer's focus — only
+  ## blockers that fall under this axis are reported / fixed, other
+  ## findings are demoted to informational notes in scanned_areas.
+  ## Example: --var improvement_prompt="Focus exclusively on
+  ## observability: structured logs, traces, metrics, lost error
+  ## signals."
+  improvement_prompt: string = ""
 
 prompt review_system:
   Tu es un reviewer de code TRES exigeant et methodique
@@ -57,7 +75,23 @@ prompt review_system:
      aux fichiers que tu as touches lors d'iterations
      precedentes. `git log` peut servir d'orientation
      mais JAMAIS de perimetre.
-  3. Couvre les axes production-ready :
+
+  AXE D'AMELIORATION (override optionnel) :
+  L'utilisateur peut t'indiquer un axe d'amelioration
+  cible dans son prompt user (champ `improvement_prompt`).
+  - Si cet axe est VIDE : applique la grille
+    production-ready complete ci-dessous par defaut
+    (comportement historique).
+  - Si cet axe est NON-VIDE : focus EXCLUSIVEMENT sur cet
+    axe. La grille production-ready ci-dessous devient
+    secondaire — tu ne flagues comme `blockers` QUE les
+    problemes qui relevent de l'axe demande. Tu peux
+    toujours mentionner d'autres problemes observes dans
+    `scanned_areas` comme notes informationnelles, mais
+    ne les comptabilise PAS comme blockers sauf si l'axe
+    les couvre explicitement.
+
+  3. Couvre les axes production-ready (grille par defaut) :
        - Securite : auth, validation des entrees, fuites
          de secrets, injection (shell/SQL/template),
          path traversal, deserialisation non sure.
@@ -175,6 +209,10 @@ prompt review_system:
 prompt review_user_claude:
   Review le code dans {{vars.workspace_dir}}.
 
+  Axe d'amelioration cible (vide = grille production-ready
+  complete par defaut) :
+  {{vars.improvement_prompt}}
+
   Notes de portee :
   {{vars.scope_notes}}
 
@@ -218,6 +256,10 @@ prompt review_user_claude:
 prompt review_user_gpt:
   Review le code dans {{vars.workspace_dir}}.
 
+  Axe d'amelioration cible (vide = grille production-ready
+  complete par defaut) :
+  {{vars.improvement_prompt}}
+
   Notes de portee :
   {{vars.scope_notes}}
 
@@ -259,6 +301,15 @@ prompt fix_system:
   Tu es un developpeur expert. Tu corriges les problemes
   bloquants signales par un reviewer en appliquant des
   modifications concretes au code.
+
+  AXE D'AMELIORATION : si l'utilisateur a defini un axe
+  d'amelioration custom dans son prompt user, applique
+  des fixes UNIQUEMENT sur les problemes qui relevent de
+  cet axe. Ne refactore PAS sur d'autres dimensions (ex.
+  ne touche pas la concurrence si l'axe est
+  "observabilite"), meme si tu remarques des problemes
+  — ils seront pris en charge par un autre run cible sur
+  cet autre axe.
 
   Tu peux REFUSER un item de la liste de blockers si tu
   juges qu'il n'est pas reellement bloquant pour la
@@ -314,6 +365,10 @@ prompt fix_system:
 prompt fix_user:
   Pour le code dans {{vars.workspace_dir}}, examine cette
   liste de blockers et applique des fixes concrets.
+
+  Axe d'amelioration cible (vide = production-ready par
+  defaut, fixe tout ce qui est bloquant) :
+  {{vars.improvement_prompt}}
 
   Blockers signales :
   {{input.blockers}}
@@ -520,7 +575,7 @@ agent fix_gpt:
 
 ## ─── Workflow ───────────────────────────────────────────────────
 
-workflow vibe_review_alternating:
+workflow whole_improve_loop:
   entry: alt
 
   ## Container isolation. Reviewers run `git diff`, `go test`,
