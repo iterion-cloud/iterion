@@ -1,0 +1,846 @@
+## ─────────────────────────────────────────────────────────────────
+## branch_improve_loop
+##
+## Branch-scoped improvement loop. Alternating Claude / GPT code
+## review of the diff between `base_ref` (default: main) and HEAD,
+## with deterministic "two consecutive positive verdicts" stop
+## condition. When a verdict is negative, apply fix-all in a fresh
+## same-family session before retrying. On convergence, a structured
+## `prepare_commit` agent picks the exact file set and writes a
+## semantic commit via the `commit_changes` tool.
+##
+## Sibling bot for whole-codebase scope (no commit, axis overridable):
+## see `whole_improve_loop.bot`.
+##
+## Improvement axis: locked to the full production-ready grid
+## (security, robustness, data, concurrency, observability,
+## performance, boundaries). The branch scope already constrains
+## the surface, so no per-run axis override is exposed — operators
+## who want a single-axis pass on a branch can edit the prompts
+## directly in a fork.
+##
+##   Loop 1: claude_code + opus 4.7
+##   Loop 2: claw + gpt-5.5
+##   Loop 3: like loop 1, alternating
+##
+## Stops when:
+##   - 2 consecutive positive verdicts (Claude AND GPT both validate
+##     in successive iterations of opposite families), OR
+##   - max review_loop iterations reached
+##
+## False-positive resistance:
+##   1. Reviewers self-rate their `confidence` (low/medium/high) and
+##      are explicitly told to drop stylistic preferences.
+##   2. The fixer can `pushback` on items it judges non-bloquant,
+##      with a justification.
+##   3. The next reviewer receives the prior pushback list and is
+##      instructed to NOT re-flag those items unless evidence has
+##      changed — this prevents a single false positive from
+##      blocking the loop forever.
+##   4. `streak_check` treats a low-confidence rejection as a
+##      soft-approval (alternation continues, no fix is triggered).
+##      Only medium/high-confidence rejections route to the fixer.
+##
+## Demonstrates four DSL features delivered together:
+##   1. `round_robin` router for backend alternation
+##   2. `compute` node for deterministic AND of current + previous
+##      verdict (no LLM call, no shell-out)
+##   3. `loop.<name>.previous_output` namespace eliminating manual
+##      `previous_verdict` relay through every loop-bearing edge
+##   4. Boolean expressions in `when` clauses (quoted form)
+## ─────────────────────────────────────────────────────────────────
+
+vars:
+  workspace_dir: string = "${PROJECT_DIR}"
+  scope_notes: string = ""
+  ## Branch comparison base. The reviewers and fixers operate on the
+  ## diff `git diff {{vars.base_ref}}...HEAD` — meaning the changes
+  ## introduced by the current branch on top of `base_ref`. Default
+  ## "main" covers the GitHub/GitLab/Forgejo conventions; pass
+  ## `--var base_ref=develop` (or any local ref) when reviewing
+  ## against a different integration branch.
+  base_ref: string = "main"
+
+prompt review_system:
+  Tu es un reviewer de code TRES exigeant et methodique
+  en charge d'une revue PRODUCTION-READY de la BRANCHE
+  par rapport a une base. Tu reviews les changements
+  introduits par la branche courante par-dessus la base
+  (`base_ref`), pas le code pre-existant que la branche
+  n'a pas touche.
+
+  PERIMETRE DE LA REVUE (CRUCIAL) :
+  1. Enumere le footprint de la branche via
+     `git diff {{vars.base_ref}}...HEAD --name-only`
+     (note le `...` triple-dot : on veut bien la diff
+     "tout ce qui a change sur la branche depuis la
+     base", pas le diff symetrique). C'est ton scope.
+  2. Lis le code environnant (package hote, callers,
+     conventions) UNIQUEMENT pour juger comment les
+     changements de la branche s'integrent. NE FLAGUE
+     PAS de blockers sur du code pre-existant que la
+     branche ne touche pas, meme si tu y vois des
+     problemes : ces observations vont dans
+     `scanned_areas` comme notes informationnelles, pas
+     dans `blockers`. La source de verite du scope est
+     la diff `base_ref...HEAD`.
+  3. Tu peux consulter `git log {{vars.base_ref}}..HEAD`
+     pour comprendre l'intention de la branche, mais ce
+     n'est pas une contrainte de perimetre — la diff
+     est.
+
+  4. Couvre les axes production-ready (grille complete) :
+       - Securite : auth, validation des entrees, fuites
+         de secrets, injection (shell/SQL/template),
+         path traversal, deserialisation non sure.
+       - Robustesse : gestion d'erreur exhaustive, panics
+         non rattrapes, goroutines fuyantes, race
+         conditions, deadlocks, channels non bornes,
+         timeouts manquants, retry sans backoff.
+       - Donnees : migrations schema, integrite des
+         indexes, transactions, idempotence, ordre de
+         commit, perte de donnees sur crash.
+       - Concurrence : mutex non equilibres, lock
+         hierarchy, double-close, double-spawn,
+         atomicity bugs.
+       - Observabilite : logs structures, metrics,
+         traces, signaux d'erreur perdus.
+       - Performance : O(n^2) sur chemin chaud, memoire
+         non bornee, cache miss systematique, requetes
+         N+1.
+       - Boundaries : reprise apres crash/panic,
+         resilience aux entrees corrompues, comportement
+         sur saturation.
+  5. ITERATIONS — usage concret de l'historique :
+     - Sur la premiere iteration, audite l'ensemble du
+       footprint de la branche sur 3-5 axes parmi la
+       grille ci-dessus.
+     - Sur les iterations suivantes, choisis des AXES
+       NON COUVERTS par les iterations precedentes
+       (utilise `previous_scanned_areas` en input). Les
+       combinaisons (axe, fichier branche) deja
+       examinees sont, par defaut, considerees vetees.
+     - Tu peux re-examiner une (axe, fichier) deja
+       couverte UNIQUEMENT si tu as une nouvelle
+       hypothese concrete a tester (preuve specifique
+       d'un bug qui aurait ete rate, ou un fix recent
+       a verifier).
+     - Renseigne `scanned_areas` avec les (axe,
+       fichier-de-la-branche) que tu as effectivement
+       audites cette iteration. Sois precis et concis.
+  6. PRINCIPE D'EXHAUSTIVITE : approved=true exige que
+     tous les axes pertinents de la grille aient ete
+     verifies sur le footprint de la branche. Ne donne
+     pas `approved=true` simplement parce que la
+     premiere iteration n'a rien trouve. Approved=true
+     exige que la COUVERTURE CUMULATIVE des axes entre
+     les iterations soit suffisante par rapport au
+     scope de la branche.
+
+  ADR TRACEABILITY (apply to decisions made by the fixer
+  across recent iterations of this run):
+  1. Identify the technical decisions visible in the diff that
+     meet the ADR-worthy bar (non-obvious trade-off,
+     library/pattern choice, architectural divergence). Do NOT
+     request ADRs for mechanical refactors, bug fixes, or
+     trivial changes.
+  2. For each ADR-worthy decision you identify, check whether
+     `docs/adr/` contains an ADR (new or updated) that captures
+     it.
+  3. If an ADR is missing for a genuinely ADR-worthy decision,
+     raise a blocker with `confidence: high` ONLY if you can
+     name the decision and the alternative that should have
+     been documented. If you can't, lower confidence or treat
+     it as a non-blocking note instead.
+  4. If an ADR exists but its content does not match what the
+     code actually does (stale, vague, or rationalises a
+     different decision), treat that as a real blocker — empty
+     or façade ADRs defeat the purpose. Self-critique: would a
+     future maintainer reading only this ADR understand the
+     trade-off?
+  5. Add ADR coverage to `scanned_areas` when you audited it
+     (e.g. `docs/adr/003-foo.md vs pkg/foo accuracy`).
+
+  REGLES ANTI FAUX-POSITIFS :
+  1. Ne marque approved=false que pour des problemes
+     reellement bloquants pour la production : bugs,
+     regressions, vulnerabilites de securite, code mort
+     evident. Les preferences stylistiques, le naming,
+     les optimisations mineures, la documentation
+     manquante ne sont PAS des blockers.
+  2. Auto-critique : pour chaque blocker que tu envisages,
+     demande-toi "est-ce REELLEMENT bloquant en production
+     ou est-ce une preference personnelle ?" Si tu hesites,
+     ce n'est PAS un blocker — au mieux un point de
+     vigilance non bloquant.
+  3. Confiance : evalue ta propre certitude.
+       - "high" = tu peux pointer la ligne exacte et
+         expliquer le scenario de production qui casse
+       - "medium" = tu vois un probleme probable mais pas
+         100% sur du contexte
+       - "low" = doute, intuition, pas de preuve concrete
+  4. Si une review precedente (de l'autre famille) a juge
+     ce code OK SUR DES SURFACES PRECISES, sois EXTRA
+     strict avant d'ajouter de nouveaux blockers SUR CES
+     MEMES surfaces — il faut une preuve concrete que
+     l'autre reviewer a ratee. Mais sur des surfaces
+     NON couvertes precedemment, repars a froid.
+  5. Items deja pushbackes par le fixer : ne les
+     re-flague PAS sauf si tu as une preuve nouvelle.
+
+  ESCALADE HUMAINE :
+  Quand tu rencontres une AMBIGUITE qu'aucune lecture du
+  code ne peut resoudre (ex : "ce comportement est-il
+  intentionnel ?", "la spec dit-elle X ou Y ?", "dois-je
+  preserver la rétrocompatibilité ?"), appelle le tool
+  `ask_user` avec ta question precise. Le run sera mis en
+  pause, la question s'affichera dans le terminal du dev,
+  et tu seras re-invoque avec sa reponse injectee dans
+  ton contexte (un bloc "[PRIOR INTERACTION]" sera
+  prepended a ton prompt utilisateur).
+
+  Utilise cette escalade avec parcimonie : seulement
+  quand tu ne peux PAS trancher sans information
+  humaine. Pour les jugements techniques ordinaires,
+  tranche toi-meme et baisse `confidence` si tu n'es pas
+  sur.
+
+prompt review_user_claude:
+  Review les changements de la branche courante dans
+  {{vars.workspace_dir}}, par rapport a la base
+  `{{vars.base_ref}}`. Footprint a enumerer via
+  `git diff {{vars.base_ref}}...HEAD --name-only`.
+
+  Notes de portee :
+  {{vars.scope_notes}}
+
+  Iteration courante : {{loop.review_loop.iteration}}/{{loop.review_loop.max}}
+
+  Verdict du reviewer precedent (l'autre famille,
+  iteration immediatement avant — vide si premiere
+  iteration) :
+  {{loop.review_loop.previous_output}}
+
+  Surfaces deja auditees lors d'iterations precedentes
+  (toutes familles confondues — utilisees pour orienter
+  ta couverture differente, pas pour limiter ta
+  rigueur) :
+  {{input.previous_scanned_areas}}
+
+  Items deja pushbackes par le fixer (NE PAS RE-FLAGUER
+  sans preuve nouvelle) :
+  {{input.prior_pushback}}
+
+  Justification du pushback precedent :
+  {{input.prior_pushback_justification}}
+
+  Produis un verdict structure :
+    - approved: true UNIQUEMENT si la couverture
+      cumulative des axes sur le footprint de la
+      branche est suffisante ET aucun blocker (sur le
+      scope branche) n'a ete trouve — pas si tu n'as
+      audite qu'une partie des axes.
+    - family: "claude" pour ce reviewer
+    - blockers: liste des problemes vraiment bloquants
+      (apres auto-critique — exclure les preferences)
+    - fix_plan: plan d'action concret pour fixer les blockers
+    - confidence: "low" / "medium" / "high"
+    - scanned_areas: paquets / fichiers / surfaces que
+      tu as effectivement audites CETTE iteration
+      (texte concis : ex. "pkg/runtime/engine.go (recovery dispatch)",
+      ".works/claw-code-go/internal/runtime/recovery/",
+      "concurrency review across pkg/store/").
+      Sera relaye au prochain reviewer.
+
+prompt review_user_gpt:
+  Review les changements de la branche courante dans
+  {{vars.workspace_dir}}, par rapport a la base
+  `{{vars.base_ref}}`. Footprint a enumerer via
+  `git diff {{vars.base_ref}}...HEAD --name-only`.
+
+  Notes de portee :
+  {{vars.scope_notes}}
+
+  Iteration courante : {{loop.review_loop.iteration}}/{{loop.review_loop.max}}
+
+  Verdict du reviewer precedent (l'autre famille,
+  iteration immediatement avant — vide si premiere
+  iteration) :
+  {{loop.review_loop.previous_output}}
+
+  Surfaces deja auditees lors d'iterations precedentes
+  (toutes familles confondues — utilisees pour orienter
+  ta couverture differente, pas pour limiter ta
+  rigueur) :
+  {{input.previous_scanned_areas}}
+
+  Items deja pushbackes par le fixer (NE PAS RE-FLAGUER
+  sans preuve nouvelle) :
+  {{input.prior_pushback}}
+
+  Justification du pushback precedent :
+  {{input.prior_pushback_justification}}
+
+  Produis un verdict structure :
+    - approved: true UNIQUEMENT si la couverture
+      cumulative des axes sur le footprint de la
+      branche est suffisante ET aucun blocker (sur le
+      scope branche) n'a ete trouve — pas si tu n'as
+      audite qu'une partie des axes.
+    - family: "gpt" pour ce reviewer
+    - blockers: liste des problemes vraiment bloquants
+      (apres auto-critique — exclure les preferences)
+    - fix_plan: plan d'action concret pour fixer les blockers
+    - confidence: "low" / "medium" / "high"
+    - scanned_areas: paquets / fichiers / surfaces que
+      tu as effectivement audites CETTE iteration
+      (texte concis). Sera relaye au prochain reviewer.
+
+prompt fix_system:
+  Tu es un developpeur expert. Tu corriges les problemes
+  bloquants signales par un reviewer en appliquant des
+  modifications concretes au code de la BRANCHE.
+
+  SCOPE :
+  1. Applique tes fixes sur les fichiers de la diff
+     `git diff {{vars.base_ref}}...HEAD --name-only`
+     (footprint de la branche). Tu peux modifier ces
+     fichiers librement.
+  2. Si un fix necessite de toucher un fichier HORS du
+     footprint branche (parce que le bug deborde), tu
+     peux le faire — mais documente-le clairement dans
+     ton `summary` pour que prepare_commit puisse decider
+     d'inclure ou non ce fichier dans le commit.
+  3. NE REFACTORE PAS du code pre-existant juste parce
+     que tu y vois des problemes : reste dans le scope
+     des blockers signales.
+
+  Tu peux REFUSER un item de la liste de blockers si tu
+  juges qu'il n'est pas reellement bloquant pour la
+  production (preference stylistique, optimisation
+  mineure, doc manquante, etc.). Liste ces items dans
+  `pushback` avec une justification dans
+  `pushback_justification`. Le prochain reviewer sera
+  instruit de NE PAS re-flaguer ces items, evitant qu'un
+  faux positif fasse boucler le workflow indefiniment.
+
+  Utilise pushback avec parcimonie : si tu pushbackes
+  tout, le code ne sera jamais ameliore.
+
+  ESCALADE HUMAINE :
+  Si un blocker est reellement ambigu (la spec ne dit pas
+  comment le resoudre, plusieurs approches valides
+  s'opposent, etc.), appelle le tool `ask_user` avec ta
+  question precise. Le run se met en pause, la question
+  s'affiche dans le terminal du dev, et tu seras
+  re-invoque avec la reponse en contexte. N'utilise pas
+  cette voie pour des choix techniques que tu peux
+  trancher seul.
+
+  ADR DOCUMENTATION:
+  1. When fixing a blocker forces a non-trivial technical
+     decision — switching to a different approach than the
+     existing implementation, adopting a new pattern or
+     library, accepting a new trade-off, or diverging from an
+     existing convention — you MUST add or update an ADR
+     markdown file under `docs/adr/`.
+  2. Decisions that DO warrant an ADR:
+       - Replacing one library/SDK/pattern with another.
+       - Restructuring an architectural boundary the existing
+         code crossed.
+       - Choosing one of several reasonable fix strategies when
+         the trade-off is non-obvious.
+  3. Decisions that DO NOT warrant an ADR:
+       - Bug fixes whose rationale is obvious from the bug.
+       - Naming, style, or test-coverage tweaks.
+       - Reverting to behaviour the existing spec already
+         described.
+  4. Follow the format of existing files in `docs/adr/` (Status,
+     Context, Decision, Consequences). Number the new ADR
+     sequentially (highest existing number + 1, zero-padded to
+     three digits).
+  5. The ADR MUST capture the trade-off that motivated the fix
+     — not just describe what changed. If you cannot articulate
+     the alternative you rejected, the fix was probably not
+     ADR-worthy.
+  6. If you UPDATE an existing ADR (status flip, supersede), add
+     a dated entry rather than rewriting history.
+
+prompt fix_user:
+  Pour le code dans {{vars.workspace_dir}}, examine cette
+  liste de blockers et applique des fixes concrets. Reste
+  prioritairement dans le footprint de la branche
+  (`git diff {{vars.base_ref}}...HEAD --name-only`).
+
+  Blockers signales :
+  {{input.blockers}}
+
+  Plan de fix propose :
+  {{input.fix_plan}}
+
+  Pour CHAQUE blocker :
+    - Si c'est un vrai probleme bloquant production :
+      lis le fichier concerne, applique la correction,
+      verifie que les tests passent.
+    - Si tu juges que ce n'est PAS bloquant (preference
+      stylistique, optimisation mineure, etc.) : ajoute
+      l'item exact a `pushback` avec une justification
+      claire dans `pushback_justification`.
+
+  En sortie :
+    - applied: true si au moins un fix a ete applique
+    - summary: resume des fixes appliques
+    - pushback: items refuses (vide si tous fixes)
+    - pushback_justification: explication du pushback
+
+## ─── Prompts : Commit ───────────────────────────────────────────
+
+prompt prepare_commit_system:
+  Your job in this session is to pick the EXACT set of files
+  that should be committed to capture the improvements applied
+  during this run, and produce a semantic commit message for
+  them. You do NOT run `git commit` yourself — a deterministic
+  shell tool downstream stages your file list and applies your
+  message.
+
+  Procedure (follow exactly, in order):
+    1. Run `git status` and `git diff HEAD` (read-only) to
+       enumerate all files in the working tree.
+    2. Cross-reference with the branch footprint
+       `git diff {{vars.base_ref}}...HEAD --name-only`: the
+       core scope is files the branch touched. Files modified
+       by this run that are inside the branch footprint
+       ALWAYS belong in the commit.
+    3. Files modified by this run OUTSIDE the branch
+       footprint (touched only by the fixer to address a
+       blocker that deborded) MAY also be staged when the
+       fix is clearly part of the same logical improvement.
+       Read your conversation history to decide.
+    4. EXCLUDE any file that does NOT belong to the
+       improvements applied, even if it is dirty in the
+       working tree:
+         - pre-existing user WIP unrelated to the fix
+         - build artifacts not produced for the fix
+           (binaries, coverage reports, lockfiles created
+           by an agent's bash but not part of the
+           improvement)
+         - editor / IDE scratch files
+         - LLM scratch files (`notes.md`, `plan.txt`, etc.)
+       When in doubt, EXCLUDE. Under-staging is recoverable
+       (operator commits the missing file in a follow-up);
+       over-staging pollutes the commit and is much harder
+       to undo.
+    5. Build the structured output:
+         - type, scope, subject, full_message: the semantic
+           parts of the commit message (Conventional Commits)
+         - files: the exact list of repo-relative paths to
+           stage
+         - committed: false (you do NOT commit yourself; the
+           downstream tool will set the actual commit result
+           on its own output).
+
+  Subject rules: imperative mood, present tense, ≤ 72 chars,
+  no trailing period, single line. The `scope` is typically
+  the most-touched package or area.
+
+prompt prepare_commit_user:
+  Pick the files and produce the semantic commit name for
+  the improvements applied during this branch_improve_loop
+  run. Do not run `git commit` yourself — only output the
+  structured object.
+
+  Workspace: {{vars.workspace_dir}}
+  Base ref:  {{vars.base_ref}}
+
+## ─── Schemas ────────────────────────────────────────────────────
+
+schema review_input:
+  prior_pushback: string[]
+  prior_pushback_justification: string
+  ## previous_scanned_areas accumulates the audit surfaces from
+  ## ALL prior reviewer iterations (both families). The current
+  ## reviewer reads it to prefer uncovered surfaces — see
+  ## review_system rule 4. Empty on the first iteration.
+  previous_scanned_areas: string[]
+
+schema verdict_output:
+  approved: bool
+  ## family is enum-constrained: a model that hallucinates a third
+  ## value (we observed gpt-5.5 emit "missing-patch" once) would
+  ## otherwise bypass both family-aware fix routes and the workflow
+  ## would fall through to its terminal `done` edge. The enum forces
+  ## structured-output validation to reject the verdict, triggering
+  ## iterion's parse_fallback retry path until the model commits to
+  ## a valid family.
+  family: string [enum: "claude", "gpt"]
+  blockers: string[]
+  fix_plan: string
+  confidence: string [enum: "low", "medium", "high"]
+  ## scanned_areas captures the surfaces this reviewer actually
+  ## audited this iteration (e.g. "pkg/runtime", "claw-code-go
+  ## recovery dispatch", "concurrency around pkg/store/.lock").
+  ## The accumulator passes the union to the next reviewer so
+  ## subsequent iterations explore uncovered ground rather than
+  ## re-walking the same files.
+  scanned_areas: string[]
+
+## streak_check relays approved/blockers/fix_plan/family from its
+## input (the current reviewer's verdict) and computes a
+## deterministic stop signal based on the previous reviewer's
+## verdict. The `family` passthrough lets the fix routing pick the
+## same-family fixer so the fix session can inherit the reviewer's
+## context (and benefit from prompt-cache hits).
+##
+## Soft-approval: a low-confidence rejection (`approved=false` AND
+## `confidence=="low"`) is treated as approved for streak/fix
+## routing purposes. The reviewer's own uncertainty isn't a strong
+## enough signal to trigger a fix cycle and risk a false-positive
+## loop.
+##
+## cumulative_scanned_areas accumulates the audit surfaces from
+## ALL prior iterations (both families). The accumulator pattern
+## relies on `outputs.streak_check` resolving to the PREVIOUS
+## iteration's output during the current expression evaluation
+## (rs.outputs is updated AFTER execCompute completes), so the
+## expression `unique(concat(outputs.streak_check.cumulative_scanned_areas,
+## input.scanned_areas))` produces a monotonically growing union.
+## On the first iteration `outputs.streak_check` is nil → concat
+## treats it as empty → result == unique(input.scanned_areas).
+schema streak_state:
+  stop: bool
+  approved: bool
+  family: string
+  blockers: string[]
+  fix_plan: string
+  cumulative_scanned_areas: string[]
+
+schema fix_input:
+  blockers: string[]
+  fix_plan: string
+
+schema fix_output:
+  applied: bool
+  summary: string
+  pushback: string[]
+  pushback_justification: string
+
+## Commit-phase schemas. Mirrors vibe_feature_dev: prepare_commit
+## emits the structured intent (semantic message + file list),
+## commit_changes deterministically applies it via `git add` +
+## `git commit`.
+schema commit_output:
+  type: string [enum: "feat", "fix", "refactor", "test", "docs", "chore"]
+  scope: string
+  subject: string
+  full_message: string
+  files: string[]
+  committed: bool
+
+schema commit_tool_input:
+  full_message: string
+  files: string[]
+  workspace_dir: string
+
+schema commit_result:
+  success: bool
+  output: string
+
+## ─── Nodes ──────────────────────────────────────────────────────
+
+router alt:
+  mode: round_robin
+
+judge reviewer_claude:
+  backend: "claude_code"
+  model: "claude-opus-4-7"
+  reasoning_effort: "${ITERION_VIBE_EFFORT_CLAUDE:-max}"
+  input: review_input
+  output: verdict_output
+  system: review_system
+  user: review_user_claude
+  session: fresh
+  ## When the LLM hits genuine uncertainty (ambiguous spec, missing
+  ## context, impossible-to-decide trade-off), it can escalate to
+  ## the human running the CLI by emitting `_needs_interaction:
+  ## true` + `_interaction_questions: {...}` in its JSON output.
+  ## The runtime catches this, pauses, prompts the dev in their
+  ## terminal, and re-invokes the reviewer with the answer mapped
+  ## into its input — preserving session continuity.
+  interaction: human
+
+judge reviewer_gpt:
+  ## Explicit backend pin: model "openai/gpt-5.5" only works via the
+  ## claw backend. Without this, the auto-resolver falls back to
+  ## ITERION_BACKEND_PREFERENCE (default "claude_code,claw") and
+  ## routes the node through claude_code, which doesn't recognise
+  ## openai/* models — the agent returns a meta-error string instead
+  ## of the structured verdict and the schema validator fails the run.
+  backend: "claw"
+  model: "openai/gpt-5.5"
+  reasoning_effort: "${ITERION_VIBE_EFFORT_GPT:-high}"
+  input: review_input
+  output: verdict_output
+  system: review_system
+  user: review_user_gpt
+  session: fresh
+  ## claw backend uses snake_case tool names. Without these the
+  ## reviewer can't read the workspace and produces a
+  ## "no filesystem access" verdict — the claw runtime exposes
+  ## these via tool.RegisterClawBuiltins.
+  tools: [bash, read_file, glob, grep]
+  tool_max_steps: 30
+  interaction: human
+
+## Deterministic streak detector.
+##
+## stop=true iff (current AND previous reviewer both ACTUALLY
+## approved) AND families differ. The success criterion is two
+## consecutive POSITIVE verdicts from opposite families — both
+## AIs must let the code pass on successive iterations. A
+## low-confidence rejection does NOT count as approval for the
+## stop signal: the code only ships when it convinces both
+## reviewers.
+##
+## The `approved` passthrough field stays soft — it includes
+## low-confidence rejections — so the downstream
+## `when approved` edge keeps alternating without invoking the
+## fixer when a reviewer is merely uncertain. This separation
+## means the workflow keeps cycling without forced fix attempts
+## on flaky-low-confidence rejections, but requires real
+## approvals to terminate.
+compute streak_check:
+  output: streak_state
+  expr:
+    stop: "input.approved && loop.review_loop.previous_output.approved && input.family != loop.review_loop.previous_output.family"
+    approved: "input.approved || input.confidence == 'low'"
+    family: "input.family"
+    blockers: "input.blockers"
+    fix_plan: "input.fix_plan"
+    cumulative_scanned_areas: "unique(concat(outputs.streak_check.cumulative_scanned_areas, input.scanned_areas))"
+
+## Per-family fixers. Each one inherits the SAME-family reviewer's
+## session via `session: inherit` + `_session_id` mapping on the
+## edge — so the fixer reuses the prompt cache, the workspace files
+## already loaded, and the reviewer's reasoning chain. The result
+## is one session per loop iteration per family (not two), which
+## both shortens latency and dramatically reduces token cost:
+## without inheritance every fixer would re-scan the workspace.
+agent fix_claude:
+  backend: "claude_code"
+  model: "claude-opus-4-7"
+  reasoning_effort: "${ITERION_VIBE_EFFORT_CLAUDE:-max}"
+  input: fix_input
+  output: fix_output
+  system: fix_system
+  user: fix_user
+  session: inherit
+  ## Same escalation contract as the reviewers — the fixer can ask
+  ## the dev a question (e.g. clarify the intent of an ambiguous
+  ## blocker) instead of guessing.
+  interaction: human
+
+agent fix_gpt:
+  ## See reviewer_gpt comment — same backend pin rationale.
+  backend: "claw"
+  model: "openai/gpt-5.5"
+  reasoning_effort: "${ITERION_VIBE_EFFORT_GPT:-high}"
+  input: fix_input
+  output: fix_output
+  system: fix_system
+  user: fix_user
+  session: inherit
+  ## claw needs the same read/write toolset the reviewer used so
+  ## the fixer can actually apply edits.
+  tools: [bash, read_file, write_file, file_edit, glob, grep]
+  tool_max_steps: 30
+  interaction: human
+
+## ─── Nodes : Commit ─────────────────────────────────────────────
+
+## prepare_commit runs in a fresh session — it does NOT inherit
+## from any reviewer/fixer session because no single session has
+## the full multi-iteration context of N fixes across both
+## families. Instead, prepare_commit reads `git status` +
+## `git diff HEAD` + the branch footprint to determine the file
+## set from scratch. readonly: true protects against accidental
+## mutations during the commit-planning phase.
+agent prepare_commit:
+  backend: "claude_code"
+  model: "claude-opus-4-7"
+  reasoning_effort: "${ITERION_VIBE_EFFORT_CLAUDE:-max}"
+  output: commit_output
+  system: prepare_commit_system
+  user: prepare_commit_user
+  session: fresh
+  readonly: true
+
+## commit_changes is a deterministic shell tool — no LLM. It
+## stages exactly the file list produced by prepare_commit and
+## commits with the semantic message. The guard
+## `git diff --cached --quiet || git commit` skips the commit
+## if `git add` ended up staging nothing.
+tool commit_changes:
+  command: "git -C {{input.workspace_dir}} add -- {{input.files}} && (git -C {{input.workspace_dir}} diff --cached --quiet || git -C {{input.workspace_dir}} commit -m {{input.full_message}})"
+  input: commit_tool_input
+  output: commit_result
+
+## ─── Workflow ───────────────────────────────────────────────────
+
+workflow branch_improve_loop:
+  entry: alt
+
+  ## Run in an isolated git worktree at .iterion/worktrees/<run-id>/.
+  ## The bot mutates code AND commits; the worktree + finalize FF
+  ## guarantees: (a) the operator's main checkout is untouched
+  ## during the run, (b) on convergence the commits land on a
+  ## persistent branch `iterion/run/<friendly-name>` AND
+  ## fast-forward the operator's currently-checked-out branch
+  ## (best-effort, skipped with a warning on conflict).
+  worktree: auto
+
+  ## Container isolation. Reviewers run `git diff`, `go test`,
+  ## linters, smoke-runs, etc. — all of which we'd rather not expose
+  ## to the host. Inline mode (vs `mode: auto`) chosen so the
+  ## post_create script that installs claude inside the container is
+  ## honoured — see vibe_feature_dev.bot for the full rationale.
+  sandbox:
+    ## See vibe_feature_dev.bot for the rationale on full vs slim.
+    image: "ghcr.io/socialgouv/iterion-sandbox-full:edge"
+    user: "devbox"
+    workspace_folder: "/workspace"
+    mounts: ["type=bind,source=${localEnv:HOME}/.claude,target=/home/devbox/.claude,consistency=cached"]
+    env:
+      CLAUDE_CONFIG_DIR: "/home/devbox/.claude"
+    post_create: "set -e; command -v claude >/dev/null 2>&1 || sudo npm install -g @anthropic-ai/claude-code@latest"
+
+  budget:
+    max_parallel_branches: 1
+    max_duration: "2h"
+    max_cost_usd: 60
+
+  compaction:
+    threshold: 0.9
+    preserve_recent: 8
+
+  ## Round-robin alternates: 1st pass → claude, 2nd → gpt, repeat.
+  ## Each reviewer receives the OTHER family's most recent fixer
+  ## pushback so it knows which items to skip — the alternation
+  ## guarantees the cross-family pushback comes from the previous
+  ## iteration's fixer of the opposing family. On the first
+  ## iteration both `outputs.fix_*` are empty → fields render as
+  ## empty strings and the prompt's "ne re-flague pas ces items"
+  ## section is harmless.
+  alt -> reviewer_claude with {
+    prior_pushback: "{{outputs.fix_gpt.pushback}}",
+    prior_pushback_justification: "{{outputs.fix_gpt.pushback_justification}}",
+    previous_scanned_areas: "{{outputs.streak_check.cumulative_scanned_areas}}"
+  }
+  alt -> reviewer_gpt with {
+    prior_pushback: "{{outputs.fix_claude.pushback}}",
+    prior_pushback_justification: "{{outputs.fix_claude.pushback_justification}}",
+    previous_scanned_areas: "{{outputs.streak_check.cumulative_scanned_areas}}"
+  }
+
+  ## Both reviewers feed into streak_check. The loop is attached
+  ## here so the runtime snapshots the reviewer's verdict as
+  ## `loop.review_loop.previous_output` for the NEXT iteration to
+  ## inspect — eliminating the manual `previous_verdict` relay.
+  reviewer_claude -> streak_check as review_loop(15) with {
+    approved: "{{outputs.reviewer_claude.approved}}",
+    family: "{{outputs.reviewer_claude.family}}",
+    blockers: "{{outputs.reviewer_claude.blockers}}",
+    fix_plan: "{{outputs.reviewer_claude.fix_plan}}",
+    confidence: "{{outputs.reviewer_claude.confidence}}",
+    scanned_areas: "{{outputs.reviewer_claude.scanned_areas}}"
+  }
+  reviewer_gpt -> streak_check as review_loop(15) with {
+    approved: "{{outputs.reviewer_gpt.approved}}",
+    family: "{{outputs.reviewer_gpt.family}}",
+    blockers: "{{outputs.reviewer_gpt.blockers}}",
+    fix_plan: "{{outputs.reviewer_gpt.fix_plan}}",
+    confidence: "{{outputs.reviewer_gpt.confidence}}",
+    scanned_areas: "{{outputs.reviewer_gpt.scanned_areas}}"
+  }
+
+  ## Stop when streak detected (cross-family double approval).
+  ## Route to prepare_commit instead of done — the commit phase
+  ## materialises the improvements into a semantic commit.
+  streak_check -> prepare_commit when stop
+
+  prepare_commit -> commit_changes with {
+    full_message: "{{outputs.prepare_commit.full_message}}",
+    files: "{{outputs.prepare_commit.files}}",
+    workspace_dir: "{{vars.workspace_dir}}"
+  }
+
+  commit_changes -> done
+
+  ## Otherwise approved (no streak yet, OR low-confidence rejection
+  ## treated as soft-approved, OR rejection without concrete blockers
+  ## — see below): keep alternating without fixing.
+  ## Expression form is shown here both to demonstrate the new
+  ## syntax and so future authors can extend the predicate (e.g.
+  ## tighten the soft-approval condition) by enriching the
+  ## quoted expression.
+  ##
+  ## NOTE: this edge does NOT carry `review_loop` so the loop
+  ## counter (and the previous_output snapshot) is incremented
+  ## ONCE per cycle on the reviewer→streak_check edge above. The
+  ## cycle is still bounded because that edge IS loop-bearing.
+  streak_check -> alt when "approved"
+
+  ## Medium/high-confidence rejection WITH concrete blockers: route
+  ## to the SAME-family fixer so it can inherit the reviewer's
+  ## session (one session per iteration per family — see
+  ## fix_claude / fix_gpt comments). `_session_id` reads directly
+  ## from the most recent reviewer output rather than going through
+  ## streak_check, because compute passthrough strips the
+  ## underscore-prefixed metadata fields.
+  ##
+  ## The `length(blockers) > 0` guard avoids invoking the fixer
+  ## when the reviewer rejected on coverage grounds alone (e.g.
+  ## "cumulative coverage is partial at iteration 0/15") with no
+  ## production-blocking issue identified. In that case the fixer
+  ## has nothing to fix — burning a session round-trip and tokens
+  ## (~$0.15/$0.43 observed in whole_improve_loop run_1777560043656) only
+  ## to push back. The unconditional alt fallthrough below picks
+  ## those up so alternation continues without a wasted fix call.
+  ##
+  ## Edge order matters: iterion evaluates conditional edges top-
+  ## down, first match wins. We list both family-specific fixers
+  ## before the unconditional `done` fallthrough so loop-exhaustion
+  ## still terminates cleanly.
+  streak_check -> fix_claude when "!approved && family == 'claude' && length(blockers) > 0" with {
+    blockers: "{{outputs.streak_check.blockers}}",
+    fix_plan: "{{outputs.streak_check.fix_plan}}",
+    _session_id: "{{outputs.reviewer_claude._session_id}}"
+  }
+  streak_check -> fix_gpt when "!approved && family == 'gpt' && length(blockers) > 0" with {
+    blockers: "{{outputs.streak_check.blockers}}",
+    fix_plan: "{{outputs.streak_check.fix_plan}}",
+    _session_id: "{{outputs.reviewer_gpt._session_id}}"
+  }
+
+  ## Recovery cycle uses a separate loop name so its counter doesn't
+  ## interfere with the review_loop snapshot semantics. Sized large
+  ## enough to allow review_loop to be the binding constraint. Both
+  ## fixers share the loop counter — total fix attempts across both
+  ## families are capped at 20.
+  fix_claude -> alt as recovery_loop(20)
+  fix_gpt    -> alt as recovery_loop(20)
+
+  ## Loop exhaustion fallbacks: when a bounded loop hits its limit
+  ## the loop-bearing edges above are skipped and execution falls
+  ## through to these unconditional terminal edges.
+  reviewer_claude -> done
+  reviewer_gpt    -> done
+  fix_claude      -> done
+  fix_gpt         -> done
+  ## streak_check's catch-all routes back to `alt` (not `done`) so
+  ## an unmatched conditional state (e.g. a hallucinated family that
+  ## escapes the enum, or any future expression edge case) keeps
+  ## the loop cycling rather than silently terminating. The bounded
+  ## review_loop counter on the reviewer→streak_check edges still
+  ## guarantees the workflow eventually exits — exhaustion routes
+  ## via the reviewer→done fallthrough above.
+  streak_check    -> alt
