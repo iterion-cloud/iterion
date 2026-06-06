@@ -5,6 +5,17 @@ description: Catalog of iterion bots — pick a bot name for each roadmap_item.a
 
 # Iterion Bot Catalog — for whats-next.bot's `propose_roadmap`, `revise_roadmap`, and `emit_action`
 
+<!-- This file is the HAND-AUTHORED TEMPLATE for the bot catalog. The
+     persona table + per-bot reference cards between the GENERATED markers
+     below are produced from each bot's manifest.yaml by
+     botregistry.RegenerateWhatsNextCatalog (run at whats-next start and
+     on every studio bot-metadata save). Do NOT hand-edit that region —
+     edit the bots' manifest.yaml instead (display_name / description /
+     when_to_use / triggers / enabled), or toggle a bot in the studio
+     Catalog manager. Everything OUTSIDE the markers is editorial routing
+     reasoning you maintain by hand. The generated copy Nexie actually
+     reads is the sibling iterion-bot-catalog.md. -->
+
 Consumed by three phases:
 
 1. **`propose_roadmap` / `revise_roadmap`** — pick the right
@@ -15,29 +26,10 @@ Consumed by three phases:
    stripped to `""` and the issue is labelled
    `needs-manual-triage`.
 
-**Trust check first**: this catalog enumerates bots that exist
-in the iterion source tree. If the workspace is NOT iterion,
-none of these will resolve — all assignees should be `""` and
-all issues will be `needs-manual-triage`.
-
-## The team — persona ↔ assignee
-
-These bots have operator-facing **personas** (the names a human uses
-in conversation). When you emit an `assignee`, always use the
-**technical name** below (the dispatcher routes on it), never the
-persona.
-
-| Persona | `assignee` (technical name) |
-|---|---|
-| Nexie | `whats-next` (this bot) |
-| Featurly | `feature_dev` |
-| Billy | `branch_improve_loop` |
-| Willy | `whole_improve_loop` |
-| Doki | `doc-align` |
-| Revi | `code_review` |
-| Seki | `sec-audit-source` |
-| Depsy | `sec-audit-deps` |
-| Renovacy | `secured-renovacy` |
+**Trust check first**: this catalog enumerates bots discovered
+in the workspace. If the workspace ships no bots (none of the
+cards below resolve), all assignees should be `""` and all issues
+will be `needs-manual-triage`.
 
 ## The pivot: kanban-driven, not shell-driven
 
@@ -55,15 +47,15 @@ startup, not by switching workflows inside a running `EngineRunner`:
    map, `RoutingRunner` selects the precompiled runner for that
    workflow. See
    [docs/dispatcher.md §Routing by issue assignee](../../../docs/dispatcher.md).
-2. **`workflow:` default** — the precompiled global fallback when
-   the assignee is empty or unmapped.
+2. **registry fallback** — when the assignee has no
+   `assignee_workflows:` entry, the dispatcher resolves it against
+   the discovered bot catalog (any enabled bot is routable by its
+   technical name) and runs that bot's workflow.
+3. **`workflow:` default** — the precompiled global fallback when
+   the assignee is empty or unresolvable.
 
 Native issues also have typed `Bot` / `BotArgs` fields. `BotArgs`
-merges over rendered dispatch vars and is usable today. `Bot` is
-resolved into `DispatchSpec.WorkflowPath` for custom runners/future
-routing, but the stock `EngineRunner` ignores that field and runs
-the workflow it was constructed with. Do not rely on per-ticket
-`Bot` for stock workflow routing; use `assignee_workflows:`.
+merges over rendered dispatch vars and is usable today.
 
 `assignee_dispatch:` (when present) replaces `dispatch.vars`
 wholesale per assignee; per-ticket `BotArgs` then merges on top
@@ -71,7 +63,7 @@ key-by-key (see the issue-creation section below).
 
 whats-next records the assignee on every issue so operators can drive
 routing by setting `--assignee` and mapping it through
-`assignee_workflows:`.
+`assignee_workflows:` (or relying on the registry fallback).
 
 ## Decision tree — pick `assignee` per roadmap item
 
@@ -188,174 +180,232 @@ item that called for it.
   could refactor to drop dependencies; `feature_dev` could build
   an in-house replacement. Surface as a three-way question.
 
+<!-- ITERION:CATALOG:GENERATED:BEGIN -->
+
+## The team — persona ↔ assignee
+
+When you emit an `assignee`, always use the **technical name** (the
+dispatcher routes on it), never the persona.
+
+| Persona | `assignee` (technical name) |
+|---|---|
+| Billy | `branch_improve_loop` |
+| Revi | `code_review` |
+| Doki | `doc-align` |
+| Featurly | `feature_dev` |
+| Depsy | `sec-audit-deps` |
+| Seki | `sec-audit-source` |
+| Renovacy | `secured-renovacy` |
+| Nexie | `whats-next` (this bot) |
+| Willy | `whole_improve_loop` |
+
 ## Bot reference
 
-### `feature_dev`
+### `branch_improve_loop` — Billy
 
+Branch-scoped variant of whole_improve_loop. Runs review-fix iterations
+on the changes between a feature branch and its base, auto-commits each
+fix, and stops on cross-family double-approval.
+
+- **Use when**:
+  Use when an existing branch/PR needs a rigorous review + fix +
+  commit before merge. Scopes to git diff base_ref...HEAD and commits
+  a semantic message; pass base_ref for a non-main integration base.
+- **Vars**: `base_ref` (string), `chunk_dir` (string), `chunk_max_loc` (int), `chunk_threshold_loc` (int), `scope_notes` (string), `workspace_dir` (string)
+- **Path**: `bots/branch_improve_loop/main.bot`
+
+### `code_review` — Revi
+
+Read-only cross-family code reviewer. Reviews the working-tree diff
+of the current branch against its base with two independent reviewers
+(Claude + GPT), merges and de-duplicates their findings (cross-family
+agreement raises confidence), then publishes one issue per finding to
+the iterion native kanban board (labelled severity + type +
+source:revi) and writes a markdown report. Never edits, fixes, or
+commits code — that is the improve-loops' job (Billy / Willy).
+
+- **Use when**:
+  Use when you want a PR/branch REVIEWED and its issues surfaced to
+  the board for triage, but NOT auto-fixed. Read-only: Revi reports;
+  Billy (branch_improve_loop) reviews AND fixes AND commits.
+- **Triggers**: code-review, review, pr-review
+- **Vars**: `base_ref` (string), `max_findings` (int), `post_to_board` (bool), `report_path` (string), `scope_notes` (string), `severity_threshold` (string), `workspace_dir` (string)
+- **Path**: `bots/code_review/main.bot`
+
+### `doc-align` — Doki
+
+Documentation alignment bot. Detects mismatches between project
+documentation (README, docs/*.md, CLAUDE.md, bundled skills,
+Go code comments) and the actual current state of the code, then
+fixes the DOCS (never the code) and auto-commits on convergence.
+
+Workflow shape mirrors branch_improve_loop: alternating
+claude_code (opus-4-8) and claw (openai/gpt-5.5) reviewers,
+deterministic streak_check requiring two cross-family approvals,
+prepare_commit + commit_changes phase.
+
+Specificity vs branch_improve_loop: a deterministic upstream
+scan_docs tool node enumerates the doc footprint once (find +
+sha1sum) so agents cannot truncate the audit set. Reviewers and
+fixers operate against this immutable footprint. The fixer is
+forbidden from touching anything but `.md` files in scope and
+Go code comments — code logic edits are an automatic blocker
+on the next iteration.
+
+The bot ships 5 skills capturing the anti-Goodhart rules:
+doc-align (playbook), doc-mismatch-taxonomy (10-value enum),
+doc-scope-enumeration (scanner contract), anti-facade-fix-rules
+(substantive fix discipline), doc-verification-checklist (judge
+STEP-0 preamble).
+
+- **Use when**:
+  Use when README / CLAUDE.md / docs/**/*.md / bundled skills are
+  stale versus the code, before a release, or whenever a survey flags
+  code↔doc drift. Fixes the DOCS only (never code logic) and commits.
+- **Vars**: `audit_cache_path` (string), `bundle_self_path` (string), `cli_surface_globs` (string), `code_scope_globs` (string), `coverage_target_pct` (int), `diagnostic_surface_globs` (string), `diff_since` (string), `doc_globs` (string), `excluded_dirs` (string), `go_comment_globs` (string), `issue_id` (string), `max_drift_candidates` (int), `max_recovery_iterations` (int), `max_review_chunk_docs` (int), `max_review_iterations` (int), `scope_notes` (string), `workspace_dir` (string)
+- **Path**: `bots/doc-align/main.bot`
+
+### `feature_dev` — Featurly
+
+Autonomous end-to-end feature development. Takes a `feature_prompt`
+input, plans (Claude Code, read-only), implements (session-inherit),
+invokes /simplify, then runs the alternating Claude/GPT review-fix
+loop until two consecutive cross-family approvals.
+
+- **Use when**:
+  Use when an item can be phrased as one feature with a clear,
+  externally-visible "done" state (new endpoint, UI affordance, CLI
+  flag). Also the route for "build a new bot" work — point
+  feature_prompt at the new .bot file to author.
+- **Vars**: `feature_prompt` (string, required), `workspace_dir` (string)
 - **Path**: `bots/feature_dev/main.bot`
-- **Required var**: `feature_prompt` (one feature + acceptance
-  criteria).
-- **Pipeline**: plan → act → simplify → alternating Claude/GPT
-  review/fix → commit.
-- **Budget**: 1 branch, 4h, $120.
-- **Worktree**: `auto`. **Sandbox**: `auto`.
-- **Use when**: an item can be phrased as one feature with a
-  clear "done" state.
 
-Example `args` payload for a roadmap_item:
-```json
-{"feature_prompt": "Add a CSV-export button to the reports page that POSTs to /api/export and saves to ~/Downloads. Include a Playwright test."}
-```
+### `sec-audit-deps` — Depsy
 
-### `whole_improve_loop`
+Universal supply-chain malware auditor. Enumerates installed
+dependencies per ecosystem (npm/yarn/pnpm, pip/poetry/uv,
+go.mod/vendor, …), looks each `(ecosystem, name, version,
+checksum)` triple up against a host-wide cache at
+`~/.iterion/security-cache/packages.jsonl` to skip packages that
+were already analysed at an acceptable scanner version, runs
+language-specific static heuristics on the rest (install-time
+hooks, eval, obfuscation, fetch+exec, base64 blobs, init()
+side-effects), passes the structured signals to an LLM reviewer
+with strict JSON output schema (no-package-malware style),
+combines heuristic + LLM scores by `max()`, buckets into
+LOW/MEDIUM/HIGH, emits findings to the iterion kanban board and
+appends a fresh line to the package cache.
 
-- **Path**: `bots/whole_improve_loop/main.bot` (formerly
-  `vibe_review_alternating`).
-- **Vars**: `workspace_dir` (default), `scope_notes: string=""`
-  — free-text steering ("focus on auth and persistence",
-  "ignore the studio"); `improvement_prompt: string=""` —
-  optional axis override. Empty (default) uses the full
-  production-ready grid; non-empty REPLACES the grid as the
-  reviewer/fixer focus (e.g. `"Focus exclusively on
-  observability: structured logs, traces, metrics, lost error
-  signals."`).
-- **Pipeline**: alternating Claude/GPT review → fix loop until
-  two consecutive cross-family approvals (max 15 iterations).
-  No auto-commit — edits land in the working tree, operator
-  commits.
-- **Budget**: 1 branch, 2h, $60.
-- **Use when**: existing code, operator wants rigorous
-  production-readiness audit across the whole codebase, or
-  wants to drive iterative improvement on a specific axis.
+Cross-run memory: cache is host-wide and shared across repos
+because a published package version is universal. The
+`scanner_version` field lets the bot opportunistically rescan
+packages analysed by older versions.
 
-### `branch_improve_loop`
+Per-language extensibility: ships JS/TS (npm), Python (pip/poetry)
+and Go (modules + vendor/), plus a language-agnostic pass on
+embedded binaries and locale anomalies. Add a language by dropping
+a `skills/lang-<id>.md` and an entry in the `heuristic_scan`
+router.
 
-- **Path**: `bots/branch_improve_loop/main.bot`.
-- **Vars**: `workspace_dir` (default), `scope_notes: string=""`,
-  `base_ref: string="main"` — branch comparison base. The
-  bot reviews the diff `git diff base_ref...HEAD` only.
-- **Pipeline**: same alternating Claude/GPT review/fix loop as
-  `whole_improve_loop`, but scoped to the branch footprint;
-  on cross-family convergence, `prepare_commit` + the
-  `commit_changes` tool write a semantic commit covering the
-  improvements applied. Runs in a `worktree: auto` so the
-  operator's main checkout is shielded; the worktree
-  finalizer creates `iterion/run/<name>` and fast-forwards
-  the current branch.
-- **Budget**: 1 branch, 2h, $60.
-- **Use when**: an existing branch/PR needs a rigorous
-  production-readiness review + fix + commit before merge.
-  Pass `--var base_ref=develop` (or another integration
-  branch) when reviewing against a non-main base.
+- **Use when**:
+  Use for a READ-ONLY supply-chain audit of installed dependencies:
+  post-install triage, malware / typosquat / install-hook detection,
+  CVE baseline. Emits findings to the board; does not fix.
+- **Vars**: `cache_dir` (string), `cache_path` (string), `cache_ttl_days` (int), `scan_dir` (string), `scanner_version` (string), `severity_threshold` (string), `workspace_dir` (string)
+- **Path**: `bots/sec-audit-deps/main.bot`
 
-### `secured-renovacy`
+### `sec-audit-source` — Seki
 
-- **Path**: `bots/secured-renovacy/main.bot` (or packed
-  `bots/secured-renovacy.botz`).
-- **Vars**: `scope: "patch"|"minor"|"patch,minor,major"`,
-  `max_packages_per_run`, `major_policy:
-  "skip"|"gate"|"attempt"`, `update_scope`. **Ask before
-  running with `major_policy: "attempt"`**.
-- **Budget**: 4 branches, 12h, $100, 500 iter, 5M tokens.
-- **Use when**: dependency risk is the priority; CVE alerts;
-  stale lockfiles.
+Universal source-code security auditor. Detects languages and
+frameworks, runs language-specific SAST (semgrep + gosec / bandit /
+npm audit) plus language-agnostic scanners (gitleaks for secrets,
+trivy fs for filesystem misconfig, semgrep --config=auto), triages
+the raw output with an LLM against a finding taxonomy, confronts
+candidates against `.iterion/security/fp-known.yaml` to suppress
+curated false positives, revalidates surviving candidates with a
+two-phase judge (anti-façade), then writes findings to the iterion
+native kanban board (one issue per finding, labelled by severity +
+type) and exports a markdown summary.
 
-### `sec-audit-source`
+Cross-run memory: false positives confirmed by the operator (or by
+the revalidate judge after explicit human reasoning) are written
+back to `.iterion/security/fp-known.yaml` in the repo so the next
+run does not re-surface them. Entries are reviewable + editable by
+humans.
 
-- **Path**: `bots/sec-audit-source/main.bot` (or packed
-  `bots/sec-audit-source.botz`).
-- **Vars**: `workspace_dir` (default `${PROJECT_DIR}`),
-  `severity_threshold: "low"|"medium"|"high"|"critical"` (skip
-  findings below this on the board), `scope_notes` (optional
-  free-text steering hint).
-- **Pipeline**: `detect_tech` (claw, readonly) → fan_out_all
-  scanners (gitleaks + trivy + semgrep auto always; semgrep+gosec
-  if Go; semgrep+bandit if Python; semgrep JS/TS profile if JS) →
-  `triage` agent normalises raw output against
-  `[[finding-taxonomy]]` and consults
-  `.iterion/security/fp-known.yaml` for curated FP suppression →
-  two-phase `revalidate` judge (anti-façade) → `report_card`
-  (claude_code, board.create + board.label) writes one kanban
-  issue per surviving finding plus a markdown summary at
-  `.iterion/security/findings.md`. Cross-run FP memory committed
-  in repo.
-- **Budget**: 4 branches, 2h, $25 (typical).
-- **Use when**: security audit of the source itself (SQL/cmd
-  injection, SSRF, IDOR, broken auth, hardcoded secrets, crypto
-  misuse, deserialisation, path traversal, misconfig);
-  pre-release hardening; PR-scope security review.
+Per-language extensibility: ships JS/TS, Go, Python and a
+language-agnostic baseline. Add a language by dropping a
+`skills/lang-<id>.md` and an entry in the `lang_scan` router.
 
-### `sec-audit-deps`
+- **Use when**:
+  Use for a READ-ONLY security audit of the source itself (injection,
+  SSRF, IDOR, broken auth, hardcoded secrets, crypto misuse,
+  deserialisation, path traversal, misconfig). Emits findings to the
+  board; does not fix. Pre-release hardening / PR-scope review.
+- **Vars**: `file_filter` (string), `findings_cap_per_file` (int), `fp_path` (string), `matchers_dir` (string), `min_generic_scanners` (int), `records_dir` (string), `records_ttl_days` (int), `scan_dir` (string), `scanner_version` (string), `scope_notes` (string), `severity_threshold` (string), `shard_concurrency` (int), `shard_size` (int), `workflow_path` (string), `workspace_dir` (string)
+- **Path**: `bots/sec-audit-source/main.bot`
 
-- **Path**: `bots/sec-audit-deps/main.bot` (or packed
-  `bots/sec-audit-deps.botz`).
-- **Vars**: `workspace_dir`, `severity_threshold` (default
-  `medium`), `cache_ttl_days` (default `30`).
-- **Pipeline**: `enumerate_deps` (claw, readonly) walks
-  `node_modules` / `.venv` / `vendor/` + lockfiles → fan_out_all
-  per-ecosystem heuristic tool nodes (`run_js_heuristics`,
-  `run_py_heuristics`, `run_go_heuristics`,
-  `run_generic_heuristics`) emit structured signals (install
-  hooks, eval-on-import, obfuscation, typosquat, vuln-db hits) →
-  `load_cache` + `filter_cached` skip packages already analysed
-  at acceptable scanner version within TTL — host-wide cache at
-  `~/.iterion/security-cache/packages.jsonl` shared across all
-  repos → `llm_review` (claude_code, board.create + board.label)
-  validates signals against package source, computes
-  `max(heuristic_score, llm_score)`, buckets LOW/MEDIUM/HIGH,
-  creates one kanban issue per MEDIUM+ finding and writes
-  `.iterion/security/deps-findings.md` → `update_cache` appends
-  fresh JSONL line per analysed package.
-- **Budget**: 4 branches, 2h, $25 (typical).
-- **Use when**: post-`npm install` / `pip install` / `go mod
-  download` triage; CVE supply-chain audit; suspicion of
-  install-time malware (preinstall hooks, eval on import,
-  typosquats); periodic baseline scan of vendored deps.
+### `secured-renovacy` — Renovacy
 
-### `doc-align`
+Multi-stack agentic dependency upgrade pipeline. Updates every kind of
+dependency (libs, languages, frameworks, devops, ci_cd) across every
+recognised package ecosystem, aligns consuming code on breaking
+changes, cross-references CVE feeds, and runs heuristic malware
+detection on the new versions + transitively-introduced libs. Phase 2
+closes with an alternating Claude/GPT review/fix loop until cross-
+family approval.
 
-- **Path**: `bots/doc-align/main.bot` (or packed
-  `bots/doc-align.botz`).
-- **Vars**: none required. Optional: `doc_globs` (default
-  `README.md,docs/**/*.md,CLAUDE.md`), `go_comment_globs`
-  (default empty — opt in to comment audits),
-  `code_scope_globs`, `coverage_target_pct` (default `80`),
-  `diff_since` (hint only — recently-changed code files to
-  prioritise), `bundle_self_path` (auto-exclude when the bot
-  is auditing its own source tree).
-- **Pipeline**: deterministic `scan_docs` enumerates the doc
-  footprint once → alternating Claude/GPT review/fix on docs
-  only (fixer is forbidden to touch code logic — `.md` files
-  + Go comments only) → `prepare_commit` + `commit_changes`.
-  A mechanical coverage gate (`cumulative_audited_docs /
-  doc_count ≥ coverage_target_pct`) is baked into
-  `streak_check` to prevent early "approved" on partial
-  audits.
-- **Budget**: 1 branch, 2h, $60 (typical).
-- **Use when**: README / CLAUDE.md / `docs/**/*.md` / bundled
-  skills are stale vs the code; before a release when the
-  docs must reflect what shipped; whenever `repo-survey`
-  flags drift between what the code does and what the docs
-  claim.
+- **Use when**:
+  Use when dependency risk is the priority: CVE alerts, stale
+  lockfiles, version bumps. MUTATES dependency manifests/lockfiles and
+  aligns consuming code on breaking changes. Ask before running with
+  major_policy: attempt.
+- **Vars**: `fix_loop_default` (int), `fix_loop_major` (int), `major_policy` (string), `max_packages_per_run` (int), `override_install_cmd` (string), `override_upgrade_cmd` (string), `scope` (string), `update_scope` (string), `user_prompt` (string), `workspace_dir` (string)
+- **Path**: `bots/secured-renovacy/main.bot`
 
-### `code_review`
+### `whats-next` — Nexie
 
-- **Path**: `bots/code_review/main.bot`.
-- **Vars**: none required. Optional: `base_ref` (default `main`;
-  pass `HEAD` to review only the uncommitted working tree),
-  `scope_notes`, `severity_threshold` (default `low`),
-  `max_findings` (default `40`), `post_to_board` (default `true`),
-  `report_path` (default `.code-review/findings.md`).
-- **Pipeline**: fan-out to two read-only reviewers (claude_code +
-  claw/openai) over the branch diff, then a single `emit` step
-  merges + de-duplicates their findings (cross-family agreement
-  raises confidence) and writes one board issue per finding (label
-  `source:revi`) plus a markdown report. No fix, no commit, no loop.
-- **Budget**: 2 branches, 45m, $20 (typical).
-- **Use when**: you want a PR / branch REVIEWED and its issues
-  surfaced for triage, but NOT auto-fixed. Distinct from
-  `branch_improve_loop` (Billy), which reviews AND fixes AND commits
-  — `code_review` (Revi) only reports.
+Orchestrator bot. Surveys the target repo agentically (claw +
+openai/gpt-5.5), elicits user priorities (free-text human node),
+proposes a long-term roadmap + short-term roadmap + next action +
+recommended bots, iterates on free-text human feedback until
+approval (bounded revise loop), records the validated plan to disk
+(claude_code, native Skill access to the bundled skills), then
+asks the human once more whether to auto-invoke the recommended
+next bot.
+
+Ships claw + openai/gpt-5.5-generated skills as a dogfood test of
+claw-code-go's agentic loop against OpenAI.
+
+- **Use when**:
+  Use to decide what to work on next: survey the repo, draft or revise
+  a roadmap, and route each item to the right bot (or triage it on the
+  board). The orchestrator / entry point, not a worker bot.
+- **Vars**: `mode` (string), `scope_notes` (string), `workspace_dir` (string)
+- **Path**: `bots/whats-next/main.bot`
+
+### `whole_improve_loop` — Willy
+
+Whole-repository alternating Claude/GPT review-fix loop. Iterates
+until two consecutive cross-family approvals, with pushback
+protection against false positives. Fragments large workspaces by
+package into per-pass token-budgeted chunks (max_review_chunk_tokens,
+default 30000) so ~150k+ LoC repos review without context exhaustion;
+the coverage-gated streak terminates on a full cross-family clean
+sweep — and the streak is persisted across re-dispatches
+(.whole_improve_loop.state), so repos whose chunk count exceeds one
+run's max_review_passes converge over successive runs instead of
+failing forever. See docs/adr/011-whole-improve-loop-context-chunking.md.
+
+- **Use when**:
+  Use on EXISTING code when the operator wants a rigorous
+  production-readiness audit across the whole workspace, or to drive
+  iterative improvement on a specific axis (pass improvement_prompt).
+  No new capability — just better/cleaner code.
+- **Vars**: `improvement_prompt` (string), `max_review_chunk_tokens` (int), `max_review_passes` (int), `scope_notes` (string), `workspace_dir` (string)
+- **Path**: `bots/whole_improve_loop/main.bot`
+
+<!-- ITERION:CATALOG:GENERATED:END -->
 
 ## Issue-creation mapping (consumed by `emit_action`)
 
@@ -377,15 +427,10 @@ keys `bot`, `bot_args`); they are NOT stored under the freeform
 --bot-arg key=value` (repeatable; values are kept verbatim, so
 comma-containing glob lists survive intact), the REST API (POST/PATCH
 `/api/v1/native/issues` with `{ "bot": "...", "bot_args": { ... } }`),
-or direct `store.Create/Update` calls. (`iterion issue update` does
-not yet expose the flags — use REST PATCH for edits.) `bot_args` is usable today: the
+or direct `store.Create/Update` calls. `bot_args` is usable today: the
 dispatcher merges it on top of the rendered `dispatch.vars`
 key-by-key, with `bot_args` winning on shared keys (see
-[pkg/dispatcher/loop.go](../../../pkg/dispatcher/loop.go) `buildSpec`,
-lines 276-296). `bot` is persisted and resolved into the dispatch
-request, but the stock `EngineRunner` does not consume it for
-workflow switching; use `assignee_workflows:` for real stock bot
-routing.
+[pkg/dispatcher/loop.go](../../../pkg/dispatcher/loop.go) `buildSpec`).
 
 Concrete `bot_args` example — for an issue assigned to
 `feature_dev` with `args = {"feature_prompt": "Add CSV export"}`:
@@ -410,21 +455,18 @@ horizon=long_term    → --label horizon:long-term --label source:whats-next
 
 Operators driving routing only through the CLI today should set
 `--assignee <bot_name>` and rely on `assignee_workflows:` /
-`assignee_dispatch:` in the dispatcher YAML to map that assignee
-to a workflow + var template — see
+`assignee_dispatch:` in the dispatcher YAML (or the registry
+fallback) to map that assignee to a workflow + var template — see
 [docs/dispatcher.md §Routing by issue assignee](../../../docs/dispatcher.md).
 
 ## Verification ritual (emit_action)
 
 Before creating each issue:
 
-1. If `assignee != ""`, look it up in the table above. If it's
-   not one of the seven known bots (`feature_dev`,
-   `whole_improve_loop`, `branch_improve_loop`,
-   `secured-renovacy`, `sec-audit-source`, `sec-audit-deps`,
-   `doc-align`), AND it doesn't correspond to a `.bot` file the
-   explorer surfaced — strip to `""` and add label
-   `needs-manual-triage`. NEVER invent.
+1. If `assignee != ""`, look it up in the persona table above. If
+   it is not one of the listed bots, AND it does not correspond to
+   a `.bot` file the explorer surfaced — strip to `""` and add
+   label `needs-manual-triage`. NEVER invent an assignee.
 2. Empty assignee is FINE. The issue lands without an assignee
    and the operator triages.
 
@@ -434,8 +476,9 @@ Before creating each issue:
   to do that; it doesn't anymore.
 - You do NOT enumerate bots from the user's free-text alone.
   Walk the decision tree against the explore summary.
-- You do NOT recommend an `assignee` whose `.bot` file the
-  explorer did not surface.
+- You do NOT recommend an `assignee` whose card is not in the
+  catalog above (and whose `.bot` file the explorer did not
+  surface).
 - You do NOT recommend more than one `next_action`.
 
 ## Backend selection
