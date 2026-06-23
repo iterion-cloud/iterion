@@ -1,3 +1,9 @@
+<!-- DUPLICATE — one of three byte-identical copies (iterion has no
+     skill-sharing primitive; see CLAUDE.md "If a skill ends up duplicated
+     across multiple bundles"). Edit one, edit all three:
+       bots/branch-improve-loop/skills/forge-mr-create.md
+       bots/feature-dev/skills/forge-mr-create.md
+       bots/whole-improve-loop/skills/forge-mr-create.md -->
 ---
 name: forge-mr-create
 description: How to push the current run's branch and open ONE merge/pull request on GitHub (gh), GitLab (glab) or Forgejo/Gitea (REST), authenticating from the mounted forge_token, then post the MR URL back to the source issue. Read this before the finalize_mr node pushes or opens anything.
@@ -9,14 +15,32 @@ You are turning the commits this run produced into ONE merge/pull
 request, then optionally posting its URL back onto the source issue. You
 push and open an MR — you do NOT edit, fix, or re-commit the workspace.
 
-## 0. Are there commits to ship?
+## 0. Resolve the base, then check there are commits to ship
 
-The CWD is the run's git worktree. Confirm HEAD is ahead of the base
-before doing anything:
+The CWD is the run's git worktree (or clone). First resolve the BASE the
+MR will target. Use the `mr_base` input when it is non-empty; otherwise
+resolve the repository's DEFAULT branch from the origin remote — never
+hardcode `main`:
 
 ```
-BASE="${mr_base:-$base_ref}"          # from input; fall back to base_ref
-git rev-list --count "$BASE"..HEAD     # > 0 means there is work to ship
+BASE="$mr_base"                                  # from input; may be empty
+if [ -z "$BASE" ]; then
+  # Default branch as the remote advertises it (origin/HEAD).
+  BASE="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@')"
+fi
+if [ -z "$BASE" ]; then
+  # origin/HEAD not set (fresh clone / no remote HEAD ref). Ask the remote.
+  BASE="$(git remote show origin 2>/dev/null | sed -n 's/.*HEAD branch: //p')"
+  # Cache it so the symbolic-ref lookup works next time.
+  [ -n "$BASE" ] && git remote set-head origin "$BASE" >/dev/null 2>&1 || true
+fi
+BASE="${BASE:-main}"                             # last-resort floor only
+```
+
+Then confirm HEAD is ahead of that base before doing anything:
+
+```
+git rev-list --count "$BASE"..HEAD               # > 0 means there is work to ship
 ```
 
 If the count is 0 (or the base ref is missing), STOP: return
