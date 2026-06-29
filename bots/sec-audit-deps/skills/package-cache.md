@@ -29,6 +29,7 @@ cloud runners where operator state must not leak between users.
 
 ```json
 {
+  "kind":            "malware",
   "ecosystem":       "npm",
   "name":            "left-pad",
   "version":         "1.3.0",
@@ -44,11 +45,17 @@ cloud runners where operator state must not leak between users.
 }
 ```
 
+`kind` discriminates verdict axes that share this host-wide file:
+`malware` (this bot + supply-shield/Shieldy) vs `cve`
+(supply-shield-cve/Vulny, which adds `advisory_db_date` + a short ttl).
+Each reader consults only its own `kind`; a legacy line with no `kind`
+is treated as `malware`.
+
 ## Cache key
 
-`ecosystem:name:version:checksum` — the checksum is part of the key
-because npm has experienced cases where a `name@version` was
-republished with different content (rare, attack vector). If the
+`ecosystem:name:version:checksum` (within a `kind`) — the checksum is
+part of the key because npm has experienced cases where a `name@version`
+was republished with different content (rare, attack vector). If the
 checksum differs, the cached verdict does NOT apply.
 
 ## Lookup rules (filter_cached)
