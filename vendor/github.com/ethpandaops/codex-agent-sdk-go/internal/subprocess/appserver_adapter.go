@@ -1482,6 +1482,8 @@ func (a *AppServerAdapter) readLoop() {
 				notifications = nil
 
 				if requests == nil {
+					a.surfaceReadErr()
+
 					return
 				}
 
@@ -1495,6 +1497,8 @@ func (a *AppServerAdapter) readLoop() {
 				requests = nil
 
 				if notifications == nil {
+					a.surfaceReadErr()
+
 					return
 				}
 
@@ -1506,6 +1510,31 @@ func (a *AppServerAdapter) readLoop() {
 		case <-a.done:
 			return
 		}
+	}
+}
+
+// surfaceReadErr forwards a fatal transport read failure (e.g. a JSON-RPC
+// line overflowing the stdout scanner) to the errs channel so the query
+// loop reports it instead of ending silently without a result message.
+func (a *AppServerAdapter) surfaceReadErr() {
+	type readErrer interface{ ReadErr() error }
+
+	re, ok := a.inner.(readErrer)
+	if !ok {
+		return
+	}
+
+	err := re.ReadErr()
+	if err == nil {
+		return
+	}
+
+	select {
+	case a.errs <- fmt.Errorf("app-server transport read failed: %w", err):
+	default:
+		a.log.Warn("errs channel full, dropping transport read error",
+			slog.String("error", err.Error()),
+		)
 	}
 }
 

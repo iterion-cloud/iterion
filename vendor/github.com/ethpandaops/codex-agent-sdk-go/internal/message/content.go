@@ -126,7 +126,11 @@ func (b *InputLocalImageBlock) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON emits local_image, which matches the live app-server transport.
+// MarshalJSON emits the localImage discriminator required by the live
+// app-server turn/start schema. The snake_case local_image spelling is
+// rejected by current codex versions ("unknown variant `local_image`,
+// expected one of `text`, `image`, `localImage`, `skill`, `mention`");
+// it remains accepted on input for backward compatibility.
 func (b *InputLocalImageBlock) MarshalJSON() ([]byte, error) {
 	type wireInputLocalImageBlock struct {
 		Type string `json:"type"`
@@ -134,7 +138,7 @@ func (b *InputLocalImageBlock) MarshalJSON() ([]byte, error) {
 	}
 
 	return json.Marshal(wireInputLocalImageBlock{
-		Type: blockTypeLocalImageWire,
+		Type: BlockTypeLocalImage,
 		Path: b.Path,
 	})
 }

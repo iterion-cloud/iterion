@@ -17,7 +17,15 @@ import (
 	"github.com/ethpandaops/codex-agent-sdk-go/internal/config"
 )
 
-const appServerScannerBuffer = 1 << 20 // 1 MB
+// appServerScannerInitialBuffer is the scanner's starting allocation;
+// bufio grows it on demand up to appServerScannerBuffer.
+const appServerScannerInitialBuffer = 1 << 20 // 1 MB
+
+// appServerScannerBuffer caps a single JSON-RPC line read from the
+// app-server. Image-generation events inline the full image as base64
+// in one line (several MB for a single 1024px PNG), so this must be
+// far above the historical 1 MB or the scanner aborts mid-session.
+const appServerScannerBuffer = 64 << 20 // 64 MB
 
 // AppServerTransport manages a codex app-server subprocess communicating via
 // JSON-RPC 2.0 over stdin/stdout.
@@ -33,6 +41,7 @@ type AppServerTransport struct {
 	nextID    int64
 	ready     bool
 	closing   bool
+	readErr   error
 	pending   map[int64]chan *RPCResponse
 	notifyCh  chan *RPCNotification
 	requestCh chan *RPCIncomingRequest
@@ -95,7 +104,7 @@ func (t *AppServerTransport) Start(ctx context.Context) error {
 
 	t.stdout = bufio.NewScanner(stdoutPipe)
 	t.stdout.Buffer(
-		make([]byte, 0, appServerScannerBuffer),
+		make([]byte, 0, appServerScannerInitialBuffer),
 		appServerScannerBuffer,
 	)
 
@@ -333,11 +342,22 @@ func (t *AppServerTransport) writeMessage(msg any) error {
 	return nil
 }
 
+// ReadErr reports a fatal stdout read failure (e.g. a JSON-RPC line
+// exceeding the scanner buffer). It returns nil after a graceful Close,
+// where the aborted read is expected.
+func (t *AppServerTransport) ReadErr() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return t.readErr
+}
+
 // readLoop reads JSON-RPC messages from stdout and dispatches them.
 func (t *AppServerTransport) readLoop() {
 	defer close(t.readDone)
 	defer close(t.notifyCh)
 	defer close(t.requestCh)
+	defer t.recordReadErr()
 
 	for t.stdout.Scan() {
 		line := t.stdout.Bytes()
@@ -385,4 +405,31 @@ func (t *AppServerTransport) readLoop() {
 			}
 		}
 	}
+}
+
+// recordReadErr captures the scanner error that terminated readLoop.
+// Without this, a failure such as bufio.ErrTooLong silently ends the
+// session: the process looks like it exited cleanly and the query
+// returns no result at all. Errors during an intentional Close are
+// expected (the pipe is torn down) and are not recorded.
+func (t *AppServerTransport) recordReadErr() {
+	err := t.stdout.Err()
+	if err == nil {
+		return
+	}
+
+	t.mu.Lock()
+	closing := t.closing
+	if !closing {
+		t.readErr = err
+	}
+	t.mu.Unlock()
+
+	if closing {
+		return
+	}
+
+	t.log.Error("app-server stdout read failed, terminating session",
+		slog.String("error", err.Error()),
+	)
 }

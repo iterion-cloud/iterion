@@ -21,8 +21,13 @@ import (
 )
 
 const (
-	// maxScanTokenSize is the maximum buffer size for reading CLI output lines.
-	maxScanTokenSize = 1024 * 1024 // 1MB
+	// initialScanBufferSize is the scanner's starting allocation; bufio
+	// grows it on demand up to maxScanTokenSize.
+	initialScanBufferSize = 1024 * 1024 // 1MB
+	// maxScanTokenSize is the maximum buffer size for reading CLI output
+	// lines. Image-generation events inline the full image as base64 in a
+	// single line (several MB per image), so this must stay far above 1MB.
+	maxScanTokenSize = 64 * 1024 * 1024 // 64MB
 	// maxStderrBufferSize is the maximum size for the stderr buffer.
 	maxStderrBufferSize = 10 * 1024 * 1024 // 10MB
 )
@@ -239,8 +244,9 @@ func (t *CLITransport) ReadMessages(
 		defer t.log.Debug("ReadMessages goroutine stopped")
 
 		scanner := bufio.NewScanner(t.stdout)
-		// Set large buffer for big messages
-		buf := make([]byte, maxScanTokenSize)
+		// Set large buffer for big messages; start small and let bufio
+		// grow on demand rather than pre-allocating the full cap.
+		buf := make([]byte, 0, initialScanBufferSize)
 		scanner.Buffer(buf, maxScanTokenSize)
 
 		messageCount := 0
