@@ -268,6 +268,7 @@ dispatcher routes on it), never the persona.
 | Fini | `feature-gap-fill` |
 | Vigie | `feed-watch` |
 | Heartbeat (always-on demo) | `heartbeat` |
+| Triagy | `issue-triage` |
 | Nested Subbots Demo | `nested-subbots-demo` |
 | Pipeline Board Demo | `pipeline-board-demo` |
 | Revi (converse) | `revi-converse` |
@@ -653,6 +654,28 @@ long-lived bot running as a stream of fresh, individually-budgeted runs
 rather than one immortal run. No LLM, no API keys.
 
 - **Path**: `examples/keepalive/main.bot`
+
+### `issue-triage` — Triagy
+
+Lightweight single-shot card triage. ONE cheap read-classify-stamp
+agent: reads a fresh board card, classifies it against the generated
+bot catalog's decision tree, stamps the handler bot on the card
+(typed Bot field via set_bot) plus vocabulary-consistent labels, and
+leaves a one-paragraph routing comment. The card STAYS in inbox —
+launching is the operator's drag to Ready (the dispatcher claims the
+stamped bot). No confident fit → needs-manual-triage, Bot unset.
+Auto-fires via the trigger spine on cards carrying triage:auto
+(consumed one-shot); re-add the label to re-triage.
+
+- **Use when**:
+  Never dispatch work TO it — Triagy routes work to OTHER bots. It
+  fires automatically on trusted-author forge issues synced to the
+  board (triage:auto), on an operator's "Approve & triage" of an
+  external issue (needs:approval → triage:auto swap), or on any card
+  you hand-label triage:auto. Use when you want fresh issues to arrive
+  pre-routed so launching is a single drag to Ready.
+- **Vars**: `issue_id` (string, required)
+- **Path**: `bots/issue-triage/main.bot`
 
 ### `nested-subbots-demo` — Nested Subbots Demo
 
