@@ -396,5 +396,5 @@ workflow:
     - r1.weigh -> converge when ok
     - r1.weigh -> rejected else
     - converge -> approve as fix(3)
-    - approve -> run_tests when input.ok
+    - approve -> run_tests when "input.ok"
     - "run_tests -> done with { tag: \"v1\" }"
