@@ -1,0 +1,382 @@
+---
+name: plan-contract
+description: The .modernize/plan.yaml contract — its fields, why the programme is a committed file rather than something re-derived from git history, and why an agent-written status is never believed.
+---
+
+<!-- TODO(skill-duplication): iterion has no skill-sharing primitive; this file is
+shipped verbatim in two bundles — bots/modernize/skills/ (the bot that EXECUTES the
+contract) and bots/assessment/skills/ (the bot that WRITES it). A Go test pins the two
+copies byte for byte, so an edit to either reddens until both carry it. -->
+
+# The programme contract
+
+`.modernize/plan.yaml` lives in the **target** repository and is the single
+source of stack knowledge for this bot. The bot names no build tool and no
+runtime; it runs the commands this file declares. That is what lets one bot
+serve any repository, and what lets a human audit the programme without reading
+the bot.
+
+## Shape
+
+```yaml
+version: 1
+
+oracle:
+  dir: .golden-master            # the behavioural net
+  refs_dir: .golden-master/refs  # references — off-limits to this bot
+  verify: .golden-master/verify-oracle.sh
+
+gate_timeout_s: 3600             # wall per gate command (optional; a lot may carry its own)
+
+lots:
+  - id: L1
+    title: "one line, in the imperative"
+    status: todo                 # todo | blocked (worker) | done (the gate only)
+    rebaseline_allowed: false
+    crosses_major: false         # true -> the upgrade-archetypes sweep is due
+    depends_on: []
+    brief_targets: []            # the brief components this lot advances
+    intent: |
+      What may change, and what may not. Read by the agent working the lot.
+    exit_gate:
+      - "the command that decides this lot"
+```
+
+## Why a file, and not the git log
+
+Git history is an excellent record of what happened and a poor contract for
+what should. Three things this file holds cannot be re-derived from a tree:
+
+- **The lot DAG is a decision.** That the toolchain rises before the runtime is
+  a judgement about a compatibility matrix. Nothing in the repository states it,
+  and a bot that guesses will guess wrong in the direction that costs a day.
+- **Which references are authoritative is state.** "This is what the application
+  is supposed to do" is a claim someone made, not a fact recoverable from the
+  code.
+- **A programme has to be visible while it runs.** A stakeholder asking "where
+  are we" deserves an answer that is not an archaeology exercise.
+
+A trace is not a contract.
+
+## `status` is never believed
+
+The bot reads `status` to know which lots to skip, and **ignores it entirely
+when deciding whether a lot succeeded**. A lot is done if and only if its
+`exit_gate` exits 0 on HEAD, the oracle replays green, and the reference
+directory is untouched.
+
+This is not distrust of any particular agent. It is that a self-reported status
+and a verified one are different kinds of claim, and a programme that conflates
+them will, sooner or later, report a milestone that never happened. The field
+is a bookmark, not evidence.
+
+And the two words it can carry are not the worker's to write alike. `blocked`
+is yours: it had to be committed to be said, and a claim of failure cannot
+cheat its way to green. `done` is the gate's: the `mark_done` node writes it
+after the verdict went green, one line, in a commit of its own — so a landing
+has exactly one commit to check for "what did the programme accept", and a
+bank taken before the verdict can never carry a completion nobody proved. A
+`done` you wrote is refused by the verifier before it runs a single gate
+command; revert the line and let the gate decide.
+
+An explicit launch (`only_lot`) on a lot that cannot be carried out — already
+`done` or `blocked`, undeclared, waiting on a dependency, or declaring no
+`exit_gate` — is a typed verdict the graph reads (`lot_not_actionable`,
+`lot_status`: done / blocked / absent / waiting / no_gate) and the run fails on
+it, never a green no-op: a `finished` run that crossed no gate reads as
+convergence to whoever relaunched it.
+
+## `exit_gate`
+
+A list of shell commands, run in order, in the repository root. **Every one must
+exit 0.** Write the list form; a bare string (one command) is accepted on read,
+anything else is refused as unreadable. One command, one line — commands are
+stripped (a single-command `|` block is fine), and a command with an interior
+newline is refused; put multi-line logic in a script file and invoke it. They are the definition of the lot, so
+write them to be:
+
+- **Deterministic** — the same command on the same tree gives the same verdict.
+  A gate that depends on the network or on wall-clock time will eventually fail
+  for a reason unrelated to the lot, and teach everyone to re-run it until it
+  passes, which destroys its meaning.
+- **Fast enough to run every pass** — the repair loop replays it. A twenty-minute
+  gate makes a four-pass lot an eighty-minute wait before any feedback.
+- **Narrow** — a gate that runs the entire test suite for a build-tool upgrade
+  reports failures the lot did not cause, and the agent will try to fix them.
+
+A lot with no `exit_gate` is refused rather than assumed to pass. An
+unverifiable lot is indistinguishable from one that was never done.
+
+### A gate is proven by FAILING first
+
+A gate makes a claim about the tree the lot LEAVES. The one half of that claim
+checkable before the lot runs is that the gate does not ALREADY hold — and
+that half is the one that catches every vacuous gate at once. `true`, `:`,
+`exit 0`, `echo done`, a bare comment, a `test` over a path that is always
+there: each is green on the input tree, and each will be just as green on the
+output tree whatever the lot did.
+
+So the whole-contract lint that validates a drafted programme RUNS every gate
+on the tree the programme starts from and refuses a lot whose gate passes
+there. No list of forbidden spellings is maintained — the spellings are
+infinite and the execution is not. (The lint does keep a short list of the
+usual four, for the message it produces; it is a convenience, not the
+mechanism.)
+
+### Narrowing has a cost, and it is paid later
+
+The third bullet is the dangerous one, so it comes with an obligation. Every
+exclusion in a gate — a skipped task, a filtered subset, a disabled check —
+silences a verification lane for the whole run of the programme, not just for
+the lot that wrote it. And the exclusion propagates: lots are copied from one
+another, so the narrowing written for the first toolchain bump is still there
+four lots later, under changes it was never reasoned about.
+
+This is not hypothetical. A programme that excluded the test task from every
+gate — written down, never hidden — carried an upgrade that removed the old
+test API from the compile classpath. Three quarters of the test files stopped
+compiling. Four lots reported green, and the behavioural oracle could say
+nothing either: it watches served responses, not build tasks. The suite was
+found dark only when someone asked what a CI job would actually run.
+
+So, whenever a gate excludes something:
+
+1. **Say why in the lot's comment**, next to the command. An exclusion whose
+   reason is not written is indistinguishable from an oversight the moment its
+   author stops reading the file.
+2. **Name what still watches the excluded thing.** If the answer is nothing,
+   the exclusion is a blind spot with a schedule, and it needs a lot of its
+   own to close.
+3. **Re-widen at the end of the programme, not never.** The last lot's gate
+   should be the unexcluded one. If it cannot be, that is a finding.
+
+The general shape, and it is the same defect the oracle exists to catch one
+level down: *a check that establishes something NEAR what it claims and
+reports success on the resemblance.* `build -x test` really does establish
+"the build is green" — on what it was told to look at. The line in the report
+says "build green" without the qualifier, and everyone downstream reads the
+line.
+
+## `rebaseline_allowed`
+
+Set `false` for any lot that must not change observable behaviour — a toolchain
+upgrade, a build reorganisation, a dependency bump with no API change. It is not
+a precaution, it is **the assertion being tested**: if the oracle moves during
+such a lot, the lot overflowed, and finding that out is the point.
+
+This bot never re-baselines regardless. The flag documents intent for the
+humans and for the process that owns re-recording.
+
+## `crosses_major`
+
+Set `true` on any lot that crosses a MAJOR of anything with semantics — web
+framework, ORM, template engine, database engine, language runtime. It puts the
+[[upgrade-archetypes]] sweep in scope: derive the drift probes from that
+major's own migration notes, run them, and leave the record in the tree at
+`.modernize/sweeps/<lot-id>.md`.
+
+The contract makes the record inspectable rather than optional — such a lot's
+`exit_gate` includes:
+
+```yaml
+    exit_gate:
+      - "test -s .modernize/sweeps/L22.md"
+      - "…the commands that decide the lot itself"
+```
+
+One command of the gate IS the predicate over this lot's own record, alone on
+its line: `test -s .modernize/sweeps/<lot-id>.md`, or
+`[ -s .modernize/sweeps/<lot-id>.md ]` (the path may be quoted). A command that
+carries it among other words — an `|| true`, a trailing comment, an `echo` —
+or that tests another condition proves nothing about the file, so the whole
+command is what is compared.
+
+The record is written BY THE LOT. The lint runs the predicate on the tree the
+programme starts from and refuses a record that is already there. And the rest
+of the gate must decide the lot's own work: the gate is judged with the
+predicate set aside, because a gate red only for want of the record turns
+green the moment one is written, whatever the lot did to the code.
+
+The gate checks the record EXISTS; it does not read its content. That is
+deliberate and it is the same division as everywhere else in this file: the
+mechanical layer proves an artefact was produced and committed, the reviewer
+judges what it says, and the behavioural net remains the only party that can
+prove the sweep missed nothing it watches. A sweep record that says "class not
+instantiated in this stack, because X" is a legitimate record; an absent one is
+a lot that skipped a due diligence its own contract named.
+
+## `brief_targets`
+
+The components of the declared brief a lot advances, spelled exactly as the
+brief spells them. It exists because the alternative is a reader matching words
+in prose: the fact travels WITH the lot, written by the drafter who knows it.
+
+The assessment's whole-contract lint reads the brief beside the contract and
+requires three things of it — every decided target is carried by at least one
+lot, a target the brief takes across a major is carried by a lot with
+`crosses_major: true`, and a `brief_targets` entry names a component the brief
+declares. The execution bot ignores the field: it never sees a brief.
+
+## The shape of a lot block is part of the contract
+
+A lot is a list item whose FIRST line is `- id: <id>` and whose `status:` key
+sits at the item's key column (the column right after `- `). The gate edits
+exactly one line when a lot converges — the status — by anchoring on that
+shape; a lot written as a flow mapping (`- {id: L1, …}`), or with `id:` below
+another key, cannot be edited by it. `plan_read` refuses such a lot as
+`LOT_UNEDITABLE` before any token is spent, never after the gate.
+
+## `gate_timeout_s`
+
+The wall each gate command gets — every `exit_gate` entry and the oracle
+replay, one command at a time. Read from the contract **at the run's base**
+(a lot cannot move its own wall): on the lot first, else at the top level,
+else 3600 s. An integer number of seconds between 1 and 86400; anything else
+is a `CONTRACT_UNREADABLE` refusal before any command runs. It is normative
+wherever it sits — on a lot or at the top level, like `oracle`: a worker who
+adds or changes it has rewritten the contract (the next run reads its wall from
+its base, which is this tree once landed).
+
+An expiry is a **verdict**, not a tool error: the report carries
+`gate_timed_out: true` and a `block_reason` beginning `GATE_TIMEOUT:` naming
+the command, the wall and the time spent, and the run ends at `fail` on the
+first occurrence, its work banked — no repair pass replays an hour against the
+same wall, and no `finished` invites a relaunch into it. A wall the next pass
+would hit again is a finding about the wall: raise it here when the gate
+legitimately needs the time (a full oracle replay over ~150 mutants can take an
+hour), or shorten the gate, then relaunch.
+
+```yaml
+gate_timeout_s: 7200        # top level: every lot of the programme
+lots:
+  - id: L21
+    gate_timeout_s: 10800   # this lot's own wall
+```
+
+## Re-anchoring a mutant is the NET's act, and this bot delegates it
+
+A lot may legitimately remove the thing a mutant hooks into. A security major
+withdraws the matcher idiom a mutant named; a front-end major replaces the
+configuration block a mutant edited. The patch stops applying, the harness marks
+the mutant **INVALID**, and an invalid mutant neither scores nor dilutes — it
+simply stops proving anything, quietly, on whichever lane it covered.
+
+That is a real cost and it is easy to miss: the gate can stay green while the
+counter-test that made one lane worth trusting has silently gone dark.
+
+`lot_verify` therefore surfaces `oracle_invalid` — the ids and reasons, read from
+the oracle's own report rather than matched out of a log. Two very different
+things wear that label:
+
+- **the mutant never mutated anything** — it proved nothing to begin with;
+- **its anchor vanished under a change the lot was entitled to make** — it DID
+  prove something and has stopped.
+
+Only the second is mechanically repairable, and repairing it is **not this bot's
+to do**: a mutant belongs to the net, and the party that changes the code does
+not rewrite what judges it. So the repair is DELEGATED — `reanchor` runs the
+net's own bot as a subbot, on this lot's checkout, and the verdict is then
+re-taken on the repaired net rather than patched.
+
+Where the line actually sits is worth stating, because it is not where one first
+looks for it. It is not between this bot and a human: the child runs inside this
+lot's workspace, so anything the child may write, this lot may write through it.
+The line is inside the net:
+
+- **re-anchor** a mutant → mechanical, and its result is verifiable. The repaired
+  mutant must mutate something again, judged by the harness's own code
+  (`GM_MODE=validate`), and it must still prove what it proved: same class, same
+  archetype, same surface, and no target dropped that the corpus still carries.
+- **re-record** a reference → never. The child's own deterministic check reads
+  the diff in git and refuses any path outside the mutants directory, naming it.
+
+The routing has one non-obvious property: the repair is attempted on EVERY
+outcome, including a converged lot. That is deliberate — an invalidated mutant
+does not fail the gate, its verdict is excluded from the score, so the figure
+looks no worse. A lot can go green while the net gets narrower, which is the one
+failure a green cannot report.
+
+The signal itself was written before it was readable: `lot_verify` printed
+`oracle_invalid` into its report while the `lot_report` schema did not declare
+the field, so no expression could reach it — and the validator refuses the
+reference outright (C031) rather than reading an empty default. A signal that
+exists in a log and not in the contract is not a signal.
+
+## `depends_on`
+
+Lot ids that must be `done` first. A lot whose dependencies are unmet is
+skipped with a reason rather than attempted — the compatibility matrix is a hard
+edge in the graph, and running a lot out of order produces failures that look
+like defects in code that is perfectly fine.
+
+## Outcomes — what the programme OWES, mechanically
+
+A programme can process every lot and still miss what it was for. Measured on
+a real campaign: the contract chained an engine migration behind framework
+majors, the majors blocked on measured bounds (correctly — their lots forbade
+behaviour drift), the chain starved, every remaining lot landed as a proof
+lot, and the campaign concluded GREEN with its headline expectation unmet.
+Nothing was wrong at any single gate; the miss lived one level above them all.
+
+The fix is the same one the re-baseline ledger got: expectations become a
+CONJUNCTION TERM of programme convergence. They live in
+`.modernize/outcomes.json` — machine-readable, committed, next to the plan:
+
+```json
+{"outcomes": [
+  {"id": "engine-target",
+   "goal_id": "supported-engine",
+   "states": "the served stack runs on the second engine, oracle green there",
+   "check": "GM_ENGINE=pg GM_CONFIG=config-pg.json bash ci/oracle-gate.sh",
+   "arbitration": ""}
+]}
+```
+
+- `goal_id` names the goal of the declared brief this outcome answers. An
+  outcome answering no declared goal is an objective the drafter gave itself,
+  and a programme converges on one exactly as convincingly as on an agreed
+  one. Required by the assessment's whole-contract lint, which has the brief
+  in hand; the execution bot never sees a brief and cannot check it.
+- `check` runs on HEAD and exits 0 iff the outcome is MET. Like every gate,
+  it is a command, never a claim.
+- `arbitration` is the ONLY other way an outcome closes: a written, dated
+  decision by the programme's owner ("deferred to the cloud contract,
+  2026-08-19, <who>") — never by the worker, never by silence.
+- **A programme is converged iff every outcome is met or arbitrated.** A
+  campaign whose lots are exhausted while an outcome is neither ends RED,
+  naming it — the exact analogue of `pending_rebaselines` at the net level.
+- **Where the gate lives today — read this honestly.** This bot's graph does
+  NOT yet execute the conjunction: enforcement is the CAMPAIGN RUNNER's duty
+  (the loop that chains runs evaluates the outcomes after the last lot; the
+  reference implementation was falsified red-then-green before being
+  believed). A campaign driven without such a runner does not enforce
+  outcomes — declaring them still documents, but nothing refuses. A
+  graph-native gate in this bot is the roadmap, not the present.
+
+And the escalation duty that prevents the silent starvation in the first
+place: when a lot blocks and that block starves the dependency chain of any
+outcome, the worker's report must SAY SO by outcome id ("engine-target is now
+unreachable through this contract"), so the operator re-plans (a new lot
+through another path) or arbitrates — while the campaign is still running,
+not at the post-mortem.
+
+## Defect disposition — fixed and RECORDED, never merely reproduced
+
+The net's fidelity doctrine and this clause compose; they do not conflict.
+The net records the status quo, bugs included — that is precisely what makes
+a fix a MEASURABLE, declared delta instead of an ambient drift. What this
+clause sets is the PROGRAMME's default for an identified defect (from an
+audit pass, a sweep, a lot report):
+
+- **Default: remediate.** The defect becomes a remediation lot — the fix,
+  its behaviour change through the re-baseline ledger (cause, act, verdict),
+  and one entry in the programme's defects register: found where, fixed by
+  which commit, judged by which rite ids.
+- **Exception: preserve, in writing.** Keeping a defect is a BUSINESS
+  decision — recorded with its reason and its owner, never a silence and
+  never the worker's call. "Faithful to baseline" alone is not a reason.
+- The defects register is a committed artefact, and "no defect unfixed and
+  unarbitrated" belongs in the programme's outcomes — same conjunction, same
+  refusal to converge around a named debt (and the same honesty clause as
+  above: the conjunction is executed by the campaign runner, not yet by this
+  bot's graph).

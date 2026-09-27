@@ -3,6 +3,11 @@ name: upgrade-archetypes
 description: The behaviour-drift classes every MAJOR crossing ships — a stack-agnostic sweep grammar. Instantiate each class from the migration notes of the exact major being crossed, run the derived probes mechanically, and leave the record in the tree.
 ---
 
+<!-- TODO(skill-duplication): iterion has no skill-sharing primitive; this file is
+shipped verbatim in two bundles — bots/modernize/skills/ (the bot that EXECUTES the
+contract) and bots/assessment/skills/ (the bot that WRITES it). A Go test pins the two
+copies byte for byte, so an edit to either reddens until both carry it. -->
+
 # What a major breaks while everything stays green
 
 A major version is a list of behaviour changes someone else already wrote down.
