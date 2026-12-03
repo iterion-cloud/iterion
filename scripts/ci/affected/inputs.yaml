@@ -365,6 +365,9 @@ packages:
   pkg/store:
     reads: ["**/*.go", ".gitignore", "README.md", "docs/**", "docs/quotas-and-limits.md", "docs/scheduling.md", "docs/usage-caps.md", "pkg/cli/**", "pkg/runner/**", "pkg/runtime/**", "pkg/server/cloudpublisher/**"]
     why: "TestNoHandRolledTerminalSets and TestListRunsCallersAreOnTheLedger walk non-test .go files of the repo; plus paths named literally in lifecycle_negative_space_test.go, rename_noreplace_test.go, run_probe_marker_chokepoint_test.go, store_test.go"
+  pkg/store/blob:
+    reads: ["pkg/store/testdata/exact-layout-d7.tsv"]
+    why: "TestExactLayoutAppendixS3 holds the S3 cells of ADR-181 D7's layout appendix, which lives in pkg/store/testdata"
   pkg/store/mongo:
     reads: ["pkg/**/*_test.go", ".github/workflows/tests.yml", "pkg/**"]
     why: "TestMongoGatedPackagesAreInTheCIJob walks every pkg/ _test.go and checks it against tests.yml; plus paths named literally in ci_mongo_gate_test.go"
