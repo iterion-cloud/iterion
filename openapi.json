@@ -73,6 +73,30 @@
         ],
         "type": "object"
       },
+      "AttemptCause": {
+        "properties": {
+          "interaction_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "paused_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "warm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "Audience": {
         "properties": {
           "all_teams": {
@@ -978,6 +1002,10 @@
           },
           "parallel": {
             "$ref": "#/components/schemas/ParallelCheckpoint"
+          },
+          "paused_at": {
+            "format": "date-time",
+            "type": "string"
           },
           "recovery_code": {
             "type": "string"
@@ -3985,6 +4013,9 @@
           "budget": {
             "$ref": "#/components/schemas/RunBudget"
           },
+          "cause": {
+            "$ref": "#/components/schemas/AttemptCause"
+          },
           "id": {
             "type": "string"
           },
@@ -4252,6 +4283,9 @@
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "warm_hold": {
+            "$ref": "#/components/schemas/WarmHold"
           },
           "watched_issue_ids": {
             "items": {
@@ -5848,6 +5882,40 @@
           "email",
           "status",
           "is_super_admin"
+        ],
+        "type": "object"
+      },
+      "WarmHold": {
+        "properties": {
+          "interaction_id": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "pause_seq": {
+            "type": "integer"
+          },
+          "pool": {
+            "type": "string"
+          },
+          "runner_id": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "until",
+          "node_id",
+          "pause_seq"
         ],
         "type": "object"
       },
