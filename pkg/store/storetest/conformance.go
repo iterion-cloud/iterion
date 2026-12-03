@@ -3333,9 +3333,10 @@ func testUserMessagesInbox(t *testing.T, s store.RunStore) {
 // human gate with an empty answer.
 func testPausePointerLifecycle(t *testing.T, s store.RunStore) {
 	ctx := testCtx()
+	pausedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	cp := func() *store.Checkpoint {
 		return &store.Checkpoint{NodeID: "gate", InteractionID: "I1",
-			InteractionQuestions: map[string]any{"approve": "yes?"}}
+			InteractionQuestions: map[string]any{"approve": "yes?"}, PausedAt: &pausedAt}
 	}
 
 	// Cancel consumes: pause → cancelled clears the pointer, keeps the node.
@@ -3344,6 +3345,10 @@ func testPausePointerLifecycle(t *testing.T, s store.RunStore) {
 	}
 	if err := s.PauseRun(ctx, "pp-cancel", cp()); err != nil {
 		t.Fatal(err)
+	}
+	// The pause's time (ADR-184) reads back as the pause wrote it.
+	if r, err := s.LoadRun(ctx, "pp-cancel"); err != nil || r.Checkpoint == nil || r.Checkpoint.PausedAt == nil || !r.Checkpoint.PausedAt.Equal(pausedAt) {
+		t.Fatalf("checkpoint paused_at did not round-trip: %v, %+v", err, r)
 	}
 	if err := s.UpdateRunStatus(ctx, "pp-cancel", store.RunStatusCancelled, "operator cancel"); err != nil {
 		t.Fatal(err)
