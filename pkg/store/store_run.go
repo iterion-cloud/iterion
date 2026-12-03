@@ -1596,36 +1596,31 @@ func (s *FilesystemRunStore) filterRunsSortedChecked(ctx context.Context, pred f
 	return out, nil
 }
 
-func (s *FilesystemRunStore) writeRunNewContext(ctx context.Context, r *Run) error {
+// writeRunNewContext is the exclusive create of a sealed birth: data, the
+// one encoding of run id's document in format, published under the run's
+// write lock unless a run, a tombstone or, for an exact birth, a legacy
+// payload already holds the namespace. The caller holds the store lock.
+func (s *FilesystemRunStore) writeRunNewContext(ctx context.Context, id string, format ValueFormat, data []byte) error {
 	// Defence in depth for CreateRun's exclusive create path: sanitise here as
 	// well as at the public entry point so future internal callers cannot path
-	// join a tampered Run.ID outside the store root.
-	if err := sanitizePathComponent("run ID", r.ID); err != nil {
+	// join a tampered run ID outside the store root.
+	if err := sanitizePathComponent("run ID", id); err != nil {
 		return err
 	}
-	writeLock, err := s.acquireRunWriteLock(r.ID)
+	writeLock, err := s.acquireRunWriteLock(id)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = writeLock.Unlock() }()
-	if err := s.guardNotDeleted(r.ID); err != nil {
+	if err := s.guardNotDeleted(id); err != nil {
 		return err
 	}
-	next := *r
-	next.BirthID = NewRunBirthID()
-	next.ExecutionEpoch = NewExecutionEpoch()
-	next.CASVersion = 1
-
-	data, err := marshalRunValueJSON(ctx, &next)
-	if err != nil {
-		return fmt.Errorf("store: marshal run: %w", err)
-	}
-	if ValueFormat(r.FormatVersion) == ExactValueFormat {
-		if err := s.checkExactBirthNamespace(r.ID); err != nil {
+	if format == ExactValueFormat {
+		if err := s.checkExactBirthNamespace(id); err != nil {
 			return err
 		}
 	}
-	dir := s.runDir(r.ID)
+	dir := s.runDir(id)
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return fmt.Errorf("store: mkdir run: %w", err)
 	}
@@ -1637,15 +1632,12 @@ func (s *FilesystemRunStore) writeRunNewContext(ctx context.Context, r *Run) err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := WriteFileAtomicNew(s.runJSONPath(r.ID), data, filePerm); err != nil {
+	if err := WriteFileAtomicNew(s.runJSONPath(id), data, filePerm); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("store: run %s already exists: %w", r.ID, fs.ErrExist)
+			return fmt.Errorf("store: run %s already exists: %w", id, fs.ErrExist)
 		}
 		return err
 	}
-	r.CASVersion = next.CASVersion
-	r.BirthID = next.BirthID
-	r.ExecutionEpoch = next.ExecutionEpoch
 	return nil
 }
 

@@ -1,0 +1,435 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
+)
+
+// ErrRunLaunchPreimage refuses a preimage a phase cannot take: a field the
+// store mints set by the caller, an admission output given twice, a phase
+// out of order. Nothing was written.
+var ErrRunLaunchPreimage = errors.New("store: invalid run launch preimage")
+
+// RunLaunchPreimage is one launch's birth, frozen (ADR-181 D3). A birth runs
+// in four phases:
+//
+//   - phase 0, FreezeRunLaunch: the caller's launch values are copied and
+//     validated with the exact codec. It is the only refusal that may claim
+//     "before any effect";
+//   - phase 1, Admit: the admission outputs join the preimage: the stamps
+//     the credentials derive, the pinned providers, the injected inputs, the
+//     resolved execution context and, for a parked launch, the park. Each
+//     admission effect keeps the compensation it already has;
+//   - phase 2, a RunLaunchCreator's SealRunLaunch: the store reads its birth
+//     policy and the parent, mints the birth identity, the execution epoch,
+//     the timestamps and the binding (format and data protocol), and encodes
+//     the document once. The sealed birth's Insert writes those bytes in one
+//     insert, the park's retry armed by the same write;
+//   - phase 3: the post-birth fields (attachment promotion, retry arming, the
+//     pickup claim, the effective budget, the workspace reconciliation) go
+//     through their granular writers, never through a second save of this
+//     preimage or of the birth's receipt.
+//
+// A preimage belongs to one caller and is not safe for concurrent use.
+type RunLaunchPreimage struct {
+	spec   RunCreateSpec
+	launch Run
+	park   *CapacityPark
+	// exact says phase 0 copied the launch through the exact codec, so the
+	// preimage owns every value it holds.
+	exact      bool
+	submission bool
+	sealed     bool
+}
+
+// FreezeRunLaunch is phase 0: it copies launch, validated by the exact
+// record codec, into a new preimage. The store mints the binding (ADR-181
+// D2, D4): a child shares its parent's, which ctx carries as it carries a
+// NewRunInvocation child's; a root's ctx carries none. launch must leave
+// every field the store mints at its zero value (runFieldPhases), carry no
+// checkpoint, pause handoff or frozen program (a resume is not a birth), and
+// not be a listing projection.
+func FreezeRunLaunch(ctx context.Context, launch *Run) (*RunLaunchPreimage, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if launch == nil {
+		return nil, fmt.Errorf("%w: no launch", ErrRunLaunchPreimage)
+	}
+	if err := checkLaunchValues(launch); err != nil {
+		return nil, err
+	}
+	spec, err := storeBindingSpec(ctx, RunCreateSpec{ID: launch.ID, WorkflowName: launch.WorkflowName, ParentRunID: launch.ParentRunID, FilePath: launch.FilePath, BotID: launch.BotID, Status: launch.Status})
+	if err != nil {
+		return nil, err
+	}
+	if spec, err = spec.Normalize(WithoutRunDataBinding(ctx)); err != nil {
+		return nil, err
+	}
+	frozen, err := copyLaunchExact(ctx, launch)
+	if err != nil {
+		return nil, err
+	}
+	return &RunLaunchPreimage{spec: spec, launch: frozen, exact: true}, nil
+}
+
+// FreezeRunCreateSpec is phase 0 of a RunCreateSpec birth, the creators'
+// (RunValueFormatCreator): the spec names the launch, its binding explicit or
+// the store's (a NewRunInvocation spec), and launch is the run it names, which
+// each creator builds from the spec, its launch map carried unchanged. The
+// inputs are not copied: the seal encodes them before the creator returns, and
+// the receipt shares them with the caller, as the creators always have. The
+// run records this process's version and launch environment.
+func FreezeRunCreateSpec(ctx context.Context, spec RunCreateSpec, launch Run) (*RunLaunchPreimage, error) {
+	spec, err := spec.Normalize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if launch.ID != spec.ID || launch.WorkflowName != spec.WorkflowName || launch.ParentRunID != spec.ParentRunID || launch.FilePath != spec.FilePath || launch.BotID != spec.BotID {
+		return nil, fmt.Errorf("%w: run %s: the launch is not the run its creation spec names", ErrRunLaunchPreimage, spec.ID)
+	}
+	launch.LaunchEnv, launch.IterionVersion = CaptureLaunchEnv(), appinfo.FullVersion()
+	return &RunLaunchPreimage{spec: spec, launch: launch}, nil
+}
+
+// storeBindingSpec makes spec a birth whose binding the store mints. A child
+// shares its parent's binding, which ctx carries: its format, and its data
+// binding when it holds one; a root's ctx carries no binding (ADR-181 D4).
+func storeBindingSpec(ctx context.Context, spec RunCreateSpec) (RunCreateSpec, error) {
+	spec.storeBinding = true
+	format, formatBound := ctx.Value(runValueFormatKey{}).(RunValueFormat)
+	data, dataBound := RunDataBindingFrom(ctx)
+	if spec.ParentRunID == "" {
+		if formatBound || dataBound {
+			boundTo := format.RunID
+			if !formatBound {
+				boundTo = data.header.RunID
+			}
+			return spec, fmt.Errorf("%w: root run %s has its binding minted by the store, and its context is already bound to run %q", ErrValueFormatChanged, spec.ID, boundTo)
+		}
+		return spec, nil
+	}
+	if err := RequireRunValueFormat(ctx, spec.ParentRunID); err != nil {
+		return spec, fmt.Errorf("child run %s inherits the binding of parent %s from its context: %w", spec.ID, spec.ParentRunID, err)
+	}
+	spec.parentFormat = format
+	if dataBound {
+		if data.header.RunID != spec.ParentRunID {
+			return spec, fmt.Errorf("%w: child run %s carries the data binding of run %s, not of its parent %s", ErrRunDataIdentityChanged, spec.ID, data.header.RunID, spec.ParentRunID)
+		}
+		spec.parentData = data
+	}
+	return spec, nil
+}
+
+// checkLaunchValues refuses a launch phase 0 cannot freeze: a field the
+// store mints already set, a resume's state, a listing projection.
+func checkLaunchValues(launch *Run) error {
+	if minted := setMintedFields(launch); len(minted) > 0 {
+		return fmt.Errorf("%w: run %s sets %s, which the store mints at the birth", ErrRunLaunchPreimage, launch.ID, strings.Join(minted, ", "))
+	}
+	if launch.Checkpoint != nil || launch.ResumePauseHandoff != nil || launch.FrozenProgram != nil {
+		return fmt.Errorf("%w: run %s carries a checkpoint, a pause handoff or a frozen program: a resume is not a birth", ErrRunLaunchPreimage, launch.ID)
+	}
+	if launch.SourceOmitted {
+		return fmt.Errorf("%w: run %s is a listing projection, not a launch", ErrRunLaunchPreimage, launch.ID)
+	}
+	return nil
+}
+
+// setMintedFields names the fields the store mints (runFieldPhases) that
+// launch sets.
+func setMintedFields(launch *Run) []string {
+	v := reflect.ValueOf(launch).Elem()
+	var set []string
+	for name, phase := range runFieldPhases {
+		if phase != mintedField || strings.Contains(name, ".") {
+			continue
+		}
+		if !v.FieldByName(name).IsZero() {
+			set = append(set, name)
+		}
+	}
+	slices.Sort(set)
+	return set
+}
+
+// copyLaunchExact copies launch through the exact run codec: the round trip
+// validates every value the codec owns (Inputs) and detaches every value the
+// caller still holds. The fields JSON omits (SchemaVersion, FrozenProgram,
+// SourceOmitted) are zero in a launch (checkLaunchValues).
+func copyLaunchExact(ctx context.Context, launch *Run) (Run, error) {
+	codec, err := ExactRecordCodec(ExactRun)
+	if err != nil {
+		return Run{}, err
+	}
+	raw, err := codec.EncodeJSON(ctx, launch)
+	if err != nil {
+		return Run{}, fmt.Errorf("%w: run %s: the exact codec refuses its launch values: %w", ErrRunLaunchPreimage, launch.ID, err)
+	}
+	var out Run
+	if err := codec.DecodeJSON(ctx, raw, &out); err != nil {
+		return Run{}, fmt.Errorf("%w: run %s: copy its launch values: %w", ErrRunLaunchPreimage, launch.ID, err)
+	}
+	return out, nil
+}
+
+// RunLaunchAdmission is what a launch's admission (phase 1) joins to its
+// preimage. A nil or empty field joins nothing.
+type RunLaunchAdmission struct {
+	// Inputs are the inputs the admission injects (a review mode, the derived
+	// plan_review and llm_families): each replaces the launch's value of its
+	// name.
+	Inputs map[string]any
+	// PinnedProviders are the providers the launch's routes pin.
+	PinnedProviders []string
+	// CredStamp is the stamp the sealed credentials derive (RunCredStamp.Apply).
+	CredStamp *RunCredStamp
+	// ContentBoundary is the content boundary the credentials resolve.
+	ContentBoundary *RunContentBoundary
+	// ExecutionContext is the resolved execution context, normalized here.
+	ExecutionContext *ExecutionContext
+	// Park parks the launch: the run is born failed_resumable on the park's
+	// code and error, its retry armed by the birth's own insert. Only a store
+	// that hosts the capacity park (CapacityParker) seals a parked preimage.
+	Park *CapacityPark
+}
+
+// Admit is phase 1: it joins a's outputs to the preimage, each copied and
+// validated by the exact codec. An output the launch or an earlier
+// admission already set is refused, never overwritten; injected inputs
+// replace the launch's value of their name. A sealed preimage admits
+// nothing: its birth is already encoded.
+func (p *RunLaunchPreimage) Admit(ctx context.Context, a RunLaunchAdmission) error {
+	if p == nil {
+		return fmt.Errorf("%w: no preimage", ErrRunLaunchPreimage)
+	}
+	if ctx == nil {
+		return fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if p.sealed {
+		return fmt.Errorf("%w: run %s is sealed: admission outputs join the preimage before its birth is encoded", ErrRunLaunchPreimage, p.spec.ID)
+	}
+	if !p.exact {
+		return fmt.Errorf("%w: run %s was frozen from a creation spec, which admits no output", ErrRunLaunchPreimage, p.spec.ID)
+	}
+	next := p.launch
+	twice := func(what string) error {
+		return fmt.Errorf("%w: run %s already holds %s: an admission output has one source", ErrRunLaunchPreimage, p.spec.ID, what)
+	}
+	if len(a.Inputs) > 0 {
+		inputs := make(map[string]any, len(next.Inputs)+len(a.Inputs))
+		maps.Copy(inputs, next.Inputs)
+		maps.Copy(inputs, a.Inputs)
+		next.Inputs = inputs
+	}
+	if a.PinnedProviders != nil {
+		if len(next.PinnedProviders) > 0 {
+			return twice("pinned providers")
+		}
+		next.PinnedProviders = a.PinnedProviders
+	}
+	if a.CredStamp != nil {
+		if len(next.CredFingerprints) > 0 || len(next.CapacitySubjects) > 0 || next.CapacityStampedFor != "" || len(next.CredentialTiers) > 0 || next.SkippedCredReopensAt != nil {
+			return twice("a credential stamp")
+		}
+		a.CredStamp.Apply(&next)
+	}
+	if a.ContentBoundary != nil {
+		if next.ContentBoundary != nil {
+			return twice("a content boundary")
+		}
+		next.ContentBoundary = a.ContentBoundary
+	}
+	if a.ExecutionContext != nil {
+		if next.ExecutionContext != nil {
+			return twice("an execution context")
+		}
+		ec := a.ExecutionContext.Clone()
+		if err := ec.Normalize(); err != nil {
+			return err
+		}
+		next.ExecutionContext = ec
+	}
+	var park *CapacityPark
+	if a.Park != nil {
+		if p.park != nil {
+			return twice("a park")
+		}
+		if err := a.Park.ValidateRetry(); err != nil {
+			return err
+		}
+		if a.Park.Frozen != nil {
+			return fmt.Errorf("%w: run %s: a launch's park freezes no program, the launch never started", ErrRunLaunchPreimage, p.spec.ID)
+		}
+		if p.spec.Status != "" && p.spec.Status != RunStatusQueued {
+			return fmt.Errorf("%w: run %s: a park parks a queued launch, and this one is born %s", ErrRunLaunchPreimage, p.spec.ID, p.spec.Status)
+		}
+		next.Status, next.FailureCode = RunStatusFailedResumable, a.Park.Code
+		if a.Park.Error != "" {
+			next.Error = a.Park.Error
+		}
+		copy := *a.Park
+		park = &copy
+	}
+	frozen, err := copyLaunchExact(ctx, &next)
+	if err != nil {
+		return err
+	}
+	p.launch = frozen
+	if park != nil {
+		p.park = park
+		p.spec.Status = RunStatusQueued
+	}
+	return nil
+}
+
+// RecordSubmissionAttempt makes the birth record its queued attempt as the
+// launch's submission attempt: the store mints Run.SubmissionAttemptAt equal
+// to the QueuedAt it mints, which a keyed submission reads
+// (runview.QueuedBySubmission). The birth must be queued.
+func (p *RunLaunchPreimage) RecordSubmissionAttempt() error {
+	if p == nil {
+		return fmt.Errorf("%w: no preimage", ErrRunLaunchPreimage)
+	}
+	if p.sealed {
+		return fmt.Errorf("%w: run %s is sealed", ErrRunLaunchPreimage, p.spec.ID)
+	}
+	p.submission = true
+	return nil
+}
+
+// Format is the value format the resolution births.
+func (r *LaunchResolution) Format() ValueFormat { return ValueFormat(r.run.FormatVersion) }
+
+// Park is the park the launch is born on, nil when it is not parked.
+func (r *LaunchResolution) Park() *CapacityPark {
+	if r.park == nil {
+		return nil
+	}
+	park := *r.park
+	return &park
+}
+
+// Mint returns the run the resolution births, with what the store mints:
+// the birth identity, the execution epoch, version 1, and now as its
+// creation, update and, for a queued launch, its queued attempt (and its
+// submission attempt when the preimage records one). Call it once per seal.
+func (r *LaunchResolution) Mint(now time.Time) *Run {
+	born := r.run
+	born.BirthID = NewRunBirthID()
+	born.ExecutionEpoch = NewExecutionEpoch()
+	born.CASVersion = 1
+	born.CreatedAt, born.UpdatedAt = now, now
+	if r.spec.Status == RunStatusQueued {
+		at := now
+		born.QueuedAt = &at
+		if r.submission {
+			submitted := now
+			born.SubmissionAttemptAt = &submitted
+		}
+	}
+	return &born
+}
+
+// birthContext is the context a preimage is born under: a store-bound
+// birth reads its parent under the binding phase 0 captured, never under the
+// caller's; an explicit binding keeps the caller's context, as the creators
+// always have.
+func (p *RunLaunchPreimage) birthContext(ctx context.Context) context.Context {
+	if p.spec.storeBinding {
+		return WithoutRunDataBinding(ctx)
+	}
+	return ctx
+}
+
+// RunLaunchCreator is a store that births a preimage in one insert
+// (ADR-181 D3, phase 2). SealRunLaunch reads the birth policy and the parent
+// (ResolveLaunchBirth), mints once and encodes once; it writes nothing. The
+// returned birth's Insert performs only database operations on those bytes,
+// so a guard may replay it (PersistLaunchBirth).
+type RunLaunchCreator interface {
+	SealRunLaunch(context.Context, *RunLaunchPreimage) (RunLaunchBirth, error)
+}
+
+// AsRunLaunchCreator returns s as RunLaunchCreator, or nil.
+func AsRunLaunchCreator(s RunStore) RunLaunchCreator { return capability[RunLaunchCreator](s) }
+
+// RunLaunchBirth is a sealed preimage: the run its store minted and the one
+// encoding of its document.
+type RunLaunchBirth interface {
+	// Insert performs the birth's database operations on its encoding: each
+	// call writes the same bytes, so a guard's replay inserts the same birth.
+	Insert(context.Context) error
+	// Receipt is the born run, once an Insert returned nil; a caller adopts
+	// it only once its guard committed (PersistLaunchBirth). Write a
+	// post-birth field through its granular writer, never by saving this run.
+	Receipt() (*Run, error)
+	// Encoding is a copy of the bytes every Insert writes.
+	Encoding() []byte
+	// BirthID is the birth identity the store minted at the seal.
+	BirthID() string
+}
+
+// sealedLaunchBirth is the RunLaunchBirth SealLaunchBirth returns.
+type sealedLaunchBirth struct {
+	mu       sync.Mutex
+	run      Run
+	encoding []byte
+	insert   func(context.Context, []byte) error
+	inserted bool
+}
+
+// SealLaunchBirth is how a RunLaunchCreator returns its phase 2: born is the
+// run res minted, encoding its document's one encoding, and insert the
+// store's database operations, which receive a copy of encoding on every
+// call and call res.Verify first. Sealing p ends its admission.
+func SealLaunchBirth(p *RunLaunchPreimage, res *LaunchResolution, born *Run, encoding []byte, insert func(context.Context, []byte) error) (RunLaunchBirth, error) {
+	if p == nil || res == nil || born == nil || insert == nil || len(encoding) == 0 {
+		return nil, fmt.Errorf("%w: an incomplete seal", ErrRunLaunchPreimage)
+	}
+	if born.ID != res.spec.ID || born.BirthID == "" || born.ExecutionEpoch == "" || born.CASVersion != 1 || born.CreatedAt.IsZero() {
+		return nil, fmt.Errorf("%w: run %s: the seal holds no minted birth", ErrRunLaunchPreimage, res.spec.ID)
+	}
+	p.sealed = true
+	return &sealedLaunchBirth{run: *born, encoding: slices.Clone(encoding), insert: insert}, nil
+}
+
+func (b *sealedLaunchBirth) Insert(ctx context.Context) error {
+	if err := b.insert(ctx, slices.Clone(b.encoding)); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.inserted = true
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *sealedLaunchBirth) Receipt() (*Run, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.inserted {
+		return nil, fmt.Errorf("%w: run %s was never inserted", ErrRunLaunchPreimage, b.run.ID)
+	}
+	r := b.run
+	return &r, nil
+}
+
+func (b *sealedLaunchBirth) Encoding() []byte { return slices.Clone(b.encoding) }
+
+func (b *sealedLaunchBirth) BirthID() string { return b.run.BirthID }

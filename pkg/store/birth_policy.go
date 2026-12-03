@@ -247,3 +247,109 @@ func loadBirthParent(ctx context.Context, s RunStore, spec RunCreateSpec) (*Run,
 	}
 	return parent, nil
 }
+
+// LaunchResolution is phase 2's reading of one preimage by one store: the
+// binding and the parent's trust its birth policy gives, read inside the
+// store's lock or a primary read transaction. A RunLaunchCreator mints from
+// it once, encodes once, and re-reads it inside its insert (Verify).
+type LaunchResolution struct {
+	spec       RunCreateSpec
+	run        Run
+	park       *CapacityPark
+	submission bool
+}
+
+// ResolveLaunchBirth reads s's birth policy and p's parent (ResolveBirth)
+// and returns the run p births on s, its identity and timestamps not yet
+// minted. defaultStatus is the store's initial status for a launch that
+// names none. Call it inside the store's lock or a transaction that reads
+// the primary, with that context.
+func ResolveLaunchBirth(ctx context.Context, s RunStore, p *RunLaunchPreimage, defaultStatus RunStatus) (*LaunchResolution, error) {
+	if p == nil {
+		return nil, fmt.Errorf("%w: no preimage", ErrRunLaunchPreimage)
+	}
+	ctx = p.birthContext(ctx)
+	spec := p.spec
+	if spec.Status == "" {
+		spec.Status = defaultStatus
+	}
+	if p.submission && spec.Status != RunStatusQueued {
+		return nil, fmt.Errorf("%w: run %s records a submission attempt and is born %s: a submission attempt is a queued attempt", ErrRunLaunchPreimage, spec.ID, spec.Status)
+	}
+	if p.park != nil && spec.Status != RunStatusQueued {
+		return nil, fmt.Errorf("%w: run %s: a park parks a queued launch, and this store births it %s", ErrRunLaunchPreimage, spec.ID, spec.Status)
+	}
+	spec, parent, err := ResolveBirth(ctx, s, spec)
+	if err != nil {
+		return nil, err
+	}
+	run := p.launch
+	if p.exact {
+		// The resolution owns its values: a receipt the caller edits never
+		// reaches the preimage a later seal encodes.
+		if run, err = copyLaunchExact(ctx, &run); err != nil {
+			return nil, err
+		}
+	}
+	run.Status = spec.Status
+	if p.park != nil {
+		run.Status = RunStatusFailedResumable
+	}
+	run.FormatVersion, run.DataProtocol = int(spec.Format), spec.DataProtocol
+	if parent != nil {
+		if err := inheritLaunchTrust(&run, parent); err != nil {
+			return nil, err
+		}
+	}
+	res := &LaunchResolution{spec: spec, run: run, submission: p.submission}
+	if p.park != nil {
+		park := *p.park
+		res.park = &park
+	}
+	return res, nil
+}
+
+// inheritLaunchTrust gives a child its parent's workspace provenance
+// (ChildTrustFromParent). A launch that states another trust, commit pin or
+// metering subject than its parent's is refused: a child never states its
+// own provenance.
+func inheritLaunchTrust(child, parent *Run) error {
+	inherited := Run{}
+	ChildTrustFromParent(&inherited, parent)
+	for _, f := range []struct{ name, launch, parent string }{
+		{"trust", string(child.Trust), string(inherited.Trust)},
+		{"commit pin", child.RepoSHAExpected, inherited.RepoSHAExpected},
+		{"metering subject", child.ForkAuthorSubject, inherited.ForkAuthorSubject},
+	} {
+		if f.launch != "" && f.launch != f.parent {
+			return fmt.Errorf("%w: child run %s states %s %q, and its parent %s gives %q", ErrRunLaunchPreimage, child.ID, f.name, f.launch, parent.ID, f.parent)
+		}
+	}
+	ChildTrustFromParent(child, parent)
+	return nil
+}
+
+// Verify re-reads s's birth policy and the parent inside the insert's lock
+// or transaction, with that context, and refuses a birth they no longer
+// give: another binding, or another inherited trust. The insert then writes
+// the sealed bytes unchanged.
+func (r *LaunchResolution) Verify(ctx context.Context, s RunStore) error {
+	if r.spec.storeBinding {
+		ctx = WithoutRunDataBinding(ctx)
+	}
+	spec, parent, err := ResolveBirth(ctx, s, r.spec)
+	if err != nil {
+		return err
+	}
+	if int(spec.Format) != r.run.FormatVersion || spec.DataProtocol != r.run.DataProtocol {
+		return fmt.Errorf("%w: run %s was sealed format %d × protocol %d, and the store now births format %d × protocol %d", ErrBirthRefused, r.spec.ID, r.run.FormatVersion, r.run.DataProtocol, spec.Format, spec.DataProtocol)
+	}
+	if parent != nil {
+		inherited := Run{}
+		ChildTrustFromParent(&inherited, parent)
+		if inherited.Trust != r.run.Trust || inherited.RepoSHAExpected != r.run.RepoSHAExpected || inherited.ForkAuthorSubject != r.run.ForkAuthorSubject {
+			return fmt.Errorf("%w: run %s: its parent %s changed its provenance between the seal and the insert", ErrBirthRefused, r.spec.ID, parent.ID)
+		}
+	}
+	return nil
+}

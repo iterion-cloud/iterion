@@ -88,6 +88,9 @@ func (b *runBirth) Publish(ctx context.Context, spec store.RunCreateSpec) (*stor
 	if b.released || b.used {
 		return nil, store.ErrRunBirthState
 	}
+	if err := store.RequireUnguardedReservedBirth(ctx, b.id); err != nil {
+		return nil, err
+	}
 	b.used = true
 	spec, err := spec.Normalize(ctx)
 	if err != nil {

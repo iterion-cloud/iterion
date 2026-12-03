@@ -129,6 +129,30 @@ func TestRunBirthMongoNATS(t *testing.T) {
 			t.Fatal(e)
 		}
 	})
+	// Publish consumes its reservation on entry and a launch persistence
+	// guard may replay its write: a reserved birth under a guard is refused
+	// before the reservation is spent, which then publishes unguarded
+	// (ADR-181 D3).
+	t.Run("guarded_reservation_is_refused_unconsumed", func(t *testing.T) {
+		c := bind("guarded")
+		b, e := s.BeginRunBirth(c, "guarded")
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer func() { _ = b.Unlock() }()
+		spec := store.RunCreateSpec{ID: "guarded", Format: store.LegacyValueFormat}
+		guarded := store.WithLaunchPersistenceGuard(c, func(ctx context.Context, write func(context.Context) error) error { return write(ctx) })
+		if _, e = store.PrepareRunInvocation(guarded, s, store.ReservedRunInvocation{Spec: spec, Reservation: b}); !errors.Is(e, store.ErrReservedBirthUnderGuard) {
+			t.Fatalf("reserved birth under a guard: %v, want ErrReservedBirthUnderGuard", e)
+		}
+		if _, e = s.LoadRun(c, "guarded"); !errors.Is(e, store.ErrRunNotFound) {
+			t.Fatal("the refused reserved birth left a row", e)
+		}
+		born, e := b.Publish(c, spec)
+		if e != nil || born == nil || born.ID != "guarded" {
+			t.Fatalf("the refusal consumed the reservation: %v %v", born, e)
+		}
+	})
 	t.Run("expiry_and_successor", func(t *testing.T) {
 		c := bind("expired")
 		b, e := s.BeginRunBirth(c, "expired")

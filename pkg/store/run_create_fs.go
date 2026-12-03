@@ -6,69 +6,102 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
 )
 
-var _ RunValueFormatCreator = (*FilesystemRunStore)(nil)
+var (
+	_ RunValueFormatCreator = (*FilesystemRunStore)(nil)
+	_ RunLaunchCreator      = (*FilesystemRunStore)(nil)
+)
 
+// CreateRunWithValueFormat births spec through the launch creator: the
+// store reads its birth policy and the parent under the store lock and
+// encodes the run once (SealRunLaunch), then re-reads them under the lock of
+// the exclusive create that writes those bytes. A refusal leaves the store
+// untouched: the run's write lock file is created after it.
 func (s *FilesystemRunStore) CreateRunWithValueFormat(ctx context.Context, spec RunCreateSpec) (*Run, error) {
-	// The store lock spans the birth policy read (newRunFromSpec) and the
-	// exclusive create. A refusal leaves the store untouched: the run's write
-	// lock file is created after it.
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, err := s.newRunFromSpec(ctx, spec)
+	p, err := freezeFilesystemSpec(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
-	if err = s.writeRunNewContext(ctx, r); err != nil {
+	birth, err := s.SealRunLaunch(ctx, p)
+	if err != nil {
 		return nil, err
 	}
-	return r, nil
+	if err := birth.Insert(ctx); err != nil {
+		return nil, err
+	}
+	return birth.Receipt()
 }
 
-// newRunFromSpec resolves canonical birth metadata against this store's real
-// parent namespace. Staged publication uses it without constructing a second
-// store rooted at its private staging directory. It is the filesystem's
-// creation boundary (ResolveBirth). CreateRunWithValueFormat calls it under
-// the store lock. A staged Publish calls it under its per-ID reservation,
-// before it takes the store lock, so a ledger transition between this read
-// and the publication is not excluded (an open window of the birth policy).
-func (s *FilesystemRunStore) newRunFromSpec(ctx context.Context, spec RunCreateSpec) (*Run, error) {
-	spec, err := spec.Normalize(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err = sanitizePathComponent("run ID", spec.ID); err != nil {
-		return nil, err
-	}
-	if len(spec.ID) > 255 {
-		// The same bound the stream open enforces: a run this store cannot
-		// stream must never be created.
-		return nil, errors.Join(ErrInvalidRunDataIdentity, fmt.Errorf("run id is %d bytes", len(spec.ID)))
-	}
-	if spec.Status == "" {
-		spec.Status = RunStatusRunning
-	}
-	spec, parent, err := ResolveBirth(ctx, s, spec)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	r := &Run{ID: spec.ID, WorkflowName: spec.WorkflowName, ParentRunID: spec.ParentRunID, FilePath: spec.FilePath, BotID: spec.BotID, Inputs: spec.Inputs, Status: spec.Status, FormatVersion: int(spec.Format), DataProtocol: spec.DataProtocol, CreatedAt: now, UpdatedAt: now, LaunchEnv: CaptureLaunchEnv(), IterionVersion: appinfo.FullVersion()}
+// freezeFilesystemSpec is phase 0 of a creation spec on this store: the run
+// the spec names, its launch map carried unchanged (FreezeRunCreateSpec).
+func freezeFilesystemSpec(ctx context.Context, spec RunCreateSpec) (*RunLaunchPreimage, error) {
 	// Match the cloud birth: an authenticated local server still needs the
 	// principal that owns a run. With no identity (ordinary CLI), both stay empty.
-	r.TenantID, _ = TenantFromContext(ctx)
-	r.OwnerID, _ = OwnerFromContext(ctx)
-	ChildTrustFromParent(r, parent)
-	if spec.Status == RunStatusQueued {
-		r.QueuedAt = &now
+	tenant, _ := TenantFromContext(ctx)
+	owner, _ := OwnerFromContext(ctx)
+	return FreezeRunCreateSpec(ctx, spec, Run{ID: spec.ID, WorkflowName: spec.WorkflowName, ParentRunID: spec.ParentRunID, FilePath: spec.FilePath, BotID: spec.BotID, Inputs: spec.Inputs, TenantID: tenant, OwnerID: owner})
+}
+
+// SealRunLaunch is the filesystem's phase 2 (ADR-181 D3): under the store
+// lock it reads the birth policy and the parent (newRunFromSpec), mints the
+// birth and encodes its run.json once. The birth's Insert takes the store
+// lock again, re-reads the policy and the parent (Verify) and creates
+// run.json exclusively with those bytes. The filesystem hosts no capacity
+// park: a parked preimage is refused.
+func (s *FilesystemRunStore) SealRunLaunch(ctx context.Context, p *RunLaunchPreimage) (RunLaunchBirth, error) {
+	if p == nil {
+		return nil, fmt.Errorf("%w: no preimage", ErrRunLaunchPreimage)
 	}
-	return r, nil
+	if p.park != nil {
+		return nil, fmt.Errorf("%w: run %s is parked, and the filesystem store hosts no capacity park to arm its retry in the birth", ErrRunLaunchPreimage, p.spec.ID)
+	}
+	s.mu.Lock()
+	r, res, err := s.newRunFromSpec(ctx, p)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	data, err := marshalRunValueJSON(ctx, r)
+	if err != nil {
+		return nil, fmt.Errorf("store: marshal run: %w", err)
+	}
+	format := ValueFormat(r.FormatVersion)
+	return SealLaunchBirth(p, res, r, data, func(ctx context.Context, data []byte) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err := res.Verify(ctx, s); err != nil {
+			return err
+		}
+		return s.writeRunNewContext(ctx, r.ID, format, data)
+	})
+}
+
+// newRunFromSpec is the filesystem's creation boundary (ResolveLaunchBirth):
+// it bounds the run ID as the stream open does, births running unless the
+// launch says otherwise, and mints the birth against this store's real
+// parent namespace. SealRunLaunch calls it under the store lock. A staged
+// Publish calls it under its per-ID reservation, before it takes the store
+// lock, so a ledger transition between this read and the publication is not
+// excluded (an open window of the birth policy).
+func (s *FilesystemRunStore) newRunFromSpec(ctx context.Context, p *RunLaunchPreimage) (*Run, *LaunchResolution, error) {
+	if err := sanitizePathComponent("run ID", p.spec.ID); err != nil {
+		return nil, nil, err
+	}
+	if len(p.spec.ID) > 255 {
+		// The same bound the stream open enforces: a run this store cannot
+		// stream must never be created.
+		return nil, nil, errors.Join(ErrInvalidRunDataIdentity, fmt.Errorf("run id is %d bytes", len(p.spec.ID)))
+	}
+	res, err := ResolveLaunchBirth(ctx, s, p, RunStatusRunning)
+	if err != nil {
+		return nil, nil, err
+	}
+	return res.Mint(time.Now().UTC()), res, nil
 }
 
 // Exact births cannot reinterpret legacy payloads written before run.json.

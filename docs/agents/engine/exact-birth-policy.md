@@ -28,11 +28,14 @@ protocol 1), never format 2 × protocol 0.
   store with exact-format artifacts on Mongo.
 
 **The creation boundary.** `store.ResolveBirth` is the seam of every spec
-birth: FS `newRunFromSpec`, under the store lock in
-`CreateRunWithValueFormat` and under the per-ID reservation in a reserved
-`Publish`, and Mongo `CreateRunWithValueFormat` inside its transaction, which
-`runBirth.Publish` reuses and which reads the primary. It reads the policy and
-the parent and returns the binding the store mints. A whole-document birth
+birth: it reads the policy and the parent and returns the binding the store
+mints. `store.ResolveLaunchBirth` (`pkg/store/birth_policy.go`) calls it for a
+launch preimage: FS `newRunFromSpec`, under the store lock, and under the
+per-ID reservation in a reserved `Publish`; Mongo `resolveLaunch`, in a
+transaction on the primary, which `CreateRunWithValueFormat`,
+`SealRunLaunch` and `runBirth.Publish` share. The insert re-reads both
+(`LaunchResolution.Verify`) inside its own lock or transaction and refuses a
+binding that moved. A whole-document birth
 (the `SaveRun` create branch, `SaveParkedLaunchRun`) calls
 `store.RequireLegacyBirth`; a stale save of a missing run is a conflict, not a
 birth. `TestEveryBirthPathConsultsThePolicy` parses the module, every build
@@ -63,3 +66,46 @@ births legacy; once it births exact, only Exact × Incarnation is born. The
 `CreateRunWithValueFormat` fallback for a store without
 `RunValueFormatCreator` births protocol 0 only and refuses any other protocol
 with `ErrRunDataCapability`.
+
+## The launch preimage
+
+ADR-181 D3 (`pkg/store/run_launch_preimage.go`). A birth is one insert of a
+frozen `store.RunLaunchPreimage`:
+
+| Phase | Call | What it may do |
+|---|---|---|
+| 0 | `FreezeRunLaunch` | copy the launch through the exact run codec; refuse a field the store mints, a checkpoint, a projection. The only refusal before any effect |
+| 1 | `Admit` | join the admission outputs once each: injected inputs, pinned providers, credential stamp, content boundary, execution context, park |
+| 2 | `SealRunLaunch` | the store reads its policy and the parent, mints birth ID, epoch, timestamps, format and protocol, and encodes the document once. It writes nothing |
+| 3 | granular writers | post-birth fields only, never a second save of the preimage |
+
+`store.PersistLaunchBirth` is the guarded birth P8 calls. It seals before
+the guard, hands the guard the birth's `Insert` (database operations on the
+sealed bytes only), and adopts `Receipt` once the guard returned nil. A
+replayed transaction inserts the same bytes under the same birth ID. After an
+abort there is no row and no receipt, and an uncertain commit is reported as
+not persisted. A park shares the insert: on Mongo an insert-only upsert whose
+second stage is `SaveParkedLaunchRun`'s arming; the FS store, hosting no park,
+refuses one. `CreateRunWithValueFormat` births through the same seal and
+insert on both stores.
+
+A reserved birth is refused under a guard, the reservation unspent
+(`store.ErrReservedBirthUnderGuard`): `Publish` consumes it on entry and a
+guard may replay its write.
+
+**Field phases.** `runFieldPhases` classifies every `store.Run` field as
+launch (immutable after the birth, what P5's stamp compares), execution,
+minted, or split; `ExecutionContext` and `Budget` are split by sub-field.
+`TestEveryRunFieldIsClassified` fails on a field nobody classified.
+
+**Witnesses.** `TestScheduleGuardReplaysASealedLaunchBirth` and
+`TestScheduleGuardAbortLeavesNoBirthAndNoReceipt` (`pkg/cloudsched`) drive
+the real schedule guard on Mongo. Their Exact twin is
+`TestMongoExactLaunchReplaysTheSealedBirthThroughTheScheduleGuard`
+(`pkg/store/mongo`, tagged).
+
+**The D7 layout appendix.** `pkg/store/testdata/exact-layout-d7.tsv` freezes
+the protocol-1 storage layout #3507 shipped, one row per domain. Its cells
+are held by `TestExactLayoutAppendix*` in `pkg/store`, `pkg/store/mongo`
+(collections, keys, indexes, TTLs) and `pkg/store/blob` (S3 keys). A layout
+change edits the appendix in review.

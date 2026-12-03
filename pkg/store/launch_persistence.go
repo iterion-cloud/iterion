@@ -1,6 +1,10 @@
 package store
 
-import "context"
+import (
+	"context"
+	"errors"
+	"fmt"
+)
 
 // LaunchPersistenceGuard atomically validates an admission and persists the
 // run it authorizes. The write must contain database operations only: a cloud
@@ -69,5 +73,58 @@ func PersistLaunchRun(ctx context.Context, r *Run, save func(context.Context, *R
 		return err
 	}
 	*r = committed
+	return nil
+}
+
+// PersistLaunchBirth births p on runs under the launch's admission, when the
+// launching surface installed a guard (ADR-181 D3, the replay invariant):
+//
+//   - the store seals p before the guard: the birth identity, the epoch, the
+//     timestamps, the binding and the document's one encoding are minted
+//     once (RunLaunchCreator.SealRunLaunch);
+//   - the guard's callback is the sealed birth's Insert, which replays only
+//     database operations on those same bytes, so a replayed transaction
+//     inserts the same birth;
+//   - the receipt is adopted only once the guard returned nil. After an
+//     abort no row exists and the caller holds no receipt; a commit the
+//     guard reports uncertain is reported as not persisted, as the guard
+//     says.
+//
+// Without a guard the birth is inserted once, in the store's own
+// transaction or lock.
+func PersistLaunchBirth(ctx context.Context, runs RunStore, p *RunLaunchPreimage) (*Run, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
+	}
+	creator := AsRunLaunchCreator(runs)
+	if creator == nil {
+		return nil, fmt.Errorf("%w: %T births no launch preimage (RunLaunchCreator)", ErrValueFormatCapability, runs)
+	}
+	birth, err := creator.SealRunLaunch(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if err := PersistLaunch(ctx, birth.Insert); err != nil {
+		return nil, err
+	}
+	return birth.Receipt()
+}
+
+// ErrReservedBirthUnderGuard refuses a reserved birth on a context that
+// carries a launch persistence guard: the guard may replay its write, and a
+// reservation's Publish consumes the reservation on entry, so a replay would
+// find it spent. The reservation stays unconsumed.
+var ErrReservedBirthUnderGuard = errors.New("store: a reserved birth cannot publish under a launch persistence guard")
+
+// RequireUnguardedReservedBirth is a RunBirthReservation's check before
+// Publish consumes it: it refuses run id's reserved birth under a guard
+// (ADR-181 D3). A guarded launch births through PersistLaunchBirth.
+func RequireUnguardedReservedBirth(ctx context.Context, id string) error {
+	if ctx == nil {
+		return fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
+	}
+	if _, guarded := ctx.Value(launchPersistenceKey{}).(LaunchPersistenceGuard); guarded {
+		return fmt.Errorf("%w: run %s births through PersistLaunchBirth under its guard", ErrReservedBirthUnderGuard, id)
+	}
 	return nil
 }

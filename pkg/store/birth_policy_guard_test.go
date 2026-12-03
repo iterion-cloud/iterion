@@ -32,15 +32,19 @@ var birthPolicyConsults = map[string]bool{"ResolveBirth": true, "RequireLegacyBi
 // birthCreationNames name the declarations that birth a run: a method or
 // function so named, outside tests, is a creation path. Publish counts when
 // one of its parameters is a RunCreateSpec.
-var birthCreationNames = map[string]bool{"CreateRun": true, "CreateChildRun": true, "CreateQueuedRun": true, "CreateRunWithValueFormat": true, "SaveRun": true, "SaveParkedLaunchRun": true, "Publish": true}
+var birthCreationNames = map[string]bool{"CreateRun": true, "CreateChildRun": true, "CreateQueuedRun": true, "CreateRunWithValueFormat": true, "SaveRun": true, "SaveParkedLaunchRun": true, "Publish": true, "SealRunLaunch": true, "PersistLaunchBirth": true}
 
 const (
 	fsCreate      = "pkg/store/run_create_fs.go FilesystemRunStore.CreateRunWithValueFormat"
 	fsNewRun      = "pkg/store/run_create_fs.go FilesystemRunStore.newRunFromSpec"
+	fsSeal        = "pkg/store/run_create_fs.go FilesystemRunStore.SealRunLaunch"
 	fsWriteLocked = "pkg/store/store_run.go FilesystemRunStore.writeRunLockedContext"
 	fsWriteTail   = "pkg/store/store_run.go FilesystemRunStore.writeRunLockedWithNextEpoch"
 	mongoCreate   = "pkg/store/mongo/run_create.go Store.CreateRunWithValueFormat"
+	mongoResolve  = "pkg/store/mongo/run_create.go Store.resolveLaunch"
 	mongoSave     = "pkg/store/mongo/runs.go Store.saveRun"
+	launchResolve = "pkg/store/birth_policy.go ResolveLaunchBirth"
+	launchVerify  = "pkg/store/birth_policy.go LaunchResolution.Verify"
 )
 
 // birthPaths is the committed birth inventory (ADR-181 D5a): every creation
@@ -51,8 +55,12 @@ var birthPaths = map[string]birthHop{
 	"pkg/store/store_run.go FilesystemRunStore.CreateRun":       {call: "CreateRunWithValueFormat", next: fsCreate},
 	"pkg/store/store_run.go FilesystemRunStore.CreateChildRun":  {call: "CreateRunWithValueFormat", next: fsCreate},
 	"pkg/store/store_run.go FilesystemRunStore.CreateQueuedRun": {call: "CreateRunWithValueFormat", next: fsCreate},
-	fsCreate: {call: "newRunFromSpec", next: fsNewRun},
-	fsNewRun: {call: "ResolveBirth"},
+	fsCreate: {call: "SealRunLaunch", next: fsSeal},
+	"pkg/store/launch_persistence.go PersistLaunchBirth": {call: "SealRunLaunch", decorates: true},
+	fsSeal:        {call: "Verify", next: launchVerify},
+	fsNewRun:      {call: "ResolveLaunchBirth", next: launchResolve},
+	launchResolve: {call: "ResolveBirth"},
+	launchVerify:  {call: "ResolveBirth"},
 	"pkg/store/run_birth_fs.go filesystemRunBirth.Publish": {call: "newRunFromSpec", next: fsNewRun},
 	"pkg/store/store_run.go FilesystemRunStore.SaveRun":    {call: "writeRunLockedContext", next: fsWriteLocked},
 	fsWriteLocked: {call: "writeRunLockedWithNextEpoch", next: fsWriteTail},
@@ -60,7 +68,10 @@ var birthPaths = map[string]birthHop{
 	"pkg/store/run_create.go CreateRunWithValueFormat": {call: "RequireLegacyBirth"},
 	"pkg/store/mongo/runs.go Store.CreateRun":          {call: "CreateRunWithValueFormat", next: mongoCreate},
 	"pkg/store/mongo/runs.go Store.CreateChildRun":     {call: "CreateRunWithValueFormat", next: mongoCreate},
-	mongoCreate: {call: "ResolveBirth"},
+	mongoCreate:  {call: "resolveLaunch", next: mongoResolve},
+	mongoResolve: {call: "ResolveLaunchBirth", next: launchResolve},
+	"pkg/store/mongo/run_create.go Store.SealRunLaunch":               {call: "resolveLaunch", next: mongoResolve},
+	"pkg/store/mongo/run_create.go Store.insertRunLaunchIn":           {call: "Verify", next: launchVerify},
 	"pkg/store/mongo/run_birth.go runBirth.Publish":                   {call: "CreateRunWithValueFormat", next: mongoCreate},
 	"pkg/store/mongo/runs.go Store.SaveRun":                           {call: "saveRun", next: mongoSave},
 	mongoSave:                                                         {call: "RequireLegacyBirth"},
