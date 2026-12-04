@@ -34,7 +34,7 @@ func (s *FilesystemRunStore) CreateRunWithValueFormat(ctx context.Context, spec 
 	if err := birth.Insert(ctx); err != nil {
 		return nil, err
 	}
-	return birth.Receipt()
+	return birth.receipt()
 }
 
 // freezeFilesystemSpec is phase 0 of a creation spec on this store: the run

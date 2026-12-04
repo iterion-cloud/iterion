@@ -14,8 +14,8 @@ import (
 
 // TestMongoLaunchBirthInsertsTheSealedBytes: the seal writes nothing; the
 // insert, in the store's own transaction, stores exactly the sealed bytes;
-// the receipt and a reload are the launch with what the store minted; a
-// second insert of the same birth is refused, never a second run.
+// a reload is the launch with what the store minted; a second insert of the
+// same birth is refused, never a second run.
 func TestMongoLaunchBirthInsertsTheSealedBytes(t *testing.T) {
 	t.Parallel()
 	s, ctx := valueFormatMongo(t, false)
@@ -43,19 +43,12 @@ func TestMongoLaunchBirthInsertsTheSealedBytes(t *testing.T) {
 	if !bytes.Equal(stored, birth.Encoding()) {
 		t.Fatalf("the stored document differs from the sealed encoding:\n%s\n%s", stored, bson.Raw(birth.Encoding()))
 	}
-	r, err := birth.Receipt()
+	r, err := s.LoadRun(ctx, "born")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.BirthID != birth.BirthID() || r.CASVersion != 1 || r.SchemaVersion != SchemaVersion || r.Status != store.RunStatusQueued || r.QueuedAt == nil || r.SubmissionAttemptAt == nil || !r.QueuedAt.Equal(*r.SubmissionAttemptAt) || r.TenantID != "format-tenant" || r.OwnerID != "tester" {
-		t.Fatalf("receipt = %+v", r)
-	}
-	loaded, err := s.LoadRun(ctx, "born")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.BirthID != r.BirthID || loaded.ExecutionEpoch != r.ExecutionEpoch || loaded.BotID != "bot" {
-		t.Fatalf("reloaded %+v, receipt %+v", loaded, r)
+	if r.BirthID != birth.BirthID() || r.ExecutionEpoch == "" || r.CASVersion != 1 || r.SchemaVersion != SchemaVersion || r.Status != store.RunStatusQueued || r.QueuedAt == nil || r.SubmissionAttemptAt == nil || !r.QueuedAt.Equal(*r.SubmissionAttemptAt) || r.TenantID != "format-tenant" || r.OwnerID != "tester" || r.BotID != "bot" {
+		t.Fatalf("reloaded birth = %+v", r)
 	}
 	if prs, err := s.ListRunsForPR(ctx, "https://example.test/pr/1"); err != nil || len(prs) != 1 {
 		t.Fatalf("the PR projection of the sealed document: %v %v", prs, err)

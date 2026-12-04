@@ -202,6 +202,18 @@ func TestAdmitJoinsEachOutputOnceBeforeTheSeal(t *testing.T) {
 	if err := p.Admit(ctx, RunLaunchAdmission{PinnedProviders: []string{"openai"}}); !errors.Is(err, ErrRunLaunchPreimage) {
 		t.Fatalf("pinned providers twice: %v, want ErrRunLaunchPreimage", err)
 	}
+	if err := p.Admit(ctx, RunLaunchAdmission{Inputs: map[string]any{"review_mode": "lenient", "fresh": 1}}); !errors.Is(err, ErrRunLaunchPreimage) {
+		t.Fatalf("an input an earlier admission injected, injected again: %v, want ErrRunLaunchPreimage", err)
+	}
+	if got := p.launch.Inputs; got["review_mode"] != "dual" || got["fresh"] != nil {
+		t.Fatalf("a refused admission changed the inputs: %v", got)
+	}
+	if err := p.Admit(ctx, RunLaunchAdmission{Inputs: map[string]any{"keep": "admitted"}}); err != nil {
+		t.Fatalf("an admission injecting a launch input no admission injected: %v", err)
+	}
+	if got := p.launch.Inputs["keep"]; got != "admitted" {
+		t.Fatalf("injected keep = %v, want the admission's value over the launch's", got)
+	}
 	if _, err := s.SealRunLaunch(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +222,25 @@ func TestAdmitJoinsEachOutputOnceBeforeTheSeal(t *testing.T) {
 	}
 	if err := p.RecordSubmissionAttempt(); !errors.Is(err, ErrRunLaunchPreimage) {
 		t.Fatalf("submission attempt after the seal: %v, want ErrRunLaunchPreimage", err)
+	}
+
+	// An empty field joins nothing: an empty pin list leaves the pins to a
+	// later admission.
+	unpinned, err := FreezeRunLaunch(ctx, &Run{ID: "unpinned", WorkflowName: "wf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unpinned.Admit(ctx, RunLaunchAdmission{PinnedProviders: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := unpinned.launch.PinnedProviders; len(got) != 0 {
+		t.Fatalf("an empty pin list joined %q", got)
+	}
+	if err := unpinned.Admit(ctx, RunLaunchAdmission{PinnedProviders: []string{"anthropic"}}); err != nil {
+		t.Fatalf("the first pins after an empty list: %v", err)
+	}
+	if got := unpinned.launch.PinnedProviders; !slices.Equal(got, []string{"anthropic"}) {
+		t.Fatalf("pinned providers = %q", got)
 	}
 }
 
@@ -238,7 +269,7 @@ func TestFilesystemLaunchBirthInsertsTheSealedBytes(t *testing.T) {
 	if _, err := os.Stat(s.runJSONPath("born")); !os.IsNotExist(err) {
 		t.Fatalf("the seal wrote: %v", err)
 	}
-	if _, err := birth.Receipt(); !errors.Is(err, ErrRunLaunchPreimage) {
+	if _, err := birth.receipt(); !errors.Is(err, ErrRunLaunchPreimage) {
 		t.Fatalf("a receipt before the insert: %v, want ErrRunLaunchPreimage", err)
 	}
 	if err := birth.Insert(ctx); err != nil {
@@ -251,7 +282,7 @@ func TestFilesystemLaunchBirthInsertsTheSealedBytes(t *testing.T) {
 	if !bytes.Equal(onDisk, birth.Encoding()) {
 		t.Fatalf("run.json differs from the sealed encoding:\n%s\n%s", onDisk, birth.Encoding())
 	}
-	r, err := birth.Receipt()
+	r, err := birth.receipt()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,6 +356,83 @@ func TestLaunchChildInheritsItsParentsProvenance(t *testing.T) {
 	}
 	if _, err := PersistLaunchBirth(ctx, s, liar); !errors.Is(err, ErrRunLaunchPreimage) {
 		t.Fatalf("a child stating its own metering subject: %v, want ErrRunLaunchPreimage", err)
+	}
+}
+
+// TestLaunchBirthInsertRefusesAParentMovedSinceTheSeal: the insert re-reads
+// the parent under its lock (LaunchResolution.Verify) and refuses a child
+// whose parent changed its provenance between the seal and the insert, with
+// nothing written: a store-bound child and an explicit legacy child alike.
+// A parent's trust and metering subject are write-once (SaveRun), so the
+// move is their first write.
+func TestLaunchBirthInsertRefusesAParentMovedSinceTheSeal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, freeze := range map[string]func(parentCtx context.Context) (*RunLaunchPreimage, error){
+		"store-bound": func(parentCtx context.Context) (*RunLaunchPreimage, error) {
+			return FreezeRunLaunch(parentCtx, &Run{ID: "child", WorkflowName: "wf", ParentRunID: "parent"})
+		},
+		"explicit legacy": func(context.Context) (*RunLaunchPreimage, error) {
+			return FreezeRunCreateSpec(ctx, RunCreateSpec{ID: "child", WorkflowName: "wf", ParentRunID: "parent", Format: LegacyValueFormat}, Run{ID: "child", WorkflowName: "wf", ParentRunID: "parent"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SaveRun(ctx, &Run{ID: "parent", WorkflowName: "wf", Status: RunStatusRunning}); err != nil {
+				t.Fatal(err)
+			}
+			parentCtx, _, err := LoadRunWithValueFormat(ctx, s, "parent")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := freeze(parentCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			birth, err := s.SealRunLaunch(ctx, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent, err := s.LoadRun(ctx, "parent")
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent.Trust, parent.ForkAuthorSubject = RunTrustFork, "author"
+			if err := s.SaveRun(ctx, parent); err != nil {
+				t.Fatal(err)
+			}
+			if err := birth.Insert(ctx); !errors.Is(err, ErrBirthRefused) {
+				t.Fatalf("an insert after the parent's provenance moved: %v, want ErrBirthRefused", err)
+			}
+			if _, err := os.Stat(s.runJSONPath("child")); !os.IsNotExist(err) {
+				t.Fatalf("the refused insert wrote run.json: %v", err)
+			}
+		})
+	}
+}
+
+// TestRunLaunchBirthHandsOutNoReceipt: a sealed birth has no exported method
+// that returns the born run. Its Insert may run in a transaction the caller
+// still aborts, so only PersistLaunchBirth, once its guard returned nil, and
+// the store's own creators, once their own write committed, adopt it
+// (ADR-181 D3).
+func TestRunLaunchBirthHandsOutNoReceipt(t *testing.T) {
+	t.Parallel()
+	typ := reflect.TypeFor[RunLaunchBirth]()
+	for i := range typ.NumMethod() {
+		m := typ.Method(i)
+		if !m.IsExported() {
+			continue
+		}
+		for j := range m.Type.NumOut() {
+			if out := m.Type.Out(j); out == reflect.TypeFor[*Run]() || out == reflect.TypeFor[Run]() {
+				t.Errorf("RunLaunchBirth.%s returns %s: a sealed birth hands its run to no caller of Insert", m.Name, out)
+			}
+		}
 	}
 }
 

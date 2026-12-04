@@ -49,6 +49,9 @@ type RunLaunchPreimage struct {
 	exact      bool
 	submission bool
 	sealed     bool
+	// injected names the inputs an admission injected: a later admission
+	// that injects one of them again is refused.
+	injected map[string]bool
 }
 
 // FreezeRunLaunch is phase 0: it copies launch, validated by the exact
@@ -191,7 +194,7 @@ func copyLaunchExact(ctx context.Context, launch *Run) (Run, error) {
 type RunLaunchAdmission struct {
 	// Inputs are the inputs the admission injects (a review mode, the derived
 	// plan_review and llm_families): each replaces the launch's value of its
-	// name.
+	// name, and an input an earlier admission injected is refused.
 	Inputs map[string]any
 	// PinnedProviders are the providers the launch's routes pin.
 	PinnedProviders []string
@@ -233,6 +236,11 @@ func (p *RunLaunchPreimage) Admit(ctx context.Context, a RunLaunchAdmission) err
 		return fmt.Errorf("%w: run %s already holds %s: an admission output has one source", ErrRunLaunchPreimage, p.spec.ID, what)
 	}
 	if len(a.Inputs) > 0 {
+		for _, name := range slices.Sorted(maps.Keys(a.Inputs)) {
+			if p.injected[name] {
+				return twice(fmt.Sprintf("the injected input %q", name))
+			}
+		}
 		inputs := make(map[string]any, len(next.Inputs)+len(a.Inputs))
 		maps.Copy(inputs, next.Inputs)
 		maps.Copy(inputs, a.Inputs)
@@ -292,6 +300,12 @@ func (p *RunLaunchPreimage) Admit(ctx context.Context, a RunLaunchAdmission) err
 		return err
 	}
 	p.launch = frozen
+	for name := range a.Inputs {
+		if p.injected == nil {
+			p.injected = make(map[string]bool, len(a.Inputs))
+		}
+		p.injected[name] = true
+	}
 	if park != nil {
 		p.park = park
 		p.spec.Status = RunStatusQueued
@@ -370,20 +384,23 @@ type RunLaunchCreator interface {
 // AsRunLaunchCreator returns s as RunLaunchCreator, or nil.
 func AsRunLaunchCreator(s RunStore) RunLaunchCreator { return capability[RunLaunchCreator](s) }
 
-// RunLaunchBirth is a sealed preimage: the run its store minted and the one
-// encoding of its document.
+// RunLaunchBirth is a sealed preimage: the one encoding of the run its store
+// minted, and the database operations that insert it. It hands out no
+// receipt: an Insert may run in a transaction its caller still aborts, so
+// the born run is adopted only by PersistLaunchBirth, once its guard
+// returned nil, and by the store's own creators, once their own transaction
+// committed (ADR-181 D3).
 type RunLaunchBirth interface {
 	// Insert performs the birth's database operations on its encoding: each
 	// call writes the same bytes, so a guard's replay inserts the same birth.
 	Insert(context.Context) error
-	// Receipt is the born run, once an Insert returned nil; a caller adopts
-	// it only once its guard committed (PersistLaunchBirth). Write a
-	// post-birth field through its granular writer, never by saving this run.
-	Receipt() (*Run, error)
 	// Encoding is a copy of the bytes every Insert writes.
 	Encoding() []byte
 	// BirthID is the birth identity the store minted at the seal.
 	BirthID() string
+	// receipt is the born run once an Insert returned nil. Write a
+	// post-birth field through its granular writer, never by saving it.
+	receipt() (*Run, error)
 }
 
 // sealedLaunchBirth is the RunLaunchBirth SealLaunchBirth returns.
@@ -420,7 +437,7 @@ func (b *sealedLaunchBirth) Insert(ctx context.Context) error {
 	return nil
 }
 
-func (b *sealedLaunchBirth) Receipt() (*Run, error) {
+func (b *sealedLaunchBirth) receipt() (*Run, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.inserted {

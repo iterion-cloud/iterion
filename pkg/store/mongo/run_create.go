@@ -33,8 +33,9 @@ func (s *Store) AtomicExactBirth() bool {
 // birth policy and the parent are read in a primary transaction, the
 // identity is minted and the document encoded once, and one transaction
 // re-reads them and inserts those bytes, so a retried transaction inserts
-// the same birth. An explicit exact spec on a store without exact artifacts
-// is refused before any read.
+// the same birth. That transaction is the creator's own, never one ctx
+// carries: the run it returns is committed. An explicit exact spec on a
+// store without exact artifacts is refused before any read.
 func (s *Store) CreateRunWithValueFormat(ctx context.Context, spec store.RunCreateSpec) (*store.Run, error) {
 	normalized, err := spec.Normalize(ctx)
 	if err != nil {
@@ -51,14 +52,14 @@ func (s *Store) CreateRunWithValueFormat(ctx context.Context, spec store.RunCrea
 	if err != nil {
 		return nil, err
 	}
-	birth, err := s.sealResolvedLaunch(ctx, p, res)
+	birth, born, err := s.sealResolvedLaunch(ctx, p, res, false)
 	if err != nil {
 		return nil, err
 	}
 	if err := birth.Insert(ctx); err != nil {
 		return nil, err
 	}
-	return birth.Receipt()
+	return born, nil
 }
 
 // SealRunLaunch is Mongo's phase 2 (ADR-181 D3). It reads the birth policy
@@ -74,7 +75,8 @@ func (s *Store) SealRunLaunch(ctx context.Context, p *store.RunLaunchPreimage) (
 	if err != nil {
 		return nil, err
 	}
-	return s.sealResolvedLaunch(ctx, p, res)
+	birth, _, err := s.sealResolvedLaunch(ctx, p, res, true)
+	return birth, err
 }
 
 // resolveLaunch reads the birth policy and the parent of p
@@ -103,28 +105,30 @@ func (s *Store) resolveLaunch(ctx context.Context, p *store.RunLaunchPreimage) (
 
 // sealResolvedLaunch mints the birth res resolves and encodes its document
 // once: the exact or legacy record, the PR URL projection, and for a parked
-// launch the park's arming.
-func (s *Store) sealResolvedLaunch(ctx context.Context, p *store.RunLaunchPreimage, res *store.LaunchResolution) (store.RunLaunchBirth, error) {
+// launch the park's arming. It returns the sealed birth and the run it
+// minted. join says whether the birth's Insert runs in a transaction its
+// context carries (insertRunLaunch).
+func (s *Store) sealResolvedLaunch(ctx context.Context, p *store.RunLaunchPreimage, res *store.LaunchResolution, join bool) (store.RunLaunchBirth, *store.Run, error) {
 	format := res.Format()
 	if format == store.ExactValueFormat && !s.AtomicExactBirth() {
-		return nil, store.ErrValueFormatCapability
+		return nil, nil, store.ErrValueFormatCapability
 	}
 	born := res.Mint(time.Now().UTC())
 	born.SchemaVersion = SchemaVersion
 	stampTenant(ctx, born)
 	raw, err := store.EncodeValueRecordBSON(ctx, format, store.ExactRun, born)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var doc bson.M
 	if err = bson.Unmarshal(raw, &doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err = setInputPRURLProjection(ctx, doc, format); err != nil {
-		return nil, fmt.Errorf("store/mongo: project run PR URL: %w", err)
+		return nil, nil, fmt.Errorf("store/mongo: project run PR URL: %w", err)
 	}
 	if raw, err = runDocumentBytes(doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var arming bson.Raw
 	if park := res.Park(); park != nil {
@@ -135,13 +139,17 @@ func (s *Store) sealResolvedLaunch(ctx context.Context, p *store.RunLaunchPreima
 		armed := retryArmingSet(park.RetryAfter, time.Time{}, park.Reason, string(park.Code), park.Charge, born.UpdatedAt)
 		armed["failure_code"] = bson.M{"$literal": string(park.Code)}
 		if arming, err = bson.Marshal(bson.D{{Key: "$set", Value: sortedDocument(armed)}}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	id := born.ID
-	return store.SealLaunchBirth(p, res, born, raw, func(ctx context.Context, raw []byte) error {
-		return s.insertRunLaunch(ctx, res, id, format, bson.Raw(raw), arming)
+	birth, err := store.SealLaunchBirth(p, res, born, raw, func(ctx context.Context, raw []byte) error {
+		return s.insertRunLaunch(ctx, res, id, format, bson.Raw(raw), arming, join)
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return birth, born, nil
 }
 
 // runDocumentBytes encodes a run document with its top-level keys in a
@@ -175,10 +183,11 @@ type launchRefusal struct{ error }
 
 func (r launchRefusal) Unwrap() error { return r.error }
 
-// insertRunLaunch performs a sealed birth's database operations: in the
-// transaction ctx holds, or in its own on the primary.
-func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution, id string, format store.ValueFormat, raw, arming bson.Raw) error {
-	if session := mongo.SessionFromContext(ctx); session != nil && session.TransactionRunning() {
+// insertRunLaunch performs a sealed birth's database operations: with join,
+// in the transaction ctx holds (a launch persistence guard's); otherwise, or
+// when ctx holds none, in its own on the primary, which commits on its own.
+func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution, id string, format store.ValueFormat, raw, arming bson.Raw, join bool) error {
+	if session := mongo.SessionFromContext(ctx); join && session != nil && session.TransactionRunning() {
 		return s.insertRunLaunchIn(ctx, res, id, format, raw, arming)
 	}
 	session, err := s.client.StartSession()

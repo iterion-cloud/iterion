@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -231,6 +232,43 @@ func checkFSLayout(t *testing.T, ctx context.Context, s *FilesystemRunStore, col
 	}
 }
 
+// exactLayoutRunDocumentKey is the run document's key cell: Mongo keys the
+// document by its run ID, every birth carries its birth identity, and only
+// protocol 1 carries its data protocol.
+const exactLayoutRunDocumentKey = "_id run ID, birth_id on every birth; protocol 1 adds data_protocol 1"
+
+// checkRunDocumentKeys holds the run document's key cell to the run.json a
+// birth of protocol wrote: birth_id on every birth, data_protocol 1 on
+// protocol 1 only.
+func checkRunDocumentKeys(t *testing.T, s *FilesystemRunStore, id string, protocol RunDataProtocol) {
+	t.Helper()
+	if got := exactLayoutCells(t)["run document"]["key and unique index"]; got != exactLayoutRunDocumentKey {
+		t.Errorf("run document, key and unique index: the D7 appendix says %q, the stores key %q", got, exactLayoutRunDocumentKey)
+	}
+	raw, err := os.ReadFile(s.runJSONPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if birth, _ := doc["birth_id"].(string); birth == "" {
+		t.Errorf("a protocol %d run.json carries no birth_id: %v", protocol, doc["birth_id"])
+	}
+	dp, carried := doc["data_protocol"]
+	switch protocol {
+	case HistoricalRunData:
+		if carried {
+			t.Errorf("a protocol 0 run.json carries data_protocol %v", dp)
+		}
+	case IncarnationRunData:
+		if dp != float64(IncarnationRunData) {
+			t.Errorf("a protocol 1 run.json carries data_protocol %v (present %v), want 1", dp, carried)
+		}
+	}
+}
+
 // TestExactLayoutAppendixFilesystemProtocol0 writes one record of each FS
 // domain for a historical run: every domain lands under runs/<run>/, as the
 // appendix's FS protocol 0 column says.
@@ -244,6 +282,7 @@ func TestExactLayoutAppendixFilesystemProtocol0(t *testing.T) {
 	if _, err := s.CreateRun(ctx, exactLayoutRun, "wf", nil); err != nil {
 		t.Fatal(err)
 	}
+	checkRunDocumentKeys(t, s, exactLayoutRun, HistoricalRunData)
 	checkFSLayout(t, ctx, s, "FS protocol 0", "runs/"+exactLayoutRun+"/")
 }
 
@@ -262,6 +301,7 @@ func TestExactLayoutAppendixFilesystemProtocol1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkRunDocumentKeys(t, s, exactLayoutRun, IncarnationRunData)
 	ctx, err = WithRunValueFormat(ctx, RunValueFormat{RunID: exactLayoutRun, Format: ExactValueFormat})
 	if err != nil {
 		t.Fatal(err)

@@ -107,7 +107,7 @@ func PersistLaunchBirth(ctx context.Context, runs RunStore, p *RunLaunchPreimage
 	if err := PersistLaunch(ctx, birth.Insert); err != nil {
 		return nil, err
 	}
-	return birth.Receipt()
+	return birth.receipt()
 }
 
 // ErrReservedBirthUnderGuard refuses a reserved birth on a context that
