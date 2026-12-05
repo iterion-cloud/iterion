@@ -35,7 +35,8 @@ per-ID reservation in a reserved `Publish`; Mongo `resolveLaunch`, in a
 transaction on the primary, which `CreateRunWithValueFormat`,
 `SealRunLaunch` and `runBirth.Publish` share. The insert re-reads both
 (`LaunchResolution.Verify`) inside its own lock or transaction and refuses a
-binding that moved. A whole-document birth
+binding, or an inherited provenance, that moved between the seal and the
+insert. A whole-document birth
 (the `SaveRun` create branch, `SaveParkedLaunchRun`) calls
 `store.RequireLegacyBirth`; a stale save of a missing run is a conflict, not a
 birth. `TestEveryBirthPathConsultsThePolicy` parses the module, every build
@@ -75,19 +76,23 @@ frozen `store.RunLaunchPreimage`:
 | Phase | Call | What it may do |
 |---|---|---|
 | 0 | `FreezeRunLaunch` | copy the launch through the exact run codec; refuse a field the store mints, a checkpoint, a projection. The only refusal before any effect |
-| 1 | `Admit` | join the admission outputs once each: injected inputs, pinned providers, credential stamp, content boundary, execution context, park |
+| 1 | `Admit` | join the admission outputs once each: injected inputs, pinned providers, credential stamp, content boundary, execution context, park. An output already set is refused, never overwritten |
 | 2 | `SealRunLaunch` | the store reads its policy and the parent, mints birth ID, epoch, timestamps, format and protocol, and encodes the document once. It writes nothing |
 | 3 | granular writers | post-birth fields only, never a second save of the preimage |
 
 `store.PersistLaunchBirth` is the guarded birth P8 calls. It seals before
 the guard, hands the guard the birth's `Insert` (database operations on the
-sealed bytes only), and adopts `Receipt` once the guard returned nil. A
+sealed bytes only), and returns the born run only once the guard returned
+nil: a sealed birth (`store.RunLaunchBirth`) hands out no receipt of its
+own, since its `Insert` may run in a transaction the caller still aborts. A
 replayed transaction inserts the same bytes under the same birth ID. After an
 abort there is no row and no receipt, and an uncertain commit is reported as
 not persisted. A park shares the insert: on Mongo an insert-only upsert whose
 second stage is `SaveParkedLaunchRun`'s arming; the FS store, hosting no park,
 refuses one. `CreateRunWithValueFormat` births through the same seal and
-insert on both stores.
+insert on both stores, on Mongo in a transaction of its own: called on a
+context that carries a running transaction, it commits independently and
+returns a committed run (`TestMongoCreatorCommitsInItsOwnTransaction`).
 
 A reserved birth is refused under a guard, the reservation unspent
 (`store.ErrReservedBirthUnderGuard`): `Publish` consumes it on entry and a
@@ -102,7 +107,12 @@ minted, or split; `ExecutionContext` and `Budget` are split by sub-field.
 `TestScheduleGuardAbortLeavesNoBirthAndNoReceipt` (`pkg/cloudsched`) drive
 the real schedule guard on Mongo. Their Exact twin is
 `TestMongoExactLaunchReplaysTheSealedBirthThroughTheScheduleGuard`
-(`pkg/store/mongo`, tagged).
+(`pkg/store/mongo`, tagged). The seal-to-insert window is held on both
+stores by `TestLaunchBirthInsertRefusesAParentMovedSinceTheSeal` and
+`TestMongoLaunchBirthInsertRefusesAParentMovedSinceTheSeal`, and, tagged, by
+`TestLaunchBirthInsertRefusesAPolicyMovedSinceTheSeal` and
+`TestMongoLaunchBirthInsertRefusesAPolicyMovedSinceTheSeal`: the insert
+re-reads the policy and the parent, and writes nothing once either moved.
 
 **The D7 layout appendix.** `pkg/store/testdata/exact-layout-d7.tsv` freezes
 the protocol-1 storage layout #3507 shipped, one row per domain. Its cells

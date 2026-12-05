@@ -415,22 +415,46 @@ func TestLaunchBirthInsertRefusesAParentMovedSinceTheSeal(t *testing.T) {
 	}
 }
 
-// TestRunLaunchBirthHandsOutNoReceipt: a sealed birth has no exported method
-// that returns the born run. Its Insert may run in a transaction the caller
-// still aborts, so only PersistLaunchBirth, once its guard returned nil, and
-// the store's own creators, once their own write committed, adopt it
-// (ADR-181 D3).
+// TestRunLaunchBirthHandsOutNoReceipt: a sealed birth exposes no exported
+// method that returns the born run, neither on its interface nor on the
+// concrete type a store returns, which a caller may assert. Its Insert may
+// run in a transaction the caller still aborts, so only PersistLaunchBirth,
+// once its guard returned nil, and the store's own creators, once their own
+// write committed, adopt it (ADR-181 D3). The interface keeps an unexported
+// method, so no type outside this package implements it.
 func TestRunLaunchBirthHandsOutNoReceipt(t *testing.T) {
 	t.Parallel()
-	typ := reflect.TypeFor[RunLaunchBirth]()
-	for i := range typ.NumMethod() {
-		m := typ.Method(i)
-		if !m.IsExported() {
-			continue
-		}
-		for j := range m.Type.NumOut() {
-			if out := m.Type.Out(j); out == reflect.TypeFor[*Run]() || out == reflect.TypeFor[Run]() {
-				t.Errorf("RunLaunchBirth.%s returns %s: a sealed birth hands its run to no caller of Insert", m.Name, out)
+	ctx := t.Context()
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := FreezeRunLaunch(ctx, &Run{ID: "sealed", WorkflowName: "wf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	birth, err := s.SealRunLaunch(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface := reflect.TypeFor[RunLaunchBirth]()
+	unexported := false
+	for i := range iface.NumMethod() {
+		unexported = unexported || !iface.Method(i).IsExported()
+	}
+	if !unexported {
+		t.Errorf("RunLaunchBirth declares no unexported method: a type outside this package could implement it and hand out a receipt")
+	}
+	for _, typ := range []reflect.Type{iface, reflect.TypeOf(birth)} {
+		for i := range typ.NumMethod() {
+			m := typ.Method(i)
+			if !m.IsExported() {
+				continue
+			}
+			for j := range m.Type.NumOut() {
+				if out := m.Type.Out(j); out == reflect.TypeFor[*Run]() || out == reflect.TypeFor[Run]() {
+					t.Errorf("%s.%s returns %s: a sealed birth hands its run to no caller of Insert", typ, m.Name, out)
+				}
 			}
 		}
 	}

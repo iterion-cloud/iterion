@@ -125,7 +125,8 @@ func exactLayoutIndexes(t *testing.T, ctx context.Context, s *Store, collection 
 
 // TestExactLayoutAppendixMongoIndexes reads the indexes EnsureSchema creates,
 // with a retention set, and holds each stream domain's key and TTL cells to
-// them and to the keys its rows and counters carry.
+// them and to the keys its rows and counters carry. The run document, the
+// counters and the inbox carry no TTL index, as their rows say.
 func TestExactLayoutAppendixMongoIndexes(t *testing.T) {
 	t.Parallel()
 	uri := os.Getenv("ITERION_TEST_MONGO_URI")
@@ -176,6 +177,7 @@ func TestExactLayoutAppendixMongoIndexes(t *testing.T) {
 		t.Errorf("inbox, key and unique index:\n  appendix %q\n  store    %q", got, inbox)
 	}
 	for _, d := range []struct{ domain, historical, incarnated string }{
+		{"run document", colRuns, colRuns},
 		{"seq", colRunSeq, colIncarnationSeq},
 		{"inbox", colUserMessages, colIncarnationUserMessages},
 	} {
@@ -237,4 +239,56 @@ func TestExactLayoutAppendixMongoScratch(t *testing.T) {
 	if got, want := render(exact), "<scratch>-v2/<run>"; got != want || !strings.Contains(cells["scratch"]["archive (L6-16)"], "<scratch>-v2/") {
 		t.Errorf("scratch: format 2 × protocol 0 derives %q (want %q), and the appendix's archive cell must name the -v2 root: %q", got, want, cells["scratch"]["archive (L6-16)"])
 	}
+}
+
+// exactLayoutRunDocumentKey is the run document's key cell: Mongo keys the
+// document by its run ID, every birth carries its birth identity, and only
+// protocol 1 carries its data protocol.
+const exactLayoutRunDocumentKey = "_id run ID, birth_id on every birth; protocol 1 adds data_protocol 1"
+
+// checkMongoRunDocumentKeys holds the run document's key cell to the document
+// a birth of protocol wrote in s under id: keyed by its run ID, birth_id on
+// every birth, data_protocol 1 on protocol 1 only.
+func checkMongoRunDocumentKeys(t *testing.T, ctx context.Context, s *Store, id string, protocol store.RunDataProtocol) {
+	t.Helper()
+	if got := exactLayoutMongoCells(t)["run document"]["key and unique index"]; got != exactLayoutRunDocumentKey {
+		t.Errorf("run document, key and unique index: the D7 appendix says %q, the store keys %q", got, exactLayoutRunDocumentKey)
+	}
+	raw, err := s.runs.FindOne(ctx, bson.M{"_id": id}).Raw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	elements, err := raw.Elements()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	for _, e := range elements {
+		keys[e.Key()] = true
+	}
+	if !keys["_id"] || raw.Lookup("_id").StringValue() != id {
+		t.Errorf("the run document is keyed %v, want its run ID %q", raw.Lookup("_id"), id)
+	}
+	if !keys["birth_id"] || raw.Lookup("birth_id").StringValue() == "" {
+		t.Errorf("a protocol %d run document carries no birth_id: %v", protocol, raw.Lookup("birth_id"))
+	}
+	if keys["data_protocol"] != (protocol == store.IncarnationRunData) {
+		t.Errorf("a protocol %d run document carries data_protocol: %v", protocol, raw.Lookup("data_protocol"))
+	}
+	header, err := store.RunDataHeaderFromBSON(ctx, raw)
+	if err != nil || header.RunID != id || header.Protocol != protocol {
+		t.Errorf("the run document's header %+v (%v), want run %q on protocol %d", header, err, id, protocol)
+	}
+}
+
+// TestExactLayoutAppendixMongoRunDocumentProtocol0 holds the run document's
+// key cell to a protocol-0 document, in every build: a legacy birth carries
+// its birth identity and no data protocol.
+func TestExactLayoutAppendixMongoRunDocumentProtocol0(t *testing.T) {
+	t.Parallel()
+	s, ctx := valueFormatMongo(t, false)
+	if _, err := s.CreateRun(ctx, "layout-run", "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	checkMongoRunDocumentKeys(t, ctx, s, "layout-run", store.HistoricalRunData)
 }

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -145,5 +146,44 @@ func TestMongoExactLaunchReplaysTheSealedBirthThroughTheScheduleGuard(t *testing
 				t.Fatalf("parked birth stored status %q retry %v: want failed_resumable with its retry armed", row.Status, row.Retry)
 			}
 		})
+	}
+}
+
+// TestMongoLaunchBirthInsertRefusesAPolicyMovedSinceTheSeal: a birth sealed
+// under the legacy policy re-reads the policy inside the lock of its insert
+// (LaunchResolution.Verify): once the exact-births step is applied, or while
+// it is applying, the insert is refused and nothing is written, whether the
+// store minted the binding or the spec stated it. The FS twin is
+// TestLaunchBirthInsertRefusesAPolicyMovedSinceTheSeal.
+func TestMongoLaunchBirthInsertRefusesAPolicyMovedSinceTheSeal(t *testing.T) {
+	s, ctx := valueFormatMongo(t, true)
+	storetest.GrantExactBirths(t)
+	freezes := map[string]func(id string) (*store.RunLaunchPreimage, error){
+		"store-bound": func(id string) (*store.RunLaunchPreimage, error) {
+			return store.FreezeRunLaunch(ctx, &store.Run{ID: id, WorkflowName: "wf"})
+		},
+		"explicit legacy": func(id string) (*store.RunLaunchPreimage, error) {
+			return store.FreezeRunCreateSpec(ctx, store.RunCreateSpec{ID: id, WorkflowName: "wf", Format: store.LegacyValueFormat}, store.Run{ID: id, WorkflowName: "wf"})
+		},
+	}
+	for _, state := range []store.ExactBirthsLedgerState{store.ExactBirthsApplied, store.ExactBirthsApplying} {
+		for name, freeze := range freezes {
+			t.Run(state.String()+"/"+name, func(t *testing.T) {
+				id := "sealed-legacy-" + state.String() + "-" + name
+				p, err := freeze(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				birth, err := s.SealRunLaunch(ctx, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				storetest.SetExactBirthsLedger(t, s, state)
+				if err := birth.Insert(ctx); !errors.Is(err, store.ErrBirthRefused) {
+					t.Fatalf("an insert after the ledger moved to %s: %v, want ErrBirthRefused", state, err)
+				}
+				requireNoMongoRun(t, s, id)
+			})
+		}
 	}
 }

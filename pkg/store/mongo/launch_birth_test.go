@@ -2,6 +2,7 @@ package mongo
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	drivermongo "go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 // TestMongoLaunchBirthInsertsTheSealedBytes: the seal writes nothing; the
@@ -149,5 +151,110 @@ func TestMongoLaunchBirthRefusesAnIncumbent(t *testing.T) {
 	}
 	if _, err := store.PersistLaunchBirth(ctx, s, p); err == nil || errors.Is(err, store.ErrRunLaunchPreimage) {
 		t.Fatalf("a birth over an incumbent: %v, want the insert's refusal", err)
+	}
+}
+
+// TestMongoLaunchBirthInsertRefusesAParentMovedSinceTheSeal: the insert
+// re-reads the parent inside its own transaction (LaunchResolution.Verify)
+// and refuses a child whose parent changed its provenance between the seal
+// and the insert, with no document: a store-bound child and an explicit
+// legacy child alike. The FS twin is
+// TestLaunchBirthInsertRefusesAParentMovedSinceTheSeal. A parent's trust and
+// metering subject are write-once (SaveRun), so the move is their first
+// write.
+func TestMongoLaunchBirthInsertRefusesAParentMovedSinceTheSeal(t *testing.T) {
+	t.Parallel()
+	s, ctx := valueFormatMongo(t, false)
+	freezes := map[string]func(parentCtx context.Context, child, parent string) (*store.RunLaunchPreimage, error){
+		"store-bound": func(parentCtx context.Context, child, parent string) (*store.RunLaunchPreimage, error) {
+			return store.FreezeRunLaunch(parentCtx, &store.Run{ID: child, WorkflowName: "wf", ParentRunID: parent})
+		},
+		"explicit legacy": func(_ context.Context, child, parent string) (*store.RunLaunchPreimage, error) {
+			spec := store.RunCreateSpec{ID: child, WorkflowName: "wf", ParentRunID: parent, Format: store.LegacyValueFormat}
+			return store.FreezeRunCreateSpec(ctx, spec, store.Run{ID: child, WorkflowName: "wf", ParentRunID: parent})
+		},
+	}
+	for name, freeze := range freezes {
+		t.Run(name, func(t *testing.T) {
+			child, parent := "child-"+name, "parent-"+name
+			if _, err := s.CreateRun(ctx, parent, "wf", nil); err != nil {
+				t.Fatal(err)
+			}
+			parentCtx, _, err := store.LoadRunWithValueFormat(ctx, s, parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := freeze(parentCtx, child, parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			birth, err := s.SealRunLaunch(ctx, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			moved, err := s.LoadRun(ctx, parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			moved.Trust, moved.ForkAuthorSubject = store.RunTrustFork, "author"
+			if err := s.SaveRun(ctx, moved); err != nil {
+				t.Fatal(err)
+			}
+			if err := birth.Insert(ctx); !errors.Is(err, store.ErrBirthRefused) {
+				t.Fatalf("an insert after the parent's provenance moved: %v, want ErrBirthRefused", err)
+			}
+			requireNoMongoRun(t, s, child)
+		})
+	}
+}
+
+// TestMongoCreatorCommitsInItsOwnTransaction: a creator called on a context
+// that carries a running transaction writes in its own, so the run it
+// returns stays committed when the caller aborts its transaction. A creator
+// joining the caller's would return a run whose row the abort rolled back.
+// Every legacy creator births through CreateRunWithValueFormat (CreateRun,
+// CreateChildRun, an explicit spec, a reserved Publish).
+func TestMongoCreatorCommitsInItsOwnTransaction(t *testing.T) {
+	t.Parallel()
+	s, ctx := valueFormatMongo(t, false)
+	if _, err := s.CreateRun(ctx, "parent", "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	session, err := s.client.StartSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.EndSession(ctx)
+	if err := session.StartTransaction(); err != nil {
+		t.Fatal(err)
+	}
+	sc := drivermongo.NewSessionContext(ctx, session)
+	var born []struct{ id, birth string }
+	for _, c := range []struct {
+		id     string
+		create func() (*store.Run, error)
+	}{
+		{"created", func() (*store.Run, error) { return s.CreateRun(sc, "created", "wf", nil) }},
+		{"child", func() (*store.Run, error) { return s.CreateChildRun(sc, "child", "wf", "parent", nil) }},
+		{"explicit", func() (*store.Run, error) {
+			return s.CreateRunWithValueFormat(sc, store.RunCreateSpec{ID: "explicit", WorkflowName: "wf", Format: store.LegacyValueFormat})
+		}},
+	} {
+		r, err := c.create()
+		if err != nil {
+			t.Fatalf("%s inside the caller's transaction: %v", c.id, err)
+		}
+		if r == nil || r.ID != c.id || r.BirthID == "" {
+			t.Fatalf("%s: the creator returned %+v", c.id, r)
+		}
+		born = append(born, struct{ id, birth string }{c.id, r.BirthID})
+	}
+	if err := session.AbortTransaction(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range born {
+		if n, err := s.runs.CountDocuments(ctx, bson.M{"_id": r.id, "birth_id": r.birth}); err != nil || n != 1 {
+			t.Errorf("run %s after the caller's abort: %d documents under its returned birth (%v), want the one the creator committed", r.id, n, err)
+		}
 	}
 }
