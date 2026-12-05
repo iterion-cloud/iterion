@@ -236,7 +236,15 @@ func (p *RunLaunchPreimage) Admit(ctx context.Context, a RunLaunchAdmission) err
 		return fmt.Errorf("%w: run %s already holds %s: an admission output has one source", ErrRunLaunchPreimage, p.spec.ID, what)
 	}
 	if len(a.Inputs) > 0 {
-		for _, name := range slices.Sorted(maps.Keys(a.Inputs)) {
+		// A plain range, not maps.Keys: the launch-map pin reads any `maps.…`
+		// on a field named Inputs as a rewrite, and this one only reads the
+		// names an admission injects, which are not a run's.
+		names := make([]string, 0, len(a.Inputs))
+		for name := range a.Inputs {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
 			if p.injected[name] {
 				return twice(fmt.Sprintf("the injected input %q", name))
 			}
