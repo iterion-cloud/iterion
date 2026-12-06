@@ -109,6 +109,13 @@ func TestMergeBaseIsReadFromTheCompareOfMainWithTheBranch(t *testing.T) {
 	if sha, err := c.MergeBase(context.Background(), "main", "unrelated"); err == nil || sha != "" {
 		t.Fatalf("a compare naming no merge base: sha %q, err %v — want an error", sha, err)
 	}
+	// A head carrying a URL delimiter is refused before any request: in the
+	// path it would truncate the compare, which then names another branch's
+	// merge base without an error.
+	before := len(paths)
+	if sha, err := c.MergeBase(context.Background(), "main", "main-watch/quarantine-run-1#x"); err == nil || sha != "" || len(paths) != before {
+		t.Fatalf("a head with a delimiter: sha %q, err %v, %d more request(s) — want an error and no request", sha, err, len(paths)-before)
+	}
 }
 
 // The auto-merge history is read from the pull request's timeline under the

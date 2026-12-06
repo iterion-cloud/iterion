@@ -373,6 +373,14 @@ func (c *restClient) Compare(ctx context.Context, base, head string) ([]Commit, 
 // MergeBase returns the commit where head and base last diverged: what a
 // branch carries beyond it is the branch's own change.
 func (c *restClient) MergeBase(ctx context.Context, base, head string) (string, error) {
+	// A branch name carries slashes, and no URL delimiter: one there would
+	// truncate the compare, which then names another ref's merge base
+	// without an error.
+	for _, r := range [][2]string{{"base", base}, {"head", head}} {
+		if strings.ContainsAny(r[1], "#?%") {
+			return "", fmt.Errorf("compare %s...%s: the %s %q carries #, ? or %% and cannot sit in the compare's path", base, head, r[0], r[1])
+		}
+	}
 	var v struct {
 		MergeBase struct {
 			SHA string `json:"sha"`

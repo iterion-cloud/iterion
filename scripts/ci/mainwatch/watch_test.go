@@ -1609,6 +1609,70 @@ func TestTheSweepTellsNoTicketOfARowTheBranchAddsAndMainAlreadyHolds(t *testing.
 	}
 }
 
+// Two quarantine pull requests lost their arming; the merge base of the
+// first cannot be read. The sweep says so and names it, writes nothing for
+// it, and still tells the tickets of the second.
+func TestTheSweepNamesAQuarantineWhoseMergeBaseCannotBeReadAndStillTellsTheOthers(t *testing.T) {
+	f, w, _ := flakeQuarantined(t)
+	first := "main-watch/quarantine-run-45604352729"
+	pr := f.pulls[8001]
+	pr.AutoMerge = nil
+	f.pulls[8001] = pr
+	f.history[8001] = append(f.history[8001], AutoMergeEvent{Kind: AddedToQueue, Actor: selfLogin}, AutoMergeEvent{Kind: RemovedFromQueue, Reason: "merge conflict"})
+	f.mergeBaseErr[first] = errors.New("HTTP 404: {\"message\":\"Not Found\"}")
+	twoQuarantinesLost(t, f)
+	err := w.Sweep(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "https://github.com/iterion-cloud/iterion/pull/8001") || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Fatalf("err %v — want the sweep to fail, naming pull request 8001 and the compare's error", err)
+	}
+	if got := f.kinds(); !slices.Equal(got, []string{"comment", "comment"}) {
+		t.Fatalf("writes = %v, want the second pull request's two tickets told, and nothing for the first", got)
+	}
+	for _, wr := range f.writes {
+		if strings.Contains(wr, unarmedMarker(8001, 3)) {
+			t.Errorf("a pull request whose merge base could not be read is judged, and tells its tickets:\n%s", wr)
+		}
+	}
+	for _, n := range []int{7001, 7002} {
+		if c := f.write(fmt.Sprintf("comment #%d", n)); !strings.Contains(c, unarmedMarker(8011, 3)) {
+			t.Errorf("#%d is not told the second quarantine lost its arming:\n%s", n, c)
+		}
+	}
+}
+
+// A quarantine pull request whose list is missing at its merge base is not
+// judged against another list: the sweep says so, names it, and writes
+// nothing for it.
+func TestTheSweepNamesAQuarantineWhoseListIsMissingAtItsMergeBase(t *testing.T) {
+	f, w, _ := flakeQuarantined(t)
+	pr := f.pulls[8001]
+	pr.AutoMerge = nil
+	f.pulls[8001] = pr
+	f.history[8001] = append(f.history[8001], AutoMergeEvent{Kind: AddedToQueue, Actor: selfLogin}, AutoMergeEvent{Kind: RemovedFromQueue, Reason: "merge conflict"})
+	f.cutListMissing = true
+	err := w.Sweep(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "https://github.com/iterion-cloud/iterion/pull/8001") || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Fatalf("err %v — want the sweep to fail, naming pull request 8001 and the read's error", err)
+	}
+	if len(f.writes) != 0 {
+		t.Fatalf("writes %v, want none: nothing says which rows the pull request adds", f.kinds())
+	}
+}
+
+// twoQuarantinesLost adds a second quarantine pull request, 8011, that lost
+// its arming too and carries the same added rows as 8001 (under #7001 and
+// #7002), and returns its head branch.
+func twoQuarantinesLost(t *testing.T, f *fixtureGitHub) string {
+	t.Helper()
+	second := "main-watch/quarantine-run-999"
+	pr := PullRequest{Number: 8011, NodeID: "PR_node_8011", Title: "test(quarantine)", State: "open",
+		HTMLURL: "https://github.com/iterion-cloud/iterion/pull/8011", Head: Head{Ref: second, Repo: &RepoRef{FullName: "SocialGouv/iterion"}}}
+	f.pulls[8011], f.byHead[second], f.branches[second] = pr, 8011, true
+	f.onBranch[second] = f.onBranch["main-watch/quarantine-run-45604352729"]
+	f.history[8011] = []AutoMergeEvent{{Kind: AutoMergeEnabled, Actor: selfLogin}, {Kind: AddedToQueue, Actor: selfLogin}, {Kind: RemovedFromQueue, Reason: "merge conflict"}}
+	return second
+}
+
 // A quarantine pull request that lost its arming while it adds no row under
 // an open ticket is told on itself, once per loss, and on no closed ticket.
 func TestTheSweepTellsAQuarantineThatLostItsArmingUnderNoOpenTicketOnItself(t *testing.T) {

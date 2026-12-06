@@ -1755,7 +1755,7 @@ const quarantinePrefix = branchPrefix + "quarantine-run-"
 // watchQuarantines reads every open quarantine pull request main-watch
 // opened: one never armed (its flake pass failed to arm it, and no later
 // pass of its run comes) is armed; one that lost its arming is told, once
-// per loss, on the open tickets of its rows, and never armed again.
+// per loss, on the open tickets of the rows it adds, and never armed again.
 func (w *Watcher) watchQuarantines(ctx context.Context) error {
 	prs, err := w.GH.OpenPullRequests(ctx)
 	if err != nil {
@@ -1788,7 +1788,7 @@ func (w *Watcher) watchQuarantine(ctx context.Context, pr PullRequest) error {
 	}
 	tickets, err := w.quarantineTickets(ctx, pr)
 	if err != nil {
-		return err
+		return fmt.Errorf("the rows %s adds: %w", pr.HTMLURL, err)
 	}
 	if len(tickets) == 0 {
 		return w.tellLostOnItself(ctx, pr, a)

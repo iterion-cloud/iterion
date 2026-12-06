@@ -39,29 +39,33 @@ import (
 type fixtureGitHub struct {
 	t *testing.T
 
-	runs     map[int64]Run            // overrides of testdata/runs
-	attempts map[string]Run           // "<id>/<n>"
-	jobsOf   map[string][]Job         // "<id>/<n>" overrides of testdata/jobs
-	issues   []Issue                  // the open issues
-	comments map[int][]Comment        // per issue
-	branches map[string]bool          // existing branches
-	onBranch map[string]string        // the quarantine list on each branch
-	pulls    map[int]PullRequest      // overrides of testdata/pulls
-	notPulls map[int]bool             // numbers that are issues: 404 on pulls/N
-	byHead   map[string]int           // pull request number by head branch
-	mainRuns []Run                    // override of testdata/main-runs.json
-	compares map[string][]Commit      // "<base>...<head>" overrides of testdata/compare
-	list     string                   // the quarantine list on main
-	atCut    string                   // the quarantine list where the branches left main
-	history  map[int][]AutoMergeEvent // the auto-merge timeline of each pull request
-	reopened map[int][]time.Time      // when each pull request was reopened
-	clock    int64                    // seconds past fixtureEpoch of the last write
-	subs     map[int][]int64          // the sub-issue ids of each issue
-	failOnce map[string]error         // a write kind ("comment #N" for a comment) that fails once
-	failAll  map[string]error         // a write kind that fails every time
-	mu       sync.Mutex
-	writes   []string
-	next     int
+	runs     map[int64]Run       // overrides of testdata/runs
+	attempts map[string]Run      // "<id>/<n>"
+	jobsOf   map[string][]Job    // "<id>/<n>" overrides of testdata/jobs
+	issues   []Issue             // the open issues
+	comments map[int][]Comment   // per issue
+	branches map[string]bool     // existing branches
+	onBranch map[string]string   // the quarantine list on each branch
+	pulls    map[int]PullRequest // overrides of testdata/pulls
+	notPulls map[int]bool        // numbers that are issues: 404 on pulls/N
+	byHead   map[string]int      // pull request number by head branch
+	mainRuns []Run               // override of testdata/main-runs.json
+	compares map[string][]Commit // "<base>...<head>" overrides of testdata/compare
+	list     string              // the quarantine list on main
+	atCut    string              // the quarantine list where the branches left main
+	// mergeBaseErr fails the compare of main with that head branch;
+	// cutListMissing has the list absent at every branch's merge base.
+	mergeBaseErr   map[string]error
+	cutListMissing bool
+	history        map[int][]AutoMergeEvent // the auto-merge timeline of each pull request
+	reopened       map[int][]time.Time      // when each pull request was reopened
+	clock          int64                    // seconds past fixtureEpoch of the last write
+	subs           map[int][]int64          // the sub-issue ids of each issue
+	failOnce       map[string]error         // a write kind ("comment #N" for a comment) that fails once
+	failAll        map[string]error         // a write kind that fails every time
+	mu             sync.Mutex
+	writes         []string
+	next           int
 }
 
 // own is an issue or comment author main-watch writes as; stranger is not.
@@ -97,7 +101,7 @@ func newFixture(t *testing.T) *fixtureGitHub {
 		comments: map[int][]Comment{}, branches: map[string]bool{}, onBranch: map[string]string{},
 		pulls: map[int]PullRequest{}, notPulls: map[int]bool{}, byHead: map[string]int{}, failOnce: map[string]error{}, failAll: map[string]error{},
 		history: map[int][]AutoMergeEvent{}, subs: map[int][]int64{}, compares: map[string][]Commit{},
-		list: string(list), atCut: string(list), next: 7001,
+		mergeBaseErr: map[string]error{}, list: string(list), atCut: string(list), next: 7001,
 	}
 }
 
@@ -236,7 +240,19 @@ const fixtureCutSHA = "0c0ffee0d15ea5ed0c0ffee0d15ea5ed0c0ffee0"
 
 func (f *fixtureGitHub) MainSHA(context.Context) (string, error) { return fixtureMainSHA, nil }
 
-func (f *fixtureGitHub) MergeBase(_ context.Context, _, _ string) (string, error) {
+// MergeBase answers for main and a branch the fixture knows a list on: the
+// sweep compares no other base, and a call for another head would read the
+// cut of a branch it does not name.
+func (f *fixtureGitHub) MergeBase(_ context.Context, base, head string) (string, error) {
+	if base != "main" {
+		return "", fmt.Errorf("no fixture for the compare of %s with %s: main-watch compares main", base, head)
+	}
+	if _, known := f.onBranch[head]; !known {
+		return "", fmt.Errorf("no fixture for the compare of main with %s: no branch of the fixture", head)
+	}
+	if err := f.mergeBaseErr[head]; err != nil {
+		return "", err
+	}
 	return fixtureCutSHA, nil
 }
 
@@ -245,6 +261,9 @@ func (f *fixtureGitHub) File(_ context.Context, path, ref string) ([]byte, strin
 		return []byte(f.list), "blob-sha", nil
 	}
 	if path == quarantineFile && ref == fixtureCutSHA {
+		if f.cutListMissing {
+			return nil, "", &httpError{Method: "GET", Path: fmt.Sprintf("/repos/SocialGouv/iterion/contents/%s?ref=%s", path, ref), Status: 404, Body: `{"message":"Not Found"}`}
+		}
 		return []byte(f.atCut), "cut-blob-sha", nil
 	}
 	if list, ok := f.onBranch[ref]; ok && path == quarantineFile {
