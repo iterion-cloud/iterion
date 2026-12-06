@@ -92,6 +92,10 @@ type capacityGuard struct {
 	delivered  int
 	maxDeliver int
 	logger     *iterlog.Logger
+	// pre is the run as the delivery's precondition read it, before the
+	// lock: the stamp the subjects its message holds no place for are read
+	// from, as countUnheldOutOfTransit reads it.
+	pre *store.Run
 
 	mu sync.Mutex
 	// owned is the end of the transit this delivery wrote last; zero when it
@@ -134,17 +138,121 @@ func (r *Runner) newCapacityGuard(msg *queue.RunMessage, delivered int, logger *
 // and any transit write: what countUnheldOutOfTransit measures on a delivery
 // that proceeds.
 func (r *Runner) capacityAtPickup(ctx context.Context, msg *queue.RunMessage, pre *store.Run, delivered int, logger *iterlog.Logger) (*capacityGuard, preconditionOutcome, bool) {
+	now := time.Now()
 	g := r.newCapacityGuard(msg, delivered, logger)
 	if g == nil {
-		r.countUnheldOutOfTransit(msg, pre, time.Now())
+		// The message holds nothing. A run it would resume in place, whose
+		// stamp names a subject the ledger counts a holder on, has no proof
+		// of a place there: this delivery does not resume it (ADR-167 T4b).
+		subject, err := r.unheldHeldSubjectOf(ctx, msg, pre, now)
+		if subject != "" || err != nil {
+			g = r.bareCapacityGuard(msg, pre, delivered, logger)
+			if err != nil {
+				g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityError, unheldSubjects(msg, pre)...)
+				return g, g.ledgerUnavailable(ctx, err), false
+			}
+			out, proceed := g.parkUnheldSubject(ctx, subject)
+			if proceed {
+				// The transit took nothing: the run is its publication's,
+				// and the delivery goes on as one that holds nothing does.
+				return nil, out, true
+			}
+			return g, out, false
+		}
+		r.countUnheldOutOfTransit(msg, pre, now)
 		return nil, preconditionOutcome{proceed: true}, true
 	}
+	g.pre = pre
 	out, proceed := g.deliveryStage(ctx)
 	if proceed {
-		r.countUnheldOutOfTransit(msg, pre, time.Now())
+		r.countUnheldOutOfTransit(msg, pre, now)
 	}
 	return g, out, proceed
 }
+
+// bareCapacityGuard is the guard of a delivery whose message holds nothing:
+// no place of the message's to prove — only the run's stamp, a subject of
+// which it is resumed without while the ledger counts a holder on.
+func (r *Runner) bareCapacityGuard(msg *queue.RunMessage, pre *store.Run, delivered int, logger *iterlog.Logger) *capacityGuard {
+	return &capacityGuard{r: r, msg: msg, pre: pre, delivered: delivered, maxDeliver: r.maxDeliver(), logger: logger}
+}
+
+// unheldSubjects lists, each once and in the stamp's order, the subjects
+// run's stamp names and msg holds no place for: run.CredFingerprints, then
+// run.CapacitySubjects. nil when the run names none, or is unknown.
+func unheldSubjects(msg *queue.RunMessage, run *store.Run) []string {
+	if run == nil {
+		return nil
+	}
+	var held map[string]bool
+	if msg.Capacity != nil {
+		held = make(map[string]bool, len(msg.Capacity.Holds))
+		for _, h := range msg.Capacity.Holds {
+			held[h.Subject] = true
+		}
+	}
+	var unheld []string
+	for _, s := range slices.Concat(run.CredFingerprints, run.CapacitySubjects) {
+		if s != "" && !held[s] && !slices.Contains(unheld, s) {
+			unheld = append(unheld, s)
+		}
+	}
+	return unheld
+}
+
+// unheldHeldSubjectOf names the subject of run, among those its stamp names
+// and msg holds no place for, that the ledger counts a holder on — the
+// first in the stamp's order. "" and no error when the delivery has nothing
+// to guard on that account: the run holds its places, it is its
+// publication's own (queued or running: its admission decided), or the
+// ledger counts nobody on those subjects. now is this reader's clock, as
+// every reader of the transit's.
+func (r *Runner) unheldHeldSubjectOf(ctx context.Context, msg *queue.RunMessage, run *store.Run, now time.Time) (string, error) {
+	if run == nil || run.HoldsCapacity(now) || run.Status.CanStartExecution() {
+		return "", nil
+	}
+	return r.unheldHeldSubject(ctx, msg, unheldSubjects(msg, run))
+}
+
+// unheldHeldSubject asks the ledger which of unheld it counts a holder on,
+// and names the first. The ledger keeps no cap: a holder on a subject is
+// the one fact that says it is under one, and that someone is on it — a
+// run resumed beside that holder without a place runs past whatever cap
+// was set since its admission. A store that hosts no ledger counts nobody;
+// one that hosts the ledger and cannot answer is a ledger the delivery must
+// not resume past (ErrCapacityLedgerUnavailable).
+func (r *Runner) unheldHeldSubject(ctx context.Context, msg *queue.RunMessage, unheld []string) (string, error) {
+	if len(unheld) == 0 || store.AsCredSlotStore(r.cfg.Store) == nil {
+		return "", nil
+	}
+	reader := store.AsCredSlotHoldersReader(r.cfg.Store)
+	if reader == nil {
+		return "", fmt.Errorf("%w: this run store hosts the run-admission ledger but cannot say whether a credential is in use", store.ErrCapacityLedgerUnavailable)
+	}
+	sctx, cancel := capacityStoreCtx(ctx, msg)
+	defer cancel()
+	for _, subject := range unheld {
+		held, err := reader.HasCredSlotHolders(sctx, subject)
+		if err != nil {
+			return "", fmt.Errorf("%w: read the holders of %s: %v", store.ErrCapacityLedgerUnavailable, subject, err)
+		}
+		if held {
+			return subject, nil
+		}
+	}
+	return "", nil
+}
+
+// unheldHeldSubject is unheldHeldSubjectOf on the guard's own message and
+// run: the subjects its holds leave unheld, and the first the ledger counts
+// a holder on.
+func (g *capacityGuard) unheldHeldSubject(ctx context.Context) (string, error) {
+	return g.r.unheldHeldSubject(ctx, g.msg, g.unheldSubjects())
+}
+
+// unheldSubjects are the subjects the delivery's run stamps and its
+// message holds no place for.
+func (g *capacityGuard) unheldSubjects() []string { return unheldSubjects(g.msg, g.pre) }
 
 // countUnheldOutOfTransit counts, once per subject, a delivery that resumes
 // a run holding nothing (Run.HoldsCapacity, the one holder predicate: neither
@@ -155,25 +263,20 @@ func (r *Runner) capacityAtPickup(ctx context.Context, msg *queue.RunMessage, pr
 // (Run.StampsCapacity) names subjects its message holds no place for: a key
 // or gateway capped after the admission, or never capped. Nothing re-asserts
 // such a subject: only the transit's adoption kept a newcomer from taking its
-// place, so this resume can run beside a run admitted since (ADR-167 T4a, the
-// residual). A measurement only: the delivery proceeds as it would without
-// it. now is this reader's clock, which the run's stamped instant is compared
-// with, as every reader of the transit does.
+// place, so this resume could run beside a run admitted since (ADR-167 T4a,
+// the residual). T4b closes the road it could: a delivery that would resume
+// the run in place while the ledger counts a holder on the subject parks it
+// instead (unheldHeldSubjectOf, parkUnheldSubject). What is counted here is
+// what still proceeds, a measurement only: a run that is its publication's
+// own (its admission decided), or one whose unheld subject the ledger
+// counts nobody on — the next admission adopts a run alive on it. now is
+// this reader's clock, which the run's stamped instant is compared with, as
+// every reader of the transit does.
 func (r *Runner) countUnheldOutOfTransit(msg *queue.RunMessage, pre *store.Run, now time.Time) {
 	if msg.Capacity == nil || pre == nil || pre.HoldsCapacity(now) {
 		return
 	}
-	held := make(map[string]bool, len(msg.Capacity.Holds))
-	for _, h := range msg.Capacity.Holds {
-		held[h.Subject] = true
-	}
-	var unheld []string
-	for _, s := range slices.Concat(pre.CredFingerprints, pre.CapacitySubjects) {
-		if s != "" && !held[s] && !slices.Contains(unheld, s) {
-			unheld = append(unheld, s)
-		}
-	}
-	if len(unheld) > 0 {
+	if unheld := unheldSubjects(msg, pre); len(unheld) > 0 {
 		r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityUnheldOutOfTransit, unheld...)
 	}
 }
@@ -212,8 +315,13 @@ func (g *capacityGuard) lastDelivery() bool {
 
 // storeCtx is a detached, bounded context carrying the run's identity.
 func (g *capacityGuard) storeCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return capacityStoreCtx(ctx, g.msg)
+}
+
+// capacityStoreCtx is storeCtx for a delivery's message, guard or not.
+func capacityStoreCtx(ctx context.Context, msg *queue.RunMessage) (context.Context, context.CancelFunc) {
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), capacityStoreTimeout)
-	return store.WithIdentity(bg, g.msg.TenantID, g.msg.OwnerID), cancel
+	return store.WithIdentity(bg, msg.TenantID, msg.OwnerID), cancel
 }
 
 // own records a transit this delivery wrote. restoreFrom, when set, is the
@@ -291,28 +399,21 @@ func (g *capacityGuard) deliveryStage(ctx context.Context) (preconditionOutcome,
 		return g.notInTransit(ctx)
 	case entry.Lost != "":
 		g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityMissing, entry.Lost)
-		status, reoffer := g.parkLostPlace(ctx, entry.Lost)
-		if reoffer {
-			// The redelivery reuses the delivery's pool lease: left open.
-			return preconditionOutcome{
-				finalStatus: status,
-				op:          "nak-capacity-park-store-error",
-				action:      actionNakDelayed,
-				delay:       capacityReassertNakDelay,
-				level:       logWarn,
-				logFmt:      "runner: run %s lost its capacity place on %s while the queue redelivered it, and the store did not take its park (%s) — re-offering in %s, NOT resumed",
-				logArgs:     []any{g.msg.RunID, entry.Lost, status, capacityReassertNakDelay},
-			}, false
-		}
-		g.closeUnexecutedPoolLease()
-		return preconditionOutcome{
-			finalStatus: status,
-			op:          "ack-capacity-place-lost",
-			action:      actionAck,
-			level:       logWarn,
-			logFmt:      "runner: run %s lost its capacity place on %s while the queue redelivered it — parked on CRED_SLOT_WAIT for the retry sweeper (%s), NOT resumed",
-			logArgs:     []any{g.msg.RunID, entry.Lost, status},
-		}, false
+		return g.parkedOutcome(ctx, entry.Lost, lostPlaceWhat(entry.Lost), lostPlaceSentence), false
+	}
+	// The delivery's holds are proven. A subject the run's stamp names and
+	// its message holds no place for is not (ADR-167 T4b): the ledger
+	// counts a holder on it, so resuming here would run beside that holder
+	// past whatever cap was set since the admission. The run parks, and the
+	// retry sweeper's resume is an admission's, which alone knows the cap.
+	subject, uerr := g.unheldHeldSubject(ctx)
+	switch {
+	case uerr != nil:
+		g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityError, g.unheldSubjects()...)
+		return g.ledgerUnavailable(ctx, uerr), false
+	case subject != "":
+		g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityMissing, subject)
+		return g.parkedOutcome(ctx, subject, unheldSubjectWhat(subject), unheldSubjectSentence), false
 	}
 	g.setHeld(entry.Held)
 	g.mu.Lock()
@@ -352,6 +453,25 @@ func (g *capacityGuard) notInTransit(ctx context.Context) (preconditionOutcome, 
 	out := dispositionForStatus(g.msg, run)
 	if !out.proceed {
 		return out, false
+	}
+	if run.Status != store.RunStatusFailedResumable {
+		// The rule resumes the run in place from a status that writes no
+		// transit — an operator's pause, which a message holding nothing is
+		// allowed to resume. A subject its stamp names, its message holds no
+		// place for, and the ledger counts a holder on is no more proven
+		// there than in a transit, and no park takes that status: the run is
+		// not resumed (ADR-167 T4b). It stays where it was put, and an
+		// explicit resume — an admission's — resumes it.
+		subject, err := g.unheldHeldSubject(ctx)
+		switch {
+		case err != nil:
+			g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityError, g.unheldSubjects()...)
+			return g.ledgerUnavailable(ctx, err), false
+		case subject != "":
+			g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityMissing, subject)
+			g.closeUnexecutedPoolLease()
+			return g.leftUnresumed(run.Status, subject), false
+		}
 	}
 	return preconditionOutcome{
 		finalStatus: "capacity_transit_refused",
@@ -687,6 +807,106 @@ func freeCapacityParkSource(code store.FailureCode) bool {
 // successor's own delivery, and a refusal nothing confirms is a store error
 // like any other (leaveToSuccessorOrReoffer).
 func (g *capacityGuard) parkLostPlace(ctx context.Context, lost string) (status string, reoffer bool) {
+	return g.parkUnprovenPlace(ctx, lost, lostPlaceWhat(lost))
+}
+
+// lostPlaceWhat is the cause a park's record carries for a delivery whose
+// places could not be proven: the subject whose place was taken, or the
+// ledger's silence on the last delivery.
+func lostPlaceWhat(lost string) string {
+	if lost != "" {
+		return fmt.Sprintf("the capacity place its admission reserved on %s was taken while the queue redelivered it", lost)
+	}
+	return "its capacity places could not be proven on its last delivery"
+}
+
+// lostPlaceSentence and unheldSubjectSentence say, each with one %s for the
+// subject, why a run is not resumed on it: its place was taken, or its
+// message holds none on a credential the ledger counts a holder on.
+const (
+	lostPlaceSentence     = "lost its capacity place on %s while the queue redelivered it"
+	unheldSubjectSentence = "holds no place on %s, a credential under a cap since its admission, while the queue redelivered it"
+)
+
+// unheldSubjectWhat is the cause a park's record carries for a run whose
+// stamp names subject, its message holds no place on it, and the ledger
+// counts a holder on it.
+func unheldSubjectWhat(subject string) string {
+	return "the run " + fmt.Sprintf(unheldSubjectSentence, subject)
+}
+
+// parkUnheldSubject is the pickup of a delivery whose message holds nothing,
+// for a run it would resume in place while the ledger counts a holder on
+// subject, which the run's stamp names (ADR-167 T4b). The transit begins
+// first — the park is written from it — and nothing executes: the run parks
+// on CRED_SLOT_WAIT, for the retry sweeper, whose resume is an admission's.
+// A run the transit does not take (its status moved since the precondition
+// read it) is left to its own rule: proceed true, and nothing was written.
+func (g *capacityGuard) parkUnheldSubject(ctx context.Context, subject string) (preconditionOutcome, bool) {
+	entry, until, err := g.enter(ctx, time.Time{})
+	switch {
+	case err != nil:
+		g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityError, subject)
+		return g.ledgerUnavailable(ctx, err), false
+	case !entry.Started:
+		return g.notInTransit(ctx)
+	}
+	g.own(until, &entry.Prior)
+	g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityMissing, subject)
+	return g.parkedOutcome(ctx, subject, unheldSubjectWhat(subject), unheldSubjectSentence), false
+}
+
+// leftUnresumed is the disposition of a delivery that does not resume a run
+// the queue's rule would have resumed in place from status: its stamp names
+// subject, its message holds no place on it, and the ledger counts a holder
+// there, while no park takes that status. Nothing is written — the run
+// stays where it was put — and an explicit resume, an admission's, resumes
+// it.
+func (g *capacityGuard) leftUnresumed(status store.RunStatus, subject string) preconditionOutcome {
+	return preconditionOutcome{
+		finalStatus: "capacity_unheld_" + string(status),
+		op:          "ack-capacity-subject-unheld-" + string(status),
+		action:      actionAck,
+		level:       logWarn,
+		logFmt:      "runner: run %s " + unheldSubjectSentence + " — left %s, NOT resumed: an explicit resume admits it again",
+		logArgs:     []any{g.msg.RunID, subject, status},
+	}
+}
+
+// parkedOutcome is the disposition of a delivery whose run is parked on
+// CRED_SLOT_WAIT because subject's place is not proven: what is the cause
+// its record carries, sentence (one %s for the subject) the log's. A store
+// error that stopped the park while
+// the queue still redelivers hands the delivery back — the transit stays
+// this delivery's, and the next delivery parks the run on what it then
+// reads.
+func (g *capacityGuard) parkedOutcome(ctx context.Context, subject, what, sentence string) preconditionOutcome {
+	status, reoffer := g.parkUnprovenPlace(ctx, subject, what)
+	if reoffer {
+		// The redelivery reuses the delivery's pool lease: left open.
+		return preconditionOutcome{
+			finalStatus: status,
+			op:          "nak-capacity-park-store-error",
+			action:      actionNakDelayed,
+			delay:       capacityReassertNakDelay,
+			level:       logWarn,
+			logFmt:      "runner: run %s " + sentence + ", and the store did not take its park (%s) — re-offering in %s, NOT resumed",
+			logArgs:     []any{g.msg.RunID, subject, status, capacityReassertNakDelay},
+		}
+	}
+	g.closeUnexecutedPoolLease()
+	return preconditionOutcome{
+		finalStatus: status,
+		op:          "ack-capacity-place-lost",
+		action:      actionAck,
+		level:       logWarn,
+		logFmt:      "runner: run %s " + sentence + " — parked on CRED_SLOT_WAIT for the retry sweeper (%s), NOT resumed",
+		logArgs:     []any{g.msg.RunID, subject, status},
+	}
+}
+
+// parkUnprovenPlace is parkLostPlace's body for a cause said in what.
+func (g *capacityGuard) parkUnprovenPlace(ctx context.Context, lost string, what string) (status string, reoffer bool) {
 	owned, _, _ := g.ownedTransit()
 	if owned.IsZero() {
 		// No transit of this delivery's to park from: the queue hands nothing
@@ -701,10 +921,6 @@ func (g *capacityGuard) parkLostPlace(ctx context.Context, lost string) (status 
 		}
 		g.logger.Error("runner: run %s: its capacity places could not be proven on its last delivery and this delivery wrote no transit to park it from — left failed_resumable with no continuation, NOT resumed: resume it by hand", g.msg.RunID)
 		return "capacity_place_lost_unowned", false
-	}
-	what := "its capacity places could not be proven on its last delivery"
-	if lost != "" {
-		what = fmt.Sprintf("the capacity place its admission reserved on %s was taken while the queue redelivered it", lost)
 	}
 	lctx, lcancel := g.storeCtx(ctx)
 	run, err := readRun(lctx, g.r.cfg.Store, g.msg.RunID)

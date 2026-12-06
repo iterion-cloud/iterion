@@ -120,6 +120,7 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("CapacityTransitHolder", func(t *testing.T) { testCapacityTransitHolder(t, factory(t)) })
 	t.Run("CapacityTransitIsAdopted", func(t *testing.T) { testCapacityTransitIsAdopted(t, factory(t)) })
 	t.Run("ReassertCredSlot", func(t *testing.T) { testReassertCredSlot(t, factory(t)) })
+	t.Run("CredSlotHolders", func(t *testing.T) { testCredSlotHolders(t, factory(t)) })
 	t.Run("ReserveWritesAdmittedAt", func(t *testing.T) { testReserveWritesAdmittedAt(t, factory(t)) })
 	t.Run("CapacityTransitBeginEnd", func(t *testing.T) { testCapacityTransitBeginEnd(t, factory(t)) })
 	t.Run("ContinuationUntilFollowsTheWriters", func(t *testing.T) { testContinuationUntilFollowsTheWriters(t, factory(t)) })

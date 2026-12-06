@@ -90,6 +90,26 @@ func (d credSlotDoc) holder(runID string) (credSlotHolderDoc, bool) {
 }
 
 var _ store.CredSlotStore = (*Store)(nil)
+var _ store.CredSlotHoldersReader = (*Store)(nil)
+
+// HasCredSlotHolders implements store.CredSlotHoldersReader. A row names a
+// holder when its first entry exists: the row itself is created empty before
+// an admission decides (ReserveCredSlot) and stays empty once its holders
+// leave, so its existence alone says nothing.
+func (s *Store) HasCredSlotHolders(ctx context.Context, fingerprint string) (bool, error) {
+	if fingerprint == "" {
+		return false, fmt.Errorf("store/mongo: cred slot holders: fingerprint is required")
+	}
+	err := s.credSlots.FindOne(ctx, bson.M{"_id": fingerprint, "holders.0": bson.M{"$exists": true}},
+		options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store/mongo: cred slot holders of %s: %w", fingerprint, err)
+	}
+	return true, nil
+}
 
 // ReserveCredSlot implements store.CredSlotStore.
 func (s *Store) ReserveCredSlot(ctx context.Context, fingerprint, runID string, max int) (store.CredSlotAdmission, error) {

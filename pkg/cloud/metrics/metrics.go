@@ -184,10 +184,12 @@ type Registry struct {
 	// outcome (held, missing: the place is gone and the run parks, error:
 	// the ledger did not answer, expired: the hold lapsed before the claim,
 	// legacy: a message from a publisher older than the guard, resumed
-	// unguarded, unheld_out_of_transit: a delivery that resumes a run holding
-	// nothing — neither alive nor in its transit — while the run's stamp names
-	// a subject its message holds no place for — counted per such subject, the
-	// delivery proceeding)
+	// unguarded, unheld_out_of_transit: a delivery that proceeds for a run
+	// holding nothing — neither alive nor in its transit — while the run's
+	// stamp names a subject its message holds no place for and the ledger
+	// counts nobody on — counted per such subject; since ADR-167 T4b a run
+	// resumed in place while the ledger counts a holder on such a subject
+	// parks instead, counted missing)
 	// and kind (key|gateway). legacy must read 0 before the per-gateway bound
 	// moves to enforce.
 	CapacityReassertTotal *prometheus.CounterVec // stage, outcome, kind

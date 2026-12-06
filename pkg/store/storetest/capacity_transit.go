@@ -513,3 +513,38 @@ func testContinuationUntilFollowsTheWriters(t *testing.T, s store.RunStore) {
 		}
 	})
 }
+
+// A reader outside an admission learns one fact of a subject from the
+// ledger: whether its row names a holder (CredSlotHoldersReader, the read of
+// the runner's pickup — ADR-167 T4b). A row that names nobody is no row on
+// either twin: the filesystem one drops it, the Mongo one keeps it empty
+// after a release. Red when a twin answers held for an empty row, or none
+// for a named holder.
+func testCredSlotHolders(t *testing.T, s store.RunStore) {
+	t.Helper()
+	reader, ledger := store.AsCredSlotHoldersReader(s), store.AsCredSlotStore(s)
+	if reader == nil || ledger == nil {
+		t.Fatal("the store answers neither the ledger's occupancy nor its admissions")
+	}
+	ctx := testCtx()
+	if _, err := reader.HasCredSlotHolders(ctx, ""); err == nil {
+		t.Error("an empty fingerprint is answered, want a caller error")
+	}
+	const fp = "fp-holders"
+	if held, err := reader.HasCredSlotHolders(ctx, fp); err != nil || held {
+		t.Fatalf("a subject nobody reserved on: held %v err %v, want false and no error", held, err)
+	}
+	adm, err := ledger.ReserveCredSlot(ctx, fp, "run-holders", 2)
+	if err != nil || !adm.Granted {
+		t.Fatalf("reserve: %+v %v", adm, err)
+	}
+	if held, err := reader.HasCredSlotHolders(ctx, fp); err != nil || !held {
+		t.Fatalf("a subject with a holder: held %v err %v, want true and no error", held, err)
+	}
+	if err := ledger.ReleaseCredSlot(ctx, fp, "run-holders", adm.At); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if held, err := reader.HasCredSlotHolders(ctx, fp); err != nil || held {
+		t.Fatalf("a subject whose last holder left: held %v err %v, want false — an empty row is no row", held, err)
+	}
+}

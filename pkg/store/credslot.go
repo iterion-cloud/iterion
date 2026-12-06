@@ -141,6 +141,31 @@ func NextCredSlotInstant(prev, now time.Time) time.Time {
 // ledger, or nil otherwise. Callers MUST nil-check.
 func AsCredSlotStore(s RunStore) CredSlotStore { return capability[CredSlotStore](s) }
 
+// CredSlotHoldersReader tells whether a subject's ledger row names a holder.
+// The ledger keeps no cap — a row is its subject's holders — so this is the
+// one fact a reader outside an admission can learn of a subject: it has been
+// under a cap, and the ledger counts someone on it. The runner's pickup asks
+// it of a stamped subject a redelivered message holds no place for (ADR-167
+// T4b): that run resumes only through an admission that can reserve it.
+//
+// A capability of its own, like CredSlotStore: a decorator or a fake that
+// carries the ledger without the read is not broken by it.
+type CredSlotHoldersReader interface {
+	// HasCredSlotHolders reports whether fingerprint's row names at least
+	// one holder. A row that names nobody is no row: the filesystem ledger
+	// drops it, and the Mongo one keeps it — created empty before an
+	// admission decides, left empty once its holders leave. An empty
+	// fingerprint is a caller error.
+	HasCredSlotHolders(ctx context.Context, fingerprint string) (bool, error)
+}
+
+// AsCredSlotHoldersReader returns s as CredSlotHoldersReader when the
+// backend can answer the ledger's occupancy, or nil otherwise. Callers MUST
+// nil-check.
+func AsCredSlotHoldersReader(s RunStore) CredSlotHoldersReader {
+	return capability[CredSlotHoldersReader](s)
+}
+
 // CredSlotGrace is how long a holder whose run document does not exist keeps
 // its slot. A launch reserves BEFORE it persists the run (the document is
 // written once, in the status it will have), so a reconcile on another
