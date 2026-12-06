@@ -76,8 +76,11 @@ calculés à partir des usages factices, pas des factures.
 Une tentative séparée de revue du plan par Claude a rencontré le quota
 hebdomadaire de l'identité locale : résultat de revue absent, coût rapporté
 0 $. Aucun essai de qualification du backend via un fournisseur distant réussi
-n'est revendiqué. La revue distante du diff par Revi a ensuite abouti ;
-elle ne remplace ni cette qualification ni la revue préalable du plan.
+n'est revendiqué. Deux revues Revi du diff ont produit chacune un finding medium,
+corrigé ; la revue de la tête finale n'a pas rendu de verdict, le solde Anthropic
+étant insuffisant (#4155). Sur instruction de l'opérateur, la revue finale se
+fait localement. Ces revues ne remplacent ni la qualification du fournisseur
+ni la revue préalable du plan.
 
 ## Résultats observés et écarts
 
@@ -162,21 +165,30 @@ message, réponse réellement écrite, réponse consommée une fois et ordre du 
 La revue inter-famille du plan n'a pas pu s'exécuter (quota) ; les rondes locales
 par sous-agents sont consignées dans la PR, sans les présenter comme cette revue.
 
-Journal de la boucle locale (estimation initiale 6 rondes, plafond 20) :
+Journal des revues : estimation locale initiale 6 rondes, plafond 20 ;
+portée finale de 30 fichiers, plafond réévalué à 50. Les verdicts Revi ne
+consomment pas le budget local.
 
-| Ronde | Attaque et preuve conservée |
+| Revue | Attaque et preuve conservée |
 |---|---|
-| 1 | EOF après réponse, IDs, permission hors barrière, ancien texte et alias de coût ; témoins négatifs puis corrections de la classe. |
-| 2 | Vérification des corrections ; configuration mal formée et réponse appliquée hors ordre reproduites. |
-| 3 | Réduction des réponses dans le reader ; réponse dupliquée et zéro Go implicite des champs d'admission reproduits. Qualification réelle : oracles replay/coût à renforcer. |
-| 4 | Réponses consommées une fois, admission par décodage valide et oracles renforcés ; mutations de perte replay/coût détectées. |
-| 5 | Snapshot assistant identique après idle : sortie conservée. Précision des entiers JSON contrôlée ; `UseNumber` évite une fausse égalité au-delà de 2^53. |
-| 6 | Vérification bornée du correctif de précision et des assertions documentaires finales. |
-| 7 | Revi : rejet certain de prompt confondu avec issue indéterminée (Rbc424d, medium). Témoins rouges RPC, contexte annulé et frame trop grande ; correction de la propriété de soumission. |
-| 8 | Réponse de permission non envoyée et erreur de callback contaminant un prompt déjà envoyé : deux témoins rouges indépendants ; classifications locales exclues de l’erreur partagée de connexion. Écriture partielle conservée comme indéterminée. |
-| 9 | Vérification indépendante bornée des frontières de provenance, rejet corrélé, état running et ambiguïté : mutations détectées, aucun finding restant dans la portée. |
-| 10 | Revi : clé rejouée sans nouveau tour laissant Wait suspendu (Ra83746, medium). Deux témoins rouges idle/running puis résultat typé déjà inséré ; API publique mesurée sur Claude avant et après remplacement du processus. Question sur le coût cumulatif exécutée sur deux tours et explicitée. |
-| 11 | Contre-vérification bornée de l’issue déjà insérée, de la propriété de soumission et des assertions du banc réel ; verdict dans la PR. |
+| Locale 1 | EOF après réponse, IDs, permission hors barrière, ancien texte et alias de coût ; témoins négatifs puis corrections de la classe. |
+| Locale 2 | Vérification des corrections ; configuration mal formée et réponse appliquée hors ordre reproduites. |
+| Locale 3 | Réduction des réponses dans le reader ; réponse dupliquée et zéro Go implicite des champs d'admission reproduits. Qualification réelle : oracles replay/coût à renforcer. |
+| Locale 4 | Réponses consommées une fois, admission par décodage valide et oracles renforcés ; mutations de perte replay/coût détectées. |
+| Locale 5 | Snapshot assistant identique après idle : sortie conservée. Précision des entiers JSON contrôlée ; `UseNumber` évite une fausse égalité au-delà de 2^53. |
+| Locale 6 | Vérification bornée du correctif de précision et des assertions documentaires finales. |
+| Revi A | rejet certain de prompt confondu avec issue indéterminée (Rbc424d, medium). Témoins rouges RPC, contexte annulé et frame trop grande ; correction de la propriété de soumission. |
+| Locale 7 | Réponse de permission non envoyée et erreur de callback contaminant un prompt déjà envoyé : deux témoins rouges indépendants ; classifications locales exclues de l’erreur partagée de connexion. Écriture partielle conservée comme indéterminée. |
+| Locale 8 | Vérification indépendante bornée des frontières de provenance, rejet corrélé, état running et ambiguïté : mutations détectées, aucun finding restant dans la portée. |
+| Revi B | clé rejouée sans nouveau tour laissant Wait suspendu (Ra83746, medium). Deux témoins rouges idle/running puis résultat typé déjà inséré ; API publique mesurée sur Claude avant et après remplacement du processus. Question sur le coût cumulatif exécutée sur deux tours et explicitée. |
+| Locale 9 | Contre-vérification bornée de l’issue déjà insérée, de la propriété de soumission et des assertions du banc réel ; verdict dans la PR. |
+
+La ronde locale 10 porte sur le code de la tête `de8790966609b1eaefc511b6749b16514a2e154f` :
+transport, reprise/idempotence et profil/qualification, par trois sous-agents.
+Les tests sous race et le banc réel à fournisseur loopback restent verts ;
+les mutations de perte de barrière replay et d'ancienneté des messages sont
+détectées. La correction documentaire distingue les verdicts historiques de
+l'absence de verdict distant final. Aucun succès Revi n'est déduit du blocage.
 
 La prochaine tranche possède les outils via le dispatcher existant, vérifie
 l'exclusion des voies natives concurrentes, puis relie validation de résultat,
