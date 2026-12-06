@@ -1,6 +1,6 @@
 # ADR-184 — A resumed run says why, and reads as one story
 
-- **Status**: Proposed
+- **Status**: Accepted — the operator chose the direction on 2026-12-02 and accepted the record with its implementation, [#4132](https://github.com/iterion-cloud/iterion/pull/4132), on 2026-12-06. Where the implementation had to choose is in *Implementation notes*.
 - **Date**: 2026-12-02
 - **Deciders**: jo (the direction), Claude (the design)
 - **Relates to**: [ADR-183](183-a-paused-run-stays-warm-for-an-idle-window-before-it-is-parked.md) (a paused run stays warm) · [ADR-106](106-resume-restores-the-scratch-banked-at-teardown.md) (a resume restores the scratch banked at teardown)
