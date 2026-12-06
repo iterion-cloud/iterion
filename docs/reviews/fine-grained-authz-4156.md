@@ -253,3 +253,31 @@ Qualification locale finale : `task check` termine avec le code 0, avec
 4 974 tests ; génération, charts, format, vet, lint (0 issue), deadcode,
 goldens, extension pi, marque, prompts et DSL sont verts. Le dernier passage
 séparé génération/format/vet/lint est également vert sur le correctif final.
+
+
+### Qualification intégrée : budget du membre Mongo
+
+Sur l'arbre intégré à `main` 591ddaa, le gate a terminé avec 20 membres verts
+sur 21, dont toute la suite race. Seule la deuxième des six invocations Mongo
+atteignait son plafond de 15 minutes ; les cinq autres terminaient avec le
+code 0. Le lanceur ignorait `ITERION_TEST_TIMEOUT`, déjà appliqué par les
+quatre tâches Go ordinaires et les deux commandes de la voie exacte.
+
+Le membre Mongo respecte maintenant cet override pour ses six invocations,
+sans changer leurs défauts issus du workflow lorsqu'il est absent ou vide.
+L'argument ajouté en dernier est échappé comme une seule valeur avant `eval` ;
+la matrice conserve la commande effective, sans ajouter de diagnostic dans
+les logs JSON consommés par la voie exacte. Le workflow CI est inchangé.
+
+Deux passes locales supplémentaires (13 au total) : réfutation du plan et
+revue terminale du correctif. Aucun high/critical. Un vrai mini-module Go
+confirme la priorité du dernier timeout après package et `-run`, la sélection
+et les tags/JSON conservés, puis le refus d'une durée hostile sans exécution.
+Le test permanent exécute le lanceur livré et dérive les six commandes du vrai
+workflow avec services simulés. Il couvre défaut absent/vide, 40m, zéro
+explicite, syntaxe shell littérale et échec de la deuxième invocation ; aucun
+appel ultérieur n'est perdu. Les quatre mutations du script livré (override
+ignoré, argument non échappé, priorité inversée et échec masqué) sont rouges
+aux assertions du test. Après restauration, le test et les refus de
+préconditions passent. Les valeurs sont des fixtures, aucun secret ni
+environnement complet n'est écrit dans les preuves.
