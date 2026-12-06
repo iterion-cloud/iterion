@@ -336,8 +336,11 @@ type killedRegen struct {
 	where           func(dir string) bool
 	failAfterDeaths bool
 	// breakGit has each death leave the worktree without its .git: the tree
-	// cannot be put back for a second run.
-	breakGit bool
+	// cannot be put back for a second run. deathDoes runs in the worktree at
+	// each death, before the generator reports it: what the dying process
+	// left behind.
+	breakGit  bool
+	deathDoes func(dir string) error
 }
 
 func (r *killedRegen) Regenerate(ctx context.Context, dir string) error {
@@ -352,6 +355,11 @@ func (r *killedRegen) Regenerate(ctx context.Context, dir string) error {
 			_ = os.WriteFile(filepath.Join(dir, "stray.txt"), []byte("half-written"), 0o644)
 			if r.breakGit {
 				_ = os.Rename(filepath.Join(dir, ".git"), filepath.Join(dir, ".git-moved"))
+			}
+			if r.deathDoes != nil {
+				if err := r.deathDoes(dir); err != nil {
+					return fmt.Errorf("the dying generator's doing: %w", err)
+				}
 			}
 			return &generatorKilled{command: "go run ./cmd/iterion map gen", err: fmt.Errorf("signal: killed"), output: "runtime: out of memory"}
 		}
@@ -479,6 +487,114 @@ func TestRunSquashesOnceMoreWhenAGeneratorIsKilledOnTheLot(t *testing.T) {
 			t.Fatalf("deaths %d, ejected %+v, verdict %q, steps %v — want two deaths, nobody ejected, no verdict", regen.deaths, rep.Ejected, rep.Verdict, stepNumbers(rep.Steps))
 		}
 	})
+	// What the train returns when #2's lot cannot be staged again after the
+	// kill: an error naming the death and the tree not put back, nobody
+	// ejected, no verdict.
+	notPutBack := func(t *testing.T, regen *killedRegen, want string) {
+		t.Helper()
+		_, rep, err := run(t, regen, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "#2's squash onto the lot: a derived-file generator was killed (") || !strings.Contains(err.Error(), "could not be put back to run it again") || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err %v — want no verdict, naming the death at #2's squash and what kept the lot from being staged again (%s)", err, want)
+		}
+		if regen.deaths != 1 || len(rep.Ejected) != 0 || rep.Verdict != "" || len(rep.Steps) != 0 {
+			t.Fatalf("deaths %d, ejected %+v, verdict %q, steps %v — want one death, nobody ejected, no verdict", regen.deaths, rep.Ejected, rep.Verdict, stepNumbers(rep.Steps))
+		}
+	}
+	t.Run("the lot cannot be staged again", func(t *testing.T) {
+		// The dying process leaves the worktree where its next merge fails
+		// alone: the checkout before that merge succeeds.
+		notPutBack(t, &killedRegen{deathsLeft: 1, deathDoes: func(dir string) error {
+			_, err := (&gitRunner{}).run(context.Background(), dir, "config", "pull.twoHead", "no-such-strategy")
+			return err
+		}}, "merge --squash exited 1 with no unmerged path")
+	})
+	t.Run("the lot head moved under the train", func(t *testing.T) {
+		// Something commits on the lot's head while the generator lies dead:
+		// a version of #2's file that #2 does not carry.
+		notPutBack(t, &killedRegen{deathsLeft: 1, deathDoes: func(dir string) error {
+			if err := os.WriteFile(filepath.Join(dir, "kill-on-combo.txt"), []byte("moved\n"), 0o644); err != nil {
+				return err
+			}
+			_, err := (&gitRunner{}).run(context.Background(), dir, "commit", "--quiet", "--only", "-m", "moved under the train", "--", "kill-on-combo.txt")
+			return err
+		}}, "the lot's head moved under the train: #2 now conflicts")
+	})
+}
+
+// The second run's word is the one the train reads, and only a death earns a
+// second run. A pull request whose derived files are stale on its own head is
+// still ejected when a generator was killed there first: the list the second
+// run found is not lost. A generator that fails is judged once on its tree.
+func TestTheSecondRunIsReadAndOnlyADeathGetsOne(t *testing.T) {
+	t.Run("stale after a kill", func(t *testing.T) {
+		f := newFixture(t, map[string]string{"a.txt": "a\n", "docs/one.md": "one\n"})
+		p1 := f.pr(1, map[string]string{"b.txt": "b\n"})
+		// #2 adds a page and does not re-pin its map: red on its own CI run.
+		p2 := f.prRepin(2, map[string]string{"kill-gen.txt": "k\n", "docs/two.md": "two\n"}, false)
+		regen := &killedRegen{deathsLeft: 1}
+		tr := f.train(&markerGate{})
+		tr.Regen = regen
+		rep, err := tr.Run(context.Background(), f.base, []PR{p1, p2})
+		if err != nil || regen.deaths != 1 || rep.Verdict != verdictGreen || !slices.Equal(stepNumbers(rep.Steps), []int{1}) || len(rep.Ejected) != 1 || rep.Ejected[0].PR != 2 {
+			t.Fatalf("deaths %d, verdict %s, steps %v, ejected %+v, err %v — want one death on #2's head and #2 alone ejected", regen.deaths, rep.Verdict, stepNumbers(rep.Steps), rep.Ejected, err)
+		}
+		if reason := rep.Ejected[0].Reason; !strings.Contains(reason, "its derived files are stale on its own head (docs/references/map-docs.md)") {
+			t.Fatalf("#2 ejected for %q — want the stale map the second run found", reason)
+		}
+	})
+	t.Run("a failing generator runs once", func(t *testing.T) {
+		f := newFixture(t, map[string]string{"a.txt": "a\n"})
+		// gen-a.txt and gen-b.txt break the golden stand-in together only:
+		// the lot with #2, never a pull request's own head.
+		p1 := f.pr(1, map[string]string{"gen-a.txt": "a\n"})
+		p2 := f.pr(2, map[string]string{"gen-b.txt": "b\n"})
+		tr := f.train(&markerGate{})
+		before := f.regen.calls
+		rep, err := tr.Run(context.Background(), f.base, []PR{p1, p2})
+		// Five trees are judged — main, two heads, two squashes — and the
+		// generator runs once on each: the one it fails on earns no second run.
+		if ran := f.regen.calls - before; err != nil || ran != 5 {
+			t.Fatalf("the generator ran %d times, err %v — want once on each of the five trees judged", ran, err)
+		}
+		if rep.Verdict != verdictGreen || !slices.Equal(stepNumbers(rep.Steps), []int{1}) || len(rep.Ejected) != 1 || rep.Ejected[0].PR != 2 || !strings.Contains(rep.Ejected[0].Reason, "the derived-file generators fail on the lot with it: ") {
+			t.Fatalf("verdict %s, steps %v, ejected %+v — want #2 alone ejected for its generators' failure on the lot", rep.Verdict, stepNumbers(rep.Steps), rep.Ejected)
+		}
+	})
+}
+
+// A generator killed on a squash whose conflict was a derived file loses
+// nothing of its second run: the file is regenerated again and named in the
+// step, and the committed map lists every page of the lot.
+func TestAKilledGeneratorLosesNoResolvedFileOfTheSquash(t *testing.T) {
+	// Each pull request re-pins the map with its own page, sorted before
+	// docs/z.md: squashed together, both inserted a line at the same place
+	// of the map — a conflict on a derived file, resolved by regeneration.
+	f := newFixture(t, map[string]string{"a.txt": "a\n", "docs/z.md": "z\n"})
+	p1 := f.pr(1, map[string]string{"docs/a.md": "a\n"})
+	p2 := f.pr(2, map[string]string{"kill-on-combo.txt": "k\n", "docs/b.md": "b\n"})
+	// docs/a.md comes with #1: the tree carrying it and kill-on-combo.txt is
+	// the lot with #2 squashed onto it, never a pull request's own head nor
+	// main.
+	regen := &killedRegen{deathsLeft: 1, where: func(dir string) bool { return carries(dir, "kill-on-combo.txt", "docs/a.md") }}
+	tr := f.train(&markerGate{})
+	tr.Regen = regen
+	rep, err := tr.Run(context.Background(), f.base, []PR{p1, p2})
+	if err != nil || regen.deaths != 1 || rep.Verdict != verdictGreen || !slices.Equal(stepNumbers(rep.Steps), []int{1, 2}) || len(rep.Ejected) != 0 {
+		t.Fatalf("deaths %d, verdict %s, steps %v, ejected %+v, err %v — want one death at #2's squash and both pull requests riding", regen.deaths, rep.Verdict, stepNumbers(rep.Steps), rep.Ejected, err)
+	}
+	last := rep.Steps[1]
+	if !slices.Equal(last.Regenerated, []string{"docs/references/map-docs.md"}) {
+		t.Fatalf("step #2 regenerated %q — want the map its conflict was resolved by", last.Regenerated)
+	}
+	page, err := (&gitRunner{}).run(context.Background(), f.dir, "show", last.Commit+":docs/references/map-docs.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"docs/a.md", "docs/b.md", "docs/z.md"} {
+		if !strings.Contains(page, want+" ") {
+			t.Fatalf("the map committed for #2 lacks %s:\n%s", want, page)
+		}
+	}
 }
 
 // A generator killed on a head whose tree then cannot be put back — the
