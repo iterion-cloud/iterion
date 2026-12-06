@@ -549,6 +549,11 @@ func TestGuardEngineRequirement_ARefusedResumeNamesTheRemedyItsBuildCallsFor(t *
 				if !strings.Contains(hint, "bump the runner image") || !strings.Contains(line, "bump the runner image") {
 					t.Fatalf("below the floor, hint = %q and log line = %q lost the newer-image cure", hint, line)
 				}
+				// A refused resume is released back, not failed: the line
+				// keeps no word of a refused launch and names the resume.
+				if strings.Contains(line, "— failed") || !strings.Contains(line, "resume") {
+					t.Fatalf("below the floor, log line = %q describes a failed run: a refused resume is released to %s, and the cure ends with the resume", line, from)
+				}
 			})
 		}
 	}

@@ -1169,16 +1169,17 @@ func classifyExecResult(execErr error, runID string) execOutcome {
 	}
 	// The bundle names an engine floor this build is below, or cannot be
 	// ordered against: a comparison between two constants, so every
-	// redelivery reaches the same verdict. Ack — a launch is already
-	// terminal (failBotRequiresNewerEngine) and the cure is a deploy or a
-	// bot edit followed by a fresh launch.
+	// redelivery reaches the same verdict. Ack — a refused launch is already
+	// terminal (failBotRequiresNewerEngine) and a refused resume is released
+	// back where it waits; the cure is a deploy or a bot edit, then a fresh
+	// launch or the resume.
 	if errors.Is(execErr, ErrBotRequiresNewerEngine) {
 		outcome := execOutcome{
 			finalStatus: "bot_requires_newer_engine",
 			op:          "ack-bot-requires-newer-engine",
 			action:      actionAck,
 			level:       logError,
-			logFmt:      "runner: run %s: the bot declares an engine this runner (%s) is below — failed, NOT redelivered: bump the runner image or relax the bot's requires.iterion, then re-launch (%v)",
+			logFmt:      "runner: run %s: the bot declares an engine this runner (%s) is below — NOT redelivered: bump the runner image or relax the bot's requires.iterion, then relaunch or resume (%v)",
 			logArgs:     []any{runID, appinfo.Version, execErr},
 		}
 		// Same refusal, same ack, when the build cannot be ORDERED against
