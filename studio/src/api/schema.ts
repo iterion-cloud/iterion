@@ -4931,6 +4931,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/teams/{id}/bots/{bot_id}/workspace/configuration/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/teams/{id}/bots/{bot_id}/workspace/configuration/preview
+         * @description Manager-only, read-only hypothetical configuration and conditional funding for an exact versioned installation. No persistence or model call.
+         */
+        post: operations["postTeamsByIdBotsByBotIdWorkspaceConfigurationPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/teams/{id}/bots/{bot}/pool-attachment": {
         parameters: {
             query?: never;
@@ -7772,6 +7795,11 @@ export interface components {
             model?: string;
             node_count: number;
         };
+        Binding: {
+            enabled: boolean;
+            pool_id: string;
+            strategy: components["schemas"]["Strategy"];
+        };
         BlockerInfo: {
             bot?: string;
             id: string;
@@ -8885,6 +8913,12 @@ export interface components {
             overridden_sources?: string[];
             source: string;
             suggested_model?: string;
+        };
+        ProvisionExpectation: {
+            integration_id: string;
+            version: number;
+            webhook_id: string;
+            webhook_version: number;
         };
         RepoSummary: {
             can_admin: boolean;
@@ -10257,6 +10291,7 @@ export interface components {
         };
         poolAttachmentRequest: {
             enabled?: boolean;
+            expected_absent?: boolean;
             /** Format: date-time */
             expected_updated_at?: string;
             margin_pct?: number;
@@ -10611,13 +10646,16 @@ export interface components {
             bot: string;
             can_manage: boolean;
             defaults_visible: boolean;
+            edit?: components["schemas"]["workspaceEditSnapshot"];
             funding?: components["schemas"]["CredentialPreview"];
             funding_notice?: string;
             inherited_routing?: components["schemas"]["RunLLMRoutePolicy"];
+            model_roles?: components["schemas"]["workspaceModelRole"][];
             notices: string[];
             /** Format: date-time */
             observed_at: string;
             pool?: components["schemas"]["RunPoolAttachment"];
+            preview?: boolean;
             routing?: components["schemas"]["RunLLMRoutePolicy"];
             settings: components["schemas"]["workspaceSetting"][];
             source: string;
@@ -10626,11 +10664,34 @@ export interface components {
             team_id: string;
             webhook_enabled?: boolean;
         };
+        workspaceEditProposal: {
+            expected: components["schemas"]["ProvisionExpectation"];
+            launch_vars?: {
+                [key: string]: string;
+            };
+            /** Format: byte */
+            pool?: string;
+            /** Format: byte */
+            routing?: string;
+        };
+        workspaceEditSnapshot: {
+            bots: string[];
+            expected: components["schemas"]["ProvisionExpectation"];
+            launch_vars: {
+                [key: string]: string;
+            };
+            pool?: components["schemas"]["Binding"];
+            routing?: components["schemas"]["LlmroutePolicy"];
+        };
         workspaceInstallation: {
             connection_id: string;
             id: string;
             provider: string;
             repository: string;
+        };
+        workspaceModelRole: {
+            label: string;
+            selector: string;
         };
         workspaceSetting: {
             inherited?: string;
@@ -19197,6 +19258,33 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    postTeamsByIdBotsByBotIdWorkspaceConfigurationPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["workspaceEditProposal"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["workspaceConfiguration"];
+                };
             };
         };
     };

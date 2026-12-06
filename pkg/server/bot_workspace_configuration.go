@@ -1,13 +1,18 @@
 package server
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/credpool"
+	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/SocialGouv/iterion/pkg/forge"
 	"github.com/SocialGouv/iterion/pkg/llmroute"
 	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/store"
@@ -23,7 +28,29 @@ type workspaceSetting struct {
 	Source    string  `json:"source"`
 }
 
+type workspaceEditSnapshot struct {
+	Expected   forge.ProvisionExpectation `json:"expected"`
+	Bots       []string                   `json:"bots"`
+	LaunchVars map[string]string          `json:"launch_vars"`
+	Routing    *llmroute.Policy           `json:"routing"`
+	Pool       *credpool.Binding          `json:"pool"`
+}
+type workspaceEditProposal struct {
+	Expected   forge.ProvisionExpectation `json:"expected"`
+	LaunchVars map[string]string          `json:"launch_vars,omitempty"`
+	Routing    json.RawMessage            `json:"routing,omitempty"`
+	Pool       json.RawMessage            `json:"pool,omitempty"`
+}
+
+type workspaceModelRole struct {
+	Selector string `json:"selector"`
+	Label    string `json:"label"`
+}
+
 type workspaceConfiguration struct {
+	ModelRoles       []workspaceModelRole       `json:"model_roles,omitempty"`
+	Edit             *workspaceEditSnapshot     `json:"edit,omitempty"`
+	Preview          bool                       `json:"preview,omitempty"`
 	TeamID           string                     `json:"team_id"`
 	Bot              string                     `json:"bot"`
 	Target           string                     `json:"target"`
@@ -47,6 +74,15 @@ func (s *Server) handleBotWorkspaceConfiguration(w http.ResponseWriter, r *http.
 	team := r.PathValue("id")
 	if !s.canViewTeam(r.Context(), id, team) {
 		s.httpErrorFor(w, r, http.StatusForbidden, "team viewer required")
+		return
+	}
+	previewing := r.Method == http.MethodPost
+	if previewing && !s.canManageTeam(r.Context(), id, team) {
+		s.httpErrorFor(w, r, http.StatusForbidden, "team manager required")
+		return
+	}
+	var proposal workspaceEditProposal
+	if previewing && !decodeJSON(w, r, &proposal) {
 		return
 	}
 	ctx := teamPathTenantCtx(r)
@@ -77,6 +113,10 @@ func (s *Server) handleBotWorkspaceConfiguration(w http.ResponseWriter, r *http.
 		return
 	}
 	out := workspaceConfiguration{TeamID: team, Bot: bot.entry.Name, Target: target, Source: source, ObservedAt: time.Now().UTC(), CanManage: s.canManageTeam(ctx, id, team), DefaultsVisible: s.canEditBots(ctx, id, team), Settings: []workspaceSetting{}, Notices: []string{}}
+	if previewing && (selected == nil || source != "webhook") {
+		s.httpErrorFor(w, r, http.StatusBadRequest, "only an exact repository webhook can be previewed")
+		return
+	}
 	if selected == nil {
 		out.FundingNotice = "Select a repository installation to preview its webhook funding. A personal preview is not a schedule preview."
 		out.Notices = append(out.Notices, "Bot-wide settings are shared across contexts. Schedule-specific values and funding remain on the schedule's own surface.")
@@ -108,11 +148,60 @@ func (s *Server) handleBotWorkspaceConfiguration(w http.ResponseWriter, r *http.
 		s.httpErrorFor(w, r, http.StatusServiceUnavailable, "installation webhook context unavailable")
 		return
 	}
+	consistent := maps.Equal(selected.LaunchVars, cfg.OperatorLaunchVars) && reflect.DeepEqual(selected.Routing, cfg.Routing) && reflect.DeepEqual(selected.Pool, cfg.Pool) && !selected.ProvisionPending && !cfg.ForkLane
+	expected := forge.ProvisionExpectation{IntegrationID: selected.ID, Version: selected.Version, WebhookID: cfg.ID, WebhookVersion: cfg.Version}
+	if out.DefaultsVisible {
+		if wf, err := s.compileSetupWorkflow(ctx, team, bot.entry.Name); err == nil {
+			for _, node := range wf.Nodes {
+				_, llm := node.(ir.LLMNode)
+				if router, ok := node.(*ir.RouterNode); ok {
+					llm = router.RouterMode == ir.RouterLLM
+				}
+				if llm {
+					out.ModelRoles = append(out.ModelRoles, workspaceModelRole{Selector: bot.entry.Name + "/" + node.NodeID(), Label: workspaceRoleLabel(node.NodeID())})
+				}
+			}
+			for _, supervisor := range wf.Supervisors {
+				out.ModelRoles = append(out.ModelRoles, workspaceModelRole{Selector: bot.entry.Name + "/supervisor:" + supervisor.Name, Label: workspaceRoleLabel("supervisor:" + supervisor.Name)})
+			}
+			slices.SortFunc(out.ModelRoles, func(a, b workspaceModelRole) int { return strings.Compare(a.Selector, b.Selector) })
+		}
+	}
+	if out.CanManage && consistent {
+		out.Edit = &workspaceEditSnapshot{Expected: expected, Bots: slices.Clone(selected.BotIDs), LaunchVars: maps.Clone(selected.LaunchVars), Routing: selected.Routing, Pool: selected.Pool}
+	}
+	if previewing {
+		if !consistent || proposal.Expected != expected {
+			s.httpErrorFor(w, r, http.StatusConflict, "configuration changed or projections differ; reload and review again")
+			return
+		}
+		routing, spoke, rerr := decodeRoutingBlock(proposal.Routing, routingLocksRefused)
+		if rerr != nil {
+			s.httpErrorFor(w, r, rerr.status, "%s", rerr.err)
+			return
+		}
+		pool, poolSpoke, perr := s.decodeAndValidatePoolBlock(ctx, team, proposal.Pool)
+		if perr != nil {
+			s.httpErrorFor(w, r, http.StatusBadRequest, "%s", perr)
+			return
+		}
+		if proposal.LaunchVars != nil {
+			cfg.OperatorLaunchVars = maps.Clone(proposal.LaunchVars)
+		}
+		if spoke {
+			cfg.Routing = routing
+		}
+		if poolSpoke {
+			cfg.Pool = pool
+		}
+		out.Preview = true
+		out.Notices = append(out.Notices, "Unsaved proposal against current webhook defaults. Applying re-provisions from the current bot definitions; launch checks and inherited policies may change. No credential was probed or acquired.")
+	}
 	out.WebhookEnabled = &cfg.Enabled
 	out.SourceVersion = cfg.Version
 	// Only the exact installation's retained, tenant-checked webhook is read.
 	// It is the launch's source of truth; provisioning declarations can lag it.
-	if !maps.Equal(selected.LaunchVars, cfg.OperatorLaunchVars) {
+	if !consistent && !previewing {
 		out.Notices = append(out.Notices, "Saved installation overrides differ from the webhook's current projection. Values below describe the webhook; review installation settings before editing.")
 	}
 	trust := store.RunTrustDefault
@@ -173,4 +262,26 @@ func (s *Server) handleBotWorkspaceConfiguration(w http.ResponseWriter, r *http.
 		out.Funding = &preview
 	}
 	s.writeJSONFor(w, r, out)
+}
+
+// Historical selector IDs remain stable for persisted policies; product labels
+// describe roles rather than the vendor once associated with them.
+func workspaceRoleLabel(id string) string {
+	switch id {
+	case "reviewer":
+		return "Review"
+	case "reviewer_alternate":
+		return "Second opinion"
+	case "reviewer_glance":
+		return "Quick review"
+	case "converge":
+		return "Review synthesis"
+	case "converse_agent":
+		return "Conversation"
+	case "supervisor:pacer_gpt":
+		return "Review supervisor"
+	case "supervisor:pacer":
+		return "Second-opinion supervisor"
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(id, "supervisor:", "Supervisor · "), "_", " ")
 }

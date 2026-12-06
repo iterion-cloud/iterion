@@ -243,8 +243,18 @@ func (o *Orchestrator) id() string {
 	return uuid.NewString()
 }
 
+// ProvisionExpectation binds a reviewed draft to both authoritative revisions.
+// IDs fence a replacement installation even when its initial version coincides.
+type ProvisionExpectation struct {
+	IntegrationID  string `json:"integration_id" bson:"integration_id"`
+	Version        int64  `json:"version" bson:"version"`
+	WebhookID      string `json:"webhook_id" bson:"webhook_id"`
+	WebhookVersion int64  `json:"webhook_version" bson:"webhook_version"`
+}
+
 // ProvisionRequest enables a set of bots on one repo of one connection.
 type ProvisionRequest struct {
+	Expected     *ProvisionExpectation
 	TenantID     string
 	ConnectionID string
 	RepoFullName string // "owner/repo" (GitLab: namespace/project path)
@@ -357,6 +367,9 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	if exErr != nil && !errors.Is(exErr, ErrIntegrationNotFound) {
 		return ProvisionResult{}, exErr
 	}
+	if req.Expected != nil && (!hasExisting || existing.ID != req.Expected.IntegrationID || existing.Version != req.Expected.Version || existing.WebhookID != req.Expected.WebhookID) {
+		return ProvisionResult{}, fmt.Errorf("%w: reviewed installation changed; reload and review again", ErrIntegrationConflict)
+	}
 	reservationBase := existing
 	if existing.Retired && !existing.RetireCleanupComplete {
 		return ProvisionResult{}, fmt.Errorf("%w: finish disabling the integration before enabling it again", ErrProvisionBusy)
@@ -405,6 +418,9 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 		}
 	}
 
+	if req.Expected != nil && (!hasPrevCfg || prevCfg.ID != req.Expected.WebhookID || prevCfg.Version != req.Expected.WebhookVersion) {
+		return ProvisionResult{}, fmt.Errorf("%w: reviewed webhook changed; reload and review again", ErrIntegrationConflict)
+	}
 	// A non-nil launch-vars map is the EXACT desired set. Two shapes are
 	// unambiguous: the EMPTY map clears every pin (nobody writes {} meaning
 	// "change one key"), and a map carrying every pinned key drops none. The
