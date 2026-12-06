@@ -258,3 +258,84 @@ func TestMongoCreatorCommitsInItsOwnTransaction(t *testing.T) {
 		}
 	}
 }
+
+// TestPersistLaunchBirthWithoutAGuardCommitsInItsOwnTransaction: a launch
+// birth with no guard, called on a context that carries a running transaction
+// of the caller's, is inserted in a transaction of the store's own. Its row is
+// committed before the caller's transaction ends and stays after its abort:
+// the receipt names a run that exists. Joining the caller's would return a
+// receipt for a row the abort rolled back. Each insert is born on its own
+// preimage: a root, a child under its parent's binding, and a parked launch,
+// whose insert is an upsert. Under a guard the same insert joins the guard's
+// transaction (TestScheduleGuardAbortLeavesNoBirthAndNoReceipt). The creators
+// commit the same way (TestMongoCreatorCommitsInItsOwnTransaction).
+func TestPersistLaunchBirthWithoutAGuardCommitsInItsOwnTransaction(t *testing.T) {
+	t.Parallel()
+	s, ctx := valueFormatMongo(t, false)
+	if _, err := s.CreateRun(ctx, "parent", "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	parentCtx, _, err := store.LoadRunWithValueFormat(ctx, s, "parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := s.client.StartSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.EndSession(ctx)
+	if err := session.StartTransaction(); err != nil {
+		t.Fatal(err)
+	}
+	// The caller's transaction, on a context a root is frozen under, and on
+	// one bound to the parent's binding for its child.
+	sc := drivermongo.NewSessionContext(ctx, session)
+	childCtx := drivermongo.NewSessionContext(parentCtx, session)
+	root, err := store.FreezeRunLaunch(sc, &store.Run{ID: "launch", WorkflowName: "wf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := store.FreezeRunLaunch(childCtx, &store.Run{ID: "launch-child", WorkflowName: "wf", ParentRunID: "parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parked, err := store.FreezeRunLaunch(sc, &store.Run{ID: "launch-parked", WorkflowName: "wf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	park := store.CapacityPark{Code: store.FailureCredSlotWait, Error: "parked: no slot", Reason: store.RetryReasonCredSlot, RetryAfter: time.Now().UTC().Add(time.Hour), Charge: true, MaxAttempts: 3}
+	if err := parked.Admit(sc, store.RunLaunchAdmission{Park: &park}); err != nil {
+		t.Fatal(err)
+	}
+	var born []*store.Run
+	for _, launch := range []struct {
+		ctx      context.Context
+		preimage *store.RunLaunchPreimage
+	}{
+		{sc, root},
+		{childCtx, child},
+		{sc, parked},
+	} {
+		r, err := store.PersistLaunchBirth(launch.ctx, s, launch.preimage)
+		if err != nil {
+			t.Fatalf("run inside the caller's transaction: %v", err)
+		}
+		if r == nil || r.BirthID == "" {
+			t.Fatalf("PersistLaunchBirth returned %+v", r)
+		}
+		born = append(born, r)
+	}
+	for _, r := range born {
+		if n, err := s.runs.CountDocuments(ctx, bson.M{"_id": r.ID, "birth_id": r.BirthID}); err != nil || n != 1 {
+			t.Errorf("run %s before the caller's transaction ended: %d documents under its receipt's birth (%v), want the one the birth committed", r.ID, n, err)
+		}
+	}
+	if err := session.AbortTransaction(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range born {
+		if n, err := s.runs.CountDocuments(ctx, bson.M{"_id": r.ID, "birth_id": r.BirthID}); err != nil || n != 1 {
+			t.Errorf("run %s after the caller's abort: %d documents under its receipt's birth (%v), want the one the birth committed", r.ID, n, err)
+		}
+	}
+}

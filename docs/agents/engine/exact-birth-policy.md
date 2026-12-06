@@ -92,7 +92,11 @@ second stage is `SaveParkedLaunchRun`'s arming; the FS store, hosting no park,
 refuses one. `CreateRunWithValueFormat` births through the same seal and
 insert on both stores, on Mongo in a transaction of its own: called on a
 context that carries a running transaction, it commits independently and
-returns a committed run (`TestMongoCreatorCommitsInItsOwnTransaction`).
+returns a committed run (`TestMongoCreatorCommitsInItsOwnTransaction`). With
+no guard, `PersistLaunchBirth` commits the same way
+(`TestPersistLaunchBirthWithoutAGuardCommitsInItsOwnTransaction`): its insert
+joins a transaction of the context only under a guard, which owns the
+transaction it runs its write in.
 
 A reserved birth is refused under a guard, the reservation unspent
 (`store.ErrReservedBirthUnderGuard`): `Publish` consumes it on entry and a

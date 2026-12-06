@@ -9,6 +9,13 @@ import (
 // LaunchPersistenceGuard atomically validates an admission and persists the
 // run it authorizes. The write must contain database operations only: a cloud
 // guard may retry its transaction, but queue publication must happen afterwards.
+//
+// A guard that runs its write in a transaction owns that transaction: it
+// starts it and commits or aborts it as a whole, as cloudsched's
+// MongoStore.WithSchedule does. Under a guard, a sealed birth's Insert joins a
+// transaction running in its context; without one it joins none, and the birth
+// is inserted in a transaction or lock of the store's own
+// (UnderLaunchPersistenceGuard).
 type LaunchPersistenceGuard func(context.Context, func(context.Context) error) error
 
 type launchPersistenceKey struct{}
@@ -29,6 +36,19 @@ func PersistLaunch(ctx context.Context, write func(context.Context) error) error
 		return guard(ctx, write)
 	}
 	return write(ctx)
+}
+
+// UnderLaunchPersistenceGuard reports whether ctx carries a launch persistence
+// guard. A sealed birth's Insert joins a transaction running in its context
+// only under one. Without a guard, a transaction the context carries belongs
+// to a caller that may still abort it: the birth is inserted in a transaction
+// of the store's own, so the receipt names a committed run.
+func UnderLaunchPersistenceGuard(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	_, guarded := ctx.Value(launchPersistenceKey{}).(LaunchPersistenceGuard)
+	return guarded
 }
 
 // PersistLaunchRun persists r through PersistLaunch with a callback a guard may
@@ -90,8 +110,10 @@ func PersistLaunchRun(ctx context.Context, r *Run, save func(context.Context, *R
 //     guard reports uncertain is reported as not persisted, as the guard
 //     says.
 //
-// Without a guard the birth is inserted once, in the store's own
-// transaction or lock.
+// Without a guard the birth is inserted once, in the store's own transaction
+// or lock: the insert joins no transaction the context carries, so the run it
+// returns is committed
+// (TestPersistLaunchBirthWithoutAGuardCommitsInItsOwnTransaction).
 func PersistLaunchBirth(ctx context.Context, runs RunStore, p *RunLaunchPreimage) (*Run, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
@@ -123,7 +145,7 @@ func RequireUnguardedReservedBirth(ctx context.Context, id string) error {
 	if ctx == nil {
 		return fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
 	}
-	if _, guarded := ctx.Value(launchPersistenceKey{}).(LaunchPersistenceGuard); guarded {
+	if UnderLaunchPersistenceGuard(ctx) {
 		return fmt.Errorf("%w: run %s births through PersistLaunchBirth under its guard", ErrReservedBirthUnderGuard, id)
 	}
 	return nil
