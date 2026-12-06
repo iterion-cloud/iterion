@@ -2,7 +2,7 @@ import ChangeReviewDialog from "./ChangeReviewDialog";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/auth/AuthContext";
-import { Button } from "@/components/ui";
+import { Button, Spinner } from "@/components/ui";
 import {
   deleteBotPoolAttachment,
   getBotPoolAttachment,
@@ -45,7 +45,7 @@ export default function BotPoolEditor({
       <p className="text-sm">
         Bot-wide shared pool:{" "}
         {query.isPending
-          ? "Loading…"
+          ? <Spinner label="Loading bot funding" />
           : query.error
             ? "Unavailable"
             : query.data?.attached

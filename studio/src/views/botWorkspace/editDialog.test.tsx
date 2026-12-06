@@ -107,7 +107,7 @@ it("reviews a field edit before writing, preserving unrelated pins and exact rev
 });
 it("requires an explicit removal gesture and retains the draft on stale revision", async () => {
   mount();
-  fireEvent.click(screen.getAllByRole("button", { name: "Use inherited" })[0]!);
+  fireEvent.click(screen.getAllByRole("button", { name: /^Use inherited / })[0]!);
   fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
   const apply = await screen.findByRole("button", { name: "Apply changes" });
   expect((apply as HTMLButtonElement).disabled).toBe(true);

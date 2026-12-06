@@ -1,7 +1,7 @@
 import ChangeReviewDialog from "./ChangeReviewDialog";
 import { listMyPools, listOrgPools, type KeyPool } from "@/api/pools";
 import { useEffect, useState, type ReactNode } from "react";
-import { Button, InlineBanner, Input, Select } from "@/components/ui";
+import { Button, Checkbox, InlineBanner, Input, Select } from "@/components/ui";
 import { useAuth } from "@/auth/AuthContext";
 import {
   applyWorkspaceEdit,
@@ -382,15 +382,11 @@ function Editor({
             }
           />
           {kind === "variables" && removed.length > 0 && (
-            <label className="flex gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={ack}
-                onChange={(e) => setAck(e.target.checked)}
-              />
-              Remove these overrides and restore inheritance:{" "}
-              {removed.join(", ")}
-            </label>
+            <Checkbox
+              checked={ack}
+              onChange={(e) => setAck(e.target.checked)}
+              label={`Remove these overrides and restore inheritance: ${removed.join(", ")}`}
+            />
           )}
           <details>
             <summary className="cursor-pointer text-sm">
@@ -480,6 +476,7 @@ function Editor({
                       />
                       <Button
                         variant="secondary"
+                        aria-label={`Use inherited ${settingLabel(k)}`}
                         disabled={!(k in draft.vars)}
                         onClick={() => {
                           const vars = { ...draft.vars };
@@ -727,8 +724,8 @@ function ModelRoleFields({
     <section className="space-y-3">
       <h3 className="text-sm font-medium">Models by role</h3>
       <p className="text-xs text-fg-muted">
-        Leave a field empty to inherit its routing policy. These choices are
-        stored in the database for this installation.
+        Leave a field empty to inherit its routing policy. Changes apply to
+        this installation.
       </p>
       {roles.length === 0 && (
         <p className="text-sm">
