@@ -224,6 +224,10 @@ func routeSchemas() map[string]routeOp {
 				http.StatusServiceUnavailable: "the bot list did not answer",
 			},
 		},
+		"POST /api/teams/{id}/bots/{bot_id}/workspace/configuration/preview": {
+			request: workspaceEditProposal{}, response: workspaceConfiguration{},
+			description: "Manager-only, read-only hypothetical configuration and conditional funding for an exact versioned installation. No persistence or model call.",
+		},
 		"GET /api/teams/{id}/bots/{bot_id}/workspace/configuration": {
 			response:    workspaceConfiguration{},
 			description: "Read-only configured webhook values, routing provenance and conditional credential preview for an exact bot installation. Inherited source values require bot authoring rights. Issue declarations are separate and do not claim effective funding. No secret values or durable writes.",

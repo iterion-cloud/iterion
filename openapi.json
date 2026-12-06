@@ -214,6 +214,25 @@
         ],
         "type": "object"
       },
+      "Binding": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "pool_id": {
+            "type": "string"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/Strategy"
+          }
+        },
+        "required": [
+          "pool_id",
+          "enabled",
+          "strategy"
+        ],
+        "type": "object"
+      },
       "BlockerInfo": {
         "properties": {
           "bot": {
@@ -3758,6 +3777,29 @@
           "name",
           "available",
           "source"
+        ],
+        "type": "object"
+      },
+      "ProvisionExpectation": {
+        "properties": {
+          "integration_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "webhook_id": {
+            "type": "string"
+          },
+          "webhook_version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "integration_id",
+          "version",
+          "webhook_id",
+          "webhook_version"
         ],
         "type": "object"
       },
@@ -8469,6 +8511,9 @@
           "enabled": {
             "type": "boolean"
           },
+          "expected_absent": {
+            "type": "boolean"
+          },
           "expected_updated_at": {
             "format": "date-time",
             "type": "string"
@@ -9696,6 +9741,9 @@
           "defaults_visible": {
             "type": "boolean"
           },
+          "edit": {
+            "$ref": "#/components/schemas/workspaceEditSnapshot"
+          },
           "funding": {
             "$ref": "#/components/schemas/CredentialPreview"
           },
@@ -9704,6 +9752,12 @@
           },
           "inherited_routing": {
             "$ref": "#/components/schemas/RunLLMRoutePolicy"
+          },
+          "model_roles": {
+            "items": {
+              "$ref": "#/components/schemas/workspaceModelRole"
+            },
+            "type": "array"
           },
           "notices": {
             "items": {
@@ -9717,6 +9771,9 @@
           },
           "pool": {
             "$ref": "#/components/schemas/RunPoolAttachment"
+          },
+          "preview": {
+            "type": "boolean"
           },
           "routing": {
             "$ref": "#/components/schemas/RunLLMRoutePolicy"
@@ -9756,6 +9813,62 @@
         ],
         "type": "object"
       },
+      "workspaceEditProposal": {
+        "properties": {
+          "expected": {
+            "$ref": "#/components/schemas/ProvisionExpectation"
+          },
+          "launch_vars": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "pool": {
+            "format": "byte",
+            "type": "string"
+          },
+          "routing": {
+            "format": "byte",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected"
+        ],
+        "type": "object"
+      },
+      "workspaceEditSnapshot": {
+        "properties": {
+          "bots": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expected": {
+            "$ref": "#/components/schemas/ProvisionExpectation"
+          },
+          "launch_vars": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "pool": {
+            "$ref": "#/components/schemas/Binding"
+          },
+          "routing": {
+            "$ref": "#/components/schemas/LlmroutePolicy"
+          }
+        },
+        "required": [
+          "expected",
+          "bots",
+          "launch_vars"
+        ],
+        "type": "object"
+      },
       "workspaceInstallation": {
         "properties": {
           "connection_id": {
@@ -9776,6 +9889,21 @@
           "connection_id",
           "repository",
           "provider"
+        ],
+        "type": "object"
+      },
+      "workspaceModelRole": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "selector": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "selector",
+          "label"
         ],
         "type": "object"
       },
@@ -18718,6 +18846,56 @@
           }
         }
       ]
+    },
+    "/api/teams/{id}/bots/{bot_id}/workspace/configuration/preview": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "bot_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "Manager-only, read-only hypothetical configuration and conditional funding for an exact versioned installation. No persistence or model call.",
+        "operationId": "postTeamsByIdBotsByBotIdWorkspaceConfigurationPreview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/workspaceEditProposal"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/workspaceConfiguration"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "POST /api/teams/{id}/bots/{bot_id}/workspace/configuration/preview",
+        "tags": [
+          "teams"
+        ]
+      }
     },
     "/api/teams/{id}/bots/{bot}/pool-attachment": {
       "delete": {

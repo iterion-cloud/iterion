@@ -1,3 +1,5 @@
+import { Link } from "wouter";
+import { botWorkspaceHref } from "@/views/botWorkspace/context";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ForgeIntegration, type ForgeBotTrigger, type LaunchVarsRefusal, updateForgeRepoBots, updateForgeBotTrigger, launchVarsRefusalOf } from "@/api/forgeConnections";
@@ -16,7 +18,14 @@ export default function InstallationOverrides({ teamID, integration, bot, canMan
   teamID: string; integration: ForgeIntegration; bot: string; canManage: boolean; onSaved: () => Promise<void>;
 }) {
   const [routingFeedback, setRoutingFeedback] = useState<string | null>(null);
+  const workspaceBot = bot || (integration.bot_ids.length === 1 ? integration.bot_ids[0] : "");
   return <div>
+    {workspaceBot && <div className="py-4 space-y-2">
+      <Link href={botWorkspaceHref({team: teamID, bot: workspaceBot, target: integration.id, tab: "configuration"})} className="inline-block rounded border border-border-control px-3 py-2 text-sm text-accent-text underline">Configure bot in this repository →</Link>
+      <p className="text-sm text-fg-muted">Inherited values, overrides, funding and a preview before applying changes.</p>
+    </div>}
+    <details className="py-3"><summary className="cursor-pointer text-sm font-medium">Advanced installation controls</summary>
+    <p className="my-3 text-xs text-fg-muted">Raw declarations and policies for operators. Routine edits use the bot workspace.</p>
     <OverrideEditor key={`vars:${teamID}:${integration.id}`} teamID={teamID} integration={integration} canManage={canManage} onSaved={onSaved} />
     {bot && <OverrideEditor key={`bot:${teamID}:${integration.id}:${bot}`} teamID={teamID} integration={integration} bot={bot} canManage={canManage} onSaved={onSaved} />}
     <SettingsDetails title="Model routing" description={integration.routing == null ? "No override at this level" : "Declared on this installation"} feedback={routingFeedback}>
@@ -32,6 +41,7 @@ export default function InstallationOverrides({ teamID, integration, bot, canMan
       </dl>
       <p className="text-xs text-fg-muted">These are stored declarations. Effective routing also depends on parent policies, the bot and the launch context.</p>
     </SettingsDetails>
+    </details>
   </div>;
 }
 

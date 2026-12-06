@@ -82,8 +82,10 @@ navigation without pretending that a personal/webhook preview answers for them.
 The source travels through tabs and satellite return links; an unsupported source
 is refused rather than silently converted. Team model-provider inventory stays
 team-wide, wrapped in the same team boundary and return context. Audit retains
-its existing lazy resource-scoped reader. Existing editors own writes, approvals,
-concurrent-edit handling and override removal; this view adds no writer.
+its existing lazy resource-scoped reader. Existing commands own writes, approvals and override removal; the contextual
+editor below adds a review step over those commands.
+
+Contextual edits use a shared review flow over these commands: see [workspace edits](workspace-edits.md).
 
 ## Repository-first navigation and search
 

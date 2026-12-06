@@ -70,9 +70,10 @@ func (s *Server) handleListForgeRepoBots(w http.ResponseWriter, r *http.Request)
 }
 
 type forgeEnableReq struct {
-	ConnectionID string   `json:"connection_id"`
-	Repo         string   `json:"repo"`
-	BotIDs       []string `json:"bot_ids"`
+	Expected     *forge.ProvisionExpectation `json:"expected,omitempty"`
+	ConnectionID string                      `json:"connection_id"`
+	Repo         string                      `json:"repo"`
+	BotIDs       []string                    `json:"bot_ids"`
 	// ScheduleCrons overrides a scheduled bot's cron (botID → 5-field cron)
 	// from the enable dialog's cron picker; empty falls back to the manifest
 	// suggested_cron.
@@ -250,6 +251,7 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
 	res, err := s.forgeOrchestrator.Provision(ctx, forge.ProvisionRequest{
+		Expected:          req.Expected,
 		TenantID:          teamID,
 		ConnectionID:      req.ConnectionID,
 		RepoFullName:      strings.TrimSpace(req.Repo),
@@ -284,7 +286,8 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 // need not re-state the bots; an EMPTY list is a 400: removing the last bot
 // is the DELETE (full deprovision), which also tears down webhook + hook.
 type forgeUpdateReq struct {
-	BotIDs []string `json:"bot_ids"`
+	Expected *forge.ProvisionExpectation `json:"expected,omitempty"`
+	BotIDs   []string                    `json:"bot_ids"`
 	// ScheduleCrons follows forgeEnableReq semantics for bots (re)gaining a
 	// schedule through this update.
 	ScheduleCrons map[string]string `json:"schedule_crons,omitempty"`
@@ -359,6 +362,21 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if req.Expected != nil && (req.Expected.IntegrationID != ri.ID || req.Expected.Version != ri.Version || req.Expected.WebhookID != ri.WebhookID) {
+		httpError(w, http.StatusConflict, "reviewed installation changed; reload and review again")
+		return
+	}
+	if req.Expected != nil {
+		if s.webhookConfigs == nil {
+			httpError(w, http.StatusServiceUnavailable, "webhook unavailable")
+			return
+		}
+		cfg, err := s.readWebhookForTenant(r.Context(), teamID, ri.WebhookID)
+		if err != nil || cfg.ID != req.Expected.WebhookID || cfg.Version != req.Expected.WebhookVersion {
+			httpError(w, http.StatusConflict, "reviewed webhook changed; reload and review again")
+			return
+		}
+	}
 	if req.BotIDs == nil {
 		// Absent means "leave the bot set alone" — a launch-vars-only patch
 		// (the gate switch) must not have to echo it. An explicit empty list
@@ -409,6 +427,7 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 	}
 	if orgID := uOrgID; orgID != "" && expands {
 		s.parkProvisionRequest(w, r, id, orgID, teamID, forgeEnableReq{
+			Expected:             req.Expected,
 			ConnectionID:         ri.ConnectionID,
 			Repo:                 ri.RepoFullName,
 			BotIDs:               req.BotIDs,
@@ -427,6 +446,7 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
 	res, err := s.forgeOrchestrator.Provision(ctx, forge.ProvisionRequest{
+		Expected:          req.Expected,
 		TenantID:          teamID,
 		ConnectionID:      ri.ConnectionID,
 		RepoFullName:      ri.RepoFullName,

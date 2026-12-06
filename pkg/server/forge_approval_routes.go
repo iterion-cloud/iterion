@@ -162,6 +162,7 @@ func (s *Server) teamFundsItsOwnRuns(ctx context.Context, teamID string) (bool, 
 // the json wire the approver's card reads.
 func (s *Server) parkProvisionRequest(w http.ResponseWriter, r *http.Request, id auth.Identity, orgID, teamID string, req forgeEnableReq, integrationID string, replace bool, baseBotIDs, baseHoldLabels, baseLabelAllowlist []string, routing *llmroute.Policy, routingSpoke bool, pool *credpool.Binding, poolSpoke bool) {
 	a := forge.ProvisionApproval{
+		Expected:           req.Expected,
 		ID:                 uuid.NewString(),
 		OrgID:              orgID,
 		TenantID:           teamID,
@@ -352,6 +353,7 @@ func (s *Server) handleApproveProvision(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	res, err := s.forgeOrchestrator.Provision(ctx, forge.ProvisionRequest{
+		Expected:          a.Expected,
 		TenantID:          a.TenantID,
 		ConnectionID:      a.ConnectionID,
 		RepoFullName:      a.RepoFullName,

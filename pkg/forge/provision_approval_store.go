@@ -24,7 +24,8 @@ import (
 // zero forge-side surface (no hook, no webhook, no managed secret is
 // created while a request is pending).
 type ProvisionApproval struct {
-	ID string `bson:"_id" json:"id"`
+	Expected *ProvisionExpectation `json:"expected,omitempty" bson:"expected,omitempty"`
+	ID       string                `bson:"_id" json:"id"`
 	// OrgID keys the approver's work list; TenantID is the requesting team.
 	OrgID    string `bson:"org_id" json:"org_id"`
 	TenantID string `bson:"tenant_id" json:"tenant_id"`

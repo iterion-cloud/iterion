@@ -618,6 +618,18 @@ func (s *MemoryAttachmentStore) Put(_ context.Context, a Attachment) error {
 	return nil
 }
 
+func (s *MemoryAttachmentStore) PutIfAbsent(_ context.Context, a Attachment) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.m[a.ScopeID]; exists {
+		return false, nil
+	}
+	a.CreatedAt = time.Now().UTC()
+	a.UpdatedAt = a.CreatedAt
+	s.m[a.ScopeID] = a
+	return true, nil
+}
+
 func (s *MemoryAttachmentStore) PutIfUnchanged(_ context.Context, a Attachment, expected time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
