@@ -183,24 +183,30 @@ func TestRunLandsOverAnAcceptedBaseRedThatRewroteTheTree(t *testing.T) {
 // member is the row the gate map marks mutates, and the paths are those
 // ci:vendor-check asks git about.
 func TestTheMutatingMemberAndItsPathsAreTheGateS(t *testing.T) {
-	root := mustGit(t, ".", "rev-parse", "--show-toplevel")
-	members, err := mutatingMembers(root)
+	// The repository's own gate map and ci:vendor-check's script, by their
+	// paths from this package and through no root finder: a root finder
+	// anchors every literal of this package at the repository root.
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "ci-gate-map.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(members, []string{"ci:vendor-check"}) {
-		t.Fatalf("mutating members = %q, want ci:vendor-check alone", members)
-	}
-	script, err := os.ReadFile(filepath.Join(root, "scripts", "ci", "vendor-check.sh"))
+	m, err := parseGateMap(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`git diff --exit-code ([^\n&;]+);`).FindStringSubmatch(string(script))
-	if m == nil {
+	if !slices.Equal(m.Mutating, []string{"ci:vendor-check"}) {
+		t.Fatalf("mutating members = %q, want ci:vendor-check alone", m.Mutating)
+	}
+	script, err := os.ReadFile(filepath.Join("..", "vendor-check.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := regexp.MustCompile(`git diff --exit-code ([^\n&;]+);`).FindStringSubmatch(string(script))
+	if line == nil {
 		t.Fatalf("scripts/ci/vendor-check.sh: no `git diff --exit-code …` line")
 	}
 	var paths []string
-	for _, p := range strings.Fields(m[1]) {
+	for _, p := range strings.Fields(line[1]) {
 		paths = append(paths, strings.TrimSuffix(p, "/"))
 	}
 	slices.Sort(paths)

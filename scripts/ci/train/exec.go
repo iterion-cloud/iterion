@@ -280,6 +280,11 @@ func readGateMap(dir string) (gateMap, error) {
 	if err != nil {
 		return gateMap{}, err
 	}
+	return parseGateMap(b)
+}
+
+// parseGateMap reads the gate map's bytes.
+func parseGateMap(b []byte) (gateMap, error) {
 	var m gateMap
 	if err := yaml.Unmarshal(b, &m); err != nil {
 		return gateMap{}, fmt.Errorf(".github/ci-gate-map.yaml: %w", err)
