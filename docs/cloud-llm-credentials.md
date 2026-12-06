@@ -105,6 +105,18 @@ operator owns ([oauth-forfait.md](oauth-forfait.md#what-a-forfait-is-and-is-not)
 
 ## Gotchas that cost real time
 
+- **Claude Code may render an empty credit balance as a successful result.**
+  The exact notice `Credit balance is too low` (also the longer Anthropic API
+  wording) is an account spend refusal, not model output. The bridge classifies
+  it before formatting or schema correction, preserving `WindowSpend` and the
+  existing `USAGE_LIMIT_BLOCKED` park with its bounded hourly probe and explicit
+  PR notice. An answer merely quoting the notice is not a refusal. Observed on
+  Revi #4155: zero tokens, 25-byte answers, previously masked as
+  `SCHEMA_VALIDATION` with all six report fields missing. Inspect event metadata
+  and known notice categories first; do not dump model output or credentials.
+  Add credits or choose an explicitly approved available route; retrying the
+  schema alone cannot refill the balance.
+
 - **A team BYOK `openai` key beats the forfait, and no env var overrides it.**
   `Registry.ResolveWithContext`
   ([pkg/backend/model/registry.go](../pkg/backend/model/registry.go)) hands a
