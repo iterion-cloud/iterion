@@ -60,6 +60,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -529,7 +530,11 @@ func cmdClean(ctx context.Context, args []string, stderr io.Writer) error {
 	if err := removeWorktree(ctx, g, root); err != nil {
 		return exitError{2, err}
 	}
-	fmt.Fprintf(stderr, "ci:train: worktree of %s removed; evidence kept in %s\n", *id, root)
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		fmt.Fprintf(stderr, "ci:train: worktree of %s removed; its directory %s is gone, the evidence with it\n", *id, root)
+	} else {
+		fmt.Fprintf(stderr, "ci:train: worktree of %s removed; evidence kept in %s\n", *id, root)
+	}
 	return nil
 }
 
@@ -537,15 +542,18 @@ func cmdClean(ctx context.Context, args []string, stderr io.Writer) error {
 // only when git lists it as a worktree: a registered worktree costs every
 // sandboxed session a deny path, so a finished train does not leave one.
 func removeWorktree(ctx context.Context, g *gitRunner, root string) error {
-	dir := filepath.Join(root, "tree")
-	// git lists a worktree under its real path, and the state base may be
-	// reached through a symlink ($XDG_STATE_HOME, $HOME): the path is matched
-	// resolved. A tree that is not there keeps its own name for the message.
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
-	} else if !os.IsNotExist(err) {
+	// git lists a worktree under the physical path it was added at. The
+	// directories above the tree may be reached through a symlink
+	// ($XDG_STATE_HOME, $HOME), or be gone with the tree while the
+	// registration stays: the path is matched with every symlink above the
+	// tree resolved out of it. The tree itself is never followed: a symlink
+	// there names a worktree that is not the train's, and git does not list
+	// it under the train's path.
+	parent, err := physicalParent(filepath.Join(root, "tree"))
+	if err != nil {
 		return err
 	}
+	dir := filepath.Join(parent, "tree")
 	wd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -559,4 +567,27 @@ func removeWorktree(ctx context.Context, g *gitRunner, root string) error {
 	}
 	_, err = g.run(ctx, wd, "worktree", "remove", "--force", dir)
 	return err
+}
+
+// physicalParent is Dir(p) as the file system names it: every symlink
+// resolved, and the components past the first missing one kept as written —
+// a directory gone keeps the registration under the name git gave it.
+func physicalParent(p string) (string, error) {
+	dir := filepath.Dir(p)
+	var missing []string
+	for {
+		real, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			return filepath.Join(append([]string{real}, missing...)...), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if parent := filepath.Dir(dir); parent != dir {
+			missing = append([]string{filepath.Base(dir)}, missing...)
+			dir = parent
+			continue
+		}
+		return "", err
+	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -111,7 +112,7 @@ func TestRunLandsOverAnAcceptedBaseRedThatRewroteTheTree(t *testing.T) {
 				t.Fatalf("paths %q: verdict %s, base red %v, err %v — want green over the accepted red of ci:vendor-check", paths, rep.Verdict, rep.BaseRed, err)
 			}
 			tampered := rep.Rounds[0].Tampered
-			if !strings.Contains(tampered, "the gate left tracked files changed") || !strings.Contains(tampered, "ci:vendor-check's own rewrite, red on this round and on its rerun: forgiven") {
+			if !strings.Contains(tampered, "the gate left tracked files changed") || !strings.Contains(tampered, "a rewrite under ci:vendor-check's paths, it red on this round and on its rerun: read as its own, forgiven") {
 				t.Fatalf("paths %q: round 1 tampered %q — want the rewrite named, and forgiven", paths, tampered)
 			}
 		}
@@ -323,25 +324,52 @@ func TestARegeneratorCommandKilledByASignalSaysSo(t *testing.T) {
 	}
 }
 
-// killedRegen is the golden stand-in plus a generator that dies of a signal
-// on a tree carrying kill-gen.txt, deaths times in a row: it leaves a stray
-// file behind it, as a process killed mid-write does.
+// killedRegen is the golden stand-in plus a generator that dies of a signal,
+// deathsLeft times in a row, on the trees where says so — a tree carrying
+// kill-gen.txt when nil: it leaves a stray file behind it, as a process killed
+// mid-write does. failAfterDeaths has it fail ordinarily on those trees once
+// its deaths are spent.
 type killedRegen struct {
 	goldenRegen
-	deathsLeft int
-	deaths     int
+	deathsLeft      int
+	deaths          int
+	where           func(dir string) bool
+	failAfterDeaths bool
+	// breakGit has each death leave the worktree without its .git: the tree
+	// cannot be put back for a second run.
+	breakGit bool
 }
 
 func (r *killedRegen) Regenerate(ctx context.Context, dir string) error {
-	if r.deathsLeft > 0 {
-		if _, err := os.Stat(filepath.Join(dir, "kill-gen.txt")); err == nil {
+	on := r.where
+	if on == nil {
+		on = func(dir string) bool { return carries(dir, "kill-gen.txt") }
+	}
+	if on(dir) {
+		if r.deathsLeft > 0 {
 			r.deathsLeft--
 			r.deaths++
 			_ = os.WriteFile(filepath.Join(dir, "stray.txt"), []byte("half-written"), 0o644)
+			if r.breakGit {
+				_ = os.Rename(filepath.Join(dir, ".git"), filepath.Join(dir, ".git-moved"))
+			}
 			return &generatorKilled{command: "go run ./cmd/iterion map gen", err: fmt.Errorf("signal: killed"), output: "runtime: out of memory"}
+		}
+		if r.failAfterDeaths && r.deaths > 0 {
+			return fmt.Errorf("go run ./cmd/iterion map gen: exit status 1: cmd/iterion: undefined: Foo")
 		}
 	}
 	return r.goldenRegen.Regenerate(ctx, dir)
+}
+
+// carries reports whether the tree in dir holds every named file.
+func carries(dir string, names ...string) bool {
+	for _, n := range names {
+		if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // A generator killed by a signal on a pull request's head — an out-of-memory
@@ -388,4 +416,122 @@ func TestRunGivesNoVerdictWhenAGeneratorIsKilledTwice(t *testing.T) {
 	if regen.deaths != 2 || len(rep.Ejected) != 0 || rep.Verdict != "" || len(rep.Steps) != 0 {
 		t.Fatalf("deaths %d, ejected %+v, verdict %q, steps %v — want two deaths, nobody ejected, no verdict", regen.deaths, rep.Ejected, rep.Verdict, stepNumbers(rep.Steps))
 	}
+}
+
+// A generator killed while a pull request was squashed onto the lot said
+// nothing about the lot with it, and the pull request was ejected as if its
+// generators failed there: a machine failure is never a tree's. The lot is
+// staged once more and judged again — an ordinary failure the second time is
+// the pull request's to answer for — and a second death is no verdict.
+func TestRunSquashesOnceMoreWhenAGeneratorIsKilledOnTheLot(t *testing.T) {
+	run := func(t *testing.T, regen *killedRegen, log io.Writer) (*fixture, *Report, error) {
+		t.Helper()
+		f := newFixture(t, map[string]string{"a.txt": "a\n"})
+		p1 := f.pr(1, map[string]string{"b.txt": "b\n"})
+		p2 := f.pr(2, map[string]string{"kill-on-combo.txt": "k\n"})
+		// b.txt comes with #1: the tree carrying both is the lot with #2
+		// squashed onto it, never a pull request's own head nor main.
+		regen.where = func(dir string) bool { return carries(dir, "b.txt", "kill-on-combo.txt") }
+		tr := f.train(&markerGate{})
+		tr.Regen = regen
+		tr.Log = log
+		rep, err := tr.Run(context.Background(), f.base, []PR{p1, p2})
+		return f, rep, err
+	}
+	t.Run("killed once", func(t *testing.T) {
+		regen := &killedRegen{deathsLeft: 1}
+		var log bytes.Buffer
+		f, rep, err := run(t, regen, &log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The operator reads which tree the generator died on.
+		if said := log.String(); !strings.Contains(said, "ci:train: #2's squash onto the lot: a derived-file generator was killed (go run ./cmd/iterion map gen: signal: killed: runtime: out of memory): trying once more on a restored tree\n") {
+			t.Fatalf("the log does not name the tree the generator died on:\n%s", said)
+		}
+		if regen.deaths != 1 || rep.Verdict != verdictGreen || !slices.Equal(stepNumbers(rep.Steps), []int{1, 2}) || len(rep.Ejected) != 0 {
+			t.Fatalf("deaths %d, verdict %s, steps %v, ejected %+v — want one death and both pull requests riding", regen.deaths, rep.Verdict, stepNumbers(rep.Steps), rep.Ejected)
+		}
+		// The second squash was staged on a clean lot: nothing the killed
+		// process left is in a gated step.
+		for _, s := range rep.Steps {
+			if _, code, _ := (&gitRunner{}).runCode(context.Background(), f.dir, "cat-file", "-e", s.Commit+":stray.txt"); code == 0 {
+				t.Fatalf("step #%d carries what the killed generator left", s.PR.Number)
+			}
+		}
+	})
+	t.Run("fails for real the second time", func(t *testing.T) {
+		_, rep, err := run(t, &killedRegen{deathsLeft: 1, failAfterDeaths: true}, io.Discard)
+		if err != nil || rep.Verdict != verdictGreen || !slices.Equal(stepNumbers(rep.Steps), []int{1}) || len(rep.Ejected) != 1 || rep.Ejected[0].PR != 2 {
+			t.Fatalf("verdict %s, steps %v, ejected %+v, err %v — want #2 alone ejected", rep.Verdict, stepNumbers(rep.Steps), rep.Ejected, err)
+		}
+		if reason := rep.Ejected[0].Reason; !strings.Contains(reason, "the derived-file generators fail on the lot with it: ") || !strings.Contains(reason, "undefined: Foo") || strings.Contains(reason, "signal: killed") {
+			t.Fatalf("#2 ejected for %q — want its generators' real failure on the lot", reason)
+		}
+	})
+	t.Run("killed twice", func(t *testing.T) {
+		regen := &killedRegen{deathsLeft: 5}
+		_, rep, err := run(t, regen, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "killed twice") || !strings.Contains(err.Error(), "no verdict") || !strings.Contains(err.Error(), "without #2") {
+			t.Fatalf("err %v — want no verdict, naming the second death and how to go on", err)
+		}
+		if regen.deaths != 2 || len(rep.Ejected) != 0 || rep.Verdict != "" || len(rep.Steps) != 0 {
+			t.Fatalf("deaths %d, ejected %+v, verdict %q, steps %v — want two deaths, nobody ejected, no verdict", regen.deaths, rep.Ejected, rep.Verdict, stepNumbers(rep.Steps))
+		}
+	})
+}
+
+// A generator killed on a head whose tree then cannot be put back — the
+// checkout fails — gave no second run: the train says that, not a second
+// death, and ejects nobody.
+func TestRunGivesNoVerdictWhenAKilledGeneratorsTreeCannotBePutBack(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "a\n"})
+	p1 := f.pr(1, map[string]string{"b.txt": "b\n"})
+	p2 := f.pr(2, map[string]string{"kill-gen.txt": "k\n"})
+	regen := &killedRegen{deathsLeft: 5, breakGit: true}
+	tr := f.train(&markerGate{})
+	tr.Regen = regen
+	rep, err := tr.Run(context.Background(), f.base, []PR{p1, p2})
+	if err == nil || !strings.Contains(err.Error(), "#2's head: a derived-file generator was killed (") || !strings.Contains(err.Error(), "could not be put back to run it again") || !strings.Contains(err.Error(), "no verdict") {
+		t.Fatalf("err %v — want no verdict, naming the head, the death and the tree not put back", err)
+	}
+	if strings.Contains(err.Error(), "killed twice") {
+		t.Fatalf("err %v — the generator died once: the tree is what failed the second time", err)
+	}
+	if regen.deaths != 1 || len(rep.Ejected) != 0 || rep.Verdict != "" || len(rep.Steps) != 0 {
+		t.Fatalf("deaths %d, ejected %+v, verdict %q, steps %v — want one death, nobody ejected, no verdict", regen.deaths, rep.Ejected, rep.Verdict, stepNumbers(rep.Steps))
+	}
+}
+
+// A generator killed on main itself, before any pull request is judged, ended
+// the train with no verdict. It runs once more on a clean checkout of main
+// and the train goes on; a second death is still no verdict.
+func TestRunRegeneratesMainOnceMoreWhenAGeneratorIsKilledThere(t *testing.T) {
+	run := func(t *testing.T, regen *killedRegen) (*Report, error) {
+		t.Helper()
+		f := newFixture(t, map[string]string{"a.txt": "a\n"})
+		p1 := f.pr(1, map[string]string{"b.txt": "b\n"})
+		// b.txt comes with the pull request: the tree without it is main.
+		regen.where = func(dir string) bool { return !carries(dir, "b.txt") }
+		tr := f.train(&markerGate{})
+		tr.Regen = regen
+		return tr.Run(context.Background(), f.base, []PR{p1})
+	}
+	t.Run("killed once", func(t *testing.T) {
+		regen := &killedRegen{deathsLeft: 1}
+		rep, err := run(t, regen)
+		if err != nil || regen.deaths != 1 || rep.Verdict != verdictGreen || !slices.Equal(stepNumbers(rep.Steps), []int{1}) {
+			t.Fatalf("deaths %d, verdict %s, steps %v, err %v — want one death on main and the lot riding", regen.deaths, rep.Verdict, stepNumbers(rep.Steps), err)
+		}
+	})
+	t.Run("killed twice", func(t *testing.T) {
+		regen := &killedRegen{deathsLeft: 5}
+		rep, err := run(t, regen)
+		if err == nil || !strings.Contains(err.Error(), "main: a derived-file generator was killed twice") || !strings.Contains(err.Error(), "no verdict — rerun the train") {
+			t.Fatalf("err %v — want no verdict, naming main and the second death", err)
+		}
+		if regen.deaths != 2 || len(rep.Ejected) != 0 || rep.Verdict != "" || len(rep.Steps) != 0 {
+			t.Fatalf("deaths %d, ejected %+v, verdict %q, steps %v — want two deaths, nobody ejected, no verdict", regen.deaths, rep.Ejected, rep.Verdict, stepNumbers(rep.Steps))
+		}
+	})
 }
