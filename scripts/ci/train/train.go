@@ -576,7 +576,10 @@ func (t *Train) staleOnHead(ctx context.Context, pr PR) (string, error) {
 			return "", err
 		}
 		if changed, err = t.regenerate(ctx); err != nil && killedGenerator(err) {
-			return "", fmt.Errorf("#%d: a derived-file generator was killed twice on its head, the second time on a clean checkout: no verdict on its derived files — rerun the train (%w)", pr.Number, err)
+			// The lot is the operator's, and an ejection says what the tree
+			// showed: the train gives no verdict rather than set a pull
+			// request aside on a machine failure. The error says how to go on.
+			return "", fmt.Errorf("#%d: a derived-file generator was killed twice on its head, the second time on a clean checkout: no verdict on its derived files, and none for the lot — rerun the train; if it dies there again, its change may be what kills the generator: run the train without #%d (%w)", pr.Number, pr.Number, err)
 		}
 	}
 	if err != nil {
