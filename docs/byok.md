@@ -305,16 +305,32 @@ delivery after 30 s, and parks the run on its last delivery: a redelivery
 never resumes on places it could not prove. A delivery that resumes nothing
 and is not handed back ends the transit it wrote and gives its places back.
 
-**What the hold does not cover.** A run's stamp names every key it sealed and
-every gateway it may ride, capped or not; its message holds only the places
-its admission reserved. A key or a gateway capped after that admission is
-covered by the transit's adoption alone: a redelivery that resumes the run
-once its hold has lapsed, after a post-engine promote that failed (no
-`continuation_until` written), from a DLQ replay, or while an operator pause
-holds nothing (a message whose admission reserved no place) re-asserts
-nothing on it, and can run beside a run admitted in between. Such a delivery proceeds and is
-counted, once per such subject,
-`iterion_capacity_reassert_total{stage="delivery",outcome="unheld_out_of_transit"}`.
+**What the hold does not cover, and what is closed since T4b.** A run's stamp
+names every key it sealed and every gateway it may ride, capped or not; its
+message holds only the places its admission reserved. A subject in the stamp
+and not in the holds — a key or a gateway capped after the admission, or
+never capped — is covered by the transit's adoption alone while the ledger
+counts nobody on it. A delivery that would resume the run in place while it
+holds nothing (`Run.HoldsCapacity`: neither alive nor in its transit — the
+hold lapsed, a post-engine promote that failed left none, a DLQ replay, an
+operator pause) asks the ledger whether anyone holds a place on that subject
+(ADR-167 T4b):
+
+- someone does: the run is **not resumed**. A failed_resumable run parks on
+  `CRED_SLOT_WAIT` for the retry sweeper, whose resume is an admission's,
+  and the delivery counts `missing`; an operator's pause is left where it
+  is, and an explicit resume admits the run again; a ledger that cannot
+  answer re-offers the delivery, and leaves the run for an operator on its
+  last;
+- nobody does: the delivery proceeds as before and is counted, once per
+  such subject,
+  `iterion_capacity_reassert_total{stage="delivery",outcome="unheld_out_of_transit"}`
+  — the next admission adopts a run alive on the key.
+
+The ledger keeps no cap: whether a key is capped is the server's to know,
+which is why the runner hands the run back to an admission instead of
+reserving a place itself. A row left by a cap removed while earlier runs
+still spend the key parks a redelivery once more, until they end.
 And the hold can lapse on the way: two re-offers come before the guard and
 refresh nothing — the nak of a delivery whose lease another pod still holds
 (by its rank, past the default hold from the fifth delivery on) and a schema

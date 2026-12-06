@@ -212,3 +212,16 @@ func (s *FilesystemRunStore) pullCredSlotHolder(fingerprint string, match func(c
 	}
 	s.credSlots[fingerprint] = kept
 }
+
+var _ CredSlotHoldersReader = (*FilesystemRunStore)(nil)
+
+// HasCredSlotHolders implements CredSlotHoldersReader. A row the ledger
+// holds names someone: pullCredSlotHolder drops a row that names nobody.
+func (s *FilesystemRunStore) HasCredSlotHolders(_ context.Context, fingerprint string) (bool, error) {
+	if fingerprint == "" {
+		return false, fmt.Errorf("store: cred slot holders: fingerprint is required")
+	}
+	s.credSlotMu.Lock()
+	defer s.credSlotMu.Unlock()
+	return len(s.credSlots[fingerprint]) > 0, nil
+}
