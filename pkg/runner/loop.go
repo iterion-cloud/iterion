@@ -1173,6 +1173,14 @@ func classifyExecResult(execErr error, runID string) execOutcome {
 	// terminal (failBotRequiresNewerEngine) and a refused resume is released
 	// back where it waits; the cure is a deploy or a bot edit, then a fresh
 	// launch or the resume.
+	//
+	// Both shapes are raised before the engine runs, which is what the
+	// status asks of its readers: nothing executed, so nothing is banked
+	// (bankableStatus) and a launch's own verdict announces it
+	// (recordsRetrySkipped). A refusal met while the engine runs — a subbot
+	// child's own bundle, in subbotRunnerUnder — is a node failure: it
+	// reaches the deterministic arm below with its code, and is banked and
+	// announced like any death after nodes have run.
 	if errors.Is(execErr, ErrBotRequiresNewerEngine) {
 		outcome := execOutcome{
 			finalStatus: "bot_requires_newer_engine",

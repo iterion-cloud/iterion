@@ -122,13 +122,20 @@ func TestSubbotRunner_GuardsTheChildsOwnBundle(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, ErrBotRequiresNewerEngine) || errors.Is(err, ErrEngineBuildUnorderable) != tc.unorderable {
-				t.Fatalf("subbot runner err = %v, want the engine-floor refusal of the child's bundle (unorderable: %v)", err, tc.unorderable)
+			if err == nil {
+				t.Fatal("a floored child ran: want the engine-floor refusal of its bundle")
 			}
 			// The engine records a node failure under its RuntimeError's code:
 			// anything but this one lands on the parent as EXECUTION_FAILED.
 			if code := runtime.ClassifyError(err); code != runtime.ErrCodeBotRequiresNewerEngine {
 				t.Fatalf("the refusal classifies as %s, want BOT_REQUIRES_NEWER_ENGINE", code)
+			}
+			// The node failure carries none of the runner's pre-engine sentinels: a
+			// sentinel settles the delivery through the arm written for a refusal
+			// raised BEFORE the engine ran, and this death comes after nodes have
+			// run (the bank and run_retry_skipped witnesses below).
+			if errors.Is(err, ErrBotRequiresNewerEngine) || errors.Is(err, ErrEngineBuildUnorderable) {
+				t.Fatalf("the refusal wraps a pre-engine sentinel: %v", err)
 			}
 			text := err.Error()
 			for _, want := range []string{"floored-child", ">= 3.112.14", tc.build} {
@@ -154,10 +161,12 @@ func TestSubbotRunner_GuardsTheChildsOwnBundle(t *testing.T) {
 // TestPodEngine_SettlesARefusedChildOnTheParent: driven through the parent's
 // engine, the child's refusal is the parent's subbot node failure, recorded
 // under BOT_REQUIRES_NEWER_ENGINE with the child's floor, this build and the
-// way out in the parent's error — the delivery is acked, never redelivered,
-// and its log line names the hatch. No terminal verdict is written under the
-// engine: one written there is overwritten by this settlement. With the hatch
-// set, the parent reaches done through its child.
+// way out in the parent's error. The parent's delivery is acked through the
+// arm every death met while the engine runs takes: never redelivered, its log
+// line naming the hatch, and run_retry_skipped saying that no attempt follows.
+// No terminal verdict is written under the engine: one written there is
+// overwritten by this settlement. With the hatch set, the parent reaches done
+// through its child.
 func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
 	for _, tc := range []struct {
 		name, hatch string
@@ -221,15 +230,181 @@ func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
 				t.Fatalf("a refused child left %s behind", runsShape(children))
 			}
 			outcome := classifyExecResult(runErr, msg.RunID)
-			if outcome.action != actionAck || outcome.finalStatus != "bot_requires_newer_engine" || outcome.op != "ack-bot-requires-newer-engine" {
-				t.Fatalf("classified as %s/%s/%v, want bot_requires_newer_engine/ack-bot-requires-newer-engine/ack: a redelivery would reach the same child, the same build and the same verdict", outcome.finalStatus, outcome.op, outcome.action)
+			if outcome.action != actionAck || outcome.finalStatus != "deterministic_failure" || outcome.op != "ack-deterministic-failure" {
+				t.Fatalf("classified as %s/%s/%v, want deterministic_failure/ack-deterministic-failure/ack: a redelivery would reach the same child, the same build and the same verdict", outcome.finalStatus, outcome.op, outcome.action)
 			}
 			var logged strings.Builder
 			logAt(iterlog.New(iterlog.LevelError, &logged), outcome.level, outcome.logFmt, outcome.logArgs...)
 			if line := logged.String(); !strings.Contains(line, AllowUnorderedBuildEnv) || strings.Contains(line, "bump the runner image") {
 				t.Fatalf("delivery log line = %q, want the escape hatch named and no image to bump", line)
 			}
+			// A failed_resumable parent on an acked delivery otherwise reads like
+			// one whose next attempt is in flight.
+			r.recordDeliveryEnd(msg, runErr, outcome.finalStatus, "")
+			events, err := st.LoadEvents(ctx, msg.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			skipped := lastOf(events, store.EventRunRetrySkipped)
+			if skipped == nil {
+				t.Fatal("no run_retry_skipped on the acked death: nothing says that no redelivery is coming")
+			}
+			if code, _ := skipped.Data["code"].(string); code != string(store.FailureBotRequiresNewerEngine) {
+				t.Fatalf("run_retry_skipped code = %q, want BOT_REQUIRES_NEWER_ENGINE", code)
+			}
+			if cause, _ := skipped.Data["error"].(string); !strings.Contains(cause, AllowUnorderedBuildEnv) {
+				t.Fatalf("run_retry_skipped error = %q, want the refusal with its hatch", cause)
+			}
 		})
+	}
+}
+
+// lastOf returns the last event of the type, or nil.
+func lastOf(events []*store.Event, typ store.EventType) *store.Event {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i] != nil && events[i].Type == typ {
+			return events[i]
+		}
+	}
+	return nil
+}
+
+// A refusal met while the engine runs is a death after nodes have run: the
+// parent's delivery is acked and never redelivered, so this attempt is the
+// only one that can put its commits on the forge — it banks, as every acked
+// death does. Settled through the arm of a refusal raised before the engine,
+// it banked nothing and the work died with the pod.
+func TestASubbotChildsRefusalMetMidRunBanksTheAttempt(t *testing.T) {
+	pinEngineBuild(t, "v3.112.7")
+	t.Setenv(AllowUnorderedBuildEnv, "")
+	refusing, _ := subbotTestRunner(t)
+	dir, parentDir := flooredSubbotFixture(t, ">= 3.112.14")
+	parent := &queue.RunMessage{RunID: "run-parent", TenantID: "t1", OwnerID: "u1", BotID: "parent"}
+	storetest.SeedParentRun(t, refusing.cfg.Store, parent.RunID)
+	ctx := store.WithIdentity(context.Background(), "t1", "u1")
+	_, refusal := refusing.subbotRunnerFor(parent, parentDir, dir, iterlog.Nop())(boundLegacySubbotFixture(t, ctx, parent.RunID), runtime.SubbotRequest{
+		Source: "../floored-child/main.bot", ParentRunID: parent.RunID, NodeID: "run_ticket", ReattachKey: "run_ticket",
+	})
+	if refusal == nil || runtime.ClassifyError(refusal) != runtime.ErrCodeBotRequiresNewerEngine {
+		t.Fatalf("subbot runner err = %v, want the engine-floor refusal of the child's bundle", refusal)
+	}
+
+	r, msg, work, origin, base := bankFixture(t)
+	gitOut(t, work, "commit", "--allow-empty", "-m", "this attempt's work, committed before the subbot node")
+	head := gitOut(t, work, "rev-parse", "HEAD")
+	r.bankIfBankable(context.Background(), msg, work, base, runtime.WorkspaceIntegrity{}, refusal)
+
+	got, present := bankedBranch(t, origin, msg.RunID)
+	if !present || got != head {
+		t.Fatalf("an ACKED mid-run death left this attempt's commit off the forge: finalStatus=%q, branch %q (present=%v), want %s", classifyExecResult(refusal, msg.RunID).finalStatus, got, present, head)
+	}
+}
+
+const subbotFlooredMid = `schema vout:
+  validated: bool
+  echoed: string
+
+subbot run_leaf:
+  source: "../floored-child/main.bot"
+  with { ticket: "T-1" }
+  output: vout
+
+workflow mid:
+  entry: run_leaf
+  run_leaf -> done when validated
+  run_leaf -> fail
+`
+
+const subbotFlooredTop = `schema vout:
+  validated: bool
+  echoed: string
+
+subbot run_mid:
+  source: "../mid/main.bot"
+  with { ticket: "T-1" }
+  output: vout
+
+workflow top:
+  entry: run_mid
+  run_mid -> done when validated
+  run_mid -> fail
+`
+
+// flooredGrandchildFixture is a three-level tree whose leaf alone declares a
+// floor: a top, a mid that declares none, and the floored bundle the mid opens.
+func flooredGrandchildFixture(t *testing.T, requires string) (dir, topDir string) {
+	t.Helper()
+	dir = t.TempDir()
+	topDir = filepath.Join(dir, "top")
+	midDir := filepath.Join(dir, "mid")
+	writeSubbotFixture(t, topDir, "main.bot", subbotFlooredTop)
+	writeSubbotFixture(t, midDir, "main.bot", subbotFlooredMid)
+	leaf, _ := flooredSubbotFixture(t, requires)
+	if err := os.Rename(filepath.Join(leaf, "floored-child"), filepath.Join(dir, "floored-child")); err != nil {
+		t.Fatal(err)
+	}
+	return dir, topDir
+}
+
+// runPodEngine drives a run through its engine as the pod's executor does,
+// this runner's subbot runner wired under it, and returns what the engine
+// returned.
+func runPodEngine(t *testing.T, r *Runner, st store.RunStore, msg *queue.RunMessage, botDir, cat string) error {
+	t.Helper()
+	wf, hash, err := runview.CompileWorkflowWithHash(filepath.Join(botDir, "main.bot"), "", store.RunTrustDefault)
+	if err != nil {
+		t.Fatalf("compile %s: %v", filepath.Base(botDir), err)
+	}
+	msg.WorkflowHash = hash
+	ctx := store.WithIdentity(context.Background(), "t1", "u1")
+	exec, usage, err := r.buildExecutor(preparedRunnerFixture(t, ctx, r, msg.RunID), msg, wf, cat, iterlog.Nop(), nil, nil)
+	if err != nil {
+		t.Fatalf("buildExecutor: %v", err)
+	}
+	t.Cleanup(func() { closeExecutor(exec) })
+	eng := runtime.New(wf, st, exec,
+		runtime.WithLogger(iterlog.Nop()), runtime.WithWorkflowHash(hash), runtime.WithWorkDir(cat),
+		runtime.WithSandboxOverride("none"), runtime.WithEventObserver(usage.observe),
+		runtime.WithSubbotRunner(r.subbotRunnerFor(msg, botDir, cat, iterlog.Nop())))
+	return eng.Run(ctx, msg.RunID, nil)
+}
+
+// The guard holds at every depth of a subbot tree. A top whose mid child
+// declares no floor opens a floored bundle of its own: the refusal is the
+// mid's node failure, the mid's failure the top's, and the top ends
+// failed_resumable/BOT_REQUIRES_NEWER_ENGINE with the leaf and the hatch in
+// its error. No leaf run is recorded, and the top's delivery is acked. A
+// guard kept at the first level alone leaves every other test green.
+func TestPodEngine_SettlesAFlooredGrandchildOnTheTop(t *testing.T) {
+	pinEngineBuild(t, "dev")
+	t.Setenv(AllowUnorderedBuildEnv, "")
+	r, st := subbotTestRunner(t)
+	cat, topDir := flooredGrandchildFixture(t, ">= 3.112.14")
+	msg := &queue.RunMessage{RunID: "run-top", TenantID: "t1", OwnerID: "u1", BotID: "top"}
+	runErr := runPodEngine(t, r, st, msg, topDir, cat)
+
+	ctx := store.WithIdentity(context.Background(), "t1", "u1")
+	top, err := st.LoadRun(ctx, msg.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if top.Status != store.RunStatusFailedResumable || top.FailureCode != store.FailureBotRequiresNewerEngine {
+		t.Fatalf("top = %s/%s (%v), want failed_resumable/BOT_REQUIRES_NEWER_ENGINE", top.Status, top.FailureCode, runErr)
+	}
+	for _, want := range []string{"floored-child", ">= 3.112.14", AllowUnorderedBuildEnv} {
+		if !strings.Contains(top.Error, want) {
+			t.Fatalf("top error = %q, want it to name %q", top.Error, want)
+		}
+	}
+	// The mid is the top's child run; a run under any other parent is the leaf's.
+	for _, run := range childRuns(t, st, ctx, msg.RunID) {
+		if run.ParentRunID != msg.RunID {
+			t.Fatalf("the floored leaf left a run behind: %s", runsShape([]*store.Run{run}))
+		}
+	}
+	outcome := classifyExecResult(runErr, msg.RunID)
+	if outcome.action != actionAck {
+		t.Fatalf("the top's delivery classifies as %s/%v, want an ack", outcome.finalStatus, outcome.action)
 	}
 }
 
