@@ -395,8 +395,8 @@ Four surfaces honour it, all through the same predicate
 |---|---|
 | `iterion validate` | **C250** (error) when unmet, **C251** (warning) when this build carries no orderable version |
 | `iterion remote admin bots push` (and any bot-source write) | **409** naming the floor and where it came from; `--force` pushes anyway and the response carries the overridden requirement as a warning |
-| `iterion run` / `resume`, studio, dispatcher, subbot children | refused before a worktree or sandbox is created; run ends `failed` with `BOT_REQUIRES_NEWER_ENGINE` |
-| cloud runner | refused before the first node, the delivery **acked** so no redelivery repeats the same arithmetic. A launch ends `failed` (never `failed_resumable`) with `BOT_REQUIRES_NEWER_ENGINE`; a runner whose build carries no orderable version is refused the same way, with `build_orderable: false` and the escape hatch named on the `run_failed` event. A refused resume emits no `run_failed`: it is released back to the state it came from (`failed_resumable` with `BOT_REQUIRES_NEWER_ENGINE`, `paused_waiting_human` with its pending question) with the cause in the run's error, and a `run_retry_skipped` event whose hint says to bump the runner image |
+| `iterion run` / `resume`, studio, dispatcher, and the subbot children of those surfaces | refused before a worktree or sandbox is created; run ends `failed` with `BOT_REQUIRES_NEWER_ENGINE` |
+| cloud runner | refused before the first node, the delivery **acked** so no redelivery repeats the same arithmetic. A launch ends `failed` (never `failed_resumable`) with `BOT_REQUIRES_NEWER_ENGINE`; a runner whose build carries no orderable version is refused the same way, with `build_orderable: false` and the escape hatch named on the `run_failed` event. A refused resume emits no `run_failed`: it is released back to the state it came from (`failed_resumable` with `BOT_REQUIRES_NEWER_ENGINE`, `paused_waiting_human` with its pending question) with the cause in the run's error, and a `run_retry_skipped` event whose hint says to bump the runner image — or, when the build carries no orderable version, names the escape hatch instead, as the run's error, the event and the delivery's log line do: bumping the image is not that refusal's cure. A subbot child that opens a bundle of its own meets the same gate before any child run is recorded: the parent ends `failed_resumable` with `BOT_REQUIRES_NEWER_ENGINE`, its error naming the child's floor |
 
 **An unorderable build on each lane.** The local surfaces warn — C251 at
 `iterion validate`, a log line at `iterion run` / `resume`, the studio and the
@@ -404,12 +404,18 @@ dispatcher — and run: a developer's own binary is not a fleet. The cloud runne
 bundle that declares a floor when its own build cannot be ordered — a fleet on
 a prerelease or `dev` image would otherwise run with every floor disabled —
 and a bundle declaring no floor still runs there. The refusal holds on the
-run's own bundle: a subbot child the runner opens from another bundle meets
-the engine's gate only, which warns. The one escape hatch is
-`ITERION_RUNNER_ALLOW_UNORDERED_BUILD=1` on the runner process, for an
+run's own bundle and on a subbot child's own bundle alike: a child the runner
+opens from another bundle is refused before any child run is recorded, and the
+parent's run ends `failed_resumable` with `BOT_REQUIRES_NEWER_ENGINE`, its
+error naming the child's floor, this build and the way out. The one escape
+hatch is `ITERION_RUNNER_ALLOW_UNORDERED_BUILD=1` on the runner process, for an
 explicit dev runner (a `go build` without the version ldflags, the
 `docker-compose.cloud.yml` stack whose image is built with `VERSION: dev`):
-the run then proceeds with a warning naming the floor it did not check. It is
+the run then proceeds with a warning naming the floor it did not check. The
+refusal names that hatch wherever it is read — a launch's `run_failed` event
+and the run's error, a refused resume's error, `run_retry_skipped` event and
+delivery log line, a refused subbot child's parent run — so no record sends
+the operator to bump an image that stays unorderable. It is
 operator-grade — neither a bot's stored variable nor a project `.env` can set
 it. A push to such a fleet is not refused: the push guard reports the floor as
 unverified, and the runner is where the refusal holds.

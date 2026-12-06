@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"os"
 	"path/filepath"
@@ -392,5 +393,163 @@ func TestClassifyExecResult_BotRequiresNewerEngineIsAcked(t *testing.T) {
 	got = classifyExecResult(errors.Join(ErrBotRequiresNewerEngine, wrapped), "r1")
 	if got.action != actionAck || got.finalStatus != "bot_requires_newer_engine" {
 		t.Fatalf("classified as %s/%v, want bot_requires_newer_engine/ack", got.finalStatus, got.action)
+	}
+}
+
+// The refusal's own text, without which every site's branch proves nothing:
+// printed anywhere — a run document, an event, a log line — it names the
+// build that cannot be ordered and the escape hatch, and never an image to
+// bump. It stays in the ErrBotRequiresNewerEngine family (Unwrap), so the
+// delivery is acked as the deterministic refusal it is; a build below the
+// floor, whose cure IS a newer image, is never read as unorderable.
+func TestErrEngineBuildUnorderable_CarriesTheHatchAndStaysInTheAckFamily(t *testing.T) {
+	text := ErrEngineBuildUnorderable.Error()
+	if !strings.Contains(text, "no orderable version") || !strings.Contains(text, AllowUnorderedBuildEnv) {
+		t.Fatalf("ErrEngineBuildUnorderable = %q, want the unorderable build and the escape hatch named", text)
+	}
+	if strings.Contains(text, "bump") {
+		t.Fatalf("ErrEngineBuildUnorderable = %q, sends the operator to bump an image: a newer prerelease or dev build is refused the same way", text)
+	}
+	if !errors.Is(ErrEngineBuildUnorderable, ErrBotRequiresNewerEngine) {
+		t.Fatal("ErrEngineBuildUnorderable does not wrap ErrBotRequiresNewerEngine: the delivery would not be acked as the deterministic refusal it is")
+	}
+	if errors.Is(ErrBotRequiresNewerEngine, ErrEngineBuildUnorderable) {
+		t.Fatal("a build below the floor reads as unorderable: the sites branching on the hatch would name a remedy that is not that refusal's cure")
+	}
+	// The sites branch on a WRAPPED refusal: the guard's error, the engine's
+	// node failure, each adds its own layer around the type.
+	wrapped := fmt.Errorf("runner: bot %q: %w", "needy", ErrEngineBuildUnorderable)
+	if !errors.Is(wrapped, ErrEngineBuildUnorderable) || !errors.Is(wrapped, ErrBotRequiresNewerEngine) {
+		t.Fatalf("a wrapped refusal no longer reads as both: unorderable=%v newer-engine=%v", errors.Is(wrapped, ErrEngineBuildUnorderable), errors.Is(wrapped, ErrBotRequiresNewerEngine))
+	}
+	if !strings.Contains(wrapped.Error(), AllowUnorderedBuildEnv) {
+		t.Fatalf("a wrapped refusal = %q lost the hatch: the text must travel with the error, not be composed per site", wrapped.Error())
+	}
+	if got := classifyExecResult(wrapped, "r1"); got.action != actionAck || got.finalStatus != "bot_requires_newer_engine" || got.op != "ack-bot-requires-newer-engine" {
+		t.Fatalf("classified as %s/%s/%v, want bot_requires_newer_engine/ack-bot-requires-newer-engine/ack", got.finalStatus, got.op, got.action)
+	}
+}
+
+// floorRefusedResumeDelivery is a cloud resume of a run whose stored bundle
+// declares an engine floor this build cannot run, published after the
+// publisher's queued flip and driven through executeRun: the guard refuses it
+// before the engine claims the run.
+func floorRefusedResumeDelivery(t *testing.T, build string, from store.RunStatus) (store.RunStore, *queue.RunMessage, *Runner, error) {
+	t.Helper()
+	pinEngineBuild(t, build)
+	t.Setenv(AllowUnorderedBuildEnv, "")
+	t.Setenv("ITERION_SANDBOX_DEFAULT", "none")
+	ctx := store.WithIdentity(context.Background(), "team-1", "u1")
+	st, msg := queuedResume(t, from, from)
+	mem := botsource.NewMemoryStore()
+	created, err := mem.Create(store.WithTenant(ctx, botsource.PlatformTenantID), botsource.BotSource{
+		TenantID: botsource.PlatformTenantID,
+		Slug:     "needy",
+		Files: map[string]string{
+			botsource.MainBotFile: "workflow main:\n  entry: done\n",
+			"manifest.yaml":       "name: needy\nversion: 1.6.0\nrequires:\n  iterion: \">= 3.112.14\"\n",
+		},
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	body, err := ast.MarshalFile(parsertest.Parse("main.bot", "workflow main:\n  entry: done\n").File)
+	if err != nil {
+		t.Fatalf("marshal AST: %v", err)
+	}
+	r := &Runner{cfg: Config{Store: st, BotSources: mem, WorkDir: t.TempDir(), Logger: iterlog.Nop()}}
+	msg.WorkflowName, msg.BotID, msg.IRCompiled = "main", "needy", body
+	msg.BotBundle = &queue.BotBundleRef{TenantID: botsource.PlatformTenantID, Slug: "needy", Version: created.Version}
+	return st, msg, r, r.executeRun(ctx, msg, nil, nil)
+}
+
+// A resume refused on an unorderable build names the way out where the
+// operator reads it. A refusal before the claim writes no run_failed: the run
+// goes back where it came from, so its error and the run_retry_skipped event
+// are the whole record, and the delivery's log line is what the fleet's logs
+// hold. Each names the escape hatch, none sends the operator to bump an image
+// that changes nothing. A resume refused BELOW the floor is the control: its
+// cure is a newer image, and its hint and log line keep saying so.
+func TestGuardEngineRequirement_ARefusedResumeNamesTheRemedyItsBuildCallsFor(t *testing.T) {
+	for _, from := range []store.RunStatus{store.RunStatusFailedResumable, store.RunStatusPausedWaitingHuman} {
+		for _, tc := range []struct {
+			name, build string
+			unorderable bool
+		}{
+			{"an unorderable build", "v8.0.0-rc.1+abc123def456", true},
+			{"a build below the floor", "v3.112.7+abc123def456", false},
+		} {
+			t.Run(string(from)+" from "+tc.name, func(t *testing.T) {
+				st, msg, r, execErr := floorRefusedResumeDelivery(t, tc.build, from)
+				if !errors.Is(execErr, ErrBotRequiresNewerEngine) || errors.Is(execErr, ErrEngineBuildUnorderable) != tc.unorderable {
+					t.Fatalf("executeRun err = %v, want the engine-floor refusal (unorderable: %v)", execErr, tc.unorderable)
+				}
+				// processOne's tail, in its order: the classification and its
+				// log line, the release, the record of the delivery's end.
+				outcome := classifyExecResult(execErr, msg.RunID)
+				var logged strings.Builder
+				logAt(iterlog.New(iterlog.LevelError, &logged), outcome.level, outcome.logFmt, outcome.logArgs...)
+				released := r.releaseRefusedResume(msg, execErr, iterlog.Nop())
+				if released != from {
+					t.Fatalf("released to %q, want %q", released, from)
+				}
+				r.recordDeliveryEnd(msg, execErr, outcome.finalStatus, released)
+
+				ctx := store.WithIdentity(context.Background(), "team-1", "u1")
+				run, err := st.LoadRun(ctx, msg.RunID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				skipped := lastEventOf(t, st, msg.RunID, store.EventRunRetrySkipped)
+				if skipped == nil {
+					t.Fatal("no run_retry_skipped on the released resume")
+				}
+				hint, _ := skipped.Data["hint"].(string)
+				cause, _ := skipped.Data["error"].(string)
+				line := logged.String()
+				if line == "" {
+					t.Fatal("the delivery logged no line: the ack of a refused resume is said out loud, with its remedy")
+				}
+				printed := map[string]string{
+					"the run's error":         run.Error,
+					"run_retry_skipped error": cause,
+					"run_retry_skipped hint":  hint,
+					"the delivery's log line": line,
+				}
+				// Everywhere the refusal is printed, the escape hatch is
+				// named on an unorderable build, and on no other.
+				for where, text := range printed {
+					if namesHatch := strings.Contains(text, AllowUnorderedBuildEnv); namesHatch != tc.unorderable {
+						t.Fatalf("%s = %q: names the escape hatch %v, want %v", where, text, namesHatch, tc.unorderable)
+					}
+				}
+				if !strings.Contains(hint, string(from)) {
+					t.Fatalf("run_retry_skipped hint = %q, want it to say where the run waits (%s)", hint, from)
+				}
+				// The same ack whatever the build: only the remedy differs.
+				if outcome.action != actionAck || outcome.finalStatus != "bot_requires_newer_engine" || outcome.op != "ack-bot-requires-newer-engine" {
+					t.Fatalf("classified as %s/%s/%v, want bot_requires_newer_engine/ack-bot-requires-newer-engine/ack", outcome.finalStatus, outcome.op, outcome.action)
+				}
+				if tc.unorderable {
+					// A newer image is the cure of a build BELOW the floor.
+					// Here it changes nothing, and no record may send the
+					// operator there (saying so is not sending them there).
+					for where, text := range printed {
+						if strings.Contains(text, "bump the runner image") || strings.Contains(text, "upgrade the engine") {
+							t.Fatalf("%s = %q: names a newer image as the remedy of a build that cannot be ordered against the floor", where, text)
+						}
+					}
+					if strings.Contains(line, "is below") || strings.Contains(line, "— failed") {
+						t.Fatalf("the log line = %q describes a build below the floor and a failed run: this build cannot be ordered, and a refused resume is released, not failed", line)
+					}
+					return
+				}
+				// The control: below the floor, a newer image IS the cure,
+				// and the two remedies the runner composes say so.
+				if !strings.Contains(hint, "bump the runner image") || !strings.Contains(line, "bump the runner image") {
+					t.Fatalf("below the floor, hint = %q and log line = %q lost the newer-image cure", hint, line)
+				}
+			})
+		}
 	}
 }

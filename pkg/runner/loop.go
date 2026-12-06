@@ -1167,12 +1167,13 @@ func classifyExecResult(execErr error, runID string) execOutcome {
 			logArgs:     []any{runID, appinfo.Version, execErr},
 		}
 	}
-	// The bundle names an engine floor this build is below: a comparison
-	// between two constants, so every redelivery reaches the same verdict.
-	// Ack — the run is already terminal (failBotRequiresNewerEngine) and the
-	// cure is a deploy or a bot edit followed by a fresh launch.
+	// The bundle names an engine floor this build is below, or cannot be
+	// ordered against: a comparison between two constants, so every
+	// redelivery reaches the same verdict. Ack — a launch is already
+	// terminal (failBotRequiresNewerEngine) and the cure is a deploy or a
+	// bot edit followed by a fresh launch.
 	if errors.Is(execErr, ErrBotRequiresNewerEngine) {
-		return execOutcome{
+		outcome := execOutcome{
 			finalStatus: "bot_requires_newer_engine",
 			op:          "ack-bot-requires-newer-engine",
 			action:      actionAck,
@@ -1180,6 +1181,14 @@ func classifyExecResult(execErr error, runID string) execOutcome {
 			logFmt:      "runner: run %s: the bot declares an engine this runner (%s) is below — failed, NOT redelivered: bump the runner image or relax the bot's requires.iterion, then re-launch (%v)",
 			logArgs:     []any{runID, appinfo.Version, execErr},
 		}
+		// Same refusal, same ack, when the build cannot be ORDERED against
+		// the floor — but not the same cure: bumping the image changes
+		// nothing, and a refused resume is released back, not failed.
+		if errors.Is(execErr, ErrEngineBuildUnorderable) {
+			outcome.logFmt = "runner: run %s: the bot declares an engine floor this runner's build (%s) cannot be ordered against — NOT redelivered: %s, then relaunch or resume (%v)"
+			outcome.logArgs = []any{runID, appinfo.Version, unorderedBuildRemedy, execErr}
+		}
+		return outcome
 	}
 	// An attempt stopped at admission produces no execution outcome. A queued
 	// supersession's reoffer window is handled separately by processOne.
@@ -2597,6 +2606,10 @@ func (r *Runner) recordRunnerBuild(ctx context.Context, msg *queue.RunMessage, l
 // (runtime.RemedyOf, runtime.CodeRemedy); "fix the cause, then --force" is
 // left to a failure that names none: --force never cures a scratch that did
 // not travel, and an operator sent there comes back to the same refusal.
+// A refusal on a build that cannot be ordered against the bot's floor
+// (ErrEngineBuildUnorderable) is told apart from one on a build below it: the
+// hint names the remedy the refusal's own text carries, never the newer image
+// that cures only the latter.
 // announceWithdrawnMCP says what the workspace-trust floor took from the run's
 // MCP catalog: a warning naming each server with its plugin, and one
 // workspace_trust_withdrawal event on the run's timeline, before any node runs.
@@ -2651,6 +2664,8 @@ func (r *Runner) recordRetrySkipped(msg *queue.RunMessage, code store.FailureCod
 	switch {
 	case released != "" && code == store.FailureIRUnloadable:
 		hint = why + ": this runner cannot load the IR the server compiled; align the runner with the server, then resume"
+	case released != "" && code == store.FailureBotRequiresNewerEngine && errors.Is(refusal, ErrEngineBuildUnorderable):
+		hint = why + ": this runner's build carries no orderable version, so the bot's requires.iterion cannot be checked — bumping the runner image changes nothing; " + unorderedBuildRemedy + ", then resume"
 	case released != "" && code == store.FailureBotRequiresNewerEngine:
 		hint = why + ": the bot requires a newer engine than this runner; bump the runner image, then resume"
 	case remedy.Hint != "":
