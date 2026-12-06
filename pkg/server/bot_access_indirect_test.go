@@ -72,7 +72,7 @@ func TestBotObjectValidationDoesNotReadUnsharedPrompt(t *testing.T) {
 // Object permissions must reach all affordances, including ordinary members
 // who have no global editing capability, and read-only source recipients.
 func TestBotObjectPermissionProjections(t *testing.T) {
-	f, _ := configurationFixture(t)
+	f, editable, _ := workspaceEditFixture(t)
 	ctx := store.WithTenant(t.Context(), "t1")
 	owner := seedTeamMember(t, f.s, ctx, "bot-member-owner", identity.RoleMember)
 	bs, err := f.s.botSources.GetBySlug(ctx, "t1", "reviewer")
@@ -116,6 +116,15 @@ func TestBotObjectPermissionProjections(t *testing.T) {
 		config, code, _ := workspaceConfigGet(t, f, id, "target=one")
 		if code != 200 || !config.DefaultsVisible {
 			t.Fatalf("source reader defaults for %s: %d", id.UserID, code)
+		}
+		// Bot ownership/source sharing does not confer authority over the
+		// repository installation added by the concurrent workspace editor.
+		if config.CanManage || config.Edit != nil {
+			t.Fatalf("source reader %s received installation edit authority", id.UserID)
+		}
+		proposal := workspaceEditProposal{Expected: editable.Edit.Expected}
+		if preview := workspacePreview(t, f, id, "one", proposal); preview.Code != 403 {
+			t.Fatalf("source reader %s previewed installation edits: %d", id.UserID, preview.Code)
 		}
 	}
 	// Revoking the grant must change both the source response and the UI fact.

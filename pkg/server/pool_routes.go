@@ -748,6 +748,7 @@ func (s *Server) credFingerprintOf(p credpool.Pledge) string {
 // ---------------------------------------------------------------------------
 
 type poolAttachmentRequest struct {
+	ExpectedAbsent    bool       `json:"expected_absent,omitempty"`
 	PoolID            string     `json:"pool_id"`
 	Enabled           *bool      `json:"enabled,omitempty"`
 	Mode              string     `json:"mode,omitempty"`
@@ -849,7 +850,21 @@ func (s *Server) putPoolAttachment(w http.ResponseWriter, r *http.Request, scope
 	// A cap-less attachment is allowed: the preview and the launch warn
 	// where the draw happens; the save stays quiet (the operator set it
 	// deliberately).
-	if req.ExpectedUpdatedAt != nil {
+	if req.ExpectedAbsent && req.ExpectedUpdatedAt != nil {
+		s.httpErrorFor(w, r, http.StatusBadRequest, "choose expected_absent or expected_updated_at")
+		return
+	}
+	if req.ExpectedAbsent {
+		won, err := s.credPoolAttachments.PutIfAbsent(r.Context(), a)
+		if err != nil {
+			s.httpErrorFor(w, r, http.StatusServiceUnavailable, "attachment creation failed")
+			return
+		}
+		if !won {
+			s.httpErrorFor(w, r, http.StatusConflict, "an attachment was created; reload and review again")
+			return
+		}
+	} else if req.ExpectedUpdatedAt != nil {
 		won, err := s.credPoolAttachments.PutIfUnchanged(r.Context(), a, *req.ExpectedUpdatedAt)
 		if err != nil {
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "put attachment: %v", err)

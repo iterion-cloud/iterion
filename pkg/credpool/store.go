@@ -83,6 +83,8 @@ type AttachmentStore interface {
 	Get(ctx context.Context, scopeID string) (Attachment, error)
 	// Put inserts or replaces the whole document, stamping UpdatedAt.
 	Put(ctx context.Context, a Attachment) error
+	// PutIfAbsent creates only an unbound scope; false means a concurrent attachment won.
+	PutIfAbsent(ctx context.Context, a Attachment) (bool, error)
 	// PutIfUnchanged writes only while the stored UpdatedAt still equals
 	// expected; false means someone wrote in between (the route answers
 	// 409). ErrNotFound when the attachment does not exist.

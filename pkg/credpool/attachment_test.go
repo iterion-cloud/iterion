@@ -22,6 +22,21 @@ import (
 
 func testAttachmentStore(t *testing.T, ctx context.Context, s AttachmentStore) {
 	t.Helper()
+	created := Attachment{ScopeID: BotScopeID("t1", "vigie"), PoolID: "first", Enabled: true}
+	if won, err := s.PutIfAbsent(ctx, created); err != nil || !won {
+		t.Fatalf("first create won=%v err=%v", won, err)
+	}
+	created.PoolID = "stale-second"
+	if won, err := s.PutIfAbsent(ctx, created); err != nil || won {
+		t.Fatalf("concurrent create won=%v err=%v", won, err)
+	}
+	stored, err := s.Get(ctx, created.ScopeID)
+	if err != nil || stored.PoolID != "first" {
+		t.Fatalf("stale create replaced attachment: %v", err)
+	}
+	if err = s.Delete(ctx, created.ScopeID); err != nil {
+		t.Fatal(err)
+	}
 	a := Attachment{ScopeID: TeamScopeID("t1"), PoolID: "pool-1", Enabled: true,
 		Strategy: Strategy{Mode: StrategyPriority}, Limits: DrawLimits{MaxRunsPerDay: 5}}
 	if err := s.Put(ctx, a); err != nil {

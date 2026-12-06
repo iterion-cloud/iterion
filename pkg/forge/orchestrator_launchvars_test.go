@@ -397,3 +397,41 @@ func TestProvisionLaunchVarsPartialWriteConvergesOnRerun(t *testing.T) {
 		}
 	}
 }
+
+func TestProvisionReviewedDraftFencesBothRevisions(t *testing.T) {
+	for _, which := range []string{"identity", "integration", "webhook", "current"} {
+		t.Run(which, func(t *testing.T) {
+			o, _, _ := newTestOrch(t)
+			conn := seedConn(t, o, o.Sealer)
+			res := provisionWithPins(t, o, conn.ID, map[string]string{"gate_context": "baseline"})
+			ri, cfg := readBothStores(t, o, res)
+			expected := &ProvisionExpectation{IntegrationID: ri.ID, Version: ri.Version, WebhookID: cfg.ID, WebhookVersion: cfg.Version}
+			switch which {
+			case "identity":
+				expected.IntegrationID = "replacement-with-same-version"
+			case "integration":
+				ri.LaunchVars = map[string]string{"gate_context": "newer"}
+				if err := o.Integrations.Update(t.Context(), ri); err != nil {
+					t.Fatal(err)
+				}
+			case "webhook":
+				cfg.Name = "newer"
+				if err := o.Webhooks.Update(t.Context(), cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := o.Provision(t.Context(), ProvisionRequest{TenantID: "t1", ConnectionID: conn.ID, RepoFullName: "group/api", BotIDs: []string{"review-pr"}, LaunchVars: map[string]string{"gate_context": "reviewed"}, ActorID: "tester", Replace: true, Expected: expected})
+			if which == "current" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, ErrIntegrationConflict) {
+				t.Fatalf("stale %s accepted: %v", which, err)
+			}
+			after, _ := readBothStores(t, o, res)
+			if which != "current" && after.LaunchVars["gate_context"] == "reviewed" {
+				t.Fatal("stale draft changed integration")
+			}
+		})
+	}
+}

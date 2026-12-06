@@ -281,3 +281,21 @@ ignoré, argument non échappé, priorité inversée et échec masqué) sont rou
 aux assertions du test. Après restauration, le test et les refus de
 préconditions passent. Les valeurs sont des fixtures, aucun secret ni
 environnement complet n'est écrit dans les preuves.
+
+
+### Intégration de l'éditeur de configuration concurrent
+
+`main` a avancé à 980683e53 avec la PR #4159. Le conflit portait sur les
+imports et la construction de la projection de configuration : la résolution
+conserve `BotSourceRead` pour les défauts et les nouveaux rôles de modèles,
+et `canManageTeam` pour l'édition de l'installation et sa preview POST.
+Les changements concurrents ne modifient aucun workflow ni script exécutable.
+
+La passe locale 14 attaque cette frontière sur six profils : propriétaire
+membre, destinataire utilisateur, destinataire par rôle, éditeur non partagé,
+partage révoqué et administrateur. Les tests de configuration/preview et la
+matrice indépendante passent. Le témoin permanent exige aussi qu'un owner
+ou lecteur de source ne reçoive ni contrôles d'édition ni accès au POST de
+l'installation. Un mutant qui remplace son autorité de gestion par la lecture
+de source échoue à cette assertion. Aucun high/critical résiduel ; les
+contrôles globaux sont relancés sur l'intégration finale.
