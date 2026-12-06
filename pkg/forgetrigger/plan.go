@@ -273,6 +273,10 @@ func PlanIntegration(in forge.SubscriptionInput, roles RoleBots, now time.Time) 
 					bundle.ForgeEventIssueLabeled, c.route.Key, c.bot, ri.ID, ri.TenantID)}
 			return plan
 		}
+		// Credential authority comes from the persisted integration creator,
+		// never from manifest vars or the delivery. Existing creation stamps
+		// remain preserved by the projector.
+		row.CreatedBy = ri.CreatedBy
 		plan.Rows = append(plan.Rows, row)
 	}
 	slices.SortFunc(plan.Rows, func(a, b trigger.Subscription) int {

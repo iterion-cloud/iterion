@@ -91,6 +91,7 @@ func (l *serviceLauncher) Launch(ctx context.Context, plan trigger.LaunchPlan) (
 		return "", poolErr
 	}
 	spec := runview.LaunchSpec{
+		CredentialUserID: plan.CredentialUserID,
 		// The spine mints nothing, so a grant var in a plan's vars came from
 		// outside — an emit payload, a promoted card — and naming an endpoint
 		// while the run keeps a bearer is how a live grant gets aimed

@@ -1975,6 +1975,9 @@ type Run struct {
 	// Empty for local mode (TTY user) and for legacy runs predating
 	// multitenancy.
 	OwnerID string `json:"owner_id,omitempty" bson:"owner_id,omitempty"`
+	// CredentialUserID is the human who delegated team-key use to this automated run.
+	// The synthetic OwnerID still selects personal credentials (never this delegate).
+	CredentialUserID string `json:"credential_user_id,omitempty" bson:"credential_user_id,omitempty"`
 	// RunnerPool stamps the sovereign runner pool (#2029) this run is
 	// bound to at launch — the team's mapping at that moment, frozen so a
 	// later re-mapping cannot silently move (or, on resume, silently

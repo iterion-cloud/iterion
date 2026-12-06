@@ -379,6 +379,7 @@ pkg/store/storetest/conformance.go	testCreateLoad	LoadRun	1	test: test support; 
 pkg/store/storetest/conformance.go	testCredFingerprintMeter	LoadRun	4	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/conformance.go	testCredFingerprintMeter	loadRunOrFatal	5	test: test support; it reads the run through loadRunOrFatal (pkg/store/storetest/conformance.go)
 pkg/store/storetest/conformance.go	testCredSlotLedger	LoadRun	3	test: test support; a suite reads back the fixture it wrote
+pkg/store/storetest/conformance.go	testCredentialDelegateImmutable	LoadRun	2	test: store conformance reads its own fixture directly to prove SaveRun cannot clear or replace the persisted credential delegate
 pkg/store/storetest/conformance.go	testDeleteRun	LoadRun	4	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/conformance.go	testDeliverableWatchers	LoadRun	2	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/conformance.go	testEndReasonLifecycle	LoadRun	1	test: test support; a suite reads back the fixture it wrote

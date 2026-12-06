@@ -15,6 +15,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
 	"github.com/SocialGouv/iterion/pkg/store"
 )
@@ -306,20 +307,22 @@ func (p Provider) CredentialIsJSON() bool {
 // Default flag: per (team, user, provider) tuple at most ONE entry is
 // flagged is_default. Resolution prefers it over non-default keys.
 type ApiKey struct {
-	ID           string     `bson:"_id" json:"id"`
-	TenantID     string     `bson:"tenant_id" json:"tenant_id"`
-	ScopeTeamID  string     `bson:"scope_team" json:"scope_team_id"`
-	ScopeUserID  string     `bson:"scope_user,omitempty" json:"scope_user_id,omitempty"`
-	Provider     Provider   `bson:"provider" json:"provider"`
-	Name         string     `bson:"name" json:"name"`
-	Last4        string     `bson:"last4,omitempty" json:"last4,omitempty"`
-	SealedSecret []byte     `bson:"sealed_secret" json:"-"`
-	IsDefault    bool       `bson:"is_default,omitempty" json:"is_default,omitempty"`
-	CreatedBy    string     `bson:"created_by" json:"created_by"`
-	CreatedAt    time.Time  `bson:"created_at" json:"created_at"`
-	LastUsedAt   *time.Time `bson:"last_used_at,omitempty" json:"last_used_at,omitempty"`
-	ExpiresAt    *time.Time `bson:"expires_at,omitempty" json:"expires_at,omitempty"`
-	Fingerprint  string     `bson:"fingerprint,omitempty" json:"fingerprint,omitempty"`
+	Access        authz.Access `bson:"access,omitempty" json:"access"`
+	AccessVersion int          `bson:"access_version,omitempty" json:"access_version"`
+	ID            string       `bson:"_id" json:"id"`
+	TenantID      string       `bson:"tenant_id" json:"tenant_id"`
+	ScopeTeamID   string       `bson:"scope_team" json:"scope_team_id"`
+	ScopeUserID   string       `bson:"scope_user,omitempty" json:"scope_user_id,omitempty"`
+	Provider      Provider     `bson:"provider" json:"provider"`
+	Name          string       `bson:"name" json:"name"`
+	Last4         string       `bson:"last4,omitempty" json:"last4,omitempty"`
+	SealedSecret  []byte       `bson:"sealed_secret" json:"-"`
+	IsDefault     bool         `bson:"is_default,omitempty" json:"is_default,omitempty"`
+	CreatedBy     string       `bson:"created_by" json:"created_by"`
+	CreatedAt     time.Time    `bson:"created_at" json:"created_at"`
+	LastUsedAt    *time.Time   `bson:"last_used_at,omitempty" json:"last_used_at,omitempty"`
+	ExpiresAt     *time.Time   `bson:"expires_at,omitempty" json:"expires_at,omitempty"`
+	Fingerprint   string       `bson:"fingerprint,omitempty" json:"fingerprint,omitempty"`
 	// MaxConcurrentRuns caps how many ALIVE runs (queued or running) may
 	// hold this key at once; 0 means uncapped. Providers that enforce
 	// fair-usage frequency limits publish NO numeric bound to adapt to —
@@ -439,6 +442,8 @@ func (k ApiKey) listsBot(botID string) bool {
 
 // ApiKeyStore is the persistence interface for BYOK records.
 type ApiKeyStore interface {
+	UpdateAccess(ctx context.Context, id string, version int, access authz.Access, actor string) (ApiKey, error)
+	DeleteIfAccessVersion(ctx context.Context, id string, version int) error
 	Create(ctx context.Context, k ApiKey) error
 	Get(ctx context.Context, id string) (ApiKey, error)
 	// GetOwned reads a PERSONAL key by (id, owner) with no tenant filter.
@@ -896,12 +901,16 @@ func NewMemoryApiKeyStore() *MemoryApiKeyStore {
 // twin stays usable from bare-context tests), so the tenant-scoped
 // MarkFingerprintUsed reads the same field on both.
 func (m *MemoryApiKeyStore) Create(ctx context.Context, k ApiKey) error {
+	k = initializeAPIKeyAccess(k)
 	if tenantID, ok := store.TenantFromContext(ctx); ok && tenantID != "" {
 		k.TenantID = tenantID
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.keys[k.ID] = k
+	if _, exists := m.keys[k.ID]; exists {
+		return fmt.Errorf("secrets: api key already exists")
+	}
+	m.keys[k.ID] = cloneAPIKey(k)
 	return nil
 }
 
@@ -916,7 +925,7 @@ func (m *MemoryApiKeyStore) Get(ctx context.Context, id string) (ApiKey, error) 
 	if !ok || !visibleToTenant(ctx, k.TenantID) {
 		return ApiKey{}, ErrApiKeyNotFound
 	}
-	return k, nil
+	return cloneAPIKey(k), nil
 }
 
 func (m *MemoryApiKeyStore) GetForLend(_ context.Context, id, tenantScope string) (ApiKey, error) {
@@ -926,10 +935,10 @@ func (m *MemoryApiKeyStore) GetForLend(_ context.Context, id, tenantScope string
 	// The lend term mirrors GetOwned's ownership term: the key must LIVE
 	// in the scope the pledge names. A memory store that waved tenancy
 	// through would let a pledge aim a foreign tenant's key.
-	if !ok || tenantScope == "" || k.TenantID != tenantScope {
+	if !ok || !reservedAPIKeyScope(tenantScope) || k.TenantID != tenantScope {
 		return ApiKey{}, ErrApiKeyNotFound
 	}
-	return k, nil
+	return cloneAPIKey(k), nil
 }
 
 func (m *MemoryApiKeyStore) GetOwned(_ context.Context, id, ownerUserID string) (ApiKey, error) {
@@ -943,7 +952,7 @@ func (m *MemoryApiKeyStore) GetOwned(_ context.Context, id, ownerUserID string) 
 	if !ok || ownerUserID == "" || k.ScopeUserID != ownerUserID {
 		return ApiKey{}, ErrApiKeyNotFound
 	}
-	return k, nil
+	return cloneAPIKey(k), nil
 }
 
 // ApiKeyPatch names the fields an update may change. A nil field is left
@@ -952,11 +961,13 @@ func (m *MemoryApiKeyStore) GetOwned(_ context.Context, id, ownerUserID string) 
 // uncaps the key, the distinction a struct marshalled with omitempty
 // tags cannot make.
 type ApiKeyPatch struct {
-	Name              *string
-	IsDefault         *bool
-	MaxConcurrentRuns *int
-	Bots              *[]string
-	Repos             *[]string
+	// ExpectAccessVersion guards the permission decision against concurrent delegation changes.
+	ExpectAccessVersion *int
+	Name                *string
+	IsDefault           *bool
+	MaxConcurrentRuns   *int
+	Bots                *[]string
+	Repos               *[]string
 	// BaseURL is the gateway root the Secret beside it is sealed under. It
 	// never travels alone (validate refuses it): the AAD binds the URL, so
 	// a row whose URL moved without its blob opens nowhere.
@@ -1097,12 +1108,15 @@ func (m *MemoryApiKeyStore) Patch(ctx context.Context, id string, p ApiKeyPatch)
 	if _, scoped := store.TenantFromContext(ctx); !scoped && cur.TenantID != "" {
 		return ApiKey{}, ErrApiKeyTenantMissing
 	}
+	if p.ExpectAccessVersion != nil && cur.AccessVersion != *p.ExpectAccessVersion {
+		return ApiKey{}, ErrApiKeyChanged
+	}
 	if p.ExpectSealed != nil && !bytes.Equal(cur.SealedSecret, p.ExpectSealed) {
 		return ApiKey{}, ErrApiKeyChanged
 	}
 	p.applyTo(&cur)
 	m.keys[id] = cur
-	return cur, nil
+	return cloneAPIKey(cur), nil
 }
 
 // Replace overwrites a row wholesale. It exists on the memory twin ONLY,
@@ -1116,8 +1130,10 @@ func (m *MemoryApiKeyStore) Replace(ctx context.Context, k ApiKey) error {
 	if !ok || !visibleToTenant(ctx, cur.TenantID) {
 		return ErrApiKeyNotFound
 	}
-	k.TenantID = stampTenant(ctx, cur.TenantID)
-	m.keys[k.ID] = k
+	k.TenantID = cur.TenantID
+	k.Access, k.AccessVersion = cur.Access.Clone(), cur.AccessVersion
+	k.CreatedBy = cur.CreatedBy
+	m.keys[k.ID] = cloneAPIKey(k)
 	return nil
 }
 
@@ -1159,7 +1175,7 @@ func (m *MemoryApiKeyStore) ListByTeam(_ context.Context, teamID, userID string)
 		if k.ScopeUserID != "" && k.ScopeUserID != userID {
 			continue
 		}
-		out = append(out, k)
+		out = append(out, cloneAPIKey(k))
 	}
 	return out, nil
 }
@@ -1185,7 +1201,7 @@ func (m *MemoryApiKeyStore) ListByUser(_ context.Context, teamID, userID string)
 	var out []ApiKey
 	for _, k := range m.keys {
 		if k.ScopeTeamID == teamID && k.ScopeUserID == userID {
-			out = append(out, k)
+			out = append(out, cloneAPIKey(k))
 		}
 	}
 	return out, nil
@@ -1311,6 +1327,7 @@ func (s *MongoApiKeyStore) EnsureSchema(ctx context.Context) error {
 }
 
 func (s *MongoApiKeyStore) Create(ctx context.Context, k ApiKey) error {
+	k = initializeAPIKeyAccess(k)
 	tenantID, ok := store.TenantFromContext(ctx)
 	if !ok || tenantID == "" {
 		return ErrApiKeyTenantMissing
@@ -1345,7 +1362,7 @@ func (s *MongoApiKeyStore) GetOwned(ctx context.Context, id, ownerUserID string)
 }
 
 func (s *MongoApiKeyStore) GetForLend(ctx context.Context, id, tenantScope string) (ApiKey, error) {
-	if tenantScope == "" {
+	if !reservedAPIKeyScope(tenantScope) {
 		return ApiKey{}, ErrApiKeyNotFound
 	}
 	// The tenant term IS the lend boundary: the row must live in the scope
@@ -1378,24 +1395,29 @@ func (s *MongoApiKeyStore) Patch(ctx context.Context, id string, p ApiKeyPatch) 
 		if err != nil {
 			return ApiKey{}, err
 		}
+		if p.ExpectAccessVersion != nil && cur.AccessVersion != *p.ExpectAccessVersion {
+			return ApiKey{}, ErrApiKeyChanged
+		}
 		if p.ExpectSealed != nil && !bytes.Equal(cur.SealedSecret, p.ExpectSealed) {
 			return ApiKey{}, ErrApiKeyChanged
 		}
 		return cur, nil
 	}
-	guarded := filter
+	guarded := bson.M{}
+	for key, value := range filter {
+		guarded[key] = value
+	}
+	if p.ExpectAccessVersion != nil {
+		guardAccessVersion(guarded, *p.ExpectAccessVersion)
+	}
 	if p.ExpectSealed != nil {
-		guarded = make(bson.M, len(filter)+1)
-		for k, v := range filter {
-			guarded[k] = v
-		}
 		guarded["sealed_secret"] = p.ExpectSealed
 	}
 	var out ApiKey
 	err = s.coll.FindOneAndUpdate(ctx, guarded, bson.M{"$set": p.setDoc()},
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		if p.ExpectSealed == nil {
+		if p.ExpectSealed == nil && p.ExpectAccessVersion == nil {
 			return ApiKey{}, ErrApiKeyNotFound
 		}
 		// Distinguish "gone" from "changed under us": the row exists but

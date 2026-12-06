@@ -408,6 +408,9 @@ func teamAdminGrant(userID, teamID string) identity.Membership {
 func TestDeleteMyApiKey_RetryFinishesAnInterruptedSweep(t *testing.T) {
 	srv, spy, _, auditStore := newPinSweepServer(t)
 	wireIdentityStore(t, srv, teamAdminGrant("u-admin", "team-a"))
+	if _, err := srv.authStore().CreateTeam(context.Background(), identity.Team{ID: "team-a", Name: "Team A", Slug: "team-a"}); err != nil {
+		t.Fatal(err)
+	}
 	dead := seedSweepKey(t, spy, "team-a", "key-dead", secrets.ProviderAnthropic)
 	mem := webhooks.NewMemoryConfigStore()
 	seedSweepWebhook(t, mem, webhooks.Config{ID: "wh-1", TenantID: "team-a",

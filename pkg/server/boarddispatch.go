@@ -2098,6 +2098,9 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 			IssueTitle: iss.Title,
 		},
 	}
+	if integration != nil {
+		spec.CredentialUserID = integration.CreatedBy
+	}
 	lb.Stamp(&spec)
 	// The SAME admission every other launch surface passes — suspend →
 	// concurrency → launch rate → monthly caps — under the dispatcher's own

@@ -15,6 +15,10 @@ import (
 // production Launcher maps it onto a runview.LaunchSpec, the BoardEffect maps
 // it onto a native card stamp.
 type LaunchPlan struct {
+	// CredentialUserID is copied from the stored subscription, never the event
+	// payload. Plans are internal effects, not public launch request bodies.
+	CredentialUserID string `json:"credential_user_id,omitempty" bson:"credential_user_id,omitempty"`
+
 	BotID    string
 	TenantID string
 	Repo     string

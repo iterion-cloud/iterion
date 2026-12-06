@@ -24,6 +24,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/auth/oidc"
 	"github.com/SocialGouv/iterion/pkg/auth/orgsso"
 	"github.com/SocialGouv/iterion/pkg/auth/wsticket"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/botsource"
 	"github.com/SocialGouv/iterion/pkg/budgetfloor"
 	"github.com/SocialGouv/iterion/pkg/cli"
@@ -566,6 +567,8 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("server: %w", err)
 	}
 	pub, err := cloudpublisher.New(cloudpublisher.Config{
+		AuthorizationSettings:      stores.authorization,
+		AuthorizationPrincipal:     server.AuthorizationPrincipalResolver(authStack.authSvc),
 		RunnerPools:                stores.runnerPools,
 		RequireLLMCredential:       requireLLMCredential,
 		NATS:                       natsConn,
@@ -916,6 +919,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		PluginSources:               stores.pluginSources,
 		PluginSourceFetcher:         pluginFetcher,
 		BotSources:                  stores.botSources,
+		AuthorizationSettings:       stores.authorization,
 		BotRolesSettings:            stores.botRoles,
 		PriceFeedConfigs:            stores.priceFeedConfigs,
 		PriceFeedStates:             stores.priceFeedStates,
@@ -1063,6 +1067,7 @@ type cloudStores struct {
 	credLedger       *credpool.MongoLedger
 	audit            *audit.MongoStore
 	usageCapSettings *usagecap.MongoSettingsStore
+	authorization    *platformcfg.MongoStore[authz.Settings]
 	botRoles         *platformcfg.MongoStore[platformcfg.BotRoles]
 	priceFeedConfigs pricefeed.ConfigStore
 	priceFeedStates  pricefeed.StateStore
@@ -1103,6 +1108,7 @@ func buildCloudStores(ctx context.Context, st *mongostore.Store, logger *iterlog
 		forgeOAuthApp:    forge.NewMongoOAuthAppStore(st.DB()),
 		pluginSources:    pluginsource.NewMongoStore(st.DB()),
 		botSources:       botsource.NewMongoStore(st.DB()),
+		authorization:    platformcfg.NewMongoAuthorization(st.DB()),
 		botRoles:         platformcfg.NewMongoBotRoles(st.DB()),
 		priceFeedConfigs: pricefeed.NewMongoConfigStore(st.DB()),
 		priceFeedStates:  pricefeed.NewMongoStateStore(st.DB()),

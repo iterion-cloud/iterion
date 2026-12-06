@@ -1,4 +1,4 @@
-# Droits fins sur iterion.cloud : modèle, étude et première tranche
+# Droits fins sur iterion.cloud : modèle, étude et implémentation
 
 Étude du 6 décembre 2026, [chantier #4156](https://github.com/SocialGouv/iterion/issues/4156).
 Périmètre demandé : rôles par défaut cohérents, propriété des objets, droits
@@ -31,7 +31,7 @@ opération déjà admise. Une garantie plus forte requiert un protocole de fenci
 sur l'opération entière ; ne pas appeler une simple lecture préalable
 « révocation instantanée ».
 
-## Défauts globaux de la première tranche
+## Défauts fournis pour les bots
 
 Une définition partagée (`pkg/authz.BotPolicy`) porte la matrice. L'API de
 partage la renvoie, et l'UI utilise son catalogue d'actions délégables.
@@ -62,9 +62,11 @@ a pas de refus individuel qui annulerait un droit de rôle : cela évite une
 matrice illisible de priorité entre allow et deny. Les plafonds de sécurité
 restent des frontières distinctes et ne sont pas annulables par le propriétaire.
 
-Les rôles par défaut sont pour l'instant définis dans le code. Leur modification
-à chaud, les rôles nommés personnalisés et les groupes réutilisables font partie
-du lot suivant, pas d'un réglage fictif déjà exposé.
+Les défauts fournis par le code sont maintenant modifiables à chaud dans
+**Administration → Droits par défaut**, pour `viewer`, `member`,
+`config_editor` et `config_curator`. Les rôles administratifs restent une
+voie de récupération protégée. Les rôles nommés personnalisés et les groupes
+réutilisables restent des extensions futures.
 
 ## Ce qui existe et ce qui change
 
@@ -139,15 +141,86 @@ pas une décision de réimplémenter Zanzibar. Un graphe transitif, des groupes
 imbriqués ou du partage inter-tenant imposeront un nouvel arbitrage outillé,
 avec OpenFGA et SpiceDB en tête de la comparaison relationnelle.
 
+## Deuxième tranche : clés et défauts administrables
+
+Les **clés BYOK partagées d'équipe** utilisent le même modèle de propriété et
+partage que les bots. Le créateur devient propriétaire ; une écriture du
+contenu ou une rotation ne modifie pas cette relation. Les anciennes clés sans
+propriétaire sont attribuables explicitement par un administrateur.
+
+| Action | Défauts fournis | Propriétaire | Partage possible |
+|---|---|---|---|
+| `key.read` — métadonnées | viewer, member, config_editor | oui | oui |
+| `key.create` | member, config_editor | sans objet | non |
+| `key.use` | member | oui | oui |
+| `key.update` — métadonnées et renouvellement | aucun | oui | oui |
+| `key.delete` | aucun | oui | oui |
+| `key.share` — partage et transfert | aucun | oui | non |
+
+Aucune action `reveal` n'existe. Lire les métadonnées, utiliser, renouveler et
+partager une clé ne rend jamais sa valeur ni son contenu chiffré par l'API.
+Les clés personnelles, d'organisation et de plateforme conservent leurs
+frontières propres ; on ne les transforme pas en clés d'équipe par un partage.
+La désignation d'une clé par défaut pour l'équipe reste administrative, car
+elle change le choix des runs et les défauts des autres clés.
+
+`GET|PUT /api/teams/{id}/api-keys/{key_id}/access` expose le partage aux
+propriétaires et administrateurs. Le PUT porte l'UUID et la version d'accès
+lus, avec `{owner_id, grants}` ; une écriture périmée reçoit 409. Les mutations
+et suppressions de clés vérifient également la version des droits admis.
+Le studio propose **Access** sur les clés que l'utilisateur peut
+administrer et projette les capacités par clé depuis le serveur.
+
+Le contrôle `key.use` filtre les candidats avant leur sélection et leur
+scellement pour un lancement ou une reprise à froid, y compris les clés imposées et
+la restauration d'un candidat après refus de capacité. Les restrictions de bot,
+de dépôt, de tenant et de financement continuent à s'appliquer. Les pools ne
+peuvent pas présenter une clé ordinaire d'équipe comme un prêt personnel ou
+un prêt de la plateforme. Une révocation ne détruit pas les bundles déjà scellés
+pour un run en cours : le contrôle est celui d’une nouvelle admission/reprise à froid.
+Une continuation à chaud réutilise le runner déjà financé et son bundle ; elle
+ne constitue pas une nouvelle admission des clés et ne revalide pas cette ACL.
+
+Les automatismes portent un délégant interne issu du `CreatedBy` de leur
+configuration persistée. Cette identité sert uniquement au contrôle des clés
+d'équipe, avec son compte et ses adhésions courants ; le propriétaire technique
+du run et le choix des clés personnelles ne changent pas. Une ancienne
+configuration sans délégant valide doit être recréée par un administrateur, pas
+promue implicitement. Les lanes générées sans auteur humain restent refusées
+pour les clés d’équipe ; les autres frontières de financement restent distinctes.
+Les anciens runs automatiques sans délégant persistant n’en acquièrent pas lors
+d’une reprise.
+
+La famille Mongo `platform_settings/authorization` porte les défauts globaux.
+`GET|PUT /api/admin/settings/authorization` est réservé au super-admin. Le PUT
+remplace `overrides` sous contrôle `expected_updated_at`, sans retry automatique.
+Le document distingue : rôle absent = hériter ; liste vide = aucun droit de rôle ;
+liste renseignée = remplacer les défauts de ce rôle sur les familles gérées.
+Cela ne retire jamais un droit de propriétaire ou un partage individuel.
+Les implications de lecture sont les mêmes pour rôles et partages.
+
+Les rôles configurables changent les actions de bots et de clés effectivement
+raccordées. `bot.run` reste régi par son admission existante et n'est pas proposé
+comme réglage ; `bot.share` et `key.share` restent au propriétaire et aux
+administrateurs. Un override explicite de `config_editor` met fin au bypass
+historique d'édition des bots sans propriétaire pour ce rôle. Les rôles hors
+hiérarchie atteignent les API d'objets protégées mais gardent leur shell studio
+spécialisé.
+
+Chaque décision relit la politique, sans cache de succès périmé ; erreur de
+lecture ou politique invalide = refus. Le stockage mémoire détache les maps et
+slices. La version CAS avance au moins d'une milliseconde entre écritures,
+y compris sur Mongo qui stocke les dates à cette précision.
+
 ## Extension du système
 
-1. **Politique globale administrable et rôles réutilisables.** Catalogue
+1. **Rôles réutilisables et gouvernance de politique.** Catalogue
    d'actions versionné, presets lisibles, overrides explicites validés et
    simulables ; zéro permission implicite lors de l'ajout d'une action.
    Un rôle ne peut déléguer des droits qu'il ne possède pas, sauf autorité
-   d'administration explicitement définie. Mettre la politique en DB et
-   exposer une explication de décision, pas une seconde matrice dans le client.
-2. **Clés et secrets.** Séparer `metadata.read`, `use`, `rotate`, `delete`,
+   d'administration explicitement définie. La politique globale est en DB ;
+   étendre l’explication de décision, pas une seconde matrice dans le client.
+2. **Autres clés et secrets.** Étendre la séparation `metadata.read`, `use`, `rotate`, `delete`,
    `share` et le transfert. Aucun `reveal` par défaut, même pour l'usage.
    Le financement, les ceilings du prêteur et les destinations autorisées
    restent des contraintes intersectées. Vérifier à la sélection/scellement
@@ -171,8 +244,9 @@ surfaces de runs conservent leurs contrôles existants et peuvent exposer le
 programme exécuté, les prompts rendus et les sorties aux lecteurs du run.
 Cette tranche ne promet donc pas la confidentialité du programme après exécution.
 
-Le lancement, les bindings, les secrets et la gouvernance continuent à utiliser
-leurs contrôles existants dans cette tranche. Il reste à migrer ces surfaces
+Les clés BYOK d’équipe et les défauts globaux sont raccordés. Le lancement, les
+secrets génériques et la gouvernance gardent aussi leurs contrôles existants.
+Il reste à migrer les autres familles et les politiques de code approuvé
 pour revendiquer un système de droits fins complet sur tout iterion.cloud.
 
 ## Qualification et rollout

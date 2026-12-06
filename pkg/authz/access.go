@@ -69,7 +69,9 @@ type Definition struct {
 }
 
 type Policy struct {
-	Definitions []Definition `json:"definitions"`
+	// LegacyTeamEditor preserves ownerless bot compatibility only while its role defaults are inherited.
+	LegacyTeamEditor bool         `json:"-"`
+	Definitions      []Definition `json:"definitions"`
 }
 
 type Decision struct {
@@ -81,7 +83,7 @@ type Decision struct {
 // additionally owes the existing launch gate (budgets, suspension, credential
 // authority). Source text is deliberately distinct from catalog metadata.
 func BotPolicy() Policy {
-	return Policy{Definitions: []Definition{
+	return Policy{LegacyTeamEditor: true, Definitions: []Definition{
 		{Action: BotRead, Roles: []string{"viewer", "member", "config_editor"}, Owner: true, Grantable: true},
 		{Action: BotCreate, Roles: []string{"member", "config_editor"}},
 		{Action: BotRun, Roles: []string{"member"}},
@@ -145,7 +147,7 @@ func (p Policy) Decide(subject Principal, action Action, object Resource) Decisi
 	if subject.Administrator {
 		return Decision{Allowed: true, Reason: "administrator"}
 	}
-	if slices.Contains(d.Roles, subject.Role) {
+	if p.roleAllows(subject.Role, action) {
 		return Decision{Allowed: true, Reason: "role_default"}
 	}
 	if object.ID == "" {
@@ -169,4 +171,14 @@ func (p Policy) Decide(subject Principal, action Action, object Resource) Decisi
 		}
 	}
 	return Decision{Reason: "not_granted"}
+}
+
+// A role permission has the same implications as an object grant.
+func (p Policy) roleAllows(role string, action Action) bool {
+	for _, d := range p.Definitions {
+		if slices.Contains(d.Roles, role) && (d.Action == action || slices.Contains(d.Implies, action)) {
+			return true
+		}
+	}
+	return false
 }

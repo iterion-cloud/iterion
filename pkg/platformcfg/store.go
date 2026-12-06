@@ -11,6 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/budgetfloor"
 )
 
@@ -27,8 +28,9 @@ const ColRoutingPolicies = "llm_routing_policies"
 
 // Family doc ids.
 const (
-	FamilyBotRoles    = "bot_roles"
-	FamilyMaintenance = "maintenance"
+	FamilyAuthorization = "authorization"
+	FamilyBotRoles      = "bot_roles"
+	FamilyMaintenance   = "maintenance"
 	// FamilyRunnerPools is the sovereign runner-pool registry (#2029).
 	FamilyRunnerPools = "runner_pools"
 	FamilySandbox     = "sandbox"
@@ -50,6 +52,10 @@ const (
 type MongoStore[T any] struct {
 	col   *mongo.Collection
 	docID string
+}
+
+func NewMongoAuthorization(db *mongo.Database) *MongoStore[authz.Settings] {
+	return &MongoStore[authz.Settings]{col: db.Collection(colPlatformSettings), docID: FamilyAuthorization}
 }
 
 // NewMongoMaintenance binds admission maintenance to the existing settings collection.
@@ -126,6 +132,8 @@ func (s *MongoStore[T]) Put(ctx context.Context, rec T) error {
 // none today, the switch is the same shape stampUpdatedAt maintains.
 func updatedAtOf[T any](rec *T) time.Time {
 	switch v := any(rec).(type) {
+	case *authz.Settings:
+		return v.UpdatedAt
 	case *Maintenance:
 		return v.UpdatedAt
 	case *BotRoles:
@@ -154,6 +162,7 @@ func updatedAtOf[T any](rec *T) time.Time {
 // under ReplaceOne semantics.
 func (s *MongoStore[T]) PutIfUnchanged(ctx context.Context, rec T, prevUpdatedAt time.Time) (bool, error) {
 	stampUpdatedAt(&rec)
+	advanceAuthorizationRevision(&rec, prevUpdatedAt)
 	body, err := bson.Marshal(rec)
 	if err != nil {
 		return false, fmt.Errorf("platformcfg: encode %s: %w", s.docID, err)
@@ -239,7 +248,7 @@ func (m *MemoryStore[T]) Get(context.Context) (*T, error) {
 	if m.rec == nil {
 		return nil, nil
 	}
-	cp := *m.rec
+	cp := cloneSettingsRecord(*m.rec)
 	return &cp, nil
 }
 
@@ -247,6 +256,7 @@ func (m *MemoryStore[T]) Put(_ context.Context, rec T) error {
 	stampUpdatedAt(&rec)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	rec = cloneSettingsRecord(rec)
 	m.rec = &rec
 	return nil
 }
@@ -254,6 +264,7 @@ func (m *MemoryStore[T]) Put(_ context.Context, rec T) error {
 // PutIfUnchanged is the MemoryStore mirror of the Mongo CAS write.
 func (m *MemoryStore[T]) PutIfUnchanged(_ context.Context, rec T, prevUpdatedAt time.Time) (bool, error) {
 	stampUpdatedAt(&rec)
+	advanceAuthorizationRevision(&rec, prevUpdatedAt)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch {
@@ -264,6 +275,7 @@ func (m *MemoryStore[T]) PutIfUnchanged(_ context.Context, rec T, prevUpdatedAt 
 	case !updatedAtOf(m.rec).Equal(prevUpdatedAt):
 		return false, nil
 	}
+	rec = cloneSettingsRecord(rec)
 	m.rec = &rec
 	return true, nil
 }
@@ -318,6 +330,8 @@ type CASDeleter interface {
 // stores (covering every writer, incl. the CLI) rather than per handler.
 func stampUpdatedAt[T any](rec *T) {
 	switch v := any(rec).(type) {
+	case *authz.Settings:
+		v.UpdatedAt = time.Now().UTC()
 	case *Maintenance:
 		v.UpdatedAt = time.Now().UTC()
 	case *BotRoles:
@@ -518,4 +532,24 @@ func (r *Resolver[T]) Invalidate() {
 // NewMongoRunnerPools is the sovereign-pool registry store (#2029).
 func NewMongoRunnerPools(db *mongo.Database) *MongoStore[RunnerPools] {
 	return &MongoStore[RunnerPools]{col: db.Collection(colPlatformSettings), docID: FamilyRunnerPools}
+}
+
+// Settings families with nested mutable data opt into detached reads/writes.
+func cloneSettingsRecord[T any](rec T) T {
+	if c, ok := any(rec).(interface{ Clone() T }); ok {
+		return c.Clone()
+	}
+	return rec
+}
+
+// Mongo stores dates at millisecond precision: a successful policy update must
+// always change the revision, even inside the same millisecond or after clock skew.
+func advanceAuthorizationRevision[T any](rec *T, prev time.Time) {
+	if v, ok := any(rec).(*authz.Settings); ok {
+		next := v.UpdatedAt.UTC().Truncate(time.Millisecond)
+		if !next.After(prev) {
+			next = prev.Add(time.Millisecond)
+		}
+		v.UpdatedAt = next
+	}
 }

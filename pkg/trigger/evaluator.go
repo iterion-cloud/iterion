@@ -412,18 +412,19 @@ func (e *Evaluator) buildPlan(sub Subscription, ev Event) LaunchPlan {
 		}
 	}
 	return LaunchPlan{
-		BotID:           sub.BotID,
-		TenantID:        sub.TenantID,
-		Repo:            firstNonEmpty(sub.Repo, ev.Repo),
-		Mode:            mode,
-		Vars:            vars,
-		KeyOverrides:    sub.KeyOverrides,
-		SecretOverrides: sub.SecretOverrides,
-		RepoURL:         ev.Subject.URL,
-		RepoRef:         ev.Subject.Ref,
-		Event:           ev,
-		Retry:           sub.RetryPolicy(),
-		Routing:         sub.RoutingPolicy(),
+		CredentialUserID: sub.CreatedBy,
+		BotID:            sub.BotID,
+		TenantID:         sub.TenantID,
+		Repo:             firstNonEmpty(sub.Repo, ev.Repo),
+		Mode:             mode,
+		Vars:             vars,
+		KeyOverrides:     sub.KeyOverrides,
+		SecretOverrides:  sub.SecretOverrides,
+		RepoURL:          ev.Subject.URL,
+		RepoRef:          ev.Subject.Ref,
+		Event:            ev,
+		Retry:            sub.RetryPolicy(),
+		Routing:          sub.RoutingPolicy(),
 	}
 }
 

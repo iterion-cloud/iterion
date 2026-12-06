@@ -1667,6 +1667,7 @@ func buildScheduledLaunchSpec(sb cloudsched.ScheduledBot, path, source string, r
 	// reaches the run.
 	vars := store.DropServerMintedVars(sb.Vars)
 	return runview.LaunchSpec{
+		CredentialUserID: sb.CreatedBy,
 		// Tenant-configured vars ride blind (#1725's opt-out): the schedule
 		// editor owns them, the runview refusal is for operator-typed
 		// launches, and this warn-and-proceed keeps every scheduled bot
@@ -1746,10 +1747,11 @@ func (s *Server) launchWebhookBot(ctx context.Context, from launchOrigin, cfg we
 		return "", poolErr
 	}
 	spec := runview.LaunchSpec{
-		Vars:        vars,
-		RepoURL:     repoURL,
-		RepoRef:     repoRef,
-		ProjectPath: projectPath,
+		CredentialUserID: cfg.CreatedBy,
+		Vars:             vars,
+		RepoURL:          repoURL,
+		RepoRef:          repoRef,
+		ProjectPath:      projectPath,
 		// Only the config's OPERATOR layer narrows the routing gate: the
 		// lane itself seeds vars from the delivery payload (reviewPRVars,
 		// fixerPRVars, the fork lane), and a payload-written name must

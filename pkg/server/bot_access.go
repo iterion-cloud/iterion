@@ -20,34 +20,48 @@ func (s *Server) botPrincipal(ctx context.Context, id auth.Identity, team string
 	if id.IsSynthetic() || id.PinRefusesTeam(team) || team == "" || s.authStore() == nil {
 		return authz.Principal{}
 	}
-	if s.canManageTeam(ctx, id, team) {
+	if id.IsSuperAdmin {
 		p.Administrator = true
 		return p
+	}
+	// Organization standing is a boundary before a team administration grant,
+	// not merely a check for non-administrators. Resolve it from current rows.
+	t, err := s.authStore().GetTeam(ctx, team)
+	if err != nil {
+		return p
+	}
+	orgMember := t.OrgID == ""
+	if t.OrgID != "" {
+		om, err := s.authStore().GetOrgMembership(ctx, id.UserID, t.OrgID)
+		if err == nil && om.Role.Valid() {
+			orgMember = true
+			if om.Role == identity.OrgRoleAdmin || om.Role == identity.OrgRoleOwner {
+				p.Administrator = true
+				return p
+			}
+		}
 	}
 	mb, err := s.authStore().GetMembership(ctx, id.UserID, team)
 	if err != nil || !mb.Role.Valid() {
 		return p
 	}
-	// A ladder grant must still be inside its organization's roster. The
-	// off-ladder configuration roles deliberately have no org membership.
-	if identity.OrgRoleForTeamRole(mb.Role) != "" {
-		t, err := s.authStore().GetTeam(ctx, team)
-		if err != nil {
-			return p
-		}
-		if t.OrgID != "" {
-			om, err := s.authStore().GetOrgMembership(ctx, id.UserID, t.OrgID)
-			if err != nil || !om.Role.Valid() {
-				return p
-			}
-		}
+	if identity.OrgRoleForTeamRole(mb.Role) != "" && !orgMember {
+		return p
 	}
+	if mb.Role.AtLeast(identity.RoleAdmin) {
+		p.Administrator = true
+		return p
+	}
+
 	p.Member, p.Role = true, string(mb.Role)
 	return p
 }
 
 func (s *Server) botDecision(ctx context.Context, id auth.Identity, action authz.Action, bs botsource.BotSource) authz.Decision {
-	policy := authz.BotPolicy()
+	policy, err := s.authorizationPolicy(ctx, authz.BotPolicy())
+	if err != nil {
+		return authz.Decision{Reason: "policy_unavailable"}
+	}
 	if !policy.Defines(action) {
 		return authz.Decision{Reason: "unknown_action"}
 	}
@@ -57,7 +71,7 @@ func (s *Server) botDecision(ctx context.Context, id auth.Identity, action authz
 	p := s.botPrincipal(ctx, id, bs.TenantID)
 	// Compatibility is bounded to pre-ownership rows; an author does not gain
 	// another author's new object merely by holding the old editor role.
-	if bs.Access.OwnerID == "" && p.Member && p.Role == string(identity.RoleConfigEditor) && action != authz.BotShare {
+	if policy.LegacyTeamEditor && bs.Access.OwnerID == "" && p.Member && p.Role == string(identity.RoleConfigEditor) && action != authz.BotShare {
 		return authz.Decision{Allowed: true, Reason: "legacy_team_editor"}
 	}
 	return policy.Decide(p, action, authz.Resource{ID: bs.ID, TenantID: bs.TenantID, Access: bs.Access})
@@ -68,7 +82,8 @@ func (s *Server) canCreateBotSource(ctx context.Context, id auth.Identity, team,
 		return !id.IsSynthetic() && id.IsSuperAdmin
 	}
 	p := s.botPrincipal(ctx, id, team)
-	if !authz.BotPolicy().Decide(p, authz.BotCreate, authz.Resource{TenantID: team}).Allowed {
+	policy, err := s.authorizationPolicy(ctx, authz.BotPolicy())
+	if err != nil || !policy.Decide(p, authz.BotCreate, authz.Resource{TenantID: team}).Allowed {
 		return false
 	}
 	if p.Administrator {
@@ -174,7 +189,12 @@ func (s *Server) handleBotAccess(w http.ResponseWriter, r *http.Request) {
 		}
 		members = append(members, botAccessMember{ID: mb.UserID, Name: name})
 	}
-	s.writeJSONFor(w, r, botAccessResponse{ID: bs.ID, Version: bs.Version, Access: bs.Access, Defaults: authz.BotPolicy(), Members: members})
+	policy, err := s.authorizationPolicy(r.Context(), authz.BotPolicy())
+	if err != nil {
+		httpError(w, 503, "authorization settings unavailable")
+		return
+	}
+	s.writeJSONFor(w, r, botAccessResponse{ID: bs.ID, Version: bs.Version, Access: bs.Access, Defaults: policy, Members: members})
 }
 
 // authorizeBotSourceRoute handles admission before any submitted bundle is
@@ -195,7 +215,8 @@ func (s *Server) authorizeBotSourceRoute(r *http.Request, id auth.Identity, team
 		}
 		// A team reader may learn that a name is absent; the handler answers
 		// 404. This does not authorize reading or deleting an existing row.
-		return authz.BotPolicy().Decide(s.botPrincipal(r.Context(), id, team), authz.BotRead, authz.Resource{TenantID: team}).Allowed
+		policy, err := s.authorizationPolicy(r.Context(), authz.BotPolicy())
+		return err == nil && policy.Decide(s.botPrincipal(r.Context(), id, team), authz.BotRead, authz.Resource{TenantID: team}).Allowed
 	}
 	if err != nil {
 		return false

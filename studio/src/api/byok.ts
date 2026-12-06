@@ -1,6 +1,7 @@
 // BYOK + OAuth-forfait API client.
 
 import { apiBase } from "@/lib/scope";
+import type { BotAccess } from "./botSources";
 import type { InvitationMinted } from "./orgMembers";
 
 const BASE = apiBase().replace(/\/$/, "");
@@ -18,6 +19,12 @@ export type Provider =
   | "openai_compatible";
 
 export interface ApiKeyView {
+  owner_id?: string;
+  access_version?: number;
+  can_update?: boolean;
+  can_delete?: boolean;
+  can_share?: boolean;
+  can_set_default?: boolean;
   id: string;
   provider: Provider;
   name: string;
@@ -107,9 +114,26 @@ function apiKeyBase(scope: ApiKeyScope): string {
   return `/me/api-keys`;
 }
 
+export interface ApiKeyInventory {
+  keys: ApiKeyView[];
+  can_create?: boolean;
+  can_set_default?: boolean;
+}
+export async function listApiKeyInventory(scope: ApiKeyScope): Promise<ApiKeyInventory> {
+  const res = await send<ApiKeyInventory>(apiKeyBase(scope));
+  return { ...res, keys: res.keys ?? [] };
+}
 export async function listApiKeys(scope: ApiKeyScope): Promise<ApiKeyView[]> {
-  const res = await send<{ keys: ApiKeyView[] }>(apiKeyBase(scope));
-  return res.keys ?? [];
+  return (await listApiKeyInventory(scope)).keys;
+}
+export type ApiKeyAccess = BotAccess;
+export function getApiKeyAccess(teamID: string, keyID: string): Promise<ApiKeyAccess> {
+  return send(`${apiKeyBase({ team_id: teamID })}/${encodeURIComponent(keyID)}/access`);
+}
+export function putApiKeyAccess(teamID: string, keyID: string, state: ApiKeyAccess): Promise<ApiKeyAccess> {
+  return send(`${apiKeyBase({ team_id: teamID })}/${encodeURIComponent(keyID)}/access`, {
+    method: "PUT", body: JSON.stringify({ id: state.id, version: state.version, access: state.access }),
+  });
 }
 
 export async function createApiKey(scope: ApiKeyScope, input: {
@@ -144,7 +168,7 @@ export async function updateApiKey(
    * a restriction that cannot be lifted from the UI that shows it is a key an
    * operator has to delete and recreate.
    */
-  input: { name?: string; is_default?: boolean; secret?: string; bots?: string[]; repos?: string[]; base_url?: string },
+  input: { name?: string; is_default?: boolean; secret?: string; bots?: string[]; repos?: string[]; base_url?: string; max_concurrent_runs?: number },
 ): Promise<ApiKeyView> {
   return send(`${apiKeyBase(scope)}/${encodeURIComponent(keyID)}`, {
     method: "PATCH",

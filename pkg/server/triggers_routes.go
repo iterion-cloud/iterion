@@ -348,6 +348,8 @@ func (s *Server) handleTriggerFromInvocation(w http.ResponseWriter, r *http.Requ
 		dispatcher.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	creator, _ := auth.FromContext(r.Context())
+	sub.CreatedBy = creator.UserID
 	created, err := s.cfg.TriggerStore.EnsureDerived(r.Context(), sub)
 	if err != nil {
 		dispatcher.WriteErr(w, http.StatusInternalServerError, err)
@@ -684,6 +686,8 @@ func (s *Server) handleCreateTrigger(w http.ResponseWriter, r *http.Request) {
 		dispatcher.WriteErr(w, status, err)
 		return
 	}
+	creator, _ := auth.FromContext(r.Context())
+	sub.CreatedBy = creator.UserID
 	if err := s.cfg.TriggerStore.Create(r.Context(), sub); err != nil {
 		// A duplicate connector binding is the request's, not the server's:
 		// one bot listening to one trigger on one connection fires once.

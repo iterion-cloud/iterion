@@ -186,7 +186,7 @@ func (p *Publisher) fillFromOrg(
 			}
 			if len(missing) > 0 {
 				octx := store.WithTenant(ctx, orgScope)
-				resolved, err := secrets.Resolve(octx, p.apiKeys, orgScope, "", audienceBotID, missing, nil, p.sealer,
+				resolved, err := secrets.Resolve(octx, p.apiKeyStore(octx), orgScope, "", audienceBotID, missing, nil, p.sealer,
 					policy.heldSlotUsable(p.apiKeyUsable(octx, meter, runID, botID, skips)), withheld.note)
 				if err != nil {
 					p.logger.Warn("cloudpublisher: org api-key resolve for org %s: %v", orgID, err)
@@ -236,7 +236,7 @@ func (p *Publisher) fillFromOrg(
 					// omitting it here is what turned a recoverable park into an
 					// outright refusal for an org-funded team.
 					if refused := providersWithoutKey(missing, bundle.APIKeys, bundle.PinnedAPIKeys); len(refused) > 0 {
-						fallback, ferr := secrets.Resolve(octx, p.apiKeys, orgScope, "", audienceBotID, refused, nil, p.sealer, restorableKey(skips), withheld.note)
+						fallback, ferr := secrets.Resolve(octx, p.apiKeyStore(octx), orgScope, "", audienceBotID, refused, nil, p.sealer, restorableKey(skips), withheld.note)
 						if ferr != nil {
 							p.logger.Warn("cloudpublisher: org refused-key fallback resolve: %v", ferr)
 						}

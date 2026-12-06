@@ -399,6 +399,8 @@ func routeSchemas() map[string]routeOp {
 		"PUT /api/admin/settings/usage-caps":           {response: usageCapsView{}},
 		"GET /api/admin/settings/maintenance":          {response: platformcfg.Maintenance{}},
 		"PUT /api/admin/settings/maintenance":          {request: maintenanceRequest{}, response: platformcfg.Maintenance{}},
+		"GET /api/admin/settings/authorization":        {response: authorizationSettingsView{}},
+		"PUT /api/admin/settings/authorization":        {request: authorizationSettingsPut{}, response: authorizationSettingsView{}},
 		"GET /api/admin/settings/bot-roles":            {response: botRolesSettingsView{}},
 		"PUT /api/admin/settings/bot-roles":            {response: botRolesSettingsView{}},
 		"GET /api/admin/settings/sandbox":              {response: sandboxSettingsView{}},
@@ -476,7 +478,17 @@ func routeSchemas() map[string]routeOp {
 		// on this endpoint. Left untyped, that promise had no spec behind it:
 		// documented-but-unverifiable is the exact shape this family exists
 		// to end.
-		"GET /api/teams/{id}/bot-sources":               {response: botSourceListView{}},
+		"GET /api/teams/{id}/bot-sources": {response: botSourceListView{}},
+		"GET /api/teams/{id}/api-keys": {response: struct {
+			Keys          []apiKeyView `json:"keys"`
+			CanCreate     bool         `json:"can_create"`
+			CanSetDefault bool         `json:"can_set_default"`
+		}{}},
+		"POST /api/teams/{id}/api-keys":                 {request: createApiKeyReq{}, response: apiKeyView{}},
+		"PATCH /api/teams/{id}/api-keys/{key_id}":       {request: updateApiKeyReq{}, response: apiKeyView{}},
+		"DELETE /api/teams/{id}/api-keys/{key_id}":      {},
+		"GET /api/teams/{id}/api-keys/{key_id}/access":  {response: apiKeyAccessResponse{}},
+		"PUT /api/teams/{id}/api-keys/{key_id}/access":  {request: apiKeyAccessRequest{}, response: apiKeyAccessResponse{}},
 		"GET /api/teams/{id}/bot-sources/{slug}/access": {response: botAccessResponse{}},
 		"PUT /api/teams/{id}/bot-sources/{slug}/access": {request: botAccessRequest{}, response: botAccessResponse{}},
 

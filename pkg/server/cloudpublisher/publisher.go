@@ -48,6 +48,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/errtrack"
 	"github.com/SocialGouv/iterion/pkg/forge"
 
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/identity"
 	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
 	"github.com/SocialGouv/iterion/pkg/llmroute"
@@ -65,8 +66,10 @@ import (
 
 // Config bundles the dependencies of the publisher.
 type Config struct {
-	NATS  *natsq.Conn
-	Store store.RunStore
+	AuthorizationSettings  authz.SettingsReader
+	AuthorizationPrincipal func(context.Context, string, string) (authz.Principal, error)
+	NATS                   *natsq.Conn
+	Store                  store.RunStore
 	// PriceFeedEffective answers the run's effective gateway price-feed
 	// table (ADR-163): the server-side fold over the platform, org and
 	// team feeds, nil when no feed answers. A func, not a store handle:
@@ -229,8 +232,10 @@ type TeamResolver interface {
 
 // Publisher is a runview.LaunchPublisher backed by NATS + Mongo.
 type Publisher struct {
-	nats       *natsq.Conn
-	publishRun func(context.Context, *queue.RunMessage) error
+	authorizationSettings  authz.SettingsReader
+	authorizationPrincipal func(context.Context, string, string) (authz.Principal, error)
+	nats                   *natsq.Conn
+	publishRun             func(context.Context, *queue.RunMessage) error
 	// publishRetryDelays is nil in production (the bounded default below).
 	// Tests replace it with zero delays while exercising the same choke point.
 	publishRetryDelays []time.Duration
@@ -559,32 +564,34 @@ func newPublisher(cfg Config) *Publisher {
 		cfg.Logger = iterlog.New(iterlog.LevelInfo, nil)
 	}
 	return &Publisher{
-		store:                cfg.Store,
-		runs:                 cfg.MongoColl,
-		logger:               cfg.Logger,
-		metrics:              cfg.Metrics,
-		apiKeys:              cfg.ApiKeys,
-		genericSecrets:       cfg.GenericSecrets,
-		botBindings:          cfg.BotBindings,
-		runSecrets:           cfg.RunSecrets,
-		sealer:               cfg.Sealer,
-		oauthForfait:         cfg.OAuthForfait,
-		rotatedOAuthKinds:    rotatedOAuthKindSet(cfg.RotatedOAuthKinds),
-		forgeConns:           cfg.ForgeConnections,
-		pluginSources:        cfg.PluginSources,
-		sandboxImage:         cfg.SandboxImage,
-		credPool:             cfg.CredPool,
-		usageCaps:            cfg.UsageCaps,
-		priceFeedEffective:   cfg.PriceFeedEffective,
-		runPolicyEffective:   cfg.RunPolicyEffective,
-		capPolicy:            cfg.CapPolicy,
-		budgetFloor:          cfg.BudgetFloor,
-		platformAudience:     cfg.PlatformCredentialAudience,
-		trust:                cfg.UsageCapTrust.Normalized(),
-		usageProbe:           cfg.UsageProbe,
-		identity:             cfg.Identity,
-		pools:                cfg.RunnerPools,
-		requireLLMCredential: cfg.RequireLLMCredential,
+		store:                  cfg.Store,
+		runs:                   cfg.MongoColl,
+		logger:                 cfg.Logger,
+		metrics:                cfg.Metrics,
+		apiKeys:                cfg.ApiKeys,
+		authorizationSettings:  cfg.AuthorizationSettings,
+		authorizationPrincipal: cfg.AuthorizationPrincipal,
+		genericSecrets:         cfg.GenericSecrets,
+		botBindings:            cfg.BotBindings,
+		runSecrets:             cfg.RunSecrets,
+		sealer:                 cfg.Sealer,
+		oauthForfait:           cfg.OAuthForfait,
+		rotatedOAuthKinds:      rotatedOAuthKindSet(cfg.RotatedOAuthKinds),
+		forgeConns:             cfg.ForgeConnections,
+		pluginSources:          cfg.PluginSources,
+		sandboxImage:           cfg.SandboxImage,
+		credPool:               cfg.CredPool,
+		usageCaps:              cfg.UsageCaps,
+		priceFeedEffective:     cfg.PriceFeedEffective,
+		runPolicyEffective:     cfg.RunPolicyEffective,
+		capPolicy:              cfg.CapPolicy,
+		budgetFloor:            cfg.BudgetFloor,
+		platformAudience:       cfg.PlatformCredentialAudience,
+		trust:                  cfg.UsageCapTrust.Normalized(),
+		usageProbe:             cfg.UsageProbe,
+		identity:               cfg.Identity,
+		pools:                  cfg.RunnerPools,
+		requireLLMCredential:   cfg.RequireLLMCredential,
 	}
 }
 
@@ -687,6 +694,12 @@ var errUntrustedRequiresSecrets = errors.New("untrusted workspace cannot be give
 // resume) decides the bundle's ambient refusal and the ladder's screen
 // (content_boundary.go).
 func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID, tenantID, ownerID, botID, runnerPool string, wf *ir.Workflow, keyOverrides, secretOverrides map[string]string, view model.RouteView, launchVars map[string]string, trust store.RunTrust, pinnedProviders []string, routePolicy *store.RunLLMRoutePolicy, poolAttachment *store.RunPoolAttachment, boundary boundarySource) (credResolution, error) {
+	authorized, authErr := p.withKeyAuthorization(ctx, tenantID, ownerID)
+	if authErr != nil {
+		return credResolution{}, authErr
+	}
+	ctx = authorized
+
 	// The launch-frozen pinned set (store.Run.PinnedProviders), passed in
 	// rather than derived here: the resume path must replay the launch's
 	// answer, not re-derive it from a source that may have moved. Only the
@@ -948,7 +961,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					// Evidence-based skip: a key the provider freshly refused is
 					// passed over so the priority walk yields the next key of that
 					// provider — the BYOK tier becomes an ordered fallback chain.
-					resolved, err := secrets.Resolve(ctx, p.apiKeys, tenantID, ownerID, audienceBotID, allKnownProviders, overrides, p.sealer,
+					resolved, err := secrets.Resolve(ctx, p.apiKeyStore(ctx), tenantID, ownerID, audienceBotID, allKnownProviders, overrides, p.sealer,
 						policy.heldSlotUsable(p.apiKeyUsable(ctx, usagecap.TenantScope(tenantID), runID, botID, skips)), withheld.note)
 					if err != nil {
 						return fmt.Errorf("cloudpublisher: resolve creds: %w", err)
@@ -983,7 +996,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					// with an empty wire fails on a no-credential auth error nothing
 					// retries (or silently spends the runner pod's ambient env).
 					if refused := providersWithoutKey(allKnownProviders, bundle.APIKeys, bundle.PinnedAPIKeys); len(refused) > 0 {
-						fallback, ferr := secrets.Resolve(ctx, p.apiKeys, tenantID, ownerID, audienceBotID, refused, overrides, p.sealer, restorableKey(skips), withheld.note)
+						fallback, ferr := secrets.Resolve(ctx, p.apiKeyStore(ctx), tenantID, ownerID, audienceBotID, refused, overrides, p.sealer, restorableKey(skips), withheld.note)
 						if ferr != nil {
 							p.logger.Warn("cloudpublisher: refused-key fallback resolve: %v", ferr)
 						}
@@ -2435,7 +2448,7 @@ func (p *Publisher) fillFromPlatform(ctx context.Context, runID, orgID, tenantID
 			}
 			if len(missing) > 0 {
 				pctx := store.WithTenant(ctx, secrets.PlatformTenantID)
-				resolved, err := secrets.Resolve(pctx, p.apiKeys, secrets.PlatformTenantID, "", audienceBotID, missing, nil, p.sealer,
+				resolved, err := secrets.Resolve(pctx, p.apiKeyStore(pctx), secrets.PlatformTenantID, "", audienceBotID, missing, nil, p.sealer,
 					policy.heldSlotUsable(p.apiKeyUsable(pctx, usagecap.ScopePlatform, runID, botID, skips)), withheld.note)
 				if err != nil {
 					p.logger.Warn("cloudpublisher: platform api-key resolve: %v", err)
@@ -2506,7 +2519,7 @@ func (p *Publisher) fillFromPlatform(ctx context.Context, runID, orgID, tenantID
 				// platform sibling that would have parked the run had never
 				// been written down.
 				if refused := providersWithoutKey(missing, bundle.APIKeys, bundle.PinnedAPIKeys); len(refused) > 0 {
-					fallback, ferr := secrets.Resolve(pctx, p.apiKeys, secrets.PlatformTenantID, "", audienceBotID, refused, nil, p.sealer, restorableKey(skips), withheld.note)
+					fallback, ferr := secrets.Resolve(pctx, p.apiKeyStore(pctx), secrets.PlatformTenantID, "", audienceBotID, refused, nil, p.sealer, restorableKey(skips), withheld.note)
 					if ferr != nil {
 						p.logger.Warn("cloudpublisher: platform refused-key fallback resolve: %v", ferr)
 					}
@@ -4031,6 +4044,7 @@ func (p *Publisher) acquireDoorGrant(
 }
 
 func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview.LaunchSpec, wf *ir.Workflow, cs *runview.CompiledSource) (sub runview.LaunchSubmission, retErr error) {
+	ctx = withCredentialUser(ctx, spec.CredentialUserID)
 	// 1. Build the run doc (status=queued + workflow_hash + file_path so
 	//    List endpoints see it instantly and Resume can reload the
 	//    workflow). It is PERSISTED only once everything the queue message
@@ -4131,6 +4145,7 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		QueuedAt:          &now,
 		TenantID:          tenantID,
 		OwnerID:           ownerID,
+		CredentialUserID:  spec.CredentialUserID,
 		RunnerPool:        runnerPool,
 		RepoURL:           spec.RepoURL,
 		RepoSHA:           spec.RepoRef,
@@ -5210,6 +5225,7 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 	// (launchVarsAsStrings keeps texts only).
 	resumeView := model.RouteViewForDispatch(wf, buildModelOverridesFromRun(prior.ModelOverrides), runFallbackEntriesFromRun(prior.Fallback), prior.Inputs)
 	secretsCtx = secrets.WithLaunchRepo(secretsCtx, prior.ProjectPath)
+	secretsCtx = withCredentialUser(secretsCtx, prior.CredentialUserID)
 	// The run's content boundary replays as the launch froze it (ADR-131
 	// §4): the bundle this resume seals carries the ambient refusal, and the
 	// ladder screens, on the stamp the message replays beside it.

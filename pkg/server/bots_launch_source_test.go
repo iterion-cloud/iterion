@@ -138,8 +138,16 @@ func newLaunchSourceFixture(t *testing.T, mode string) *launchSourceFixture {
 		id.OrgID = "t1"
 		return auth.WithIdentity(bg, id)
 	}
+	f.member = asTeam(seedTeamMember(t, f.s, bg, "u1", identity.RoleMember))
 	f.admin = asTeam(seedTeamMember(t, f.s, bg, "ad", identity.RoleAdmin))
 	f.viewer = asTeam(seedTeamMember(t, f.s, bg, "vi", identity.RoleViewer))
+	// Every reader has current organization standing; source refusals below
+	// must prove the object's permission, not an orphaned team grant.
+	for _, user := range []string{"u1", "ad", "vi"} {
+		if err := f.s.authStore().UpsertOrgMembership(bg, identity.OrgMembership{UserID: user, OrgID: "t1", Role: identity.OrgRoleMember}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.superAdmin = asTeam(auth.Identity{UserID: "admin", TeamID: "t1", IsSuperAdmin: true, Credential: auth.CredentialAccessToken})
 	return f
 }

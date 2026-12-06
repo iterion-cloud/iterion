@@ -1,9 +1,9 @@
-# Droits fins : preuves de la première verticale (#4156)
+# Droits fins : preuves bots, clés et défauts globaux (#4156)
 
 Branche `codex/fine-grained-authz`, worktree isolé. Le contrat et les limites
 sont dans [l'étude](../cloud-authorization.md). Aucun déploiement effectué.
 
-## Revue locale
+## Première tranche : revue des bots
 
 Budget annoncé : environ 6 rounds, plafond 20 (21 fichiers au premier round).
 Le plan a été relu par un agent de la même famille ; la revue inter-familles
@@ -51,7 +51,7 @@ Le journal structuré est [ici](fine-grained-authz-4156.jsonl).
   les routes de runs gardent leurs permissions existantes. Les clés et la
   politique globale administrable ne sont pas implémentées dans ce lot.
 
-## Qualification
+## Qualification de la première tranche
 
 - Tests ciblés Go d'ownership/ACL, accès indirects et CAS : exécutés.
 - Mongo 8 réel en conteneur temporaire : conformance botsource et ACL passée.
@@ -100,3 +100,95 @@ Le journal structuré est [ici](fine-grained-authz-4156.jsonl).
 La branche est proposée en brouillon : la qualification globale et le gate de
 revue externe restent requis avant fusion. Aucun résultat partiel ne vaut
 un `task check` vert.
+
+## Deuxième tranche : clés et défauts globaux configurables
+
+Reprise explicitement demandée après livraison de la première PR brouillon.
+Le nouveau périmètre comprend l'ACL des clés BYOK d'équipe, l'administration
+des défauts globaux, le choix des credentials et le délégant des automatismes.
+Budget de revue ajusté au périmètre étendu : environ 8 passes, plafond 50 ;
+quatre passes réalisées, aucune diversité de famille revendiquée.
+
+Constats corrigés et preuves :
+
+- Un admin de team dépourvu de l'adhésion org passait avant la frontière org :
+  contre-test exécuté, puis ordre du contrôle corrigé ; régression permanente.
+- `config_curator` était refusé par le shell HTTP avant de lire les nouveaux
+  droits : seules les routes d'objets désormais protégées passent ce filtre,
+  avec régression de passage puis décision objet.
+- La première version du filtre de clés copiait le Publisher et ses verrous :
+  remplacement par une vue de store portée par le contexte de l'admission,
+  sans copier mutex, caches ni suivi des tâches. Test concurrent sous race.
+- Le CAS de politique doit rester distinct à la précision Mongo : timestamp
+  monotone d'au moins une milliseconde, tests mémoire et Mongo réel.
+- Le délégant d'un run automatisé est distinct du propriétaire technique et
+  du choix des clés personnelles. Trois graphies JSON d'injection sont testées ;
+  le champ LaunchSpec est exclu du JSON. Créateur lu depuis la configuration
+  persistée, délégant du Run immuable en mémoire/fichiers et Mongo.
+- La conformance Mongo a détecté un écrasement du champ write-once par le
+  document d'update ; correction au même endroit que les autres champs immuables.
+  La relance sur Mongo replica set réel confirme ce correctif, comme la
+  même conformance sur filesystem.
+- La reprise à froid recontrôle les droits courants du délégant ; la continuation
+  à chaud conserve l'admission du runner actif. Cette distinction est testée et
+  documentée, pas présentée comme une révocation des secrets déjà remis.
+- Le studio complet initial passe 4 971 tests et trouve 3 défauts d'accessibilité
+  sur le nouveau partage de clés (primitives et noms répétés). Ils sont corrigés ;
+  les 52 tests UI et accessibilité ciblés repassent. Le studio complet final
+  est vert : lint, types et 625 fichiers / 4 974 tests.
+
+Les tests ciblés de defaults (activation, suppression, héritage), propriété,
+partage, pins, rôles périmés et disparition des adhésions passent. Le vrai
+résolveur de principal a été testé contre les claims forgés et les comptes
+inactifs ; ces contre-tests sont conservés dans
+`authorization_principal_test.go`. La deuxième revue n'a trouvé aucun nouveau high/critical dans le
+périmètre relu. Le contrôle global de cette tranche a été exécuté avec le délai
+explicite `ITERION_TEST_TIMEOUT=2400s` ; aucun résultat vert global n'est revendiqué.
+
+Les goldens, l’extension pi, brand/positioning/OG, la parité des prompts et
+la spécification DSL ont aussi été exécutés séparément pour cette tranche :
+tous passent.
+
+Le contrôle global a détecté deux oublis de gardes : les deux lectures brutes
+strictement internes au nouveau test de conformance n’étaient pas recensées,
+et le diagramme nommait encore le contrôle des clés remplacé. L’exception
+`test:` nomme désormais ces deux sites, sans modifier le détecteur ; la spec
+et le diagramme suivent les quatre contrôles d’objet réels. Les contrôles
+ciblés `Test(BareRunReads|CheckDiagrams)` repassent. La troisième revue,
+bornée à ces corrections, ne trouve aucun défaut : elle confirme l’absence
+d’import produit de `storetest` et refuse huit mutations indépendantes
+(déclaration puis mention documentaire de chacun des quatre contrôles).
+
+La suite serveur complète a aussi révélé des fixtures qui ne représentaient
+pas leur prémisse : lecteurs sans adhésion org, administrateur d’une équipe
+absente, et ajout trop large d’une adhésion dans un helper utilisé par des
+scénarios volontairement orphelins. L’ajout partagé est retiré ; seules les
+fixtures positives reçoivent leur équipe et leurs adhésions. Le membre refusé
+sur la clé d’autrui a désormais une adhésion org valide, pour prouver le refus
+ACL. Toutes les assertions de refus sont conservées. La quatrième revue
+vérifie ces corrections ; le sous-ensemble des scénarios échoués et voisins
+repasse en 6,196 s. La suite serveur entière est ensuite repassée :
+`go test ./pkg/server -count=1 -timeout 1200s`, 659,585 s, code 0.
+
+### Bilan final de qualification de la deuxième tranche
+
+- `task check` est terminé, code 201. Génération, chart, format, vet, lint
+  (0 issue) et deadcode passent. Les paquets `bots` (1 125 s), `e2e`
+  (1 285 s), authz, platformcfg, secrets, cloudpublisher, runtime, runview
+  et store passent ; aucun timeout sur ces deux longues suites cette fois.
+- Les échecs de gardes et de fixtures serveur introduits par cette tranche
+  sont corrigés et les vérifications concernées repassent, dont la suite
+  serveur complète et les contre-tests de garde décrits ci-dessus. La dernière
+  génération et le dernier passage format/vet/lint sont aussi verts.
+- Le seul échec non résolu identifié est
+  `TestSandboxedToolNodeCancelStopsTheCommand` dans `pkg/backend/model`.
+  Il a été reproduit sur la base `591ddaa18b` lors de la première tranche
+  (témoin décrit plus haut). Cela ne transforme pas le gate complet en succès :
+  aucun nouveau `task check` intégral vert n’est revendiqué.
+- Studio complet : 625 fichiers, 4 974 tests, lint/types/accessibilité verts.
+  Les autres étapes du gate ont été exécutées séparément et passent.
+- Les preuves Mongo réel, filesystem et race sont celles décrites plus haut.
+  Aucun test live payant, déploiement ou fusion effectué.
+
+La PR reste en brouillon en attente de qualification globale et de revue
+externe ; le chantier est rendu au statut Planned, sans claim conservé.

@@ -407,10 +407,10 @@ asymmetry: not listable there, still mutable there.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/teams/{id}/api-keys` | team member | List team's BYOK keys (a user-scoped personal key is not listed — see `/api/me/api-keys`) |
-| `POST` | `/api/teams/{id}/api-keys` | team admin | Create — `base_url` required for `openai_compatible` (https, canonical; literal non-public addresses and reserved names refused) and refused elsewhere; `repos` restricts the key to repositories (full forge paths, no URL or glob); unknown fields and a second JSON value are refused (strict) |
-| `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Rename, toggle default, ROTATE the sealed secret (same shape gate as create, new `last4` + fingerprint), set `max_concurrent_runs` (0 = uncapped), replace the `bots` or `repos` audience, move a gateway key's `base_url` — a rotation: `secret` is required in the same request and is sealed under the new URL, a move without it is `400` (the stored secret is never re-sealed for a host its holder did not prove it for), re-sending the stored URL is a no-op — and every rotation of a gateway key answers `409` when another writer rotated or moved the key between the read and the write; `base_url` on a vendor key is `400`, blank included (a create ignores an empty one as absent); unknown fields and a second JSON value are refused (strict) — an absent field is left alone, `"bots": []` clears it. The write is a `$set` of the named fields only, never a replace of the row. A row whose `provider` this server build does not know (written by a newer server during a rolling update, or left by a rollback) is refused with `409`, audited as `refused`: update it from a current server, or delete it |
-| `DELETE` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Delete — `404` on a row that is absent or tenant-hidden, never a success receipt for a no-op revoke |
+| `GET` | `/api/teams/{id}/api-keys` | `key.read` par objet | List team's BYOK keys (a user-scoped personal key is not listed — see `/api/me/api-keys`) |
+| `POST` | `/api/teams/{id}/api-keys` | `key.create` | Create — `base_url` required for `openai_compatible` (https, canonical; literal non-public addresses and reserved names refused) and refused elsewhere; `repos` restricts the key to repositories (full forge paths, no URL or glob); unknown fields and a second JSON value are refused (strict) |
+| `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | `key.update` | Rename, toggle default, ROTATE the sealed secret (same shape gate as create, new `last4` + fingerprint), set `max_concurrent_runs` (0 = uncapped), replace the `bots` or `repos` audience, move a gateway key's `base_url` — a rotation: `secret` is required in the same request and is sealed under the new URL, a move without it is `400` (the stored secret is never re-sealed for a host its holder did not prove it for), re-sending the stored URL is a no-op — and every rotation of a gateway key answers `409` when another writer rotated or moved the key between the read and the write; `base_url` on a vendor key is `400`, blank included (a create ignores an empty one as absent); unknown fields and a second JSON value are refused (strict) — an absent field is left alone, `"bots": []` clears it. The write is a `$set` of the named fields only, never a replace of the row. A row whose `provider` this server build does not know (written by a newer server during a rolling update, or left by a rollback) is refused with `409`, audited as `refused`: update it from a current server, or delete it |
+| `DELETE` | `/api/teams/{id}/api-keys/{key_id}` | `key.delete` | Delete — `404` on a row that is absent or tenant-hidden, never a success receipt for a no-op revoke |
 | `GET` | `/api/me/api-keys` | member | List own user-scoped keys |
 | `POST` | `/api/me/api-keys` | member | Create personal key (same fields and rules as the team route) |
 | `PATCH` | `/api/me/api-keys/{key_id}` | per record scope | Update — same write semantics and `409` on a row from a newer build as the team route |
@@ -1358,3 +1358,27 @@ updates `bot.update`, deletion `bot.delete`; metadata and run admission remain
 separate. Existing rows without an owner keep legacy editor access until an
 administrator assigns ownership. Details and rollout constraints:
 [cloud authorization](cloud-authorization.md).
+
+### Key ownership and configurable role defaults
+
+`GET|PUT /api/teams/{id}/api-keys/{key_id}/access` requires the team key's
+owner or current administrator. PUT sends `{id, version, access}` with the same
+owner/user-or-role grant representation as bot sharing. `key.read`, `key.use`,
+`key.update` and `key.delete` are delegable; `key.share` is not. Replies contain
+metadata only, never a secret or ciphertext. Personal, organization and platform
+credentials keep their existing scope boundaries. A team-wide default change
+is still administrative. Listing returns `keys`, `can_create` and
+`can_set_default`; each key projects its mutation/sharing capabilities.
+
+`GET|PUT /api/admin/settings/authorization` requires super-admin authority.
+GET returns stored overrides, effective policies, built-in policies, configurable
+roles and actions. PUT replaces `{overrides, expected_updated_at}` with a
+mandatory revision (`0001-01-01T00:00:00Z` for the first write); conflicts answer
+409. A missing role inherits, an empty array removes role defaults, and a
+nonempty array replaces them. `null`, unknown actions and protected administrative
+roles are rejected. An empty `overrides` object restores built-ins. Ownership
+and explicit grants remain additive. `bot.run` is still controlled by the
+existing launch gate and is not a configurable action in this endpoint.
+
+See [the authorization model](cloud-authorization.md) for admission/revocation
+boundaries and automation delegation.

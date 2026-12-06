@@ -23,6 +23,12 @@ func (s *Server) allowCuratorRequest(w http.ResponseWriter, r *http.Request, id 
 	if len(parts) >= 5 && parts[0] == "api" && parts[1] == "teams" && parts[3] == "config-editor" && parts[4] == "shares" {
 		return true
 	}
+	// These resource routes now enforce current object permissions themselves.
+	// Passing the outer shell allows explicit role defaults and object grants
+	// to reach those checks; it does not grant access to any object or secret.
+	if len(parts) >= 4 && parts[0] == "api" && parts[1] == "teams" && (parts[3] == "bot-sources" || parts[3] == "api-keys") {
+		return true
+	}
 	// Account credentials keep their existing derivation and ownership gates.
 	// In particular, do not insert an unrelated team read before PAT minting.
 	if len(parts) >= 3 && parts[0] == "api" && parts[1] == "me" {

@@ -54,7 +54,7 @@ Call sites are counted over `pkg/` and `cmd/`, excluding `_test.go`, as `grep -r
 | `requireOrgStandingToWriteOrgRole` | [auth_authz.go](../../pkg/server/auth_authz.go) | an org-membership role write, after the route's own gate: the written role mirrors to no org role, or the team has no parent org, or super-admin; else the writer's stored membership in that org `AtLeast` the role written | 1 |
 | `requireSuperAdmin` | [middleware.go](../../pkg/server/middleware.go) | `requireAuth` passes and `isSuperAdmin` holds | 61 |
 | `isSuperAdmin` | [middleware.go](../../pkg/server/middleware.go) | `cfg.DisableAuth`, or the ctx identity's `IsSuperAdmin` | 3 |
-| `canMutateScopedRecord` | [generic_secrets_routes.go](../../pkg/server/generic_secrets_routes.go) | super-admin; or a user-scoped record whose `ScopeUserID` is the caller's; or an org-tier scope and `canManageOrg`; else `canManageTeam` | 2, from `canMutateApiKey` ([byok_routes.go](../../pkg/server/byok_routes.go), 2) and `canMutateGenericSecret` (2) |
+| `canMutateScopedRecord` | [generic_secrets_routes.go](../../pkg/server/generic_secrets_routes.go) | super-admin; or a user-scoped record whose `ScopeUserID` is the caller's; or an org-tier scope and `canManageOrg`; else `canManageTeam` | 2, from `keyDecision` ([byok_access.go](../../pkg/server/byok_access.go), non-team keys only) and `canMutateGenericSecret` |
 | `requireMemoryWriteAuth` | [memory_routes.go](../../pkg/server/memory_routes.go) | the space's visibility is not `global`, or there is no identity store, or the caller is super-admin | 3 |
 | `requirePlatformApiKey` | [admin_llm_routes.go](../../pkg/server/admin_llm_routes.go) | the addressed key exists and its `ScopeTeamID` is the platform tenant | 2 |
 | `canRouteToConverseBot` | [webhooks_gitlab.go](../../pkg/server/webhooks_gitlab.go) | the webhook config's own allow-list admits the bot id and `botExistsForTeam` resolves it in the config's tenant — a bot allow-list, with no role term | 2 |
@@ -107,6 +107,27 @@ flowchart TD
     GATE -->|"admitted"| OK["the handler runs"]
 ```
 
+## Owned bots and team keys
+
+The object gates extend the role gates: [cloud-authorization.md](../cloud-authorization.md)
+is the current contract and action matrix for team bots and BYOK keys. Effective
+rights combine current global role defaults, ownership and explicit user/role
+shares, inside current tenant, credential and membership boundaries. An object
+share does not grant membership. A failed settings read refuses the decision.
+
+| Point | File | Passes when | Call sites |
+|---|---|---|---|
+| `botDecision` / `requireBotAction` | [bot_access.go](../../pkg/server/bot_access.go) | current administrative authority, ownership or role/object permission admits the named action; legacy ownerless bots retain the documented compatibility rule | 12 / 3 |
+| `keyDecision` / `requireKeyAction` | [byok_access.go](../../pkg/server/byok_access.go) | team keys use current object permissions; personal/org/platform keys defer to `canMutateScopedRecord` | 4 / 6 |
+
+These counts were retaken for #4156. Sharing and transfer stay with owners and
+administrators; global defaults are changed behind `requireSuperAdmin`.
+Selecting a team-wide default key also requires administrative authority.
+`canEditBots` continues to cover its existing non-object surfaces; it no longer
+represents the entire bot-source permission model. The launch gate stays
+separate. Team key usage is rechecked at credential selection and cold resume;
+a warm continuation retains the runner's already admitted bundle.
+
 ## The matrix
 
 | Decision point | team viewer | member | admin / owner | config_editor | org member | org admin / owner | super-admin | synthetic webhook | synthetic share | machine-internal |
@@ -120,7 +141,7 @@ flowchart TD
 | `canManageOrg` | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ | `n/r` |
 | `requireSuperAdmin` / `isSuperAdmin` | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | `n/r` |
 | `handlePutOrgMember` — place an existing account in an org | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | `n/r` |
-| `canMutateApiKey` / `canMutateGenericSecret` → `canMutateScopedRecord` | `own` | `own` | `own` · team rows ✅ · `org-tier → org admin` | `own` | `own` | `own` · their org's team rows ✅ · their org's `org-tier` ✅ | ✅ | ❌ | ❌ | `n/r` |
+| `keyDecision` (personal/reserved-tier keys) / `canMutateGenericSecret` → `canMutateScopedRecord` | `own` | `own` | `own` · team rows ✅ · `org-tier → org admin` | `own` | `own` | `own` · their org's team rows ✅ · their org's `org-tier` ✅ | ✅ | ❌ | ❌ | `n/r` |
 | `requireMemoryWriteAuth` | `tenant ✅ · global ❌` | `tenant ✅ · global ❌` | `tenant ✅ · global ❌` | `tenant ✅ · global ❌` | `needs a team` | `tenant ✅ · global ❌` — step-in (admin claim) | ✅ | `n/r` | `n/r` | `n/r` |
 | `canRouteToConverseBot` | `n/r` | `n/r` | `n/r` | `n/r` | `n/r` | `n/r` | `n/r` | `endpoint opt-in` | `n/r` | `n/r` |
 | marketplace moderation queue (`HasRole`) | ❌ | ❌ | ✅ | ❌ | ❌ | `✅ via the step-in admin claim` | ✅ | ❌ | ❌ | `n/r` |
