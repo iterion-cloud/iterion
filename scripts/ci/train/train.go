@@ -506,11 +506,12 @@ func underMutatingPaths(path string) bool {
 }
 
 // ownRewrite reports whether the tamper err is the gate's own doing: a
-// mutating member went red in red, and every changed path is one such a
-// member rewrites. That member runs last, so nothing judged the tree it left,
-// and the landing takes the commit the gate checked out, not that tree. It
-// names the member when it does. A gate map that cannot be read is an error,
-// never a guess.
+// mutating member is among red, and every changed path is one such a member
+// rewrites. red is what is still red on the clean rerun of a round, so the
+// member's rewrite is not a flake's. That member runs last, so nothing judged
+// the tree it left, and the landing takes the commit the gate checked out, not
+// that tree. It names the member when it does. A gate map that cannot be read
+// is an error, never a guess.
 func (t *Train) ownRewrite(ctx context.Context, red []string, err error) (string, bool, error) {
 	var changed *trackedChanged
 	if err == nil || !errors.As(err, &changed) || len(changed.Paths) == 0 {
@@ -722,17 +723,6 @@ func (t *Train) Run(ctx context.Context, base string, prs []PR) (*Report, error)
 		pristineErr := t.verifyPristine(ctx, head)
 		if pristineErr != nil {
 			r.Tampered = pristineErr.Error()
-			// The gate's mutating member rewrites tracked files when it is
-			// red, and it runs last: nothing judged the tree it left.
-			member, own, err := t.ownRewrite(ctx, res.Red, pristineErr)
-			if err != nil {
-				return fail(err)
-			}
-			if own {
-				r.Tampered += fmt.Sprintf(" — %s's own rewrite, red on this round: forgiven", member)
-				t.logf("round %d: %s went red and left %s rewritten: its own doing, forgiven", round, member, strings.Join(changedPaths(pristineErr), ", "))
-				pristineErr = nil
-			}
 		}
 		switch res.Code {
 		case 0:
@@ -828,7 +818,21 @@ func (t *Train) Run(ctx context.Context, base string, prs []PR) (*Report, error)
 			}
 			rep.BaseRed = onBase
 			if pristineErr != nil {
-				return fail(fmt.Errorf("the lot's red is main's, accepted, but %v — no verdict, see %s", pristineErr, ev))
+				// The gate's mutating member rewrites tracked files when it is
+				// red, and it runs last, so nothing judged the tree it left.
+				// It is forgiven when it is still red on the clean rerun: a
+				// rewrite of its own repeats there. Red then green on the rerun
+				// says no such thing, and that round keeps no verdict.
+				member, own, err := t.ownRewrite(ctx, rerun, pristineErr)
+				if err != nil {
+					return fail(err)
+				}
+				if !own {
+					return fail(fmt.Errorf("the lot's red is main's, accepted, but %v — no verdict, see %s", pristineErr, ev))
+				}
+				r.Tampered += fmt.Sprintf(" — %s's own rewrite, red on this round and on its rerun: forgiven", member)
+				rep.Rounds[len(rep.Rounds)-1] = r
+				t.logf("round %d: %s went red and left %s rewritten, and is red again on its rerun: its own doing, forgiven", round, member, strings.Join(changedPaths(pristineErr), ", "))
 			}
 			t.logf("round %d: red only on members main is red on too, accepted: %s", round, strings.Join(onBase, ", "))
 			return forgiven(rep, res, ev)

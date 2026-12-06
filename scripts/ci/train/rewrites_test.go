@@ -27,9 +27,18 @@ type rewritingGate struct {
 	paths []string
 	// hide is a tracked file the gate edits and hides with a skip-worktree
 	// bit: git status no longer lists it. stage has the gate stage what it
-	// rewrote: the index then differs from HEAD.
-	hide  string
-	stage bool
+	// rewrote: the index then differs from HEAD. greenRerun has every probe
+	// come back green: the red of the full gate was a flake.
+	hide       string
+	stage      bool
+	greenRerun bool
+}
+
+func (g *rewritingGate) Probe(ctx context.Context, dir, ev string, members []string) ([]string, error) {
+	if g.greenRerun {
+		return nil, nil
+	}
+	return g.markerGate.Probe(ctx, dir, ev, members)
 }
 
 func (g *rewritingGate) Full(ctx context.Context, dir, ev string) (GateResult, error) {
@@ -102,9 +111,43 @@ func TestRunLandsOverAnAcceptedBaseRedThatRewroteTheTree(t *testing.T) {
 				t.Fatalf("paths %q: verdict %s, base red %v, err %v — want green over the accepted red of ci:vendor-check", paths, rep.Verdict, rep.BaseRed, err)
 			}
 			tampered := rep.Rounds[0].Tampered
-			if !strings.Contains(tampered, "the gate left tracked files changed") || !strings.Contains(tampered, "ci:vendor-check's own rewrite, red on this round: forgiven") {
+			if !strings.Contains(tampered, "the gate left tracked files changed") || !strings.Contains(tampered, "ci:vendor-check's own rewrite, red on this round and on its rerun: forgiven") {
 				t.Fatalf("paths %q: round 1 tampered %q — want the rewrite named, and forgiven", paths, tampered)
 			}
+		}
+	})
+	t.Run("red in the full gate, green on the rerun", func(t *testing.T) {
+		// go.mod moved while ci:vendor-check was red, and the member is green
+		// on the clean rerun. A rewrite of its own repeats on a clean
+		// checkout: this one is not shown to be only its own, and nothing is
+		// forgiven — the round gets no verdict, as before the fix.
+		f := newFixture(t, base)
+		pr := f.pr(1, map[string]string{"b.txt": "b\n"})
+		tr := f.train(&rewritingGate{paths: []string{"go.mod"}, greenRerun: true})
+		tr.AcceptBaseRed = accepted
+		rep, err := tr.Run(context.Background(), f.base, []PR{pr})
+		if err == nil || rep.Verdict == verdictGreen || !strings.Contains(err.Error(), "every red member was forgiven, but the gate left tracked files changed") {
+			t.Fatalf("verdict %s, err %v — want no verdict: a flake's red does not make go.mod's rewrite the gate's own", rep.Verdict, err)
+		}
+	})
+	t.Run("another member's red accepted, ci:vendor-check a flake", func(t *testing.T) {
+		// docs is red on main and accepted, and go.mod moved while
+		// ci:vendor-check was red for one full gate only. The lot lands over
+		// docs's red; nothing shows go.mod's rewrite to be the gate's own.
+		withDocs := map[string]string{}
+		for k, v := range base {
+			withDocs[k] = v
+		}
+		delete(withDocs, "bad-ci:vendor-check.txt")
+		withDocs["bad-docs.txt"] = "main is red\n"
+		f := newFixture(t, withDocs)
+		pr := f.pr(1, map[string]string{"b.txt": "b\n"})
+		g := &rewritingGate{markerGate: markerGate{flakeOnce: []string{"ci:vendor-check"}}, paths: []string{"go.mod"}}
+		tr := f.train(g)
+		tr.AcceptBaseRed = []string{"docs"}
+		rep, err := tr.Run(context.Background(), f.base, []PR{pr})
+		if err == nil || rep.Verdict == verdictGreen || !strings.Contains(err.Error(), "the lot's red is main's, accepted, but the gate left tracked files changed") {
+			t.Fatalf("verdict %s, base red %v, flakes %v, err %v — want no verdict: a flake of ci:vendor-check does not make go.mod's rewrite the gate's own", rep.Verdict, rep.BaseRed, rep.Flakes, err)
 		}
 	})
 	t.Run("a hidden edit behind the rewrite", func(t *testing.T) {
