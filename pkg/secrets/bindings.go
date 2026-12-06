@@ -227,13 +227,23 @@ func bindableGenericSecretForBotBinding(sec GenericSecret, teamID string) bool {
 }
 
 // ResolveGenericWithBindings resolves each requested workflow-secret
-// name with the priority user-scoped > bot-binding > team-scoped:
-//   - a developer's personal secret of that name still wins (interactive
-//     opt-in);
+// name with the priority webhook-override > user-scoped > bot-binding >
+// team-scoped:
+//   - a webhook's per-run override pins one stored secret of that name;
+//   - else a developer's personal secret of that name still wins
+//     (interactive opt-in);
 //   - else a bot binding maps the name to a stored team-scoped secret —
 //     the canonical route for unattended (webhook) runs whose synthetic
 //     actor owns no user secrets;
 //   - else a team-scoped secret of that name (the existing fallback).
+//
+// A tier falls through to the next only for a candidate that is definitely
+// absent (a dangling binding or override) or not bindable. A candidate that
+// cannot be read — a store read that fails, a sealed value that does not
+// unseal — ends the name at its tier: no lower tier stands in for it. The
+// binding or pin the operator chose exists and is not the team's broader
+// secret of the same name (#3857); the name resolves to nothing and the
+// report says why.
 //
 // Binding-sourced resolutions carry the binding's AllowedHosts so the
 // caller can intersect the egress policy.
@@ -252,11 +262,13 @@ func ResolveGenericWithBindings(
 }
 
 // ResolveGenericWithBindingsReport is ResolveGenericWithBindings that also
-// reports, per name, the first candidate dropped on an error that is not a
+// reports, per name, the candidate that ended it on an error that is not a
 // definite absence: a store read that failed other than with
 // ErrGenericSecretNotFound, or a sealed value that did not unseal (a corrupt
-// record, a replica on an older key ring). A name that resolves nothing and
-// has such an entry is not known to be missing — the read may succeed again.
+// record, a replica on an older key ring). Of several such candidates it is
+// the one of the highest tier, the one that stopped the name. A name that
+// resolves nothing and has such an entry is not known to be missing — the
+// read may succeed again.
 func ResolveGenericWithBindingsReport(
 	ctx context.Context,
 	secretStore GenericSecretStore,
@@ -273,10 +285,20 @@ func ResolveGenericWithBindingsReport(
 	if teamID == "" {
 		return nil, nil, fmt.Errorf("secrets: team id required for generic secret resolve")
 	}
+	// The tiers a name resolves from, in order of precedence.
+	const (
+		tierOverride = iota
+		tierUser
+		tierBinding
+		tierTeam
+	)
 	unreadable := map[string]error{}
-	markUnreadable := func(name string, err error) {
-		if _, seen := unreadable[name]; !seen {
-			unreadable[name] = err
+	// unreadableAt is the tier of the candidate whose error unreadable holds
+	// for a name: no tier below it answers that name.
+	unreadableAt := map[string]int{}
+	markUnreadable := func(name string, tier int, err error) {
+		if at, seen := unreadableAt[name]; !seen || tier < at {
+			unreadable[name], unreadableAt[name] = err, tier
 		}
 	}
 	want := make(map[string]bool, len(names))
@@ -331,14 +353,19 @@ func ResolveGenericWithBindingsReport(
 			}
 			sec, err := secretStore.Get(ctx, b.SecretID)
 			if err != nil {
-				if !errors.Is(err, ErrGenericSecretNotFound) {
-					markUnreadable(b.SecretNameForWorkflow, err)
+				if errors.Is(err, ErrGenericSecretNotFound) {
+					// dangling binding (secret deleted) — skip, don't fail the run.
+					// Warn: a configured binding pointing at a missing secret is a
+					// misconfiguration the operator should see (name + reason, never
+					// the value).
+					logger.Warn("secrets: bot binding for %q (bot=%s, secret_id=%s) dangles — credential dropped: %v", b.SecretNameForWorkflow, botID, b.SecretID, err)
+					continue
 				}
-				// dangling binding (secret deleted) — skip, don't fail the run.
-				// Warn: a configured binding pointing at a missing secret is a
-				// misconfiguration the operator should see (name + reason, never
-				// the value).
-				logger.Warn("secrets: bot binding for %q (bot=%s, secret_id=%s) dangles — credential dropped: %v", b.SecretNameForWorkflow, botID, b.SecretID, err)
+				// The bound secret exists and could not be read: the name ends
+				// here, and no lower tier — not the team's secret of that name
+				// — stands in for it. Warn (name + reason, never the value).
+				markUnreadable(b.SecretNameForWorkflow, tierBinding, err)
+				logger.Warn("secrets: bot binding for %q (bot=%s, secret_id=%s) could not be read — the name resolves from no lower tier: %v", b.SecretNameForWorkflow, botID, b.SecretID, err)
 				continue
 			}
 			if !bindableGenericSecretForBotBinding(sec, teamID) {
@@ -368,12 +395,16 @@ func ResolveGenericWithBindingsReport(
 		}
 		sec, err := secretStore.Get(ctx, secretID)
 		if err != nil {
-			if !errors.Is(err, ErrGenericSecretNotFound) {
-				markUnreadable(name, err)
+			if errors.Is(err, ErrGenericSecretNotFound) {
+				// dangling override -> fall through to the lower tiers. Warn: an
+				// explicitly-pinned secret that is gone is a misconfiguration.
+				logger.Warn("secrets: webhook override for %q (secret_id=%s) dangles — falling through to lower tiers: %v", name, secretID, err)
+				continue
 			}
-			// dangling override -> fall through to the lower tiers. Warn: an
-			// explicitly-pinned secret that can't be read is a misconfiguration.
-			logger.Warn("secrets: webhook override for %q (secret_id=%s) dangles — falling through to lower tiers: %v", name, secretID, err)
+			// The pinned secret exists and could not be read: the name ends
+			// here, and no lower tier stands in for the pin.
+			markUnreadable(name, tierOverride, err)
+			logger.Warn("secrets: webhook override for %q (secret_id=%s) could not be read — the name resolves from no lower tier: %v", name, secretID, err)
 			continue
 		}
 		if !bindableGenericSecretForBotBinding(sec, teamID) {
@@ -386,49 +417,71 @@ func ResolveGenericWithBindingsReport(
 
 	out := make(map[string]GenericResolution, len(want))
 	for name := range want {
+		// endedAbove reports whether a candidate of a tier above tier could
+		// not be read: the name then resolves from this tier and none below.
+		endedAbove := func(tier int) bool {
+			at, dropped := unreadableAt[name]
+			return dropped && at < tier
+		}
+		// answer records a tier's answer: from then on nothing unreadable
+		// lies behind the name, and the report drops what a lower tier's
+		// collection saw.
+		answer := func(r GenericResolution, scope string) {
+			r.SourceScope = scope
+			out[name] = r
+			delete(unreadable, name)
+			delete(unreadableAt, name)
+		}
 		// buildGenericResolution drops a candidate only when its sealed value
-		// does not unseal.
-		if s, ok := overrideByName[name]; ok {
-			if r, ok := buildGenericResolution(s, sealer, userID, logger); ok {
-				r.SourceScope = "webhook-override"
-				out[name] = r
-				continue
+		// does not unseal — which ends the name at that tier.
+		if !endedAbove(tierOverride) {
+			if s, ok := overrideByName[name]; ok {
+				if r, ok := buildGenericResolution(s, sealer, userID, logger); ok {
+					answer(r, "webhook-override")
+					continue
+				}
+				markUnreadable(name, tierOverride, fmt.Errorf("secrets: generic secret %s does not unseal", s.ID))
 			}
-			markUnreadable(name, fmt.Errorf("secrets: generic secret %s does not unseal", s.ID))
 		}
-		if s, ok := userByName[name]; ok {
-			if r, ok := buildGenericResolution(s, sealer, userID, logger); ok {
-				r.SourceScope = "user"
-				out[name] = r
-				continue
+		if !endedAbove(tierUser) {
+			if s, ok := userByName[name]; ok {
+				if r, ok := buildGenericResolution(s, sealer, userID, logger); ok {
+					answer(r, "user")
+					continue
+				}
+				markUnreadable(name, tierUser, fmt.Errorf("secrets: generic secret %s does not unseal", s.ID))
 			}
-			markUnreadable(name, fmt.Errorf("secrets: generic secret %s does not unseal", s.ID))
 		}
-		if b, ok := bindingByName[name]; ok {
-			if r, ok := buildGenericResolution(b.sec, sealer, userID, logger); ok {
-				r.SourceScope = "binding"
-				// Intersect the binding's egress hosts with the secret's own
-				// lock (buildGenericResolution seeded r.AllowedHosts from the
-				// secret) so a binding narrows, never broadens.
-				r.AllowedHosts = IntersectHosts(r.AllowedHosts, b.hosts)
-				r.BindingHosts = append([]string(nil), b.hosts...)
-				out[name] = r
-				continue
+		if !endedAbove(tierBinding) {
+			if b, ok := bindingByName[name]; ok {
+				if r, ok := buildGenericResolution(b.sec, sealer, userID, logger); ok {
+					// Intersect the binding's egress hosts with the secret's own
+					// lock (buildGenericResolution seeded r.AllowedHosts from the
+					// secret) so a binding narrows, never broadens.
+					r.AllowedHosts = IntersectHosts(r.AllowedHosts, b.hosts)
+					r.BindingHosts = append([]string(nil), b.hosts...)
+					answer(r, "binding")
+					continue
+				}
+				markUnreadable(name, tierBinding, fmt.Errorf("secrets: generic secret %s does not unseal", b.sec.ID))
 			}
-			markUnreadable(name, fmt.Errorf("secrets: generic secret %s does not unseal", b.sec.ID))
 		}
-		if s, ok := teamByName[name]; ok {
-			if r, ok := buildGenericResolution(s, sealer, userID, logger); ok {
-				r.SourceScope = "team"
-				out[name] = r
-				continue
+		if !endedAbove(tierTeam) {
+			if s, ok := teamByName[name]; ok {
+				if r, ok := buildGenericResolution(s, sealer, userID, logger); ok {
+					answer(r, "team")
+					continue
+				}
+				markUnreadable(name, tierTeam, fmt.Errorf("secrets: generic secret %s does not unseal", s.ID))
 			}
-			markUnreadable(name, fmt.Errorf("secrets: generic secret %s does not unseal", s.ID))
 		}
 		// Expected fall-through: no tier produced a value for this name and no
-		// candidate dropped on unseal (those are already warned above). Debug —
+		// candidate could not be read (those are already warned above). Debug —
 		// a run may legitimately declare an optional secret the team never
 		// configured / bound.
+		if _, dropped := unreadableAt[name]; dropped {
+			continue
+		}
 		if _, hadCandidate := overrideByName[name]; hadCandidate {
 			continue
 		}

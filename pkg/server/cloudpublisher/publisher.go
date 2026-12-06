@@ -633,6 +633,35 @@ func requiredSecretsRefusal(missing []string, unreadable map[string]error) error
 	return fmt.Errorf("cloudpublisher: %s — a stored candidate could not be read: %w", secrets.RequiredSecretsError(missing, "this team/bot").Error(), errors.Join(readErrs...))
 }
 
+// unreadableSecretsRefusal is the refusal of a launch that declares, optional
+// ones included, a name that resolved nothing while the resolver dropped a
+// candidate it could not be read (secrets.ResolveGenericWithBindingsReport):
+// the binding or pin the operator chose exists, and no lower tier stood in
+// for it (#3857). The run does not go without that secret, nor with the
+// team's secret of the same name. The error joins the read errors and is not
+// secrets.ErrRequiredSecretUnresolved — nothing is known to be missing — so
+// an automatic resume is retried. names is iterated in a sorted order.
+func unreadableSecretsRefusal(names []string, haveValue map[string]bool, unreadable map[string]error) error {
+	var dropped []string
+	var readErrs []error
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		if haveValue[name] {
+			continue
+		}
+		rerr, ok := unreadable[name]
+		if !ok {
+			continue
+		}
+		dropped = append(dropped, fmt.Sprintf("%q", name))
+		readErrs = append(readErrs, fmt.Errorf("%q: %w", name, rerr))
+	}
+	if len(dropped) == 0 {
+		return nil
+	}
+	return fmt.Errorf("cloudpublisher: declared secret(s) %s could not be read — the binding or pin that answers them exists, and no lower tier stands in for it: %w",
+		strings.Join(dropped, ", "), errors.Join(readErrs...))
+}
+
 // appBotLoginForForgeToken returns the github_app bot login (e.g.
 // "iterion-forge-1234[bot]") whose managed secret backs the run's resolved
 // forge push token, or "" when the token is a PAT/OAuth/GitLab token (the
@@ -1059,6 +1088,12 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					}
 					if missing := secrets.UnresolvedRequired(wf.RequiredSecretNames(), haveValue); len(missing) > 0 {
 						return requiredSecretsRefusal(missing, unreadable)
+					}
+					// Optional names take the same road when a candidate could not
+					// be read: the run goes neither without that secret nor with
+					// the team's of the same name (#3857).
+					if refusal := unreadableSecretsRefusal(names, haveValue, unreadable); refusal != nil {
+						return refusal
 					}
 					now := time.Now().UTC()
 					usedIDs := make([]string, 0, len(resolved))

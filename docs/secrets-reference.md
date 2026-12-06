@@ -122,6 +122,19 @@ When the runtime asks for secret `<name>`, iterion picks:
 Source scope appears on `GenericResolution.SourceScope` so the audit
 trail says exactly which tier won.
 
+**A tier that cannot be read ends the name there.** The list is a
+fall-through for a candidate that is definitely absent (a binding or an
+override whose secret was deleted) or not bindable. A candidate that
+exists and cannot be read — a store read that fails, a sealed value that
+does not unseal (a corrupt record, a replica on an older key ring) —
+resolves the name to nothing: no lower tier stands in for it, least of
+all the team's secret of the same name. The launch is then refused, a
+required name and an optional one alike, naming the record and the read
+error, and an automatic resume is retried: the read may succeed again. A
+name whose only candidate stays unreadable, sealed under a retired key,
+refuses every launch that declares it: re-seal the record under a live
+key, or delete the binding or the pin so the fall-through applies.
+
 ### `allowed_hosts` — egress enforcement
 
 A binding's `allowed_hosts` **narrows** the workflow's declared
