@@ -213,8 +213,10 @@ type RunLaunchAdmission struct {
 // Admit is phase 1: it joins a's outputs to the preimage, each copied and
 // validated by the exact codec. An output the launch or an earlier
 // admission already set is refused, never overwritten; injected inputs
-// replace the launch's value of their name. A sealed preimage admits
-// nothing: its birth is already encoded.
+// replace the launch's value of their name. An empty field joins nothing
+// (RunLaunchAdmission): an empty pin list leaves the pins to a later
+// admission. A sealed preimage admits nothing: its birth is already
+// encoded.
 func (p *RunLaunchPreimage) Admit(ctx context.Context, a RunLaunchAdmission) error {
 	if p == nil {
 		return fmt.Errorf("%w: no preimage", ErrRunLaunchPreimage)

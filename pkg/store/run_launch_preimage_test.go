@@ -244,6 +244,59 @@ func TestAdmitJoinsEachOutputOnceBeforeTheSeal(t *testing.T) {
 	}
 }
 
+// TestAdmitRefusesEveryOutputGivenTwice holds every output Admit joins to one
+// source (RunLaunchAdmission): a second admission of an output's kind is
+// refused, naming it, and leaves the preimage as the first admission made
+// it. Each output gets its own preimage, so the guard under test is never
+// armed by the scenario before it.
+func TestAdmitRefusesEveryOutputGivenTwice(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	retryAfter := time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		what          string
+		first, second RunLaunchAdmission
+	}{
+		{`the injected input "review_mode"`,
+			RunLaunchAdmission{Inputs: map[string]any{"review_mode": "dual"}},
+			RunLaunchAdmission{Inputs: map[string]any{"review_mode": "lenient", "fresh": 1}}},
+		{"pinned providers",
+			RunLaunchAdmission{PinnedProviders: []string{"anthropic"}},
+			RunLaunchAdmission{PinnedProviders: []string{"openai"}}},
+		{"a credential stamp",
+			RunLaunchAdmission{CredStamp: &RunCredStamp{Fingerprints: []string{"fp"}, Tiers: []string{"byok"}}},
+			RunLaunchAdmission{CredStamp: &RunCredStamp{Fingerprints: []string{"other"}, Tiers: []string{"pool"}}}},
+		{"a content boundary",
+			RunLaunchAdmission{ContentBoundary: &RunContentBoundary{Kind: ContentBoundaryTeamGateway, KeyID: "key-1", GatewayHost: "gateway.test"}},
+			RunLaunchAdmission{ContentBoundary: &RunContentBoundary{Kind: ContentBoundaryOwnKeys}}},
+		{"an execution context",
+			RunLaunchAdmission{ExecutionContext: &ExecutionContext{RunStore: ContextRef{ID: "id", Kind: "filesystem"}}},
+			RunLaunchAdmission{ExecutionContext: &ExecutionContext{}}},
+		{"a park",
+			RunLaunchAdmission{Park: &CapacityPark{Code: FailureCredSlotWait, Error: "parked", Reason: RetryReasonCredSlot, RetryAfter: retryAfter}},
+			RunLaunchAdmission{Park: &CapacityPark{Code: FailureCredSlotWait, Error: "parked again", Reason: RetryReasonCredSlot, RetryAfter: retryAfter}}},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			t.Parallel()
+			p, err := FreezeRunLaunch(ctx, &Run{ID: "once", WorkflowName: "wf", Status: RunStatusQueued})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Admit(ctx, tc.first); err != nil {
+				t.Fatalf("the first admission of %s: %v", tc.what, err)
+			}
+			launch, park := p.launch, p.park
+			err = p.Admit(ctx, tc.second)
+			if !errors.Is(err, ErrRunLaunchPreimage) || !strings.Contains(err.Error(), "already holds "+tc.what) {
+				t.Fatalf("a second admission of %s: %v, want ErrRunLaunchPreimage naming it", tc.what, err)
+			}
+			if !reflect.DeepEqual(p.launch, launch) || !reflect.DeepEqual(p.park, park) {
+				t.Fatalf("the refused admission of %s changed the preimage", tc.what)
+			}
+		})
+	}
+}
+
 // TestFilesystemLaunchBirthInsertsTheSealedBytes: the filesystem seal
 // writes nothing; its Insert creates run.json with exactly the sealed
 // bytes; the receipt and a reload are the launch with what the store
