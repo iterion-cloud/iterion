@@ -33,7 +33,7 @@ explicite prévaut, un ancien serveur garde son contrôle par rôle, et son cham
 `editable` historique ne devient pas une permission. Aucun high/critical.
 Le gate studio a ensuite imposé les primitives Select/Checkbox et des noms
 accessibles distincts pour les contrôles de chaque partage ; elles sont adoptées.
-Le journal structuré est [ici](fine-grained-authz-4156.jsonl).
+Le journal structuré est [dans le dépôt](https://github.com/SocialGouv/iterion/blob/main/docs/reviews/fine-grained-authz-4156.jsonl).
 
 ## Inventaire des contrôles
 
@@ -170,7 +170,7 @@ vérifie ces corrections ; le sous-ensemble des scénarios échoués et voisins
 repasse en 6,196 s. La suite serveur entière est ensuite repassée :
 `go test ./pkg/server -count=1 -timeout 1200s`, 659,585 s, code 0.
 
-### Bilan final de qualification de la deuxième tranche
+### Qualification de la deuxième tranche avant correction du test de processus
 
 - `task check` est terminé, code 201. Génération, chart, format, vet, lint
   (0 issue) et deadcode passent. Les paquets `bots` (1 125 s), `e2e`
@@ -190,5 +190,66 @@ repasse en 6,196 s. La suite serveur entière est ensuite repassée :
 - Les preuves Mongo réel, filesystem et race sont celles décrites plus haut.
   Aucun test live payant, déploiement ou fusion effectué.
 
-La PR reste en brouillon en attente de qualification globale et de revue
-externe ; le chantier est rendu au statut Planned, sans claim conservé.
+À cette étape, la PR restait en brouillon en attente de qualification globale
+et de revue externe ; le chantier avait été rendu au statut Planned. La reprise
+ci-dessous remplace cet état.
+
+
+### Reprise demandée : arrêt de processus, revue et fusion
+
+Le test d’annulation passait isolément (5 répétitions vertes) mais son faux
+conteneur parcourt le `/proc` de toute la machine. Un exec de nettoyage retardé
+de 11 s reproduit le refus « arrêt non prouvé » en 13,03 s avec le budget de
+production de 10 s. Le même scénario passe après correction en 27,18 s.
+
+La correction reste dans les tests : budget de nettoyage de 60 s pour ce faux
+conteneur, observation de 75 s, heartbeat de 150 s et nettoyage du témoin via
+un handle de processus épinglé avant annulation. Le heartbeat ordinaire de
+20 s ne pouvait pas servir : un faux succès après 27 s, sans aucun signal,
+le laissait expirer naturellement et produisait un faux vert.
+
+Inventaire de la classe : cinq tests de nettoyage après annulation, tous
+exécutés ensemble et verts (14,764 s) : arrêt du tool simple, jugement de la
+ligne après cancel, arrêt de Verified Action, absence de rung après cancel,
+et cancel dans sa postcondition. Les quatre témoins de processus utilisent
+la durée prolongée ; le jugement de ligne n’a pas de processus vivant.
+Le nouveau contre-test de nettoyage inachevé vérifie à la fois l’annulation,
+l’erreur ambiguë, la tentative unique et une borne d’observation de 5 s pour
+son budget explicite de 40 ms.
+
+Trois passes locales supplémentaires (11 au total, plafond 50 pour le périmètre
+étendu) : diagnostic du faux vert ; relecture de la correction et mutations
+produit ; relecture terminale de l’assertion de délai. Aucun high/critical.
+La revue a détecté une assertion de délai manquante dans le nouveau contre-test :
+un mutant ignorant les 40 ms passait après 30 s. Reproduction indépendante,
+ajout de la borne, puis même mutation rouge à sa propre assertion en 30,031 s.
+Le test ordinaire passe en 0,04 s. La mutation qui retire l’erreur ambiguë est
+rouge, comme celle qui annonce un nettoyage réussi après 27 s sans rien tuer :
+le nouveau heartbeat continue à croître et fait échouer le test. Une seconde
+exécution indépendante de ce dernier mutant confirme le refus en 29,972 s
+et, après l’échec, `Kill=<nil>, stopped=true` pour le handle du seul témoin.
+
+La politique de production (10 s après annulation et refus lorsqu’un arrêt
+reste incertain) est inchangée. Aucun test live payant ajouté. Le gate complet
+est relancé avant livraison du correctif. Son résultat local est consigné
+ci-dessous ; la [PR #4160](https://github.com/SocialGouv/iterion/pull/4160)
+porte le verdict de revue externe sur le commit livré.
+
+
+La CI a également détecté un lien relatif vers le journal JSONL, que VitePress
+ne publie pas comme page. Reproduction locale rouge, lien vers le fichier du
+dépôt, puis build local vert : 1 737 fichiers vérifiés, liens internes et vers
+GitHub résolus. Les logs distants n’ont pas été ouverts : après refus du
+contrôle automatique d’approbation, le diagnostic repose sur les métadonnées
+et cette reproduction locale. Les diagnostics Windows non requis sont déjà
+rouges sur `main` (run 47668131750), dont `windows-unported`, explicitement
+consacré aux tests non encore portés.
+
+
+Qualification locale finale : `task check` termine avec le code 0, avec
+`ITERION_TEST_TIMEOUT=2400s`. Toute la suite Go passe, notamment bots
+(1 273,592 s), e2e (1 401,169 s), backend/model (525,476 s), serveur
+(728,748 s) et runview (513,382 s). Le studio passe ses 625 fichiers et
+4 974 tests ; génération, charts, format, vet, lint (0 issue), deadcode,
+goldens, extension pi, marque, prompts et DSL sont verts. Le dernier passage
+séparé génération/format/vet/lint est également vert sur le correctif final.

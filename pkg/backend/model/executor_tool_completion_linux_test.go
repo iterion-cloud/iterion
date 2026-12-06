@@ -145,6 +145,7 @@ func sandboxedToolExecutor(t *testing.T, client string) (*ClawExecutor, string) 
 	heart := filepath.Join(dir, "heartbeat")
 	e := newTestClawExecutor(NewRegistry(), &ir.Workflow{}, WithWorkDir(dir))
 	e.SetSandbox(&execClientRun{client: client, dir: dir, running: heart})
+	e.sweepBudgetOnCancel = hostCancellationSweepBudget
 	return e, heart
 }
 
@@ -253,16 +254,16 @@ func TestSandboxedToolNodeCancelStopsTheCommand(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.Execute(ctx, &ir.ToolNode{BaseNode: ir.BaseNode{ID: "cancelled"}, Command: grandchildRecipe(heart)}, map[string]any{})
+		_, err := e.Execute(ctx, &ir.ToolNode{BaseNode: ir.BaseNode{ID: "cancelled"}, Command: sandboxCancellationRecipe(heart)}, map[string]any{})
 		done <- err
 	}()
-	waitForHeartbeat(t, heart)
+	waitForSandboxCancellationHeartbeat(t, heart)
 	cancel()
 	var err error
 	select {
 	case err = <-done:
-	case <-time.After(15 * time.Second):
-		t.Fatal("Execute did not return within 15s of cancellation")
+	case <-time.After(hostCancellationWait):
+		t.Fatal("Execute did not return within the host sweep budget plus drain allowance")
 	}
 	if err == nil {
 		t.Fatal("a cancelled node succeeded")
@@ -732,20 +733,20 @@ func TestVerifiedToolNodeCancelledEndsWithItsCancel(t *testing.T) {
 	go func() {
 		_, err := e.Execute(ctx, &ir.ToolNode{
 			BaseNode:      ir.BaseNode{ID: "va"},
-			Command:       grandchildRecipe(heart),
+			Command:       sandboxCancellationRecipe(heart),
 			Postcondition: `test -f /nonexistent/never`,
 			Policy:        ir.PolicyBestEffort,
 		}, map[string]any{})
 		done <- err
 	}()
-	waitForHeartbeat(t, heart)
+	waitForSandboxCancellationHeartbeat(t, heart)
 	cancel()
 	select {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("a cancelled best_effort Verified Action succeeded")
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(hostCancellationWait):
 		t.Fatal("the cancelled Verified Action did not return")
 	}
 	assertGrandchildStopped(t, heart)
@@ -761,23 +762,24 @@ func TestVerifiedToolNodeRunsNothingAfterACancel(t *testing.T) {
 	e := newTestClawExecutor(NewRegistry(), &ir.Workflow{}, WithWorkDir(dir))
 	run := &execClientRun{client: "waits", dir: dir}
 	e.SetSandbox(run)
+	e.sweepBudgetOnCancel = hostCancellationSweepBudget
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		_, err := e.Execute(ctx, &ir.ToolNode{
 			BaseNode:      ir.BaseNode{ID: "va"},
-			Command:       grandchildRecipe(heart),
+			Command:       sandboxCancellationRecipe(heart),
 			Postcondition: `test -f /nonexistent/never`,
 			Policy:        ir.PolicyBestEffort,
 		}, map[string]any{})
 		done <- err
 	}()
-	waitForHeartbeat(t, heart)
+	waitForSandboxCancellationHeartbeat(t, heart)
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(20 * time.Second):
+	case <-time.After(hostCancellationWait):
 		t.Fatal("the cancelled Verified Action did not return")
 	}
 	if run.tools != 2 {
@@ -796,6 +798,7 @@ func TestVerifiedToolNodeCancelledDuringItsPostconditionEndsWithItsCancel(t *tes
 	marker := filepath.Join(dir, "recipe.done")
 	e := newTestClawExecutor(NewRegistry(), &ir.Workflow{}, WithWorkDir(dir))
 	e.SetSandbox(&execClientRun{client: "waits", dir: dir})
+	e.sweepBudgetOnCancel = hostCancellationSweepBudget
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -804,19 +807,19 @@ func TestVerifiedToolNodeCancelledDuringItsPostconditionEndsWithItsCancel(t *tes
 			BaseNode: ir.BaseNode{ID: "va"},
 			Command:  `touch ` + shellQuoteForTest(marker),
 			// Unmet at once before the recipe; long, then unmet, after it.
-			Postcondition: `if [ -f ` + shellQuoteForTest(marker) + ` ]; then ` + grandchildRecipe(heart) + `; fi; false`,
+			Postcondition: `if [ -f ` + shellQuoteForTest(marker) + ` ]; then ` + sandboxCancellationRecipe(heart) + `; fi; false`,
 			Policy:        ir.PolicyBestEffort,
 		}, map[string]any{})
 		done <- err
 	}()
-	waitForHeartbeat(t, heart)
+	waitForSandboxCancellationHeartbeat(t, heart)
 	cancel()
 	select {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("a Verified Action cancelled during its postcondition succeeded under best_effort")
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(hostCancellationWait):
 		t.Fatal("the cancelled Verified Action did not return")
 	}
 	assertGrandchildStopped(t, heart)
