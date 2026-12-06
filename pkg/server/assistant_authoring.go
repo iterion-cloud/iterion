@@ -21,6 +21,7 @@ import (
 	"github.com/SocialGouv/iterion/internal/envtrust"
 	"github.com/SocialGouv/iterion/internal/httpx"
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/botsource"
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	gitlib "github.com/SocialGouv/iterion/pkg/git"
@@ -540,12 +541,15 @@ func (s *Server) resolveAuthoringTarget(r *http.Request, editorPath string) (*au
 			return nil, err
 		}
 		id, ok := auth.FromContext(r.Context())
-		if !ok || !s.canEditBots(r.Context(), id, teamID) {
-			return nil, authoringForbiddenError{"bot editor, team admin, or owner required"}
+		if !ok || id.IsSynthetic() || id.PinRefusesTeam(teamID) {
+			return nil, authoringForbiddenError{"authenticated identity permitted in this team required"}
 		}
 		bs, err := s.botSources.GetBySlug(store.WithTenant(r.Context(), teamID), teamID, slug)
 		if err != nil {
 			return nil, err
+		}
+		if !s.botDecision(r.Context(), id, authz.BotUpdate, bs).Allowed {
+			return nil, authoringForbiddenError{"bot.update required"}
 		}
 		m := bs.Manifest()
 		if m == nil {

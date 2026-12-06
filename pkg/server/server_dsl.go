@@ -14,6 +14,7 @@ import (
 
 	"github.com/SocialGouv/iterion/bots"
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/botsource"
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/bundlelint"
@@ -477,6 +478,9 @@ func (s *Server) mergeBotSourcePrompts(r *http.Request, f *ast.File, editorPath 
 			return nil
 		}
 		return fmt.Errorf("read stored bot %s/%s: %w", parts[0], parts[1], err)
+	}
+	if !s.botDecision(r.Context(), id, authz.BotSourceRead, bs).Allowed {
+		return nil
 	}
 	// DirForEntry requires an existing main.bot beside the entry on disk;
 	// a row without one is no bundle, and the document validates alone.

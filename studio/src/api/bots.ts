@@ -326,9 +326,10 @@ export interface BotEntryWithSchema extends BotEntry {
   /** Non-empty when the bot's source failed to parse. The picker still
    *  shows the bot but the typed form is hidden / surfaces an error. */
   schema_error?: string;
-  /** True for team-authored bots (editable in the cloud editor); false for the
-   *  read-only baked catalog. Undefined on older servers → treated read-only. */
+  /** This caller may edit this team bot. Undefined → read-only. */
   editable?: boolean;
+  /** Current source-read permission, independent of global team roles. */
+  source_readable?: boolean;
   /** "tenant" for a team-authored bot, "platform" for a deployment-wide
    *  override (super-admin-pushed — see /admin/bots), "catalog" for a
    *  baked one. */

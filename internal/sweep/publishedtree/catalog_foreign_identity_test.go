@@ -95,6 +95,13 @@ var catalogHostAllowlist = map[string]string{
 	// Public accessibility and design references.
 	"www.cert.ssi.gouv.fr":          "a public advisory source",
 	"www.systeme-de-design.gouv.fr": "a public design-system reference",
+	// Public authorization references compared in docs/cloud-authorization.md.
+	"openfga.dev":             "OpenFGA's public authorization documentation",
+	"authzed.com":             "Authzed's public SpiceDB documentation",
+	"docs.cerbos.dev":         "Cerbos's public authorization documentation",
+	"docs.cedarpolicy.com":    "Cedar's public policy-language documentation",
+	"www.openpolicyagent.org": "Open Policy Agent's public documentation",
+	"casbin.apache.org":       "Apache Casbin's public authorization documentation",
 	// Public documentation of tools a skill names.
 	"docs.fallow.tools": "the public documentation of a static analyser named in a skill",
 	// Placeholders that are not reserved names but name nobody: they appear in

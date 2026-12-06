@@ -4723,6 +4723,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/teams/{id}/bot-sources/{slug}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                slug: string;
+            };
+            cookie?: never;
+        };
+        /** GET /api/teams/{id}/bot-sources/{slug}/access */
+        get: operations["getTeamsByIdBotSourcesBySlugAccess"];
+        /** PUT /api/teams/{id}/bot-sources/{slug}/access */
+        put: operations["putTeamsByIdBotSourcesBySlugAccess"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/teams/{id}/bot-sources/{slug}/files/{path}": {
         parameters: {
             query?: never;
@@ -7711,6 +7732,10 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Access: {
+            grants: components["schemas"]["Grant"][];
+            owner_id: string;
+        };
         Accessibility: {
             date?: string;
             rate?: string;
@@ -7758,6 +7783,9 @@ export interface components {
             active_team_id?: string;
             expires_at?: string;
             user: components["schemas"]["UserView"];
+        };
+        AuthzPolicy: {
+            definitions: components["schemas"]["Definition"][];
         };
         BackendStatus: {
             auth: string;
@@ -8203,6 +8231,13 @@ export interface components {
             candidate_ids: string[];
             wire: string;
         };
+        Definition: {
+            action: string;
+            grantable: boolean;
+            implies?: string[];
+            owner: boolean;
+            roles: string[];
+        };
         DependencyGraphEdge: {
             from: string;
             to: string;
@@ -8466,6 +8501,11 @@ export interface components {
             reason?: string;
             run_id?: string;
             state?: string;
+        };
+        Grant: {
+            actions: string[];
+            role?: string;
+            user_id?: string;
         };
         IncomingEdge: {
             condition?: string;
@@ -9721,6 +9761,22 @@ export interface components {
             };
             sync_every_seconds?: number;
         };
+        botAccessMember: {
+            id: string;
+            name: string;
+        };
+        botAccessRequest: {
+            access: components["schemas"]["Access"];
+            id: string;
+            version: number;
+        };
+        botAccessResponse: {
+            access: components["schemas"]["Access"];
+            defaults: components["schemas"]["AuthzPolicy"];
+            id: string;
+            members: components["schemas"]["botAccessMember"][];
+            version: number;
+        };
         botBindingPatchReq: {
             allowed_hosts?: string[];
             context?: components["schemas"]["ContextSource"];
@@ -9766,6 +9822,7 @@ export interface components {
             shadow_check_unavailable?: boolean;
         };
         botSourceMetaView: {
+            access: components["schemas"]["Access"];
             bundle_version?: string;
             /** Format: date-time */
             created_at: string;
@@ -9797,6 +9854,7 @@ export interface components {
             version?: number;
         };
         botSourceView: {
+            access: components["schemas"]["Access"];
             /** Format: date-time */
             created_at: string;
             created_by?: string;
@@ -18700,6 +18758,56 @@ export interface operations {
             };
         };
     };
+    getTeamsByIdBotSourcesBySlugAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["botAccessResponse"];
+                };
+            };
+        };
+    };
+    putTeamsByIdBotSourcesBySlugAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["botAccessRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["botAccessResponse"];
+                };
+            };
+        };
+    };
     putTeamsByIdBotSourcesBySlugFilesByPath: {
         parameters: {
             query?: never;
@@ -18806,7 +18914,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description bot editor, team admin, or owner required */
+            /** @description bot.create or bot.update permission required */
             403: {
                 headers: {
                     [name: string]: unknown;

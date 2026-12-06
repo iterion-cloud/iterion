@@ -54,8 +54,8 @@ export interface ProgramReader {
  * Why the launch FORM of a registry bot cannot open for this caller in cloud,
  * or null when it can. The form shows the bot's program, which the server
  * serves by one rule (GET /api/v1/bots/{name}/launch-source,
- * botLaunchSourceReadable): a team's own bot to those who may edit the team's
- * bots; a platform override and the baked catalog to every signed-in member —
+ * botLaunchSourceReadable): the object's source_readable projection;
+ * older servers fall back to their role-based edit rule; a platform override and the baked catalog to every signed-in member —
  * both are what the platform serves every tenant. An affordance that leads to
  * a form the server refuses
  * is a dead end, so each one that offers the form asks here first — from the
@@ -76,8 +76,8 @@ export function botLaunchFormRefusal(
 ): string | null {
   if (!cloud) return null;
   const byID = `You can still launch it by id, which shows no program: \`iterion remote runs launch --bot ${b.name}\` from the CLI, or bot_id through the API or MCP.`;
-  if (b.origin === "tenant" && !reader.editsTeamBots) {
-    return `The launch form shows this bot's program, and a team's own bot is readable by a bot editor, a team admin or an owner. ${byID}`;
+  if (b.origin === "tenant" && !(b.source_readable ?? reader.editsTeamBots)) {
+    return `The launch form shows this bot's program, and you need permission to read this bot's program (ownership, sharing or administration). ${byID}`;
   }
   return null;
 }

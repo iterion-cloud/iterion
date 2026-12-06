@@ -226,3 +226,24 @@ export function deleteBotSourceFile(
     { method: "DELETE" },
   );
 }
+
+export interface ObjectGrant {
+  user_id?: string;
+  role?: string;
+  actions: string[];
+}
+export interface BotAccess {
+  id: string;
+  version: number;
+  access: { owner_id: string; grants: ObjectGrant[] | null };
+  defaults: { definitions: Array<{ action: string; roles: string[] | null; owner: boolean; grantable: boolean }> };
+  members: Array<{ id: string; name: string }>;
+}
+export function getBotAccess(teamID: string, slug: string): Promise<BotAccess> {
+  return apiRequest<BotAccess>(`${base(teamID)}/${encodeURIComponent(slug)}/access`);
+}
+export function putBotAccess(teamID: string, slug: string, state: BotAccess): Promise<BotAccess> {
+  return apiRequest<BotAccess>(`${base(teamID)}/${encodeURIComponent(slug)}/access`, {
+    method: "PUT", body: JSON.stringify({ id: state.id, version: state.version, access: state.access }),
+  });
+}

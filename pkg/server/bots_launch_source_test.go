@@ -319,7 +319,7 @@ func TestTheLaunchSourceGrantsNoReadAnotherRouteRefuses(t *testing.T) {
 			if strings.Contains(w.Body.String(), "TEAM") || strings.Contains(w.Body.String(), "tier_probe") {
 				t.Fatalf("%s was refused with the program in the refusal: %s", name, w.Body.String())
 			}
-			if want := `bots: \"probe-bot\" is your team's own bot: its program is readable by a bot editor, a team admin or an owner of the team — you may still launch \"probe-bot\" by id (bot_id) from the CLI, the API or MCP, which shows no program`; !strings.Contains(w.Body.String(), want) {
+			if want := `bots: \"probe-bot\" is your team's own bot: reading its program requires ownership, a source-read grant or administrator authority — you may still launch \"probe-bot\" by id (bot_id) from the CLI, the API or MCP, which shows no program`; !strings.Contains(w.Body.String(), want) {
 				t.Fatalf("%s was refused with %s, want the whole sentence %s", name, w.Body.String(), want)
 			}
 		}

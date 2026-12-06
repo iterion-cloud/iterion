@@ -28,6 +28,7 @@ import AutomationsCard from "./AutomationsCard";
 import { ConfigSharesCard } from "./ConfigSharesCard";
 import IdentityHeader from "./IdentityHeader";
 import MetadataCard from "./MetadataCard";
+import { AccessCard } from "./AccessCard";
 import PresetsCard from "./PresetsCard";
 import RecentRunsCard from "./RecentRunsCard";
 import SecretBindingsCard from "./SecretBindingsCard";
@@ -187,6 +188,7 @@ function BotHome({ entry }: { entry: BotEntryWithSchema }) {
       )}
       {hub && <Link href={wiringHref(entry.name)} className="rounded border border-border-control bg-surface-1 px-4 py-3 text-accent-text underline underline-offset-2">Bot wiring · repositories, overrides and automations →</Link>}
       {serverInfo?.config_shares_enabled && <ConfigSharesCard entry={entry} />}
+      {hub && entry.origin === "tenant" && <AccessCard key={`access:${teamID}:${entry.name}`} teamID={teamID} slug={entry.name} />}
       <RecentRunsCard botName={entry.name} />
       <MetadataCard key={`${teamID}:${entry.name}`} entry={entry} />
       {!hub && <AutomationsCard entry={entry} />}

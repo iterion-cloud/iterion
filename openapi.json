@@ -1,6 +1,24 @@
 {
   "components": {
     "schemas": {
+      "Access": {
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "type": "array"
+          },
+          "owner_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner_id",
+          "grants"
+        ],
+        "type": "object"
+      },
       "Accessibility": {
         "properties": {
           "date": {
@@ -158,6 +176,20 @@
         },
         "required": [
           "user"
+        ],
+        "type": "object"
+      },
+      "AuthzPolicy": {
+        "properties": {
+          "definitions": {
+            "items": {
+              "$ref": "#/components/schemas/Definition"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "definitions"
         ],
         "type": "object"
       },
@@ -1480,6 +1512,38 @@
         ],
         "type": "object"
       },
+      "Definition": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "grantable": {
+            "type": "boolean"
+          },
+          "implies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "owner": {
+            "type": "boolean"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "action",
+          "roles",
+          "owner",
+          "grantable"
+        ],
+        "type": "object"
+      },
       "DependencyGraphEdge": {
         "properties": {
           "from": {
@@ -2377,6 +2441,26 @@
         },
         "required": [
           "at"
+        ],
+        "type": "object"
+      },
+      "Grant": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "role": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actions"
         ],
         "type": "object"
       },
@@ -6597,6 +6681,70 @@
         ],
         "type": "object"
       },
+      "botAccessMember": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "botAccessRequest": {
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "access"
+        ],
+        "type": "object"
+      },
+      "botAccessResponse": {
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/AuthzPolicy"
+          },
+          "id": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/botAccessMember"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "access",
+          "defaults",
+          "members"
+        ],
+        "type": "object"
+      },
       "botBindingPatchReq": {
         "properties": {
           "allowed_hosts": {
@@ -6755,6 +6903,9 @@
       },
       "botSourceMetaView": {
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access"
+          },
           "bundle_version": {
             "type": "string"
           },
@@ -6808,6 +6959,7 @@
           "tenant_id",
           "slug",
           "files",
+          "access",
           "version",
           "created_at",
           "updated_at"
@@ -6845,6 +6997,9 @@
       },
       "botSourceView": {
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -6898,6 +7053,7 @@
           "tenant_id",
           "slug",
           "files",
+          "access",
           "version",
           "created_at",
           "updated_at"
@@ -18124,6 +18280,74 @@
         ]
       }
     },
+    "/api/teams/{id}/bot-sources/{slug}/access": {
+      "get": {
+        "operationId": "getTeamsByIdBotSourcesBySlugAccess",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/botAccessResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "GET /api/teams/{id}/bot-sources/{slug}/access",
+        "tags": [
+          "teams"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "slug",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "putTeamsByIdBotSourcesBySlugAccess",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/botAccessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/botAccessResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/bot-sources/{slug}/access",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
     "/api/teams/{id}/bot-sources/{slug}/files/{path}": {
       "delete": {
         "operationId": "deleteTeamsByIdBotSourcesBySlugFilesByPath",
@@ -18289,7 +18513,7 @@
             "description": "both or neither of file and files, an invalid archive, an unsafe, repeated, too deep or too long path, a symlink, a non-UTF-8 file, a bundle over the store's limits, an invalid version, or a bot that does not compile"
           },
           "403": {
-            "description": "bot editor, team admin, or owner required"
+            "description": "bot.create or bot.update permission required"
           },
           "409": {
             "description": "the slug exists and replace is not \"true\", the stored row is not the version and id the caller read, or a concurrent write"

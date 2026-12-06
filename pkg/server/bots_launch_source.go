@@ -11,9 +11,11 @@ import (
 	"strings"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/botregistry"
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/runview"
+	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 // botSourceChangedErrorCode tells a client that a pinned launch was refused
@@ -80,8 +82,8 @@ type botLaunchSourceResponse struct {
 // at the one door every bundle of a resolution comes through
 // (withTierReadGuard, rawLaunchBotOfTier): for the bot named and for every
 // bundle its freeze resolves, on the route and on a pinned launch alike.
-//   - a team row: the right to edit the bots of the team the request is
-//     scoped to (editsScopedTeamBots), the gate of
+//   - a team row: current bot.source.read permission on that exact object,
+//     the gate of
 //     GET /api/teams/{id}/bot-sources/{slug};
 //   - a platform row and the baked catalog: any authenticated caller — one
 //     with an active team, in practice, since the authentication chain
@@ -103,9 +105,10 @@ type botLaunchSourceResponse struct {
 // of the bot, nor what a run shows: such a caller can still launch the bot by
 // id where the launch gate admits them, and the prompts a run renders reach
 // its launcher and every viewer of that run.
-func (s *Server) botLaunchSourceReadable(r *http.Request, id auth.Identity, origin string) bool {
-	if origin == "team" {
-		return s.editsScopedTeamBots(r, id)
+func (s *Server) botLaunchSourceReadable(r *http.Request, id auth.Identity, hit botTierHit) bool {
+	if hit.origin == "team" {
+		live, err := s.botSources.Get(store.WithTenant(r.Context(), hit.row.TenantID), hit.row.ID)
+		return err == nil && s.botDecision(r.Context(), id, authz.BotSourceRead, live).Allowed
 	}
 	return true
 }
@@ -125,7 +128,7 @@ type tierReadRefusal struct {
 }
 
 func (e *tierReadRefusal) Error() string {
-	return fmt.Sprintf("%q is your team's own bot: its program is readable by a bot editor, a team admin or an owner of the team", e.slug)
+	return fmt.Sprintf("%q is your team's own bot: reading its program requires ownership, a source-read grant or administrator authority", e.slug)
 }
 
 // isTierReadRefusal reports whether err is a read guard's refusal — the
@@ -143,7 +146,7 @@ func isTierReadRefusal(err error) bool {
 // only a reader can have been issued one.
 func (s *Server) withTierReadGuard(ctx context.Context, r *http.Request, id auth.Identity) context.Context {
 	return context.WithValue(ctx, tierReadGuardKey{}, tierReadGuard(func(hit botTierHit) error {
-		if s.botLaunchSourceReadable(r, id, hit.origin) {
+		if s.botLaunchSourceReadable(r, id, hit) {
 			return nil
 		}
 		return &tierReadRefusal{slug: hit.row.Slug}
