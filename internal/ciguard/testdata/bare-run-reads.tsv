@@ -42,6 +42,7 @@ pkg/cli/run.go	subbotRunnerForCLI	LoadRunWithValueFormat	1	P5e: an API or backgr
 pkg/cli/run.go	subbotRunnerForCLI	PrepareInvocation	1	P5e: an API or background reader, through (*SubbotLease).PrepareInvocation (pkg/runview/subbot_invocation.go)
 pkg/cli/run_outcome.go	runInteractiveResumeLoop	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/cli/runs_prune.go	RunPrune	LoadRun	2	P5e: an API or background reader
+pkg/cloud/orgsweep/sweep.go	(*Purger).deleteRun	LoadRun	1	P5e: kept: a record the strict observation refuses while the store's load decodes it is judged and deleted unbound, as before the door
 pkg/dispatcher/engine_runner.go	(*EngineRunner).Dispatch	PrepareRunInvocation	1	P5e: an API or background reader, through PrepareRunInvocation (pkg/store/run_invocation.go)
 pkg/dispatcher/engine_runner.go	(*EngineRunner).spawnSupervisors	LoadRun	1	P5e: an API or background reader
 pkg/dispatcher/loop.go	(*Dispatcher).lastRunHoldBeforeClaim	LoadRun	1	P5e: an API or background reader
