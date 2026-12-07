@@ -3,6 +3,18 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/SocialGouv/iterion/tree/main/docs/changelog).
 
+## [7.55.0](https://github.com/SocialGouv/iterion/compare/v7.54.1...v7.55.0) (2026-12-07)
+
+### Features
+
+* **studio:** review scoped bot configuration and funding changes ([#4159](https://github.com/SocialGouv/iterion/issues/4159)) ([980683e](https://github.com/SocialGouv/iterion/commit/980683e537e60d349ec2914685e1bd2e126f28e8)), references [#4137](https://github.com/SocialGouv/iterion/issues/4137) [#4155](https://github.com/SocialGouv/iterion/issues/4155) [#3078](https://github.com/SocialGouv/iterion/issues/3078)
+
+    <details><summary>why</summary>
+
+    Operators can edit repository overrides and funding from the selected bot workspace, review the projected effect and apply it through the existing permission and approval paths. Vigie without a repository keeps its rich configuration editor and shares the same funding review interaction.
+
+    </details>
+
 ## [7.54.1](https://github.com/SocialGouv/iterion/compare/v7.54.0...v7.54.1) (2026-12-06)
 
 ### Bug Fixes
