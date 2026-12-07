@@ -1,6 +1,24 @@
 {
   "components": {
     "schemas": {
+      "Access": {
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "type": "array"
+          },
+          "owner_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner_id",
+          "grants"
+        ],
+        "type": "object"
+      },
       "Accessibility": {
         "properties": {
           "date": {
@@ -158,6 +176,20 @@
         },
         "required": [
           "user"
+        ],
+        "type": "object"
+      },
+      "AuthzPolicy": {
+        "properties": {
+          "definitions": {
+            "items": {
+              "$ref": "#/components/schemas/Definition"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "definitions"
         ],
         "type": "object"
       },
@@ -1499,6 +1531,38 @@
         ],
         "type": "object"
       },
+      "Definition": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "grantable": {
+            "type": "boolean"
+          },
+          "implies": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "owner": {
+            "type": "boolean"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "action",
+          "roles",
+          "owner",
+          "grantable"
+        ],
+        "type": "object"
+      },
       "DependencyGraphEdge": {
         "properties": {
           "from": {
@@ -2396,6 +2460,26 @@
         },
         "required": [
           "at"
+        ],
+        "type": "object"
+      },
+      "Grant": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "role": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actions"
         ],
         "type": "object"
       },
@@ -4844,8 +4928,14 @@
       },
       "Settings": {
         "properties": {
-          "five_hour_pct": {
-            "type": "integer"
+          "overrides": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object"
           },
           "updated_at": {
             "format": "date-time",
@@ -4853,13 +4943,12 @@
           },
           "updated_by": {
             "type": "string"
-          },
-          "week_pct": {
-            "type": "integer"
           }
         },
         "required": [
-          "updated_at"
+          "overrides",
+          "updated_at",
+          "updated_by"
         ],
         "type": "object"
       },
@@ -5808,6 +5897,27 @@
         ],
         "type": "object"
       },
+      "UsagecapSettings": {
+        "properties": {
+          "five_hour_pct": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          },
+          "week_pct": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "UserView": {
         "properties": {
           "created_at": {
@@ -6505,8 +6615,60 @@
         ],
         "type": "object"
       },
+      "apiKeyAccessRequest": {
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "access"
+        ],
+        "type": "object"
+      },
+      "apiKeyAccessResponse": {
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/AuthzPolicy"
+          },
+          "id": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/botAccessMember"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "access",
+          "defaults",
+          "members"
+        ],
+        "type": "object"
+      },
       "apiKeyView": {
         "properties": {
+          "access_version": {
+            "type": "integer"
+          },
           "alive_runs": {
             "type": "integer"
           },
@@ -6518,6 +6680,18 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "can_delete": {
+            "type": "boolean"
+          },
+          "can_set_default": {
+            "type": "boolean"
+          },
+          "can_share": {
+            "type": "boolean"
+          },
+          "can_update": {
+            "type": "boolean"
           },
           "created_at": {
             "type": "string"
@@ -6543,6 +6717,9 @@
           "name": {
             "type": "string"
           },
+          "owner_id": {
+            "type": "string"
+          },
           "provider": {
             "type": "string"
           },
@@ -6563,6 +6740,10 @@
           }
         },
         "required": [
+          "can_update",
+          "can_delete",
+          "can_share",
+          "can_set_default",
           "id",
           "provider",
           "name",
@@ -6608,6 +6789,65 @@
         ],
         "type": "object"
       },
+      "authorizationSettingsPut": {
+        "properties": {
+          "expected_updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "overrides": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "overrides"
+        ],
+        "type": "object"
+      },
+      "authorizationSettingsView": {
+        "properties": {
+          "configurable": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "defaults": {
+            "items": {
+              "$ref": "#/components/schemas/AuthzPolicy"
+            },
+            "type": "array"
+          },
+          "effective": {
+            "items": {
+              "$ref": "#/components/schemas/AuthzPolicy"
+            },
+            "type": "array"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "stored": {
+            "$ref": "#/components/schemas/Settings"
+          }
+        },
+        "required": [
+          "effective",
+          "defaults",
+          "roles",
+          "configurable"
+        ],
+        "type": "object"
+      },
       "boardBindingReq": {
         "properties": {
           "connection_id": {
@@ -6636,6 +6876,70 @@
           "owner",
           "number",
           "connection_id"
+        ],
+        "type": "object"
+      },
+      "botAccessMember": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "botAccessRequest": {
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "access"
+        ],
+        "type": "object"
+      },
+      "botAccessResponse": {
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/AuthzPolicy"
+          },
+          "id": {
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/botAccessMember"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "access",
+          "defaults",
+          "members"
         ],
         "type": "object"
       },
@@ -6797,6 +7101,9 @@
       },
       "botSourceMetaView": {
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access"
+          },
           "bundle_version": {
             "type": "string"
           },
@@ -6850,6 +7157,7 @@
           "tenant_id",
           "slug",
           "files",
+          "access",
           "version",
           "created_at",
           "updated_at"
@@ -6887,6 +7195,9 @@
       },
       "botSourceView": {
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -6940,6 +7251,7 @@
           "tenant_id",
           "slug",
           "files",
+          "access",
           "version",
           "created_at",
           "updated_at"
@@ -9686,7 +9998,7 @@
             "type": "integer"
           },
           "record": {
-            "$ref": "#/components/schemas/Settings"
+            "$ref": "#/components/schemas/UsagecapSettings"
           },
           "source": {
             "type": "string"
@@ -11531,6 +11843,68 @@
           }
         },
         "summary": "GET /api/admin/runs",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/settings/authorization": {
+      "get": {
+        "operationId": "getAdminSettingsAuthorization",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/authorizationSettingsView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          }
+        },
+        "summary": "GET /api/admin/settings/authorization",
+        "tags": [
+          "admin"
+        ]
+      },
+      "put": {
+        "operationId": "putAdminSettingsAuthorization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/authorizationSettingsPut"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/authorizationSettingsView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "description": "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone."
+          },
+          "403": {
+            "description": "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route."
+          }
+        },
+        "summary": "PUT /api/admin/settings/authorization",
         "tags": [
           "admin"
         ]
@@ -17973,8 +18347,34 @@
       "get": {
         "operationId": "getTeamsByIdApiKeys",
         "responses": {
-          "default": {
-            "description": "Response"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "can_create": {
+                      "type": "boolean"
+                    },
+                    "can_set_default": {
+                      "type": "boolean"
+                    },
+                    "keys": {
+                      "items": {
+                        "$ref": "#/components/schemas/apiKeyView"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "keys",
+                    "can_create",
+                    "can_set_default"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
           }
         },
         "summary": "GET /api/teams/{id}/api-keys",
@@ -17994,9 +18394,26 @@
       ],
       "post": {
         "operationId": "postTeamsByIdApiKeys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/createApiKeyReq"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "default": {
-            "description": "Response"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiKeyView"
+                }
+              }
+            },
+            "description": "OK"
           }
         },
         "summary": "POST /api/teams/{id}/api-keys",
@@ -18038,12 +18455,97 @@
       ],
       "patch": {
         "operationId": "patchTeamsByIdApiKeysByKeyId",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/updateApiKeyReq"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "default": {
-            "description": "Response"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiKeyView"
+                }
+              }
+            },
+            "description": "OK"
           }
         },
         "summary": "PATCH /api/teams/{id}/api-keys/{key_id}",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
+    "/api/teams/{id}/api-keys/{key_id}/access": {
+      "get": {
+        "operationId": "getTeamsByIdApiKeysByKeyIdAccess",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiKeyAccessResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "GET /api/teams/{id}/api-keys/{key_id}/access",
+        "tags": [
+          "teams"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "key_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "putTeamsByIdApiKeysByKeyIdAccess",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/apiKeyAccessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiKeyAccessResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/api-keys/{key_id}/access",
         "tags": [
           "teams"
         ]
@@ -18252,6 +18754,74 @@
         ]
       }
     },
+    "/api/teams/{id}/bot-sources/{slug}/access": {
+      "get": {
+        "operationId": "getTeamsByIdBotSourcesBySlugAccess",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/botAccessResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "GET /api/teams/{id}/bot-sources/{slug}/access",
+        "tags": [
+          "teams"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "in": "path",
+          "name": "slug",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "putTeamsByIdBotSourcesBySlugAccess",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/botAccessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/botAccessResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "PUT /api/teams/{id}/bot-sources/{slug}/access",
+        "tags": [
+          "teams"
+        ]
+      }
+    },
     "/api/teams/{id}/bot-sources/{slug}/files/{path}": {
       "delete": {
         "operationId": "deleteTeamsByIdBotSourcesBySlugFilesByPath",
@@ -18417,7 +18987,7 @@
             "description": "both or neither of file and files, an invalid archive, an unsafe, repeated, too deep or too long path, a symlink, a non-UTF-8 file, a bundle over the store's limits, an invalid version, or a bot that does not compile"
           },
           "403": {
-            "description": "bot editor, team admin, or owner required"
+            "description": "bot.create or bot.update permission required"
           },
           "409": {
             "description": "the slug exists and replace is not \"true\", the stored row is not the version and id the caller read, or a concurrent write"

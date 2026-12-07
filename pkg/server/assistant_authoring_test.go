@@ -96,7 +96,10 @@ authoring:
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{botSources: botStore}
+	s := newOrgTestServer(t)
+	s.botSources = botStore
+	seedTeam(t, s, teamID, "authoring")
+	seedTeamGrant(t, s, "user-1", teamID, identity.RoleConfigEditor)
 	ctx := auth.WithIdentity(t.Context(), auth.Identity{UserID: "user-1", TeamID: teamID, Role: identity.RoleConfigEditor})
 	call := func(endpoint string, payload any) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(payload)
@@ -157,7 +160,10 @@ func TestAuthoringCloudBotWithoutDeclaredFilesExposesOnlyActiveFile(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{botSources: botStore}
+	s := newOrgTestServer(t)
+	s.botSources = botStore
+	seedTeam(t, s, teamID, "authoring")
+	seedTeamGrant(t, s, "user-1", teamID, identity.RoleConfigEditor)
 	editorPath := "botsource://team-1/active-only/main.bot"
 
 	request := func(ctx context.Context) *httptest.ResponseRecorder {

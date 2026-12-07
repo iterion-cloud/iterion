@@ -40,7 +40,10 @@ authoring:
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{botSources: botStore}
+	s := newOrgTestServer(t)
+	s.botSources = botStore
+	seedTeam(t, s, teamID, "authoring")
+	seedTeamGrant(t, s, "u", teamID, identity.RoleConfigEditor)
 	ctx := auth.WithIdentity(t.Context(), auth.Identity{UserID: "u", TeamID: teamID, Role: identity.RoleConfigEditor})
 	call := func(endpoint string, payload any) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(payload)

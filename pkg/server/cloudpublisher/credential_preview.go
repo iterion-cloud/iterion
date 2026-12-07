@@ -85,6 +85,13 @@ func (v previewVerdict) err() error {
 }
 
 func (p *Publisher) previewCredentials(ctx context.Context, spec runview.CredentialPreviewSpec, wf *ir.Workflow, prog previewProgram) (runview.CredentialPreview, previewVerdict, error) {
+	ctx = withCredentialUser(ctx, spec.Launch.CredentialUserID)
+	authorized, authErr := p.withKeyAuthorization(ctx, spec.Context.TeamID, spec.OwnerID)
+	if authErr != nil {
+		return runview.CredentialPreview{}, previewVerdict{}, authErr
+	}
+	ctx = authorized
+
 	if p.runSecrets == nil || p.sealer == nil || spec.Context.TeamID == "" {
 		return runview.CredentialPreview{}, previewVerdict{}, runview.ErrCredentialPreviewUnavailable
 	}
@@ -907,7 +914,7 @@ func (x *credentialPreview) apiStage(tier, tenant, owner, meter, botID string, p
 		return nil
 	}
 	ctx := store.WithTenant(x.ctx, tenant)
-	visible, err := x.p.apiKeys.ListByTeam(ctx, tenant, owner)
+	visible, err := x.p.apiKeyStore(ctx).ListByTeam(ctx, tenant, owner)
 	if err != nil {
 		return err
 	}

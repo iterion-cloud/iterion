@@ -86,6 +86,10 @@ func (s *Server) registerAdminSettingsFamilyRoutes() {
 		s.mux.Handle("GET /api/admin/settings/maintenance", s.requireSuperAdmin(http.HandlerFunc(s.handleGetMaintenance)))
 		s.mux.Handle("PUT /api/admin/settings/maintenance", s.requireSuperAdmin(http.HandlerFunc(s.handlePutMaintenance)))
 	}
+	if s.cfg.AuthorizationSettings != nil {
+		s.mux.Handle("GET /api/admin/settings/authorization", s.requireSuperAdmin(http.HandlerFunc(s.handleAuthorizationSettings)))
+		s.mux.Handle("PUT /api/admin/settings/authorization", s.requireSuperAdmin(http.HandlerFunc(s.handleAuthorizationSettings)))
+	}
 	if s.botRolesStore != nil {
 		s.mux.Handle("GET /api/admin/settings/bot-roles", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminGetBotRoles)))
 		s.mux.Handle("PUT /api/admin/settings/bot-roles", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminPutBotRoles)))

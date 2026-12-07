@@ -21,6 +21,7 @@ vi.mock("@/views/admin/PlatformForgeAppsPage", () => ({
 vi.mock("@/views/admin/settings/UsageCapsPage", () => ({
   default: () => <div>page:/settings/usage-caps</div>,
 }));
+vi.mock("@/views/admin/settings/AuthorizationPage", () => ({default: () => <div>page:/settings/authorization</div>}));
 vi.mock("@/views/admin/settings/BotRolesPage", () => ({
   default: () => <div>page:/settings/bot-roles</div>,
 }));

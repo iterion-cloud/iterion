@@ -249,7 +249,7 @@ describe("a bot's page in cloud, for a caller who may not read its program", () 
     const loc = mount(cloudInfo, storedBot);
     // Held where a keyboard reaches the reason: focusable, not disabled.
     expect(launch().disabled).toBe(false);
-    expect(heldReason(launch())).toMatch(/a team's own bot is readable by a bot editor, a team admin or an owner/);
+    expect(heldReason(launch())).toMatch(/permission to read this bot's program/);
     expect(heldReason(launch())).toContain("`iterion remote runs launch --bot nestor`");
     fireEvent.click(launch());
     expect(loc.history).toEqual(["/bots/nestor"]);
@@ -310,7 +310,7 @@ describe("a bot's page in cloud, for a caller who may not read its program", () 
     session.activeRole = "member";
     session.orgUnavailable = true;
     mount(cloudInfo, storedBot);
-    expect(heldReason(launch())).toMatch(/a team's own bot is readable by a bot editor/);
+    expect(heldReason(launch())).toMatch(/permission to read this bot's program/);
   });
 
   it("offers Launch on a platform override to a member, as on a baked bot", () => {

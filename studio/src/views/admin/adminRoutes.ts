@@ -42,6 +42,7 @@ export const ADMIN_SECTIONS = [
       { path: "/forge-apps", label: "Forge OAuth apps" },
       { path: "/settings/usage-caps", label: "Usage caps" },
       { path: "/settings/bot-roles", label: "Bot roles" },
+{ path: "/settings/authorization", label: "Droits par défaut" },
       { path: "/settings/sandbox", label: "Sandbox" },
       { path: "/settings/run-policy", label: "Run policy" },
       { path: "/settings/bot-vars", label: "Bot vars" },

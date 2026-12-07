@@ -132,7 +132,7 @@ func (p *Publisher) gatewayPinFault(ctx context.Context, tenantID, ownerID, audi
 	if p.apiKeys == nil {
 		return GatewayPinUnread, "no API key store is wired to read it"
 	}
-	k, err := p.apiKeys.Get(store.WithTenant(ctx, tenantID), keyID)
+	k, err := p.apiKeyStore(ctx).Get(store.WithTenant(ctx, tenantID), keyID)
 	switch {
 	case errors.Is(err, secrets.ErrApiKeyNotFound):
 		return GatewayPinMissing, "the team holds no key with that id — it was deleted since the pin was written"

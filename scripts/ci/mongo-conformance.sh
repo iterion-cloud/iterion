@@ -310,6 +310,14 @@ i=0
 : > "$EVIDENCE/mongo-conformance.matrix"
 for inv in "${INVOCATIONS[@]}"; do
 	i=$((i + 1))
+	# Share the Go tasks' explicit budget override; absent/empty keeps CI's
+	# own per-invocation defaults. The last Go timeout flag wins, including
+	# after packages and -run. Quote the whole argument before eval: an
+	# invalid duration must reach Go as data, never become shell syntax.
+	if [ -n "${ITERION_TEST_TIMEOUT:-}" ]; then
+		printf -v timeout_arg '%q' "-timeout=$ITERION_TEST_TIMEOUT"
+		inv+=" $timeout_arg"
+	fi
 	log="$EVIDENCE/mongo-conformance.$i.log"
 	say "mongo-conformance: [$i/${#INVOCATIONS[@]}] $inv"
 	# Redirected to a FILE and the code read on the very next line. Never a

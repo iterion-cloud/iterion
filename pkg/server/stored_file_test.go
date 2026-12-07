@@ -422,26 +422,42 @@ func TestACloudWriteLandsOnlyOnTheVersionItChecked(t *testing.T) {
 	}
 }
 
-// A creation is decided on the bot's absence: another writer creating the
-// same slug between the route's read and its write makes it a conflict,
-// never an update over the bundle that writer stored.
-func TestACloudCreationRacingAnotherIsAConflict(t *testing.T) {
-	s, editor, _ := newBotSourceTestServer(t)
-	ctx := auth.WithIdentity(context.Background(), editor)
-	theirs := testBotMain + "\nprompt theirs:\n  written by the other writer\n"
-	inner := s.botSources
-	s.botSources = &racingBotSources{Store: inner, race: func() {
-		if _, err := inner.Create(store.WithTenant(context.Background(), "t1"), botsource.BotSource{TenantID: "t1", Slug: "fresh", Files: map[string]string{botsource.MainBotFile: theirs}}); err != nil {
-			t.Error(err)
-		}
-	}}
-	w := putBundle(s, ctx, "fresh", map[string]string{botsource.MainBotFile: testBotMain}, 0)
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "created since this write was decided on its absence") {
-		t.Errorf("a creation racing another = %d %s, want 409 naming the race", w.Code, w.Body.String())
-	}
-	s.botSources = inner
-	if got := storedMain(t, s, "fresh"); got != theirs {
-		t.Fatalf("LOST: the other writer's creation was written over: %q", got)
+// A creation raced during authorization is refused before compilation. Once
+// admitted, a creation is decided on the bot's absence: another writer creating
+// that slug before the write makes it a conflict. Neither path overwrites it.
+func TestACloudCreationRacingAnotherCannotOverwrite(t *testing.T) {
+	for _, phase := range []string{"during admission", "after admission"} {
+		t.Run(phase, func(t *testing.T) {
+			s, editor, _ := newBotSourceTestServer(t)
+			ctx := auth.WithIdentity(context.Background(), editor)
+			theirs := testBotMain + "\nprompt theirs:\n  written by the other writer\n"
+			inner := s.botSources
+			s.botSources = &racingBotSources{Store: inner, race: func() {
+				if _, err := inner.Create(store.WithTenant(context.Background(), "t1"), botsource.BotSource{TenantID: "t1", Slug: "fresh", Files: map[string]string{botsource.MainBotFile: theirs}}); err != nil {
+					t.Error(err)
+				}
+			}}
+			var w *httptest.ResponseRecorder
+			if phase == "during admission" {
+				w = putBundle(s, ctx, "fresh", map[string]string{botsource.MainBotFile: testBotMain}, 0)
+				if w.Code != http.StatusForbidden {
+					t.Errorf("creation raced during admission = %d %s, want 403", w.Code, w.Body.String())
+				}
+			} else {
+				// Enter the bundle writer after route admission, so the first
+				// read here is the absence on which the write is decided.
+				r := httptest.NewRequest(http.MethodPut, "/api/teams/t1/bot-sources/fresh", nil).WithContext(ctx)
+				w = httptest.NewRecorder()
+				s.putBotSourceBundle(w, r, "t1", editor.UserID, "fresh", botSourcePutReq{Files: map[string]string{botsource.MainBotFile: testBotMain}})
+				if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "created since this write was decided on its absence") {
+					t.Errorf("creation raced after admission = %d %s, want 409 naming the race", w.Code, w.Body.String())
+				}
+			}
+			s.botSources = inner
+			if got := storedMain(t, s, "fresh"); got != theirs {
+				t.Fatalf("LOST: the other writer's creation was written over: %q", got)
+			}
+		})
 	}
 }
 

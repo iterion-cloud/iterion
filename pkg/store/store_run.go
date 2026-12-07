@@ -168,6 +168,9 @@ func (s *FilesystemRunStore) SaveRun(ctx context.Context, r *Run) error {
 		// must not clear it. No first-write window, unlike the contract
 		// above: a marker that can be cleared is one an attacker only has to
 		// race.
+		if persisted.CredentialUserID != "" {
+			rr.CredentialUserID = persisted.CredentialUserID
+		}
 		if persisted.Trust != "" {
 			rr.Trust = persisted.Trust
 		}

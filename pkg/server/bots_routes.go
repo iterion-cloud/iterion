@@ -171,7 +171,8 @@ func (s *Server) handleBotsGet(w http.ResponseWriter, r *http.Request) {
 	// as the list + launch paths). Return it marked editable.
 	for _, e := range s.tenantBotEntries(r.Context()) {
 		if e.Name == name {
-			s.writeJSONFor(w, r, botEntryView{EntryWithSchema: e, Editable: true, Origin: "tenant"})
+			editable, readable := s.botSourcePermissions(r.Context(), requestTeam(r), e.Name)
+			s.writeJSONFor(w, r, botEntryView{EntryWithSchema: e, Editable: editable, SourceReadable: readable, Origin: "tenant"})
 			return
 		}
 	}
@@ -456,7 +457,8 @@ func (s *Server) refuseStoredBotEdit(w http.ResponseWriter, r *http.Request, nam
 func (s *Server) respondBot(w http.ResponseWriter, r *http.Request, name, catalogError string) {
 	for _, e := range s.tenantBotEntries(r.Context()) {
 		if e.Name == name {
-			s.writeJSONFor(w, r, botEntryView{EntryWithSchema: e, Editable: true, Origin: "tenant", CatalogError: catalogError})
+			editable, readable := s.botSourcePermissions(r.Context(), requestTeam(r), e.Name)
+			s.writeJSONFor(w, r, botEntryView{EntryWithSchema: e, Editable: editable, SourceReadable: readable, Origin: "tenant", CatalogError: catalogError})
 			return
 		}
 	}
@@ -616,3 +618,5 @@ func (s *Server) handleBotUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.writeJSONFor(w, r, res)
 }
+
+func requestTeam(r *http.Request) string { id, _ := auth.FromContext(r.Context()); return id.TeamID }

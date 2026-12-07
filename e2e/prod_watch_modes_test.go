@@ -176,41 +176,21 @@ func pwEmptyState(gen int) map[string]any {
 		"incidents": map[string]any{}, "health": map[string]any{}}
 }
 
-// pwSessionConfig declares one window of the given days around now (two
-// hours each side, clipped to the day) and one heartbeat metric.
-func pwSessionConfig(t *testing.T, h *pwHarness, days []string, probes []map[string]any) {
+// pwSessionConfig declares a session window with room for the test's ticks.
+func pwSessionConfig(t *testing.T, h *pwHarness, mode pwSessionWindowMode, probes []map[string]any) {
 	t.Helper()
-	pwSessionWindowConfig(t, h, days, probes, -120, 120)
+	pwSessionWindowConfig(t, h, mode, probes, -120, 120)
 }
 
-// pwSessionWindowConfig declares one window of the given days from now+fromMin
-// to now+toMin (clipped to the day) and one heartbeat metric.
-func pwSessionWindowConfig(t *testing.T, h *pwHarness, days []string, probes []map[string]any, fromMin, toMin int) {
+func pwSessionWindowConfig(t *testing.T, h *pwHarness, mode pwSessionWindowMode, probes []map[string]any, fromMin, toMin int) {
 	t.Helper()
-	now := time.Now().UTC()
-	nowMin := now.Hour()*60 + now.Minute()
-	from, to := nowMin+fromMin, nowMin+toMin
-	if from < 0 {
-		from = 0
-	}
-	toText := "24:00"
-	if to < 1440 {
-		toText = fmt.Sprintf("%02d:%02d", to/60, to%60)
-	}
+	session := pwSessionSettings(time.Now(), mode, fromMin, toMin)
 	h.writeConfig(t, func(cfg map[string]any) {
 		cfg["prometheus"] = map[string]any{"probes": probes}
-		cfg["session"] = map[string]any{
-			"active_windows": []map[string]any{{"days": days, "from": fmt.Sprintf("%02d:%02d", from/60, from%60), "to": toText, "tz": "UTC"}},
-			"heartbeat":      map[string]any{"metrics": []map[string]any{{"id": "rps", "title": "requests/s", "query": "rps-q", "unit": "req/s"}}},
+		if session != nil {
+			cfg["session"] = session
 		}
 	})
-}
-
-func pwToday() string { return strings.ToLower(time.Now().UTC().Weekday().String()[:3]) }
-
-// pwNotToday is a day that is never today: two days ahead.
-func pwNotToday() string {
-	return strings.ToLower(time.Now().UTC().Add(48 * time.Hour).Weekday().String()[:3])
 }
 
 var pwRestartsProbe = []map[string]any{{"id": "restarts", "title": "restarts", "query": "restarts-q", "op": ">", "threshold": 0, "severity": "high"}}
@@ -381,7 +361,7 @@ func TestProdWatch_ASessionSaysStartEscalationHeartbeatSummaryOnce(t *testing.T)
 	// The watch state the session forks from: one quiet watch tick, before
 	// the window is declared (inside a declared window the watch steps back).
 	h.tick(t, wf, false)
-	pwSessionConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwActiveSession, pwRestartsProbe)
 	seed, err := os.ReadFile(filepath.Join(h.ws, ".prod-watch", "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -399,7 +379,7 @@ func TestProdWatch_ASessionSaysStartEscalationHeartbeatSummaryOnce(t *testing.T)
 		env["last_heartbeat_at"] = time.Now().UTC().Add(-31 * time.Minute).Format(time.RFC3339)
 	})
 	h.modeTick(t, wf, "session", nil)
-	pwSessionConfig(t, h, []string{pwNotToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwInactiveSession, pwRestartsProbe)
 	outs = h.modeTick(t, wf, "session", nil)
 	if sess, _ := outs["plan"]["session"].(map[string]any); sess["closing"] != true {
 		t.Fatalf("a session tick outside the window must close the open session: %v", outs["plan"]["summary"])
@@ -455,7 +435,7 @@ func TestProdWatch_AWatchTickStepsBackWhileASessionIsOpen(t *testing.T) {
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
 	h.tick(t, wf, false)
-	pwSessionConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwActiveSession, pwRestartsProbe)
 	h.prom.Store(map[string]pwProm{"restarts-q": {Value: "3"}})
 	h.modeTick(t, wf, "session", nil)
 	if got := pwCount(h.bodies(), "metric threshold breached"); got != 1 {
@@ -477,7 +457,7 @@ func TestProdWatch_AWatchTickStepsBackWhileASessionIsOpen(t *testing.T) {
 	h.editSession(t, func(env map[string]any) {
 		env["ends_at"] = time.Now().UTC().Add(-11 * time.Minute).Format(time.RFC3339)
 	})
-	pwSessionConfig(t, h, []string{pwNotToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwInactiveSession, pwRestartsProbe)
 	if outs = h.tick(t, wf, false); outs["plan"]["step_back"] != true {
 		t.Fatalf("the watch must wait out the closing tick's budget while the envelope is open: %v", outs["plan"]["summary"])
 	}
@@ -508,7 +488,7 @@ func TestProdWatch_TheSessionCapHoldsTheRest(t *testing.T) {
 		{"id": "oom", "title": "oom", "query": "oom-q", "op": ">", "threshold": 0, "severity": "high"},
 	}
 	h.tick(t, wf, false)
-	pwSessionConfig(t, h, []string{pwToday()}, probes)
+	pwSessionConfig(t, h, pwActiveSession, probes)
 	// The per-run cap at one: a signal past the session cap is HELD, never
 	// deferred to re-fire as overflow (the session cap runs before the cut).
 	h.alertCap.Store(1)
@@ -534,7 +514,7 @@ func TestProdWatch_TheSessionCapHoldsTheRest(t *testing.T) {
 	if h.sinkHits.Load() != hits {
 		t.Fatalf("a held signal posted on a later tick")
 	}
-	pwSessionConfig(t, h, []string{pwNotToday()}, probes)
+	pwSessionConfig(t, h, pwInactiveSession, probes)
 	h.modeTick(t, wf, "session", capped)
 	summary := h.bodies()[len(h.bodies())-1]
 	if !strings.Contains(summary, "SESSION SUMMARY") || !strings.Contains(summary, "`1` held by the analysis cap (`1`)") {
@@ -603,10 +583,10 @@ func TestProdWatch_EverySessionForksTheWatchState(t *testing.T) {
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
 	h.tick(t, wf, false)
-	pwSessionConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwActiveSession, pwRestartsProbe)
 	h.modeTick(t, wf, "session", nil)
 	h.modeTick(t, wf, "session", nil)
-	pwSessionConfig(t, h, []string{pwNotToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwInactiveSession, pwRestartsProbe)
 	outs := h.modeTick(t, wf, "session", nil)
 	if sess, _ := outs["plan"]["session"].(map[string]any); sess["closing"] != true {
 		t.Fatalf("the tick after the window must close the first session: %v", outs["plan"]["summary"])
@@ -631,7 +611,7 @@ func TestProdWatch_EverySessionForksTheWatchState(t *testing.T) {
 	}
 	// A second window of the day (another id): its first tick forks the
 	// watch state the breach is already in.
-	pwSessionWindowConfig(t, h, []string{pwToday()}, pwRestartsProbe, -60, 120)
+	pwSessionWindowConfig(t, h, pwActiveSession, pwRestartsProbe, -60, 120)
 	outs = h.modeTick(t, wf, "session", nil)
 	sess, _ := outs["plan"]["session"].(map[string]any)
 	if sess["new"] != true || sess["closing"] == true || outs["plan"]["state_seed_file"] == "" {
@@ -648,7 +628,7 @@ func TestProdWatch_EverySessionForksTheWatchState(t *testing.T) {
 	if sess, _ := outs["plan"]["session"].(map[string]any); sess["new"] == true || outs["plan"]["step_back"] == true {
 		t.Fatalf("the second tick of the new window must continue the session: %v", outs["plan"]["summary"])
 	}
-	pwSessionConfig(t, h, []string{pwNotToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwInactiveSession, pwRestartsProbe)
 	h.modeTick(t, wf, "session", nil)
 	summary := h.bodies()[len(h.bodies())-1]
 	for _, want := range []string{"SESSION SUMMARY", "`3` tick(s)", "`0` escalation(s)"} {
@@ -665,7 +645,7 @@ func TestProdWatch_AWatchTickStepsBackInsideADeclaredWindow(t *testing.T) {
 	t.Parallel()
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
-	pwSessionConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwActiveSession, pwRestartsProbe)
 	h.prom.Store(map[string]pwProm{"restarts-q": {Value: "3"}})
 	outs := h.tick(t, wf, false)
 	if outs["plan"]["step_back"] != true || !strings.Contains(fmt.Sprint(outs["plan"]["summary"]), "session window") {
@@ -898,7 +878,7 @@ func TestProdWatch_SessionRefusalsAndEdges(t *testing.T) {
 	if _, stderr, err := runPyWhole(t, h.ws, pwSub(t, pwTool(t, wf, "plan").Script, nil, over, secrets)); err == nil || !strings.Contains(stderr, "at most 16383") {
 		t.Fatalf("a budget over the webhook's limit must be refused at the entry, before any poll: %v %s", err, stderr)
 	}
-	pwSessionConfig(t, h, []string{pwNotToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwInactiveSession, pwRestartsProbe)
 	if err := os.MkdirAll(filepath.Join(h.ws, ".prod-watch", "session", "state.json"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -930,14 +910,14 @@ func TestProdWatch_ASecondHalfContinuesTheFirstsFork(t *testing.T) {
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
 	h.tick(t, wf, false)
-	pwSessionWindowConfig(t, h, []string{pwToday()}, pwRestartsProbe, -120, 60)
+	pwSessionWindowConfig(t, h, pwActiveSession, pwRestartsProbe, -120, 60)
 	h.prom.Store(map[string]pwProm{"restarts-q": {Value: "3"}})
 	h.modeTick(t, wf, "session", nil)
 	if got := pwCount(h.bodies(), "metric threshold breached"); got != 1 {
 		t.Fatalf("the first half must escalate the breach once, got %d", got)
 	}
 	before := len(h.bodies())
-	pwSessionWindowConfig(t, h, []string{pwToday()}, pwRestartsProbe, -60, 120)
+	pwSessionWindowConfig(t, h, pwActiveSession, pwRestartsProbe, -60, 120)
 	outs := h.modeTick(t, wf, "session", nil)
 	sess, _ := outs["plan"]["session"].(map[string]any)
 	if sess["new"] != true || sess["closing"] != true || outs["plan"]["state_seed_file"] != "" {
@@ -1021,12 +1001,12 @@ func TestProdWatch_TheWatchHearsTheSessionsPolls(t *testing.T) {
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
 	h.tick(t, wf, false)
-	pwSessionConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwActiveSession, pwRestartsProbe)
 	h.modeTick(t, wf, "session", nil)
 	// The window is over and closed; the watch's own health is eight hours
 	// old (it stepped back that long) and its Loki poll fails now.
 	h.editSession(t, func(env map[string]any) { env["closed"] = true })
-	pwSessionConfig(t, h, []string{pwNotToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwInactiveSession, pwRestartsProbe)
 	st := h.state(t)
 	old := time.Now().UTC().Add(-8 * time.Hour).Format(time.RFC3339)
 	for _, hrec := range st["health"].(map[string]any) {
@@ -1056,7 +1036,7 @@ func TestProdWatch_AForkReplacesAnyCopy(t *testing.T) {
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
 	h.tick(t, wf, false)
-	pwSessionConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwActiveSession, pwRestartsProbe)
 	dir := filepath.Join(h.ws, ".prod-watch", "session")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -1075,9 +1055,9 @@ func TestProdWatch_AForkReplacesAnyCopy(t *testing.T) {
 		if got := pwCount(h.bodies()[before:], "SESSION START"); got != 1 {
 			t.Fatalf("copy %d (%q): START said %d time(s), want once:\n%s", i, copy, got, strings.Join(h.bodies()[before:], "\n---\n"))
 		}
-		pwSessionConfig(t, h, []string{pwNotToday()}, pwRestartsProbe)
+		pwSessionConfig(t, h, pwInactiveSession, pwRestartsProbe)
 		h.modeTick(t, wf, "session", nil)
-		pwSessionConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+		pwSessionConfig(t, h, pwActiveSession, pwRestartsProbe)
 	}
 }
 
@@ -1116,7 +1096,7 @@ func TestProdWatch_ARewrittenWatchFileKeepsTheFork(t *testing.T) {
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
 	h.tick(t, wf, false)
-	pwSessionWindowConfig(t, h, []string{pwToday()}, pwRestartsProbe, -120, 60)
+	pwSessionWindowConfig(t, h, pwActiveSession, pwRestartsProbe, -120, 60)
 	h.prom.Store(map[string]pwProm{"restarts-q": {Value: "3"}})
 	h.modeTick(t, wf, "session", nil)
 	// The operator's round trip: the same state, spelled otherwise, a halt
@@ -1131,7 +1111,7 @@ func TestProdWatch_ARewrittenWatchFileKeepsTheFork(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(h.bodies())
-	pwSessionWindowConfig(t, h, []string{pwToday()}, pwRestartsProbe, -60, 120)
+	pwSessionWindowConfig(t, h, pwActiveSession, pwRestartsProbe, -60, 120)
 	outs := h.modeTick(t, wf, "session", nil)
 	if outs["plan"]["state_seed_file"] != "" || pwCount(h.bodies()[before:], "metric threshold breached") != 0 {
 		t.Fatalf("a rewritten watch file with the same content must not re-fork: seed=%q\n%s", outs["plan"]["state_seed_file"], strings.Join(h.bodies()[before:], "\n---\n"))
@@ -1178,7 +1158,7 @@ func TestProdWatch_TheWatchWaitsTheSessionTicksBudget(t *testing.T) {
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
 	h.tick(t, wf, false)
-	pwSessionConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwActiveSession, pwRestartsProbe)
 	outs := h.modeTick(t, wf, "session", nil)
 	if sess, _ := outs["plan"]["session"].(map[string]any); sess["tick_secs"] != float64(720) {
 		t.Fatalf("the session plan must carry the tick's budget (720 by default): %v", sess["tick_secs"])
@@ -1186,7 +1166,7 @@ func TestProdWatch_TheWatchWaitsTheSessionTicksBudget(t *testing.T) {
 	if h.sessionFile(t)["tick_secs"] != float64(720) {
 		t.Fatalf("the envelope must record the tick's budget: %v", h.sessionFile(t))
 	}
-	pwSessionConfig(t, h, []string{pwNotToday()}, pwRestartsProbe)
+	pwSessionConfig(t, h, pwInactiveSession, pwRestartsProbe)
 	for _, c := range []struct {
 		secs   float64
 		resume bool

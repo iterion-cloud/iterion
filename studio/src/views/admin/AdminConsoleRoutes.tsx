@@ -17,6 +17,7 @@ const PlatformForgeAppsPage = lazy(() => import("@/views/admin/PlatformForgeApps
 const PlatformBotsPage = lazy(() => import("@/views/admin/PlatformBotsPage"));
 const UsageCapsPage = lazy(() => import("@/views/admin/settings/UsageCapsPage"));
 const CredentialSpendPage = lazy(() => import("@/views/admin/spend/CredentialSpendPage"));
+const AuthorizationPage = lazy(() => import("@/views/admin/settings/AuthorizationPage"));
 const BotRolesPage = lazy(() => import("@/views/admin/settings/BotRolesPage"));
 const SandboxPage = lazy(() => import("@/views/admin/settings/SandboxPage"));
 const RunPolicyPage = lazy(() => import("@/views/admin/settings/RunPolicyPage"));
@@ -36,6 +37,7 @@ const PAGES = {
   "/forge-apps": PlatformForgeAppsPage,
   "/settings/usage-caps": UsageCapsPage,
   "/settings/bot-roles": BotRolesPage,
+"/settings/authorization": AuthorizationPage,
   "/settings/sandbox": SandboxPage,
   "/settings/run-policy": RunPolicyPage,
   "/settings/bot-vars": BotVarsPage,

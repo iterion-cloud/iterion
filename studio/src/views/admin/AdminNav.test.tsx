@@ -52,6 +52,7 @@ const HREFS: Record<string, string> = {
   "Forge OAuth apps": "/studio/admin/forge-apps",
   "Usage caps": "/studio/admin/settings/usage-caps",
   "Bot roles": "/studio/admin/settings/bot-roles",
+"Droits par défaut": "/studio/admin/settings/authorization",
   Sandbox: "/studio/admin/settings/sandbox",
   "Run policy": "/studio/admin/settings/run-policy",
   "Bot vars": "/studio/admin/settings/bot-vars",

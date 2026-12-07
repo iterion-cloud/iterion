@@ -13,6 +13,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/auth/oidc"
 	"github.com/SocialGouv/iterion/pkg/auth/orgsso"
 	"github.com/SocialGouv/iterion/pkg/auth/wsticket"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/backend/mcp"
 	"github.com/SocialGouv/iterion/pkg/botsource"
 	"github.com/SocialGouv/iterion/pkg/budgetfloor"
@@ -344,7 +345,8 @@ type Config struct {
 	// family stores (pkg/platformcfg): role→bot-id overrides for the
 	// webhook lanes, and the runtime-mutable sandbox default image. Nil
 	// keeps the hardcoded/env defaults (local mode).
-	BotRolesSettings platformcfg.Store[platformcfg.BotRoles]
+	AuthorizationSettings platformcfg.Store[authz.Settings]
+	BotRolesSettings      platformcfg.Store[platformcfg.BotRoles]
 	// PriceFeedConfigs / PriceFeedStates are the gateway price feed's
 	// stores (ADR-163): one feed-list document per scope (the platform,
 	// each org, each team), one state document per (scope, feed). Nil

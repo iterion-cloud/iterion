@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/backend/delegate"
 	"github.com/SocialGouv/iterion/pkg/botregistry"
 	"github.com/SocialGouv/iterion/pkg/secrets"
@@ -21,6 +22,8 @@ import (
 func (s *Server) registerBYOKRoutes() {
 	s.mux.Handle("GET /api/teams/{id}/api-keys", s.requireAuth(http.HandlerFunc(s.handleListTeamApiKeys)))
 	s.mux.Handle("POST /api/teams/{id}/api-keys", s.requireAuth(http.HandlerFunc(s.handleCreateTeamApiKey)))
+	s.mux.Handle("GET /api/teams/{id}/api-keys/{key_id}/access", s.requireAuth(http.HandlerFunc(s.handleApiKeyAccess)))
+	s.mux.Handle("PUT /api/teams/{id}/api-keys/{key_id}/access", s.requireAuth(http.HandlerFunc(s.handleApiKeyAccess)))
 	s.mux.Handle("PATCH /api/teams/{id}/api-keys/{key_id}", s.requireAuth(http.HandlerFunc(s.handleUpdateApiKey)))
 	s.mux.Handle("DELETE /api/teams/{id}/api-keys/{key_id}", s.requireAuth(http.HandlerFunc(s.handleDeleteApiKey)))
 
@@ -31,15 +34,21 @@ func (s *Server) registerBYOKRoutes() {
 }
 
 type apiKeyView struct {
-	ID          string  `json:"id"`
-	Provider    string  `json:"provider"`
-	Name        string  `json:"name"`
-	Last4       string  `json:"last4,omitempty"`
-	Fingerprint string  `json:"fingerprint,omitempty"`
-	IsDefault   bool    `json:"is_default"`
-	ScopeUserID string  `json:"scope_user_id,omitempty"`
-	CreatedAt   string  `json:"created_at"`
-	LastUsedAt  *string `json:"last_used_at,omitempty"`
+	OwnerID       string  `json:"owner_id,omitempty"`
+	AccessVersion int     `json:"access_version,omitempty"`
+	CanUpdate     bool    `json:"can_update"`
+	CanDelete     bool    `json:"can_delete"`
+	CanShare      bool    `json:"can_share"`
+	CanSetDefault bool    `json:"can_set_default"`
+	ID            string  `json:"id"`
+	Provider      string  `json:"provider"`
+	Name          string  `json:"name"`
+	Last4         string  `json:"last4,omitempty"`
+	Fingerprint   string  `json:"fingerprint,omitempty"`
+	IsDefault     bool    `json:"is_default"`
+	ScopeUserID   string  `json:"scope_user_id,omitempty"`
+	CreatedAt     string  `json:"created_at"`
+	LastUsedAt    *string `json:"last_used_at,omitempty"`
 	// 0 = uncapped; see secrets.ApiKey.MaxConcurrentRuns.
 	MaxConcurrentRuns int `json:"max_concurrent_runs,omitempty"`
 	// AliveRuns is how many runs currently count against this key's
@@ -126,6 +135,16 @@ func (s *Server) toApiKeyView(ctx context.Context, k secrets.ApiKey) apiKeyView 
 		Bots:              append([]string{}, k.Bots...),
 		Repos:             append([]string{}, k.Repos...),
 		BaseURL:           k.BaseURL,
+	}
+	id, _ := auth.FromContext(ctx)
+	v.CanUpdate = s.keyDecision(ctx, id, authz.KeyUpdate, k).Allowed
+	v.CanDelete = s.keyDecision(ctx, id, authz.KeyDelete, k).Allowed
+	v.CanSetDefault = v.CanUpdate
+	if isTeamApiKey(k) {
+		v.OwnerID = k.Access.OwnerID
+		v.AccessVersion = k.AccessVersion
+		v.CanShare = s.keyDecision(ctx, id, authz.KeyShare, k).Allowed
+		v.CanSetDefault = v.CanUpdate && s.keyPrincipal(ctx, id, k.ScopeTeamID).Administrator
 	}
 	if ref := s.refusalFor(ctx, k); ref.Refused() {
 		until := ref.Until.UTC().Format(time.RFC3339)
@@ -263,26 +282,49 @@ func (s *Server) auditApiKey(r *http.Request, teamID, suffix, keyID string, meta
 
 func (s *Server) handleListTeamApiKeys(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	teamID := r.PathValue("id")
-	if !s.canViewTeam(r.Context(), id, teamID) {
-		httpError(w, http.StatusForbidden, "not a member")
+	team := r.PathValue("id")
+	p := s.keyPrincipal(r.Context(), id, team)
+	if !p.Member && !p.Administrator {
+		httpError(w, 403, "not a current team member")
 		return
 	}
-	// The team page lists the team's own keys. A user-scoped row is a
-	// personal credential, managed at /api/me/api-keys; a machine lane
-	// cannot spend one anyway — validateKeyOverrides refuses that pin.
-	keys, err := s.apiKeys.ListByTeam(teamPathTenantCtx(r), teamID, "")
-	s.writeApiKeyList(w, r, keys, err)
+	policy, err := s.authorizationPolicy(r.Context(), authz.KeyPolicy())
+	if err != nil {
+		httpError(w, 503, "authorization policy unavailable")
+		return
+	}
+	keys, err := s.apiKeys.ListByTeam(teamPathTenantCtx(r), team, "")
+	if err != nil {
+		httpError(w, 503, "key inventory unavailable")
+		return
+	}
+	views := []apiKeyView{}
+	for _, key := range keys {
+		if !isTeamApiKey(key) || key.ScopeTeamID != team {
+			continue
+		}
+		if policy.Decide(p, authz.KeyRead, authz.Resource{ID: key.ID, TenantID: team, Access: key.Access}).Allowed {
+			views = append(views, s.toApiKeyView(r.Context(), key))
+		}
+	}
+	create := policy.Decide(p, authz.KeyCreate, authz.Resource{TenantID: team}).Allowed
+	writeJSON(w, struct {
+		Keys          []apiKeyView `json:"keys"`
+		CanCreate     bool         `json:"can_create"`
+		CanSetDefault bool         `json:"can_set_default"`
+	}{views, create, p.Administrator})
 }
 
 func (s *Server) handleCreateTeamApiKey(w http.ResponseWriter, r *http.Request) {
-	id, _ := auth.FromContext(r.Context())
-	teamID := r.PathValue("id")
-	if !s.canManageTeam(r.Context(), id, teamID) {
-		httpError(w, http.StatusForbidden, "admin or owner required")
+	team := r.PathValue("id")
+	if !ordinaryKeyTeam(team) {
+		httpError(w, 403, "team key scope required")
 		return
 	}
-	s.handleCreateApiKey(w, r, teamID, "")
+	if !s.requireKeyAction(w, r, authz.KeyCreate, secrets.ApiKey{ScopeTeamID: team}) {
+		return
+	}
+	s.handleCreateApiKey(w, r, team, "")
 }
 
 func (s *Server) handleListMyApiKeys(w http.ResponseWriter, r *http.Request) {
@@ -315,6 +357,10 @@ func (s *Server) handleCreateApiKey(w http.ResponseWriter, r *http.Request, team
 	// is a gateway key that will be sent nowhere.
 	if err := readJSONStrict(r, &req); err != nil {
 		httpError(w, http.StatusBadRequest, "invalid JSON body: %v", err)
+		return
+	}
+	if userID == "" && ordinaryKeyTeam(teamID) && req.IsDefault && !s.keyPrincipal(r.Context(), id, teamID).Administrator {
+		httpError(w, 403, "team administration required to select the team default key")
 		return
 	}
 	provider, err := secrets.ParseProvider(req.Provider)
@@ -371,6 +417,13 @@ func (s *Server) handleCreateApiKey(w http.ResponseWriter, r *http.Request, team
 		Bots:              bots,
 		Repos:             repos,
 		BaseURL:           baseURL,
+	}
+	if isTeamApiKey(key) {
+		if !s.requireKeyAction(w, r, authz.KeyCreate, key) {
+			return
+		}
+		key.Access = authz.Access{OwnerID: id.UserID}
+		key.AccessVersion = 1
 	}
 	sealed, err := secrets.SealAPIKeyFor(s.sealer, key, []byte(req.Secret))
 	if err != nil {
@@ -581,11 +634,9 @@ func (s *Server) handleUpdateApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	// AuthZ: team-wide keys → whoever may manage that team, which is the
-	// same right that created the key. User-scoped keys → only the owning
-	// user (or super-admin).
-	if !s.canMutateApiKey(r.Context(), id, key) {
-		httpError(w, http.StatusForbidden, "cannot mutate this key")
+	// Team keys require the current object update permission. Personal and
+	// reserved-tier keys retain their credential-scope authority.
+	if !s.requireKeyAction(w, r, authz.KeyUpdate, key) {
 		return
 	}
 	// A row whose provider this build does not know was written by a newer
@@ -610,7 +661,15 @@ func (s *Server) handleUpdateApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 	// above is already stale on everything else (a ClearDefault or a
 	// MarkUsed may have landed in between), and the row may carry columns
 	// this build does not know.
+	if isTeamApiKey(key) && req.IsDefault != nil && *req.IsDefault && !s.keyPrincipal(r.Context(), id, key.ScopeTeamID).Administrator {
+		httpError(w, 403, "team administration required to select the team default key")
+		return
+	}
 	patch := secrets.ApiKeyPatch{Name: req.Name, IsDefault: req.IsDefault}
+	if isTeamApiKey(key) {
+		version := key.AccessVersion
+		patch.ExpectAccessVersion = &version
+	}
 	rotated := req.Secret != nil && *req.Secret != ""
 	// The record the new blob is sealed FOR: the current row, repointed
 	// when the request moves base_url. A move is a ROTATION — the caller
@@ -700,6 +759,9 @@ func (s *Server) handleUpdateApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 		}
 		patch.Bots = &bots
 	}
+	if !s.requireKeyAction(w, r, authz.KeyUpdate, key) {
+		return
+	}
 	updated, err := s.apiKeys.Patch(ctx, key.ID, patch)
 	if err != nil {
 		if errors.Is(err, secrets.ErrApiKeyNotFound) {
@@ -707,7 +769,7 @@ func (s *Server) handleUpdateApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 			return
 		}
 		if errors.Is(err, secrets.ErrApiKeyChanged) {
-			httpError(w, http.StatusConflict, "key %s was rotated or moved by another writer while this update was prepared — read it again and retry", key.ID)
+			httpError(w, http.StatusConflict, "key %s or its access changed while this update was prepared — read it again and retry", key.ID)
 			return
 		}
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
@@ -738,7 +800,6 @@ func (s *Server) handleDeleteApiKey(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteApiKeyIn is the shared delete path; see handleUpdateApiKeyIn.
 func (s *Server) handleDeleteApiKeyIn(w http.ResponseWriter, r *http.Request, scopeOverride string) {
-	id, _ := auth.FromContext(r.Context())
 	keyID := r.PathValue("key_id")
 	ctx := apiKeyScopeCtx(r, scopeOverride)
 	key, err := s.apiKeys.Get(ctx, keyID)
@@ -770,11 +831,19 @@ func (s *Server) handleDeleteApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	if !s.canMutateApiKey(r.Context(), id, key) {
-		httpError(w, http.StatusForbidden, "cannot delete this key")
+	if !s.requireKeyAction(w, r, authz.KeyDelete, key) {
 		return
 	}
-	if err := s.apiKeys.Delete(ctx, key.ID); err != nil {
+	if isTeamApiKey(key) {
+		err = s.apiKeys.DeleteIfAccessVersion(ctx, key.ID, key.AccessVersion)
+	} else {
+		err = s.apiKeys.Delete(ctx, key.ID)
+	}
+	if errors.Is(err, secrets.ErrApiKeyChanged) {
+		httpError(w, 409, "key access changed; reload before deleting")
+		return
+	}
+	if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
@@ -798,8 +867,4 @@ func (s *Server) handleDeleteApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) canMutateApiKey(ctx context.Context, id auth.Identity, k secrets.ApiKey) bool {
-	return s.canMutateScopedRecord(ctx, id, k.ScopeUserID, k.ScopeTeamID)
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/audit"
 	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/auth/orgsso"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/botsource"
 	"github.com/SocialGouv/iterion/pkg/budgetfloor"
 	"github.com/SocialGouv/iterion/pkg/connection"
@@ -203,6 +204,7 @@ func specConfig(tmp string) (Config, error) {
 		UsageCapSettings:            usagecap.NewMemorySettingsStore(),
 		UsageCaps:                   usagecap.NewMemStore(),
 		BotSources:                  botsource.NewMemoryStore(),
+		AuthorizationSettings:       platformcfg.NewMemoryStore[authz.Settings](),
 		BotRolesSettings:            platformcfg.NewMemoryStore[platformcfg.BotRoles](),
 		RunnerPoolsSettings:         platformcfg.NewMemoryStore[platformcfg.RunnerPools](),
 		SandboxSettings:             platformcfg.NewMemoryStore[platformcfg.Sandbox](),

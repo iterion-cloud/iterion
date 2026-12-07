@@ -481,7 +481,8 @@ func TestAWholeBotDeletePinsTheBotItsReadAnswered(t *testing.T) {
 // asserted rather than assumed: the platform bots are the deployment-wide
 // code, where a delete nobody checked costs the most.
 func TestTheAdminWholeBotDeleteHonoursTheIfMatchVersion(t *testing.T) {
-	s, _, admin := newBotSourceTestServer(t)
+	s, _, _ := newBotSourceTestServer(t)
+	admin := auth.Identity{UserID: "platform-admin", IsSuperAdmin: true}
 	ctx := auth.WithIdentity(context.Background(), admin)
 	pctx := store.WithTenant(ctx, botsource.PlatformTenantID)
 	created, err := s.botSources.Create(pctx, botsource.BotSource{

@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
 )
@@ -91,12 +92,16 @@ type BotSource struct {
 	// Slug is the bot's technical name — its identity within the team and the
 	// directory it materializes into at launch. Unique per team.
 	Slug string `bson:"slug" json:"slug"`
+	// NameKey prevents two new objects from claiming the same launch alias.
+	NameKey string `bson:"name_key,omitempty" json:"-"`
 	// Files maps a bundle-relative path to its content. It always contains
 	// main.bot; it may also carry manifest.yaml, skills/*.md, prompts/, etc.
 	Files map[string]string `bson:"files" json:"files"`
 	// Origin records provenance: "tenant" for a from-scratch bot, or
 	// "forked:<catalog-id>" for a copy of a baked catalog bot.
 	Origin string `bson:"origin,omitempty" json:"origin,omitempty"`
+
+	Access authz.Access `bson:"access" json:"access"`
 
 	CreatedBy string `bson:"created_by,omitempty" json:"created_by,omitempty"`
 	UpdatedBy string `bson:"updated_by,omitempty" json:"updated_by,omitempty"`
@@ -149,6 +154,8 @@ type Store interface {
 	// gated, audit-trailed at the route. Returns the snapshots removed.
 	PurgeHistory(ctx context.Context, tenantID, id string) (int64, error)
 	Update(ctx context.Context, s BotSource) (BotSource, error)
+	// UpdateAccess changes live ownership/grants only, under a required version CAS.
+	UpdateAccess(ctx context.Context, id string, version int, access authz.Access, actor string) (BotSource, error)
 	// Delete removes one row under the SAME optimistic-concurrency guard
 	// Update takes: a non-zero version is an if-match token — the version
 	// the caller's read answered — and a row stored at another version is

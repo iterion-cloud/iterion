@@ -34,8 +34,12 @@ pnpm` works without enable).
 
 The Go test tasks default to a 20-minute **per-package** timeout. On a loaded
 machine, `ITERION_TEST_TIMEOUT=40m devbox run -- task ci:gate` extends the
-budget for `test`, `test:verbose`, `test:race` and `test:e2e` without skipping
-tests. The same override applies through `task check`.
+budget for `test`, `test:verbose`, `test:race`, `test:e2e` and every invocation
+of `ci:mongo-conformance` without skipping tests. Without an override, the
+Mongo member retains each invocation's timeout from the CI workflow. Its
+evidence matrix records the effective commands; per-invocation logs remain
+untouched for the exact lane's JSON reader. The same override applies through
+`task check`.
 
 ```bash
 task build             # build studio, sync embedded dispatcher bots, then ./iterion

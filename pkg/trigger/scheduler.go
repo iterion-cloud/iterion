@@ -374,15 +374,16 @@ func (s *Scheduler) fire(ctx context.Context, sub Subscription, intents ...*sche
 	}
 	bindingKind, bindingID := snapshotForgeBinding(sub.ForgeBinding)
 	plan := LaunchPlan{
-		BotID:           sub.BotID,
-		TenantID:        sub.TenantID,
-		Repo:            sub.Repo,
-		Mode:            bundle.ExecutionDirect,
-		Vars:            vars,
-		KeyOverrides:    sub.KeyOverrides,
-		SecretOverrides: sub.SecretOverrides,
-		Retry:           sub.RetryPolicy(),
-		Routing:         sub.RoutingPolicy(),
+		CredentialUserID: sub.CreatedBy,
+		BotID:            sub.BotID,
+		TenantID:         sub.TenantID,
+		Repo:             sub.Repo,
+		Mode:             bundle.ExecutionDirect,
+		Vars:             vars,
+		KeyOverrides:     sub.KeyOverrides,
+		SecretOverrides:  sub.SecretOverrides,
+		Retry:            sub.RetryPolicy(),
+		Routing:          sub.RoutingPolicy(),
 		Event: Event{
 			ID:         "schedule:" + sub.ID,
 			Source:     SourceSchedule,

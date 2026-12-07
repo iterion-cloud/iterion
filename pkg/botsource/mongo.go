@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/SocialGouv/iterion/pkg/authz"
+	"github.com/SocialGouv/iterion/pkg/botname"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +49,7 @@ func (s *MongoStore) EnsureSchema(ctx context.Context) error {
 		// the same slug would race for the same launch directory. Unique per
 		// TEAM, never globally — two teams may each author their own "reviewer".
 		{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "slug", Value: 1}}, Options: options.Index().SetUnique(true).SetName("tenant_slug_unique")},
+		{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "name_key", Value: 1}}, Options: options.Index().SetUnique(true).SetName("tenant_name_key_unique").SetPartialFilterExpression(bson.M{"name_key": bson.M{"$type": "string"}})},
 	})
 	if err != nil && !mongoutil.IsIndexConflict(err) {
 		return fmt.Errorf("botsource: ensure %s indexes: %w", CollectionName, err)
@@ -222,6 +225,8 @@ func (s *MongoStore) Create(ctx context.Context, bs BotSource) (BotSource, error
 	// the one shape a recreated slug must never produce. Update is the only
 	// write that names an existing row.
 	bs.ID = uuid.NewString()
+	bs.NameKey = botname.Normalize(bs.Slug)
+	bs.Access = authz.Access{OwnerID: bs.CreatedBy}
 	now := time.Now().UTC()
 	bs.CreatedAt, bs.UpdatedAt = now, now
 	bs.Version = 1
@@ -335,6 +340,7 @@ func (s *MongoStore) Update(ctx context.Context, bs BotSource) (BotSource, error
 	res, err := s.coll.UpdateOne(ctx, filter, bson.M{
 		"$set": bson.M{
 			"slug":       bs.Slug,
+			"name_key":   botname.Normalize(bs.Slug),
 			"files":      bs.Files,
 			"origin":     bs.Origin,
 			"updated_by": bs.UpdatedBy,
@@ -410,6 +416,36 @@ func (s *MongoStore) ListByTenant(ctx context.Context, tenantID string) ([]BotSo
 	var out []BotSource
 	if err := cur.All(ctx, &out); err != nil {
 		return nil, fmt.Errorf("botsource: decode list: %w", err)
+	}
+	return out, nil
+}
+
+// UpdateAccess changes only the live access fields. Content updates never write
+// these fields, including when their input came from a historical snapshot.
+func (s *MongoStore) UpdateAccess(ctx context.Context, id string, version int, access authz.Access, actor string) (BotSource, error) {
+	if version <= 0 {
+		return BotSource{}, ErrVersionConflict
+	}
+	if err := authz.BotPolicy().ValidateAccess(access); err != nil {
+		return BotSource{}, err
+	}
+	filter, err := withTenantFilter(ctx, bson.M{"_id": id, "version": version})
+	if err != nil {
+		return BotSource{}, err
+	}
+	var out BotSource
+	err = s.coll.FindOneAndUpdate(ctx, filter, bson.M{
+		"$set": bson.M{"access": access, "updated_by": actor, "updated_at": time.Now().UTC()},
+		"$inc": bson.M{"version": 1},
+	}, options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&out)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return BotSource{}, ErrVersionConflict
+	}
+	if err != nil {
+		return BotSource{}, fmt.Errorf("botsource: update access: %w", err)
+	}
+	if err := s.snapshotVersion(ctx, out); err != nil {
+		return BotSource{}, err
 	}
 	return out, nil
 }

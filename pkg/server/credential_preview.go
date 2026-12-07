@@ -183,6 +183,7 @@ func (s *Server) previewCredentialsWithObservation(ctx context.Context, id auth.
 			return runview.CredentialPreview{}, http.StatusBadRequest, errors.New("bot_id is not allowed by this webhook")
 		}
 		spec.OwnerID = webhookActor(cfg.ID)
+		spec.Launch.CredentialUserID = cfg.CreatedBy
 		spec.Launch.KeyOverrides = cfg.KeyOverrides
 		// The webhook's routing and pool blocks fold as the launch's
 		// (launchWebhookBot): the routing block as the webhook layer, the

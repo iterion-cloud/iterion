@@ -454,7 +454,7 @@ func (p *Publisher) newTierNative(ctx context.Context, tier, keyScope, botID str
 			}
 		}
 		if p.apiKeys != nil {
-			visible, err := p.apiKeys.ListByTeam(store.WithTenant(ctx, keyScope), keyScope, "")
+			visible, err := p.apiKeyStore(ctx).ListByTeam(store.WithTenant(ctx, keyScope), keyScope, "")
 			if err != nil {
 				p.logger.Warn("cloudpublisher: %s tier key list for the facade policy: %v — read as holding none: a facade key may take the anthropic wire's default for this launch", tier, err)
 				return false

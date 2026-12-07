@@ -248,7 +248,7 @@ func routeSchemas() map[string]routeOp {
 			description: "Import a team bot from a .botz archive or a folder. The body is multipart/form-data with exactly one of `file` (one .botz archive, zip or tar.gz) or `files` (a folder: one part per file, each part's filename its slash-separated path relative to the folder's root), plus `replace` (\"true\" overwrites an existing bot) and, with it, optional `version` and `id`: the row the caller read, refused with 409 when the stored row is another or is gone. The body is capped at 16 MiB; an archive is extracted under the store's own limits (6 MiB, its file and entry caps) and a folder is counted before anything is written. Both land in a private temporary directory and are read back by botsource.ReadBundleDir (its skip rules; a symlink, a non-UTF-8 file, a path deeper than 16 segments or longer than 512 bytes, a .git segment and control or bidi characters refused by name), then written through the same path as PUT /bot-sources/{slug} (Validate, compile, fold check, version pin). A warning names a manifest whose name differs from the slug.",
 			errors: map[int]string{
 				http.StatusBadRequest:            "both or neither of file and files, an invalid archive, an unsafe, repeated, too deep or too long path, a symlink, a non-UTF-8 file, a bundle over the store's limits, an invalid version, or a bot that does not compile",
-				http.StatusForbidden:             "bot editor, team admin, or owner required",
+				http.StatusForbidden:             "bot.create or bot.update permission required",
 				http.StatusConflict:              "the slug exists and replace is not \"true\", the stored row is not the version and id the caller read, or a concurrent write",
 				http.StatusRequestEntityTooLarge: "the body is over 16 MiB",
 				http.StatusNotImplemented:        "bot editing is not enabled on this server",
@@ -403,6 +403,8 @@ func routeSchemas() map[string]routeOp {
 		"PUT /api/admin/settings/usage-caps":           {response: usageCapsView{}},
 		"GET /api/admin/settings/maintenance":          {response: platformcfg.Maintenance{}},
 		"PUT /api/admin/settings/maintenance":          {request: maintenanceRequest{}, response: platformcfg.Maintenance{}},
+		"GET /api/admin/settings/authorization":        {response: authorizationSettingsView{}},
+		"PUT /api/admin/settings/authorization":        {request: authorizationSettingsPut{}, response: authorizationSettingsView{}},
 		"GET /api/admin/settings/bot-roles":            {response: botRolesSettingsView{}},
 		"PUT /api/admin/settings/bot-roles":            {response: botRolesSettingsView{}},
 		"GET /api/admin/settings/sandbox":              {response: sandboxSettingsView{}},
@@ -481,6 +483,18 @@ func routeSchemas() map[string]routeOp {
 		// documented-but-unverifiable is the exact shape this family exists
 		// to end.
 		"GET /api/teams/{id}/bot-sources": {response: botSourceListView{}},
+		"GET /api/teams/{id}/api-keys": {response: struct {
+			Keys          []apiKeyView `json:"keys"`
+			CanCreate     bool         `json:"can_create"`
+			CanSetDefault bool         `json:"can_set_default"`
+		}{}},
+		"POST /api/teams/{id}/api-keys":                 {request: createApiKeyReq{}, response: apiKeyView{}},
+		"PATCH /api/teams/{id}/api-keys/{key_id}":       {request: updateApiKeyReq{}, response: apiKeyView{}},
+		"DELETE /api/teams/{id}/api-keys/{key_id}":      {},
+		"GET /api/teams/{id}/api-keys/{key_id}/access":  {response: apiKeyAccessResponse{}},
+		"PUT /api/teams/{id}/api-keys/{key_id}/access":  {request: apiKeyAccessRequest{}, response: apiKeyAccessResponse{}},
+		"GET /api/teams/{id}/bot-sources/{slug}/access": {response: botAccessResponse{}},
+		"PUT /api/teams/{id}/bot-sources/{slug}/access": {request: botAccessRequest{}, response: botAccessResponse{}},
 
 		// Bot bindings (ADR-018, ADR-147) — the operator's per-bot policy
 		// record. A binding of kind `secret` (or kind ABSENT — the pre-kinds

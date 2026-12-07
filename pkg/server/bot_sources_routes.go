@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/botregistry"
 	"github.com/SocialGouv/iterion/pkg/botsource"
 	"github.com/SocialGouv/iterion/pkg/bundle"
@@ -35,6 +36,7 @@ import (
 // management: a bot runs in every team member's context, so authoring one is
 // team automation policy, not a personal preference.
 func (s *Server) registerBotSourceRoutes() {
+	s.registerBotAccessRoutes()
 	s.mux.Handle("GET /api/teams/{id}/bot-sources", s.requireAuth(http.HandlerFunc(s.handleListBotSources)))
 	s.mux.Handle("GET /api/teams/{id}/bot-sources/{slug}", s.requireAuth(http.HandlerFunc(s.handleGetBotSource)))
 	s.mux.Handle("PUT /api/teams/{id}/bot-sources/{slug}", s.requireAuth(http.HandlerFunc(s.handlePutBotSource)))
@@ -78,8 +80,8 @@ func (s *Server) botSourceCtx(w http.ResponseWriter, r *http.Request) (teamID st
 	}
 	teamID = r.PathValue("id")
 	id, _ = auth.FromContext(r.Context())
-	if !s.canEditBots(r.Context(), id, teamID) {
-		s.httpErrorFor(w, r, http.StatusForbidden, "bot editor, team admin, or owner required")
+	if !s.authorizeBotSourceRoute(r, id, teamID) {
+		s.httpErrorFor(w, r, http.StatusForbidden, "permission required on this bot")
 		return "", auth.Identity{}, false
 	}
 	return teamID, id, true
@@ -111,6 +113,11 @@ func (s *Server) listBotSourcesFor(w http.ResponseWriter, r *http.Request, tenan
 	below, shadowCheckOK := s.versionsBelow(tenantID)
 	views := make([]botSourceMetaView, 0, len(list))
 	for _, b := range list {
+		id, _ := auth.FromContext(r.Context())
+		if tenantID != botsource.PlatformTenantID && !s.botDecision(r.Context(), id, authz.BotRead, b).Allowed {
+			continue
+		}
+		b.Access.Grants = nil
 		digest := botsource.Digest(b.Files)
 		bundleVersion := ""
 		if m := b.Manifest(); m != nil {
@@ -178,6 +185,9 @@ func (s *Server) getBotSourceFor(w http.ResponseWriter, r *http.Request, tenantI
 	bs, err := s.botSources.GetBySlug(store.WithTenant(r.Context(), tenantID), tenantID, slug)
 	if err != nil {
 		s.botSourceError(w, r, err)
+		return
+	}
+	if !s.requireBotAction(w, r, authz.BotSourceRead, bs) {
 		return
 	}
 	s.writeJSONFor(w, r, viewOf(bs))
@@ -664,6 +674,10 @@ func (s *Server) storeBotSource(ctx context.Context, tenantID, userID string, bs
 	existing, err := s.botSources.GetBySlug(ctx, tenantID, bs.Slug)
 	switch {
 	case err == nil:
+		id, _ := auth.FromContext(ctx)
+		if !s.botDecision(ctx, id, authz.BotUpdate, existing).Allowed {
+			return botsource.BotSource{}, false, &storedFileRefusal{http.StatusForbidden, "bot.update required"}
+		}
 		if bs.Version == 0 {
 			return botsource.BotSource{}, false, &storedFileRefusal{http.StatusConflict, fmt.Sprintf("bot source %q already exists: it was created since this write was decided on its absence — reload it and redo the edit", bs.Slug)}
 		}
@@ -692,6 +706,10 @@ func (s *Server) storeBotSource(ctx context.Context, tenantID, userID string, bs
 		// one, and the token is exactly what says so.
 		if bs.Version != 0 {
 			return botsource.BotSource{}, false, botSourceDeletedError{bs.Slug, bs.Version}
+		}
+		id, _ := auth.FromContext(ctx)
+		if !s.canCreateBotSource(ctx, id, tenantID, bs.Slug) {
+			return botsource.BotSource{}, false, &storedFileRefusal{http.StatusForbidden, "bot.create required; members cannot shadow an existing catalog or platform bot"}
 		}
 		bs.CreatedBy = userID
 		out, err = s.botSources.Create(ctx, bs)
@@ -748,6 +766,13 @@ func (s *Server) deleteBotSourceFor(w http.ResponseWriter, r *http.Request, tena
 	if botID != "" && botID != bs.ID {
 		s.httpErrorFor(w, r, http.StatusConflict, "bot source %q is no longer the bot this delete was decided on: it was deleted and re-created since — reload the bot and redo the delete", slug)
 		return
+	}
+	if !s.requireBotAction(w, r, authz.BotDelete, bs) {
+		return
+	}
+	// Fence deletion against an access change even when the caller supplied no version.
+	if version == 0 {
+		version = bs.Version
 	}
 	if err := s.botSources.Delete(ctx, bs.ID, version); err != nil {
 		s.botSourceError(w, r, err)
@@ -824,6 +849,11 @@ func (s *Server) forkBotSourceFor(w http.ResponseWriter, r *http.Request, tenant
 	}
 	if err := bs.Validate(); err != nil {
 		s.botSourceError(w, r, err)
+		return
+	}
+	actor, _ := auth.FromContext(r.Context())
+	if !s.canCreateBotSource(r.Context(), actor, tenantID, slug) {
+		httpError(w, 403, "bot.create required; choose a name that does not shadow a catalog bot")
 		return
 	}
 	out, err := s.botSources.Create(store.WithTenant(r.Context(), tenantID), bs)

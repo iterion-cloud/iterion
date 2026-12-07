@@ -26,9 +26,9 @@ export function useBotSourceActions(entry: BotEntryWithSchema, launchFile: strin
 
   // A team-authored bot edits directly; a baked catalog bot is read-only and
   // must be forked first. Local mode edits the real filesystem path.
-  const isTenantBot = !!entry.editable;
+  const isTenantBot = entry.origin === "tenant" || !!entry.editable;
   // Cloud editing is available when the store is wired; local editing always is.
-  const canEdit = isCloud ? botEditingEnabled : true;
+  const canEdit = isCloud ? botEditingEnabled && (!isTenantBot || !!entry.editable) : true;
   const canFork = isCloud && botEditingEnabled && !isTenantBot;
 
   // openEditorAt opens the editor tab on a file path (a real workspace path in
@@ -39,6 +39,7 @@ export function useBotSourceActions(entry: BotEntryWithSchema, launchFile: strin
   };
 
   const onEdit = () => {
+    if (!canEdit) return;
     if (isCloud && isTenantBot) {
       openEditorAt(botSourceEditorPath(activeTeamID, entry.name));
       return;

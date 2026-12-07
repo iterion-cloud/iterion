@@ -109,6 +109,7 @@ func (s *Server) webhookForkFunding(cfg webhooks.Config, meta webhookEventMeta, 
 			},
 			OwnerID: webhookActor(cfg.ID),
 			Launch: runview.LaunchSpec{
+				CredentialUserID:   cfg.CreatedBy,
 				Vars:               t.Vars,
 				ProjectPath:        meta.ProjectPath,
 				TrustedVarNames:    trustedVarNamesFor(t.Trust, cfg.OperatorLaunchVars),

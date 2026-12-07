@@ -272,7 +272,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/agents/testing/boundary-oracles.md`](../agents/testing/boundary-oracles.md) | Boundary witnesses — prove the transition | The [flake register](../agents/testing/flakes.md) links the affected families. | — |
 | [`docs/agents/testing/deployment-posture-bench.md`](../agents/testing/deployment-posture-bench.md) | When the deployment, not the code, decides the guarantee | Some guarantees are not properties of this repository. | — |
 | [`docs/agents/testing/engine-contracts.md`](../agents/testing/engine-contracts.md) | Engine contracts — testing an external CLI against the real pinned binary | for rgaa-audit today; deepsec for sec-audit-source was the counter-example), | — |
-| [`docs/agents/testing/flakes.md`](../agents/testing/flakes.md) | Machine-dependent tests — annotate, measure, re-check | Record each machine-dependent failure: test, machine, evidence, disposition | — |
+| [`docs/agents/testing/flakes.md`](../agents/testing/flakes.md) | Machine-dependent tests — annotate, measure, re-check | Record test, machine, evidence, disposition and re-check date. | — |
 | [`docs/agents/testing/host-shaped-witnesses.md`](../agents/testing/host-shaped-witnesses.md) | When a test measures its host | Re-audit for [#2912](https://github.com/SocialGouv/iterion/issues/2912), | — |
 | [`docs/agents/testing/load-margins.md`](../agents/testing/load-margins.md) | Loaded-runner bounds — re-price by ratio, never by a guessed constant | Rows of the [machine-dependent register](../agents/testing/flakes.md) whose first failure was a | — |
 | [`docs/agents/testing/native-ceiling.md`](../agents/testing/native-ceiling.md) | The memory bound RLIMIT_DATA does not reach | `Confine` bounds the child's data segment, and its own comment says why that is | — |
@@ -361,6 +361,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/cloud-admin-guide.md`](../cloud-admin-guide.md) | Iterion Cloud admin runbook | multiple teams **and** the org admin who manages their team inside it. | — |
 | [`docs/cloud-admin.md`](../cloud-admin.md) | Iterion cloud — operator guide | This guide covers everything you need to **run** an iterion cloud | — |
 | [`docs/cloud-architecture.md`](../cloud-architecture.md) | Cloud architecture | multi-tenant platform — to debug a stuck run, design an integration, | — |
+| [`docs/cloud-authorization.md`](../cloud-authorization.md) | Droits fins sur iterion.cloud : modèle, étude et implémentation | Étude du 6 décembre 2026, [chantier #4156](https://github.com/SocialGouv/iterion/issues/4156). | — |
 | [`docs/cloud-backup.md`](../cloud-backup.md) | Cloud — Backup & Restore (Mongo + Blob) | This runbook covers the durable state iterion owns in cloud-mode: | — |
 | [`docs/cloud-cli.md`](../cloud-cli.md) | Cloud CLI — `iterion remote` | `iterion remote` turns the local CLI into a full client for a remote | — |
 | [`docs/cloud-deployment.md`](../cloud-deployment.md) | Cloud deployment | This document is the operator runbook for the cloud-mode topology | — |
@@ -501,6 +502,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/review-merge-gate.md`](../review-merge-gate.md) | Review-&-merge gate (`interaction: review`) | A **review-&-merge gate** is a human node that walks the operator through | — |
 | [`docs/review-scope.md`](../review-scope.md) | 🔍 What a review gate shows | A human gate approves work. | — |
 | [`docs/reviews/codebase-2026-05-17.md`](../reviews/codebase-2026-05-17.md) | Iterion codebase review — 2026-05-17 | Author: deep review pass on `main` at commit `baa68ab8`. | — |
+| [`docs/reviews/fine-grained-authz-4156.md`](../reviews/fine-grained-authz-4156.md) | Droits fins : preuves bots, clés et défauts globaux (#4156) | Branche `codex/fine-grained-authz`, worktree isolé. | — |
 | [`docs/reviews/impl-provenance.md`](../reviews/impl-provenance.md) | impl-provenance — delivery evidence | Worktree `run-provenance`, branch `leap/run-provenance`. | — |
 | [`docs/reviews/reliability-audit-2026-08-31.md`](../reviews/reliability-audit-2026-08-31.md) | Reliability audit 2026-08-31 — traceability matrix | Source: full-repo reliability inventory (docs + dogfood bilans + code) verified item-by-item | — |
 | [`docs/routers.md`](../routers.md) | Routers | Routers are the branch points of the graph — the difference between a linear script and a real workflow. | — |

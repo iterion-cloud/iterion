@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/credpool"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	"github.com/SocialGouv/iterion/pkg/forge"
@@ -112,7 +113,11 @@ func (s *Server) handleBotWorkspaceConfiguration(w http.ResponseWriter, r *http.
 		s.httpErrorFor(w, r, http.StatusBadRequest, "source must be webhook or issue")
 		return
 	}
-	out := workspaceConfiguration{TeamID: team, Bot: bot.entry.Name, Target: target, Source: source, ObservedAt: time.Now().UTC(), CanManage: s.canManageTeam(ctx, id, team), DefaultsVisible: s.canEditBots(ctx, id, team), Settings: []workspaceSetting{}, Notices: []string{}}
+	defaultsVisible := s.canEditBots(ctx, id, team)
+	if bot.row != nil && bot.origin == "tenant" {
+		defaultsVisible = s.botDecision(ctx, id, authz.BotSourceRead, *bot.row).Allowed
+	}
+	out := workspaceConfiguration{TeamID: team, Bot: bot.entry.Name, Target: target, Source: source, ObservedAt: time.Now().UTC(), CanManage: s.canManageTeam(ctx, id, team), DefaultsVisible: defaultsVisible, Settings: []workspaceSetting{}, Notices: []string{}}
 	if previewing && (selected == nil || source != "webhook") {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "only an exact repository webhook can be previewed")
 		return

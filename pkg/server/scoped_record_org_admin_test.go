@@ -154,6 +154,9 @@ func TestScopedRecord_OrgAdminOfAnotherOrgStaysRefused(t *testing.T) {
 // orgAdminOfTeam instead of widening to canManageTeam.
 func TestScopedRecord_TeamAdminStillRevokesTheirOwnTeamKey(t *testing.T) {
 	s := newOrgCredsTestServer(t)
+	if err := s.authStore().UpsertOrgMembership(context.Background(), identity.OrgMembership{UserID: "teamadmin", OrgID: "o1", Role: identity.OrgRoleMember}); err != nil {
+		t.Fatal(err)
+	}
 	keyID := seedTeamApiKey(t, s, teamAdminCtx(), "t1")
 
 	w := httptest.NewRecorder()
@@ -169,13 +172,18 @@ func TestScopedRecord_TeamAdminStillRevokesTheirOwnTeamKey(t *testing.T) {
 	}
 }
 
-// The CEILING of the widening, and the reason it needs one: rotating or
-// deleting a team credential is an administration act, not a membership
-// perk. Reddens on a fix that reaches for canViewTeam — under which every
-// member and viewer of the team could revoke its BYOK key and its forge
-// tokens.
+// A current member who neither owns the key nor has an explicit grant
+// cannot rotate or delete it under the built-in defaults. This refuses an
+// authorization shortcut based only on membership while keeping the
+// caller's organization and team standing valid.
 func TestScopedRecord_PlainTeamMemberCannotRevoke(t *testing.T) {
 	s := newOrgCredsTestServer(t)
+	if err := s.authStore().UpsertOrgMembership(context.Background(), identity.OrgMembership{UserID: "teamadmin", OrgID: "o1", Role: identity.OrgRoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.authStore().UpsertOrgMembership(context.Background(), identity.OrgMembership{UserID: "plainmember", OrgID: "o1", Role: identity.OrgRoleMember}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.authStore().UpsertMembership(context.Background(), identity.Membership{
 		UserID: "plainmember", TeamID: "t1", Role: identity.RoleMember,
 	}); err != nil {
@@ -209,6 +217,9 @@ func TestScopedRecord_PlainTeamMemberCannotRevoke(t *testing.T) {
 // makes the asymmetry invisible.
 func TestScopedRecord_MeRouteFollowsTheRecordScopeNotThePath(t *testing.T) {
 	s := newOrgCredsTestServer(t)
+	if err := s.authStore().UpsertOrgMembership(context.Background(), identity.OrgMembership{UserID: "teamadmin", OrgID: "o1", Role: identity.OrgRoleMember}); err != nil {
+		t.Fatal(err)
+	}
 	keyID := seedTeamApiKey(t, s, teamAdminCtx(), "t1")
 
 	// The /api/me shape: no {id} to re-scope from, tenant stamped by

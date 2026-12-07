@@ -50,8 +50,17 @@ describe("botLaunchFormRefusal", () => {
   const editor = { editsTeamBots: true };
 
   it("holds a team's own bot to those who may edit the team's bots", () => {
-    expect(botLaunchFormRefusal(stored, true, nobody)).toMatch(/a team's own bot is readable by a bot editor, a team admin or an owner/);
+    expect(botLaunchFormRefusal(stored, true, nobody)).toMatch(/permission to read this bot's program/);
     expect(botLaunchFormRefusal(stored, true, editor)).toBeNull();
+    // Older servers used editable as a storage-tier flag, not a permission.
+    expect(botLaunchFormRefusal({ ...stored, editable: true }, true, nobody)).toMatch(/permission to read/);
+  });
+
+  it("uses object permission for member owners and read-only delegates", () => {
+    expect(botLaunchFormRefusal({ ...stored, editable: true, source_readable: true }, true, nobody)).toBeNull();
+    expect(botLaunchFormRefusal({ ...stored, editable: false, source_readable: true }, true, nobody)).toBeNull();
+    expect(botLaunchFormRefusal({ ...stored, editable: false, source_readable: false }, true, editor)).toMatch(/permission to read/);
+    expect(botLaunch({ ...stored, source_readable: false }, true)).toEqual({ by: "bot", bot: "nestor" });
   });
 
   // A platform override is what the platform serves every tenant, as the

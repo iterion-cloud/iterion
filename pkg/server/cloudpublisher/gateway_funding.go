@@ -327,7 +327,7 @@ func (p *Publisher) gatewayKeyHold(ctx context.Context, tenantID, orgID, ownerID
 		if p.apiKeys == nil {
 			return gatewayHold{}, false
 		}
-		visible, err := p.apiKeys.ListByTeam(store.WithTenant(ctx, scope), scope, userID)
+		visible, err := p.apiKeyStore(ctx).ListByTeam(store.WithTenant(ctx, scope), scope, userID)
 		if err != nil {
 			if p.logger != nil {
 				p.logger.Warn("cloudpublisher: %s tier key list for the gateway probe: %v — read as holding a gateway key: the walk consults the tier and its own read decides", tier, err)

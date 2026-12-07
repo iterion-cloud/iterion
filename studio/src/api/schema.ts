@@ -630,6 +630,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/settings/authorization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/admin/settings/authorization */
+        get: operations["getAdminSettingsAuthorization"];
+        /** PUT /api/admin/settings/authorization */
+        put: operations["putAdminSettingsAuthorization"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/settings/bot-roles": {
         parameters: {
             query?: never;
@@ -4642,6 +4660,27 @@ export interface paths {
         patch: operations["patchTeamsByIdApiKeysByKeyId"];
         trace?: never;
     };
+    "/api/teams/{id}/api-keys/{key_id}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        /** GET /api/teams/{id}/api-keys/{key_id}/access */
+        get: operations["getTeamsByIdApiKeysByKeyIdAccess"];
+        /** PUT /api/teams/{id}/api-keys/{key_id}/access */
+        put: operations["putTeamsByIdApiKeysByKeyIdAccess"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/teams/{id}/audit": {
         parameters: {
             query?: never;
@@ -4718,6 +4757,27 @@ export interface paths {
         post?: never;
         /** DELETE /api/teams/{id}/bot-sources/{slug} */
         delete: operations["deleteTeamsByIdBotSourcesBySlug"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/teams/{id}/bot-sources/{slug}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                slug: string;
+            };
+            cookie?: never;
+        };
+        /** GET /api/teams/{id}/bot-sources/{slug}/access */
+        get: operations["getTeamsByIdBotSourcesBySlugAccess"];
+        /** PUT /api/teams/{id}/bot-sources/{slug}/access */
+        put: operations["putTeamsByIdBotSourcesBySlugAccess"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7734,6 +7794,10 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Access: {
+            grants: components["schemas"]["Grant"][];
+            owner_id: string;
+        };
         Accessibility: {
             date?: string;
             rate?: string;
@@ -7781,6 +7845,9 @@ export interface components {
             active_team_id?: string;
             expires_at?: string;
             user: components["schemas"]["UserView"];
+        };
+        AuthzPolicy: {
+            definitions: components["schemas"]["Definition"][];
         };
         BackendStatus: {
             auth: string;
@@ -8231,6 +8298,13 @@ export interface components {
             candidate_ids: string[];
             wire: string;
         };
+        Definition: {
+            action: string;
+            grantable: boolean;
+            implies?: string[];
+            owner: boolean;
+            roles: string[];
+        };
         DependencyGraphEdge: {
             from: string;
             to: string;
@@ -8494,6 +8568,11 @@ export interface components {
             reason?: string;
             run_id?: string;
             state?: string;
+        };
+        Grant: {
+            actions: string[];
+            role?: string;
+            user_id?: string;
         };
         IncomingEdge: {
             condition?: string;
@@ -9227,11 +9306,12 @@ export interface components {
             tasks: string[];
         };
         Settings: {
-            five_hour_pct?: number;
+            overrides: {
+                [key: string]: string[];
+            };
             /** Format: date-time */
             updated_at: string;
-            updated_by?: string;
-            week_pct?: number;
+            updated_by: string;
         };
         SetupBoundSecret: {
             binding_id?: string;
@@ -9520,6 +9600,13 @@ export interface components {
             input: number;
             output: number;
         };
+        UsagecapSettings: {
+            five_hour_pct?: number;
+            /** Format: date-time */
+            updated_at: string;
+            updated_by?: string;
+            week_pct?: number;
+        };
         UserView: {
             created_at?: string;
             email: string;
@@ -9717,10 +9804,27 @@ export interface components {
             team_name?: string;
             team_slug?: string;
         };
+        apiKeyAccessRequest: {
+            access: components["schemas"]["Access"];
+            id: string;
+            version: number;
+        };
+        apiKeyAccessResponse: {
+            access: components["schemas"]["Access"];
+            defaults: components["schemas"]["AuthzPolicy"];
+            id: string;
+            members: components["schemas"]["botAccessMember"][];
+            version: number;
+        };
         apiKeyView: {
+            access_version?: number;
             alive_runs?: number;
             base_url?: string;
             bots: string[];
+            can_delete: boolean;
+            can_set_default: boolean;
+            can_share: boolean;
+            can_update: boolean;
             created_at: string;
             fingerprint?: string;
             id: string;
@@ -9729,6 +9833,7 @@ export interface components {
             last_used_at?: string;
             max_concurrent_runs?: number;
             name: string;
+            owner_id?: string;
             provider: string;
             refused_reason?: string;
             refused_until?: string;
@@ -9745,6 +9850,20 @@ export interface components {
             /** Format: date-time */
             updated_at?: string;
         };
+        authorizationSettingsPut: {
+            /** Format: date-time */
+            expected_updated_at?: string;
+            overrides: {
+                [key: string]: string[];
+            };
+        };
+        authorizationSettingsView: {
+            configurable: string[];
+            defaults: components["schemas"]["AuthzPolicy"][];
+            effective: components["schemas"]["AuthzPolicy"][];
+            roles: string[];
+            stored?: components["schemas"]["Settings"];
+        };
         boardBindingReq: {
             connection_id: string;
             number: number;
@@ -9754,6 +9873,22 @@ export interface components {
                 [key: string]: string;
             };
             sync_every_seconds?: number;
+        };
+        botAccessMember: {
+            id: string;
+            name: string;
+        };
+        botAccessRequest: {
+            access: components["schemas"]["Access"];
+            id: string;
+            version: number;
+        };
+        botAccessResponse: {
+            access: components["schemas"]["Access"];
+            defaults: components["schemas"]["AuthzPolicy"];
+            id: string;
+            members: components["schemas"]["botAccessMember"][];
+            version: number;
         };
         botBindingPatchReq: {
             allowed_hosts?: string[];
@@ -9800,6 +9935,7 @@ export interface components {
             shadow_check_unavailable?: boolean;
         };
         botSourceMetaView: {
+            access: components["schemas"]["Access"];
             bundle_version?: string;
             /** Format: date-time */
             created_at: string;
@@ -9831,6 +9967,7 @@ export interface components {
             version?: number;
         };
         botSourceView: {
+            access: components["schemas"]["Access"];
             /** Format: date-time */
             created_at: string;
             created_by?: string;
@@ -10631,7 +10768,7 @@ export interface components {
                 week_pct: number;
             };
             propagation_bound_seconds: number;
-            record?: components["schemas"]["Settings"];
+            record?: components["schemas"]["UsagecapSettings"];
             source: string;
         };
         usageReadingsClearedView: {
@@ -12399,6 +12536,78 @@ export interface operations {
             };
             /** @description Run store unavailable */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAdminSettingsAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["authorizationSettingsView"];
+                };
+            };
+            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    putAdminSettingsAuthorization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["authorizationSettingsPut"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["authorizationSettingsView"];
+                };
+            };
+            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18512,12 +18721,18 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Response */
-            default: {
+            /** @description OK */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        can_create: boolean;
+                        can_set_default: boolean;
+                        keys: components["schemas"]["apiKeyView"][];
+                    };
+                };
             };
         };
     };
@@ -18530,14 +18745,20 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["createApiKeyReq"];
+            };
+        };
         responses: {
-            /** @description Response */
-            default: {
+            /** @description OK */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["apiKeyView"];
+                };
             };
         };
     };
@@ -18572,14 +18793,70 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["updateApiKeyReq"];
+            };
+        };
         responses: {
-            /** @description Response */
-            default: {
+            /** @description OK */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["apiKeyView"];
+                };
+            };
+        };
+    };
+    getTeamsByIdApiKeysByKeyIdAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiKeyAccessResponse"];
+                };
+            };
+        };
+    };
+    putTeamsByIdApiKeysByKeyIdAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["apiKeyAccessRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiKeyAccessResponse"];
+                };
             };
         };
     };
@@ -18761,6 +19038,56 @@ export interface operations {
             };
         };
     };
+    getTeamsByIdBotSourcesBySlugAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["botAccessResponse"];
+                };
+            };
+        };
+    };
+    putTeamsByIdBotSourcesBySlugAccess: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["botAccessRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["botAccessResponse"];
+                };
+            };
+        };
+    };
     putTeamsByIdBotSourcesBySlugFilesByPath: {
         parameters: {
             query?: never;
@@ -18867,7 +19194,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description bot editor, team admin, or owner required */
+            /** @description bot.create or bot.update permission required */
             403: {
                 headers: {
                     [name: string]: unknown;

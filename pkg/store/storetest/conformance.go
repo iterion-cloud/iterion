@@ -61,6 +61,7 @@ func RunWithOpts(t *testing.T, factory Factory, opts Opts) {
 	t.Run("BirthIdentity", func(t *testing.T) { testBirthIdentity(t, factory(t)) })
 	t.Run("CreateLoadRoundTrip", func(t *testing.T) { testCreateLoad(t, factory(t), opts) })
 	t.Run("StatusTransitions", func(t *testing.T) { testStatusTransitions(t, factory(t)) })
+	t.Run("CredentialDelegateImmutable", func(t *testing.T) { testCredentialDelegateImmutable(t, factory(t)) })
 	t.Run("RunTrustRoundTrip", func(t *testing.T) { testRunTrustRoundTrip(t, factory(t)) })
 	t.Run("RunTrustImmutable", func(t *testing.T) { testRunTrustImmutable(t, factory(t)) })
 	t.Run("ForkSuppliedInputsRoundTrip", func(t *testing.T) { testForkSuppliedInputsRoundTrip(t, factory(t)) })
@@ -5570,4 +5571,36 @@ func loadRunOrFatal(ctx context.Context, t *testing.T, s interface {
 		t.Fatalf("LoadRun %s: %v", id, err)
 	}
 	return r
+}
+
+func testCredentialDelegateImmutable(t *testing.T, st store.RunStore) {
+	ctx := testCtx()
+	r, err := st.CreateRun(ctx, "credential-delegate", "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.CredentialUserID = "delegating-author"
+	if err := st.SaveRun(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, next := range []string{"", "another-author"} {
+		current, err := st.LoadRun(ctx, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.CredentialUserID != "delegating-author" {
+			t.Fatal("credential delegate lost after round trip")
+		}
+		current.CredentialUserID = next
+		if err := st.SaveRun(ctx, current); err != nil {
+			t.Fatal(err)
+		}
+		after, err := st.LoadRun(ctx, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.CredentialUserID != "delegating-author" {
+			t.Fatal("save cleared or replaced credential delegate")
+		}
+	}
 }

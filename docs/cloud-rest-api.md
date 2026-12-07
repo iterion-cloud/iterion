@@ -407,10 +407,10 @@ asymmetry: not listable there, still mutable there.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/teams/{id}/api-keys` | team member | List team's BYOK keys (a user-scoped personal key is not listed — see `/api/me/api-keys`) |
-| `POST` | `/api/teams/{id}/api-keys` | team admin | Create — `base_url` required for `openai_compatible` (https, canonical; literal non-public addresses and reserved names refused) and refused elsewhere; `repos` restricts the key to repositories (full forge paths, no URL or glob); unknown fields and a second JSON value are refused (strict) |
-| `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Rename, toggle default, ROTATE the sealed secret (same shape gate as create, new `last4` + fingerprint), set `max_concurrent_runs` (0 = uncapped), replace the `bots` or `repos` audience, move a gateway key's `base_url` — a rotation: `secret` is required in the same request and is sealed under the new URL, a move without it is `400` (the stored secret is never re-sealed for a host its holder did not prove it for), re-sending the stored URL is a no-op — and every rotation of a gateway key answers `409` when another writer rotated or moved the key between the read and the write; `base_url` on a vendor key is `400`, blank included (a create ignores an empty one as absent); unknown fields and a second JSON value are refused (strict) — an absent field is left alone, `"bots": []` clears it. The write is a `$set` of the named fields only, never a replace of the row. A row whose `provider` this server build does not know (written by a newer server during a rolling update, or left by a rollback) is refused with `409`, audited as `refused`: update it from a current server, or delete it |
-| `DELETE` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Delete — `404` on a row that is absent or tenant-hidden, never a success receipt for a no-op revoke |
+| `GET` | `/api/teams/{id}/api-keys` | `key.read` par objet | List team's BYOK keys (a user-scoped personal key is not listed — see `/api/me/api-keys`) |
+| `POST` | `/api/teams/{id}/api-keys` | `key.create` | Create — `base_url` required for `openai_compatible` (https, canonical; literal non-public addresses and reserved names refused) and refused elsewhere; `repos` restricts the key to repositories (full forge paths, no URL or glob); unknown fields and a second JSON value are refused (strict) |
+| `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | `key.update` | Rename, toggle default, ROTATE the sealed secret (same shape gate as create, new `last4` + fingerprint), set `max_concurrent_runs` (0 = uncapped), replace the `bots` or `repos` audience, move a gateway key's `base_url` — a rotation: `secret` is required in the same request and is sealed under the new URL, a move without it is `400` (the stored secret is never re-sealed for a host its holder did not prove it for), re-sending the stored URL is a no-op — and every rotation of a gateway key answers `409` when another writer rotated or moved the key between the read and the write; `base_url` on a vendor key is `400`, blank included (a create ignores an empty one as absent); unknown fields and a second JSON value are refused (strict) — an absent field is left alone, `"bots": []` clears it. The write is a `$set` of the named fields only, never a replace of the row. A row whose `provider` this server build does not know (written by a newer server during a rolling update, or left by a rollback) is refused with `409`, audited as `refused`: update it from a current server, or delete it |
+| `DELETE` | `/api/teams/{id}/api-keys/{key_id}` | `key.delete` | Delete — `404` on a row that is absent or tenant-hidden, never a success receipt for a no-op revoke |
 | `GET` | `/api/me/api-keys` | member | List own user-scoped keys |
 | `POST` | `/api/me/api-keys` | member | Create personal key (same fields and rules as the team route) |
 | `PATCH` | `/api/me/api-keys/{key_id}` | per record scope | Update — same write semantics and `409` on a row from a newer build as the team route |
@@ -438,23 +438,25 @@ Full semantics in [secrets-reference.md](secrets-reference.md).
 
 Team-authored bot bundles — the writable, tenant-scoped store the studio
 editor saves into (cloud pods bake the catalog read-only). Each source is a
-multi-file bundle (`main.bot` + `manifest.yaml` + `skills/`…). Edit rights =
-the `config_editor` capability on the team, team admin or owner, an org
-admin/owner of its parent org, or a super-admin (`canEditBots`) — a plain
-viewer or member is not an editor. If the
-server has no bot-source store wired every route returns `501 bot editing is
-not enabled on this server`.
+multi-file bundle (`main.bot` + `manifest.yaml` + `skills/`…). Rights combine
+role defaults, ownership and explicit user/role grants. Members may create
+new names; the creator owns the bot. Owners and administrators manage sharing;
+source reading, editing and deletion can be delegated separately. Legacy rows
+without ownership retain the former `config_editor` editing rule. See
+[the authorization model](cloud-authorization.md) for the matrix and rollout.
+If no bot-source store is wired, these routes return `501`.
 
 | Method | Path | Access | Purpose |
 |---|---|---|---|
-| `GET` | `/api/teams/{id}/bot-sources` | bot editor | List the team's bots (metadata only — file bodies omitted) |
-| `GET` | `/api/teams/{id}/bot-sources/{slug}` | bot editor | One bot with its full file map |
-| `PUT` | `/api/teams/{id}/bot-sources/{slug}` | bot editor | Create or replace the whole bundle (`{files, version?, id?, stored_sha256?, allow_fold?}`) |
-| `PUT` | `/api/teams/{id}/bot-sources/{slug}/files/{path...}` | bot editor | Per-file save (`{content, version?, id?, stored_sha256?, allow_fold?}`) |
-| `DELETE` | `/api/teams/{id}/bot-sources/{slug}/files/{path...}` | bot editor | Delete one file (never `main.bot`) |
-| `DELETE` | `/api/teams/{id}/bot-sources/{slug}` | bot editor | Delete the bot |
-| `POST` | `/api/teams/{id}/bot-sources/{slug}/fork` | bot editor | Fork a baked catalog bot (`{from}`) into an editable copy |
-| `POST` | `/api/teams/{id}/bot-sources/{slug}/import` | bot editor | Import a `.botz` archive (multipart `file`) or a folder (multipart `files`, one part per file), plus `replace`, through the same write as the whole-bundle `PUT` |
+| `GET` | `/api/teams/{id}/bot-sources` | `bot.read` | List metadata, without files or grants |
+| `GET` | `/api/teams/{id}/bot-sources/{slug}` | `bot.source.read` | Read the full bundle |
+| `PUT` | `/api/teams/{id}/bot-sources/{slug}` | `bot.create` / `bot.update` | Create or replace (`{files, version?, id?, stored_sha256?, allow_fold?}`) |
+| `PUT` | `/api/teams/{id}/bot-sources/{slug}/files/{path...}` | `bot.update` | Save a file (`{content, version?, id?, stored_sha256?, allow_fold?}`) |
+| `DELETE` | `/api/teams/{id}/bot-sources/{slug}/files/{path...}` | `bot.update` | Delete a file (never `main.bot`) |
+| `DELETE` | `/api/teams/{id}/bot-sources/{slug}` | `bot.delete` | Delete the bot |
+| `POST` | `/api/teams/{id}/bot-sources/{slug}/fork` | `bot.create` | Fork a catalog bot (`{from}`) |
+| `POST` | `/api/teams/{id}/bot-sources/{slug}/import` | `bot.create` / `bot.update` | Import a `.botz` archive or folder through the bundle write gate |
+| `GET`, `PUT` | `/api/teams/{id}/bot-sources/{slug}/access` | `bot.share` | Read or replace ownership and grants, with mandatory UUID/version on writes |
 
 Every write validates the whole file map. A key ending in `.bot.yaml` — an
 author document, a draft of a `.bot`, never what launches — is refused with
@@ -1018,7 +1020,7 @@ so a new id-addressed route cannot land unclassified:
 | `GET` | `/api/runs` | authenticated (no role) — another team than the active one, through `?team_id=` or `X-Iterion-Team`, needs `canViewTeam` | List runs |
 | `GET` | `/api/runs/global-active` | authenticated (no role) | Active runs — running, queued, paused or `failed_resumable`; a `running` run quiet past 15 minutes reads as an orphan and is dropped — across the **local** stores on this machine — a desktop-daemon affordance walking the local iterion home. In cloud mode it returns `{"runs":[]}` unconditionally: the pod's `$HOME` is shared infrastructure, so walking it could leak across tenants. |
 | `POST` | `/api/runs` | member | Launch a workflow — by inline `source`, by `file_path`, or by `bot_id`, which the server resolves through its tiers (team > platform > baked) and which alone gives the run a bot identity: beside an inline `source` a `bot_id` is ignored. `expect_source_sha256` pins a cloud launch that resolves a bot to the program its caller read (`GET /api/v1/bots/{name}/launch-source`): the server runs that program or refuses `409` with `error_code: bot_source_changed`, and outside cloud refuses the pin itself (`400`, `error_code: launch_pin_unsupported`). The field, what it covers, its error codes and its refusals: [The pinned launch](#the-pinned-launch). Absent, nothing is compared. A stored bot tier that does not answer while the launch resolves its bot is a masked `503` (no `error_code`: rely on the status) |
-| `GET` | `/api/v1/bots/{name}/launch-source` | authenticated; every bundle the answer draws on must be readable by the caller | The program a launch naming this bot runs, as the caller's active team resolves it now: `bot_id` (canonical), `tier` (`team` / `platform` / `baked`), the entry `source`, `sha256` — the identity of the program a launch compiles, and in cloud the token of [the pinned launch](#the-pinned-launch), which says what that identity covers — the parsed `document` (with `diagnostics`, `unit`, `bindable`, `read_refusal`, as `/api/files/open` answers a file) and `presets`, the preset set the launch applies: the program's `presets:` block overlaid by the bundle's `presets/<name>.md`, a file winning on a name. It resolves and materializes the bot the way the launch does, so a form built on it and the launch it posts agree. Its access rule is one, for the bot named and for what it builds on. A platform override and the baked catalog are readable by any authenticated caller with an active team: they are what the platform serves every tenant (a credential scoped to no team is refused before the route). Nothing confidential belongs in a platform override. The exception is a platform or baked bot built on a team's own row: it is refused to a member who edits no bot of that team, as that row is. A team's own row takes the right to edit the team's bots, the gate of `GET /api/teams/{id}/bot-sources/{slug}`, and the same is asked of every team row a launch freezes with the bot in cloud — the producer of a fragment or of a skill, a child bot — including the ones whose text the answer does not carry (a child, a skill's producer): a member who edits no bot of the team is refused the read of a bot built on one. `403` names the team row the caller may not read, and is answered before anything of the row is weighed or read. What the refusal keeps from that caller is the `.bot` text — not its digest, which is the `workflow_hash` on the header of every run of the bot, nor what a run shows: they can still launch the bot by `bot_id` with no pin where the launch gate admits them, and the prompts a run renders reach its launcher and every viewer of that run. Of the baked catalog, `/api/examples/{name}` already serves every authenticated caller the recipes embedded in the binary and the first root of `ITERION_BOTS_PATH`, and this route serves the same callers a bot of every further root — mount under a further root only bots every user of the deployment may read. `404` when the name resolves on no tier; `422` when the bot resolves but not to a launchable program, with the refusal a launch of it would draw; `503` when a tier did not answer, or when the server's concurrent DSL readings are at their bound (`error_code: dsl_read_admission`, with `Retry-After`); `500` when the resolution or the reading itself fails |
+| `GET` | `/api/v1/bots/{name}/launch-source` | authenticated; every bundle the answer draws on must be readable by the caller | The program a launch naming this bot runs, as the caller's active team resolves it now: `bot_id` (canonical), `tier` (`team` / `platform` / `baked`), the entry `source`, `sha256` — the identity of the program a launch compiles, and in cloud the token of [the pinned launch](#the-pinned-launch), which says what that identity covers — the parsed `document` (with `diagnostics`, `unit`, `bindable`, `read_refusal`, as `/api/files/open` answers a file) and `presets`, the preset set the launch applies: the program's `presets:` block overlaid by the bundle's `presets/<name>.md`, a file winning on a name. It resolves and materializes the bot the way the launch does, so a form built on it and the launch it posts agree. Its access rule is one, for the bot named and for what it builds on. A platform override and the baked catalog are readable by any authenticated caller with an active team: they are what the platform serves every tenant (a credential scoped to no team is refused before the route). Nothing confidential belongs in a platform override. The exception is a platform or baked bot built on a team's own row: it is refused without source-read permission on that row. A team's own row requires `bot.source.read`, the gate of `GET /api/teams/{id}/bot-sources/{slug}`, and the same is asked of every team row a launch freezes with the bot in cloud — the producer of a fragment or of a skill, a child bot — including the ones whose text the answer does not carry (a child, a skill's producer): a caller lacking source-read permission on any dependency is refused the read of the composed bot. `403` names the team row the caller may not read, and is answered before anything of the row is weighed or read. What the refusal keeps from that caller is the `.bot` text — not its digest, which is the `workflow_hash` on the header of every run of the bot, nor what a run shows: they can still launch the bot by `bot_id` with no pin where the launch gate admits them, and the prompts a run renders reach its launcher and every viewer of that run. Of the baked catalog, `/api/examples/{name}` already serves every authenticated caller the recipes embedded in the binary and the first root of `ITERION_BOTS_PATH`, and this route serves the same callers a bot of every further root — mount under a further root only bots every user of the deployment may read. `404` when the name resolves on no tier; `422` when the bot resolves but not to a launchable program, with the refusal a launch of it would draw; `503` when a tier did not answer, or when the server's concurrent DSL readings are at their bound (`error_code: dsl_read_admission`, with `Retry-After`); `500` when the resolution or the reading itself fails |
 | `POST` | `/api/v1/pipeline-board/tasks/{id}/launch` | member | Launch the bot a pipeline-board task names, bypassing the ready-state ranking — the same `gateLaunch` admission as `POST /api/runs` |
 | `POST` | `/api/runs/preview-cost` | authenticated (no role) | Estimate cost before launch — of the whole program a launch of the same `file_path`/`source` compiles, so a bot in several files is priced across its unit, fragments included, with the bundle's `prompts/*.md` merged the way the launch merges them. A main handed over inline with no directory behind it carries `import` lines whose fragments did not travel: no price is answered and `notes` says `unit_not_loaded`. A program the launch would refuse — a load error (a fragment the import cannot read) or a compile error (C003 and friends) — is not priced either: `notes` says `workflow_errors`. |
 | `POST` | `/api/runs/uploads` | authenticated (no role) | Upload an attachment — staged through the run store's `StagingStore` seam (the `staged_uploads` collection + `uploads/<upload-id>/` in the bucket, under the caller's tenant; swept after an hour), then promoted by the launch that names the id |
@@ -1337,3 +1339,46 @@ meaning revoke: idempotent, and a re-issue finishes an unfinished sweep. The
 CLI's `tokens regenerate · disable · enable · purge` and `tokens list --all`,
 and the studio's access-token panel (status column, "Show revoked"), cover the
 same acts.
+
+
+### Bot ownership and object sharing
+
+`GET|PUT /api/teams/{id}/bot-sources/{slug}/access` reads or changes a team's
+bot owner and explicit user/role grants. Only the current owner (still a team
+member), team/org management or super-admin may call it. PUT requires
+`{id, version, access: {owner_id, grants: [{user_id | role, actions}]}}`;
+owner and individual recipients must be current team members, roles must be
+known team roles, actions must be delegable. The default action matrix is
+returned as `defaults`, and `members` is a reduced recipient picker (id/name).
+409 means a stale/missing id/version; reload rather than overwrite. The write
+increments the same version as content writes; rewinds never restore access.
+New bots belong to their creator. Members can create a fresh name, but cannot
+shadow a resolved catalog/platform bot. Sources require `bot.source.read`,
+updates `bot.update`, deletion `bot.delete`; metadata and run admission remain
+separate. Existing rows without an owner keep legacy editor access until an
+administrator assigns ownership. Details and rollout constraints:
+[cloud authorization](cloud-authorization.md).
+
+### Key ownership and configurable role defaults
+
+`GET|PUT /api/teams/{id}/api-keys/{key_id}/access` requires the team key's
+owner or current administrator. PUT sends `{id, version, access}` with the same
+owner/user-or-role grant representation as bot sharing. `key.read`, `key.use`,
+`key.update` and `key.delete` are delegable; `key.share` is not. Replies contain
+metadata only, never a secret or ciphertext. Personal, organization and platform
+credentials keep their existing scope boundaries. A team-wide default change
+is still administrative. Listing returns `keys`, `can_create` and
+`can_set_default`; each key projects its mutation/sharing capabilities.
+
+`GET|PUT /api/admin/settings/authorization` requires super-admin authority.
+GET returns stored overrides, effective policies, built-in policies, configurable
+roles and actions. PUT replaces `{overrides, expected_updated_at}` with a
+mandatory revision (`0001-01-01T00:00:00Z` for the first write); conflicts answer
+409. A missing role inherits, an empty array removes role defaults, and a
+nonempty array replaces them. `null`, unknown actions and protected administrative
+roles are rejected. An empty `overrides` object restores built-ins. Ownership
+and explicit grants remain additive. `bot.run` is still controlled by the
+existing launch gate and is not a configurable action in this endpoint.
+
+See [the authorization model](cloud-authorization.md) for admission/revocation
+boundaries and automation delegation.

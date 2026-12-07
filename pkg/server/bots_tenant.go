@@ -18,9 +18,12 @@ import (
 // EntryWithSchema shape the SPA already consumes.
 type botEntryView struct {
 	botregistry.EntryWithSchema
-	// Editable is true for team-authored bots (persisted in the bot-source
-	// store), false for the read-only baked catalog.
+	// Editable reflects this caller's bot.update permission on a team bot;
+	// it is false for the baked catalog. Origin identifies the storage tier.
 	Editable bool `json:"editable"`
+	// SourceReadable projects the current object's source permission. The
+	// composed launch source still checks every dependency independently.
+	SourceReadable bool `json:"source_readable"`
 	// Origin is "tenant" for a team-authored bot, "platform" for a
 	// deployment-wide override (super-admin-pushed, managed via
 	// /api/admin/bots), "catalog" for a baked one.
@@ -44,7 +47,7 @@ type botEntryView struct {
 // platform overrides and the caller's team-authored bots — same-name precedence
 // team > platform > catalog, matching launch resolution. Catalog and platform
 // entries are read-only in the studio (platform bots are managed through the
-// admin API/CLI); team entries are editable. Outside cloud / without an active
+// admin API/CLI); team entries project the caller's object permissions. Outside cloud / without an active
 // team it returns catalog + platform, all read-only. The second return carries
 // one diagnostic per skipped bot source so the list endpoint can expose
 // partial discovery instead of letting a bad bundle vanish silently.
@@ -86,7 +89,12 @@ func (s *Server) mergedBotEntries(ctx context.Context) ([]botEntryView, []botreg
 	}
 	out := make([]botEntryView, 0, len(order))
 	for _, name := range order {
-		out = append(out, byName[name])
+		view := byName[name]
+		if view.Origin == "tenant" {
+			id, _ := auth.FromContext(ctx)
+			view.Editable, view.SourceReadable = s.botSourcePermissions(ctx, id.TeamID, name)
+		}
+		out = append(out, view)
 	}
 	return out, diags, nil
 }

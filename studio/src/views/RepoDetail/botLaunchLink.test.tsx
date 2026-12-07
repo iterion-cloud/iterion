@@ -144,7 +144,7 @@ describe("RepoDetail — a bound bot's Launch", () => {
   it("is held for a member on a team bot, saying why and how to launch it", () => {
     renderPage("cloud", teamBot);
     expect(launch()?.disabled).toBe(false);
-    expect(heldReason(launch())).toMatch(/a team's own bot is readable by a bot editor, a team admin or an owner/);
+    expect(heldReason(launch())).toMatch(/permission to read this bot's program/);
     expect(heldReason(launch())).toContain("`iterion remote runs launch --bot nestor`");
     fireEvent.click(launch()!);
     expect(navigate).not.toHaveBeenCalled();

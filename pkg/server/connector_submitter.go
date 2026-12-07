@@ -103,15 +103,16 @@ func (c *connectorSubmitter) Submit(ctx context.Context, in intake.Intake, p int
 		}
 	}
 	return c.launcher.Launch(ctx, trigger.LaunchPlan{
-		BotID:           sub.BotID,
-		TenantID:        sub.TenantID,
-		Repo:            sub.Repo,
-		Mode:            mode,
-		Vars:            vars,
-		KeyOverrides:    sub.KeyOverrides,
-		SecretOverrides: sub.SecretOverrides,
-		RepoURL:         repoURL,
-		RepoRef:         repoRef,
+		CredentialUserID: sub.CreatedBy,
+		BotID:            sub.BotID,
+		TenantID:         sub.TenantID,
+		Repo:             sub.Repo,
+		Mode:             mode,
+		Vars:             vars,
+		KeyOverrides:     sub.KeyOverrides,
+		SecretOverrides:  sub.SecretOverrides,
+		RepoURL:          repoURL,
+		RepoRef:          repoRef,
 		SourceRef: &store.RunSource{
 			Kind:       store.RunSourceKindConnector,
 			ScheduleID: sub.ID,

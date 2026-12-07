@@ -98,6 +98,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/auth/orgsso` | owns the per-tenant (per-org) SSO provider configuration: the rows an iterion org admin self-serves to enable login via their own Keycloak (a… | `DomainStore`, `Store` |
 | `pkg/auth/wsticket` | holds the single-use, short-TTL ticket store that lets a client open an authenticated WebSocket without carrying a long-lived access JWT in the URL… | `Store` |
 | `pkg/authoringlock` | owns the lock that serializes the writers of one stored bot file: its identity (where it lives and what it is called), its exclusive take, and the… | — |
+| `pkg/authz` | evaluates additive object permissions over current tenancy, role defaults, ownership and explicit user/role grants. | `SettingsReader` |
 | `pkg/backend/ambient` | iterion's switch for what an agent node inherits from its surroundings besides its prompt (ADR-119). | — |
 | `pkg/backend/automemory` | iterion's switch for the backends' native auto-memory: the MEMORY.md an agent maintains across runs to carry what it learned. | — |
 | `pkg/backend/auxllm` | the ONE credential channel a server-side auxiliary LLM surface resolves through: the merge-conflict resolver (pkg/runview/conflict_agent.go), a… | — |
@@ -138,6 +139,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/botimport` | converts Claude-Code workflow scripts (.claude/workflows/*.js — the `export const meta` + `agent()` / `phase()` / `log()` shape) into DRAFT .bot… | — |
 | `pkg/botinstall` | imports a bot bundle from a git URL or local path into a workspace so `iterion bots list`, the dispatcher, and the studio discover it. | — |
 | `pkg/botlock` | loads the project-root lockfile for shared bot bundles. | — |
+| `pkg/botname` | defines the shared identity normalization used by bot discovery, dispatch and persistent name uniqueness, without discovery's compiler and provider… | — |
 | `pkg/botregistry` | discovers bots on disk: single .bot files and .botz bundle directories. | — |
 | `pkg/botreplay` | implements a record/replay golden-test framework for iterion bots. | — |
 | `pkg/botscaffold` | renders a new bot bundle (main.bot + manifest.yaml + README.md + the bundle layout directories) from a builder Spec. | — |

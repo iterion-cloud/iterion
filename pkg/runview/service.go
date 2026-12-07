@@ -33,6 +33,11 @@ import (
 // `iterion run` but framed as data so HTTP handlers (and any future
 // programmatic caller) construct it without going through cobra flags.
 type LaunchSpec struct {
+	// CredentialUserID is the binding's authenticated author, carried only by
+	// trusted server launchers for team-key authorization. It is never accepted
+	// from a public request and never changes run ownership or personal-key lookup.
+	CredentialUserID string `json:"-"`
+
 	FilePath string // absolute .bot path; sandbox check is the caller's job
 	// Source carries the .bot source verbatim. Used by cloud-mode
 	// callers when the server pod has no local copy of the workflow

@@ -10,8 +10,11 @@ import (
 	"strings"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/botinstall"
+	"github.com/SocialGouv/iterion/pkg/botsource"
 	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 // authoringFragments is one request's licence to resolve a bundle's declared
@@ -74,8 +77,8 @@ func (s *Server) authoringFragmentsForWrite(teamID string) authoringFragments {
 // The caller must hold the team twice over: the identity's own team must BE
 // the path's — the check s.mergeBotSourcePrompts holds a stored-bundle read
 // to, on this very plane — and the caller must hold the right the bot-source
-// routes require of a reader of a team's bots (canEditBots, what
-// botSourceCtx answers), since what a resolution reads IS a team's stored
+// routes require of this object (bot.source.read, or bot.create for a
+// new draft), since what a resolution reads IS a team's stored
 // bundle. Without both, no tier is read: /api/parse takes a caller-supplied
 // files map, so a resolution without this check would turn the route into a
 // cross-team read primitive — the producer's fragment text lands inside the
@@ -87,7 +90,7 @@ func (s *Server) authoringFragmentsFor(r *http.Request, editorPath string) autho
 	// From here the plane is known — the path names a bot of the cloud
 	// store — so every refusal below still answers the cloud's remedy.
 	cloud := authoringFragments{cloud: true}
-	if s == nil || r == nil {
+	if s == nil || r == nil || s.botSources == nil {
 		return cloud
 	}
 	parts := strings.SplitN(strings.TrimPrefix(editorPath, botSourceScheme), "/", 3)
@@ -98,7 +101,13 @@ func (s *Server) authoringFragmentsFor(r *http.Request, editorPath string) autho
 	if !ok || id.TeamID != parts[0] {
 		return cloud
 	}
-	if !s.canEditBots(r.Context(), id, parts[0]) {
+	bs, err := s.botSources.GetBySlug(store.WithTenant(r.Context(), parts[0]), parts[0], parts[1])
+	// A new draft has no row yet. Its author still needs permission to
+	// create this name; every producer is independently source-authorized.
+	if errors.Is(err, botsource.ErrNotFound) && s.canCreateBotSource(r.Context(), id, parts[0], parts[1]) {
+		return authoringFragments{s: s, teamID: parts[0], cloud: true}
+	}
+	if err != nil || !s.botDecision(r.Context(), id, authz.BotSourceRead, bs).Allowed {
 		return cloud
 	}
 	return authoringFragments{s: s, teamID: parts[0], cloud: true}
@@ -371,6 +380,10 @@ func unresolvedReason(dep bundle.FragmentDependency, served error) string {
 // baked-catalog mount or the temp dir a tier materialization used, and no
 // diagnostic of this plane discloses the server's filesystem (#1934).
 func (a authoringFragments) exportedFragment(ctx context.Context, producers *snapshotProducers, dep bundle.FragmentDependency) ([]byte, bool, error, error) {
+	if id, ok := auth.FromContext(ctx); ok {
+		req := (&http.Request{}).WithContext(ctx)
+		ctx = a.s.withTierReadGuard(ctx, req, id)
+	}
 	dir, err := producers.dir(ctx, a.s, a.teamID, dep.From)
 	if err != nil {
 		// %w keeps the transient sentinel reachable through this sentence:

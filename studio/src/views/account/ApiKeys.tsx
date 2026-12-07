@@ -1,6 +1,7 @@
 import { errorMessage } from "@/lib/errorHints";
 import { formatDateTime } from "@/lib/format";
 import { useState } from "react";
+import { KeyAccessDialog, KeyEditDialog } from "./KeyAccessDialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
@@ -17,10 +18,11 @@ import { useServerInfoStore } from "@/store/serverInfo";
 import {
   type ApiKeyScope,
   type ApiKeyView,
+  type ApiKeyInventory,
   type Provider,
   createApiKey,
   deleteApiKey,
-  listApiKeys,
+  listApiKeyInventory,
   updateApiKey,
 } from "@/api/byok";
 
@@ -60,18 +62,18 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
       ? { team_id: team.id }
       : { mine: true };
   const teamKey = platform ? "platform" : team?.id ?? "mine";
-  const queryKey = ["api-keys", teamKey];
+  const queryKey = ["api-keys", teamKey, user?.id];
   const title = platform
     ? "Platform API keys"
     : team
       ? `${team.name} — Team API keys`
       : "My API keys";
-  const query = useQuery<ApiKeyView[]>({
+  const query = useQuery<ApiKeyInventory>({
     queryKey,
-    queryFn: () => listApiKeys(scope),
+    queryFn: () => listApiKeyInventory(scope),
     enabled: isCloud,
   });
-  const keys = query.data ?? [];
+  const keys = query.data?.keys ?? [];
   // isPending covers the pre-server_info gate (query disabled); isFetching
   // keeps the skeleton on every visible reload (team switch, post-mutation
   // refetch) — matching the manual reload, which always skeletoned.
@@ -89,6 +91,7 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
     mutErr ?? (query.error && !loading ? errorMessage(query.error) : null);
   const [showAdd, setShowAdd] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [selected, setSelected] = useState<{ scope: string; key: ApiKeyView; action: "edit" | "access" } | null>(null);
   const { confirm, dialog } = useConfirm();
   const [draft, setDraft] = useState({
     provider: "anthropic" as Provider,
@@ -109,6 +112,9 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
       ? canManageTeam
       : true; // Personal keys are always editable by their owner.
 
+  const canCreate = team ? (query.data?.can_create ?? canManage) : canManage;
+  const canSetDefault = team ? (query.data?.can_set_default ?? canManage) : canManage;
+
   // Post-mutation refresh: clear the shared error slot and refetch the list.
   const reload = () => {
     setMutErr(null);
@@ -122,6 +128,7 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
     try {
       await createApiKey(scope, {
         ...draft,
+        is_default: canSetDefault && draft.is_default,
         // base_url belongs to a gateway key only; the server refuses it on a
         // vendor key, so it is sent only where it means something.
         base_url: draft.provider === "openai_compatible" ? draft.base_url : undefined,
@@ -183,9 +190,11 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
   return (
     <div className="space-y-4">
       {dialog}
+      {selected?.scope === teamKey && selected.action === "access" && team && <KeyAccessDialog key={`access:${teamKey}:${selected.key.id}`} teamID={team.id} apiKey={selected.key} onClose={() => setSelected(null)} onSaved={reload} />}
+      {selected?.scope === teamKey && selected.action === "edit" && <KeyEditDialog key={`edit:${teamKey}:${selected.key.id}`} scope={scope} apiKey={selected.key} onClose={() => setSelected(null)} onSaved={reload} />}
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold">{title}</h2>
-        {canManage && (
+        {canCreate && (
           <Button
             variant="primary"
             size="sm"
@@ -196,7 +205,7 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
         )}
       </div>
 
-      {showAdd && canManage && (
+      {showAdd && canCreate && (
         <form
           onSubmit={submitAdd}
           className="bg-surface-1 border border-border-subtle rounded p-4 space-y-3"
@@ -259,13 +268,13 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
             // form would then seal as the API key.
             autoComplete="new-password"
           />
-          <label className="flex items-center gap-2 text-sm">
+          {canSetDefault && <label className="flex items-center gap-2 text-sm">
             <Checkbox
               checked={draft.is_default}
               onChange={(e) => setDraft({ ...draft, is_default: e.target.checked })}
             />
             Set as default for this provider
-          </label>
+          </label>}
           <div className="text-xs text-fg-muted">
             The secret is sealed at rest with the deployment master key and never returned after
             this submission. Display surfaces show only the last four characters and a fingerprint.
@@ -323,7 +332,7 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
                 </Td>
                 <Td className="font-mono">{k.last4 ?? "—"}</Td>
                 <Td>
-                  {canManage ? (
+                  {(k.can_update ?? canManage) && (k.is_default || (k.can_set_default ?? canManage)) ? (
                     <Checkbox
                       aria-label={`Default key for ${k.provider}: ${k.name}`}
                       checked={k.is_default}
@@ -346,7 +355,9 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
                       : `${k.alive_runs}`}
                 </Td>
                 <Td align="right">
-                  {canManage && (
+                  {(k.can_update ?? canManage) && <Button variant="ghost" size="sm" aria-label={`Edit ${k.name}`} onClick={() => setSelected({ scope: teamKey, key: k, action: "edit" })}>Edit</Button>}
+                  {team && k.can_share && <Button variant="ghost" size="sm" aria-label={`Access to ${k.name}`} onClick={() => setSelected({ scope: teamKey, key: k, action: "access" })}>Access</Button>}
+                  {(k.can_delete ?? canManage) && (
                     <Button
                       variant="ghost"
                       size="sm"

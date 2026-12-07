@@ -3,6 +3,8 @@ package botsource
 import (
 	"context"
 	"fmt"
+	"github.com/SocialGouv/iterion/pkg/authz"
+	"github.com/SocialGouv/iterion/pkg/botname"
 	"sort"
 	"sync"
 	"time"
@@ -44,7 +46,7 @@ func (m *MemoryStore) Create(_ context.Context, s BotSource) (BotSource, error) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range m.byID {
-		if e.TenantID == s.TenantID && e.Slug == s.Slug {
+		if e.TenantID == s.TenantID && botname.Normalize(e.Slug) == botname.Normalize(s.Slug) {
 			return BotSource{}, ErrSlugConflict
 		}
 	}
@@ -53,6 +55,8 @@ func (m *MemoryStore) Create(_ context.Context, s BotSource) (BotSource, error) 
 	// the one shape a recreated slug must never produce. Update is the only
 	// write that names an existing row.
 	s.ID = uuid.NewString()
+	s.NameKey = botname.Normalize(s.Slug)
+	s.Access = authz.Access{OwnerID: s.CreatedBy}
 	now := time.Now().UTC()
 	s.CreatedAt, s.UpdatedAt = now, now
 	s.Version = 1
@@ -61,6 +65,7 @@ func (m *MemoryStore) Create(_ context.Context, s BotSource) (BotSource, error) 
 	}
 	m.byID[s.ID] = s
 	m.history[botSourceVersionKey{s.TenantID, s.ID, s.Version}] = s
+	s.Access = s.Access.Clone()
 	return s, nil
 }
 
@@ -78,6 +83,7 @@ func (m *MemoryStore) Get(ctx context.Context, id string) (BotSource, error) {
 	if !ok || s.TenantID != ctxTenant {
 		return BotSource{}, ErrNotFound
 	}
+	s.Access = s.Access.Clone()
 	return s, nil
 }
 
@@ -94,6 +100,7 @@ func (m *MemoryStore) GetBySlug(ctx context.Context, tenantID, slug string) (Bot
 	defer m.mu.RUnlock()
 	for _, s := range m.byID {
 		if s.TenantID == tenantID && s.Slug == slug {
+			s.Access = s.Access.Clone()
 			return s, nil
 		}
 	}
@@ -103,7 +110,7 @@ func (m *MemoryStore) GetBySlug(ctx context.Context, tenantID, slug string) (Bot
 // Update replaces a source's content. If s.Version is non-zero it acts as an
 // if-match token: a mismatch against the stored version returns
 // ErrVersionConflict. On success the stored version is incremented.
-func (m *MemoryStore) Update(_ context.Context, s BotSource) (BotSource, error) {
+func (m *MemoryStore) Update(ctx context.Context, s BotSource) (BotSource, error) {
 	if err := s.Validate(); err != nil {
 		return BotSource{}, err
 	}
@@ -113,16 +120,24 @@ func (m *MemoryStore) Update(_ context.Context, s BotSource) (BotSource, error) 
 	if !ok {
 		return BotSource{}, ErrNotFound
 	}
+	if s.TenantID != prev.TenantID {
+		return BotSource{}, ErrNotFound
+	}
+	if tenant, ok := store.TenantFromContext(ctx); ok && tenant != "" && tenant != prev.TenantID {
+		return BotSource{}, ErrNotFound
+	}
 	if s.Version != 0 && s.Version != prev.Version {
 		return BotSource{}, ErrVersionConflict
 	}
 	for _, e := range m.byID {
-		if e.TenantID == s.TenantID && e.Slug == s.Slug && e.ID != s.ID {
+		if e.TenantID == s.TenantID && botname.Normalize(e.Slug) == botname.Normalize(s.Slug) && e.ID != s.ID {
 			return BotSource{}, ErrSlugConflict
 		}
 	}
+	s.NameKey = botname.Normalize(s.Slug)
 	s.CreatedAt = prev.CreatedAt
 	s.CreatedBy = prev.CreatedBy
+	s.Access = prev.Access.Clone()
 	if s.Origin == "" {
 		s.Origin = prev.Origin
 	}
@@ -135,6 +150,7 @@ func (m *MemoryStore) Update(_ context.Context, s BotSource) (BotSource, error) 
 	hist := s
 	hist.CreatedAt = s.UpdatedAt
 	m.history[botSourceVersionKey{s.TenantID, s.ID, s.Version}] = hist
+	s.Access = s.Access.Clone()
 	return s, nil
 }
 
@@ -157,6 +173,7 @@ func (m *MemoryStore) GetByVersion(ctx context.Context, tenantID, id string, ver
 	if !ok {
 		return BotSource{}, ErrNotFound
 	}
+	s.Access = s.Access.Clone()
 	return s, nil
 }
 
@@ -180,6 +197,7 @@ func (m *MemoryStore) GetVersionAtOrBefore(ctx context.Context, tenantID, id str
 	if bestV == 0 {
 		return BotSource{}, ErrNotFound
 	}
+	best.Access = best.Access.Clone()
 	return best, nil
 }
 
@@ -238,9 +256,43 @@ func (m *MemoryStore) ListByTenant(ctx context.Context, tenantID string) ([]BotS
 	var out []BotSource
 	for _, s := range m.byID {
 		if s.TenantID == tenantID {
+			s.Access = s.Access.Clone()
 			out = append(out, s)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
+}
+
+// UpdateAccess is independent of content writes and cannot revive a deleted row.
+func (m *MemoryStore) UpdateAccess(ctx context.Context, id string, version int, access authz.Access, actor string) (BotSource, error) {
+	tenant, ok := store.TenantFromContext(ctx)
+	if !ok || tenant == "" {
+		return BotSource{}, ErrTenantMissing
+	}
+	if version <= 0 {
+		return BotSource{}, ErrVersionConflict
+	}
+	if err := authz.BotPolicy().ValidateAccess(access); err != nil {
+		return BotSource{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bs, ok := m.byID[id]
+	if !ok || bs.TenantID != tenant {
+		return BotSource{}, ErrNotFound
+	}
+	if bs.Version != version {
+		return BotSource{}, ErrVersionConflict
+	}
+	bs.Access = access.Clone()
+	bs.Version++
+	bs.UpdatedBy = actor
+	bs.UpdatedAt = time.Now().UTC()
+	m.byID[id] = bs
+	hist := bs
+	hist.CreatedAt = bs.UpdatedAt
+	m.history[botSourceVersionKey{tenant, id, bs.Version}] = hist
+	bs.Access = bs.Access.Clone()
+	return bs, nil
 }

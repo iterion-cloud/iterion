@@ -1,14 +1,13 @@
 # Machine-dependent tests — annotate, measure, re-check
 
-Record each machine-dependent failure: test, machine, evidence, disposition
-and re-check date. Keep assertions; a missing prerequisite means unverified,
-not green. Record rerun timing beside the first failure. Fix the class and
-prove a reverted fix fails. Fixtures own scratch directories, HOME, config
-and children; see [hermetic gates](../../adr/137-local-gate-hermetic-by-default.md).
+Record test, machine, evidence, disposition and re-check date. Keep assertions;
+missing prerequisites are unverified. Time reruns beside the original failure.
+Fix the class; prove reverting it fails. Fixtures own scratch, HOME, config and
+children ([hermetic gates](../../adr/137-local-gate-hermetic-by-default.md)).
 
 ## Quarantine
 
-A ticketed flake that keeps costing reruns leaves the gate: a row of
+Quarantine recurring, ticketed flakes: a row of
 `scripts/ci/test-quarantine.tsv` (package, test, open ticket) makes every gating
 `go test` skip it, and the nightly `test-quarantine` workflow runs only those
 tests, plain and under `-race`, red on a failure or a closed ticket. The fix
@@ -20,6 +19,7 @@ one is a regression ([merge policy](../../merge-policy.md#main-watch-a-red-main-
 
 | Test / check | Machine class | Evidence (log / SHA) | Disposition | Re-check |
 |---|---|---|---|---|
+| Session fixtures | UTC midnight | [#4160](../../reviews/fine-grained-authz-4156.md) | IANA fixture | 2026-12-07; edits |
 | Huge tool values in the delegate run log | Loaded ARC race runner | [#3412](https://github.com/SocialGouv/iterion/issues/3412): 3.059 s against a 3 s ceiling | Count bytes entering the real redactor for tool inputs and success/error results. Whole-value and skipped-redactor mutants fail. [Proof boundary](boundary-oracles.md#run-log-display-work). | 2026-11-19, and on run-log redaction changes |
 | `TestFmtRefusesAFileASaveHoldsAndFormatsTheRest` | Loaded local train | [#3338](https://github.com/SocialGouv/iterion/issues/3338): both free and held files refused | Real files and locks in virtual time; keep the 300 ms deadline and 10 s watchdog. Dropping the context or the free-file write fails. [Proof boundary](boundary-oracles.md#formatter-authoring-lock). | 2026-11-19, and on formatter lock changes |
 | WebSocket unsubscribe/close | Concurrent cleanup | #3013: 5/100 under race | Cancel and join producers before cleanup. [Evidence](host-shaped-witnesses.md#websocket-fixture-shutdown). | Stream fixture changes |

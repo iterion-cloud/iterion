@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/authz"
 	"github.com/SocialGouv/iterion/pkg/botregistry"
 	"github.com/SocialGouv/iterion/pkg/botsetup"
 	"github.com/SocialGouv/iterion/pkg/botsource"
@@ -267,6 +268,9 @@ func (s *Server) handleBotSetup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) botSetup(ctx context.Context, id auth.Identity, teamID string, bot setupBot) botsetup.BotSetup {
 	botID := bot.entry.Name
 	canEdit := s.canEditBots(ctx, id, teamID)
+	if bot.row != nil && bot.origin == "tenant" {
+		canEdit = s.botDecision(ctx, id, authz.BotUpdate, *bot.row).Allowed
+	}
 	out := botsetup.BotSetup{
 		TeamID:     teamID,
 		Bot:        botID,

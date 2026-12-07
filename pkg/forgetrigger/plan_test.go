@@ -1047,3 +1047,16 @@ func TestPlan_RowWithNoIntegrationToBindToIsRefused(t *testing.T) {
 		t.Errorf("a refused plan carries %d rows", len(plan.Rows))
 	}
 }
+
+func TestPlanCredentialAuthorComesFromIntegration(t *testing.T) {
+	in := planInput(botScope("bot"), labelBot("bot", bundle.ExecutionDirect, "go"))
+	in.Integration.CreatedBy = "stored-integration-author"
+	in.Config.CreatedBy = "different-webhook-author"
+	plan := forgetrigger.PlanIntegration(in, stockRoles, planInstant)
+	if plan.Err != nil || len(plan.Rows) != 1 {
+		t.Fatalf("plan: %v rows=%d", plan.Err, len(plan.Rows))
+	}
+	if plan.Rows[0].CreatedBy != "stored-integration-author" {
+		t.Fatal("projected credential author not taken from integration")
+	}
+}

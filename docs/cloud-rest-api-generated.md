@@ -106,6 +106,8 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `GET` | `/api/admin/runner-pools` | platform admin | yes |
 | `PUT` | `/api/admin/runner-pools` | platform admin | yes |
 | `GET` | `/api/admin/runs` | platform admin | yes |
+| `GET` | `/api/admin/settings/authorization` | platform admin | yes |
+| `PUT` | `/api/admin/settings/authorization` | platform admin | yes |
 | `GET` | `/api/admin/settings/bot-roles` | platform admin | yes |
 | `PUT` | `/api/admin/settings/bot-roles` | platform admin | yes |
 | `GET` | `/api/admin/settings/bot-vars` | platform admin | yes |
@@ -719,6 +721,8 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `POST` | `/api/teams/{id}/api-keys` | session | yes |
 | `DELETE` | `/api/teams/{id}/api-keys/{key_id}` | session | yes |
 | `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | session | yes |
+| `GET` | `/api/teams/{id}/api-keys/{key_id}/access` | session | yes |
+| `PUT` | `/api/teams/{id}/api-keys/{key_id}/access` | session | yes |
 | `GET` | `/api/teams/{id}/audit` | session | yes |
 | `DELETE` | `/api/teams/{id}/board-binding` | session | yes |
 | `GET` | `/api/teams/{id}/board-binding` | session | yes |
@@ -727,6 +731,8 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `DELETE` | `/api/teams/{id}/bot-sources/{slug}` | session | yes |
 | `GET` | `/api/teams/{id}/bot-sources/{slug}` | session | yes |
 | `PUT` | `/api/teams/{id}/bot-sources/{slug}` | session | yes |
+| `GET` | `/api/teams/{id}/bot-sources/{slug}/access` | session | yes |
+| `PUT` | `/api/teams/{id}/bot-sources/{slug}/access` | session | yes |
 | `DELETE` | `/api/teams/{id}/bot-sources/{slug}/files/{path...}` | session | yes |
 | `PUT` | `/api/teams/{id}/bot-sources/{slug}/files/{path...}` | session | yes |
 | `POST` | `/api/teams/{id}/bot-sources/{slug}/fork` | session | yes |

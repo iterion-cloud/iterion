@@ -514,6 +514,7 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 	delete(doc, "birth_id")
 	// Removed from the literal half so the computed clause above decides
 	// them; left in, the $literal document would overwrite what it preserves.
+	delete(doc, "credential_user_id")
 	delete(doc, "trust")
 	delete(doc, "repo_sha_expected")
 	delete(doc, "fork_author_subject")
@@ -612,8 +613,9 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 		// full-document save. There is no first-write window to reopen: a
 		// marker that could be cleared is a marker an attacker only has to
 		// race, and every capability this run is denied is read back from it.
-		"trust":             writeOnceString("$trust", string(r.Trust)),
-		"repo_sha_expected": writeOnceString("$repo_sha_expected", r.RepoSHAExpected),
+		"credential_user_id": writeOnceString("$credential_user_id", r.CredentialUserID),
+		"trust":              writeOnceString("$trust", string(r.Trust)),
+		"repo_sha_expected":  writeOnceString("$repo_sha_expected", r.RepoSHAExpected),
 		// The fork lane's metering subject holds the same contract as the
 		// trust it travels with (the FS twin's write-once in SaveRun): a
 		// saver carrying the zero value must not un-meter a run whose every

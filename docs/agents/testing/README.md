@@ -3,7 +3,7 @@
 | Leaf | Read it when |
 |---|---|
 | [testing.md](testing.md) | Adding a test, choosing the proof layer, generating the capability census, a leaking test, process-stream captures and sweep roots. |
-| [flakes.md](flakes.md) | A result depends on the machine: evidence, disposition, dated re-checks (owned Pi config, private OpenAPI across worktrees, virtual-time drains, Git registry writers). |
+| [flakes.md](flakes.md) | Machine-dependent results: evidence, disposition, re-checks (Pi config, OpenAPI worktrees, virtual time, Git writers, UTC midnight). |
 | [suite-scheduling.md](suite-scheduling.md) | E2E timeouts: scheduling evidence, unchanged scenarios and isolated fixtures. |
 | [host-shaped-witnesses.md](host-shaped-witnesses.md) | Re-auditing the seven host-sensitive packages: signals, wall-clock bounds, the Kubernetes pod-mount witness. |
 | [deployment-posture-bench.md](deployment-posture-bench.md) | Testing the shipped image's securityContext: Landlock results and seccomp mode versus profile. |

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/SocialGouv/iterion/pkg/botname"
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
 )
@@ -527,12 +528,7 @@ func ResolveBotPath(name string, paths []string) (string, error) {
 // "Feature Dev", and "feature-dev" all compare equal. Used by
 // ResolveBotPath and the dispatcher's RoutingRunner so a ticket's
 // bot/assignee need not match the catalogue's exact spelling.
-func NormalizeName(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	s = strings.ReplaceAll(s, "_", "-")
-	s = strings.ReplaceAll(s, " ", "-")
-	return s
-}
+func NormalizeName(s string) string { return botname.Normalize(s) }
 
 // BotsDirName is the conventional committable bot directory at a
 // workspace root. It is where `iterion bots create` and the studio

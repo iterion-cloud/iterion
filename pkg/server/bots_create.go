@@ -114,8 +114,8 @@ func (s *Server) handleBotCreateCloud(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := auth.FromContext(r.Context())
 	teamID := id.TeamID
-	if teamID == "" || !s.canEditBots(r.Context(), id, teamID) {
-		s.httpErrorFor(w, r, http.StatusForbidden, "bot editor, team admin, or owner required")
+	if teamID == "" || (!s.botPrincipal(r.Context(), id, teamID).Member && !s.botPrincipal(r.Context(), id, teamID).Administrator) {
+		s.httpErrorFor(w, r, http.StatusForbidden, "current team membership or administrator authority required")
 		return
 	}
 	var spec botscaffold.Spec
@@ -125,6 +125,10 @@ func (s *Server) handleBotCreateCloud(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := spec.Validate(); err != nil {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if !s.canCreateBotSource(r.Context(), id, teamID, spec.Slug) {
+		httpError(w, 403, "bot.create required; choose a name that does not shadow a catalog bot")
 		return
 	}
 	tmp, err := os.MkdirTemp("", "iterion-bot-create-*")
@@ -153,7 +157,7 @@ func (s *Server) handleBotCreateCloud(w http.ResponseWriter, r *http.Request) {
 	for _, e := range s.tenantBotEntries(r.Context()) {
 		if e.Name == spec.Slug {
 			s.reflectAllowedOrigin(w, r)
-			httpx.WriteJSON(w, http.StatusCreated, botEntryView{EntryWithSchema: e, Editable: true, Origin: "tenant"})
+			httpx.WriteJSON(w, http.StatusCreated, botEntryView{EntryWithSchema: e, Editable: true, SourceReadable: true, Origin: "tenant"})
 			return
 		}
 	}
