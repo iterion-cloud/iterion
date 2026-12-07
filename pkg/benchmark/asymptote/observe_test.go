@@ -4,68 +4,23 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // ParseRun reads a run through the read door (store.ObserveRunFrom) and its
-// events under the binding that read observed. doorStore shows the loads the
-// reader makes, and can bear the run again under its ID right after its
-// header was observed (rebirth) or right after its record was loaded under
-// an observed binding (rebirthAfterLoad).
-type doorStore struct {
-	*store.FilesystemRunStore
-	t                *testing.T
-	rebirth          string
-	rebirthAfterLoad string
-	reborn           bool
-	loads            []loadSeen
-}
+// events under the binding that read observed. Its witness is
+// storetest.DoorStore: it shows the loads the reader makes, and can bear the
+// run again under its ID between the header and the load, or between the load
+// and the events read.
 
-// loadSeen is one load the store answered: under the binding of an observed
-// header, or bare.
-type loadSeen struct {
-	bound bool
-	err   error
-}
-
-func (s *doorStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
-	h, err := s.FilesystemRunStore.ObserveRunDataHeader(ctx, id)
-	if err == nil && id == s.rebirth && !s.reborn {
-		s.reborn = true
-		s.bearAgain(id)
-	}
-	return h, err
-}
-
-func (s *doorStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
-	_, bound := store.RunDataBindingFrom(ctx)
-	r, err := s.FilesystemRunStore.LoadRun(ctx, id)
-	s.loads = append(s.loads, loadSeen{bound: bound, err: err})
-	if err == nil && bound && id == s.rebirthAfterLoad && !s.reborn {
-		s.reborn = true
-		s.bearAgain(id)
-	}
-	return r, err
-}
-
-// bearAgain removes run id and creates it again under the same ID, cancelled:
-// the successor a reader would mix with the header it observed.
-func (s *doorStore) bearAgain(id string) {
-	s.t.Helper()
-	ctx := context.Background()
-	if err := s.DeleteRun(ctx, id); err != nil {
-		s.t.Fatalf("delete %s: %v", id, err)
-	}
-	if _, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil {
-		s.t.Fatalf("prune the deletion marker of %s: %v", id, err)
-	}
-	if _, err := s.CreateRun(ctx, id, "wf-successor", nil); err != nil {
-		s.t.Fatalf("recreate %s: %v", id, err)
-	}
-	if err := s.UpdateRunStatus(ctx, id, store.RunStatusCancelled, ""); err != nil {
-		s.t.Fatalf("end the successor %s: %v", id, err)
+// cancelledSuccessor ends the run borne again under the ID of the judged run
+// as cancelled: the successor a reader would mix with the header it observed.
+func cancelledSuccessor(t *testing.T, s *store.FilesystemRunStore, successor *store.Run) {
+	t.Helper()
+	if err := s.UpdateRunStatus(context.Background(), successor.ID, store.RunStatusCancelled, ""); err != nil {
+		t.Fatalf("end the successor %s: %v", successor.ID, err)
 	}
 }
 
@@ -83,7 +38,7 @@ func judgeRun(t *testing.T) (*store.FilesystemRunStore, string) {
 // makes is the door's, and the series is the run's.
 func TestParseRunReadsTheRunUnderTheObservedBinding(t *testing.T) {
 	rs, runID := judgeRun(t)
-	s := &doorStore{FilesystemRunStore: rs, t: t}
+	s := storetest.NewDoorStore(t, rs, cancelledSuccessor)
 	series, err := ParseRun(context.Background(), s, runID, ParseOptions{JudgeNodeID: "judge"})
 	if err != nil {
 		t.Fatalf("ParseRun: %v", err)
@@ -91,8 +46,8 @@ func TestParseRunReadsTheRunUnderTheObservedBinding(t *testing.T) {
 	if series.RunID != runID || len(series.Scores) != 1 || series.Scores[0].Score != 1 {
 		t.Fatalf("ParseRun = %+v (scores %+v)", series, series.Scores)
 	}
-	if len(s.loads) != 1 || !s.loads[0].bound || s.loads[0].err != nil {
-		t.Fatalf("the store saw %+v, want one load under the observed binding, answered with the run", s.loads)
+	if len(s.Loads) != 1 || !s.Loads[0].Bound || s.Loads[0].Err != nil {
+		t.Fatalf("the store saw %+v, want one load under the observed binding, answered with the run", s.Loads)
 	}
 }
 
@@ -101,12 +56,13 @@ func TestParseRunReadsTheRunUnderTheObservedBinding(t *testing.T) {
 // under that binding, and no series of the successor is answered.
 func TestParseRunRefusesARunBornAgainBetweenItsHeaderAndLoad(t *testing.T) {
 	rs, runID := judgeRun(t)
-	s := &doorStore{FilesystemRunStore: rs, t: t, rebirth: runID}
+	s := storetest.NewDoorStore(t, rs, cancelledSuccessor)
+	s.Rebirth = runID
 	series, err := ParseRun(context.Background(), s, runID, ParseOptions{JudgeNodeID: "judge"})
 	if !errors.Is(err, store.ErrRunDataIdentityChanged) {
 		t.Fatalf("ParseRun over a run born again between its header and its load = (%+v, %v), want ErrRunDataIdentityChanged", series, err)
 	}
-	if !s.reborn {
+	if !s.Born() {
 		t.Fatal("fixture: the run was never born again")
 	}
 }
@@ -117,12 +73,13 @@ func TestParseRunRefusesARunBornAgainBetweenItsHeaderAndLoad(t *testing.T) {
 // refused there: no series mixes the two.
 func TestParseRunRefusesTheEventsOfASuccessor(t *testing.T) {
 	rs, runID := judgeRun(t)
-	s := &doorStore{FilesystemRunStore: rs, t: t, rebirthAfterLoad: runID}
+	s := storetest.NewDoorStore(t, rs, cancelledSuccessor)
+	s.RebirthAfterLoad = runID
 	series, err := ParseRun(context.Background(), s, runID, ParseOptions{JudgeNodeID: "judge"})
 	if !errors.Is(err, store.ErrRunDataIdentityChanged) {
 		t.Fatalf("ParseRun over events of a run born again after its load = (%+v, %v), want ErrRunDataIdentityChanged", series, err)
 	}
-	if !s.reborn {
+	if !s.Born() {
 		t.Fatal("fixture: the run was never born again")
 	}
 }

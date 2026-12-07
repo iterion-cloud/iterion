@@ -4,63 +4,26 @@ import (
 	"context"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/alert"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
-// doorStore shows the loads the ops dispatcher makes, and can bear the run
-// again under its ID between the header it observed and the load.
-type doorStore struct {
-	*store.FilesystemRunStore
-	t       *testing.T
-	rebirth bool
-	reborn  bool
-	loads   []loadSeen
-}
+// The ops dispatcher reads a run through the read door (store.ObserveRunFrom).
+// Its witness is storetest.DoorStore: it shows the loads the dispatcher makes,
+// and bears the run again under its ID between the header it observed and the
+// load.
 
-// loadSeen is one load the store answered: under the binding of an observed
-// header, or bare, and with what.
-type loadSeen struct {
-	bound bool
-	err   error
-}
-
-func (s *doorStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
-	h, err := s.FilesystemRunStore.ObserveRunDataHeader(ctx, id)
-	if err == nil && s.rebirth && !s.reborn {
-		s.reborn = true
-		s.bearAgain(id)
-	}
-	return h, err
-}
-
-func (s *doorStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
-	_, bound := store.RunDataBindingFrom(ctx)
-	r, err := s.FilesystemRunStore.LoadRun(ctx, id)
-	s.loads = append(s.loads, loadSeen{bound: bound, err: err})
-	return r, err
-}
-
-// bearAgain removes run id and creates it again under the same ID: failed
-// with an error of its own. It is the successor whose failure a reader would
-// report as the run's.
-func (s *doorStore) bearAgain(id string) {
-	s.t.Helper()
+// failedSuccessor is the run borne again under the ID of the failed run: failed
+// too, with an error of its own. It is the successor whose failure a reader
+// would report as the run's.
+func failedSuccessor(t *testing.T, s *store.FilesystemRunStore, successor *store.Run) {
+	t.Helper()
 	ctx := context.Background()
-	if err := s.DeleteRun(ctx, id); err != nil {
-		s.t.Fatalf("delete %s: %v", id, err)
-	}
-	if _, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil {
-		s.t.Fatalf("prune the deletion marker of %s: %v", id, err)
-	}
-	if _, err := s.CreateRun(ctx, id, "wf-successor", nil); err != nil {
-		s.t.Fatalf("recreate %s: %v", id, err)
-	}
-	if err := s.UpdateRunStatus(ctx, id, store.RunStatusFailed, "the successor's own failure"); err != nil {
-		s.t.Fatalf("fail the successor %s: %v", id, err)
+	if err := s.UpdateRunStatus(ctx, successor.ID, store.RunStatusFailed, "the successor's own failure"); err != nil {
+		t.Fatalf("fail the successor %s: %v", successor.ID, err)
 	}
 }
 
@@ -98,7 +61,7 @@ func (a *alerts) Notify(_ context.Context, n alert.Alert) {
 // dispatcher makes is the door's, and the alert is the run's.
 func TestOpsDispatchClassifiesTheRunUnderTheObservedBinding(t *testing.T) {
 	base, ev := failedRun(t)
-	s := &doorStore{FilesystemRunStore: base, t: t}
+	s := storetest.NewDoorStore(t, base, failedSuccessor)
 	sink := &alerts{}
 	d := &alert.OpsDispatcher{Runs: s, Sinks: []alert.Sink{sink}}
 	if err := d.Handle(context.Background(), ev); err != nil {
@@ -107,8 +70,8 @@ func TestOpsDispatchClassifiesTheRunUnderTheObservedBinding(t *testing.T) {
 	if len(sink.seen) != 1 || sink.seen[0].Reason != "the run's own failure" {
 		t.Fatalf("the operator was told %+v", sink.seen)
 	}
-	if len(s.loads) != 1 || !s.loads[0].bound || s.loads[0].err != nil {
-		t.Fatalf("the store saw %+v, want one load under the observed binding, answered with the run", s.loads)
+	if len(s.Loads) != 1 || !s.Loads[0].Bound || s.Loads[0].Err != nil {
+		t.Fatalf("the store saw %+v, want one load under the observed binding, answered with the run", s.Loads)
 	}
 }
 
@@ -117,21 +80,22 @@ func TestOpsDispatchClassifiesTheRunUnderTheObservedBinding(t *testing.T) {
 // that binding refuses the successor, and no alert tells of its failure.
 func TestOpsDispatchAlertsOnNoSuccessor(t *testing.T) {
 	base, ev := failedRun(t)
-	s := &doorStore{FilesystemRunStore: base, t: t, rebirth: true}
+	s := storetest.NewDoorStore(t, base, failedSuccessor)
+	s.Rebirth = "run-ops"
 	sink := &alerts{}
 	d := &alert.OpsDispatcher{Runs: s, Sinks: []alert.Sink{sink}}
 	if err := d.Handle(context.Background(), ev); err != nil {
 		t.Fatalf("Handle: %v (a run the door refuses is no episode)", err)
 	}
-	if !s.reborn {
+	if !s.Born() {
 		t.Fatal("fixture: the run was never born again")
 	}
 	if len(sink.seen) != 0 {
 		t.Fatalf("the operator was told %+v about a successor", sink.seen)
 	}
-	for _, l := range s.loads {
-		if l.err == nil {
-			t.Fatalf("a load answered a record after the run was born again: %+v", s.loads)
+	for _, l := range s.Loads {
+		if l.Err == nil {
+			t.Fatalf("a load answered a record after the run was born again: %+v", s.Loads)
 		}
 	}
 }
@@ -147,8 +111,8 @@ func TestOpsDispatchAlertsOnNoSuccessorUnderTheRunsOwnBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &doorStore{FilesystemRunStore: base, t: t}
-	s.bearAgain("run-ops")
+	s := storetest.NewDoorStore(t, base, failedSuccessor)
+	s.BearAgain("run-ops")
 	sink := &alerts{}
 	d := &alert.OpsDispatcher{Runs: s, Sinks: []alert.Sink{sink}}
 	if err := d.Handle(own, ev); err != nil {
@@ -157,9 +121,9 @@ func TestOpsDispatchAlertsOnNoSuccessorUnderTheRunsOwnBinding(t *testing.T) {
 	if len(sink.seen) != 0 {
 		t.Fatalf("the operator was told %+v about a successor", sink.seen)
 	}
-	for _, l := range s.loads {
-		if l.err == nil {
-			t.Fatalf("a load answered a record under the binding of the run that was replaced: %+v", s.loads)
+	for _, l := range s.Loads {
+		if l.Err == nil {
+			t.Fatalf("a load answered a record under the binding of the run that was replaced: %+v", s.Loads)
 		}
 	}
 }

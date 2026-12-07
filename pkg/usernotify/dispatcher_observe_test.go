@@ -3,66 +3,26 @@ package usernotify
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // The dispatcher re-reads a run only to fill what its event lacks. That read
-// goes through the read door (store.ObserveRunFrom). doorStore shows the
-// reads the dispatcher makes: under the binding of a header the door
-// observed, or bare; it can bear the run again under its ID right after its
-// header was observed.
-type doorStore struct {
-	*store.FilesystemRunStore
-	t       *testing.T
-	rebirth string
-	reborn  bool
-	loads   []loadSeen
-}
+// goes through the read door (store.ObserveRunFrom). Its witness is
+// storetest.DoorStore: it shows the reads the dispatcher makes, and bears the
+// run again under its ID between the header it observed and its load.
 
-// loadSeen is one load the store answered.
-type loadSeen struct {
-	bound bool
-	err   error
-}
-
-func (s *doorStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
-	h, err := s.FilesystemRunStore.ObserveRunDataHeader(ctx, id)
-	if err == nil && id == s.rebirth && !s.reborn {
-		s.reborn = true
-		s.bearAgain(id)
-	}
-	return h, err
-}
-
-func (s *doorStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
-	_, bound := store.RunDataBindingFrom(ctx)
-	r, err := s.FilesystemRunStore.LoadRun(ctx, id)
-	s.loads = append(s.loads, loadSeen{bound: bound, err: err})
-	return r, err
-}
-
-// bearAgain removes run id and creates it again under the same ID, owned by
-// another owner: the successor whose owner a notification would address as
-// the run's.
-func (s *doorStore) bearAgain(id string) {
-	s.t.Helper()
+// ownedSuccessor stamps the run borne again under the ID of the owned run with
+// another owner: the successor whose owner a notification would address as the
+// run's.
+func ownedSuccessor(t *testing.T, s *store.FilesystemRunStore, successor *store.Run) {
+	t.Helper()
 	ctx := context.Background()
-	if err := s.DeleteRun(ctx, id); err != nil {
-		s.t.Fatalf("delete %s: %v", id, err)
-	}
-	if _, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil {
-		s.t.Fatalf("prune the deletion marker of %s: %v", id, err)
-	}
-	successor, err := s.CreateRun(ctx, id, "wf-successor", nil)
-	if err != nil {
-		s.t.Fatalf("recreate %s: %v", id, err)
-	}
 	successor.TenantID, successor.OwnerID, successor.Name = "team-successor", "owner-successor", "Successor"
 	if err := s.SaveRun(ctx, successor); err != nil {
-		s.t.Fatalf("stamp the successor %s: %v", id, err)
+		t.Fatalf("stamp the successor %s: %v", successor.ID, err)
 	}
 }
 
@@ -117,7 +77,7 @@ func dispatcherOver(runs store.RunStore) (*Dispatcher, *captureSink) {
 func TestDispatcherReadsTheRunUnderTheObservedBinding(t *testing.T) {
 	st := ownedRun(t)
 	ctx := context.Background()
-	s := &doorStore{FilesystemRunStore: st, t: t}
+	s := storetest.NewDoorStore(t, st, ownedSuccessor)
 	d, sink := dispatcherOver(s)
 
 	if err := d.Handle(ctx, bareEvent(t, st)); err != nil {
@@ -127,8 +87,8 @@ func TestDispatcherReadsTheRunUnderTheObservedBinding(t *testing.T) {
 	if len(n.UserIDs) != 1 || n.UserIDs[0] != "owner-1" || n.TenantID != "team-1" || n.Title == "" {
 		t.Fatalf("the notification filled from the run = %+v", n)
 	}
-	if len(s.loads) != 1 || !s.loads[0].bound || s.loads[0].err != nil {
-		t.Fatalf("the store saw %+v, want one load under the observed binding, answered with the run", s.loads)
+	if len(s.Loads) != 1 || !s.Loads[0].Bound || s.Loads[0].Err != nil {
+		t.Fatalf("the store saw %+v, want one load under the observed binding, answered with the run", s.Loads)
 	}
 }
 
@@ -139,20 +99,21 @@ func TestDispatcherReadsTheRunUnderTheObservedBinding(t *testing.T) {
 func TestDispatcherAddressesNobodyOfASuccessor(t *testing.T) {
 	st := ownedRun(t)
 	ctx := context.Background()
-	s := &doorStore{FilesystemRunStore: st, t: t, rebirth: "run-gaps"}
+	s := storetest.NewDoorStore(t, st, ownedSuccessor)
+	s.Rebirth = "run-gaps"
 	d, sink := dispatcherOver(s)
 
 	if err := d.Handle(ctx, bareEvent(t, st)); err != nil {
 		t.Fatalf("Handle: %v (a run the door refuses leaves the episode unaddressed)", err)
 	}
-	if !s.reborn {
+	if !s.Born() {
 		t.Fatal("fixture: the run was never born again")
 	}
 	if len(sink.seen) != 0 {
 		t.Fatalf("the sink was told %+v about a successor", sink.seen)
 	}
-	if len(s.loads) != 1 || !s.loads[0].bound || s.loads[0].err == nil {
-		t.Fatalf("the store saw %+v, want one load under the observed binding, refused", s.loads)
+	if len(s.Loads) != 1 || !s.Loads[0].Bound || s.Loads[0].Err == nil {
+		t.Fatalf("the store saw %+v, want one load under the observed binding, refused", s.Loads)
 	}
 }
 
@@ -167,8 +128,8 @@ func TestDispatcherKeepsTheBindingOfTheRunItReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &doorStore{FilesystemRunStore: st, t: t}
-	s.bearAgain("run-gaps")
+	s := storetest.NewDoorStore(t, st, ownedSuccessor)
+	s.BearAgain("run-gaps")
 	d, sink := dispatcherOver(s)
 
 	if err := d.Handle(own, bareEvent(t, st)); err != nil {
@@ -177,9 +138,9 @@ func TestDispatcherKeepsTheBindingOfTheRunItReads(t *testing.T) {
 	if len(sink.seen) != 0 {
 		t.Fatalf("the sink was told %+v about a successor", sink.seen)
 	}
-	for _, l := range s.loads {
-		if l.err == nil {
-			t.Fatalf("a load answered a record under the binding of the run that was replaced: %+v", s.loads)
+	for _, l := range s.Loads {
+		if l.Err == nil {
+			t.Fatalf("a load answered a record under the binding of the run that was replaced: %+v", s.Loads)
 		}
 	}
 }
