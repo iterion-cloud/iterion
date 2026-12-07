@@ -15,7 +15,11 @@ import (
 // MongoStore.WithSchedule does. Under a guard, a sealed birth's Insert joins a
 // transaction running in its context; without one it joins none, and the birth
 // is inserted in a transaction or lock of the store's own
-// (UnderLaunchPersistenceGuard).
+// (UnderLaunchPersistenceGuard). The join knows the guard, not who started the
+// transaction: a guard that runs its write in no transaction, as cloudsched's
+// MemoryStore.WithSchedule, must not be handed a context that carries a
+// running one, which the Insert would join, handing out a receipt for a row
+// its caller can still abort.
 type LaunchPersistenceGuard func(context.Context, func(context.Context) error) error
 
 type launchPersistenceKey struct{}
@@ -42,7 +46,9 @@ func PersistLaunch(ctx context.Context, write func(context.Context) error) error
 // guard. A sealed birth's Insert joins a transaction running in its context
 // only under one. Without a guard, a transaction the context carries belongs
 // to a caller that may still abort it: the birth is inserted in a transaction
-// of the store's own, so the receipt names a committed run.
+// of the store's own, so the receipt names a committed run. A guard's presence
+// says nothing about the transaction's owner: that is the guard's contract
+// (LaunchPersistenceGuard).
 func UnderLaunchPersistenceGuard(ctx context.Context) bool {
 	if ctx == nil {
 		return false
@@ -105,10 +111,10 @@ func PersistLaunchRun(ctx context.Context, r *Run, save func(context.Context, *R
 //   - the guard's callback is the sealed birth's Insert, which replays only
 //     database operations on those same bytes, so a replayed transaction
 //     inserts the same birth;
-//   - the receipt is adopted only once the guard returned nil. After an
-//     abort no row exists and the caller holds no receipt; a commit the
-//     guard reports uncertain is reported as not persisted, as the guard
-//     says.
+//   - the receipt is adopted only once the guard returned nil. After the
+//     guard aborts its transaction no row exists and the caller holds no
+//     receipt; a commit the guard reports uncertain is reported as not
+//     persisted, as the guard says.
 //
 // Without a guard the birth is inserted once, in the store's own transaction
 // or lock: the insert joins no transaction the context carries, so the run it

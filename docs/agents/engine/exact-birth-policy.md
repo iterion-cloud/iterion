@@ -95,8 +95,12 @@ context that carries a running transaction, it commits independently and
 returns a committed run (`TestMongoCreatorCommitsInItsOwnTransaction`). With
 no guard, `PersistLaunchBirth` commits the same way
 (`TestPersistLaunchBirthWithoutAGuardCommitsInItsOwnTransaction`): its insert
-joins a transaction of the context only under a guard, which owns the
-transaction it runs its write in.
+joins a transaction of the context only under a guard. The join knows the
+guard, not who started the transaction, so a guard that runs its write in no
+transaction (`MemoryStore.WithSchedule`) is handed no context that carries a
+running one (`LaunchPersistenceGuard`). On a plain context it births in a
+transaction of the store's own
+(`TestMemoryScheduleGuardBirthCommitsTheRunItsReceiptNames`).
 
 A reserved birth is refused under a guard, the reservation unspent
 (`store.ErrReservedBirthUnderGuard`): `Publish` consumes it on entry and a

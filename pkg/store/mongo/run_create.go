@@ -188,7 +188,9 @@ func (r launchRefusal) Unwrap() error { return r.error }
 // in a transaction ctx holds under a launch persistence guard; otherwise, or
 // when ctx holds none, in its own on the primary, which commits on its own.
 // Without a guard no transaction of ctx is joined: the caller would hold a
-// receipt for a row that a caller's abort rolls back.
+// receipt for a row that a caller's abort rolls back. The join knows the
+// guard, not who started the transaction: under a guard that runs none, a
+// transaction of ctx is a caller's (store.LaunchPersistenceGuard).
 func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution, id string, format store.ValueFormat, raw, arming bson.Raw, join bool) error {
 	if session := mongo.SessionFromContext(ctx); join && store.UnderLaunchPersistenceGuard(ctx) && session != nil && session.TransactionRunning() {
 		return s.insertRunLaunchIn(ctx, res, id, format, raw, arming)
