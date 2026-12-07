@@ -474,9 +474,11 @@ func (n *NodeProfile) record(c ToolCall) {
 // that mutated once works for the rest of its life — and turn-granular:
 // a turn mixing reads and a write counts whole to work. Returns
 // known=false when no checkpoint carried any usage at all, so the caller
-// can tell "no spend recorded" from "spent nothing". A read refused because
-// the run was born again since its record was read is returned
-// (ErrRunDataIdentityChanged): the checkpoints are not this run's.
+// can tell "no spend recorded" from "spent nothing". A turn read refused
+// because the run was born again since its record was read is returned
+// (ErrRunDataIdentityChanged): the checkpoints are not this run's. The
+// filesystem store answers that refusal; the Mongo turn store compares no
+// run data binding and answers none.
 func nodeTokens(ctx context.Context, ts store.TurnStore, runID, nodeID string, iterations map[int]bool) (turnTokens, error) {
 	if len(iterations) == 0 {
 		iterations = map[int]bool{0: true}

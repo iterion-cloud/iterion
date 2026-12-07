@@ -38,13 +38,15 @@ func listedRecordObservation() ObserveRunOption {
 // LockFreeObservation observes the header without the run's write lock where
 // the store has a listing observation (runListingHeaderObserver): on the
 // filesystem store run.json is read once, as ObserveListedRun reads it. The
-// read answers at once where the default observation waits up to 10 s (a
-// writer holding the lock, a store this process cannot write) and leaves no
-// lock file, not even for an absent ID. The load under the binding compares
-// the header it reads with the observed one, and the loaded record is
-// compared with it once more: a successor born under the run's ID is refused
-// as it is through the default observation. A store without a listing
-// observation observes as it does without the option.
+// record read answers at once where the default observation waits up to 10 s
+// (a writer holding the lock, a store this process cannot write) and leaves
+// no lock file, not even for an absent ID. The record is all it frees: a
+// stream, interaction or artifact the reader goes on to read under the
+// returned context takes the run's write lock on the filesystem store. The
+// load under the binding compares the header it reads with the observed one,
+// and the loaded record is compared with it once more: a successor born under
+// the run's ID is refused as it is through the default observation. A store
+// without a listing observation observes as it does without the option.
 //
 // It is for a reader that reads a run and writes nothing to it. A reader that
 // goes on to write the run under the binding it observed (a delete it judged,
