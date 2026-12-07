@@ -333,3 +333,19 @@ qui ignore la borne de départ est également rouge sur l'identité des deux
 fenêtres, reproduit indépendamment en 4,744 s. Aucun compteur attendu ni
 assertion métier n'est affaibli. La qualification complète est relancée sur
 le correctif final, avec un seul gate local à la fois.
+
+
+### Notes documentaires dans leurs budgets
+
+Sur `73b4005bb2`, les e2e locaux corrigés passent (1 061,150 s), mais le garde
+documentaire refuse mes ajouts à l'index et au registre des flakes : 2 571
+contre 2 560 octets, et 12 852 contre 12 288. Les résumés sont raccourcis et
+renvoient ici ; aucun plafond n'est relevé. La première correction laissait
+138 octets de trop, confirmé par la passe 17. La correction finale conserve
+les règles de preuve et de quarantaine : index 2 505 octets, registre 12 252.
+La carte documentaire est régénérée après la reformulation de son résumé.
+
+La suite `pkg/repomap` est verte (8,228 s), budgets et fraîcheur compris ; la
+passe 18 terminale ne trouve aucun high/critical. Les preuves détaillées et
+les assertions de code restent inchangées. Cette correction ne touche que
+la documentation ; la nouvelle qualification doit porter sur son commit.
