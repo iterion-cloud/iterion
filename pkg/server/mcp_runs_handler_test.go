@@ -24,6 +24,10 @@ func (s tenantCheckingRunStore) LoadRun(ctx context.Context, id string) (*store.
 	return s.RunStore.LoadRun(context.Background(), id)
 }
 
+// Unwrap is the store the tenant check wraps, so the read door
+// (store.ObserveRun) observes headers through it.
+func (s tenantCheckingRunStore) Unwrap() store.RunStore { return s.RunStore }
+
 func TestRunsMCPHTTPPinsTenantAndCapability(t *testing.T) {
 	base, err := store.New(t.TempDir())
 	if err != nil {
