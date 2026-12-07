@@ -464,3 +464,45 @@ func TestRunToolsObserveNoRunWriteLock(t *testing.T) {
 		}
 	}
 }
+
+// TestRunGetFromInsideARunRefusesItsOwnSuccessorInALineage: from inside a
+// run, run_get of a child of that run walks the lineage up to the caller
+// itself, under the caller's context, bound to the run. A successor holds the
+// caller's ID since that context was bound: the walk keeps the caller's
+// binding, the door refuses the successor, and the lineage ends there, as at
+// an unreadable ancestor. With the caller's binding stripped, the walk would
+// read the successor as the run's own ancestor.
+func TestRunGetFromInsideARunRefusesItsOwnSuccessorInALineage(t *testing.T) {
+	rs, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := rs.CreateRun(ctx, "run-self", "wf-self", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rs.CreateChildRun(ctx, "run-child", "wf", "run-self", nil); err != nil {
+		t.Fatal(err)
+	}
+	own, _, err := store.ObserveRun(ctx, rs, "run-self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if birth := bornAgain(t, rs, "run-self"); birth == "" {
+		t.Fatal("fixture: the successor has no birth")
+	}
+	raw, err := Call(own, rs, NewCapabilities(CapRunsRead), "run_get", json.RawMessage(`{"run_id":"run-child"}`))
+	if err != nil {
+		t.Fatalf("run_get of the child from inside its parent: %v", err)
+	}
+	var got runDiagnosis
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != "run-child" || got.ParentRunID != "run-self" {
+		t.Fatalf("run_get of the child answered %s", raw)
+	}
+	if len(got.Ancestors) != 0 || got.Orphaned || got.RootID != "" {
+		t.Fatalf("the lineage read the caller's successor as its ancestor: %s (ancestors %+v, root %q)", raw, got.Ancestors, got.RootID)
+	}
+}

@@ -175,14 +175,14 @@ const maxAncestorWalk = 16
 // The run tools read a run through the read door (store.ObserveRunFrom): the
 // header is observed, bound, and the record loaded under that binding. The
 // tools are called from inside a run too, under the context of the run they
-// run in, which carries that run's own binding and format. The door is
-// entered from the caller's context:
+// run in, which carries that run's format intent and, where the caller bound
+// it, its data binding. The door is entered from the caller's context:
 //   - a request naming another run drops what the context carries for that
 //     other run: the read is answered, and the caller's context stays bound
 //     to its own run;
-//   - a request naming the run its context addresses keeps that binding: a
-//     successor born under the run's ID is refused, never diagnosed or
-//     streamed as the run.
+//   - a request naming the run its context addresses keeps what the context
+//     carries for it: through a data binding, a successor born under the run's
+//     ID is refused, never diagnosed or streamed as the run.
 //
 // The context the door returns is bound to the run that was read: the tool's
 // next reads of that run (its events) are made under it. The tools write

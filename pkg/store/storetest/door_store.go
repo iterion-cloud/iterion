@@ -29,7 +29,9 @@ type LoadSeen struct {
 //
 // The store is held as a store.RunStore, so the door observes the run's header
 // through the witness's own ObserveRunDataHeader: that is where a rebirth is
-// made. A rebirth the reader has to cause itself is BearAgain.
+// made. A rebirth the reader has to cause itself is BearAgain. The witness
+// unwraps to nothing: a capability the store exposes beyond store.RunStore
+// (its turn checkpoints, its run log) is not reached through it.
 type DoorStore struct {
 	store.RunStore
 	t         *testing.T
