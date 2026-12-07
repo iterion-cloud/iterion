@@ -410,6 +410,7 @@ pkg/store/storetest/conformance.go	testWatchedIssues	LoadRun	1	test: test suppor
 pkg/store/storetest/conformance.go	testWatcherCursorStore	LoadRun	2	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/correction_incarnation.go	runCorrectionIncarnationConformance	correctionLoad	3	test: test support; it reads the run through correctionLoad (pkg/store/storetest/output_correction.go)
 pkg/store/storetest/correction_receipt_target.go	runCorrectionReceiptTargetConformance	correctionLoad	6	test: test support; it reads the run through correctionLoad (pkg/store/storetest/output_correction.go)
+pkg/store/storetest/door_store.go	(*DoorStore).LoadRun	LoadRun	1	test: test support; the read door's witness answers the store's own load and records how it came
 pkg/store/storetest/merge_expected_birth.go	replaceMergeBirthRun	seedMergeBirthRun	1	test: test support; it reads the run through seedMergeBirthRun (pkg/store/storetest/merge_expected_birth.go)
 pkg/store/storetest/merge_expected_birth.go	requireMergeBirthState	LoadRun	1	test: test support; a suite reads back the fixture it wrote
 pkg/store/storetest/merge_expected_birth.go	seedMergeBirthRun	LoadRun	1	test: test support; a suite reads back the fixture it wrote
