@@ -10,48 +10,21 @@ import (
 	"time"
 )
 
-// pwFullConfig writes the harness's config with every lane on (the default
-// grafana/prometheus/probes plus Sentry) and, when days is non-empty, one
-// session window around now. writeConfig rebuilds the whole file, so a test
-// that needs the Sentry lane beside the session writes both here.
-func pwFullConfig(t *testing.T, h *pwHarness, days []string, probes []map[string]any) {
+// pwFullConfig writes every lane and, unless absent, the same session
+// fixture used by the mode tests. writeConfig rebuilds the whole file.
+func pwFullConfig(t *testing.T, h *pwHarness, mode pwSessionWindowMode, probes []map[string]any) {
 	t.Helper()
+	session := pwSessionSettings(time.Now(), mode, -120, 120)
 	h.writeConfig(t, func(cfg map[string]any) {
 		if probes != nil {
 			cfg["prometheus"] = map[string]any{"probes": probes}
 		}
 		cfg["sentry"] = map[string]any{"base_url": h.srv.URL, "org": "org", "project": "proj", "environment": "preprod",
 			"min_level": "error", "overlap_minutes": 60}
-		if len(days) > 0 {
-			now := time.Now().UTC()
-			nowMin := now.Hour()*60 + now.Minute()
-			from, to := nowMin-120, nowMin+120
-			cfg["session"] = map[string]any{
-				"active_windows": []map[string]any{{"days": days, "from": pwWindowHM(from), "to": pwWindowHM(to), "tz": "UTC"}},
-				"heartbeat":      map[string]any{"metrics": []map[string]any{{"id": "rps", "title": "requests/s", "query": "rps-q", "unit": "req/s"}}},
-			}
+		if session != nil {
+			cfg["session"] = session
 		}
 	})
-}
-
-// pwWindowHM spells a minute-of-day count the way the config's windows do;
-// past midnight it clamps to the day's last minute (the window covers now
-// either way).
-func pwWindowHM(mins int) string {
-	if mins < 0 {
-		mins = 0
-	}
-	if mins > 1439 {
-		mins = 1439
-	}
-	return strconv.Itoa(mins/60) + ":" + pad2(mins%60)
-}
-
-func pad2(n int) string {
-	if n < 10 {
-		return "0" + strconv.Itoa(n)
-	}
-	return strconv.Itoa(n)
 }
 
 // pwReadJSON reads one JSON object from the workspace.
@@ -77,11 +50,11 @@ func TestProdWatch_AWatchTickAdoptsTheSessionsMemory(t *testing.T) {
 	t.Parallel()
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
-	pwFullConfig(t, h, nil, pwRestartsProbe)
+	pwFullConfig(t, h, pwNoSession, pwRestartsProbe)
 	// The watch is established and quiet: cursors armed, state on disk.
 	h.prom.Store(map[string]pwProm{"rps-q": {Value: "12"}, "restarts-q": {Value: "0"}})
 	h.tick(t, wf, false)
-	pwFullConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwFullConfig(t, h, pwActiveSession, pwRestartsProbe)
 	// The session's window: a breach and a new Sentry issue, announced once.
 	h.prom.Store(map[string]pwProm{"rps-q": {Value: "14"}, "restarts-q": {Value: "3"}})
 	h.sentry.put(&pwSentryIssue{ID: "301", ShortID: strp("PROJ-9"), Title: "TypeError: during the window",
@@ -100,7 +73,7 @@ func TestProdWatch_AWatchTickAdoptsTheSessionsMemory(t *testing.T) {
 	// The session's memory, as the window leaves it — snapshotted after the
 	// window's config and envelope are aged (the test's own writes), so the
 	// comparison below judges the WATCH tick's writes only.
-	pwFullConfig(t, h, []string{pwNotToday()}, pwRestartsProbe)
+	pwFullConfig(t, h, pwInactiveSession, pwRestartsProbe)
 	h.editSession(t, func(env map[string]any) {
 		env["ends_at"] = time.Now().UTC().Add(-23 * time.Minute).Format(time.RFC3339)
 	})
@@ -165,7 +138,7 @@ func TestProdWatch_TheAdoptionKeepsTheSessionsFrontier(t *testing.T) {
 	t.Parallel()
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
-	pwFullConfig(t, h, nil, pwRestartsProbe)
+	pwFullConfig(t, h, pwNoSession, pwRestartsProbe)
 	h.prom.Store(map[string]pwProm{"rps-q": {Value: "12"}, "restarts-q": {Value: "0"}})
 	// The quiet watch tick arms the cursors at T0.
 	h.tick(t, wf, false)
@@ -194,7 +167,7 @@ func TestProdWatch_TheAdoptionKeepsTheSessionsFrontier(t *testing.T) {
 		t.Fatal(err)
 	}
 	wCov -= 600e9
-	pwFullConfig(t, h, []string{pwToday()}, pwRestartsProbe)
+	pwFullConfig(t, h, pwActiveSession, pwRestartsProbe)
 	h.lines.Store([]pwLine{
 		{TS: wCov + 200e6, Line: "zedflash connection refused for order 41", Container: "app", Q: "errors-q"},
 		{TS: wCov + 300e6, Line: "zedflash connection refused for order 42", Container: "app", Q: "errors-q"},
@@ -219,7 +192,7 @@ func TestProdWatch_TheAdoptionKeepsTheSessionsFrontier(t *testing.T) {
 	}
 	// The window is over; the adoption tick runs with Loki and Sentry dark:
 	// nothing the lanes read this tick may move the adopted cursors back.
-	pwFullConfig(t, h, []string{pwNotToday()}, pwRestartsProbe)
+	pwFullConfig(t, h, pwInactiveSession, pwRestartsProbe)
 	h.editSession(t, func(env map[string]any) {
 		env["ends_at"] = time.Now().UTC().Add(-23 * time.Minute).Format(time.RFC3339)
 	})

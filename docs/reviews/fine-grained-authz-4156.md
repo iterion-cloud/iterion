@@ -299,3 +299,37 @@ ou lecteur de source ne reçoive ni contrôles d'édition ni accès au POST de
 l'installation. Un mutant qui remplace son autorité de gestion par la lecture
 de source échoue à cette assertion. Aucun high/critical résiduel ; les
 contrôles globaux sont relancés sur l'intégration finale.
+
+
+### Fixtures de session traversant minuit
+
+Sur `ecb6cfa663`, la CI complète et `task check` sont verts. Le gate intégré
+révèle toutefois `TestProdWatch_EverySessionForksTheWatchState` : 27,04 s,
+deux ticks observés au lieu de trois, avec une fenêtre de 23:59 à 00:00 UTC.
+La fixture tronquait sa fenêtre à minuit ; le deuxième tick pouvait donc
+fermer correctement la session et le troisième ne plus y appartenir. Le bot
+n'est pas modifié. L'exécution locale déjà rouge est arrêtée avant les autres
+membres lourds ; ses résultats restent conservés comme échec.
+
+Les deux constructeurs de configuration de test partagent désormais une
+fenêtre placée autour de midi dans un offset IANA fixe. Les timestamps absolus
+et le polling restent réels. Un seul instant détermine jour, bornes et fuseau ;
+les trois états absence/active/inactive sont explicites. Le test métier qui
+prouve une vraie fin à `24:00` conserve ses assertions et sa fixture UTC.
+
+Inventaire : 28 appels convertis dans deux helpers, 13 scénarios consommateurs,
+plus le nouveau témoin de frontière et le contrat `24:00`. Ces 15 tests passent
+en 18,835 s. Le témoin exécute le plan Python livré avec sa seule observation
+calendaire injectée : dimanche/lundi, fin d'année, UTC 00h et 12h, deux fenêtres,
+actif/inactif, +2 s et +30 min (5,925 s). Une preuve indépendante couvre les
+24 heures UTC et l'année bissextile. `Etc/GMT-12`, `Etc/GMT+11` et `Etc/GMT+0`
+sont vérifiés sous devbox ; ce témoin rend explicite la dépendance IANA/tzdata
+déjà documentée par le bot.
+
+Deux passes supplémentaires, 16 au total, sans high/critical. Les mutations
+qui rétablissent le clipping UTC, inversent le signe IANA, ouvrent une fenêtre
+inactive ou créent une session absente sont rouges aux assertions. Le mutant
+qui ignore la borne de départ est également rouge sur l'identité des deux
+fenêtres, reproduit indépendamment en 4,744 s. Aucun compteur attendu ni
+assertion métier n'est affaibli. La qualification complète est relancée sur
+le correctif final, avec un seul gate local à la fois.
