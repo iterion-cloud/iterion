@@ -212,7 +212,8 @@ func resolveMode(requested string) string {
 // the loop converges on the first tick. Cloud-mode children are still
 // queued/running at this point; the loop is the only thing that turns
 // "POSTed" into "really done" in the report. Each poll reads the run
-// through the read door (store.ObserveRunFrom).
+// through the read door (store.ObserveRunFrom), without the run's write lock
+// (store.LockFreeObservation): the poll writes nothing to the run.
 func awaitTerminal(ctx context.Context, rs store.RunStore, results []shardResult, interval time.Duration) {
 	if interval <= 0 {
 		interval = 2 * time.Second
@@ -223,7 +224,7 @@ func awaitTerminal(ctx context.Context, rs store.RunStore, results []shardResult
 	}
 	for len(pending) > 0 {
 		for i := range pending {
-			_, r, loadErr := store.ObserveRunFrom(ctx, rs, results[i].Plan.RunID)
+			_, r, loadErr := store.ObserveRunFrom(ctx, rs, results[i].Plan.RunID, store.LockFreeObservation())
 			if loadErr != nil {
 				// No run document yet. Two cases:
 				//   - The shard already failed AT or BEFORE dispatch (cloud-mode

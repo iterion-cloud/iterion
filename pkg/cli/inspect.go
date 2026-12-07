@@ -89,8 +89,11 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 	// Load run through the read door (store.ObserveRun): the header is
 	// observed, bound, and the record loaded under that binding. The reads
 	// that follow on this run (events, interactions) are made under the
-	// bound context, so they reach the incarnation that was read.
-	rctx, r, err := store.ObserveRun(context.Background(), s, opts.RunID)
+	// bound context, so they reach the incarnation that was read. The
+	// command writes nothing to the run, so the header is observed without
+	// the run's write lock (store.LockFreeObservation): the bare read took
+	// none.
+	rctx, r, err := store.ObserveRun(context.Background(), s, opts.RunID, store.LockFreeObservation())
 	if err != nil {
 		return fmt.Errorf("cannot load run: %w", err)
 	}

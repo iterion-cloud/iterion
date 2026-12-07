@@ -248,9 +248,11 @@ func (d *Dispatcher) build(ctx context.Context, ev trigger.Event, kind Kind, run
 	// The event usually carries everything; re-read the run only to fill
 	// gaps (events built before the enrichment existed, sweep replays). The
 	// read goes through the read door (store.ObserveRunFrom): the run read
-	// is the event's, whatever run the caller's context belongs to.
+	// is the event's, whatever run the caller's context belongs to. The
+	// dispatcher writes nothing to the run, so the header is observed
+	// without the run's write lock (store.LockFreeObservation).
 	if tenantID == "" || ownerID == "" || name == "" {
-		_, r, err := store.ObserveRunFrom(fctx, d.runs, runID)
+		_, r, err := store.ObserveRunFrom(fctx, d.runs, runID, store.LockFreeObservation())
 		if err != nil {
 			// Visible, not fatal: with no owner resolvable the episode ends
 			// as an addressed-to-nobody no-op, so surface why.

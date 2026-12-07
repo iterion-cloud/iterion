@@ -965,7 +965,10 @@ var openReaderStore = func(dir string) (store.RunStore, error) { return store.Ne
 // sweep a store whose runs directory is merely absent would make the
 // command useless on stores pruned by `runs prune`.
 //
-// The run's record is read through the read door (store.ObserveRun).
+// The run's record is read through the read door (store.ObserveRun),
+// without the run's write lock (store.LockFreeObservation): the read is
+// followed by no write under the binding it observed, and a worktree whose
+// run was pruned leaves no lock file behind in the store.
 func lockRun(storeDir, runID string) (store.RunLock, error) {
 	if runID == "" {
 		return nil, nil
@@ -974,7 +977,7 @@ func lockRun(storeDir, runID string) (store.RunLock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open store for run %s lock: %w", runID, err)
 	}
-	if _, _, err := store.ObserveRun(context.Background(), s, runID); err != nil {
+	if _, _, err := store.ObserveRun(context.Background(), s, runID, store.LockFreeObservation()); err != nil {
 		if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
 			return nil, nil //nolint:nilerr // no run record: nothing owns this worktree
 		}
@@ -1104,9 +1107,10 @@ func loadRunStatuses(storeDir string, runIDs []string) map[string]store.RunStatu
 }
 
 // reloadRunStatus re-reads one run's status at deletion time, through the
-// read door (store.ObserveRun). Reports ok=false when the store or the run
-// cannot be opened at all — the scan's snapshot then stands, having already
-// refused unreadable records.
+// read door (store.ObserveRun), without the run's write lock
+// (store.LockFreeObservation): nothing is written to the run. Reports
+// ok=false when the store or the run cannot be opened at all — the scan's
+// snapshot then stands, having already refused unreadable records.
 func reloadRunStatus(storeDir, runID string) (store.RunStatus, bool) {
 	if runID == "" {
 		return "", false
@@ -1115,7 +1119,7 @@ func reloadRunStatus(storeDir, runID string) (store.RunStatus, bool) {
 	if err != nil {
 		return "", false
 	}
-	_, r, err := store.ObserveRun(context.Background(), s, runID)
+	_, r, err := store.ObserveRun(context.Background(), s, runID, store.LockFreeObservation())
 	if err != nil {
 		return "", false
 	}

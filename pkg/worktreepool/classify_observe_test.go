@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // The sweep's run-record readers — lockRun, reloadRunStatus and
@@ -18,10 +19,14 @@ import (
 // doorStore shows the reads the sweep's readers make (the header
 // observations, the loads under the binding of an observed header or bare)
 // and can change the run under its ID right after its record was loaded:
-// bear it again (rebirth), or delete it (vanish).
+// bear it again (rebirth), or delete it (vanish). It holds the store as a
+// store.RunStore, so the door observes the run's header through the witness's
+// own ObserveRunDataHeader. That lockRun and reloadRunStatus observe a real
+// store without its write lock is held by TestSweepReadersPlantNoLockFile.
 type doorStore struct {
-	*store.FilesystemRunStore
-	t *testing.T
+	store.RunStore
+	t  *testing.T
+	fs *store.FilesystemRunStore
 	// rebirth is the run borne again under its ID after its record loaded.
 	rebirth string
 	// vanish is the run deleted after its record loaded.
@@ -41,18 +46,18 @@ type loadSeen struct {
 
 func (s *doorStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
 	s.observations++
-	return s.FilesystemRunStore.ObserveRunDataHeader(ctx, id)
+	return s.fs.ObserveRunDataHeader(ctx, id)
 }
 
 func (s *doorStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	_, bound := store.RunDataBindingFrom(ctx)
-	r, err := s.FilesystemRunStore.LoadRun(ctx, id)
+	r, err := s.fs.LoadRun(ctx, id)
 	s.loads = append(s.loads, loadSeen{runID: id, bound: bound, err: err})
 	if err == nil && bound && !s.changed && (id == s.rebirth || id == s.vanish) {
 		s.changed = true
 		if id == s.rebirth {
 			s.bearAgain(id)
-		} else if err := s.DeleteRun(context.Background(), id); err != nil {
+		} else if err := s.fs.DeleteRun(context.Background(), id); err != nil {
 			s.t.Fatalf("delete %s after its load: %v", id, err)
 		}
 	}
@@ -64,13 +69,13 @@ func (s *doorStore) LoadRun(ctx context.Context, id string) (*store.Run, error) 
 func (s *doorStore) bearAgain(id string) {
 	s.t.Helper()
 	ctx := context.Background()
-	if err := s.DeleteRun(ctx, id); err != nil {
+	if err := s.fs.DeleteRun(ctx, id); err != nil {
 		s.t.Fatalf("delete %s: %v", id, err)
 	}
-	if _, err := s.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil {
+	if _, err := s.fs.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil {
 		s.t.Fatalf("prune the deletion marker of %s: %v", id, err)
 	}
-	if _, err := s.CreateRun(ctx, id, "wf-successor", nil); err != nil {
+	if _, err := s.fs.CreateRun(ctx, id, "wf-successor", nil); err != nil {
 		s.t.Fatalf("recreate %s: %v", id, err)
 	}
 }
@@ -90,7 +95,7 @@ func watchReaderStore(t *testing.T) *doorStore {
 	if err := base.UpdateRunStatus(ctx, "run-done", store.RunStatusFinished, ""); err != nil {
 		t.Fatal(err)
 	}
-	w := &doorStore{FilesystemRunStore: base, t: t}
+	w := &doorStore{RunStore: base, t: t, fs: base}
 	saved := openReaderStore
 	openReaderStore = func(string) (store.RunStore, error) { return w, nil }
 	t.Cleanup(func() { openReaderStore = saved })
@@ -151,7 +156,7 @@ func TestDeleteRunRecordRemovesTheRunItRead(t *testing.T) {
 	if err != nil || !existed {
 		t.Fatalf("deleteRunRecord = (%v, %v), want (true, nil)", existed, err)
 	}
-	if _, err := w.LoadRun(context.Background(), "run-done"); !errors.Is(err, store.ErrRunDeleted) {
+	if _, err := w.fs.LoadRun(context.Background(), "run-done"); !errors.Is(err, store.ErrRunDeleted) {
 		t.Fatalf("the run's record after deleteRunRecord = %v, want a deleted run", err)
 	}
 }
@@ -173,7 +178,7 @@ func TestDeleteRunRecordDeletesNoSuccessor(t *testing.T) {
 	if !w.changed {
 		t.Fatal("fixture: the run was never born again")
 	}
-	r, err := w.LoadRun(context.Background(), "run-done")
+	r, err := w.fs.LoadRun(context.Background(), "run-done")
 	if err != nil || r == nil || r.WorkflowName != "wf-successor" {
 		t.Fatalf("the successor's record after the refused delete = %+v, %v; want it kept", r, err)
 	}
@@ -254,10 +259,10 @@ func TestDeleteRunRecordOfARunThatNeverExistedPlantsNoTombstone(t *testing.T) {
 // reloaded.
 func TestSweepReadersRefuseARunWhoseDeletionBegan(t *testing.T) {
 	w := watchReaderStore(t)
-	if err := os.WriteFile(filepath.Join(w.Root(), "runs", "run-done", ".deleted"), nil, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(w.fs.Root(), "runs", "run-done", ".deleted"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := w.FilesystemRunStore.LoadRun(context.Background(), "run-done"); err != nil || r == nil {
+	if r, err := w.fs.LoadRun(context.Background(), "run-done"); err != nil || r == nil {
 		t.Fatalf("fixture: a bare read of the run beside its marker = %v", err)
 	}
 	w.observations, w.loads = 0, nil
@@ -273,4 +278,27 @@ func TestSweepReadersRefuseARunWhoseDeletionBegan(t *testing.T) {
 			t.Fatalf("a reader was served the record of a run whose deletion began: %+v", w.loads)
 		}
 	}
+}
+
+// TestSweepReadersPlantNoLockFile: lockRun and reloadRunStatus read the run
+// with store.LockFreeObservation. A worktree whose run is gone (pruned, never
+// recorded) gets no run write lock file in the store from them, where the
+// door's default observation leaves one under its ID.
+func TestSweepReadersPlantNoLockFile(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := openReaderStore
+	openReaderStore = func(string) (store.RunStore, error) { return st, nil }
+	t.Cleanup(func() { openReaderStore = saved })
+
+	if lock, err := lockRun(dir, "run-pruned"); err != nil || lock != nil {
+		t.Fatalf("lockRun of a run the store never held = (%v, %v), want no lock and no error", lock, err)
+	}
+	if status, ok := reloadRunStatus(dir, "run-pruned"); ok {
+		t.Fatalf("reloadRunStatus of a run the store never held = (%s, %v), want no status", status, ok)
+	}
+	storetest.RequireNoRunWriteLocks(t, dir)
 }

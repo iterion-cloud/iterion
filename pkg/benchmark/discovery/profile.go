@@ -188,10 +188,11 @@ type RunProfile struct {
 // ParseRun reads one run's event stream and turn checkpoints and returns
 // its profile. Runs with no tool activity yield a profile with no nodes,
 // not an error: "this run never used a tool" is a measurement. The run is
-// read through the read door (store.ObserveRunFrom), and its events and turn
-// checkpoints under the binding that read observed.
+// read through the read door (store.ObserveRunFrom), without the run's write
+// lock (store.LockFreeObservation): the reader writes nothing to the run. Its
+// events and turn checkpoints are read under the binding that read observed.
 func ParseRun(ctx context.Context, s store.RunStore, runID string) (*RunProfile, error) {
-	bound, run, err := store.ObserveRunFrom(ctx, s, runID)
+	bound, run, err := store.ObserveRunFrom(ctx, s, runID, store.LockFreeObservation())
 	if err != nil {
 		return nil, fmt.Errorf("discovery.ParseRun(%s): load run: %w", runID, err)
 	}

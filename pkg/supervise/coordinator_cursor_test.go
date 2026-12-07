@@ -10,6 +10,7 @@ import (
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 type cursorContextStore struct {
@@ -513,5 +514,30 @@ func TestCoordinatorPersistsCursorAfterParentCancellation(t *testing.T) {
 	c.persistCursor()
 	if st.seenContextErr != nil {
 		t.Fatalf("cursor save inherited cancelled context: %v", st.seenContextErr)
+	}
+}
+
+// TestRestoreCursorPlantsNoLockFile: each poll of the cursor restore reads
+// the run with store.LockFreeObservation. On a store that does not hold the
+// run yet, the polls leave no run write lock file behind, where the door's
+// default observation leaves one under the run's ID, and observe no header
+// through the lock.
+func TestRestoreCursorPlantsNoLockFile(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := storetest.NewLockCountingStore(st)
+	c := New(NewEventHub(), &StoreInjector{Store: w}, "never-created", Spec{Name: "watch"}, &stubEval{}, nil)
+	waitCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	c.ctx = waitCtx
+	if c.restoreCursor() {
+		t.Fatal("cursor restoration succeeded for a run the store does not hold")
+	}
+	storetest.RequireNoRunWriteLocks(t, dir)
+	if w.Locked != 0 {
+		t.Fatalf("the polls observed %d header(s) through the run's write lock, want none", w.Locked)
 	}
 }

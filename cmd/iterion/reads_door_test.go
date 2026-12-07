@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // The command-side readers of a run record — migrateRun (the source's and
@@ -15,10 +16,15 @@ import (
 // (store.ObserveRunFrom). doorWitness shows the reads a store answers: the
 // header observations, the loads (under the binding of an observed header,
 // or bare) and the run's data reads (events, artifacts, interactions), and
-// can bear a run again under its ID right after its header was observed.
+// and can bear a run again under its ID right after its header was observed.
+// It holds the store as a store.RunStore, so the door observes the run's
+// header through the witness's own ObserveRunDataHeader: that is where the
+// rebirth after the header is made. That the readers observe a real store
+// without its write lock is held by TestCommandReadersPlantNoLockFile.
 type doorWitness struct {
-	*store.FilesystemRunStore
-	t *testing.T
+	store.RunStore
+	t  *testing.T
+	fs *store.FilesystemRunStore
 	// rebirth is the run borne again right after its header was observed.
 	rebirth string
 	reborn  bool
@@ -43,7 +49,7 @@ type readSeen struct {
 }
 
 func (w *doorWitness) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
-	h, err := w.FilesystemRunStore.ObserveRunDataHeader(ctx, id)
+	h, err := w.fs.ObserveRunDataHeader(ctx, id)
 	w.mu.Lock()
 	w.observations++
 	w.mu.Unlock()
@@ -56,7 +62,7 @@ func (w *doorWitness) ObserveRunDataHeader(ctx context.Context, id string) (stor
 
 func (w *doorWitness) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	_, bound := store.RunDataBindingFrom(ctx)
-	r, err := w.FilesystemRunStore.LoadRun(ctx, id)
+	r, err := w.fs.LoadRun(ctx, id)
 	w.mu.Lock()
 	w.loads = append(w.loads, loadSeen{runID: id, bound: bound, err: err})
 	w.mu.Unlock()
@@ -65,17 +71,17 @@ func (w *doorWitness) LoadRun(ctx context.Context, id string) (*store.Run, error
 
 func (w *doorWitness) LoadEvents(ctx context.Context, runID string) ([]*store.Event, error) {
 	w.sawRead("events", runID, ctx)
-	return w.FilesystemRunStore.LoadEvents(ctx, runID)
+	return w.fs.LoadEvents(ctx, runID)
 }
 
 func (w *doorWitness) LoadArtifact(ctx context.Context, runID, nodeID string, version int) (*store.Artifact, error) {
 	w.sawRead("artifact "+nodeID, runID, ctx)
-	return w.FilesystemRunStore.LoadArtifact(ctx, runID, nodeID, version)
+	return w.fs.LoadArtifact(ctx, runID, nodeID, version)
 }
 
 func (w *doorWitness) LoadInteraction(ctx context.Context, runID, interactionID string) (*store.Interaction, error) {
 	w.sawRead("interaction "+interactionID, runID, ctx)
-	return w.FilesystemRunStore.LoadInteraction(ctx, runID, interactionID)
+	return w.fs.LoadInteraction(ctx, runID, interactionID)
 }
 
 func (w *doorWitness) sawRead(what, runID string, ctx context.Context) {
@@ -98,13 +104,13 @@ func (w *doorWitness) snapshot() (int, []loadSeen, []readSeen) {
 func (w *doorWitness) bearAgain(id string) {
 	w.t.Helper()
 	ctx := context.Background()
-	if err := w.DeleteRun(ctx, id); err != nil {
+	if err := w.fs.DeleteRun(ctx, id); err != nil {
 		w.t.Fatalf("delete %s: %v", id, err)
 	}
-	if _, err := w.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil {
+	if _, err := w.fs.PruneDeletionMarkers(ctx, time.Now().Add(time.Hour)); err != nil {
 		w.t.Fatalf("prune the deletion marker of %s: %v", id, err)
 	}
-	if _, err := w.CreateRun(ctx, id, "wf-successor", nil); err != nil {
+	if _, err := w.fs.CreateRun(ctx, id, "wf-successor", nil); err != nil {
 		w.t.Fatalf("recreate %s: %v", id, err)
 	}
 }
@@ -142,12 +148,13 @@ func requireDoorReads(t *testing.T, w *doorWitness, runID string, observations, 
 // reads the copy it made there the same way.
 func TestMigrateRunReadsBothStoresThroughTheDoor(t *testing.T) {
 	ctx := context.Background()
-	src := &doorWitness{FilesystemRunStore: seedMigrationSource(t, t.TempDir()), t: t}
+	srcStore := seedMigrationSource(t, t.TempDir())
+	src := &doorWitness{RunStore: srcStore, t: t, fs: srcStore}
 	dstStore, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	dst := &doorWitness{FilesystemRunStore: dstStore, t: t}
+	dst := &doorWitness{RunStore: dstStore, t: t, fs: dstStore}
 
 	if err := migrateRun(ctx, src, dst, "run-alpha", false, quietLogger()); err != nil {
 		t.Fatalf("migrateRun: %v", err)
@@ -180,12 +187,13 @@ func TestMigrateRunReadsBothStoresThroughTheDoor(t *testing.T) {
 // interaction of it is copied, and nothing reaches the destination.
 func TestMigrateRunCopiesNothingOfASuccessor(t *testing.T) {
 	ctx := context.Background()
-	src := &doorWitness{FilesystemRunStore: seedMigrationSource(t, t.TempDir()), t: t, rebirth: "run-alpha"}
+	srcStore := seedMigrationSource(t, t.TempDir())
+	src := &doorWitness{RunStore: srcStore, t: t, fs: srcStore, rebirth: "run-alpha"}
 	dstStore, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	dst := &doorWitness{FilesystemRunStore: dstStore, t: t}
+	dst := &doorWitness{RunStore: dstStore, t: t, fs: dstStore}
 
 	err = migrateRun(ctx, src, dst, "run-alpha", false, quietLogger())
 	if !errors.Is(err, store.ErrRunDataIdentityChanged) {
@@ -222,7 +230,7 @@ func TestAwaitTerminalReadsEachPollThroughTheDoor(t *testing.T) {
 	if err := rs.UpdateRunStatus(ctx, "shard-aaaa00000000aaaa", store.RunStatusFinished, ""); err != nil {
 		t.Fatal(err)
 	}
-	w := &doorWitness{FilesystemRunStore: rs, t: t}
+	w := &doorWitness{RunStore: rs, t: t, fs: rs}
 	results := []shardResult{{Plan: shardPlan{Index: 0, RunID: "shard-aaaa00000000aaaa"}}}
 
 	awaitTerminal(ctx, w, results, 10*time.Millisecond)
@@ -242,7 +250,7 @@ func TestAwaitTerminalKeepsPollingARunTheStoreDoesNotHoldYet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &doorWitness{FilesystemRunStore: rs, t: t}
+	w := &doorWitness{RunStore: rs, t: t, fs: rs}
 	runID := "shard-late00000000000"
 	results := []shardResult{{Plan: shardPlan{Index: 0, RunID: runID}}}
 	go func() {
@@ -262,4 +270,66 @@ func TestAwaitTerminalKeepsPollingARunTheStoreDoesNotHoldYet(t *testing.T) {
 	if observations < 2 || len(loads) != 1 || !loads[0].bound || loads[0].err != nil {
 		t.Fatalf("the store observed %d header(s) and saw loads %+v, want the absent polls never loaded and one bound load once the run appeared", observations, loads)
 	}
+}
+
+// TestCommandReadersPlantNoLockFile: migrateRun reads the source run and the
+// destination copy, and awaitTerminal reads each poll, with
+// store.LockFreeObservation. Over stores that count the header observations
+// made through the run's write lock, neither reader makes one, and a run the
+// store never held gets no lock file from them, where the door's default
+// observation leaves one under its ID.
+func TestCommandReadersPlantNoLockFile(t *testing.T) {
+	ctx := context.Background()
+	t.Run("migrateRun, the source", func(t *testing.T) {
+		srcDir := t.TempDir()
+		srcStore, err := store.New(srcDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dstStore, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, dst := storetest.NewLockCountingStore(srcStore), storetest.NewLockCountingStore(dstStore)
+		if err := migrateRun(ctx, src, dst, "never-born", false, quietLogger()); !errors.Is(err, store.ErrRunNotFound) {
+			t.Fatalf("migrateRun of a run the source never held = %v, want ErrRunNotFound", err)
+		}
+		storetest.RequireNoRunWriteLocks(t, srcDir)
+		if src.Locked != 0 || dst.Locked != 0 {
+			t.Fatalf("the migration observed %d source and %d destination header(s) through the run's write lock, want none", src.Locked, dst.Locked)
+		}
+	})
+	t.Run("migrateRun, the destination copy", func(t *testing.T) {
+		srcStore := seedMigrationSource(t, t.TempDir())
+		dstStore, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, dst := storetest.NewLockCountingStore(srcStore), storetest.NewLockCountingStore(dstStore)
+		if err := migrateRun(ctx, src, dst, "run-alpha", false, quietLogger()); err != nil {
+			t.Fatalf("migrateRun: %v", err)
+		}
+		// The copy the first pass wrote is read back, without the lock.
+		if err := migrateRun(ctx, src, dst, "run-alpha", false, quietLogger()); err != nil {
+			t.Fatalf("migrateRun a second time: %v", err)
+		}
+		if src.Locked != 0 || dst.Locked != 0 {
+			t.Fatalf("the migration observed %d source and %d destination header(s) through the run's write lock, want none", src.Locked, dst.Locked)
+		}
+	})
+	t.Run("awaitTerminal", func(t *testing.T) {
+		dir := t.TempDir()
+		rs, err := store.New(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := storetest.NewLockCountingStore(rs)
+		pollCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+		defer cancel()
+		awaitTerminal(pollCtx, w, []shardResult{{Plan: shardPlan{Index: 0, RunID: "shard-never00000000"}}}, 20*time.Millisecond)
+		storetest.RequireNoRunWriteLocks(t, dir)
+		if w.Locked != 0 {
+			t.Fatalf("the polls observed %d header(s) through the run's write lock, want none", w.Locked)
+		}
+	})
 }

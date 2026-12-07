@@ -150,6 +150,8 @@ is read only through it (a bare `LoadRun` answers `ErrRunDataBindingRequired`).
 A store that cannot observe a header is refused, never read unbound. On FS the
 observation takes the run's write lock: it leaves a lock file even for an
 absent ID, and waits up to 10 s on a held or unwritable lock whatever `ctx`.
+A reader that writes nothing to the run under the binding it observed passes
+`store.LockFreeObservation`: no write lock, no lock file, as a listing.
 
 **Listings (P5d).** Each record is read under its own observation, without
 the caller's binding: id by id through `store.ObserveListedRun` (FS: no write

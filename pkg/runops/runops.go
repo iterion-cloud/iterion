@@ -185,7 +185,9 @@ const maxAncestorWalk = 16
 //     streamed as the run.
 //
 // The context the door returns is bound to the run that was read: the tool's
-// next reads of that run (its events) are made under it.
+// next reads of that run (its events) are made under it. The tools write
+// nothing to a run, so each header is observed without the run's write lock
+// (store.LockFreeObservation): the bare reads took none.
 func resolveLineage(ctx context.Context, rs store.RunStore, run *store.Run) ([]runAncestor, bool, string) {
 	if run.ParentRunID == "" {
 		return nil, false, ""
@@ -200,7 +202,7 @@ func resolveLineage(ctx context.Context, rs store.RunStore, run *store.Run) ([]r
 	)
 	for i := 0; i < maxAncestorWalk && cur != "" && !seen[cur]; i++ {
 		seen[cur] = true
-		_, parent, err := store.ObserveRunFrom(ctx, rs, cur)
+		_, parent, err := store.ObserveRunFrom(ctx, rs, cur, store.LockFreeObservation())
 		if err != nil || parent == nil {
 			fullyRead = false
 			break
@@ -228,7 +230,7 @@ func callRunGet(ctx context.Context, rs store.RunStore, raw json.RawMessage) (js
 	if strings.TrimSpace(args.RunID) == "" {
 		return nil, errors.New("run_id is required")
 	}
-	bound, run, err := store.ObserveRunFrom(ctx, rs, args.RunID)
+	bound, run, err := store.ObserveRunFrom(ctx, rs, args.RunID, store.LockFreeObservation())
 	if err != nil {
 		return nil, publicStoreError("run", err)
 	}
@@ -289,7 +291,7 @@ func callRunEvents(ctx context.Context, rs store.RunStore, raw json.RawMessage) 
 	// the binding of the header it observed, so it is the run's, never a
 	// successor's. A run the store never held keeps the answer its events
 	// read gave: an empty stream on the filesystem store, not found on Mongo.
-	bound, _, err := store.ObserveRunFrom(ctx, rs, args.RunID)
+	bound, _, err := store.ObserveRunFrom(ctx, rs, args.RunID, store.LockFreeObservation())
 	readCtx := ctx
 	if err != nil {
 		if !errors.Is(err, store.ErrRunNotFound) {

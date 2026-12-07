@@ -347,7 +347,9 @@ func runMigrateToCloud(cmd *cobra.Command, _ []string) error {
 // Both reads of a run record go through the read door (store.ObserveRunFrom):
 // the source's, whose events, artifacts and interactions are then read
 // under the binding that read observed (one incarnation's data is copied),
-// and the destination copy's.
+// and the destination copy's. Neither read is followed by a write under the
+// binding it observed, so each header is observed without the run's write
+// lock (store.LockFreeObservation).
 func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, runID string, dryRun bool, logger *iterlog.Logger) error {
 	// A local run id is the operator's free choice (iterion run --run-id);
 	// the cloud store reserves the ids that carry the IR blob infix or end
@@ -356,7 +358,7 @@ func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, run
 	if store.RunIDCarriesIRBlobFamilyInfix(runID) {
 		return fmt.Errorf("run id %q carries %q, the infix the cloud store reserves for a run's IR blob ids, or ends with %q: the run is not migrated", runID, store.IRBlobFamilyInfix, strings.TrimSuffix(store.IRBlobFamilyInfix, "-"))
 	}
-	srcCtx, r, err := store.ObserveRunFrom(ctx, src, runID)
+	srcCtx, r, err := store.ObserveRunFrom(ctx, src, runID, store.LockFreeObservation())
 	if err != nil {
 		return fmt.Errorf("load run: %w", err)
 	}
@@ -364,7 +366,7 @@ func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, run
 	if !dryRun {
 		// Versions and birth identities belong to the destination store. Compare against
 		// the destination copy so a concurrent destination edit is never lost.
-		_, existing, loadErr := store.ObserveRunFrom(ctx, dst, runID)
+		_, existing, loadErr := store.ObserveRunFrom(ctx, dst, runID, store.LockFreeObservation())
 		if loadErr != nil && !errors.Is(loadErr, store.ErrRunNotFound) {
 			return fmt.Errorf("load destination run: %w", loadErr)
 		}

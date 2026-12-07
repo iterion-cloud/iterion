@@ -4,10 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // The local tools that read a run record (local_run_get, local_resume,
@@ -76,5 +78,40 @@ func TestLocalToolsRefuseARunWhoseDeletionBegan(t *testing.T) {
 	}
 	if pid, err := store.AsPIDStore(st).ReadPIDFile("run-cancel"); err != nil || pid == 0 {
 		t.Fatalf("the refused cancel touched the run: its .pid reads %d (%v), want the one written", pid, err)
+	}
+}
+
+// TestLocalReadToolsPlantNoLockFileForAnAbsentRun: `iterion mcp --read-only`
+// creates nothing on disk (docs/mcp-server.md). The tools that read a run
+// record observe its header without the run's write lock
+// (store.LockFreeObservation): on an existing store, local_run_get under
+// --read-only, and local_resume, asked about a run the store never held,
+// answer not found and leave the store's lock files as they were. The door's
+// default observation leaves one under the absent ID.
+func TestLocalReadToolsPlantNoLockFileForAnAbsentRun(t *testing.T) {
+	s := newTestServer(t)
+	st, err := s.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateRun(context.Background(), "real", "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	before := storetest.RunWriteLocks(t, s.StoreDir)
+	if !slices.Equal(before, []string{"real"}) {
+		t.Fatalf("fixture: the store holds lock files %v, want the one run's", before)
+	}
+	readOnly := &Server{StoreDir: s.StoreDir, WorkDir: t.TempDir(), ReadOnly: true}
+	for _, c := range []struct {
+		tool   string
+		server *Server
+	}{{"local_run_get", readOnly}, {"local_resume", s}} {
+		text, isErr := call(t, c.server, c.tool, `{"run_id":"no-such-run"}`)
+		if !isErr || !strings.Contains(text, "not found") {
+			t.Fatalf("%s of a run the store never held = (isErr %v) %s, want the not-found refusal", c.tool, isErr, text)
+		}
+		if after := storetest.RunWriteLocks(t, s.StoreDir); !slices.Equal(after, before) {
+			t.Fatalf("%s left the store's lock files %v, want %v: it took the run's write lock to observe an absent run", c.tool, after, before)
+		}
 	}
 }

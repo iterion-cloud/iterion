@@ -267,9 +267,11 @@ func (d *OpsDispatcher) stampSeen(ctx context.Context, evKey string) {
 // is the interesting one — the status the in-process Manager never alerted
 // on and the one that goes quiet for DAYS when nobody is told. The run is
 // read through the read door (store.ObserveRunFrom): the run read is the
-// event's, whatever run the caller's context belongs to.
+// event's, whatever run the caller's context belongs to. The dispatcher
+// writes nothing to the run, so the header is observed without the run's
+// write lock (store.LockFreeObservation).
 func (d *OpsDispatcher) classify(ctx context.Context, ev trigger.Event) (Alert, *store.Run, bool) {
-	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), d.Runs, ev.Subject.ID)
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), d.Runs, ev.Subject.ID, store.LockFreeObservation())
 	if err != nil || run == nil {
 		return Alert{}, nil, false
 	}

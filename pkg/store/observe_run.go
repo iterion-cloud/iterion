@@ -6,8 +6,8 @@ import (
 	"fmt"
 )
 
-// ObserveRunOption selects the load ObserveRun makes under the binding it
-// observed.
+// ObserveRunOption selects how ObserveRun observes the header and the load it
+// makes under the binding it observed.
 type ObserveRunOption func(*observeRunLoad)
 
 // observeRunLoad is what the options of one ObserveRun call select.
@@ -15,7 +15,7 @@ type observeRunLoad struct {
 	listing bool
 	// listedRecord observes the header through the store's listing
 	// observation (runListingHeaderObserver) where it has one: set by
-	// ObserveListedRun only.
+	// ObserveListedRun and by LockFreeObservation.
 	listedRecord bool
 }
 
@@ -33,6 +33,25 @@ func ListingProjection() ObserveRunOption {
 // listedRecordObservation is the option ObserveListedRun reads through.
 func listedRecordObservation() ObserveRunOption {
 	return func(l *observeRunLoad) { l.listedRecord = true }
+}
+
+// LockFreeObservation observes the header without the run's write lock where
+// the store has a listing observation (runListingHeaderObserver): on the
+// filesystem store run.json is read once, as ObserveListedRun reads it. The
+// read answers at once where the default observation waits up to 10 s (a
+// writer holding the lock, a store this process cannot write) and leaves no
+// lock file, not even for an absent ID. The load under the binding compares
+// the header it reads with the observed one, and the loaded record is
+// compared with it once more: a successor born under the run's ID is refused
+// as it is through the default observation. A store without a listing
+// observation observes as it does without the option.
+//
+// It is for a reader that reads a run and writes nothing to it. A reader that
+// goes on to write the run under the binding it observed (a delete it judged,
+// a repair, a message) keeps the default: that write takes the lock the option
+// spares.
+func LockFreeObservation() ObserveRunOption {
+	return listedRecordObservation()
 }
 
 // runListingHeaderObserver is the header observation a store makes for a

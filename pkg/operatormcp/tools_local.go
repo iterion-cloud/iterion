@@ -389,7 +389,7 @@ func handleLocalRunGet(ctx context.Context, s *Server, raw json.RawMessage) (str
 	if err != nil {
 		return "", false, err
 	}
-	_, r, err := store.ObserveRunFrom(ctx, st, args.RunID)
+	_, r, err := store.ObserveRunFrom(ctx, st, args.RunID, store.LockFreeObservation())
 	if err != nil {
 		return "", false, err
 	}
@@ -758,7 +758,10 @@ func handleLocalResume(ctx context.Context, s *Server, raw json.RawMessage) (str
 	if err != nil {
 		return "", false, err
 	}
-	_, r, err := store.ObserveRunFrom(ctx, st, args.RunID)
+	// The run is read through the read door (store.ObserveRunFrom), without
+	// the run's write lock (store.LockFreeObservation): the resume that
+	// follows is a runner of its own, no write under the binding it observed.
+	_, r, err := store.ObserveRunFrom(ctx, st, args.RunID, store.LockFreeObservation())
 	if err != nil {
 		return "", false, err
 	}

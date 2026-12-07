@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // The run tools read a run through the read door (store.ObserveRunFrom). These
-// tests hold the three properties that read gives them:
+// tests hold the four properties that read gives them:
 //   - from inside a run (the in-run run_get and run_events tools are called
 //     under the invocation context of the run they run in, which carries that
 //     run's own format and binding), a read of ANOTHER run works: the door
@@ -23,7 +24,8 @@ import (
 //     as the run;
 //   - a run born again between the header and the load, or between the load
 //     and the events read, is refused: the tools never answer with a
-//     successor's record or events.
+//     successor's record or events;
+//   - no read takes the run's write lock: the tools write nothing to a run.
 
 // inRunContexts returns the contexts a run tool is called under from inside
 // run self: the invocation context the engine executes the run under, which
@@ -236,9 +238,14 @@ const (
 
 // interleavedStore is a filesystem store that bears one run again under its
 // ID at point, once: the run a reader would mix with the header it observed.
+// It holds the store as a store.RunStore, so the door observes the run's
+// header through the witness's own ObserveRunDataHeader: that is where the
+// rebirth after the header is made. That the tools observe a real store
+// without its write lock is held by TestRunToolsObserveNoRunWriteLock.
 type interleavedStore struct {
-	*store.FilesystemRunStore
+	store.RunStore
 	t         *testing.T
+	fs        *store.FilesystemRunStore
 	id        string
 	point     rebirthPoint
 	done      bool
@@ -250,17 +257,17 @@ func (s *interleavedStore) rebirth(id string, at rebirthPoint, bound bool) {
 		return
 	}
 	s.done = true
-	s.successor = bornAgain(s.t, s.FilesystemRunStore, id)
+	s.successor = bornAgain(s.t, s.fs, id)
 }
 
 func (s *interleavedStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
-	h, err := s.FilesystemRunStore.ObserveRunDataHeader(ctx, id)
+	h, err := s.fs.ObserveRunDataHeader(ctx, id)
 	s.rebirth(id, afterObservation, true)
 	return h, err
 }
 
 func (s *interleavedStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
-	r, err := s.FilesystemRunStore.LoadRun(ctx, id)
+	r, err := s.fs.LoadRun(ctx, id)
 	_, bound := store.RunDataBindingFrom(ctx)
 	s.rebirth(id, afterLoad, bound)
 	return r, err
@@ -276,7 +283,7 @@ func TestRunToolsRefuseARunBornAgainDuringTheirRead(t *testing.T) {
 		for _, point := range []rebirthPoint{afterObservation, afterLoad} {
 			t.Run(tool+" "+string(point), func(t *testing.T) {
 				rs := lineagedStore(t)
-				s := &interleavedStore{FilesystemRunStore: rs, t: t, id: "run-other", point: point}
+				s := &interleavedStore{RunStore: rs, t: t, fs: rs, id: "run-other", point: point}
 				raw, err := Call(context.Background(), s, caps, tool, json.RawMessage(`{"run_id":"run-other"}`))
 				if err == nil {
 					t.Fatalf("%s answered %s though the run was born again %s", tool, raw, point)
@@ -301,7 +308,7 @@ func TestRunGetRefusesARunWhoseAncestorIsBornAgain(t *testing.T) {
 	if err := rs.UpdateRunStatus(context.Background(), "run-ancestor", store.RunStatusRunning, ""); err != nil {
 		t.Fatal(err)
 	}
-	s := &interleavedStore{FilesystemRunStore: rs, t: t, id: "run-ancestor", point: afterObservation}
+	s := &interleavedStore{RunStore: rs, t: t, fs: rs, id: "run-ancestor", point: afterObservation}
 	raw, err := Call(context.Background(), s, NewCapabilities(CapRunsRead), "run_get", json.RawMessage(`{"run_id":"run-other"}`))
 	if err != nil {
 		t.Fatalf("run_get: %v (an ancestor that cannot be read degrades the lineage, it fails no diagnosis)", err)
@@ -437,5 +444,23 @@ func TestRunToolsRefuseADecoratorThatHidesItsStore(t *testing.T) {
 	}
 	if s.loads != 0 {
 		t.Fatalf("the decorator's load was reached %d time(s) behind a refusal, want none", s.loads)
+	}
+}
+
+// TestRunToolsObserveNoRunWriteLock: each run tool reads the run, and the
+// lineage walk each ancestor, with store.LockFreeObservation. Over a store
+// that counts the header observations made through its write lock, no tool
+// makes one.
+func TestRunToolsObserveNoRunWriteLock(t *testing.T) {
+	s := storetest.NewLockCountingStore(lineagedStore(t))
+	caps := NewCapabilities(CapRunsRead)
+	for _, tool := range []string{"run_get", "run_events"} {
+		raw, err := Call(context.Background(), s, caps, tool, json.RawMessage(`{"run_id":"run-other"}`))
+		if err != nil {
+			t.Fatalf("%s of run-other: %v", tool, err)
+		}
+		if s.Locked != 0 {
+			t.Fatalf("%s made %d header observation(s) through the run's write lock (%s): the run and each of its ancestors are observed without it", tool, s.Locked, raw)
+		}
 	}
 }
