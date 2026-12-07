@@ -144,3 +144,107 @@ func TestDispatcherKeepsTheBindingOfTheRunItReads(t *testing.T) {
 		}
 	}
 }
+
+// previewWitness is the door's witness over a store, also showing whether the
+// interaction the dispatcher previews was read under a binding.
+type previewWitness struct {
+	*storetest.DoorStore
+	interactionBound bool
+	interactionReads int
+}
+
+func (w *previewWitness) LoadInteraction(ctx context.Context, runID, interactionID string) (*store.Interaction, error) {
+	_, w.interactionBound = store.RunDataBindingFrom(ctx)
+	w.interactionReads++
+	return w.RunStore.LoadInteraction(ctx, runID, interactionID)
+}
+
+// previewedRun is a store holding the run "run-preview", owned by "owner-1"
+// in team "team-1", paused on the interaction "q1" whose instructions read
+// REVIEW THE SEAL BEFORE IT SHIPS.
+func previewedRun(t *testing.T) *store.FilesystemRunStore {
+	t.Helper()
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	r, err := st.CreateRun(ctx, "run-preview", "wf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.TenantID, r.OwnerID, r.Name = "team-1", "owner-1", "Review release"
+	if err := st.SaveRun(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteInteraction(ctx, &store.Interaction{
+		ID: "q1", RunID: "run-preview", NodeID: "seal_experience",
+		Questions: map[string]any{"instructions": "REVIEW THE SEAL BEFORE IT SHIPS"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PauseRun(ctx, "run-preview", &store.Checkpoint{NodeID: "seal_experience", InteractionID: "q1"}); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// previewEvent is the run.paused outcome of run-preview as its emitter built
+// it: it carries the tenant, the owner and the title, so the run is re-read
+// for nothing but the interaction the notification previews.
+func previewEvent() trigger.Event {
+	return trigger.Event{
+		Source: trigger.SourceRun, Kind: trigger.KindRunPaused, TenantID: "team-1",
+		Subject: trigger.Subject{Type: "run", ID: "run-preview", Title: "Review release"},
+		Payload: map[string]any{"run_id": "run-preview", "interaction_id": "q1", "node_id": "seal_experience", "owner_id": "owner-1"},
+	}
+}
+
+// TestDispatcherReadsTheInteractionUnderTheBindingOfTheRunItReads: a
+// human-input notification previews the interaction under the context the
+// read door returned for the run. The run is read through the door, once,
+// under the binding of the header observed before it; the interaction is read
+// under a binding, never bare.
+func TestDispatcherReadsTheInteractionUnderTheBindingOfTheRunItReads(t *testing.T) {
+	w := &previewWitness{DoorStore: storetest.NewDoorStore(t, previewedRun(t), nil)}
+	d, sink := dispatcherOver(w)
+
+	if err := d.Handle(context.Background(), previewEvent()); err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	n := sink.last(t)
+	if n.Body != "REVIEW THE SEAL BEFORE IT SHIPS" {
+		t.Fatalf("the human-input notification previews %q, want the run's instructions", n.Body)
+	}
+	if len(w.Loads) != 1 || !w.Loads[0].Bound || w.Loads[0].Err != nil {
+		t.Fatalf("the store saw %+v, want one load under the observed binding: the run is read through the door for the interaction it previews", w.Loads)
+	}
+	if w.interactionReads != 1 || !w.interactionBound {
+		t.Fatalf("the interaction was read %d time(s), under a binding %v; want once, under the binding of the run that was read", w.interactionReads, w.interactionBound)
+	}
+}
+
+// TestDispatcherPreviewsNoSuccessor: the run is born again under its ID,
+// with another owner, between the header the dispatcher observed and its
+// load. The load under that binding refuses the successor, and nothing of it
+// is previewed: its interaction is read under no context.
+func TestDispatcherPreviewsNoSuccessor(t *testing.T) {
+	w := &previewWitness{DoorStore: storetest.NewDoorStore(t, previewedRun(t), nil)}
+	w.Rebirth = "run-preview"
+	d, sink := dispatcherOver(w)
+
+	if err := d.Handle(context.Background(), previewEvent()); err != nil {
+		t.Fatalf("Handle: %v (a run the door refuses leaves the episode unaddressed)", err)
+	}
+	if !w.Born() {
+		t.Fatal("fixture: the run was never born again")
+	}
+	if w.interactionReads != 0 {
+		t.Fatalf("the interaction was read %d time(s) though the door refused the run: the successor's instructions would be previewed as the run's", w.interactionReads)
+	}
+	for _, n := range sink.seen {
+		if n.Body == "REVIEW THE SEAL BEFORE IT SHIPS" {
+			t.Fatalf("a notification previewed the instructions of a run the door refused: %+v", sink.seen)
+		}
+	}
+}

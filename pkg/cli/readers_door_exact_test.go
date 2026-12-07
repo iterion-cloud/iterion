@@ -344,6 +344,26 @@ func TestSmallReadersReadAnExactRunThroughTheDoor(t *testing.T) {
 		}
 	})
 
+	// A human-input notification previews the run's interaction: the run is
+	// read through the door and the interaction under the context it
+	// returned, where a bare read of an Exact run's interaction refuses.
+	t.Run("usernotify Dispatcher Handle, human input", func(t *testing.T) {
+		_, ex := birthExactIn(t, "inc-notify-ask")
+		ex.end(t, store.RunStatusPausedWaitingHuman, "")
+		if err := ex.s.WriteInteraction(ex.ctx, &store.Interaction{ID: "q1", RunID: ex.id, NodeID: "seal_experience", Questions: map[string]any{"instructions": "REVIEW THE SEAL BEFORE IT SHIPS"}}); err != nil {
+			t.Fatalf("write the interaction of %s: %v", ex.id, err)
+		}
+		sink := &userSink{}
+		d := usernotify.NewDispatcher(ex.s, nil, usernotify.NewMemSentStore(), "https://iterion.example", nil, sink)
+		ev := trigger.Event{Source: trigger.SourceRun, Kind: trigger.KindRunPaused, TenantID: "team-1", Subject: trigger.Subject{Type: "run", ID: ex.id, Title: "Review release"}, Payload: map[string]any{"run_id": ex.id, "interaction_id": "q1", "node_id": "seal_experience", "owner_id": "owner-1"}}
+		if err := d.Handle(t.Context(), ev); err != nil {
+			t.Fatalf("Handle of an Exact run's human input: %v", err)
+		}
+		if len(sink.seen) != 1 || sink.seen[0].Body != "REVIEW THE SEAL BEFORE IT SHIPS" {
+			t.Fatalf("the human-input notification of an Exact run = %+v, want its interaction previewed", sink.seen)
+		}
+	})
+
 	t.Run("supervise StoreInjector Inject", func(t *testing.T) {
 		_, ex := birthExactIn(t, "inc-steer")
 		inj := &supervise.StoreInjector{Store: ex.s}
@@ -359,10 +379,18 @@ func TestSmallReadersReadAnExactRunThroughTheDoor(t *testing.T) {
 	// The three local tools that read a run record each read the Exact run:
 	// the get answers it, and the resume and the cancel judge its finished
 	// status (the refusal names it), where a bare read names the missing
-	// binding.
+	// binding. The events and the log tools read the Exact run through the
+	// door first, then its stream and its log under the context it returned.
 	t.Run("operatormcp local tools", func(t *testing.T) {
 		st, ex := birthExactIn(t, "inc-local")
-		ex.end(t, store.RunStatusFailed, "candidate artifact missing")
+		ex.end(t, store.RunStatusFailed, "candidate artifact missing", failure())
+		logs := store.AsRunLogStore(ex.s)
+		if logs == nil {
+			t.Fatal("fixture: the store persists no run log")
+		}
+		if err := logs.AppendRunLog(ex.ctx, ex.id, 0, []byte("the run's own log line\n")); err != nil {
+			t.Fatalf("append a log line to %s: %v", ex.id, err)
+		}
 		s := &operatormcp.Server{StoreDir: st.dir, WorkDir: t.TempDir()}
 		res, err := s.Call(t.Context(), "local_run_get", json.RawMessage(`{"run_id":"inc-local"}`))
 		if err != nil {
@@ -381,6 +409,20 @@ func TestSmallReadersReadAnExactRunThroughTheDoor(t *testing.T) {
 		}
 		if view.ID != ex.id || view.Status != string(store.RunStatusFailed) || view.Error != "candidate artifact missing" {
 			t.Fatalf("local_run_get of an Exact run answered %s", res.Content[0].Text)
+		}
+		res, err = s.Call(t.Context(), "local_run_events", json.RawMessage(`{"run_id":"inc-local"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.IsError || len(res.Content) != 1 {
+			t.Fatalf("local_run_events of an Exact run answered %+v, want its failure event", res)
+		}
+		if ev := eventsOf(t, json.RawMessage(res.Content[0].Text)); len(ev) != 1 || ev[0].Type != store.EventRunFailed || ev[0].NodeID != "seal_experience" {
+			t.Fatalf("local_run_events of an Exact run answered %s", res.Content[0].Text)
+		}
+		res, err = s.Call(t.Context(), "local_run_log", json.RawMessage(`{"run_id":"inc-local"}`))
+		if err != nil || res.IsError || len(res.Content) != 1 || !strings.Contains(res.Content[0].Text, "the run's own log line") {
+			t.Fatalf("local_run_log of an Exact run answered %+v (%v), want its log line", res, err)
 		}
 
 		ex.end(t, store.RunStatusFinished, "")

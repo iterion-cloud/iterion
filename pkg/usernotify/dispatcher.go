@@ -245,19 +245,27 @@ func (d *Dispatcher) build(ctx context.Context, ev trigger.Event, kind Kind, run
 	interactionID, _ := ev.Payload["interaction_id"].(string)
 	name := ev.Subject.Title
 
-	// The event usually carries everything; re-read the run only to fill
-	// gaps (events built before the enrichment existed, sweep replays). The
-	// read goes through the read door (store.ObserveRunFrom): the run read
-	// is the event's, whatever run the caller's context belongs to. The
-	// dispatcher writes nothing to the run, so the header is observed
-	// without the run's write lock (store.LockFreeObservation).
-	if tenantID == "" || ownerID == "" || name == "" {
-		_, r, err := store.ObserveRunFrom(fctx, d.runs, runID, store.LockFreeObservation())
+	// The event usually carries everything; re-read the run to fill gaps
+	// (events built before the enrichment existed, sweep replays) and to read
+	// the interaction a human-input notification previews. The read goes
+	// through the read door (store.ObserveRunFrom): the run read is the
+	// event's, whatever run the caller's context belongs to. The dispatcher
+	// writes nothing to the run, so the header is observed without the run's
+	// write lock (store.LockFreeObservation).
+	//
+	// runCtx is the context the door returned, bound to the run it read: the
+	// interaction is read under it, so the preview is the run's, never a
+	// successor's. A run the door refuses is previewed from nothing: its
+	// interaction is read under no context, where a bare read answered it.
+	var runCtx context.Context
+	if tenantID == "" || ownerID == "" || name == "" || interactionID != "" {
+		bound, r, err := store.ObserveRunFrom(fctx, d.runs, runID, store.LockFreeObservation())
 		if err != nil {
 			// Visible, not fatal: with no owner resolvable the episode ends
 			// as an addressed-to-nobody no-op, so surface why.
 			d.logger.Warn("usernotify: load run %s for notification: %v", runID, err)
 		} else if r != nil {
+			runCtx = bound
 			if tenantID == "" {
 				tenantID = r.TenantID
 			}
@@ -302,7 +310,7 @@ func (d *Dispatcher) build(ctx context.Context, ev trigger.Event, kind Kind, run
 	if resumesAt.IsZero() {
 		resumesAt = usageParkWall(ev)
 	}
-	title, body := d.render(fctx, kind, name, runID, nodeID, interactionID, resumesAt)
+	title, body := d.render(runCtx, kind, name, runID, nodeID, interactionID, resumesAt)
 
 	data := map[string]string{}
 	if nodeID != "" {
@@ -336,8 +344,10 @@ func (d *Dispatcher) build(ctx context.Context, ev trigger.Event, kind Kind, run
 
 // render produces the display strings. The human-input body includes a
 // bounded excerpt of the node's authored `instructions:` text — never
-// resolved answer data — so the push payload cannot leak run content.
-func (d *Dispatcher) render(ctx context.Context, kind Kind, name, runID, nodeID, interactionID string, usageResumesAt time.Time) (title, body string) {
+// resolved answer data — so the push payload cannot leak run content. The
+// interaction is read under runCtx, the context the read door returned for
+// the run (nil when the door refused it).
+func (d *Dispatcher) render(runCtx context.Context, kind Kind, name, runID, nodeID, interactionID string, usageResumesAt time.Time) (title, body string) {
 	switch kind {
 	case KindHumanInputRequested:
 		title = "Input needed: " + name
@@ -345,8 +355,8 @@ func (d *Dispatcher) render(ctx context.Context, kind Kind, name, runID, nodeID,
 		if nodeID != "" {
 			body = "Node “" + nodeID + "” is waiting for your answer"
 		}
-		if interactionID != "" {
-			if in, err := d.runs.LoadInteraction(ctx, runID, interactionID); err == nil && in != nil {
+		if interactionID != "" && runCtx != nil {
+			if in, err := d.runs.LoadInteraction(runCtx, runID, interactionID); err == nil && in != nil {
 				if instr, _ := in.Questions["instructions"].(string); instr != "" {
 					body = truncate(strings.TrimSpace(instr), bodyPreviewLen)
 				}
