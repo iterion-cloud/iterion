@@ -26,14 +26,15 @@ type RunMetrics struct {
 }
 
 // CollectMetrics extracts aggregated metrics from a run's persisted events
-// and run metadata.
+// and run metadata. The run is read through the read door
+// (store.ObserveRunFrom) and its events under the binding that read observed.
 func CollectMetrics(ctx context.Context, s store.RunStore, runID, recipeName string, evalPrimary string) (*RunMetrics, error) {
-	run, err := s.LoadRun(ctx, runID)
+	bound, run, err := store.ObserveRunFrom(ctx, s, runID)
 	if err != nil {
 		return nil, fmt.Errorf("benchmark: load run %s: %w", runID, err)
 	}
 
-	events, err := s.LoadEvents(ctx, runID)
+	events, err := s.LoadEvents(bound, runID)
 	if err != nil {
 		return nil, fmt.Errorf("benchmark: load events %s: %w", runID, err)
 	}

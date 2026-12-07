@@ -343,6 +343,11 @@ func runMigrateToCloud(cmd *cobra.Command, _ []string) error {
 // is the source of truth that the version exists), runs before events
 // (the run document holds the index + checkpoint). Each step is
 // idempotent against re-runs (Mongo upsert + S3 PUT-overwrite).
+//
+// Both reads of a run record go through the read door (store.ObserveRunFrom):
+// the source's, whose events, artifacts and interactions are then read
+// under the binding that read observed (one incarnation's data is copied),
+// and the destination copy's.
 func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, runID string, dryRun bool, logger *iterlog.Logger) error {
 	// A local run id is the operator's free choice (iterion run --run-id);
 	// the cloud store reserves the ids that carry the IR blob infix or end
@@ -351,7 +356,7 @@ func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, run
 	if store.RunIDCarriesIRBlobFamilyInfix(runID) {
 		return fmt.Errorf("run id %q carries %q, the infix the cloud store reserves for a run's IR blob ids, or ends with %q: the run is not migrated", runID, store.IRBlobFamilyInfix, strings.TrimSuffix(store.IRBlobFamilyInfix, "-"))
 	}
-	r, err := src.LoadRun(ctx, runID)
+	srcCtx, r, err := store.ObserveRunFrom(ctx, src, runID)
 	if err != nil {
 		return fmt.Errorf("load run: %w", err)
 	}
@@ -359,7 +364,7 @@ func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, run
 	if !dryRun {
 		// Versions and birth identities belong to the destination store. Compare against
 		// the destination copy so a concurrent destination edit is never lost.
-		existing, loadErr := dst.LoadRun(ctx, runID)
+		_, existing, loadErr := store.ObserveRunFrom(ctx, dst, runID)
 		if loadErr != nil && !errors.Is(loadErr, store.ErrRunNotFound) {
 			return fmt.Errorf("load destination run: %w", loadErr)
 		}
@@ -374,7 +379,7 @@ func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, run
 		}
 	}
 
-	events, err := src.LoadEvents(ctx, runID)
+	events, err := src.LoadEvents(srcCtx, runID)
 	if err != nil {
 		return fmt.Errorf("load events: %w", err)
 	}
@@ -393,13 +398,13 @@ func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, run
 		// Walk every version up to and including the latest known
 		// (the index is the latest-only cache; older versions are
 		// discovered via ListArtifactVersions).
-		versions, err := src.ListArtifactVersions(ctx, runID, nodeID)
+		versions, err := src.ListArtifactVersions(srcCtx, runID, nodeID)
 		if err != nil {
 			logger.Warn("migrate: list artifact versions %s/%s: %v", runID, nodeID, err)
 			continue
 		}
 		for _, info := range versions {
-			art, err := src.LoadArtifact(ctx, runID, nodeID, info.Version)
+			art, err := src.LoadArtifact(srcCtx, runID, nodeID, info.Version)
 			if err != nil {
 				logger.Warn("migrate: load artifact %s/%s/v%d: %v", runID, nodeID, info.Version, err)
 				continue
@@ -413,8 +418,8 @@ func migrateRun(ctx context.Context, src store.RunStore, dst store.RunStore, run
 		}
 	}
 
-	for _, intID := range listInteractionsBestEffort(ctx, src, runID, logger) {
-		i, err := src.LoadInteraction(ctx, runID, intID)
+	for _, intID := range listInteractionsBestEffort(srcCtx, src, runID, logger) {
+		i, err := src.LoadInteraction(srcCtx, runID, intID)
 		if err != nil {
 			logger.Warn("migrate: load interaction %s/%s: %v", runID, intID, err)
 			continue

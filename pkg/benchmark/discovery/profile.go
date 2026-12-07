@@ -187,13 +187,15 @@ type RunProfile struct {
 
 // ParseRun reads one run's event stream and turn checkpoints and returns
 // its profile. Runs with no tool activity yield a profile with no nodes,
-// not an error: "this run never used a tool" is a measurement.
+// not an error: "this run never used a tool" is a measurement. The run is
+// read through the read door (store.ObserveRunFrom), and its events and turn
+// checkpoints under the binding that read observed.
 func ParseRun(ctx context.Context, s store.RunStore, runID string) (*RunProfile, error) {
-	run, err := s.LoadRun(ctx, runID)
+	bound, run, err := store.ObserveRunFrom(ctx, s, runID)
 	if err != nil {
 		return nil, fmt.Errorf("discovery.ParseRun(%s): load run: %w", runID, err)
 	}
-	events, err := s.LoadEvents(ctx, runID)
+	events, err := s.LoadEvents(bound, runID)
 	if err != nil {
 		return nil, fmt.Errorf("discovery.ParseRun(%s): load events: %w", runID, err)
 	}
@@ -374,7 +376,7 @@ func ParseRun(ctx context.Context, s store.RunStore, runID string) (*RunProfile,
 	for _, id := range nodeOrder {
 		n := perNode[id]
 		if turns != nil {
-			u := nodeTokens(ctx, turns, runID, id, iters[id])
+			u := nodeTokens(bound, turns, runID, id, iters[id])
 			n.Tokens, n.TokensBeforeMutation, n.TokensAfterMutation = u.total, u.before, u.after
 			n.TokensSplitKnown = u.known
 			n.TokensKnown = u.known

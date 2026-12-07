@@ -177,3 +177,18 @@ disposition (`bornAgainAfterEngine`): a run born again by then is acked, never
 parked, promoted, announced or re-offered. A run this build cannot serve
 (`ErrRunDataCapability`) is re-offered with a delay, archived on the DLQ on
 its last delivery, never terminated.
+
+**Small readers (P5e, first group).** The small API and background readers
+outside the engine read through the door too: `iterion inspect`, the runops
+tools, the benchmark parsers, the operator and user notifiers, the
+supervisors, the worktree pool, the org purge, `migrate`, `scan-shards`. Not
+the outcome builder and the completion webhook: `pkg/runview` reads both
+from a launch after its spawn, and
+`TestExpectedMutationExecutionStaysUnbound` holds those accesses unbound
+until the `pkg/runview` group moves it. A reader that is handed its context
+calls `store.ObserveRunFrom` (`pkg/store/observe_run_from.go`): what that
+context carries for another run is dropped, what it carries for the run read
+is compared. A reader that builds its own context calls `store.ObserveRun`.
+The reads a reader makes next on the run it read (events, artifacts, a
+delete it judged) run under the returned context. Their protocol-1 proofs
+live in `pkg/cli` (`readers_door_exact_test.go`), this group's lane package.

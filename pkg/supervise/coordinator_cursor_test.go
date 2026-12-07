@@ -31,6 +31,10 @@ type cursorWriteStore struct {
 	failAt map[int]bool
 }
 
+// Unwrap is the store the cursor write decorator wraps, so the read door
+// (store.ObserveRunFrom) observes headers through it.
+func (s *cursorWriteStore) Unwrap() store.RunStore { return s.RunStore }
+
 type cursorLoadFailureStore struct {
 	*store.FilesystemRunStore
 	failLoads int
@@ -45,8 +49,15 @@ type cursorMissingRunStore struct {
 	at []time.Time
 }
 
-func (s *cursorMissingRunStore) LoadRun(context.Context, string) (*store.Run, error) {
+// ObserveRunDataHeader answers the read door as a store without the run
+// does: the coordinator polls through it (store.ObserveRunFrom), and a run the
+// observation reports absent is never loaded.
+func (s *cursorMissingRunStore) ObserveRunDataHeader(context.Context, string) (store.RunDataHeader, error) {
 	s.at = append(s.at, time.Now())
+	return store.RunDataHeader{}, store.ErrRunNotFound
+}
+
+func (s *cursorMissingRunStore) LoadRun(context.Context, string) (*store.Run, error) {
 	return nil, store.ErrRunNotFound
 }
 

@@ -950,6 +950,11 @@ func isPausedResumable(st store.RunStatus) bool {
 	return st == store.RunStatusPausedOperator || st == store.RunStatusPausedWaitingHuman
 }
 
+// openReaderStore opens the store the sweep's run-record readers (lockRun,
+// reloadRunStatus, deleteRunRecord) read through. A test replaces it with
+// one that hands out a store showing its reads.
+var openReaderStore = func(dir string) (store.RunStore, error) { return store.New(dir) }
+
 // lockRun takes the same per-run advisory lock `iterion run` and
 // `iterion resume` hold for a run's lifetime. It is non-blocking: a held
 // lock means someone else owns the run right now, which is exactly the
@@ -959,15 +964,17 @@ func isPausedResumable(st store.RunStatus) bool {
 // lock and no error — the status guards still apply, and refusing to
 // sweep a store whose runs directory is merely absent would make the
 // command useless on stores pruned by `runs prune`.
+//
+// The run's record is read through the read door (store.ObserveRun).
 func lockRun(storeDir, runID string) (store.RunLock, error) {
 	if runID == "" {
 		return nil, nil
 	}
-	s, err := store.New(storeDir)
+	s, err := openReaderStore(storeDir)
 	if err != nil {
 		return nil, fmt.Errorf("open store for run %s lock: %w", runID, err)
 	}
-	if _, err := s.LoadRun(context.Background(), runID); err != nil {
+	if _, _, err := store.ObserveRun(context.Background(), s, runID); err != nil {
 		if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
 			return nil, nil //nolint:nilerr // no run record: nothing owns this worktree
 		}
@@ -1096,18 +1103,19 @@ func loadRunStatuses(storeDir string, runIDs []string) map[string]store.RunStatu
 	return statuses
 }
 
-// reloadRunStatus re-reads one run's status at deletion time. Reports
-// ok=false when the store or the run cannot be opened at all — the scan's
-// snapshot then stands, having already refused unreadable records.
+// reloadRunStatus re-reads one run's status at deletion time, through the
+// read door (store.ObserveRun). Reports ok=false when the store or the run
+// cannot be opened at all — the scan's snapshot then stands, having already
+// refused unreadable records.
 func reloadRunStatus(storeDir, runID string) (store.RunStatus, bool) {
 	if runID == "" {
 		return "", false
 	}
-	s, err := store.New(storeDir)
+	s, err := openReaderStore(storeDir)
 	if err != nil {
 		return "", false
 	}
-	r, err := s.LoadRun(context.Background(), runID)
+	_, r, err := store.ObserveRun(context.Background(), s, runID)
 	if err != nil {
 		return "", false
 	}
@@ -1120,16 +1128,36 @@ func reloadRunStatus(storeDir, runID string) (store.RunStatus, bool) {
 // directory, a run already pruned — leaves a durable tombstone behind
 // that makes every later write to that id fail, and reports a record as
 // deleted that never existed.
+//
+// The record is read through the read door (store.ObserveRun) and deleted
+// under the binding that read observed: the delete removes the run whose
+// record was seen, and is refused for a successor born under the same ID. A
+// run gone between the read and the delete deleted nothing and failed
+// nothing. A run the door reports as deleted (ErrRunDeleted) is deleted
+// again: a deletion that began and stopped is finished, a completed
+// tombstone stays as it is, and nothing is reported deleted.
 func deleteRunRecord(storeDir, runID string) (bool, error) {
-	s, err := store.New(storeDir)
+	s, err := openReaderStore(storeDir)
 	if err != nil {
 		return false, fmt.Errorf("open store %s: %w", storeDir, err)
 	}
 	ctx := context.Background()
-	if _, err := s.LoadRun(ctx, runID); err != nil {
+	bound, _, err := store.ObserveRun(ctx, s, runID)
+	switch {
+	case err == nil:
+		err = s.DeleteRun(bound, runID)
+		if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return true, nil
+	case errors.Is(err, store.ErrRunDeleted):
+		return false, s.DeleteRun(ctx, runID)
+	default:
 		return false, nil
 	}
-	return true, s.DeleteRun(ctx, runID)
 }
 
 // ApplyKeepLast spares the N most recent worktrees that would otherwise

@@ -19,6 +19,10 @@ type countingRuns struct {
 	loads map[string]int
 }
 
+// Unwrap is the store the counter decorates, so the read door
+// (store.ObserveRunFrom) observes headers through it.
+func (c *countingRuns) Unwrap() store.RunStore { return c.RunStore }
+
 func (c *countingRuns) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	c.mu.Lock()
 	c.loads[id]++

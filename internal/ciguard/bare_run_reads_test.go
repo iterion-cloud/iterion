@@ -141,7 +141,7 @@ var bareRunReadTags = map[string]struct {
 		allowed: func(string, string) bool { return true },
 	},
 	"P5e": {
-		meaning: "an API or background reader, migrated by Exact P5e (#3952) through store.ObserveRun, or kept as a delayed operation that carries its binding",
+		meaning: "an API or background reader, migrated by Exact P5e (#3952) through store.ObserveRun, or kept bare with its reason: a binding it carries, a birth through the invocation port, a method name an exported interface keeps, an interface a later group owns, a read that group's witness holds unbound",
 		allowed: func(string, string) bool { return true },
 	},
 }

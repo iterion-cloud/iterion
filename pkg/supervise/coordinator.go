@@ -675,7 +675,10 @@ func (c *Coordinator) restoreCursor() bool {
 	var run *store.Run
 	for {
 		var err error
-		run, err = c.cursorStore.LoadRun(waitCtx, c.runID)
+		// A read of the run at each poll, through the read door, from the
+		// supervisor's own context: a context bound to the run keeps its
+		// binding there, and a successor born under the run's ID is refused.
+		_, run, err = store.ObserveRunFrom(waitCtx, c.cursorStore, c.runID)
 		if err == nil {
 			break
 		}

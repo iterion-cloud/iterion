@@ -197,17 +197,18 @@ var notPurged = map[string]string{
 // invitations, the org). Satisfied by auth.Service.DeleteOrgCascade.
 type Cascade func(ctx context.Context, orgID string) error
 
-// RunStore is the slice of the run store the purge needs: enumerate the live
-// runs of the tenant the context carries, load one to judge it deletable
+// RunStore is what the purge needs of the run store: enumerate the live runs
+// of the tenant the context carries, read one to judge it deletable
 // (store.RunDeletable), and delete one with every blob it owns (the six S3
 // key spaces keyed by run id — artifacts, attachments, tools, IR and its
-// bundle snapshots, sessions, run files — then its Mongo side tables).
-// Satisfied by the cloud store (pkg/store/mongo); every call is made under
-// store.WithTenant.
+// bundle snapshots, sessions, run files — then its Mongo side tables). The
+// read door (store.ObserveRunFrom) reads a run through the store itself
+// (store.RunStore: it observes the header before the load), so the purge's
+// listing is all the slice adds. Satisfied by the cloud store
+// (pkg/store/mongo); every call is made under store.WithTenant.
 type RunStore interface {
 	ListRunIDsForPurge(ctx context.Context) ([]string, error)
-	LoadRun(ctx context.Context, id string) (*store.Run, error)
-	DeleteRun(ctx context.Context, id string) error
+	store.RunStore
 }
 
 // RunBatchEnv names the operator dial behind Purger.RunBatch.
@@ -570,10 +571,14 @@ func (p *Purger) purgeRuns(ctx context.Context, org identity.Org, teams []identi
 
 // deleteRun deletes one run of the tenant tctx carries, through the one
 // lifecycle guard every delete authority crosses (store.RunDeletable): a run
-// that is not terminal is refused with ErrRunNotDeletable. A run gone since
-// the listing is no failure: it reports gone=false, nil.
+// that is not terminal is refused with ErrRunNotDeletable. The run is read
+// through the read door (store.ObserveRunFrom) and deleted under the binding
+// that read observed: the delete removes the run that was judged deletable,
+// and refuses a successor born under the same ID. A run gone since the
+// listing is no failure, whichever side of the judgment it vanished on: it
+// reports gone=false, nil.
 func (p *Purger) deleteRun(tctx context.Context, id string) (gone bool, err error) {
-	r, err := p.Runs.LoadRun(tctx, id)
+	bound, r, err := store.ObserveRunFrom(tctx, p.Runs, id)
 	if err != nil {
 		if errors.Is(err, store.ErrRunNotFound) {
 			return false, nil
@@ -583,7 +588,10 @@ func (p *Purger) deleteRun(tctx context.Context, id string) (gone bool, err erro
 	if err := store.RunDeletable(r); err != nil {
 		return false, err
 	}
-	if err := p.Runs.DeleteRun(tctx, id); err != nil {
+	if err := p.Runs.DeleteRun(bound, id); err != nil {
+		if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
+			return false, nil
+		}
 		return false, err
 	}
 	return true, nil

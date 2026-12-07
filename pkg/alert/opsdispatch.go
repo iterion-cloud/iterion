@@ -265,9 +265,11 @@ func (d *OpsDispatcher) stampSeen(ctx context.Context, evKey string) {
 
 // classify maps the persisted run onto an operator alert. failed_resumable
 // is the interesting one — the status the in-process Manager never alerted
-// on and the one that goes quiet for DAYS when nobody is told.
+// on and the one that goes quiet for DAYS when nobody is told. The run is
+// read through the read door (store.ObserveRunFrom): the run read is the
+// event's, whatever run the caller's context belongs to.
 func (d *OpsDispatcher) classify(ctx context.Context, ev trigger.Event) (Alert, *store.Run, bool) {
-	run, err := d.Runs.LoadRun(store.WithoutTenantFilter(ctx), ev.Subject.ID)
+	_, run, err := store.ObserveRunFrom(store.WithoutTenantFilter(ctx), d.Runs, ev.Subject.ID)
 	if err != nil || run == nil {
 		return Alert{}, nil, false
 	}

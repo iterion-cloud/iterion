@@ -17,7 +17,8 @@ import (
 // loop-back edge is traversed. Iteration N's verdict is the EventNodeFinished
 // for the JudgeNodeID after the Nth EventEdgeSelected and before the next.
 // Iteration 0 (first pass before any loop-back) is the first
-// EventNodeFinished for the judge.
+// EventNodeFinished for the judge. The run is read through the read door
+// (store.ObserveRunFrom) and its events under the binding that read observed.
 func ParseRun(ctx context.Context, s store.RunStore, runID string, opts ParseOptions) (*RunSeries, error) {
 	if opts.JudgeNodeID == "" {
 		return nil, fmt.Errorf("asymptote.ParseRun: JudgeNodeID is required")
@@ -29,12 +30,12 @@ func ParseRun(ctx context.Context, s store.RunStore, runID string, opts ParseOpt
 		opts.ApprovalThreshold = DefaultApprovalThreshold
 	}
 
-	run, err := s.LoadRun(ctx, runID)
+	bound, run, err := store.ObserveRunFrom(ctx, s, runID)
 	if err != nil {
 		return nil, fmt.Errorf("asymptote.ParseRun(%s): load run: %w", runID, err)
 	}
 
-	events, err := s.LoadEvents(ctx, runID)
+	events, err := s.LoadEvents(bound, runID)
 	if err != nil {
 		return nil, fmt.Errorf("asymptote.ParseRun(%s): load events: %w", runID, err)
 	}

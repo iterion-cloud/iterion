@@ -86,8 +86,11 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 		return runInspectNode(s, storeDir, opts, p)
 	}
 
-	// Load run.
-	r, err := s.LoadRun(context.Background(), opts.RunID)
+	// Load run through the read door (store.ObserveRun): the header is
+	// observed, bound, and the record loaded under that binding. The reads
+	// that follow on this run (events, interactions) are made under the
+	// bound context, so they reach the incarnation that was read.
+	rctx, r, err := store.ObserveRun(context.Background(), s, opts.RunID)
 	if err != nil {
 		return fmt.Errorf("cannot load run: %w", err)
 	}
@@ -97,17 +100,17 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 			"run": store.RedactRunForOutput(r),
 		}
 		if opts.Events || opts.Full {
-			events, err := s.LoadEvents(context.Background(), opts.RunID)
+			events, err := s.LoadEvents(rctx, opts.RunID)
 			if err == nil {
 				result["events"] = events
 			}
 		}
 		if opts.Full {
-			interactions, _ := s.ListInteractions(context.Background(), opts.RunID)
+			interactions, _ := s.ListInteractions(rctx, opts.RunID)
 			if len(interactions) > 0 {
 				var ints []any
 				for _, id := range interactions {
-					inter, err := s.LoadInteraction(context.Background(), opts.RunID, id)
+					inter, err := s.LoadInteraction(rctx, opts.RunID, id)
 					if err == nil {
 						ints = append(ints, inter)
 					}
@@ -185,7 +188,7 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 		// answers already travel in the queue message.
 		if r.Status.IsPaused() && r.Checkpoint.InteractionID != "" {
 			p.KV("Interaction", r.Checkpoint.InteractionID)
-			inter, err := s.LoadInteraction(context.Background(), opts.RunID, r.Checkpoint.InteractionID)
+			inter, err := s.LoadInteraction(rctx, opts.RunID, r.Checkpoint.InteractionID)
 			if err == nil && len(inter.Questions) > 0 {
 				p.Blank()
 				p.Line("  Questions:")
@@ -198,7 +201,7 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 
 	// Events.
 	if opts.Events || opts.Full {
-		events, err := s.LoadEvents(context.Background(), opts.RunID)
+		events, err := s.LoadEvents(rctx, opts.RunID)
 		if err == nil && len(events) > 0 {
 			p.Blank()
 			p.Header("Events")
@@ -217,12 +220,12 @@ func RunInspect(opts InspectOptions, p *Printer) error {
 
 	// Interactions.
 	if opts.Full {
-		interIDs, _ := s.ListInteractions(context.Background(), opts.RunID)
+		interIDs, _ := s.ListInteractions(rctx, opts.RunID)
 		if len(interIDs) > 0 {
 			p.Blank()
 			p.Header("Interactions")
 			for _, id := range interIDs {
-				inter, err := s.LoadInteraction(context.Background(), opts.RunID, id)
+				inter, err := s.LoadInteraction(rctx, opts.RunID, id)
 				if err != nil {
 					continue
 				}

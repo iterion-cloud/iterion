@@ -21,21 +21,16 @@
 #   test   test support compiled into test binaries only
 #   P5d    a listing, migrated by Exact P5d (#3951)
 #   P5e    an API or background reader, migrated by Exact P5e (#3952), or kept
-#          with a reason naming the binding it carries
-cmd/iterion/migrate.go	migrateRun	LoadRun	2	P5e: an API or background reader
-cmd/iterion/scan_shards.go	awaitTerminal	LoadRun	1	P5e: an API or background reader
+#          bare with its reason: a binding it carries, a birth through the
+#          invocation port, a method name an exported interface keeps, an
+#          interface a later group owns, a read that group's witness holds
+#          unbound
 internal/subbottest/fixture.go	Fixture.Assert	LoadRun	2	test: test support; a suite reads back the fixture it wrote
-pkg/alert/opsdispatch.go	(*OpsDispatcher).Handle	classify	1	P5e: an API or background reader, through (*OpsDispatcher).classify (pkg/alert/opsdispatch.go)
-pkg/alert/opsdispatch.go	(*OpsDispatcher).classify	LoadRun	1	P5e: an API or background reader
-pkg/benchmark/asymptote/parser.go	ParseRun	LoadRun	1	P5e: an API or background reader
-pkg/benchmark/discovery/profile.go	ParseRun	LoadRun	1	P5e: an API or background reader
-pkg/benchmark/metrics.go	CollectMetrics	LoadRun	1	P5e: an API or background reader
-pkg/botreplay/record.go	Record	PrepareRunInvocation	1	P5e: an API or background reader, through PrepareRunInvocation (pkg/store/run_invocation.go)
+pkg/botreplay/record.go	Record	PrepareRunInvocation	1	P5e: kept: a birth through the invocation port (NewLegacyRunInvocation); PrepareRunInvocation is a relay for its existing-run arm alone, whose read is the port's own line, and this caller takes the birth arm
 pkg/cli/auto_resume.go	autoResumeLoop	LoadRunWithValueFormat	1	P5e: an API or background reader
-pkg/cli/inspect.go	RunInspect	LoadRun	1	P5e: an API or background reader
 pkg/cli/interactions.go	RunAnswer	LoadRun	1	P5e: an API or background reader
 pkg/cli/issue.go	refuseClearWhileRunAlive	LoadRun	1	P5e: an API or background reader
-pkg/cli/reliability.go	reliabilityReportOver	LoadRun	2	P5e: an API or background reader
+pkg/cli/reliability.go	reliabilityReportOver	LoadRun	2	P5e: kept: ReliabilityRunSource is an exported interface whose method is named LoadRun; both of its sources read through store.ObserveListedRun (the door's listing read, P5d), so the census counts a method's name at its two call sites, not a bare read, and renaming an exported method is not a non-breaking change
 pkg/cli/report.go	RunReport	LoadRun	1	P5e: an API or background reader
 pkg/cli/resume.go	RunResumeWithFile	LoadRunWithValueFormat	3	P5e: an API or background reader
 pkg/cli/run.go	RunRun	LoadRunWithValueFormat	1	P5e: an API or background reader
@@ -47,7 +42,6 @@ pkg/cli/run.go	subbotRunnerForCLI	LoadRunWithValueFormat	1	P5e: an API or backgr
 pkg/cli/run.go	subbotRunnerForCLI	PrepareInvocation	1	P5e: an API or background reader, through (*SubbotLease).PrepareInvocation (pkg/runview/subbot_invocation.go)
 pkg/cli/run_outcome.go	runInteractiveResumeLoop	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/cli/runs_prune.go	RunPrune	LoadRun	2	P5e: an API or background reader
-pkg/cloud/orgsweep/sweep.go	(*Purger).deleteRun	LoadRun	1	P5e: an API or background reader
 pkg/dispatcher/engine_runner.go	(*EngineRunner).Dispatch	PrepareRunInvocation	1	P5e: an API or background reader, through PrepareRunInvocation (pkg/store/run_invocation.go)
 pkg/dispatcher/engine_runner.go	(*EngineRunner).spawnSupervisors	LoadRun	1	P5e: an API or background reader
 pkg/dispatcher/loop.go	(*Dispatcher).lastRunHoldBeforeClaim	LoadRun	1	P5e: an API or background reader
@@ -63,16 +57,10 @@ pkg/dispatcher/retry.go	(*Dispatcher).promoteIfOrphaned	LoadRun	1	P5e: an API or
 pkg/dispatcher/retry.go	(*Dispatcher).resumableRunID	loadRunForDecision	1	P5e: an API or background reader, through (*Dispatcher).loadRunForDecision (pkg/dispatcher/parked.go)
 pkg/dispatcher/subbot.go	subbotRunnerForDispatch	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/dispatcher/subbot.go	subbotRunnerForDispatch	PrepareInvocation	1	P5e: an API or background reader, through (*SubbotLease).PrepareInvocation (pkg/runview/subbot_invocation.go)
-pkg/dryrun/run.go	runPass	LoadRun	1	P5e: an API or background reader
-pkg/dryrun/run.go	runPass	PrepareRunInvocation	1	P5e: an API or background reader, through PrepareRunInvocation (pkg/store/run_invocation.go)
-pkg/notify/completion.go	(*Notifier).FireForRun	LoadRun	1	P5e: an API or background reader
-pkg/operatormcp/tools_local.go	handleLocalResume	LoadRun	1	P5e: an API or background reader
-pkg/operatormcp/tools_local.go	handleLocalRunCancel	LoadRun	1	P5e: an API or background reader
-pkg/operatormcp/tools_local.go	handleLocalRunGet	LoadRun	1	P5e: an API or background reader
+pkg/dryrun/run.go	runPass	PrepareRunInvocation	1	P5e: kept: a birth through the invocation port (NewLegacyRunInvocation); PrepareRunInvocation is a relay for its existing-run arm alone, whose read is the port's own line, and this caller takes the birth arm
+pkg/notify/completion.go	(*Notifier).FireForRun	LoadRun	1	P5e: kept: runview makes this read from its launch after the spawn took the run lock, and TestExpectedMutationExecutionStaysUnbound (pkg/runview, a later P5e group; action-origin W9) holds every store access of a launch after its spawn unbound: a read through the door binds, so this reader migrates in that group, with its witness
 pkg/runner/loop.go	(*Runner).executeRun	PrepareRunInvocation	1	P5e: an API or background reader, through PrepareRunInvocation (pkg/store/run_invocation.go)
 pkg/runner/subbot.go	(*Runner).subbotRunnerUnder	PrepareInvocation	1	P5e: an API or background reader, through (*SubbotLease).PrepareInvocation (pkg/runview/subbot_invocation.go)
-pkg/runops/runops.go	callRunGet	LoadRun	1	P5e: an API or background reader
-pkg/runops/runops.go	resolveLineage	LoadRun	1	P5e: an API or background reader
 pkg/runtime/admission.go	(*Engine).admitRun	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runtime/child_resources.go	(*Engine).persistedParentResources	LoadRun	1	P5e: an API or background reader
 pkg/runtime/engine.go	(*Engine).markFailedBestEffort	LoadRunWithValueFormat	1	P5e: an API or background reader
@@ -208,7 +196,8 @@ pkg/runview/workflow_export.go	BuildWireWorkflowAttemptFromStore	buildWireWorkfl
 pkg/runview/workflow_export.go	BuildWireWorkflowFromStore	buildWireWorkflow	1	P5e: an API or background reader, through buildWireWorkflow (pkg/runview/workflow_export.go)
 pkg/runview/workflow_export.go	buildWireWorkflow	LoadRun	1	P5e: an API or background reader
 pkg/runview/workspace_checkpoint.go	LoadWorkspaceCheckpoint	LoadRun	1	P5e: an API or background reader
-pkg/schedgate/live_runs.go	LiveAndStaleRunsForSchedule	LoadRun	1	P5e: the schedule overlap gate, kept off the P5d listings: it reads through ScheduleRunLister, which its tenant adapter (pkg/server/schedules_gate.go) and the scheduler fakes implement without header observation, so the door needs that interface widened first
+pkg/schedgate/live_runs.go	LiveAndStaleRunsForSchedule	LoadRun	1	P5e: kept: the overlap gate reads through ScheduleRunLister, whose production adapter (pkg/server/schedules_gate.go, a later P5e group) stamps the tenant on each call and observes no header; the door needs that interface widened in both packages at once
+pkg/trigger/runoutcome.go	BuildRunOutcome	LoadRun	1	P5e: kept: runview makes this read from its launch after the spawn took the run lock, and TestExpectedMutationExecutionStaysUnbound (pkg/runview, a later P5e group; action-origin W9) holds every store access of a launch after its spawn unbound: a read through the door binds, so this reader migrates in that group, with its witness
 pkg/server/assistant_context.go	loadAssistantRunExpecting	LoadRun	1	P5e: an API or background reader
 pkg/server/assistant_host_event.go	(*Server).deliverHostEventWithService	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/assistant_mission.go	(*Server).handleCreateAssistantMission	LoadRunCtx	3	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
@@ -446,10 +435,3 @@ pkg/store/storetest/usage_projection_v2.go	RunUsageProjectionV2Upgrade	LoadRun	3
 pkg/store/storetest/warm_hold.go	RunWarmHoldConformance	LoadRun	1	test: test support; a suite reads back the fixture it wrote
 pkg/store/value_format.go	LoadRunWithValueFormat	LoadRun	1	store: the format-binding read itself; its callers are on this census
 pkg/store/warm_hold.go	(*FilesystemRunStore).ListWarmHolds	LoadRun	1	P5d: a listing reads each record it lists
-pkg/supervise/coordinator.go	(*Coordinator).restoreCursor	LoadRun	1	P5e: an API or background reader
-pkg/supervise/inproc.go	(*StoreInjector).inject	LoadRun	1	P5e: an API or background reader
-pkg/trigger/runoutcome.go	BuildRunOutcome	LoadRun	1	P5e: an API or background reader
-pkg/usernotify/dispatcher.go	(*Dispatcher).build	LoadRun	1	P5e: an API or background reader
-pkg/worktreepool/classify.go	deleteRunRecord	LoadRun	1	P5e: an API or background reader
-pkg/worktreepool/classify.go	lockRun	LoadRun	1	P5e: an API or background reader
-pkg/worktreepool/classify.go	reloadRunStatus	LoadRun	1	P5e: an API or background reader

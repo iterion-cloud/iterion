@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -95,7 +96,20 @@ func (i *StoreInjector) InjectOnce(ctx context.Context, runID, nodeID, text, del
 }
 
 func (i *StoreInjector) inject(ctx context.Context, runID, nodeID, text, messageID string, once bool) error {
-	if r, err := i.Store.LoadRun(ctx, runID); err == nil && r != nil {
+	// The run is read through the read door (store.ObserveRunFrom) when its
+	// record is there to read: a supervisor may speak before the engine has
+	// created the run. The read comes from the supervisor's own context: one
+	// bound to the run itself is compared with the record. The message is
+	// then appended under the binding that read observed, so it lands on the
+	// run whose status was judged. A run born again under the ID between the
+	// header and the load is refused: an append made without the binding
+	// would reach the successor, whose status was judged by nobody.
+	bound, r, readErr := store.ObserveRunFrom(ctx, i.Store, runID)
+	if errors.Is(readErr, store.ErrRunDataIdentityChanged) {
+		return fmt.Errorf("supervise: run %s was born again under its ID — steering message refused: %w", runID, readErr)
+	}
+	if readErr == nil && r != nil {
+		ctx = bound
 		switch r.Status {
 		case store.RunStatusFinished, store.RunStatusFailed, store.RunStatusCancelled:
 			return fmt.Errorf("supervise: run %s is %s — steering message refused", runID, r.Status)

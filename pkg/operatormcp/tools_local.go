@@ -389,7 +389,7 @@ func handleLocalRunGet(ctx context.Context, s *Server, raw json.RawMessage) (str
 	if err != nil {
 		return "", false, err
 	}
-	r, err := st.LoadRun(ctx, args.RunID)
+	_, r, err := store.ObserveRunFrom(ctx, st, args.RunID)
 	if err != nil {
 		return "", false, err
 	}
@@ -758,7 +758,7 @@ func handleLocalResume(ctx context.Context, s *Server, raw json.RawMessage) (str
 	if err != nil {
 		return "", false, err
 	}
-	r, err := st.LoadRun(ctx, args.RunID)
+	_, r, err := store.ObserveRunFrom(ctx, st, args.RunID)
 	if err != nil {
 		return "", false, err
 	}
@@ -832,7 +832,9 @@ func handleLocalRunCancel(ctx context.Context, s *Server, raw json.RawMessage) (
 	if err != nil {
 		return "", false, err
 	}
-	r, err := st.LoadRun(ctx, args.RunID)
+	// The run is read through the read door (store.ObserveRunFrom): the
+	// repair below writes the run under the binding that read observed.
+	bound, r, err := store.ObserveRunFrom(ctx, st, args.RunID)
 	if err != nil {
 		return "", false, err
 	}
@@ -884,7 +886,7 @@ func handleLocalRunCancel(ctx context.Context, s *Server, raw json.RawMessage) (
 			}
 		}
 		msg := fmt.Sprintf("runner process (pid %d) died without reaching a terminal status; marked failed_resumable by local_run_cancel", pid)
-		if uerr := st.UpdateRunStatus(ctx, r.ID, store.RunStatusFailedResumable, msg); uerr != nil {
+		if uerr := st.UpdateRunStatus(bound, r.ID, store.RunStatusFailedResumable, msg); uerr != nil {
 			return "", false, fmt.Errorf("mark run %s failed_resumable: %w", r.ID, uerr)
 		}
 		out, err := marshalText(map[string]any{

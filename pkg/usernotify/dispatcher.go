@@ -246,9 +246,11 @@ func (d *Dispatcher) build(ctx context.Context, ev trigger.Event, kind Kind, run
 	name := ev.Subject.Title
 
 	// The event usually carries everything; re-read the run only to fill
-	// gaps (events built before the enrichment existed, sweep replays).
+	// gaps (events built before the enrichment existed, sweep replays). The
+	// read goes through the read door (store.ObserveRunFrom): the run read
+	// is the event's, whatever run the caller's context belongs to.
 	if tenantID == "" || ownerID == "" || name == "" {
-		r, err := d.runs.LoadRun(fctx, runID)
+		_, r, err := store.ObserveRunFrom(fctx, d.runs, runID)
 		if err != nil {
 			// Visible, not fatal: with no owner resolvable the episode ends
 			// as an addressed-to-nobody no-op, so surface why.
