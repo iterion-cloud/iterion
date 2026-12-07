@@ -574,13 +574,13 @@ func (p *Purger) purgeRuns(ctx context.Context, org identity.Org, teams []identi
 // that is not terminal is refused with ErrRunNotDeletable. The run is read
 // through the read door (store.ObserveRunFrom) and deleted under the binding
 // that read observed: the delete removes the run that was judged deletable,
-// and refuses a successor born under the same ID. A run gone since the
-// listing is no failure, whichever side of the judgment it vanished on: it
-// reports gone=false, nil.
+// and refuses a successor born under the same ID. A run the store reports
+// gone, on either side of the judgment (ErrRunNotFound, ErrRunDeleted), is no
+// failure: the step reports gone=false, nil.
 func (p *Purger) deleteRun(tctx context.Context, id string) (gone bool, err error) {
 	bound, r, err := store.ObserveRunFrom(tctx, p.Runs, id)
 	if err != nil {
-		if errors.Is(err, store.ErrRunNotFound) {
+		if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
 			return false, nil
 		}
 		return false, fmt.Errorf("load: %w", err)
