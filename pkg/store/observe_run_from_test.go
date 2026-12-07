@@ -163,3 +163,75 @@ func TestObserveRunFromRefusesWhatTheDoorRefuses(t *testing.T) {
 		t.Fatalf("a refused read made %d load(s)", len(s.loads))
 	}
 }
+
+// mixedContextOfAnotherRunsFormat returns the context of run a bound by the
+// door, carrying a value format intent for run b: what a caller hands a
+// reader when it prepared the read of b beside a.
+func mixedContextOfAnotherRunsFormat(t *testing.T, s RunStore, id, other string, format ValueFormat) context.Context {
+	t.Helper()
+	own, _, err := ObserveRun(t.Context(), s, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed, err := WithRunValueFormat(own, RunValueFormat{RunID: other, Format: format})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ObserveRun(mixed, s, id); !errors.Is(err, ErrValueFormatChanged) && !errors.Is(err, ErrRunDataIdentityChanged) {
+		t.Fatalf("fixture: the door's fresh read of %s under its own binding and the format intent of %s = %v, want a refusal", id, other, err)
+	}
+	return mixed
+}
+
+// TestObserveRunFromKeepsTheRunsOwnBindingUnderAnotherRunsFormatIntent: ctx
+// carries the binding of the run it reads and a value format intent for
+// another run. The read is answered: the other run's format intent refuses
+// nothing of the run's own read, and the context returned is bound to the run
+// read, with its own format.
+func TestObserveRunFromKeepsTheRunsOwnBindingUnderAnotherRunsFormatIntent(t *testing.T) {
+	t.Parallel()
+	fs, _ := observeRunFixture(t, "a", LegacyValueFormat)
+	if _, err := fs.CreateRun(t.Context(), "b", "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	mixed := mixedContextOfAnotherRunsFormat(t, fs, "a", "b", LegacyValueFormat)
+	s := &interleavedStore{FilesystemRunStore: fs}
+	bound, run, err := ObserveRunFrom(mixed, s, "a")
+	if err != nil || run == nil || run.ID != "a" {
+		t.Fatalf("ObserveRunFrom of a under its own binding and the format intent of b = (%+v, %v), want the run", run, err)
+	}
+	if b, ok := RunDataBindingFrom(bound); !ok || b.Header() != observedHeaderOf(run) {
+		t.Fatalf("the context returned for a is bound to %+v (bound %v), want the run's header %+v", b.Header(), ok, observedHeaderOf(run))
+	}
+	if format, err := ValueFormatForWrite(bound, "a"); err != nil || format != LegacyValueFormat {
+		t.Fatalf("the context returned for a carries format %d (%v), want a's", format, err)
+	}
+	if len(s.loads) != 1 || !s.loads[0].bound || s.loads[0].err != nil {
+		t.Fatalf("the store saw %+v, want one load under the observed binding, answered with the run", s.loads)
+	}
+}
+
+// TestObserveRunFromRefusesASuccessorUnderAnotherRunsFormatIntent: under the
+// same context, a successor holds the run's ID since the context was bound.
+// The binding the context carries for the run is kept, and the observation
+// compares it with the record: the successor is refused before any load, as
+// it is under the binding alone.
+func TestObserveRunFromRefusesASuccessorUnderAnotherRunsFormatIntent(t *testing.T) {
+	t.Parallel()
+	fs, created := observeRunFixture(t, "a", LegacyValueFormat)
+	if _, err := fs.CreateRun(t.Context(), "b", "wf", nil); err != nil {
+		t.Fatal(err)
+	}
+	mixed := mixedContextOfAnotherRunsFormat(t, fs, "a", "b", LegacyValueFormat)
+	if successor := bornAgain(t, fs, "a"); successor == created.BirthID {
+		t.Fatalf("fixture: the successor %q is the birth %q", successor, created.BirthID)
+	}
+	s := &interleavedStore{FilesystemRunStore: fs}
+	bound, run, err := ObserveRunFrom(mixed, s, "a")
+	if !errors.Is(err, ErrRunDataIdentityChanged) || bound != nil || run != nil {
+		t.Fatalf("ObserveRunFrom of a under its own binding and another run's format intent, a successor holding a's ID = (%v, %+v, %v), want ErrRunDataIdentityChanged and no run", bound, run, err)
+	}
+	if len(s.loads) != 0 {
+		t.Fatalf("the store saw %+v, want no load: the caller's binding refuses the successor at the observation", s.loads)
+	}
+}
