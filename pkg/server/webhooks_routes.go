@@ -961,7 +961,9 @@ func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, teamID, "webhook.deleted", "webhook", r.PathValue("webhook_id"), nil)
+	deleteMeta := map[string]any{"name": cfg.Name}
+	webhookPinAudit(cfg).put(deleteMeta, nil)
+	s.auditTenant(r, teamID, "webhook.deleted", "webhook", cfg.ID, deleteMeta)
 	w.WriteHeader(http.StatusNoContent)
 }
 

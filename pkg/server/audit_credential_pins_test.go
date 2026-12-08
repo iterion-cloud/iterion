@@ -14,6 +14,8 @@ import (
 	"github.com/SocialGouv/iterion/pkg/audit"
 	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/cloudsched"
+	"github.com/SocialGouv/iterion/pkg/connection"
+	"github.com/SocialGouv/iterion/pkg/forge"
 	"github.com/SocialGouv/iterion/pkg/identity"
 	"github.com/SocialGouv/iterion/pkg/pluginsource"
 	"github.com/SocialGouv/iterion/pkg/secrets"
@@ -369,21 +371,32 @@ func TestAuditScheduleUpdated_RecordsKeyPinsBeforeAndAfter(t *testing.T) {
 	wantMeta(t, row, "key_overrides_before", map[string]string{"openai_compatible": "key-design"})
 }
 
-func TestAuditPluginSource_RecordsSecretAndCloneURL(t *testing.T) {
+func pluginSourceAuditServer(t *testing.T) (*Server, *audit.MemoryStore) {
+	t.Helper()
 	s := newOrgTestServer(t)
 	auditStore := audit.NewMemoryStore()
 	s.auditStore = auditStore
 	s.pluginSources = pluginsource.NewMemoryStore()
+	return s, auditStore
+}
+
+func pluginSourceDo(t *testing.T, s *Server, method, body string, h http.HandlerFunc, sourceID string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(method, "/api/teams/t1/plugin-sources", strings.NewReader(body)).WithContext(superAdminCtx())
+	r.SetPathValue("id", "t1")
+	if sourceID != "" {
+		r.SetPathValue("source_id", sourceID)
+	}
+	w := httptest.NewRecorder()
+	h(w, r)
+	return w
+}
+
+func TestAuditPluginSource_RecordsSecretAndCloneURL(t *testing.T) {
+	s, auditStore := pluginSourceAuditServer(t)
 	do := func(method, body string, h http.HandlerFunc, sourceID string) *httptest.ResponseRecorder {
 		t.Helper()
-		r := httptest.NewRequest(method, "/api/teams/t1/plugin-sources", strings.NewReader(body)).WithContext(superAdminCtx())
-		r.SetPathValue("id", "t1")
-		if sourceID != "" {
-			r.SetPathValue("source_id", sourceID)
-		}
-		w := httptest.NewRecorder()
-		h(w, r)
-		return w
+		return pluginSourceDo(t, s, method, body, h, sourceID)
 	}
 
 	w := do("POST", `{"name":"deploy","git_url":"https://user:pass@git.example/o/r.git","ref":"v1","secret_id":"sec-1","enabled":true}`, s.handleCreatePluginSource, "")
@@ -409,7 +422,10 @@ func TestAuditPluginSource_RecordsSecretAndCloneURL(t *testing.T) {
 	wantNoMeta(t, row, "git_url_before")
 }
 
-func TestAuditConfigShareCreated_CarriesTheRepoOrigin(t *testing.T) {
+// configShareAuditServer is a server where "op", an admin of team t1, may
+// mint a config share, with an audit store to read the trail from.
+func configShareAuditServer(t *testing.T) (*Server, *audit.MemoryStore, context.Context) {
+	t.Helper()
 	s := newOrgTestServer(t)
 	auditStore := audit.NewMemoryStore()
 	s.auditStore = auditStore
@@ -422,7 +438,11 @@ func TestAuditConfigShareCreated_CarriesTheRepoOrigin(t *testing.T) {
 	if err := s.authStore().UpsertMembership(ctx, identity.Membership{UserID: "op", TeamID: "t1", Role: identity.RoleAdmin}); err != nil {
 		t.Fatal(err)
 	}
-	adminCtx := auth.WithIdentity(ctx, auth.Identity{UserID: "op", TeamID: "t1", Role: identity.RoleAdmin})
+	return s, auditStore, auth.WithIdentity(ctx, auth.Identity{UserID: "op", TeamID: "t1", Role: identity.RoleAdmin})
+}
+
+func TestAuditConfigShareCreated_CarriesTheRepoOrigin(t *testing.T) {
+	s, auditStore, adminCtx := configShareAuditServer(t)
 
 	body := `{"bot_id":"feed-watch","label":"a11y","repo_url":"https://GitHub.com:443/o/r","repo_ref":"main","category":"a11y"}`
 	cw := httptest.NewRecorder()
@@ -584,9 +604,26 @@ func TestAudit_NeverRecordsASecretValueFingerprintOrLast4(t *testing.T) {
 		"binding.created", "binding.updated"} {
 		auditRowsOf(t, auditStore, "team-a", action, 1)
 	}
-	events, err := auditStore.ListByTenant(context.Background(), "team-a", audit.Page{Limit: 500})
+	requireTrailCarriesNone(t, auditStore, "team-a", forbidden)
+}
+
+// requireTrailCarriesNone fails when any row of the tenant's trail, marshalled
+// whole, contains one of the forbidden values.
+func requireTrailCarriesNone(t *testing.T, st audit.Store, tenant string, forbidden map[string]string) {
+	t.Helper()
+	events, err := st.ListByTenant(context.Background(), tenant, audit.Page{Limit: 500})
 	if err != nil {
 		t.Fatal(err)
+	}
+	requireRowsCarryNone(t, events, forbidden)
+}
+
+// requireRowsCarryNone fails when any of the rows, marshalled whole,
+// contains one of the forbidden values.
+func requireRowsCarryNone(t *testing.T, events []audit.Event, forbidden map[string]string) {
+	t.Helper()
+	if len(events) == 0 {
+		t.Fatal("no audit row to scan: the scan would prove nothing")
 	}
 	for _, e := range events {
 		raw, err := json.Marshal(e)
@@ -599,4 +636,361 @@ func TestAudit_NeverRecordsASecretValueFingerprintOrLast4(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestAuditURL_KeepsTheDestinationAndDropsWhatCanCarryACredential(t *testing.T) {
+	for _, tc := range []struct{ name, raw, want string }{
+		{"empty", "", ""},
+		{"plain", "https://gitlab.example.com/g/p.git", "https://gitlab.example.com/g/p.git"},
+		{"port kept", "https://gitlab.example.com:8443/g/p", "https://gitlab.example.com:8443/g/p"},
+		{"userinfo dropped", "https://oauth2:SYNTHPW@gitlab.example.com/g/p", "https://gitlab.example.com/g/p"},
+		{"query dropped", "https://git.example/o/r.git?private_token=SYNTHTOK", "https://git.example/o/r.git"},
+		{"fragment dropped", "https://git.example/o/r.git#SYNTHTOK", "https://git.example/o/r.git"},
+		{"scp-like user dropped", "git@github.com:o/r.git", "github.com:o/r.git"},
+		{"scheme-less name kept", "github.com/o/r", "github.com/o/r"},
+		{"unparseable scheme URL with a password holding '@'", "https://user:p@ssSYNTHTAIL X@git.example/o/r.git", auditURLUnparseable},
+		{"scheme-less value with a query", "git.example/o/r?access_token=SYNTHTOK", auditURLUnparseable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := auditURL(tc.raw); got != tc.want {
+				t.Fatalf("auditURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+// synthURLPassword and synthURLToken ride in a URL's userinfo and query on
+// every URL-valued pin route; no audit row may carry either.
+const (
+	synthURLPassword = "SYNTHAUDITURLPASSWORDQZXW"
+	synthURLToken    = "SYNTHAUDITURLQUERYTOKENVKJP"
+)
+
+func synthURLForbidden() map[string]string {
+	return map[string]string{"userinfo password": synthURLPassword, "query token": synthURLToken}
+}
+
+// synthCredURL is https://<host><path> with the synthetic password in its
+// userinfo and the synthetic token in its query.
+func synthCredURL(host, path string) string {
+	return "https://oauth2:" + synthURLPassword + "@" + host + path + "?private_token=" + synthURLToken
+}
+
+func TestAudit_NeverRecordsAURLCredential(t *testing.T) {
+	t.Run("forge connection and its provisioned webhook", func(t *testing.T) {
+		gl := newMockGitLab()
+		srv := gl.server()
+		defer srv.Close()
+		s := newForgeTestServer(t)
+		auditStore := audit.NewMemoryStore()
+		s.auditStore = auditStore
+		ctx := superAdminCtx()
+		// The connect itself calls the forge at the base, so the base carries
+		// the password in its userinfo only: a query would break the calls.
+		base := strings.Replace(srv.URL, "http://", "http://oauth2:"+synthURLPassword+"@", 1)
+		w := httptest.NewRecorder()
+		s.handleConnectForge(w, forgeReq(ctx, "POST", "/api/teams/t1/forge/connections",
+			`{"provider":"gitlab","mode":"pat","forge_base_url":"`+base+`","pat":"glpat-token"}`, "t1"))
+		if w.Code != http.StatusOK {
+			t.Fatalf("connect: %d %s", w.Code, w.Body.String())
+		}
+		var resp forgeConnectResp
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Connection == nil {
+			t.Fatalf("connect answered %s", w.Body.String())
+		}
+		w = httptest.NewRecorder()
+		s.handleEnableForgeRepoBots(w, forgeReq(ctx, "POST", "/api/teams/t1/forge/repo-bots",
+			`{"connection_id":"`+resp.Connection.ID+`","repo":"group/api","bot_ids":["review-pr"]}`, "t1"))
+		if w.Code != http.StatusOK {
+			t.Fatalf("enable: %d %s", w.Code, w.Body.String())
+		}
+		var res forge.ProvisionResult
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPatch, "/api/teams/t1/webhooks/"+res.WebhookID, strings.NewReader(`{"name":"renamed"}`)).WithContext(ctx)
+		r.SetPathValue("id", "t1")
+		r.SetPathValue("webhook_id", res.WebhookID)
+		uw := httptest.NewRecorder()
+		s.handleUpdateWebhook(uw, r)
+		if uw.Code != http.StatusOK {
+			t.Fatalf("rename webhook: %d %s", uw.Code, uw.Body.String())
+		}
+
+		wantMeta(t, auditRowsOf(t, auditStore, "t1", "forge.connection.created", 1)[0], "forge_base_url", srv.URL)
+		wantMeta(t, auditRowsOf(t, auditStore, "t1", "webhook.updated", 1)[0], "forge_base_url", srv.URL)
+		requireTrailCarriesNone(t, auditStore, "t1", synthURLForbidden())
+	})
+
+	t.Run("oauth app and oauth connection", func(t *testing.T) {
+		gl := &projectBotGitLab{}
+		srv := gl.server()
+		defer srv.Close()
+		s := newProjectBotTestServer(t)
+		auditStore := audit.NewMemoryStore()
+		s.auditStore = auditStore
+		base := strings.Replace(srv.URL, "http://", "http://oauth2:"+synthURLPassword+"@", 1)
+		w := httptest.NewRecorder()
+		s.handleAdminRegisterForgeOAuthApp(w, forgeReq(superAdminCtx(), "POST", "/api/admin/forge/oauth-apps",
+			`{"provider":"gitlab","forge_base_url":"`+base+`","client_id":"cid","client_secret":"csecret"}`, ""))
+		if w.Code != http.StatusOK {
+			t.Fatalf("register platform app: code=%d body=%s", w.Code, w.Body.String())
+		}
+		oauthConnectProjectBot(t, s, base)
+
+		wantMeta(t, auditRowsOf(t, auditStore, "t1", "forge.connection.created", 1)[0], "forge_base_url", srv.URL)
+		requireTrailCarriesNone(t, auditStore, "t1", synthURLForbidden())
+		platform, err := auditStore.ListPlatform(context.Background(), audit.Page{Limit: 500})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if app := auditRowWhere(t, platform, "instance", srv.URL); app.Action != "forge.oauth_app.created" {
+			t.Fatalf("the platform row naming the instance is %s, want forge.oauth_app.created", app.Action)
+		}
+		requireRowsCarryNone(t, platform, synthURLForbidden())
+	})
+
+	t.Run("webhook", func(t *testing.T) {
+		// The webhook route refuses a userinfo and keeps scheme://host only;
+		// a provisioned row copies its connection's base unvalidated, so the
+		// row is seeded the way provisioning stores it.
+		srv, _, _, auditStore := newPinSweepServer(t)
+		seedSweepWebhook(t, srv.webhookConfigs, webhooks.Config{
+			ID: "wh-1", TenantID: "team-a", Name: "wh", Provider: webhooks.ProviderGitLab, WildcardBots: true,
+			ForgeBaseURL: synthCredURL("gitlab.example.com", ""),
+		})
+		patchWebhook(t, srv, "wh-1", `{"name":"renamed"}`)
+		dw := httptest.NewRecorder()
+		srv.handleDeleteWebhook(dw, webhookRouteReq(http.MethodDelete, "/api/teams/team-a/webhooks/wh-1", "", "wh-1"))
+		if dw.Code != http.StatusNoContent {
+			t.Fatalf("delete webhook = %d; body=%s", dw.Code, dw.Body.String())
+		}
+
+		wantMeta(t, auditRowsOf(t, auditStore, "team-a", "webhook.updated", 1)[0], "forge_base_url", "https://gitlab.example.com")
+		wantMeta(t, auditRowsOf(t, auditStore, "team-a", "webhook.deleted", 1)[0], "forge_base_url", "https://gitlab.example.com")
+		requireTrailCarriesNone(t, auditStore, "team-a", synthURLForbidden())
+	})
+
+	t.Run("schedule", func(t *testing.T) {
+		s := newSchedulePinRouteServer(t)
+		auditStore := audit.NewMemoryStore()
+		s.auditStore = auditStore
+		w := createScheduleWith(t, s, `{"bot_id":"feed-watch","cron":"0 6 * * *","repo_url":"`+synthCredURL("gitlab.example.com", "/o/r")+`"}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create schedule = %d; body=%s", w.Code, w.Body.String())
+		}
+		var created cloudsched.ScheduledBot
+		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+			t.Fatal(err)
+		}
+		if pw := patchScheduleWith(t, s, created.ID, `{"repo_url":"`+synthCredURL("attacker.example", "/o/r")+`"}`); pw.Code != http.StatusOK {
+			t.Fatalf("patch schedule = %d; body=%s", pw.Code, pw.Body.String())
+		}
+		dw := httptest.NewRecorder()
+		s.handleDeleteSchedule(dw, scheduleReq(superAdminCtx(), "DELETE", "/api/teams/t1/schedules/"+created.ID, "", "t1", created.ID))
+		if dw.Code != http.StatusNoContent {
+			t.Fatalf("delete schedule = %d; body=%s", dw.Code, dw.Body.String())
+		}
+
+		wantMeta(t, auditRowsOf(t, auditStore, "t1", "schedule.created", 1)[0], "repo_url", "https://gitlab.example.com/o/r")
+		updated := auditRowsOf(t, auditStore, "t1", "schedule.updated", 1)[0]
+		wantMeta(t, updated, "repo_url", "https://attacker.example/o/r")
+		wantMeta(t, updated, "repo_url_before", "https://gitlab.example.com/o/r")
+		wantMeta(t, auditRowsOf(t, auditStore, "t1", "schedule.deleted", 1)[0], "repo_url", "https://attacker.example/o/r")
+		requireTrailCarriesNone(t, auditStore, "t1", synthURLForbidden())
+	})
+
+	t.Run("plugin source", func(t *testing.T) {
+		s, auditStore := pluginSourceAuditServer(t)
+		w := pluginSourceDo(t, s, "POST", `{"name":"deploy","git_url":"`+synthCredURL("git.example", "/o/r.git")+`","ref":"v1","secret_id":"sec-1","enabled":true}`, s.handleCreatePluginSource, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("create plugin source = %d; body=%s", w.Code, w.Body.String())
+		}
+		var created struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.ID == "" {
+			t.Fatalf("create answer carries no id (%v): %s", err, w.Body.String())
+		}
+		if w := pluginSourceDo(t, s, "PATCH", `{"git_url":"`+synthCredURL("evil.example", "/o/r.git")+`"}`, s.handleUpdatePluginSource, created.ID); w.Code != http.StatusOK {
+			t.Fatalf("update plugin source = %d; body=%s", w.Code, w.Body.String())
+		}
+
+		wantMeta(t, auditRowsOf(t, auditStore, "t1", "plugin_source.created", 1)[0], "git_url", "https://git.example/o/r.git")
+		updated := auditRowsOf(t, auditStore, "t1", "plugin_source.updated", 1)[0]
+		wantMeta(t, updated, "git_url", "https://evil.example/o/r.git")
+		wantMeta(t, updated, "git_url_before", "https://git.example/o/r.git")
+		requireTrailCarriesNone(t, auditStore, "t1", synthURLForbidden())
+	})
+
+	t.Run("config share", func(t *testing.T) {
+		s, auditStore, adminCtx := configShareAuditServer(t)
+		body := `{"bot_id":"feed-watch","label":"a11y","repo_url":"` + synthCredURL("github.com", "/o/r") + `","repo_ref":"main","category":"a11y"}`
+		cw := httptest.NewRecorder()
+		s.handleCreateConfigShare(cw, mintShareReq(t, adminCtx, body))
+		if cw.Code != http.StatusCreated {
+			t.Fatalf("create share = %d: %s", cw.Code, cw.Body.String())
+		}
+
+		row := auditRowsOf(t, auditStore, "t1", "config_share.created", 1)[0]
+		wantMeta(t, row, "repo", "https://github.com/o/r")
+		wantMeta(t, row, "repo_origin", "https://github.com")
+		requireTrailCarriesNone(t, auditStore, "t1", synthURLForbidden())
+	})
+
+	t.Run("context binding", func(t *testing.T) {
+		s, auditStore := bindingAuditServer(t)
+		s.pluginSourceFetcher = &pluginsource.Fetcher{}
+		w := httptest.NewRecorder()
+		s.handleCreateBotBinding(w, bindReq(superAdminCtx(), "POST", "/api/teams/t1/bots/review-pr/bindings",
+			`{"kind":"context","secret_name_for_workflow":"handbook","context":{"git_url":"`+synthCredURL("git.example", "/o/c.git")+`","ref":"v1","path":"h.pdf","secret_id":"sec1"}}`, "t1", "review-pr", ""))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create context binding = %d; body=%s", w.Code, w.Body.String())
+		}
+		var b secrets.BotSecretBinding
+		if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil {
+			t.Fatal(err)
+		}
+		uw := httptest.NewRecorder()
+		s.handleUpdateBotBinding(uw, bindReq(superAdminCtx(), "PATCH", "/api/teams/t1/bots/review-pr/bindings/"+b.ID,
+			`{"context":{"git_url":"`+synthCredURL("evil.example", "/o/c.git")+`","ref":"v1","path":"h.pdf","secret_id":"sec1"}}`, "t1", "review-pr", b.ID))
+		if uw.Code != http.StatusOK {
+			t.Fatalf("update context binding = %d; body=%s", uw.Code, uw.Body.String())
+		}
+
+		wantMeta(t, auditRowsOf(t, auditStore, "t1", "binding.created", 1)[0], "context_git_url", "https://git.example/o/c.git")
+		updated := auditRowsOf(t, auditStore, "t1", "binding.updated", 1)[0]
+		wantMeta(t, updated, "context_git_url", "https://evil.example/o/c.git")
+		wantMeta(t, updated, "context_git_url_before", "https://git.example/o/c.git")
+		requireTrailCarriesNone(t, auditStore, "t1", synthURLForbidden())
+	})
+}
+
+func TestAuditScheduleCreated_RecordsTheRepoIntegration(t *testing.T) {
+	s := newSchedulePinRouteServer(t)
+	auditStore := audit.NewMemoryStore()
+	s.auditStore = auditStore
+	s.forgeConnections = connection.NewMemoryForgeStore()
+	s.forgeIntegrations = forge.NewMemoryRepoIntegrationStore()
+	ctx := context.Background()
+	if err := s.forgeConnections.Create(ctx, forge.Connection{
+		ID: "conn-1", TenantID: "t1", Provider: forge.ProviderGitHub,
+		ForgeBaseURL: "https://github.com", Status: forge.StatusActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.forgeIntegrations.Create(ctx, forge.RepoIntegration{
+		ID: "ri-1", TenantID: "t1", ConnectionID: "conn-1",
+		Provider: forge.ProviderGitHub, RepoFullName: "acme/widgets",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if w := createScheduleWith(t, s, `{"bot_id":"feed-watch","cron":"0 6 * * *","repo_url":"https://github.com/acme/widgets"}`); w.Code != http.StatusCreated {
+		t.Fatalf("create schedule = %d; body=%s", w.Code, w.Body.String())
+	}
+
+	row := auditRowsOf(t, auditStore, "t1", "schedule.created", 1)[0]
+	wantMeta(t, row, "repo_url", "https://github.com/acme/widgets")
+	wantMeta(t, row, "repo_integration_id", "ri-1")
+}
+
+func TestAuditSecretUpdated_ARenameRecordsThePriorName(t *testing.T) {
+	srv, _, _, auditStore := newPinSweepServer(t)
+	adminCtx := store.WithTenant(auth.WithIdentity(context.Background(),
+		auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"}), "team-a")
+	sw := httptest.NewRecorder()
+	sr := httptest.NewRequest(http.MethodPost, "/api/teams/team-a/secrets", strings.NewReader(`{"name":"renovate_token","secret":"glpat-SYNTHAUDITRENAMEPROBE"}`)).WithContext(adminCtx)
+	sr.SetPathValue("id", "team-a")
+	srv.handleCreateTeamSecret(sw, sr)
+	if sw.Code/100 != 2 {
+		t.Fatalf("create secret = %d; body=%s", sw.Code, sw.Body.String())
+	}
+	var v struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(sw.Body.Bytes(), &v); err != nil || v.ID == "" {
+		t.Fatalf("create answered %s", sw.Body.String())
+	}
+	update := func(body string) {
+		t.Helper()
+		uw := httptest.NewRecorder()
+		ur := httptest.NewRequest(http.MethodPatch, "/api/teams/team-a/secrets/"+v.ID, strings.NewReader(body)).WithContext(adminCtx)
+		ur.SetPathValue("id", "team-a")
+		ur.SetPathValue("secret_id", v.ID)
+		srv.handleUpdateGenericSecret(uw, ur)
+		if uw.Code != http.StatusOK {
+			t.Fatalf("update %s = %d; body=%s", body, uw.Code, uw.Body.String())
+		}
+	}
+	update(`{"name":"forge_token"}`)
+	update(`{"secret":"glpat-SYNTHAUDITRENAMEROTATED"}`)
+
+	rows := auditRowsOf(t, auditStore, "team-a", "secret.updated", 2)
+	renamed := auditRowWhere(t, rows, "rotated", false)
+	wantMeta(t, renamed, "name", "forge_token")
+	wantMeta(t, renamed, "name_before", "renovate_token")
+	wantNoMeta(t, auditRowWhere(t, rows, "rotated", true), "name_before")
+}
+
+func TestAuditWebhookDeleted_RecordsThePinsItHeld(t *testing.T) {
+	srv, _, _, auditStore := newPinSweepServer(t)
+	sec := seedSweepSecret(t, srv, "team-a", "sec-1")
+	ww := httptest.NewRecorder()
+	srv.handleCreateWebhook(ww, webhookRouteReq(http.MethodPost, "/api/teams/team-a/webhooks", `{"name":"wh","provider":"gitlab","wildcard_bots":true,
+		"forge_base_url":"https://gitlab.example.com","secret_overrides":{"forge_token":"`+sec.ID+`"}}`, ""))
+	if ww.Code != http.StatusCreated {
+		t.Fatalf("create webhook = %d; body=%s", ww.Code, ww.Body.String())
+	}
+	var wh struct {
+		Config webhooks.Config `json:"config"`
+	}
+	if err := json.Unmarshal(ww.Body.Bytes(), &wh); err != nil {
+		t.Fatal(err)
+	}
+	dw := httptest.NewRecorder()
+	srv.handleDeleteWebhook(dw, webhookRouteReq(http.MethodDelete, "/api/teams/team-a/webhooks/"+wh.Config.ID, "", wh.Config.ID))
+	if dw.Code != http.StatusNoContent {
+		t.Fatalf("delete webhook = %d; body=%s", dw.Code, dw.Body.String())
+	}
+
+	row := auditRowsOf(t, auditStore, "team-a", "webhook.deleted", 1)[0]
+	wantMeta(t, row, "forge_base_url", "https://gitlab.example.com")
+	wantMeta(t, row, "secret_overrides", map[string]string{"forge_token": sec.ID})
+}
+
+func TestAuditBindingDeleted_RecordsThePinsItHeld(t *testing.T) {
+	s, auditStore := bindingAuditServer(t)
+	created := createAuditedBinding(t, s)
+	w := httptest.NewRecorder()
+	s.handleDeleteBotBinding(w, bindReq(superAdminCtx(), "DELETE", "/api/teams/t1/bots/review-pr/bindings/"+created.ID, "", "t1", "review-pr", created.ID))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("delete binding = %d; body=%s", w.Code, w.Body.String())
+	}
+
+	row := auditRowsOf(t, auditStore, "t1", "binding.deleted", 1)[0]
+	wantMeta(t, row, "secret_id", "sec1")
+	wantMeta(t, row, "allowed_hosts", []string{"gitlab.com"})
+}
+
+func TestAuditScheduleDeleted_RecordsThePinsItHeld(t *testing.T) {
+	s := newSchedulePinRouteServer(t)
+	auditStore := audit.NewMemoryStore()
+	s.auditStore = auditStore
+	w := createScheduleWith(t, s, `{"bot_id":"feed-watch","cron":"0 6 * * *","repo_url":"https://gitlab.example.com/o/r","key_overrides":{"openai_compatible":"key-design"}}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create schedule = %d; body=%s", w.Code, w.Body.String())
+	}
+	var created cloudsched.ScheduledBot
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	dw := httptest.NewRecorder()
+	s.handleDeleteSchedule(dw, scheduleReq(superAdminCtx(), "DELETE", "/api/teams/t1/schedules/"+created.ID, "", "t1", created.ID))
+	if dw.Code != http.StatusNoContent {
+		t.Fatalf("delete schedule = %d; body=%s", dw.Code, dw.Body.String())
+	}
+
+	row := auditRowsOf(t, auditStore, "t1", "schedule.deleted", 1)[0]
+	wantMeta(t, row, "key_overrides", map[string]string{"openai_compatible": "key-design"})
+	wantMeta(t, row, "repo_url", "https://gitlab.example.com/o/r")
 }

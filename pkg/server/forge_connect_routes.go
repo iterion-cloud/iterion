@@ -178,7 +178,9 @@ func (s *Server) connectForgePAT(w http.ResponseWriter, r *http.Request, teamID,
 		httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
 		return
 	}
-	s.auditTenant(r, teamID, "forge.connection.created", "forge_connection", connID, map[string]any{"provider": provider, "kind": "pat", "forge_base_url": conn.ForgeBaseURL})
+	patMeta := map[string]any{"provider": provider, "kind": "pat"}
+	forgeConnectionPinAudit(conn).put(patMeta, nil)
+	s.auditTenant(r, teamID, "forge.connection.created", "forge_connection", connID, patMeta)
 	if ident.Kind == forge.AccountKindBot && !s.cfg.DisableForgeBrandAvatar {
 		// A bot with no existing avatar gets the iterion-bot face when wired.
 		// Uploaded/external images survive reconnects; inspection and upload
@@ -541,10 +543,12 @@ func (s *Server) handleForgeOAuthCallback(w http.ResponseWriter, r *http.Request
 		httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
 		return
 	}
-	s.auditTenant(r, pending.TenantID, "forge.connection.created", "forge_connection", connID, map[string]any{
+	oauthMeta := map[string]any{
 		"provider": pending.Provider, "kind": "oauth_app", "oauth_app_id": record.ID,
-		"bot_identity": pending.BotIdentity, "webhook_base_url": conn.WebhookBaseURL, "forge_base_url": conn.ForgeBaseURL,
-	})
+		"bot_identity": pending.BotIdentity,
+	}
+	forgeConnectionPinAudit(conn).put(oauthMeta, nil)
+	s.auditTenant(r, pending.TenantID, "forge.connection.created", "forge_connection", connID, oauthMeta)
 	target := pending.NextURL
 	if target == "" {
 		target = deeplink.Path("/teams/" + pending.TenantID)
@@ -725,7 +729,9 @@ func (s *Server) handleForgeGitHubAppCallback(w http.ResponseWriter, r *http.Req
 		httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
 		return
 	}
-	s.auditTenant(r, pending.TenantID, "forge.connection.created", "forge_connection", connID, map[string]any{"provider": "github", "kind": "github_app", "forge_base_url": conn.ForgeBaseURL})
+	appMeta := map[string]any{"provider": "github", "kind": "github_app"}
+	forgeConnectionPinAudit(conn).put(appMeta, nil)
+	s.auditTenant(r, pending.TenantID, "forge.connection.created", "forge_connection", connID, appMeta)
 	target := pending.NextURL
 	if target == "" {
 		target = deeplink.Path("/teams/" + pending.TenantID)

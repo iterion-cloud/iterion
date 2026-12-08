@@ -318,7 +318,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	createMeta := map[string]any{
-		"bot_id": botID, "cron": cronExpr, "repo_url": sb.RepoURL != "", "disabled": sb.Disabled,
+		"bot_id": botID, "cron": cronExpr, "disabled": sb.Disabled,
 		"routing_set": sb.Routing != nil, "key_overrides_set": len(sb.KeyOverrides) > 0,
 	}
 	schedulePinAudit(sb).put(createMeta, nil)
@@ -654,7 +654,9 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, teamID, "schedule.deleted", "schedule", sb.ID, map[string]any{"bot_id": sb.BotID})
+	deleteMeta := map[string]any{"bot_id": sb.BotID}
+	schedulePinAudit(sb).put(deleteMeta, nil)
+	s.auditTenant(r, teamID, "schedule.deleted", "schedule", sb.ID, deleteMeta)
 	w.WriteHeader(http.StatusNoContent)
 }
 
