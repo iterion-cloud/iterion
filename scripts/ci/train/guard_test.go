@@ -1409,3 +1409,36 @@ func TestCleanRefusesAStateBaseBeyondTheKernelsLinkLimit(t *testing.T) {
 		t.Fatalf("the live worktree is no longer registered:\n%s", list)
 	}
 }
+
+// A green run's summary ends with the command that lands the lot. Run by a
+// shell, it reaches task with the train's id whole: the command is the
+// task the repository defines, and the id is quoted.
+func TestTheSummarysNextLineLandsTheLotWhenAShellRunsIt(t *testing.T) {
+	bin := t.TempDir()
+	task := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TASK_RECORD\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "task"), []byte(task), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	records := t.TempDir()
+	for i, id := range []string{"t20261208T120000Z", "lot(2)", "it's", "{a,b}", "#c"} {
+		var out strings.Builder
+		printSummary(&out, &Report{ID: id, Verdict: verdictGreen, Evidence: "/ev"})
+		_, rest, ok := strings.Cut(out.String(), "  next: ")
+		next, _, ok2 := strings.Cut(rest, " (while main is still the train's base)\n")
+		if !ok || !ok2 {
+			t.Fatalf("id %q: no next line in %q", id, out.String())
+		}
+		for _, shell := range []string{"sh", "bash"} {
+			record := filepath.Join(records, fmt.Sprintf("%d-%s", i, shell))
+			cmd := exec.Command(shell, "-c", next)
+			cmd.Env = append(os.Environ(), "TASK_RECORD="+record)
+			if b, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("id %q: the next line %q, run by %s: %v: %s", id, next, shell, err, b)
+			}
+			if got, _ := os.ReadFile(record); string(got) != "ci:train\n--\nland\n-id\n"+id+"\n" {
+				t.Fatalf("id %q: the next line %q, run by %s, ran task with %q", id, next, shell, got)
+			}
+		}
+	}
+}

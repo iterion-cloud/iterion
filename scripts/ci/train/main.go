@@ -386,7 +386,7 @@ func printSummary(w io.Writer, rep *Report) {
 	}
 	fmt.Fprintf(w, "  evidence: %s\n", rep.Evidence)
 	if rep.Verdict == verdictGreen {
-		fmt.Fprintf(w, "  next: train land -id %s (while main is still the train's base)\n", rep.ID)
+		fmt.Fprintf(w, "  next: task ci:train -- land -id %s (while main is still the train's base)\n", shellQuote(rep.ID))
 	}
 }
 
