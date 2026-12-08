@@ -16,6 +16,7 @@ import (
 
 	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/SocialGouv/iterion/pkg/credpool"
 	"github.com/SocialGouv/iterion/pkg/forge"
 	"github.com/SocialGouv/iterion/pkg/forgetrigger"
 	"github.com/SocialGouv/iterion/pkg/llmroute"
@@ -165,6 +166,23 @@ func (s *Server) handleEnableForgeRepoBots(w http.ResponseWriter, r *http.Reques
 	if perr != nil {
 		httpError(w, http.StatusBadRequest, "%s", perr.Error())
 		return
+	}
+	if routingSpoke || poolSpoke {
+		var storedRouting *llmroute.Policy
+		var storedPool *credpool.Binding
+		if s.forgeIntegrations != nil {
+			existing, xerr := s.forgeIntegrations.GetByConnRepo(store.WithTenant(r.Context(), teamID), teamID, req.ConnectionID, strings.TrimSpace(req.Repo))
+			switch {
+			case xerr == nil:
+				storedRouting, storedPool = existing.Routing, existing.Pool
+			case !errors.Is(xerr, forge.ErrIntegrationNotFound):
+				httpError(w, http.StatusServiceUnavailable, "read the integration the routing or pool block applies to: %v", xerr)
+				return
+			}
+		}
+		if !s.integrationCredentialAimAdmitted(w, r, id, routingSpoke, routing, storedRouting, poolSpoke, pool, storedPool) {
+			return
+		}
 	}
 	// bot_triggers validate at the edge too, against the bots the
 	// integration holds once this enable lands: the request's, beside the
@@ -396,6 +414,9 @@ func (s *Server) handleUpdateForgeRepoBots(w http.ResponseWriter, r *http.Reques
 	pool, poolSpoke, perr := s.decodeAndValidatePoolBlock(r.Context(), teamID, req.Pool)
 	if perr != nil {
 		httpError(w, http.StatusBadRequest, "%s", perr.Error())
+		return
+	}
+	if !s.integrationCredentialAimAdmitted(w, r, id, routingSpoke, routing, ri.Routing, poolSpoke, pool, ri.Pool) {
 		return
 	}
 	if err := validateBotTriggers(req.BotTriggers, req.BotIDs); err != nil {
@@ -1227,4 +1248,30 @@ func unreachedBotCellWarnings(block *llmroute.Policy, bots []llmroute.BotIdentit
 		}
 	}
 	return out
+}
+
+// integrationCredentialAimAdmitted asks the derivation chokepoint whether the
+// request's credential may set or change a repo integration's routing or pool
+// block: the routing block picks the (harness, credential) pairs and the
+// providers every launch of the repo spends a stored key among
+// (llmroute.Policy), and the pool block the shared credential pool it draws
+// or opts out of (credpool.Binding) — choices that outlive the credential
+// writing them, as a schedule's do (scheduleCredentialAimAdmitted), so they
+// ask the same question (auth.MintTeamToken): a personal access token aims
+// no integration (403), the access token of a revoked session neither
+// (401). A block that says what the integration already holds is no write —
+// an edit dialog sends the whole record back — and every other field of the
+// request stays open. Reports whether the write may proceed, having answered
+// the refusal when it may not.
+func (s *Server) integrationCredentialAimAdmitted(w http.ResponseWriter, r *http.Request, id auth.Identity, routingSpoke bool, routing, storedRouting *llmroute.Policy, poolSpoke bool, pool, storedPool *credpool.Binding) bool {
+	routingChanged, err := scheduleRoutingChanged(routingSpoke, routing, storedRouting)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "compare the routing block with the stored one: %v", err)
+		return false
+	}
+	poolChanged := poolSpoke && !pool.Equal(storedPool)
+	if !routingChanged && !poolChanged {
+		return true
+	}
+	return s.scheduleCredentialAimAdmitted(w, r, id)
 }

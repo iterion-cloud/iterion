@@ -28,9 +28,9 @@ import (
 
 func (s *Server) registerRoutingPolicyRoutes() {
 	s.mux.Handle("GET /api/orgs/{id}/routing-policy", s.requireAuth(http.HandlerFunc(s.handleGetOrgRoutingPolicy)))
-	s.mux.Handle("PUT /api/orgs/{id}/routing-policy", s.requireAuth(http.HandlerFunc(s.handlePutOrgRoutingPolicy)))
+	s.mux.Handle("PUT /api/orgs/{id}/routing-policy", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handlePutOrgRoutingPolicy))))
 	s.mux.Handle("GET /api/teams/{id}/routing-policy", s.requireAuth(http.HandlerFunc(s.handleGetTeamRoutingPolicy)))
-	s.mux.Handle("PUT /api/teams/{id}/routing-policy", s.requireAuth(http.HandlerFunc(s.handlePutTeamRoutingPolicy)))
+	s.mux.Handle("PUT /api/teams/{id}/routing-policy", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handlePutTeamRoutingPolicy))))
 }
 
 // routingPolicyView is GET /api/{orgs,teams}/{id}/routing-policy: the

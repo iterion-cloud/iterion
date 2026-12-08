@@ -10,7 +10,7 @@ import (
 func newRemoteAdminTeamLLMFallbackCmd() *cobra.Command {
 	var policy string
 	var clear bool
-	cmd := &cobra.Command{Use: "llm-fallback TEAM (--policy none|platform | --clear)", Short: "Set a team's credential fallback policy", Args: cobra.ExactArgs(1), RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
+	cmd := &cobra.Command{Use: "llm-fallback TEAM (--policy none|platform | --clear)", Short: "Set a team's credential fallback policy — studio only from a stored token (403)", Args: cobra.ExactArgs(1), RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		if cmd.Flags().Changed("policy") == cmd.Flags().Changed("clear") {
 			return fmt.Errorf("choose exactly one of --policy or --clear")
 		}

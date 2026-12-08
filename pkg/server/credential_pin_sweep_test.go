@@ -75,7 +75,7 @@ func deleteTeamKey(srv *Server, keyID, team string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodDelete, "/api/teams/"+team+"/api-keys/"+keyID, nil)
 	r.SetPathValue("id", team)
 	r.SetPathValue("key_id", keyID)
-	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: team})
+	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: team, Credential: auth.CredentialDevMode})
 	r = r.WithContext(store.WithTenant(ctx, team))
 	w := httptest.NewRecorder()
 	srv.handleDeleteApiKey(w, r)
@@ -547,7 +547,7 @@ func TestDeleteApiKey_TheSweepOutlivesADisconnectedClient(t *testing.T) {
 	r := httptest.NewRequest(http.MethodDelete, "/api/teams/team-a/api-keys/"+dead.ID, nil)
 	r.SetPathValue("id", "team-a")
 	r.SetPathValue("key_id", dead.ID)
-	ctx, cancel := context.WithCancel(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"}))
+	ctx, cancel := context.WithCancel(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode}))
 	defer cancel()
 	r = r.WithContext(store.WithTenant(ctx, "team-a"))
 	cancel() // the client hung up before the delete even ran

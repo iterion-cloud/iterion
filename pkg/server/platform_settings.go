@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/budgetfloor"
 	"github.com/SocialGouv/iterion/pkg/llmroute"
 	"github.com/SocialGouv/iterion/pkg/platformcfg"
@@ -100,7 +101,7 @@ func (s *Server) registerAdminSettingsFamilyRoutes() {
 	}
 	if s.platformCredsStore != nil {
 		s.mux.Handle("GET /api/admin/settings/platform-credentials", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminGetPlatformCredentials)))
-		s.mux.Handle("PUT /api/admin/settings/platform-credentials", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminPutPlatformCredentials)))
+		s.mux.Handle("PUT /api/admin/settings/platform-credentials", s.requireSuperAdmin(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleAdminPutPlatformCredentials))))
 	}
 	if s.budgetFloorStore != nil {
 		s.mux.Handle("GET /api/admin/settings/budget-floor", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminGetBudgetFloor)))

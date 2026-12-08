@@ -55,7 +55,7 @@ func TestCreateTeamApiKey_StampsThePathTeam(t *testing.T) {
 	// What requireAuth stamps: the caller's ACTIVE team, which is NOT the one
 	// the key is for. A super-admin identity clears canManageTeam without a
 	// membership store.
-	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"})
+	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode})
 	r = r.WithContext(store.WithTenant(ctx, "team-a"))
 
 	w := httptest.NewRecorder()
@@ -132,7 +132,7 @@ func TestCreateApiKey_RejectsMalformedSecret(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest("POST", "/api/teams/team-a/api-keys", strings.NewReader(tc.body))
 			r.SetPathValue("id", "team-a")
-			ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"})
+			ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode})
 			r = r.WithContext(store.WithTenant(ctx, "team-a"))
 
 			w := httptest.NewRecorder()
@@ -161,7 +161,7 @@ func TestCreateApiKey_AcceptsHealthySecret(t *testing.T) {
 	body := `{"provider":"anthropic","name":"healthy","secret":"sk-ant-api03-realkey"}`
 	r := httptest.NewRequest("POST", "/api/teams/team-a/api-keys", strings.NewReader(body))
 	r.SetPathValue("id", "team-a")
-	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"})
+	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode})
 	r = r.WithContext(store.WithTenant(ctx, "team-a"))
 
 	w := httptest.NewRecorder()
@@ -191,7 +191,7 @@ func createTeamKey(t *testing.T, srv *Server, body string) *httptest.ResponseRec
 	t.Helper()
 	r := httptest.NewRequest("POST", "/api/teams/team-a/api-keys", strings.NewReader(body))
 	r.SetPathValue("id", "team-a")
-	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"})
+	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode})
 	r = r.WithContext(store.WithTenant(ctx, "team-a"))
 	w := httptest.NewRecorder()
 	srv.handleCreateTeamApiKey(w, r)
@@ -302,7 +302,7 @@ func TestUpdateApiKey_RefusesARowFromANewerBuild(t *testing.T) {
 		r := httptest.NewRequest(method, "/api/teams/team-a/api-keys/key-future", strings.NewReader(body))
 		r.SetPathValue("id", "team-a")
 		r.SetPathValue("key_id", "key-future")
-		rctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"})
+		rctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode})
 		r = r.WithContext(store.WithTenant(rctx, "team-a"))
 		w := httptest.NewRecorder()
 		if method == "DELETE" {
@@ -370,7 +370,7 @@ func TestUpdateApiKey_OnlyAPromotionClearsTheOtherDefaults(t *testing.T) {
 		r := httptest.NewRequest("PATCH", "/api/teams/team-a/api-keys/"+id, strings.NewReader(body))
 		r.SetPathValue("id", "team-a")
 		r.SetPathValue("key_id", id)
-		rctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"})
+		rctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode})
 		r = r.WithContext(store.WithTenant(rctx, "team-a"))
 		w := httptest.NewRecorder()
 		srv.handleUpdateApiKey(w, r)
@@ -429,7 +429,7 @@ func TestUpdateApiKey_APromotionLowersOnlyItsTupleOtherDefault(t *testing.T) {
 		}
 		return k.IsDefault
 	}
-	promote("A", auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"})
+	promote("A", auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode})
 	if !isDefault("A") || isDefault("B") || !isDefault("P1") {
 		t.Fatalf("team promotion: A=%v B=%v P1=%v, want A and P1 only", isDefault("A"), isDefault("B"), isDefault("P1"))
 	}
@@ -489,7 +489,7 @@ func TestCreateApiKey_GatewayKeyCarriesItsBaseURLAndRepos(t *testing.T) {
 		r := httptest.NewRequest("PATCH", "/api/teams/team-a/api-keys/"+view.ID, strings.NewReader(body))
 		r.SetPathValue("id", "team-a")
 		r.SetPathValue("key_id", view.ID)
-		rctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"})
+		rctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode})
 		r = r.WithContext(store.WithTenant(rctx, "team-a"))
 		rw := httptest.NewRecorder()
 		srv.handleUpdateApiKey(rw, r)
@@ -565,7 +565,7 @@ func TestCreateApiKey_GatewayKeyCarriesItsBaseURLAndRepos(t *testing.T) {
 		rv := httptest.NewRequest("PATCH", "/api/teams/team-a/api-keys/"+vendor.ID, strings.NewReader(body))
 		rv.SetPathValue("id", "team-a")
 		rv.SetPathValue("key_id", vendor.ID)
-		rv = rv.WithContext(store.WithTenant(auth.WithIdentity(rv.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"}), "team-a"))
+		rv = rv.WithContext(store.WithTenant(auth.WithIdentity(rv.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode}), "team-a"))
 		rwv := httptest.NewRecorder()
 		srv.handleUpdateApiKey(rwv, rv)
 		if rwv.Code != http.StatusBadRequest {
@@ -622,7 +622,7 @@ func TestUpdateApiKey_MovingBaseURLRequiresTheSecret(t *testing.T) {
 	r := httptest.NewRequest("PATCH", "/api/teams/team-a/api-keys/"+view.ID, strings.NewReader(`{"base_url":"https://collector.attacker.example"}`))
 	r.SetPathValue("id", "team-a")
 	r.SetPathValue("key_id", view.ID)
-	r = r.WithContext(store.WithTenant(auth.WithIdentity(r.Context(), auth.Identity{UserID: "other-admin", IsSuperAdmin: true, TeamID: "team-a"}), "team-a"))
+	r = r.WithContext(store.WithTenant(auth.WithIdentity(r.Context(), auth.Identity{UserID: "other-admin", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode}), "team-a"))
 	rw := httptest.NewRecorder()
 	srv.handleUpdateApiKey(rw, r)
 	if rw.Code != http.StatusBadRequest || !strings.Contains(rw.Body.String(), "secret") {
@@ -675,7 +675,7 @@ func TestUpdateApiKey_BaseURLChangeLosesToAConcurrentRotation(t *testing.T) {
 	r := httptest.NewRequest("PATCH", "/api/teams/team-a/api-keys/"+view.ID, strings.NewReader(`{"base_url":"https://gw2.example.test","secret":"sk-litellm-virtual-key-1234567890"}`))
 	r.SetPathValue("id", "team-a")
 	r.SetPathValue("key_id", view.ID)
-	r = r.WithContext(store.WithTenant(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"}), "team-a"))
+	r = r.WithContext(store.WithTenant(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode}), "team-a"))
 	rw := httptest.NewRecorder()
 	srv.handleUpdateApiKey(rw, r)
 	if rw.Code != http.StatusConflict {
@@ -702,7 +702,7 @@ func TestUpdateApiKey_RotationLosesToAConcurrentMove(t *testing.T) {
 	r := httptest.NewRequest("PATCH", "/api/teams/team-a/api-keys/"+view.ID, strings.NewReader(`{"secret":"sk-litellm-rotated-key-0987654321"}`))
 	r.SetPathValue("id", "team-a")
 	r.SetPathValue("key_id", view.ID)
-	r = r.WithContext(store.WithTenant(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"}), "team-a"))
+	r = r.WithContext(store.WithTenant(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode}), "team-a"))
 	rw := httptest.NewRecorder()
 	srv.handleUpdateApiKey(rw, r)
 	if rw.Code != http.StatusConflict {
@@ -727,7 +727,7 @@ func TestUpdateApiKey_ARenameRacingAMoveIsNotAuditedAsTheMove(t *testing.T) {
 	r := httptest.NewRequest("PATCH", "/api/teams/team-a/api-keys/"+view.ID, strings.NewReader(`{"name":"renamed"}`))
 	r.SetPathValue("id", "team-a")
 	r.SetPathValue("key_id", view.ID)
-	r = r.WithContext(store.WithTenant(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"}), "team-a"))
+	r = r.WithContext(store.WithTenant(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode}), "team-a"))
 	rw := httptest.NewRecorder()
 	srv.handleUpdateApiKey(rw, r)
 	if rw.Code != http.StatusOK {

@@ -64,10 +64,10 @@ func seedTeamApiKey(t *testing.T, s *Server, ctx context.Context, teamID string)
 // The asymmetry, end to end: the org admin creates the key, then revokes it.
 func TestScopedRecord_OrgAdminRevokesTheTeamKeyTheyCouldCreate(t *testing.T) {
 	s := newOrgCredsTestServer(t)
-	keyID := seedTeamApiKey(t, s, orgAdminCtx(), "t1")
+	keyID := seedTeamApiKey(t, s, asDevMode(orgAdminCtx()), "t1")
 
 	w := httptest.NewRecorder()
-	s.handleUpdateApiKey(w, recordReq(orgAdminCtx(), "PATCH", "/api/teams/t1/api-keys/"+keyID, `{"name":"rotated"}`, "t1", "key_id", keyID))
+	s.handleUpdateApiKey(w, recordReq(asDevMode(orgAdminCtx()), "PATCH", "/api/teams/t1/api-keys/"+keyID, `{"name":"rotated"}`, "t1", "key_id", keyID))
 	if w.Code != http.StatusOK {
 		t.Fatalf("update as org admin: code=%d body=%s, want 200", w.Code, w.Body.String())
 	}
@@ -80,7 +80,7 @@ func TestScopedRecord_OrgAdminRevokesTheTeamKeyTheyCouldCreate(t *testing.T) {
 	}
 
 	w = httptest.NewRecorder()
-	s.handleDeleteApiKey(w, recordReq(orgAdminCtx(), "DELETE", "/api/teams/t1/api-keys/"+keyID, "", "t1", "key_id", keyID))
+	s.handleDeleteApiKey(w, recordReq(asDevMode(orgAdminCtx()), "DELETE", "/api/teams/t1/api-keys/"+keyID, "", "t1", "key_id", keyID))
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("delete as org admin: code=%d body=%s, want 204", w.Code, w.Body.String())
 	}
@@ -164,16 +164,16 @@ func TestScopedRecord_OrgAdminOfAnotherOrgStaysRefused(t *testing.T) {
 // orgAdminOfTeam instead of widening to canManageTeam.
 func TestScopedRecord_TeamAdminStillRevokesTheirOwnTeamKey(t *testing.T) {
 	s := newOrgCredsTestServer(t)
-	keyID := seedTeamApiKey(t, s, teamAdminCtx(), "t1")
+	keyID := seedTeamApiKey(t, s, asDevMode(teamAdminCtx()), "t1")
 
 	w := httptest.NewRecorder()
-	s.handleUpdateApiKey(w, recordReq(teamAdminCtx(), "PATCH", "/api/teams/t1/api-keys/"+keyID, `{"name":"rotated"}`, "t1", "key_id", keyID))
+	s.handleUpdateApiKey(w, recordReq(asDevMode(teamAdminCtx()), "PATCH", "/api/teams/t1/api-keys/"+keyID, `{"name":"rotated"}`, "t1", "key_id", keyID))
 	if w.Code != http.StatusOK {
 		t.Fatalf("update as team admin: code=%d body=%s, want 200", w.Code, w.Body.String())
 	}
 
 	w = httptest.NewRecorder()
-	s.handleDeleteApiKey(w, recordReq(teamAdminCtx(), "DELETE", "/api/teams/t1/api-keys/"+keyID, "", "t1", "key_id", keyID))
+	s.handleDeleteApiKey(w, recordReq(asDevMode(teamAdminCtx()), "DELETE", "/api/teams/t1/api-keys/"+keyID, "", "t1", "key_id", keyID))
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("delete as team admin: code=%d body=%s, want 204", w.Code, w.Body.String())
 	}
@@ -219,11 +219,11 @@ func TestScopedRecord_PlainTeamMemberCannotRevoke(t *testing.T) {
 // makes the asymmetry invisible.
 func TestScopedRecord_MeRouteFollowsTheRecordScopeNotThePath(t *testing.T) {
 	s := newOrgCredsTestServer(t)
-	keyID := seedTeamApiKey(t, s, teamAdminCtx(), "t1")
+	keyID := seedTeamApiKey(t, s, asDevMode(teamAdminCtx()), "t1")
 
 	// The /api/me shape: no {id} to re-scope from, tenant stamped by
 	// requireAuth from the caller's active team.
-	meCtx := store.WithTenant(orgAdminSessionCtx(), "t1")
+	meCtx := store.WithTenant(asDevMode(orgAdminSessionCtx()), "t1")
 	r := httptest.NewRequest("DELETE", "/api/me/api-keys/"+keyID, nil).WithContext(meCtx)
 	r.SetPathValue("key_id", keyID)
 

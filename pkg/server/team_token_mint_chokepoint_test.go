@@ -217,6 +217,24 @@ func TestTheChokepointTableMatchesTheRegistrations(t *testing.T) {
 		// handleDeleteGenericSecret, asked on the delete of a team secret.
 		"DELETE /api/teams/{id}/secrets/{secret_id}": "MintTeamToken",
 		"DELETE /api/me/secrets/{secret_id}":         "MintTeamToken",
+		// poolLendingAdmitted, asked on a pool write, an org pool policy or
+		// a pledge that may lend (a switch-off or a pause stays open).
+		"PUT /api/pools/{id}":             "MintTeamToken",
+		"PUT /api/teams/{id}/pool":        "MintTeamToken",
+		"PUT /api/me/pool/{source}/{ref}": "MintTeamToken",
+		// apiKeyChoiceAdmitted, asked on a shared key created as the
+		// default, a change of its default flag or audience, its delete.
+		"POST /api/teams/{id}/api-keys":            "MintTeamToken",
+		"PATCH /api/teams/{id}/api-keys/{key_id}":  "MintTeamToken",
+		"DELETE /api/teams/{id}/api-keys/{key_id}": "MintTeamToken",
+		"PATCH /api/me/api-keys/{key_id}":          "MintTeamToken",
+		"DELETE /api/me/api-keys/{key_id}":         "MintTeamToken",
+		"POST /api/orgs/{id}/api-keys":             "MintTeamToken",
+		"PATCH /api/orgs/{id}/api-keys/{key_id}":   "MintTeamToken",
+		"DELETE /api/orgs/{id}/api-keys/{key_id}":  "MintTeamToken",
+		"POST /api/admin/llm/api-keys":             "MintTeamToken",
+		"PATCH /api/admin/llm/api-keys/{key_id}":   "MintTeamToken",
+		"DELETE /api/admin/llm/api-keys/{key_id}":  "MintTeamToken",
 	}
 	byMiddleware := map[string]bool{}
 	for _, reg := range parsedRouteRegistrations(t) {

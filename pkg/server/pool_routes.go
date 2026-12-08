@@ -43,24 +43,24 @@ func (s *Server) registerPoolsRoutes() {
 	s.mux.Handle("PUT /api/pools/{id}", s.requireAuth(http.HandlerFunc(s.handlePutPool)))
 	s.mux.Handle("DELETE /api/pools/{id}", s.requireAuth(http.HandlerFunc(s.handleDeletePool)))
 	// Entries.
-	s.mux.Handle("PUT /api/pools/{id}/entries", s.requireAuth(http.HandlerFunc(s.handlePutPoolEntry)))
+	s.mux.Handle("PUT /api/pools/{id}/entries", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handlePutPoolEntry))))
 	s.mux.Handle("GET /api/pools/{id}/entries", s.requireAuth(http.HandlerFunc(s.handleListPoolEntries)))
 	s.mux.Handle("DELETE /api/pools/{id}/entries/{pledge}", s.requireAuth(http.HandlerFunc(s.handleDeletePoolEntry)))
 	s.mux.Handle("POST /api/pools/{id}/entries/import", s.requireAuth(http.HandlerFunc(s.handleImportPoolEntry)))
 	s.mux.Handle("POST /api/pools/{id}/entries/{pledge}/reset", s.requireAuth(http.HandlerFunc(s.handleResetPoolEntry)))
 	// Attachments, one per cascade level.
 	s.mux.Handle("GET /api/admin/llm/pool-attachment", s.requireSuperAdmin(http.HandlerFunc(s.handleGetPlatformPoolAttachment)))
-	s.mux.Handle("PUT /api/admin/llm/pool-attachment", s.requireSuperAdmin(http.HandlerFunc(s.handlePutPlatformPoolAttachment)))
-	s.mux.Handle("DELETE /api/admin/llm/pool-attachment", s.requireSuperAdmin(http.HandlerFunc(s.handleDeletePlatformPoolAttachment)))
+	s.mux.Handle("PUT /api/admin/llm/pool-attachment", s.requireSuperAdmin(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handlePutPlatformPoolAttachment))))
+	s.mux.Handle("DELETE /api/admin/llm/pool-attachment", s.requireSuperAdmin(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleDeletePlatformPoolAttachment))))
 	s.mux.Handle("GET /api/orgs/{id}/pool-attachment", s.requireAuth(http.HandlerFunc(s.handleGetOrgPoolAttachment)))
-	s.mux.Handle("PUT /api/orgs/{id}/pool-attachment", s.requireAuth(http.HandlerFunc(s.handlePutOrgPoolAttachment)))
-	s.mux.Handle("DELETE /api/orgs/{id}/pool-attachment", s.requireAuth(http.HandlerFunc(s.handleDeleteOrgPoolAttachment)))
+	s.mux.Handle("PUT /api/orgs/{id}/pool-attachment", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handlePutOrgPoolAttachment))))
+	s.mux.Handle("DELETE /api/orgs/{id}/pool-attachment", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleDeleteOrgPoolAttachment))))
 	s.mux.Handle("GET /api/teams/{id}/pool-attachment", s.requireAuth(http.HandlerFunc(s.handleGetTeamPoolAttachment)))
-	s.mux.Handle("PUT /api/teams/{id}/pool-attachment", s.requireAuth(http.HandlerFunc(s.handlePutTeamPoolAttachment)))
-	s.mux.Handle("DELETE /api/teams/{id}/pool-attachment", s.requireAuth(http.HandlerFunc(s.handleDeleteTeamPoolAttachment)))
+	s.mux.Handle("PUT /api/teams/{id}/pool-attachment", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handlePutTeamPoolAttachment))))
+	s.mux.Handle("DELETE /api/teams/{id}/pool-attachment", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleDeleteTeamPoolAttachment))))
 	s.mux.Handle("GET /api/teams/{id}/bots/{bot}/pool-attachment", s.requireAuth(http.HandlerFunc(s.handleGetBotPoolAttachment)))
-	s.mux.Handle("PUT /api/teams/{id}/bots/{bot}/pool-attachment", s.requireAuth(http.HandlerFunc(s.handlePutBotPoolAttachment)))
-	s.mux.Handle("DELETE /api/teams/{id}/bots/{bot}/pool-attachment", s.requireAuth(http.HandlerFunc(s.handleDeleteBotPoolAttachment)))
+	s.mux.Handle("PUT /api/teams/{id}/bots/{bot}/pool-attachment", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handlePutBotPoolAttachment))))
+	s.mux.Handle("DELETE /api/teams/{id}/bots/{bot}/pool-attachment", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleDeleteBotPoolAttachment))))
 	// The manual reconciler pass — the onboarding proof.
 	s.mux.Handle("POST /api/admin/llm/pools/sync", s.requireSuperAdmin(http.HandlerFunc(s.handlePoolsSync)))
 }
@@ -305,6 +305,15 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 	var req poolPutRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "bad json: %v", err)
+		return
+	}
+	// The audience and the visibility say which teams' lanes draw the
+	// stored credentials the pool lends, and enabling it starts the
+	// lending: a write that may widen who spends them asks the derivation
+	// chokepoint (poolLendingAdmitted). Switching the pool off lends
+	// nothing to anyone and stays open — the stop a leak needs.
+	switchesOffOnly := req.Enabled != nil && !*req.Enabled && req.Name == nil && req.Audience == nil && req.Visibility == nil
+	if !switchesOffOnly && !s.poolLendingAdmitted(w, r) {
 		return
 	}
 	// Patch-not-replace: the fields the request names move, the rest stay —
@@ -1115,4 +1124,22 @@ func (s *Server) enabledBindingNaming(ctx context.Context, poolID string) (strin
 		}
 	}
 	return "", nil
+}
+
+// poolLendingAdmitted asks the derivation chokepoint whether the request's
+// credential may choose which lanes draw the stored credentials a pool
+// lends — a pool's audience, visibility or switch, the org pool's policy, a
+// donor's pledge. Each choice outlives the credential writing it and hands
+// a stored credential to the runs of whichever team it admits, so it asks
+// the question a webhook's update asks (auth.MintTeamToken): a personal
+// access token lends nothing (403), the access token of a revoked session
+// neither (401). Reports whether the write may proceed, having answered the
+// refusal when it may not.
+func (s *Server) poolLendingAdmitted(w http.ResponseWriter, r *http.Request) bool {
+	id, _ := auth.FromContext(r.Context())
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+		s.derivationError(w, r, err)
+		return false
+	}
+	return true
 }

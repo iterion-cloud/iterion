@@ -35,7 +35,7 @@ func (s *Server) registerOrgCredentialRoutes() {
 	s.mux.Handle("DELETE /api/orgs/{id}/oauth/{kind}", s.requireAuth(http.HandlerFunc(s.handleOrgDeleteOAuth)))
 
 	s.mux.Handle("GET /api/orgs/{id}/credential-audience", s.requireAuth(http.HandlerFunc(s.handleGetOrgCredentialAudience)))
-	s.mux.Handle("PATCH /api/orgs/{id}/credential-audience", s.requireAuth(http.HandlerFunc(s.handleUpdateOrgCredentialAudience)))
+	s.mux.Handle("PATCH /api/orgs/{id}/credential-audience", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleUpdateOrgCredentialAudience))))
 }
 
 // orgCredentialScope validates the caller may administer the org's shared

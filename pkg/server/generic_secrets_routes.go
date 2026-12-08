@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 func (s *Server) registerGenericSecretRoutes() {
@@ -174,6 +176,7 @@ func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Reques
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	derived := false
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
 		if !validGenericSecretName(name) {
@@ -195,8 +198,14 @@ func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Reques
 				s.derivationError(w, r, err)
 				return
 			}
+			derived = true
 		}
 		rec.Name = name
+	}
+	if req.Secret != nil && *req.Secret != "" && rec.ScopeUserID == "" && !derived {
+		if !s.forgeSecretRotationAdmitted(w, r, id, rec) {
+			return
+		}
 	}
 	if req.Secret != nil && *req.Secret != "" {
 		sealed, err := secrets.SealGenericSecret(s.sealer, rec.ID, []byte(*req.Secret))
@@ -372,4 +381,91 @@ func (s *Server) forgeSecretNames(ctx context.Context, teamID string) (map[strin
 		}
 	}
 	return names, nil
+}
+
+// forgeSecretRotationAdmitted asks the derivation chokepoint whether the
+// request's credential may rotate the value of team secret rec, when rec is
+// one a lane presents to a forge (teamSecretPresentedToForge): the new value
+// is the token every such lane authenticates its clone, pushes and comments
+// with from then on — a swap of the stored credential the lane spends, which
+// outlives the credential writing it as a binding does, so it asks the same
+// question (auth.MintTeamToken): a personal access token rotates no forge
+// secret (403), the access token of a revoked session neither (401). Every
+// other rotation stays open. Reports whether the write may proceed, having
+// answered the refusal when it may not.
+func (s *Server) forgeSecretRotationAdmitted(w http.ResponseWriter, r *http.Request, id auth.Identity, rec secrets.GenericSecret) bool {
+	presented, err := s.teamSecretPresentedToForge(r.Context(), rec)
+	if err != nil {
+		httpError(w, http.StatusServiceUnavailable, "judge whether secret %s is presented to a forge before rotating it: %v", rec.ID, err)
+		return false
+	}
+	if !presented {
+		return true
+	}
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+		s.derivationError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// teamSecretPresentedToForge reports whether a lane of rec's team presents
+// rec to a forge: its own name is a forge secret name (forgeSecretNames — the
+// team tier serves it under that name), or a bot binding, a webhook's secret
+// pin or a trigger subscription's secret pin names rec under one (the tiers
+// that outrank the team's own, secrets.ResolveGenericWithBindingsReport). A
+// store that cannot be read is an error: the caller refuses rather than
+// guess.
+func (s *Server) teamSecretPresentedToForge(ctx context.Context, rec secrets.GenericSecret) (bool, error) {
+	teamID := rec.ScopeTeamID
+	names, err := s.forgeSecretNames(ctx, teamID)
+	if err != nil {
+		return false, fmt.Errorf("read the forge secret names the team's bots declare: %w", err)
+	}
+	if names[rec.Name] {
+		return true, nil
+	}
+	pinsUnderForgeName := func(pins map[string]string) bool {
+		for name, secretID := range pins {
+			if secretID == rec.ID && names[name] {
+				return true
+			}
+		}
+		return false
+	}
+	tenantCtx := store.WithTenant(ctx, teamID)
+	if s.botBindings != nil {
+		bindings, err := s.botBindings.ListByTenant(tenantCtx, teamID)
+		if err != nil {
+			return false, fmt.Errorf("list the bot bindings of team %s: %w", teamID, err)
+		}
+		for _, b := range bindings {
+			if b.SecretID == rec.ID && names[b.SecretNameForWorkflow] {
+				return true, nil
+			}
+		}
+	}
+	if s.webhookConfigs != nil {
+		cfgs, err := s.webhookConfigs.ListByTenant(tenantCtx, teamID)
+		if err != nil {
+			return false, fmt.Errorf("list the webhooks of team %s: %w", teamID, err)
+		}
+		for _, c := range cfgs {
+			if pinsUnderForgeName(c.SecretOverrides) {
+				return true, nil
+			}
+		}
+	}
+	if subs := s.cfg.TriggerStore; subs != nil {
+		rows, err := subs.ListByTenant(tenantCtx, teamID)
+		if err != nil {
+			return false, fmt.Errorf("list the trigger subscriptions of team %s: %w", teamID, err)
+		}
+		for _, sub := range rows {
+			if pinsUnderForgeName(sub.SecretOverrides) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }

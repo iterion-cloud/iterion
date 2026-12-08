@@ -726,6 +726,10 @@ does not by itself cut the fleet off from its only credential.
 Enforcing an audience that names nobody is refused: its symptom would be
 every credential-less run failing at its first LLM call.
 
+` + "`set`" + ` decides which tenants spend the platform's stored credentials and
+in which order, so it takes a live session: from the personal access token
+the CLI stores the instance answers 403, a super-admin's included.
+
 --keys-first sets the shared-tier fill order on one wire family (platform and
 org tiers). By default a forfait takes the family and an API key funds only
 the routes that name its provider, or the wire a closed forfait leaves free;

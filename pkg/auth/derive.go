@@ -85,7 +85,15 @@ const (
 	// under a forge secret name (DELETE and POST /api/teams/{id}/secrets),
 	// a binding's delete, a project-board binding (PUT /api/teams/{id}/
 	// board-binding), a schedule's key pins, routing, pool or repository
-	// (POST/PATCH /api/teams/{id}/schedules), an OAuth app's
+	// (POST/PATCH /api/teams/{id}/schedules), the rotation of a team
+	// secret a lane presents to a forge (PATCH /api/teams/{id}/secrets/
+	// {secret_id}), a repo integration's routing or pool (POST/PATCH
+	// /api/teams/{id}/forge/repo-bots), a pool attachment at every level,
+	// a pool's audience, switch or entries (PUT /api/pools/{id}[/entries]),
+	// the org pool policy and a pledge (PUT /api/teams/{id}/pool, PUT
+	// /api/me/pool/{source}/{ref}), a tenant routing policy, the platform
+	// credential settings, a shared api key's default flag, audience or
+	// delete (/api/teams/{id}/api-keys and its org and platform twins), an OAuth app's
 	// hook base every connection inherits (POST /api/teams/{id}/forge/
 	// oauth-apps, POST /api/admin/forge/oauth-apps), and a reconcile that
 	// moves an existing hook to another origin (forge.Orchestrator.

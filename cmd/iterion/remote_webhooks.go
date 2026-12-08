@@ -224,7 +224,10 @@ var remoteForgeRepoBotsCmd = &cobra.Command{
 		"connection, a deployment whose public URL changed) re-issues the hook's " +
 		"durable secret there: both take a live session (the studio), and from " +
 		"the personal access token the CLI stores the instance answers 403. A " +
-		"reconcile that keeps the hook where it is stays open.",
+		"reconcile that keeps the hook where it is stays open. A create or update " +
+		"whose routing or pool block changes what the integration holds chooses " +
+		"which stored credential its launches spend, and is refused to that token " +
+		"the same way; echoing the stored blocks back stays open.",
 	Args: cobra.MaximumNArgs(2),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		preview := len(args) > 0 && args[0] == "preview"

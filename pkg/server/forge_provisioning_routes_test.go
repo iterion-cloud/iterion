@@ -234,7 +234,7 @@ func TestUpdateWithRouting_ParksForOrgApproval(t *testing.T) {
 	connID := firstConnID(t, s)
 
 	w := httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(orgAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots", enableBody(connID), "t1"))
+	s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(orgAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots", enableBody(connID), "t1"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("seed enable: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -243,7 +243,7 @@ func TestUpdateWithRouting_ParksForOrgApproval(t *testing.T) {
 
 	block := &llmroute.Policy{Overrides: []llmroute.Override{{Selector: "*", Backend: "claw"}}}
 	w = httptest.NewRecorder()
-	r := forgeReq(teamAdminCtx(), "PATCH", "/api/teams/t1/forge/repo-bots/"+res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`, "t1")
+	r := forgeReq(asDevMode(teamAdminCtx()), "PATCH", "/api/teams/t1/forge/repo-bots/"+res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`, "t1")
 	r.SetPathValue("integration_id", res.IntegrationID)
 	s.handleUpdateForgeRepoBots(w, r)
 	if w.Code != http.StatusAccepted {
@@ -257,7 +257,7 @@ func TestUpdateWithRouting_ParksForOrgApproval(t *testing.T) {
 	}
 	// A silent PATCH is not an expansion — it stays direct.
 	w = httptest.NewRecorder()
-	r = forgeReq(teamAdminCtx(), "PATCH", "/api/teams/t1/forge/repo-bots/"+res.IntegrationID, `{}`, "t1")
+	r = forgeReq(asDevMode(teamAdminCtx()), "PATCH", "/api/teams/t1/forge/repo-bots/"+res.IntegrationID, `{}`, "t1")
 	r.SetPathValue("integration_id", res.IntegrationID)
 	s.handleUpdateForgeRepoBots(w, r)
 	if w.Code != http.StatusOK {

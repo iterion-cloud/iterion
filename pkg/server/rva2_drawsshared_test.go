@@ -44,7 +44,7 @@ func TestPoolReview2_addingABotUnderAStoredSharedPoolBlockSkipsTheReview(t *test
 
 			// The org admin provisions review-pr bound to the org pool (reviewed by right).
 			w := httptest.NewRecorder()
-			s.handleEnableForgeRepoBots(w, forgeReq(orgAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots",
+			s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(orgAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots",
 				`{"connection_id":"`+connID+`","repo":"group/api","bot_ids":["review-pr"],"pool":{"pool_id":"pool-o1","enabled":true}}`, "t1"))
 			if w.Code != http.StatusOK {
 				t.Fatalf("org admin enable: code=%d body=%s", w.Code, w.Body.String())
@@ -61,11 +61,11 @@ func TestPoolReview2_addingABotUnderAStoredSharedPoolBlockSkipsTheReview(t *test
 			// The team admin adds dep-guard, saying nothing about the pool.
 			w = httptest.NewRecorder()
 			if lane == "PATCH" {
-				req := forgeReq(teamAdminCtx(), "PATCH", "/api/teams/t1/forge/repo-bots/"+ri.ID, `{"bot_ids":["review-pr","dep-guard"]}`, "t1")
+				req := forgeReq(asDevMode(teamAdminCtx()), "PATCH", "/api/teams/t1/forge/repo-bots/"+ri.ID, `{"bot_ids":["review-pr","dep-guard"]}`, "t1")
 				req.SetPathValue("integration_id", ri.ID)
 				s.handleUpdateForgeRepoBots(w, req)
 			} else {
-				s.handleEnableForgeRepoBots(w, forgeReq(teamAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots",
+				s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(teamAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots",
 					`{"connection_id":"`+connID+`","repo":"group/api","bot_ids":["dep-guard"]}`, "t1"))
 			}
 			parked, _ := s.provisionApprovals.ListByOrg(ctx, "o1")
@@ -97,7 +97,7 @@ func TestPoolReview2_webhookCRUDWideningAManagedPoolBoundConfigSkipsTheReview(t 
 	}
 	connID := firstConnID(t, s)
 	w := httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(orgAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots",
+	s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(orgAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots",
 		`{"connection_id":"`+connID+`","repo":"group/api","bot_ids":["review-pr"],"pool":{"pool_id":"pool-o1","enabled":true}}`, "t1"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("org admin enable: code=%d body=%s", w.Code, w.Body.String())
@@ -108,7 +108,7 @@ func TestPoolReview2_webhookCRUDWideningAManagedPoolBoundConfigSkipsTheReview(t 
 	_ = json.Unmarshal(w.Body.Bytes(), &res)
 	for _, body := range []string{`{"bot_ids":["review-pr","dep-guard"]}`, `{"wildcard_bots":true}`} {
 		rec := httptest.NewRecorder()
-		req := forgeReq(teamAdminCtx(), "PATCH", "/api/teams/t1/webhooks/"+res.WebhookID, body, "t1")
+		req := forgeReq(asDevMode(teamAdminCtx()), "PATCH", "/api/teams/t1/webhooks/"+res.WebhookID, body, "t1")
 		req.SetPathValue("webhook_id", res.WebhookID)
 		s.handleUpdateWebhook(rec, req)
 		cfg, _ := s.webhookConfigs.Get(ctx, res.WebhookID)

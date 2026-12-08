@@ -86,7 +86,11 @@ func TestTeamLifecycle_deleteAnEmptyTeamCountsNoCredential(t *testing.T) {
 func deleteMyKey(srv *Server, keyID, userID, activeTeam string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest("DELETE", "/api/me/api-keys/"+keyID, nil)
 	r.SetPathValue("key_id", keyID)
-	rctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: userID, TeamID: activeTeam})
+	// Dev mode: a team key's delete also asks the derivation chokepoint,
+	// which a handler-direct identity with no credential kind cannot answer;
+	// the credential gate is covered over the real handler
+	// (credential_choice_route_gates_test.go).
+	rctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: userID, TeamID: activeTeam, Credential: auth.CredentialDevMode})
 	r = r.WithContext(store.WithTenant(rctx, activeTeam))
 	w := httptest.NewRecorder()
 	srv.handleDeleteApiKey(w, r)
