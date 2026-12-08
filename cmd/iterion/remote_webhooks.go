@@ -136,7 +136,11 @@ var remoteForgeCmd = &cobra.Command{
 var remoteForgeConnectionsCmd = &cobra.Command{
 	Use:   "connections [create|delete <conn-id>|repos <conn-id>|avatar <conn-id>|webhook-base <conn-id>]",
 	Short: "Forge connections",
-	Long: "List, create or delete the team's forge connections. `avatar <conn-id>` " +
+	Long: "List, create or delete the team's forge connections. On GitHub `create` " +
+		"accepts only the App mode (mode=app): a GitHub PAT or OAuth connection is " +
+		"refused, and an existing one lists as degraded with run_credential=refused — " +
+		"no run receives its token; a GitLab OAuth connection without project bots " +
+		"lists run_credential=flagged. `avatar <conn-id>` " +
 		"uploads the iterion-bot avatar onto the account behind a PAT connection " +
 		"(a GitLab group/project token's bot user, a Forgejo bot account); an " +
 		"account the forge does not flag as a bot needs --force. Refused on an " +

@@ -535,6 +535,7 @@ func TestResolveAndSealCredentials_WarnsWhenOnlyAGenericSecretResolved(t *testin
 		sealer:         sealer,
 		logger:         iterlog.New(iterlog.LevelInfo, &buf),
 	}
+	admitRunForgeSecrets(p)
 	wf := &ir.Workflow{
 		Nodes:   map[string]ir.Node{"a": &ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}}},
 		Secrets: map[string]*ir.Secret{"forge_token": {Name: "forge_token"}},

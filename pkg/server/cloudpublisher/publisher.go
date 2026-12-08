@@ -256,6 +256,7 @@ type Publisher struct {
 	oauthForfait         secrets.OAuthStore
 	rotatedOAuthKinds    map[string]bool
 	forgeConns           connection.ForgeStore
+	forgeSecretVetter    atomic.Pointer[RunForgeSecretsVetter] // SetRunForgeSecretsVetter; nil refuses a run that resolved a workflow secret
 	pluginSources        *pluginsource.Resolver
 	sandboxImage         func(context.Context) string
 	credPool             *credpool.Broker
@@ -1103,6 +1104,12 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 								_ = p.genericSecrets.MarkUsed(bg, id, t)
 							}
 						})
+					}
+					// A forge credential of a kind no run receives (a GitHub
+					// personal token, a refused stored PAT) refuses the launch
+					// before anything is sealed.
+					if err := p.vetRunForgeSecrets(ctx, runID, tenantID, clone, bundle.GenericSecrets, bundle.GenericSecretRefs); err != nil {
+						return err
 					}
 					// When the run's forge token came from a github_app connection,
 					// thread the App bot login so the runner can seed the App-bot git

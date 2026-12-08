@@ -1015,6 +1015,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// the origins the server binds that secret to; it refuses such a run
 	// until this binder is installed, which happens before the server serves.
 	pub.SetCloneCredentialBinder(srv.CloneCredentialBinder())
+	// It refuses every run that resolved a workflow secret until the vetter
+	// that refuses forge credentials of a kind no run receives (a GitHub
+	// personal token) is installed, also before the server serves.
+	pub.SetRunForgeSecretsVetter(srv.RunForgeSecretsVetter())
 
 	// Every boot reader of the deployment's own credentials is done: none of
 	// them stays in the environment the rest of the process, its workflows

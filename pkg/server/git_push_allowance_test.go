@@ -157,6 +157,9 @@ func newPRHeadLaneServer(t *testing.T) (*Server, *clonePublisher, *store.Filesys
 		return nil
 	})
 	pub.SetCloneCredentialBinder(s.CloneCredentialBinder())
+	pub.SetRunForgeSecretsVetter(s.RunForgeSecretsVetter())
+	// On a GitHub lane only an App connection's managed token reaches a run.
+	manageCloneLaneSecret(t, s, forge.KindGitHubApp)
 	s.webhookLaunchBot = nil
 	s.runs = newTestRunviewService(t, "", runview.WithStore(rs), runview.WithLaunchPublisher(pub))
 	return s, cp, rs

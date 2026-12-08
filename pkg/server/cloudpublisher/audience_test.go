@@ -227,6 +227,7 @@ func TestTheAudienceFoldDoesNotReachBotSecretBindings(t *testing.T) {
 	p, _, _, _ := audiencePublisher(t)
 	p.genericSecrets = generic
 	p.botBindings = bindings
+	admitRunForgeSecrets(p)
 	wf := &ir.Workflow{Name: "w", Secrets: map[string]*ir.Secret{"forge_token": {}}}
 
 	ctx := store.WithTenant(context.Background(), "team1")

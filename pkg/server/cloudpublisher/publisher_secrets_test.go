@@ -61,6 +61,7 @@ func TestResolveAndSealCredentials_GenericWorkflowSecrets(t *testing.T) {
 		runSecrets:     runSecrets,
 		sealer:         sealer,
 	}
+	admitRunForgeSecrets(p)
 	wf := &ir.Workflow{Secrets: map[string]*ir.Secret{
 		"kubeconfig": {As: "file"},
 	}}
@@ -183,6 +184,7 @@ func TestSubmitResumeReusesWebhookRepoAndBotSecretBinding(t *testing.T) {
 			return nil
 		},
 	}
+	admitRunForgeSecrets(p)
 	// The server's binder, as production installs it: the bot-bound token is
 	// bound to the forge the launch clones from.
 	p.SetCloneCredentialBinder(fixedCloneBinder("https://git.example"))
@@ -540,8 +542,8 @@ func TestSubmitResume_UnreadableRequiredSecretIsRetried(t *testing.T) {
 		w := &world{st: st, gs: &flakyGetSecrets{GenericSecretStore: mem}}
 		runSecrets := secrets.NewMemoryRunSecretsStore()
 		w.pub = func(s secrets.Sealer) *Publisher {
-			return &Publisher{store: st, genericSecrets: w.gs, botBindings: bindings, runSecrets: runSecrets, sealer: s,
-				publishRun: func(context.Context, *queue.RunMessage) error { w.published++; return nil }}
+			return admitRunForgeSecrets(&Publisher{store: st, genericSecrets: w.gs, botBindings: bindings, runSecrets: runSecrets, sealer: s,
+				publishRun: func(context.Context, *queue.RunMessage) error { w.published++; return nil }})
 		}
 		return w
 	}

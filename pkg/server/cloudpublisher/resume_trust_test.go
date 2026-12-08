@@ -65,6 +65,7 @@ func TestSubmitResume_CarriesTrustAndWithholdsSecretsOnTheSecondAttempt(t *testi
 				return nil
 			},
 		}
+		admitRunForgeSecrets(p)
 		// The server's binder, as production installs it: the bot-bound
 		// token is bound to the github.com origins the launch clones from.
 		p.SetCloneCredentialBinder(fixedCloneBinder("https://github.com", "https://api.github.com"))

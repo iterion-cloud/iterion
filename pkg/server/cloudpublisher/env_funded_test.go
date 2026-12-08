@@ -87,6 +87,7 @@ func TestEnvFundedRun_AcquiresNoLLMCredential(t *testing.T) {
 				genericSecrets:   genericStore,
 				platformAudience: audienceResolver(&platformcfg.PlatformCredentials{FacadeDefault: &fd}, nil),
 			}
+			admitRunForgeSecrets(p)
 			ctx := store.WithTenant(context.Background(), "team1")
 			res, err := p.resolveAndSealCredentials(ctx, "run-2038", "", "team1", "webhook:cfg-1", "", "", tc.wf, nil, nil, model.RouteView{Workflow: tc.wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 			if err != nil {

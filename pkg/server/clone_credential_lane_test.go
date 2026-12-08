@@ -99,6 +99,7 @@ func newCloneLaneServer(t *testing.T) (*Server, *clonePublisher) {
 		return nil
 	})
 	pub.SetCloneCredentialBinder(s.CloneCredentialBinder())
+	pub.SetRunForgeSecretsVetter(s.RunForgeSecretsVetter())
 	s.webhookLaunchBot = nil
 	s.runs = newTestRunviewService(t, "", runview.WithStore(rs), runview.WithLaunchPublisher(pub))
 	return s, cp
@@ -115,19 +116,22 @@ func ghOpenPRCloning(t *testing.T, cloneURL string) string {
 	return body
 }
 
-// On an UNPINNED GitHub webhook a hand-entered forge_token is bound to the
-// lane provider's origins: a payload whose clone_url names another origin —
-// an attacker's host, or another forge's SaaS — launches nothing, and no
-// bundle carrying the token is published. The witness on github.com
-// publishes one run whose bundle carries the clone credential bound to
-// github.com's origins only.
-func TestUnpinnedGitHubWebhookRefusesAHandEnteredTokenForAPayloadCloneURLOffItsForge(t *testing.T) {
+// On an UNPINNED GitHub webhook the forge_token a GitHub App connection
+// manages is bound to its connection's origins: a payload whose clone_url
+// names another origin — an attacker's host, or another forge's SaaS —
+// launches nothing, and no bundle carrying the token is published. The
+// witness on github.com publishes one run whose bundle carries the clone
+// credential bound to github.com's origins only. (A hand-entered token on a
+// GitHub lane is refused whatever its clone_url:
+// TestAGitHubLaneLaunchRefusesAPersonalForgeTokenAndSealsNothing.)
+func TestUnpinnedGitHubWebhookRefusesAnAppTokenForAPayloadCloneURLOffItsForge(t *testing.T) {
 	for name, cloneURL := range map[string]string{
 		"an attacker's host":   "https://evil.example/acme/widgets.git",
 		"another forge's SaaS": "https://gitlab.com/acme/widgets.git",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, pub := newCloneLaneServer(t)
+			manageCloneLaneSecret(t, s, forge.KindGitHubApp)
 			cfg, pt := ghConfig(t, s)
 			w := httptest.NewRecorder()
 			s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), ghOpenPRCloning(t, cloneURL), prforge.EventHeaderPullRequest, pt))
@@ -141,6 +145,7 @@ func TestUnpinnedGitHubWebhookRefusesAHandEnteredTokenForAPayloadCloneURLOffItsF
 	}
 	t.Run("witness: github.com", func(t *testing.T) {
 		s, pub := newCloneLaneServer(t)
+		manageCloneLaneSecret(t, s, forge.KindGitHubApp)
 		cfg, pt := ghConfig(t, s)
 		w := httptest.NewRecorder()
 		s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), ghOpenPRCloning(t, "https://github.com/acme/widgets.git"), prforge.EventHeaderPullRequest, pt))
@@ -159,7 +164,9 @@ func TestUnpinnedGitHubWebhookRefusesAHandEnteredTokenForAPayloadCloneURLOffItsF
 // events and custom emits launch through — hands the run the URL its event
 // named. A hand-entered forge_token on a lane that names no forge is bound
 // to the forges' SaaS origins and the operator's list: an event URL on
-// another host launches nothing; the witness on github.com launches.
+// another host launches nothing; the witness on gitlab.com launches (on
+// github.com a hand-entered token is refused: no run receives a GitHub
+// personal token).
 func TestTriggerLaunchRefusesAHandEnteredTokenForAnEventURLOffEveryBoundOrigin(t *testing.T) {
 	plan := func(repoURL string) trigger.LaunchPlan {
 		return trigger.LaunchPlan{
@@ -177,10 +184,10 @@ func TestTriggerLaunchRefusesAHandEnteredTokenForAnEventURLOffEveryBoundOrigin(t
 			t.Fatalf("a refused launch published %d run(s)", n)
 		}
 	})
-	t.Run("witness: github.com", func(t *testing.T) {
+	t.Run("witness: gitlab.com", func(t *testing.T) {
 		s, pub := newCloneLaneServer(t)
-		if _, err := s.triggerLauncher().Launch(spineCtx(t), plan("https://github.com/acme/widgets.git")); err != nil {
-			t.Fatalf("trigger Launch on github.com: %v", err)
+		if _, err := s.triggerLauncher().Launch(spineCtx(t), plan("https://gitlab.com/acme/widgets.git")); err != nil {
+			t.Fatalf("trigger Launch on gitlab.com: %v", err)
 		}
 		if cc := pub.bundle(t).CloneCredential; cc == nil || !slices.Contains(cc.Origins, "https://github.com") || !slices.Contains(cc.Origins, "https://gitlab.com") {
 			t.Fatalf("clone credential = %s, want one bound to every forge's SaaS origin (the lane names no forge)", describeClone(cc, cloneLaneToken))

@@ -28,7 +28,9 @@ The forge account itself is plumbing, under **Integrations → Repositories**
 
 1. **Connect a forge** once — OAuth (when an OAuth app is configured) or
    paste a personal access token (the fallback, and the only path for
-   self-hosted instances with no registrable OAuth app). iterion validates
+   self-hosted instances with no registrable OAuth app). **On GitHub only
+   the GitHub App mode is accepted**: a GitHub PAT or OAuth connection is
+   refused (see [GitHub: only App connections serve runs](#github-only-app-connections-serve-runs)). iterion validates
    the token (`GET /user`), reads the identity, and stores the credential
    **sealed**. On **GitLab**, the OAuth path offers *Post as a dedicated
    project bot* (on by default): the OAuth grant stays the admin credential,
@@ -312,6 +314,50 @@ the gesture (team admins); the API accepts the same two shapes.
 > least-privilege, and GitHub vs GitLab vs Forgejo are documented in
 > **[forge-permissions.md](forge-permissions.md)**.
 
+## GitHub: only App connections serve runs
+
+A run hands its forge credential to an agent whose shell can read it. On
+GitHub the only credential iterion hands a run is a GitHub App installation
+token: minted by iterion, short-lived, bounded to the installation. A PAT or
+OAuth connection holds a person's own long-lived token with the reach of
+their whole account, so ([`pkg/server/forge_run_credential_policy.go`](../pkg/server/forge_run_credential_policy.go)):
+
+- **Creation.** `POST /teams/{id}/forge/connections` with `provider: github`
+  and `mode: pat` or `mode: oauth` (or no mode) answers 400 naming the App
+  mode; a GitHub OAuth flow already pending is refused at its callback,
+  before its code is redeemed. A re-authorisation of an existing connection
+  is not a creation and is not refused.
+- **Launch.** The cloud publisher asks the server to vet every workflow
+  secret a run resolved before anything is sealed
+  (`cloudpublisher.SetRunForgeSecretsVetter`; a publisher without the vetter
+  refuses every run that resolved one). The launch is refused, with an error
+  wrapping `cloudpublisher.ErrRunForgeCredentialRefused` and the remedy
+  *migrate to a GitHub App connection*, when a secret is:
+  - the managed secret of a GitHub PAT or OAuth connection, under any name;
+  - the managed copy of a stored personal access token of a refused kind
+    (`connection.StoredPATRefusal`: a GitHub OAuth, user or installation
+    token, or a token another forge issued);
+  - a hand-entered forge credential (`forge_token`, `gitlab_token`,
+    `github_token`) carrying a GitHub token prefix, on a GitHub lane, or on a
+    laneless run cloning a GitHub forge (github.com or an
+    `ITERION_WEBHOOK_FORGE_HOSTS` GitHub host). A hand-entered token is the
+    same class as a PAT connection's managed copy: the same pasted personal
+    token, which nothing mints or bounds per run.
+  The refusal applies to resumes too: the resume re-resolves its secrets.
+- **Existing connections.** A GitHub PAT or OAuth connection keeps its
+  server-side uses (hooks, repository listing, server-side publishing). The
+  connection views (`GET …/forge/connections`, `…/health`, the PATCH
+  answers, the repository rows and the bot setup checklist) report it
+  `degraded` with the remedy in `status_reason`, and `run_credential:
+  "refused"`; the stored row is unchanged, so the refresh worker and the
+  server-side lanes are too. Migrate: connect GitHub in App mode, enable the
+  repositories on it, then remove the PAT or OAuth connection.
+- **GitLab OAuth is flagged, not refused.** A GitLab OAuth connection that
+  does not post as project bots hands its runs the authorising account's own
+  token: its views carry `run_credential: "flagged"` with the remedy
+  (reconnect with `bot_identity=project_token`), and each launch on its
+  token logs a warning naming the connection. Its runs still launch.
+
 ## GitLab: OAuth as the bootstrap, a project bot per repository
 
 GitLab has no GitHub-App equivalent: an OAuth grant acts as the person who
@@ -570,7 +616,7 @@ a procedure, not just a PATCH — see [merge-gate.md](merge-gate.md#switch-gate)
 | Provider | Mode(s) | Status |
 |---|---|---|
 | GitLab | OAuth **+ project bot** · OAuth · PAT | live ([pkg/forge/gitlab](../pkg/forge/gitlab)) |
-| GitHub | OAuth App · PAT · **GitHub App** | live ([pkg/forge/github](../pkg/forge/github)) |
+| GitHub | **GitHub App** (OAuth App · PAT: existing connections only, no run receives their token) | live ([pkg/forge/github](../pkg/forge/github)) |
 | Forgejo / Gitea | OAuth · PAT¹ | live ([pkg/forge/forgejo](../pkg/forge/forgejo)) |
 
 ¹ Forgejo OAuth-token API auth uses the Gitea `token` scheme like the PAT

@@ -35,7 +35,7 @@ func untrustedFixture(t *testing.T, name, value string) (*Publisher, *secrets.Me
 		t.Fatalf("Create: %v", err)
 	}
 	runSecrets := secrets.NewMemoryRunSecretsStore()
-	return &Publisher{genericSecrets: genericStore, runSecrets: runSecrets, sealer: sealer}, runSecrets
+	return admitRunForgeSecrets(&Publisher{genericSecrets: genericStore, runSecrets: runSecrets, sealer: sealer}), runSecrets
 }
 
 func bundleOf(t *testing.T, p *Publisher, runSecrets *secrets.MemoryRunSecretsStore, ctx context.Context, runID, ref, deksrc string) secrets.RunBundle {

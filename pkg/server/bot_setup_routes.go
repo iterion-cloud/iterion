@@ -475,7 +475,7 @@ func reposServing(integrations []forge.RepoIntegration, conns []connection.Forge
 			ProvisionPending: ri.ProvisionPending,
 		}
 		if c, ok := byID[ri.ConnectionID]; ok {
-			repo.ConnectionStatus = string(c.Status)
+			repo.ConnectionStatus = string(viewForgeConnection(*c).Status)
 			repo.WebURL = forge.WebURLFor(c.BaseURL(), ri.RepoFullName)
 		}
 		repos = append(repos, repo)

@@ -72,6 +72,7 @@ func newCloneLaunchFixture(t *testing.T) *cloneLaunchFixture {
 			return nil
 		},
 	}
+	admitRunForgeSecrets(f.p)
 	return f
 }
 

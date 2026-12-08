@@ -587,6 +587,17 @@ still do. `sinks: []` reads as no list — every
 sink — since the printers and the JSON transport drop an empty list, and a
 meaning they could not keep would change on the way.
 
+**On GitHub a cloud run receives no personal token.** Before anything is
+sealed the server vets every workflow secret a run resolved: the managed
+secret of a GitHub PAT or OAuth connection, the managed copy of a stored PAT
+of a refused kind, and a hand-entered `forge_token` / `gitlab_token` /
+`github_token` carrying a GitHub token prefix, on a GitHub lane or cloning a
+GitHub forge refuse the launch (`cloudpublisher.ErrRunForgeCredentialRefused`),
+naming the remedy: a GitHub App connection, whose installation token is the
+only GitHub credential a run receives. A GitLab OAuth connection's own token
+is served with a launch warning
+([forge-integrations.md](forge-integrations.md#github-only-app-connections-serve-runs)).
+
 **The clone credential of a cloud run is governed, and it needs `file`.** A
 repo-targeted run clones with the first of `forge_token`, `gitlab_token`,
 `github_token` its bundle carries a value for, and the runner keeps THAT
