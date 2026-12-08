@@ -161,6 +161,23 @@ func turnKeyFilter(ctx context.Context, runID, nodeID string, loopIter, turn int
 	})
 }
 
+// readTurns runs read, a read of the turns collection for runID. Under a
+// context that carries a run data binding it runs inside the stream reads'
+// snapshot (withStreamRead): the run's durable header is compared with the
+// binding in the same snapshot as the turns read, so another run's binding,
+// or a run born again under the same ID, is refused with
+// store.ErrRunDataIdentityChanged, and a deleted run with store.ErrRunDeleted.
+// A context without a binding reads the collection as it is. read may run more
+// than once (a transaction retry): it resets what it fills.
+func (s *Store) readTurns(ctx context.Context, runID string, read func(context.Context) error) error {
+	if _, bound := store.RunDataBindingFrom(ctx); !bound {
+		return read(ctx)
+	}
+	return s.withStreamRead(ctx, runID, func(sc context.Context, _ streamDataNamespace, _ *store.Run) error {
+		return read(sc)
+	})
+}
+
 // WriteTurn implements store.TurnStore: idempotent upsert of one turn
 // checkpoint keyed on (run_id, node_id, loop_iter, turn_index).
 // Re-writing the same key with the SAME attempt replaces the prior
@@ -282,7 +299,10 @@ func (s *Store) WriteTurn(ctx context.Context, t *store.TurnCheckpoint) error {
 func (s *Store) LoadTurn(ctx context.Context, runID, nodeID string, loopIter, turn int) (*store.TurnCheckpoint, error) {
 	var doc runTurnDoc
 	opts := options.FindOne().SetProjection(bson.M{"messages": 0, "prior.messages": 0})
-	err := s.runTurns.FindOne(ctx, turnKeyFilter(ctx, runID, nodeID, loopIter, turn), opts).Decode(&doc)
+	err := s.readTurns(ctx, runID, func(rc context.Context) error {
+		doc = runTurnDoc{}
+		return s.runTurns.FindOne(rc, turnKeyFilter(rc, runID, nodeID, loopIter, turn), opts).Decode(&doc)
+	})
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("%w: run=%s node=%s iter=%d turn=%d", store.ErrTurnNotFound, runID, nodeID, loopIter, turn)
@@ -308,27 +328,33 @@ func (s *Store) ListTurns(ctx context.Context, runID, nodeID string, loopIter in
 	opts := options.Find().
 		SetSort(bson.D{{Key: "turn_index", Value: 1}}).
 		SetProjection(bson.M{"messages": 0, "prior.messages": 0})
-	cur, err := s.runTurns.Find(ctx, filter, opts)
-	if err != nil {
-		return nil, fmt.Errorf("store/mongo: list turns %s/%s/%d: %w", runID, nodeID, loopIter, err)
-	}
-	defer cur.Close(ctx)
-
 	var out []*store.TurnCheckpoint
-	for cur.Next(ctx) {
-		var doc runTurnDoc
-		if err := cur.Decode(&doc); err != nil {
-			return nil, fmt.Errorf("store/mongo: decode turn %s/%s/%d: %w", runID, nodeID, loopIter, err)
+	err := s.readTurns(ctx, runID, func(rc context.Context) error {
+		out = nil
+		cur, err := s.runTurns.Find(rc, filter, opts)
+		if err != nil {
+			return fmt.Errorf("store/mongo: list turns %s/%s/%d: %w", runID, nodeID, loopIter, err)
 		}
-		for _, prior := range doc.Prior {
-			tc := prior.toCheckpoint()
-			tc.Superseded = true
-			out = append(out, tc)
+		defer cur.Close(rc)
+		for cur.Next(rc) {
+			var doc runTurnDoc
+			if err := cur.Decode(&doc); err != nil {
+				return fmt.Errorf("store/mongo: decode turn %s/%s/%d: %w", runID, nodeID, loopIter, err)
+			}
+			for _, prior := range doc.Prior {
+				tc := prior.toCheckpoint()
+				tc.Superseded = true
+				out = append(out, tc)
+			}
+			out = append(out, doc.toCheckpoint())
 		}
-		out = append(out, doc.toCheckpoint())
-	}
-	if err := cur.Err(); err != nil {
-		return nil, fmt.Errorf("store/mongo: iterate turns %s/%s/%d: %w", runID, nodeID, loopIter, err)
+		if err := cur.Err(); err != nil {
+			return fmt.Errorf("store/mongo: iterate turns %s/%s/%d: %w", runID, nodeID, loopIter, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -343,7 +369,11 @@ func (s *Store) LatestTurn(ctx context.Context, runID, nodeID string) (*store.Tu
 		SetSort(bson.D{{Key: "loop_iter", Value: -1}, {Key: "turn_index", Value: -1}}).
 		SetProjection(bson.M{"messages": 0, "prior.messages": 0})
 	var doc runTurnDoc
-	if err := s.runTurns.FindOne(ctx, filter, opts).Decode(&doc); err != nil {
+	err := s.readTurns(ctx, runID, func(rc context.Context) error {
+		doc = runTurnDoc{}
+		return s.runTurns.FindOne(rc, filter, opts).Decode(&doc)
+	})
+	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("%w: run=%s node=%s", store.ErrTurnNotFound, runID, nodeID)
 		}
@@ -362,7 +392,11 @@ func (s *Store) LoadTurnAtIndex(ctx context.Context, runID, nodeID string, turn 
 		SetSort(bson.D{{Key: "loop_iter", Value: -1}}).
 		SetProjection(bson.M{"messages": 0, "prior.messages": 0})
 	var doc runTurnDoc
-	if err := s.runTurns.FindOne(ctx, filter, opts).Decode(&doc); err != nil {
+	err := s.readTurns(ctx, runID, func(rc context.Context) error {
+		doc = runTurnDoc{}
+		return s.runTurns.FindOne(rc, filter, opts).Decode(&doc)
+	})
+	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("%w: run=%s node=%s turn=%d (any loop iter)", store.ErrTurnNotFound, runID, nodeID, turn)
 		}
@@ -377,7 +411,10 @@ func (s *Store) LoadTurnAtIndex(ctx context.Context, runID, nodeID string, turn 
 func (s *Store) LoadTurnMessages(ctx context.Context, runID, nodeID string, loopIter, turn int) ([]byte, error) {
 	opts := options.FindOne().SetProjection(bson.M{"messages": 1})
 	var doc runTurnDoc
-	err := s.runTurns.FindOne(ctx, turnKeyFilter(ctx, runID, nodeID, loopIter, turn), opts).Decode(&doc)
+	err := s.readTurns(ctx, runID, func(rc context.Context) error {
+		doc = runTurnDoc{}
+		return s.runTurns.FindOne(rc, turnKeyFilter(rc, runID, nodeID, loopIter, turn), opts).Decode(&doc)
+	})
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, fmt.Errorf("%w: run=%s node=%s iter=%d turn=%d messages", store.ErrTurnNotFound, runID, nodeID, loopIter, turn)
