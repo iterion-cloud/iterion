@@ -62,13 +62,25 @@ func (s *Store) loadRunFrom(ctx context.Context, runs *mongo.Collection, id stri
 	if err != nil {
 		return nil, err
 	}
-	if r.DeletedAt != nil {
-		return nil, fmt.Errorf("store/mongo: run %s: %w", id, store.ErrRunDeleted)
-	}
-	if r.SchemaVersion > SchemaVersion {
-		return nil, fmt.Errorf("store/mongo: run %s schema version %d unknown, upgrade required: %w", id, r.SchemaVersion, store.ErrRunMetadataUndecodable)
+	if err := runRecordRefusal(id, &r); err != nil {
+		return nil, err
 	}
 	return &r, nil
+}
+
+// runRecordRefusal is LoadRun's verdict on the deletion mark and the schema
+// version it decoded from a run record: a deleted run, then a record of a
+// schema version this binary does not know. Every read that serves a record
+// as LoadRun does answers through it: the listing reads (listingRecord) and
+// the header observation of a protocol-0 record (runRecordMetadata.loaded).
+func runRecordRefusal(id string, r *store.Run) error {
+	if r.DeletedAt != nil {
+		return fmt.Errorf("store/mongo: run %s: %w", id, store.ErrRunDeleted)
+	}
+	if r.SchemaVersion > SchemaVersion {
+		return fmt.Errorf("store/mongo: run %s schema version %d unknown, upgrade required: %w", id, r.SchemaVersion, store.ErrRunMetadataUndecodable)
+	}
+	return nil
 }
 
 var _ store.RunListingStore = (*Store)(nil)
@@ -96,11 +108,8 @@ func listingProjection() bson.M {
 // decoded listing record and marks it projected. Shared by the per-id and the
 // window listing, so neither is a laxer door than LoadRun.
 func listingRecord(id string, r store.Run) (*store.Run, error) {
-	if r.DeletedAt != nil {
-		return nil, fmt.Errorf("store/mongo: run %s: %w", id, store.ErrRunDeleted)
-	}
-	if r.SchemaVersion > SchemaVersion {
-		return nil, fmt.Errorf("store/mongo: run %s schema version %d unknown, upgrade required: %w", id, r.SchemaVersion, store.ErrRunMetadataUndecodable)
+	if err := runRecordRefusal(id, &r); err != nil {
+		return nil, err
 	}
 	r.SourceOmitted = true
 	return &r, nil

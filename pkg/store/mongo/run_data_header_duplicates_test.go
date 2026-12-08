@@ -25,7 +25,17 @@ func TestRunDataHeaderObservationDuplicateSelectors(t *testing.T) {
 			if _, e := s.runs.InsertOne(ctx, doc); e != nil {
 				t.Fatal(e)
 			}
-			if h, e := store.ObserveRunDataHeader(ctx, s, id); !errors.Is(e, store.ErrInvalidRunDataIdentity) {
+			h, e := store.ObserveRunDataHeader(ctx, s, id)
+			if k == "v" || k == "deleted_at" {
+				// The schema version and the deletion mark of a protocol-0
+				// record are decoded as LoadRun decodes them: two equal
+				// entries serve the record, as LoadRun serves it.
+				if _, le := s.LoadRun(ctx, id); e != nil || le != nil {
+					t.Fatalf("duplicate %s of a protocol-0 record: observation %v, load %v", k, e, le)
+				}
+				return
+			}
+			if !errors.Is(e, store.ErrInvalidRunDataIdentity) {
 				t.Fatalf("duplicate %s accepted: %+v %v", k, h, e)
 			}
 		})
