@@ -1,8 +1,10 @@
 package forge
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/SocialGouv/iterion/pkg/secrets"
 )
@@ -19,9 +21,55 @@ func SealOAuthAppSecret(sealer secrets.Sealer, appID, clientSecret string) ([]by
 	return sealPlaintext(sealer, forgeOAuthAppAAD(appID), clientSecret)
 }
 
-// OpenOAuthAppSecret returns an OAuth app's client_secret from its sealed blob.
+// OpenOAuthAppSecret returns an OAuth app's client_secret from its sealed
+// blob. Raw opener: it records nothing.
 func OpenOAuthAppSecret(sealer secrets.Sealer, appID string, sealed []byte) (string, error) {
 	return openPlaintext(sealer, forgeOAuthAppAAD(appID), sealed, "open oauth app secret")
+}
+
+// UseOAuthAppSecret opens an OAuth app's client_secret for use and records
+// the app's use (last_used_at, through uses). OpenOAuthAppSecret is its raw
+// primitive (internal/sweep/forgeegress).
+func UseOAuthAppSecret(ctx context.Context, uses secrets.UseRecorder, sealer secrets.Sealer, app ForgeOAuthApp) (string, error) {
+	if err := secrets.CheckUseRecorder(uses, secrets.CredentialForgeOAuthApp, app.ID); err != nil {
+		return "", err
+	}
+	secret, err := OpenOAuthAppSecret(sealer, app.ID, app.SealedSecret)
+	if err != nil {
+		return "", err
+	}
+	uses.RecordUse(ctx, oauthAppUse(app))
+	return secret, nil
+}
+
+// UseForgeAppPrivateKey opens a GitHub App's private key for use and records
+// the app's use. OpenForgeAppPrivateKey is its raw primitive.
+func UseForgeAppPrivateKey(ctx context.Context, uses secrets.UseRecorder, sealer secrets.Sealer, app ForgeOAuthApp) (string, error) {
+	if err := secrets.CheckUseRecorder(uses, secrets.CredentialForgeOAuthApp, app.ID); err != nil {
+		return "", err
+	}
+	pem, err := OpenForgeAppPrivateKey(sealer, app.ID, app.SealedPrivateKey)
+	if err != nil {
+		return "", err
+	}
+	uses.RecordUse(ctx, oauthAppUse(app))
+	return pem, nil
+}
+
+func oauthAppUse(app ForgeOAuthApp) secrets.CredentialUse {
+	return secrets.CredentialUse{Kind: secrets.CredentialForgeOAuthApp, ID: app.ID, TenantID: app.TenantID}
+}
+
+// OAuthAppUseMarker writes an OAuth app's last_used_at through st. An app
+// deleted since it was read is not an error.
+func OAuthAppUseMarker(st OAuthAppStore) secrets.UseMarker {
+	return func(ctx context.Context, use secrets.CredentialUse, at time.Time) error {
+		err := st.MarkUsed(ctx, use.ID, at)
+		if errors.Is(err, ErrOAuthAppNotFound) {
+			return nil
+		}
+		return err
+	}
 }
 
 func forgeOAuthAppAAD(appID string) []byte {
@@ -36,7 +84,8 @@ func SealForgeAppPrivateKey(sealer secrets.Sealer, appID, pem string) ([]byte, e
 	return sealPlaintext(sealer, forgeAppKeyAAD(appID), pem)
 }
 
-// OpenForgeAppPrivateKey returns the App's private key PEM from its sealed blob.
+// OpenForgeAppPrivateKey returns the App's private key PEM from its sealed
+// blob. Raw opener: it records nothing.
 func OpenForgeAppPrivateKey(sealer secrets.Sealer, appID string, sealed []byte) (string, error) {
 	return openPlaintext(sealer, forgeAppKeyAAD(appID), sealed, "open app private key")
 }

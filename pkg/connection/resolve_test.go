@@ -63,6 +63,7 @@ func resolver(t *testing.T, st connection.Store) *connection.Resolver {
 		Catalog:  connection.NewMemoryCatalog(probePackage()),
 		Store:    st,
 		Sealer:   sealer(t),
+		Uses:     &extUses{},
 		TenantID: "tenant-a",
 		// A resolver that states nothing refuses every mutating action
 		// (trust.go), and these cases are about scopes, schemes, origins and
@@ -158,8 +159,9 @@ func (s originlessStore) ByAlias(_ context.Context, _, _, _ string) (connection.
 func (s originlessStore) List(_ context.Context, _, _ string) ([]connection.Connection, error) {
 	return []connection.Connection{s.conn}, nil
 }
-func (s originlessStore) Update(context.Context, connection.Connection) error { return nil }
-func (s originlessStore) Delete(_ context.Context, _, _ string) error         { return nil }
+func (s originlessStore) Update(context.Context, connection.Connection) error       { return nil }
+func (s originlessStore) Delete(_ context.Context, _, _ string) error               { return nil }
+func (s originlessStore) MarkUsed(context.Context, string, string, time.Time) error { return nil }
 
 // TestUnknownScopesAreNeitherGrantedNorRefused is F7's distinction, made
 // operational.

@@ -68,6 +68,7 @@ func trustResolver(t *testing.T, trust connection.ActionTrust) *connection.Resol
 		Catalog:  connection.NewMemoryCatalog(trustProbePackage()),
 		Store:    st,
 		Sealer:   sealer(t),
+		Uses:     &extUses{},
 		TenantID: "tenant-a",
 		Trust:    trust,
 	}
@@ -240,6 +241,7 @@ func TestAnUntrustedResolutionNeverReadsTheTenantsConnectionStore(t *testing.T) 
 		Catalog:  connection.NewMemoryCatalog(trustProbePackage()),
 		Store:    st,
 		Sealer:   sealer(t),
+		Uses:     &extUses{},
 		TenantID: "tenant-a",
 		Trust:    connection.TrustOfRun(store.RunTrustFork),
 	}
@@ -305,6 +307,7 @@ func missResolver(t *testing.T, trust connection.ActionTrust) (*connection.Resol
 		Catalog:  connection.NewMemoryCatalog(trustProbePackage()),
 		Store:    st,
 		Sealer:   sealer(t),
+		Uses:     &extUses{},
 		TenantID: "tenant-a",
 		Trust:    trust,
 	}

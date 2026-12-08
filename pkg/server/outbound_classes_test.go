@@ -44,7 +44,7 @@ func TestOutboundClientsDecideTheSharedAndTransitionClasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, target := range targets {
-		conn, err := cloud.buildOrgOIDCConnector(orgsso.OrgSSOProvider{ID: "p-classes", Kind: orgsso.KindOIDC, Enabled: true, IssuerURL: "http://" + target, ClientID: "c", SealedSecret: sealed})
+		conn, err := cloud.buildOrgOIDCConnector(context.Background(), orgsso.OrgSSOProvider{ID: "p-classes", Kind: orgsso.KindOIDC, Enabled: true, IssuerURL: "http://" + target, ClientID: "c", SealedSecret: sealed})
 		if err != nil {
 			t.Fatalf("build the per-org connector: %v", err)
 		}

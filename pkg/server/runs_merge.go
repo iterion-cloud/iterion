@@ -234,7 +234,13 @@ func (s *Server) forgeTokenForRun(ctx context.Context, r *store.Run) (string, er
 	if err != nil {
 		return "", fmt.Errorf("forge token secret %s: %w", secID, err)
 	}
-	raw, err := secrets.OpenGenericSecret(o.Sealer, gs.ID, gs.SealedSecret)
+	// The use is committed once the token passes the refusal below: a
+	// refused token is not handed on, so it records nothing.
+	pending, err := secrets.NewPendingUses(o.CredentialUses())
+	if err != nil {
+		return "", fmt.Errorf("run %s: %w", r.ID, err)
+	}
+	raw, err := secrets.UseGenericSecret(tctx, pending, o.Sealer, gs)
 	if err != nil {
 		return "", fmt.Errorf("unseal forge token %s: %w", secID, err)
 	}
@@ -248,6 +254,7 @@ func (s *Server) forgeTokenForRun(ctx context.Context, r *store.Run) (string, er
 			return "", fmt.Errorf("run %s: refusing to open its forge token: %w", r.ID, err)
 		}
 	}
+	pending.Commit(tctx)
 	return string(raw), nil
 }
 

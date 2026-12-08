@@ -245,9 +245,10 @@ func ResolveGenericWithBindings(
 	names []string,
 	secretOverrides map[string]string,
 	sealer Sealer,
+	uses UseRecorder,
 	logger *iterlog.Logger,
 ) (map[string]GenericResolution, error) {
-	out, _, err := ResolveGenericWithBindingsReport(ctx, secretStore, bindingStore, teamID, userID, botID, names, secretOverrides, sealer, logger)
+	out, _, err := ResolveGenericWithBindingsReport(ctx, secretStore, bindingStore, teamID, userID, botID, names, secretOverrides, sealer, uses, logger)
 	return out, err
 }
 
@@ -265,6 +266,7 @@ func ResolveGenericWithBindingsReport(
 	names []string,
 	secretOverrides map[string]string,
 	sealer Sealer,
+	uses UseRecorder,
 	logger *iterlog.Logger,
 ) (map[string]GenericResolution, map[string]error, error) {
 	if secretStore == nil {
@@ -389,7 +391,7 @@ func ResolveGenericWithBindingsReport(
 		// buildGenericResolution drops a candidate only when its sealed value
 		// does not unseal.
 		if s, ok := overrideByName[name]; ok {
-			if r, ok := buildGenericResolution(s, sealer, userID, logger); ok {
+			if r, ok := buildGenericResolution(ctx, s, sealer, uses, userID, logger); ok {
 				r.SourceScope = "webhook-override"
 				out[name] = r
 				continue
@@ -397,7 +399,7 @@ func ResolveGenericWithBindingsReport(
 			markUnreadable(name, fmt.Errorf("secrets: generic secret %s does not unseal", s.ID))
 		}
 		if s, ok := userByName[name]; ok {
-			if r, ok := buildGenericResolution(s, sealer, userID, logger); ok {
+			if r, ok := buildGenericResolution(ctx, s, sealer, uses, userID, logger); ok {
 				r.SourceScope = "user"
 				out[name] = r
 				continue
@@ -405,7 +407,7 @@ func ResolveGenericWithBindingsReport(
 			markUnreadable(name, fmt.Errorf("secrets: generic secret %s does not unseal", s.ID))
 		}
 		if b, ok := bindingByName[name]; ok {
-			if r, ok := buildGenericResolution(b.sec, sealer, userID, logger); ok {
+			if r, ok := buildGenericResolution(ctx, b.sec, sealer, uses, userID, logger); ok {
 				r.SourceScope = "binding"
 				// Intersect the binding's egress hosts with the secret's own
 				// lock (buildGenericResolution seeded r.AllowedHosts from the
@@ -418,7 +420,7 @@ func ResolveGenericWithBindingsReport(
 			markUnreadable(name, fmt.Errorf("secrets: generic secret %s does not unseal", b.sec.ID))
 		}
 		if s, ok := teamByName[name]; ok {
-			if r, ok := buildGenericResolution(s, sealer, userID, logger); ok {
+			if r, ok := buildGenericResolution(ctx, s, sealer, uses, userID, logger); ok {
 				r.SourceScope = "team"
 				out[name] = r
 				continue

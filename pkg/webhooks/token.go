@@ -69,7 +69,7 @@ func SealHMACSecret(sealer secrets.Sealer, webhookID, plaintext string) ([]byte,
 
 // OpenHMACSecret unseals a webhook's secret under the AAD binding it to
 // webhookID — the key a connector ingress verifies a delivery with, whatever
-// the package's scheme.
+// the package's scheme. Raw opener: it records nothing.
 func OpenHMACSecret(sealer secrets.Sealer, webhookID string, sealed []byte) ([]byte, error) {
 	if sealer == nil {
 		return nil, errors.New("webhooks: no sealer to open the secret of webhook " + webhookID)
@@ -87,12 +87,37 @@ func OpenHMACSecret(sealer secrets.Sealer, webhookID string, sealed []byte) ([]b
 	return plaintext, nil
 }
 
+// UseHMACSecret opens a webhook's secret for use — the key a connector
+// ingress verifies a delivery with — and records the webhook's use
+// (last_used_at, through uses). OpenHMACSecret is its raw primitive
+// (internal/sweep/forgeegress).
+func UseHMACSecret(ctx context.Context, uses secrets.UseRecorder, sealer secrets.Sealer, cfg Config) ([]byte, error) {
+	if err := secrets.CheckUseRecorder(uses, secrets.CredentialWebhook, cfg.ID); err != nil {
+		return nil, err
+	}
+	plaintext, err := OpenHMACSecret(sealer, cfg.ID, cfg.HMACSecretSealed)
+	if err != nil {
+		return nil, err
+	}
+	uses.RecordUse(ctx, WebhookUse(cfg))
+	return plaintext, nil
+}
+
+// WebhookUse names a webhook as a credential use.
+func WebhookUse(cfg Config) secrets.CredentialUse {
+	return secrets.CredentialUse{Kind: secrets.CredentialWebhook, ID: cfg.ID, TenantID: cfg.TenantID}
+}
+
 // VerifyHMACSignature recomputes HMAC-SHA256(body, plaintext) and
 // constant-time compares the hex digest against the presented value.
 // The presented value MAY carry a `sha256=` prefix (GitHub convention);
 // we strip it before decoding. Malformed or empty inputs (no sealed
 // secret, no signature, non-hex digest, length mismatch) return false
 // so the caller can use this as a single boolean gate; it never panics.
+// It hands no plaintext out and records nothing: the lane that accepts the
+// delivery records the webhook's use (pkg/server markWebhookUsed), so a
+// delivery verified and then refused (rate, liveness, tenant) leaves
+// last_used_at alone.
 func VerifyHMACSignature(sealer secrets.Sealer, webhookID string, sealed, body []byte, signatureHex string) bool {
 	if sealer == nil || len(sealed) == 0 || signatureHex == "" {
 		return false

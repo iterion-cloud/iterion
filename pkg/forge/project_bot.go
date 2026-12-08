@@ -235,7 +235,7 @@ func (o *Orchestrator) projectBotClient(ctx context.Context, conn Connection, ri
 	if err != nil {
 		return nil, fmt.Errorf("forge: load project bot secret: %w", err)
 	}
-	raw, err := secrets.OpenGenericSecret(o.Sealer, gs.ID, gs.SealedSecret)
+	raw, err := secrets.UseGenericSecret(ctx, o.CredentialUses(), o.Sealer, gs)
 	if err != nil {
 		return nil, fmt.Errorf("forge: open project bot secret: %w", err)
 	}

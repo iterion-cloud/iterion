@@ -336,7 +336,7 @@ func TestABasicConnectionSealsItsUsernameAndPassword(t *testing.T) {
 	if strings.Contains(w.Body.String(), "probe-pw") {
 		t.Fatalf("the response carries the password: %s", w.Body.String())
 	}
-	r := &connection.Resolver{Catalog: s.connectorCatalog, Store: s.connectionStore, Sealer: s.sealer,
+	r := &connection.Resolver{Catalog: s.connectorCatalog, Store: s.connectionStore, Sealer: s.sealer, Uses: s.credentialUses(),
 		TenantID: "t1", Trust: connection.TrustOfRun(store.RunTrustDefault)}
 	_, _, cred, _, err := r.ResolveAction(context.Background(), "forgejo.package.get_package", "basic")
 	if err != nil {

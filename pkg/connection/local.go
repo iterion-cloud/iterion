@@ -15,6 +15,7 @@ import (
 
 	"github.com/SocialGouv/iterion/pkg/connector/exec"
 	"github.com/SocialGouv/iterion/pkg/connector/spec"
+	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
 )
@@ -343,9 +344,12 @@ func LocalResolver(paths LocalPaths, storeDir string, sealer secrets.Sealer, tru
 		return nil, err
 	}
 	return &Resolver{
-		Catalog:  NewLayeredCatalog(catalogs...),
-		Store:    st,
-		Sealer:   sealer,
+		Catalog: NewLayeredCatalog(catalogs...),
+		Store:   st,
+		Sealer:  sealer,
+		// A local resolver records its uses on the store it reads, logging
+		// a failed write to stderr like the rest of a local launch.
+		Uses:     secrets.NewUseLedger(iterlog.NewFromEnv(os.Stderr), map[secrets.CredentialKind]secrets.UseMarker{secrets.CredentialConnection: ConnectionUseMarker(st)}),
 		TenantID: LocalTenant,
 		Trust:    trust,
 	}, nil

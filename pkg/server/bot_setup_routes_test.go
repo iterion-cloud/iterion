@@ -901,7 +901,7 @@ func TestBotSetup_AWebhookSecretOverrideBindsTheNameForItsDeliveries(t *testing.
 	if err := f.hooks.Create(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
-	res, _, err := secrets.ResolveGenericWithBindingsReport(ctx, f.gens, f.binds, "t1", webhookActor(cfg.ID), "forgebot", []string{"forge_token"}, cfg.SecretOverrides, nil, nil)
+	res, _, err := secrets.ResolveGenericWithBindingsReport(ctx, f.gens, f.binds, "t1", webhookActor(cfg.ID), "forgebot", []string{"forge_token"}, cfg.SecretOverrides, nil, nil, nil)
 	if err != nil || res["forge_token"].SourceScope != "webhook-override" {
 		t.Fatalf("the launch resolver = %+v, %v; want forge_token from the webhook override — the premise", res, err)
 	}
@@ -938,7 +938,7 @@ func TestBotSetup_ABindingToAPersonalSecretDangles(t *testing.T) {
 	if err := f.binds.Create(ctx, secrets.BotSecretBinding{ID: "legacy", TenantID: "t1", BotID: "pbot", SecretID: "mine", SecretNameForWorkflow: "api_key"}); err != nil {
 		t.Fatal(err)
 	}
-	res, _, err := secrets.ResolveGenericWithBindingsReport(ctx, f.gens, f.binds, "t1", f.viewer.UserID, "pbot", []string{"api_key"}, nil, nil, nil)
+	res, _, err := secrets.ResolveGenericWithBindingsReport(ctx, f.gens, f.binds, "t1", f.viewer.UserID, "pbot", []string{"api_key"}, nil, nil, nil, nil)
 	if _, ok := res["api_key"]; ok || err != nil {
 		t.Fatalf("the launch resolver resolved api_key (%v) — the premise is that it drops the binding", err)
 	}
@@ -1117,7 +1117,7 @@ func TestBotSetup_ASubscriptionOverrideBindsTheNameForItsLaunches(t *testing.T) 
 	if err := f.subs.Create(ctx, sub); err != nil {
 		t.Fatal(err)
 	}
-	res, _, err := secrets.ResolveGenericWithBindingsReport(ctx, f.gens, f.binds, "t1", "", "deployer", []string{"deploy_key"}, sub.SecretOverrides, nil, nil)
+	res, _, err := secrets.ResolveGenericWithBindingsReport(ctx, f.gens, f.binds, "t1", "", "deployer", []string{"deploy_key"}, sub.SecretOverrides, nil, nil, nil)
 	if err != nil || res["deploy_key"].SourceScope != "webhook-override" {
 		t.Fatalf("the launch resolver = %+v, %v; want deploy_key from the subscription's override — the premise", res, err)
 	}

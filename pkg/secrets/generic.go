@@ -96,6 +96,7 @@ func ResolveGeneric(
 	teamID, userID string,
 	names []string,
 	sealer Sealer,
+	uses UseRecorder,
 	logger *iterlog.Logger,
 ) (map[string]GenericResolution, error) {
 	if secretStore == nil {
@@ -135,7 +136,7 @@ func ResolveGeneric(
 		if _, exists := out[s.Name]; exists {
 			continue
 		}
-		r, ok := buildGenericResolution(s, sealer, userID, logger)
+		r, ok := buildGenericResolution(ctx, s, sealer, uses, userID, logger)
 		if ok {
 			out[s.Name] = r
 		}
@@ -163,7 +164,7 @@ func genericSecretRank(s GenericSecret, currentUserID string) int {
 	return 99
 }
 
-func buildGenericResolution(s GenericSecret, sealer Sealer, currentUserID string, logger *iterlog.Logger) (GenericResolution, bool) {
+func buildGenericResolution(ctx context.Context, s GenericSecret, sealer Sealer, uses UseRecorder, currentUserID string, logger *iterlog.Logger) (GenericResolution, bool) {
 	scope := "team"
 	if currentUserID != "" && s.ScopeUserID == currentUserID {
 		scope = "user"
@@ -180,7 +181,7 @@ func buildGenericResolution(s GenericSecret, sealer Sealer, currentUserID string
 	if sealer == nil {
 		return r, true
 	}
-	pt, err := OpenGenericSecret(sealer, s.ID, s.SealedSecret)
+	pt, err := UseGenericSecret(ctx, uses, sealer, s)
 	if err != nil {
 		// Erreurs-explicites: a sealed blob that EXISTS but won't open is an
 		// unexpected failure (corrupt store, wrong/rotated master key). Warn —
@@ -219,6 +220,36 @@ func SealGenericSecret(sealer Sealer, secretID string, plaintext []byte) ([]byte
 	return sealer.Seal(plaintext, genericSecretAAD(secretID))
 }
 
+// UseGenericSecret opens a stored generic secret for use and records the
+// use on the record (last_used_at, through uses). It is the opener every
+// production reader goes through; OpenGenericSecret is its raw primitive.
+func UseGenericSecret(ctx context.Context, uses UseRecorder, sealer Sealer, gs GenericSecret) ([]byte, error) {
+	if err := CheckUseRecorder(uses, CredentialGenericSecret, gs.ID); err != nil {
+		return nil, err
+	}
+	pt, err := OpenGenericSecret(sealer, gs.ID, gs.SealedSecret)
+	if err != nil {
+		return nil, err
+	}
+	uses.RecordUse(ctx, CredentialUse{Kind: CredentialGenericSecret, ID: gs.ID, TenantID: gs.TenantID})
+	return pt, nil
+}
+
+// GenericSecretUseMarker writes a generic secret's last_used_at through st,
+// under the record's own tenant. A record deleted since it was read is not an
+// error.
+func GenericSecretUseMarker(st GenericSecretStore) UseMarker {
+	return func(ctx context.Context, use CredentialUse, at time.Time) error {
+		err := st.MarkUsed(store.WithTenant(ctx, use.TenantID), use.ID, at)
+		if errors.Is(err, ErrGenericSecretNotFound) {
+			return nil
+		}
+		return err
+	}
+}
+
+// OpenGenericSecret is the raw opener: it records nothing. Production code
+// opens through UseGenericSecret (internal/sweep/forgeegress).
 func OpenGenericSecret(sealer Sealer, secretID string, sealed []byte) ([]byte, error) {
 	if sealer == nil {
 		return nil, errors.New("secrets: nil sealer")

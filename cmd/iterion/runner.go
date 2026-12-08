@@ -230,6 +230,14 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("runner: ensure credential_usage schema: %w", err)
 	}
 
+	// The process's credential-use ledger: every stored credential the
+	// runner opens from a store records its last_used_at through it.
+	credUses := secrets.NewUseLedger(logger, map[secrets.CredentialKind]secrets.UseMarker{
+		secrets.CredentialGenericSecret: secrets.GenericSecretUseMarker(secrets.NewMongoGenericSecretStore(st.DB())),
+		secrets.CredentialAPIKey:        secrets.ApiKeyUseMarker(secrets.NewMongoApiKeyStore(st.DB())),
+		secrets.CredentialOAuth:         secrets.OAuthUseMarker(secrets.NewMongoOAuthStore(st.DB())),
+	})
+
 	// Credential pool: a run served by a contributor's lent subscription
 	// must report what it spent, or the donor's ledger never moves and
 	// their concurrency slot only frees on lease expiry.
@@ -241,6 +249,7 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 		OAuth:   secrets.NewMongoOAuthStore(st.DB()),
 		APIKeys: secrets.NewMongoApiKeyStore(st.DB()),
 		Sealer:  sealer,
+		Uses:    credUses,
 		Logger:  logger,
 	})
 
@@ -378,6 +387,7 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 		Metrics:              mreg,
 		RunSecrets:           runSecretsStore,
 		Sealer:               sealer,
+		CredentialUses:       credUses,
 		GenericSecrets:       secrets.NewMongoGenericSecretStore(st.DB()),
 		// The forfait records a run follows mid-run instead of refreshing
 		// its own copy (see runner.Config.OAuthForfaits).

@@ -40,7 +40,7 @@ func TestResolveGeneric_PrioritizesUserOverTeam(t *testing.T) {
 	mkGenericSecret(t, store, sealer, "team", "", "kubeconfig", "team-secret")
 	user := mkGenericSecret(t, store, sealer, "team", "alice", "kubeconfig", "user-secret")
 
-	got, err := ResolveGeneric(context.Background(), store, "team", "alice", []string{"kubeconfig"}, sealer, nil)
+	got, err := ResolveGeneric(context.Background(), store, "team", "alice", []string{"kubeconfig"}, sealer, &recordingUses{}, nil)
 	if err != nil {
 		t.Fatalf("ResolveGeneric: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestResolveGeneric_FallsBackToTeam(t *testing.T) {
 	sealer := newSealer(t)
 	team := mkGenericSecret(t, store, sealer, "team", "", "deploy_key", "team-secret")
 
-	got, err := ResolveGeneric(context.Background(), store, "team", "bob", []string{"deploy_key"}, sealer, nil)
+	got, err := ResolveGeneric(context.Background(), store, "team", "bob", []string{"deploy_key"}, sealer, &recordingUses{}, nil)
 	if err != nil {
 		t.Fatalf("ResolveGeneric: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestResolveGeneric_UnsealFailureLogsWarnWithoutValue(t *testing.T) {
 	var buf bytes.Buffer
 	logger := iterlog.New(iterlog.LevelWarn, &buf)
 
-	got, err := ResolveGeneric(context.Background(), store, "team", "", []string{"forge_token"}, wrongSealer, logger)
+	got, err := ResolveGeneric(context.Background(), store, "team", "", []string{"forge_token"}, wrongSealer, &recordingUses{}, logger)
 	if err != nil {
 		t.Fatalf("ResolveGeneric: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestResolveGeneric_MissingNameDoesNotWarn(t *testing.T) {
 	var buf bytes.Buffer
 	logger := iterlog.New(iterlog.LevelWarn, &buf)
 
-	got, err := ResolveGeneric(context.Background(), store, "team", "", []string{"never_configured"}, sealer, logger)
+	got, err := ResolveGeneric(context.Background(), store, "team", "", []string{"never_configured"}, sealer, &recordingUses{}, logger)
 	if err != nil {
 		t.Fatalf("ResolveGeneric: %v", err)
 	}

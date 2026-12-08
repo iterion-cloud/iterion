@@ -287,6 +287,10 @@ type ForgeConnection struct {
 	// decrypting. Nil for non-expiring credentials (PAT, long-lived OAuth).
 	AccessTokenExpiresAt *time.Time `bson:"access_token_expires_at,omitempty" json:"access_token_expires_at,omitempty"`
 	LastRefreshedAt      *time.Time `bson:"last_refreshed_at,omitempty" json:"last_refreshed_at,omitempty"`
+	// LastUsedAt is when the connection's token was last handed out for use
+	// (ForgeAdminToken, UseForgeCredential), written by ForgeStore.MarkUsed
+	// only: Update keeps the stored value.
+	LastUsedAt *time.Time `bson:"last_used_at,omitempty" json:"last_used_at,omitempty"`
 
 	// Scopes are the granted scopes (observability only — the forge is the
 	// authority on what the token can actually do).

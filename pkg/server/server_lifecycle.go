@@ -325,6 +325,7 @@ func (s *Server) ListenAndServe() error {
 			Connections:    s.forgeConnections,
 			Secrets:        s.genericSecrets,
 			Sealer:         s.sealer,
+			Uses:           s.credentialUses(),
 			RefresherFor:   s.forgeRefresherFor,
 			SecurityMinter: s.forgeSecurityTokenMinter,
 			Lead:           forgeRefreshLead,
@@ -575,6 +576,7 @@ func (s *Server) oauthRefreshWorker() *secrets.OAuthRefreshWorker {
 	return &secrets.OAuthRefreshWorker{
 		Store:             s.oauthStore,
 		Sealer:            s.sealer,
+		Uses:              s.credentialUses(),
 		HTTP:              s.httpClient,
 		AnthropicClientID: s.cfg.AnthropicOAuthClientID,
 		CodexClientID:     s.cfg.CodexOAuthClientID,

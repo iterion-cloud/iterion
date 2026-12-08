@@ -160,7 +160,7 @@ func (s *Server) forgeAdminFor(ctx context.Context, conn forge.Connection) (forg
 	if conn.Kind == forge.KindGitHubApp {
 		return s.githubAppClientFor(ctx, conn)
 	}
-	token, err := connection.ForgeAdminToken(s.sealer, conn)
+	token, err := connection.ForgeAdminToken(ctx, s.credentialUses(), s.sealer, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func (s *Server) forgeWriterFor(ctx context.Context, conn forge.Connection, repo
 	if err != nil {
 		return nil, fmt.Errorf("forge: load the project bot secret of %s: %w", repo, err)
 	}
-	raw, err := secrets.OpenGenericSecret(s.sealer, gs.ID, gs.SealedSecret)
+	raw, err := secrets.UseGenericSecret(tctx, s.credentialUses(), s.sealer, gs)
 	if err != nil {
 		return nil, fmt.Errorf("forge: open the project bot secret of %s: %w", repo, err)
 	}
@@ -413,7 +413,7 @@ func (s *Server) githubAppConfigForTenant(ctx context.Context, tenantID string) 
 			// A row that cannot mint (no key, unsealable, non-numeric id) is
 			// deliberately treated as "no app rather than half-valid" — see
 			// githubAppConfigFromRecord — so it falls through to the platform.
-			if cfg, ok := s.githubAppConfigFromRecord(app); ok {
+			if cfg, ok := s.githubAppConfigFromRecord(ctx, app); ok {
 				return cfg, false, nil
 			}
 		case errors.Is(readErr, forge.ErrOAuthAppNotFound):
@@ -451,7 +451,7 @@ func (s *Server) githubAppConfigForConnection(ctx context.Context, conn forge.Co
 		switch {
 		case readErr == nil:
 			if app.TenantID == conn.TenantID {
-				if cfg, ok := s.githubAppConfigFromRecord(app); ok {
+				if cfg, ok := s.githubAppConfigFromRecord(ctx, app); ok {
 					return cfg, false, nil
 				}
 			}
@@ -500,7 +500,7 @@ func (s *Server) githubAppForInstall(ctx context.Context, tenantID, appID string
 			// already own, and blamed for it with a 400.
 			return forgegithub.AppConfig{}, "", false, fmt.Errorf("forge: oauth app %s is unreadable: %w", appID, readErr)
 		}
-		cfg, ok := s.githubAppConfigFromRecord(app)
+		cfg, ok := s.githubAppConfigFromRecord(ctx, app)
 		if !ok {
 			return forgegithub.AppConfig{}, "", false, errNoGitHubApp
 		}
@@ -525,11 +525,11 @@ func (s *Server) githubAppForInstall(ctx context.Context, tenantID, appID string
 // githubAppConfigFromRecord unseals an app row into a usable App identity.
 // Returns ok=false when the row cannot mint (no private key, unsealable, or a
 // non-numeric app id) so callers treat it as "no app" rather than half-valid.
-func (s *Server) githubAppConfigFromRecord(app forge.ForgeOAuthApp) (forgegithub.AppConfig, bool) {
+func (s *Server) githubAppConfigFromRecord(ctx context.Context, app forge.ForgeOAuthApp) (forgegithub.AppConfig, bool) {
 	if len(app.SealedPrivateKey) == 0 {
 		return forgegithub.AppConfig{}, false
 	}
-	pem, err := forge.OpenForgeAppPrivateKey(s.sealer, app.ID, app.SealedPrivateKey)
+	pem, err := forge.UseForgeAppPrivateKey(ctx, s.credentialUses(), s.sealer, app)
 	if err != nil || pem == "" {
 		return forgegithub.AppConfig{}, false
 	}
@@ -591,8 +591,8 @@ func (s *Server) forgeOAuthAppRecordByID(ctx context.Context, tenantID, appID st
 
 // forgeOAuthClientFromRecord builds the provider's OAuth client from an app
 // record, or (nil, false) when its sealed secret cannot be opened.
-func (s *Server) forgeOAuthClientFromRecord(app forge.ForgeOAuthApp) (forge.OAuthExchanger, bool) {
-	secret, err := forge.OpenOAuthAppSecret(s.sealer, app.ID, app.SealedSecret)
+func (s *Server) forgeOAuthClientFromRecord(ctx context.Context, app forge.ForgeOAuthApp) (forge.OAuthExchanger, bool) {
+	secret, err := forge.UseOAuthAppSecret(ctx, s.credentialUses(), s.sealer, app)
 	if err != nil {
 		return nil, false
 	}
@@ -617,7 +617,7 @@ func (s *Server) forgeOAuthAppFor(ctx context.Context, tenantID string, provider
 	if !ok {
 		return nil, false
 	}
-	return s.forgeOAuthClientFromRecord(app)
+	return s.forgeOAuthClientFromRecord(ctx, app)
 }
 
 // forgeOAuthAppForConnection is the OAuth client of the app a connection was
@@ -644,7 +644,7 @@ func (s *Server) forgeOAuthAppForConnection(ctx context.Context, conn forge.Conn
 		}
 		return nil, false
 	}
-	return s.forgeOAuthClientFromRecord(app)
+	return s.forgeOAuthClientFromRecord(ctx, app)
 }
 
 // projectBotAvatar is the face a freshly minted project bot gets: the plain

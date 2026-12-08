@@ -136,7 +136,7 @@ func (p *Publisher) fillFromOrg(
 			if !policy.sealableHeldSlot(slotOfKind(string(rec.Kind))) {
 				continue
 			}
-			payload, err := secrets.OpenOAuthPayload(p.sealer, rec.UserID, rec.Kind, rec.SealedPayload)
+			payload, err := secrets.UseOAuthPayload(ctx, p.credentialUses(), p.sealer, rec)
 			if err != nil {
 				p.logger.Warn("cloudpublisher: unseal org oauth %s/%s: %v", rec.UserID, rec.Kind, err)
 				continue
@@ -186,12 +186,11 @@ func (p *Publisher) fillFromOrg(
 			}
 			if len(missing) > 0 {
 				octx := store.WithTenant(ctx, orgScope)
-				resolved, err := secrets.Resolve(octx, p.apiKeys, orgScope, "", audienceBotID, missing, nil, p.sealer,
+				resolved, err := secrets.Resolve(octx, p.apiKeys, orgScope, "", audienceBotID, missing, nil, p.sealer, p.credentialUses(),
 					policy.heldSlotUsable(p.apiKeyUsable(octx, meter, runID, botID, skips)), withheld.note)
 				if err != nil {
 					p.logger.Warn("cloudpublisher: org api-key resolve for org %s: %v", orgID, err)
 				} else {
-					usedIDs := make([]string, 0, len(resolved))
 					// Iterate `missing` (allKnownProviders order), NOT the
 					// resolved map: when the org holds two keys on one wire
 					// family (anthropic + zai both map to "anthropic-wire"),
@@ -218,7 +217,6 @@ func (p *Publisher) fillFromOrg(
 						pinnedOnly := fillAPIKeySlotAs(bundle, taken, prov, string(r.Plaintext), r.BaseURL, r.Fingerprint, outcome)
 						bundle.OrgSourced[string(prov)] = true
 						noteSealedAPIKey(apiKeyFPs, keyIDs, wants, prov, sealedKey{id: r.KeyID, fingerprint: r.Fingerprint, max: r.MaxConcurrentRuns, name: r.Name})
-						usedIDs = append(usedIDs, r.KeyID)
 						if pinnedOnly {
 							p.logger.Info("cloudpublisher: org credential used run=%s org=%s slot=%s fp=%s (pinned route only — %s)", runID, orgID, prov, r.Fingerprint, routeOnlyWhy(familyTaken, policy))
 						} else {
@@ -236,7 +234,7 @@ func (p *Publisher) fillFromOrg(
 					// omitting it here is what turned a recoverable park into an
 					// outright refusal for an org-funded team.
 					if refused := providersWithoutKey(missing, bundle.APIKeys, bundle.PinnedAPIKeys); len(refused) > 0 {
-						fallback, ferr := secrets.Resolve(octx, p.apiKeys, orgScope, "", audienceBotID, refused, nil, p.sealer, restorableKey(skips), withheld.note)
+						fallback, ferr := secrets.Resolve(octx, p.apiKeys, orgScope, "", audienceBotID, refused, nil, p.sealer, p.credentialUses(), restorableKey(skips), withheld.note)
 						if ferr != nil {
 							p.logger.Warn("cloudpublisher: org refused-key fallback resolve: %v", ferr)
 						}
@@ -255,16 +253,6 @@ func (p *Publisher) fillFromOrg(
 								maxConcurrentRuns: r.MaxConcurrentRuns, name: r.Name,
 							})
 						}
-					}
-					if len(usedIDs) > 0 {
-						ids, t := usedIDs, time.Now().UTC()
-						p.goSafeDetached("org-apikey-markused", func() {
-							bg, cancel := context.WithTimeout(store.WithTenant(context.Background(), orgScope), 5*time.Second)
-							defer cancel()
-							for _, id := range ids {
-								_ = p.apiKeys.MarkUsed(bg, id, t)
-							}
-						})
 					}
 				}
 			}

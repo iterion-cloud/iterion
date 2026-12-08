@@ -189,6 +189,44 @@ func TestStoreConformance(t *testing.T) {
 				}
 			})
 
+			t.Run("MarkUsed writes last_used_at alone, within the tenant, and an update keeps it", func(t *testing.T) {
+				s := build()
+				if err := s.Create(ctx, conn("c1", "tenant-a", "main")); err != nil {
+					t.Fatalf("create: %v", err)
+				}
+				read, err := s.Get(ctx, "tenant-a", "c1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				at := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
+				if err := s.MarkUsed(ctx, "tenant-b", "c1", at); !errors.Is(err, connection.ErrNotFound) {
+					t.Errorf("MarkUsed across tenants = %v, want ErrNotFound", err)
+				}
+				if err := s.MarkUsed(ctx, "tenant-a", "nope", at); !errors.Is(err, connection.ErrNotFound) {
+					t.Errorf("MarkUsed of a missing connection = %v, want ErrNotFound", err)
+				}
+				if err := s.MarkUsed(ctx, "tenant-a", "c1", at); err != nil {
+					t.Fatalf("MarkUsed: %v", err)
+				}
+				got, err := s.Get(ctx, "tenant-a", "c1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.LastUsedAt == nil || !got.LastUsedAt.Equal(at) {
+					t.Errorf("last_used_at = %v, want %v", got.LastUsedAt, at)
+				}
+				if !got.UpdatedAt.Equal(read.UpdatedAt) {
+					t.Errorf("MarkUsed moved updated_at %v → %v", read.UpdatedAt, got.UpdatedAt)
+				}
+				read.StatusReason = "edited"
+				if err := s.Update(ctx, read); err != nil {
+					t.Fatalf("update: %v", err)
+				}
+				if got, _ = s.Get(ctx, "tenant-a", "c1"); got.LastUsedAt == nil || !got.LastUsedAt.Equal(at) {
+					t.Errorf("an update built from an older read moved last_used_at to %v", got.LastUsedAt)
+				}
+			})
+
 			t.Run("an update may not move a connection between tenants", func(t *testing.T) {
 				s := build()
 				if err := s.Create(ctx, conn("c1", "tenant-a", "main")); err != nil {

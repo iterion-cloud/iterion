@@ -301,7 +301,21 @@ func (s *FileStore) Update(_ context.Context, c Connection) error {
 		c.SealedPayload = keptCredential(prev, c)
 		c.CreatedAt = prev.CreatedAt
 		c.UpdatedAt = nextStamp(prev.UpdatedAt, s.clock())
+		c.LastUsedAt = prev.LastUsedAt
 		s.byID[c.ID] = c
+		return nil
+	})
+}
+
+func (s *FileStore) MarkUsed(_ context.Context, tenantID, id string, at time.Time) error {
+	return s.mutate(func() error {
+		c, ok := s.byID[id]
+		if !ok || c.TenantID != tenantID {
+			return ErrNotFound
+		}
+		t := at
+		c.LastUsedAt = &t
+		s.byID[id] = c
 		return nil
 	})
 }

@@ -215,7 +215,7 @@ func (s *Server) autoCreateForgeOAuthApp(w http.ResponseWriter, r *http.Request,
 			httpError(w, http.StatusBadRequest, "connection %s is a %s connection, not %s", conn.ID, conn.Provider, provider)
 			return
 		}
-		tok, err := connection.ForgeAdminToken(s.sealer, conn)
+		tok, err := connection.ForgeAdminToken(r.Context(), s.credentialUses(), s.sealer, conn)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, "open connection token: %v", err)
 			return

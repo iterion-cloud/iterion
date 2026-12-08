@@ -505,6 +505,20 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	// The process's credential-use ledger: every reader of a stored
+	// credential — handlers, workers, publisher, pool — records its
+	// last_used_at through this one throttle table.
+	credUses := server.NewCredentialUseLedger(logger, server.CredentialUseStores{
+		GenericSecrets:   stores.genericSecrets,
+		ApiKeys:          stores.apiKeys,
+		OAuth:            stores.oauth,
+		ForgeConnections: stores.forgeConn,
+		Connections:      stores.connections,
+		ForgeOAuthApps:   stores.forgeOAuthApp,
+		Webhooks:         stores.webhooks.Configs,
+		OrgSSO:           stores.orgSSO,
+	})
+
 	// The mutualised credential pool: contributor-lent subscriptions a run
 	// with no credential of its own can draw on. One broker shared by the
 	// publisher (selection at launch) and the server (abandoned-lease
@@ -517,6 +531,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		OAuth:   stores.oauth,
 		APIKeys: stores.apiKeys,
 		Sealer:  sealer,
+		Uses:    credUses,
 		Logger:  logger,
 	})
 
@@ -548,7 +563,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// One fetcher for both halves of the plugin-source contract: the
 	// publisher materialises a team's sources at launch, the server verifies
 	// a source the same way at registration.
-	pluginFetcher := newPluginSourceFetcher(stores, sealer)
+	pluginFetcher := newPluginSourceFetcher(stores, sealer, credUses)
 	// One readings ledger shared by the publisher's credential walk and the
 	// admin route that clears a credential's readings, and one trust bound
 	// for the walk — resolved once, so a malformed value refuses the boot
@@ -578,6 +593,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		BotBindings:                stores.botBindings,
 		RunSecrets:                 stores.runSecrets,
 		Sealer:                     sealer,
+		CredentialUses:             credUses,
 		OAuthForfait:               stores.oauth,
 		RotatedOAuthKinds:          rotatedOAuthKinds(cfg),
 		ForgeConnections:           stores.forgeConn,
@@ -969,6 +985,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		MemoryStore:                 stores.memory,
 		RunSecrets:                  stores.runSecrets,
 		Sealer:                      sealer,
+		CredentialUses:              credUses,
 		OAuthForfait:                stores.oauth,
 		OAuthPending:                stores.oauthPending,
 		AnthropicOAuthClientID:      cfg.Auth.OAuthForfait.AnthropicClientID,
@@ -1210,7 +1227,7 @@ func buildCloudStores(ctx context.Context, st *mongostore.Store, logger *iterlog
 // The read credential is used strictly BY REFERENCE — the secret id travels on
 // the source record, the value is unsealed here and handed to the fetcher,
 // which passes it to git via an askpass helper (never argv, never a log line).
-func newPluginSourceFetcher(stores *cloudStores, sealer secrets.Sealer) *pluginsource.Fetcher {
+func newPluginSourceFetcher(stores *cloudStores, sealer secrets.Sealer, uses secrets.UseRecorder) *pluginsource.Fetcher {
 	if stores == nil || stores.pluginSources == nil || sealer == nil {
 		return nil
 	}
@@ -1224,7 +1241,7 @@ func newPluginSourceFetcher(stores *cloudStores, sealer secrets.Sealer) *plugins
 			if err != nil {
 				return "", err
 			}
-			plain, err := secrets.OpenGenericSecret(sealer, gs.ID, gs.SealedSecret)
+			plain, err := secrets.UseGenericSecret(ctx, uses, sealer, gs)
 			if err != nil {
 				return "", err
 			}

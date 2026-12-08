@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
@@ -132,7 +133,7 @@ func (r *Runner) readFreshSecret(ctx context.Context, tenantID, id string) ([]by
 	if err != nil {
 		return nil, err
 	}
-	return secrets.OpenGenericSecret(r.cfg.Sealer, rec.ID, rec.SealedSecret)
+	return secrets.UseGenericSecret(rctx, r.credentialUses(), r.cfg.Sealer, rec)
 }
 
 // refreshFileSecretsOnce is one tick of refreshFileSecretsLoop: re-read every
@@ -333,4 +334,23 @@ func removeFilesFunc(paths []string) func() {
 			_ = os.Remove(p)
 		}
 	}
+}
+
+// runnerUsesMu guards the lazily built default recorder of a runner whose
+// Config names none. Package-level: a lock in the struct must not be copied.
+var runnerUsesMu sync.Mutex
+
+// credentialUses is the recorder the runner's own openings record through:
+// Config.CredentialUses when wired, otherwise one ledger over the stores the
+// runner opens credentials from, built once.
+func (r *Runner) credentialUses() secrets.UseRecorder {
+	if r.cfg.CredentialUses != nil {
+		return r.cfg.CredentialUses
+	}
+	runnerUsesMu.Lock()
+	defer runnerUsesMu.Unlock()
+	if r.usesDefault == nil {
+		r.usesDefault = secrets.NewSecretStoresUseLedger(r.cfg.Logger, r.cfg.GenericSecrets, r.cfg.ApiKeys, r.cfg.OAuthForfaits)
+	}
+	return r.usesDefault
 }

@@ -220,7 +220,7 @@ func TestForgeConnectionReplaceToken_RefusesAGitHubOAuthUserToken(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := connection.ForgeAdminToken(s.sealer, got)
+	stored, err := connection.ForgeAdminToken(context.Background(), s.credentialUses(), s.sealer, got)
 	if err != nil {
 		t.Fatal(err)
 	}

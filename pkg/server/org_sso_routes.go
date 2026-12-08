@@ -214,7 +214,7 @@ func (s *Server) handleTestOrgSSOProvider(w http.ResponseWriter, r *http.Request
 		httpError(w, http.StatusBadRequest, "test is only supported for oidc providers")
 		return
 	}
-	conn, err := s.buildOrgOIDCConnector(row)
+	conn, err := s.buildOrgOIDCConnector(r.Context(), row)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "open secret")
 		return
@@ -318,7 +318,7 @@ func (s *Server) teamControlsGitHubOrg(ctx context.Context, teamID, org string) 
 		if o, oerr := canonicalForgeBase(conn.BaseURL()); oerr != nil || o != githubSSOOrigin {
 			continue
 		}
-		token, err := connection.ForgeAdminToken(s.sealer, conn)
+		token, err := connection.ForgeAdminToken(ctx, s.credentialUses(), s.sealer, conn)
 		if err != nil {
 			continue
 		}

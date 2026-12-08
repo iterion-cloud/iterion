@@ -25,8 +25,8 @@ func (s *Server) outboundStrict() bool {
 // SafeClient. The single source of truth for "what a per-org OIDC connector
 // looks like", shared by resolveConnector (login flows) and the config test
 // endpoint — the caller owns the enabled/kind gating.
-func (s *Server) buildOrgOIDCConnector(row orgsso.OrgSSOProvider) (oidc.Connector, error) {
-	secret, err := orgsso.OpenClientSecret(s.sealer, row.ID, row.SealedSecret)
+func (s *Server) buildOrgOIDCConnector(ctx context.Context, row orgsso.OrgSSOProvider) (oidc.Connector, error) {
+	secret, err := orgsso.UseClientSecret(ctx, s.credentialUses(), s.sealer, row)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func (s *Server) resolveConnector(ctx context.Context, slug string) (oidc.Connec
 	if !row.Enabled {
 		return nil, "", "", oidc.ErrProviderDisabled
 	}
-	conn, err := s.buildOrgOIDCConnector(row)
+	conn, err := s.buildOrgOIDCConnector(ctx, row)
 	if err != nil {
 		// The row is there and enabled: a secret this deployment's sealer
 		// cannot open is ITS failure, which the operator has to see.

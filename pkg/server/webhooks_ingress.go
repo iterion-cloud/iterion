@@ -15,6 +15,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/connector/ingress"
 	"github.com/SocialGouv/iterion/pkg/connector/intake"
 	"github.com/SocialGouv/iterion/pkg/connector/spec"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/webhooks"
 )
 
@@ -220,7 +221,17 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	secret, err := webhooks.OpenHMACSecret(s.sealer, cfg.ID, cfg.HMACSecretSealed)
+	// The secret's use is committed where the delivery is accepted: one
+	// refused after it was read (liveness, rate, backlog, quota) leaves
+	// last_used_at alone.
+	pending, err := secrets.NewPendingUses(s.credentialUses())
+	if err != nil {
+		s.warnIngress(cfg, srcIP, "secret unavailable", err)
+		httpError(w, http.StatusInternalServerError, "the ingress's secret is unavailable")
+		return
+	}
+	markUsed := func() { pending.Commit(context.WithoutCancel(r.Context())) }
+	secret, err := webhooks.UseHMACSecret(r.Context(), pending, s.sealer, cfg)
 	if err != nil {
 		s.warnIngress(cfg, srcIP, "secret unavailable", err)
 		httpError(w, http.StatusInternalServerError, "the ingress's secret is unavailable")
@@ -263,7 +274,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if d.Handshake != nil {
-		s.markWebhookUsed(cfg)
+		markUsed()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, *d.Handshake)
@@ -273,7 +284,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 		if s.logger != nil {
 			s.logger.Info("webhooks: connector ingress %s filtered a delivery: %s", cfg.ID, d.Filtered)
 		}
-		s.markWebhookUsed(cfg)
+		markUsed()
 		writeIngressAck(w, d.Ack)
 		return
 	}
@@ -283,7 +294,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 	// spend again.
 	intakeID := intake.IntakeID(cfg.TenantID, intake.IngressSource(cfg.ID), d.DedupKey)
 	if _, err := s.connectorIntakes.GetIntake(ctx, cfg.TenantID, intakeID); err == nil {
-		s.markWebhookUsed(cfg)
+		markUsed()
 		writeIngressAck(w, d.Ack)
 		return
 	} else if !errors.Is(err, intake.ErrNotFound) {
@@ -340,7 +351,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 			if !created {
 				release()
 			}
-			s.markWebhookUsed(cfg)
+			markUsed()
 			writeIngressAck(w, d.Ack)
 			return
 		case errors.Is(gerr, intake.ErrNotFound):
@@ -354,7 +365,7 @@ func (s *Server) handleConnectorIngress(w http.ResponseWriter, r *http.Request) 
 		// charged, this one is the redelivery.
 		release()
 	}
-	s.markWebhookUsed(cfg)
+	markUsed()
 	writeIngressAck(w, d.Ack)
 }
 

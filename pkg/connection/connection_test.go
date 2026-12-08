@@ -257,7 +257,7 @@ func TestASealedCredentialCannotBeTransplanted(t *testing.T) {
 
 	r := &connection.Resolver{
 		Catalog: connection.NewMemoryCatalog(probePackage()),
-		Store:   store, Sealer: s, TenantID: "tenant-a",
+		Store:   store, Sealer: s, Uses: &extUses{}, TenantID: "tenant-a",
 	}
 	if _, _, _, _, err := r.ResolveAction(ctx, "probe.issue.get", "main"); err == nil {
 		t.Fatal("a blob sealed for another connection must not open")

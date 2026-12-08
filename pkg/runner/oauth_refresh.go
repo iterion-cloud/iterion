@@ -175,7 +175,7 @@ func (r *Runner) followOAuthRecordOnce(kind secrets.OAuthKind, ref string, held 
 		return false, rec.Fingerprint, fmt.Errorf("%w (fingerprint %q, lent %q; connected %s, lent at %s): the run keeps the token it holds",
 			errNotTheLentCredential, rec.Fingerprint, held.fingerprint, rec.CreatedAt.UTC().Format(time.RFC3339), held.connectedAt.UTC().Format(time.RFC3339))
 	}
-	payload, err := secrets.OpenOAuthPayload(r.cfg.Sealer, rec.UserID, rec.Kind, rec.SealedPayload)
+	payload, err := secrets.UseOAuthPayload(ctx, r.credentialUses(), r.cfg.Sealer, rec)
 	if err != nil {
 		return false, "", fmt.Errorf("unseal: %w", err)
 	}

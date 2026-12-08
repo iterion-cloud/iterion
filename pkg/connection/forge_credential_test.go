@@ -1,6 +1,7 @@
 package connection
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestForgeCredential_SealOpenRoundTrip(t *testing.T) {
 		t.Fatal("a payload transplanted to another connection id opened")
 	}
 
-	if _, err := ForgeAdminToken(sealer, ForgeConnection{ID: "c2", SealedPayload: pair}); err != nil {
+	if _, err := ForgeAdminToken(context.Background(), &recordingUses{}, sealer, ForgeConnection{ID: "c2", SealedPayload: pair}); err != nil {
 		t.Fatalf("ForgeAdminToken: %v", err)
 	}
 }

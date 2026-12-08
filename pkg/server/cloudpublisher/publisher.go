@@ -110,6 +110,10 @@ type Config struct {
 	// Sealer is the AES-GCM master-key sealer (shared with the
 	// REST handlers).
 	Sealer secrets.Sealer
+	// CredentialUses records each stored credential a resolution opens
+	// (last_used_at). nil records through one ledger over the publisher's
+	// own credential stores.
+	CredentialUses secrets.UseRecorder
 	// OAuthForfait is the per-user OAuth credential store. When
 	// non-nil and a run's owner has connected an OAuth subscription,
 	// the publisher embeds the verbatim credentials.json / auth.json
@@ -242,16 +246,20 @@ type Publisher struct {
 	// maxPayload reports the NATS server-negotiated max message size so
 	// the offload path can size a RunMessage against it. Nil (the default
 	// in unit tests) disables IR offload — the message is published as-is.
-	maxPayload           func() int64
-	store                store.RunStore
-	runs                 *mongo.Collection
-	logger               *iterlog.Logger
-	metrics              *metrics.Registry
-	apiKeys              secrets.ApiKeyStore
-	genericSecrets       secrets.GenericSecretStore
-	botBindings          secrets.BotSecretBindingStore
-	runSecrets           secrets.RunSecretsStore
-	sealer               secrets.Sealer
+	maxPayload     func() int64
+	store          store.RunStore
+	runs           *mongo.Collection
+	logger         *iterlog.Logger
+	metrics        *metrics.Registry
+	apiKeys        secrets.ApiKeyStore
+	genericSecrets secrets.GenericSecretStore
+	botBindings    secrets.BotSecretBindingStore
+	runSecrets     secrets.RunSecretsStore
+	sealer         secrets.Sealer
+	// uses is Config.CredentialUses; nil records through usesDefault, one
+	// ledger over the publisher's own stores built by credentialUses.
+	uses                 secrets.UseRecorder
+	usesDefault          secrets.UseRecorder
 	oauthForfait         secrets.OAuthStore
 	rotatedOAuthKinds    map[string]bool
 	forgeConns           connection.ForgeStore
@@ -568,6 +576,7 @@ func newPublisher(cfg Config) *Publisher {
 		botBindings:          cfg.BotBindings,
 		runSecrets:           cfg.RunSecrets,
 		sealer:               cfg.Sealer,
+		uses:                 cfg.CredentialUses,
 		oauthForfait:         cfg.OAuthForfait,
 		rotatedOAuthKinds:    rotatedOAuthKindSet(cfg.RotatedOAuthKinds),
 		forgeConns:           cfg.ForgeConnections,
@@ -832,8 +841,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 	}
 	gateway := p.gatewayRouting(ctx, view, tenantID, orgID, ownerID, audienceBotID, sovereign, runnerPool != "",
 		gatewayProbe{lists: policy, allowed: allowed, attachment: poolAttachment, botID: botID, boundary: boundary, opens: func(k secrets.ApiKey) error {
-			_, err := secrets.OpenApiKey(p.sealer, k)
-			return err
+			return secrets.CheckApiKeyOpens(p.sealer, k)
 		}})
 	view, envFunded := gateway.view, gateway.envFunded
 	if gateway.replayHeldOut != "" && p.logger != nil {
@@ -948,13 +956,11 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					// Evidence-based skip: a key the provider freshly refused is
 					// passed over so the priority walk yields the next key of that
 					// provider — the BYOK tier becomes an ordered fallback chain.
-					resolved, err := secrets.Resolve(ctx, p.apiKeys, tenantID, ownerID, audienceBotID, allKnownProviders, overrides, p.sealer,
+					resolved, err := secrets.Resolve(ctx, p.apiKeys, tenantID, ownerID, audienceBotID, allKnownProviders, overrides, p.sealer, p.credentialUses(),
 						policy.heldSlotUsable(p.apiKeyUsable(ctx, usagecap.TenantScope(tenantID), runID, botID, skips)), withheld.note)
 					if err != nil {
 						return fmt.Errorf("cloudpublisher: resolve creds: %w", err)
 					}
-					now := time.Now().UTC()
-					usedIDs := make([]string, 0, len(resolved))
 					for prov, r := range resolved {
 						if len(r.Plaintext) == 0 {
 							continue
@@ -971,7 +977,6 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 						}
 						setAPIKey(&bundle, prov, string(r.Plaintext), r.BaseURL, r.Fingerprint, false)
 						noteSealedAPIKey(apiKeyFPs, apiKeyIDs, wants, prov, sealedKey{id: r.KeyID, fingerprint: r.Fingerprint, max: r.MaxConcurrentRuns, name: r.Name})
-						usedIDs = append(usedIDs, r.KeyID)
 					}
 					p.warnRefusedPins(ctx, runID, tenantID, botID, overrides, resolved, withheld, allowed, pairRefusals, policy.sealableSlot)
 					// A provider whose EVERY key was refused resolves to nothing under
@@ -983,7 +988,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					// with an empty wire fails on a no-credential auth error nothing
 					// retries (or silently spends the runner pod's ambient env).
 					if refused := providersWithoutKey(allKnownProviders, bundle.APIKeys, bundle.PinnedAPIKeys); len(refused) > 0 {
-						fallback, ferr := secrets.Resolve(ctx, p.apiKeys, tenantID, ownerID, audienceBotID, refused, overrides, p.sealer, restorableKey(skips), withheld.note)
+						fallback, ferr := secrets.Resolve(ctx, p.apiKeys, tenantID, ownerID, audienceBotID, refused, overrides, p.sealer, p.credentialUses(), restorableKey(skips), withheld.note)
 						if ferr != nil {
 							p.logger.Warn("cloudpublisher: refused-key fallback resolve: %v", ferr)
 						}
@@ -993,23 +998,6 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 							}
 							skippedAPIKeys.remember(prov, skippedAPIKey{plaintext: string(r.Plaintext), baseURL: r.BaseURL, keyID: r.KeyID, fingerprint: r.Fingerprint, maxConcurrentRuns: r.MaxConcurrentRuns, name: r.Name})
 						}
-					}
-					// Bumping last_used_at is best-effort observability, not on
-					// the launch's critical path. Fire it detached with a short
-					// timeout so a slow Mongo write doesn't block the NATS
-					// publish.
-					if len(usedIDs) > 0 {
-						ids, t, tenant := usedIDs, now, tenantID
-						p.goSafeDetached("apikey-markused", func() {
-							// MarkUsed is tenant-filtered; carry the run's tenant onto the
-							// detached ctx (matching the generic-secrets path below) or the
-							// update silently matches nothing and last_used_at never moves.
-							bg, cancel := context.WithTimeout(store.WithTenant(context.Background(), tenant), 5*time.Second)
-							defer cancel()
-							for _, id := range ids {
-								_ = p.apiKeys.MarkUsed(bg, id, t)
-							}
-						})
 					}
 				}
 
@@ -1041,7 +1029,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 				// value means "resolve a stored secret of the same name" for this run.
 				if p.genericSecrets != nil && wf != nil && len(wf.Secrets) > 0 {
 					names := genericSecretNamesForWorkflow(wf)
-					resolved, unreadable, err := secrets.ResolveGenericWithBindingsReport(ctx, p.genericSecrets, p.botBindings, tenantID, ownerID, botID, names, secretOverrides, p.sealer, p.logger)
+					resolved, unreadable, err := secrets.ResolveGenericWithBindingsReport(ctx, p.genericSecrets, p.botBindings, tenantID, ownerID, botID, names, secretOverrides, p.sealer, p.credentialUses(), p.logger)
 					if err != nil {
 						return fmt.Errorf("cloudpublisher: resolve workflow secrets: %w", err)
 					}
@@ -1060,8 +1048,6 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					if missing := secrets.UnresolvedRequired(wf.RequiredSecretNames(), haveValue); len(missing) > 0 {
 						return requiredSecretsRefusal(missing, unreadable)
 					}
-					now := time.Now().UTC()
-					usedIDs := make([]string, 0, len(resolved))
 					for name, r := range resolved {
 						if len(r.Plaintext) == 0 {
 							// Resolved to a metadata-only record with no plaintext (e.g. a
@@ -1087,17 +1073,6 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 							// outlives short-TTL credentials (App tokens live 1h).
 							bundle.GenericSecretRefs[name] = r.SecretID
 						}
-						usedIDs = append(usedIDs, r.SecretID)
-					}
-					if len(usedIDs) > 0 {
-						ids, t, tenant := usedIDs, now, tenantID
-						p.goSafeDetached("generic-secret-markused", func() {
-							bg, cancel := context.WithTimeout(store.WithTenant(context.Background(), tenant), 5*time.Second)
-							defer cancel()
-							for _, id := range ids {
-								_ = p.genericSecrets.MarkUsed(bg, id, t)
-							}
-						})
 					}
 					// When the run's forge token came from a github_app connection,
 					// thread the App bot login so the runner can seed the App-bot git
@@ -1141,7 +1116,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 							if !policy.sealableHeldSlot(slotOfKind(string(rec.Kind))) {
 								continue
 							}
-							payload, err := secrets.OpenOAuthPayload(p.sealer, rec.UserID, rec.Kind, rec.SealedPayload)
+							payload, err := secrets.UseOAuthPayload(ctx, p.credentialUses(), p.sealer, rec)
 							if err != nil {
 								p.logger.Warn("cloudpublisher: unseal oauth %s/%s: %v", rec.UserID, rec.Kind, err)
 								continue
@@ -2385,7 +2360,7 @@ func (p *Publisher) fillFromPlatform(ctx context.Context, runID, orgID, tenantID
 				if !policy.sealableHeldSlot(slotOfKind(string(rec.Kind))) {
 					continue
 				}
-				payload, err := secrets.OpenOAuthPayload(p.sealer, rec.UserID, rec.Kind, rec.SealedPayload)
+				payload, err := secrets.UseOAuthPayload(ctx, p.credentialUses(), p.sealer, rec)
 				if err != nil {
 					p.logger.Warn("cloudpublisher: unseal platform oauth %s: %v", rec.Kind, err)
 					continue
@@ -2435,13 +2410,11 @@ func (p *Publisher) fillFromPlatform(ctx context.Context, runID, orgID, tenantID
 			}
 			if len(missing) > 0 {
 				pctx := store.WithTenant(ctx, secrets.PlatformTenantID)
-				resolved, err := secrets.Resolve(pctx, p.apiKeys, secrets.PlatformTenantID, "", audienceBotID, missing, nil, p.sealer,
+				resolved, err := secrets.Resolve(pctx, p.apiKeys, secrets.PlatformTenantID, "", audienceBotID, missing, nil, p.sealer, p.credentialUses(),
 					policy.heldSlotUsable(p.apiKeyUsable(pctx, usagecap.ScopePlatform, runID, botID, skips)), withheld.note)
 				if err != nil {
 					p.logger.Warn("cloudpublisher: platform api-key resolve: %v", err)
 				} else {
-					now := time.Now().UTC()
-					usedIDs := make([]string, 0, len(resolved))
 					// Iterate `missing` (allKnownProviders order), NOT the
 					// resolved map: when the platform holds two keys on one wire
 					// family (anthropic + zai both map to "anthropic-wire"),
@@ -2476,22 +2449,11 @@ func (p *Publisher) fillFromPlatform(ctx context.Context, runID, orgID, tenantID
 						pinnedOnly := fillAPIKeySlotAs(bundle, taken, prov, string(r.Plaintext), r.BaseURL, r.Fingerprint, outcome)
 						bundle.PlatformSourced[string(prov)] = true
 						noteSealedAPIKey(apiKeyFPs, apiKeyIDs, wants, prov, sealedKey{id: r.KeyID, fingerprint: r.Fingerprint, max: r.MaxConcurrentRuns, name: r.Name})
-						usedIDs = append(usedIDs, r.KeyID)
 						if pinnedOnly {
 							p.logger.Info("cloudpublisher: platform credential used run=%s slot=%s (pinned route only — %s)", runID, prov, routeOnlyWhy(familyTaken, policy))
 						} else {
 							p.logger.Info("cloudpublisher: platform credential used run=%s slot=%s", runID, prov)
 						}
-					}
-					if len(usedIDs) > 0 {
-						ids, t := usedIDs, now
-						p.goSafeDetached("platform-apikey-markused", func() {
-							bg, cancel := context.WithTimeout(store.WithTenant(context.Background(), secrets.PlatformTenantID), 5*time.Second)
-							defer cancel()
-							for _, id := range ids {
-								_ = p.apiKeys.MarkUsed(bg, id, t)
-							}
-						})
 					}
 				}
 				// This tier is the last DB-backed one and the runner's env
@@ -2506,7 +2468,7 @@ func (p *Publisher) fillFromPlatform(ctx context.Context, runID, orgID, tenantID
 				// platform sibling that would have parked the run had never
 				// been written down.
 				if refused := providersWithoutKey(missing, bundle.APIKeys, bundle.PinnedAPIKeys); len(refused) > 0 {
-					fallback, ferr := secrets.Resolve(pctx, p.apiKeys, secrets.PlatformTenantID, "", audienceBotID, refused, nil, p.sealer, restorableKey(skips), withheld.note)
+					fallback, ferr := secrets.Resolve(pctx, p.apiKeys, secrets.PlatformTenantID, "", audienceBotID, refused, nil, p.sealer, p.credentialUses(), restorableKey(skips), withheld.note)
 					if ferr != nil {
 						p.logger.Warn("cloudpublisher: platform refused-key fallback resolve: %v", ferr)
 					}
@@ -6453,4 +6415,23 @@ func slotFilled(bundle *secrets.RunBundle, want credpool.Credential) bool {
 		return bundle.APIKeys[secrets.Provider(want.Ref)] != ""
 	}
 	return false
+}
+
+// usesDefaultMu guards the lazily built default recorder of a publisher
+// handed none. Package-level: a lock in the struct must not be copied.
+var usesDefaultMu sync.Mutex
+
+// credentialUses is the recorder every opening of the publisher records
+// through: Config.CredentialUses when wired, otherwise one ledger over the
+// publisher's own stores (the three it opens credentials from), built once.
+func (p *Publisher) credentialUses() secrets.UseRecorder {
+	if p.uses != nil {
+		return p.uses
+	}
+	usesDefaultMu.Lock()
+	defer usesDefaultMu.Unlock()
+	if p.usesDefault == nil {
+		p.usesDefault = secrets.NewSecretStoresUseLedger(p.logger, p.genericSecrets, p.apiKeys, p.oauthForfait)
+	}
+	return p.usesDefault
 }

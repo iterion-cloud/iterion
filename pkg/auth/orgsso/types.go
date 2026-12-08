@@ -80,6 +80,10 @@ type OrgSSOProvider struct {
 	ClientID     string   `bson:"client_id,omitempty" json:"client_id,omitempty"`
 	SealedSecret []byte   `bson:"sealed_secret,omitempty" json:"-"`
 	Scopes       []string `bson:"scopes,omitempty" json:"scopes,omitempty"`
+	// LastUsedAt is when the client_secret was last handed out
+	// (UseClientSecret), written by Store.MarkUsed only: Update keeps the
+	// stored value.
+	LastUsedAt *time.Time `bson:"last_used_at,omitempty" json:"last_used_at,omitempty"`
 	// DefaultRole is the membership role granted to a user who logs in via
 	// this OIDC provider for this org. Defaults to member; never owner.
 	DefaultRole identity.Role `bson:"default_role,omitempty" json:"default_role,omitempty"`

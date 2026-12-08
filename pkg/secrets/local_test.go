@@ -54,7 +54,7 @@ func TestFileStore_RoundTripSealedAndResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	res, err := ResolveGeneric(ctx, st2, LocalScopeTeam, "", []string{"GITHUB_TOKEN"}, sealer, nil)
+	res, err := ResolveGeneric(ctx, st2, LocalScopeTeam, "", []string{"GITHUB_TOKEN"}, sealer, &recordingUses{}, nil)
 	if err != nil {
 		t.Fatalf("ResolveGeneric: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestLayered_ProjectOverridesGlobal(t *testing.T) {
 
 	layered := NewLayeredGenericSecretStore(global, project)
 
-	res, err := ResolveGeneric(ctx, layered, LocalScopeTeam, "", []string{"SHARED", "GLOBAL_ONLY"}, sealer, nil)
+	res, err := ResolveGeneric(ctx, layered, LocalScopeTeam, "", []string{"SHARED", "GLOBAL_ONLY"}, sealer, &recordingUses{}, nil)
 	if err != nil {
 		t.Fatalf("ResolveGeneric: %v", err)
 	}

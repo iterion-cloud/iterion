@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -118,6 +119,11 @@ type Orchestrator struct {
 	// pins unjudged, as the routes do with no key store wired.
 	ApiKeys secrets.ApiKeyStore
 	Sealer  secrets.Sealer
+	// Uses records each stored credential the orchestrator opens for use
+	// (a connection's token, a project bot's secret). nil records through
+	// one ledger over Connections and Secrets (CredentialUses).
+	Uses        secrets.UseRecorder
+	usesDefault secrets.UseRecorder // built by CredentialUses under defaultUsesMu
 	// Bindings, when set, gets a bot-secret binding per enabled bot pinning
 	// the managed forge token under the bot's workflow-secret name (forge_token).
 	// The webhook secret override (Tier-0) only reaches the DIRECT webhook launch
@@ -1360,7 +1366,7 @@ func (o *Orchestrator) ensureManagedSecret(ctx context.Context, conn *Connection
 	if conn.ManagedSecretID != "" {
 		return conn.ManagedSecretID, nil
 	}
-	token, err := connection.ForgeAdminToken(o.Sealer, *conn)
+	token, err := connection.ForgeAdminToken(ctx, o.CredentialUses(), o.Sealer, *conn)
 	if err != nil {
 		return "", err
 	}
@@ -2656,4 +2662,37 @@ func nilIfEmptyRouting(p *llmroute.Policy) *llmroute.Policy {
 // verifyOperatorSettings).
 func policiesEqualRouting(a, b *llmroute.Policy) bool {
 	return reflect.DeepEqual(nilIfEmptyRouting(a), nilIfEmptyRouting(b))
+}
+
+// defaultUsesMu guards the lazily built default recorders of the forge
+// components. Package-level rather than a field: the components are struct
+// literals that callers copy, and a lock must not be copied.
+var defaultUsesMu sync.Mutex
+
+// CredentialUses is the recorder the orchestrator's openers record through:
+// Uses when wired, otherwise one ledger over the orchestrator's own stores,
+// built once.
+func (o *Orchestrator) CredentialUses() secrets.UseRecorder {
+	if o.Uses != nil {
+		return o.Uses
+	}
+	defaultUsesMu.Lock()
+	defer defaultUsesMu.Unlock()
+	if o.usesDefault == nil {
+		o.usesDefault = forgeStoresUseLedger(o.Connections, o.Secrets)
+	}
+	return o.usesDefault
+}
+
+// forgeStoresUseLedger is a ledger over a forge component's own stores: the
+// connections it opens tokens from and the generic secrets it opens.
+func forgeStoresUseLedger(conns connection.ForgeStore, gens secrets.GenericSecretStore) *secrets.UseLedger {
+	markers := map[secrets.CredentialKind]secrets.UseMarker{}
+	if conns != nil {
+		markers[secrets.CredentialForgeConn] = connection.ForgeConnUseMarker(conns)
+	}
+	if gens != nil {
+		markers[secrets.CredentialGenericSecret] = secrets.GenericSecretUseMarker(gens)
+	}
+	return secrets.NewUseLedger(nil, markers)
 }

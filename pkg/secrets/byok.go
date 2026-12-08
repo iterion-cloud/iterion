@@ -610,6 +610,7 @@ func Resolve(
 	providers []Provider,
 	keyOverrides map[Provider]string,
 	sealer Sealer,
+	uses UseRecorder,
 	usable func(ApiKey) bool,
 	onWithheld func(ApiKey, AudienceRefusal),
 ) (map[Provider]Resolution, error) {
@@ -657,7 +658,7 @@ func Resolve(
 		if !candidate.Pinned && usable != nil && !usable(k) {
 			continue
 		}
-		if r, ok := buildResolution(k, sealer, userID); ok {
+		if r, ok := buildResolution(ctx, k, sealer, uses, userID); ok {
 			out[k.Provider] = r
 		}
 	}
@@ -764,7 +765,7 @@ func SpendableBy(k ApiKey, teamID, userID string) bool {
 // buildResolution decrypts (when sealer != nil) and packages the key
 // for the publisher. AAD binds the sealed blob to its api_key id so
 // a sealed payload moved between records cannot be opened.
-func buildResolution(k ApiKey, sealer Sealer, currentUserID string) (Resolution, bool) {
+func buildResolution(ctx context.Context, k ApiKey, sealer Sealer, uses UseRecorder, currentUserID string) (Resolution, bool) {
 	scope := "team"
 	if k.ScopeUserID == currentUserID && currentUserID != "" {
 		scope = "user"
@@ -787,7 +788,7 @@ func buildResolution(k ApiKey, sealer Sealer, currentUserID string) (Resolution,
 	if sealer == nil {
 		return r, true
 	}
-	pt, err := OpenApiKey(sealer, k)
+	pt, err := UseApiKey(ctx, uses, sealer, k)
 	if err != nil {
 		return Resolution{}, false
 	}
@@ -795,7 +796,44 @@ func buildResolution(k ApiKey, sealer Sealer, currentUserID string) (Resolution,
 	return r, true
 }
 
-// OpenApiKey decrypts a stored key. The AAD binds the ciphertext to the
+// UseApiKey opens a stored key for use and records the use on the record
+// (last_used_at, through uses). It is the opener every production reader
+// goes through; OpenApiKey is its raw primitive.
+func UseApiKey(ctx context.Context, uses UseRecorder, sealer Sealer, k ApiKey) ([]byte, error) {
+	if err := CheckUseRecorder(uses, CredentialAPIKey, k.ID); err != nil {
+		return nil, err
+	}
+	pt, err := OpenApiKey(sealer, k)
+	if err != nil {
+		return nil, err
+	}
+	uses.RecordUse(ctx, CredentialUse{Kind: CredentialAPIKey, ID: k.ID, TenantID: k.TenantID})
+	return pt, nil
+}
+
+// CheckApiKeyOpens reports whether a stored key's sealed secret opens,
+// handing no plaintext out: a probe, not a use, so it records nothing.
+func CheckApiKeyOpens(sealer Sealer, k ApiKey) error {
+	pt, err := OpenApiKey(sealer, k)
+	clear(pt)
+	return err
+}
+
+// ApiKeyUseMarker writes a key's last_used_at through st, under the record's
+// own tenant. A key deleted since it was read is not an error.
+func ApiKeyUseMarker(st ApiKeyStore) UseMarker {
+	return func(ctx context.Context, use CredentialUse, at time.Time) error {
+		err := st.MarkUsed(store.WithTenant(ctx, use.TenantID), use.ID, at)
+		if errors.Is(err, ErrApiKeyNotFound) {
+			return nil
+		}
+		return err
+	}
+}
+
+// OpenApiKey decrypts a stored key. It is the raw opener and records
+// nothing: production code opens through UseApiKey
+// (internal/sweep/forgeegress). The AAD binds the ciphertext to the
 // key's id, so a sealed secret copied onto another record cannot be
 // opened. Exported because resolution is no longer the only consumer: the
 // credential pool serves a key its donor lends by id, outside the

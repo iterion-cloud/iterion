@@ -1,6 +1,7 @@
 package connection
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -35,12 +36,19 @@ func TestForgeAdminToken_RefusesAStoredRefusedPAT(t *testing.T) {
 		{"oauth gho", ForgeConnection{ID: "c4", Provider: ProviderGitHub, Kind: KindOAuthApp, SealedPayload: seal("c4", ForgeCredential{AccessToken: gho})}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tok, err := ForgeAdminToken(sealer, tc.conn)
+			uses := &recordingUses{}
+			tok, err := ForgeAdminToken(context.Background(), uses, sealer, tc.conn)
 			if !tc.refused {
 				if err != nil || tok == "" {
 					t.Fatalf("got (%q, %v), want the token", tok, err)
 				}
+				if got := uses.recorded(); len(got) != 1 || got[0].ID != tc.conn.ID || got[0].Kind != secrets.CredentialForgeConn {
+					t.Fatalf("a served token records its connection's use once, got %+v", got)
+				}
 				return
+			}
+			if got := uses.recorded(); len(got) != 0 {
+				t.Fatalf("a refused token was recorded as used: %+v", got)
 			}
 			if !errors.Is(err, ErrStoredPATRefused) || tok != "" {
 				t.Fatalf("got (%q, %v), want ErrStoredPATRefused", tok, err)

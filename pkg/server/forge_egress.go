@@ -604,7 +604,14 @@ func (s *Server) resolveBotForgeCredential(ctx context.Context, tenantID, botID 
 		return boundForgeCredential{}, false, nil
 	}
 	ctx = store.WithTenant(ctx, tenantID)
-	res, err := secrets.ResolveGenericWithBindings(ctx, s.genericSecrets, s.botBindings, tenantID, "", botID, []string{"forge_token"}, overrides, s.sealer, s.logger)
+	// The use is committed once the token is bound to a forge: a token the
+	// binding refuses (no owning connection, a refused pasted token) reaches
+	// nothing, so it records nothing.
+	pending, err := secrets.NewPendingUses(s.credentialUses())
+	if err != nil {
+		return boundForgeCredential{}, false, err
+	}
+	res, err := secrets.ResolveGenericWithBindings(ctx, s.genericSecrets, s.botBindings, tenantID, "", botID, []string{"forge_token"}, overrides, s.sealer, pending, s.logger)
 	if err != nil {
 		return boundForgeCredential{}, false, err
 	}
@@ -615,6 +622,9 @@ func (s *Server) resolveBotForgeCredential(ctx context.Context, tenantID, botID 
 	cred, err := s.forgeCredentialForSecret(ctx, tenantID, laneProvider, r.SecretID, string(r.Plaintext), r.BindingHosts)
 	if err != nil {
 		return boundForgeCredential{}, false, err
+	}
+	if len(cred.forges) > 0 {
+		pending.Commit(ctx)
 	}
 	return cred, true, nil
 }
