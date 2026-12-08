@@ -266,7 +266,7 @@ func (f *Fetcher) git(ctx context.Context, dir, cred string, args ...string) err
 	// http.followRedirects=false: a redirect from the source's host would
 	// carry the askpass credential's challenge answer to another origin
 	// than the one the credential was checked against.
-	cmd := exec.CommandContext(ctx, "git", gitArgs(args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "http.followRedirects=false"}, gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)...)
 	// A network fetch forks git-remote-https, which inherits the pipes
 	// CombinedOutput reads. Killing only git leaves that helper running and
 	// the read blocked, so FetchTimeout would bound nothing.
@@ -292,12 +292,6 @@ func (f *Fetcher) git(ctx context.Context, dir, cred string, args ...string) err
 		return fmt.Errorf("pluginsource: git %s: %w: %s", strings.Join(args, " "), err, redact(string(out), cred))
 	}
 	return nil
-}
-
-// gitArgs is the argument vector of every git command the fetcher runs:
-// no redirect followed, no automatic maintenance, no repository hook.
-func gitArgs(args ...string) []string {
-	return append([]string{"-c", "http.followRedirects=false"}, gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)
 }
 
 // askpassHelper writes a 0700 script that echoes the credential, so git reads
