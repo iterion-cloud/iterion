@@ -514,11 +514,19 @@ func (s *Server) forgeSecretOwner(ctx context.Context, tenantID, secretID string
 
 // forgeCredentialForManagedSecret binds a generic secret owner manages (as
 // forgeSecretOwner found it) to owner's base. An owner without a provider is
-// a connection the team no longer holds: the credential reaches nothing.
+// a connection the team no longer holds: the credential reaches nothing. A
+// pat connection's managed secret is a copy of its token, so a token the
+// pasted-token policy refuses reaches nothing either: the same
+// connection.StoredPATRefusal connection.ForgeAdminToken applies to the
+// connection's own copy.
 func forgeCredentialForManagedSecret(owner forge.Connection, laneProvider forge.Provider, secretID, token string, strict bool) boundForgeCredential {
 	cred := boundForgeCredential{token: token, provider: laneProvider, provenance: provenanceManagedSecret, source: "secret " + secretID}
 	if owner.Provider == "" {
 		cred.why = "the connection " + owner.ID + " that manages it no longer exists"
+		return cred
+	}
+	if err := connection.StoredPATRefusal(owner, token); err != nil {
+		cred.why = "it is a copy of its connection's token — " + err.Error()
 		return cred
 	}
 	cred.forges, cred.why = forgesForBase(owner.Provider, owner.BaseURL(), strict)

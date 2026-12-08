@@ -118,17 +118,21 @@ func assertsAs[T any](v any) bool {
 func TestForgeAdminForEveryConnectionShapeIsAnIssueClient(t *testing.T) {
 	s := newWebhookTestServer(t)
 	s.forgeGitHubApp = ForgeGitHubAppConfig{AppID: 42, PrivateKey: testAppKeyPEM(t), AppSlug: "iterion-forge-x"}
-	sealed, err := connection.SealForgePAT(s.sealer, "c-1", "ghp_fixture")
-	if err != nil {
-		t.Fatal(err)
+	// Each provider's pat holds a token of that provider's own shape: a
+	// token another forge issued is refused at open (connection.StoredPATRefusal).
+	fixtureToken := map[forge.Provider]string{
+		forge.ProviderGitHub: "ghp_fixture", forge.ProviderGitLab: "glpat-fixture", forge.ProviderForgejo: "0123456789abcdef0123456789abcdef01234567",
 	}
-
 	for _, provider := range []forge.Provider{forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderForgejo} {
 		for _, kind := range []forge.Kind{forge.KindPAT, forge.KindOAuthApp, forge.KindGitHubApp} {
 			if kind == forge.KindGitHubApp && provider != forge.ProviderGitHub {
 				continue // a GitHub App is a GitHub-only credential shape
 			}
 			t.Run(string(provider)+"/"+string(kind), func(t *testing.T) {
+				sealed, err := connection.SealForgePAT(s.sealer, "c-1", fixtureToken[provider])
+				if err != nil {
+					t.Fatal(err)
+				}
 				conn := forge.Connection{
 					ID: "c-1", TenantID: "t1", Provider: provider, Kind: kind,
 					Status: forge.StatusActive, Purpose: forge.PurposeRuntime,

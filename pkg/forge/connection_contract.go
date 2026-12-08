@@ -66,3 +66,9 @@ func DefaultBaseURL(p Provider) string { return connection.DefaultBaseURL(p) }
 func CanonicalBaseURL(p Provider, raw string) string {
 	return connection.CanonicalBaseURL(p, raw)
 }
+
+// ParseForgeBaseURL is connection.ParseForgeBaseURL: the gate every write of
+// a caller-supplied forge base URL passes.
+func ParseForgeBaseURL(p Provider, raw string) (string, error) {
+	return connection.ParseForgeBaseURL(p, raw)
+}

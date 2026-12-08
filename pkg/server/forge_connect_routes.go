@@ -64,7 +64,11 @@ func (s *Server) handleConnectForge(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "unsupported provider %q (gitlab|github|forgejo)", req.Provider)
 		return
 	}
-	baseURL := canonicalForgeBaseURL(req.ForgeBaseURL, provider)
+	baseURL, err := forge.ParseForgeBaseURL(provider, req.ForgeBaseURL)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if strings.TrimSpace(req.BotIdentity) != "" && mode != "oauth" && mode != "" {
@@ -134,7 +138,7 @@ func (s *Server) connectForgePAT(w http.ResponseWriter, r *http.Request, teamID,
 		httpError(w, http.StatusBadRequest, "pat required for mode=pat")
 		return
 	}
-	if err := pastedTokenPrefixRefusal(token); err != nil {
+	if err := pastedTokenPrefixRefusal(provider, token); err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}

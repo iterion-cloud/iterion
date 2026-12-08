@@ -313,19 +313,29 @@ func TestConnectForgePAT_RefusesAGitLabTokenTheForgeCannotDescribe(t *testing.T)
 
 func TestPastedTokenPrefixRefusal(t *testing.T) {
 	for _, tc := range []struct {
-		token  string
-		refuse bool
+		provider forge.Provider
+		token    string
+		refuse   bool
 	}{
-		{"gho_abc", true},
-		{"ghu_abc", true},
-		{"ghs_abc", true},
-		{"ghp_abc", false},
-		{"github_pat_abc", false},
-		{"glpat-abc", false},
-		{"0123456789abcdef0123456789abcdef01234567", false},
+		{forge.ProviderGitHub, "gho_abc", true},
+		{forge.ProviderGitHub, "ghu_abc", true},
+		{forge.ProviderGitHub, "ghs_abc", true},
+		{forge.ProviderGitHub, "ghp_abc", false},
+		{forge.ProviderGitHub, "github_pat_abc", false},
+		{forge.ProviderGitLab, "glpat-abc", false},
+		{forge.ProviderForgejo, "0123456789abcdef0123456789abcdef01234567", false},
+		// A token another forge issued is refused whatever its kind.
+		{forge.ProviderForgejo, "ghp_abc", true},
+		{forge.ProviderForgejo, "github_pat_abc", true},
+		{forge.ProviderForgejo, "ghr_abc", true},
+		{forge.ProviderGitLab, "ghp_abc", true},
+		{forge.ProviderGitLab, "github_pat_abc", true},
+		{forge.ProviderGitHub, "glpat-abc", true},
+		{forge.ProviderForgejo, "glpat-abc", true},
+		{forge.ProviderGitHub, "gldt-abc", true},
 	} {
-		if got := pastedTokenPrefixRefusal(tc.token) != nil; got != tc.refuse {
-			t.Errorf("%s…: refused=%v, want %v", tc.token[:4], got, tc.refuse)
+		if got := pastedTokenPrefixRefusal(tc.provider, tc.token) != nil; got != tc.refuse {
+			t.Errorf("%s under %s: refused=%v, want %v", tc.token[:4], tc.provider, got, tc.refuse)
 		}
 	}
 }

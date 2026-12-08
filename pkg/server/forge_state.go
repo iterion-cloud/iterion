@@ -159,27 +159,11 @@ func clearForgeAgentBindingCookie(w http.ResponseWriter, domain string, secure b
 	})
 }
 
-// canonicalForgeBaseURL normalises an operator-supplied forge base URL to
-// scheme+host (https assumed when no scheme), or returns the provider's
-// canonical SaaS host when empty.
-func canonicalForgeBaseURL(raw string, provider forge.Provider) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return forge.DefaultBaseURL(provider)
-	}
-	if !strings.Contains(s, "://") {
-		s = "https://" + s
-	}
-	s = strings.TrimRight(s, "/")
-	return s
-}
-
 // canonicalWebhookBaseURL normalises the base a connection's inbound hook
 // URLs are built from. Empty means "clear the pin", handing the connection
 // back to the deployment's public URL.
 //
-// Unlike canonicalForgeBaseURL it REFUSES what it cannot make sense of
-// rather than guessing: this value is handed to a forge as the address to
+// It REFUSES what it cannot make sense of rather than guessing: this value is handed to a forge as the address to
 // deliver to, so a wrong one does not fail here — it fails much later, as
 // hooks that were registered successfully and never arrive. A scheme is
 // required for the same reason (assuming https for a host that only speaks

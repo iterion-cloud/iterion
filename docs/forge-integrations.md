@@ -302,6 +302,11 @@ naming the remedy and never the token:
   installation and valid one hour, it dies before the bots use it. Refused
   by shape; connect in GitHub App mode (`mode: app`) instead, where iterion
   mints the installation's tokens itself.
+- **A token another forge issued** — a GitHub prefix (`ghp_`,
+  `github_pat_`, `gho_`, `ghu_`, `ghs_`, `ghr_`) under `gitlab` or
+  `forgejo`, a GitLab prefix (`glpat-` and GitLab's other token prefixes)
+  under `github` or `forgejo`. Refused by shape: iterion would present it
+  to an instance that did not issue it.
 - **A token that never expires.** GitHub reports an expiring token's date in
   the `GitHub-Authentication-Token-Expiration` header of `GET /user`; GitLab
   in the `expires_at` of `GET /personal_access_tokens/self`.
@@ -319,10 +324,30 @@ Paste instead a GitHub fine-grained token limited to the served
 repositories, a classic token with an expiry and only the scopes above, or
 use the GitHub App mode; on GitLab a personal, project or group access token
 with an expiry. Forgejo exposes neither an expiry nor an introspection
-endpoint: its tokens are vetted by shape only. Connections stored before the
-policy are not re-vetted. The policy is `pastedTokenPrefixRefusal` and
-`pastedTokenFactsRefusal`
-([pkg/server/forge_pat_policy.go](../pkg/server/forge_pat_policy.go)).
+endpoint: its tokens are vetted by shape only. The policy is
+`pastedTokenPrefixRefusal` and `pastedTokenFactsRefusal`
+([pkg/server/forge_pat_policy.go](../pkg/server/forge_pat_policy.go)); the
+shape half is `connection.PATPrefixRefusal`
+([pkg/connection/forge_pat_prefix.go](../pkg/connection/forge_pat_prefix.go)).
+
+A pat connection stored before the policy is re-vetted by shape — not by
+the forge's facts — every time the server opens its token for use
+(`connection.ForgeAdminToken`, the lanes that bind the managed secret that
+copies it, and a run's merge): a token the shape policy refuses is no
+longer presented to the forge by the server. A bot run that mounts the
+managed secret as `forge_token` is outside this check. The connection's
+lanes fail, the server log names the connection id, and
+`GET /api/teams/{id}/forge/connections/{conn_id}/health` answers the
+refusal in `live_error`, with the remedy — replace the token in place
+(`PATCH {"pat": …}`) or reconnect in GitHub App mode.
+
+The `forge_base_url` a connect, an OAuth-app registration or a GitHub App
+manifest sends is refused (400) when it carries credentials
+(`user:password@`), a query or a fragment — an empty `?` or `#` included,
+since iterion appends the API path to the base — a scheme other than
+`http`/`https`, or no host. A path is kept: a GitLab served under a
+sub-path is a real instance. The one gate is `connection.ParseForgeBaseURL`;
+the OAuth-app store applies it again before it writes.
 
 ## GitLab: OAuth as the bootstrap, a project bot per repository
 

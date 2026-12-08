@@ -380,6 +380,16 @@ func (s *Server) handleForgeConnectionHealth(w http.ResponseWriter, r *http.Requ
 	if names, err := s.forgeConnRepoNames(r.Context(), conn); err == nil {
 		h.ProvisionedRepoCount = len(names)
 	}
+	if conn.Kind == forge.KindPAT {
+		// The client is built the way every lane builds it (no request is
+		// sent), so a pat whose stored token the pasted-token policy refuses
+		// reads here as the refusal every lane meets
+		// (connection.StoredPATRefusal), with the remedy, instead of as a
+		// healthy connection.
+		if _, err := s.forgeAdminFor(r.Context(), conn); err != nil {
+			h.LiveError = err.Error()
+		}
+	}
 	if conn.Kind == forge.KindGitHubApp && conn.InstallationID != 0 {
 		cfg, _, appErr := s.githubAppConfigForConnection(r.Context(), conn)
 		// A read that could not answer is reported, not skipped: this view is
@@ -776,7 +786,7 @@ func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request,
 		httpError(w, http.StatusUnprocessableEntity, "only a pat connection takes a replacement token — an OAuth connection is re-authorised (POST …/reauthorize), a GitHub-App connection is re-installed")
 		return
 	}
-	if err := pastedTokenPrefixRefusal(token); err != nil {
+	if err := pastedTokenPrefixRefusal(conn.Provider, token); err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}

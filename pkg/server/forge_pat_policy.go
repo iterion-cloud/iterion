@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/SocialGouv/iterion/pkg/connection"
 	"github.com/SocialGouv/iterion/pkg/forge"
 )
 
@@ -17,37 +18,15 @@ import (
 // iterion's work needs.
 
 // patTokenRemedy names what a team pastes instead of a refused token.
-const patTokenRemedy = "paste a token made for iterion: on GitHub a fine-grained personal access token (github_pat_…) " +
-	"limited to the repositories iterion serves, or a classic personal access token with an expiry and only the scopes " +
-	"iterion needs, or connect in GitHub App mode (mode=app); on GitLab a personal, project or group access token with an expiry"
+const patTokenRemedy = connection.PATTokenRemedy
 
-// personalReach is why a per-person session token is refused.
-const personalReach = "a person's own session token, with their whole account's reach — it is not stored as a team credential"
-
-// refusedTokenPrefixes are the GitHub token kinds a pat connection never
-// stores, recognised by prefix, each with why and what to do instead:
-//   - gho_, an OAuth App user token (what `gh auth login` stores), and ghu_,
-//     a GitHub App user-to-server token, act as the human with the reach of
-//     their whole account;
-//   - ghs_, a GitHub App installation token, is minted for one installation
-//     and lives one hour: stored, it dies before any bot uses it, and only
-//     the App mode renews it.
-var refusedTokenPrefixes = []struct{ prefix, kind, why, remedy string }{
-	{"gho_", "a GitHub OAuth user token", personalReach, patTokenRemedy},
-	{"ghu_", "a GitHub App user-to-server token", personalReach, patTokenRemedy},
-	{"ghs_", "a GitHub App installation token", "short-lived (one hour) and minted by the App for one installation — it is not stored as a connection token",
-		"connect in GitHub App mode (mode=app): iterion then mints the installation's tokens itself"},
-}
-
-// pastedTokenPrefixRefusal refuses a pasted token by its shape, before it
-// leaves iterion. The message names the token kind and never the token.
-func pastedTokenPrefixRefusal(token string) error {
-	for _, p := range refusedTokenPrefixes {
-		if strings.HasPrefix(token, p.prefix) {
-			return fmt.Errorf("this is %s (%s…): %s; %s", p.kind, p.prefix, p.why, p.remedy)
-		}
-	}
-	return nil
+// pastedTokenPrefixRefusal refuses a token pasted for a pat connection of
+// provider by its shape, before it leaves iterion: a per-person session
+// token, an App installation token, or a token another forge issued
+// (connection.PATPrefixRefusal — the same policy ForgeAdminToken applies to
+// a stored token). The message names the token kind and never the token.
+func pastedTokenPrefixRefusal(provider forge.Provider, token string) error {
+	return connection.PATPrefixRefusal(provider, token)
 }
 
 // patAllowedScopes is, per provider, every scope a pasted token may carry:
