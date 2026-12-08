@@ -111,7 +111,7 @@ func newPATE2E(t *testing.T) *patE2E {
 	hs := httptest.NewServer(s.handler)
 	t.Cleanup(hs.Close)
 
-	access, _, err := signer.IssueAccess(auth.Identity{
+	access, _, err := issueLive(t, s, auth.Identity{
 		UserID: "u1", Email: "u1@x", TeamID: "t1", Role: identity.RoleMember,
 	})
 	if err != nil {

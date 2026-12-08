@@ -118,7 +118,7 @@ func TestPATIdentity_DegradedTeamReadRefusesInsteadOfDroppingOrgScope(t *testing
 	}); err != nil {
 		t.Fatalf("seed membership: %v", err)
 	}
-	authed := auth.WithIdentity(ctx, auth.Identity{UserID: "u1", Email: "u1@x", TeamID: "t1", Role: identity.RoleMember, Credential: auth.CredentialAccessToken})
+	authed := auth.WithIdentity(ctx, withLiveSession(t, s, auth.Identity{UserID: "u1", Email: "u1@x", TeamID: "t1", Role: identity.RoleMember}))
 	_, plaintext := createPAT(t, s, authed, `{"name":"ci"}`)
 
 	degrade.Store(true)

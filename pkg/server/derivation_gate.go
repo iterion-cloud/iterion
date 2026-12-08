@@ -112,57 +112,43 @@ func (s *Server) platformAuthorityStands(w http.ResponseWriter, r *http.Request)
 	return true
 }
 
-// revokeSuperAdminClaim re-derives the super-admin claim of an access token
-// where the identity is established: the flag a JWT carries was minted with
-// it and says nothing about the account now. It answers the identity whose
-// IsSuperAdmin is what the credential's standing and the account as the store
-// reads it say NOW (the credential stands AND its account is a super-admin):
-// a demoted or a revoked super-admin's token keeps ordinary access until its
-// expiry and loses platform authority — the admin routes and the team/org
-// RBAC escape hatches included — at once. A read that fails is an explicit
-// error (the caller answers 5xx), never a silent strip. A refusal (a revoked
-// session, a disabled or pending account) strips the flag and lets the
-// request go on as the ordinary credential it is: a stateless access token
-// persists in everything that is not platform authority, which is the
-// documented residual.
-func (s *Server) revokeSuperAdminClaim(ctx context.Context, id auth.Identity) (auth.Identity, error, error) {
+// accessTokenStanding asks the standing of an access token where the
+// identity is established (auth.Service.CheckStanding), on every request it
+// authenticates: its session not revoked and still holding a credential, its
+// account active. It answers the identity whose IsSuperAdmin is the token's
+// claim AND the account's flag as the store reads it NOW — a demoted
+// super-admin's token loses
+// platform authority at once, the admin routes and the team/org RBAC escape
+// hatches included; a promotion waits for the next mint. A refusal (a
+// revoked or purged session, a disabled, erased or pending account) is
+// returned for the caller to answer 401; a read that fails is returned
+// wrapped, and mapAuthErrorStatus answers it 5xx. Nothing is stripped and
+// let through.
+func (s *Server) accessTokenStanding(ctx context.Context, id auth.Identity) (auth.Identity, error) {
+	if s.authSvc == nil {
+		return auth.Identity{}, errors.New("auth not configured: no service to read the standing of an access token")
+	}
 	u, err := s.authSvc.CheckStanding(ctx, id)
 	if err != nil {
 		if mapAuthErrorStatus(err) >= http.StatusInternalServerError {
-			return auth.Identity{}, nil, fmt.Errorf("read the standing of the super-admin claim: %w", err)
+			return auth.Identity{}, fmt.Errorf("read the standing of the access token of %s: %w", id.UserID, err)
 		}
-		id.IsSuperAdmin = false
-		return id, err, nil
+		return auth.Identity{}, err
 	}
-	id.IsSuperAdmin = u.IsSuperAdmin
-	return id, nil, nil
-}
-
-// superAdminRefusalKey carries the standing refusal that stripped a
-// super-admin claim, so a platform-admin route answers the refusal itself
-// (401, the reason) rather than a 403 that misstates a revoked session as a
-// merely unprivileged one.
-type superAdminRefusalKey struct{}
-
-func withSuperAdminRefusal(ctx context.Context, refusal error) context.Context {
-	return context.WithValue(ctx, superAdminRefusalKey{}, refusal)
-}
-
-// superAdminRefusal answers the standing refusal the identity middleware
-// recorded for this request's super-admin claim, or nil.
-func superAdminRefusal(ctx context.Context) error {
-	refusal, _ := ctx.Value(superAdminRefusalKey{}).(error)
-	return refusal
+	// The claim AND the account: a token minted before a promotion stays
+	// un-elevated until its next mint, as the token claimed.
+	id.IsSuperAdmin = id.IsSuperAdmin && u.IsSuperAdmin
+	return id, nil
 }
 
 // platformAuthority answers the in-handler super-admin gates the way
 // requireSuperAdmin does: the identity middleware re-derived the claim at
-// the identity (revokeSuperAdminClaim), so a standing refusal it recorded
-// is re-stated here (401, the reason) and the re-derived flag decides
-// (403). A principal no credential reader built — a handler called from a
-// test, the dev-mode stamp — is judged on the flag it carries. The routes
-// this gates put it FIRST, so a plain caller reaches its own org/role
-// refusal without a derivation round-trip.
+// the identity (accessTokenStanding) and refused a credential that no longer
+// stands, so the re-derived flag decides (403). A principal no credential
+// reader built — a handler called from a test, the dev-mode stamp — is
+// judged on the flag it carries. The routes this gates put it FIRST, so a
+// plain caller reaches its own org/role refusal without a derivation
+// round-trip.
 func (s *Server) platformAuthority(w http.ResponseWriter, r *http.Request) bool {
 	if s.cfg.DisableAuth {
 		if id, ok := auth.FromContext(r.Context()); ok && !id.IsSuperAdmin {
@@ -170,10 +156,6 @@ func (s *Server) platformAuthority(w http.ResponseWriter, r *http.Request) bool 
 			return false
 		}
 		return true
-	}
-	if refusal := superAdminRefusal(r.Context()); refusal != nil {
-		s.derivationError(w, r, refusal)
-		return false
 	}
 	id, _ := auth.FromContext(r.Context())
 	if !id.IsSuperAdmin {

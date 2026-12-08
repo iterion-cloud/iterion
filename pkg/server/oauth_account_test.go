@@ -23,7 +23,7 @@ func accountBlob(token string) string {
 }
 
 func TestOAuthAccountCorrelationStaysWithinVisibleOwner(t *testing.T) {
-	_, hs, signer, st := oauthTestServer(t)
+	srv, hs, _, st := oauthTestServer(t)
 	fp := (secrets.OAuthAccount{ID: "c7f30bce-7e8b-4bb7-8199-afc172f3d580", OrganizationID: "0d05ce64-6b67-4368-909c-0d26f5a5870a"}).Fingerprint()
 	for _, seed := range []struct {
 		owner string
@@ -42,7 +42,7 @@ func TestOAuthAccountCorrelationStaysWithinVisibleOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	status, body := oauthCall(t, hs, "GET", "/api/me/oauth/connections", oauthJWT(t, signer, "viewer"), "")
+	status, body := oauthCall(t, hs, "GET", "/api/me/oauth/connections", oauthJWT(t, srv, "viewer"), "")
 	if status != 200 {
 		t.Fatalf("status=%d body=%s", status, body)
 	}
@@ -70,7 +70,7 @@ func TestOAuthAccountCorrelationStaysWithinVisibleOwner(t *testing.T) {
 }
 
 func TestOAuthVerifiedAccountReconnectAndSwap(t *testing.T) {
-	s, hs, signer, st := oauthTestServer(t)
+	s, hs, _, st := oauthTestServer(t)
 	status := 200
 	account := "c7f30bce-7e8b-4bb7-8199-afc172f3d580"
 	email := "verified@example.org"
@@ -83,7 +83,7 @@ func TestOAuthVerifiedAccountReconnectAndSwap(t *testing.T) {
 	})}
 	connect := func(owner, token string, rank int) oauthConnectionView {
 		t.Helper()
-		code, body := oauthCall(t, hs, "POST", fmt.Sprintf("/api/me/oauth/claude_code/credentials?rank=%d", rank), oauthJWT(t, signer, owner), accountBlob(token))
+		code, body := oauthCall(t, hs, "POST", fmt.Sprintf("/api/me/oauth/claude_code/credentials?rank=%d", rank), oauthJWT(t, s, owner), accountBlob(token))
 		if code != 200 {
 			t.Fatalf("connect status=%d body=%s", code, body)
 		}
@@ -143,7 +143,7 @@ func TestOAuthRefreshIdentifiesTheReturnedBearer(t *testing.T) {
 		{name: "profile unavailable with concurrent rename", unavailable: true, rename: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, hs, signer, st := oauthTestServer(t)
+			s, hs, _, st := oauthTestServer(t)
 			s.cfg.AnthropicOAuthClientID = "fixture-client"
 			s.httpClient = &http.Client{Transport: accountProfileTransport(func(r *http.Request) (*http.Response, error) {
 				var body string
@@ -178,7 +178,7 @@ func TestOAuthRefreshIdentifiesTheReturnedBearer(t *testing.T) {
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
 			blob := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":"refresh-initial","expiresAt":%d,"scopes":["user:profile","user:inference"]}}`, tokenA, time.Now().Add(time.Hour).UnixMilli())
-			jwt := oauthJWT(t, signer, "owner")
+			jwt := oauthJWT(t, s, "owner")
 			if code, body := oauthCall(t, hs, "POST", "/api/me/oauth/claude_code/credentials", jwt, blob); code != 200 {
 				t.Fatalf("connect=%d %s", code, body)
 			}
@@ -285,7 +285,7 @@ func (s *reconnectBeforeClaimStore) ClaimRefresh(ctx context.Context, id, owner 
 }
 
 func TestOAuthRefreshReconnectBetweenReadAndClaimKeepsNewAccount(t *testing.T) {
-	s, hs, signer, st := oauthTestServer(t)
+	s, hs, _, st := oauthTestServer(t)
 	s.cfg.AnthropicOAuthClientID = "fixture-client"
 	const accountA = "c7f30bce-7e8b-4bb7-8199-afc172f3d580"
 	const accountB = "ce6b5bc9-11a8-477b-bd39-9c934d8c65f4"
@@ -320,7 +320,7 @@ func TestOAuthRefreshReconnectBetweenReadAndClaimKeepsNewAccount(t *testing.T) {
 	blob := func(token, refresh string) string {
 		return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"refreshToken":%q,"expiresAt":%d,"scopes":["user:profile","user:inference"]}}`, token, refresh, time.Now().Add(time.Hour).UnixMilli())
 	}
-	jwt := oauthJWT(t, signer, "owner")
+	jwt := oauthJWT(t, s, "owner")
 	if code, body := oauthCall(t, hs, "POST", "/api/me/oauth/claude_code/credentials", jwt, blob(tokenA, "refresh-a")); code != 200 {
 		t.Fatalf("connect A=%d %s", code, body)
 	}

@@ -612,8 +612,8 @@ func credentialRoutes() []credentialRoute {
 	jsonReq := func(path, body string) *http.Request {
 		return httptest.NewRequest("POST", path, strings.NewReader(body))
 	}
-	authed := func(f *authRouteFixture, r *http.Request) *http.Request {
-		return r.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: f.user.User.ID, TeamID: f.user.ActiveTeamID, Credential: auth.CredentialAccessToken}))
+	authed := func(t *testing.T, f *authRouteFixture, r *http.Request) *http.Request {
+		return r.WithContext(auth.WithIdentity(context.Background(), withLiveSession(t, f.s, auth.Identity{UserID: f.user.User.ID, TeamID: f.user.ActiveTeamID})))
 	}
 	return []credentialRoute{
 		{name: "login", refresh: true, handle: func(s *Server) http.HandlerFunc { return s.handleLogin },
@@ -657,7 +657,7 @@ func credentialRoutes() []credentialRoute {
 			}},
 		{name: "change my password", refresh: true, handle: func(s *Server) http.HandlerFunc { return s.handleChangeMyPassword },
 			prepare: func(t *testing.T, f *authRouteFixture) *http.Request {
-				return authed(f, jsonReq("/api/me/password", fmt.Sprintf(`{"current_password":%q,"new_password":"another-password-7"}`, fixturePassword)))
+				return authed(t, f, jsonReq("/api/me/password", fmt.Sprintf(`{"current_password":%q,"new_password":"another-password-7"}`, fixturePassword)))
 			}},
 		{name: "desktop exchange", refresh: true, handle: func(s *Server) http.HandlerFunc { return s.handleDesktopExchange },
 			prepare: func(t *testing.T, f *authRouteFixture) *http.Request {
@@ -666,13 +666,13 @@ func credentialRoutes() []credentialRoute {
 			}},
 		{name: "switch team", handle: func(s *Server) http.HandlerFunc { return s.handleSwitchTeam },
 			prepare: func(t *testing.T, f *authRouteFixture) *http.Request {
-				r := authed(f, httptest.NewRequest("POST", "/api/auth/me/team/ta", nil))
+				r := authed(t, f, httptest.NewRequest("POST", "/api/auth/me/team/ta", nil))
 				r.SetPathValue("team_id", "ta")
 				return r
 			}},
 		{name: "switch org", pickReadsTeams: true, handle: func(s *Server) http.HandlerFunc { return s.handleSwitchOrg },
 			prepare: func(t *testing.T, f *authRouteFixture) *http.Request {
-				r := authed(f, httptest.NewRequest("POST", "/api/auth/me/org/o1", nil))
+				r := authed(t, f, httptest.NewRequest("POST", "/api/auth/me/org/o1", nil))
 				r.SetPathValue("org_id", "o1")
 				return r
 			}},
@@ -875,7 +875,7 @@ func TestHandleSwitchTeam_FailedReadMovesNothing(t *testing.T) {
 	f.ids.fail("GetOrgMembership", 1)
 	r := httptest.NewRequest("POST", "/api/auth/me/team/ta", nil)
 	r.SetPathValue("team_id", "ta")
-	r = r.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: f.user.User.ID, Credential: auth.CredentialAccessToken}))
+	r = r.WithContext(auth.WithIdentity(context.Background(), withLiveSession(t, f.s, auth.Identity{UserID: f.user.User.ID})))
 	w := httptest.NewRecorder()
 	f.s.handleSwitchTeam(w, r)
 	assertIdentityUnavailable(t, w, f.logs, "a team switch whose org read fails")
@@ -910,7 +910,7 @@ func TestHandleSwitchOrg_NoTeamInTheOrgStaysOK(t *testing.T) {
 	}
 	r := httptest.NewRequest("POST", "/api/auth/me/org/o2", nil)
 	r.SetPathValue("org_id", "o2")
-	r = r.WithContext(auth.WithIdentity(ctx, auth.Identity{UserID: "u3", Credential: auth.CredentialAccessToken}))
+	r = r.WithContext(auth.WithIdentity(ctx, withLiveSession(t, s, auth.Identity{UserID: "u3"})))
 	w := httptest.NewRecorder()
 	s.handleSwitchOrg(w, r)
 	if w.Code != http.StatusOK {

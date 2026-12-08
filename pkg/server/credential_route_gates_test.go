@@ -423,8 +423,8 @@ func TestSSOLinks_TheCallbackAsksAgainOnceTheLinkIsWritten(t *testing.T) {
 }
 
 // TestSSOLinks_AnAccessTokenNamingNoSessionLinksNothing: an access token
-// minted before access tokens named their session starts no link — a link
-// outlives every expiry, and nothing ties it to a session to revoke.
+// that names no session starts no link — it is refused at the identity, as
+// on every route (401), before the link route runs.
 func TestSSOLinks_AnAccessTokenNamingNoSessionLinksNothing(t *testing.T) {
 	f := newDerivationFixture(t)
 	f.withStubSSO(oidc.ExternalUser{Provider: "testsso", Subject: "legacy-sub", Email: "legacy@evil.example"})
@@ -437,8 +437,8 @@ func TestSSOLinks_AnAccessTokenNamingNoSessionLinksNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, _, body := f.call(t, http.MethodGet, "/api/me/sso/testsso/link/start", legacy, ""); code != http.StatusForbidden {
-		t.Fatalf("a link started by an access token naming no session: %d %s, want 403", code, body)
+	if code, _, body := f.call(t, http.MethodGet, "/api/me/sso/testsso/link/start", legacy, ""); code != http.StatusUnauthorized {
+		t.Fatalf("a link started by an access token naming no session: %d %s, want 401", code, body)
 	}
 	if _, err := f.s.authStore().GetOIDCLink(context.Background(), "testsso", "legacy-sub"); err == nil {
 		t.Fatal("an access token naming no session linked an identity")

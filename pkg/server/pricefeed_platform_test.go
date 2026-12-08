@@ -98,7 +98,7 @@ func newPriceFeedLive(t *testing.T) *priceFeedLive {
 	}
 	issue := func(id auth.Identity) string {
 		t.Helper()
-		tok, _, err := signer.IssueAccess(id)
+		tok, _, err := issueLive(t, live.s, id)
 		if err != nil {
 			t.Fatalf("issue %s: %v", id.UserID, err)
 		}

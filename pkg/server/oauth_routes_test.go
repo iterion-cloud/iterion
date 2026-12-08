@@ -47,7 +47,7 @@ func oauthTestServer(t *testing.T) (*Server, *httptest.Server, *auth.JWTSigner, 
 		t.Fatalf("auth service: %v", err)
 	}
 	// The super-admin the tests mint bearers for: a claim is re-read from
-	// the account at the identity (revokeSuperAdminClaim), so the row exists.
+	// the account at the identity (accessTokenStanding), so the row exists.
 	if _, err := mem.CreateUser(context.Background(), identity.User{
 		ID: "root", Email: "root@x", Status: identity.UserStatusActive, IsSuperAdmin: true,
 	}); err != nil {
@@ -65,9 +65,9 @@ func oauthTestServer(t *testing.T) (*Server, *httptest.Server, *auth.JWTSigner, 
 	return srv, hs, signer, oauthStore
 }
 
-func oauthJWT(t *testing.T, signer *auth.JWTSigner, userID string) string {
+func oauthJWT(t *testing.T, srv *Server, userID string) string {
 	t.Helper()
-	tok, _, err := signer.IssueAccess(auth.Identity{UserID: userID, Email: userID + "@x"})
+	tok, _, err := issueLive(t, srv, auth.Identity{UserID: userID, Email: userID + "@x"})
 	if err != nil {
 		t.Fatalf("issue access: %v", err)
 	}
@@ -113,9 +113,9 @@ func oauthCall(t *testing.T, hs *httptest.Server, method, path, bearer, body str
 // is not the one that connected it. Both are asserted against the STORE and
 // the response bodies, never against a stub's echo.
 func TestOAuthConnections_SealsAndNeverEchoesTheCredential(t *testing.T) {
-	_, hs, signer, oauthStore := oauthTestServer(t)
-	alice := oauthJWT(t, signer, "alice")
-	bob := oauthJWT(t, signer, "bob")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	alice := oauthJWT(t, srv, "alice")
+	bob := oauthJWT(t, srv, "bob")
 
 	// A credentials.json shaped payload carrying a distinctive secret.
 	const token = "sk-ant-oat01-THIS-MUST-NEVER-COME-BACK"
@@ -221,8 +221,8 @@ func TestOAuthConnections_SealsAndNeverEchoesTheCredential(t *testing.T) {
 // and the fingerprint is exposed beside it because it is the join key
 // the logs actually print.
 func TestOAuthAccountLabel(t *testing.T) {
-	srv, hs, signer, store := oauthTestServer(t)
-	jo := oauthJWT(t, signer, "jo")
+	srv, hs, _, store := oauthTestServer(t)
+	jo := oauthJWT(t, srv, "jo")
 	blob := func(tok string) string {
 		// Include a scope: sealOAuthRecord's ingestion gate refuses a
 		// claude_code record with no scope (the shape the CLI reads as
@@ -382,7 +382,7 @@ func TestOAuthAccountLabel(t *testing.T) {
 	})
 
 	t.Run("rename of a kind that is not connected is 404", func(t *testing.T) {
-		nobody := oauthJWT(t, signer, "nobody")
+		nobody := oauthJWT(t, srv, "nobody")
 		code, _ := oauthCall(t, hs, http.MethodPatch, "/api/me/oauth/claude_code", nobody, `{"account_label":"x"}`)
 		if code != http.StatusNotFound {
 			t.Fatalf("rename with no connection = %d, want 404", code)
@@ -394,11 +394,11 @@ func TestOAuthAccountLabel(t *testing.T) {
 		ctx := context.Background()
 		adm := seedTeamMember(t, srv, ctx, "adm", identity.RoleAdmin)
 		vie := seedTeamMember(t, srv, ctx, "vie", identity.RoleViewer)
-		admTok, _, err := signer.IssueAccess(adm)
+		admTok, _, err := issueLive(t, srv, adm)
 		if err != nil {
 			t.Fatal(err)
 		}
-		vieTok, _, err := signer.IssueAccess(vie)
+		vieTok, _, err := issueLive(t, srv, vie)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -447,8 +447,8 @@ func (s *oauthUpsertSpy) Upsert(ctx context.Context, rec secrets.OAuthRecord) er
 // response status — a 400 with a silent write would still leave the garbage
 // on disk for the runs to pick up.
 func TestOAuthCredentialIngestionValidatesShape(t *testing.T) {
-	_, hs, signer, oauthStore := oauthTestServer(t)
-	alice := oauthJWT(t, signer, "alice")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	alice := oauthJWT(t, srv, "alice")
 
 	claudeBlob := func(tok string, expiresAtMs int64, scopes string) string {
 		exp := ""
@@ -546,8 +546,8 @@ func TestOAuthCredentialIngestionValidatesShape(t *testing.T) {
 // that shape at paste time left a stale export from a LOGGED-IN machine
 // unconnectable, with `claude login` as the wrong remedy (#627 round 1).
 func TestOAuthCredentialIngestion_ExpiredIsRefusedOnlyWithoutARefreshToken(t *testing.T) {
-	_, hs, signer, oauthStore := oauthTestServer(t)
-	alice := oauthJWT(t, signer, "alice")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	alice := oauthJWT(t, srv, "alice")
 	expired := time.Now().Add(-time.Hour).UnixMilli()
 
 	t.Run("expired + refreshToken → accepted, refreshable", func(t *testing.T) {
@@ -602,8 +602,8 @@ func TestOAuthCredentialIngestion_ExpiredIsRefusedOnlyWithoutARefreshToken(t *te
 // chokepoint and SEALED it. End to end through the paste path: refused,
 // naming the rune, nothing stored.
 func TestOAuthCredentialIngestion_RefusesUnicodeWhitespaceEndToEnd(t *testing.T) {
-	_, hs, signer, oauthStore := oauthTestServer(t)
-	alice := oauthJWT(t, signer, "alice")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	alice := oauthJWT(t, srv, "alice")
 	blob := `{"claudeAiOauth":{"accessToken":"sk-ant-oat01-good\u00a0tail","refreshToken":"rt","expiresAt":4102444800000,"scopes":["user:inference"]}}`
 	code, body := oauthCall(t, hs, http.MethodPost, "/api/me/oauth/claude_code/credentials", alice, blob)
 	if code != http.StatusBadRequest || !strings.Contains(body, "U+00A0") {
@@ -657,8 +657,8 @@ func seedPending(t *testing.T, srv *Server, ownerKey string) string {
 // operator a restarted connect, so the server-built blob gets the
 // token-shape check only. A shape refusal there is a 400, not a 500.
 func TestOAuthBrowserCompletion_ServerBuiltBlobIsNotHeldToPasteRules(t *testing.T) {
-	srv, hs, signer, oauthStore := oauthTestServer(t)
-	alice := oauthJWT(t, signer, "alice")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	alice := oauthJWT(t, srv, "alice")
 	srv.oauthPending = secrets.NewMemoryOAuthPendingStore()
 	srv.cfg.AnthropicOAuthClientID = "client-x"
 
@@ -701,7 +701,7 @@ func TestOAuthBrowserCompletion_ServerBuiltBlobIsNotHeldToPasteRules(t *testing.
 // org credential), an audit event naming the field and the reason —
 // never the value. Before this only the success path wrote anything.
 func TestOAuthCredentialIngestion_RefusalLeavesATrace(t *testing.T) {
-	srv, hs, signer, oauthStore := oauthTestServer(t)
+	srv, hs, _, oauthStore := oauthTestServer(t)
 	// team-x must EXIST: a mutating route whose {id} resolves to no team
 	// is refused at route resolution (#2046), before the ingestion path
 	// this test audits ever runs.
@@ -710,7 +710,7 @@ func TestOAuthCredentialIngestion_RefusalLeavesATrace(t *testing.T) {
 	srv.logger = iterlog.New(iterlog.LevelWarn, &logs)
 	auditStore := audit.NewMemoryStore()
 	srv.auditStore = auditStore
-	tok, _, err := signer.IssueAccess(auth.Identity{UserID: "root", Email: "root@x", IsSuperAdmin: true})
+	tok, _, err := issueLive(t, srv, auth.Identity{UserID: "root", Email: "root@x", IsSuperAdmin: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -755,10 +755,10 @@ func TestOAuthCredentialIngestion_RefusalLeavesATrace(t *testing.T) {
 // be pledged to the org's credential pool, so an org admin has to be able
 // to see that a rotation of it was refused.
 func TestOAuthCredentialIngestion_PersonalRefusalIsAudited(t *testing.T) {
-	srv, hs, signer, oauthStore := oauthTestServer(t)
+	srv, hs, _, oauthStore := oauthTestServer(t)
 	auditStore := audit.NewMemoryStore()
 	srv.auditStore = auditStore
-	tok, _, err := signer.IssueAccess(auth.Identity{UserID: "alice", Email: "alice@x", TeamID: "team-a"})
+	tok, _, err := issueLive(t, srv, auth.Identity{UserID: "alice", Email: "alice@x", TeamID: "team-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,10 +804,10 @@ func TestOAuthCredentialIngestion_PersonalRefusalIsAudited(t *testing.T) {
 // Only the REFUSAL crosses into the team's log: a personal connect that
 // succeeds stays the user's own business, as it always has.
 func TestOAuthCredentialIngestion_PersonalSuccessIsNotAudited(t *testing.T) {
-	srv, hs, signer, oauthStore := oauthTestServer(t)
+	srv, hs, _, oauthStore := oauthTestServer(t)
 	auditStore := audit.NewMemoryStore()
 	srv.auditStore = auditStore
-	tok, _, err := signer.IssueAccess(auth.Identity{UserID: "alice", Email: "alice@x", TeamID: "team-a"})
+	tok, _, err := issueLive(t, srv, auth.Identity{UserID: "alice", Email: "alice@x", TeamID: "team-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -839,10 +839,10 @@ func TestOAuthCredentialIngestion_PersonalSuccessIsNotAudited(t *testing.T) {
 // the operator who pasted it is not the one who reads the run's 401s hours
 // later.
 func TestOAuthCredentialIngestion_TranscriptPasteLeavesATrace(t *testing.T) {
-	srv, hs, signer, oauthStore := oauthTestServer(t)
+	srv, hs, _, oauthStore := oauthTestServer(t)
 	var buf bytes.Buffer
 	srv.logger = iterlog.New(iterlog.LevelInfo, &buf)
-	alice := oauthJWT(t, signer, "alice")
+	alice := oauthJWT(t, srv, "alice")
 
 	blob := "\x1b[32mWelcome to Claude Code\x1b[0m\n" +
 		`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-secret","refreshToken":"rt","expiresAt":4102444800000,"scopes":["user:inference"]}}`
@@ -868,8 +868,8 @@ func TestOAuthCredentialIngestion_TranscriptPasteLeavesATrace(t *testing.T) {
 // new connect time on every connect — the fact a lent slot's borrower tells
 // a donor's re-connect from the refresh worker's rotation by.
 func TestOAuthConnect_aReconnectMovesTheConnectTime(t *testing.T) {
-	_, hs, signer, oauthStore := oauthTestServer(t)
-	alice := oauthJWT(t, signer, "alice")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	alice := oauthJWT(t, srv, "alice")
 	blob := func(token string) string {
 		return `{"claudeAiOauth":{"accessToken":"` + token + `","refreshToken":"rt-` + token + `","expiresAt":4102444800000,"scopes":["user:inference"]}}`
 	}

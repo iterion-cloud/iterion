@@ -540,8 +540,7 @@ under your identity, carrying the counts of what was removed — keep the
 request's reference in the ticket that tracked it. The account carries
 the `erased` status from the request's first write, so nothing signs it in
 while the erasure runs, nor after a failure that interrupts it; an access
-token already minted keeps its access until its own expiry (at most the
-access TTL, 15 minutes by default), as after a disable.
+token already minted is refused at its next request, as after a disable.
 
 Refusals: your own account (`422 self_erasure` — another super-admin
 erases it); the last owner of a shared organization (`409

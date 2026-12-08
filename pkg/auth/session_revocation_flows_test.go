@@ -291,9 +291,8 @@ func presentedAccess(t *testing.T, svc *Service, token string) Identity {
 }
 
 // TestSwitch_ExtendsNothing: a switch re-scopes the presented access token
-// and keeps its expiry and its session; a token naming no session (minted
-// before access tokens named theirs) switches too, bounded by its own
-// expiry.
+// and keeps its expiry and its session; a token naming no session switches
+// into nothing — it stands on no session, so it is refused.
 func TestSwitch_ExtendsNothing(t *testing.T) {
 	ctx := context.Background()
 	f := newRotationFixture(t, errStoreUnreachable)
@@ -330,12 +329,8 @@ func TestSwitch_ExtendsNothing(t *testing.T) {
 			}
 			legacy := presented
 			legacy.SessionLineage, legacy.SessionGeneration = "", 0
-			old, err := sw.run(legacy)
-			if err != nil {
-				t.Fatalf("a token naming no session: %v", err)
-			}
-			if got := presentedAccess(t, f.svc, old.AccessToken).ExpiresAt; !got.Equal(presented.ExpiresAt) {
-				t.Fatalf("a token naming no session switched into one expiring %v, want the presented %v", got, presented.ExpiresAt)
+			if old, err := sw.run(legacy); !errors.Is(err, ErrTokenInvalid) {
+				t.Fatalf("a token naming no session switched (answer %+v, err %v), want ErrTokenInvalid", old, err)
 			}
 		})
 	}

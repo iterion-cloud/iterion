@@ -118,7 +118,7 @@ func newPATRouteFixture(t *testing.T) *patRouteFixture {
 	// The token is minted over HTTP, by the route a client calls: no
 	// hand-made row proves the plaintext a client presents is the one the
 	// store holds.
-	access, _, err := signer.IssueAccess(auth.Identity{UserID: "u1", Email: "u1@example.com", TeamID: "t1", Role: identity.RoleMember})
+	access, _, err := issueLive(t, f.s, auth.Identity{UserID: "u1", Email: "u1@example.com", TeamID: "t1", Role: identity.RoleMember})
 	if err != nil {
 		t.Fatalf("access token: %v", err)
 	}

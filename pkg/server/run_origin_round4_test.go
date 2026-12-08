@@ -146,7 +146,7 @@ func TestRunOriginGateForeignStoreWithoutExpectationIsUngated(t *testing.T) {
 	mustWS(t, err)
 	run.TenantID = "tenant-A"
 	mustWS(t, xs.SaveRun(ctx, run))
-	token, _, err := srv.signer.IssueAccess(caller("u-both", "tenant-B"))
+	token, _, err := issueLive(t, srv, caller("u-both", "tenant-B"))
 	mustWS(t, err)
 	req, _ := http.NewRequest(http.MethodGet, hs.URL+"/api/runs/fx?store="+url.QueryEscape(xdir2), nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -225,7 +225,7 @@ func TestAssistantContextNotFoundIsNoLoss(t *testing.T) {
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	birth := birthOf(t, guard.FilesystemRunStore, "run-1")
-	token, _, err := srv.signer.IssueAccess(caller("u-both", "tenant-B"))
+	token, _, err := issueLive(t, srv, caller("u-both", "tenant-B"))
 	mustWS(t, err)
 	req, _ := http.NewRequest(http.MethodPost, hs.URL+"/api/v1/assistant/context/resolve", bytes.NewBufferString(`{"references":["run/run-1@`+birth+`"]}`))
 	req.Header.Set("Authorization", "Bearer "+token)

@@ -38,7 +38,7 @@ func newOrgTestServer(t *testing.T) *Server {
 		t.Fatalf("auth service: %v", err)
 	}
 	// The super-admin behind superAdminCtx(): a claim is re-read from the
-	// account at the identity (revokeSuperAdminClaim), so the row exists.
+	// account at the identity (accessTokenStanding), so the row exists.
 	if _, err := mem.CreateUser(context.Background(), identity.User{
 		ID: "admin", Email: "admin@fixture", Status: identity.UserStatusActive, IsSuperAdmin: true,
 	}); err != nil {

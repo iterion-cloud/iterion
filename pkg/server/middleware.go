@@ -138,24 +138,20 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				}
 				return
 			}
-			// The super-admin claim is re-derived HERE, where the identity is
-			// established (revokeSuperAdminClaim): the flag a JWT carries was
-			// minted with it and says nothing about the account now. Every
-			// reader below — the platform-admin routes, the team/org RBAC
-			// escape hatches, the org-member placement, the marketplace
+			// Every access token is asked about its standing HERE, where the
+			// identity is established (accessTokenStanding): its session
+			// still holding a credential and not revoked, its account active.
+			// A refusal is a 401 and a read that fails a 5xx — the request
+			// is never judged on an unchecked token. The super-admin claim
+			// is re-derived in the same call: the flag a JWT carries was
+			// minted with it and says nothing about the account now, so
+			// every reader below — the platform-admin routes, the team/org
+			// RBAC escape hatches, the org-member placement, the marketplace
 			// moderation, the global memory space, the cross-account PAT
 			// revoke, the org-SSO proof bypass — reads a flag that stands.
-			// A token that claims nothing pays nothing.
-			if id.IsSuperAdmin && id.Credential == auth.CredentialAccessToken {
-				var refusal error
-				id, refusal, err = s.revokeSuperAdminClaim(r.Context(), id)
-				if err != nil {
-					s.identityFailure(w, r, fmt.Errorf("check the platform authority of %s: %w", id.UserID, err))
-					return
-				}
-				if refusal != nil {
-					r = r.WithContext(withSuperAdminRefusal(r.Context(), refusal))
-				}
+			if id, err = s.accessTokenStanding(r.Context(), id); err != nil {
+				s.derivationError(w, r, err)
+				return
 			}
 		}
 		// Stamp both the auth identity (for handlers + RBAC checks)
@@ -358,15 +354,10 @@ func (s *Server) isSuperAdmin(r *http.Request) bool {
 
 // requireSuperAdmin wraps next, allowing only platform super-admins: the
 // flag was re-derived from the account when the identity was established
-// (revokeSuperAdminClaim), and a claim the standing refused is re-stated
-// here (401, the reason) so a revoked session's token reads as revoked, not
-// as merely unprivileged.
+// (accessTokenStanding), which refused (401) a credential that no longer
+// stands before any route ran.
 func (s *Server) requireSuperAdmin(next http.Handler) http.Handler {
 	return s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if refusal := superAdminRefusal(r.Context()); refusal != nil {
-			s.derivationError(w, r, refusal)
-			return
-		}
 		if !s.isSuperAdmin(r) {
 			httpError(w, http.StatusForbidden, "super-admin only")
 			return

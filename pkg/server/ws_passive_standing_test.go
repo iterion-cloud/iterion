@@ -32,7 +32,6 @@ func TestRunWS_ThePassiveStreamDiesWithTheSessionRevocation(t *testing.T) {
 	t.Setenv("ITERION_RUN_WS_STANDING_TICK", "50ms")
 	srv, ts, _ := standingStack(t, store.RunStatusPausedWaitingHuman)
 	id := caller("u-member-a", "tenant-A")
-	id.SessionLineage = "lineage-1"
 	conn := dialWithTicket(t, srv, ts, "/api/ws/runs/run-1", id)
 	if err := conn.WriteJSON(runWSEnvelope{Type: wsTypeSubscribe, AckID: "s1"}); err != nil {
 		t.Fatal(err)

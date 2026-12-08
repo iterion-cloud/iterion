@@ -157,7 +157,7 @@ func TestFenceSettingsAuthorizationAndDate(t *testing.T) {
 	}
 	s := New(Config{Mode: "cloud", MaintenanceSettings: st,
 		AuthService: newOrgTestServer(t).authSvc, AuthSigner: signer}, iterlog.Nop())
-	adminToken, _, err := signer.IssueAccess(auth.Identity{UserID: "admin", IsSuperAdmin: true})
+	adminToken, _, err := issueLive(t, s, auth.Identity{UserID: "admin", IsSuperAdmin: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestFenceSettingsAuthorizationAndDate(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		return req
 	}
-	memberToken, _, err := signer.IssueAccess(auth.Identity{UserID: "member", TeamID: "team"})
+	memberToken, _, err := issueLive(t, s, auth.Identity{UserID: "member", TeamID: "team"})
 	if err != nil {
 		t.Fatal(err)
 	}

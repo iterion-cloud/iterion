@@ -52,8 +52,14 @@ func TestRunScope_TheSocketSurfacesAndTheConsoleAnswerTheSameVerdictPerState(t *
 	srv.authSvc = svc
 
 	// socketVerdict asks the path the bridge and the shell run on their tick.
+	// Each verdict asks about the caller on a live session (withLiveSession,
+	// one of its own unless the caller names one): an access token stands
+	// only on a session.
 	socketVerdict := func(id auth.Identity) socketTick {
 		t.Helper()
+		if id.SessionLineage == "" {
+			id = withLiveSession(t, srv, id)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), shellStandingTimeout)
 		defer cancel()
 		return srv.runSocketStanding(ctx, "run-1", id)
@@ -64,6 +70,9 @@ func TestRunScope_TheSocketSurfacesAndTheConsoleAnswerTheSameVerdictPerState(t *
 	// with.
 	consoleVerdict := func(id auth.Identity) (allowed bool, code, message string, closes bool) {
 		t.Helper()
+		if id.SessionLineage == "" {
+			id = withLiveSession(t, srv, id)
+		}
 		c := newRunConn(srv, nil, "run-1")
 		c.identity = id
 		c.tenantID = "tenant-A"
@@ -104,12 +113,14 @@ func TestRunScope_TheSocketSurfacesAndTheConsoleAnswerTheSameVerdictPerState(t *
 	}
 
 	// Row: the standing read fails. No verdict for either path — and the
-	// server's own failure closes neither.
+	// server's own failure closes neither. The session is opened before the
+	// store fails.
+	memberA := withLiveSession(t, srv, caller("u-member-a", "tenant-A"))
 	gate.failUser.Store(true)
-	if v := socketVerdict(caller("u-member-a", "tenant-A")); v.outcome != socketUnreadable {
+	if v := socketVerdict(memberA); v.outcome != socketUnreadable {
 		t.Fatalf("a standing read that failed = %v (%q), want socketUnreadable", v.outcome, v.cause)
 	}
-	if allowed, code, msg, closes := consoleVerdict(caller("u-member-a", "tenant-A")); allowed || closes ||
+	if allowed, code, msg, closes := consoleVerdict(memberA); allowed || closes ||
 		code != "standing_unavailable" || msg != "the credential of this connection could not be checked — retry" {
 		t.Fatalf("a standing read that failed = allowed=%t %q/%q closes=%t, want standing_unavailable and the socket kept", allowed, code, msg, closes)
 	}
@@ -198,7 +209,7 @@ func TestRunScope_TheSocketSurfacesAndTheConsoleAnswerTheSameVerdictPerState(t *
 	// row: their upgrade parses no `?store=`, and the rows above already
 	// closed them on the local run's state alone.
 	cross := newRunConn(srv, nil, "run-1")
-	cross.identity = caller("u-both", "tenant-A")
+	cross.identity = withLiveSession(t, srv, caller("u-both", "tenant-A"))
 	cross.tenantID = "tenant-A"
 	cross.userID = "u-both"
 	cross.xStore = guard

@@ -28,7 +28,7 @@ func noticeServer(t *testing.T, st platformcfg.Store[platformcfg.Maintenance]) (
 	}
 	s := New(Config{Mode: "cloud", MaintenanceSettings: st,
 		AuthService: newOrgTestServer(t).authSvc, AuthSigner: signer}, iterlog.Nop())
-	member, _, err := signer.IssueAccess(auth.Identity{UserID: "member", TeamID: "team"})
+	member, _, err := issueLive(t, s, auth.Identity{UserID: "member", TeamID: "team"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,18 +99,15 @@ func TestMaintenanceNoticeArmedForATeamlessCaller(t *testing.T) {
 		"super-admin with no team": {UserID: "admin", IsSuperAdmin: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			bearer, _, err := s.signer.IssueAccess(id)
-			if err != nil {
-				t.Fatal(err)
-			}
+			bearer := liveBearer(t, s, id)
 			if id.IsSuperAdmin {
 				verified, err := s.signer.Verify(bearer)
 				if err != nil {
 					t.Fatal(err)
 				}
-				standing, refusal, err := s.revokeSuperAdminClaim(context.Background(), verified)
-				if err != nil || refusal != nil || !standing.IsSuperAdmin {
-					t.Fatalf("super-admin claim of %q does not stand (identity %+v, refusal %v, err %v): the subtest would run as a plain user", id.UserID, standing, refusal, err)
+				standing, err := s.accessTokenStanding(context.Background(), verified)
+				if err != nil || !standing.IsSuperAdmin {
+					t.Fatalf("super-admin claim of %q does not stand (identity %+v, err %v): the subtest would run as a plain user", id.UserID, standing, err)
 				}
 			}
 			w := serveNotice(s, "GET", maintenanceNoticePath, bearer, "")

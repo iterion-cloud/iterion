@@ -139,7 +139,7 @@ func TestScopeHeaderThroughRequireAuth(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"team": id.TeamID, "role": string(id.Role), "tenant": tenant})
 	}))
 	ts := fullStack(t, srv)
-	pinned, _, err := srv.signer.IssueAccess(caller("u-both", "tenant-A"))
+	pinned, _, err := issueLive(t, srv, caller("u-both", "tenant-A"))
 	if err != nil {
 		t.Fatalf("mint bearer: %v", err)
 	}

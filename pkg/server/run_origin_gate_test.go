@@ -475,7 +475,7 @@ func TestRunOriginGateRunsAfterTheRunScope(t *testing.T) {
 	}
 	get := func(userID, teamID string) (int, string) {
 		t.Helper()
-		token, _, err := srv.signer.IssueAccess(caller(userID, teamID))
+		token, _, err := issueLive(t, srv, caller(userID, teamID))
 		mustWS(t, err)
 		req, _ := http.NewRequest(http.MethodGet, hs.URL+"/api/runs/run-1", nil)
 		req.Header.Set("Authorization", "Bearer "+token)

@@ -208,13 +208,9 @@ operator may cap token lifetimes (`ITERION_PAT_MAX_TTL`). Details:
   one, and that surviving row still reads **removed** — the mark says how
   the identity was made, and only the sign-out itself shows which one
   stays. An open browser tab
-  elsewhere keeps the access it
-  holds for at most 15 minutes, and what it does with it then — a run
-  launched, a setting changed, an API key added — stays done; but it signs
-  no one in as you: it mints no token, connects no SSO identity, and
-  changes or removes none of what you sign in with (your password, your
-  tokens, your connected identities). The other tabs of this browser sign
-  out at once, for a plain **Sign out** too.
+  elsewhere loses its access at its next request: the server refuses the
+  access token of a session that was signed out. The other tabs of this
+  browser sign out at once, for a plain **Sign out** too.
 
 ## 8. My org's usage
 

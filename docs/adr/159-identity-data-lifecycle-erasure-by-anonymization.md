@@ -229,9 +229,9 @@ the row would leave those references pointing at nothing — the studio's
   one reading of "no sign-in on this status": the `erased` status is
   refused at every site the `disabled` one is, in `pkg/auth` and
   `pkg/server`, and a future status joins there, not at N sites.
-- An access token already minted is stateless until its own expiry (at
-  most the access TTL), as after a disable; what reads the account —
-  a mint, a switch, a refresh, a WebSocket ticket — refuses it at once.
+- An access token already minted is refused at its next request, as after
+  a disable: every request it authenticates reads the account
+  (`auth.Service.CheckStanding`, ADR-134 as amended on 2026-12-08).
   A write that would store personal data again under the pseudonym reads
   the account too: a push subscription is refused for an account that
   refuses sign-ins, checked before and after its write (one landing behind
