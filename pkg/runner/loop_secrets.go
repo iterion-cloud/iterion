@@ -188,7 +188,10 @@ func (r *Runner) refreshFileSecretsOnce(ctx context.Context, tenantID string, re
 // before the write (#2756): the value git pushes with is exactly the one a
 // bot would print by `cat .git/iterion-credentials`, and without the
 // registration it crossed the run's sinks verbatim.
-func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secretID, runID, dir, repoURL string, guard *runSecretGuard) {
+//
+// gateway is the token holder of the run's git gateway (nil when the run has
+// none): each rotated token replaces its value.
+func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secretID, runID, dir, repoURL string, guard *runSecretGuard, gateway *gitTokenHolder) {
 	tick := time.NewTicker(fileSecretRefreshInterval)
 	defer tick.Stop()
 	path := filepath.Join(dir, ".git", gitCredentialFile)
@@ -199,7 +202,7 @@ func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secret
 			return
 		case <-tick.C:
 		}
-		r.refreshGitCredentialsOnce(ctx, tenantID, secretID, runID, path, repoURL, &last, guard)
+		r.refreshGitCredentialsOnce(ctx, tenantID, secretID, runID, path, repoURL, &last, guard, gateway)
 	}
 }
 
@@ -211,7 +214,7 @@ func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secret
 // away — exactly the stale-push window this loop exists to close; by
 // keeping `last` unchanged the whole rotation is retried next tick (the
 // host rewrite is idempotent).
-func (r *Runner) refreshGitCredentialsOnce(ctx context.Context, tenantID, secretID, runID, path, repoURL string, last *string, guard *runSecretGuard) {
+func (r *Runner) refreshGitCredentialsOnce(ctx context.Context, tenantID, secretID, runID, path, repoURL string, last *string, guard *runSecretGuard, gateway *gitTokenHolder) {
 	val, err := r.readFreshSecret(ctx, tenantID, secretID)
 	if err != nil {
 		r.cfg.Logger.Warn("runner: refresh git credential (ref %s): %v", secretID, err)
@@ -221,6 +224,10 @@ func (r *Runner) refreshGitCredentialsOnce(ctx context.Context, tenantID, secret
 		return
 	}
 	guard.registerRotated("clone_git_credential", string(val))
+	// The run's git gateway reads its token from this holder on every
+	// upstream request: the rotation takes effect there at once, whatever
+	// the writes below do.
+	gateway.set(string(val))
 	if err := writeGitCredentials(path, repoURL, string(val)); err != nil {
 		r.cfg.Logger.Warn("runner: refresh git credential: %v", err)
 		return

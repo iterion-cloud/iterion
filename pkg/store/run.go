@@ -290,12 +290,23 @@ var ErrChildParentUnreadable = errors.New("store: the parent run cannot be read,
 // untrusted parent would run the parent's checkout with every floor off. The
 // stores stamp it at creation (CreateChildRun) because the store is the one
 // place every launcher of a child crosses.
+//
+// The child also inherits the parent's push allowance and the lane's forge
+// provider, as stored: it executes in the parent's workspace and sandbox,
+// whose git gateway enforces the parent's allowance, so a resume or a fork of
+// the child re-seals what the parent was granted — never nothing, never a
+// re-derivation.
 func ChildTrustFromParent(child, parent *Run) {
 	if child == nil || parent == nil {
 		return
 	}
 	InheritTrustAndAuthor(child, parent)
 	child.RepoSHAExpected = parent.RepoSHAExpected
+	if parent.GitPush != nil {
+		gp := *parent.GitPush
+		child.GitPush = &gp
+	}
+	child.CloneForgeProvider = parent.CloneForgeProvider
 }
 
 // InheritTrustAndAuthor gives a run built from another the two facts it

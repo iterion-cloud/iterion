@@ -514,6 +514,13 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if req.ParentSandbox != nil {
 			opts = append(opts, runtime.WithSharedSandbox(req.ParentSandbox))
 		}
+		// The child runs on the parent's sealed credentials, its push
+		// allowance included: the sandbox it adopts refuses it when that
+		// allowance is wider than the parent sandbox's, whose git gateway is
+		// the one its git reaches.
+		if creds, ok := secrets.CredentialsFromContext(ctx); ok {
+			opts = append(opts, runtime.WithGitPushAllowance(creds.PushAllowance()))
+		}
 		// The sandboxed host-MCP transport (#2632): a child with a sandbox of
 		// its own gets the listener; a child sharing the parent's sandbox
 		// inherits the endpoint through WithSharedSandbox. The per-node token

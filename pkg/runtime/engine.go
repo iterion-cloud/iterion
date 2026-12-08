@@ -26,6 +26,7 @@ import (
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/sandbox"
 	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/store"
 	"github.com/SocialGouv/iterion/pkg/workspacetrack"
 )
@@ -267,6 +268,8 @@ type Engine struct {
 	subbotRunner             SubbotRunner                         // optional: host-supplied closure that compiles + runs a child .bot for a `subbot` node. nil → subbot nodes hard-error (the runtime can't compile a child itself — import cycle with runview). Set via WithSubbotRunner.
 	simulation               Simulation                           // a dry run's answers to the waits on the world; zero for every production engine. Set via WithSimulation.
 	sandboxRunObserver       func(sandbox.Run)                    // optional: invoked with the live sandbox Run right after it starts, so the host (cloud runner) can drive mid-run file-secret refresh against the driver's SecretFileRefresher. nil disables it. Set via WithSandboxRunObserver.
+	sandboxGitGateway        *SandboxGitGateway                   // optional: the run's per-run git gateway (host-owned); a sandboxed trusted run binds a listener for it and points the container's git at it. Set via WithSandboxGitGateway
+	gitPushAllowance         secrets.GitPushAllowance             // the run's sealed push allowance; carried to adopting subbot children, which are refused when theirs is wider. Set via WithGitPushAllowance
 	sharedSandbox            *SharedSandbox                       // optional: a PARENT run's live sandbox this engine executes in, instead of starting its own (a subbot child). Set via WithSharedSandbox; nil = this engine decides its own sandbox.
 	// Warm pauses (ADR-183, warm_hold.go): the holder a warm-eligible pause's
 	// sandbox is offered to, the pause noted for that offer, the held sandbox

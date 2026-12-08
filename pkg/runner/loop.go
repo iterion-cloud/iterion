@@ -3039,12 +3039,17 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// secrets above: a repo-targeted run has a forge token even when the
 	// workflow declares no `as: file` secret at all, and its push is the last
 	// thing the run does — hours after the credential was minted.
+	//
+	// The run's git gateway reads the same token: its holder is seeded here
+	// from the bundle's clone credential, before the loop starts, so every
+	// rotation the loop picks up reaches it.
+	gitGatewayToken := gitGatewayHolder(ctx, msg)
 	if msg.RepoURL != "" && workDir != "" {
 		if ref := r.gitCredentialSecretRef(ctx); ref != "" {
 			gitCredCtx, stopGitCred := context.WithCancel(ctx)
 			defer stopGitCred()
 			errtrack.Go("runner.refreshGitCredentials", func() {
-				r.refreshGitCredentialsLoop(gitCredCtx, msg.TenantID, ref, msg.RunID, workDir, msg.RepoURL, secretGuard)
+				r.refreshGitCredentialsLoop(gitCredCtx, msg.TenantID, ref, msg.RunID, workDir, msg.RepoURL, secretGuard, gitGatewayToken)
 			})
 		}
 	}
@@ -3142,6 +3147,19 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// fingerprints the delegate actually spent tokens on.
 	defer func() { r.recordOrgSpend(ctx, msg, usage) }()
 
+	// The run's git gateway (step 10): the door a sandboxed trusted run's
+	// git reaches its repository through, with a per-run bearer instead of
+	// the forge token. Built per claim — a redelivery gets a fresh one, a
+	// fresh bearer and a fresh mirror — after the executor, so its bearer is
+	// registered with the run's live secret guard before any node runs.
+	gitGateway, gwErr := r.startRunGitGateway(ctx, msg, gitGatewayToken, secretGuard, runLogger)
+	if gwErr != nil {
+		return r.refuseBeforeEngine(ctx, msg, "git_gateway", gwErr)
+	}
+	if gitGateway != nil {
+		defer gitGateway.close()
+	}
+
 	finalizationRun, ferr := r.readFinalizationRun(ctx, msg)
 	if ferr != nil {
 		return r.refuseBeforeEngine(ctx, msg, "finalization", ferr)
@@ -3231,6 +3249,15 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// original one. Without this the re-state lived for one attempt (found
 	// by tour 2, executed).
 	engineOpts = append(engineOpts, withEngineOverride(msg.Permission, msg.Codemode, msg.CodemodeBounds)...)
+	// The sealed push allowance rides to the sandbox's adopting subbot
+	// children (refused when theirs is wider); the gateway itself is bound
+	// by the sandbox, for a trusted sandboxed run only.
+	if creds, ok := secrets.CredentialsFromContext(ctx); ok {
+		engineOpts = append(engineOpts, runtime.WithGitPushAllowance(creds.PushAllowance()))
+	}
+	if gitGateway != nil {
+		engineOpts = append(engineOpts, runtime.WithSandboxGitGateway(gitGateway.sandbox))
+	}
 	if msg.ExecutionContext != nil {
 		engineOpts = append(engineOpts, runtime.WithExecutionContext(msg.ExecutionContext))
 	}

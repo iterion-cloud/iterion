@@ -150,3 +150,22 @@ func (c Credentials) PushAllowance() GitPushAllowance {
 	}
 	return *c.GitPush
 }
+
+// Within reports whether a pushes no more than parent: a run that pushes
+// nothing is within every allowance, any other one only within the very same
+// allowance (mode, ref and default branch). An empty mode reads as none.
+// A shared-sandbox child is judged with it: it pushes through its parent's
+// gateway, so an allowance the parent's does not contain is one nothing would
+// enforce.
+func (a GitPushAllowance) Within(parent GitPushAllowance) bool {
+	if a.Mode == "" {
+		a.Mode = GitPushNone
+	}
+	if parent.Mode == "" {
+		parent.Mode = GitPushNone
+	}
+	if a.Mode == GitPushNone {
+		return true
+	}
+	return a == parent
+}

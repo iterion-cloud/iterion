@@ -208,6 +208,18 @@ launch var — on every other lane it is `none`); `state_ref` is
 `refs/heads/iterion/state/<bot-slug>`, from the launched bot id, never a
 `state_branch` var. The catalog's declarations are pinned by
 `bots/forge_push_catalog_test.go`.
+The runner builds the gateway (`pkg/gitgateway`) per claim from the sealed
+allowance, the clone credential (its token re-read on every request, fed by the
+credential's mid-run refresh) and the run's repository URL
+(`pkg/runner/git_gateway.go`); the sandbox of a trusted run binds its listener
+before the container starts and points the container's git at it through
+`GIT_CONFIG_*` (`url.<gateway>/r/0.git.insteadOf=<repo URL>`, a per-run bearer
+as `http.<gateway>/.extraHeader`, the gateway host in `NO_PROXY` —
+`pkg/runtime/sandbox_git_gateway.go`). An untrusted run, a run on the host and
+a noop driver get none of it. A subbot child pushes through its parent's
+gateway and is refused adoption when its own allowance is wider. The upstream
+waits `ITERION_GIT_GATEWAY_RESPONSE_TIMEOUT` (default `10m`) for the forge's
+answer to one request; `ITERION_GIT_GATEWAY_MAX_PACK` bounds one push (2 GiB).
 The four merge-gate and dispatch scopes mint at `write` (or `admin`).
 The operator pin `forge_publish_mutations` set to anything but `true` strips
 every capability that changes the forge, and leaves `security_alerts_read`

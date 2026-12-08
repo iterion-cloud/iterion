@@ -22,7 +22,7 @@ import (
 )
 
 func TestEveryPreEngineRefusalRecordsItsVerdict(t *testing.T) {
-	for _, name := range []string{"workflow_ir", "workflow", "budget", "credentials", "repository_pin", "workspace", "mcp", "executor", "bundle", "engine_requirement", "usage_cap", "launch_inputs", "engine_success", "engine_pause"} {
+	for _, name := range []string{"workflow_ir", "workflow", "budget", "credentials", "repository_pin", "workspace", "mcp", "executor", "git_gateway", "bundle", "engine_requirement", "usage_cap", "launch_inputs", "engine_success", "engine_pause"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := store.WithIdentity(context.Background(), "refusal-team", "refusal-owner")
 			st, err := store.New(t.TempDir())
@@ -86,6 +86,16 @@ func TestEveryPreEngineRefusalRecordsItsVerdict(t *testing.T) {
 			case "executor":
 				msg.Vars = map[string]any{"unserializable": func() {}}
 				want = "unsupported type"
+			case "git_gateway":
+				// A trusted repo-targeted run whose clone succeeds and whose
+				// gateway cannot be built: the operator's response bound is
+				// not a duration.
+				forge := newPrivateGitForge(t)
+				forgeRunner(t)
+				t.Setenv(gitGatewayResponseTimeoutEnv, "soon")
+				msg.RepoURL, msg.RepoSHA = forge.url, "main"
+				ctx = secrets.WithCredentials(ctx, secrets.Credentials{Clone: &secrets.CloneCredential{Name: "forge_token", Token: cloneCredTestToken, Origins: []string{mustOrigin(t, forge.url)}}})
+				want = gitGatewayResponseTimeoutEnv
 			case "bundle":
 				msg.BotBundle = &queue.BotBundleRef{TenantID: "refusal-team", Slug: "missing", Version: 1}
 				want = "no bot-source store wired"

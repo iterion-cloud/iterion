@@ -14,6 +14,7 @@ import (
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/sandbox"
 	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/store"
 	"github.com/SocialGouv/iterion/pkg/workspacetrack"
 )
@@ -62,6 +63,10 @@ type SharedSandbox struct {
 	// the parent's credential admission read it: an adopted child's own
 	// admission judges its nodes on the same mount (ADR-161 decision 4).
 	CredentialHome credroute.SandboxHomeState
+	// GitPush is the push allowance of the run that owns the sandbox: its
+	// git gateway enforces it for every git command in the container, so a
+	// child whose own allowance is not within it is refused adoption.
+	GitPush secrets.GitPushAllowance
 }
 
 // WithSharedSandbox makes the engine execute every node in the given

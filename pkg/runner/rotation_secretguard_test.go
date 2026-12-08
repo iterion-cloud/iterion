@@ -140,7 +140,7 @@ func TestRotatedCloneTokenIsRedactedByTheLiveGuard(t *testing.T) {
 	const repoURL = "https://forgejo.example.test/org/repo.git"
 
 	last := ""
-	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, "run-1", path, repoURL, &last, holder)
+	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, "run-1", path, repoURL, &last, holder, nil)
 	if last != tokenV1 {
 		t.Fatalf("first tick did not deliver the launch token: last=%q", last)
 	}
@@ -154,7 +154,7 @@ func TestRotatedCloneTokenIsRedactedByTheLiveGuard(t *testing.T) {
 	if err := mem.Update(tctx, secrets.GenericSecret{ID: id, TenantID: "team-1", ScopeTeamID: "team-1", Name: "forge_token", SealedSecret: sealed2}); err != nil {
 		t.Fatal(err)
 	}
-	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, "run-1", path, repoURL, &last, holder)
+	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, "run-1", path, repoURL, &last, holder, nil)
 	if last != tokenV2 {
 		t.Fatalf("rotation did not land: last=%q", last)
 	}

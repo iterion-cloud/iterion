@@ -58,19 +58,20 @@ import (
 // that backs it. Both lifecycle handles are owned by the engine and
 // must be shut down on Run() exit.
 type activeSandbox struct {
-	run               sandbox.Run
-	proxy             *netproxy.Proxy
-	workspaceFolder   string                     // in-container path the host worktree is bind-mounted to (Spec.WorkspaceFolder, e.g. "/workspace"); used by Engine to remap ${PROJECT_DIR}
-	attachmentsDir    string                     // in-container path the run's attachments dir ACTUALLY landed at; empty when nothing was mounted (no attachments yet, or a driver that drops host binds) — the authority behind Engine.attachmentPath
-	sharedStateDir    string                     // host ~/.iterion path host_state actually bind-mounted, at the same absolute path in-container; empty when not mounted — lets a backend keep per-run state OUT of the target repo's checkout
-	scratchHostDir    string                     // host dir bind-mounted onto ${PROJECT_SCRATCH_DIR}; empty when the scratch is container-local and dies with the sandbox — then banked at teardown (ADR-106)
-	credentialHome    credroute.SandboxHomeState // what this sandbox binds of the operator's home, as its credential admission read it — a subbot child adopting it is judged on the same mount
-	boardEndpoint     string                     // http URL of the per-run gateway-reachable board MCP listener (C082); empty when not started (no handler / not sandboxed)
-	connectorEndpoint string                     // http URL of the connector facade on the SAME listener; empty when the handler does not serve /api/v1/mcp/connectors (the cloud runner pod's mux — #2632) so the executor never wires an endpoint that 404s
-	boardListener     *http.Server               // the board listener to shut down at teardown; nil when not started
-	askUserEndpoint   string                     // http URL of the per-run gateway-reachable ask-user MCP listener (ADR-082 Phase 3); empty when not started (no interactive node / bind failure)
-	askUserToken      string                     // per-run bearer token authorizing calls to askUserEndpoint (X-Iterion-Run)
-	askUserListener   *http.Server               // the ask-user listener to shut down at teardown; nil when not started
+	run                sandbox.Run
+	proxy              *netproxy.Proxy
+	workspaceFolder    string                     // in-container path the host worktree is bind-mounted to (Spec.WorkspaceFolder, e.g. "/workspace"); used by Engine to remap ${PROJECT_DIR}
+	attachmentsDir     string                     // in-container path the run's attachments dir ACTUALLY landed at; empty when nothing was mounted (no attachments yet, or a driver that drops host binds) — the authority behind Engine.attachmentPath
+	sharedStateDir     string                     // host ~/.iterion path host_state actually bind-mounted, at the same absolute path in-container; empty when not mounted — lets a backend keep per-run state OUT of the target repo's checkout
+	scratchHostDir     string                     // host dir bind-mounted onto ${PROJECT_SCRATCH_DIR}; empty when the scratch is container-local and dies with the sandbox — then banked at teardown (ADR-106)
+	credentialHome     credroute.SandboxHomeState // what this sandbox binds of the operator's home, as its credential admission read it — a subbot child adopting it is judged on the same mount
+	boardEndpoint      string                     // http URL of the per-run gateway-reachable board MCP listener (C082); empty when not started (no handler / not sandboxed)
+	connectorEndpoint  string                     // http URL of the connector facade on the SAME listener; empty when the handler does not serve /api/v1/mcp/connectors (the cloud runner pod's mux — #2632) so the executor never wires an endpoint that 404s
+	boardListener      *http.Server               // the board listener to shut down at teardown; nil when not started
+	askUserEndpoint    string                     // http URL of the per-run gateway-reachable ask-user MCP listener (ADR-082 Phase 3); empty when not started (no interactive node / bind failure)
+	askUserToken       string                     // per-run bearer token authorizing calls to askUserEndpoint (X-Iterion-Run)
+	askUserListener    *http.Server               // the ask-user listener to shut down at teardown; nil when not started
+	gitGatewayListener *http.Server               // the run's git gateway listener to shut down at teardown; nil when not started (no gateway, untrusted run)
 	// hostGuardCleanup removes the #2069 per-run config copies at teardown;
 	// nil-safe (no guard, or a driver with no host binds staged nothing).
 	hostGuardCleanup func()
@@ -100,6 +101,11 @@ func (a *activeSandbox) shutdown(ctx context.Context, logger *iterlog.Logger) {
 	if a.askUserListener != nil {
 		if err := a.askUserListener.Shutdown(ctx); err != nil && logger != nil {
 			logger.Warn("runtime: sandbox ask-user listener shutdown: %v", err)
+		}
+	}
+	if a.gitGatewayListener != nil {
+		if err := a.gitGatewayListener.Shutdown(ctx); err != nil && logger != nil {
+			logger.Warn("runtime: sandbox git gateway listener shutdown: %v", err)
 		}
 	}
 	if a.hostGuardCleanup != nil {
@@ -390,6 +396,13 @@ type SandboxParams struct {
 	// admission judges in its place. Nil — an executor that picks none — and
 	// such a node's spec stays empty.
 	DetectedClawSpec func(nodeID string) (string, error)
+
+	// GitGateway is the run's per-run git gateway (WithSandboxGitGateway).
+	// A trusted run on a real driver binds its listener before the container
+	// starts and points the container's git at it; an untrusted run never
+	// does (ADR-162 decision 6: a fork run does not reach the forge). Nil
+	// wires nothing.
+	GitGateway *SandboxGitGateway
 }
 
 // workflowMaxDurationSeconds returns the workflow budget's max_duration
@@ -1117,6 +1130,29 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 	wantsBoardListener := p.BoardMCPHandler != nil && workflowHasHostCapability(p.Workflow, p.Trust)
 	wantsAskUserListener := workflowHasInteractiveNode(p.Workflow)
 
+	// The run's git gateway: bound BEFORE the container starts, like the
+	// untrusted ask-user listener below, because the container's git config
+	// names its endpoint and Driver.Prepare/Start render that env. Only a
+	// trusted run gets one — an untrusted run's container never reaches the
+	// forge (ADR-162 decision 6), so neither the listener nor a single
+	// GIT_CONFIG entry exists for it. A trusted run handed a gateway that
+	// cannot bind is refused: its pushes would otherwise reach no door.
+	gitGatewayListener, err := startSandboxGitGateway(spec, driver, p)
+	if err != nil {
+		if proxy != nil {
+			_ = proxy.Shutdown(ctx)
+		}
+		return nil, err
+	}
+	gitGatewayAdopted := false
+	defer func() {
+		if gitGatewayListener != nil && !gitGatewayAdopted {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = gitGatewayListener.Shutdown(shutdownCtx)
+		}
+	}()
+
 	// ADR-162 decision 7 — the untrusted run's per-run policy names
 	// EXACTLY the proxy's port and the run's own listener ports, so an
 	// interactive workflow's ask-user listener binds BEFORE the driver
@@ -1162,7 +1198,7 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 		ProxyEndpoint:      proxyEndpoint,
 		ProxyCACert:        proxyCACert,
 		MaxDurationSeconds: workflowMaxDurationSeconds(p.Workflow),
-		HostGatewayAlias:   wantsBoardListener || wantsAskUserListener,
+		HostGatewayAlias:   wantsBoardListener || wantsAskUserListener || gitGatewayListener != nil,
 		SeedDirs:           seeds,
 		// The drain manifest mirrors the declaration: the container path
 		// the runtime named and the run file store's scratch dir it will
@@ -1281,6 +1317,10 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 		active.askUserToken = preboundAskUserToken
 		active.askUserListener = preboundAskUser
 		preboundAskUserAdopted = true
+	}
+	if gitGatewayListener != nil {
+		active.gitGatewayListener = gitGatewayListener
+		gitGatewayAdopted = true
 	}
 
 	// Second half of the Claude forfait delivery: copy the read-only mount
@@ -2895,6 +2935,12 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 			return noopCleanup, err
 		}
 		if adopt {
+			// The child's git goes through the parent's gateway, which
+			// enforces the parent's push allowance: a child sealed a wider
+			// one would run on an allowance nothing enforces.
+			if err := refuseWiderChildGitPush(e.gitPushAllowance, e.sharedSandbox.GitPush); err != nil {
+				return noopCleanup, err
+			}
 			// A parent's artifact-files mount cannot carry this child's birth.
 			// Until shared placement can serve a child-owned grant, refuse only
 			// incarnation-scoped adoption; legacy placement is unchanged.
@@ -2998,6 +3044,7 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 		EffectiveBackend:         e.backendResolver(),
 		Routes:                   e.credentialRouteView(inputs),
 		DetectedClawSpec:         e.detectedClawSpec(),
+		GitGateway:               e.sandboxGitGateway,
 	})
 	if sbErr != nil {
 		localAttachmentsCleanup()
@@ -3064,6 +3111,7 @@ func (e *Engine) pinSandbox(active *activeSandbox, observe bool) {
 			AskUserEndpoint: active.askUserEndpoint, AskUserToken: active.askUserToken,
 			ScratchContainerLocal: active.scratchHostDir == "",
 			CredentialHome:        active.credentialHome,
+			GitPush:               e.gitPushAllowance,
 		}
 		if s, ok := e.executor.(sandboxSetter); ok {
 			s.SetSandbox(active.run)

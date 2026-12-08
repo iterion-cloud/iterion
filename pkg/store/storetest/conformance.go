@@ -1385,8 +1385,8 @@ func SeedParentRun(t *testing.T, s store.RunStore, parentRunID string) *store.Ru
 
 // testChildRunInheritsTrust pins the child stamp: a child run executes in its
 // parent's workspace, so CreateChildRun gives it the parent's provenance —
-// Trust, the pinned commit and the fork author's metering subject — in the
-// create write itself. The readback is
+// Trust, the pinned commit and the fork author's metering subject, and the
+// push allowance and lane provider — in the create write itself. The readback is
 // the assertion that matters: the child ENGINE adopts the document, and a
 // backend that dropped the field on insert would hand it the trusted zero
 // value.
@@ -1411,6 +1411,9 @@ func testChildRunInheritsTrust(t *testing.T, s store.RunStore) {
 		if !trust.Trusted() {
 			r.RepoSHAExpected = pin
 			r.ForkAuthorSubject = conformanceForkAuthor
+		} else {
+			r.GitPush = conformanceGitPush()
+			r.CloneForgeProvider = "gitlab"
 		}
 		if err := s.SaveRun(ctx, r); err != nil {
 			t.Fatalf("SaveRun(%s): %v", id, err)
@@ -1429,6 +1432,15 @@ func testChildRunInheritsTrust(t *testing.T, s store.RunStore) {
 	}
 	if !ok.Trust.Trusted() || ok.RepoSHAExpected != "" || ok.ForkAuthorSubject != "" {
 		t.Fatalf("a child of a trusted parent persisted Trust=%q RepoSHAExpected=%q ForkAuthorSubject=%q; want the trusted zero value, no pin and no author", ok.Trust, ok.RepoSHAExpected, ok.ForkAuthorSubject)
+	}
+	// The child executes in the parent's sandbox, behind the parent's git
+	// gateway: its document carries the parent's push allowance and lane
+	// provider, so a resume or a fork of the child re-seals them as stored.
+	if ok.GitPush == nil || *ok.GitPush != *conformanceGitPush() {
+		t.Errorf("persisted child GitPush = %+v, want the parent's %+v", ok.GitPush, *conformanceGitPush())
+	}
+	if ok.CloneForgeProvider != "gitlab" {
+		t.Errorf("persisted child CloneForgeProvider = %q, want the parent's gitlab", ok.CloneForgeProvider)
 	}
 
 	seed("child_trust_parent_fork", store.RunTrustFork)
