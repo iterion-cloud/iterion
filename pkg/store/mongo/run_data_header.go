@@ -33,8 +33,11 @@ func runDataHeaderProjection() bson.M {
 // protocol-1 record are read under the writer fence's rules
 // (runRecordMetadata.fenced); those of a protocol-0 record are decoded as
 // LoadRun decodes them and judged by LoadRun's verdict
-// (runRecordMetadata.loaded), so the observation serves a protocol-0 record
-// exactly when LoadRun serves it.
+// (runRecordMetadata.loaded), except a deletion mark the stream reads find
+// deleted where LoadRun does not, which is refused
+// (runRecordMetadata.streamDeletion). The tenant is read only under a binding
+// that observed one: without such a binding, a tenant LoadRun refuses (a
+// repeated tenant_id) does not refuse the observation.
 func (s *Store) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
 	if ctx == nil {
 		return store.RunDataHeader{}, store.ErrInvalidRunDataIdentity

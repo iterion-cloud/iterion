@@ -109,8 +109,8 @@ func (f fencedRunRecordMetadata) refusal(id string) error {
 // loaded decodes the entries of a protocol-0 record into store.Run, the type
 // LoadRun decodes the whole record into (decodeRunValueRecord), through the
 // store's registry, and answers with LoadRun's own verdict on what it decoded
-// (runRecordRefusal). The header observation of a protocol-0 record therefore
-// serves exactly the records LoadRun serves:
+// (runRecordRefusal). The header observation's verdict on the schema version
+// and the deletion mark of a protocol-0 record is therefore LoadRun's:
 //   - a legacy record decodes as the driver decodes it: a key in another ASCII
 //     case names the same field, the last entry of a field wins, a null schema
 //     version reads as 0 and a null deletion mark as none;
@@ -118,6 +118,9 @@ func (f fencedRunRecordMetadata) refusal(id string) error {
 //     refuses a duplicate or noncanonical key (canonical);
 //   - a value the decode refuses (a fractional or a string schema version, a
 //     deletion mark that is no date) refuses the record, as LoadRun refuses it.
+//
+// A record LoadRun serves is then refused when the stream reads find it
+// deleted (streamDeletion).
 func (m runRecordMetadata) loaded(ctx context.Context, id string, format store.ValueFormat) error {
 	if format == store.ExactValueFormat {
 		if err := m.canonical(); err != nil {
@@ -139,5 +142,40 @@ func (m runRecordMetadata) loaded(ctx context.Context, id string, format store.V
 		}
 		return fmt.Errorf("%w: run %s schema version or deletion mark: %w", store.ErrInvalidRunDataIdentity, id, err)
 	}
-	return runRecordRefusal(id, &r)
+	if err := runRecordRefusal(id, &r); err != nil {
+		return err
+	}
+	return m.streamDeletion(id)
+}
+
+// streamDeletion refuses, with store.ErrInvalidRunDataIdentity, a record whose
+// deletion mark the stream reads and the writer fence read as deleted. They
+// project deleted_at by name (runFormatMetadataProjection), which keeps the
+// first entry spelled exactly deleted_at and drops every other spelling, and
+// decode that projection with bson.Unmarshal into store.Run
+// (decodeRunFormatObservation); LoadRun decodes every spelling and keeps the
+// last entry. On a record LoadRun serves whose first deleted_at entry marks
+// the run deleted (deleted_at date then null, deleted_at date then Deleted_At
+// null), a binding taken through the observation would have its bound stream
+// reads and turn reads, and a write through the writer fence such as
+// WriteTurn, refused as deleted.
+func (m runRecordMetadata) streamDeletion(id string) error {
+	for _, e := range m {
+		if e.key != "deleted_at" {
+			continue
+		}
+		raw, err := bson.Marshal(bson.D{{Key: e.key, Value: e.value}})
+		if err != nil {
+			return err
+		}
+		var projected store.Run
+		if err := bson.Unmarshal(raw, &projected); err != nil {
+			return fmt.Errorf("%w: run %s deletion mark: %w", store.ErrInvalidRunDataIdentity, id, err)
+		}
+		if projected.DeletedAt != nil {
+			return fmt.Errorf("%w: run %s deletion mark: its first deleted_at entry marks the run deleted for the stream reads, its last entry does not for LoadRun", store.ErrInvalidRunDataIdentity, id)
+		}
+		return nil
+	}
+	return nil
 }

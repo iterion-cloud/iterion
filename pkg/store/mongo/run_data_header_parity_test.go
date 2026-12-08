@@ -92,8 +92,15 @@ func withoutKey(doc bson.D, key string) bson.D {
 // schema version and its deletion mark, ObserveRunDataHeader answers what
 // LoadRun answers (both serve, both refuse it as deleted, both refuse its
 // schema version, or both refuse the record), and the read door
-// (store.ObserveRun) serves exactly the records LoadRun serves. version is the
-// schema version LoadRun decodes for a served record.
+// (store.ObserveRun) answers as the observation. version is the schema version
+// LoadRun decodes for a served record.
+//
+// The exception is observed: a record LoadRun serves while the stream reads
+// find it deleted (its first deleted_at entry marks the run deleted, its last
+// does not) is refused by the observation and the door. Every record the door
+// serves is read under the door's binding by the stream reads (LoadEvents) and
+// the turn reads (ListTurns); every record LoadRun serves and the observation
+// refuses is one an unbound LoadEvents answers as deleted.
 func TestRunDataHeaderObservationLoadParity(t *testing.T) {
 	t.Parallel()
 	s, ctx := valueFormatMongo(t, true)
@@ -156,6 +163,12 @@ func TestRunDataHeaderObservationLoadParity(t *testing.T) {
 		{"deleted_at date then null", func(id string) {
 			p.legacy(id, e("v", int32(1)), e("deleted_at", p.when), e("deleted_at", nil))
 		}, verdictServe, 1},
+		{"deleted_at date then Deleted_At null", func(id string) {
+			p.legacy(id, e("v", int32(1)), e("deleted_at", p.when), e("Deleted_At", nil))
+		}, verdictServe, 1},
+		{"deleted_at null, date, null", func(id string) {
+			p.legacy(id, e("v", int32(1)), e("deleted_at", nil), e("deleted_at", p.when), e("deleted_at", nil))
+		}, verdictServe, 1},
 		{"deleted_at null then Deleted_At date", func(id string) {
 			p.legacy(id, e("v", int32(1)), e("deleted_at", nil), e("Deleted_At", p.when))
 		}, verdictDeleted, 0},
@@ -185,18 +198,42 @@ func TestRunDataHeaderObservationLoadParity(t *testing.T) {
 		{"format 2, deleted_at date", func(id string) { exact(id, func(d bson.D) bson.D { return append(d, e("deleted_at", p.when)) }) }, verdictDeleted, 0},
 		{"format 2, Deleted_At null", func(id string) { exact(id, func(d bson.D) bson.D { return append(d, e("Deleted_At", nil)) }) }, verdictRefused, 0},
 	}
+	// The rows LoadRun serves and the stream reads find deleted: the
+	// observation and the door refuse them.
+	streamDeleted := map[string]bool{
+		"deleted_at date then null":            true,
+		"deleted_at date then Deleted_At null": true,
+	}
+	matched := 0
 	for i, row := range rows {
 		id := fmt.Sprintf("parity-%02d", i)
 		row.record(id)
 		_, observeErr := s.ObserveRunDataHeader(ctx, id)
 		loaded, loadErr := s.LoadRun(ctx, id)
-		_, read, doorErr := store.ObserveRun(ctx, s, id)
+		bound, read, doorErr := store.ObserveRun(ctx, s, id)
 		observe, load, door := classifyHeaderVerdict(observeErr), classifyHeaderVerdict(loadErr), classifyHeaderVerdict(doorErr)
-		if observe != row.want || load != row.want || door != row.want {
-			t.Errorf("%s: observation %s (%v), load %s (%v), door %s (%v); want %s from all three", row.name, observe, observeErr, load, loadErr, door, doorErr, row.want)
-			continue
+		observed := row.want
+		if streamDeleted[row.name] {
+			observed = verdictRefused
+			matched++
 		}
-		if row.want != verdictServe {
+		if load != row.want || observe != observed || door != observed {
+			t.Errorf("%s: observation %s (%v), load %s (%v), door %s (%v); want load %s, observation and door %s", row.name, observe, observeErr, load, loadErr, door, doorErr, row.want, observed)
+		}
+		if door == verdictServe {
+			if _, err := s.LoadEvents(bound, id); err != nil {
+				t.Errorf("%s: the door served the record, LoadEvents under its binding: %v", row.name, err)
+			}
+			if _, err := s.ListTurns(bound, id, "n", 0); err != nil {
+				t.Errorf("%s: the door served the record, ListTurns under its binding: %v", row.name, err)
+			}
+		}
+		if load == verdictServe && observe != verdictServe {
+			if _, err := s.LoadEvents(ctx, id); !errors.Is(err, store.ErrRunDeleted) {
+				t.Errorf("%s: LoadRun serves the record the observation refuses (%v), an unbound LoadEvents: %v; want ErrRunDeleted", row.name, observeErr, err)
+			}
+		}
+		if load != verdictServe || door != verdictServe {
 			continue
 		}
 		if loaded.SchemaVersion != row.version || read.SchemaVersion != row.version {
@@ -205,6 +242,9 @@ func TestRunDataHeaderObservationLoadParity(t *testing.T) {
 		if loaded.DeletedAt != nil || read.DeletedAt != nil {
 			t.Errorf("%s: a served record carries a deletion mark: load %v, door %v", row.name, loaded.DeletedAt, read.DeletedAt)
 		}
+	}
+	if matched != len(streamDeleted) {
+		t.Errorf("%d of the %d stream-deleted rows name a row of the table", matched, len(streamDeleted))
 	}
 }
 
