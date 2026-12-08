@@ -176,6 +176,22 @@ func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Reques
 			httpError(w, http.StatusBadRequest, "invalid secret name")
 			return
 		}
+		// A team secret's name is the workflow secret name every lane of
+		// the team resolves it under when no pin or binding answers first
+		// (the team tier of secrets.ResolveGenericWithBindings): renaming
+		// one onto forge_token makes every webhook lane present it. That
+		// re-aims a stored credential as a binding does, so the rename asks
+		// the derivation chokepoint the same question (auth.MintTeamToken):
+		// a personal access token renames no team secret (403), the access
+		// token of a revoked session neither (401). A personal secret
+		// reaches no team lane — bindings refuse it, and the unattended
+		// lanes resolve with no user — and its rename stays open.
+		if name != rec.Name && rec.ScopeUserID == "" {
+			if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+				s.derivationError(w, r, err)
+				return
+			}
+		}
 		rec.Name = name
 	}
 	if req.Secret != nil && *req.Secret != "" {

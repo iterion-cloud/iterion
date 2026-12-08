@@ -417,15 +417,15 @@ asymmetry: not listable there, still mutable there.
 | `DELETE` | `/api/me/api-keys/{key_id}` | per record scope | Delete — `404` on a row that is absent or tenant-hidden (see the note above) |
 | `GET` | `/api/teams/{id}/secrets` | team member | List team's generic secrets |
 | `POST` | `/api/teams/{id}/secrets` | team admin | Create |
-| `PATCH` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Update |
+| `PATCH` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Update — a **rename** takes a live session (a team secret's name is the workflow secret name every lane resolves it under, `forge_token` included): a personal access token is refused (`403`); rotating the value stays open |
 | `DELETE` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Delete — `404` on a row that is absent or tenant-hidden |
 | `GET` | `/api/me/secrets` | member | Personal secrets |
 | `POST` | `/api/me/secrets` | member | Create |
-| `PATCH` | `/api/me/secrets/{secret_id}` | per record scope | Update |
+| `PATCH` | `/api/me/secrets/{secret_id}` | per record scope | Update — renaming a **team** secret through this path takes a live session, as above; a personal secret's rename stays open |
 | `DELETE` | `/api/me/secrets/{secret_id}` | per record scope | Delete — `404` on a row that is absent or tenant-hidden (see the note above) |
 | `GET` | `/api/teams/{id}/bots/{bot_id}/bindings` | team member | List bot bindings |
-| `POST` | `/api/teams/{id}/bots/{bot_id}/bindings` | team admin | Create binding |
-| `PATCH` | `/api/teams/{id}/bots/{bot_id}/bindings/{binding_id}` | team admin | Update |
+| `POST` | `/api/teams/{id}/bots/{bot_id}/bindings` | team admin, live session | Create binding — it chooses which stored secret every unattended lane of the bot presents, so a personal access token is refused (`403`), a revoked session's access token too (`401`) |
+| `PATCH` | `/api/teams/{id}/bots/{bot_id}/bindings/{binding_id}` | team admin, live session | Update — refused to a personal access token (`403`), like the create |
 | `DELETE` | `/api/teams/{id}/bots/{bot_id}/bindings/{binding_id}` | team admin | Delete |
 
 Sources:
@@ -661,7 +661,7 @@ card's own team beyond that. Sources:
 | `GET` | `/api/teams/{id}/forge/repos` | team member | Team's forge-linked repos |
 | `POST` | `/api/teams/{id}/forge/repos` | team admin | Create a repo (opt-in `RepoCreator` capability) |
 | `GET` | `/api/teams/{id}/forge/oauth-apps` | team member | List per-tenant OAuth apps |
-| `POST` | `/api/teams/{id}/forge/oauth-apps` | team admin | Register an OAuth app (`manual` / `auto` / `auto_from_connection`) |
+| `POST` | `/api/teams/{id}/forge/oauth-apps` | team admin | Register an OAuth app (`manual` / `auto` / `auto_from_connection`). A non-empty `webhook_base_url` — the hook base every connection made through the app inherits — takes a live session: a personal access token is refused (`403`) |
 | `DELETE` | `/api/teams/{id}/forge/oauth-apps/{app_id}` | team admin | Remove an OAuth app |
 | `POST` | `/api/teams/{id}/forge/oauth-apps/github-manifest` | team admin | Start the GitHub App-manifest auto-create flow |
 | `GET` | `/api/teams/{id}/forge/repo-bots` | team member | List repo→bot provisionings (integrations) |
@@ -799,8 +799,8 @@ Recurring bots, the cloud counterpart of `iterion schedule` —
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/teams/{id}/schedules` | team member | List the team's cron-scheduled bots |
-| `POST` | `/api/teams/{id}/schedules` | team admin | Create a schedule |
-| `PATCH` | `/api/teams/{id}/schedules/{sid}` | team admin | Update one |
+| `POST` | `/api/teams/{id}/schedules` | team admin | Create a schedule — one that sets `repo_url` or `key_overrides` takes a live session: a personal access token is refused (`403`) |
+| `PATCH` | `/api/teams/{id}/schedules/{sid}` | team admin | Update one — a patch that changes `repo_url` or `key_overrides` (set, replace or clear) takes a live session: a personal access token is refused (`403`); echoing the stored values back stays open |
 | `DELETE` | `/api/teams/{id}/schedules/{sid}` | team admin | Remove one |
 
 `key_overrides` (provider → api key id) on the create and the `PATCH` pins
@@ -830,9 +830,9 @@ on `server_info.triggers_enabled` —
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/v1/triggers` | authenticated (no role) | List subscriptions (team-scoped in cloud) |
-| `POST` | `/api/v1/triggers` | member | Create one |
+| `POST` | `/api/v1/triggers` | member | Create one — a team admin's live session when it pins a key or a secret (`key_overrides`, `secret_overrides`): a personal access token is refused (`403`) |
 | `GET` | `/api/v1/triggers/{id}` | authenticated (no role) | Read one |
-| `PUT` | `/api/v1/triggers/{id}` | member | Replace one |
+| `PUT` | `/api/v1/triggers/{id}` | member | Replace one — a team admin's live session when the write decides the pins (changes them, or anything but `enabled` on a pinned row): a personal access token is refused (`403`) |
 | `DELETE` | `/api/v1/triggers/{id}` | member | Remove one |
 | `POST` | `/api/v1/triggers/emit` | member | Publish a custom event onto the bus |
 | `GET` | `/api/v1/triggers/health` | authenticated (no role) | The in-process schedule scheduler's liveness — a local-mode surface: cloud fires schedules through cloudsched, so there it answers `scheduler_running: false` |

@@ -188,8 +188,12 @@ var remoteBindingsData string
 
 var remoteBindingsCmd = &cobra.Command{
 	Use:   "bindings <bot-id> [create|delete <binding-id>]",
-	Short: "Bot↔secret bindings for a bot (team scope)",
-	Args:  cobra.RangeArgs(1, 3),
+	Short: "Bot↔secret bindings for a bot (team scope; create — studio only from a stored token)",
+	Long: "List, create or delete a bot's secret bindings. A binding chooses which " +
+		"stored team secret every unattended lane of the bot presents under a " +
+		"workflow secret name, so creating one takes a live session (the studio): " +
+		"from the personal access token the CLI stores the instance answers 403.",
+	Args: cobra.RangeArgs(1, 3),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := teamBase(cmd, c, "/bots/"+args[0]+"/bindings")
 		if err != nil {

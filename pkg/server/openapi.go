@@ -254,7 +254,7 @@ func title(s string) string {
 // super-admin re-derivation at the identity) refuses, per status.
 var chokepointRefusalDescriptions = map[int]string{
 	http.StatusUnauthorized:       "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone.",
-	http.StatusForbidden:          "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route.",
+	http.StatusForbidden:          "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding, a team secret's name, a schedule's key pins or repository, a hook base), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route.",
 	http.StatusConflict:           "The change conflicts with the account's state (see the error code in the body).",
 	http.StatusTooManyRequests:    "The proof is throttled like the sign-in it stands for; Retry-After names the wait.",
 	http.StatusServiceUnavailable: "The request's record landed but a later step failed; sign in again and repeat the request (every step is idempotent).",
@@ -304,6 +304,24 @@ var gatedRouteChokepointCodes = map[string][]int{
 	// pin of a base alone: the reconcile that follows it re-registers every
 	// hook of the connection, durable secret included, at that base.
 	"PATCH /api/teams/{id}/forge/connections/{conn_id}": {http.StatusUnauthorized, http.StatusForbidden},
+	// The routes that re-aim which stored credential a team lane presents,
+	// or where its hook delivers the durable secret, ask what a webhook's
+	// update asks (auth.MintTeamToken): a bot binding (gated at the
+	// registration), and inside the handler a trigger's pins, a team
+	// secret's rename, a schedule's key pins or repository, an app's hook
+	// base.
+	"POST /api/teams/{id}/bots/{bot_id}/bindings":               {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}": {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/triggers":                             {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/triggers/{sub}":                        {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/v1/triggers":                                     {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/v1/triggers/{id}":                                 {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/teams/{id}/secrets/{secret_id}":                 {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/me/secrets/{secret_id}":                         {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/schedules":                            {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/teams/{id}/schedules/{sid}":                     {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/forge/oauth-apps":                     {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/admin/forge/oauth-apps":                          {http.StatusUnauthorized, http.StatusForbidden},
 }
 
 // chokepointResponses answers the refusal response objects a route carries:

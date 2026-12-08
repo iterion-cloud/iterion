@@ -168,6 +168,9 @@ func (s *Server) handleRegisterForgeOAuthApp(w http.ResponseWriter, r *http.Requ
 			httpError(w, http.StatusBadRequest, "%v", err)
 			return
 		}
+		if !s.oauthAppHookBaseAdmitted(w, r, webhookBase) {
+			return
+		}
 		app, err := s.createForgeOAuthApp(r, teamID, id.UserID, provider, req.ForgeBaseURL, clientID, clientSecret, "", false, mode, githubAppFacts{WebhookBaseURL: webhookBase})
 		if err != nil {
 			s.writeForgeOAuthAppError(w, err)
@@ -179,6 +182,29 @@ func (s *Server) handleRegisterForgeOAuthApp(w http.ResponseWriter, r *http.Requ
 	default:
 		httpError(w, http.StatusBadRequest, "unknown mode %q", mode)
 	}
+}
+
+// oauthAppHookBaseAdmitted asks the derivation chokepoint whether the
+// request's credential may pin an app's hook base: every connection made
+// through the app inherits it, and the reconcile of each of their repos
+// registers the hook, durable secret included, at that base — the pin a
+// connection's own webhook_base_url takes a live session for
+// (handlePatchForgeConnection). So a non-empty base asks the same question
+// (auth.MintTeamToken): a personal access token pins none (403), the access
+// token of a revoked session neither (401). An app with no base leaves its
+// connections on the deployment's own public URL, and stays open. Reports
+// whether the registration may proceed, having answered the refusal when it
+// may not.
+func (s *Server) oauthAppHookBaseAdmitted(w http.ResponseWriter, r *http.Request, webhookBase string) bool {
+	if webhookBase == "" {
+		return true
+	}
+	id, _ := auth.FromContext(r.Context())
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+		s.derivationError(w, r, err)
+		return false
+	}
+	return true
 }
 
 // autoCreateForgeOAuthApp obtains an admin token (pasted, or reused from an
@@ -220,6 +246,9 @@ func (s *Server) autoCreateForgeOAuthApp(w http.ResponseWriter, r *http.Request,
 	webhookBase, err := canonicalWebhookBaseURL(req.WebhookBaseURL)
 	if err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if !s.oauthAppHookBaseAdmitted(w, r, webhookBase) {
 		return
 	}
 	prov, err := s.forgeOAuthAppProvisioner(provider, baseURL, adminToken)

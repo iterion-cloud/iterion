@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"reflect"
 	"slices"
 	"sort"
@@ -632,6 +633,23 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	desiredHookURL := ""
 	if hasExisting {
 		desiredHookURL = o.inboundURL(conn, existing.WebhookID)
+	}
+	// Moving a hook to another origin re-issues its durable secret: the
+	// forge sends that secret to the hook URL on every delivery (a GitLab
+	// hook in clear), so re-registering it at a new scheme or host hands
+	// the team token to whoever answers there. A hook base can be pinned
+	// on the connection, or the deployment's public URL can change, and a
+	// reconcile — which reuses the sealed secret and mints nothing — would
+	// carry the secret there on its own. So a move asks the question the
+	// mint asks (ApproveTeamTokenMint), before anything is written: a
+	// stored personal access token reconciles a hook that stays where it
+	// is, and only a credential that may mint the token may re-aim it. An
+	// integration with no recorded hook URL has no known origin to keep,
+	// and asks too.
+	if hasExisting && !sameHookOrigin(existing.HookURL, desiredHookURL) {
+		if _, err := o.approveTeamTokenMint(ctx); err != nil {
+			return ProvisionResult{}, fmt.Errorf("forge: integration %s: move its hook from %q to %q: %w", existing.ID, hookOrigin(existing.HookURL), hookOrigin(desiredHookURL), err)
+		}
 	}
 
 	// Idempotent no-op: same bots, same events AND the hook already points
@@ -1941,6 +1959,33 @@ func (o *Orchestrator) inboundURL(conn Connection, webhookID string) string {
 }
 
 // ---- small helpers ----
+
+// hookOrigin is the scheme and host a hook URL delivers to, lowercased —
+// the part of the URL that decides who receives the hook's secret, as an
+// error message names it. A URL that does not parse, or names no host,
+// answers "".
+func hookOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+// sameHookOrigin reports whether two hook URLs deliver to the same origin.
+// An empty or unparseable side has no origin to keep, so it is never the
+// same as anything.
+func sameHookOrigin(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
 
 func signModeFor(p Provider) webhooks.SignatureMode {
 	switch p {

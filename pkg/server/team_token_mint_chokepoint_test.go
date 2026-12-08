@@ -195,6 +195,22 @@ func TestTheChokepointTableMatchesTheRegistrations(t *testing.T) {
 		// handlePatchForgeConnection, asked on the pin of a hook base
 		// alone: the token and security-read arms re-aim no team token.
 		"PATCH /api/teams/{id}/forge/connections/{conn_id}": "MintTeamToken",
+		// authorizeTriggerCredentials, asked on a write that decides a
+		// subscription's credential pins (decidesTriggerCredentials).
+		"POST /api/teams/{id}/triggers":      "MintTeamToken",
+		"PUT /api/teams/{id}/triggers/{sub}": "MintTeamToken",
+		"POST /api/v1/triggers":              "MintTeamToken",
+		"PUT /api/v1/triggers/{id}":          "MintTeamToken",
+		// handleUpdateGenericSecret, asked on the rename of a team secret.
+		"PATCH /api/teams/{id}/secrets/{secret_id}": "MintTeamToken",
+		"PATCH /api/me/secrets/{secret_id}":         "MintTeamToken",
+		// scheduleCredentialAimAdmitted, asked on a write that sets or
+		// changes a schedule's key pins or repository.
+		"POST /api/teams/{id}/schedules":        "MintTeamToken",
+		"PATCH /api/teams/{id}/schedules/{sid}": "MintTeamToken",
+		// oauthAppHookBaseAdmitted, asked on a non-empty hook base.
+		"POST /api/teams/{id}/forge/oauth-apps": "MintTeamToken",
+		"POST /api/admin/forge/oauth-apps":      "MintTeamToken",
 	}
 	byMiddleware := map[string]bool{}
 	for _, reg := range parsedRouteRegistrations(t) {

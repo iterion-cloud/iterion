@@ -96,6 +96,9 @@ func (s *Server) handleAdminRegisterForgeOAuthApp(w http.ResponseWriter, r *http
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
+	if !s.oauthAppHookBaseAdmitted(w, r, webhookBase) {
+		return
+	}
 	app, err := s.createForgeOAuthApp(r, secrets.PlatformTenantID, id.UserID, provider, req.ForgeBaseURL, clientID, clientSecret, "", false, "manual", githubAppFacts{WebhookBaseURL: webhookBase})
 	if err != nil {
 		s.writeForgeOAuthAppError(w, err)

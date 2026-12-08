@@ -271,6 +271,11 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
 	}
+	if len(req.KeyOverrides) > 0 || strings.TrimSpace(req.RepoURL) != "" {
+		if !s.scheduleCredentialAimAdmitted(w, r, id) {
+			return
+		}
+	}
 	var keyPins map[string]string
 	if len(req.KeyOverrides) > 0 {
 		keyPins = req.KeyOverrides
@@ -323,6 +328,26 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	})
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, sb)
+}
+
+// scheduleCredentialAimAdmitted asks the derivation chokepoint whether the
+// request's credential may choose what a schedule's runs spend and where:
+// its key_overrides pick the stored api keys every tick spends, and its
+// repo_url the repository every tick works on with the stored credentials
+// its launch resolves for it. Both choices outlive the credential that writes them,
+// as a webhook's pins do, so a write that sets or changes either asks the
+// question the webhook update asks (auth.MintTeamToken): a personal access
+// token aims no schedule (403), the access token of a revoked session
+// neither (401). Every other field of a schedule — its cadence, vars,
+// policy, pause state — stays open to a personal access token. Reports
+// whether the write may proceed, having answered the refusal when it may
+// not.
+func (s *Server) scheduleCredentialAimAdmitted(w http.ResponseWriter, r *http.Request, id auth.Identity) bool {
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+		s.derivationError(w, r, err)
+		return false
+	}
+	return true
 }
 
 // resolveRepoIntegrationID maps a schedule's repo_url onto the team's
@@ -543,6 +568,12 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if err := retrypolicy.Validate(mergedRetry); err != nil {
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
+	}
+	repoURLChanged := req.RepoURL != nil && strings.TrimSpace(*req.RepoURL) != cur.RepoURL
+	if keyPinsSpoke || repoURLChanged {
+		if !s.scheduleCredentialAimAdmitted(w, r, id) {
+			return
+		}
 	}
 	now := s.scheduleNow()
 	patch := cloudsched.SchedulePatch{UpdatedAt: now}

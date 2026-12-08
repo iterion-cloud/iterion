@@ -76,7 +76,17 @@ const (
 	// keys and secrets it spends) and the pin of a forge connection's hook
 	// base (PATCH /api/teams/{id}/forge/connections/{conn_id} with a
 	// webhook_base_url), where the next reconcile re-registers the hook
-	// secret.
+	// secret — and every other choice of which stored credential a team
+	// lane presents or where its hook secret goes: a bot binding (POST and
+	// PATCH /api/teams/{id}/bots/{bot_id}/bindings), a trigger
+	// subscription's key or secret pins (POST/PUT /api/teams/{id}/triggers
+	// and /api/v1/triggers), the rename of a team secret (PATCH
+	// /api/teams/{id}/secrets/{secret_id}), a schedule's key pins or
+	// repository (POST/PATCH /api/teams/{id}/schedules), an OAuth app's
+	// hook base every connection inherits (POST /api/teams/{id}/forge/
+	// oauth-apps, POST /api/admin/forge/oauth-apps), and a reconcile that
+	// moves an existing hook to another origin (forge.Orchestrator.
+	// Provision).
 	// None of them authenticates AS the account, but each opens a door that
 	// stays open after the minter's session is gone — a delivery channel that
 	// launches runs, a public read of the team's configuration, a

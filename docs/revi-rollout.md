@@ -133,6 +133,11 @@ iterion remote webhooks update <webhook-id> --team <team-id> --data '{
 iterion remote webhooks get <webhook-id> --team <team-id>
 ```
 
+`webhooks update` re-aims the channel the webhook's token opened, so it takes a
+live session, as `create` and `rotate` do: from the personal access token the
+CLI stores, the instance answers `403`. Run it from a CLI holding a session
+credential, or set the two fields in the studio (Team → Webhooks).
+
 The read-back must show `review_request_logins` containing exactly the intended
 GitHub User login (`iterion-bot` here) and `review_on_sync: true`. These settings
 live on the webhook and survive integration re-provisioning; the explicit sync

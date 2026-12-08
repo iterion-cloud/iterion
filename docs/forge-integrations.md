@@ -380,6 +380,9 @@ it inherits unless it pins its own — the one place an instance-wide fact
 ("this forge only delivers to these hosts") is said once, by whoever
 registered the application, instead of once per connection
 ([webhooks.md](webhooks.md#when-a-forge-cannot-reach-the-deployments-public-url)).
+Registering an app with a `webhook_base_url` — on the team route or the
+platform one — takes a live session, like the connection's own pin: a
+personal access token is refused (`403`); an app with no base stays open.
 
 ## Configuration (cloud)
 

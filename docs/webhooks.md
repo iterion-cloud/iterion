@@ -117,9 +117,16 @@ the PATCH, on purpose: a wrong base does not fail when it is set — it fails
 as hooks that register successfully and never arrive.
 
 Re-provisioning a repo is the gesture that applies it, and it is a
-**reconcile** — and it mints nothing, so a stored personal access token may
-run it where the repo's first enable is refused
-([cloud-cli](cloud-cli.md#tenant-scope-teams--orgs)):
+**reconcile** — it mints nothing, so a stored personal access token may run
+it where the repo's first enable is refused
+([cloud-cli](cloud-cli.md#tenant-scope-teams--orgs)) — **as long as the hook
+stays on its origin**. A reconcile that moves an existing hook to another
+scheme or host (a base pinned on the connection, a deployment whose public
+URL changed, an integration with no recorded hook URL) re-issues the hook's
+durable `iwh_` secret at that origin, so it asks what minting the secret
+asked: it takes a live session, and a personal access token's reconcile is
+refused (`403`) with the hook left where it was. Run the move once from the
+studio; later reconciles keep the new origin and stay open to a token:
 `POST /api/teams/{id}/forge/repo-bots` with the repo's current
 `bot_ids` and nothing else (`launch_vars`, `overlap`,
 `auto_fix_on_gate_failure` and `hold_labels` all mean "leave the stored one

@@ -14,10 +14,20 @@ import (
 // registerBotBindingRoutes wires the per-org bot-secret-binding CRUD: a
 // policy wrapper that makes a stored generic secret resolvable for a
 // specific bot under the name its workflow declares.
+//
+// The create and the update choose which stored team secret every
+// unattended lane of the bot presents under a workflow secret name — the
+// webhook lane's forge_token included, where a binding outranks the team's
+// own secret of that name — and the egress hosts it may reach. That choice
+// outlives the credential that writes it exactly as a webhook's
+// secret_overrides does, so both routes ask the derivation chokepoint the
+// question the webhook update asks (auth.MintTeamToken): a personal access
+// token re-aims no binding (403), the access token of a revoked session
+// neither (401).
 func (s *Server) registerBotBindingRoutes() {
 	s.mux.Handle("GET /api/teams/{id}/bots/{bot_id}/bindings", s.requireAuth(http.HandlerFunc(s.handleListBotBindings)))
-	s.mux.Handle("POST /api/teams/{id}/bots/{bot_id}/bindings", s.requireAuth(http.HandlerFunc(s.handleCreateBotBinding)))
-	s.mux.Handle("PATCH /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}", s.requireAuth(http.HandlerFunc(s.handleUpdateBotBinding)))
+	s.mux.Handle("POST /api/teams/{id}/bots/{bot_id}/bindings", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleCreateBotBinding))))
+	s.mux.Handle("PATCH /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleUpdateBotBinding))))
 	s.mux.Handle("DELETE /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}", s.requireAuth(http.HandlerFunc(s.handleDeleteBotBinding)))
 }
 

@@ -110,7 +110,12 @@ func TestScopedRecord_OrgAdminRevokesTheTeamSecretTheyCouldCreate(t *testing.T) 
 	secID := recs[0].ID
 
 	w = httptest.NewRecorder()
-	s.handleUpdateGenericSecret(w, recordReq(orgAdminCtx(), "PATCH", "/api/teams/t1/secrets/"+secID, `{"name":"org_gitlab_v2"}`, "t1", "secret_id", secID))
+	// A rotation, not a rename: the right under test is the org admin's
+	// (canMutateGenericSecret), asked before either; a rename also asks the
+	// derivation chokepoint, which this handler-direct identity — no
+	// credential kind — cannot answer (credential_aim_route_gates_test.go
+	// covers it).
+	s.handleUpdateGenericSecret(w, recordReq(orgAdminCtx(), "PATCH", "/api/teams/t1/secrets/"+secID, `{"secret":"glpat-yyyyyyyy"}`, "t1", "secret_id", secID))
 	if w.Code != http.StatusOK {
 		t.Fatalf("update secret as org admin: code=%d body=%s, want 200", w.Code, w.Body.String())
 	}
