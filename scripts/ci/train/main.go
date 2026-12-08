@@ -533,16 +533,20 @@ func cmdClean(ctx context.Context, args []string, stderr io.Writer) error {
 		return exitError{2, err}
 	}
 	if _, err := os.Stat(root); os.IsNotExist(err) {
-		fmt.Fprintf(stderr, "ci:train: worktree of %s removed (%s); its directory %s is gone, the evidence with it\n", *id, removed, root)
+		// A base moved away keeps the train's evidence at a place clean
+		// does not know: it says what it saw, nothing more.
+		fmt.Fprintf(stderr, "ci:train: worktree of %s removed (%s); %s does not exist: no evidence there\n", *id, removed, root)
 	} else {
 		fmt.Fprintf(stderr, "ci:train: worktree of %s removed (%s); evidence kept in %s\n", *id, removed, root)
 	}
 	return nil
 }
 
-// removeWorktree deregisters and removes <root>/tree — only that path, and
-// only when git lists it as a worktree: a registered worktree costs every
-// sandboxed session a deny path, so a finished train does not leave one. It
+// removeWorktree deregisters and removes the train's tree, and nothing else:
+// a registered worktree costs every sandboxed session a deny path, so a
+// finished train does not leave one. The tree is the registration git holds
+// at <root>/tree, every symlink above it resolved — or, when that path no
+// longer leads to it, the one registration the train can tell is its own. It
 // returns the path git held the tree under.
 func removeWorktree(ctx context.Context, g *gitRunner, root string) (string, error) {
 	// root is a directory the train made, never a symlink: one that points
@@ -554,9 +558,10 @@ func removeWorktree(ctx context.Context, g *gitRunner, root string) (string, err
 	}
 	// git lists a worktree under the physical path it was added at. The
 	// directories above the tree may be reached through a symlink
-	// ($XDG_STATE_HOME, $HOME), or be gone with the tree while the
-	// registration stays: the path is matched with every symlink above the
-	// tree resolved out of it. The tree itself is never followed: a symlink
+	// ($XDG_STATE_HOME, $HOME, a component pointed at another disk), or be
+	// gone with the tree while the registration stays: the path is matched
+	// with every symlink above the tree resolved out of it, one that dangles
+	// through its link text. The tree itself is never followed: a symlink
 	// there names a worktree that is not the train's, and git does not list
 	// it under the train's path.
 	parent, err := physicalParent(filepath.Join(root, "tree"))
@@ -576,30 +581,62 @@ func removeWorktree(ctx context.Context, g *gitRunner, root string) (string, err
 		_, err = g.run(ctx, wd, "worktree", "remove", "--force", dir)
 		return dir, err
 	}
-	// A symlink above the tree that dangles since the train ran resolves to
-	// nothing, and git holds the tree under the path it led to then. That
-	// registration still ends with the train's own path. One alone, with its
-	// directory gone and not locked, is removed: only git's record of it
-	// goes. Any other is named, never guessed at.
-	suffix := string(filepath.Separator) + filepath.Join("iterion", "ci-train", filepath.Base(root), "tree")
+	// A symlink that led there and now points elsewhere, or is gone, leaves
+	// nothing to follow. A registration that ends with the train's own path
+	// is the train's when it is the only one, nothing is at its path any more
+	// (git also calls prunable a directory left without its .git) and it is
+	// not locked: it is removed, and only git's record of it goes. Any other
+	// is named with what stands in the way, never guessed at — and so is a
+	// gone registration ending with <id>/tree alone, the path of a train
+	// whose ci-train or iterion component was a symlink.
+	id := filepath.Base(root)
+	own := string(filepath.Separator) + filepath.Join("iterion", "ci-train", id, "tree")
 	var same []worktreeEntry
 	for _, w := range trees {
-		if strings.HasSuffix(w.path, suffix) {
+		if strings.HasSuffix(w.path, own) {
 			same = append(same, w)
 		}
 	}
-	if len(same) == 1 && same[0].prunable && !same[0].locked {
+	if len(same) == 1 && same[0].prunable && !same[0].locked && nothingAt(same[0].path) {
 		_, err = g.run(ctx, wd, "worktree", "remove", "--force", same[0].path)
 		return same[0].path, err
+	}
+	if len(same) == 0 {
+		idTree := string(filepath.Separator) + filepath.Join(id, "tree")
+		for _, w := range trees {
+			if strings.HasSuffix(w.path, idTree) && w.prunable && nothingAt(w.path) {
+				same = append(same, w)
+			}
+		}
 	}
 	if len(same) > 0 {
 		var named []string
 		for _, w := range same {
-			named = append(named, w.path)
+			named = append(named, w.path+" ("+standingInTheWay(w)+")")
 		}
-		return "", fmt.Errorf("%s is not a registered worktree; git lists %s, ending with the train's path — not removed: its directory is there, it is locked, or more than one matches. If one is this train's tree, `git worktree remove --force <path>` removes it", dir, strings.Join(named, ", "))
+		return "", fmt.Errorf("%s is not a registered worktree; git holds %s — not removed: clean cannot tell which, if any, is this train's tree. If one is, `git worktree remove --force <path>` removes it once nothing stands in the way", dir, strings.Join(named, ", "))
 	}
 	return "", fmt.Errorf("%s is not a registered worktree", dir)
+}
+
+// nothingAt reports whether nothing is at path: no file, directory or link.
+// An error other than its absence keeps whatever is there.
+func nothingAt(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// standingInTheWay says, for a registration clean names, what keeps it from
+// being removed, and what unblocks it.
+func standingInTheWay(w worktreeEntry) string {
+	switch {
+	case w.locked:
+		return "locked: `git worktree unlock " + w.path + "` first"
+	case !nothingAt(w.path):
+		return "its directory is there"
+	default:
+		return "gone"
+	}
 }
 
 // worktreeEntry is one worktree of `git worktree list --porcelain -z`: its
@@ -633,16 +670,14 @@ func registeredWorktrees(ctx context.Context, g *gitRunner, wd string) ([]worktr
 	return trees, nil
 }
 
-// physicalParent is Dir(p) as the file system names it: every symlink that
-// still resolves resolved, and the components past the first missing one
-// kept as written. A directory gone is found under the name git gave it only
-// when no symlink among those missing components was followed when git
-// registered it: one that dangles since resolves to nothing, and
-// removeWorktree matches the train's own path instead.
+// physicalParent is Dir(p) under the name git registered it: every symlink
+// resolved — one that dangles through its link text, which names where it led
+// when it resolved — and the components past the first missing one kept as
+// written.
 func physicalParent(p string) (string, error) {
 	dir := filepath.Dir(p)
 	var missing []string
-	for {
+	for hops := 0; ; {
 		real, err := filepath.EvalSymlinks(dir)
 		if err == nil {
 			return filepath.Join(append([]string{real}, missing...)...), nil
@@ -650,11 +685,29 @@ func physicalParent(p string) (string, error) {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
-		if parent := filepath.Dir(dir); parent != dir {
-			missing = append([]string{filepath.Base(dir)}, missing...)
-			dir = parent
+		// Readlink answers only when every directory above dir resolves:
+		// dir is then a link to nothing, and its text names where it led.
+		if target, lerr := os.Readlink(dir); lerr == nil {
+			if hops++; hops > 40 {
+				return "", fmt.Errorf("%s: too many levels of symbolic links", dir)
+			}
+			if !filepath.IsAbs(target) {
+				// A relative link is read from the directory that holds it,
+				// resolved: `..` there is the physical parent.
+				above, err := filepath.EvalSymlinks(filepath.Dir(dir))
+				if err != nil {
+					return "", err
+				}
+				target = filepath.Join(above, target)
+			}
+			dir = target
 			continue
 		}
-		return "", err
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", err
+		}
+		missing = append([]string{filepath.Base(dir)}, missing...)
+		dir = parent
 	}
 }

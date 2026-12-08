@@ -553,7 +553,7 @@ func TestCleanNamesATrainTreeItFindsElsewhereAndRemovesNothing(t *testing.T) {
 	if err := os.Rename(moved, elsewhere); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(os.Getenv("XDG_STATE_HOME")); err != nil {
+	if err := os.Rename(os.Getenv("XDG_STATE_HOME"), os.Getenv("XDG_STATE_HOME")+"-old"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(filepath.Dir(moved), "empty"), os.Getenv("XDG_STATE_HOME")); err != nil {
@@ -574,5 +574,317 @@ func TestCleanNamesATrainTreeItFindsElsewhereAndRemovesNothing(t *testing.T) {
 	}
 	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+tree+"\n") {
 		t.Fatalf("the tree is no longer registered:\n%s", list)
+	}
+}
+
+// repointedBase registers a train's tree through a state base that is a
+// symlink, then points the symlink elsewhere: nothing resolves to the path
+// git holds any more, the link text included. It returns the tree's
+// registered path.
+func repointedBase(t *testing.T, id string) (repo, tree string) {
+	t.Helper()
+	cleanRepo(t)
+	repo, _ = os.Getwd()
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	link := filepath.Join(base, "link")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", filepath.Join(link, "iterion", "ci-train", id, "tree"))
+	if err := os.Rename(link, link+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "elsewhere"), link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", link)
+	return repo, filepath.Join(real, "iterion", "ci-train", id, "tree")
+}
+
+// A symlink anywhere above the train's directory — the base itself, or its
+// iterion or ci-train component pointed at a bigger disk — can dangle with
+// the registration left. Its link text still names where it led, the path git
+// holds the tree under: clean follows it, and removes that registration and
+// no other.
+func TestCleanFollowsADanglingSymlinkAboveTheTrainThroughItsLinkText(t *testing.T) {
+	for _, component := range []string{"iterion", "ci-train"} {
+		t.Run(component, func(t *testing.T) {
+			cleanRepo(t)
+			repo, _ := os.Getwd()
+			base := t.TempDir()
+			state := filepath.Join(base, "state")
+			disk := filepath.Join(base, "disk", "trains")
+			at := filepath.Join(state, "iterion")
+			if component == "ci-train" {
+				at = filepath.Join(at, "ci-train")
+			}
+			if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(disk, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(disk, at); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("XDG_STATE_HOME", state)
+			root, err := trainRoot("A")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustGit(t, repo, "worktree", "add", "--quiet", "--detach", filepath.Join(root, "tree"))
+			tree := filepath.Join(disk, "A", "tree")
+			if component == "iterion" {
+				tree = filepath.Join(disk, "ci-train", "A", "tree")
+			}
+			if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+tree+"\n") {
+				t.Fatalf("setup: git does not hold the tree at %s:\n%s", tree, list)
+			}
+			if err := os.Rename(filepath.Join(base, "disk"), filepath.Join(base, "disk-gone")); err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			if err := cmdClean(context.Background(), []string{"-id", "A"}, &out); err != nil {
+				t.Fatalf("clean of a train under a dangling %s symlink: %v", component, err)
+			}
+			if list := mustGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "worktree "+tree+"\n") {
+				t.Fatalf("the worktree is still registered:\n%s", list)
+			}
+			if said := out.String(); !strings.Contains(said, "worktree of A removed ("+tree+")") {
+				t.Fatalf("clean says %q — want the removal of %s told", said, tree)
+			}
+		})
+	}
+}
+
+// A symlink that led to the train's tree and is gone — deleted, not dangling
+// — leaves nothing to follow, and a registration that does not end with the
+// train's own path. clean cannot tell it is the train's: it names the gone
+// registrations ending with <id>/tree, and removes none.
+func TestCleanNamesAGoneTreeItCannotTellIsTheTrains(t *testing.T) {
+	cleanRepo(t)
+	repo, _ := os.Getwd()
+	base := t.TempDir()
+	state := filepath.Join(base, "state")
+	disk := filepath.Join(base, "disk", "trains")
+	at := filepath.Join(state, "iterion", "ci-train")
+	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(disk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(disk, at); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	root, err := trainRoot("A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", filepath.Join(root, "tree"))
+	tree := filepath.Join(disk, "A", "tree")
+	// A live worktree whose path merely ends with A/tree is not a gone
+	// registration: it is never named.
+	live := filepath.Join(t.TempDir(), "other", "A", "tree")
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", live)
+	if err := os.Rename(at, at+"-gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(base, "disk"), filepath.Join(base, "disk-gone")); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	err = cmdClean(context.Background(), []string{"-id", "A"}, &out)
+	if err == nil || !strings.Contains(err.Error(), tree+" (gone)") || strings.Contains(err.Error(), live) {
+		t.Fatalf("clean of a train whose base symlink is gone: %v (said %q) — want a refusal naming %s as gone, and not the live %s", err, out.String(), tree, live)
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+tree+"\n") {
+		t.Fatalf("a registration clean could not tell is the train's was removed:\n%s", list)
+	}
+}
+
+// A registration ending with the train's path that is locked is named as
+// locked, with what unlocks it: `git worktree remove --force` alone refuses a
+// locked tree.
+func TestCleanNamesALockedTrainTreeAndHowToUnlockIt(t *testing.T) {
+	repo, tree := repointedBase(t, "007")
+	mustGit(t, repo, "worktree", "lock", "--reason", "kept by hand", tree)
+	if err := os.Rename(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(tree)))), filepath.Join(t.TempDir(), "gone")); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "007"}, &out)
+	if err == nil || !strings.Contains(err.Error(), tree+" (locked") || !strings.Contains(err.Error(), "git worktree unlock") {
+		t.Fatalf("clean of a locked train tree: %v (said %q) — want it named as locked, with `git worktree unlock`", err, out.String())
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+tree+"\n") {
+		t.Fatalf("the locked tree is no longer registered:\n%s", list)
+	}
+}
+
+// git calls a registration prunable when its directory holds no .git, the
+// directory itself still there. clean removes a registration only when
+// nothing is at its path: one whose directory came back is named, and
+// nothing in it is touched.
+func TestCleanRemovesNothingFromATrainTreeBackWithoutItsGit(t *testing.T) {
+	repo, tree := repointedBase(t, "010")
+	if err := os.Rename(filepath.Join(tree, ".git"), filepath.Join(tree, "dot-git-moved")); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(tree, "precious.txt")
+	if err := os.WriteFile(keep, []byte("p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "prunable") {
+		t.Fatalf("setup: git does not call the tree prunable:\n%s", list)
+	}
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "010"}, &out)
+	if err == nil || !strings.Contains(err.Error(), tree+" (its directory is there") || strings.Contains(err.Error(), "validation failed") {
+		t.Fatalf("clean of a train tree whose directory came back: %v (said %q) — want it named, its directory there, and no removal tried", err, out.String())
+	}
+	if _, serr := os.Stat(keep); serr != nil {
+		t.Fatalf("a file in the tree is gone: %v", serr)
+	}
+}
+
+// Two gone registrations end with the train's path: clean cannot tell which
+// is the train's. It names both and removes neither.
+func TestCleanNamesTwoRegistrationsEndingWithTheTrainsPathAndRemovesNeither(t *testing.T) {
+	repo, tree := repointedBase(t, "008")
+	other := filepath.Join(t.TempDir(), "oldstate")
+	otherTree := filepath.Join(other, "iterion", "ci-train", "008", "tree")
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", otherTree)
+	for _, dir := range []string{filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(tree)))), other} {
+		if err := os.Rename(dir, dir+"-gone"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "008"}, &out)
+	if err == nil || !strings.Contains(err.Error(), tree) || !strings.Contains(err.Error(), otherTree) {
+		t.Fatalf("clean with two registrations ending with the train's path: %v (said %q) — want a refusal naming both", err, out.String())
+	}
+	list := mustGit(t, repo, "worktree", "list", "--porcelain")
+	if !strings.Contains(list, "worktree "+tree+"\n") || !strings.Contains(list, "worktree "+otherTree+"\n") {
+		t.Fatalf("a registration was removed:\n%s", list)
+	}
+}
+
+// The worktree list is read NUL-separated: a state base whose path holds a
+// newline still names the tree whole.
+func TestCleanRemovesATrainTreeUnderAStateBaseWhoseNameHoldsANewline(t *testing.T) {
+	cleanRepo(t)
+	repo, _ := os.Getwd()
+	state := filepath.Join(t.TempDir(), "st\nate")
+	if err := os.MkdirAll(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	root, err := trainRoot("N")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(root, "tree")
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", tree)
+	var out strings.Builder
+	if err := cmdClean(context.Background(), []string{"-id", "N"}, &out); err != nil {
+		t.Fatalf("clean under a state base whose name holds a newline: %v", err)
+	}
+	if z := mustGit(t, repo, "worktree", "list", "--porcelain", "-z"); strings.Contains(z, "worktree "+tree+"\x00") {
+		t.Fatalf("the worktree is still registered: %q", z)
+	}
+}
+
+// A train's directory that is not there holds no evidence: clean says so,
+// and promises none — a base moved away keeps its lot.json at a place clean
+// does not know.
+func TestCleanPromisesNoEvidenceWhereTheTrainsDirectoryIsNotThere(t *testing.T) {
+	_, _, _, moved := danglingBase(t, "009")
+	if err := os.WriteFile(filepath.Join(moved, "iterion", "ci-train", "009", "lot.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := cmdClean(context.Background(), []string{"-id", "009"}, &out); err != nil {
+		t.Fatalf("clean of a train whose base moved: %v", err)
+	}
+	root, _ := trainRoot("009")
+	if said := out.String(); !strings.Contains(said, root+" does not exist: no evidence there") || strings.Contains(said, "the evidence with it") {
+		t.Fatalf("clean says %q — want no evidence promised, and none declared lost", said)
+	}
+}
+
+// The base symlink points elsewhere since the train ran, and the train's
+// directory is gone: nothing leads to the path git holds any more. That
+// registration is the only one ending with the train's own path, gone and
+// not locked: clean removes it, and says the path it removed.
+func TestCleanRemovesTheTrainsOnlyGoneRegistrationUnderARepointedBase(t *testing.T) {
+	repo, tree := repointedBase(t, "011")
+	if err := os.Rename(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(tree)))), filepath.Join(t.TempDir(), "gone")); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := cmdClean(context.Background(), []string{"-id", "011"}, &out); err != nil {
+		t.Fatalf("clean of a train whose base was repointed: %v", err)
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "worktree "+tree+"\n") {
+		t.Fatalf("the worktree is still registered:\n%s", list)
+	}
+	if said := out.String(); !strings.Contains(said, "worktree of 011 removed ("+tree+")") {
+		t.Fatalf("clean says %q — want the removal of %s told", said, tree)
+	}
+}
+
+// A relative symlink is read from the directory that holds it, resolved: its
+// `..` is the physical parent. Here the base is reached through a symlink
+// that lives elsewhere, so a lexical `..` would name another place, and the
+// registration would not be found.
+func TestCleanReadsADanglingRelativeSymlinkFromItsPhysicalDirectory(t *testing.T) {
+	cleanRepo(t)
+	repo, _ := os.Getwd()
+	base := t.TempDir()
+	realState := filepath.Join(base, "realstate")
+	disk := filepath.Join(base, "disk", "trains")
+	if err := os.MkdirAll(filepath.Join(realState, "iterion"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(disk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// realstate/iterion/ci-train -> ../../disk/trains, read from realstate/iterion.
+	if err := os.Symlink(filepath.Join("..", "..", "disk", "trains"), filepath.Join(realState, "iterion", "ci-train")); err != nil {
+		t.Fatal(err)
+	}
+	stateLink := filepath.Join(base, "a", "b", "state")
+	if err := os.MkdirAll(filepath.Dir(stateLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realState, stateLink); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", stateLink)
+	root, err := trainRoot("R")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", filepath.Join(root, "tree"))
+	tree := filepath.Join(disk, "R", "tree")
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+tree+"\n") {
+		t.Fatalf("setup: git does not hold the tree at %s:\n%s", tree, list)
+	}
+	if err := os.Rename(filepath.Join(base, "disk"), filepath.Join(base, "disk-gone")); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := cmdClean(context.Background(), []string{"-id", "R"}, &out); err != nil {
+		t.Fatalf("clean of a train under a dangling relative symlink: %v", err)
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "worktree "+tree+"\n") {
+		t.Fatalf("the worktree is still registered:\n%s", list)
 	}
 }
