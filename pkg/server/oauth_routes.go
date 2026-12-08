@@ -58,8 +58,10 @@ type oauthConnectionView struct {
 	// runtime prints when it picks a credential
 	// ("oauth-forfait(org) used … fp=700acc7b…"). Exposing it is what
 	// lets an operator answer "whose subscription served that run?"
-	// from the API instead of grepping server logs. Non-secret by
-	// construction: a hash, never the token.
+	// from the API instead of grepping server logs. A hash, never the
+	// token — still a descriptor that confirms the account, so it is served
+	// to the admins of the connection's scope and to its owner only
+	// (credentialDescriptorsFor).
 	Fingerprint          string   `json:"fingerprint,omitempty"`
 	Scopes               []string `json:"scopes,omitempty"`
 	AccessTokenExpiresAt *string  `json:"access_token_expires_at,omitempty"`
@@ -71,7 +73,9 @@ type oauthConnectionView struct {
 	UpdatedAt   string `json:"updated_at"`
 }
 
-func toOAuthView(r secrets.OAuthRecord) oauthConnectionView {
+// toOAuthView projects r for a caller whose descriptor verdict is d: the
+// Fingerprint is served only where d makes it visible.
+func toOAuthView(r secrets.OAuthRecord, d credentialDescriptors) oauthConnectionView {
 	if !secrets.IsAccountFingerprint(r.Fingerprint) {
 		// Older binaries replace known token fields but cannot clear profile
 		// metadata introduced during a rolling upgrade.
@@ -80,7 +84,7 @@ func toOAuthView(r secrets.OAuthRecord) oauthConnectionView {
 		}
 		r.AccountEmail, r.AccountCheckedAt = "", nil
 	}
-	return oauthConnectionView{
+	v := oauthConnectionView{
 		Kind:                 string(r.Kind),
 		Rank:                 r.Rank,
 		AccountLabel:         r.AccountLabel,
@@ -96,6 +100,15 @@ func toOAuthView(r secrets.OAuthRecord) oauthConnectionView {
 		LastRefreshedAt:      optRFC3339(r.LastRefreshedAt),
 		Refreshable:          !r.NotRefreshable,
 	}
+	d.apply(r.UserID, nil, &v.Fingerprint)
+	return v
+}
+
+// oauthDescriptors is the descriptor verdict of the request's caller over
+// the records of ownerKey.
+func (s *Server) oauthDescriptors(r *http.Request, ownerKey string) credentialDescriptors {
+	id, _ := auth.FromContext(r.Context())
+	return s.credentialDescriptorsFor(r.Context(), id, oauthDescriptorScope(ownerKey))
 }
 
 // ---- per-user (/me) HTTP handlers ----
@@ -233,9 +246,10 @@ func (s *Server) listOAuthForOwner(w http.ResponseWriter, r *http.Request, owner
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
+	d := s.oauthDescriptors(r, ownerKey)
 	views := make([]oauthConnectionView, 0, len(records))
 	for _, rec := range records {
-		view := toOAuthView(rec)
+		view := toOAuthView(rec, d)
 		if view.AccountVerified {
 			for _, other := range records {
 				if other.Kind == rec.Kind && other.Rank != rec.Rank && other.Fingerprint == rec.Fingerprint {
@@ -393,7 +407,7 @@ func (s *Server) completeOAuthForOwner(w http.ResponseWriter, r *http.Request, o
 	}
 	s.logger.Info("oauth: owner=%s kind=%s connected via browser flow (account=%q fp=%s expires=%v)", ownerKey, kind, rec.AccountLabel, rec.Fingerprint, rec.AccessTokenExpiresAt)
 	s.auditOAuthByOwner(r, ownerKey, "connected", kind, map[string]any{"flow": "browser", "account_label": rec.AccountLabel, "fingerprint": rec.Fingerprint})
-	writeJSON(w, toOAuthView(rec))
+	writeJSON(w, toOAuthView(rec, s.oauthDescriptors(r, ownerKey)))
 }
 
 // uploadOAuthForOwner ingests a raw credentials.json / auth.json blob
@@ -432,7 +446,7 @@ func (s *Server) uploadOAuthForOwner(w http.ResponseWriter, r *http.Request, own
 	}
 	s.logger.Info("oauth: owner=%s kind=%s connected (sealed payload, account=%q fp=%s expires=%v)", ownerKey, kind, rec.AccountLabel, rec.Fingerprint, rec.AccessTokenExpiresAt)
 	s.auditOAuthByOwner(r, ownerKey, "connected", kind, map[string]any{"flow": "paste", "account_label": rec.AccountLabel, "fingerprint": rec.Fingerprint})
-	writeJSON(w, toOAuthView(rec))
+	writeJSON(w, toOAuthView(rec, s.oauthDescriptors(r, ownerKey)))
 }
 
 // maxOAuthAccountLabel bounds the account name. It is a display string —
@@ -791,7 +805,7 @@ func (s *Server) refreshOAuthForOwner(w http.ResponseWriter, r *http.Request, ow
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	writeJSON(w, toOAuthView(fresh))
+	writeJSON(w, toOAuthView(fresh, s.oauthDescriptors(r, ownerKey)))
 }
 
 // refreshClaimRefusal explains a refused claim to the operator who clicked
@@ -886,7 +900,7 @@ func (s *Server) renameOAuthForOwner(w http.ResponseWriter, r *http.Request, own
 		return
 	}
 	s.auditOAuthByOwner(r, ownerKey, "renamed", kind, map[string]any{"account_label": label, "fingerprint": rec.Fingerprint})
-	writeJSON(w, toOAuthView(rec))
+	writeJSON(w, toOAuthView(rec, s.oauthDescriptors(r, ownerKey)))
 }
 
 func (s *Server) deleteOAuthForOwner(w http.ResponseWriter, r *http.Request, ownerKey string, kind secrets.OAuthKind) {

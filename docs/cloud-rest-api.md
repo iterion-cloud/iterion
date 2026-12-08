@@ -407,7 +407,7 @@ asymmetry: not listable there, still mutable there.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/teams/{id}/api-keys` | team member | List team's BYOK keys (a user-scoped personal key is not listed — see `/api/me/api-keys`) |
+| `GET` | `/api/teams/{id}/api-keys` | team member | List team's BYOK keys (a user-scoped personal key is not listed — see `/api/me/api-keys`); `last4` / `fingerprint` only for a team admin, absent below |
 | `POST` | `/api/teams/{id}/api-keys` | team admin | Create — `base_url` required for `openai_compatible` (https, canonical; literal non-public addresses and reserved names refused) and refused elsewhere; `repos` restricts the key to repositories (full forge paths, no URL or glob); unknown fields and a second JSON value are refused (strict) |
 | `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Rename, toggle default, ROTATE the sealed secret (same shape gate as create, new `last4` + fingerprint), set `max_concurrent_runs` (0 = uncapped), replace the `bots` or `repos` audience, move a gateway key's `base_url` — a rotation: `secret` is required in the same request and is sealed under the new URL, a move without it is `400` (the stored secret is never re-sealed for a host its holder did not prove it for), re-sending the stored URL is a no-op — and every rotation of a gateway key answers `409` when another writer rotated or moved the key between the read and the write; `base_url` on a vendor key is `400`, blank included (a create ignores an empty one as absent); unknown fields and a second JSON value are refused (strict) — an absent field is left alone, `"bots": []` clears it. The write is a `$set` of the named fields only, never a replace of the row. A row whose `provider` this server build does not know (written by a newer server during a rolling update, or left by a rollback) is refused with `409`, audited as `refused`: update it from a current server, or delete it |
 | `DELETE` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Delete — `404` on a row that is absent or tenant-hidden, never a success receipt for a no-op revoke |
@@ -415,7 +415,7 @@ asymmetry: not listable there, still mutable there.
 | `POST` | `/api/me/api-keys` | member | Create personal key (same fields and rules as the team route) |
 | `PATCH` | `/api/me/api-keys/{key_id}` | per record scope | Update — same write semantics and `409` on a row from a newer build as the team route |
 | `DELETE` | `/api/me/api-keys/{key_id}` | per record scope | Delete — `404` on a row that is absent or tenant-hidden (see the note above) |
-| `GET` | `/api/teams/{id}/secrets` | team member | List team's generic secrets |
+| `GET` | `/api/teams/{id}/secrets` | team member | List team's generic secrets; `last4` / `fingerprint` only for a team admin (and the owner of a personal record), absent below |
 | `POST` | `/api/teams/{id}/secrets` | team admin | Create |
 | `PATCH` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Update |
 | `DELETE` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Delete — `404` on a row that is absent or tenant-hidden |
@@ -722,7 +722,7 @@ CRUD (operator-side) plus per-provider delivery URLs.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/teams/{id}/webhooks` | team member | List |
+| `GET` | `/api/teams/{id}/webhooks` | team member | List; `token_last4` / `fingerprint` only for a team admin, absent below |
 | `POST` | `/api/teams/{id}/webhooks` | team admin | Create + mint `iwh_` token (shown once) |
 | `GET` | `/api/teams/{id}/webhooks/{webhook_id}` | team member | Get one |
 | `PATCH` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin | Update |
@@ -1022,8 +1022,8 @@ so a new id-addressed route cannot land unclassified:
 | `POST` | `/api/v1/pipeline-board/tasks/{id}/launch` | member | Launch the bot a pipeline-board task names, bypassing the ready-state ranking — the same `gateLaunch` admission as `POST /api/runs` |
 | `POST` | `/api/runs/preview-cost` | authenticated (no role) | Estimate cost before launch — of the whole program a launch of the same `file_path`/`source` compiles, so a bot in several files is priced across its unit, fragments included, with the bundle's `prompts/*.md` merged the way the launch merges them. A main handed over inline with no directory behind it carries `import` lines whose fragments did not travel: no price is answered and `notes` says `unit_not_loaded`. A program the launch would refuse — a load error (a fragment the import cannot read) or a compile error (C003 and friends) — is not priced either: `notes` says `workflow_errors`. |
 | `POST` | `/api/runs/uploads` | authenticated (no role) | Upload an attachment — staged through the run store's `StagingStore` seam (the `staged_uploads` collection + `uploads/<upload-id>/` in the bucket, under the caller's tenant; swept after an hour), then promoted by the launch that names the id |
-| `GET` | `/api/runs/{id}` | viewer (run tenant) | Run state |
-| `GET` | `/api/runs/{id}/events` | viewer | Event log |
+| `GET` | `/api/runs/{id}` | viewer (run tenant) | Run state; `run.cred_fingerprints` only for an admin of the run's team, absent below |
+| `GET` | `/api/runs/{id}/events` | viewer | Event log; the `credential_fingerprint` payload keys only for an admin of the run's team, absent below |
 | `GET` | `/api/runs/{id}/workflow` | viewer | Workflow source attached to the run |
 | `GET` | `/api/runs/{id}/artifacts/{node}` | viewer | Artifact versions for a node |
 | `GET` | `/api/runs/{id}/artifacts/{node}/{version}` | viewer | One artifact |

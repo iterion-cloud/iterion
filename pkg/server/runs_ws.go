@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -336,6 +337,13 @@ type runConn struct {
 	// client — the forwarded address in the audit row, the ingress pod
 	// and its source port in the run-control log (#2673).
 	clientIP string
+
+	// credentialsShown is the descriptor verdict the latest event
+	// subscription took (credentialDescriptorsFor over the run's team): the
+	// event pump forwards the credential_fingerprint keys of the run's events
+	// only while it holds. False until a subscription decides, so a pump
+	// nothing decided for strips them.
+	credentialsShown atomic.Bool
 
 	// identity snapshots the full RBAC identity (TeamID + IsSuperAdmin)
 	// at upgrade time. The store tenant tag above does not carry it, so
@@ -943,6 +951,14 @@ func (c *runConn) handleSubscribe(env runWSEnvelope) {
 	if c.identity.Role != "" {
 		snap.Viewer = &runview.RunViewer{Role: string(c.identity.Role), Via: c.identity.Via}
 	}
+	// The run's credential identities — the header's fingerprints and the
+	// credential_fingerprint keys of its events — go to the administrators
+	// of the run's team only; the verdict is taken once per subscription.
+	showCredentials := c.server.credentialDescriptorsFor(owner.ctx, c.identity, snap.Run.TenantID).visible("")
+	c.credentialsShown.Store(showCredentials)
+	if !showCredentials {
+		snap.Run.CredFingerprints = nil
+	}
 	if !c.sendEnvelope(wsTypeSnapshot, snap, env.AckID) {
 		return
 	}
@@ -1015,6 +1031,9 @@ func (c *runConn) pumpEventsCtx(ctx context.Context, sub runstream.EventSubscrip
 					c.sendEnvelope(wsTypeTerminated, map[string]string{"run_id": c.runID}, "")
 				}
 				return
+			}
+			if !c.credentialsShown.Load() {
+				batch = withoutCredentialFingerprints(batch)
 			}
 			if len(batch) == 1 {
 				if !c.sendEnvelope(wsTypeEvent, batch[0], "") {

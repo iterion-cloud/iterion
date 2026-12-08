@@ -45,8 +45,10 @@ type Share struct {
 	ReadOnly     bool     `json:"read_only" bson:"read_only"`
 
 	TokenHash   string `json:"-" bson:"token_hash"`
-	TokenLast4  string `json:"token_last4" bson:"token_last4"`
-	Fingerprint string `json:"fingerprint" bson:"fingerprint"`
+	// TokenLast4 and Fingerprint are the token's descriptors: the API serves
+	// them to the team's administrators only (omitted below that rank).
+	TokenLast4  string `json:"token_last4,omitempty" bson:"token_last4"`
+	Fingerprint string `json:"fingerprint,omitempty" bson:"fingerprint"`
 
 	Enabled       bool       `json:"enabled" bson:"enabled"`
 	CreatedBy     string     `json:"created_by" bson:"created_by"`

@@ -772,7 +772,25 @@ Cloud setup API:
 - `PATCH/DELETE /api/teams/{id}/secrets/{secret_id}`
 
 Responses never include plaintext, only metadata (`name`, `last4`,
-`fingerprint`, timestamps, scope). At publish time the cloud publisher
+`fingerprint`, timestamps, scope).
+
+#### Credential descriptors
+
+`last4` and `fingerprint`
+identify a value without being it: anyone holding a token elsewhere can
+compute both and confirm it is stored here. Every view that can carry them —
+generic secrets, BYOK keys, OAuth connections, webhooks, config shares,
+per-credential usage, a run's `cred_fingerprints` and the
+`credential_fingerprint` keys of its events (REST and WebSocket) — serves them
+to the administrators of the credential's scope (team admin/owner, admin/owner
+of the team's org, org admin/owner for an org-tier credential, super-admin)
+and to the owner of a personal record. Below that rank the fields are
+**absent** from the answer, never blanked with a placeholder
+(`credentialDescriptorsFor` in `pkg/server/credential_descriptors.go`).
+
+#### Publish-time resolution
+
+At publish time the cloud publisher
 resolves declared secrets whose `value` is empty by name, seals them into
 the per-run bundle, and the runner injects them into the sandbox runtime.
 Secret names must be DSL identifiers (`[A-Za-z_][A-Za-z0-9_]*`) so they

@@ -147,8 +147,10 @@ type Config struct {
 	SignMode               SignatureMode `bson:"sign_mode,omitempty" json:"sign_mode,omitempty"`
 	Enabled                bool          `bson:"enabled" json:"enabled"`
 	TokenHash              string        `bson:"token_hash" json:"-"`
-	TokenLast4             string        `bson:"token_last4" json:"token_last4"`
-	Fingerprint            string        `bson:"fingerprint,omitempty" json:"fingerprint,omitempty"`
+	// TokenLast4 and Fingerprint are the token's descriptors: the API serves
+	// them to the team's administrators only (omitted below that rank).
+	TokenLast4  string `bson:"token_last4" json:"token_last4,omitempty"`
+	Fingerprint string `bson:"fingerprint,omitempty" json:"fingerprint,omitempty"`
 
 	// HMACSecretSealed holds the sealed plaintext used to recompute the
 	// body HMAC for hmac-mode providers (GitHub, Forgejo). Same plaintext

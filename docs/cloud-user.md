@@ -84,7 +84,9 @@ Mark a key `is_default` on creation to skip steps 3 and 5.
 The key value itself is **write-only** — once submitted, iterion
 seals it with the deployment master key and never returns the
 plaintext. The UI only shows `last4` + a fingerprint so you can
-distinguish two keys for the same provider.
+distinguish two keys for the same provider — and only to the admins of the
+key's team or org and to its owner; a viewer or member sees the key listed
+without them ([why](secrets.md#credential-descriptors)).
 
 Supported providers: Anthropic, OpenAI, AWS Bedrock, GCP Vertex,
 Azure (Foundry), OpenRouter, xAI, z.ai.

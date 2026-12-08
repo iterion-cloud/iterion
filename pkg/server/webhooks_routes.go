@@ -298,6 +298,10 @@ func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []webhooks.Config{}
 	}
+	d := s.credentialDescriptorsFor(r.Context(), id, teamID)
+	for i := range list {
+		list[i] = webhookView(list[i], d)
+	}
 	writeJSON(w, struct {
 		Webhooks []webhooks.Config `json:"webhooks"`
 	}{Webhooks: list})
@@ -314,7 +318,15 @@ func (s *Server) handleGetWebhook(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, cfg)
+	writeJSON(w, webhookView(cfg, s.credentialDescriptorsFor(r.Context(), id, teamID)))
+}
+
+// webhookView is cfg as the caller whose descriptor verdict is d reads it:
+// the token's last4 and fingerprint are served only where d makes them
+// visible. A webhook is the team's, never a person's.
+func webhookView(cfg webhooks.Config, d credentialDescriptors) webhooks.Config {
+	d.apply("", &cfg.TokenLast4, &cfg.Fingerprint)
+	return cfg
 }
 
 func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
@@ -521,7 +533,7 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	pins.strip(cfg.KeyOverrides)
 	pins.strip(cfg.SecretOverrides)
 	w.WriteHeader(http.StatusCreated)
-	writeJSON(w, webhookWithToken{Config: cfg, Token: shown, PinsUnreconciled: pins.Unreconciled})
+	writeJSON(w, webhookWithToken{Config: webhookView(cfg, s.credentialDescriptorsFor(r.Context(), id, teamID)), Token: shown, PinsUnreconciled: pins.Unreconciled})
 }
 
 // sealWebhookHMAC is the thin wrapper around webhooks.SealHMACSecret —
@@ -936,7 +948,7 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 	// 204 owes: answer with the row as the store now holds it.
 	pins.strip(cfg.KeyOverrides)
 	pins.strip(cfg.SecretOverrides)
-	writeJSON(w, cfg)
+	writeJSON(w, webhookView(cfg, s.credentialDescriptorsFor(r.Context(), id, teamID)))
 }
 
 func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
@@ -1033,7 +1045,7 @@ func (s *Server) handleRotateWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditTenant(r, teamID, "webhook.rotated", "webhook", cfg.ID, map[string]any{"name": cfg.Name})
-	writeJSON(w, webhookWithToken{Config: cfg, Token: plaintext})
+	writeJSON(w, webhookWithToken{Config: webhookView(cfg, s.credentialDescriptorsFor(r.Context(), id, teamID)), Token: plaintext})
 }
 
 func (s *Server) handleListWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
