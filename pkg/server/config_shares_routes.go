@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -157,6 +158,19 @@ func (s *Server) handleCreateConfigShare(w http.ResponseWriter, r *http.Request)
 	}
 	if err := configshare.ValidateRepoRef(req.RepoRef); err != nil {
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
+		return
+	}
+	// The share's repo_url is immutable once stored and every read presents
+	// the bot's forge_token to it: refuse, before the projected-read probe
+	// below sends anything, a URL whose scheme the server does not allow or
+	// whose origin that credential is not bound to.
+	if _, _, _, err := s.shareForgeCredential(r.Context(), &configshare.Share{TenantID: teamID, BotID: req.BotID, RepoURL: req.RepoURL}); err != nil {
+		if errors.Is(err, errShareRepoURL) || errors.Is(err, errForgeEgressRefused) {
+			httpError(w, http.StatusBadRequest, "repo_url refused: %s", err.Error())
+			return
+		}
+		s.logger.Error("config share create: resolve the forge credential of bot %s in team %s: %v", req.BotID, teamID, err)
+		httpError(w, http.StatusInternalServerError, "resolving the bot's forge credential failed")
 		return
 	}
 	// When the bot DECLARES a config-share surface (manifest config_share:),

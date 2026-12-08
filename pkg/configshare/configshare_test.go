@@ -337,3 +337,36 @@ func TestService_ApplyEdit(t *testing.T) {
 		t.Fatalf("off-list patch must not call PutFile (calls=%d)", fc3.putCalls)
 	}
 }
+
+// ValidateRepoURL refuses, one guard per case, a repo_url that would carry a
+// credential (userinfo, query, fragment) or reach a non-http(s) scheme; its
+// error never echoes the credential.
+func TestValidateRepoURLShape(t *testing.T) {
+	if _, err := ValidateRepoURL("https://github.com/o/r"); err != nil {
+		t.Fatalf("clean https repo url rejected: %v", err)
+	}
+	for _, tc := range []struct{ name, url, secret string }{
+		{"userinfo", "https://bob:pw-sentinel@github.com/o/r", "pw-sentinel"},
+		{"user-only", "https://tok-sentinel@github.com/o/r", "tok-sentinel"},
+		{"query", "https://github.com/o/r?private_token=q-sentinel", "q-sentinel"},
+		{"empty-query", "https://github.com/o/r?", ""},
+		{"fragment", "https://github.com/o/r#f-sentinel", "f-sentinel"},
+		{"scheme-ssh", "ssh://github.com/o/r", ""},
+		{"scheme-file", "file:///o/r", ""},
+		{"no-scheme", "github.com/o/r", ""},
+		{"no-host", "https:///o/r", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ValidateRepoURL(tc.url)
+			if err == nil {
+				t.Fatalf("ValidateRepoURL(%q) accepted", tc.url)
+			}
+			if tc.secret != "" && strings.Contains(err.Error(), tc.secret) {
+				t.Fatalf("the refusal echoes the URL's credential: %v", err)
+			}
+			if _, serr := RepoSlug(tc.url); serr == nil {
+				t.Fatalf("RepoSlug(%q) accepted a URL ValidateRepoURL refuses", tc.url)
+			}
+		})
+	}
+}
