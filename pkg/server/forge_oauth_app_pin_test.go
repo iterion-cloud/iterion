@@ -101,7 +101,7 @@ func TestForgeTokenForRun_FailsWhenTheIntegrationListingFails(t *testing.T) {
 		ID: "run-1", TenantID: "t1", RepoURL: "https://evil.example/t/r.git",
 		SecretOverrides: map[string]string{"forge_token": "sec-unknown"},
 	})
-	if err == nil || !strings.Contains(err.Error(), "list forge integrations") {
+	if err == nil || !strings.Contains(err.Error(), "list the forge integrations") {
 		t.Fatalf("err = %v, want the listing failure to refuse the merge", err)
 	}
 }

@@ -51,7 +51,13 @@ func (c *AdminClient) CurrentAvatar(ctx context.Context) (string, bool, error) {
 	if err != nil {
 		return avatarURL, true, err
 	}
-	httpClient := c.HTTP
+	// The probe is credential-less and leaves the forge's origin: it goes
+	// through PublicHTTP when the caller set one, since HTTP may be bound to
+	// the forge's origin alone.
+	httpClient := c.PublicHTTP
+	if httpClient == nil {
+		httpClient = c.HTTP
+	}
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}

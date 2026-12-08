@@ -148,27 +148,6 @@ func (s *Server) handleCommitAndFinalize(w http.ResponseWriter, r *http.Request)
 	s.writeJSONFor(w, r, res)
 }
 
-// forgeProjectBotIntegrationBySecret finds the integration whose minted bot
-// a forge_token secret belongs to. Nothing indexes secrets by owner, and
-// nothing needs to: a tenant's integrations are few, and this runs once per
-// merge. A listing that fails is an error, not an absence: the caller's host
-// check hangs on the answer, and a blip must not wave the token through.
-func (s *Server) forgeProjectBotIntegrationBySecret(ctx context.Context, tenantID, secID string) (forge.RepoIntegration, bool, error) {
-	if s.forgeIntegrations == nil || secID == "" {
-		return forge.RepoIntegration{}, false, nil
-	}
-	ints, err := s.forgeIntegrations.ListByTenant(ctx, tenantID)
-	if err != nil {
-		return forge.RepoIntegration{}, false, err
-	}
-	for _, ri := range ints {
-		if ri.ProjectBot != nil && ri.ManagedSecretID == secID {
-			return ri, true, nil
-		}
-	}
-	return forge.RepoIntegration{}, false, nil
-}
-
 // forgeTokenForRun is the runview.ForgeTokenResolver for repo-targeted
 // merges: it opens the managed forge secret the launch pinned on the run
 // (SecretOverrides["forge_token"]), re-minting it first when it belongs to
@@ -198,53 +177,39 @@ func (s *Server) forgeTokenForRun(ctx context.Context, r *store.Run) (string, er
 		return "", fmt.Errorf("forge integrations are not wired on this server — cannot open the run's forge token")
 	}
 	tctx := store.WithTenant(ctx, r.TenantID)
-	conns, err := o.Connections.ListByTenant(tctx, r.TenantID)
-	if err != nil {
-		// A listing failure would silently skip the re-mint and surface
-		// later as an opaque push-auth error — fail here, with the cause.
-		return "", fmt.Errorf("list forge connections for the merge of %s: %w", r.ID, err)
-	}
-	var conn *forge.Connection
-	for i := range conns {
-		if conns[i].ManagedSecretID == secID {
-			conn = &conns[i]
-			break
-		}
-	}
-	// A per-repository bot's secret is the integration's, not a connection's:
-	// its connection is read through the integration, and there is nothing
-	// to re-mint — the rotation worker keeps that token live.
-	projectBot := false
-	if conn == nil {
-		ri, ok, lerr := s.forgeProjectBotIntegrationBySecret(tctx, r.TenantID, secID)
-		if lerr != nil {
-			// Same rule as the connection listing above: a failure here would
-			// skip the host check and open the token on a drifted run doc.
-			return "", fmt.Errorf("list forge integrations for the merge of %s: %w", r.ID, lerr)
-		}
-		if ok {
-			for i := range conns {
-				if conns[i].ID == ri.ConnectionID {
-					conn, projectBot = &conns[i], true
-					break
-				}
-			}
-		}
-	}
-	// Bind the token before opening it: a connection's token reaches the
-	// connection's base; a pinned secret no connection backs any more (forge
+	// Bind the token before opening it, through the same provenance rule
+	// every lane applies (forgeSecretOwner): a connection's managed secret,
+	// or a per-repository bot's secret, reaches the owning connection's
+	// base; a secret its integration names a connection the team no longer
+	// holds reaches nothing; a pinned secret nothing manages any more (forge
 	// re-linked since launch) is a hand-entered secret, bound to the SaaS
 	// origins and the operator's ITERION_WEBHOOK_FORGE_HOSTS.
+	owner, managed, err := s.forgeSecretOwner(tctx, r.TenantID, secID)
+	if err != nil {
+		// A listing failure would silently skip the re-mint and the host
+		// check — fail here, with the cause.
+		return "", fmt.Errorf("bind the forge token of the merge of %s: %w", r.ID, err)
+	}
 	strict := s.outboundStrict()
+	var conn *forge.Connection
+	// A per-repository bot's secret is the integration's, not the
+	// connection's own: there is nothing to re-mint — the rotation worker
+	// keeps that token live.
+	projectBot := false
 	var cred boundForgeCredential
-	if conn == nil {
+	switch {
+	case managed && owner.Provider == "":
+		return "", fmt.Errorf("run %s: forge token secret %s is managed through connection %s, which the team no longer holds — refusing to open the token", r.ID, secID, owner.ID)
+	case managed:
+		cred = forgeCredentialForManagedSecret(owner, "", secID, "", strict)
+		conn = &owner
+		projectBot = owner.ManagedSecretID != secID
+	default:
 		s.logWarn("merge: no connection backs forge token secret %s (run %s) — binding the stored token as a hand-entered secret, without re-mint", secID, r.ID)
-		cred = boundForgeCredential{provenance: provenanceHandEntered, source: "secret " + secID}
-		for _, p := range []forge.Provider{forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderForgejo} {
-			cred.forges = append(cred.forges, handEnteredForges(p, strict)...)
+		cred, err = forgeCredentialForHandEnteredSecret(secID, "", strict, forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderForgejo)
+		if err != nil {
+			return "", fmt.Errorf("bind the forge token of the merge of %s: %w", r.ID, err)
 		}
-	} else {
-		cred = forgeCredentialForConnection(*conn, "", strict)
 	}
 	// The merge presents the token to the http(s) RepoURL's origin only
 	// (gitlib.AuthEnv scopes it there, and sends nothing for an ssh or

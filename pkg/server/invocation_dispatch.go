@@ -207,7 +207,11 @@ func (s *Server) dispatchInvocation(
 		// config never cards a same-repo target, whichever of its entries —
 		// a /command, an issue label, a zero-touch open — asks, and an
 		// ordinary config never cards a fork one.
-		if reason := webhookProvenanceRefusal(cfg, prov.Trust, prov.ExpectedSHA); reason != "" {
+		reason := webhookProvenanceRefusal(cfg, prov.Trust, prov.ExpectedSHA)
+		if reason == "" {
+			reason = webhookPinnedRepoRefusal(cfg, repoURL)
+		}
+		if reason != "" {
 			s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, reason)
 			if s.logger != nil {
 				s.logger.Warn("webhooks: %s/%s refused for %s: %s", cfg.Provider, meta.ProjectPath, route.BotID, reason)
@@ -373,7 +377,11 @@ func (s *Server) cardTriggerLaneDecide(
 	prov launchProvenance, lane triggerLane, seed func(),
 	spine laneSpineHalf, extras boardCardExtras,
 ) (laneCardResult, error) {
-	if reason := webhookProvenanceRefusal(cfg, prov.Trust, prov.ExpectedSHA); reason != "" {
+	reason := webhookProvenanceRefusal(cfg, prov.Trust, prov.ExpectedSHA)
+	if reason == "" {
+		reason = webhookPinnedRepoRefusal(cfg, repoURL)
+	}
+	if reason != "" {
 		return laneCardResult{webhookLaunchResult: webhookLaunchResult{BotID: route.BotID, Status: webhooks.StatusFiltered, Error: reason}}, nil
 	}
 	// The card has no seat for provenance: it carries only BotArgs, which

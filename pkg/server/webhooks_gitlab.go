@@ -91,6 +91,15 @@ func (s *Server) handleGitLabMergeRequestEvent(ctx context.Context, w http.Respo
 	}
 	meta := gitlabMRMeta(p)
 
+	// A pinned webhook answers only for its forge: a payload whose merge
+	// request lives elsewhere is refused before it stops or reviews
+	// anything — the note lanes' rule (resolveForgeBaseURL).
+	if reason := webhookPinnedSubjectRefusal(cfg, p.MRURL, "merge_request"); reason != "" {
+		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, reason)
+		writeJSONStatus(w, http.StatusOK, map[string]string{"status": webhooks.StatusFiltered, "reason": reason})
+		return
+	}
+
 	// A CLOSED or MERGED merge request ends every review it still owes —
 	// the GitLab twin of the prforge closed lane: live runs stop, the
 	// debounce's parked launch purges (a push at T then a merge at T+1m
@@ -880,6 +889,15 @@ func (s *Server) realWebhookGitLabPRResolver(ctx context.Context, cfg webhooks.C
 // successful build can still be unable to serve a permission the
 // installation withholds); the plain fork-guard read never needs it.
 func (s *Server) gitlabGateClientFor(ctx context.Context, cfg webhooks.Config, baseURL, projectPath, botID string, need ...string) (forgeGateClient, string) {
+	gc, refusal, _ := s.gitlabGateClientForBinding(ctx, cfg, baseURL, projectPath, botID, need...)
+	return gc, refusal
+}
+
+// gitlabGateClientForBinding is gitlabGateClientFor that also reports
+// whether the refusal is the egress chokepoint's (the webhook's forge_token
+// is not bound to baseURL): a caller that tells the forge thread why it
+// refused words that case generically, as the GitHub/Forgejo twin does.
+func (s *Server) gitlabGateClientForBinding(ctx context.Context, cfg webhooks.Config, baseURL, projectPath, botID string, need ...string) (forgeGateClient, string, bool) {
 	host := hostOfURL(baseURL)
 	connRefusal := ""
 	if conn, ok := s.forgeConnectionForPR(ctx, cfg.TenantID, "", host, projectPath); ok {
@@ -894,25 +912,25 @@ func (s *Server) gitlabGateClientFor(ctx context.Context, cfg webhooks.Config, b
 				s.logger.Warn("webhooks: %s — reading through the forge_token binding instead", connRefusal)
 			}
 		case gc == nil:
-			return nil, "provider " + string(conn.Provider) + " has no commit-status capability"
+			return nil, "provider " + string(conn.Provider) + " has no commit-status capability", false
 		default:
-			return gc, ""
+			return gc, "", false
 		}
 	}
 	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, botID)
 	if terr != nil {
-		return nil, "forge token resolution failed: " + terr.Error()
+		return nil, "forge token resolution failed: " + terr.Error(), false
 	}
 	if !credOK {
 		if connRefusal != "" {
-			return nil, connRefusal + ", and this webhook has no forge_token binding to fall back on"
+			return nil, connRefusal + ", and this webhook has no forge_token binding to fall back on", false
 		}
-		return nil, "no forge token resolved and no team connection covers " + host + "/" + projectPath + " (bind forge_token on the webhook, or connect a forge integration for this repo)"
+		return nil, "no forge token resolved and no team connection covers " + host + "/" + projectPath + " (bind forge_token on the webhook, or connect a forge integration for this repo)", false
 	}
 	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
-		return nil, refusal
+		return nil, refusal, true
 	}
-	return forgegitlab.New(s.forgeEgressClient(cred), baseURL, cred.token), ""
+	return forgegitlab.New(s.forgeEgressClient(cred), baseURL, cred.token), "", false
 }
 
 // gitlabNoteThreadContext best-effort fetches the transcript of the
@@ -1143,27 +1161,28 @@ func (s *Server) gitlabNoteGateWithAPI(ctx context.Context, cfg webhooks.Config,
 	return true, replyInThread, threadContext, authReason, anchor, nil
 }
 
-// forgeHostAllowed gates which payload-derived forge host a delivery may
-// address when the webhook pins no forge_base_url: with
-// ITERION_WEBHOOK_FORGE_HOSTS set (comma-separated host[:port]) only a
-// listed host. Empty env = any well-formed host. This gates the ADDRESS
+// forgeHostRefusal gates which payload-derived forge host a delivery on a
+// provider's lane may address when the webhook pins no forge_base_url ("" =
+// allowed): with ITERION_WEBHOOK_FORGE_HOSTS set, only a host listed for
+// that provider. Empty env = any well-formed host. This gates the ADDRESS
 // only; which credential may be presented there is decided at egress by the
 // credential's own binding (forge_egress.go), whatever this answers.
-func forgeHostAllowed(host string) bool {
-	raw := strings.TrimSpace(envOperator("ITERION_WEBHOOK_FORGE_HOSTS"))
-	if raw == "" {
-		return true
+func forgeHostRefusal(provider forge.Provider, host string) string {
+	if !operatorForgeHostsConfigured() {
+		return ""
 	}
-	want := canonicalHostPort(host)
-	if want == "" {
-		return false
+	hosts, err := operatorForgeHosts(provider)
+	if err != nil {
+		return err.Error()
 	}
-	for _, h := range strings.Split(raw, ",") {
-		if canonicalHostPort(h) == want {
-			return true
+	if want := canonicalHostPort(host); want != "" {
+		for _, h := range hosts {
+			if h == want {
+				return ""
+			}
 		}
 	}
-	return false
+	return "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist for " + string(provider)
 }
 
 // pinnedForgeBase answers a webhook's pinned forge_base_url only when the
@@ -1194,7 +1213,8 @@ func pinnedForgeBase(pin string, payload forgeOrigin, what string) (baseURL, ref
 //   - cfg.ForgeBaseURL set (per-webhook pin): the payload MR-URL host MUST
 //     match the configured host, else refuse;
 //   - otherwise: derive the host from the (secret-authenticated) payload,
-//     gated by the optional global ITERION_WEBHOOK_FORGE_HOSTS allowlist.
+//     gated by the optional global ITERION_WEBHOOK_FORGE_HOSTS allowlist
+//     (its gitlab entries).
 //
 // The base is an address, not an authorization: the bot's credential is
 // presented there only if its own binding covers the origin (forge_egress.go).
@@ -1206,8 +1226,8 @@ func resolveForgeBaseURL(cfg webhooks.Config, mrURL string) (baseURL, refusal st
 	if strings.TrimSpace(cfg.ForgeBaseURL) != "" {
 		return pinnedForgeBase(cfg.ForgeBaseURL, payload, "merge_request")
 	}
-	if !forgeHostAllowed(payload.hostPort()) {
-		return "", "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist"
+	if refusal := forgeHostRefusal(laneForgeProvider(cfg.Provider), payload.hostPort()); refusal != "" {
+		return "", refusal
 	}
 	return "https://" + payload.hostPort(), ""
 }
@@ -2080,7 +2100,13 @@ type gitlabApproveWritePath struct {
 // forge-side failure with no other credential to fall back on.
 func (s *Server) resolveGitLabApproveWritePath(ctx context.Context, cfg webhooks.Config, reviewer, baseURL, host, projectPath string) (gitlabApproveWritePath, approveRefusal, error) {
 	conn, connOK := s.forgeConnectionForPR(ctx, cfg.TenantID, "", host, projectPath)
-	gc, writeRefusal := s.gitlabGateClientFor(ctx, cfg, baseURL, projectPath, reviewer, forgeNeedStatuses)
+	gc, writeRefusal, egressRefused := s.gitlabGateClientForBinding(ctx, cfg, baseURL, projectPath, reviewer, forgeNeedStatuses)
+	if egressRefused {
+		return gitlabApproveWritePath{conn: conn, connOK: connOK}, approveRefusal{
+			detail: "the webhook's forge_token is not presented to " + baseURL + ": " + writeRefusal,
+			reply:  approveForgeTokenUnboundReply,
+		}, nil
+	}
 	if writeRefusal != "" {
 		return gitlabApproveWritePath{conn: conn, connOK: connOK}, sameRefusal(writeRefusal), nil
 	}

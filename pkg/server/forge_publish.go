@@ -2124,7 +2124,7 @@ func (s *Server) repoIntegrationFor(ctx context.Context, teamID, host, repo stri
 			continue
 		}
 		conn, cerr := s.forgeConnections.Get(ctx, ri.TenantID, ri.ConnectionID)
-		if cerr != nil || conn.IsSecurityReadOnly() || !strings.EqualFold(hostOfURL(conn.BaseURL()), host) {
+		if cerr != nil || conn.IsSecurityReadOnly() || !connectionOnHost(conn.BaseURL(), host) {
 			continue
 		}
 		// One repo provisioned twice on the same host — through two connections,
@@ -2158,7 +2158,7 @@ func (s *Server) forgeConnectionForPR(ctx context.Context, teamID, preferredConn
 		// App holds no pull_requests/statuses grant, by design.
 		// The tenant match is the store's now (#2760): Get filters on it.
 		return !c.IsSecurityReadOnly() &&
-			strings.EqualFold(hostOfURL(c.BaseURL()), host)
+			connectionOnHost(c.BaseURL(), host)
 	}
 	if preferredConnID != "" {
 		if c, err := s.forgeConnections.Get(ctx, teamID, preferredConnID); err == nil && matches(c) {

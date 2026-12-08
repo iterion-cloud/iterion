@@ -37,7 +37,7 @@ func TestReviewThreadReplyServesThroughAConnectionWithoutABinding(t *testing.T) 
 	}
 
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), ghReviewCommentReply("alice", "why is this SSRF reachable?"), prforge.EventHeaderReviewComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), ghReviewCommentReply("alice", "why is this SSRF reachable?"), prforge.EventHeaderReviewComment, pt))
 	if launched != 1 || gotBot != "revi-converse" {
 		t.Fatalf("a connection-only integration must serve the reply gate through its connection: code=%d body=%s launched=%d bot=%q", w.Code, w.Body.String(), launched, gotBot)
 	}

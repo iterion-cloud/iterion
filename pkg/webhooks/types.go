@@ -391,13 +391,16 @@ type Config struct {
 
 	// ForgeBaseURL, when set, pins the forge instance this webhook's
 	// deliveries address (e.g. "https://gitlab.example.com"), on every lane.
-	// The inbound payload's own URL host must match it or the delivery is
-	// refused. It ADDRESSES, it does not authorize: the bot's credential is
-	// presented there only when its own binding covers that origin (a
-	// connection's managed secret → its connection's forge; any other secret
-	// → the provider's SaaS host or a host in ITERION_WEBHOOK_FORGE_HOSTS;
-	// pkg/server/forge_egress.go). Empty = derive the host from the payload,
-	// gated by the optional ITERION_WEBHOOK_FORGE_HOSTS allowlist.
+	// The inbound payload's own subject URL host must match it, and a
+	// launch's clone URL must be on its exact origin, or the delivery is
+	// refused (pkg/server webhookPinnedSubjectRefusal,
+	// webhookPinnedRepoRefusal). It ADDRESSES, it does not authorize: the
+	// bot's credential is presented there only when its own binding covers
+	// that origin (a connection's managed secret → its connection's forge;
+	// any other secret → the provider's SaaS host or a host listed for that
+	// provider in ITERION_WEBHOOK_FORGE_HOSTS; pkg/server/forge_egress.go).
+	// Empty = derive the host from the payload, gated by the optional
+	// ITERION_WEBHOOK_FORGE_HOSTS allowlist.
 	ForgeBaseURL string `bson:"forge_base_url,omitempty" json:"forge_base_url,omitempty"`
 
 	// Limits.

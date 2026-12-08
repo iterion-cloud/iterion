@@ -932,7 +932,8 @@ egress falls back to the workflow's own `secrets.<name>.hosts` declaration.
 Server-side, the overridden `forge_token` is still bound to its origin: a
 secret a forge connection manages reaches that connection's forge only, and
 any other secret the provider's SaaS host or a host the operator lists in
-`ITERION_WEBHOOK_FORGE_HOSTS` — whatever the webhook's `forge_base_url`
+`ITERION_WEBHOOK_FORGE_HOSTS` for that provider (`gitlab:<host>`) —
+whatever the webhook's `forge_base_url`
 names (see [forge-integrations.md](forge-integrations.md#security-envelopes)).
 
 ## Plugging many repos into auto-review with one token

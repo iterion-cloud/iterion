@@ -394,18 +394,19 @@ func prforgeBaseURLForRef(cfg webhooks.Config, ref string) (baseURL, refusal str
 	if strings.TrimSpace(cfg.ForgeBaseURL) != "" {
 		return pinnedForgeBase(cfg.ForgeBaseURL, payload, "payload")
 	}
-	return prforgeBaseURLFromRef(ref)
+	return prforgeBaseURLFromRef(laneForgeProvider(cfg.Provider), ref)
 }
 
 // prforgeBaseURLFromRef derives (and host-gates) the forge web base from a
-// payload URL — the no-pin tail of prforgeBaseURLForRef.
-func prforgeBaseURLFromRef(ref string) (baseURL, refusal string) {
+// payload URL — the no-pin tail of prforgeBaseURLForRef — gated by the
+// operator allowlist's entries for provider.
+func prforgeBaseURLFromRef(provider forge.Provider, ref string) (baseURL, refusal string) {
 	payload, err := canonicalForgeBase(ref)
 	if err != nil {
 		return "", "payload URL has no usable forge host"
 	}
-	if !forgeHostAllowed(payload.hostPort()) {
-		return "", "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist"
+	if refusal := forgeHostRefusal(provider, payload.hostPort()); refusal != "" {
+		return "", refusal
 	}
 	return payload.String(), ""
 }

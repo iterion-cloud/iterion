@@ -140,7 +140,9 @@ func (s *Server) forgeAdminForCred(cred boundForgeCredential, baseURL string) (f
 	}
 	switch cred.provider {
 	case forge.ProviderGitLab:
-		return forgegitlab.New(s.forgeEgressClient(cred), baseURL, cred.token), nil
+		// The Gravatar probe of CurrentAvatar is credential-less and public:
+		// it goes through the plain forge client, never the bound one.
+		return forgegitlab.New(s.forgeEgressClient(cred), baseURL, cred.token).WithPublicHTTP(s.forgeHTTPClient()), nil
 	case forge.ProviderGitHub:
 		return forgegithub.New(s.forgeEgressClient(cred), baseURL, cred.token), nil
 	case forge.ProviderForgejo:
@@ -970,7 +972,9 @@ func (s *Server) forgeRefresherFor(conn forge.Connection) forge.TokenRefresher {
 			}
 			return nil
 		}
-		return forgegithub.AppRefresher{HTTP: s.forgeHTTPClient(), Cfg: cfg, Repos: s.forgeMintRepoNames}
+		// The refresher signs an App JWT and mints against the connection's
+		// base (forgegithub.APIBaseFor(conn.BaseURL())): bound to it.
+		return forgegithub.AppRefresher{HTTP: s.forgeConnectionEgressClient(conn), Cfg: cfg, Repos: s.forgeMintRepoNames}
 	}
 	if conn.Kind != forge.KindOAuthApp {
 		return nil

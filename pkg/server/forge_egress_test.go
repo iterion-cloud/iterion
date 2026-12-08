@@ -213,7 +213,7 @@ func TestForgeEgress_NewWebhookPinnedElsewhereNeverReceivesTheManagedToken(t *te
 func TestForgeEgress_EditedPinWithAnAuthenticDeliveryResolvesNothing(t *testing.T) {
 	s := newEgressServer(t)
 	legit, other := newCredRecorder(t), newCredRecorder(t)
-	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", legit.hostPort()+","+other.hostPort())
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "github:"+legit.hostPort()+","+"github:"+other.hostPort())
 	seedGenericSecret(t, s, "sec-hand", "forge_token", "hand-token")
 	cfg, _ := ghConfig(t, s)
 	p := prforge.ParsedNote{PRURL: legit.url() + "/acme/widgets/pull/7", ProjectPath: "acme/widgets", IssueNumber: 7}
@@ -238,7 +238,7 @@ func TestForgeEgress_EditedPinWithAnAuthenticDeliveryResolvesNothing(t *testing.
 func TestForgeEgress_IssueLaneEditedPinResolvesNothing(t *testing.T) {
 	s := newEgressServer(t)
 	legit, other := newCredRecorder(t), newCredRecorder(t)
-	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", legit.hostPort()+","+other.hostPort())
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "github:"+legit.hostPort()+","+"github:"+other.hostPort())
 	seedGenericSecret(t, s, "sec-hand", "forge_token", "hand-token")
 	cfg, _ := ghConfig(t, s)
 	p := prforge.ParsedIssue{IssueURL: legit.url() + "/acme/widgets/issues/3", ProjectPath: "acme/widgets", IssueAuthorLogin: "mallory"}
@@ -301,7 +301,7 @@ func TestForgeEgress_HandEnteredSecretRefusedOffTheSaaSOrigin(t *testing.T) {
 func TestForgeEgress_HandEnteredSecretReachesAnOperatorListedHost(t *testing.T) {
 	s := newEgressServer(t)
 	legit := newCredRecorder(t)
-	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", legit.hostPort())
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "gitlab:"+legit.hostPort())
 	seedGenericSecret(t, s, "sec-hand", "forge_token", "hand-token")
 	cfg := featurlyConfig()
 	cfg.ForgeBaseURL = legit.url()
@@ -317,7 +317,7 @@ func TestForgeEgress_HandEnteredSecretReachesAnOperatorListedHost(t *testing.T) 
 func TestForgeEgress_BindingHostsNarrowTheCredential(t *testing.T) {
 	s := newEgressServer(t)
 	legit := newCredRecorder(t)
-	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", legit.hostPort())
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "gitlab:"+legit.hostPort())
 	seedGenericSecret(t, s, "sec-bound", "bound-forge-token", "bound-token")
 	if err := s.botBindings.Create(context.Background(), secrets.BotSecretBinding{
 		ID: "b1", TenantID: "t1", BotID: "feature-dev", SecretID: "sec-bound",
@@ -412,7 +412,7 @@ func TestForgeEgress_MergeOfAnOrphanedSecretRefusesAnotherOrigin(t *testing.T) {
 func TestForgeEgress_RedirectToAnotherHostCarriesNoCredential(t *testing.T) {
 	s := newEgressServer(t)
 	legit, attacker := newCredRecorder(t), newCredRecorder(t)
-	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", legit.hostPort())
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "gitlab:"+legit.hostPort())
 	legit.setRedirect(attacker.url())
 	seedGenericSecret(t, s, "sec-hand", "forge_token", "hand-token")
 	cfg := featurlyConfig()
@@ -430,10 +430,12 @@ func TestForgeEgress_RedirectToAnotherHostCarriesNoCredential(t *testing.T) {
 func TestForgeEgress_RedirectBetweenBoundOriginsIsRefused(t *testing.T) {
 	s := newEgressServer(t)
 	first, second := newCredRecorder(t), newCredRecorder(t)
-	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", first.hostPort()+","+second.hostPort())
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "gitlab:"+first.hostPort()+","+"gitlab:"+second.hostPort())
 	first.setRedirect(second.url())
-	cred := boundForgeCredential{token: "tok", provider: forge.ProviderGitLab, provenance: provenanceHandEntered,
-		forges: handEnteredForges(forge.ProviderGitLab, false)}
+	cred, err := forgeCredentialForHandEnteredSecret("sec-hand", "tok", false, forge.ProviderGitLab)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if cred.permits(second.url(), false) != nil {
 		t.Fatal("precondition: the second origin must be bound, or the transport check would refuse it first")
 	}
@@ -441,7 +443,7 @@ func TestForgeEgress_RedirectBetweenBoundOriginsIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("PRIVATE-TOKEN", "tok")
+	req.Header.Set("PRIVATE-TOKEN", cred.token)
 	resp, err := s.forgeEgressClient(cred).Do(req)
 	if err == nil {
 		_ = resp.Body.Close()

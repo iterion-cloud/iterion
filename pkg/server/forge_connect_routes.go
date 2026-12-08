@@ -608,6 +608,10 @@ func (s *Server) handleForgeGitHubAppCallback(w http.ResponseWriter, r *http.Req
 		return
 	}
 	base := forge.DefaultBaseURL(forge.ProviderGitHub)
+	// Every App-signed call of this callback (ownership check, installation
+	// read, first mint) reaches github.com only, like the connection it
+	// creates.
+	appHTTP := s.forgeConnectionEgressClient(forge.Connection{ID: "pending github-app install", Provider: forge.ProviderGitHub, ForgeBaseURL: base})
 
 	// Installation-ownership check (IDOR guard). installation_id is an
 	// enumerable integer taken verbatim from the callback URL; the signed
@@ -623,7 +627,7 @@ func (s *Server) handleForgeGitHubAppCallback(w http.ResponseWriter, r *http.Req
 	if shared {
 		if cfg.UserAuthConfigured() {
 			code := r.URL.Query().Get("code")
-			if verr := forgegithub.VerifyInstallationOwnership(r.Context(), s.forgeHTTPClient(), base, cfg, code, installationID); verr != nil {
+			if verr := forgegithub.VerifyInstallationOwnership(r.Context(), appHTTP, base, cfg, code, installationID); verr != nil {
 				if errors.Is(verr, forgegithub.ErrInstallationNotOwned) {
 					httpError(w, http.StatusForbidden, "installation is not owned by the authorizing user")
 					return
@@ -658,7 +662,7 @@ func (s *Server) handleForgeGitHubAppCallback(w http.ResponseWriter, r *http.Req
 	// Best-effort: an unknown grant set falls back to the historical baseline.
 	var granted map[string]string
 	var installAccount string
-	if inst, ierr := forgegithub.InstallationInfo(r.Context(), s.forgeHTTPClient(),
+	if inst, ierr := forgegithub.InstallationInfo(r.Context(), appHTTP,
 		forgegithub.APIBaseFor(base), cfg, installationID, now); ierr == nil {
 		granted = inst.Permissions
 		installAccount = inst.Login
@@ -692,7 +696,7 @@ func (s *Server) handleForgeGitHubAppCallback(w http.ResponseWriter, r *http.Req
 	if watchOnly {
 		runtimePerms = forgegithub.SecurityReadInstallationPermissions()
 	}
-	tok, exp, err := forgegithub.MintInstallationToken(r.Context(), s.forgeHTTPClient(), forgegithub.APIBaseFor(base), cfg, installationID, now,
+	tok, exp, err := forgegithub.MintInstallationToken(r.Context(), appHTTP, forgegithub.APIBaseFor(base), cfg, installationID, now,
 		&forgegithub.InstallationTokenOptions{Permissions: runtimePerms})
 	if err != nil {
 		httpError(w, http.StatusBadGateway, "could not mint installation token: %v", err)

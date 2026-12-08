@@ -370,6 +370,11 @@ type approveRefusal struct {
 
 // sameRefusal is a refusal whose detail carries nothing internal, so the
 // PR and the audit read the same sentence.
+// approveForgeTokenUnboundReply is the forge-thread voice of an egress
+// refusal on /revi approve: the detail (refused origin, the credential's
+// provenance) stays on the audit row, the thread is told only what to do.
+const approveForgeTokenUnboundReply = "this webhook's forge_token is not bound to this forge — connect the forge as a team integration, or have the operator list its host"
+
 func sameRefusal(msg string) approveRefusal {
 	return approveRefusal{detail: msg, reply: msg}
 }
@@ -447,7 +452,7 @@ func (s *Server) resolveApproveWritePath(ctx context.Context, cfg webhooks.Confi
 	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
 		return approveWritePath{}, approveRefusal{
 			detail: "the webhook's forge_token is not presented to " + baseURL + ": " + refusal,
-			reply:  "this webhook's forge_token is not bound to this forge — connect the forge as a team integration, or have the operator list its host",
+			reply:  approveForgeTokenUnboundReply,
 		}, nil
 	}
 	gc, ok := s.prforgeReplierClient(provider, cred, baseURL).(forgeGateClient)

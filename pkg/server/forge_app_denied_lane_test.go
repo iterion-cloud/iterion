@@ -24,7 +24,7 @@ func TestReviewApproveTakesTheBindingAfterAStatusWriteRefusal(t *testing.T) {
 	approve := func(id int) map[string]string {
 		t.Helper()
 		w := httptest.NewRecorder()
-		s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFromID("maintainer-jane", id), prforge.EventHeaderIssueComment, pt))
+		s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFromID("maintainer-jane", id), prforge.EventHeaderIssueComment, pt))
 		if w.Code != http.StatusOK {
 			t.Fatalf("approve #%d: code=%d body=%s", id, w.Code, w.Body.String())
 		}

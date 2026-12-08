@@ -416,8 +416,9 @@ from it).
   - any other stored secret (a hand-entered `forge_token`) reaches the
     canonical SaaS origin of the lane's provider (`github.com`, `gitlab.com`,
     `codeberg.org`) or a host the operator lists in
-    `ITERION_WEBHOOK_FORGE_HOSTS` — never a team connection's host, which a
-    team admin chooses;
+    `ITERION_WEBHOOK_FORGE_HOSTS` for that provider — never a team
+    connection's host, which a team admin chooses, and never a host listed
+    for another provider;
   - a bot binding's `allowed_hosts` only narrows that set; an empty result
     refuses;
   - every redirect that changes origin is refused, so a forge answering 3xx
@@ -425,14 +426,35 @@ from it).
     forwards across domains).
 
   `https` is required in strict outbound mode (cloud, or a non-loopback bind).
+  A refusal names the refused origin and the credential's provenance, never
+  the origins it is bound to: delivery rows are team-readable, and a
+  hand-entered secret's origins are the operator's host list.
+
+  What this guarantee does not cover:
+  - an OAuth app's client secret and the codes it exchanges go to the base
+    URL of the app's own record (`forge_oauth_apps`), which whoever
+    registered the app chose;
+  - a run's `forge_token` handed to the runner in its sealed bundle is
+    bounded by the run's own egress rules, not by this chokepoint;
+  - the `iterion issue import` CLI presents the caller's own token to the
+    base the caller names, in the caller's process;
+  - credential-less public requests (the GitLab client's Gravatar probe, the
+    GitHub App-manifest conversion) go through the plain forge client: they
+    carry no forge credential.
 - `Connection.ForgeBaseURL` is threaded onto `webhooks.Config.ForgeBaseURL`.
   That pin selects the forge a delivery addresses, and resolves only when the
   delivery's own payload host matches it; it authorizes no credential.
+  On a pinned webhook every lane also refuses a payload whose subject URL
+  (PR, MR, comment, issue) is off the pin, and a launch whose clone URL's
+  origin (scheme, host, port) is not the pin's.
   `ITERION_WEBHOOK_FORGE_HOSTS` (operator-only, comma-separated
-  `host[:port]`) does two things: with no pin, it bounds the payload hosts a
-  delivery may address; and it lists the self-hosted forges a hand-entered
-  secret may reach. Leave it empty on a deployment whose forges are all
-  connected.
+  `<provider>:<host[:port]>` entries, provider `github`, `gitlab` or
+  `forgejo` — e.g. `gitlab:gitlab.corp.example,forgejo:git.example:8443`)
+  does two things, each per provider: with no pin, it bounds the payload
+  hosts a delivery on that provider's lane may address; and it lists the
+  self-hosted forges a hand-entered secret may reach on that lane. An entry
+  without a provider is refused: the server does not start. Leave it empty
+  on a deployment whose forges are all connected.
 - The `iwh_` webhook secret is minted server-side. On a hook iterion
   provisions through a connection it is **never shown** — iterion holds both
   ends. On a webhook created or rotated by hand through the webhook API it is

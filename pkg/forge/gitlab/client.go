@@ -25,6 +25,12 @@ type AdminClient struct {
 	HTTP    *http.Client
 	BaseURL string
 	Token   string
+	// PublicHTTP sends the client's credential-less requests to public
+	// hosts other than the forge (the Gravatar probe of CurrentAvatar). It
+	// never carries Token: a caller whose HTTP only reaches the forge's own
+	// origin (a credential-bound egress client) sets it, through
+	// WithPublicHTTP. Nil = HTTP.
+	PublicHTTP *http.Client
 }
 
 // New builds an AdminClient. A nil httpClient falls back to
@@ -34,6 +40,13 @@ func New(httpClient *http.Client, baseURL, token string) *AdminClient {
 		httpClient = http.DefaultClient
 	}
 	return &AdminClient{HTTP: httpClient, BaseURL: strings.TrimRight(baseURL, "/"), Token: token}
+}
+
+// WithPublicHTTP sets the client of c's credential-less public requests
+// and returns c.
+func (c *AdminClient) WithPublicHTTP(public *http.Client) *AdminClient {
+	c.PublicHTTP = public
+	return c
 }
 
 func (c *AdminClient) Provider() forge.Provider { return forge.ProviderGitLab }

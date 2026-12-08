@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -32,9 +31,10 @@ import (
 //     ManagedSecretID, never inferred from the hosts it carries) → that
 //     connection's base; any other stored secret (hand-entered) → the
 //     canonical SaaS origin of the LANE's provider or a host the operator
-//     lists in ITERION_WEBHOOK_FORGE_HOSTS. A bot binding's admin-set hosts
-//     only narrow that set, and an empty result refuses every request: "no
-//     origin allowed" is never read as "unrestricted".
+//     lists in ITERION_WEBHOOK_FORGE_HOSTS for that provider. A bot
+//     binding's admin-set hosts only narrow that set, and an empty result
+//     refuses every request: "no origin allowed" is never read as
+//     "unrestricted".
 //   - forgeEgressClient builds the *http.Client every forge client carrying
 //     such a token uses: its RoundTripper checks scheme, host and port of each
 //     request against the credential's origins, and its CheckRedirect refuses
@@ -148,6 +148,14 @@ func canonicalHostPort(entry string) string {
 	return forgeOrigin{host: host, port: port}.hostPort()
 }
 
+// connectionOnHost reports whether a connection's base names host: both
+// sides folded by canonicalHostPort, so a base stored as https://host:443,
+// with a trailing dot or in another case is the host a delivery names.
+func connectionOnHost(baseURL, host string) bool {
+	want := canonicalHostPort(host)
+	return want != "" && canonicalHostPort(baseURL) == want
+}
+
 // forgeAPIOrigins is the per-provider table of the origins a forge's WEB
 // origin authorises its credential to reach: the web origin itself (git
 // over https, GHE's /api/v3, GitLab's /api/v4, Forgejo's /api/v1 all live
@@ -224,24 +232,33 @@ func (c boundForgeCredential) allowsOrigin(o forgeOrigin) bool {
 	return false
 }
 
-// describe renders the binding for an error message (no token).
+// describe renders the binding for an error message: the credential's
+// source and provenance, and what kind of origin it reaches — never the
+// origins themselves. A refusal lands in team-readable delivery rows and API
+// bodies, and a hand-entered secret's origins are the operator's host list
+// (every customer's forge on a shared deployment). No token either.
 func (c boundForgeCredential) describe() string {
-	var names []string
-	for _, o := range c.origins() {
-		names = append(names, o.String())
-	}
-	sort.Strings(names)
 	src := c.source
 	if src == "" {
 		src = string(c.provenance)
 	}
-	if len(names) == 0 {
+	head := src + " (" + string(c.provenance) + ")"
+	if len(c.forges) == 0 {
 		if c.why != "" {
-			return src + " (" + string(c.provenance) + ") may reach no origin: " + c.why
+			return head + " may reach no origin: " + c.why
 		}
-		return src + " (" + string(c.provenance) + ") may reach no origin"
+		return head + " may reach no origin"
 	}
-	return src + " (" + string(c.provenance) + ") is bound to " + strings.Join(names, ", ")
+	switch c.provenance {
+	case provenanceHandEntered:
+		return head + ", which reaches only its lane's SaaS origin and an operator-listed host"
+	case provenanceManagedSecret:
+		return head + ", which reaches only the forge of the connection that manages it"
+	case provenanceConnection:
+		return head + ", which reaches only its connection's forge"
+	default:
+		return head + ", which reaches only the forge it was presented for"
+	}
 }
 
 // remedy names what an operator does to legitimately reach a refused
@@ -265,7 +282,7 @@ func (c boundForgeCredential) permits(rawURL string, strict bool) error {
 		return fmt.Errorf("%w: %v", errForgeEgressRefused, err)
 	}
 	if !c.allowsOrigin(o) {
-		return fmt.Errorf("%w: %s is not an origin %s — %s", errForgeEgressRefused, o, c.describe(), c.remedy())
+		return fmt.Errorf("%w: %s is not an origin of %s — %s", errForgeEgressRefused, o, c.describe(), c.remedy())
 	}
 	return nil
 }
@@ -330,47 +347,110 @@ func forgeCredentialForCallerToken(provider forge.Provider, base, token string, 
 	}
 }
 
+// operatorForgeHost is one entry of ITERION_WEBHOOK_FORGE_HOSTS: a
+// self-hosted forge host, scoped to the provider it runs.
+type operatorForgeHost struct {
+	provider forge.Provider
+	hostPort string // canonicalHostPort form
+}
+
+// operatorForgeHostsSyntax names the accepted entry shape in every refusal.
+const operatorForgeHostsSyntax = "comma-separated <provider>:<host[:port]> entries, provider one of github, gitlab, forgejo (e.g. gitlab:gitlab.corp.example,forgejo:git.example:8443)"
+
+// parseOperatorForgeHosts parses ITERION_WEBHOOK_FORGE_HOSTS. Every entry
+// names its provider: a host listed for one forge kind never binds a
+// credential, nor admits a delivery, on another kind's lane. An entry
+// without a provider is an error, never read as "every provider".
+func parseOperatorForgeHosts(raw string) ([]operatorForgeHost, error) {
+	var out []operatorForgeHost
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		prefix, rest, ok := strings.Cut(entry, ":")
+		var provider forge.Provider
+		switch strings.ToLower(strings.TrimSpace(prefix)) {
+		case "github":
+			provider = forge.ProviderGitHub
+		case "gitlab":
+			provider = forge.ProviderGitLab
+		case "forgejo":
+			provider = forge.ProviderForgejo
+		default:
+			ok = false
+		}
+		if !ok {
+			return nil, fmt.Errorf("ITERION_WEBHOOK_FORGE_HOSTS entry %q names no forge provider: the variable takes %s", entry, operatorForgeHostsSyntax)
+		}
+		rest = strings.TrimSpace(rest)
+		hp := canonicalHostPort(rest)
+		if hp == "" || strings.ContainsAny(rest, "/@") {
+			return nil, fmt.Errorf("ITERION_WEBHOOK_FORGE_HOSTS entry %q has no usable host[:port]: the variable takes %s", entry, operatorForgeHostsSyntax)
+		}
+		out = append(out, operatorForgeHost{provider: provider, hostPort: hp})
+	}
+	return out, nil
+}
+
 // operatorForgeHosts reads ITERION_WEBHOOK_FORGE_HOSTS — the operator's
-// list of self-hosted forge hosts a hand-entered secret may reach. Read
-// through envOperator: no team admin writes it.
-func operatorForgeHosts() []string {
+// list of self-hosted forge hosts — and keeps provider's entries. Read
+// through envOperator: no team admin writes it. A malformed list is an
+// error; the server refuses to start on one (validateOperatorForgeHosts).
+func operatorForgeHosts(provider forge.Provider) ([]string, error) {
+	all, err := parseOperatorForgeHosts(envOperator("ITERION_WEBHOOK_FORGE_HOSTS"))
+	if err != nil {
+		return nil, err
+	}
 	var out []string
-	for _, h := range strings.Split(envOperator("ITERION_WEBHOOK_FORGE_HOSTS"), ",") {
-		if h = strings.TrimSpace(h); h != "" {
-			out = append(out, h)
+	for _, h := range all {
+		if h.provider == provider {
+			out = append(out, h.hostPort)
 		}
 	}
-	return out
+	return out, nil
+}
+
+// operatorForgeHostsConfigured reports whether ITERION_WEBHOOK_FORGE_HOSTS
+// lists anything at all, of any provider.
+func operatorForgeHostsConfigured() bool {
+	return strings.TrimSpace(strings.ReplaceAll(envOperator("ITERION_WEBHOOK_FORGE_HOSTS"), ",", "")) != ""
+}
+
+// validateOperatorForgeHosts is the boot check of ITERION_WEBHOOK_FORGE_HOSTS.
+func validateOperatorForgeHosts() error {
+	_, err := parseOperatorForgeHosts(envOperator("ITERION_WEBHOOK_FORGE_HOSTS"))
+	return err
 }
 
 // handEnteredForges is the binding of a stored secret no connection
 // manages: the lane provider's canonical SaaS origin, plus each host the
-// operator lists in ITERION_WEBHOOK_FORGE_HOSTS (https, and plain http
-// outside strict mode). A team connection's host does NOT qualify: a team
-// admin creates connections to any host.
-func handEnteredForges(laneProvider forge.Provider, strict bool) []boundForge {
+// operator lists in ITERION_WEBHOOK_FORGE_HOSTS FOR THAT PROVIDER (https,
+// and plain http outside strict mode). A team connection's host does NOT
+// qualify: a team admin creates connections to any host.
+func handEnteredForges(laneProvider forge.Provider, strict bool) ([]boundForge, error) {
 	var out []boundForge
 	if saas := connection.DefaultBaseURL(laneProvider); saas != "" {
 		if o, err := parseForgeOrigin(saas, strict); err == nil {
 			out = append(out, boundForge{provider: laneProvider, web: o})
 		}
 	}
+	hosts, err := operatorForgeHosts(laneProvider)
+	if err != nil {
+		return nil, err
+	}
 	schemes := []string{"https"}
 	if !strict {
 		schemes = append(schemes, "http")
 	}
-	for _, h := range operatorForgeHosts() {
-		hp := canonicalHostPort(h)
-		if hp == "" {
-			continue
-		}
+	for _, hp := range hosts {
 		for _, sc := range schemes {
 			if o, err := parseForgeOrigin(sc+"://"+hp, strict); err == nil {
 				out = append(out, boundForge{provider: laneProvider, web: o})
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // forgeSecretOwner finds the connection that manages secretID, either as its
@@ -414,6 +494,43 @@ func (s *Server) forgeSecretOwner(ctx context.Context, tenantID, secretID string
 	return forge.Connection{}, false, nil
 }
 
+// forgeCredentialForManagedSecret binds a generic secret owner manages (as
+// forgeSecretOwner found it) to owner's base. An owner without a provider is
+// a connection the team no longer holds: the credential reaches nothing.
+func forgeCredentialForManagedSecret(owner forge.Connection, laneProvider forge.Provider, secretID, token string, strict bool) boundForgeCredential {
+	cred := boundForgeCredential{token: token, provider: laneProvider, provenance: provenanceManagedSecret, source: "secret " + secretID}
+	if owner.Provider == "" {
+		cred.why = "the connection " + owner.ID + " that manages it no longer exists"
+		return cred
+	}
+	cred.forges, cred.why = forgesForBase(owner.Provider, owner.BaseURL(), strict)
+	return cred
+}
+
+// forgeCredentialForHandEnteredSecret binds a stored secret no connection
+// manages to the SaaS origin of each provider and the operator's
+// ITERION_WEBHOOK_FORGE_HOSTS entries for it. A webhook lane names its one
+// provider; only a caller that cannot know the lane names several.
+func forgeCredentialForHandEnteredSecret(secretID, token string, strict bool, providers ...forge.Provider) (boundForgeCredential, error) {
+	cred := boundForgeCredential{token: token, provenance: provenanceHandEntered, source: "secret " + secretID}
+	if len(providers) == 1 {
+		cred.provider = providers[0]
+	}
+	var names []string
+	for _, p := range providers {
+		forges, err := handEnteredForges(p, strict)
+		if err != nil {
+			return boundForgeCredential{}, err
+		}
+		cred.forges = append(cred.forges, forges...)
+		names = append(names, string(p))
+	}
+	if len(cred.forges) == 0 {
+		cred.why = "provider " + strings.Join(names, ", ") + " has no canonical SaaS origin and ITERION_WEBHOOK_FORGE_HOSTS lists none of its hosts"
+	}
+	return cred, nil
+}
+
 // forgeCredentialForSecret binds a resolved generic secret. Provenance is
 // read from the store (which connection, if any, manages the secret's id),
 // never from the hosts the secret or its binding carry: a binding's hosts
@@ -427,20 +544,9 @@ func (s *Server) forgeCredentialForSecret(ctx context.Context, tenantID string, 
 	}
 	var cred boundForgeCredential
 	if managed {
-		cred = boundForgeCredential{token: token, provider: laneProvider, provenance: provenanceManagedSecret, source: "secret " + secretID}
-		if owner.Provider == "" {
-			cred.why = "the connection " + owner.ID + " that manages it no longer exists"
-		} else {
-			cred.forges, cred.why = forgesForBase(owner.Provider, owner.BaseURL(), strict)
-		}
-	} else {
-		cred = boundForgeCredential{
-			token: token, provider: laneProvider, provenance: provenanceHandEntered, source: "secret " + secretID,
-			forges: handEnteredForges(laneProvider, strict),
-		}
-		if len(cred.forges) == 0 {
-			cred.why = "lane provider " + string(laneProvider) + " has no canonical SaaS origin and ITERION_WEBHOOK_FORGE_HOSTS lists none"
-		}
+		cred = forgeCredentialForManagedSecret(owner, laneProvider, secretID, token, strict)
+	} else if cred, err = forgeCredentialForHandEnteredSecret(secretID, token, strict, laneProvider); err != nil {
+		return boundForgeCredential{}, err
 	}
 	return cred.narrowToHosts(bindingHosts, "the bot binding's allowed_hosts"), nil
 }
@@ -516,7 +622,7 @@ func (s *Server) forgeEgressClient(cred boundForgeCredential) *http.Client {
 		if cred.allowsOrigin(o) {
 			return nil
 		}
-		return fmt.Errorf("%w: %s is not an origin %s — %s", errForgeEgressRefused, o, cred.describe(), cred.remedy())
+		return fmt.Errorf("%w: %s is not an origin of %s — %s", errForgeEgressRefused, o, cred.describe(), cred.remedy())
 	}
 	return &http.Client{
 		Timeout:   base.Timeout,

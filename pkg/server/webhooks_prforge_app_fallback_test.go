@@ -94,7 +94,7 @@ func TestPRForgeAppFallback_ApproveServesThroughTheTokenWhenTheMintFails(t *test
 	s, f, cfg, pt := appConnWorld(t, true, true)
 	f.perms["maintainer-jane"] = "maintain"
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK {
 		t.Fatalf("a mint failure with a bound token must not 5xx (GitHub disables the hook), got %d body=%s mints=%d", w.Code, w.Body.String(), f.mintCount())
 	}
@@ -131,7 +131,7 @@ func TestPRForgeAppFallback_CommandLaunchesThroughTheTokenWhenTheMintFails(t *te
 	}
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","user":{"login":"alice"},"pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":557,"body":"/billy","html_url":"https://github.com/acme/widgets/pull/7#issuecomment-557"},"sender":{"login":"dev-dan"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("/billy must launch through the token, got %d body=%s mints=%d", w.Code, w.Body.String(), f.mintCount())
 	}
@@ -168,7 +168,7 @@ func TestPRForgeAppFallback_AppOnlyStillLandsThroughTheMint(t *testing.T) {
 	s, f, cfg, pt := appConnWorld(t, false, false)
 	f.perms["maintainer-jane"] = "maintain"
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
 	var resp map[string]string
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 	if w.Code != http.StatusOK || resp["status"] != "revi-approved" {
@@ -202,7 +202,7 @@ func TestPRForgeAppFallback_StatusesWithheldWritesThroughTheToken(t *testing.T) 
 	f.mintDenyStatuses = true
 	f.perms["maintainer-jane"] = "maintain"
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
 	var resp map[string]string
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 	if w.Code != http.StatusOK || resp["status"] != "revi-approved" {
@@ -224,7 +224,7 @@ func TestPRForgeAppFallback_StatusesWithheldWithoutTokenIsANamedRefusal(t *testi
 	f.mintDenyStatuses = true
 	f.perms["maintainer-jane"] = "maintain"
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK {
 		t.Fatalf("a withheld grant must never 5xx the hook, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -257,7 +257,7 @@ func TestPRForgeAppFallback_MintFailureWithoutTokenIsANamedRefusal(t *testing.T)
 	s, f, cfg, pt := appConnWorld(t, true, false)
 	f.perms["maintainer-jane"] = "maintain"
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK {
 		t.Fatalf("a mint failure must never 5xx the hook, got %d body=%s", w.Code, w.Body.String())
 	}

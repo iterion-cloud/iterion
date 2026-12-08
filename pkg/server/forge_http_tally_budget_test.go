@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -464,7 +465,7 @@ func TestForgeHTTPClient_ReadsTheBudgetOnEveryAnswer(t *testing.T) {
 // installation's budget, not an anonymous one.
 func TestTeamControlsGitHubOrg_ChargesAnAppConnectionToItsInstallation(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v3/user/memberships/orgs/acme" || r.Header.Get("Authorization") != "Bearer ghs_sealed" {
+		if r.URL.Path != "/user/memberships/orgs/acme" || r.Header.Get("Authorization") != "Bearer ghs_sealed" {
 			http.NotFound(w, r)
 			return
 		}
@@ -487,18 +488,31 @@ func TestTeamControlsGitHubOrg_ChargesAnAppConnectionToItsInstallation(t *testin
 	conns := connection.NewMemoryForgeStore()
 	if err := conns.Create(context.Background(), forge.Connection{
 		ID: "c-app", TenantID: "t1", Provider: forge.ProviderGitHub, Kind: forge.KindGitHubApp,
-		Status: forge.StatusActive, ForgeBaseURL: srv.URL, InstallationID: 55, SealedPayload: sealed,
+		Status: forge.StatusActive, ForgeBaseURL: "https://github.com", InstallationID: 55, SealedPayload: sealed,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	s.forgeConnections = conns
-	s.forgeHTTPClient().Transport.(countingTransport).tally.now = func() time.Time {
+	// The proof only reads through a github.com connection: below the
+	// egress check and the tally, the request goes to the local fake.
+	ct := s.forgeHTTPClient().Transport.(countingTransport)
+	ct.tally.now = func() time.Time {
 		return time.Date(2026, 9, 30, 14, 30, 0, 0, time.UTC)
 	}
+	fakeURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct.base = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		clone := r.Clone(r.Context())
+		clone.URL.Scheme, clone.URL.Host, clone.Host = fakeURL.Scheme, fakeURL.Host, ""
+		return http.DefaultTransport.RoundTrip(clone)
+	})
+	s.forgeHTTP.Transport = ct
 	if s.teamControlsGitHubOrg(context.Background(), "t1", "acme") {
 		t.Fatal("an installation token cannot read a user's org membership: the proof must not pass")
 	}
-	host := srv.Listener.Addr().String()
+	host := "api.github.com"
 	s.forgeRequests.mu.Lock()
 	defer s.forgeRequests.mu.Unlock()
 	if got := s.forgeRequests.counts[forgeTallyKey{host: host, api: "rest", installation: 55}]; got != 1 {
