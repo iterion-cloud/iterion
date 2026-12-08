@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -267,6 +268,10 @@ type Publisher struct {
 	identity             TeamResolver
 	pools                RunnerPoolResolver
 	requireLLMCredential bool
+	// cloneBinder is the server's clone credential binder
+	// (SetCloneCredentialBinder); nil refuses a repo-targeted run that
+	// carries a forge credential.
+	cloneBinder atomic.Pointer[CloneCredentialBinder]
 	// priceFeedEffective answers the run's effective gateway price-feed
 	// table (ADR-163): the server-side fold over the platform, org and
 	// team feeds, nil when no feed answers. A func, not a store handle:
@@ -686,7 +691,7 @@ var errUntrustedRequiresSecrets = errors.New("untrusted workspace cannot be give
 // the run's content boundary (a launch) or replays the one the run froze (a
 // resume) decides the bundle's ambient refusal and the ladder's screen
 // (content_boundary.go).
-func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID, tenantID, ownerID, botID, runnerPool string, wf *ir.Workflow, keyOverrides, secretOverrides map[string]string, view model.RouteView, launchVars map[string]string, trust store.RunTrust, pinnedProviders []string, routePolicy *store.RunLLMRoutePolicy, poolAttachment *store.RunPoolAttachment, boundary boundarySource) (credResolution, error) {
+func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID, tenantID, ownerID, botID, runnerPool string, wf *ir.Workflow, keyOverrides, secretOverrides map[string]string, view model.RouteView, launchVars map[string]string, trust store.RunTrust, pinnedProviders []string, routePolicy *store.RunLLMRoutePolicy, poolAttachment *store.RunPoolAttachment, boundary boundarySource, clone cloneTarget) (credResolution, error) {
 	// The launch-frozen pinned set (store.Run.PinnedProviders), passed in
 	// rather than derived here: the resume path must replay the launch's
 	// answer, not re-derive it from a source that may have moved. Only the
@@ -1105,6 +1110,13 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					// a lookup failure just leaves the neutral fallback identity.
 					if login := p.appBotLoginForForgeToken(ctx, tenantID, resolved); login != "" {
 						bundle.ForgeAppBotLogin = login
+					}
+					// A repo-targeted run's clone credential is sealed bound to
+					// the origins its provenance allows, and the launch is
+					// refused when the repository URL is on none of them —
+					// whichever lane named that URL.
+					if err := p.sealCloneCredential(ctx, runID, tenantID, clone, &bundle, resolved); err != nil {
+						return err
 					}
 				}
 
@@ -4293,7 +4305,7 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	// The repository this launch serves rides the context into the walk:
 	// a key restricted to repositories is spent only for one of them.
 	ctx = secrets.WithLaunchRepo(ctx, spec.ProjectPath)
-	creds, err := p.resolveAndSealCredentials(ctx, runID, orgID, tenantID, ownerID, spec.BotID, runnerPool, wf, spec.KeyOverrides, spec.SecretOverrides, launchView, spec.Vars, spec.Trust, r.PinnedProviders, spec.LLMRoutePolicy, spec.PoolAttachment, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(ctx, runID, orgID, tenantID, ownerID, spec.BotID, runnerPool, wf, spec.KeyOverrides, spec.SecretOverrides, launchView, spec.Vars, spec.Trust, r.PinnedProviders, spec.LLMRoutePolicy, spec.PoolAttachment, boundaryDerived, cloneTarget{repoURL: spec.RepoURL, forgeProvider: spec.CloneForgeProvider})
 	// A donor's admission is consumed the moment it is granted. Armed BEFORE
 	// the error check: resolveAndSealCredentials can fail AFTER acquiring —
 	// sealing the bundle, persisting it — and still returns the grant. Every
@@ -5213,7 +5225,7 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 	// The run's content boundary replays as the launch froze it (ADR-131
 	// §4): the bundle this resume seals carries the ambient refusal, and the
 	// ladder screens, on the stamp the message replays beside it.
-	creds, secretsErr := p.resolveAndSealCredentials(secretsCtx, spec.RunID, priorOrgID, prior.TenantID, prior.OwnerID, prior.BotID, prior.RunnerPool, wf, prior.KeyOverrides, prior.SecretOverrides, resumeView, launchVarsAsStrings(prior.Inputs), prior.Trust, prior.PinnedProviders, prior.LLMRoutePolicy, prior.PoolAttachment, boundaryFrozen(prior.ContentBoundary).forkOf(prior.ForkedFrom))
+	creds, secretsErr := p.resolveAndSealCredentials(secretsCtx, spec.RunID, priorOrgID, prior.TenantID, prior.OwnerID, prior.BotID, prior.RunnerPool, wf, prior.KeyOverrides, prior.SecretOverrides, resumeView, launchVarsAsStrings(prior.Inputs), prior.Trust, prior.PinnedProviders, prior.LLMRoutePolicy, prior.PoolAttachment, boundaryFrozen(prior.ContentBoundary).forkOf(prior.ForkedFrom), cloneTarget{repoURL: prior.RepoURL})
 	grant = creds.poolLease()
 	releasedGrants = creds.releasedGrants
 	if len(creds.grants) > 1 {

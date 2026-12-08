@@ -128,7 +128,7 @@ func TestLentKey_ThePoolsLendAKeyOnlyToALaunchItsAudienceNames(t *testing.T) {
 						t.Fatalf("the preview lists no pool xai candidate: %+v", preview.Candidates)
 					}
 				}
-				creds, err := p.resolveAndSealCredentials(lentLaunchCtx(), "run-lent", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, lane.att, boundaryDerived)
+				creds, err := p.resolveAndSealCredentials(lentLaunchCtx(), "run-lent", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, lane.att, boundaryDerived, cloneTarget{})
 				if err != nil {
 					t.Fatalf("resolveAndSealCredentials: %v", err)
 				}
@@ -166,7 +166,7 @@ func TestLentKey_TheFallbackDoorLendsAKeyOnlyToALaunchItsAudienceNames(t *testin
 			var buf bytes.Buffer
 			p := &Publisher{apiKeys: keys, runSecrets: secrets.NewMemoryRunSecretsStore(), sealer: sealer, credPool: broker, logger: iterlog.New(iterlog.LevelInfo, &buf)}
 			wf := doorWf()
-			creds, err := p.resolveAndSealCredentials(lentLaunchCtx(), "run-lent-door", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, doorPolicy(), nil, boundaryDerived)
+			creds, err := p.resolveAndSealCredentials(lentLaunchCtx(), "run-lent-door", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, doorPolicy(), nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatalf("resolveAndSealCredentials: %v", err)
 			}

@@ -107,6 +107,13 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 	// one hours later: a ref'd secret is re-read from its store record now,
 	// before the clone and every other consumer reads it.
 	r.refreshRefdSecretsAtClaim(ctx, msg, rec.CreatedAt, bundle.GenericSecrets, bundle.GenericSecretRefs)
+	if c := bundle.CloneCredential; c != nil && c.Ref != "" {
+		// The clone credential is its own carrier: re-read from its record
+		// like a generic secret, so the clone never presents a dead snapshot.
+		values := map[string]string{c.Name: c.Token}
+		r.refreshRefdSecretsAtClaim(ctx, msg, rec.CreatedAt, values, map[string]string{c.Name: c.Ref})
+		c.Token = values[c.Name]
+	}
 
 	// The audit identity of each credential: cleanup zeroes the secrets,
 	// the fingerprints stay — they are what lets the usage-cap meter key
@@ -166,6 +173,9 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 		// are not secret, so cleanup below leaves them untouched.
 		GenericHosts:         bundle.GenericSecretHosts,
 		GenericRefs:          bundle.GenericSecretRefs,
+		// The server-bound clone credential: read by cloneCredentialToken
+		// before any generic secret, and judged on its exact origins.
+		Clone: bundle.CloneCredential,
 		OAuthCredentialFiles: map[string]string{},
 		ForgeAppBotLogin:     bundle.ForgeAppBotLogin,
 		// Slot names (not values) — safe to keep past cleanup. The
@@ -199,6 +209,9 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 		}
 		for k := range bundle.GenericSecrets {
 			bundle.GenericSecrets[k] = ""
+		}
+		if bundle.CloneCredential != nil {
+			bundle.CloneCredential.Token = ""
 		}
 		for _, dir := range tmpDirs {
 			_ = os.RemoveAll(dir)

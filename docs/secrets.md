@@ -607,6 +607,21 @@ secret the rotation refreshes is the one the clone authenticated with, never
 another name of the precedence. A secret with no `sinks:` grants every sink
 and is never refused here.
 
+**The clone credential is bound to its forge's origins.** The publisher seals
+that token in the bundle's own `clone_credential` field, with the exact
+origins (`scheme://host[:port]`) the server binds the secret to from its
+provenance — the same binding as every server-side presentation of it
+(`docs/forge-integrations.md`, the egress chokepoint): a secret a forge
+connection or a repository integration manages reaches that connection's
+base; any other secret reaches the SaaS origin of the launching lane's forge
+(every forge's when the lane names none — a trigger, a connector, a board
+card, a schedule) and the hosts `ITERION_WEBHOOK_FORGE_HOSTS` lists for it; a
+bot binding's `allowed_hosts` only narrow. A launch whose repository URL is on
+none of those origins — a payload clone URL on another host, an ssh remote —
+is refused before anything is sealed or published, and the runner refuses
+the clone again, before git runs, on the same origins. The run's
+`forge_base_url` var on a pinned webhook is the pin in that canonical form.
+
 Two things the grants do NOT govern, said here rather than discovered:
 `ITERION_SECRETS_PLACEHOLDERS=off` renders a declared secret's VALUE
 wherever its grants let it render, prompts included, since the switch asks

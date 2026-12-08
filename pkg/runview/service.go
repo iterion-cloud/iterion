@@ -271,6 +271,13 @@ type LaunchSpec struct {
 	// operator has no local checkout.
 	RepoURL string
 	RepoRef string
+	// CloneForgeProvider is the forge provider (github, gitlab, forgejo) of
+	// the lane that named RepoURL, when the lane knows it — a forge webhook.
+	// The publisher binds a hand-entered forge credential to that provider's
+	// SaaS origin and operator-listed hosts only; empty binds it to every
+	// provider's, and a credential a connection manages is bound to that
+	// connection's base either way.
+	CloneForgeProvider string
 	// Trust classifies who wrote the code RepoURL/RepoRef resolve to. The
 	// zero value is the trusted default; a launch surface that admits an
 	// outsider's tree (the fork review lane) sets store.RunTrustFork, and

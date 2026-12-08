@@ -249,9 +249,12 @@ func (r *Runner) gitCredentialSecretRef(ctx context.Context) string {
 	if !ok {
 		return ""
 	}
-	name, _ := cloneCredentialToken(ctx)
+	name, tok := cloneCredentialToken(ctx)
 	if name == "" {
 		return ""
+	}
+	if c := creds.Clone; c != nil && c.Token == tok {
+		return c.Ref
 	}
 	return creds.GenericRefs[name]
 }

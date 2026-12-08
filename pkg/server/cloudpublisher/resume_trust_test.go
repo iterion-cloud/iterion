@@ -65,6 +65,9 @@ func TestSubmitResume_CarriesTrustAndWithholdsSecretsOnTheSecondAttempt(t *testi
 				return nil
 			},
 		}
+		// The server's binder, as production installs it: the bot-bound
+		// token is bound to the github.com origins the launch clones from.
+		p.SetCloneCredentialBinder(fixedCloneBinder("https://github.com", "https://api.github.com"))
 		ctx := store.WithIdentity(context.Background(), "team", "webhook:user")
 		// Optional, so the fork arm withholds rather than refusing — the
 		// required case has its own test.

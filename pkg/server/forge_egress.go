@@ -18,6 +18,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/pluginsource"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/secure/hostfold"
+	"github.com/SocialGouv/iterion/pkg/server/cloudpublisher"
 	"github.com/SocialGouv/iterion/pkg/store"
 	"github.com/SocialGouv/iterion/pkg/trigger"
 	"github.com/SocialGouv/iterion/pkg/webhooks"
@@ -1074,4 +1075,79 @@ func (s *Server) triggerRepoURL(ctx context.Context, plan trigger.LaunchPlan) (s
 		return plan.RepoURL, nil
 	}
 	return forge.CloneURLFor(owner.BaseURL(), plan.Repo), nil
+}
+
+// webhookCloneForgeProvider is the forge provider a webhook lane's clone
+// credential is bound under ("" for a lane that names no forge: generic,
+// connector).
+func webhookCloneForgeProvider(p webhooks.Provider) string {
+	switch p {
+	case webhooks.ProviderGitHub, webhooks.ProviderGitLab, webhooks.ProviderForgejo:
+		return string(laneForgeProvider(p))
+	}
+	return ""
+}
+
+// CloneCredentialBinder is the publisher's clone credential binder
+// (cloudpublisher.SetCloneCredentialBinder): the run's clone credential bound
+// by the constructors every server-side presentation of the same secret
+// uses, so a run carries its forge token toward exactly the origins the
+// server would present it to itself.
+func (s *Server) CloneCredentialBinder() cloudpublisher.CloneCredentialBinder {
+	return s.bindCloneCredential
+}
+
+// bindCloneCredential binds req's secret by its provenance — a secret a
+// connection or a repository integration manages reaches that connection's
+// forge; any other reaches the lane provider's SaaS origin and the
+// operator's ITERION_WEBHOOK_FORGE_HOSTS entries for it (every provider's
+// when the lane names none) — narrowed by the bot binding's hosts, and
+// answers the origins in secrets.CanonicalOrigin form. An empty binding is
+// a refusal naming its cause.
+func (s *Server) bindCloneCredential(ctx context.Context, req cloudpublisher.CloneCredentialRequest) ([]string, error) {
+	strict := s.outboundStrict()
+	// The origin the run would present the credential to: what an empty
+	// binding refuses.
+	repoOrigin, err := parseForgeOrigin(req.RepoURL, strict)
+	if err != nil {
+		return nil, fmt.Errorf("%w: clone credential %s: repository URL: %v", errForgeEgressRefused, req.SecretName, err)
+	}
+	owner, managed, err := s.forgeSecretOwner(ctx, req.TenantID, req.SecretID)
+	if err != nil {
+		return nil, err
+	}
+	source := req.SecretID
+	if source == "" {
+		source = "(value of " + req.SecretName + ")"
+	}
+	var cred boundForgeCredential
+	if managed {
+		cred = forgeCredentialForManagedSecret(owner, owner.Provider, source, "", strict)
+	} else {
+		providers := []forge.Provider{forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderForgejo}
+		switch p := forge.Provider(req.ForgeProvider); p {
+		case "":
+		case forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderForgejo:
+			providers = []forge.Provider{p}
+		default:
+			return nil, fmt.Errorf("clone credential %s: lane forge provider %q is not github, gitlab or forgejo", req.SecretName, req.ForgeProvider)
+		}
+		if cred, err = forgeCredentialForHandEnteredSecret(source, "", strict, providers...); err != nil {
+			return nil, err
+		}
+	}
+	cred = cred.narrowToHosts(req.BindingHosts, "the bot binding's allowed_hosts")
+	origins := cred.origins()
+	if len(origins) == 0 {
+		return nil, fmt.Errorf("%w: clone credential %s cannot reach %s: %s — %s", errForgeEgressRefused, req.SecretName, repoOrigin, cred.describe(), cred.remedy(repoOrigin))
+	}
+	out := make([]string, 0, len(origins))
+	for _, o := range origins {
+		canon, err := secrets.CanonicalOrigin(o.String())
+		if err != nil {
+			return nil, fmt.Errorf("clone credential %s: origin %s does not render canonically: %w", req.SecretName, o, err)
+		}
+		out = append(out, canon)
+	}
+	return out, nil
 }

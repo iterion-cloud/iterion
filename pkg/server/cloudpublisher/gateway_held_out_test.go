@@ -97,7 +97,7 @@ func TestGatewayKey_AKeyTheFrozenListsHoldOutIsNotAttributed(t *testing.T) {
 			p, buf := gatewayKeyPublisher(t)
 			p.requireLLMCredential = true
 			seedGatewayKey(t, p.apiKeys, p.sealer, "team1", nil)
-			creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-15", "", "team1", "owner1", gwBot, "", gatewayOnlyWorkflow(), nil, nil, model.RouteView{Workflow: gatewayOnlyWorkflow()}, nil, store.RunTrustDefault, nil, preUpgradePolicy(), nil, row.boundary)
+			creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-15", "", "team1", "owner1", gwBot, "", gatewayOnlyWorkflow(), nil, nil, model.RouteView{Workflow: gatewayOnlyWorkflow()}, nil, store.RunTrustDefault, nil, preUpgradePolicy(), nil, row.boundary, cloneTarget{})
 			if err != nil {
 				t.Fatalf("resolveAndSealCredentials = %v, want nil — a key the frozen list holds out leaves the routes to the pod's gateway (ADR-131 §5)", err)
 			}
@@ -232,7 +232,7 @@ func TestGatewayKey_AReplayedTeamGatewayRefusalNamesTheBoundaryOverTheKnob(t *te
 	p.requireLLMCredential = true
 	wf := mixedGatewayWorkflow()
 	frozen := boundaryFrozen(&store.RunContentBoundary{Kind: store.ContentBoundaryTeamGateway, KeyID: "key-gone", GatewayHost: "gw.example"})
-	_, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-17b", "", "team1", "owner1", gwBot, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, frozen)
+	_, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-17b", "", "team1", "owner1", gwBot, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, frozen, cloneTarget{})
 	var refusal *UnfundedProvidersError
 	if !errors.As(err, &refusal) || !refusal.TeamGateway {
 		t.Fatalf("resolveAndSealCredentials = %v, want the team_gateway arm (log:\n%s)", err, buf.String())
@@ -328,7 +328,7 @@ func TestGatewayKey_AnAttachedPoolsGatewayEntryAttributesTheRoute(t *testing.T) 
 			f.pub.logger = iterlog.New(iterlog.LevelInfo, &buf)
 			wf := row.wf()
 			ctx := secrets.WithLaunchRepo(store.WithTenant(context.Background(), poolTeam), gwRepo)
-			creds, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-19", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, row.policy, frozenAttachment("pool-att"), boundaryDerived)
+			creds, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-19", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, row.policy, frozenAttachment("pool-att"), boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatalf("resolveAndSealCredentials: %v", err)
 			}
@@ -409,7 +409,7 @@ func TestGatewayKey_ATeamGatewayRunsRescueAndEnvDialRoutesAreWarnedNotRefused(t 
 				seedKey(t, p.apiKeys, p.sealer, "team1", secrets.ProviderAnthropic, "sk-ant-team")
 			}
 			wf := row.wf()
-			creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-20", "", "team1", "owner1", gwBot, row.runnerPool, wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+			creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-20", "", "team1", "owner1", gwBot, row.runnerPool, wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatalf("resolveAndSealCredentials = %v, want the team_gateway run launched (log:\n%s)", err, buf.String())
 			}
@@ -455,7 +455,7 @@ func TestGatewayKey_ATeamGatewayRunsHintDecidedRouteWithAnEnvDialModelIsRefused(
 			p, buf := gatewayKeyPublisher(t)
 			seedGatewayKey(t, p.apiKeys, p.sealer, "team1", nil)
 			w := wf()
-			_, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-20b", "", "team1", "owner1", gwBot, "", w, nil, nil, model.RouteView{Workflow: w}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+			_, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-20b", "", "team1", "owner1", gwBot, "", w, nil, nil, model.RouteView{Workflow: w}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 			var refusal *UnfundedProvidersError
 			if !errors.As(err, &refusal) || !refusal.TeamGateway || !slices.Equal(refusal.Providers, []string{"anthropic"}) || !slices.Equal(refusal.Sites["anthropic"], []string{"review"}) {
 				t.Fatalf("launch = %v, want the boundary's refusal naming anthropic (named by review) (log:\n%s)", err, buf.String())
@@ -483,7 +483,7 @@ func TestGatewayKey_ThePreviewReadsTheAttachmentsDrawCap(t *testing.T) {
 	att.Limits.MaxRunsPerDay = 1
 	ctx := secrets.WithLaunchRepo(store.WithTenant(context.Background(), poolTeam), gwRepo)
 	wf := gatewayOnlyWorkflow()
-	if _, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-21", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, boundaryDerived); err != nil {
+	if _, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-21", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, boundaryDerived, cloneTarget{}); err != nil {
 		t.Fatalf("first launch: %v", err)
 	}
 	if open := openLeases(t, f, "run-gw-21"); len(open) != 1 {

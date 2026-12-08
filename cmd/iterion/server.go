@@ -1011,6 +1011,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		// an HPA scale-down).
 		ShutdownDelay: cfg.Server.ShutdownDelay,
 	}, logger)
+	// The publisher seals a repo-targeted run's clone credential bound to
+	// the origins the server binds that secret to; it refuses such a run
+	// until this binder is installed, which happens before the server serves.
+	pub.SetCloneCredentialBinder(srv.CloneCredentialBinder())
 
 	// Every boot reader of the deployment's own credentials is done: none of
 	// them stays in the environment the rest of the process, its workflows

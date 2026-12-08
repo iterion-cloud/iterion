@@ -8,7 +8,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -1204,11 +1203,11 @@ func pinnedForgeBase(pin string, payload forgeOrigin, what string) (baseURL, ref
 	if want.hostPort() != payload.hostPort() {
 		return "", fmt.Sprintf("%s host %q does not match the webhook's pinned forge %q", what, payload.hostPort(), want.hostPort())
 	}
-	u, err := url.Parse(strings.TrimSpace(pin))
-	if err != nil {
+	base, ok := canonicalPinnedForgeBase(pin)
+	if !ok {
 		return "", "webhook forge_base_url is malformed"
 	}
-	return want.String() + strings.TrimRight(u.EscapedPath(), "/"), ""
+	return base, ""
 }
 
 // resolveForgeBaseURL decides the forge base URL a GitLab delivery
@@ -1776,6 +1775,10 @@ func (s *Server) launchWebhookBot(ctx context.Context, from launchOrigin, cfg we
 		RepoURL:     repoURL,
 		RepoRef:     repoRef,
 		ProjectPath: projectPath,
+		// The lane's forge: the publisher binds a hand-entered forge_token
+		// to that provider's origins, so a payload clone URL on another
+		// forge is refused before the run carries the token there.
+		CloneForgeProvider: webhookCloneForgeProvider(cfg.Provider),
 		// Only the config's OPERATOR layer narrows the routing gate: the
 		// lane itself seeds vars from the delivery payload (reviewPRVars,
 		// fixerPRVars, the fork lane), and a payload-written name must

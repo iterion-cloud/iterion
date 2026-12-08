@@ -65,7 +65,7 @@ func TestResolveAndSealCredentials_GenericWorkflowSecrets(t *testing.T) {
 		"kubeconfig": {As: "file"},
 	}}
 	ctx := store.WithTenant(context.Background(), "team")
-	creds, err := p.resolveAndSealCredentials(ctx, "run-1", "", "team", "alice", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(ctx, "run-1", "", "team", "alice", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -183,6 +183,9 @@ func TestSubmitResumeReusesWebhookRepoAndBotSecretBinding(t *testing.T) {
 			return nil
 		},
 	}
+	// The server's binder, as production installs it: the bot-bound token is
+	// bound to the forge the launch clones from.
+	p.SetCloneCredentialBinder(fixedCloneBinder("https://git.example"))
 	ctx := store.WithIdentity(context.Background(), "team", "webhook:user")
 	wf := &ir.Workflow{
 		Name: "review",
@@ -234,6 +237,11 @@ func TestSubmitResumeReusesWebhookRepoAndBotSecretBinding(t *testing.T) {
 	if got := bundle.GenericSecrets["forge_token"]; got != "bot-bound-token" {
 		t.Fatalf("resume generic secret forge_token = %q, want bot-bound-token (via bot binding, with no same-name team secret)", got)
 	}
+	// The resume re-binds the clone credential from the prior document's
+	// repository URL, like the launch did.
+	if cc := bundle.CloneCredential; cc == nil || cc.Token != "bot-bound-token" || len(cc.Origins) != 1 || cc.Origins[0] != "https://git.example" {
+		t.Fatal("the resume's clone credential is not bot-bound-token bound to exactly https://git.example")
+	}
 }
 
 func TestResolveAndSealCredentials_RequiredSecretUnresolvedFails(t *testing.T) {
@@ -255,7 +263,7 @@ func TestResolveAndSealCredentials_RequiredSecretUnresolvedFails(t *testing.T) {
 		"test_e2e_canary": {As: "file"}, // non-optional, no inline value
 	}}
 	ctx := store.WithTenant(context.Background(), "team")
-	_, err = p.resolveAndSealCredentials(ctx, "run-1", "", "team", "alice", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	_, err = p.resolveAndSealCredentials(ctx, "run-1", "", "team", "alice", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err == nil {
 		t.Fatal("expected launch to fail for an unresolved required secret")
 	}
@@ -285,7 +293,7 @@ func TestResolveAndSealCredentials_OptionalSecretUnresolvedSkips(t *testing.T) {
 		"test_e2e_canary": {As: "file", Optional: true},
 	}}
 	ctx := store.WithTenant(context.Background(), "team")
-	creds, err := p.resolveAndSealCredentials(ctx, "run-1", "", "team", "alice", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(ctx, "run-1", "", "team", "alice", "", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("optional unresolved secret must not fail launch: %v", err)
 	}
@@ -446,7 +454,7 @@ func TestResolveAndSealCredentials_LogsGrantedCredentialSet(t *testing.T) {
 		runSecrets: secrets.NewMemoryRunSecretsStore(),
 		logger:     iterlog.New(iterlog.LevelInfo, &buf),
 	}
-	if _, err := p.resolveAndSealCredentials(tenantCtx, "run-log-1", "", "team-1", "u1", "bot", "", &ir.Workflow{}, nil, nil, model.RouteView{Workflow: &ir.Workflow{}}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived); err != nil {
+	if _, err := p.resolveAndSealCredentials(tenantCtx, "run-log-1", "", "team-1", "u1", "bot", "", &ir.Workflow{}, nil, nil, model.RouteView{Workflow: &ir.Workflow{}}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{}); err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
 	log := buf.String()

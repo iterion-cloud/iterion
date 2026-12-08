@@ -165,7 +165,7 @@ func (w *waitWorld) workflow(named []guaranteeProvider) *ir.Workflow {
 func (w *waitWorld) launch(runID string, named []guaranteeProvider) (credResolution, error) {
 	ctx := store.WithTenant(context.Background(), poolTeam)
 	wf := w.workflow(named)
-	return w.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, w.att, boundaryDerived)
+	return w.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, w.att, boundaryDerived, cloneTarget{})
 }
 
 // rollback returns a launch's grants as SubmitLaunch does when it never

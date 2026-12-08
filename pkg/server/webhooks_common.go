@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -257,11 +258,37 @@ func fillVarGaps(dst, src map[string]string) map[string]string {
 // it instead of the PR URL's origin: the only way to reach a GitLab or a
 // Forgejo served under a sub-path. A bot that declares no such var drops it.
 // Stamped before the operator's layers, which keep the last word.
+//
+// The value is the pin in the chokepoint's canonical form — its origin
+// (scheme, folded host, non-default port) followed by its own path — the
+// same base the lane's server-side calls address, never the stored text: a
+// pin with a trailing dot, an explicit :443 or another case names the same
+// forge and reaches the run as that forge's one spelling. A pin with no
+// usable origin is not stamped (the lane's entry refuses its deliveries).
 func withForgeBaseURL(vars map[string]string, cfg webhooks.Config) map[string]string {
-	if base := strings.TrimSpace(cfg.ForgeBaseURL); base != "" {
+	if base, ok := canonicalPinnedForgeBase(cfg.ForgeBaseURL); ok {
 		vars["forge_base_url"] = base
 	}
 	return vars
+}
+
+// canonicalPinnedForgeBase renders a webhook's forge_base_url pin as its
+// canonical origin followed by its own path, without a trailing slash; ok
+// is false for an empty or malformed pin.
+func canonicalPinnedForgeBase(pin string) (string, bool) {
+	pin = strings.TrimSpace(pin)
+	if pin == "" {
+		return "", false
+	}
+	o, err := canonicalForgeBase(pin)
+	if err != nil {
+		return "", false
+	}
+	u, err := url.Parse(pin)
+	if err != nil {
+		return "", false
+	}
+	return o.String() + strings.TrimRight(u.EscapedPath(), "/"), true
 }
 
 // reviewPRVars composes the launch-vars map every forge-specific

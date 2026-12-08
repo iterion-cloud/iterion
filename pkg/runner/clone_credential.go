@@ -21,32 +21,35 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
 	"github.com/SocialGouv/iterion/pkg/runtime"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
 // cloneCredentialNames is the name precedence a run's forge token is read
-// by, highest first. One list for every reader — the clone's token pick,
-// the host-side pushes, the mid-run rotation's store ref and the grant gate
-// below — so the secret whose grants are judged, the secret the rotation
-// refreshes and the secret git authenticates with are the SAME secret: two
-// independent walks over these names answer differently as soon as a run
-// carries two of them.
-var cloneCredentialNames = []string{"forge_token", "gitlab_token", "github_token"}
+// by, highest first, when the bundle carries no CloneCredential. One list for
+// every reader — the clone's token pick, the host-side pushes, the mid-run
+// rotation's store ref and the grant gate below — and the publisher's (it
+// seals the clone credential from the same list), so the secret whose grants
+// are judged, the secret the rotation refreshes and the secret git
+// authenticates with are the SAME secret: two independent walks over these
+// names answer differently as soon as a run carries two of them.
+var cloneCredentialNames = secrets.CloneCredentialNames
 
 // cloneCredentialToken returns the name of the declared secret this run's
 // git operations authenticate with and its token, both empty when the run
-// carries none. The VALUE decides, not the store ref: a run can carry a
-// snapshot-only forge_token beside a ref'd gitlab_token, and it is the
-// value git spends.
+// carries none. The bundle's CloneCredential — the token the server bound to
+// the origins it may reach — comes first; a bundle without one falls back to
+// the generic secrets, by value: a run can carry a snapshot-only forge_token
+// beside a ref'd gitlab_token, and it is the value git spends.
 func cloneCredentialToken(ctx context.Context) (name, token string) {
 	creds, ok := secrets.CredentialsFromContext(ctx)
 	if !ok {
 		return "", ""
+	}
+	if c := creds.Clone; c != nil && strings.TrimSpace(c.Token) != "" {
+		return c.Name, c.Token
 	}
 	for _, candidate := range cloneCredentialNames {
 		if tok := creds.GenericSecret(candidate); strings.TrimSpace(tok) != "" {
@@ -117,28 +120,48 @@ var ErrCloneHostOutsideCredentialLock = errors.New("clone host outside the clone
 // refuseCloneOutsideCredentialHosts refuses a repo-targeted run whose clone
 // credential carries a sealed host lock (the bundle's GenericSecretHosts:
 // the secret's own AllowedHosts, intersected with a binding's) that does not
-// cover the repository URL's host. The URL comes from the launch — a trigger
+// name the repository URL's exact host[:port]. The URL comes from the launch — a trigger
 // event, a connector payload, a webhook body — and the clone presents the
 // credential to that host, so a forge connection's token pinned for its
 // repository would otherwise authenticate to whatever host the event named.
 // Every launch lane clones here, so this is the one point that holds for
 // all of them. A credential without a lock, or no credential, passes.
+//
+// A bundle's CloneCredential is judged on its exact origins instead: the
+// repository URL's scheme, host and port must be one of them, and an empty
+// list refuses every URL.
 func refuseCloneOutsideCredentialHosts(ctx context.Context, repoURL string) error {
 	name, tok := cloneCredentialToken(ctx)
 	if name == "" || tok == "" {
 		return nil
 	}
 	creds, _ := secrets.CredentialsFromContext(ctx)
+	if c := creds.Clone; c != nil && c.Token == tok {
+		if err := c.AllowsURL(repoURL); err != nil {
+			return &runtime.RuntimeError{
+				Code:    runtime.ErrCodeWorkspaceSafety,
+				Message: fmt.Sprintf("this repo-targeted run's clone credential %q does not reach the repository URL (%v) — the clone was refused before git presented the credential", name, err),
+				Hint:    "launch the run on a repository of the forge the credential belongs to, or pin the forge credential of that repository's own connection",
+				Cause:   ErrCloneHostOutsideCredentialLock,
+			}
+		}
+		return nil
+	}
 	hosts := creds.GenericHosts[name]
 	if len(hosts) == 0 {
 		return nil
 	}
-	host, err := gitlib.RepoHost(repoURL)
+	// Exact host[:port] equality, the rule the server bound the lock by:
+	// never secretguard's parent-domain, port-blind rule, under which a lock
+	// on git.example would admit x.git.example and git.example:8443.
+	host, err := secrets.RepoURLHostPort(repoURL)
 	if err != nil {
 		return fmt.Errorf("runner: read the host of the repository URL to check clone credential %q against its host lock: %w", name, err)
 	}
-	if secretguard.HostAllowed(hosts, host) {
-		return nil
+	for _, h := range hosts {
+		if secrets.CanonicalHostPort(h) == host {
+			return nil
+		}
 	}
 	return &runtime.RuntimeError{
 		Code: runtime.ErrCodeWorkspaceSafety,
