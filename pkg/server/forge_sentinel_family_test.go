@@ -189,6 +189,10 @@ var forgeSentinelFamilies = map[string]forgeSentinelFamily{
 		err: forge.ErrSecurityReadMalformed, wantStatus: 0,
 		why: "an operator's hand-set secret in the wrong shape",
 	},
+	"forge.ErrSecurityReadForeign": {
+		err: forge.ErrSecurityReadForeign, wantStatus: 0,
+		why: "a team secret holding the security-read name that iterion did not create; the enable route answers 409 itself",
+	},
 	"forge.ErrSecurityReadNoOrgKey": {
 		err: forge.ErrSecurityReadNoOrgKey, wantStatus: 0,
 		why: "a connection with no org to key its token by",

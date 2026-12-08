@@ -78,13 +78,15 @@ func TestUpsertSecurityReadToken_RefusesNonJSONHandSetSecret(t *testing.T) {
 	st := secrets.NewMemoryGenericSecretStore()
 	ctx := context.Background()
 
-	// An operator hand-set the secret with a bare token instead of the JSON
-	// map. The upsert must surface that explicitly — silently replacing an
-	// operator's value is the forbidden move.
+	// iterion's own map holds a bare token instead of the JSON map. The
+	// upsert must surface that explicitly — silently replacing a value it
+	// cannot read is the forbidden move. (A hand-set secret of that name is
+	// refused before it is even opened: TestUpsertSecurityReadToken_NeverWritesIntoAForeignSecret.)
 	id := secrets.NewGenericSecretID()
 	sealed, _ := secrets.SealGenericSecret(sealer, id, []byte("ghp_not_a_json_map"))
 	if err := st.Create(ctx, secrets.GenericSecret{
 		ID: id, TenantID: "t1", ScopeTeamID: "t1", Name: SecurityReadSecretName, SealedSecret: sealed,
+		CreatedBy: securityReadCreatedBy,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -267,14 +269,15 @@ func TestUpsertSecurityReadToken_PinsEgressOnAPreexistingSecret(t *testing.T) {
 	st := secrets.NewMemoryGenericSecretStore()
 	ctx := context.Background()
 
-	// The documented hand-set path: an operator creates the map with PATs
-	// and no egress pin. The mint must not inherit "unrestricted" — an
+	// iterion's own map stored without an egress pin (a row written before
+	// the pin existed). The mint must not inherit "unrestricted" — an
 	// unpinned credential map can be exfiltrated to any host.
 	id := secrets.NewGenericSecretID()
-	sealed, _ := secrets.SealGenericSecret(sealer, id, []byte(`{"other":"ghp_hand"}`))
+	sealed, _ := secrets.SealGenericSecret(sealer, id, []byte(`{"other":"ghs_old"}`))
 	if err := st.Create(ctx, secrets.GenericSecret{
 		ID: id, TenantID: "t1", ScopeTeamID: "t1", Name: SecurityReadSecretName,
-		SealedSecret: sealed, Fingerprint: secrets.FingerprintSHA256(`{"other":"ghp_hand"}`),
+		SealedSecret: sealed, Fingerprint: secrets.FingerprintSHA256(`{"other":"ghs_old"}`),
+		CreatedBy: securityReadCreatedBy,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -297,6 +300,44 @@ func TestUpsertSecurityReadToken_PinsEgressOnAPreexistingSecret(t *testing.T) {
 	gs, _, _ = findSecurityReadSecret(ctx, st, "t1")
 	if len(gs.AllowedHosts) != 2 || gs.AllowedHosts[0] != "ghe.corp.example" || gs.AllowedHosts[1] != "github.com" {
 		t.Fatalf("AllowedHosts = %v, want both forge hosts", gs.AllowedHosts)
+	}
+}
+
+// A team secret named dependabot_tokens that iterion did not create — a
+// hand-set map, or any secret renamed to that name, a connection's managed
+// token included — never receives a minted token: the mint refuses, naming
+// the secret, and the stored value is left as it was.
+func TestUpsertSecurityReadToken_NeverWritesIntoAForeignSecret(t *testing.T) {
+	sealer, _ := secrets.NewAESGCMSealer(make([]byte, 32))
+	st := secrets.NewMemoryGenericSecretStore()
+	ctx := context.Background()
+	id := secrets.NewGenericSecretID()
+	sealed, _ := secrets.SealGenericSecret(sealer, id, []byte(`{}`))
+	if err := st.Create(ctx, secrets.GenericSecret{
+		ID: id, TenantID: "t1", ScopeTeamID: "t1", Name: SecurityReadSecretName,
+		SealedSecret: sealed, Fingerprint: secrets.FingerprintSHA256(`{}`), CreatedBy: "u-admin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn := &Connection{ID: "c1", TenantID: "t1", Provider: ProviderGitHub, Kind: KindGitHubApp, AccountLogin: "iterion-forge-x[bot]", InstallationAccount: "acme"}
+	err := UpsertSecurityReadToken(ctx, st, sealer, conn, "ghs_app_token", time.Now().UTC())
+	if !errors.Is(err, ErrSecurityReadForeign) || !strings.Contains(err.Error(), id) {
+		t.Fatalf("err = %v, want ErrSecurityReadForeign naming secret %s", err, id)
+	}
+	gs, err := st.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := secrets.OpenGenericSecret(sealer, gs.ID, gs.SealedSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), "ghs_app_token") {
+		t.Fatal("the minted token was written into a secret iterion did not create")
+	}
+	list, _ := st.ListByTeam(ctx, "t1", "")
+	if len(list) != 1 {
+		t.Fatalf("%d secrets, want the foreign one alone — a second map beside it would be shadowed or shadow it", len(list))
 	}
 }
 

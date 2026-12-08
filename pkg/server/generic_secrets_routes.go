@@ -170,6 +170,16 @@ func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Reques
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// A managed forge secret keeps its name and value: restating the name it
+	// holds is no rename, and an empty secret writes nothing.
+	rename := req.Name != nil && strings.TrimSpace(*req.Name) != rec.Name
+	rewrite := req.Secret != nil && *req.Secret != ""
+	if rename || rewrite {
+		if err := s.refuseManagedSecretGesture(ctx, rec, "renamed nor rewritten"); err != nil {
+			httpError(w, managedSecretGestureStatus(err), "%s", err.Error())
+			return
+		}
+	}
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
 		if !validGenericSecretName(name) {
@@ -178,7 +188,7 @@ func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Reques
 		}
 		rec.Name = name
 	}
-	if req.Secret != nil && *req.Secret != "" {
+	if rewrite {
 		sealed, err := secrets.SealGenericSecret(s.sealer, rec.ID, []byte(*req.Secret))
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, "seal: %v", err)
@@ -228,6 +238,10 @@ func (s *Server) handleDeleteGenericSecret(w http.ResponseWriter, r *http.Reques
 	}
 	if !s.canMutateGenericSecret(r.Context(), id, rec) {
 		httpError(w, http.StatusForbidden, "cannot delete this secret")
+		return
+	}
+	if err := s.refuseManagedSecretGesture(ctx, rec, "deleted"); err != nil {
+		httpError(w, managedSecretGestureStatus(err), "%s", err.Error())
 		return
 	}
 	if err := s.genericSecrets.Delete(ctx, rec.ID); err != nil {

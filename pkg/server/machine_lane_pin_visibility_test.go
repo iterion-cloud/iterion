@@ -105,7 +105,7 @@ func TestAWebhooksKeyAndSecretPinsRefuseTheSamePersonalShape(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := &Server{genericSecrets: gen}
-		err := s.validateSecretOverrides(ctx, "t1", map[string]string{"forge_token": sec.ID})
+		err := s.validateSecretOverrides(ctx, "t1", map[string]string{"forge_token": sec.ID}, secretOverrideLane{})
 		if err == nil {
 			t.Fatal("secret_overrides accepted a user-scoped reference")
 		}

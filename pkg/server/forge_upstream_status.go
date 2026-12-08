@@ -81,6 +81,7 @@ import (
 //	  forge.ErrBoardSyncLeaseLost          0
 //	  forge.ErrAvatarUnsupported           0
 //	  forge.ErrSecurityReadMalformed       0
+//	  forge.ErrSecurityReadForeign         0  the enable route answers 409 itself
 //	  forge.ErrSecurityReadNoOrgKey        0
 //	  forge/github.ErrInstallationNotOwned  0
 //	  forge.ErrStaleHead                   0  the verdict surface reports it as a refusal, never a retry

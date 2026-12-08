@@ -76,6 +76,14 @@ the same cycle that rotates the connection's forge token (both are
 the installation's org login. Disabling removes the org's entry (and
 deletes the secret when the map empties).
 
+The mint writes only into the `dependabot_tokens` secret it created
+itself. If the team holds another secret of that name — a hand-set map,
+or any secret renamed to it — the enable endpoint and the worker refuse
+to mint into it (`ErrSecurityReadForeign`), naming the secret: delete or
+rename it to let iterion maintain the map, or keep the hand-set map and
+leave security read disabled. One team fills the map by hand or by the
+App flow, not both.
+
 Multiple orgs = one connection per org (a GitHub App is installed per
 org), each opted in; the worker merges them all into the one secret.
 
