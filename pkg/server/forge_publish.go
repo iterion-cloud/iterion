@@ -682,13 +682,25 @@ const (
 	// branch (forge_run_writes.go). Minted on a lane bound to no pull
 	// request from the pull_requests and repository scopes, both at write.
 	publishCapPullOpen = "pull_open"
+	// publishCapMergeNow, publishCapMergeEnqueue, publishCapMergeDequeue and
+	// publishCapMergeDisarm are the merge gestures on the grant's pull
+	// request (forge_run_merge.go): merge it now pinned to the head its
+	// green gate verdict landed on, put it in or take it out of its base's
+	// merge queue, take its auto-merge down. Minted on a pull-request lane
+	// from the merge scope at write (mergeGestureCapabilitiesOf).
+	publishCapMergeNow     = "merge_now"
+	publishCapMergeEnqueue = "merge_enqueue"
+	publishCapMergeDequeue = "merge_dequeue"
+	publishCapMergeDisarm  = "merge_disarm"
 )
 
-// runWriteCapabilities are the run writes of forge_run_writes.go: mutations
-// (mutatingCapability), and the capabilities a grant loses once every run
-// holding it is over (retireRunWrites).
+// runWriteCapabilities are the run writes of forge_run_writes.go and the
+// merge gestures of forge_run_merge.go: mutations (mutatingCapability), and
+// the capabilities a grant loses once every run holding it is over
+// (retireRunWrites).
 var runWriteCapabilities = []string{
 	publishCapIssueComment, publishCapPRThreadReply, publishCapIssueUpsert, publishCapPullOpen,
+	publishCapMergeNow, publishCapMergeEnqueue, publishCapMergeDequeue, publishCapMergeDisarm,
 }
 
 // readCapabilities are the grant capabilities that change nothing on the
@@ -1743,6 +1755,12 @@ const (
 	forgePublishVarPRThreadReply = store.ForgePRThreadReplyURLVar
 	forgePublishVarIssueUpsert   = store.ForgeIssueUpsertURLVar
 	forgePublishVarPullOpen      = store.ForgePullOpenURLVar
+	// The merge-gesture endpoints, each named only to a grant carrying its
+	// gesture capability.
+	forgePublishVarMergeNow     = store.ForgeMergeNowURLVar
+	forgePublishVarMergeEnqueue = store.ForgeMergeEnqueueURLVar
+	forgePublishVarMergeDequeue = store.ForgeMergeDequeueURLVar
+	forgePublishVarMergeDisarm  = store.ForgeMergeDisarmURLVar
 )
 
 // injectForgePublishVars mints a per-run forge-publish grant and injects the
@@ -1983,6 +2001,10 @@ func (s *Server) registerRunGrant(g ForgePublishGrant, host string, provider for
 		{[]string{publishCapPRThreadReply}, forgePublishVarPRThreadReply, forgePRThreadReplyPath},
 		{[]string{publishCapIssueUpsert}, forgePublishVarIssueUpsert, forgeIssueUpsertPath},
 		{[]string{publishCapPullOpen}, forgePublishVarPullOpen, forgePullOpenPath},
+		{[]string{publishCapMergeNow}, forgePublishVarMergeNow, forgeMergeNowPath},
+		{[]string{publishCapMergeEnqueue}, forgePublishVarMergeEnqueue, forgeMergeEnqueuePath},
+		{[]string{publishCapMergeDequeue}, forgePublishVarMergeDequeue, forgeMergeDequeuePath},
+		{[]string{publishCapMergeDisarm}, forgePublishVarMergeDisarm, forgeMergeDisarmPath},
 	} {
 		if slices.ContainsFunc(ep.capabilities, func(c string) bool { return slices.Contains(g.Capabilities, c) }) {
 			vars[ep.name] = base + ep.path

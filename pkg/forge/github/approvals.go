@@ -112,17 +112,25 @@ func (c *AdminClient) ArmAutoMerge(ctx context.Context, repo string, number int,
 // publish surface reports: eligibility, staleness, not-mergeable — in that
 // order, because the same message can carry more than one clue.
 func mapAutoMergeError(op, sha string, err error) error {
+	return mapGestureError(op, sha, []string{"pull_requests:write"}, err)
+}
+
+// mapGestureError is mapAutoMergeError for any merge gesture: need names the
+// installation grants the gesture rides on.
+func mapGestureError(op, sha string, need []string, err error) error {
 	var gerrs *GraphQLErrors
 	if !errors.As(err, &gerrs) {
 		return err
 	}
 	msg := strings.ToLower(gerrs.Error())
 	switch {
+	case gerrs.HasType("NOT_FOUND"):
+		return fmt.Errorf("%w: %w", forge.ErrNotFound, gerrs)
 	case gerrs.HasType("FORBIDDEN") || strings.Contains(msg, "not authorized") || strings.Contains(msg, "permission"):
 		return &forge.PermissionError{
 			Provider: forge.ProviderGitHub, Op: op,
-			Missing: []string{"pull_requests:write"},
-			Remedy:  "approve the pull_requests write grant on the installation — auto-merge arming is a pull request write",
+			Missing: need,
+			Remedy:  "approve " + strings.Join(need, ", ") + " on the installation — " + op + " needs it",
 			Cause:   err,
 		}
 	case strings.Contains(msg, "expected head oid") || strings.Contains(msg, "head oid") || strings.Contains(msg, "head sha was not equal"):

@@ -202,6 +202,7 @@ never holds it:
 | `issues` at `write`, launch bound to no pull request | `issue_upsert` | create or update the bot's own issue, found by the marker the server writes into it (`POST /api/v1/forge/issue-upsert`) |
 | `pull_requests` at `write`, pull-request launch | `pr_thread_reply` | reply in the discussion of the grant's pull request: inside a review thread, or on its conversation (`POST /api/v1/forge/pr-thread-reply`) |
 | `pull_requests` and `repository` at `write`, launch bound to no pull request | `pull_open` | open a pull request from a branch the run pushed onto the default branch, or answer the open one of that branch (`POST /api/v1/forge/pull-open`) |
+| `merge` at `write`, pull-request launch | `merge_now`, `merge_enqueue`, `merge_dequeue`, `merge_disarm` | merge the grant's pull request now, put it in or take it out of its base's merge queue (a GitLab merge train), take its auto-merge down (`POST /api/v1/forge/merge-now`, `merge-enqueue`, `merge-dequeue`, `merge-disarm`) |
 
 (`statuses` is what makes a bot a required check; alone it mints no capability.)
 
@@ -314,6 +315,32 @@ default branch and the engine's namespaces (`iterion/state/*`,
 holding it is over and expires five minutes later
 (`forgeWriteGrantPostRunGrace`), unless a gate repair or a deferred verdict
 still needs it, writeless.
+The four **merge gestures** (`merge_now`, `merge_enqueue`, `merge_dequeue`,
+`merge_disarm`) are the merge-now doors of a gating bot that merges what it
+audited (`pkg/server/forge_run_merge.go`); the arming stays the
+`publish-review` verdict's. They are minted with the `merge` scope on a
+pull-request launch only, with the endpoint vars `forge_merge_now_url`,
+`forge_merge_enqueue_url`, `forge_merge_dequeue_url`, `forge_merge_disarm_url`,
+and retire with the run writes. A call names the grant's pull request and the
+full head `sha` it decided on; the server re-reads the pull request and refuses
+a closed one (`forge_merge_pull_not_open`) or a moved head
+(`forge_merge_head_moved`), never retargets. `merge-now` and `merge-enqueue`
+also require the gate verdict this grant posted through `publish-review` to be
+`success` on that very sha (`forge_merge_no_green_gate_verdict`). `merge-now`
+then requires the forge's own verdict that the merge bypasses nothing
+(GitHub: `MERGEABLE` and `CLEAN`, `UNSTABLE` or `HAS_HOOKS`; GitLab:
+`mergeable`), refuses a base with a merge queue (`forge_merge_queue_required`)
+and a method the repository does not allow (`forge_merge_method_not_allowed`;
+empty picks squash, merge, rebase in that order), and merges pinned to the sha.
+`merge-enqueue` refuses a base without a queue (`forge_merge_no_merge_queue`).
+`merge-dequeue` and `merge-disarm` take a commitment down and need no verdict;
+each answers `done: false` when there is nothing to take down. On a GitHub App
+connection each gesture mints a token for the one repository: `contents: write`
+and `pull_requests: write` for the merge, `pull_requests: write` (and
+`contents: read`) for the others. Forgejo answers `501`. The merge state they
+decide on is the gate-history kind `merge_state` (GitHub and GitLab): head,
+mergeability and its provider detail, the armed auto-merge, the base's merge
+queue and the pull request's entry, the allowed methods.
 
 Every grant is **bound to its runs**: the launch chokepoint binds it to the
 run it is about to create, a fork and a pinned launch are added to it. Every

@@ -628,6 +628,12 @@ const (
 	gateHistoryCommitStatus   = "commit_status"
 	gateHistoryCommitStatuses = "commit_statuses"
 	gateHistoryCheckRollup    = "check_rollup"
+	// gateHistoryMergeState is the merge state of the grant's pull request
+	// (forge.PullMergeState): head, mergeability, auto-merge, merge queue,
+	// allowed methods — what the merge gestures decide on
+	// (forge_run_merge.go). Served wherever the provider reads it, GitLab
+	// included.
+	gateHistoryMergeState = "merge_state"
 )
 
 // gateHistorySHA is a full commit id: the statuses of a commit are read by
@@ -654,12 +660,14 @@ type runReadGateHistoryResponse struct {
 	CombinedStatus *forge.CombinedStatus `json:"combined_status,omitempty"`
 	Statuses       *[]forge.GateStatus   `json:"statuses,omitempty"`
 	CheckRollup    *forge.CheckRollup    `json:"check_rollup,omitempty"`
+	MergeState     *forge.PullMergeState `json:"merge_state,omitempty"`
 	Count          *int                  `json:"count,omitempty"`
 }
 
 // handleForgeGateHistory is POST /api/v1/forge/gate-history. Every kind is
 // bound to the grant's pull request (number), and the commit kinds to a full
-// commit id of the grant repository.
+// commit id of the grant repository. Kind merge_state is the merge state the
+// merge gestures decide on (serveMergeStateRead).
 func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) {
 	var req runReadGateHistoryRequest
 	token := strings.TrimSpace(r.Header.Get("X-Iterion-Run"))
@@ -689,6 +697,8 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 		perms = forgegithub.PullListInstallationPermissions()
 	case gateHistoryCheckRollup:
 		perms = gateRollupPermissions()
+	case gateHistoryMergeState:
+		perms = mergeStateReadPermissions()
 	case gateHistoryCommitStatus, gateHistoryCommitStatuses:
 		if !gateHistorySHA.MatchString(req.SHA) {
 			refuse(http.StatusBadRequest, runReadRefusedBadRequest, "sha must be a full 40-hex commit id")
@@ -696,8 +706,8 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 		}
 		perms = gateStatusPermissions()
 	default:
-		refuse(http.StatusBadRequest, runReadRefusedBadRequest, fmt.Sprintf("kind must be one of %q, %q, %q, %q, %q",
-			gateHistoryViewer, gateHistoryReviews, gateHistoryCommitStatus, gateHistoryCommitStatuses, gateHistoryCheckRollup))
+		refuse(http.StatusBadRequest, runReadRefusedBadRequest, fmt.Sprintf("kind must be one of %q, %q, %q, %q, %q, %q",
+			gateHistoryViewer, gateHistoryReviews, gateHistoryCommitStatus, gateHistoryCommitStatuses, gateHistoryCheckRollup, gateHistoryMergeState))
 		return
 	}
 	call, ref := s.authorizeRunRead(r, token, req.RunID, req.Repo, publishCapGateHistoryRead, req.Number)
@@ -711,6 +721,10 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 		status, code, reason := runReadMintFailure(err)
 		s.auditRunRead(call, "gate_history:"+req.Kind, 0, code)
 		runReadAnswer(w, status, code, reason, runReadGateHistoryResponse{Code: code, Reason: reason, Repo: repo, Number: req.Number, Kind: req.Kind})
+		return
+	}
+	if req.Kind == gateHistoryMergeState {
+		s.serveMergeStateRead(w, r, call, client, req)
 		return
 	}
 	gh, ok := client.(forge.GateHistoryReader)

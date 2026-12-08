@@ -457,8 +457,8 @@ func TestWorkflowDispatch_ABotWithoutTheActionsScopeHoldsNoCapability(t *testing
 			t.Fatalf("PR grant for gitops-warden = (%q, %v), want one minted — the fixture must hold a grant to be refused", minted, err)
 		}
 		g, _ := w.s.forgePublishTokens.lookup(string(minted))
-		if !slices.Equal(g.Capabilities, []string{publishCapApprove, publishCapGateHistoryRead, publishCapMerge, publishCapPRThreadRead, publishCapPRThreadReply, publishCapReviewers}) {
-			t.Fatalf("gitops-warden grant capabilities = %v, want its three merge-gate gestures, the two pull-request reads and the thread reply its scopes mint, and no dispatch", g.Capabilities)
+		if !slices.Equal(g.Capabilities, []string{publishCapApprove, publishCapGateHistoryRead, publishCapMerge, publishCapMergeDequeue, publishCapMergeDisarm, publishCapMergeEnqueue, publishCapMergeNow, publishCapPRThreadRead, publishCapPRThreadReply, publishCapReviewers}) {
+			t.Fatalf("gitops-warden grant capabilities = %v, want its three merge-gate gestures, its four merge gestures, the two pull-request reads and the thread reply its scopes mint, and no dispatch", g.Capabilities)
 		}
 		w.holdRun(t, "run-warden", vars, store.RunTrustDefault)
 		code, out, raw := w.dispatch(t, string(minted), "run-warden", "acme/widgets", "renovate.yml")

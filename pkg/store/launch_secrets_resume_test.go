@@ -26,6 +26,10 @@ func grantedRun(token string) *Run {
 		ForgePRThreadReplyURLVar:     "https://iterion.example/api/v1/forge/pr-thread-reply",
 		ForgeIssueUpsertURLVar:       "https://iterion.example/api/v1/forge/issue-upsert",
 		ForgePullOpenURLVar:          "https://iterion.example/api/v1/forge/pull-open",
+		ForgeMergeNowURLVar:          "https://iterion.example/api/v1/forge/merge-now",
+		ForgeMergeEnqueueURLVar:      "https://iterion.example/api/v1/forge/merge-enqueue",
+		ForgeMergeDequeueURLVar:      "https://iterion.example/api/v1/forge/merge-dequeue",
+		ForgeMergeDisarmURLVar:       "https://iterion.example/api/v1/forge/merge-disarm",
 		ForgeProviderVar:             "github",
 		"pr_url":                     "https://github.com/org/repo/pull/7",
 		"base_ref":                   "main",
@@ -53,10 +57,14 @@ func TestMintedLaunchVarsOfRun_ReturnsWhatTheRecordHoldsUnderTheMintedNames(t *t
 		ForgePRThreadReplyURLVar:     "https://iterion.example/api/v1/forge/pr-thread-reply",
 		ForgeIssueUpsertURLVar:       "https://iterion.example/api/v1/forge/issue-upsert",
 		ForgePullOpenURLVar:          "https://iterion.example/api/v1/forge/pull-open",
+		ForgeMergeNowURLVar:          "https://iterion.example/api/v1/forge/merge-now",
+		ForgeMergeEnqueueURLVar:      "https://iterion.example/api/v1/forge/merge-enqueue",
+		ForgeMergeDequeueURLVar:      "https://iterion.example/api/v1/forge/merge-dequeue",
+		ForgeMergeDisarmURLVar:       "https://iterion.example/api/v1/forge/merge-disarm",
 		ForgeProviderVar:             "github",
 	}
 	if !maps.Equal(got, want) {
-		t.Fatalf("MintedLaunchVarsOfRun = %v, want the record's sixteen minted launch vars and no other input", got)
+		t.Fatalf("MintedLaunchVarsOfRun = %v, want the record's twenty minted launch vars and no other input", got)
 	}
 }
 

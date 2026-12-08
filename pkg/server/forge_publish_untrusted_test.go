@@ -132,6 +132,12 @@ func TestInjectForgePublishVars_RefusesAnUntrustedLaunch(t *testing.T) {
 			forgePublishVarPRThreadReply: forgePRThreadReplyPath,
 			forgePublishVarIssueUpsert:   forgeIssueUpsertPath,
 			forgePublishVarPullOpen:      forgePullOpenPath,
+			// The merge-gesture endpoints, the same way: each written only
+			// for a grant carrying its gesture capability.
+			forgePublishVarMergeNow:     forgeMergeNowPath,
+			forgePublishVarMergeEnqueue: forgeMergeEnqueuePath,
+			forgePublishVarMergeDequeue: forgeMergeDequeuePath,
+			forgePublishVarMergeDisarm:  forgeMergeDisarmPath,
 		}
 		if len(mintedKeys) < len(store.ServerMintedLaunchVars)-len(scheduleOnly)-len(readOnly) {
 			t.Fatalf("the trusted mint produced %v — expected every server-minted var but the schedule-lane and run-read endpoints, so this test would not notice one surviving", mintedKeys)

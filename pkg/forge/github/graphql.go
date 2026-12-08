@@ -124,6 +124,13 @@ func (c *AdminClient) GraphQL(ctx context.Context, query string, vars map[string
 
 // graphQLOp is GraphQL with a caller-supplied operation label for errors.
 func (c *AdminClient) graphQLOp(ctx context.Context, op, query string, vars map[string]any, out any) error {
+	return c.graphQLOpAccept(ctx, op, "application/vnd.github+json", query, vars, out)
+}
+
+// graphQLOpAccept is graphQLOp with the media type to ask for: a field still
+// behind a preview (mergeStateStatus, merge-info-preview) is refused unless
+// its media type is named.
+func (c *AdminClient) graphQLOpAccept(ctx context.Context, op, accept, query string, vars map[string]any, out any) error {
 	var envelope struct {
 		Data   json.RawMessage `json:"data"`
 		Errors []graphQLError  `json:"errors"`
@@ -131,7 +138,7 @@ func (c *AdminClient) graphQLOp(ctx context.Context, op, query string, vars map[
 	code, _, hdr, err := forge.DoJSONFull(ctx, c.HTTP, http.MethodPost, c.graphQLEndpoint(), "github",
 		func(req *http.Request) {
 			req.Header.Set("Authorization", "Bearer "+c.Token)
-			req.Header.Set("Accept", "application/vnd.github+json")
+			req.Header.Set("Accept", accept)
 			req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 		},
 		graphQLRequest{Query: query, Variables: vars}, &envelope)

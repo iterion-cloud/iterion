@@ -37,6 +37,14 @@ const (
 	ForgePRThreadReplyURLVar = "forge_pr_thread_reply_url"
 	ForgeIssueUpsertURLVar   = "forge_issue_upsert_url"
 	ForgePullOpenURLVar      = "forge_pull_open_url"
+	// ForgeMergeNowURLVar, ForgeMergeEnqueueURLVar, ForgeMergeDequeueURLVar
+	// and ForgeMergeDisarmURLVar are the merge-gesture endpoints, minted only
+	// for a grant carrying the matching gesture capability (merge_now,
+	// merge_enqueue, merge_dequeue, merge_disarm).
+	ForgeMergeNowURLVar     = "forge_merge_now_url"
+	ForgeMergeEnqueueURLVar = "forge_merge_enqueue_url"
+	ForgeMergeDequeueURLVar = "forge_merge_dequeue_url"
+	ForgeMergeDisarmURLVar  = "forge_merge_disarm_url"
 	// ForgeProviderVar names the provider of the grant's connection
 	// ("github", "gitlab", "forgejo"): the shape a bot reading through the
 	// run-read endpoints expects. A fact the server mints with the grant,
@@ -51,7 +59,7 @@ const (
 // (DropServerMintedVars): the server binds the bearer to its endpoints, and a
 // client able to set an endpoint while the run keeps its bearer would point a
 // live grant at a host of its choosing.
-var ServerMintedLaunchVars = [...]string{ForgePublishURLVar, ForgePublishTokenVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar, ForgeSecurityAlertsURLVar, ForgeDismissAlertsURLVar, ForgeReviewLaunchURLVar, ForgeReadIssuesURLVar, ForgePRThreadURLVar, ForgeGateHistoryURLVar, ForgeIssueCommentURLVar, ForgePRThreadReplyURLVar, ForgeIssueUpsertURLVar, ForgePullOpenURLVar, ForgeProviderVar}
+var ServerMintedLaunchVars = [...]string{ForgePublishURLVar, ForgePublishTokenVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar, ForgeSecurityAlertsURLVar, ForgeDismissAlertsURLVar, ForgeReviewLaunchURLVar, ForgeReadIssuesURLVar, ForgePRThreadURLVar, ForgeGateHistoryURLVar, ForgeIssueCommentURLVar, ForgePRThreadReplyURLVar, ForgeIssueUpsertURLVar, ForgePullOpenURLVar, ForgeMergeNowURLVar, ForgeMergeEnqueueURLVar, ForgeMergeDequeueURLVar, ForgeMergeDisarmURLVar, ForgeProviderVar}
 
 // GateAdvisoryBotVar is the launch var the server stamps "true" on a
 // PR-targeted launch of a bot that declares no `statuses` token scope: the
@@ -70,7 +78,7 @@ var ServerStampedLaunchVars = [...]string{GateAdvisoryBotVar}
 // endpoint the bearer is presented to — every one but the bearer itself. The
 // run's secret guard scopes the bearer to their hosts, so an endpoint missing
 // here would be one the egress gate refuses the grant toward.
-var ServerMintedEndpointVars = [...]string{ForgePublishURLVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar, ForgeSecurityAlertsURLVar, ForgeDismissAlertsURLVar, ForgeReviewLaunchURLVar, ForgeReadIssuesURLVar, ForgePRThreadURLVar, ForgeGateHistoryURLVar, ForgeIssueCommentURLVar, ForgePRThreadReplyURLVar, ForgeIssueUpsertURLVar, ForgePullOpenURLVar}
+var ServerMintedEndpointVars = [...]string{ForgePublishURLVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar, ForgeSecurityAlertsURLVar, ForgeDismissAlertsURLVar, ForgeReviewLaunchURLVar, ForgeReadIssuesURLVar, ForgePRThreadURLVar, ForgeGateHistoryURLVar, ForgeIssueCommentURLVar, ForgePRThreadReplyURLVar, ForgeIssueUpsertURLVar, ForgePullOpenURLVar, ForgeMergeNowURLVar, ForgeMergeEnqueueURLVar, ForgeMergeDequeueURLVar, ForgeMergeDisarmURLVar}
 
 // ServerMintedFactVars are the ServerMintedLaunchVars that state a fact about
 // the grant — neither the bearer nor an endpoint it is presented to.

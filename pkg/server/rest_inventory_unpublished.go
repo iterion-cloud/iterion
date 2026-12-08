@@ -54,7 +54,7 @@ var unpublishedAPIRoutes = []unpublishedFamily{
 	},
 	{
 		Key:    "run-token-forge",
-		Reason: "BY DESIGN. The deterministic forge delivery seam a run's tail calls (publish a review, read the pull request, preflight a delivery, dispatch a workflow, read and dismiss the repository's security alerts, launch a reviewing bot on a pull request the run opened, read the issues, the pull-request thread and the gate history the run decides on, comment on an issue or pull request, reply in the pull request's thread, upsert the bot's own issue, open a pull request from a branch the run pushed): authenticated by the per-launch `X-Iterion-Run` grant injectForgePublishVars mints, registered on the raw mux and past the operator-JWT gate (isPublicPath); not a client API.",
+		Reason: "BY DESIGN. The deterministic forge delivery seam a run's tail calls (publish a review, read the pull request, preflight a delivery, dispatch a workflow, read and dismiss the repository's security alerts, launch a reviewing bot on a pull request the run opened, read the issues, the pull-request thread and the gate history the run decides on, comment on an issue or pull request, reply in the pull request's thread, upsert the bot's own issue, open a pull request from a branch the run pushed, merge the run's pull request now, enqueue or dequeue it, disarm its auto-merge): authenticated by the per-launch `X-Iterion-Run` grant injectForgePublishVars mints, registered on the raw mux and past the operator-JWT gate (isPublicPath); not a client API.",
 		Routes: []string{
 			"POST /api/v1/forge/delivery-preflight",
 			"POST /api/v1/forge/dismiss-alerts",
@@ -64,6 +64,10 @@ var unpublishedAPIRoutes = []unpublishedFamily{
 			"POST /api/v1/forge/gate-history",
 			"POST /api/v1/forge/issue-comment",
 			"POST /api/v1/forge/issue-upsert",
+			"POST /api/v1/forge/merge-dequeue",
+			"POST /api/v1/forge/merge-disarm",
+			"POST /api/v1/forge/merge-enqueue",
+			"POST /api/v1/forge/merge-now",
 			"POST /api/v1/forge/pr-thread",
 			"POST /api/v1/forge/pr-thread-reply",
 			"POST /api/v1/forge/pull-open",
