@@ -122,6 +122,13 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				httpError(w, http.StatusUnauthorized, "%s", err.Error())
 				return
 			}
+		} else if memo, ok := r.Context().Value(verifiedAccessTokenKey{}).(verifiedAccessToken); ok && memo.bearer == token {
+			// requireAuth runs twice on most routes — once around the whole
+			// mux (authMiddleware) and once in the route's own wrap — and
+			// the first pass already verified this exact bearer and asked
+			// its standing, in this same request. Only a byte-identical
+			// bearer reuses it; another one is verified from scratch.
+			id = memo.id
 		} else {
 			if s.signer == nil {
 				httpError(w, http.StatusInternalServerError, "auth not configured")
@@ -153,6 +160,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				s.derivationError(w, r, err)
 				return
 			}
+			r = r.WithContext(context.WithValue(r.Context(), verifiedAccessTokenKey{}, verifiedAccessToken{bearer: token, id: id}))
 		}
 		// Stamp both the auth identity (for handlers + RBAC checks)
 		// and the store-level tenant_id / user_id (for the Mongo
@@ -174,6 +182,22 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// verifiedAccessTokenKey carries, for the rest of one request, the access
+// token requireAuth verified and the identity its standing established
+// (verifiedAccessToken), so the route's own requireAuth wrap reuses them
+// instead of reading the standing a second time. The team canonicalization,
+// the run-by-id scoping and the ghost-team refusal still run on every pass:
+// they depend on the routed path, which only the second pass sees.
+type verifiedAccessTokenKey struct{}
+
+// verifiedAccessToken is the access token one requireAuth pass verified and
+// the identity accessTokenStanding answered for it. It is reused only for
+// the byte-identical bearer.
+type verifiedAccessToken struct {
+	bearer string
+	id     auth.Identity
 }
 
 // ghostTeamMutatingRefusal writes the #2046 refusal — 404 naming the

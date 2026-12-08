@@ -627,7 +627,10 @@ func (s *Server) handleInvitationAcceptForLoggedIn(w http.ResponseWriter, r *htt
 	id, ok := auth.FromContext(r.Context())
 	if !ok {
 		// Try to extract from cookie/bearer manually since it's a
-		// public route.
+		// public route. The bearer is asked what the identity middleware
+		// asks of every access token (accessTokenStanding): a signed-out,
+		// purged or session-less token, or one whose account no longer
+		// stands, accepts nothing.
 		bearer := s.extractBearer(r)
 		if bearer == "" || s.signer == nil {
 			httpError(w, http.StatusUnauthorized, "login required to accept")
@@ -637,6 +640,10 @@ func (s *Server) handleInvitationAcceptForLoggedIn(w http.ResponseWriter, r *htt
 		id, err = s.signer.Verify(bearer)
 		if err != nil {
 			httpError(w, http.StatusUnauthorized, "token invalid")
+			return
+		}
+		if id, err = s.accessTokenStanding(r.Context(), id); err != nil {
+			s.derivationError(w, r, err)
 			return
 		}
 	}

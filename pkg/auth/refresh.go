@@ -121,10 +121,10 @@ const DefaultRefreshReuseGrace = 30 * time.Second
 // account's generation raised), then a pass revokes the sessions it covers
 // that can still answer something. The record is the revocation's commit
 // point: once it landed, every session it covers is refused at its next
-// refresh and its access tokens at their next derivation, because every
+// refresh and its access tokens at their next request, because every
 // delivery of a successor reads the records after the successor's write
-// (SessionRevoked; Service.confirmSuccessor) and every derivation reads them
-// too (Service.CheckDerivation) — no interleaving with a rotation leaves a
+// (SessionRevoked; Service.confirmSuccessor) and every access token's
+// standing reads them too (Service.CheckStanding) — no interleaving with a rotation leaves a
 // delivered session of a revoked family live. The pass is housekeeping the
 // record does not depend on: it makes the live rows read as revoked, it is
 // idempotent, and a pass that fails or never runs changes no answer. A
@@ -283,11 +283,15 @@ func (st LineageState) String() string {
 //
 //   - with no revoked_at: the lineage is live. A root written before
 //     lineages answers to the same rule: a revoked one is dead.
-//   - retired by a rotation — its rotation record still on it, which every
-//     revocation clears — at most rotationWindow ago, with no row naming it
-//     as the session it was rotated from: the rotation is in flight, or its
-//     successor's write failed, and the lineage is rotating. A successor
-//     that was written is unrevoked (live) or was revoked since (dead).
+//   - retired by a rotation — its rotation record still on it — at most
+//     rotationWindow ago, with no row naming it as the session it was
+//     rotated from: the rotation is in flight, or its successor's write
+//     failed, and the lineage is rotating. A successor that was written is
+//     unrevoked (live) or was revoked since (dead). RevokeSession clears the
+//     record; the passes of a lineage or an account revocation
+//     (RevokeLineageSessions, RevokeAccountSessions) leave a retired row as
+//     it is, so a lineage signed out mid-rotation can still read rotating
+//     here: its revocation record (SessionRevoked) is what refuses it.
 func lineageStateOf(rows []Session, now time.Time, rotationWindow time.Duration) LineageState {
 	written := make(map[string]bool, len(rows))
 	for _, r := range rows {

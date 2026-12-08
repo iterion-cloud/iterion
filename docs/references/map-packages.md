@@ -72,6 +72,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `internal/sweep/catalogcorpus` | holds the guards over the shipped workflow corpus as a whole: every bot under bots/ and examples/, the dispatcher's default assignee, the operator… | — |
 | `internal/sweep/dslprofile` | guards that the repository's own DSL is written in syntax profile 2: every tracked `.bot` file opens with `dsl: 2`, and every DSL code fence of the… | — |
 | `internal/sweep/e2ematrix` | holds the guards over docs/e2e-coverage-matrix.md and the stabilisation plan derived from it: the e2e-coverage bot's own contract code, sliced out of… | — |
+| `internal/sweep/fortestcallers` | guards the test seams production packages export under a ForTest name. | — |
 | `internal/sweep/itertoken` | holds the zero-trace guard for the deprecated workflow extension that `.bot` replaced: TestNoIterExtensionAnywhere greps every tracked file of the… | — |
 | `internal/sweep/mintchokepoint` | guards the derivation chokepoint over team-token mints across the whole module: every mint primitive demands the gate's verdict, the verdict is… | — |
 | `internal/sweep/modelseams` | holds the source sweeps that pin pkg/backend/model's seams across the whole module: no test discards the restore a global lookup install returns… | — |

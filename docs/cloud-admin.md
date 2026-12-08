@@ -107,7 +107,7 @@ records itself in `session_revocations`: a revoked lineage, or the
 account's session generation raised. That record is the revocation's
 commit point, the one write it waits for and answers from: from then on
 every session it covers is refused at its next refresh, and every access
-token minted for one of them at its next derivation (below). A pass then
+token minted for one of them at its next request (below). A pass then
 marks the covered sessions that are still live as revoked; it runs after
 the answer, retried, and its cost follows the live sessions, not the
 account's refresh history — a pass that fails, or that a restart cuts,
@@ -177,8 +177,12 @@ its session is signed out, reuse-revoked, ended by "sign out everywhere",
 a password change or an admin disable, or deleted, and once its account is
 disabled, erased or pending a password change; an access token that names
 no session is refused outright. A read of that standing that fails
-answers an explicit `5xx`. It costs three store reads per request: the
-account, the session's revocation records and the session's rows. A
+answers an explicit `5xx`. It costs three store reads per request — the
+account, the session's revocation records and the session's rows — read
+once although the identity middleware runs twice on most routes (around
+the router, then in the route's own wrap: the second pass reuses what the
+first established for the same bearer). A route behind a derivation check
+(below) reads the three once more: six per request. A
 session whose refresh is mid-rotation (its row retired, its successor not
 written yet) still stands, for as long as that refresh can still complete
 it. On top of that, the routes that mint a credential, grant or exercise
@@ -347,8 +351,9 @@ during the overlap, guarantees above do not hold:
   pod's platform-admin and credential-removal routes check nothing but the
   token, and a "sign out everywhere" an old pod serves revokes no personal
   access token and removes no SSO identity;
-- an access token an old pod mints names no session: a new pod checks it
-  for its account alone, and refuses it an SSO link (`403`);
+- an access token an old pod mints names no session: a new pod refuses it
+  on every request (`401`), so a user signed in on an old pod signs in
+  again once a new pod serves them;
 - an SSO identity an old pod links records no session, and neither does one
   linked before this release: "sign out everywhere" and a disable keep it,
   like the identity an account was created with. Review the identities

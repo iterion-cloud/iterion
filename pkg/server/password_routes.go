@@ -113,9 +113,9 @@ func (s *Server) handleChangeMyPassword(w http.ResponseWriter, r *http.Request) 
 
 // handleRevokeAllSessions is "sign out everywhere", the account's compromise
 // response: every refresh session ends (its record landed: each is refused
-// at its next refresh, its access tokens at their next derivation, and they
-// keep the access they grant until their own expiry, at most the access
-// TTL), then what the sessions minted that outlives them ends too
+// at its next refresh, and every access token of the account at its next
+// request, where the identity middleware asks its standing), then what the
+// sessions minted that outlives them ends too
 // (endWhatSessionsMinted): every personal access token of the account is
 // revoked and every SSO link a session wrote is removed — the one way to end
 // a credential minted from a session before its revocation. The caller's own

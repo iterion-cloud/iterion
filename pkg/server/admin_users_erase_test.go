@@ -390,9 +390,9 @@ func TestAdminEraseUser(t *testing.T) {
 	})
 
 	t.Run("nothing of the account signs in or mints again", func(t *testing.T) {
-		// An access token is stateless until its own expiry, as after a
-		// disable; what reads the account refuses it — a mint, a switch,
-		// a refresh — and nothing signs the account in again.
+		// An access token stands only while its account does: the identity
+		// middleware refuses it on every request, a refresh token refreshes
+		// nothing, and nothing signs the account in again.
 		if code, _, body := f.call(t, http.MethodPost, "/api/me/tokens", f.user.AccessToken, `{"name":"after"}`); code != http.StatusUnauthorized {
 			t.Fatalf("a mint with an access token of the erased account: %d %s, want 401", code, body)
 		}

@@ -281,13 +281,11 @@ pending a password change, and `403 {"error":"a personal access token
 cannot mint another credential: sign in to mint one"}` to a personal
 access token: a token is pinned to its team and its own expiry, and the
 pin bounds every team- and org-addressed route it reaches (PATs, below).
-An access
-token minted before access tokens named their session switches too,
-bounded by its own expiry alone. `POST /api/me/tokens` and `GET
+An access token that names no session is refused (`401`) on every route,
+the switches included. `POST /api/me/tokens` and `GET
 /api/me/sso/{provider}/link/start` refuse the same credentials the same
 way — a personal access token mints no other token and links no SSO
-identity — the link start also answers `403` to an access token that names
-no session, and the link's callback asks again once the link is written,
+identity — and the link's callback asks again once the link is written,
 removing it (`?sso_link_error=failed`) when the session ended meanwhile;
 `POST /api/ws/ticket` answers `401` to the access token of a revoked
 session, `403` to a ticket presented to mint another, and an `expires_in`

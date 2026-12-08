@@ -120,9 +120,10 @@ const (
 
 // ErrNotDerivable refuses a mint the presented credential may never make: a
 // personal access token asked for a credential of its own account (an access
-// token, another personal access token, an SSO link, a password), an access
-// token that names no session asked for an SSO link, a WS ticket asked for
-// anything, a synthetic principal. The HTTP layer answers 403.
+// token, another personal access token, an SSO link, a password), a WS ticket
+// asked for anything, a synthetic principal. The HTTP layer answers 403. An
+// access token that names no session is not refused here: it does not stand
+// (ErrTokenInvalid, 401).
 var ErrNotDerivable = errors.New("auth: this credential cannot mint that credential")
 
 // notDerivable is an ErrNotDerivable whose message tells the caller what to

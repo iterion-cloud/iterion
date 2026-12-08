@@ -1646,12 +1646,11 @@ func (s *Service) confirmSuccessor(ctx context.Context, next Session) error {
 // every device: it raises the account's session generation — the
 // revocation's commit point, the one write it waits for — so every session
 // born before it is refused at its next refresh (confirmSuccessor) and every
-// access token minted before it at its next derivation (CheckDerivation),
-// and a session written while it runs is covered too. The pass that marks
-// the live rows revoked runs detached (runPass). Used by "sign out
-// everywhere", a credential change and the admin disable. An access token of
-// the account is refused from then on at its next request (CheckStanding,
-// which the identity middleware asks of every access token). A record that fails is
+// access token minted before it at its next request (CheckStanding, which
+// the identity middleware asks of every access token), and a session
+// written while it runs is covered too. The pass that marks the live rows
+// revoked runs detached (runPass). Used by "sign out everywhere", a
+// credential change and the admin disable. A record that fails is
 // returned, for the caller to answer as the failure it is: nothing was
 // revoked.
 func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
@@ -2218,6 +2217,11 @@ func (s *Service) AcceptInvitationForExistingUser(ctx context.Context, userID, t
 	u, err := s.store.GetUser(ctx, userID)
 	if err != nil {
 		return identity.Membership{}, err
+	}
+	// The acceptee acts on its own account: one no session may continue on
+	// (disabled, erased, pending a password change) accepts nothing.
+	if refusal := sessionRefusal(u); refusal != nil {
+		return identity.Membership{}, refusal
 	}
 	if !inv.AddressedTo(u.Email) {
 		return identity.Membership{}, ErrInvitationMismatch

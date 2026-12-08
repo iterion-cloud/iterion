@@ -121,8 +121,7 @@ type PendingAuth struct {
 	// LinkSessionLineage and LinkSessionGeneration name the session whose
 	// access token started the link flow (the token's lineage and the
 	// account session generation it was born under): the callback links
-	// only while that session is still live. Empty for a sign-in flow, and
-	// for an access token that names no session.
+	// only while that session is still live. Empty for a sign-in flow.
 	LinkSessionLineage    string
 	LinkSessionGeneration int64
 
