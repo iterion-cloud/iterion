@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/store"
@@ -50,6 +51,46 @@ var ErrCloneOutsideCredentialOrigins = errors.New("repository URL outside the fo
 // carries a forge credential.
 func (p *Publisher) SetCloneCredentialBinder(b CloneCredentialBinder) {
 	p.cloneBinder.Store(&b)
+}
+
+// RunCloneTokenRequest is what the publisher asks the server to mint a
+// per-run clone token for: the run, the stored secret its clone credential
+// resolved from, the repository it clones and what it may push there.
+type RunCloneTokenRequest struct {
+	TenantID string
+	RunID    string
+	// SecretName is the declared workflow secret (forge_token, …).
+	SecretName string
+	// SecretID is the generic-secret record the stored value was read from;
+	// "" for a value no record holds.
+	SecretID string
+	// RepoURL is the repository URL the run clones.
+	RepoURL string
+	// GitPush is the run's sealed push allowance; nil pushes nothing.
+	GitPush *secrets.GitPushAllowance
+}
+
+// RunCloneTokenGrant is a per-run clone token the server minted: the value
+// the run clones with, when it dies, and the record (a generic-secret id) the
+// runner re-reads while the server keeps it fresh.
+type RunCloneTokenGrant struct {
+	Token     string
+	ExpiresAt time.Time
+	Ref       string
+}
+
+// RunCloneTokenMinter mints the per-run clone token of req when the stored
+// secret's provenance has one (a GitHub App connection's managed secret):
+// minted reports whether it did. (zero, false, nil) keeps the stored value —
+// a credential whose forge mints nothing per run. An error refuses the
+// launch: a run whose per-run token could not be minted never falls back to
+// the connection-wide one.
+type RunCloneTokenMinter func(ctx context.Context, req RunCloneTokenRequest) (grant RunCloneTokenGrant, minted bool, err error)
+
+// SetRunCloneTokenMinter installs the server's per-run clone token minter,
+// before the server serves (the binder's terms).
+func (p *Publisher) SetRunCloneTokenMinter(m RunCloneTokenMinter) {
+	p.cloneMinter.Store(&m)
 }
 
 // cloneTarget is the repository a run clones and the lane provider it was
@@ -110,6 +151,30 @@ func (p *Publisher) sealCloneCredential(ctx context.Context, runID, tenantID str
 	}
 	if err := cc.AllowsURL(repoURL); err != nil {
 		return fmt.Errorf("cloudpublisher: run %s clones with %q, and its repository URL is refused: %v — launch on a repository of the forge the credential belongs to, or pin that repository's own connection credential: %w", runID, name, err, ErrCloneOutsideCredentialOrigins)
+	}
+	// A forge that mints per-run tokens gives the run its own, narrowed to
+	// its repository and its push allowance, in place of the stored
+	// connection-wide value. Same provenance, so the same origins.
+	if mp := p.cloneMinter.Load(); mp != nil && *mp != nil {
+		grant, minted, err := (*mp)(ctx, RunCloneTokenRequest{
+			TenantID:   tenantID,
+			RunID:      runID,
+			SecretName: name,
+			SecretID:   r.SecretID,
+			RepoURL:    repoURL,
+			GitPush:    secrets.GitPushFromRun(target.gitPush),
+		})
+		if err != nil {
+			return fmt.Errorf("cloudpublisher: run %s: mint its own clone token for %q: %w", runID, name, err)
+		}
+		if minted {
+			if strings.TrimSpace(grant.Token) == "" || grant.Ref == "" {
+				return fmt.Errorf("cloudpublisher: run %s: the per-run clone token minted for %q came back without its value or its record", runID, name)
+			}
+			cc.Token = grant.Token
+			cc.Ref = grant.Ref
+			cc.ExpiresAt = grant.ExpiresAt
+		}
 	}
 	bundle.CloneCredential = cc
 	return nil

@@ -80,6 +80,10 @@ var plaintextReaders = map[string][]string{
 		"pkg/server/forge_clients.go:forgeWriterFor",
 		"pkg/server/forge_delivery_preflight.go:handleForgeDeliveryPreflight",
 		"pkg/server/runs_merge.go:forgeTokenForRun",
+		// A per-run installation token, opened only to revoke it at the
+		// origin its record names (revokeRunCloneValue binds the request
+		// through forgeCredentialForConnection).
+		"pkg/server/run_clone_token.go:retireRunCloneToken",
 	},
 	modulePath + "/pkg/connection.ForgeAdminToken": {
 		"pkg/server/forge_clients.go:forgeAdminFor",

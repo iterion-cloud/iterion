@@ -703,6 +703,12 @@ type Server struct {
 	// forgePublishExpiryCancel unsubscribes the publish-grant reaper — the
 	// consumer that shortens a grant once its run can no longer publish.
 	forgePublishExpiryCancel func(context.Context)
+	// runCloneRevokeCancel unsubscribes the per-run forge token revocation
+	// (startRunCloneTokenRevocation).
+	runCloneRevokeCancel func(context.Context)
+	// runCloneGrace, when positive, replaces runCloneTokenPostRunGrace (a
+	// test's shortened grace).
+	runCloneGrace time.Duration
 	// boardSyncCancel stops the project-board reconciliation worker at
 	// shutdown, so a drain does not leave a pass writing to a forge.
 	// This one is a goUntilShutdown context.CancelFunc, NOT a bus
@@ -1259,6 +1265,9 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 			AdminFor:        s.forgeAdminFor,
 			AdminForToken:   s.forgeAdminForToken,
 			BotAvatar:       s.projectBotAvatar(),
+			// ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS, the operator's
+			// lever over the bound (forge.ProjectBotLifetime by default).
+			ProjectBotLifetime: projectBotLifetimeFromEnv(os.Getenv, s.warnf),
 			GitHubAppMinter: s.forgeAppMinter,
 			PublicURL:       cfg.PublicURL,
 		}

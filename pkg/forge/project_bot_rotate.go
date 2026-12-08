@@ -10,28 +10,50 @@ import (
 	"github.com/SocialGouv/iterion/pkg/store"
 )
 
-// ProjectBotRotationLead is how far before its expiry a minted project bot is
-// rotated: a token that lives a year is renewed with two weeks to spare, so a
-// rotation the forge refuses leaves time to read the reason and act.
-const ProjectBotRotationLead = 14 * 24 * time.Hour
+// ProjectBotLifetime is the default bound on a minted project bot token's
+// lifetime. The token is a Maintainer `api` credential on its repository, so
+// a leaked copy is worth exactly as long as it lives: a week, renewed at half
+// its life (rotateProjectBot), leaves three days to read and act on a
+// rotation the forge refuses. An operator moves the bound with
+// ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS (Orchestrator.ProjectBotLifetime),
+// within [projectBotMinLifetime, projectBotMaxLifetime].
+const ProjectBotLifetime = 7 * 24 * time.Hour
 
 // Project-bot lifetimes are whole days (GitLab's expires_at is a date). The
-// floor is the one-week default a rotation without an expiry gets; the cap is
-// GitLab's historical maximum.
+// floor keeps a rotation's margin in days; the cap is GitLab's historical
+// maximum, and the lifetime a bot minted before any bound was set carries.
 const (
 	projectBotMinLifetime     = 7 * 24 * time.Hour
 	projectBotMaxLifetime     = 365 * 24 * time.Hour
 	projectBotDefaultLifetime = projectBotMaxLifetime
 )
 
+// projectBotListHorizon is how far ahead the rotation sweep lists expiring
+// bots by default: past the longest lifetime GitLab grants, so a bot whose
+// expiry lies beyond the bound — minted before it, or under a longer one — is
+// listed, and rotated down to the bound at once.
+const projectBotListHorizon = projectBotMaxLifetime + 24*time.Hour
+
+// projectBotLifetimeBound is the bound this orchestrator mints and rotates
+// to: Orchestrator.ProjectBotLifetime clamped to what GitLab accepts, or
+// ProjectBotLifetime when unset.
+func (o *Orchestrator) projectBotLifetimeBound() time.Duration {
+	d := o.ProjectBotLifetime
+	if d <= 0 {
+		d = ProjectBotLifetime
+	}
+	return min(max(d.Truncate(24*time.Hour), projectBotMinLifetime), projectBotMaxLifetime)
+}
+
 // RotateDueProjectBots rotates every minted project bot expiring within lead
-// (ProjectBotRotationLead when zero) — the GitLab twin of RefreshWorker,
+// (projectBotListHorizon when zero: every minted bot) that is due — the
+// GitLab twin of RefreshWorker,
 // driven by the same ticker. Returns the number rotated; per-bot errors are
 // collected but never abort the sweep, and each is also recorded on its
 // integration for the operator.
 func (o *Orchestrator) RotateDueProjectBots(ctx context.Context, lead time.Duration) (int, error) {
 	if lead <= 0 {
-		lead = ProjectBotRotationLead
+		lead = projectBotListHorizon
 	}
 	due, err := o.Integrations.ListProjectBotsExpiringBefore(ctx, o.clock().Add(lead))
 	if err != nil {
@@ -68,14 +90,21 @@ func (o *Orchestrator) RotateDueProjectBots(ctx context.Context, lead time.Durat
 // A bot still inside the first half of its lifetime is left alone even when
 // the lead window lists it: on an instance whose maximum lifetime is shorter
 // than the lead, every freshly rotated token would otherwise be due again at
-// the next tick, and the sweep would rotate it forever.
+// the next tick, and the sweep would rotate it forever. A bot whose expiry
+// lies beyond the lifetime bound (projectBotLifetimeBound) is due at once,
+// whatever its age: the bound is what a leaked token is worth, and a token
+// minted for a year is rotated down to it.
 func (o *Orchestrator) rotateProjectBot(ctx context.Context, ri RepoIntegration) (bool, error) {
 	if ri.ProjectBot == nil || ri.ProjectBot.ExpiresAt == nil {
 		return false, nil
 	}
 	now := o.clock()
-	lifetime := projectBotLifetime(ri.ProjectBot)
-	if ri.ProjectBot.ExpiresAt.Sub(now) > lifetime/2 {
+	bound := o.projectBotLifetimeBound()
+	lifetime := min(projectBotLifetime(ri.ProjectBot), bound)
+	remaining := ri.ProjectBot.ExpiresAt.Sub(now)
+	// A day of slack: the expiry is a date GitLab may read in its own zone.
+	overBound := remaining > bound+24*time.Hour
+	if !overBound && remaining > lifetime/2 {
 		return false, nil
 	}
 	conn, err := o.Connections.Get(ctx, ri.TenantID, ri.ConnectionID)

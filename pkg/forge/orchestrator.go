@@ -166,6 +166,10 @@ type Orchestrator struct {
 	// the iterion-bot face on every identity iterion operates. nil = no
 	// rebrand. Best-effort: a refusal lands on ProjectBot.AvatarError.
 	BotAvatar []byte
+	// ProjectBotLifetime bounds a minted project bot token's lifetime; zero
+	// is ProjectBotLifetime. Clamped to what GitLab accepts
+	// (projectBotLifetimeBound).
+	ProjectBotLifetime time.Duration
 	// ApproveTeamTokenMint, when set, is asked at the ONE line of this
 	// package that fabricates a team token — the reservation of a NEW hook
 	// identity (reserveHookIdentity → webhooks.MintToken) — and the context

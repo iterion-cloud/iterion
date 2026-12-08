@@ -709,6 +709,17 @@ is refused before anything is sealed or published, and the runner refuses
 the clone again, before git runs, on the same origins. The run's
 `forge_base_url` var on a pinned webhook is the pin in that canonical form.
 
+**A GitHub App connection's clone credential is the run's own token.** When
+the resolved secret is a GitHub App connection's managed secret, the sealed
+`clone_credential` is not the stored connection-wide token: the server mints
+an installation token for the run's one repository, with `contents: read`
+(or `contents: write` when the run's push allowance lets it push) and
+`metadata: read` only, and records it in a per-run record its `ref` names. The
+runner's claim re-read and its 5-minute refresh read that record; the server
+re-mints it while the run is live and revokes it once the run ends
+([forge-integrations.md](forge-integrations.md), *Per-run clone token*). A
+mint that fails refuses the launch.
+
 Two things the grants do NOT govern, said here rather than discovered:
 `ITERION_SECRETS_PLACEHOLDERS=off` renders a declared secret's VALUE
 wherever its grants let it render, prompts included, since the switch asks

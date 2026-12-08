@@ -223,6 +223,34 @@ a noop driver get none of it. A subbot child pushes through its parent's
 gateway and is refused adoption when its own allowance is wider. The upstream
 waits `ITERION_GIT_GATEWAY_RESPONSE_TIMEOUT` (default `10m`) for the forge's
 answer to one request; `ITERION_GIT_GATEWAY_MAX_PACK` bounds one push (2 GiB).
+
+**Per-run clone token (GitHub App connections).** When a repo-targeted run's
+clone credential is a GitHub App connection's managed secret, the publisher
+does not seal the connection-wide installation token as the run's
+`CloneCredential`: the server mints the run its **own** installation token
+(`pkg/server/run_clone_token.go`), with `repositories: [<the run's repo>]` and
+exactly the permissions its sealed push allowance needs — `none` →
+`contents: read, metadata: read`; `branches`, `pr_head`, `state_ref` →
+`contents: write, metadata: read`; nothing else (a token GitHub answers with
+more is revoked and the launch refused). A clone URL whose owner is not the
+installation's account is refused. The token lives in a per-run record
+(generic secret scoped `iterion:run-clone`, out of every team's secret list),
+which is the `CloneCredential.Ref` the runner re-reads at claim and every five
+minutes. The forge credential sweep (one elected replica, every 10 minutes)
+re-mints it when less than 20 minutes remain while the run is live — queued,
+running, held warm at a human gate, or failed with its message still queued
+for redelivery — and never otherwise; a resume mints a new one and retires
+the earlier record. Once the run is no longer live, the run-terminal event
+and the sweep revoke it (`DELETE /installation/token`, idempotent) together
+with the token the last refresh replaced, and delete the record, after a
+30-minute grace that covers the runner's bank push after the final status
+write; a record no run claims (a launch that failed after the mint) is
+revoked after 15 minutes. A revocation the forge refuses keeps the record and
+is retried by the next pass, logged. A failed mint refuses the launch — never
+a fallback to the connection-wide token. Other connections (GitHub PAT/OAuth,
+GitLab, Forgejo) keep sealing the stored value. The connection-wide token
+still reaches the run through `GenericSecrets` (the `forge_token` mount)
+until that channel is removed.
 The four merge-gate and dispatch scopes mint at `write` (or `admin`).
 The operator pin `forge_publish_mutations` set to anything but `true` strips
 every capability that changes the forge, and leaves `security_alerts_read`
@@ -376,10 +404,12 @@ hooks, mint — and gives every enabled repository its **own** identity:
 - **Enable mints the bot.** `Provision` calls
   `POST /projects/:id/access_tokens` with the grant (name `iterion-bot`, role
   Maintainer, scope `api`, and an expiry — always named, since a GitLab that
-  requires the key refuses a request without one: GitLab's 365-day ceiling
-  first, then shorter ladder steps (364, 180, 90, 30, 7 days) until the
-  instance or group policy accepts one; the rotation walks the same ladder
-  when a policy shrank after the mint), reads the
+  requires the key refuses a request without one: the **lifetime bound**,
+  seven days by default (`forge.ProjectBotLifetime`; the operator moves it
+  with `ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS`, clamped to 7–365 days, a
+  value past the default logged as a widening), then shorter ladder steps
+  until the instance or group policy accepts one; the rotation walks the same
+  ladder when a policy shrank after the mint), reads the
   bot user's login with the minted token, seals the token as the
   integration's **own** managed `forge_token` secret (never the connection's,
   which is shared by every repo), gives the bot the iterion-bot avatar, and
@@ -389,16 +419,19 @@ hooks, mint — and gives every enabled repository its **own** identity:
   reviewable author, the bot's own echoes are still recognised. A mint that
   nothing records — a hook the forge refuses after it — is revoked on the
   way out.
-- **Rotation.** The same ticker as the OAuth refresh sweeps integrations
-  whose bot expires within fourteen days and rotates the token **as the bot
-  itself** (`POST /projects/:id/access_tokens/self/rotate`, asking for the
-  lifetime the forge granted at mint — the bare default would be one week);
-  a token already dead is rotated through the admin grant instead. The secret
+- **Rotation.** The same ticker as the OAuth refresh sweeps every minted
+  bot and rotates the token **as the bot itself**
+  (`POST /projects/:id/access_tokens/self/rotate`, asking for the lifetime
+  the forge granted at mint, capped by the bound) once half its lifetime has
+  passed — three and a half days under the default week. A token whose expiry
+  lies past the bound (one minted for a year before the bound existed) is
+  rotated down to it at the next tick, whatever its age. A token already dead
+  is rotated through the admin grant instead. The secret
   is rewritten first, the row second: a crash in between leaves a row that is
   still due and a secret that works. A refusal is recorded on the integration
   (`project_bot.rotation_error`, shown on the Integrations tab) and retried
-  each tick; a bot inside the first half of its lifetime is never rotated, so
-  an instance whose maximum lifetime is shorter than the lead cannot churn.
+  each tick; a bot inside the first half of its lifetime (and within the
+  bound) is never rotated, so the sweep cannot churn.
 - **Disable revokes.** Deprovision revokes the token (as the bot first, then
   through the grant) and deletes the integration's secret with the row.
 - **Refusals are typed.** A mint GitLab refuses — the account below

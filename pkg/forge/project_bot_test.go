@@ -171,6 +171,11 @@ func newProjectBotOrch(t *testing.T) (*Orchestrator, *fakeBotForge, Connection) 
 	o.AdminFor = func(context.Context, Connection) (Admin, error) { return f, nil }
 	o.AdminForToken = f.clientFor
 	o.BotAvatar = []byte("png-bytes")
+	// These fixtures grant lifetimes of up to a year (fakeBotForge.lifetime)
+	// and exercise the rotation mechanics under them: the bound is pinned at
+	// GitLab's ceiling, so none of them is rotated for exceeding it.
+	// project_bot_lifetime_test.go covers the default bound.
+	o.ProjectBotLifetime = projectBotMaxLifetime
 	o.LogWarn = func(format string, args ...any) { t.Logf("warn: "+format, args...) }
 
 	const connID = "conn-oauth"
@@ -214,7 +219,10 @@ func TestProvision_ProjectBot_MintsAndPinsItsOwnToken(t *testing.T) {
 		t.Fatalf("mints = %d, want 1", len(f.mints))
 	}
 	spec := f.mints[0]
-	if spec.Name != ProjectBotName || spec.AccessLevel != 40 || len(spec.Scopes) != 1 || spec.Scopes[0] != "api" || !spec.ExpiresAt.IsZero() {
+	// The mint asks for the orchestrator's lifetime bound, never the forge's
+	// ceiling (project_bot_lifetime_test.go covers the default bound).
+	wantExpiry := o.clock().UTC().Truncate(24 * time.Hour).Add(o.projectBotLifetimeBound())
+	if spec.Name != ProjectBotName || spec.AccessLevel != 40 || len(spec.Scopes) != 1 || spec.Scopes[0] != "api" || !spec.ExpiresAt.Equal(wantExpiry) {
 		t.Errorf("mint spec = %+v", spec)
 	}
 	ri, err := o.Integrations.Get(ctx, res.IntegrationID)

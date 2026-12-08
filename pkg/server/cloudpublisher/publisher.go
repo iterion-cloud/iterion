@@ -273,6 +273,9 @@ type Publisher struct {
 	// (SetCloneCredentialBinder); nil refuses a repo-targeted run that
 	// carries a forge credential.
 	cloneBinder atomic.Pointer[CloneCredentialBinder]
+	// cloneMinter is the server's per-run clone token minter
+	// (SetRunCloneTokenMinter); nil seals the stored secret's value.
+	cloneMinter atomic.Pointer[RunCloneTokenMinter]
 	// priceFeedEffective answers the run's effective gateway price-feed
 	// table (ADR-163): the server-side fold over the platform, org and
 	// team feeds, nil when no feed answers. A func, not a store handle:

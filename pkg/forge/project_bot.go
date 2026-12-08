@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/SocialGouv/iterion/pkg/secrets"
 )
@@ -78,6 +79,9 @@ func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo
 	}
 	cred, err := minter.MintProjectBot(ctx, repo, ProjectBotSpec{
 		Name: ProjectBotName, AccessLevel: ProjectBotAccessLevel, Scopes: ProjectBotScopes,
+		// The bound, not the forge's ceiling: the token is renewed well
+		// before it (rotateProjectBot).
+		ExpiresAt: o.clock().UTC().Truncate(24 * time.Hour).Add(o.projectBotLifetimeBound()),
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("forge: mint project bot on %s: %w", repo, err)

@@ -1024,6 +1024,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// that refuses forge credentials of a kind no run receives (a GitHub
 	// personal token) is installed, also before the server serves.
 	pub.SetRunForgeSecretsVetter(srv.RunForgeSecretsVetter())
+	// A GitHub App connection's clone credential is minted per run, for the
+	// run's repository and push allowance alone, in place of the
+	// connection-wide token.
+	pub.SetRunCloneTokenMinter(srv.RunCloneTokenMinter())
 
 	// Every boot reader of the deployment's own credentials is done: none of
 	// them stays in the environment the rest of the process, its workflows
