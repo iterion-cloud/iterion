@@ -11,6 +11,7 @@ import (
 
 	"github.com/SocialGouv/iterion/pkg/backend/delegate"
 	"github.com/SocialGouv/iterion/pkg/botsource"
+	"github.com/SocialGouv/iterion/pkg/bundle"
 	dslast "github.com/SocialGouv/iterion/pkg/dsl/ast"
 	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
@@ -88,17 +89,21 @@ func TestEveryPreEngineRefusalRecordsItsVerdict(t *testing.T) {
 				want = "unsupported type"
 			case "bundle":
 				msg.BotBundle = &queue.BotBundleRef{TenantID: "refusal-team", Slug: "missing", Version: 1}
-				want = "no bot-source store wired"
+				want = "without a frozen snapshot"
+				code = store.FailureIRUnloadable
+				status = store.RunStatusFailedResumable
 			case "engine_requirement":
 				pinEngineBuild(t, "v3.112.7")
-				mem := botsource.NewMemoryStore()
-				r.cfg.BotSources = mem
-				created, e := mem.Create(store.WithTenant(ctx, botsource.PlatformTenantID), botsource.BotSource{TenantID: botsource.PlatformTenantID, Slug: "needy", Files: map[string]string{botsource.MainBotFile: "workflow main:\n  entry: done\n", "manifest.yaml": "name: needy\nversion: 1.6.0\nrequires:\n  iterion: \">= 3.112.14\"\n"}})
+				snap := &bundle.Snapshot{Root: "needy", Files: map[string]bundle.SnapshotFile{
+					"needy/" + botsource.MainBotFile: {Content: []byte("workflow main:\n  entry: done\n")},
+					"needy/manifest.yaml":            {Content: []byte("name: needy\nversion: 1.6.0\nrequires:\n  iterion: \">= 3.112.14\"\n")},
+				}}
+				snapBody, snapDigest, e := snap.Encode()
 				if e != nil {
 					t.Fatal(e)
 				}
 				msg.BotID = "needy"
-				msg.BotBundle = &queue.BotBundleRef{TenantID: botsource.PlatformTenantID, Slug: "needy", Version: created.Version}
+				msg.BotBundle = &queue.BotBundleRef{TenantID: botsource.PlatformTenantID, Slug: "needy", Version: 1, Snapshot: snapBody, SnapshotDigest: snapDigest}
 				want = "requires"
 				code = store.FailureBotRequiresNewerEngine
 				status = store.RunStatusFailed

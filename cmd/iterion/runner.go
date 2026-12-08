@@ -12,7 +12,6 @@ import (
 
 	"github.com/SocialGouv/iterion/internal/isolationenv"
 	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/botsource"
 	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
 	"github.com/SocialGouv/iterion/pkg/cloud/tracing"
 	iterconfig "github.com/SocialGouv/iterion/pkg/config"
@@ -394,7 +393,6 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 		UsageCaps:      usageCapStore,
 		UsageCapTrust:  usageCapTrust,
 		BotsPaths:      botsPaths,
-		BotSources:     botsource.NewMongoStore(st.DB()),
 		// The sandboxed host-MCP transport (#2632): a sandboxed node's
 		// board.* / runs.* capabilities resolve against the tenant's Mongo
 		// board and the tenant-scoped run store, served by the pod's

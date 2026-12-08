@@ -352,17 +352,13 @@ func TestExecuteRun_GuardsTheEngineRequirement(t *testing.T) {
 	if _, err := st.CreateRun(ctx, "run-wire", "main", nil); err != nil {
 		t.Fatal(err)
 	}
-	mem := botsource.NewMemoryStore()
-	created, err := mem.Create(store.WithTenant(ctx, botsource.PlatformTenantID), botsource.BotSource{
-		TenantID: botsource.PlatformTenantID,
-		Slug:     "needy",
-		Files: map[string]string{
-			botsource.MainBotFile: "workflow main:\n  entry: done\n",
-			"manifest.yaml":       "name: needy\nversion: 1.6.0\nrequires:\n  iterion: \">= 3.112.14\"\n",
-		},
-	})
+	snap := &bundle.Snapshot{Root: "needy", Files: map[string]bundle.SnapshotFile{
+		"needy/" + botsource.MainBotFile: {Content: []byte("workflow main:\n  entry: done\n")},
+		"needy/manifest.yaml":            {Content: []byte("name: needy\nversion: 1.6.0\nrequires:\n  iterion: \">= 3.112.14\"\n")},
+	}}
+	snapBody, snapDigest, err := snap.Encode()
 	if err != nil {
-		t.Fatalf("seed: %v", err)
+		t.Fatalf("encode snapshot: %v", err)
 	}
 	const src = "workflow main:\n  entry: a\n  a -> done\nagent a:\n  backend: \"claw\"\n  model: \"openai/gpt-5.4-mini\"\n  system: sys\nprompt sys:\n  hi\n"
 	pr := parsertest.Parse("main.bot", src)
@@ -370,10 +366,10 @@ func TestExecuteRun_GuardsTheEngineRequirement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal AST: %v", err)
 	}
-	r := &Runner{cfg: Config{Store: st, BotSources: mem, WorkDir: t.TempDir(), Logger: iterlog.New(iterlog.LevelDebug, nil)}}
+	r := &Runner{cfg: Config{Store: st, WorkDir: t.TempDir(), Logger: iterlog.New(iterlog.LevelDebug, nil)}}
 	msg := &queue.RunMessage{
 		RunID: "run-wire", WorkflowName: "main", BotID: "needy", IRCompiled: body,
-		BotBundle: &queue.BotBundleRef{TenantID: botsource.PlatformTenantID, Slug: "needy", Version: created.Version},
+		BotBundle: &queue.BotBundleRef{TenantID: botsource.PlatformTenantID, Slug: "needy", Version: 1, Snapshot: snapBody, SnapshotDigest: snapDigest},
 	}
 	execErr := r.executeRun(ctx, msg, nil, nil)
 	if !errors.Is(execErr, ErrBotRequiresNewerEngine) {

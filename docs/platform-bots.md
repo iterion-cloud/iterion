@@ -67,7 +67,7 @@ flowchart TD
   offload["the snapshot moves to an IR blob keyed by run id and content digest"]
   runnerq{"materializeBotBundle: does the ref carry a snapshot"}
   opened["decode against SnapshotDigest, materialize a private collection, open it as the run bundle"]
-  legacy["legacy ref: re-fetch the row and demand the stored version equals the ref version, else the attempt fails with version drift"]
+  legacy["legacy ref, no snapshot - only a publisher older than snapshots wrote one: refused, the run left failed_resumable with IR_UNLOADABLE; a resume re-resolves and freezes"]
 
   entry --> idq
   idq -->|"neither"| none
@@ -158,14 +158,15 @@ flowchart TD
   **runner** materializes those bytes after the digest check and attaches
   them as the run's bundle *instead of* the stale baked one — full
   fidelity: manifest, skills/, prompts/, devbox.json. A ref carrying no
-  snapshot is the legacy path: there the runner fetches the row from Mongo
-  and holds its version to the ref's.
-- **Version drift**: a push racing an in-flight launch cannot repoint it —
-  the snapshot the ref carries is what runs. Only a legacy ref with no
-  snapshot re-reads the row, and that attempt fails loudly
-  (`version drift: store has vN+1, launch resolved vN`) rather than pairing
-  the launch's IR with newer resources. A resume re-resolves the
-  current row, so a skills-or-manifest-only push self-heals — but a push
+  snapshot — only a publisher older than snapshots wrote one, back through
+  a DLQ replay — is refused: the runner never rebuilds a bot from its row,
+  since a slug deleted and created again restarts its versions and a
+  version then names another bot's program (#3871). The delivery is acked,
+  the run left `failed_resumable` with `IR_UNLOADABLE`, and a resume
+  re-resolves and freezes the current row.
+- **A push cannot repoint a launch**: a push racing an in-flight launch
+  cannot repoint it — the snapshot the ref carries is what runs. A resume
+  re-resolves the current row, so a skills-or-manifest-only push self-heals — but a push
   that changed `main.bot` or `prompts/` moves the workflow hash, so the
   resume is REFUSED until you force it (and the auto-retry sweeper, which
   never forces, re-arms then abandons). Same for a deleted row.

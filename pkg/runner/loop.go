@@ -40,7 +40,6 @@ import (
 	"github.com/SocialGouv/iterion/pkg/backend/model"
 	"github.com/SocialGouv/iterion/pkg/backend/tool"
 	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/botsource"
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
 	"github.com/SocialGouv/iterion/pkg/connection"
@@ -1140,6 +1139,18 @@ func classifyExecResult(execErr error, runID string) execOutcome {
 			logArgs:     []any{runID, execErr},
 		}
 	}
+	// A message naming a stored bot without a frozen snapshot: every
+	// redelivery reaches the same refusal, so Ack, with its own way out.
+	if errors.Is(execErr, ErrLegacyBotBundle) {
+		return execOutcome{
+			finalStatus: "bot_bundle_unfrozen",
+			op:          "ack-bot-bundle-unfrozen",
+			action:      actionAck,
+			level:       logError,
+			logFmt:      "runner: run %s: its message names a stored bot without a frozen snapshot — failed_resumable, NOT redelivered: resume to re-resolve and freeze the bot (%v)",
+			logArgs:     []any{runID, execErr},
+		}
+	}
 	// The IR does not load on this runner (a server ahead of the fleet):
 	// deterministic here, so Ack — a redelivery reaches the same runner
 	// image and the same verdict, eight times, then the DLQ park overwrites
@@ -1653,14 +1664,6 @@ type Config struct {
 	// without it, system prompts referencing `.claude/skills/<x>.md`
 	// point at nothing in cloud runs. Empty → no bundle resolution.
 	BotsPaths []string
-
-	// BotSources resolves STORED bot bundles (team-authored bots and
-	// platform overrides — pkg/botsource rows) when a RunMessage carries a
-	// BotBundle ref: the runner fetches the row, verifies the version, and
-	// materializes it as the run's bundle instead of the baked BotsPaths
-	// one. nil → a ref-carrying message fails explicitly (the runner must
-	// never silently substitute the stale baked bundle).
-	BotSources botsource.Store
 
 	// SandboxDefault / SandboxHostState carry the operator's
 	// ITERION_SANDBOX_DEFAULT / ITERION_SANDBOX_HOST_STATE (cfg.Sandbox.*) into
