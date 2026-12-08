@@ -305,7 +305,10 @@ func (s *Service) summarize(r *store.Run) RunSummary {
 // persisted Run into a RunSummary given a precomputed active flag. Shared
 // by the Service (which knows liveness via its manager) and the cross-store
 // read path (BuildChildrenFromStore, where runs are owned by another daemon
-// and thus never active in this process).
+// and thus never active in this process). A summary carries no credential
+// stamp, so no reader of it is shown a credential identity: its Error is the
+// run's through store.WithoutCredentialIdentities (the run's snapshot is
+// where an administrator of the run's credentials reads them).
 func summarizeRun(r *store.Run, active bool) RunSummary {
 	return RunSummary{
 		ID:                r.ID,
@@ -323,7 +326,7 @@ func summarizeRun(r *store.Run, active bool) RunSummary {
 		CreatedAt:         r.CreatedAt,
 		UpdatedAt:         r.UpdatedAt,
 		FinishedAt:        r.FinishedAt,
-		Error:             r.Error,
+		Error:             store.WithoutCredentialIdentities(r.Error),
 		PreEngineRefusal:  clonePreEngineRefusal(r.PreEngineRefusal),
 		FailureCode:       r.FailureCode,
 		EndReason:         r.EndReason,

@@ -151,7 +151,7 @@ func (n *Notifier) FireForRun(ctx context.Context, st store.RunStore, runID stri
 		WorkflowName:  run.WorkflowName,
 		FinalAnswer:   answer,
 		FinalAnswerN:  node,
-		Error:         run.Error,
+		Error:         store.WithoutCredentialIdentities(run.Error),
 		CallbackToken: run.CallbackToken,
 	}
 	n.deliver(ctx, run.CallbackURL, payload)

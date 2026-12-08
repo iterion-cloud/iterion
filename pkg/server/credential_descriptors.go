@@ -12,7 +12,6 @@ import (
 
 	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
 	"github.com/SocialGouv/iterion/pkg/credusage"
 	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/secrets"
@@ -244,14 +243,14 @@ func withoutCredentialFingerprints(events []*store.Event) []*store.Event {
 // credroute.EventKeyFingerprint key v does not show removed, at the top level
 // and in nested objects (a delegate event's folded_spend slices carry one per
 // slice), and, below all, every fingerprinted ambient session label reduced
-// to its family (delegate.WithoutAmbientSourceFingerprints) wherever a string
+// to its family (store.WithoutAmbientSourceFingerprints) wherever a string
 // carries one — the delegate events' `fingerprint`, a node output's
 // `_session_fingerprint`. The subject of a capacity park's
 // run_retry_scheduled (the key whose place was lost, written by runners
 // that predate credroute.EventKeyFingerprint there) is judged like a
-// credential fingerprint. An event that changes nothing is returned as is;
-// one that does is copied, never edited: the same pointers fan out to every
-// subscriber of the run.
+// credential fingerprint, and every string goes through v.text. An event
+// that changes nothing is returned as is; one that does is copied, never
+// edited: the same pointers fan out to every subscriber of the run.
 func (v runCredentials) events(events []*store.Event) []*store.Event {
 	if v.all {
 		return events
@@ -287,6 +286,17 @@ func (v runCredentials) events(events []*store.Event) []*store.Event {
 	return out
 }
 
+// text returns s as v lets its caller read it, and whether it changed: the
+// key named by a lost-capacity-place sentence (a run's Error, written by
+// runners that named it there) unnamed unless v shows that fingerprint, and
+// every fingerprinted ambient session label reduced to its family. Callers
+// take v.all out first: it changes nothing.
+func (v runCredentials) text(s string) (string, bool) {
+	out, parked := store.WithoutParkedCapacityFingerprints(s, v.showsFingerprint)
+	out, ambient := store.WithoutAmbientSourceFingerprints(out)
+	return out, parked || ambient
+}
+
 // redact walks a JSON-shaped value (the shape every store decodes event
 // payloads to, and the live payloads are built in) and returns a copy without
 // the credential identities v does not show, or val itself and false when it
@@ -297,7 +307,7 @@ func (v runCredentials) redact(val any) (any, bool) {
 	case nil, bool, float64, int, int64, json.Number:
 		return val, false
 	case string:
-		return delegate.WithoutAmbientSourceFingerprints(t)
+		return v.text(t)
 	case map[string]any:
 		var out map[string]any
 		for k, item := range t {
@@ -377,9 +387,10 @@ func (v runCredentials) redact(val any) (any, bool) {
 }
 
 // snapshot returns snap as v lets its caller read it: the run's stamp
-// dropped unless v shows it, and below all every fingerprinted ambient
-// session label reduced to its family wherever the snapshot carries one —
-// the header's nodes_served, the checkpoint's outputs and session fields.
+// dropped unless v shows it, every string through v.text wherever the
+// snapshot carries one — the header's error and nodes_served, the
+// diagnostic's message, the executions' errors, the checkpoint's outputs and
+// session fields.
 // The snapshot is the request's own; the stored run is untouched. The answer
 // is snap itself, or the JSON of the redacted snapshot.
 func (v runCredentials) snapshot(snap *runview.RunSnapshot) (any, error) {
@@ -393,7 +404,7 @@ func (v runCredentials) snapshot(snap *runview.RunSnapshot) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode the run snapshot to redact its session labels: %w", err)
 	}
-	if !delegate.ContainsAmbientSourceFingerprint(raw) {
+	if !store.ContainsAmbientSourceFingerprint(raw) && !store.ContainsParkedCapacityFingerprint(raw) {
 		return snap, nil
 	}
 	var generic any

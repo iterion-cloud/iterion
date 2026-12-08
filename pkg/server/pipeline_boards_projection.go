@@ -737,7 +737,7 @@ func (b *pipelineProjectionBuilder) addRootCard(root *store.Run, issue *native.I
 		WorkflowName:      root.WorkflowName,
 		BotID:             pipelineRunBotID(root),
 		Status:            root.Status,
-		Error:             root.Error,
+		Error:             store.WithoutCredentialIdentities(root.Error),
 		Failed:            pipelineRunFailed(root.Status),
 		ReservesSlot:      reserves,
 		ExecutedNodes:     rootExec,

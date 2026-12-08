@@ -221,7 +221,7 @@ func callRunGet(ctx context.Context, rs store.RunStore, raw json.RawMessage) (js
 		Status:       run.Status,
 		WorkflowName: truncate(run.WorkflowName, 240),
 		Resumable:    run.Status.IsResumable(),
-		Error:        store.ClipRunError(run.Error, 4000),
+		Error:        store.ClipRunError(store.WithoutCredentialIdentities(run.Error), 4000),
 		CreatedAt:    run.CreatedAt,
 		UpdatedAt:    run.UpdatedAt,
 	}
@@ -305,7 +305,11 @@ func callRunEvents(ctx context.Context, rs store.RunStore, raw json.RawMessage) 
 // runEvent is deliberately not store.Event. The durable event payload can
 // contain operator messages, model prompts, run inputs and complete tool/node
 // outputs. runs.read is a diagnostic capability, not a generic event export,
-// so only a small allow-list of scalar lifecycle facts crosses the boundary.
+// so only a small allow-list of scalar lifecycle facts crosses the boundary,
+// and no credential identity crosses with them: every string, like every
+// run Error this package serves, goes through store.WithoutCredentialIdentities
+// before it is clipped (the reader is an assistant's model, never an
+// administrator of the run's credentials).
 type runEvent struct {
 	Seq       int64           `json:"seq"`
 	Timestamp time.Time       `json:"timestamp"`
@@ -352,7 +356,7 @@ func projectRunEvent(event *store.Event) runEvent {
 func projectDiagnosticValue(value any) (any, bool) {
 	switch typed := value.(type) {
 	case string:
-		return truncate(typed, 600), true
+		return truncate(store.WithoutCredentialIdentities(typed), 600), true
 	case bool, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 		return typed, true
 	case []string:
@@ -377,7 +381,7 @@ func projectDiagnosticStrings(values []string) []string {
 	limit := min(len(values), 20)
 	out := make([]string, 0, limit)
 	for _, value := range values[:limit] {
-		out = append(out, truncate(value, 240))
+		out = append(out, truncate(store.WithoutCredentialIdentities(value), 240))
 	}
 	return out
 }
@@ -430,7 +434,7 @@ func callRunsList(ctx context.Context, rs store.RunStore, raw json.RawMessage) (
 			WorkflowName: truncate(run.WorkflowName, 240),
 			CreatedAt:    run.CreatedAt,
 			UpdatedAt:    run.UpdatedAt,
-			Error:        store.ClipRunError(run.Error, 1200),
+			Error:        store.ClipRunError(store.WithoutCredentialIdentities(run.Error), 1200),
 		})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })

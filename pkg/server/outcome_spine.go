@@ -417,7 +417,7 @@ func (s *Server) stampRunOutcome(ctx context.Context, runID string, updatedBefor
 	}
 	o := runOutcome{RunID: runID, Status: string(run.Status), At: run.UpdatedAt}
 	if run.Status != store.RunStatusFinished {
-		o.Error = run.Error
+		o.Error = store.WithoutCredentialIdentities(run.Error)
 		o.ErrorCode = string(run.FailureCode)
 	}
 	// Scope the write to the record's tenant (the run's TenantID, stamped

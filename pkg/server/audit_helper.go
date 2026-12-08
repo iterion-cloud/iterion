@@ -218,7 +218,32 @@ func (s *Server) handleTeamAudit(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "list audit: %v", err)
 		return
 	}
-	writeJSON(w, auditListResponse{Events: events, NextOffset: p.Offset + len(events)})
+	writeJSON(w, auditListResponse{Events: auditRowsForReader(id, events), NextOffset: p.Offset + len(events)})
+}
+
+// auditCredentialWindowKey is the meta key under which the retry sweeper's
+// run.retry.probed and run.retry.released rows named a probe's credential
+// window — a list of credential fingerprints. Rows written today carry no
+// such key; rows written before, and rows restored from a backup, still do.
+const auditCredentialWindowKey = "credential_window"
+
+// auditRowsForReader is a page of a team's trail (where the retry sweeper
+// files its rows, under the run's team) as id reads it:
+// a credential window is dropped from every row's meta below super-admin.
+// The window's fingerprints span every tier that funded the run — the team's
+// own keys beside an org-tier key, a pool donor's, the platform's — and the
+// row does not record which came from which, so only a reader who
+// administers them all is shown it (runCredentialsFor's rule for a run's
+// stamp). Every store answers a listing with rows of its own (decoded, or
+// copied by the memory store), so the key is dropped from the page in place.
+func auditRowsForReader(id auth.Identity, events []audit.Event) []audit.Event {
+	if id.IsSuperAdmin {
+		return events
+	}
+	for _, e := range events {
+		delete(e.Meta, auditCredentialWindowKey)
+	}
+	return events
 }
 
 func (s *Server) handleOrgAudit(w http.ResponseWriter, r *http.Request) {

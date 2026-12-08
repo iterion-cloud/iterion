@@ -812,6 +812,14 @@ team that spent it:
 - A capacity park names the capped key under `credential_fingerprint` only,
   never in the run's error text; the credential-probe audit rows name no
   credential window.
+- Run errors and audit rows already stored with a key — parked before the
+  runners stopped naming it, or restored from a backup — are masked at read
+  (`store.WithoutParkedCapacityFingerprints`): the run's snapshot, events and
+  WebSocket judge the key like the run's stamp; run listings, child runs,
+  board cards, outcome records, forge comments and statuses, completion
+  callbacks and every assistant read (`runs.read`, the run context) serve it
+  unnamed (`store.WithoutCredentialIdentities`). A team audit trail drops a
+  stored `credential_window` below super-admin.
 - An OAuth connection's provider-verified `account_email`, and an
   `account_label` that only repeats it, follow the fingerprint's verdict;
   `same_account_ranks` stays for every reader (it names no account).
