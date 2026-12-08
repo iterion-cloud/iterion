@@ -226,7 +226,7 @@ func TestRunGitGateway_TheRefreshLoopFeedsTheGatewayToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := ""
-	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, gwRunID, filepath.Join(credDir, ".git", gitCredentialFile), forge.URL(), &last, nil, holder)
+	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, gwRunID, filepath.Join(credDir, ".git", gitCredentialFile), forge.URL(), &last, nil, holder, nil, "forge_token")
 	if out, err := gatewayGit(t, srv.URL, forge.URL(), gw.sandbox.Bearer, clone, "fetch", "--quiet", "origin"); err != nil {
 		t.Fatalf("fetch through the gateway after the rotation: %v — the refresh did not reach the gateway's token\n%s", err, out)
 	}

@@ -453,6 +453,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 			runtime.WithSandboxRunObserver(r.sandboxRunObserver(sbObsCtx, sandboxObserverOpts{
 				runID: childRunID, tenantID: msg.TenantID, ownerID: msg.OwnerID,
 				secretRefs:  r.sandboxFileSecretRefs(ctx, childWf),
+				secretJudge: runRefreshJudge(ctx, childRunID, msg.TenantID, msg.OwnerID),
 				secretGuard: childGuard,
 				// No second checkpoint loop: a shared child is handed its
 				// parent's sandbox, and the parent's loop already preserves

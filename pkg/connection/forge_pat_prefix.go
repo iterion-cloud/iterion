@@ -212,27 +212,100 @@ func issuedTokenInJSON(doc any) (ForgeIssuedToken, bool) {
 func embeddedIssuedToken(value string) (ForgeIssuedToken, bool) {
 	for _, issuer := range issuerOrder {
 		for _, prefix := range issuerPrefixes[issuer] {
-			for from := 0; ; {
-				i := strings.Index(value[from:], prefix)
-				if i < 0 {
-					break
-				}
-				start := from + i
-				end := start + len(prefix)
-				if start == 0 || !isTokenChar(value[start-1]) {
-					n := 0
-					for end+n < len(value) && isTokenChar(value[end+n]) {
-						n++
-					}
-					if n >= embeddedTokenMinLen {
-						return ForgeIssuedToken{Issuer: issuer, Prefix: prefix}, true
-					}
-				}
-				from = end
+			if embedsTokenWithPrefix(value, prefix) {
+				return ForgeIssuedToken{Issuer: issuer, Prefix: prefix}, true
 			}
 		}
 	}
 	return ForgeIssuedToken{}, false
+}
+
+// embedsTokenWithPrefix reports whether value holds prefix at a word
+// boundary, followed by at least embeddedTokenMinLen token characters.
+func embedsTokenWithPrefix(value, prefix string) bool {
+	for from := 0; ; {
+		i := strings.Index(value[from:], prefix)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		end := start + len(prefix)
+		if start == 0 || !isTokenChar(value[start-1]) {
+			n := 0
+			for end+n < len(value) && isTokenChar(value[end+n]) {
+				n++
+			}
+			if n >= embeddedTokenMinLen {
+				return true
+			}
+		}
+		from = end
+	}
+}
+
+// ForgeIssuedTokenKinds returns the prefix of every kind of GitHub- or
+// GitLab-issued token value carries, where FindForgeIssuedToken looks — the
+// whole value, any string inside a JSON document, any token embedded at a
+// word boundary — sorted, each once; nil when it carries none.
+func ForgeIssuedTokenKinds(value string) []string {
+	kinds := map[string]bool{}
+	trimmed := strings.TrimSpace(value)
+	if t, ok := issuedPrefixOf(trimmed); ok {
+		kinds[t.Prefix] = true
+	}
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		var doc any
+		if json.Unmarshal([]byte(trimmed), &doc) == nil {
+			collectIssuedPrefixesInJSON(doc, kinds)
+		}
+	}
+	for _, issuer := range issuerOrder {
+		for _, prefix := range issuerPrefixes[issuer] {
+			if embedsTokenWithPrefix(value, prefix) {
+				kinds[prefix] = true
+			}
+		}
+	}
+	if len(kinds) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(kinds))
+	for k := range kinds {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// collectIssuedPrefixesInJSON adds to kinds the issuer prefix of every
+// string in a decoded JSON document.
+func collectIssuedPrefixesInJSON(doc any, kinds map[string]bool) {
+	switch v := doc.(type) {
+	case string:
+		if t, ok := issuedPrefixOf(strings.TrimSpace(v)); ok {
+			kinds[t.Prefix] = true
+		}
+	case []any:
+		for _, item := range v {
+			collectIssuedPrefixesInJSON(item, kinds)
+		}
+	case map[string]any:
+		for _, item := range v {
+			collectIssuedPrefixesInJSON(item, kinds)
+		}
+	}
+}
+
+// issuerOfPrefix names the provider that issues tokens starting with prefix.
+func issuerOfPrefix(prefix string) Provider {
+	for _, issuer := range issuerOrder {
+		for _, p := range issuerPrefixes[issuer] {
+			if p == prefix {
+				return issuer
+			}
+		}
+	}
+	return ""
 }
 
 // isTokenChar reports whether c can be part of a forge token.

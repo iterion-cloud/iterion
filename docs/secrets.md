@@ -650,6 +650,25 @@ a run without passing it, and each is judged where its value exists:
   redelivered. A local process leaves the policy off — there the
   environment and the tokens are the operator's own.
 
+A resume refused for a forge credential (`ErrRunForgeCredentialRefused`,
+the stored launch vars or a resolved secret) is final for automation: the
+retry sweeper abandons the retry with the refusal as its reason instead of
+re-arming it, as it does for a required secret that resolves to nothing.
+
+The vetter judges the values it seals. Every later re-read of a secret's
+store record — the claim-time refresh of a redelivered bundle, the mid-run
+refresh of a file secret (in the pod or in the sandbox), the refresh of the
+clone's credential — is judged by the runner before the value reaches the
+run (`connection.RefreshedValueForgeTokenRefusal`): a value carrying a
+GitHub- or GitLab-issued token of a kind (an issuer prefix) the launch value
+did not carry is not delivered. The forge credential iterion provides keeps
+its kind when the server re-mints it (an App installation token stays
+`ghs_`); a token in a secret that carried none, or the managed copy of a
+connection's token replaced by a token of another kind, is refused. The run
+keeps the value it holds, the pod log says why, and the run's timeline
+records a `secret_refresh_refused` event (secret, stage, reason — never the
+value), once per refused value.
+
 **The clone credential of a cloud run is governed, and it needs `file`.** A
 repo-targeted run clones with the first of `forge_token`, `gitlab_token`,
 `github_token` its bundle carries a value for, and the runner keeps THAT

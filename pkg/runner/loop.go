@@ -3030,8 +3030,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		if creds, ok := secrets.CredentialsFromContext(ctx); ok && len(creds.GenericRefs) > 0 {
 			refreshCtx, stopRefresh := context.WithCancel(ctx)
 			defer stopRefresh()
+			judge := runRefreshJudge(ctx, msg.RunID, msg.TenantID, msg.OwnerID)
 			errtrack.Go("runner.refreshFileSecrets", func() {
-				r.refreshFileSecretsLoop(refreshCtx, msg.TenantID, creds.GenericRefs, fileSecrets, secretGuard)
+				r.refreshFileSecretsLoop(refreshCtx, msg.TenantID, creds.GenericRefs, fileSecrets, secretGuard, judge)
 			})
 		}
 	}
@@ -3048,8 +3049,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		if ref := r.gitCredentialSecretRef(ctx); ref != "" {
 			gitCredCtx, stopGitCred := context.WithCancel(ctx)
 			defer stopGitCred()
+			judge, name := cloneRefreshJudge(ctx, msg.RunID, msg.TenantID, msg.OwnerID)
 			errtrack.Go("runner.refreshGitCredentials", func() {
-				r.refreshGitCredentialsLoop(gitCredCtx, msg.TenantID, ref, msg.RunID, workDir, msg.RepoURL, secretGuard, gitGatewayToken)
+				r.refreshGitCredentialsLoop(gitCredCtx, msg.TenantID, ref, msg.RunID, workDir, msg.RepoURL, secretGuard, gitGatewayToken, judge, name)
 			})
 		}
 	}
@@ -3307,8 +3309,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	engineOpts = append(engineOpts, runtime.WithSandboxRunObserver(
 		r.sandboxRunObserver(sbObsCtx, sandboxObserverOpts{
 			runID: msg.RunID, tenantID: msg.TenantID, ownerID: msg.OwnerID,
-			secretRefs: r.sandboxFileSecretRefs(ctx, wf),
-			checkpoint: checkpointOn,
+			secretRefs:  r.sandboxFileSecretRefs(ctx, wf),
+			secretJudge: runRefreshJudge(ctx, msg.RunID, msg.TenantID, msg.OwnerID),
+			checkpoint:  checkpointOn,
 			// The sandboxed file-secret refresher registers each rotated
 			// value on the run's live guard too (#2756) — same handle the
 			// pod-side loops carry, filled by buildExecutor above.

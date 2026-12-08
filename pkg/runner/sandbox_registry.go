@@ -65,6 +65,9 @@ type sandboxObserverOpts struct {
 	ownerID  string
 	// secretRefs are the run's refreshable file secrets (empty = none).
 	secretRefs map[string]string
+	// secretJudge decides which re-read value of those secrets may reach
+	// the container (refreshJudge); nil admits no forge token.
+	secretJudge *refreshJudge
 	// secretGuard is the run's late-bound guard handle (#2756): the
 	// sandboxed file-secret refresher registers each rotated value on it.
 	secretGuard *runSecretGuard
@@ -119,7 +122,7 @@ func (r *Runner) sandboxRunObserver(ctx context.Context, o sandboxObserverOpts) 
 			return
 		}
 		errtrack.Go("runner.refreshSandboxFileSecrets", func() {
-			r.refreshSandboxFileSecretsLoop(ctx, o.tenantID, o.secretRefs, refresher, o.secretGuard)
+			r.refreshSandboxFileSecretsLoop(ctx, o.tenantID, o.secretRefs, refresher, o.secretGuard, o.secretJudge)
 		})
 	}
 }

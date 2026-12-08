@@ -276,6 +276,11 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 // the snapshot's age: the snapshot may still be valid (a token younger than
 // its lifetime, a static PAT), and the clone's own refusal is typed
 // (ErrForgeCredentialRefused) if it is not.
+//
+// values arrive as the bundle sealed them, the values the server's run
+// vetter judged: a re-read value carrying a forge token of a kind its
+// sealed value did not carry keeps the snapshot (refreshJudge), refused,
+// logged and recorded on the run's timeline.
 func (r *Runner) refreshRefdSecretsAtClaim(ctx context.Context, msg *queue.RunMessage, sealedAt time.Time, values, refs map[string]string) {
 	if len(refs) == 0 || len(values) == 0 {
 		return
@@ -294,6 +299,7 @@ func (r *Runner) refreshRefdSecretsAtClaim(ctx context.Context, msg *queue.RunMe
 		return
 	}
 	sort.Strings(names)
+	judge := newRefreshJudge(msg.RunID, msg.TenantID, msg.OwnerID, values)
 	if r.cfg.GenericSecrets == nil || r.cfg.Sealer == nil {
 		r.cfg.Logger.Warn("runner: run %s: secret(s) %s run on the launch-time snapshot (%s): this runner has no generic-secret store or key to re-read their records — a short-lived token older than its lifetime will be refused by its forge",
 			msg.RunID, strings.Join(names, ", "), age)
@@ -313,6 +319,9 @@ func (r *Runner) refreshRefdSecretsAtClaim(ctx context.Context, msg *queue.RunMe
 			continue
 		}
 		if string(val) == values[name] {
+			continue
+		}
+		if r.refused(ctx, judge, refreshStageClaim, name, val) {
 			continue
 		}
 		values[name] = string(val)

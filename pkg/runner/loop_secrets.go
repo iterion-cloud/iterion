@@ -107,7 +107,10 @@ const fileSecretRefreshInterval = 5 * time.Minute
 // guard is the run's late-bound live secret guard: each rotated value is
 // registered on it (#2756) so the new token never lands verbatim in the
 // run's log or events — the launch-time value is all the guard knew.
-func (r *Runner) refreshFileSecretsLoop(ctx context.Context, tenantID string, refs, files map[string]string, guard *runSecretGuard) {
+//
+// judge decides which re-read value may reach the file (refreshJudge): a
+// refused one leaves the file as it is.
+func (r *Runner) refreshFileSecretsLoop(ctx context.Context, tenantID string, refs, files map[string]string, guard *runSecretGuard, judge *refreshJudge) {
 	tick := time.NewTicker(fileSecretRefreshInterval)
 	defer tick.Stop()
 	last := map[string]string{}
@@ -117,7 +120,7 @@ func (r *Runner) refreshFileSecretsLoop(ctx context.Context, tenantID string, re
 			return
 		case <-tick.C:
 		}
-		r.refreshFileSecretsOnce(ctx, tenantID, refs, files, last, guard)
+		r.refreshFileSecretsOnce(ctx, tenantID, refs, files, last, guard, judge)
 	}
 }
 
@@ -138,8 +141,10 @@ func (r *Runner) readFreshSecret(ctx context.Context, tenantID, id string) ([]by
 // refreshFileSecretsOnce is one tick of refreshFileSecretsLoop: re-read every
 // ref'd file secret and atomically rewrite the ones whose store value moved.
 // The fresh value is registered on the run's guard BEFORE the write, so even
-// a torn next step cannot leave it unknown to redaction.
-func (r *Runner) refreshFileSecretsOnce(ctx context.Context, tenantID string, refs, files, last map[string]string, guard *runSecretGuard) {
+// a torn next step cannot leave it unknown to redaction. A value judge
+// refuses is not written; last records it as judged, so the refusal is
+// said once per value, not on every tick.
+func (r *Runner) refreshFileSecretsOnce(ctx context.Context, tenantID string, refs, files, last map[string]string, guard *runSecretGuard, judge *refreshJudge) {
 	for name, path := range files {
 		id := refs[name]
 		if id == "" {
@@ -151,6 +156,10 @@ func (r *Runner) refreshFileSecretsOnce(ctx context.Context, tenantID string, re
 			continue
 		}
 		if len(val) == 0 || string(val) == last[name] {
+			continue
+		}
+		if r.refused(ctx, judge, refreshStageFile, name, val) {
+			last[name] = string(val)
 			continue
 		}
 		guard.registerRotated(name, string(val))
@@ -191,7 +200,11 @@ func (r *Runner) refreshFileSecretsOnce(ctx context.Context, tenantID string, re
 //
 // gateway is the token holder of the run's git gateway (nil when the run has
 // none): each rotated token replaces its value.
-func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secretID, runID, dir, repoURL string, guard *runSecretGuard, gateway *gitTokenHolder) {
+//
+// judge decides which re-read token may reach git and the gateway
+// (refreshJudge), judging it under the clone credential's name: a refused
+// one leaves the credential the run holds.
+func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secretID, runID, dir, repoURL string, guard *runSecretGuard, gateway *gitTokenHolder, judge *refreshJudge, name string) {
 	tick := time.NewTicker(fileSecretRefreshInterval)
 	defer tick.Stop()
 	path := filepath.Join(dir, ".git", gitCredentialFile)
@@ -202,7 +215,7 @@ func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secret
 			return
 		case <-tick.C:
 		}
-		r.refreshGitCredentialsOnce(ctx, tenantID, secretID, runID, path, repoURL, &last, guard, gateway)
+		r.refreshGitCredentialsOnce(ctx, tenantID, secretID, runID, path, repoURL, &last, guard, gateway, judge, name)
 	}
 }
 
@@ -213,14 +226,19 @@ func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secret
 // pod on the previous token until the NEXT server-side rotation, ~1h
 // away — exactly the stale-push window this loop exists to close; by
 // keeping `last` unchanged the whole rotation is retried next tick (the
-// host rewrite is idempotent).
-func (r *Runner) refreshGitCredentialsOnce(ctx context.Context, tenantID, secretID, runID, path, repoURL string, last *string, guard *runSecretGuard, gateway *gitTokenHolder) {
+// host rewrite is idempotent). A token judge refuses reaches no consumer;
+// `last` records it as judged, so the refusal is said once per token.
+func (r *Runner) refreshGitCredentialsOnce(ctx context.Context, tenantID, secretID, runID, path, repoURL string, last *string, guard *runSecretGuard, gateway *gitTokenHolder, judge *refreshJudge, name string) {
 	val, err := r.readFreshSecret(ctx, tenantID, secretID)
 	if err != nil {
 		r.cfg.Logger.Warn("runner: refresh git credential (ref %s): %v", secretID, err)
 		return
 	}
 	if len(val) == 0 || string(val) == *last {
+		return
+	}
+	if r.refused(ctx, judge, refreshStageGitCredential, name, val) {
+		*last = string(val)
 		return
 	}
 	guard.registerRotated("clone_git_credential", string(val))
@@ -299,8 +317,9 @@ func (r *Runner) sandboxFileSecretRefs(ctx context.Context, wf *ir.Workflow) map
 // to the sandbox driver's SecretFileRefresher to propagate into the
 // running container. Mirrors refreshFileSecretsLoop; failures are logged
 // (never the value) and retried next tick. The rotated value is registered
-// on the run's live guard first (#2756).
-func (r *Runner) refreshSandboxFileSecretsLoop(ctx context.Context, tenantID string, refs map[string]string, refresher sandbox.SecretFileRefresher, guard *runSecretGuard) {
+// on the run's live guard first (#2756); judge decides which re-read value
+// may reach the container (refreshJudge).
+func (r *Runner) refreshSandboxFileSecretsLoop(ctx context.Context, tenantID string, refs map[string]string, refresher sandbox.SecretFileRefresher, guard *runSecretGuard, judge *refreshJudge) {
 	tick := time.NewTicker(fileSecretRefreshInterval)
 	defer tick.Stop()
 	last := map[string]string{}
@@ -310,14 +329,15 @@ func (r *Runner) refreshSandboxFileSecretsLoop(ctx context.Context, tenantID str
 			return
 		case <-tick.C:
 		}
-		r.refreshSandboxFileSecretsOnce(ctx, tenantID, refs, refresher, last, guard)
+		r.refreshSandboxFileSecretsOnce(ctx, tenantID, refs, refresher, last, guard, judge)
 	}
 }
 
 // refreshSandboxFileSecretsOnce is one tick of
 // refreshSandboxFileSecretsLoop: re-read every ref'd file secret and push
-// the ones whose store value moved into the sandbox.
-func (r *Runner) refreshSandboxFileSecretsOnce(ctx context.Context, tenantID string, refs map[string]string, refresher sandbox.SecretFileRefresher, last map[string]string, guard *runSecretGuard) {
+// the ones whose store value moved into the sandbox. A value judge refuses
+// is not pushed; last records it as judged.
+func (r *Runner) refreshSandboxFileSecretsOnce(ctx context.Context, tenantID string, refs map[string]string, refresher sandbox.SecretFileRefresher, last map[string]string, guard *runSecretGuard, judge *refreshJudge) {
 	for name, id := range refs {
 		val, err := r.readFreshSecret(ctx, tenantID, id)
 		if err != nil {
@@ -325,6 +345,10 @@ func (r *Runner) refreshSandboxFileSecretsOnce(ctx context.Context, tenantID str
 			continue
 		}
 		if len(val) == 0 || string(val) == last[name] {
+			continue
+		}
+		if r.refused(ctx, judge, refreshStageSandboxFile, name, val) {
+			last[name] = string(val)
 			continue
 		}
 		guard.registerRotated(name, string(val))
