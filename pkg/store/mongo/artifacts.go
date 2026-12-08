@@ -52,7 +52,7 @@ func (s *Store) WriteArtifact(ctx context.Context, a *store.Artifact) error {
 		if parent == nil {
 			return nil
 		}
-		_, err := s.runs.UpdateOne(sc, notDeleted(withTenantFilter(sc, bson.M{"_id": a.RunID})), versionRunUpdate(bson.M{"$max": bson.M{fmt.Sprintf("artifact_index.%s", a.NodeID): a.Version}, "$set": bson.M{"updated_at": a.WrittenAt}}))
+		_, err := s.runs.UpdateOne(sc, notDeletedAfterRead(sc, withTenantFilter(sc, bson.M{"_id": a.RunID})), versionRunUpdate(bson.M{"$max": bson.M{fmt.Sprintf("artifact_index.%s", a.NodeID): a.Version}, "$set": bson.M{"updated_at": a.WrittenAt}}))
 		return err
 	})
 }

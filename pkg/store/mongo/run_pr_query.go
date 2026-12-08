@@ -2,6 +2,7 @@ package mongo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -82,17 +83,25 @@ func (s *Store) ListRunsForPR(ctx context.Context, prURL string) ([]string, erro
 			projection["created_at"] = 1
 			projection["value_pr_kind"] = bson.M{"$type": "$" + field}
 			cur, err := s.runs.Aggregate(sc, mongo.Pipeline{
-				{{Key: "$match", Value: notDeleted(withTenantFilter(sc, bson.M{field: prURL}))}},
+				{{Key: "$match", Value: notDeletedCandidates(withTenantFilter(sc, bson.M{field: prURL}))}},
 				{{Key: "$project", Value: projection}},
 			})
 			if err != nil {
 				return nil, err
 			}
 			for cur.Next(sc) {
-				row, e := decodeRunFormatMetadata(sc, cur.Current)
+				row, _, e := decodeRunFormatRecord(sc, s.runs, cur.Current, false, false)
+				if errors.Is(e, errRunRecordMarkUndecodable) {
+					// A run LoadRun refuses for its deletion mark is no member
+					// of the view, as one the server reads as deleted.
+					continue
+				}
 				if e != nil {
 					_ = cur.Close(sc)
 					return nil, e
+				}
+				if row.DeletedAt != nil {
+					continue
 				}
 				// Mongo equality also matches array elements. Only a scalar string
 				// equals the public Inputs["pr_url"] value. Validate the header first:

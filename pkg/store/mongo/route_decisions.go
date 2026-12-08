@@ -131,7 +131,7 @@ func (s *Store) ListRoutableRuns(ctx context.Context, since time.Time, limit int
 		limit = 200
 	}
 	pipeline := mongo.Pipeline{
-		{{Key: "$match", Value: notDeleted(bson.M{
+		{{Key: "$match", Value: notDeletedCandidates(bson.M{
 			// A run the router's merged gate declines before any verdict
 			// has no actionable episode: it must not occupy the batch.
 			"merge_status": bson.M{"$nin": bson.A{store.MergeStatusMerged}},
@@ -214,21 +214,16 @@ func (s *Store) ListRoutableRuns(ctx context.Context, since time.Time, limit int
 		}}},
 		{{Key: "$match", Value: bson.M{"settled": bson.M{"$size": 0}}}},
 		{{Key: "$limit", Value: int64(limit)}},
-		{{Key: "$project", Value: bson.M{"_id": 1}}},
+		{{Key: "$project", Value: withRunMarks(bson.M{"_id": 1})}},
 	}
 	cur, err := s.runs.Aggregate(ctx, pipeline)
 	if err != nil {
 		return nil, fmt.Errorf("store/mongo: list routable runs: %w", err)
 	}
-	var rows []struct {
-		ID string `bson:"_id"`
-	}
-	if err := cur.All(ctx, &rows); err != nil {
+	defer cur.Close(ctx)
+	out, err := servedRunIDs(ctx, s.runs, cur)
+	if err != nil {
 		return nil, fmt.Errorf("store/mongo: list routable runs: %w", err)
-	}
-	out := make([]string, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, r.ID)
 	}
 	return out, nil
 }

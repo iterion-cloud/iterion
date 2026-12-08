@@ -166,9 +166,8 @@ func turnKeyFilter(ctx context.Context, runID, nodeID string, loopIter, turn int
 // snapshot (withStreamRead): the run's durable header is compared with the
 // binding in the same snapshot as the turns read, so another run's binding,
 // or a run born again under the same ID, is refused with
-// store.ErrRunDataIdentityChanged, and a run the stream reads find deleted
-// with store.ErrRunDeleted: their reading of deleted_at, not LoadRun's
-// (runRecordMetadata.streamDeletion).
+// store.ErrRunDataIdentityChanged, and a run LoadRun reads as deleted with
+// store.ErrRunDeleted.
 // A context without a binding reads the collection as it is. read may run more
 // than once (a transaction retry): it resets what it fills.
 func (s *Store) readTurns(ctx context.Context, runID string, read func(context.Context) error) error {

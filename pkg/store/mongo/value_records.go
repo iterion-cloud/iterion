@@ -47,7 +47,10 @@ func (s *Store) valueWriteFormat(ctx context.Context, id string) (store.ValueFor
 
 // withValueRecordWrite serializes publication against birth/delete with a real
 // parent write. The callback contains only Mongo operations and may be retried;
-// external uploads and user codecs must already have completed.
+// external uploads and user codecs must already have completed. The parent
+// write's deletion clause is the one its read in the same transaction decided
+// (runDeletionClause), and the callback's own writes of the run record take
+// it too (notDeletedAfterRead).
 func (s *Store) withValueRecordWrite(ctx context.Context, id string, apply func(context.Context, store.ValueFormat, *store.Run) error) error {
 	original, err := store.ValueFormatForWrite(ctx, id)
 	if err != nil {
@@ -59,7 +62,7 @@ func (s *Store) withValueRecordWrite(ctx context.Context, id string, apply func(
 	}
 	defer sess.EndSession(ctx)
 	_, err = sess.WithTransaction(ctx, func(sc context.Context) (any, error) {
-		p, err := s.valueParent(sc, id)
+		p, deletion, err := s.readRunFormatParentShown(sc, id)
 		if err != nil {
 			return nil, err
 		}
@@ -84,7 +87,7 @@ func (s *Store) withValueRecordWrite(ctx context.Context, id string, apply func(
 				return nil, err
 			}
 		} else {
-			filter := notDeleted(withTenantFilter(sc, bson.M{"_id": id, "$and": bson.A{valueFormatPredicate(original), correctionVersionFilter(p.CASVersion)}}))
+			filter := withRunDeletionClause(withTenantFilter(sc, bson.M{"_id": id, "$and": bson.A{valueFormatPredicate(original), correctionVersionFilter(p.CASVersion)}}), deletion)
 			changed, err := s.runs.UpdateOne(sc, filter, versionRunUpdate(bson.M{"$set": bson.M{"updated_at": time.Now().UTC()}}))
 			if err != nil {
 				return nil, err
@@ -93,7 +96,7 @@ func (s *Store) withValueRecordWrite(ctx context.Context, id string, apply func(
 				return nil, store.ErrRunConflict
 			}
 		}
-		return nil, apply(sc, original, p)
+		return nil, apply(withReadRunDeletion(sc, deletion), original, p)
 	})
 	if errors.Is(err, errValuePublicationNoop) {
 		return nil

@@ -139,7 +139,12 @@ own load (`ErrRunDataIdentityChanged`), and the returned run is compared with
 the observed header again. On protocol 0 it returns what `LoadRun` returns,
 refusals included, except under a `ctx` carrying another run's binding or
 format (refused: start from `WithoutRunDataBinding`) and, on FS, for a run
-whose `.deleted` marker sits beside its record (`ErrRunDeleted`). Protocol 1
+whose `.deleted` marker sits beside its record (`ErrRunDeleted`), the one
+store exception. On Mongo it holds for every shape of `v` and `deleted_at`
+(another case, a repeated key, null, a whole double), and every later read,
+write or listing of the run that judges them reads them as `LoadRun` does:
+its decode (`runRecordMetadata.decode`), or its server half (`notDeleted`,
+which leaves a repeated key to that decode). Protocol 1
 is read only through it (a bare `LoadRun` answers `ErrRunDataBindingRequired`).
 A store that cannot observe a header is refused, never read unbound. On FS the
 observation takes the run's write lock: it leaves a lock file even for an

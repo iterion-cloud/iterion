@@ -2,11 +2,15 @@ package mongo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // runRecordMetadata holds the entries of a run record that decide whether a
@@ -21,7 +25,9 @@ type runRecordMetadataEntry struct {
 }
 
 // runRecordMetadataKey reports whether key spells v or deleted_at in some
-// ASCII case.
+// ASCII case: the keys LoadRun's decode reads into those two fields (the
+// driver matches a key it does not find under its lowercase form, and no
+// other rune lowercases into these letters).
 func runRecordMetadataKey(key string) bool {
 	switch strings.ToLower(key) {
 	case "v", "deleted_at":
@@ -30,11 +36,59 @@ func runRecordMetadataKey(key string) bool {
 	return false
 }
 
+// runRecordDeletionKey reports whether key spells deleted_at in some ASCII
+// case.
+func runRecordDeletionKey(key string) bool { return strings.ToLower(key) == "deleted_at" }
+
+// runRecordMetadataEntries reads the schema version and deletion mark entries
+// of an array of {k, v} documents, an $objectToArray projection of a record.
+func runRecordMetadataEntries(array bson.RawValue) (runRecordMetadata, error) {
+	values, ok := array.ArrayOK()
+	if !ok {
+		return nil, store.ErrInvalidRunDataIdentity
+	}
+	entries, err := values.Values()
+	if err != nil {
+		return nil, err
+	}
+	var m runRecordMetadata
+	for _, entry := range entries {
+		document, ok := entry.DocumentOK()
+		if !ok {
+			return nil, store.ErrInvalidRunDataIdentity
+		}
+		key, ok := document.Lookup("k").StringValueOK()
+		if !ok {
+			return nil, store.ErrInvalidRunDataIdentity
+		}
+		if runRecordMetadataKey(key) {
+			m = append(m, runRecordMetadataEntry{key: key, value: document.Lookup("v")})
+		}
+	}
+	return m, nil
+}
+
+// storedRunRecordMetadata reads the schema version and deletion mark entries
+// of a record's own elements, each with the value it stores.
+func storedRunRecordMetadata(raw bson.Raw) (runRecordMetadata, error) {
+	elements, err := raw.Elements()
+	if err != nil {
+		return nil, err
+	}
+	var m runRecordMetadata
+	for _, el := range elements {
+		if key := el.Key(); runRecordMetadataKey(key) {
+			m = append(m, runRecordMetadataEntry{key: key, value: el.Value()})
+		}
+	}
+	return m, nil
+}
+
 // repeated reports whether an entry's key is spelled exactly as an earlier
-// entry's: Mongo's $objectToArray lists every entry of such a key with the
-// value of the first one, so the header projection cannot tell which value
-// LoadRun's decode takes (ObserveRunDataHeader then reads the record's own
-// elements, readRunDataHeaderRecord).
+// entry's. Mongo reads a field by its first entry: a query, $objectToArray
+// and an aggregation projection give every entry of such a key the value of
+// the first one, so a projection cannot tell which value LoadRun's decode
+// takes, and the record's own elements must be read (readStoredRunRecordMetadata).
 func (m runRecordMetadata) repeated() bool {
 	seen := map[string]bool{}
 	for _, e := range m {
@@ -60,6 +114,73 @@ func (m runRecordMetadata) canonical() error {
 		seen[canonical] = true
 	}
 	return nil
+}
+
+// deletion is the entries of the deletion mark alone.
+func (m runRecordMetadata) deletion() runRecordMetadata {
+	var out runRecordMetadata
+	for _, e := range m {
+		if runRecordDeletionKey(e.key) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// schema is the entries of the schema version alone.
+func (m runRecordMetadata) schema() runRecordMetadata {
+	var out runRecordMetadata
+	for _, e := range m {
+		if !runRecordDeletionKey(e.key) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// decode is LoadRun's reading of the entries m holds, the one every
+// in-process verdict on a run record's schema version or deletion mark reads
+// through: they are decoded into store.Run, the type LoadRun decodes the
+// whole record into (decodeRunValueRecord), by the same decoder.
+//   - A legacy record decodes as the driver decodes it: a key in another
+//     ASCII case names the same field, every entry must decode and the last
+//     one of a field wins. A schema version decodes from a 32- or 64-bit
+//     integer, a whole double or null (0); a deletion mark from a date, a
+//     64-bit integer, a timestamp or an RFC 3339 string (deleted), or null or
+//     undefined (none).
+//   - A format-2 record first meets the exact codec's structural rule, which
+//     refuses a duplicate or noncanonical key (canonical).
+//
+// The verdict on what it decoded is runRecordRefusal's.
+func (m runRecordMetadata) decode(ctx context.Context, format store.ValueFormat) (store.Run, error) {
+	var r store.Run
+	if format == store.ExactValueFormat {
+		if err := m.canonical(); err != nil {
+			return r, err
+		}
+	}
+	doc := make(bson.D, 0, len(m))
+	for _, e := range m {
+		doc = append(doc, bson.E{Key: e.key, Value: e.value})
+	}
+	raw, err := bson.Marshal(doc)
+	if err != nil {
+		return r, err
+	}
+	err = decodeValueBSON(ctx, store.LegacyValueFormat, store.ExactRun, raw, &r)
+	return r, err
+}
+
+// deletedAt is LoadRun's reading of the deletion mark the entries hold.
+func (m runRecordMetadata) deletedAt(ctx context.Context, format store.ValueFormat) (*time.Time, error) {
+	r, err := m.deletion().decode(ctx, format)
+	return r.DeletedAt, err
+}
+
+// schemaVersion is LoadRun's reading of the schema version the entries hold.
+func (m runRecordMetadata) schemaVersion(ctx context.Context, format store.ValueFormat) (int, error) {
+	r, err := m.schema().decode(ctx, format)
+	return r.SchemaVersion, err
 }
 
 // fencedRunRecordMetadata is the schema version and the deletion mark of a
@@ -106,76 +227,89 @@ func (f fencedRunRecordMetadata) refusal(id string) error {
 	return nil
 }
 
-// loaded decodes the entries of a protocol-0 record into store.Run, the type
-// LoadRun decodes the whole record into (decodeRunValueRecord), through the
-// store's registry, and answers with LoadRun's own verdict on what it decoded
-// (runRecordRefusal). The header observation's verdict on the schema version
-// and the deletion mark of a protocol-0 record is therefore LoadRun's:
-//   - a legacy record decodes as the driver decodes it: a key in another ASCII
-//     case names the same field, the last entry of a field wins, a null schema
-//     version reads as 0 and a null deletion mark as none;
-//   - a format-2 record first meets the exact codec's structural rule, which
-//     refuses a duplicate or noncanonical key (canonical);
-//   - a value the decode refuses (a fractional or a string schema version, a
-//     deletion mark that is no date) refuses the record, as LoadRun refuses it.
-//
-// A record LoadRun serves is then refused when the stream reads find it
-// deleted (streamDeletion).
+// loaded answers a protocol-0 record with LoadRun's verdict: its schema
+// version and its deletion mark read by decode, judged by runRecordRefusal.
+// A value the decode refuses (a fractional or a string schema version, a
+// deletion mark of another type or a string that is no RFC 3339 date) refuses
+// the record, as LoadRun refuses it.
 func (m runRecordMetadata) loaded(ctx context.Context, id string, format store.ValueFormat) error {
-	if format == store.ExactValueFormat {
-		if err := m.canonical(); err != nil {
-			return err
-		}
-	}
-	doc := make(bson.D, 0, len(m))
-	for _, e := range m {
-		doc = append(doc, bson.E{Key: e.key, Value: e.value})
-	}
-	raw, err := bson.Marshal(doc)
+	r, err := m.decode(ctx, format)
 	if err != nil {
-		return err
-	}
-	var r store.Run
-	if err := decodeValueBSON(ctx, store.LegacyValueFormat, store.ExactRun, raw, &r); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		return fmt.Errorf("%w: run %s schema version or deletion mark: %w", store.ErrInvalidRunDataIdentity, id, err)
-	}
-	if err := runRecordRefusal(id, &r); err != nil {
-		return err
-	}
-	return m.streamDeletion(id)
-}
-
-// streamDeletion refuses, with store.ErrInvalidRunDataIdentity, a record whose
-// deletion mark the stream reads and the writer fence read as deleted. They
-// project deleted_at by name (runFormatMetadataProjection), which keeps the
-// first entry spelled exactly deleted_at and drops every other spelling, and
-// decode that projection with bson.Unmarshal into store.Run
-// (decodeRunFormatObservation); LoadRun decodes every spelling and keeps the
-// last entry. On a record LoadRun serves whose first deleted_at entry marks
-// the run deleted (deleted_at date then null, deleted_at date then Deleted_At
-// null), a binding taken through the observation would have its bound stream
-// reads and turn reads, and a write through the writer fence such as
-// WriteTurn, refused as deleted.
-func (m runRecordMetadata) streamDeletion(id string) error {
-	for _, e := range m {
-		if e.key != "deleted_at" {
-			continue
-		}
-		raw, err := bson.Marshal(bson.D{{Key: e.key, Value: e.value}})
-		if err != nil {
+		if errors.Is(err, store.ErrInvalidRunDataIdentity) {
 			return err
 		}
-		var projected store.Run
-		if err := bson.Unmarshal(raw, &projected); err != nil {
-			return fmt.Errorf("%w: run %s deletion mark: %w", store.ErrInvalidRunDataIdentity, id, err)
-		}
-		if projected.DeletedAt != nil {
-			return fmt.Errorf("%w: run %s deletion mark: its first deleted_at entry marks the run deleted for the stream reads, its last entry does not for LoadRun", store.ErrInvalidRunDataIdentity, id)
-		}
-		return nil
+		return fmt.Errorf("%w: run %s schema version or deletion mark: %w", store.ErrInvalidRunDataIdentity, id, err)
 	}
-	return nil
+	return runRecordRefusal(id, &r)
+}
+
+// readStoredRunRecordMetadata reads the schema version and deletion mark
+// entries a record stores, for a record whose projection repeats one of their
+// keys (shown, runRecordMetadata.repeated). The read matches only while the
+// record still shows Mongo the entries shown, so the entries it returns are
+// those of the record the projection read: a record rewritten in between
+// answers store.ErrRunConflict. Inside a transaction both reads see one
+// snapshot. The recorded workflow source and the codemode scratch stay on the
+// server (listingProjection), and no payload field is decoded.
+func readStoredRunRecordMetadata(ctx context.Context, runs *mongo.Collection, id string, shown runRecordMetadata) (runRecordMetadata, error) {
+	filter := withTenantFilter(ctx, bson.M{"_id": id, "$expr": bson.M{"$eq": bson.A{runRecordMetadataExpr(), bson.M{"$literal": shown.shownEntries()}}}})
+	raw, err := runs.FindOne(ctx, filter, options.FindOne().SetProjection(listingProjection())).Raw()
+	if err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return nil, fmt.Errorf("store/mongo: run %s changed while its schema version and deletion mark were read: %w", id, store.ErrRunConflict)
+		}
+		return nil, err
+	}
+	stored, err := storedRunRecordMetadata(raw)
+	if err != nil {
+		return nil, store.RunMetadataUndecodable(id, err)
+	}
+	return stored, nil
+}
+
+// shown is m as Mongo shows it to a query: every entry of a repeated key with
+// the value of its first entry.
+func (m runRecordMetadata) shown() runRecordMetadata {
+	first := map[string]bson.RawValue{}
+	out := make(runRecordMetadata, 0, len(m))
+	for _, e := range m {
+		value, ok := first[e.key]
+		if !ok {
+			value = e.value
+			first[e.key] = value
+		}
+		out = append(out, runRecordMetadataEntry{key: e.key, value: value})
+	}
+	return out
+}
+
+// shownEntries is m as the {k, v} documents $objectToArray lists for it.
+func (m runRecordMetadata) shownEntries() bson.A {
+	out := make(bson.A, 0, len(m))
+	for _, e := range m {
+		out = append(out, bson.D{{Key: "k", Value: e.key}, {Key: "v", Value: e.value}})
+	}
+	return out
+}
+
+// mongoReadable reports whether a query reads the deletion mark entries m
+// shows as LoadRun's decode reads them, so runNotDeletedExpr answers for the
+// record what LoadRun answers: no deletion key repeated (a query reads a
+// repeated key by its first entry) and no string before the last entry (a
+// query cannot tell an RFC 3339 string the decode accepts from one it
+// refuses, and only the last entry's value decides when it is not refused).
+func (m runRecordMetadata) mongoReadable() bool {
+	marks := m.deletion()
+	if marks.repeated() {
+		return false
+	}
+	for i, e := range marks {
+		if i < len(marks)-1 && e.value.Type == bson.TypeString {
+			return false
+		}
+	}
+	return true
 }

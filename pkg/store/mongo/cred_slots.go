@@ -294,15 +294,19 @@ func (s *Store) ReassertCredSlot(ctx context.Context, fingerprint, runID string,
 // the run already spends the key, and the row says so even past the cap. An
 // adopted entry carries no admission identity (admitted_at).
 func (s *Store) adoptUnledgeredCredSlotHolders(ctx context.Context, fingerprint, runID string, now time.Time) error {
-	cur, err := s.primaryRuns().Find(ctx, credSlotAdoptableFilter(fingerprint, runID, now), options.Find().SetProjection(bson.M{"_id": 1}))
+	runs := s.primaryRuns()
+	cur, err := runs.Find(ctx, credSlotAdoptableFilter(fingerprint, runID, now), options.Find().SetProjection(withRunMarks(bson.M{"_id": 1})))
 	if err != nil {
 		return fmt.Errorf("store/mongo: reserve cred slot %s for run %s: list the runs that spend it: %w", fingerprint, runID, err)
 	}
-	var spenders []struct {
-		ID string `bson:"_id"`
-	}
-	if err := cur.All(ctx, &spenders); err != nil {
+	defer cur.Close(ctx)
+	ids, err := servedRunIDs(ctx, runs, cur)
+	if err != nil {
 		return fmt.Errorf("store/mongo: reserve cred slot %s for run %s: read the runs that spend it: %w", fingerprint, runID, err)
+	}
+	spenders := make([]struct{ ID string }, 0, len(ids))
+	for _, id := range ids {
+		spenders = append(spenders, struct{ ID string }{id})
 	}
 	if len(spenders) == 0 {
 		return nil
@@ -336,7 +340,7 @@ func (s *Store) adoptUnledgeredCredSlotHolders(ctx context.Context, fingerprint,
 func credSlotAdoptableFilter(fingerprint, excludeRunID string, now time.Time) bson.M {
 	return spendsCredentialFilterWith(fingerprint, excludeRunID, now, bson.M{
 		"$nor": bson.A{bson.M{"status": string(store.RunStatusQueued), "cred_admission_pending": true}},
-	})
+	}, notDeletedCandidates)
 }
 
 // SettleCredSlotAdmission implements store.CredSlotStore: one conditional

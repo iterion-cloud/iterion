@@ -21,35 +21,39 @@ const codemodeScratchField = "codemode_scratch"
 
 var _ store.CodemodeScratchStore = (*Store)(nil)
 
-func (s *Store) readCodemodeScratch(ctx context.Context, runID string) ([]byte, *store.Run, error) {
+// readCodemodeScratch reads the scratch bank of runID with the record's
+// schema version and deletion mark, judged as LoadRun judges them
+// (runRecordRefusal), and the deletion clause of a write decided on this read
+// (runDeletionClause).
+func (s *Store) readCodemodeScratch(ctx context.Context, runID string) ([]byte, *store.Run, bson.M, error) {
 	// A secondary can return a stale missing/deleted/over-quota result
 	// without ever entering the CAS retry loop.
 	runs := s.runs.Clone(options.Collection().SetReadPreference(readpref.Primary()))
 	projection := runFormatMetadataProjection()
 	projection[codemodeScratchField] = 1
-	projection["v"] = 1
-	parent, raw, err := readRunMetadataProjection(ctx, runs, runID, false, false, projection)
+	parent, raw, err := readRunMetadataProjection(ctx, runs, runID, false, false, true, projection)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if parent == nil {
-		return nil, nil, store.ErrRunNotFound
+		return nil, nil, nil, store.ErrRunNotFound
 	}
-	if parent.SchemaVersion > SchemaVersion {
-		return nil, nil, store.ErrRunMetadataUndecodable
+	if err := runRecordRefusal(runID, parent); err != nil {
+		return nil, nil, nil, err
 	}
-	if parent.DeletedAt != nil {
-		return nil, nil, store.ErrRunDeleted
+	deletion, err := runDeletionClauseOf(raw)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	v := raw.Lookup(codemodeScratchField)
 	if v.Type == 0 {
-		return nil, parent, nil
+		return nil, parent, deletion, nil
 	}
 	subtype, data, ok := v.BinaryOK()
 	if !ok || subtype != 0 || len(data) == 0 {
-		return nil, nil, errors.New("store/mongo: invalid persisted codemode scratch bank")
+		return nil, nil, nil, errors.New("store/mongo: invalid persisted codemode scratch bank")
 	}
-	return data, parent, nil
+	return data, parent, deletion, nil
 }
 
 func (s *Store) PutCodemodeScratch(ctx context.Context, runID, key string, value json.RawMessage, limits store.CodemodeScratchLimits) error {
@@ -61,7 +65,7 @@ func (s *Store) PutCodemodeScratch(ctx context.Context, runID, key string, value
 		return err
 	}
 	for {
-		data, parent, err := s.readCodemodeScratch(ctx, runID)
+		data, parent, deletion, err := s.readCodemodeScratch(ctx, runID)
 		if err != nil {
 			return err
 		}
@@ -83,7 +87,7 @@ func (s *Store) PutCodemodeScratch(ctx context.Context, runID, key string, value
 		if err != nil {
 			return err
 		}
-		guard := runMetadataFormat{original: format, bound: true, birth: parent.BirthID}
+		guard := runMetadataFormat{original: format, bound: true, birth: parent.BirthID, deletion: deletion}
 		filter := guard.filter(ctx, correctionVersionFilter(parent.CASVersion))
 		if err := ctx.Err(); err != nil {
 			return err
@@ -106,7 +110,7 @@ func (s *Store) LoadCodemodeScratch(ctx context.Context, runID, key string) (jso
 	if err := store.SanitizePathComponent("run ID", runID); err != nil {
 		return nil, false, err
 	}
-	data, _, err := s.readCodemodeScratch(ctx, runID)
+	data, _, _, err := s.readCodemodeScratch(ctx, runID)
 	if err != nil {
 		return nil, false, err
 	}

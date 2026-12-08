@@ -33,11 +33,12 @@ func runDataHeaderProjection() bson.M {
 // protocol-1 record are read under the writer fence's rules
 // (runRecordMetadata.fenced); those of a protocol-0 record are decoded as
 // LoadRun decodes them and judged by LoadRun's verdict
-// (runRecordMetadata.loaded), except a deletion mark the stream reads find
-// deleted where LoadRun does not, which is refused
-// (runRecordMetadata.streamDeletion). The tenant is read only under a binding
-// that observed one: without such a binding, a tenant LoadRun refuses (a
-// repeated tenant_id) does not refuse the observation.
+// (runRecordMetadata.loaded), for every shape: the observation serves such a
+// record exactly when LoadRun does, and every later read and write of the run
+// reads both through the same decode (runRecordMetadata.decode) or the
+// server's half of the same verdict (notDeleted). The tenant is read only
+// under a binding that observed one: without such a binding, a tenant LoadRun
+// refuses (a repeated tenant_id) does not refuse the observation.
 func (s *Store) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
 	if ctx == nil {
 		return store.RunDataHeader{}, store.ErrInvalidRunDataIdentity
@@ -173,17 +174,11 @@ func (s *Store) readRunDataHeaderRecord(ctx context.Context, id string) (runData
 		}
 		return runDataHeaderRecord{}, err
 	}
-	elements, err := raw.Elements()
+	metadata, err := storedRunRecordMetadata(raw)
 	if err != nil {
 		return runDataHeaderRecord{}, fmt.Errorf("%w: run %s record: %w", store.ErrInvalidRunDataIdentity, id, err)
 	}
-	record := runDataHeaderRecord{identity: raw, tenant: func() (string, error) { return documentCanonicalTenant(raw) }}
-	for _, el := range elements {
-		if key := el.Key(); runRecordMetadataKey(key) {
-			record.metadata = append(record.metadata, runRecordMetadataEntry{key: key, value: el.Value()})
-		}
-	}
-	return record, nil
+	return runDataHeaderRecord{identity: raw, metadata: metadata, tenant: func() (string, error) { return documentCanonicalTenant(raw) }}, nil
 }
 
 var _ store.RunDataHeaderStore = (*Store)(nil)

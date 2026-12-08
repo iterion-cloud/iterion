@@ -25,7 +25,7 @@ func (s *Store) ClaimToolApprovalResume(ctx context.Context, runID string, claim
 	filter["spent_tool_approvals"] = bson.M{"$ne": claim.InteractionID}
 	set := statusTransitionSet(store.RunStatusRunning, "", store.RunOutcomeMeta{}, time.Now().UTC())
 	set["tool_approval_claim"] = bson.M{"$literal": claim}
-	result, err := s.runs.UpdateOne(ctx, filter, versionRunUpdate(statusTransitionPipeline(set)))
+	result, err := s.updateNotDeleted(ctx, s.runs, runID, filter, versionRunUpdate(statusTransitionPipeline(set)))
 	if err != nil {
 		return false, fmt.Errorf("store/mongo: claim tool approval resume %s: %w", runID, err)
 	}
@@ -43,7 +43,7 @@ func (s *Store) SpendToolApproval(ctx context.Context, runID string, claim store
 	filter["spent_tool_approvals"] = bson.M{"$ne": claim.InteractionID}
 	// A primary failover must not roll back the spent record after dispatch.
 	runs := s.runs.Clone(options.Collection().SetWriteConcern(writeconcern.Majority()))
-	result, err := runs.UpdateOne(ctx, filter, bson.M{
+	result, err := s.updateNotDeleted(ctx, runs, runID, filter, bson.M{
 		"$addToSet": bson.M{"spent_tool_approvals": claim.InteractionID},
 		"$set":      bson.M{"unresolved_tool_approval": claim.InteractionID},
 		"$inc":      bson.M{"version": 1},
@@ -80,7 +80,7 @@ func (s *Store) CommitToolApprovalContinuation(ctx context.Context, id string, c
 			unset[key] = ""
 		}
 	}
-	result, err := runs.UpdateOne(ctx, filter, bson.M{"$set": set, "$unset": unset, "$inc": bson.M{"version": 1}})
+	result, err := s.updateNotDeleted(ctx, runs, id, filter, bson.M{"$set": set, "$unset": unset, "$inc": bson.M{"version": 1}})
 	if err != nil {
 		return false, fmt.Errorf("store/mongo: commit approval continuation %s: %w", id, err)
 	}
@@ -90,7 +90,7 @@ func (s *Store) CommitToolApprovalContinuation(ctx context.Context, id string, c
 func (s *Store) GrantOwnedToolPermission(ctx context.Context, id string, claim store.ToolApprovalClaim, grants map[string][]string) (bool, error) {
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id, "status": store.RunStatusRunning,
 		"tool_approval_claim.interaction_id": claim.InteractionID, "tool_approval_claim.token": claim.Token}))
-	result, err := s.runs.UpdateOne(ctx, filter, bson.M{
+	result, err := s.updateNotDeleted(ctx, s.runs, id, filter, bson.M{
 		"$set": bson.M{"permission_grants": grants}, "$inc": bson.M{"version": 1},
 	})
 	if err != nil {
