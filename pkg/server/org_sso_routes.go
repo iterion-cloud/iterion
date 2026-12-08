@@ -311,12 +311,13 @@ func (s *Server) teamControlsGitHubOrg(ctx context.Context, teamID, org string) 
 		if err != nil {
 			continue
 		}
-		httpClient := s.forgeHTTPClient()
+		var installation int64
 		if conn.Kind == forge.KindGitHubApp {
 			// A github_app connection's sealed token is its installation's.
-			httpClient = forge.InstallationClient(httpClient, conn.InstallationID)
+			installation = conn.InstallationID
 		}
-		role, active, err := forgegithub.New(httpClient, conn.BaseURL(), token).OrgMembershipRole(ctx, org)
+		cred := forgeCredentialForConnection(conn, token, s.outboundStrict())
+		role, active, err := forgegithub.New(forge.InstallationClient(s.forgeEgressClient(cred), installation), conn.BaseURL(), cred.token).OrgMembershipRole(ctx, org)
 		if err == nil && active && role == "admin" {
 			return true
 		}

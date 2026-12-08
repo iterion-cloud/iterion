@@ -389,13 +389,15 @@ type Config struct {
 	// (webhookProvenanceRefusal).
 	ForkLanePool string `bson:"fork_lane_pool,omitempty" json:"fork_lane_pool,omitempty"`
 
-	// ForgeBaseURL, when set, pins the forge instance this webhook's bot
-	// token may call back to (e.g. "https://gitlab.example.com"). The
-	// inbound payload's MR-URL host must match it or the delivery is
-	// refused, so a hostile (but secret-authenticated) payload can't
-	// redirect the bot's forge_token to an arbitrary host. Empty = derive
-	// the host from the payload, still gated by the optional global
-	// ITERION_WEBHOOK_FORGE_HOSTS allowlist. GitLab note/MR flows only.
+	// ForgeBaseURL, when set, pins the forge instance this webhook's
+	// deliveries address (e.g. "https://gitlab.example.com"), on every lane.
+	// The inbound payload's own URL host must match it or the delivery is
+	// refused. It ADDRESSES, it does not authorize: the bot's credential is
+	// presented there only when its own binding covers that origin (a
+	// connection's managed secret → its connection's forge; any other secret
+	// → the provider's SaaS host or a host in ITERION_WEBHOOK_FORGE_HOSTS;
+	// pkg/server/forge_egress.go). Empty = derive the host from the payload,
+	// gated by the optional ITERION_WEBHOOK_FORGE_HOSTS allowlist.
 	ForgeBaseURL string `bson:"forge_base_url,omitempty" json:"forge_base_url,omitempty"`
 
 	// Limits.

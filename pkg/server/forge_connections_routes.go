@@ -306,7 +306,7 @@ func (s *Server) installationGrants(ctx context.Context, conn forge.Connection, 
 	if err != nil {
 		return false, err
 	}
-	inst, err := forgegithub.InstallationInfo(ctx, s.forgeHTTPClient(),
+	inst, err := forgegithub.InstallationInfo(ctx, s.forgeConnectionEgressClient(conn),
 		forgegithub.APIBaseFor(conn.BaseURL()), cfg, conn.InstallationID, time.Now().UTC())
 	if err != nil {
 		return false, fmt.Errorf("forge: the stored grant of connection %s lacks the permission and the installation's live grant could not be re-read: %w", conn.ID, err)
@@ -389,7 +389,7 @@ func (s *Server) handleForgeConnectionHealth(w http.ResponseWriter, r *http.Requ
 			h.LiveError = appErr.Error()
 		}
 		if appErr == nil {
-			inst, err := forgegithub.InstallationInfo(r.Context(), s.forgeHTTPClient(),
+			inst, err := forgegithub.InstallationInfo(r.Context(), s.forgeConnectionEgressClient(conn),
 				forgegithub.APIBaseFor(conn.BaseURL()), cfg, conn.InstallationID, time.Now().UTC())
 			if err != nil {
 				h.LiveError = err.Error()

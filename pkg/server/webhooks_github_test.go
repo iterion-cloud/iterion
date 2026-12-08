@@ -47,8 +47,14 @@ func ghConfig(t *testing.T, s *Server) (webhooks.Config, string) {
 }
 
 // ghReq builds a request with X-GitHub-Event + X-Hub-Signature-256
-// (sha256= prefix matches GitHub's wire format).
+// (sha256= prefix matches GitHub's wire format). A webhook pinned to a forge
+// receives its deliveries FROM that forge: when the config the context
+// carries pins ForgeBaseURL, the fixture's github.com URLs are rewritten to
+// the pinned base, as that forge would write them.
 func ghReq(ctx context.Context, body, event, pt string) *http.Request {
+	if cfg, ok := ctx.Value(webhookCtxKey{}).(webhooks.Config); ok && strings.TrimSpace(cfg.ForgeBaseURL) != "" {
+		body = strings.ReplaceAll(body, "https://github.com", strings.TrimRight(cfg.ForgeBaseURL, "/"))
+	}
 	r := httptest.NewRequest("POST", "/api/webhooks/github/ghw", strings.NewReader(body)).WithContext(ctx)
 	if event != "" {
 		r.Header.Set("X-GitHub-Event", event)

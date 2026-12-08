@@ -353,10 +353,11 @@ func (s *Server) workflowDispatcherFor(ctx context.Context, conn forge.Connectio
 	if err != nil {
 		return nil, err
 	}
+	cred := forgeCredentialForConnection(conn, tok, s.outboundStrict())
 	client := &forgegithub.AdminClient{
-		HTTP:    forge.InstallationClient(s.forgeHTTPClient(), conn.InstallationID),
+		HTTP:    forge.InstallationClient(s.forgeEgressClient(cred), conn.InstallationID),
 		APIBase: forgegithub.APIBaseFor(conn.BaseURL()),
-		Token:   tok,
+		Token:   cred.token,
 	}
 	return client, nil
 }
@@ -394,7 +395,7 @@ func (s *Server) forgeWorkflowDispatchTokenMinter(ctx context.Context, conn forg
 	if err != nil {
 		return "", err
 	}
-	tok, _, err := forgegithub.MintInstallationToken(ctx, s.forgeHTTPClient(),
+	tok, _, err := forgegithub.MintInstallationToken(ctx, s.forgeConnectionEgressClient(conn),
 		forgegithub.APIBaseFor(conn.BaseURL()), cfg, conn.InstallationID, time.Now().UTC(),
 		&forgegithub.InstallationTokenOptions{
 			Repositories: []string{name},

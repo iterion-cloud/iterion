@@ -231,27 +231,38 @@ func (s *Server) forgeTokenForRun(ctx context.Context, r *store.Run) (string, er
 			}
 		}
 	}
+	// Bind the token before opening it: a connection's token reaches the
+	// connection's base; a pinned secret no connection backs any more (forge
+	// re-linked since launch) is a hand-entered secret, bound to the SaaS
+	// origins and the operator's ITERION_WEBHOOK_FORGE_HOSTS.
+	strict := s.outboundStrict()
+	var cred boundForgeCredential
 	if conn == nil {
-		// The pinned secret can outlive its connection (forge re-linked
-		// since launch) and the stored token may still be live, so this
-		// is a visible degradation, not a refusal.
-		s.logWarn("merge: no connection backs forge token secret %s (run %s) — using the stored token without re-mint", secID, r.ID)
+		s.logWarn("merge: no connection backs forge token secret %s (run %s) — binding the stored token as a hand-entered secret, without re-mint", secID, r.ID)
+		cred = boundForgeCredential{provenance: provenanceHandEntered, source: "secret " + secID}
+		for _, p := range []forge.Provider{forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderForgejo} {
+			cred.forges = append(cred.forges, handEnteredForges(p, strict)...)
+		}
 	} else {
-		// The token authenticates to the connection's forge host; refuse
-		// to open it for a run whose RepoURL points elsewhere (a
-		// mismatch means the run doc drifted from what launch resolved).
-		base := conn.ForgeBaseURL
-		if base == "" {
-			base = forge.DefaultBaseURL(conn.Provider)
+		cred = forgeCredentialForConnection(*conn, "", strict)
+	}
+	// The merge presents the token to the http(s) RepoURL's origin only
+	// (gitlib.AuthEnv scopes it there, and sends nothing for an ssh or
+	// scp-like remote): refuse to open it for an origin cred is not bound
+	// to. A non-http(s) remote still has to name the connection's host — a
+	// mismatch means the run doc drifted from what launch resolved.
+	lower := strings.ToLower(strings.TrimSpace(r.RepoURL))
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		if err := cred.permits(r.RepoURL, strict); err != nil {
+			return "", fmt.Errorf("run %s targets %s: refusing to open its forge token: %w", r.ID, r.RepoURL, err)
 		}
-		if !sameForgeHost(base, r.RepoURL) {
-			return "", fmt.Errorf("run %s targets %s but its pinned forge connection authenticates to %s — refusing to open the token", r.ID, r.RepoURL, base)
-		}
+	} else if conn != nil && !sameForgeHost(conn.BaseURL(), r.RepoURL) {
+		return "", fmt.Errorf("run %s targets %s but its pinned forge connection authenticates to %s — refusing to open the token", r.ID, r.RepoURL, conn.BaseURL())
+	}
+	if conn != nil && !projectBot {
 		// Best-effort: a mint failure keeps the stored token,
 		// which may still be live within its hour.
-		if !projectBot {
-			_, _ = o.EnsureManagedSecret(tctx, conn, "merge")
-		}
+		_, _ = o.EnsureManagedSecret(tctx, conn, "merge")
 	}
 	gs, err := o.Secrets.Get(tctx, secID)
 	if err != nil {

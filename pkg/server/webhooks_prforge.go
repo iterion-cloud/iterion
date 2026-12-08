@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/SocialGouv/iterion/pkg/forge"
@@ -209,17 +208,20 @@ func (s *Server) prforgeReplierAPIFor(ctx context.Context, cfg webhooks.Config, 
 			s.logger.Warn("webhooks: %s — reading through the forge_token binding instead", connRefusal)
 		}
 	}
-	token, terr := s.resolveForgeToken(ctx, cfg, botID)
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, laneForgeProvider(provider), botID)
 	if terr != nil {
 		return nil, "forge token resolution failed: " + terr.Error()
 	}
-	if token == "" {
+	if !credOK {
 		if connRefusal != "" {
 			return nil, connRefusal + ", and this webhook has no forge_token binding to fall back on"
 		}
 		return nil, "no forge token resolved and no team connection covers " + host + "/" + projectPath + " (bind forge_token on the webhook, or connect a forge integration for this repo)"
 	}
-	return prforgeReplierClient(provider, s.forgeHTTPClient(), baseURL, token), ""
+	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
+		return nil, refusal
+	}
+	return s.prforgeReplierClient(provider, cred, baseURL), ""
 }
 
 // buildPRForgeCommandVars composes the launch vars for a generic command on a
@@ -356,43 +358,56 @@ func prforgeCommandGateWithAPI(ctx context.Context, cfg webhooks.Config, p prfor
 	return gateRefused, "replier not authorized: " + p.AuthorLogin, nil
 }
 
-// prforgeReplierClient builds the right minimal forge client for the gate.
-func prforgeReplierClient(provider webhooks.Provider, httpClient *http.Client, baseURL, token string) prforgeReplierAPI {
+// prforgeReplierClient builds the right minimal forge client for the gate,
+// sending through cred's egress client.
+func (s *Server) prforgeReplierClient(provider webhooks.Provider, cred boundForgeCredential, baseURL string) prforgeReplierAPI {
 	if provider == webhooks.ProviderForgejo {
-		return fforgejo.New(httpClient, baseURL, token)
+		return fforgejo.New(s.forgeEgressClient(cred), baseURL, cred.token)
 	}
-	return fgithub.New(httpClient, baseURL, token)
+	return fgithub.New(s.forgeEgressClient(cred), baseURL, cred.token)
 }
 
-// prforgeBaseURL decides the forge web base the bot's token may be sent to.
-// A per-webhook ForgeBaseURL (set by the orchestrator from the connection) is
-// authoritative; otherwise the host is derived from the comment/PR URL and
-// gated by the optional ITERION_WEBHOOK_FORGE_HOSTS allowlist (same posture as
-// the GitLab path). Returns a non-empty refusal when the token must not be
-// sent.
+// prforgeBaseURL decides the forge web base a GitHub/Forgejo comment
+// delivery addresses. ref is the PR URL, else the comment URL.
 func prforgeBaseURL(cfg webhooks.Config, p prforge.ParsedNote) (baseURL, refusal string) {
-	if cfg.ForgeBaseURL != "" {
-		return cfg.ForgeBaseURL, ""
-	}
 	ref := p.PRURL
 	if ref == "" {
 		ref = p.CommentURL
+	}
+	return prforgeBaseURLForRef(cfg, ref)
+}
+
+// prforgeBaseURLForRef is the one base decision of the GitHub/Forgejo
+// lanes, from the payload URL of the delivery's subject (a PR, a comment,
+// an issue). A per-webhook ForgeBaseURL wins only when the payload's own
+// host is that pin — the GitLab lane's rule (resolveForgeBaseURL) — so a
+// pin edited away from the forge that signs the deliveries resolves
+// nothing; otherwise the host is derived from the payload and gated by the
+// optional ITERION_WEBHOOK_FORGE_HOSTS allowlist. Either way the base is an
+// address, not an authorization: the bot's credential is presented there
+// only when its own binding covers the origin (forge_egress.go).
+func prforgeBaseURLForRef(cfg webhooks.Config, ref string) (baseURL, refusal string) {
+	payload, err := canonicalForgeBase(ref)
+	if err != nil {
+		return "", "payload URL has no usable forge host"
+	}
+	if strings.TrimSpace(cfg.ForgeBaseURL) != "" {
+		return pinnedForgeBase(cfg.ForgeBaseURL, payload, "payload")
 	}
 	return prforgeBaseURLFromRef(ref)
 }
 
 // prforgeBaseURLFromRef derives (and host-gates) the forge web base from a
-// payload URL — the shared tail of prforgeBaseURL, reused by the
-// review-request replier gate whose subject is the PR itself.
+// payload URL — the no-pin tail of prforgeBaseURLForRef.
 func prforgeBaseURLFromRef(ref string) (baseURL, refusal string) {
-	u, err := url.Parse(ref)
-	if err != nil || u.Host == "" || u.User != nil {
+	payload, err := canonicalForgeBase(ref)
+	if err != nil {
 		return "", "payload URL has no usable forge host"
 	}
-	if !forgeHostAllowed(u.Host) {
+	if !forgeHostAllowed(payload.hostPort()) {
 		return "", "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist"
 	}
-	return u.Scheme + "://" + u.Host, ""
+	return payload.String(), ""
 }
 
 // realWebhookPRForgeReviewRequestGate authorizes a review re-request on the
@@ -405,13 +420,9 @@ func prforgeBaseURLFromRef(ref string) (baseURL, refusal string) {
 // write floor this gate enforces). Fail-closed on token resolution, like
 // the GitLab twin.
 func (s *Server) realWebhookPRForgeReviewRequestGate(ctx context.Context, cfg webhooks.Config, p prforge.Parsed, botID string) (bool, string, error) {
-	baseURL := cfg.ForgeBaseURL
-	if baseURL == "" {
-		var refusal string
-		baseURL, refusal = prforgeBaseURLFromRef(p.PRURL)
-		if refusal != "" {
-			return false, refusal, nil
-		}
+	baseURL, refusal := prforgeBaseURLForRef(cfg, p.PRURL)
+	if refusal != "" {
+		return false, refusal, nil
 	}
 	api, apiRefusal := s.prforgeReplierAPIFor(ctx, cfg, cfg.Provider, baseURL, p.ProjectPath, botID)
 	if apiRefusal != "" {
@@ -619,13 +630,9 @@ func buildPRForgeReviewReplyVars(p prforge.ParsedReviewComment, threadContext st
 // reviewReplyGateWithAPI. ok=false + reason for benign refusals; err only
 // for infra failure.
 func (s *Server) realWebhookPRForgeReviewReplyGate(ctx context.Context, cfg webhooks.Config, provider webhooks.Provider, p prforge.ParsedReviewComment, botID string) (bool, string, string, error) {
-	baseURL := strings.TrimSpace(cfg.ForgeBaseURL)
-	if baseURL == "" {
-		var refusal string
-		baseURL, refusal = prforgeBaseURLFromRef(p.PRURL)
-		if refusal != "" {
-			return false, "", refusal, nil
-		}
+	baseURL, refusal := prforgeBaseURLForRef(cfg, p.PRURL)
+	if refusal != "" {
+		return false, "", refusal, nil
 	}
 	api, apiRefusal := s.prforgeReplierAPIFor(ctx, cfg, provider, baseURL, p.ProjectPath, botID)
 	if apiRefusal != "" {

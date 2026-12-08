@@ -860,10 +860,11 @@ func (s *Server) securityAlertClientFor(ctx context.Context, conn forge.Connecti
 	if err != nil {
 		return nil, err
 	}
+	cred := forgeCredentialForConnection(conn, tok, s.outboundStrict())
 	return &forgegithub.AdminClient{
-		HTTP:    forge.InstallationClient(s.forgeHTTPClient(), conn.InstallationID),
+		HTTP:    forge.InstallationClient(s.forgeEgressClient(cred), conn.InstallationID),
 		APIBase: forgegithub.APIBaseFor(conn.BaseURL()),
-		Token:   tok,
+		Token:   cred.token,
 	}, nil
 }
 
@@ -886,7 +887,7 @@ func (s *Server) mintSecurityAlertsToken(ctx context.Context, conn forge.Connect
 	if err != nil {
 		return "", err
 	}
-	tok, _, err := forgegithub.MintInstallationToken(ctx, s.forgeHTTPClient(),
+	tok, _, err := forgegithub.MintInstallationToken(ctx, s.forgeConnectionEgressClient(conn),
 		forgegithub.APIBaseFor(conn.BaseURL()), cfg, conn.InstallationID, time.Now().UTC(),
 		&forgegithub.InstallationTokenOptions{Repositories: []string{name}, Permissions: perms})
 	return tok, err
@@ -906,7 +907,7 @@ func (s *Server) securityAlertsGranted(ctx context.Context, conn forge.Connectio
 	if err != nil {
 		return err
 	}
-	inst, err := forgegithub.InstallationInfo(ctx, s.forgeHTTPClient(),
+	inst, err := forgegithub.InstallationInfo(ctx, s.forgeConnectionEgressClient(conn),
 		forgegithub.APIBaseFor(conn.BaseURL()), cfg, conn.InstallationID, time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("forge security alerts: the installation's live grant could not be read, and an unread grant is not a grant: %w", err)

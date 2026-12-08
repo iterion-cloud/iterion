@@ -45,7 +45,7 @@ func (s *Server) handleForgeConnectionRefresh(w http.ResponseWriter, r *http.Req
 		httpError(w, http.StatusInternalServerError, "%v", appErr)
 		return
 	}
-	inst, err := forgegithub.InstallationInfo(r.Context(), s.forgeHTTPClient(),
+	inst, err := forgegithub.InstallationInfo(r.Context(), s.forgeConnectionEgressClient(conn),
 		forgegithub.APIBaseFor(conn.BaseURL()), cfg, conn.InstallationID, time.Now().UTC())
 	if err != nil {
 		httpError(w, http.StatusBadGateway, "probe installation: %v", err)

@@ -790,8 +790,8 @@ func gitlabAuthorizeReplier(ctx context.Context, api gitlabNoteAPI, in gitlab.Re
 // gateRefused for an evaluated refusal that stays silent) — /revi approve
 // needs that distinction; every other command just checks != gateAuthorized.
 func (s *Server) realWebhookCommandGate(ctx context.Context, cfg webhooks.Config, p gitlab.ParsedNote, route webhooks.CommandRoute) (prforgeGateOutcome, string, error) {
-	token, terr := s.resolveForgeToken(ctx, cfg, route.BotID)
-	if terr != nil || token == "" {
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, route.BotID)
+	if terr != nil || !credOK {
 		return gateUnevaluable, "no forge token resolved (configure a forge_token binding)", nil
 	}
 	// An issue note carries no MR URL; fall back to the issue URL so the forge
@@ -805,7 +805,10 @@ func (s *Server) realWebhookCommandGate(ctx context.Context, cfg webhooks.Config
 	if refusal != "" {
 		return gateUnevaluable, refusal, nil
 	}
-	api := gitlab.API{HTTP: s.forgeHTTPClient(), BaseURL: baseURL, Token: token}
+	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
+		return gateUnevaluable, refusal, nil
+	}
+	api := gitlab.API{HTTP: s.forgeEgressClient(cred), BaseURL: baseURL, Token: cred.token}
 	return s.gitlabCommandGateWithAPI(ctx, cfg, p, route, api)
 }
 
@@ -896,17 +899,20 @@ func (s *Server) gitlabGateClientFor(ctx context.Context, cfg webhooks.Config, b
 			return gc, ""
 		}
 	}
-	token, terr := s.resolveForgeToken(ctx, cfg, botID)
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, botID)
 	if terr != nil {
 		return nil, "forge token resolution failed: " + terr.Error()
 	}
-	if token == "" {
+	if !credOK {
 		if connRefusal != "" {
 			return nil, connRefusal + ", and this webhook has no forge_token binding to fall back on"
 		}
 		return nil, "no forge token resolved and no team connection covers " + host + "/" + projectPath + " (bind forge_token on the webhook, or connect a forge integration for this repo)"
 	}
-	return forgegitlab.New(s.forgeHTTPClient(), baseURL, token), ""
+	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
+		return nil, refusal
+	}
+	return forgegitlab.New(s.forgeEgressClient(cred), baseURL, cred.token), ""
 }
 
 // gitlabNoteThreadContext best-effort fetches the transcript of the
@@ -925,15 +931,18 @@ func (s *Server) gitlabNoteThreadContext(ctx context.Context, cfg webhooks.Confi
 	if p.DiscussionID == "" {
 		return "", webhooks.ThreadAnchor{}
 	}
-	token, terr := s.resolveForgeToken(ctx, cfg, botID)
-	if terr != nil || token == "" {
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, botID)
+	if terr != nil || !credOK {
 		return "", webhooks.ThreadAnchor{}
 	}
 	baseURL, refusal := resolveForgeBaseURL(cfg, p.MRURL)
 	if refusal != "" {
 		return "", webhooks.ThreadAnchor{}
 	}
-	api := gitlab.API{HTTP: s.forgeHTTPClient(), BaseURL: baseURL, Token: token}
+	if s.forgeCredentialRefusal(cfg, cred, baseURL) != "" {
+		return "", webhooks.ThreadAnchor{}
+	}
+	api := gitlab.API{HTTP: s.forgeEgressClient(cred), BaseURL: baseURL, Token: cred.token}
 	var botUserID int64
 	if bot, berr := api.CurrentUser(ctx); berr == nil {
 		botUserID = bot.ID
@@ -955,15 +964,18 @@ func (s *Server) gitlabNoteThreadContext(ctx context.Context, cfg webhooks.Confi
 // Resolution failures refuse (fail closed): this gate is the lane's whole
 // authorization story.
 func (s *Server) realWebhookReviewRequestGate(ctx context.Context, cfg webhooks.Config, p gitlab.Parsed, botID string) (bool, string, error) {
-	token, terr := s.resolveForgeToken(ctx, cfg, botID)
-	if terr != nil || token == "" {
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, botID)
+	if terr != nil || !credOK {
 		return false, "re-request refused: no forge token resolved (configure a forge_token binding)", nil
 	}
 	baseURL, refusal := resolveForgeBaseURL(cfg, p.MRURL)
 	if refusal != "" {
 		return false, refusal, nil
 	}
-	api := gitlab.API{HTTP: s.forgeHTTPClient(), BaseURL: baseURL, Token: token}
+	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
+		return false, "re-request refused: " + refusal, nil
+	}
+	api := gitlab.API{HTTP: s.forgeEgressClient(cred), BaseURL: baseURL, Token: cred.token}
 	ok, reason, err := gitlab.AuthorizeReplier(ctx, api, gitlab.ReplierAuth{
 		AuthorID: p.SenderID, AuthorUsername: p.SenderUsername, ProjectID: p.ProjectID,
 		Allowlist: cfg.AuthorizedRepliers, MinRole: cfg.MinReplierRole,
@@ -1071,15 +1083,18 @@ const maxThreadContextChars = 16000
 func (s *Server) realWebhookNoteGate(ctx context.Context, cfg webhooks.Config, p gitlab.ParsedNote, botID string) (authorized, replyInThread bool, threadContext, reason string, anchor webhooks.ThreadAnchor, err error) {
 	// Resolve the bot's forge token (honouring per-webhook secret overrides):
 	// it authenticates the auth checks AND is the identity the bot posts as.
-	token, terr := s.resolveForgeToken(ctx, cfg, botID)
-	if terr != nil || token == "" {
+	cred, credOK, terr := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, botID)
+	if terr != nil || !credOK {
 		return false, false, "", "no forge token resolved (configure a forge_token binding)", webhooks.ThreadAnchor{}, nil
 	}
 	baseURL, refusal := resolveForgeBaseURL(cfg, p.MRURL)
 	if refusal != "" {
 		return false, false, "", refusal, webhooks.ThreadAnchor{}, nil
 	}
-	api := gitlab.API{HTTP: s.forgeHTTPClient(), BaseURL: baseURL, Token: token}
+	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
+		return false, false, "", refusal, webhooks.ThreadAnchor{}, nil
+	}
+	api := gitlab.API{HTTP: s.forgeEgressClient(cred), BaseURL: baseURL, Token: cred.token}
 	return s.gitlabNoteGateWithAPI(ctx, cfg, p, api)
 }
 
@@ -1128,86 +1143,73 @@ func (s *Server) gitlabNoteGateWithAPI(ctx context.Context, cfg webhooks.Config,
 	return true, replyInThread, threadContext, authReason, anchor, nil
 }
 
-// resolveForgeToken resolves the bot's forge_token for the webhook's tenant,
-// honouring its per-webhook secret override. Used at handler time for the
-// auth checks (the per-run sealed bundle isn't available pre-launch).
-func (s *Server) resolveForgeToken(ctx context.Context, cfg webhooks.Config, botID string) (string, error) {
-	if s.genericSecrets == nil || s.sealer == nil {
-		return "", nil
-	}
-	ctx = store.WithTenant(ctx, cfg.TenantID)
-	res, err := secrets.ResolveGenericWithBindings(ctx, s.genericSecrets, s.botBindings, cfg.TenantID, "", botID, []string{"forge_token"}, cfg.SecretOverrides, s.sealer, s.logger)
-	if err != nil {
-		return "", err
-	}
-	if r, ok := res["forge_token"]; ok {
-		return string(r.Plaintext), nil
-	}
-	return "", nil
-}
-
-func hostFromURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil {
-		// Reject unparseable URLs and any URL carrying userinfo
-		// (https://user:pass@host) — the bot's forge_token must never be
-		// sent to a credential-confusing host derived from the payload.
-		return ""
-	}
-	return u.Host
-}
-
-// forgeHostAllowed gates which forge host the bot's forge_token may be sent
-// to. The host is derived from the (secret-authenticated) webhook payload's
-// MR URL so iterion can call back arbitrary self-hosted GitLab instances; an
-// operator running against a known, fixed set of instances can pin them via
-// ITERION_WEBHOOK_FORGE_HOSTS (comma-separated host[:port]) so a hostile
-// payload cannot exfiltrate the token elsewhere. Empty env = no restriction
-// (any well-formed host), preserving prior behaviour.
+// forgeHostAllowed gates which payload-derived forge host a delivery may
+// address when the webhook pins no forge_base_url: with
+// ITERION_WEBHOOK_FORGE_HOSTS set (comma-separated host[:port]) only a
+// listed host. Empty env = any well-formed host. This gates the ADDRESS
+// only; which credential may be presented there is decided at egress by the
+// credential's own binding (forge_egress.go), whatever this answers.
 func forgeHostAllowed(host string) bool {
 	raw := strings.TrimSpace(envOperator("ITERION_WEBHOOK_FORGE_HOSTS"))
 	if raw == "" {
 		return true
 	}
+	want := canonicalHostPort(host)
+	if want == "" {
+		return false
+	}
 	for _, h := range strings.Split(raw, ",") {
-		if strings.EqualFold(strings.TrimSpace(h), host) {
+		if canonicalHostPort(h) == want {
 			return true
 		}
 	}
 	return false
 }
 
-// resolveForgeBaseURL decides the forge base URL the bot's forge_token may be
-// sent to for a delivery, returning a non-empty refusal when it must not be
-// sent at all. Precedence:
+// pinnedForgeBase answers a webhook's pinned forge_base_url only when the
+// delivery's own payload host is that pin: a pin edited to another host
+// than the forge that signs the deliveries resolves nothing.
+//
+// The answer is the pin's canonical origin followed by its own path: a
+// webhook provisioned from a connection stores the connection's base, and a
+// forge served under a sub-path keeps it.
+func pinnedForgeBase(pin string, payload forgeOrigin, what string) (baseURL, refusal string) {
+	want, err := canonicalForgeBase(pin)
+	if err != nil {
+		return "", "webhook forge_base_url is malformed"
+	}
+	if want.hostPort() != payload.hostPort() {
+		return "", fmt.Sprintf("%s host %q does not match the webhook's pinned forge %q", what, payload.hostPort(), want.hostPort())
+	}
+	u, err := url.Parse(strings.TrimSpace(pin))
+	if err != nil {
+		return "", "webhook forge_base_url is malformed"
+	}
+	return want.String() + strings.TrimRight(u.EscapedPath(), "/"), ""
+}
+
+// resolveForgeBaseURL decides the forge base URL a GitLab delivery
+// addresses, returning a non-empty refusal when it must not address any.
+// Precedence:
 //   - cfg.ForgeBaseURL set (per-webhook pin): the payload MR-URL host MUST
-//     match the configured host, else refuse — the precise per-tenant control
-//     for multi-instance cloud deployments.
+//     match the configured host, else refuse;
 //   - otherwise: derive the host from the (secret-authenticated) payload,
 //     gated by the optional global ITERION_WEBHOOK_FORGE_HOSTS allowlist.
+//
+// The base is an address, not an authorization: the bot's credential is
+// presented there only if its own binding covers the origin (forge_egress.go).
 func resolveForgeBaseURL(cfg webhooks.Config, mrURL string) (baseURL, refusal string) {
-	payloadHost := hostFromURL(mrURL)
-	if payloadHost == "" {
+	payload, err := canonicalForgeBase(mrURL)
+	if err != nil {
 		return "", "merge_request URL has no usable forge host"
 	}
-	if cfg.ForgeBaseURL != "" {
-		want := hostFromURL(cfg.ForgeBaseURL)
-		if want == "" {
-			return "", "webhook forge_base_url is malformed"
-		}
-		if !strings.EqualFold(want, payloadHost) {
-			return "", fmt.Sprintf("merge_request host %q does not match the webhook's pinned forge %q", payloadHost, want)
-		}
-		// Preserve the operator's OWN scheme (a self-hosted instance behind
-		// plain http, or a test fixture) instead of reconstructing "https://"
-		// — mirrors prforgeBaseURL, the GitHub/Forgejo twin, which returns
-		// cfg.ForgeBaseURL verbatim for the same reason.
-		return cfg.ForgeBaseURL, ""
+	if strings.TrimSpace(cfg.ForgeBaseURL) != "" {
+		return pinnedForgeBase(cfg.ForgeBaseURL, payload, "merge_request")
 	}
-	if !forgeHostAllowed(payloadHost) {
+	if !forgeHostAllowed(payload.hostPort()) {
 		return "", "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist"
 	}
-	return "https://" + payloadHost, ""
+	return "https://" + payload.hostPort(), ""
 }
 
 // gitlabMRMeta flattens a Parsed merge-request into the generic
@@ -2138,11 +2140,11 @@ func (s *Server) postGitLabApproveReply(ctx context.Context, cfg webhooks.Config
 	if refusal != "" {
 		return
 	}
-	token, err := s.resolveForgeToken(ctx, cfg, s.roleBots().Reviewer)
-	if err != nil || token == "" {
+	cred, credOK, err := s.resolveForgeCredential(ctx, cfg, forge.ProviderGitLab, s.roleBots().Reviewer)
+	if err != nil || !credOK || s.forgeCredentialRefusal(cfg, cred, baseURL) != "" {
 		return
 	}
-	c := forgegitlab.New(s.forgeHTTPClient(), baseURL, token)
+	c := forgegitlab.New(s.forgeEgressClient(cred), baseURL, cred.token)
 	if _, err := c.CommentPullRequest(ctx, p.ProjectPath, int(p.MRIID), body); err != nil && s.logger != nil {
 		s.logger.Debug("webhooks: gitlab approve reply to %s!%d not posted: %v", p.ProjectPath, p.MRIID, err)
 	}

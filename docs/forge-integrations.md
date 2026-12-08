@@ -404,11 +404,39 @@ from it).
   `forge_oauth_apps` store (AAD `forge_oauth_app_key:<id>`), while the
   legacy **platform-global** GitHub-App key lives in deployment config. No
   token is ever logged or placed in a URL.
-- `Connection.ForgeBaseURL` is threaded onto `webhooks.Config.ForgeBaseURL`
-  so the existing inbound SSRF host-pin keeps applying; the global
-  `ITERION_WEBHOOK_FORGE_HOSTS` allowlist still wins.
-- The `iwh_` webhook secret is minted server-side and **never shown to the
-  operator** — iterion holds both ends. It is sealed per webhook epoch and
+- **A forge credential reaches only the origin it is bound to.** The server
+  presents a forge credential only to an origin (scheme, host, port — exact,
+  no subdomain) that server-controlled data binds to it, and checks it on
+  every request it sends, redirects included
+  ([`pkg/server/forge_egress.go`](../pkg/server/forge_egress.go)):
+  - a connection's token, and the managed secret a connection or a
+    repository integration owns (`ManagedSecretID`), reach the connection's
+    base URL — set at creation, never PATCHed — and, for `github.com`,
+    `api.github.com`;
+  - any other stored secret (a hand-entered `forge_token`) reaches the
+    canonical SaaS origin of the lane's provider (`github.com`, `gitlab.com`,
+    `codeberg.org`) or a host the operator lists in
+    `ITERION_WEBHOOK_FORGE_HOSTS` — never a team connection's host, which a
+    team admin chooses;
+  - a bot binding's `allowed_hosts` only narrows that set; an empty result
+    refuses;
+  - every redirect that changes origin is refused, so a forge answering 3xx
+    toward another host never receives GitLab's `PRIVATE-TOKEN` (which Go
+    forwards across domains).
+
+  `https` is required in strict outbound mode (cloud, or a non-loopback bind).
+- `Connection.ForgeBaseURL` is threaded onto `webhooks.Config.ForgeBaseURL`.
+  That pin selects the forge a delivery addresses, and resolves only when the
+  delivery's own payload host matches it; it authorizes no credential.
+  `ITERION_WEBHOOK_FORGE_HOSTS` (operator-only, comma-separated
+  `host[:port]`) does two things: with no pin, it bounds the payload hosts a
+  delivery may address; and it lists the self-hosted forges a hand-entered
+  secret may reach. Leave it empty on a deployment whose forges are all
+  connected.
+- The `iwh_` webhook secret is minted server-side. On a hook iterion
+  provisions through a connection it is **never shown** — iterion holds both
+  ends. On a webhook created or rotated by hand through the webhook API it is
+  returned **once**, in that response. It is sealed per webhook epoch and
   reused across retries, including requests that outlive their lease. Legacy
   hooks migrate to a new URL; disable/re-enable rotates the epoch. See
   [ADR-138](adr/138-forge-provisioning-immutable-identities.md).

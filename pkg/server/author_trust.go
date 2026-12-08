@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -76,21 +75,14 @@ func (s *Server) issueAuthorTrusted(ctx context.Context, cfg webhooks.Config, pr
 	return s.authorTrustGate().trusted(ctx, pc, string(provider), p.ProjectPath, login, p.AuthorAssociation, cfg.MinAuthorRole, cfg.AuthorAllowlist)
 }
 
-// prforgeIssueBaseURL mirrors prforgeBaseURL for the issues path: the
-// operator-pinned ForgeBaseURL wins, else the host derives from the issue's
-// own URL gated by the ITERION_WEBHOOK_FORGE_HOSTS allowlist.
+// prforgeIssueBaseURL is prforgeBaseURL for the issues path: the issue's own
+// URL is the payload host the pin must match, or the host derived and gated
+// when nothing is pinned (prforgeBaseURLForRef).
 func prforgeIssueBaseURL(cfg webhooks.Config, p prforge.ParsedIssue) (baseURL, refusal string) {
-	if cfg.ForgeBaseURL != "" {
-		return cfg.ForgeBaseURL, ""
-	}
-	u, err := url.Parse(p.IssueURL)
-	if err != nil || u.Host == "" || u.User != nil {
+	if _, err := canonicalForgeBase(p.IssueURL); err != nil {
 		return "", "issue URL has no usable forge host"
 	}
-	if !forgeHostAllowed(u.Host) {
-		return "", "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist"
-	}
-	return u.Scheme + "://" + u.Host, ""
+	return prforgeBaseURLForRef(cfg, p.IssueURL)
 }
 
 // trustedAssociations are the GitHub author_association values that prove

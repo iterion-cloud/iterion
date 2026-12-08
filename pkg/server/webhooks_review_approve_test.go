@@ -891,9 +891,19 @@ func (f *fakeGitHubForge) mintCount() int {
 
 // seedForgeToken stores a sealed team-scoped forge_token the webhook pins
 // through SecretOverrides — the hand-owned setup docs/webhooks.md describes,
-// resolved by the same resolveForgeToken production reads.
+// resolved by the same resolveBotForgeCredential production reads. A
+// hand-entered secret reaches a self-hosted forge only when the operator
+// lists its host in ITERION_WEBHOOK_FORGE_HOSTS: the webhook's pinned fake
+// forge is listed, as an operator running that forge would list it.
 func seedForgeToken(t *testing.T, s *Server, cfg *webhooks.Config, plaintext string) {
 	t.Helper()
+	if cfg.ForgeBaseURL != "" {
+		o, err := canonicalForgeBase(cfg.ForgeBaseURL)
+		if err != nil {
+			t.Fatalf("seedForgeToken: the webhook's pinned forge %q: %v", cfg.ForgeBaseURL, err)
+		}
+		t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", o.hostPort())
+	}
 	const id = "sec-forge-token"
 	sealed, err := secrets.SealGenericSecret(s.sealer, id, []byte(plaintext))
 	if err != nil {
