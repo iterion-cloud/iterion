@@ -160,7 +160,7 @@ func TestPushSubscribeTakesBackARegistrationThatRacedPastTheBound(t *testing.T) 
 	s.cfg.WebPushMaxSubscriptions = 2
 	ctx := notifCtx("u1", "t1")
 	for _, e := range []string{"a", "b"} {
-		if err := store.Upsert(ctx, &webpush.Subscription{UserID: "u1", Endpoint: "https://fcm.googleapis.com/fcm/send/" + e, P256dh: "p", Auth: "a"}); err != nil {
+		if _, err := store.Upsert(ctx, &webpush.Subscription{UserID: "u1", Endpoint: "https://fcm.googleapis.com/fcm/send/" + e, P256dh: "p", Auth: "a"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -170,6 +170,66 @@ func TestPushSubscribeTakesBackARegistrationThatRacedPastTheBound(t *testing.T) 
 	subs, _ := store.SubscriptionStore.ListForUsers(ctx, []string{"u1"})
 	if w.Code != http.StatusConflict || len(subs) != 2 {
 		t.Fatalf("code=%d, %d stored; want 409 and the bound of 2 kept", w.Code, len(subs))
+	}
+}
+
+// refreshRacedByUnsubscribe answers the refresh's count as it was, then —
+// before the refresh writes — unsubscribes the endpoint that count saw and
+// registers others in the room the deletion freed: the interleaving of
+// #3977, between the count and the write.
+type refreshRacedByUnsubscribe struct {
+	webpush.SubscriptionStore
+	endpoint string
+	fill     []string
+	calls    int
+}
+
+func (s *refreshRacedByUnsubscribe) ListForUsers(ctx context.Context, users []string) ([]*webpush.Subscription, error) {
+	subs, err := s.SubscriptionStore.ListForUsers(ctx, users)
+	s.calls++
+	if s.calls == 1 {
+		if derr := s.DeleteByEndpoint(ctx, users[0], s.endpoint); derr != nil {
+			return nil, derr
+		}
+		for _, e := range s.fill {
+			if _, uerr := s.Upsert(ctx, &webpush.Subscription{UserID: users[0], Endpoint: e, P256dh: "p", Auth: "a"}); uerr != nil {
+				return nil, uerr
+			}
+		}
+	}
+	return subs, err
+}
+
+// A refresh whose endpoint is unsubscribed between its count and its write,
+// while another registration takes the freed room, writes the endpoint
+// again: that write added a row, whatever the count said, so it is counted
+// again and taken back when the account is over the bound — the account
+// never ends past it (#3977). Red when "known" is read from the count
+// before the write.
+func TestPushSubscribeCountsARefreshWhoseEndpointWasUnsubscribedMeanwhile(t *testing.T) {
+	s := newNotifTestServer(t)
+	const prefix = "https://fcm.googleapis.com/fcm/send/"
+	store := &refreshRacedByUnsubscribe{SubscriptionStore: s.cfg.PushSubscriptions, endpoint: prefix + "b", fill: []string{prefix + "c"}}
+	s.cfg.PushSubscriptions = store
+	s.cfg.WebPushMaxSubscriptions = 2
+	ctx := notifCtx("u1", "t1")
+	for _, e := range []string{"a", "b"} {
+		if _, err := store.Upsert(ctx, &webpush.Subscription{UserID: "u1", Endpoint: prefix + e, P256dh: "p", Auth: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.handlePushSubscribe(w, notifReq(ctx, "POST", "/api/v1/notifications/push/subscriptions",
+		`{"endpoint":"`+prefix+`b",`+pushKeys+`}`))
+	subs, err := store.SubscriptionStore.ListForUsers(ctx, []string{"u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subs) > 2 {
+		t.Fatalf("%d subscriptions stored past the bound of 2 (code=%d)", len(subs), w.Code)
+	}
+	if w.Code != http.StatusConflict {
+		t.Fatalf("code=%d, want 409: the refresh's endpoint was gone and its room taken", w.Code)
 	}
 }
 
@@ -201,7 +261,7 @@ func TestPushSubscribeKeepsARefreshOnAnAccountOverTheBound(t *testing.T) {
 	s.cfg.WebPushMaxSubscriptions = 2
 	ctx := notifCtx("u1", "t1")
 	for _, e := range []string{"a", "b", "c"} {
-		if err := s.cfg.PushSubscriptions.Upsert(ctx, &webpush.Subscription{UserID: "u1", Endpoint: "https://fcm.googleapis.com/fcm/send/" + e, P256dh: "p", Auth: "a"}); err != nil {
+		if _, err := s.cfg.PushSubscriptions.Upsert(ctx, &webpush.Subscription{UserID: "u1", Endpoint: "https://fcm.googleapis.com/fcm/send/" + e, P256dh: "p", Auth: "a"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -279,7 +339,7 @@ func TestPushSinkDialsThroughTheSSRFGuard(t *testing.T) {
 	}
 	authSecret := make([]byte, 16)
 	_, _ = rand.Read(authSecret)
-	if err := store.Upsert(context.Background(), &webpush.Subscription{
+	if _, err := store.Upsert(context.Background(), &webpush.Subscription{
 		UserID: "u1", Endpoint: srv.URL + "/push",
 		P256dh: base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()),
 		Auth:   base64.RawURLEncoding.EncodeToString(authSecret),

@@ -167,20 +167,20 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.cfg.PushSubscriptions.Upsert(r.Context(), sub); err != nil {
+	wasMine, err := s.cfg.PushSubscriptions.Upsert(r.Context(), sub)
+	if err != nil {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", err)
 		return
 	}
 	// The count above and the write are two steps, so concurrent
-	// registrations (or two replicas) can all pass it. A NEW endpoint is
-	// counted again after its write and taken back if the account is over
-	// the bound, so concurrent new registrations cannot all land past it
-	// (racing ones may all be refused, even with room left). A known
-	// endpoint is a refresh and never taken back: a refresh that races an
-	// unsubscribe or a prune of the same endpoint inserts it again uncounted,
-	// so an account can end past the bound by at most its burst of
-	// registrations (#3977).
-	if limit := s.cfg.WebPushMaxSubscriptions; limit > 0 && !known {
+	// registrations (or two replicas) can all pass it. Whether the write
+	// added a row to this account is the write's own answer, not the
+	// count's: a refresh the count saw can find its endpoint unsubscribed,
+	// pruned or taken over meanwhile, and insert it again. Every write that
+	// did not refresh this account's own row is counted again and taken
+	// back if the account is over the bound, so no interleaving lands an
+	// account past it (racing ones may all be refused, even with room left).
+	if limit := s.cfg.WebPushMaxSubscriptions; limit > 0 && !wasMine {
 		subs, err := s.cfg.PushSubscriptions.ListForUsers(r.Context(), []string{id.UserID})
 		if over := len(subs) > limit; err != nil || over {
 			if derr := s.cfg.PushSubscriptions.DeleteByEndpoint(r.Context(), id.UserID, sub.Endpoint); derr != nil {

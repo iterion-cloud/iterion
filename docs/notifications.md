@@ -148,11 +148,12 @@ user × browser), `notification_prefs` (per tenant × user scope),
    - one account registers up to `ITERION_WEBPUSH_MAX_SUBSCRIPTIONS`
      endpoints (default 20; `0` removes the bound, a negative value is
      refused at start): a new one past it answers 409, a known one
-     refreshes, and a new one that concurrent registrations pushed past it is
-     taken back after its write (registrations racing for the last places
-     may all be refused). The bound is not strict: a refresh that races an
-     unsubscribe of the same endpoint can leave an account past it by at
-     most its burst of registrations (#3977). In the chart, set it through
+     refreshes, and every write that did not refresh the account's own row
+     — a new endpoint, one taken over from another account, or a refresh
+     whose endpoint was unsubscribed or pruned meanwhile — is counted again
+     after it and taken back when the account is over the bound
+     (registrations racing for the last places may all be refused). The
+     count reads the primary. In the chart, set it through
      `config.extraEnv`;
    - registering and the test push are rate-limited per client address
      and per account (10/min and 2/min sustained), answering 429.

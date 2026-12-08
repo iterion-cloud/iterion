@@ -151,7 +151,7 @@ func TestAdminEraseUser(t *testing.T) {
 	if lines := f.tenantEvents(t, f.user.ActiveTeamID, "pat.created", 1); len(lines) != 1 {
 		t.Fatalf("the mint wrote %d audit line(s), want 1", len(lines))
 	}
-	if err := f.push.Upsert(ctx, &webpush.Subscription{TenantID: "ta", UserID: userID, Endpoint: "https://push.example/one", P256dh: "k", Auth: "a"}); err != nil {
+	if _, err := f.push.Upsert(ctx, &webpush.Subscription{TenantID: "ta", UserID: userID, Endpoint: "https://push.example/one", P256dh: "k", Auth: "a"}); err != nil {
 		t.Fatal(err)
 	}
 	digest, ok := f.svc.SubjectDigest(fixtureEmail)

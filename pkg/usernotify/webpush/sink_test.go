@@ -63,7 +63,7 @@ func TestSinkDeliverAndPrune(t *testing.T) {
 	store := NewMemSubscriptionStore()
 	ctx := context.Background()
 	for _, ep := range []string{srv.URL + "/live", srv.URL + "/dead"} {
-		if err := store.Upsert(ctx, &Subscription{
+		if _, err := store.Upsert(ctx, &Subscription{
 			TenantID: "team-1", UserID: "user-1",
 			Endpoint: ep, P256dh: testP256dh, Auth: testAuth,
 		}); err != nil {
@@ -107,7 +107,7 @@ func TestSinkAllAttemptsFailedErrors(t *testing.T) {
 
 	store := NewMemSubscriptionStore()
 	ctx := context.Background()
-	if err := store.Upsert(ctx, &Subscription{
+	if _, err := store.Upsert(ctx, &Subscription{
 		TenantID: "team-1", UserID: "user-1",
 		Endpoint: srv.URL + "/x", P256dh: testP256dh, Auth: testAuth,
 	}); err != nil {
