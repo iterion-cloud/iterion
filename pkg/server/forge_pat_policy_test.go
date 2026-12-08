@@ -128,6 +128,41 @@ func TestConnectForgePAT_RefusesAGitHubAppUserToken(t *testing.T) {
 	}
 }
 
+// assertInstallationTokenRefused checks the refusal of a GitHub App
+// installation token: 400, the token kind and the App-mode remedy named,
+// the token never echoed.
+func assertInstallationTokenRefused(t *testing.T, w *httptest.ResponseRecorder, token string) {
+	t.Helper()
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("code=%d, want 400; body=%s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "GitHub App installation token") || !strings.Contains(body, "mode=app") {
+		t.Fatalf("the refusal does not name the token kind and the App-mode remedy: %s", body)
+	}
+	if strings.Contains(body, token) {
+		t.Fatal("the refusal echoes the token")
+	}
+}
+
+// An installation token passes every fact the forge reports — it expires
+// and carries no classic scopes — so only its shape refuses it.
+func TestConnectForgePAT_RefusesAGitHubAppInstallationToken(t *testing.T) {
+	gh := &fakeGitHubPAT{expires: githubExpiry(time.Hour)}
+	srv := gh.server()
+	defer srv.Close()
+	s := newForgeTestServer(t)
+	const token = "ghs_16C7e42F292c6912E7710c838347Ae178B4a"
+	w := connectPAT(t, s, "github", srv.URL, token)
+	assertInstallationTokenRefused(t, w, token)
+	if n := len(storedConnections(t, s)); n != 0 {
+		t.Fatalf("%d connection(s) stored for a refused token", n)
+	}
+	if n := gh.seen(); n != 0 {
+		t.Fatalf("the refused token reached the forge (%d request(s))", n)
+	}
+}
+
 // The positive control: a fine-grained PAT that expires is stored.
 func TestConnectForgePAT_AcceptsAnExpiringFineGrainedToken(t *testing.T) {
 	gh := &fakeGitHubPAT{expires: githubExpiry(90 * 24 * time.Hour)}
@@ -204,6 +239,33 @@ func TestForgeConnectionReplaceToken_RefusesAGitHubOAuthUserToken(t *testing.T) 
 	}
 }
 
+func TestForgeConnectionReplaceToken_RefusesAGitHubAppInstallationToken(t *testing.T) {
+	const token = "ghs_16C7e42F292c6912E7710c838347Ae178B4a"
+	gl, srv := newPATRotateGitLab(map[string]map[string]any{
+		"glpat-old": {"id": 7, "username": "botuser"},
+		// The forge would accept it as the same account, expiring, scope
+		// api: only the shape check stands between this token and the
+		// stored connection.
+		token: {"id": 7, "username": "botuser"},
+	})
+	defer srv.Close()
+	s := newForgeTestServer(t)
+	conn := seedPATConnectionWithRepo(t, s, srv.URL, "glpat-old")
+
+	w := patchConnection(t, s, conn.ID, `{"pat":"`+token+`"}`)
+	assertInstallationTokenRefused(t, w, token)
+	if got := managedSecretPlaintext(t, s, conn.ManagedSecretID); got != "glpat-old" {
+		t.Fatal("the managed secret changed on a refused replacement")
+	}
+	gl.mu.Lock()
+	defer gl.mu.Unlock()
+	for _, seen := range gl.whoamiSeen {
+		if seen == token {
+			t.Fatal("the refused token reached the forge")
+		}
+	}
+}
+
 // A replacement is vetted on the forge's facts too: a GitLab token that
 // never expires is refused and the old token stays.
 func TestForgeConnectionReplaceToken_RefusesANeverExpiringToken(t *testing.T) {
@@ -256,6 +318,7 @@ func TestPastedTokenPrefixRefusal(t *testing.T) {
 	}{
 		{"gho_abc", true},
 		{"ghu_abc", true},
+		{"ghs_abc", true},
 		{"ghp_abc", false},
 		{"github_pat_abc", false},
 		{"glpat-abc", false},

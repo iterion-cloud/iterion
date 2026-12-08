@@ -298,6 +298,10 @@ naming the remedy and never the token:
 - **A person's own session token** — GitHub's `gho_` (an OAuth user token,
   what `gh auth login` stores) and `ghu_` (a GitHub App user-to-server
   token). Refused by shape, before the token leaves iterion.
+- **A GitHub App installation token** — `ghs_`: minted by an App for one
+  installation and valid one hour, it dies before the bots use it. Refused
+  by shape; connect in GitHub App mode (`mode: app`) instead, where iterion
+  mints the installation's tokens itself.
 - **A token that never expires.** GitHub reports an expiring token's date in
   the `GitHub-Authentication-Token-Expiration` header of `GET /user`; GitLab
   in the `expires_at` of `GET /personal_access_tokens/self`.
