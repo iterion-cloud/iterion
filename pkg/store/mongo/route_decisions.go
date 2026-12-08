@@ -99,15 +99,21 @@ func (s *Store) FinishRouteDecision(ctx context.Context, runID string, outcomeSe
 	})
 }
 
-// ListRouteDecisions returns a run's decisions, newest episode first.
+// ListRouteDecisions returns a run's decisions, newest episode first. Under a
+// run data binding the read compares the run's durable header first
+// (readRunScoped).
 func (s *Store) ListRouteDecisions(ctx context.Context, runID string) ([]store.RouteDecision, error) {
-	cur, err := s.routeDecisions.Find(ctx, withTenantFilter(ctx, bson.M{"run_id": runID}),
-		options.Find().SetSort(bson.D{{Key: "outcome_seq", Value: -1}}))
-	if err != nil {
-		return nil, fmt.Errorf("store/mongo: list route decisions %s: %w", runID, err)
-	}
 	var out []store.RouteDecision
-	if err := cur.All(ctx, &out); err != nil {
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
+		out = nil
+		cur, err := s.routeDecisions.Find(rc, withTenantFilter(rc, bson.M{"run_id": runID}),
+			options.Find().SetSort(bson.D{{Key: "outcome_seq", Value: -1}}))
+		if err != nil {
+			return err
+		}
+		return cur.All(rc, &out)
+	})
+	if err != nil {
 		return nil, fmt.Errorf("store/mongo: list route decisions %s: %w", runID, err)
 	}
 	return out, nil

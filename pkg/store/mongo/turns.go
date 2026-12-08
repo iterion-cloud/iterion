@@ -161,16 +161,17 @@ func turnKeyFilter(ctx context.Context, runID, nodeID string, loopIter, turn int
 	})
 }
 
-// readTurns runs read, a read of the turns collection for runID. Under a
-// context that carries a run data binding it runs inside the stream reads'
-// snapshot (withStreamRead): the run's durable header is compared with the
-// binding in the same snapshot as the turns read, so another run's binding,
-// or a run born again under the same ID, is refused with
+// readRunScoped runs read, a read of a collection holding runID's records by
+// run_id (turns, tags, git metadata, route decisions). Under a context that
+// carries a run data binding it runs inside the stream reads' snapshot
+// (withStreamRead): the run's durable header is compared with the binding in
+// the same snapshot as the collection read, so another run's binding, or a
+// run born again under the same ID, is refused with
 // store.ErrRunDataIdentityChanged, and a run LoadRun reads as deleted with
-// store.ErrRunDeleted.
-// A context without a binding reads the collection as it is. read may run more
-// than once (a transaction retry): it resets what it fills.
-func (s *Store) readTurns(ctx context.Context, runID string, read func(context.Context) error) error {
+// store.ErrRunDeleted. A context without a binding reads the collection as it
+// is. read may run more than once (a transaction retry): it resets what it
+// fills.
+func (s *Store) readRunScoped(ctx context.Context, runID string, read func(context.Context) error) error {
 	if _, bound := store.RunDataBindingFrom(ctx); !bound {
 		return read(ctx)
 	}
@@ -300,7 +301,7 @@ func (s *Store) WriteTurn(ctx context.Context, t *store.TurnCheckpoint) error {
 func (s *Store) LoadTurn(ctx context.Context, runID, nodeID string, loopIter, turn int) (*store.TurnCheckpoint, error) {
 	var doc runTurnDoc
 	opts := options.FindOne().SetProjection(bson.M{"messages": 0, "prior.messages": 0})
-	err := s.readTurns(ctx, runID, func(rc context.Context) error {
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
 		doc = runTurnDoc{}
 		return s.runTurns.FindOne(rc, turnKeyFilter(rc, runID, nodeID, loopIter, turn), opts).Decode(&doc)
 	})
@@ -330,7 +331,7 @@ func (s *Store) ListTurns(ctx context.Context, runID, nodeID string, loopIter in
 		SetSort(bson.D{{Key: "turn_index", Value: 1}}).
 		SetProjection(bson.M{"messages": 0, "prior.messages": 0})
 	var out []*store.TurnCheckpoint
-	err := s.readTurns(ctx, runID, func(rc context.Context) error {
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
 		out = nil
 		cur, err := s.runTurns.Find(rc, filter, opts)
 		if err != nil {
@@ -370,7 +371,7 @@ func (s *Store) LatestTurn(ctx context.Context, runID, nodeID string) (*store.Tu
 		SetSort(bson.D{{Key: "loop_iter", Value: -1}, {Key: "turn_index", Value: -1}}).
 		SetProjection(bson.M{"messages": 0, "prior.messages": 0})
 	var doc runTurnDoc
-	err := s.readTurns(ctx, runID, func(rc context.Context) error {
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
 		doc = runTurnDoc{}
 		return s.runTurns.FindOne(rc, filter, opts).Decode(&doc)
 	})
@@ -393,7 +394,7 @@ func (s *Store) LoadTurnAtIndex(ctx context.Context, runID, nodeID string, turn 
 		SetSort(bson.D{{Key: "loop_iter", Value: -1}}).
 		SetProjection(bson.M{"messages": 0, "prior.messages": 0})
 	var doc runTurnDoc
-	err := s.readTurns(ctx, runID, func(rc context.Context) error {
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
 		doc = runTurnDoc{}
 		return s.runTurns.FindOne(rc, filter, opts).Decode(&doc)
 	})
@@ -412,7 +413,7 @@ func (s *Store) LoadTurnAtIndex(ctx context.Context, runID, nodeID string, turn 
 func (s *Store) LoadTurnMessages(ctx context.Context, runID, nodeID string, loopIter, turn int) ([]byte, error) {
 	opts := options.FindOne().SetProjection(bson.M{"messages": 1})
 	var doc runTurnDoc
-	err := s.readTurns(ctx, runID, func(rc context.Context) error {
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
 		doc = runTurnDoc{}
 		return s.runTurns.FindOne(rc, turnKeyFilter(rc, runID, nodeID, loopIter, turn), opts).Decode(&doc)
 	})
