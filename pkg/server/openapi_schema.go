@@ -522,9 +522,9 @@ func routeSchemas() map[string]routeOp {
 		},
 		"DELETE /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}": {
 			responseStatus: http.StatusNoContent,
-			description:    "Delete a binding. 204 on success.",
+			description:    "Delete a binding. 204 on success. The bot's lanes then present the team's own secret of that workflow name (a binding outranks it), so the delete re-aims them and takes a live session, like the create: a personal access token is refused (403), the access token of a revoked session too (401).",
 			errors: map[int]string{
-				http.StatusForbidden: "admin or owner required",
+				http.StatusForbidden: "admin or owner required, or a personal access token presented",
 				http.StatusNotFound:  "no binding with this id on this bot",
 			},
 		},
@@ -603,6 +603,15 @@ func routeSchemas() map[string]routeOp {
 		"PATCH /api/teams/{id}/secrets/{secret_id}": {
 			description: "Team admin. Renames or rotates a team secret. A team secret's name is the workflow secret name every lane of the team resolves it under (forge_token for the webhook lanes), so a rename takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). Rotating the value stays open to a personal access token.",
 		},
+		"POST /api/teams/{id}/secrets": {
+			description: "Team admin. Creates a team secret. A secret named forge_token, gitlab_token, github_token or the forge.secret a bot of the team declares is what every lane with no pin or binding for that name presents to the forge, so creating one takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). Any other name stays open to a personal access token.",
+		},
+		"DELETE /api/teams/{id}/secrets/{secret_id}": {
+			description: "Team admin. Deletes a team secret and clears the pins that named it. Every lane that pinned, bound or named the secret then falls through to the next candidate, so the delete takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). 404 on a row that is absent or tenant-hidden.",
+		},
+		"DELETE /api/me/secrets/{secret_id}": {
+			description: "Deletes a secret the caller may mutate: a personal secret, or a team secret of a team the caller administers. Deleting a team secret takes a live session — a personal access token is refused (403), the access token of a revoked session too (401); a personal secret's delete stays open to a personal access token. 404 on a row that is absent or tenant-hidden.",
+		},
 		"PATCH /api/me/secrets/{secret_id}": {
 			description: "Renames or rotates a secret the caller may mutate: a personal secret, or a team secret of a team the caller administers. The rename of a team secret takes a live session — a personal access token is refused (403), the access token of a revoked session too (401); a personal secret's rename and every rotation stay open to a personal access token.",
 		},
@@ -625,8 +634,11 @@ func routeSchemas() map[string]routeOp {
 		// The team ⇄ project-board binding (ADR-097). Typed so the generated
 		// client sees the effective status map and the coverage report, which
 		// the settings card renders rather than re-deriving.
-		"GET /api/teams/{id}/board-binding":    {response: forge.BoardBinding{}},
-		"PUT /api/teams/{id}/board-binding":    {request: boardBindingReq{}, response: forge.BoardBinding{}},
+		"GET /api/teams/{id}/board-binding": {response: forge.BoardBinding{}},
+		"PUT /api/teams/{id}/board-binding": {
+			request: boardBindingReq{}, response: forge.BoardBinding{},
+			description: "Team admin. Binds or re-binds the team to a forge project board, resolving the board with the named connection. The binding chooses which stored connection the sync worker writes through, and to which board, on every pass, so it takes a live session: a personal access token is refused (403), the access token of a revoked session too (401).",
+		},
 		"DELETE /api/teams/{id}/board-binding": {},
 
 		"GET /api/teams/{id}/forge/oauth-apps": {

@@ -127,6 +127,12 @@ iterion remote board bind --project SocialGouv/203 --connection conn_123
 iterion remote board show                   # the effective map + coverage
 ```
 
+`board bind` chooses which stored connection the sync worker writes through,
+and to which board, so it takes a live session: from the personal access token
+the CLI stores (what `remote login` keeps) the instance answers `403` — bind from
+a CLI holding a session credential, or from the studio. `board show` and
+`board unbind` stay open.
+
 From then on the server reconciles the board on its own (default every 2
 minutes; see [Reconciliation](#reconciliation)). Cards still have to exist, and
 `iterion issue import` cannot make them — it writes to a LOCAL store, not the

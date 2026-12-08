@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/cloudsched"
 	"github.com/SocialGouv/iterion/pkg/credpool"
 	"github.com/SocialGouv/iterion/pkg/identity"
@@ -28,8 +29,13 @@ func TestPoolGuarantee_S1_unchangedPoolBlockOnAPatchIsRefused(t *testing.T) {
 		OwnerType: credpool.PoolOwnerOrg, OwnerID: "o1"}); err != nil {
 		t.Fatal(err)
 	}
+	// Dev mode: a pool block also asks the derivation chokepoint, which a
+	// handler-direct identity with no credential kind cannot answer; the
+	// org-review gate is under test here (credential_fallthrough_route_gates_test.go
+	// covers the credential gate).
+	devOrgAdmin := auth.WithIdentity(context.Background(), auth.Identity{UserID: "orgadmin", Credential: auth.CredentialDevMode})
 	w := httptest.NewRecorder()
-	s.handleCreateSchedule(w, scheduleReq(orgAdminCtx(), "POST", "/api/teams/t1/schedules",
+	s.handleCreateSchedule(w, scheduleReq(devOrgAdmin, "POST", "/api/teams/t1/schedules",
 		`{"bot_id":"review-pr","cron":"*/5 * * * *","pool":{"pool_id":"pool-o1","enabled":true}}`, "t1", ""))
 	rows, _ := s.cfg.ScheduledBots.ListByTenant(ctx, "t1")
 	if w.Code != 201 || len(rows) != 1 {

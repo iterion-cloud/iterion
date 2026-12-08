@@ -121,7 +121,12 @@ func TestScopedRecord_OrgAdminRevokesTheTeamSecretTheyCouldCreate(t *testing.T) 
 	}
 
 	w = httptest.NewRecorder()
-	s.handleDeleteGenericSecret(w, recordReq(orgAdminCtx(), "DELETE", "/api/teams/t1/secrets/"+secID, "", "t1", "secret_id", secID))
+	// Dev mode: a team secret's delete also asks the derivation
+	// chokepoint, which a handler-direct identity with no credential kind
+	// cannot answer; the right under test is the org admin's
+	// (credential_fallthrough_route_gates_test.go covers the gate).
+	devOrgAdmin := auth.WithIdentity(context.Background(), auth.Identity{UserID: "orgadmin", Credential: auth.CredentialDevMode})
+	s.handleDeleteGenericSecret(w, recordReq(devOrgAdmin, "DELETE", "/api/teams/t1/secrets/"+secID, "", "t1", "secret_id", secID))
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("delete secret as org admin: code=%d body=%s, want 204", w.Code, w.Body.String())
 	}

@@ -211,6 +211,12 @@ func TestTheChokepointTableMatchesTheRegistrations(t *testing.T) {
 		// oauthAppHookBaseAdmitted, asked on a non-empty hook base.
 		"POST /api/teams/{id}/forge/oauth-apps": "MintTeamToken",
 		"POST /api/admin/forge/oauth-apps":      "MintTeamToken",
+		// forgeSecretNameAdmitted, asked on a team secret created under a
+		// forge secret name.
+		"POST /api/teams/{id}/secrets": "MintTeamToken",
+		// handleDeleteGenericSecret, asked on the delete of a team secret.
+		"DELETE /api/teams/{id}/secrets/{secret_id}": "MintTeamToken",
+		"DELETE /api/me/secrets/{secret_id}":         "MintTeamToken",
 	}
 	byMiddleware := map[string]bool{}
 	for _, reg := range parsedRouteRegistrations(t) {

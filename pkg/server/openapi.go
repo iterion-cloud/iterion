@@ -254,7 +254,7 @@ func title(s string) string {
 // super-admin re-derivation at the identity) refuses, per status.
 var chokepointRefusalDescriptions = map[int]string{
 	http.StatusUnauthorized:       "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone.",
-	http.StatusForbidden:          "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding, a team secret's name, a schedule's key pins or repository, a hook base), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route.",
+	http.StatusForbidden:          "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route.",
 	http.StatusConflict:           "The change conflicts with the account's state (see the error code in the body).",
 	http.StatusTooManyRequests:    "The proof is throttled like the sign-in it stands for; Retry-After names the wait.",
 	http.StatusServiceUnavailable: "The request's record landed but a later step failed; sign in again and repeat the request (every step is idempotent).",
@@ -322,6 +322,15 @@ var gatedRouteChokepointCodes = map[string][]int{
 	"PATCH /api/teams/{id}/schedules/{sid}":                     {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/forge/oauth-apps":                     {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/admin/forge/oauth-apps":                          {http.StatusUnauthorized, http.StatusForbidden},
+	// The routes whose write makes a lane fall through to, or present,
+	// another stored credential ask the same: a binding's delete and a
+	// board binding (gated at the registration), and inside the handler a
+	// team secret's delete and its create under a forge secret name.
+	"DELETE /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}": {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/board-binding":                          {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/secrets":                               {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/teams/{id}/secrets/{secret_id}":                 {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/me/secrets/{secret_id}":                         {http.StatusUnauthorized, http.StatusForbidden},
 }
 
 // chokepointResponses answers the refusal response objects a route carries:

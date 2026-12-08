@@ -24,11 +24,17 @@ import (
 // question the webhook update asks (auth.MintTeamToken): a personal access
 // token re-aims no binding (403), the access token of a revoked session
 // neither (401).
+//
+// The delete asks the same question: a binding outranks the team's own
+// secret of the same name (secrets.ResolveGenericWithBindingsReport), so
+// removing one makes every lane of the bot present the team-tier secret of
+// that name instead — a re-aim, not a mere removal — and drops the
+// binding's egress-host narrowing with it.
 func (s *Server) registerBotBindingRoutes() {
 	s.mux.Handle("GET /api/teams/{id}/bots/{bot_id}/bindings", s.requireAuth(http.HandlerFunc(s.handleListBotBindings)))
 	s.mux.Handle("POST /api/teams/{id}/bots/{bot_id}/bindings", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleCreateBotBinding))))
 	s.mux.Handle("PATCH /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleUpdateBotBinding))))
-	s.mux.Handle("DELETE /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}", s.requireAuth(http.HandlerFunc(s.handleDeleteBotBinding)))
+	s.mux.Handle("DELETE /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleDeleteBotBinding))))
 }
 
 type botBindingReq struct {

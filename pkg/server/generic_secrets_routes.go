@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
@@ -119,6 +120,9 @@ func (s *Server) handleCreateGenericSecret(w http.ResponseWriter, r *http.Reques
 	name := strings.TrimSpace(req.Name)
 	if !validGenericSecretName(name) || req.Secret == "" {
 		httpError(w, http.StatusBadRequest, "name + secret required")
+		return
+	}
+	if userID == "" && !s.forgeSecretNameAdmitted(w, r, id, teamID, name) {
 		return
 	}
 	secretID := secrets.NewGenericSecretID()
@@ -246,6 +250,21 @@ func (s *Server) handleDeleteGenericSecret(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusForbidden, "cannot delete this secret")
 		return
 	}
+	// A team secret is a candidate of every tier a lane resolves: the pin
+	// or binding naming it, and the team tier under its own name. Deleting
+	// it makes each of those lanes fall through to the next candidate
+	// (secrets.ResolveGenericWithBindingsReport, and the pin sweep below
+	// clears the pins that named it) — a re-aim of what the lane presents,
+	// as a rename is. So the delete asks the derivation chokepoint the same
+	// question (auth.MintTeamToken): a personal access token deletes no team
+	// secret (403), the access token of a revoked session neither (401). A
+	// personal secret reaches no team lane, and its delete stays open.
+	if rec.ScopeUserID == "" {
+		if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+			s.derivationError(w, r, err)
+			return
+		}
+	}
 	if err := s.genericSecrets.Delete(ctx, rec.ID); err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
@@ -303,4 +322,54 @@ func (s *Server) canMutateScopedRecord(ctx context.Context, id auth.Identity, sc
 
 func validGenericSecretName(name string) bool {
 	return secrets.ValidGenericSecretName(name)
+}
+
+// forgeSecretNameAdmitted asks the derivation chokepoint whether the
+// request's credential may create a team secret under name, when name is one
+// a lane presents to a forge (forgeSecretNames). The team tier answers a
+// workflow secret name no pin or binding answers first
+// (secrets.ResolveGenericWithBindingsReport), so a team secret created under
+// forge_token is what every such lane presents from then on — the re-aim a
+// rename onto that name is, asked the same question (auth.MintTeamToken): a
+// personal access token creates none (403), the access token of a revoked
+// session neither (401). Any other name stays open. Reports whether the
+// write may proceed, having answered the refusal when it may not.
+func (s *Server) forgeSecretNameAdmitted(w http.ResponseWriter, r *http.Request, id auth.Identity, teamID, name string) bool {
+	names, err := s.forgeSecretNames(r.Context(), teamID)
+	if err != nil {
+		httpError(w, http.StatusServiceUnavailable, "read the forge secret names the team's bots declare, to judge the name %q: %v", name, err)
+		return false
+	}
+	if !names[name] {
+		return true
+	}
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+		s.derivationError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// forgeSecretNames answers the workflow secret names a lane of teamID
+// presents to a forge: the names a run reads its forge token by
+// (secrets.ForgeTokenSecretNames) and the forge.secret every bot the team's
+// launches resolve declares (bundle.ForgeRequirements.SecretName) — the
+// team's own rows over the platform and baked catalog, the tier that serves
+// those launches (effectiveEntriesForTeam).
+func (s *Server) forgeSecretNames(ctx context.Context, teamID string) (map[string]bool, error) {
+	names := make(map[string]bool, len(secrets.ForgeTokenSecretNames)+1)
+	for _, n := range secrets.ForgeTokenSecretNames {
+		names[n] = true
+	}
+	names[bundle.DefaultForgeSecretName] = true
+	entries, err := s.effectiveEntriesForTeam(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.Forge != nil {
+			names[e.Forge.SecretName()] = true
+		}
+	}
+	return names, nil
 }

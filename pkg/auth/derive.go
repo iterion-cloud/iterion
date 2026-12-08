@@ -81,8 +81,11 @@ const (
 	// PATCH /api/teams/{id}/bots/{bot_id}/bindings), a trigger
 	// subscription's key or secret pins (POST/PUT /api/teams/{id}/triggers
 	// and /api/v1/triggers), the rename of a team secret (PATCH
-	// /api/teams/{id}/secrets/{secret_id}), a schedule's key pins or
-	// repository (POST/PATCH /api/teams/{id}/schedules), an OAuth app's
+	// /api/teams/{id}/secrets/{secret_id}), its delete and its creation
+	// under a forge secret name (DELETE and POST /api/teams/{id}/secrets),
+	// a binding's delete, a project-board binding (PUT /api/teams/{id}/
+	// board-binding), a schedule's key pins, routing, pool or repository
+	// (POST/PATCH /api/teams/{id}/schedules), an OAuth app's
 	// hook base every connection inherits (POST /api/teams/{id}/forge/
 	// oauth-apps, POST /api/admin/forge/oauth-apps), and a reconcile that
 	// moves an existing hook to another origin (forge.Orchestrator.

@@ -416,17 +416,17 @@ asymmetry: not listable there, still mutable there.
 | `PATCH` | `/api/me/api-keys/{key_id}` | per record scope | Update — same write semantics and `409` on a row from a newer build as the team route |
 | `DELETE` | `/api/me/api-keys/{key_id}` | per record scope | Delete — `404` on a row that is absent or tenant-hidden (see the note above) |
 | `GET` | `/api/teams/{id}/secrets` | team member | List team's generic secrets |
-| `POST` | `/api/teams/{id}/secrets` | team admin | Create |
+| `POST` | `/api/teams/{id}/secrets` | team admin | Create — a secret named `forge_token`, `gitlab_token`, `github_token` or the `forge.secret` a bot of the team declares is what every lane with no pin or binding for that name presents to the forge: it takes a live session, a personal access token is refused (`403`); any other name stays open |
 | `PATCH` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Update — a **rename** takes a live session (a team secret's name is the workflow secret name every lane resolves it under, `forge_token` included): a personal access token is refused (`403`); rotating the value stays open |
-| `DELETE` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Delete — `404` on a row that is absent or tenant-hidden |
+| `DELETE` | `/api/teams/{id}/secrets/{secret_id}` | team admin, live session | Delete — every lane that pinned, bound or named the secret falls through to the next candidate, so a personal access token is refused (`403`), a revoked session's access token too (`401`); `404` on a row that is absent or tenant-hidden |
 | `GET` | `/api/me/secrets` | member | Personal secrets |
 | `POST` | `/api/me/secrets` | member | Create |
 | `PATCH` | `/api/me/secrets/{secret_id}` | per record scope | Update — renaming a **team** secret through this path takes a live session, as above; a personal secret's rename stays open |
-| `DELETE` | `/api/me/secrets/{secret_id}` | per record scope | Delete — `404` on a row that is absent or tenant-hidden (see the note above) |
+| `DELETE` | `/api/me/secrets/{secret_id}` | per record scope | Delete — deleting a **team** secret through this path takes a live session, as above; a personal secret's delete stays open; `404` on a row that is absent or tenant-hidden (see the note above) |
 | `GET` | `/api/teams/{id}/bots/{bot_id}/bindings` | team member | List bot bindings |
 | `POST` | `/api/teams/{id}/bots/{bot_id}/bindings` | team admin, live session | Create binding — it chooses which stored secret every unattended lane of the bot presents, so a personal access token is refused (`403`), a revoked session's access token too (`401`) |
 | `PATCH` | `/api/teams/{id}/bots/{bot_id}/bindings/{binding_id}` | team admin, live session | Update — refused to a personal access token (`403`), like the create |
-| `DELETE` | `/api/teams/{id}/bots/{bot_id}/bindings/{binding_id}` | team admin | Delete |
+| `DELETE` | `/api/teams/{id}/bots/{bot_id}/bindings/{binding_id}` | team admin, live session | Delete — the bot's lanes then present the team's own secret of that name, so a personal access token is refused (`403`), like the create |
 
 Sources:
 [pkg/server/byok_routes.go](../pkg/server/byok_routes.go),
@@ -689,7 +689,7 @@ onto cards as `area:`/`mode:`/`prio:` labels. Runbook:
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/teams/{id}/board-binding` | team member | The binding, incl. the effective status map and the last sync |
-| `PUT` | `/api/teams/{id}/board-binding` | team admin | Bind / re-bind (resolves the board and caches its ids) |
+| `PUT` | `/api/teams/{id}/board-binding` | team admin, live session | Bind / re-bind (resolves the board and caches its ids). It chooses which stored connection the sync worker writes through, and to which board, so a personal access token is refused (`403`), a revoked session's access token too (`401`) |
 | `DELETE` | `/api/teams/{id}/board-binding` | team admin | Unbind |
 
 `PUT` takes the board's **address**, never its ids — every id in the stored
@@ -799,8 +799,8 @@ Recurring bots, the cloud counterpart of `iterion schedule` —
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/teams/{id}/schedules` | team member | List the team's cron-scheduled bots |
-| `POST` | `/api/teams/{id}/schedules` | team admin | Create a schedule — one that sets `repo_url` or `key_overrides` takes a live session: a personal access token is refused (`403`) |
-| `PATCH` | `/api/teams/{id}/schedules/{sid}` | team admin | Update one — a patch that changes `repo_url` or `key_overrides` (set, replace or clear) takes a live session: a personal access token is refused (`403`); echoing the stored values back stays open |
+| `POST` | `/api/teams/{id}/schedules` | team admin | Create a schedule — one that sets `repo_url`, `key_overrides`, `routing` or `pool` takes a live session: a personal access token is refused (`403`) |
+| `PATCH` | `/api/teams/{id}/schedules/{sid}` | team admin | Update one — a patch that changes `repo_url`, `key_overrides`, `routing` or `pool` (set, replace or clear) takes a live session: a personal access token is refused (`403`); echoing the stored values back stays open |
 | `DELETE` | `/api/teams/{id}/schedules/{sid}` | team admin | Remove one |
 
 `key_overrides` (provider → api key id) on the create and the `PATCH` pins

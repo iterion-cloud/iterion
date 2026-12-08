@@ -58,8 +58,14 @@ var remoteSecretsListCmd = &cobra.Command{
 
 var remoteSecretsSetCmd = &cobra.Command{
 	Use:   "set <name>",
-	Short: "Create a secret (value from --from-env/--from-file/stdin)",
-	Args:  cobra.ExactArgs(1),
+	Short: "Create a secret (value from --from-env/--from-file/stdin) — a team secret under a forge secret name: studio only from a stored token",
+	Long: "Create a secret. A team secret named forge_token, gitlab_token, " +
+		"github_token or the forge.secret a bot of the team declares is what " +
+		"every lane with no pin or binding for that name presents to the forge, " +
+		"so creating one takes a live session (the studio): from the personal " +
+		"access token the CLI stores the instance answers 403. Any other name, " +
+		"and a personal secret (--scope me), stay open.",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		value, err := cli.ReadSecretValue(remoteSecretFromEnv, remoteSecretFromFile, true)
 		if err != nil {
@@ -84,8 +90,12 @@ var remoteSecretsRotateCmd = &cobra.Command{
 
 var remoteSecretsDeleteCmd = &cobra.Command{
 	Use:   "delete <secret-id>",
-	Short: "Delete a secret",
-	Args:  cobra.ExactArgs(1),
+	Short: "Delete a secret — a team secret: studio only from a stored token",
+	Long: "Delete a secret. Deleting a team secret makes every lane that pinned, " +
+		"bound or named it present the next candidate instead, so it takes a " +
+		"live session (the studio): from the personal access token the CLI " +
+		"stores the instance answers 403. A personal secret (--scope me) stays open.",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := remoteScopedBase(cmd, c, "secrets")
 		if err != nil {
@@ -188,11 +198,13 @@ var remoteBindingsData string
 
 var remoteBindingsCmd = &cobra.Command{
 	Use:   "bindings <bot-id> [create|delete <binding-id>]",
-	Short: "Bot↔secret bindings for a bot (team scope; create — studio only from a stored token)",
+	Short: "Bot↔secret bindings for a bot (team scope; create and delete — studio only from a stored token)",
 	Long: "List, create or delete a bot's secret bindings. A binding chooses which " +
 		"stored team secret every unattended lane of the bot presents under a " +
-		"workflow secret name, so creating one takes a live session (the studio): " +
-		"from the personal access token the CLI stores the instance answers 403.",
+		"workflow secret name, and deleting one makes those lanes present the " +
+		"team's own secret of that name instead, so creating or deleting one takes " +
+		"a live session (the studio): from the personal access token the CLI " +
+		"stores the instance answers 403.",
 	Args: cobra.RangeArgs(1, 3),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := teamBase(cmd, c, "/bots/"+args[0]+"/bindings")

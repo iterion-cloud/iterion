@@ -31,11 +31,12 @@ var remoteSchedulesCreateData string
 
 var remoteSchedulesCreateCmd = &cobra.Command{
 	Use:   "create",
-	Short: "Create a schedule (--data JSON: {bot_id, cron, vars?, repo_url?, repo_ref?, disabled?, key_overrides?}) — with repo_url or key_overrides, studio only from a stored token",
-	Long: "Create a scheduled bot. A schedule that names a repository (repo_url) " +
-		"or pins api keys (key_overrides) chooses what every tick works on and " +
-		"spends, so it takes a live session (the studio): from the personal access " +
-		"token the CLI stores the instance answers 403.",
+	Short: "Create a schedule (--data JSON: {bot_id, cron, vars?, repo_url?, repo_ref?, disabled?, key_overrides?, routing?, pool?}) — with repo_url, key_overrides, routing or pool, studio only from a stored token",
+	Long: "Create a scheduled bot. A schedule that names a repository (repo_url), " +
+		"pins api keys (key_overrides), or carries a routing or a pool block " +
+		"chooses what every tick works on and which stored credential it spends, " +
+		"so it takes a live session (the studio): from the personal access token " +
+		"the CLI stores the instance answers 403.",
 	Args: cobra.NoArgs,
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := teamBase(cmd, c, "/schedules")
@@ -50,9 +51,9 @@ var remoteSchedulesUpdateData string
 
 var remoteSchedulesUpdateCmd = &cobra.Command{
 	Use:   "update <schedule-id>",
-	Short: "Update a schedule (--data JSON patch: a field left out is kept; key_overrides null or {} clears the pins) — changing repo_url or key_overrides: studio only from a stored token",
-	Long: "Update a scheduled bot. A patch that changes repo_url or key_overrides " +
-		"(set, replace or clear) takes a live session (the studio): from the " +
+	Short: "Update a schedule (--data JSON patch: a field left out is kept; key_overrides null or {} clears the pins) — changing repo_url, key_overrides, routing or pool: studio only from a stored token",
+	Long: "Update a scheduled bot. A patch that changes repo_url, key_overrides, " +
+		"routing or pool (set, replace or clear) takes a live session (the studio): from the " +
 		"personal access token the CLI stores the instance answers 403. Echoing " +
 		"the stored values back, and every other field, stay open.",
 	Args: cobra.ExactArgs(1),
