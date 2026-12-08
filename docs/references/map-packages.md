@@ -263,6 +263,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/forge/gitlab` | the GitLab implementation of forge.Admin: the OUTBOUND write-side client the orchestrator uses to list a connection's projects and… | — |
 | `pkg/forgetrigger` | projects the bots of a forge integration onto the trigger spine (ADR-172). | — |
 | `pkg/git` | a minimal wrapper around the `git` CLI for the studio's modified-files panel. | — |
+| `pkg/gitgateway` | the per-run git smart-HTTP gateway: the one door through which a run's agent reaches its bound forge repository over git. | — |
 | `pkg/hostmcp` | serves the host-owned MCP HTTP transports a SANDBOXED run reaches over the per-run gateway listener (C082): the board tools (/api/v1/mcp/board) and… | `RouteMux`, `TokenStore` |
 | `pkg/identity` | owns the multitenant user/team/membership domain. | `Store` |
 | `pkg/internal/appinfo` | — | — |
