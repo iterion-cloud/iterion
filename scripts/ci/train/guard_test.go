@@ -936,15 +936,20 @@ func trainUnderLinks(t *testing.T, base, id, text string, dirs []string, links m
 // A `..` after a name in a link text is resolved through that name, which may
 // be a symlink: a lexical reading names another place. A dangling link whose
 // text climbs after a name had clean take a LIVE worktree at the lexical
-// place, uncommitted files included. Such a text is not followed: the live
-// worktree is kept, and the train's gone registration is named.
-func TestCleanDoesNotFollowALinkTextThatClimbsAfterAName(t *testing.T) {
-	for _, form := range []string{"relative", "absolute"} {
+// place, uncommitted files included. The climb is resolved physically, as the
+// kernel does: the live worktree is kept, and the train's gone registration —
+// the one the text names — is removed.
+func TestCleanReadsALinkTextThatClimbsAfterANamePhysically(t *testing.T) {
+	for _, form := range []string{"relative", "absolute", "relative-twice"} {
 		t.Run(form, func(t *testing.T) {
 			base := t.TempDir()
 			far := filepath.Join(base, "far", "p")
 			iter := filepath.Join(base, "state", "iterion")
 			text := "a/../b"
+			if form == "relative-twice" {
+				// Up to state, back into iterion, through a, up again.
+				text = "../iterion/a/../b"
+			}
 			links := map[string]string{filepath.Join(iter, "a"): filepath.Join(far, "q")}
 			if form == "absolute" {
 				// <base>/s/a -> far/p/q, the text <base>/s/a/../b.
@@ -978,8 +983,8 @@ func TestCleanDoesNotFollowALinkTextThatClimbsAfterAName(t *testing.T) {
 			if !strings.Contains(list, "worktree "+lexical+"\n") {
 				t.Fatalf("the live worktree is no longer registered:\n%s", list)
 			}
-			if err == nil || !strings.Contains(err.Error(), train+" (gone)") {
-				t.Fatalf("clean: %v (said %q) — want a refusal naming the train's gone registration %s", err, out.String(), train)
+			if err != nil || strings.Contains(list, "worktree "+train+"\n") {
+				t.Fatalf("clean: %v (said %q) — want the train's gone registration %s removed:\n%s", err, out.String(), train, list)
 			}
 		})
 	}
@@ -1129,7 +1134,7 @@ func TestCleanNamesARegistrationItCannotReadAsSuch(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(trains, 0o755) })
 	var out strings.Builder
 	err := cmdClean(context.Background(), []string{"-id", "014"}, &out)
-	if err == nil || !strings.Contains(err.Error(), tree+" (cannot be read: ") || strings.Contains(err.Error(), "its directory is there") {
+	if err == nil || !strings.Contains(err.Error(), tree+" (cannot be read: ") || strings.Contains(err.Error(), tree+" (something is at its path") {
 		t.Fatalf("clean of a registration it cannot read: %v (said %q) — want it named as unreadable", err, out.String())
 	}
 	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+tree+"\n") {
@@ -1188,5 +1193,175 @@ func TestCleanLeavesARegistrationNestedUnderTheTrainsPath(t *testing.T) {
 	}
 	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+nested+"\n") {
 		t.Fatalf("the nested registration was removed:\n%s", list)
+	}
+}
+
+// ln -s "$PWD/../trains" and ln -s "$(dirname "$0")/../trains" write a link
+// text that climbs after a plain directory. Its climb resolves today as it
+// did when git registered the train: the dangling link is followed, and the
+// train's gone registration removed.
+func TestCleanFollowsALinkTextMadeFromAPathAndDotDot(t *testing.T) {
+	for _, form := range []string{"absolute", "relative"} {
+		t.Run(form, func(t *testing.T) {
+			base := t.TempDir()
+			work := filepath.Join(base, "work")
+			trains := filepath.Join(base, "trains")
+			text := work + "/../trains"
+			if form == "relative" {
+				// Read from <base>/state/iterion: up to <base>, into work, back up.
+				text = "../../work/../trains"
+			}
+			repo, _ := trainUnderLinks(t, base, "A", text, []string{work, trains}, nil)
+			tree := filepath.Join(trains, "A", "tree")
+			if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+tree+"\n") {
+				t.Fatalf("setup: git does not hold %s:\n%s", tree, list)
+			}
+			if err := os.Rename(trains, trains+"-gone"); err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			if err := cmdClean(context.Background(), []string{"-id", "A"}, &out); err != nil {
+				t.Fatalf("clean under a link text %q: %v", text, err)
+			}
+			if list := mustGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "worktree "+tree+"\n") {
+				t.Fatalf("the train's gone registration stays:\n%s", list)
+			}
+		})
+	}
+}
+
+// A climb clean cannot resolve — the name before the `..` is gone, and what
+// it was is unknown — is never read lexically: a live worktree at the lexical
+// place is kept, and the train's gone registration is named.
+func TestCleanNamesWhatItFindsWhenALinkTextsClimbCannotBeResolved(t *testing.T) {
+	base := t.TempDir()
+	far := filepath.Join(base, "far", "p")
+	iter := filepath.Join(base, "state", "iterion")
+	repo, _ := trainUnderLinks(t, base, "A", "a/../b", []string{filepath.Join(far, "q"), filepath.Join(far, "b")},
+		map[string]string{filepath.Join(iter, "a"): filepath.Join(far, "q")})
+	train := filepath.Join(far, "b", "A", "tree")
+	lexical := filepath.Join(iter, "b", "A", "tree")
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", lexical)
+	keep := filepath.Join(lexical, "uncommitted.txt")
+	if err := os.WriteFile(keep, []byte("u\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The train's directory goes, and so does a: the climb through it cannot
+	// be resolved any more.
+	if err := os.Rename(filepath.Join(far, "b"), filepath.Join(far, "b-gone")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(iter, "a"), filepath.Join(iter, "a-gone")); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "A"}, &out)
+	if _, serr := os.Stat(keep); serr != nil {
+		t.Fatalf("clean took a live worktree that is not the train's: %v (clean: %v, said %q)", serr, err, out.String())
+	}
+	if err == nil || !strings.Contains(err.Error(), train+" (gone)") {
+		t.Fatalf("clean: %v (said %q) — want a refusal naming the train's gone registration %s", err, out.String(), train)
+	}
+}
+
+// shellQuote leaves a plain word as it is and quotes anything else as one
+// word for a POSIX shell: sh reads back exactly what it was given.
+func TestShellQuoteRoundTripsThroughSh(t *testing.T) {
+	for _, s := range []string{"t1", "/plain/path-1.2_x", "", "/a b/c", "it's", "/x\ny", "a$HOME", "`id`", "-dash", "a\tb", "back\\slash", "a;b&c|d", "lot(2)", "trail\n"} {
+		out, err := exec.Command("sh", "-c", "printf %s "+shellQuote(s)).Output()
+		if err != nil || string(out) != s {
+			t.Errorf("shellQuote(%q) = %s, through sh: %q, %v", s, shellQuote(s), out, err)
+		}
+	}
+	if got := shellQuote("t1"); got != "t1" {
+		t.Errorf("shellQuote(%q) = %s — want a plain word left as it is", "t1", got)
+	}
+}
+
+// The advice a run gives once it owns a worktree is a command line: run by a
+// shell, from anywhere, it reaches the main checkout — whose path may hold a
+// space — and asks task to clean that train.
+func TestRunAdviceRunsFromACheckoutWhosePathHoldsASpace(t *testing.T) {
+	isolateGit(t)
+	top := filepath.Join(t.TempDir(), "my repos")
+	origin := filepath.Join(top, "origin.git")
+	repo := filepath.Join(top, "iterion")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, top, "init", "--quiet", "--bare", origin)
+	mustGit(t, repo, "init", "--quiet")
+	writeFiles(t, repo, map[string]string{"a.txt": "a\n"})
+	mustGit(t, repo, "add", "--", "a.txt")
+	mustGit(t, repo, "commit", "--quiet", "-m", "base")
+	mustGit(t, repo, "remote", "add", "origin", origin)
+	mustGit(t, repo, "push", "--quiet", "origin", "main")
+	sha := mustGit(t, repo, "rev-parse", "HEAD")
+	t.Chdir(repo)
+	bin := t.TempDir()
+	// A gh that knows one pull request, whose head the remote cannot fetch:
+	// the run fails after it owns its worktree, and gives its advice.
+	gh := "#!/bin/sh\ncase \"$2\" in\n*/files*) echo '[]';;\n*) echo '{\"number\":1,\"state\":\"open\",\"draft\":false,\"base\":{\"ref\":\"main\"},\"head\":{\"ref\":\"x\",\"sha\":\"" + sha + "\",\"repo\":{\"full_name\":\"SocialGouv/iterion\"}},\"user\":{\"login\":\"u\"}}';;\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(t.TempDir(), "task-called")
+	task := "#!/bin/sh\npwd > '" + record + "'\nprintf '%s\\n' \"$@\" >> '" + record + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "task"), []byte(task), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+	var stdout, stderr strings.Builder
+	err := cmdRun(context.Background(), []string{"-id", "r(1)", "-setup", "", "1"}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("cmdRun: no error — want a failure after the worktree is made")
+	}
+	_, advice, ok := strings.Cut(err.Error(), "drop it from the main checkout: ")
+	if !ok {
+		t.Fatalf("cmdRun: %v — want the advice", err)
+	}
+	cmd := exec.Command("sh", "-c", strings.TrimSpace(advice))
+	cmd.Dir = t.TempDir()
+	if b, rerr := cmd.CombinedOutput(); rerr != nil {
+		t.Fatalf("the advice %q, run by sh: %v: %s", advice, rerr, b)
+	}
+	if got, _ := os.ReadFile(record); string(got) != repo+"\nci:train\n--\nclean\n-id\nr(1)\n" {
+		t.Fatalf("the advice ran task with %q — want it from %s, cleaning r(1)", got, repo)
+	}
+}
+
+// The advice a landing gives when its worktree stays names the train by an id
+// validID accepts, quoted: a shell runs task with that id, whole.
+func TestLandingCleanupAdviceQuotesTheID(t *testing.T) {
+	isolateGit(t)
+	repo := t.TempDir()
+	mustGit(t, repo, "init", "--quiet")
+	t.Chdir(repo)
+	bin := t.TempDir()
+	records := t.TempDir()
+	task := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TASK_RECORD\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "task"), []byte(task), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for i, id := range []string{"t1", "lot(2)", "it's", "a$HOME", "a;b", "fix&go"} {
+		if err := validID(id); err != nil {
+			t.Fatalf("validID(%q): %v", id, err)
+		}
+		var out strings.Builder
+		_ = cleanupAfterLanding(context.Background(), &gitRunner{}, filepath.Join(t.TempDir(), "never"), id, &out)
+		_, rest, _ := strings.Cut(out.String(), "drop it with `")
+		advice, _, _ := strings.Cut(rest, "`\n")
+		record := filepath.Join(records, fmt.Sprintf("%d", i))
+		cmd := exec.Command("sh", "-c", advice)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "TASK_RECORD="+record)
+		if b, rerr := cmd.CombinedOutput(); rerr != nil {
+			t.Fatalf("id %q: the advice %q, run by sh: %v: %s", id, advice, rerr, b)
+		}
+		if got, _ := os.ReadFile(record); string(got) != "ci:train\n--\nclean\n-id\n"+id+"\n" {
+			t.Fatalf("id %q: the advice %q ran task with %q", id, advice, got)
+		}
 	}
 }

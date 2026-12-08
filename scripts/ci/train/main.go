@@ -300,7 +300,7 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	// how to drop it, since each registered worktree costs a sandboxed
 	// session a deny path.
 	withClean := func(err error) error {
-		return fmt.Errorf("%w — its worktree stays for inspection; drop it from the main checkout: (cd %s && task ci:train -- clean -id %s)", err, checkout, *id)
+		return fmt.Errorf("%w — its worktree stays for inspection; drop it from the main checkout: (cd %s && task ci:train -- clean -id %s)", err, shellQuote(checkout), shellQuote(*id))
 	}
 	for _, pr := range prs {
 		if _, err := g.run(ctx, dir, "fetch", "--quiet", *remote, fmt.Sprintf("pull/%d/head", pr.Number)); err != nil {
@@ -509,7 +509,7 @@ func flagName(w string) string {
 // exit 2 ("no verdict") would tell a script nothing landed.
 func cleanupAfterLanding(ctx context.Context, g *gitRunner, root, id string, stderr io.Writer) error {
 	if _, err := removeWorktree(ctx, g, root); err != nil {
-		fmt.Fprintf(stderr, "ci:train: landed, but its worktree stays: %v — drop it with `task ci:train -- clean -id %s`\n", err, id)
+		fmt.Fprintf(stderr, "ci:train: landed, but its worktree stays: %v — drop it with `task ci:train -- clean -id %s`\n", err, shellQuote(id))
 	}
 	return nil
 }
@@ -643,8 +643,21 @@ func standingInTheWay(w worktreeEntry) string {
 	}
 }
 
-// shellQuote quotes s as one word for a POSIX shell.
+// shellQuote quotes s as one word for a POSIX shell, and leaves a plain word
+// — letters, digits and /._-:@+, only — as it is.
 func shellQuote(s string) string {
+	plain := s != ""
+	for _, r := range s {
+		letter := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+		digit := r >= '0' && r <= '9'
+		if !letter && !digit && !strings.ContainsRune("/._-:@+,", r) {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return s
+	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
@@ -682,10 +695,11 @@ func registeredWorktrees(ctx context.Context, g *gitRunner, wd string) ([]worktr
 // physicalParent is Dir(p) under the name git registered it: every symlink
 // resolved — one that dangles through its link text, which names where it led
 // when it resolved — and the components past the first missing one kept as
-// written. A link text with a `..` after a name is not followed: that `..` is
-// resolved through the name, which may be a symlink, and read lexically it
-// names another place. The link then reads as a name, which git does not
-// list, and removeWorktree names what it finds instead of removing it.
+// written. A `..` in a link text is resolved through what precedes it, which
+// may be a symlink, as the kernel does — never lexically, which names another
+// place. A text whose climb cannot be resolved any more is not followed: the
+// link then reads as a name, which git does not list, and removeWorktree
+// names what it finds instead of removing it.
 func physicalParent(p string) (string, error) {
 	dir := filepath.Dir(p)
 	var missing []string
@@ -699,23 +713,32 @@ func physicalParent(p string) (string, error) {
 		}
 		// Readlink answers only when every directory above dir resolves:
 		// dir is then a link to nothing, and its text names where it led.
-		if target, lerr := os.Readlink(dir); lerr == nil && !climbsAfterAName(target) {
-			if hops++; hops > 40 {
-				return "", fmt.Errorf("%s: too many levels of symbolic links", dir)
-			}
+		if target, lerr := os.Readlink(dir); lerr == nil {
 			if !filepath.IsAbs(target) {
-				// A relative link is read from the directory that holds it,
-				// resolved: its leading `..` climb physical parents.
-				above, err := filepath.EvalSymlinks(filepath.Dir(dir))
-				if err != nil {
-					return "", err
-				}
-				target = filepath.Join(above, target)
+				// A relative link is read from the directory that holds it.
+				// The text is kept as written, its `..` included: the
+				// directory is resolved with it, below.
+				target = filepath.Dir(dir) + string(filepath.Separator) + target
 			}
-			// Cleaned: a trailing slash, as ln -s keeps from a completed
-			// target, does not repeat the last name.
-			dir = filepath.Clean(target)
-			continue
+			followed := true
+			if head, tail, ok := cutAfterLastDotDot(target); ok {
+				// EvalSymlinks resolves each `..` through what precedes it;
+				// what follows the last one is names.
+				if r, err := filepath.EvalSymlinks(head); err == nil {
+					target = filepath.Join(r, tail)
+				} else {
+					followed = false
+				}
+			}
+			if followed {
+				if hops++; hops > 40 {
+					return "", fmt.Errorf("%s: too many levels of symbolic links", dir)
+				}
+				// Cleaned: a trailing slash, as ln -s keeps from a completed
+				// target, does not repeat the last name.
+				dir = filepath.Clean(target)
+				continue
+			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -726,20 +749,14 @@ func physicalParent(p string) (string, error) {
 	}
 }
 
-// climbsAfterAName reports whether a link text holds a `..` after a name:
-// only a leading `..` reads the same lexically and physically.
-func climbsAfterAName(text string) bool {
-	named := false
-	for _, e := range strings.Split(filepath.ToSlash(text), "/") {
-		switch e {
-		case "", ".":
-		case "..":
-			if named {
-				return true
-			}
-		default:
-			named = true
+// cutAfterLastDotDot splits a path after its last `..` element: head ends
+// with it, tail holds only names. It reports whether there is one.
+func cutAfterLastDotDot(path string) (head, tail string, ok bool) {
+	elems := strings.Split(path, string(filepath.Separator))
+	for i := len(elems) - 1; i >= 0; i-- {
+		if elems[i] == ".." {
+			return strings.Join(elems[:i+1], string(filepath.Separator)), strings.Join(elems[i+1:], string(filepath.Separator)), true
 		}
 	}
-	return false
+	return "", "", false
 }
