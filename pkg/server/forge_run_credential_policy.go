@@ -10,6 +10,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/forge"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/server/cloudpublisher"
+	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 // On GitHub only a GitHub App connection serves runs: its installation
@@ -28,10 +29,6 @@ const githubAppRunRemedy = "migrate to a GitHub App connection: connect GitHub i
 
 // gitlabOAuthRunFlagRemedy is what the GitLab OAuth flag recommends.
 const gitlabOAuthRunFlagRemedy = "reconnect it posting as project bots (bot_identity=project_token) so runs receive a per-repository bot token instead"
-
-// githubIssuedTokenPrefixes are GitHub's documented token prefixes: a value
-// carrying one is a token GitHub issued.
-var githubIssuedTokenPrefixes = []string{"ghp_", "github_pat_", "gho_", "ghu_", "ghs_", "ghr_"}
 
 // githubPersonalConnectRefusal refuses creating a GitHub connection of a
 // mode other than the App mode. nil for any other provider or mode.
@@ -126,21 +123,76 @@ func (s *Server) RunForgeSecretsVetter() cloudpublisher.RunForgeSecretsVetter {
 	return s.vetRunForgeSecrets
 }
 
-// vetRunForgeSecrets refuses a run that would receive a forge credential of
-// a kind no run receives, and flags the ones served with a notice:
+// modelReachRemedy is what a refusal of a credential within a model's reach
+// names.
+const modelReachRemedy = "read or act through iterion's server-side surfaces instead of a token in the run " +
+	"(the run's forge read and write capabilities, a connector action, a host-side registry login), " +
+	"or declare the secret only in a workflow with no model-driven node"
+
+// securityReadRunRemedy is what a refusal of a dependabot_tokens secret
+// iterion does not maintain names.
+const securityReadRunRemedy = "enable security read on a GitHub App connection so iterion maintains the team's map, " +
+	"and remove any user-scoped or hand-set secret of that name"
+
+// issuedTokenRemedy is, per issuer, what a refusal of a forge token iterion
+// did not provide names.
+func issuedTokenRemedy(issuer forge.Provider) string {
+	if issuer == forge.ProviderGitHub {
+		return githubAppRunRemedy
+	}
+	return "connect the forge (a forge connection) so iterion provides the run's own token, " +
+		"or read through iterion's server-side surfaces, and remove the secret"
+}
+
+// runSecretSource names where a vetted secret's value came from.
+func runSecretSource(sec cloudpublisher.RunForgeSecret) string {
+	if sec.SecretID == "" {
+		return "a value no record holds"
+	}
+	return "record " + sec.SecretID
+}
+
+// vetRunForgeSecrets refuses a run that would receive a credential of a
+// kind no run receives, and flags the ones served with a notice. Each
+// resolved secret, whatever its name, is judged in this order:
+//   - a forge, tracker or registry credential
+//     (secrets.ModelReachCredentialNames) is refused in a model-driven workflow (req.ModelDriven);
+//   - dependabot_tokens is served only as the map iterion's security-read
+//     flow maintains (forge.IsIterionSecurityReadSecret), resolved at team
+//     tier: its values are installation tokens iterion mints;
 //   - a secret a connection manages is judged by that connection: a GitHub
 //     PAT or OAuth connection is refused (forgeConnectionRunRefusal); a pat
 //     connection holding a token of a refused kind is refused
 //     (connection.StoredPATRefusal), the value judged being the one the run
-//     would receive; a GitLab OAuth connection's own token is flagged;
+//     would receive; a GitLab OAuth connection's own token is flagged. Under
+//     a clone credential name (secrets.CloneCredentialNames) it is the
+//     run's forge credential iterion provides, and is served;
+//   - any other value carrying a GitHub- or GitLab-issued token
+//     (connection.FindForgeIssuedToken: bare, inside a JSON document, or
+//     embedded) is refused: iterion did not provide it;
 //   - a hand-entered forge credential (secrets.CloneCredentialNames) is
-//     refused when it is a GitHub-issued token, or when the run is on GitHub
-//     (a GitHub lane, or a laneless run cloning a GitHub forge): no GitHub
-//     token but an App's installation token reaches a run, and only an App
-//     connection's managed secret carries one.
+//     refused when the run is on GitHub (a GitHub lane, or a laneless run
+//     cloning a GitHub forge): no GitHub token but an App's installation
+//     token reaches a run, and only an App connection's managed secret
+//     carries one.
 func (s *Server) vetRunForgeSecrets(ctx context.Context, req cloudpublisher.RunForgeSecretsRequest) ([]string, error) {
 	var warnings []string
 	for _, sec := range req.Secrets {
+		if req.ModelDriven && slices.Contains(secrets.ModelReachCredentialNames, sec.Name) {
+			return nil, fmt.Errorf("%w: secret %s (%s) is a forge, tracker or registry credential, and this workflow holds a node a model drives, whose shell reads every secret the run mounts; %s",
+				cloudpublisher.ErrRunForgeCredentialRefused, sec.Name, runSecretSource(sec), modelReachRemedy)
+		}
+		if sec.Name == forge.SecurityReadSecretName {
+			own, err := s.isIterionSecurityReadResolution(ctx, req.TenantID, sec)
+			if err != nil {
+				return nil, fmt.Errorf("vet secret %s: %w", sec.Name, err)
+			}
+			if !own {
+				return nil, fmt.Errorf("%w: secret %s (%s, resolved at %s tier) is not the team map iterion's security-read flow maintains — only that map, resolved at team tier, reaches a run; %s",
+					cloudpublisher.ErrRunForgeCredentialRefused, sec.Name, runSecretSource(sec), scopeLabel(sec.Scope), securityReadRunRemedy)
+			}
+			continue
+		}
 		owner, managed, err := s.forgeSecretOwner(ctx, req.TenantID, sec.SecretID)
 		if err != nil {
 			return nil, err
@@ -158,40 +210,61 @@ func (s *Server) vetRunForgeSecrets(ctx context.Context, req cloudpublisher.RunF
 					warnings = append(warnings, fmt.Sprintf("secret %s: %s", sec.Name, flag))
 				}
 			}
+			if slices.Contains(secrets.CloneCredentialNames, sec.Name) {
+				continue
+			}
+		}
+		if tok, ok := connection.FindForgeIssuedToken(sec.Value); ok {
+			return nil, fmt.Errorf("%w: secret %s (%s) is carrying a %s-issued token (%s…) in %s, which iterion did not provide — a run receives only the forge credential iterion provides it; %s",
+				cloudpublisher.ErrRunForgeCredentialRefused, sec.Name, runSecretSource(sec), tok.IssuerName(), tok.Prefix, tok.Where, issuedTokenRemedy(tok.Issuer))
+		}
+		if managed || !slices.Contains(secrets.CloneCredentialNames, sec.Name) {
 			continue
 		}
-		if !slices.Contains(secrets.CloneCredentialNames, sec.Name) {
-			continue
-		}
-		why, err := s.githubHandEnteredReason(req, sec.Value)
+		why, err := s.githubHandEnteredReason(req)
 		if err != nil {
 			return nil, fmt.Errorf("vet secret %s: %w", sec.Name, err)
 		}
 		if why != "" {
-			source := sec.SecretID
-			if source == "" {
-				source = "a value no record holds"
-			} else {
-				source = "record " + source
-			}
 			return nil, fmt.Errorf("%w: secret %s (%s) is a hand-entered forge credential %s — on GitHub no run receives a long-lived personal token; %s",
-				cloudpublisher.ErrRunForgeCredentialRefused, sec.Name, source, why, githubAppRunRemedy)
+				cloudpublisher.ErrRunForgeCredentialRefused, sec.Name, runSecretSource(sec), why, githubAppRunRemedy)
 		}
 	}
 	return warnings, nil
 }
 
-// githubHandEnteredReason says why a hand-entered forge credential is a
-// GitHub personal token for req's run, "" when it is not: its value carries
-// a GitHub token prefix, the lane is GitHub's, or a laneless run clones a
-// repository on a GitHub forge (github.com, or an operator-listed GitHub
-// host).
-func (s *Server) githubHandEnteredReason(req cloudpublisher.RunForgeSecretsRequest, value string) (string, error) {
-	for _, prefix := range githubIssuedTokenPrefixes {
-		if strings.HasPrefix(value, prefix) {
-			return "carrying a GitHub-issued token (" + prefix + "…)", nil
-		}
+// isIterionSecurityReadResolution reports whether sec is the team's
+// dependabot_tokens map iterion maintains, resolved at team tier: a
+// user-scoped secret of that name outranks the team's at resolution, and a
+// hand-set one holds a person's tokens.
+func (s *Server) isIterionSecurityReadResolution(ctx context.Context, tenantID string, sec cloudpublisher.RunForgeSecret) (bool, error) {
+	if sec.Scope != "team" || sec.SecretID == "" {
+		return false, nil
 	}
+	if s.genericSecrets == nil {
+		return false, fmt.Errorf("no generic secret store is wired to read record %s's provenance", sec.SecretID)
+	}
+	rec, err := s.genericSecrets.Get(store.WithTenant(ctx, tenantID), sec.SecretID)
+	if err != nil {
+		return false, fmt.Errorf("read record %s's provenance: %w", sec.SecretID, err)
+	}
+	return forge.IsIterionSecurityReadSecret(rec, tenantID), nil
+}
+
+// scopeLabel names a resolution tier in a refusal.
+func scopeLabel(scope string) string {
+	if scope == "" {
+		return "no"
+	}
+	return scope
+}
+
+// githubHandEnteredReason says why a hand-entered forge credential is a
+// GitHub personal token for req's run, "" when it is not: the lane is
+// GitHub's, or a laneless run clones a repository on a GitHub forge
+// (github.com, or an operator-listed GitHub host). A value carrying a
+// forge's token prefix is refused before (connection.FindForgeIssuedToken).
+func (s *Server) githubHandEnteredReason(req cloudpublisher.RunForgeSecretsRequest) (string, error) {
 	switch forge.Provider(req.ForgeProvider) {
 	case forge.ProviderGitHub:
 		return "on a GitHub lane", nil

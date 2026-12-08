@@ -725,6 +725,15 @@ const ForgeScopeActions = "actions"
 // carries the forge's security_events or vulnerability_alerts permission.
 const ForgeScopeSecurityAlerts = "security_alerts"
 
+// ForgeScopeSecurityAlertsOrg is the scope a bot declares to read the
+// Dependabot alerts of a whole GitHub organization, as the vulnerability
+// sentinel does: at read or above it mints the org alert-read capability
+// into the run's publish grant. The read crosses the deterministic publish
+// surface, where the server mints a token per call from the team's GitHub
+// App connection installed on that organization with security read
+// enabled. No run holds an organization-wide token.
+const ForgeScopeSecurityAlertsOrg = "security_alerts_org"
+
 // The schedule-row vars the server reads for a bot declaring
 // ForgeScopeSecurityAlerts at write. SecurityAlertsModeVar must read
 // SecurityAlertsModeEnforce on the row that launched the run for the
@@ -809,6 +818,8 @@ var (
 		ForgeScopeActions:   true, // dispatch a repository workflow
 		// read and dismiss security alerts
 		ForgeScopeSecurityAlerts: true,
+		// read an organization's Dependabot alerts
+		ForgeScopeSecurityAlertsOrg: true,
 	}
 	knownForgeScopeLevels = map[string]bool{
 		"read":  true,
@@ -847,11 +858,11 @@ type ForgeRequirements struct {
 	// TokenScopes is a normalized permission map (key -> "read" |
 	// "write" | "admin"); keys ∈ {pull_requests, repository, issues,
 	// webhooks, statuses, approvals, merge, reviewers, actions,
-	// security_alerts}. The provisioner always needs webhook-admin
-	// regardless of this map. Declaring it is informational, except the
-	// merge-gate scopes (statuses, approvals, merge, reviewers), actions and
-	// security_alerts, which mint the matching capabilities into the bots'
-	// publish grants. Unioned across co-enabled bots to size the requested
+	// security_alerts, security_alerts_org}. The provisioner always needs
+	// webhook-admin regardless of this map. Declaring it is informational,
+	// except the merge-gate scopes (statuses, approvals, merge, reviewers),
+	// actions, security_alerts and security_alerts_org, which mint the
+	// matching capabilities into the bots' publish grants. Unioned across co-enabled bots to size the requested
 	// OAuth scope.
 	TokenScopes map[string]string `yaml:"token_scopes,omitempty"`
 

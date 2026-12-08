@@ -17,10 +17,18 @@ org login → token:
 {"socialgouv": "ghs_…", "dnum-socialgouv": "ghs_…"}
 ```
 
-`"*"` is accepted as a fallback key for every org. The **shape is the
-contract, not the mint**: a deployment without the GitHub App flow
-fills the same secret by hand with fine-grained PATs
-("Dependabot alerts: read-only", one per org).
+`"*"` is accepted as a fallback key for every org.
+
+**In the cloud, only the map iterion maintains reaches a run.** The launch
+vetter serves `dependabot_tokens` only when it is the team secret the
+security-read flow created, resolved at team tier, and only to a workflow
+with no model-driven node (vuln-watch has none). A hand-set map of PATs, or
+a user-scoped secret of that name, refuses the launch
+(`ErrRunForgeCredentialRefused`; [secrets.md](secrets.md)). A bot can read
+an organization's alerts without holding any token at all: declare the
+`security_alerts_org` scope and read them through the server
+([forge-security-alerts.md](forge-security-alerts.md#an-organizations-dependabot-alerts-kind-org_alerts)).
+A local or desktop run still fills the secret by hand.
 
 Mind which store you write, they are different secrets:
 

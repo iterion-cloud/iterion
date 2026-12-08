@@ -9,8 +9,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 // admitRunForgeSecrets installs a vetter that admits every secret, for the
@@ -125,4 +128,41 @@ func firstName(s []RunForgeSecret) string {
 		return ""
 	}
 	return s[0].Name
+}
+
+// The vetter is told whether a model drives the launched workflow (a node a
+// model drives may hold a shell) and the tier each secret resolved at: an
+// agent node makes the request model-driven, a tool-only workflow does not.
+func TestTheRunForgeSecretsVetterIsToldWhetherAModelDrivesTheWorkflow(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		node  ir.Node
+		model bool
+	}{
+		{"an agent node", &ir.AgentNode{BaseNode: ir.BaseNode{ID: "agent"}}, true},
+		{"a tool node only", &ir.ToolNode{BaseNode: ir.BaseNode{ID: "tool"}}, false},
+	} {
+		f := newCloneLaunchFixture(t)
+		f.p.SetCloneCredentialBinder(f.recordingBinder("https://gitlab.com"))
+		var got []RunForgeSecretsRequest
+		f.p.SetRunForgeSecretsVetter(func(_ context.Context, req RunForgeSecretsRequest) ([]string, error) {
+			got = append(got, req)
+			return nil, ErrRunForgeCredentialRefused
+		})
+		wf := &ir.Workflow{Name: "review", Secrets: map[string]*ir.Secret{"forge_token": {}},
+			Nodes: map[string]ir.Node{tc.node.NodeID(): tc.node}}
+		_, err := f.p.SubmitLaunch(store.WithIdentity(context.Background(), "team", "webhook:user"), "run-clone", runview.LaunchSpec{
+			FilePath: "review.bot", Source: "workflow review:\n  start -> done\n",
+			RepoURL: "https://gitlab.com/acme/widgets.git", RepoRef: "main", BotID: "review-pr", CloneForgeProvider: "gitlab",
+		}, wf, &runview.CompiledSource{Hash: "hash"})
+		if !errors.Is(err, ErrRunForgeCredentialRefused) || len(got) != 1 {
+			t.Fatalf("%s: SubmitLaunch = %v after %d vetter call(s), want the vetter's refusal after one", tc.name, err, len(got))
+		}
+		if got[0].ModelDriven != tc.model {
+			t.Fatalf("%s: vetter request ModelDriven = %v, want %v", tc.name, got[0].ModelDriven, tc.model)
+		}
+		if len(got[0].Secrets) != 1 || got[0].Secrets[0].Scope != "team" {
+			t.Fatalf("%s: vetter secrets = %+v, want forge_token resolved at team tier", tc.name, got[0].Secrets)
+		}
+	}
 }

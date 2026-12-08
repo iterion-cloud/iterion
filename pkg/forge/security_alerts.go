@@ -118,6 +118,10 @@ type SecurityAlert struct {
 	Location *AlertLocation `json:"location,omitempty"`
 	// Package is the dependency a dependency alert concerns.
 	Package *AlertPackage `json:"package,omitempty"`
+	// Repository is the repository a dependency alert of an
+	// organization-level list belongs to ("owner/name"); empty on a
+	// repository's own list.
+	Repository string `json:"repository,omitempty"`
 	// HTMLURL is the alert's page on the forge.
 	HTMLURL   string    `json:"html_url,omitempty"`
 	CreatedAt time.Time `json:"created_at"`

@@ -133,6 +133,63 @@ func (c *AdminClient) ListSecurityAlerts(ctx context.Context, repo string, q for
 	}
 }
 
+// ListOrgDependabotAlerts lists the Dependabot alerts of org's repositories
+// the token reaches, newest-updated first: GET /orgs/{org}/dependabot/alerts,
+// one walk for all requested states (open when none), along GitHub's Link
+// pagination to the end, to q.UpdatedSince, or to the page bound. Each alert
+// names its repository (forge.SecurityAlert.Repository).
+func (c *AdminClient) ListOrgDependabotAlerts(ctx context.Context, org string, q forge.AlertQuery) ([]forge.SecurityAlert, error) {
+	if !githubLogin(org) {
+		return nil, fmt.Errorf("github: %q is not a GitHub organization login", org)
+	}
+	states := q.States
+	if len(states) == 0 {
+		states = []string{forge.AlertStateOpen}
+	}
+	for _, state := range states {
+		if !dependabotState(state) {
+			return nil, fmt.Errorf("github: Dependabot has no %q state (want open, fixed, dismissed or auto_dismissed)", state)
+		}
+	}
+	maxPages, err := alertMaxPages(q.MaxPages)
+	if err != nil {
+		return nil, err
+	}
+	path := "/orgs/" + org + "/dependabot/alerts?" + url.Values{
+		"state": {strings.Join(states, ",")}, "sort": {"updated"}, "direction": {"desc"},
+		"per_page": {strconv.Itoa(alertsPerPage)},
+	}.Encode()
+	var out []forge.SecurityAlert
+	err = walkPages(ctx, c, path, maxPages, "list the organization's Dependabot alerts", PermissionVulnerabilityAlerts+":read",
+		func(w dependabotAlertWire) bool {
+			a := w.normalize()
+			if !q.UpdatedSince.IsZero() && a.UpdatedAt.Before(q.UpdatedSince) {
+				return false
+			}
+			out = append(out, a)
+			return true
+		})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// githubLogin reports whether s is shaped like a GitHub user or
+// organization login: 1 to 39 letters, digits or inner hyphens.
+func githubLogin(s string) bool {
+	if s == "" || len(s) > 39 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 // GetSecurityAlert reads one alert. An alert the forge does not show is a
 // *forge.NotFoundError (errors.Is forge.ErrNotFound).
 func (c *AdminClient) GetSecurityAlert(ctx context.Context, repo string, source forge.SecurityAlertSource, number int) (forge.SecurityAlert, error) {
@@ -519,6 +576,10 @@ type dependabotAlertWire struct {
 		Summary  string  `json:"summary"`
 		Severity string  `json:"severity"`
 	} `json:"security_advisory"`
+	// Repository is set on an organization-level list.
+	Repository struct {
+		FullName string `json:"full_name"`
+	} `json:"repository"`
 	SecurityVulnerability struct {
 		Severity               string `json:"severity"`
 		VulnerableVersionRange string `json:"vulnerable_version_range"`
@@ -535,7 +596,7 @@ func (w dependabotAlertWire) normalize() forge.SecurityAlert {
 	}
 	a := forge.SecurityAlert{
 		Source: forge.AlertSourceDependabot, Number: w.Number, State: w.State, SecuritySeverity: sev,
-		RuleID: w.SecurityAdvisory.GHSAID, Summary: w.SecurityAdvisory.Summary,
+		RuleID: w.SecurityAdvisory.GHSAID, Summary: w.SecurityAdvisory.Summary, Repository: w.Repository.FullName,
 		HTMLURL: w.HTMLURL, CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt,
 		FixedAt: w.FixedAt, DismissedAt: w.DismissedAt,
 		DismissedReason: deref(w.DismissedReason), DismissedComment: deref(w.DismissedComment),

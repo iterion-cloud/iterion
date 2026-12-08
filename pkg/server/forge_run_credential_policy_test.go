@@ -172,8 +172,10 @@ func TestRunForgeSecretsVetterRefusesTheManagedCopyOfARefusedStoredPAT(t *testin
 
 // A hand-entered forge credential is a GitHub personal token when its value
 // carries a GitHub prefix (any lane), when the lane is GitHub's, or when a
-// laneless run clones github.com: each alone refuses it. A plain value on a
-// GitLab lane, and a non-forge secret on a GitHub lane, are served.
+// laneless run clones github.com: each alone refuses it. An unprefixed
+// value on a GitLab lane, and an unprefixed non-forge secret on a GitHub
+// lane, are served (a prefixed one is refused whatever its name:
+// TestRunForgeSecretsVetterRefusesAForgeIssuedTokenItDidNotProvide).
 func TestRunForgeSecretsVetterRefusesAHandEnteredGitHubForgeCredential(t *testing.T) {
 	s := newEgressServer(t)
 	seedGenericSecret(t, s, "sec-hand", "forge_token", "unused")
@@ -188,9 +190,9 @@ func TestRunForgeSecretsVetterRefusesAHandEnteredGitHubForgeCredential(t *testin
 		}
 	}
 	for _, tc := range []struct{ name, lane, repo, secret, value string }{
-		{"a plain value on a GitLab lane", "gitlab", "https://gitlab.com/acme/w.git", "forge_token", "glpat-x"},
-		{"a laneless run cloning gitlab.com", "", "https://gitlab.com/acme/w.git", "forge_token", "glpat-x"},
-		{"a non-forge secret on a GitHub lane", "github", "https://github.com/acme/w.git", "slack_token", "ghp_notAForgeCredentialName"},
+		{"a plain value on a GitLab lane", "gitlab", "https://gitlab.com/acme/w.git", "forge_token", "unprefixed-gitlab-token"},
+		{"a laneless run cloning gitlab.com", "", "https://gitlab.com/acme/w.git", "forge_token", "unprefixed-gitlab-token"},
+		{"a non-forge secret on a GitHub lane", "github", "https://github.com/acme/w.git", "slack_token", "xoxb-notAForgeToken"},
 	} {
 		if warnings, err := vetOne(t, s, tc.lane, tc.repo, tc.secret, "sec-hand", tc.value); err != nil || len(warnings) != 0 {
 			t.Fatalf("witness: %s: warnings %v, err %v; want served", tc.name, warnings, err)

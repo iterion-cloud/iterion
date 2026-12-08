@@ -598,6 +598,31 @@ only GitHub credential a run receives. A GitLab OAuth connection's own token
 is served with a launch warning
 ([forge-integrations.md](forge-integrations.md#github-only-app-connections-serve-runs)).
 
+**A cloud run receives no forge token iterion did not provide.** The same
+vetter judges every resolved secret, whatever its name:
+
+- a value carrying a GitHub- or GitLab-issued token — the whole value, any
+  string of a JSON document (an `{org: token}` map), or a token-shaped run
+  inside a longer value (a `.netrc` line, a credential URL) — is refused,
+  unless iterion provides it: a forge connection's managed secret resolved
+  as the clone credential (`forge_token`, `gitlab_token`, `github_token`),
+  or the `dependabot_tokens` map below. A GitLab token pasted as a
+  `forge_token` is refused too: connect the forge instead. Forgejo tokens
+  carry no prefix and are not recognised;
+- `dependabot_tokens`, `tracker_token` and `registry_token`
+  (`secrets.ModelReachCredentialNames`) are refused to a workflow holding a
+  node a model drives (`ir.Workflow.UsesLLM`: an agent, a judge, an LLM
+  router, a subbot, a supervisor): such a node may hold a shell, and a shell
+  reads every secret the run mounts — an `as: file` secret is mounted for
+  the whole run. A tool-only workflow keeps them;
+- `dependabot_tokens` is served only as the team map iterion's security-read
+  flow maintains (created by it, team-scoped, resolved at team tier): a
+  hand-set map, or a user-scoped secret of that name, is refused
+  ([forge-security-read.md](forge-security-read.md)).
+
+Each refusal is `cloudpublisher.ErrRunForgeCredentialRefused`, names the
+secret, its record and the remedy, and never the value.
+
 **The clone credential of a cloud run is governed, and it needs `file`.** A
 repo-targeted run clones with the first of `forge_token`, `gitlab_token`,
 `github_token` its bundle carries a value for, and the runner keeps THAT

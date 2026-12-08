@@ -113,7 +113,8 @@ type ForgePublishGrant struct {
 	// {publishCapApprove, publishCapMerge, publishCapReviewers} (the verdict
 	// block). A repo-bound schedule's grant carries a subset of
 	// {publishCapDispatchWorkflow, publishCapSecurityAlertsRead,
-	// publishCapSecurityAlertsDismiss, publishCapReviewLaunch}
+	// publishCapSecurityAlertsOrgRead, publishCapSecurityAlertsDismiss,
+	// publishCapReviewLaunch}
 	// (scheduledGrantCapabilities), and no
 	// other lane mints those. Minted at launch from the manifest of the
 	// bundle the launch runs (forge.token_scopes, the matching scope at its
@@ -586,6 +587,11 @@ const (
 	// the security_alerts scope at read or write. It is the one capability
 	// that changes nothing on the forge (mutatingCapability).
 	publishCapSecurityAlertsRead = "security_alerts_read"
+	// publishCapSecurityAlertsOrgRead reads the Dependabot alerts of a
+	// GitHub organization the team's security-read connection is installed
+	// on (forge_security_alerts_org.go), minted from the security_alerts_org
+	// scope. It changes nothing on the forge (mutatingCapability).
+	publishCapSecurityAlertsOrgRead = "security_alerts_org_read"
 	// publishCapSecurityAlertsDismiss dismisses one of the grant repository's
 	// alerts under the server's dismissal policy, minted from the
 	// security_alerts scope at write.
@@ -602,7 +608,7 @@ const (
 // can no longer act. Every capability is a mutation unless it is named here
 // as a read, so a capability added without a decision is stripped.
 func mutatingCapability(capability string) bool {
-	return capability != publishCapSecurityAlertsRead
+	return capability != publishCapSecurityAlertsRead && capability != publishCapSecurityAlertsOrgRead
 }
 
 // withoutMutatingCapabilities returns caps minus every mutating one, or nil
@@ -1852,13 +1858,18 @@ func (s *Server) registerRunGrant(g ForgePublishGrant, host string, vars map[str
 	vars[forgePublishVarURL] = base + "/api/v1/forge/publish-review"
 	vars[forgePublishVarPRState] = base + "/api/v1/forge/pull-request"
 	vars[forgePublishVarPreflight] = base + "/api/v1/forge/delivery-preflight"
-	for _, ep := range []struct{ capability, name, path string }{
-		{publishCapDispatchWorkflow, forgePublishVarDispatch, forgeDispatchWorkflowPath},
-		{publishCapSecurityAlertsRead, forgePublishVarAlerts, forgeSecurityAlertsPath},
-		{publishCapSecurityAlertsDismiss, forgePublishVarDismiss, forgeDismissAlertsPath},
-		{publishCapReviewLaunch, forgePublishVarReview, forgeLaunchReviewPath},
+	// An endpoint is minted for a grant carrying any of its capabilities:
+	// the alert read serves the repository read and the organization read.
+	for _, ep := range []struct {
+		capabilities []string
+		name, path   string
+	}{
+		{[]string{publishCapDispatchWorkflow}, forgePublishVarDispatch, forgeDispatchWorkflowPath},
+		{[]string{publishCapSecurityAlertsRead, publishCapSecurityAlertsOrgRead}, forgePublishVarAlerts, forgeSecurityAlertsPath},
+		{[]string{publishCapSecurityAlertsDismiss}, forgePublishVarDismiss, forgeDismissAlertsPath},
+		{[]string{publishCapReviewLaunch}, forgePublishVarReview, forgeLaunchReviewPath},
 	} {
-		if slices.Contains(g.Capabilities, ep.capability) {
+		if slices.ContainsFunc(ep.capabilities, func(c string) bool { return slices.Contains(g.Capabilities, c) }) {
 			vars[ep.name] = base + ep.path
 		} else {
 			delete(vars, ep.name)

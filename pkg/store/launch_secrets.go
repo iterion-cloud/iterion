@@ -15,7 +15,8 @@ const (
 	ForgeDispatchURLVar          = "forge_dispatch_url"
 	// ForgeSecurityAlertsURLVar / ForgeDismissAlertsURLVar are the
 	// security-alert read and dismiss endpoints, minted only for a grant
-	// carrying the matching capability (the security_alerts scope).
+	// carrying the matching capability (the security_alerts scope; the read
+	// endpoint also for the security_alerts_org scope).
 	ForgeSecurityAlertsURLVar = "forge_security_alerts_url"
 	ForgeDismissAlertsURLVar  = "forge_dismiss_alerts_url"
 	// ForgeReviewLaunchURLVar is the review-launch endpoint, minted only for

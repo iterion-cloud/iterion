@@ -1105,10 +1105,11 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 							}
 						})
 					}
-					// A forge credential of a kind no run receives (a GitHub
-					// personal token, a refused stored PAT) refuses the launch
-					// before anything is sealed.
-					if err := p.vetRunForgeSecrets(ctx, runID, tenantID, clone, bundle.GenericSecrets, bundle.GenericSecretRefs); err != nil {
+					// A credential of a kind no run receives (a GitHub personal
+					// token, a refused stored PAT, a forge token iterion did not
+					// provide, a forge, tracker or registry credential within a
+					// model's reach) refuses the launch before anything is sealed.
+					if err := p.vetRunForgeSecrets(ctx, runID, tenantID, clone, wf, bundle.GenericSecrets, bundle.GenericSecretRefs, resolved); err != nil {
 						return err
 					}
 					// When the run's forge token came from a github_app connection,

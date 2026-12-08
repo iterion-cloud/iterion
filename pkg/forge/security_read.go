@@ -17,11 +17,11 @@ import (
 // merged across every github_app connection of the tenant that opted into
 // SecurityReadEnabled. Bots (vuln-watch) declare a secret with this name and
 // read the map from its file mount; resolution rides the ordinary
-// teamByName tier, so a deployment WITHOUT the GitHub App flow can fill the
-// same secret by hand with fine-grained PATs — the shape is the contract,
-// not the mint. The mint never writes into such a hand-set secret
-// (ErrSecurityReadForeign): one deployment fills the map by hand or by the
-// App flow, not both.
+// teamByName tier. A local run can fill the same secret by hand with
+// fine-grained PATs; a cloud run receives only the map this flow maintains
+// (IsIterionSecurityReadSecret, judged by the server's launch vetter). The
+// mint never writes into a hand-set secret (ErrSecurityReadForeign): one
+// deployment fills the map by hand or by the App flow, not both.
 const SecurityReadSecretName = "dependabot_tokens"
 
 // securityReadCreatedBy marks a dependabot_tokens secret CREATED by iterion's
@@ -29,6 +29,16 @@ const SecurityReadSecretName = "dependabot_tokens"
 // only allowed on iterion's own secret — destroying an operator's hand-set
 // secret on disable would silently replace their explicit choice.
 const securityReadCreatedBy = "forge-security-read"
+
+// IsIterionSecurityReadSecret reports whether sec is the dependabot_tokens
+// map iterion's security-read flow created for tenantID: that name, held by
+// that tenant, team-scoped (no user scope), and created by the flow
+// (securityReadCreatedBy). Its values are installation tokens iterion mints
+// and re-mints itself; any other secret of that name is a person's.
+func IsIterionSecurityReadSecret(sec secrets.GenericSecret, tenantID string) bool {
+	return sec.Name == SecurityReadSecretName && sec.TenantID == tenantID && sec.ScopeUserID == "" &&
+		sec.CreatedBy == securityReadCreatedBy
+}
 
 // ErrSecurityReadMalformed marks a dependabot_tokens secret whose plaintext
 // is not the JSON map the contract requires — an operator's hand-set value,

@@ -107,6 +107,35 @@ The answer carries `alerts` (always present on a success, possibly empty),
 | `security_alerts_alert_not_on_default_branch` | 422 | kind `alert`, or a dismissal's re-read: the code-scanning alert has no instance on the default branch (only a pull request's or another branch's analysis found it) |
 | `security_alerts_forge_error` | 502 | any other forge answer |
 
+### An organization's Dependabot alerts: kind `org_alerts`
+
+A bot that declares the `security_alerts_org` scope (at `read`) carries the
+`security_alerts_org_read` capability on its repo-bound schedule's grant, and
+the alert endpoint above is minted for it. It reads every repository's
+Dependabot alerts of one GitHub organization:
+
+```json
+{"run_id": "<run id>", "repo": "owner/name", "kind": "org_alerts", "org": "acme",
+ "states": ["open"], "updated_since": "2026-11-24T00:00:00Z", "max_pages": 50}
+```
+
+`repo` is still the grant's repository (it names the grant the bearer is
+checked against); `source` is `dependabot` or empty. The server reads through
+the team's GitHub App connection that is active, installed on `org`, has
+security read enabled ([forge-security-read.md](forge-security-read.md)) and
+sits on the grant connection's forge, with an installation-wide token it mints
+for the call (`vulnerability_alerts: read`, `metadata: read`). The token stays
+on the server; each alert of the answer names its `repository`.
+
+| code | status | meaning |
+|---|---|---|
+| `security_alerts_no_capability` | 403 | the grant does not carry `security_alerts_org_read` |
+| `security_alerts_org_not_enabled` | 403 | no such connection of the team for that organization |
+| `security_alerts_org_ambiguous` | 409 | two connections of the team read that organization's alerts |
+
+The other answers are the list's above. This read replaces a
+`dependabot_tokens` map mounted in the run.
+
 ## Dismissing: `POST /api/v1/forge/dismiss-alerts`
 
 ```json

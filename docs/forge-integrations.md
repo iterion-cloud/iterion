@@ -177,10 +177,10 @@ Unknown events / scope keys / levels fail manifest parsing
 ([pkg/bundle/manifest.go:validateForgeRequirements](../pkg/bundle/manifest.go)).
 
 The scope keys are `pull_requests`, `repository`, `issues`, `webhooks`,
-`statuses`, `approvals`, `merge`, `reviewers`, `actions` and
-`security_alerts`, each at `read`, `write` or `admin`. Most are informational
-— they size the requested OAuth scope and are shown in the enable dialog.
-Five mint a **capability into the run's publish grant** — read from the
+`statuses`, `approvals`, `merge`, `reviewers`, `actions`,
+`security_alerts` and `security_alerts_org`, each at `read`, `write` or
+`admin`. Most are informational — they size the requested OAuth scope and are
+shown in the enable dialog. Six mint a **capability into the run's publish grant** — read from the
 manifest of the bundle the launch runs, so a team bundle shadowing a catalogue
 slug without declaring them holds none — and a bot that does not declare one
 never holds it:
@@ -193,6 +193,7 @@ never holds it:
 | `actions` | `dispatch_workflow` | dispatch one workflow of the grant's repository (`POST /api/v1/forge/dispatch-workflow`) |
 | `security_alerts` at `read` | `security_alerts_read` | read the grant repository's code-scanning and Dependabot alerts and its scanning analyses (`POST /api/v1/forge/security-alerts`) |
 | `security_alerts` at `write` | `security_alerts_read` + `security_alerts_dismiss` | also dismiss an alert, under the server's policy and the schedule row's `security_alerts_mode` pin (`POST /api/v1/forge/dismiss-alerts`) |
+| `security_alerts_org` at `read` | `security_alerts_org_read` | read the Dependabot alerts of a GitHub organization the team's security-read App connection is installed on (`POST /api/v1/forge/security-alerts`, kind `org_alerts`) |
 | `review_bots: [<slug>…]` (not a scope: a list beside `token_scopes`) | `review_launch` | launch a listed bot on a pull request the run opened (`POST /api/v1/forge/launch-review`, [forge-review-launch.md](forge-review-launch.md)) |
 
 (`statuses` is what makes a bot a required check; it mints no capability.)
@@ -225,7 +226,7 @@ answer to one request; `ITERION_GIT_GATEWAY_MAX_PACK` bounds one push (2 GiB).
 The four merge-gate and dispatch scopes mint at `write` (or `admin`).
 The operator pin `forge_publish_mutations` set to anything but `true` strips
 every capability that changes the forge, and leaves `security_alerts_read`
-standing: a disarmed repository's posture bot keeps reporting and hides
+and `security_alerts_org_read` standing: a disarmed repository's posture bot keeps reporting and hides
 nothing. The security-alert surface, its guards and the App permissions it
 needs are in [forge-security-alerts.md](forge-security-alerts.md).
 

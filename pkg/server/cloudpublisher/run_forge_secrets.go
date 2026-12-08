@@ -5,13 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+
+	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
-// ErrRunForgeCredentialRefused identifies a launch refused because a forge
+// ErrRunForgeCredentialRefused identifies a launch refused because a
 // credential it resolved is of a kind no run receives: a GitHub personal
 // token (a PAT or OAuth connection's managed copy, or a hand-entered token
-// on a GitHub lane), or a stored personal access token of a refused kind.
-// The remedy is a GitHub App connection.
+// on a GitHub lane), a stored personal access token of a refused kind, a
+// GitHub or GitLab token iterion did not provide, or a forge, tracker or
+// registry credential within reach of a model-driven workflow.
 var ErrRunForgeCredentialRefused = errors.New("forge credential refused for runs")
 
 // RunForgeSecret is one resolved workflow secret the run would receive.
@@ -24,6 +28,9 @@ type RunForgeSecret struct {
 	// Value is the plaintext the run would receive. The vetter judges a
 	// token's kind by its shape; it never logs or returns it.
 	Value string
+	// Scope is the resolution tier the value came from ("webhook-override",
+	// "user", "binding", "team"; secrets.GenericResolution.SourceScope).
+	Scope string
 }
 
 // RunForgeSecretsRequest is what the publisher asks the server to vet: every
@@ -38,6 +45,10 @@ type RunForgeSecretsRequest struct {
 	// ForgeProvider is the forge provider of the lane that launched the run
 	// (github, gitlab, forgejo), "" when the lane does not know one.
 	ForgeProvider string
+	// ModelDriven is true when the workflow holds a node a model drives
+	// (ir.Workflow.UsesLLM): such a node may hold a shell, and a shell reads
+	// every secret the run mounts.
+	ModelDriven bool
 	// Secrets are the resolved secrets, sorted by name.
 	Secrets []RunForgeSecret
 }
@@ -59,7 +70,7 @@ func (p *Publisher) SetRunForgeSecretsVetter(v RunForgeSecretsVetter) {
 // vetRunForgeSecrets asks the server's vetter about every secret the bundle
 // carries, before any of them is sealed: a refusal stops the launch, a
 // warning is logged against the run.
-func (p *Publisher) vetRunForgeSecrets(ctx context.Context, runID, tenantID string, target cloneTarget, generic map[string]string, refs map[string]string) error {
+func (p *Publisher) vetRunForgeSecrets(ctx context.Context, runID, tenantID string, target cloneTarget, wf *ir.Workflow, generic map[string]string, refs map[string]string, resolved map[string]secrets.GenericResolution) error {
 	if len(generic) == 0 {
 		return nil
 	}
@@ -68,9 +79,11 @@ func (p *Publisher) vetRunForgeSecrets(ctx context.Context, runID, tenantID stri
 		RunID:         runID,
 		RepoURL:       target.repoURL,
 		ForgeProvider: target.forgeProvider,
+		// A workflow the publisher cannot read is judged as model-driven.
+		ModelDriven: wf == nil || wf.UsesLLM(),
 	}
 	for name, value := range generic {
-		req.Secrets = append(req.Secrets, RunForgeSecret{Name: name, SecretID: refs[name], Value: value})
+		req.Secrets = append(req.Secrets, RunForgeSecret{Name: name, SecretID: refs[name], Value: value, Scope: resolved[name].SourceScope})
 	}
 	sort.Slice(req.Secrets, func(i, j int) bool { return req.Secrets[i].Name < req.Secrets[j].Name })
 	vp := p.forgeSecretVetter.Load()

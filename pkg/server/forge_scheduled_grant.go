@@ -21,6 +21,7 @@ import (
 //   - actions at write: publishCapDispatchWorkflow;
 //   - security_alerts at read or above: publishCapSecurityAlertsRead;
 //   - security_alerts at write or above: publishCapSecurityAlertsDismiss too;
+//   - security_alerts_org at read or above: publishCapSecurityAlertsOrgRead;
 //   - forge.review_bots non-empty: publishCapReviewLaunch.
 //
 // The merge-gate scopes (approvals, merge, reviewers) mint nothing here: a
@@ -36,6 +37,10 @@ func scheduledGrantCapabilities(m *bundle.Manifest) []string {
 			caps = append(caps, publishCapSecurityAlertsRead)
 		case "write", "admin":
 			caps = append(caps, publishCapSecurityAlertsRead, publishCapSecurityAlertsDismiss)
+		}
+		switch m.Forge.TokenScopes[bundle.ForgeScopeSecurityAlertsOrg] {
+		case "read", "write", "admin":
+			caps = append(caps, publishCapSecurityAlertsOrgRead)
 		}
 		if len(m.Forge.ReviewBots) > 0 {
 			caps = append(caps, publishCapReviewLaunch)
