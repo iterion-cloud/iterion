@@ -22,6 +22,18 @@ const (
 	// ForgeReviewLaunchURLVar is the review-launch endpoint, minted only for
 	// a grant carrying the review_launch capability (forge.review_bots).
 	ForgeReviewLaunchURLVar = "forge_review_launch_url"
+	// ForgeReadIssuesURLVar, ForgePRThreadURLVar and ForgeGateHistoryURLVar
+	// are the run-read endpoints, minted only for a grant carrying the
+	// matching read capability (issues_read, pr_thread_read,
+	// gate_history_read).
+	ForgeReadIssuesURLVar  = "forge_read_issues_url"
+	ForgePRThreadURLVar    = "forge_pr_thread_url"
+	ForgeGateHistoryURLVar = "forge_gate_history_url"
+	// ForgeProviderVar names the provider of the grant's connection
+	// ("github", "gitlab", "forgejo"): the shape a bot reading through the
+	// run-read endpoints expects. A fact the server mints with the grant,
+	// never a client's to set.
+	ForgeProviderVar = "forge_provider"
 )
 
 // ServerMintedLaunchVars are the launch vars a server mints for one run: the
@@ -31,7 +43,7 @@ const (
 // (DropServerMintedVars): the server binds the bearer to its endpoints, and a
 // client able to set an endpoint while the run keeps its bearer would point a
 // live grant at a host of its choosing.
-var ServerMintedLaunchVars = [...]string{ForgePublishURLVar, ForgePublishTokenVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar, ForgeSecurityAlertsURLVar, ForgeDismissAlertsURLVar, ForgeReviewLaunchURLVar}
+var ServerMintedLaunchVars = [...]string{ForgePublishURLVar, ForgePublishTokenVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar, ForgeSecurityAlertsURLVar, ForgeDismissAlertsURLVar, ForgeReviewLaunchURLVar, ForgeReadIssuesURLVar, ForgePRThreadURLVar, ForgeGateHistoryURLVar, ForgeProviderVar}
 
 // GateAdvisoryBotVar is the launch var the server stamps "true" on a
 // PR-targeted launch of a bot that declares no `statuses` token scope: the
@@ -50,7 +62,11 @@ var ServerStampedLaunchVars = [...]string{GateAdvisoryBotVar}
 // endpoint the bearer is presented to — every one but the bearer itself. The
 // run's secret guard scopes the bearer to their hosts, so an endpoint missing
 // here would be one the egress gate refuses the grant toward.
-var ServerMintedEndpointVars = [...]string{ForgePublishURLVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar, ForgeSecurityAlertsURLVar, ForgeDismissAlertsURLVar, ForgeReviewLaunchURLVar}
+var ServerMintedEndpointVars = [...]string{ForgePublishURLVar, ForgePRStateURLVar, ForgeDeliveryPreflightURLVar, ForgeDispatchURLVar, ForgeSecurityAlertsURLVar, ForgeDismissAlertsURLVar, ForgeReviewLaunchURLVar, ForgeReadIssuesURLVar, ForgePRThreadURLVar, ForgeGateHistoryURLVar}
+
+// ServerMintedFactVars are the ServerMintedLaunchVars that state a fact about
+// the grant — neither the bearer nor an endpoint it is presented to.
+var ServerMintedFactVars = [...]string{ForgeProviderVar}
 
 // ServerMintedSecretVars are the ServerMintedLaunchVars that are credentials.
 // Every read surface that hands a run's inputs out masks them

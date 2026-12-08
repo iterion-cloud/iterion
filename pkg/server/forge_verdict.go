@@ -327,8 +327,9 @@ func verdictMissingCaps(caps []string, v *publishReviewVerdict) []string {
 // gesture records, with the mode that claimed to drive it.
 const auditActionVerdictGesture = "forge.verdict.gesture"
 
-// pullRequestGrantCapabilitiesFor resolves the merge-gate gestures a
-// pull-request launch's grant carries: the ones declared by the manifest of
+// pullRequestGrantCapabilitiesFor resolves the merge-gate gestures and the
+// run reads (readCapabilitiesOf) a pull-request launch's grant carries: the
+// ones declared by the manifest of
 // the bundle teamID's launch of botID runs (servingBotManifest — a team row
 // without a manifest declares nothing, it never inherits a same-slug
 // catalogue manifest), as grant capability names. A manifest that cannot be
@@ -350,7 +351,12 @@ func (s *Server) pullRequestGrantCapabilitiesFor(ctx context.Context, teamID, bo
 		s.logWarn("forge publish: the manifest of bot %q for team %s could not be resolved — the grant carries no merge-gate gesture: %v", botID, teamID, err)
 		return nil
 	}
-	return mergeGateCapabilitiesOf(m)
+	caps := append(mergeGateCapabilitiesOf(m), readCapabilitiesOf(m, true)...)
+	sort.Strings(caps)
+	if len(caps) == 0 {
+		return nil
+	}
+	return caps
 }
 
 // manifestScopeAtWrite reports whether a manifest declares the forge scope

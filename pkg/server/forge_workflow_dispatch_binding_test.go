@@ -224,8 +224,8 @@ func TestPullRequestGrant_TheGesturesAreTheRunningBundles(t *testing.T) {
 	w := newDispatchWorld(t)
 	prVars := func() map[string]string { return map[string]string{"pr_url": w.f.srv.URL + "/acme/widgets/pull/7"} }
 	before := w.s.pullRequestGrantCapabilitiesFor(context.Background(), "team1", "gitops-warden")
-	if !slices.Equal(before, []string{publishCapApprove, publishCapMerge, publishCapReviewers}) {
-		t.Fatalf("the catalogue's gitops-warden mints %v, want its three gestures — the fixture must have something to lose", before)
+	if !slices.Equal(before, []string{publishCapApprove, publishCapGateHistoryRead, publishCapMerge, publishCapPRThreadRead, publishCapReviewers}) {
+		t.Fatalf("the catalogue's gitops-warden mints %v, want its three gestures and its two pull-request reads — the fixture must have something to lose", before)
 	}
 	shadowRow(t, w.s, "team1", "gitops-warden")
 	_, minted, err := w.s.injectForgePublishVars(context.Background(), "team1", "conn1", "gitops-warden", prVars(), nil, store.RunTrustDefault)

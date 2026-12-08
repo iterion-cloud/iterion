@@ -470,6 +470,13 @@ func (s *Server) routes() {
 		// carrying publishCapReviewLaunch (forge.review_bots). Spelled
 		// literally (= forgeLaunchReviewPath) for the REST inventory.
 		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/launch-review", s.handleForgeLaunchReview)
+		// The run reads of the same grant, each honoured only for a grant
+		// carrying its read capability (forge_run_reads.go). Spelled
+		// literally (= forgeReadIssuesPath, forgePRThreadPath,
+		// forgeGateHistoryPath) for the REST inventory.
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/read-issues", s.handleForgeReadIssues)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/pr-thread", s.handleForgePRThread)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/gate-history", s.handleForgeGateHistory)
 	}
 	// Event-driven trigger subscription CRUD backing the Triggers /
 	// Automations view. No-op without a TriggerStore.

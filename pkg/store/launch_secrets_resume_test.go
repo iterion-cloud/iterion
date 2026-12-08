@@ -19,6 +19,10 @@ func grantedRun(token string) *Run {
 		ForgeSecurityAlertsURLVar:    "https://iterion.example/api/v1/forge/security-alerts",
 		ForgeDismissAlertsURLVar:     "https://iterion.example/api/v1/forge/dismiss-alerts",
 		ForgeReviewLaunchURLVar:      "https://iterion.example/api/v1/forge/launch-review",
+		ForgeReadIssuesURLVar:        "https://iterion.example/api/v1/forge/read-issues",
+		ForgePRThreadURLVar:          "https://iterion.example/api/v1/forge/pr-thread",
+		ForgeGateHistoryURLVar:       "https://iterion.example/api/v1/forge/gate-history",
+		ForgeProviderVar:             "github",
 		"pr_url":                     "https://github.com/org/repo/pull/7",
 		"base_ref":                   "main",
 	}}
@@ -38,9 +42,13 @@ func TestMintedLaunchVarsOfRun_ReturnsWhatTheRecordHoldsUnderTheMintedNames(t *t
 		ForgeSecurityAlertsURLVar:    "https://iterion.example/api/v1/forge/security-alerts",
 		ForgeDismissAlertsURLVar:     "https://iterion.example/api/v1/forge/dismiss-alerts",
 		ForgeReviewLaunchURLVar:      "https://iterion.example/api/v1/forge/launch-review",
+		ForgeReadIssuesURLVar:        "https://iterion.example/api/v1/forge/read-issues",
+		ForgePRThreadURLVar:          "https://iterion.example/api/v1/forge/pr-thread",
+		ForgeGateHistoryURLVar:       "https://iterion.example/api/v1/forge/gate-history",
+		ForgeProviderVar:             "github",
 	}
 	if !maps.Equal(got, want) {
-		t.Fatalf("MintedLaunchVarsOfRun = %v, want the record's eight minted launch vars and no other input", got)
+		t.Fatalf("MintedLaunchVarsOfRun = %v, want the record's twelve minted launch vars and no other input", got)
 	}
 }
 

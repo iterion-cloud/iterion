@@ -183,6 +183,11 @@ type grantCallCodes struct {
 	noToken, unknownGrant, notEnabled, badRequest, noCapability string
 	repo, run, runOver, noConnection, unsupported, unavailable  string
 	supported                                                   func(forge.Connection) error
+	// capabilityOrigin says which launches a capability is minted for, in
+	// the missing-capability refusal. Empty: a repo-bound schedule's run.
+	capabilityOrigin string
+	// unsupportedStatus answers a connection supported refuses. Zero: 422.
+	unsupportedStatus int
 }
 
 // securityAlertsCodes are the alert endpoints' codes.
@@ -222,8 +227,12 @@ func (s *Server) authorizeScheduleGrantCall(r *http.Request, token, runID, repo,
 		return refuse(http.StatusBadRequest, c.badRequest, "run_id and repo are required")
 	}
 	if !slices.Contains(grant.Capabilities, capability) {
+		origin := c.capabilityOrigin
+		if origin == "" {
+			origin = "a repo-bound schedule's run"
+		}
 		return refuse(http.StatusForbidden, c.noCapability,
-			"the publish grant lacks capability "+capability+": it is minted only for a repo-bound schedule's run of a bot whose manifest declares it")
+			"the publish grant lacks capability "+capability+": it is minted only for "+origin+" of a bot whose manifest declares it")
 	}
 	if !strings.EqualFold(repo, grant.Repo) {
 		return refuse(http.StatusForbidden, c.repo, fmt.Sprintf("the run token is scoped to repository %q, not %q", grant.Repo, repo))
@@ -254,7 +263,11 @@ func (s *Server) authorizeScheduleGrantCall(r *http.Request, token, runID, repo,
 		return refuse(http.StatusNotFound, c.noConnection, "the grant's forge connection "+grant.ConnectionID+" could not be read: "+err.Error())
 	}
 	if err := c.supported(conn); err != nil {
-		return refuse(http.StatusUnprocessableEntity, c.unsupported, err.Error())
+		status := c.unsupportedStatus
+		if status == 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		return refuse(status, c.unsupported, err.Error())
 	}
 	return securityAlertsCall{token: token, grant: grant, run: run, conn: conn}, nil
 }

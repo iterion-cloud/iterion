@@ -97,7 +97,8 @@ import (
 //	  forge.ErrMintNotApproved             0  the derivation chokepoint refused the credential behind a NEW hook identity's mint; writeForgeProvisionError hands it to derivationError, which answers the credential's own 401/403
 //	  forge.ErrWorkflowNotDispatched       0  a marker beside the forge's answer; the dispatch endpoint answers 422 workflow_dispatch_refused_by_forge itself
 //	  forge.ErrSecurityAlertsUnsupported   0  no security-alert path on the connection; the alert endpoints answer 422 security_alerts_unsupported
-//	  forge.ErrIncompleteRead              0  a list not served whole; the read endpoint answers 502 security_alerts_incomplete_read
+//	  forge.ErrIncompleteRead              0  a list not served whole; the read endpoints answer 502 security_alerts_incomplete_read / forge_read_incomplete
+//	  forge.ErrUnsupportedRead             0  a run read the provider does not serve; the run-read endpoints answer 501 forge_read_unsupported
 //	  forge.ErrAlertNotDismissed           0  a marker beside the forge's refusal; the dismissal reports security_alerts_refused_by_forge
 //	  forge.ErrAlertsNotEnabled            0  a channel fact; the read endpoint answers 422 security_alerts_producer_disabled
 //	  forge.ErrAlertNotOnDefaultBranch     0  an alert off the default branch; the alert endpoints answer 422 security_alerts_alert_not_on_default_branch

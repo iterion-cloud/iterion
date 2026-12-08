@@ -934,6 +934,11 @@ func (s *Server) handleLaunchRun(w http.ResponseWriter, r *http.Request) {
 		// The resolved identity, not the typed label: a repo's per-bot launch
 		// rules select on it, and an inline launch names no bot to select by.
 		vars, minted, err := s.applyPRLaunchContext(r.Context(), launchID.TeamID, req.ConnectionID, botID, req.Vars, r)
+		// A repo-targeted launch naming no pull request gets the repo read
+		// grant of its reach-checked target, for a bot declaring a run read.
+		if err == nil && minted == "" && repoProjectPath != "" {
+			vars, minted, err = s.injectRepoReadGrant(r.Context(), launchID.TeamID, req.ConnectionID, botID, hostOfURL(req.RepoURL), repoProjectPath, vars, r, store.RunTrustDefault)
+		}
 		if err != nil {
 			// One table for the whole class (prLaunchContextStatus): an
 			// inadmissible request answers 422, the server's own grant

@@ -180,7 +180,7 @@ The scope keys are `pull_requests`, `repository`, `issues`, `webhooks`,
 `statuses`, `approvals`, `merge`, `reviewers`, `actions`,
 `security_alerts` and `security_alerts_org`, each at `read`, `write` or
 `admin`. Most are informational — they size the requested OAuth scope and are
-shown in the enable dialog. Six mint a **capability into the run's publish grant** — read from the
+shown in the enable dialog. Eight mint a **capability into the run's publish grant** — read from the
 manifest of the bundle the launch runs, so a team bundle shadowing a catalogue
 slug without declaring them holds none — and a bot that does not declare one
 never holds it:
@@ -195,8 +195,11 @@ never holds it:
 | `security_alerts` at `write` | `security_alerts_read` + `security_alerts_dismiss` | also dismiss an alert, under the server's policy and the schedule row's `security_alerts_mode` pin (`POST /api/v1/forge/dismiss-alerts`) |
 | `security_alerts_org` at `read` | `security_alerts_org_read` | read the Dependabot alerts of a GitHub organization the team's security-read App connection is installed on (`POST /api/v1/forge/security-alerts`, kind `org_alerts`) |
 | `review_bots: [<slug>…]` (not a scope: a list beside `token_scopes`) | `review_launch` | launch a listed bot on a pull request the run opened (`POST /api/v1/forge/launch-review`, [forge-review-launch.md](forge-review-launch.md)) |
+| `issues` at `read` or above | `issues_read` | read issues of the grant's repository by number, bounded, and on a pull-request grant the issues its pull request closes (`POST /api/v1/forge/read-issues`) |
+| `pull_requests` at `read` or above, pull-request launch | `pr_thread_read` | read the discussion of the grant's pull request, bounded (`POST /api/v1/forge/pr-thread`) |
+| `pull_requests` and `statuses` at `read` or above, pull-request launch | `gate_history_read` | read the gate history of the grant's pull request: the connection's identity, the reviews with their edit record, a commit's statuses with their authors, the head's check rollup — whole or refused (`POST /api/v1/forge/gate-history`, GitHub) |
 
-(`statuses` is what makes a bot a required check; it mints no capability.)
+(`statuses` is what makes a bot a required check; alone it mints no capability.)
 
 `push: none|branches|pr_head|state_ref` (beside `token_scopes`, absent =
 `none`) is what a run of the bot may push to its repository through the
@@ -265,10 +268,32 @@ a fallback to the connection-wide token. Other connections (GitHub PAT/OAuth,
 GitLab, Forgejo) keep sealing the stored value. The connection-wide token
 still reaches the run through `GenericSecrets` (the `forge_token` mount)
 until that channel is removed.
+
+The three **run reads** (`issues_read`, `pr_thread_read`, `gate_history_read`)
+replace the forge API reads a bot used to make with its mounted `forge_token`.
+Every repo-targeted launch of a bot declaring them is minted a grant: a
+pull-request launch's grant is bound to its repository and its pull request
+(`pull_number`); any other repo-targeted launch — an issue webhook, a board
+card, a studio or API launch on a repository, a repo-bound schedule — is minted
+a grant bound to its one repository and to no pull request, carrying
+`issues_read` alone. The run also receives `forge_provider` (`github`,
+`gitlab`, `forgejo`) and the endpoint vars `forge_read_issues_url`,
+`forge_pr_thread_url`, `forge_gate_history_url` for the reads its grant
+carries. Each call names its `run_id`; the server checks the run holds the
+grant, is trusted, of the grant's tenant and still running, then reads with
+the connection's live credential through the egress chokepoint — on a GitHub
+App connection, a token minted for the one call, narrowed to the one
+repository and the read permissions of its endpoint. Sizes are bounded
+(`pkg/server/forge_run_reads.go`: 20 issues per call, 16 KiB per issue body,
+200 comments and 256 KiB per thread, gate-history pages of 100 up to the
+dependency guard's own bounds, 4 MiB per answer); a gate history past its bound
+is refused `forge_read_incomplete`, never truncated. A provider without the
+read answers `501 forge_read_unsupported` (Forgejo names no closing issues and
+no review thread by id; the gate history is GitHub's).
 The four merge-gate and dispatch scopes mint at `write` (or `admin`).
 The operator pin `forge_publish_mutations` set to anything but `true` strips
-every capability that changes the forge, and leaves `security_alerts_read`
-and `security_alerts_org_read` standing: a disarmed repository's posture bot keeps reporting and hides
+every capability that changes the forge, and leaves `security_alerts_read`,
+`security_alerts_org_read` and the three run reads standing: a disarmed repository's posture bot keeps reporting and hides
 nothing. The security-alert surface, its guards and the App permissions it
 needs are in [forge-security-alerts.md](forge-security-alerts.md).
 

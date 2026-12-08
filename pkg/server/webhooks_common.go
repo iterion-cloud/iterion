@@ -1572,6 +1572,12 @@ func (s *Server) prepareWebhookTarget(
 		// webhook's tenant so the bot's deterministic publish node posts
 		// through the server's live forge client (never a workspace token).
 		vars, minted, verr := s.injectForgePublishVars(ctx, cfg.TenantID, "", botID, vars, r, t.Trust)
+		// A delivery naming no pull request (an issue lane) gets the repo
+		// read grant of its target instead, for a bot declaring a run read:
+		// the repository the webhook verified, never a var.
+		if verr == nil && minted == "" {
+			vars, minted, verr = s.injectRepoReadGrant(ctx, cfg.TenantID, "", botID, hostOfURL(t.RepoURL), meta.ProjectPath, vars, r, t.Trust)
+		}
 		if verr != nil {
 			// Two refusals reach here: a launch pinning another team's publish
 			// grant (errForgePublishGrantTenant) — the run would carry a

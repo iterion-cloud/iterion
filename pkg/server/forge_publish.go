@@ -144,6 +144,12 @@ type ForgePublishGrant struct {
 	// pull-request launch's grant, so a stored record without the key reads
 	// as one.
 	NoPullRequest bool `json:"no_pull_request,omitempty"`
+	// PullNumber is the pull request a pull-request launch's grant was minted
+	// for, read from the launch's pr_url at the mint. The run-read surfaces
+	// bound to a pull request (the thread, the gate history) read this one
+	// and no other. Zero on a grant bound to none, and on a record minted
+	// before the field existed: those surfaces refuse it.
+	PullNumber int `json:"pull_number,omitempty"`
 	// Dispatches records the workflow dispatch spent on this grant — at most
 	// one, claimed BEFORE the forge is asked (claimWorkflowDispatch). The
 	// claim is the grant's, not a run's: every run that presents the grant
@@ -600,15 +606,36 @@ const (
 	// review bots on a pull request the run opened (forge_review_launch.go),
 	// minted from the manifest's forge.review_bots.
 	publishCapReviewLaunch = "review_launch"
+	// publishCapIssuesRead reads issues of the grant repository by number,
+	// and the ones the grant's pull request closes (forge_run_reads.go),
+	// minted from the issues scope at read or above.
+	publishCapIssuesRead = "issues_read"
+	// publishCapPRThreadRead reads the discussion of the grant's pull
+	// request (forge_run_reads.go), minted on a pull-request lane from the
+	// pull_requests scope at read or above.
+	publishCapPRThreadRead = "pr_thread_read"
+	// publishCapGateHistoryRead reads what a gating bot decides a verdict
+	// carry on: the credential's identity, the grant pull request's reviews
+	// and check rollup, a commit's statuses (forge_run_reads.go). Minted on a
+	// pull-request lane from the statuses and pull_requests scopes, both at
+	// read or above.
+	publishCapGateHistoryRead = "gate_history_read"
 )
+
+// readCapabilities are the grant capabilities that change nothing on the
+// forge. It is the one list mutatingCapability reads.
+var readCapabilities = []string{
+	publishCapSecurityAlertsRead, publishCapSecurityAlertsOrgRead,
+	publishCapIssuesRead, publishCapPRThreadRead, publishCapGateHistoryRead,
+}
 
 // mutatingCapability reports whether a grant capability changes something on
 // the forge. The operator's kill switch (publishMutationKillSwitchVar) strips
 // exactly these: a disarmed repository's bots keep reading and reporting, and
-// can no longer act. Every capability is a mutation unless it is named here
-// as a read, so a capability added without a decision is stripped.
+// can no longer act. Every capability is a mutation unless it is named in
+// readCapabilities, so a capability added without a decision is stripped.
 func mutatingCapability(capability string) bool {
-	return capability != publishCapSecurityAlertsRead && capability != publishCapSecurityAlertsOrgRead
+	return !slices.Contains(readCapabilities, capability)
 }
 
 // withoutMutatingCapabilities returns caps minus every mutating one, or nil
@@ -1636,6 +1663,12 @@ const (
 	forgePublishVarAlerts    = store.ForgeSecurityAlertsURLVar
 	forgePublishVarDismiss   = store.ForgeDismissAlertsURLVar
 	forgePublishVarReview    = store.ForgeReviewLaunchURLVar
+	// The run-read endpoints, each named only to a grant carrying its read
+	// capability, and the provider fact a reading bot shapes its parsing by.
+	forgePublishVarReadIssues  = store.ForgeReadIssuesURLVar
+	forgePublishVarPRThread    = store.ForgePRThreadURLVar
+	forgePublishVarGateHistory = store.ForgeGateHistoryURLVar
+	forgePublishVarProvider    = store.ForgeProviderVar
 )
 
 // injectForgePublishVars mints a per-run forge-publish grant and injects the
@@ -1783,7 +1816,7 @@ func (s *Server) injectForgePublishVars(ctx context.Context, teamID, preferredCo
 		}
 		return vars, "", nil
 	}
-	host, repo, _, err := forge.ParsePullURL(prURL)
+	host, repo, number, err := forge.ParsePullURL(prURL)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("forge publish: %v; deterministic review publishing disabled for this launch", err)
@@ -1800,7 +1833,8 @@ func (s *Server) injectForgePublishVars(ctx context.Context, teamID, preferredCo
 	caps := s.pullRequestGrantCapabilitiesFor(ctx, teamID, botID)
 	vars, minted, err := s.registerRunGrant(ForgePublishGrant{
 		TeamID: teamID, Bot: strings.TrimSpace(botID), ConnectionID: conn.ID, Repo: repo, Capabilities: caps,
-	}, host, vars, base)
+		PullNumber: number,
+	}, host, conn.Provider, vars, base)
 	if err != nil {
 		// A launch that reaches here has a connection covering the PR: it is
 		// gating-shaped, and the caller is about to claim the repo's gate
@@ -1836,7 +1870,7 @@ func (s *Server) injectForgePublishVars(ctx context.Context, teamID, preferredCo
 // is errForgePublishGrantUnavailable; vars is returned untouched then. No
 // token at all (crypto/rand failed) mints nothing and is not an error, the
 // historical answer.
-func (s *Server) registerRunGrant(g ForgePublishGrant, host string, vars map[string]string, base string) (map[string]string, mintedGrant, error) {
+func (s *Server) registerRunGrant(g ForgePublishGrant, host string, provider forge.Provider, vars map[string]string, base string) (map[string]string, mintedGrant, error) {
 	token := newBoardMCPToken()
 	if token == "" {
 		return vars, "", nil
@@ -1868,12 +1902,20 @@ func (s *Server) registerRunGrant(g ForgePublishGrant, host string, vars map[str
 		{[]string{publishCapSecurityAlertsRead, publishCapSecurityAlertsOrgRead}, forgePublishVarAlerts, forgeSecurityAlertsPath},
 		{[]string{publishCapSecurityAlertsDismiss}, forgePublishVarDismiss, forgeDismissAlertsPath},
 		{[]string{publishCapReviewLaunch}, forgePublishVarReview, forgeLaunchReviewPath},
+		{[]string{publishCapIssuesRead}, forgePublishVarReadIssues, forgeReadIssuesPath},
+		{[]string{publishCapPRThreadRead}, forgePublishVarPRThread, forgePRThreadPath},
+		{[]string{publishCapGateHistoryRead}, forgePublishVarGateHistory, forgeGateHistoryPath},
 	} {
 		if slices.ContainsFunc(ep.capabilities, func(c string) bool { return slices.Contains(g.Capabilities, c) }) {
 			vars[ep.name] = base + ep.path
 		} else {
 			delete(vars, ep.name)
 		}
+	}
+	if provider != "" {
+		vars[forgePublishVarProvider] = string(provider)
+	} else {
+		delete(vars, forgePublishVarProvider)
 	}
 	vars[forgePublishVarToken] = token
 	return vars, mintedGrant(token), nil
