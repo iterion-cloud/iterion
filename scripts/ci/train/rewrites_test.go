@@ -112,7 +112,7 @@ func TestRunLandsOverAnAcceptedBaseRedThatRewroteTheTree(t *testing.T) {
 				t.Fatalf("paths %q: verdict %s, base red %v, err %v — want green over the accepted red of ci:vendor-check", paths, rep.Verdict, rep.BaseRed, err)
 			}
 			tampered := rep.Rounds[0].Tampered
-			if !strings.Contains(tampered, "the gate left tracked files changed") || !strings.Contains(tampered, "a rewrite under ci:vendor-check's paths, it red on this round and on its rerun: read as its own, forgiven") {
+			if !strings.Contains(tampered, "the gate left tracked files changed") || !strings.Contains(tampered, "a rewrite under ci:vendor-check's paths, the member red on this round and on its rerun: read as its own, forgiven") {
 				t.Fatalf("paths %q: round 1 tampered %q — want the rewrite named, and forgiven", paths, tampered)
 			}
 		}
@@ -483,6 +483,9 @@ func TestRunSquashesOnceMoreWhenAGeneratorIsKilledOnTheLot(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "killed twice") || !strings.Contains(err.Error(), "no verdict") || !strings.Contains(err.Error(), "without #2") {
 			t.Fatalf("err %v — want no verdict, naming the second death and how to go on", err)
 		}
+		if !strings.HasPrefix(err.Error(), "#2's squash onto the lot: ") {
+			t.Fatalf("err %v — want it to open on the tree it names, once", err)
+		}
 		if regen.deaths != 2 || len(rep.Ejected) != 0 || rep.Verdict != "" || len(rep.Steps) != 0 {
 			t.Fatalf("deaths %d, ejected %+v, verdict %q, steps %v — want two deaths, nobody ejected, no verdict", regen.deaths, rep.Ejected, rep.Verdict, stepNumbers(rep.Steps))
 		}
@@ -611,7 +614,7 @@ func TestRunGivesNoVerdictWhenAKilledGeneratorsTreeCannotBePutBack(t *testing.T)
 	if err == nil || !strings.Contains(err.Error(), "#2's head: a derived-file generator was killed (") || !strings.Contains(err.Error(), "could not be put back to run it again") || !strings.Contains(err.Error(), "no verdict") {
 		t.Fatalf("err %v — want no verdict, naming the head, the death and the tree not put back", err)
 	}
-	if strings.Contains(err.Error(), "killed twice") {
+	if strings.Contains(err.Error(), "killed twice") || strings.Contains(err.Error(), "dies there again") {
 		t.Fatalf("err %v — the generator died once: the tree is what failed the second time", err)
 	}
 	if regen.deaths != 1 || len(rep.Ejected) != 0 || rep.Verdict != "" || len(rep.Steps) != 0 {
