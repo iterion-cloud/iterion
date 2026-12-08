@@ -269,10 +269,15 @@ func TestCredentialDescriptors_TeamCredentialUsage(t *testing.T) {
 
 // ---- runs: the snapshot header and the events, REST and WebSocket ----
 
+// runStampFingerprints is the stamp of newDescriptorRunServer's run: the
+// credentials its latest resolution sealed, the ones its event spends among
+// them.
+var runStampFingerprints = []string{"fp-run-event", "fp-run-fold", "fp-run-stamp"}
+
 // newDescriptorRunServer is a run-console server with an identity service
-// (the descriptors server's) and one run of team t1 stamped with a credential
-// fingerprint, whose event carries the spend keys at the top level and in a
-// folded slice.
+// (the descriptors server's) and one run of team t1 funded by the team's own
+// keys (tier byok) and stamped with their fingerprints, whose event carries
+// the spend keys at the top level and in a folded slice.
 func newDescriptorRunServer(t *testing.T) *Server {
 	t.Helper()
 	srv, _ := newTestServer(t)
@@ -285,7 +290,7 @@ func newDescriptorRunServer(t *testing.T) *Server {
 	if _, err := st.CreateRun(ctx, "run-cred", "wf", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetRunCredStamp(ctx, "run-cred", store.RunCredStamp{Fingerprints: []string{"fp-run-stamp"}}); err != nil {
+	if err := st.SetRunCredStamp(ctx, "run-cred", store.RunCredStamp{Fingerprints: runStampFingerprints, Tiers: []string{store.CredentialTierBYOK}}); err != nil {
 		t.Fatal(err)
 	}
 	run, err := st.LoadRun(ctx, "run-cred")
@@ -319,8 +324,8 @@ func TestCredentialDescriptors_RunSnapshot(t *testing.T) {
 	srv := newDescriptorRunServer(t)
 	path := "/api/runs/run-cred"
 	admin := callAs(t, runCallerCtx("teamadmin", identity.RoleAdmin), srv.handleGetRun, path, "id", "run-cred")
-	if got := descriptorValues(t, admin, []string{"cred_fingerprints"}); !slices.Equal(got, []string{"fp-run-stamp"}) {
-		t.Fatalf("the team admin reads cred_fingerprints %q, want [fp-run-stamp] (body %s)", got, admin)
+	if got := descriptorValues(t, admin, []string{"cred_fingerprints"}); !slices.Equal(got, runStampFingerprints) {
+		t.Fatalf("the team admin reads cred_fingerprints %q, want %q (body %s)", got, runStampFingerprints, admin)
 	}
 	viewer := callAs(t, runCallerCtx("teamviewer", identity.RoleViewer), srv.handleGetRun, path, "id", "run-cred")
 	wantListed(t, "the viewer", viewer, `"id":"run-cred"`)
@@ -390,8 +395,8 @@ func wsRunFrames(t *testing.T, srv *Server, ctx context.Context) (snapshot, even
 func TestCredentialDescriptors_RunWebSocketSnapshot(t *testing.T) {
 	srv := newDescriptorRunServer(t)
 	admin, _ := wsRunFrames(t, srv, runCallerCtx("teamadmin", identity.RoleAdmin))
-	if got := descriptorValues(t, admin, []string{"cred_fingerprints"}); !slices.Equal(got, []string{"fp-run-stamp"}) {
-		t.Fatalf("the team admin's snapshot carries %q, want [fp-run-stamp]", got)
+	if got := descriptorValues(t, admin, []string{"cred_fingerprints"}); !slices.Equal(got, runStampFingerprints) {
+		t.Fatalf("the team admin's snapshot carries %q, want %q", got, runStampFingerprints)
 	}
 	viewer, _ := wsRunFrames(t, srv, runCallerCtx("teamviewer", identity.RoleViewer))
 	wantListed(t, "the viewer's snapshot", viewer, `"id":"run-cred"`)

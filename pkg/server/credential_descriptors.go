@@ -1,12 +1,19 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/backend/credroute"
+	"github.com/SocialGouv/iterion/pkg/backend/delegate"
+	"github.com/SocialGouv/iterion/pkg/credusage"
 	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/store"
@@ -104,16 +111,162 @@ func oauthDescriptorScope(ownerKey string) string {
 	}
 }
 
-// withoutCredentialFingerprints returns events with every
-// credroute.EventKeyFingerprint key removed from their payloads, at the top
-// level and in nested objects (a delegate event's folded_spend slices carry
-// one per slice). An event that carries none is returned as is; one that does
-// is copied, never edited: the same pointers fan out to every subscriber of
-// the run.
+// credentialUsageDescriptors decides, per usage row, whether id reads the
+// row's fingerprint. A row is metered under the team that SPENT the
+// credential (its TenantID), not the scope that HOLDS it, so the verdict is
+// taken over the row's tier: a team's own credential (TierTeam) by the
+// team's administrators, an org-tier credential (TierOrg) by the
+// administrators of the spending team's org, a platform credential and a
+// pool donor's (TierPlatform, TierPool — the row does not name the donor) by
+// super-admins only. A tier this code does not know is judged as the
+// platform's. Verdicts are memoised per scope for the one listing.
+func (s *Server) credentialUsageDescriptors(ctx context.Context, id auth.Identity) func(credusage.MonthlyUsage) bool {
+	verdicts := map[string]bool{}
+	verdict := func(scope string) bool {
+		v, ok := verdicts[scope]
+		if !ok {
+			v = s.credentialDescriptorsFor(ctx, id, scope).visible("")
+			verdicts[scope] = v
+		}
+		return v
+	}
+	orgs := map[string]string{}
+	return func(row credusage.MonthlyUsage) bool {
+		switch row.Tier {
+		case credusage.TierTeam:
+			return row.TenantID != "" && verdict(row.TenantID)
+		case credusage.TierOrg:
+			orgID, ok := orgs[row.TenantID]
+			if !ok {
+				orgID = s.teamOrgID(ctx, row.TenantID)
+				orgs[row.TenantID] = orgID
+			}
+			if orgID == "" {
+				return verdict(secrets.PlatformTenantID)
+			}
+			return verdict(secrets.OrgTierTenantID(orgID))
+		default:
+			return verdict(secrets.PlatformTenantID)
+		}
+	}
+}
+
+// runCredentials is one caller's verdict over one run's credential
+// identities: the fingerprints of the credentials it spends (the snapshot's
+// cred_fingerprints, the credroute.EventKeyFingerprint keys of its events)
+// and the ambient session labels that carry the deployment's own inherited
+// credential ("anthropic-env:<fingerprint>"). The zero value shows none.
+type runCredentials struct {
+	// all: every identity is shown — a super-admin, or the local studio's
+	// one operator.
+	all bool
+	// shown are the fingerprints shown when all is false: the run's stamp
+	// (Run.CredFingerprints), when every tier that funded the run is one the
+	// caller administers. nil shows none.
+	shown map[string]bool
+}
+
+// showsFingerprint reports whether the credential fingerprint fp is served.
+func (v runCredentials) showsFingerprint(fp string) bool {
+	return v.all || v.shown[fp]
+}
+
+// runCredentialsFor resolves the verdict for id over a run of tenantID whose
+// latest resolution sealed fingerprints, funded by tiers (Run.CredentialTiers).
+//
+// A run's fingerprints are not all its team's: the same stamp lists a key of
+// the team beside an org-tier key, a pool donor's credential or the
+// platform's, and the run does not record which fingerprint came from which
+// tier. So the stamp is shown to an administrator of the run's team only when
+// every funding tier is one they administer as well: the team's own (byok,
+// oauth-forfait), the org's when they administer the team's org. A run funded
+// by the pool or the platform, or whose tiers are unknown, shows its
+// fingerprints to super-admins only. An event fingerprint outside the stamp
+// (an earlier attempt's, the pod's ambient credential) is shown to
+// super-admins only, for the same reason. Every read is fail-closed.
+func (s *Server) runCredentialsFor(ctx context.Context, id auth.Identity, tenantID string, fingerprints, tiers []string) runCredentials {
+	if s.credentialDescriptorsFor(ctx, id, secrets.PlatformTenantID).visible("") {
+		return runCredentials{all: true}
+	}
+	if len(fingerprints) == 0 || len(tiers) == 0 || !s.credentialDescriptorsFor(ctx, id, tenantID).visible("") {
+		return runCredentials{}
+	}
+	for _, tier := range tiers {
+		switch tier {
+		case store.CredentialTierBYOK, store.CredentialTierOAuthForfait:
+		case store.CredentialTierOrg:
+			orgID := s.teamOrgID(ctx, tenantID)
+			if orgID == "" || !s.credentialDescriptorsFor(ctx, id, secrets.OrgTierTenantID(orgID)).visible("") {
+				return runCredentials{}
+			}
+		default:
+			return runCredentials{}
+		}
+	}
+	shown := make(map[string]bool, len(fingerprints))
+	for _, fp := range fingerprints {
+		shown[fp] = true
+	}
+	return runCredentials{shown: shown}
+}
+
+// runCredentialsOfRun is runCredentialsFor over a stored run, read through
+// load only when the caller is not shown everything anyway. A run that could
+// not be read shows nothing below super-admin, and the failure is logged.
+func (s *Server) runCredentialsOfRun(ctx context.Context, id auth.Identity, runID string, load func() (*store.Run, error)) runCredentials {
+	if s.credentialDescriptorsFor(ctx, id, secrets.PlatformTenantID).visible("") {
+		return runCredentials{all: true}
+	}
+	run, err := load()
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("server: run %s: read the run to judge its credential identities: %v — none shown", runID, err)
+		}
+		return runCredentials{}
+	}
+	return s.runCredentialsFor(ctx, id, run.TenantID, run.CredFingerprints, run.CredentialTiers)
+}
+
+// runEventsView is a run's events as the request's caller reads them
+// (runCredentials over the run load reads).
+func (s *Server) runEventsView(r *http.Request, runID string, load func() (*store.Run, error), events []*store.Event) []*store.Event {
+	id, _ := auth.FromContext(r.Context())
+	return s.runCredentialsOfRun(r.Context(), id, runID, load).events(events)
+}
+
+// withoutCredentialFingerprints is the view of events that shows no
+// credential identity at all (runCredentials' zero value).
 func withoutCredentialFingerprints(events []*store.Event) []*store.Event {
+	return runCredentials{}.events(events)
+}
+
+// events returns events as v lets its caller read them: every
+// credroute.EventKeyFingerprint key v does not show removed, at the top level
+// and in nested objects (a delegate event's folded_spend slices carry one per
+// slice), and, below all, every fingerprinted ambient session label reduced
+// to its family (delegate.WithoutAmbientSourceFingerprints) wherever a string
+// carries one — the delegate events' `fingerprint`, a node output's
+// `_session_fingerprint`. The subject of a capacity park's
+// run_retry_scheduled (the key whose place was lost, written by runners
+// that predate credroute.EventKeyFingerprint there) is judged like a
+// credential fingerprint. An event that changes nothing is returned as is;
+// one that does is copied, never edited: the same pointers fan out to every
+// subscriber of the run.
+func (v runCredentials) events(events []*store.Event) []*store.Event {
+	if v.all {
+		return events
+	}
 	var out []*store.Event
 	for i, evt := range events {
-		data, changed := stripCredentialFingerprint(evt.Data)
+		data, changed := v.redact(evt.Data)
+		if subject, ok := evt.Data["subject"].(string); ok && evt.Type == store.EventRunRetryScheduled &&
+			evt.Data["reason"] == store.RetryReasonCredSlot && !v.showsFingerprint(subject) {
+			if !changed {
+				data = maps.Clone(evt.Data)
+			}
+			delete(data.(map[string]any), "subject")
+			changed = true
+		}
 		if !changed {
 			if out != nil {
 				out = append(out, evt)
@@ -134,92 +287,128 @@ func withoutCredentialFingerprints(events []*store.Event) []*store.Event {
 	return out
 }
 
-// stripCredentialFingerprint walks a JSON-shaped value (the shape every store
-// decodes event payloads to, and the live payloads are built in) and returns
-// a copy without credroute.EventKeyFingerprint keys, or v itself and false
-// when it holds none.
-func stripCredentialFingerprint(v any) (any, bool) {
-	switch t := v.(type) {
+// redact walks a JSON-shaped value (the shape every store decodes event
+// payloads to, and the live payloads are built in) and returns a copy without
+// the credential identities v does not show, or val itself and false when it
+// holds none. A value of another type (a struct a live payload carries) is
+// judged through its JSON form.
+func (v runCredentials) redact(val any) (any, bool) {
+	switch t := val.(type) {
+	case nil, bool, float64, int, int64, json.Number:
+		return val, false
+	case string:
+		return delegate.WithoutAmbientSourceFingerprints(t)
 	case map[string]any:
 		var out map[string]any
-		for k, val := range t {
-			nv, changed := stripCredentialFingerprint(val)
-			if k != credroute.EventKeyFingerprint && !changed {
+		for k, item := range t {
+			drop := false
+			nv, changed := item, false
+			if k == credroute.EventKeyFingerprint {
+				fp, _ := item.(string)
+				drop = !v.showsFingerprint(fp)
+			} else {
+				nv, changed = v.redact(item)
+			}
+			if !drop && !changed {
 				continue
 			}
 			if out == nil {
-				out = make(map[string]any, len(t))
-				for ck, cv := range t {
-					out[ck] = cv
-				}
+				out = maps.Clone(t)
 			}
-			if k == credroute.EventKeyFingerprint {
+			if drop {
 				delete(out, k)
 				continue
 			}
 			out[k] = nv
 		}
 		if out == nil {
-			return v, false
+			return val, false
 		}
 		return out, true
 	case []any:
 		var out []any
-		for i, val := range t {
-			nv, changed := stripCredentialFingerprint(val)
+		for i, item := range t {
+			nv, changed := v.redact(item)
 			if !changed {
 				continue
 			}
 			if out == nil {
-				out = append([]any(nil), t...)
+				out = slices.Clone(t)
 			}
 			out[i] = nv
 		}
 		if out == nil {
-			return v, false
+			return val, false
 		}
 		return out, true
 	case []map[string]any:
 		var out []map[string]any
-		for i, val := range t {
-			nv, changed := stripCredentialFingerprint(val)
+		for i, item := range t {
+			nv, changed := v.redact(item)
 			if !changed {
 				continue
 			}
 			if out == nil {
-				out = append([]map[string]any(nil), t...)
+				out = slices.Clone(t)
 			}
 			out[i] = nv.(map[string]any)
 		}
 		if out == nil {
-			return v, false
+			return val, false
 		}
 		return out, true
 	default:
-		return v, false
+		raw, err := json.Marshal(val)
+		if err != nil {
+			// Not JSON-encodable: no reader receives it either.
+			return val, false
+		}
+		var generic any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&generic); err != nil {
+			return val, false
+		}
+		if nv, changed := v.redact(generic); changed {
+			return nv, true
+		}
+		return val, false
 	}
 }
 
-// applyRunSnapshotDescriptors drops the run's credential fingerprints from a
-// snapshot about to be served when the caller does not administer the run's
-// team. The snapshot is the request's own (attachRunViewer stamps it too);
-// the stored run is untouched.
-func (s *Server) applyRunSnapshotDescriptors(r *http.Request, snap *runview.RunSnapshot) {
-	id, _ := auth.FromContext(r.Context())
-	if !s.credentialDescriptorsFor(r.Context(), id, snap.Run.TenantID).visible("") {
+// snapshot returns snap as v lets its caller read it: the run's stamp
+// dropped unless v shows it, and below all every fingerprinted ambient
+// session label reduced to its family wherever the snapshot carries one —
+// the header's nodes_served, the checkpoint's outputs and session fields.
+// The snapshot is the request's own; the stored run is untouched. The answer
+// is snap itself, or the JSON of the redacted snapshot.
+func (v runCredentials) snapshot(snap *runview.RunSnapshot) (any, error) {
+	if v.all {
+		return snap, nil
+	}
+	if v.shown == nil {
 		snap.Run.CredFingerprints = nil
 	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return nil, fmt.Errorf("encode the run snapshot to redact its session labels: %w", err)
+	}
+	if !delegate.ContainsAmbientSourceFingerprint(raw) {
+		return snap, nil
+	}
+	var generic any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&generic); err != nil {
+		return nil, fmt.Errorf("decode the run snapshot to redact its session labels: %w", err)
+	}
+	redacted, _ := v.redact(generic)
+	return redacted, nil
 }
 
-// runEventsView is a run's events as the caller reads them: without their
-// credential fingerprints unless the caller administers the run's team. A
-// run-addressed route serves under the identity the run-scope choke point
-// re-scoped to the run's team (ADR-103), so that identity's team is the
-// run's.
-func (s *Server) runEventsView(r *http.Request, events []*store.Event) []*store.Event {
+// runSnapshotView is snap as the request's caller reads it (runCredentials
+// over the snapshot's own run header).
+func (s *Server) runSnapshotView(r *http.Request, snap *runview.RunSnapshot) (any, error) {
 	id, _ := auth.FromContext(r.Context())
-	if s.credentialDescriptorsFor(r.Context(), id, id.TeamID).visible("") {
-		return events
-	}
-	return withoutCredentialFingerprints(events)
+	return s.runCredentialsFor(r.Context(), id, snap.Run.TenantID, snap.Run.CredFingerprints, snap.Run.CredentialTiers).snapshot(snap)
 }

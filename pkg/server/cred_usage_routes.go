@@ -8,7 +8,6 @@ import (
 
 	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/credusage"
-	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
 // registerCredUsageRoutes wires the per-credential usage views (#641) —
@@ -29,8 +28,8 @@ func (s *Server) registerCredUsageRoutes() {
 type credentialUsageView struct {
 	Month string `json:"month"`
 	// Fingerprint names the credential; served only to a caller who
-	// administers the listing's scope (credentialDescriptorsFor), omitted
-	// below that rank.
+	// administers the scope of the row's tier (credentialUsageDescriptors),
+	// omitted below that rank.
 	Fingerprint string `json:"fingerprint,omitempty"`
 	Provider    string `json:"provider"`
 	Tier        string `json:"tier"`
@@ -86,7 +85,9 @@ type credentialUsageListView struct {
 	EstimatedUSD float64 `json:"estimated_usd"`
 }
 
-func toCredentialUsageList(month string, scope credentialUsageScope, rows []credusage.MonthlyUsage, d credentialDescriptors) credentialUsageListView {
+// toCredentialUsageList renders rows; shows decides, per row, whether its
+// fingerprint is served (credentialUsageDescriptors).
+func toCredentialUsageList(month string, scope credentialUsageScope, rows []credusage.MonthlyUsage, shows func(credusage.MonthlyUsage) bool) credentialUsageListView {
 	out := credentialUsageListView{Month: month, Scope: scope, Credentials: make([]credentialUsageView, 0, len(rows))}
 	for _, r := range rows {
 		view := credentialUsageView{
@@ -96,7 +97,9 @@ func toCredentialUsageList(month string, scope credentialUsageScope, rows []cred
 			AggregateTokens: r.AggregateTokens,
 			Runs:            r.Runs, Backends: r.Backends,
 		}
-		d.apply("", nil, &view.Fingerprint)
+		if !shows(r) {
+			view.Fingerprint = ""
+		}
 		out.Credentials = append(out.Credentials, view)
 		if r.Nature == credusage.NatureMetered {
 			out.MeteredUSD += r.CostUSD
@@ -190,7 +193,7 @@ func (s *Server) handleTeamCredentialUsage(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	writeJSON(w, toCredentialUsageList(when.Format("2006-01"), scope, rows, s.credentialDescriptorsFor(r.Context(), id, teamID)))
+	writeJSON(w, toCredentialUsageList(when.Format("2006-01"), scope, rows, s.credentialUsageDescriptors(r.Context(), id)))
 }
 
 // oneTenant keeps only the rows belonging to a tenant. The cross-tenant
@@ -260,5 +263,5 @@ func (s *Server) handleAdminCredentialUsage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	id, _ := auth.FromContext(r.Context())
-	writeJSON(w, toCredentialUsageList(when.Format("2006-01"), scope, rows, s.credentialDescriptorsFor(r.Context(), id, secrets.PlatformTenantID)))
+	writeJSON(w, toCredentialUsageList(when.Format("2006-01"), scope, rows, s.credentialUsageDescriptors(r.Context(), id)))
 }

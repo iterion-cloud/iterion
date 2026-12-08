@@ -338,12 +338,13 @@ type runConn struct {
 	// and its source port in the run-control log (#2673).
 	clientIP string
 
-	// credentialsShown is the descriptor verdict the latest event
-	// subscription took (credentialDescriptorsFor over the run's team): the
-	// event pump forwards the credential_fingerprint keys of the run's events
-	// only while it holds. False until a subscription decides, so a pump
-	// nothing decided for strips them.
-	credentialsShown atomic.Bool
+	// credentials is the caller's verdict over the run's credential
+	// identities (runCredentialsFor): taken by every event subscription,
+	// re-taken on every standing tick (watchStanding) so a demotion reaches
+	// an open socket within one tick. The event pump redacts each batch
+	// through the verdict it holds when it sends it; nil until a subscription
+	// decides, so a pump nothing decided for shows none.
+	credentials atomic.Pointer[runCredentials]
 
 	// identity snapshots the full RBAC identity (TeamID + IsSuperAdmin)
 	// at upgrade time. The store tenant tag above does not carry it, so
@@ -628,7 +629,7 @@ func (c *runConn) watchStanding() {
 		}
 		scoped := c.identity
 		scoped.IsSuperAdmin = user.IsSuperAdmin
-		team, terr := c.server.runTenant(ctx, c.runID)
+		run, terr := c.server.runs.LoadRunCtx(store.TeamBlind(ctx), c.runID)
 		if terr != nil {
 			cancel()
 			if errors.Is(terr, store.ErrRunNotFound) || errors.Is(terr, store.ErrRunDeleted) {
@@ -640,19 +641,36 @@ func (c *runConn) watchStanding() {
 			}
 			continue
 		}
+		team := run.TenantID
 		resolved, ok, serr := identityInTeamOn(c.server.authStore(), ctx, scoped, team, true)
-		cancel()
 		if serr != nil {
+			cancel()
 			if c.server.logger != nil {
 				c.server.logger.Error("server: ws of run %s: the caller's standing in %s could not be read: %v", c.runID, team, serr)
 			}
 			continue
 		}
 		if !ok || !resolved.Role.AtLeast(identity.RoleViewer) {
+			cancel()
 			c.closeWithReason(websocket.ClosePolicyViolation, wsCloseScopeLost, "your standing in the run's team no longer holds")
 			return
 		}
+		// The standing holds: the verdict over the run's credential
+		// identities is re-taken with it, on the run as it stands now (a
+		// resume re-stamps its credentials and tiers).
+		verdict := c.server.runCredentialsFor(ctx, scoped, run.TenantID, run.CredFingerprints, run.CredentialTiers)
+		cancel()
+		c.credentials.Store(&verdict)
 	}
+}
+
+// credentialView is the verdict the event pump redacts through: the latest
+// one taken, none shown before the first.
+func (c *runConn) credentialView() runCredentials {
+	if v := c.credentials.Load(); v != nil {
+		return *v
+	}
+	return runCredentials{}
 }
 
 // closeWithReason queues the close frame behind the envelopes the server has
@@ -951,15 +969,18 @@ func (c *runConn) handleSubscribe(env runWSEnvelope) {
 	if c.identity.Role != "" {
 		snap.Viewer = &runview.RunViewer{Role: string(c.identity.Role), Via: c.identity.Via}
 	}
-	// The run's credential identities — the header's fingerprints and the
-	// credential_fingerprint keys of its events — go to the administrators
-	// of the run's team only; the verdict is taken once per subscription.
-	showCredentials := c.server.credentialDescriptorsFor(owner.ctx, c.identity, snap.Run.TenantID).visible("")
-	c.credentialsShown.Store(showCredentials)
-	if !showCredentials {
-		snap.Run.CredFingerprints = nil
+	// The run's credential identities — the header's fingerprints, the
+	// credential_fingerprint keys of its events, the ambient session labels
+	// — go to whoever administers every scope they belong to
+	// (runCredentialsFor); the standing tick re-takes the verdict.
+	verdict := c.server.runCredentialsFor(owner.ctx, c.identity, snap.Run.TenantID, snap.Run.CredFingerprints, snap.Run.CredentialTiers)
+	c.credentials.Store(&verdict)
+	view, err := verdict.snapshot(snap)
+	if err != nil {
+		c.sendError("snapshot_failed", err.Error(), env.AckID)
+		return
 	}
-	if !c.sendEnvelope(wsTypeSnapshot, snap, env.AckID) {
+	if !c.sendEnvelope(wsTypeSnapshot, view, env.AckID) {
 		return
 	}
 	position := runstream.EventCursor{Seq: req.FromSeq}
@@ -1032,9 +1053,7 @@ func (c *runConn) pumpEventsCtx(ctx context.Context, sub runstream.EventSubscrip
 				}
 				return
 			}
-			if !c.credentialsShown.Load() {
-				batch = withoutCredentialFingerprints(batch)
-			}
+			batch = c.credentialView().events(batch)
 			if len(batch) == 1 {
 				if !c.sendEnvelope(wsTypeEvent, batch[0], "") {
 					return

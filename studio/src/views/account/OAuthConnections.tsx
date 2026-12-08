@@ -361,7 +361,12 @@ function ScopedOAuthConnections({
 
                 {conn?.account_verified && (
                   <div className="text-xs text-fg-muted">
-                    Verified account: <span className="text-fg-default">{conn.account_email}</span>
+                    Verified account:{" "}
+                    {conn.account_email ? (
+                      <span className="text-fg-default">{conn.account_email}</span>
+                    ) : (
+                      <span title="A connection's account email is shown to the admins of its team or org only.">hidden</span>
+                    )}
                     {conn.account_checked_at && ` · checked ${formatDateTime(conn.account_checked_at)}`}
                   </div>
                 )}

@@ -101,7 +101,10 @@ func (s *Server) handleConfigSharePatch(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusBadRequest, "sha required")
 		return
 	}
-	msg := "chore(config-share): edit " + sh.ConfigPath + " via share " + sh.TokenLast4
+	// The share is named by its id, never by its token's last four
+	// characters: the commit message lands in the repository, whose readers
+	// do not all administer the share, and last4 is a descriptor of the token.
+	msg := "chore(config-share): edit " + sh.ConfigPath + " via share " + sh.ID
 	s.applyShareEditAndRespond(w, r, sh, req, msg)
 }
 

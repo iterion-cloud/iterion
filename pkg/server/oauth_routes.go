@@ -74,7 +74,8 @@ type oauthConnectionView struct {
 }
 
 // toOAuthView projects r for a caller whose descriptor verdict is d: the
-// Fingerprint is served only where d makes it visible.
+// Fingerprint and the account's email are served only where d makes them
+// visible.
 func toOAuthView(r secrets.OAuthRecord, d credentialDescriptors) oauthConnectionView {
 	if !secrets.IsAccountFingerprint(r.Fingerprint) {
 		// Older binaries replace known token fields but cannot clear profile
@@ -101,6 +102,16 @@ func toOAuthView(r secrets.OAuthRecord, d credentialDescriptors) oauthConnection
 		Refreshable:          !r.NotRefreshable,
 	}
 	d.apply(r.UserID, nil, &v.Fingerprint)
+	// The provider-verified email names the account as surely as its
+	// fingerprint does: served on the same verdict, and so is a label that
+	// merely repeats it. same_account_ranks stays — it says which ranks of
+	// this one chain share an account, never which account.
+	if !d.visible(r.UserID) {
+		if v.AccountLabel != "" && strings.EqualFold(v.AccountLabel, r.AccountEmail) {
+			v.AccountLabel = ""
+		}
+		v.AccountEmail = ""
+	}
 	return v
 }
 

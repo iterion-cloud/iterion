@@ -1,12 +1,14 @@
 package delegate
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1576,6 +1578,31 @@ func AmbientSourceFingerprint(source string) (string, bool) {
 // claw arm's Spend).
 func AmbientCredentialFingerprint() string {
 	return ambientSourceFingerprint(nil, false)
+}
+
+// ambientSourceFingerprintPattern matches the credential half of a
+// fingerprinted ambient label wherever it appears in a text: the family
+// prefix and the hex digest after it (splitAmbientLabel's shape).
+var ambientSourceFingerprintPattern = regexp.MustCompile(regexp.QuoteMeta(ambientSourcePrefix) + "[0-9a-f]+")
+
+// WithoutAmbientSourceFingerprints returns s with every fingerprinted ambient
+// label reduced to its family ("anthropic-env:<fingerprint>[:<base-url>]" →
+// "anthropic-env[:<base-url>]"), and whether it changed anything. The digest
+// names the deployment's own inherited credential: a reader who does not
+// administer the platform reads the family a session rode, never which
+// credential it was.
+func WithoutAmbientSourceFingerprints(s string) (string, bool) {
+	if !strings.Contains(s, ambientSourcePrefix) {
+		return s, false
+	}
+	out := ambientSourceFingerprintPattern.ReplaceAllString(s, ambientSourceFamily)
+	return out, out != s
+}
+
+// ContainsAmbientSourceFingerprint reports whether b (a text, an encoded
+// document) carries a fingerprinted ambient label anywhere.
+func ContainsAmbientSourceFingerprint(b []byte) bool {
+	return bytes.Contains(b, []byte(ambientSourcePrefix)) && ambientSourceFingerprintPattern.Match(b)
 }
 
 // splitFacadeLabel parses a facade routing label into the slot that built it

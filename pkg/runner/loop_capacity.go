@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SocialGouv/iterion/pkg/backend/credroute"
 	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
 	"github.com/SocialGouv/iterion/pkg/credpool"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
@@ -702,9 +703,14 @@ func (g *capacityGuard) parkLostPlace(ctx context.Context, lost string) (status 
 		g.logger.Error("runner: run %s: its capacity places could not be proven on its last delivery and this delivery wrote no transit to park it from — left failed_resumable with no continuation, NOT resumed: resume it by hand", g.msg.RunID)
 		return "capacity_place_lost_unowned", false
 	}
+	// The lost subject is a credential fingerprint: it never enters the
+	// run's error or an event's text, which every member of the team reads.
+	// The timeline carries it under credroute.EventKeyFingerprint alone,
+	// the key the read side drops for whoever does not administer the key
+	// (emitCapacityRetryScheduled).
 	what := "its capacity places could not be proven on its last delivery"
 	if lost != "" {
-		what = fmt.Sprintf("the capacity place its admission reserved on %s was taken while the queue redelivered it", lost)
+		what = "the capacity place its admission reserved on one of its capped credentials was taken while the queue redelivered it"
 	}
 	lctx, lcancel := g.storeCtx(ctx)
 	run, err := readRun(lctx, g.r.cfg.Store, g.msg.RunID)
@@ -915,7 +921,9 @@ func (g *capacityGuard) endFinal(parent context.Context, owned time.Time, why st
 	return true
 }
 
-// emitCapacityRetryScheduled records the armed retry on the run's timeline.
+// emitCapacityRetryScheduled records the armed retry on the run's timeline;
+// the key whose place was lost, when known, under
+// credroute.EventKeyFingerprint (shown to the key's administrators only).
 func (g *capacityGuard) emitCapacityRetryScheduled(ctx context.Context, at time.Time, attempt, maxAttempts int, charged bool, lost string) {
 	data := map[string]any{
 		"code":         string(store.FailureCredSlotWait),
@@ -926,7 +934,7 @@ func (g *capacityGuard) emitCapacityRetryScheduled(ctx context.Context, at time.
 		"charged":      charged,
 	}
 	if lost != "" {
-		data["subject"] = lost
+		data[credroute.EventKeyFingerprint] = lost
 	}
 	if _, err := g.r.cfg.Store.AppendEvent(ctx, g.msg.RunID, store.Event{Type: store.EventRunRetryScheduled, Data: data}); err != nil {
 		g.logger.Warn("runner: run %s: could not emit run_retry_scheduled: %v", g.msg.RunID, err)

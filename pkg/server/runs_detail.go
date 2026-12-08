@@ -73,8 +73,12 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		attachRunViewer(r, snap)
-		s.applyRunSnapshotDescriptors(r, snap)
-		s.writeJSONFor(w, r, snap)
+		view, err := s.runSnapshotView(r, snap)
+		if err != nil {
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+			return
+		}
+		s.writeJSONFor(w, r, view)
 		return
 	}
 	// A request whose expected birth runOriginGate admitted reads under that
@@ -108,9 +112,13 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attachRunViewer(r, snap)
-	s.applyRunSnapshotDescriptors(r, snap)
 	s.enrichRunLOC(r.Context(), &snap.Run)
-	s.writeJSONFor(w, r, snap)
+	view, err := s.runSnapshotView(r, snap)
+	if err != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	s.writeJSONFor(w, r, view)
 }
 
 // handleListRunChildren returns the shard/child subtree of a run — every
@@ -164,7 +172,8 @@ func (s *Server) handleGetRunEvents(w http.ResponseWriter, r *http.Request) {
 		if events == nil {
 			events = []*store.Event{}
 		}
-		s.writeJSONFor(w, r, map[string]any{"events": s.runEventsView(r, events)})
+		load := func() (*store.Run, error) { return xs.LoadRun(r.Context(), id) }
+		s.writeJSONFor(w, r, map[string]any{"events": s.runEventsView(r, id, load, events)})
 		return
 	}
 	// Bound to the admitted origin like handleGetRun: a successor's events
@@ -185,7 +194,8 @@ func (s *Server) handleGetRunEvents(w http.ResponseWriter, r *http.Request) {
 	if events == nil {
 		events = []*store.Event{}
 	}
-	s.writeJSONFor(w, r, map[string]any{"events": s.runEventsView(r, events)})
+	load := func() (*store.Run, error) { return s.runs.LoadRunCtx(ctx, id) }
+	s.writeJSONFor(w, r, map[string]any{"events": s.runEventsView(r, id, load, events)})
 }
 
 // handleGetRunDiagnostic serves the common, versioned operator projection.

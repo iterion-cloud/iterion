@@ -24,6 +24,7 @@ type fakeShareFC struct {
 	content []byte
 	sha     string
 	put     []byte
+	message string
 	puts    int
 }
 
@@ -33,6 +34,7 @@ func (f *fakeShareFC) GetFile(_ context.Context, _, p, ref string) (forge.FileRe
 func (f *fakeShareFC) PutFile(_ context.Context, _ string, in forge.PutFile) (forge.FileRef, error) {
 	f.puts++
 	f.put = in.Content
+	f.message = in.Message
 	return forge.FileRef{Path: in.Path, SHA: "sha-2"}, nil
 }
 
@@ -133,6 +135,12 @@ func TestConfigShare_EndToEnd(t *testing.T) {
 	}
 	if fc.puts != 1 || !strings.Contains(string(fc.put), `"fresh"`) || !strings.Contains(string(fc.put), `"sinks"`) {
 		t.Fatalf("merged write wrong (puts=%d): %s", fc.puts, fc.put)
+	}
+	// The commit names the share by its id: the repository's readers do not
+	// all administer the share, and the token's last four characters are a
+	// descriptor of it.
+	if want := "chore(config-share): edit feed-watch.json via share " + shareID; fc.message != want {
+		t.Fatalf("commit message %q, want %q (the share id, never the token's last4 %s)", fc.message, want, token[len(token)-4:])
 	}
 
 	// ---- PATCH an off-list field → 400, no write ----

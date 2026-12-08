@@ -788,6 +788,34 @@ and to the owner of a personal record. Below that rank the fields are
 **absent** from the answer, never blanked with a placeholder
 (`credentialDescriptorsFor` in `pkg/server/credential_descriptors.go`).
 
+A fingerprint belongs to the scope that **holds** the credential, not to the
+team that spent it:
+
+- Per-credential usage rows are judged by their tier: a team's own key by the
+  team's administrators, an org-tier key by the administrators of the spending
+  team's org, a platform or pool (donor) credential by super-admins only
+  (`credentialUsageDescriptors`).
+- A run's stamp does not record which fingerprint came from which tier. A
+  run's `cred_fingerprints` and the `credential_fingerprint` keys of its events
+  go to an administrator of the run's team only when every tier in
+  `credential_tiers` is one they administer as well (`byok`/`oauth-forfait`:
+  the team's; `org`: the team's org). A run funded by the pool or the
+  platform, or whose tiers are unknown, shows them to super-admins only. An
+  event fingerprint outside the current stamp (an earlier attempt's
+  credential, the pod's ambient one) goes to super-admins only
+  (`runCredentialsFor`). An open run WebSocket re-takes this verdict on every
+  standing tick.
+- A delegate session label of the ambient family carries the digest of the
+  deployment's inherited credential (`anthropic-env:<fingerprint>[:<base>]`);
+  below super-admin it is reduced to its family (`anthropic-env[:<base>]`)
+  wherever a run's snapshot or events carry it.
+- A capacity park names the capped key under `credential_fingerprint` only,
+  never in the run's error text; the credential-probe audit rows name no
+  credential window.
+- An OAuth connection's provider-verified `account_email`, and an
+  `account_label` that only repeats it, follow the fingerprint's verdict;
+  `same_account_ranks` stays for every reader (it names no account).
+
 #### Publish-time resolution
 
 At publish time the cloud publisher
