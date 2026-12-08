@@ -69,8 +69,10 @@ var errGitPushUndecided = errors.New("launch: the run's git push allowance is de
 // (state_ref is that bot's own state branch, never a launch var's).
 // It also records whether the run's host-side clone credential may write the
 // repository (RepositoryWrite): a trusted run of a bot whose manifest
-// declares repository write. An untrusted run's commits are never written
-// to the repository by its runner either.
+// declares repository write. The run service adds the served workflow's
+// half once it has compiled it (runview settleWorkflowRepositoryWrite: a
+// workflow declaring `worktree: auto`). An untrusted run's commits are never
+// written to the repository by its runner either.
 func gitPushAllowance(lane gitPushLane, m *bundle.Manifest, botSlug string, facts gitPushFacts, trust store.RunTrust) (*store.RunGitPush, error) {
 	gp := secrets.GitPushAllowance{Mode: secrets.GitPushNone, DefaultBranch: facts.defaultBranch}
 	if trust.Trusted() && m != nil {
@@ -108,14 +110,7 @@ func gitPushAllowance(lane gitPushLane, m *bundle.Manifest, botSlug string, fact
 // forge.token_scopes.repository at write or admin: the bot writes to its
 // repository (its runner banks the run's commits there, or it pushes).
 func manifestWritesRepository(m *bundle.Manifest) bool {
-	if m == nil || m.Forge == nil {
-		return false
-	}
-	switch m.Forge.TokenScopes[bundle.ForgeScopeRepository] {
-	case "write", "admin":
-		return true
-	}
-	return false
+	return m != nil && m.Forge.WritesRepository()
 }
 
 // decideGitPush is the launch chokepoint's push decision (launchRunWith): it

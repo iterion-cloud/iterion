@@ -21,9 +21,11 @@ import (
 )
 
 // The board lane on a connection that posts as project bots: a card pushed
-// to an issue, a pull request opened or merged from a card, reach the forge
-// under the repository's MINTED bot token — the writer the review lane uses
-// — never under the grant of the person who connected. Reads keep the grant.
+// to an issue, a pull request opened from a card, reach the forge under the
+// repository's MINTED bot token — the writer the review lane uses — never
+// under the grant of the person who connected. Reads keep the grant, and so
+// does a merge from a card: it is the operator's gesture, and the bot,
+// minted at Developer, cannot merge into a protected target branch.
 // A repository with no minted bot is refused, not posted as the person
 // (#2681). Recorded on the bearer of every call the real GitLab client makes.
 func TestBoardForge_ProjectBotConnectionWritesAsTheBot(t *testing.T) {
@@ -203,7 +205,12 @@ func TestBoardForge_ProjectBotConnectionWritesAsTheBot(t *testing.T) {
 		t.Errorf("a body already carrying the marker was sent with it %d times: %q", strings.Count(sent.Description, boardOpenedPullMarker), sent.Description)
 	}
 	w = drive("merge pull", s.handleMergeIssuePull, "POST", "/api/board/issues/"+linked.ID+"/pulls/5/merge", `{"method":"merge"}`, map[string]string{"id": linked.ID, "number": "5"})
-	wantBot("the pull request merged from a card", "PUT", w)
+	if w.Code != http.StatusOK {
+		t.Fatalf("merge pull answered %d: %s", w.Code, w.Body.String())
+	}
+	if c := lastCall(); !strings.HasPrefix(c, "PUT ") || !strings.HasSuffix(c, "/merge bearer="+pbGrant) {
+		t.Errorf("the pull request merged from a card reached the forge as %q, want a PUT .../merge with the connection's grant %q, not the project bot %q", c, pbGrant, pbMinted)
+	}
 
 	// Reads keep the grant: listing the card's pull requests and reading one
 	// are the person's.
@@ -238,13 +245,14 @@ func TestBoardForge_ProjectBotConnectionWritesAsTheBot(t *testing.T) {
 	})
 	seen := map[string]bool{}
 	wantNumber := map[string]string{"forge.board.issue_pushed": "7", "forge.board.issue_updated": "3", "forge.board.pull_opened": "5", "forge.board.pull_merged": "5"}
+	wantPostedAs := map[string]string{"forge.board.issue_pushed": "project_bot", "forge.board.issue_updated": "project_bot", "forge.board.pull_opened": "project_bot", "forge.board.pull_merged": "connection"}
 	for _, e := range events {
 		if !strings.HasPrefix(e.Action, "forge.board.") {
 			continue
 		}
 		seen[e.Action] = true
-		if e.ActorID != "admin" || e.Target != "board_card" || e.Meta["posted_as"] != "project_bot" || e.Meta["repo"] != "group/api" || e.Meta["connection_id"] != conn.ID || fmt.Sprint(e.Meta["number"]) != wantNumber[e.Action] {
-			t.Errorf("audit event %s = actor %q target %q meta %v, want the acting user, board_card, posted_as project_bot on group/api, connection %s, number %s", e.Action, e.ActorID, e.Target, e.Meta, conn.ID, wantNumber[e.Action])
+		if e.ActorID != "admin" || e.Target != "board_card" || e.Meta["posted_as"] != wantPostedAs[e.Action] || e.Meta["repo"] != "group/api" || e.Meta["connection_id"] != conn.ID || fmt.Sprint(e.Meta["number"]) != wantNumber[e.Action] {
+			t.Errorf("audit event %s = actor %q target %q meta %v, want the acting user, board_card, posted_as %s on group/api, connection %s, number %s", e.Action, e.ActorID, e.Target, e.Meta, wantPostedAs[e.Action], conn.ID, wantNumber[e.Action])
 		}
 	}
 	orphanAudited := false

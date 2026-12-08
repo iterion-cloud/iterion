@@ -62,7 +62,8 @@ var errRunCloneTokenUnavailable = errors.New("per-run forge token unavailable")
 // runClonePermissions is the exact permission set of a per-run installation
 // token: reading the repository, and writing its contents only when the run
 // writes there — its allowance lets it push, or its runner banks host-side
-// (repositoryWrite: the served manifest declares repository write). The token
+// (repositoryWrite: the served manifest declares repository write, or the
+// served workflow declares `worktree: auto`). The token
 // stays host-side; the git gateway bounds the agent's pushes by the
 // allowance. Nothing else — the run's API reads and writes go through the
 // server's capabilities.
@@ -162,12 +163,12 @@ func (s *Server) mintRunCloneToken(ctx context.Context, req cloudpublisher.RunCl
 	}
 	now := time.Now().UTC()
 	rec := secrets.GenericSecret{
-		ID:           secrets.NewGenericSecretID(),
-		TenantID:     req.TenantID,
-		ScopeTeamID:  secrets.RunCloneScopeTeam,
-		Name:         secrets.RunCloneTokenSecretName,
-		CreatedBy:    "iterion:run:" + req.RunID,
-		CreatedAt:    now,
+		ID:          secrets.NewGenericSecretID(),
+		TenantID:    req.TenantID,
+		ScopeTeamID: secrets.RunCloneScopeTeam,
+		Name:        secrets.RunCloneTokenSecretName,
+		CreatedBy:   "iterion:run:" + req.RunID,
+		CreatedAt:   now,
 		// The egress lock the connection's managed secret carries.
 		AllowedHosts: runCloneTokenHosts(conn),
 		RunClone: &secrets.RunCloneToken{

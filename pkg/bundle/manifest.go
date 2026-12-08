@@ -798,6 +798,20 @@ func (f *ForgeRequirements) PushMode() string {
 	return f.Push
 }
 
+// WritesRepository reports whether the bot declares
+// token_scopes.repository at write or admin: it writes to its repository
+// (it pushes, or its runner banks the run's commits there). Nil-safe.
+func (f *ForgeRequirements) WritesRepository() bool {
+	if f == nil {
+		return false
+	}
+	switch f.TokenScopes[ForgeScopeRepository] {
+	case "write", "admin":
+		return true
+	}
+	return false
+}
+
 // DispatchWorkflowVar is the launch var naming the workflow file a bot
 // declaring ForgeScopeActions dispatches. The server binds the dispatch grant
 // to its value on the schedule row, which only an operator writes (the

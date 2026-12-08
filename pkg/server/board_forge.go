@@ -858,12 +858,16 @@ func withBoardOpenedPullMarker(body string) string {
 	return body + "\n\n" + boardOpenedPullMarker
 }
 
+// boardPostedAsGrant is the audit meta posted_as of a board write that
+// reached the forge under the connection's own credential (its admin grant).
+const boardPostedAsGrant = "connection"
+
 // boardForgeAuditMeta is what a board-lane write records in the tenant's
 // audit log next to the acting user: the connection, the repository, the
 // number on the forge, and which identity posted there — the repository's
 // minted bot, or the connection's own credential.
 func boardForgeAuditMeta(conn forge.Connection, repo string, number int) map[string]any {
-	identity := "connection"
+	identity := boardPostedAsGrant
 	if conn.MintsProjectBots() {
 		identity = "project_bot"
 	}
@@ -986,6 +990,11 @@ type mergePullReq struct {
 
 // handleMergeIssuePull merges the PR/MR linked to a card via its forge
 // connection. The card must be forge-linked (so the connection+repo are known).
+//
+// The merge is the operator's gesture, so it goes out under the connection's
+// admin grant (connAdminFor, bound to the connection's base through its
+// egress client) — never a repository's project bot, which is minted at
+// Developer and cannot merge into a protected target branch.
 func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	board, ok := s.activeTeamBoard(w, id)
@@ -1008,7 +1017,7 @@ func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 	}
 	var req mergePullReq
 	_ = decodeJSONOptional(r, &req)
-	pc, conn, ok := s.pullWriterForConn(w, r.Context(), id.TeamID, connID, repo)
+	pc, conn, ok := s.pullClientForConn(w, r.Context(), id.TeamID, connID)
 	if !ok {
 		return
 	}
@@ -1022,7 +1031,9 @@ func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 		writeForgePullError(w, "merge pull request", err)
 		return
 	}
-	s.auditTenant(r, id.TeamID, "forge.board.pull_merged", "board_card", card.ID, boardForgeAuditMeta(conn, repo, number))
+	meta := boardForgeAuditMeta(conn, repo, number)
+	meta["posted_as"] = boardPostedAsGrant
+	s.auditTenant(r, id.TeamID, "forge.board.pull_merged", "board_card", card.ID, meta)
 	writeJSON(w, ref)
 }
 

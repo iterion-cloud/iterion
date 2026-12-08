@@ -206,3 +206,11 @@ launch:
 ## declaration — the floor keeps such a runner from admitting the bundle.
 requires:
   iterion: ">= 3.225.0"
+
+## The run writes its repository: the upgrade campaign commits in stride and
+## mark_done commits each verified lot. The runner banks those commits to
+## refs/heads/iterion/run-<id>, so the run's per-run forge token needs
+## contents write; the bot pushes nothing through the git gateway.
+forge:
+  token_scopes:
+    repository: write

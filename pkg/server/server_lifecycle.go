@@ -562,6 +562,7 @@ func (s *Server) forgeCredentialSweep(ctx context.Context, worker *forge.Refresh
 	record("forge token refresh", renewed, err)
 	rotated, err := s.forgeOrchestrator.RotateDueProjectBots(ctx, 0)
 	record("forge project bot rotation", rotated, err)
+	s.warnOverPrivilegedProjectBotsOnce(ctx)
 	// The per-run forge tokens: re-minted while their run is live, revoked
 	// once it is not. A server whose store cannot hold them minted none.
 	if _, err := s.runCloneTokenStore(); err == nil {

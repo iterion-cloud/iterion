@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 // The per-repository bot iterion mints on a connection whose BotIdentity is
@@ -342,4 +344,57 @@ func RepoLaunchSecretID(conn Connection, ri RepoIntegration) (string, bool) {
 		return "", false
 	}
 	return conn.ManagedSecretID, true
+}
+
+// ProjectBotRoleDrift is a minted project bot holding a wider role than its
+// repository's bots call for (projectBotAccessLevel).
+type ProjectBotRoleDrift struct {
+	TenantID      string
+	IntegrationID string
+	ConnectionID  string
+	Repo          string
+	Login         string
+	// Held is the role the bot holds (projectBotRecordedAccessLevel); Want
+	// the one its repository's bots call for.
+	Held, Want int
+}
+
+// OverPrivilegedProjectBots lists, across tenants, every minted project bot
+// whose role is above what its repository's bots call for: a bot minted at
+// Maintainer (or recorded with no role, which holds Maintainer) on a
+// repository none of whose bots declares the merge scope. A rotation keeps a
+// bot's role, so only a new mint narrows it (disable and re-enable the
+// repository's bots — docs/forge-integrations.md). The listing is the
+// rotation sweep's (every bot with an expiry); a repository whose bots
+// cannot be resolved is named in the returned error, never skipped
+// silently, and the drifts found elsewhere are still returned.
+func (o *Orchestrator) OverPrivilegedProjectBots(ctx context.Context) ([]ProjectBotRoleDrift, error) {
+	listed, err := o.Integrations.ListProjectBotsExpiringBefore(ctx, o.clock().Add(projectBotListHorizon))
+	if err != nil {
+		return nil, fmt.Errorf("forge: list minted project bots: %w", err)
+	}
+	var drifts []ProjectBotRoleDrift
+	var causes sweepCauses
+	for _, ri := range listed {
+		if ri.ProjectBot == nil {
+			continue
+		}
+		held := projectBotRecordedAccessLevel(ri.ProjectBot)
+		if held <= ProjectBotAccessLevel {
+			continue
+		}
+		frByBot, _, err := o.resolveBotManifests(store.WithTenant(ctx, ri.TenantID), ri.TenantID, ri.BotIDs)
+		if err != nil {
+			causes.add(ri.ID, fmt.Errorf("forge: the role of the project bot of %s cannot be checked: %w", ri.RepoFullName, err))
+			continue
+		}
+		if want := projectBotAccessLevel(ri.BotIDs, frByBot); held > want {
+			drifts = append(drifts, ProjectBotRoleDrift{
+				TenantID: ri.TenantID, IntegrationID: ri.ID, ConnectionID: ri.ConnectionID,
+				Repo: ri.RepoFullName, Login: ri.ProjectBot.Login, Held: held, Want: want,
+			})
+		}
+	}
+	slices.SortFunc(drifts, func(a, b ProjectBotRoleDrift) int { return strings.Compare(a.IntegrationID, b.IntegrationID) })
+	return drifts, causes.err()
 }

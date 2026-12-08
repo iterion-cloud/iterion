@@ -9,6 +9,7 @@ import (
 
 	gitlib "github.com/SocialGouv/iterion/pkg/git"
 
+	"github.com/SocialGouv/iterion/pkg/connection"
 	"github.com/SocialGouv/iterion/pkg/forge"
 	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/secrets"
@@ -193,8 +194,7 @@ func (s *Server) forgeTokenForRun(ctx context.Context, r *store.Run) (string, er
 	strict := s.outboundStrict()
 	var conn *forge.Connection
 	// A per-repository bot's secret is the integration's, not the
-	// connection's own: there is nothing to re-mint — the rotation worker
-	// keeps that token live.
+	// connection's own: the merge does not use it (see below).
 	projectBot := false
 	var cred boundForgeCredential
 	switch {
@@ -224,7 +224,23 @@ func (s *Server) forgeTokenForRun(ctx context.Context, r *store.Run) (string, er
 	} else if conn != nil && !sameForgeHost(conn.BaseURL(), r.RepoURL) {
 		return "", fmt.Errorf("run %s targets %s but its pinned forge connection authenticates to %s — refusing to open the token", r.ID, r.RepoURL, conn.BaseURL())
 	}
-	if conn != nil && !projectBot {
+	if projectBot {
+		// The merge is the operator's gesture: it pushes into the target
+		// branch under the connection's admin grant, the operator's
+		// authority, never the repository's project bot — minted at
+		// Developer, it cannot push to a protected target. The grant is
+		// bound to the same base the bot's secret was (the owning
+		// connection's), checked above against RepoURL.
+		tok, err := connection.ForgeAdminToken(s.sealer, owner)
+		if err != nil {
+			return "", fmt.Errorf("run %s: open the admin grant of connection %s for the merge: %w", r.ID, owner.ID, err)
+		}
+		if tok == "" {
+			return "", fmt.Errorf("run %s: connection %s holds no admin grant to merge with", r.ID, owner.ID)
+		}
+		return tok, nil
+	}
+	if conn != nil {
 		// Best-effort: a mint failure keeps the stored token,
 		// which may still be live within its hour.
 		_, _ = o.EnsureManagedSecret(tctx, conn, "merge")

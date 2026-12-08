@@ -714,8 +714,8 @@ the resolved secret is a GitHub App connection's managed secret, the sealed
 `clone_credential` is not the stored connection-wide token: the server mints
 an installation token for the run's one repository, with `contents: read`
 (or `contents: write` when the run's push allowance lets it push, or the
-trusted run's bot declares `forge.token_scopes.repository: write` — its runner
-banks host-side) and
+trusted run's bot declares `forge.token_scopes.repository: write` or its
+workflow declares `worktree: auto` — its runner banks host-side) and
 `metadata: read` only, and records it in a per-run record its `ref` names. The
 runner's claim re-read and its 5-minute refresh read that record; the server
 re-mints it while the run is live and revokes it once the run ends

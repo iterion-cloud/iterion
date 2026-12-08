@@ -167,8 +167,8 @@ func (p *Publisher) sealCloneCredential(ctx context.Context, runID, tenantID str
 			SecretID:   r.SecretID,
 			RepoURL:    repoURL,
 			GitPush:    secrets.GitPushFromRun(target.gitPush),
-			// Read from the stored allowance the launch chokepoint decided
-			// from the served manifest, never from launch vars.
+			// Read from the stored allowance the launch decided from the
+			// served manifest and workflow, never from launch vars.
 			RepositoryWrite: target.gitPush != nil && target.gitPush.RepositoryWrite,
 		})
 		if err != nil {

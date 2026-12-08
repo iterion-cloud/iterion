@@ -231,12 +231,20 @@ does not seal the connection-wide installation token as the run's
 (`pkg/server/run_clone_token.go`), with `repositories: [<the run's repo>]` and
 exactly the permissions the run writes with — `contents: write,
 metadata: read` when its sealed push allowance is `branches`, `pr_head` or
-`state_ref`, or when the bot's manifest declares
-`forge.token_scopes.repository: write` and the run is trusted (the runner
-banks the run's commits host-side to `iterion/run-<id>` with this token;
-`store.RunGitPush.RepositoryWrite`, decided at the launch chokepoint from the
-served manifest, never from launch vars); `contents: read, metadata: read`
-otherwise (a pure reader such as review-pr); nothing else (a token GitHub
+`state_ref`, or when the run is trusted and its bot writes the repository:
+its manifest declares `forge.token_scopes.repository: write`, or its served
+workflow declares `worktree: auto` itself (an unset field, which resolves to
+the auto default, does not count). The runner banks the run's commits
+host-side to `iterion/run-<id>` with this token. The flag is
+`store.RunGitPush.RepositoryWrite`: the manifest half is decided at the
+launch chokepoint, the workflow half by the run service on the workflow it
+compiles for the publish (`runview.settleWorkflowRepositoryWrite`), never
+from launch vars, and it is stored write-once with the push allowance (kept
+on resume and fork). `contents: read, metadata: read` otherwise (a pure
+reader such as review-pr). A catalog bot that commits in its workspace
+without a `worktree: auto` declaration says so with
+`forge.token_scopes.repository: write`; `bots/forge_repository_write_catalog_test.go`
+holds the write/read split of every catalog bot; nothing else (a token GitHub
 answers with more is revoked and the launch refused). The token never reaches
 the agent: the git gateway bounds the agent's pushes by the allowance. A clone URL whose owner is not the
 installation's account is refused. The token lives in a per-run record
@@ -447,7 +455,28 @@ hooks, mint — and gives every enabled repository its **own** identity:
   the least-privilege rule, or whose repository's bots changed, keeps its
   role until the repository is disabled and re-enabled, which mints a new
   bot (`project_bot.access_level` records the role; absent means a bot
-  minted Maintainer before it was recorded).
+  minted Maintainer before it was recorded). Each replica's first forge
+  sweep logs a WARN naming every bot whose role is above what its
+  repository's bots call for (`forge.OverPrivilegedProjectBots`), with the
+  integration, connection and tenant.
+- **Re-minting an over-privileged bot at Developer.** No admin endpoint
+  re-mints a bot in place; the procedure is the disable/enable pair, per
+  repository the WARN names:
+  1. Note the repository's enabled bots (Integrations tab, or
+     `GET /api/teams/{team}/forge/repo-bots`).
+  2. Disable the repository's bots (Integrations tab, or
+     `DELETE /api/teams/{team}/forge/repo-bots/{integration_id}`): the old
+     token is revoked on GitLab and its secret deleted.
+  3. Enable the same bots again (`POST /api/teams/{team}/forge/repo-bots`
+     with the connection, the repository and the bot ids): a new bot is
+     minted at the role its bots call for — Developer unless one declares
+     the merge-gate `merge` scope.
+  4. Check `project_bot.access_level` on the integration (30 = Developer) and
+     that the WARN is gone after the next restart.
+  Do it when no run is live on the repository: a run pins the old bot's
+  secret, which the disable deletes. The
+  board's "merge" and `runs merge` act with the connection's grant, not the
+  bot, so they keep working at Developer on a protected target branch.
 - **Disable revokes.** Deprovision revokes the token (as the bot first, then
   through the grant) and deletes the integration's secret with the row.
 - **Refusals are typed.** A mint GitLab refuses — the account below
@@ -463,13 +492,18 @@ hooks, mint — and gives every enabled repository its **own** identity:
   cannot be, so on such a repository it finds no token rather than another
   repository's — making that lane repository-aware is a follow-up.
 
-- **Studio board writes.** A card pushed to a forge issue, a pull request
-  opened or merged from a card, post as the repository's minted bot — the
+- **Studio board writes.** A card pushed to a forge issue, or a pull
+  request opened from a card, post as the repository's minted bot — the
   same writer as the review lane — never as the person whose grant
   bootstrapped the connection; that person is recorded in the team's audit
   log (`forge.board.issue_pushed`, `issue_updated`, `pull_opened`,
   `pull_merged`, with the connection, repository, number and the identity
-  that posted). Listing and reading pull requests keep the grant. A
+  that posted). A pull request **merged** from a card is the operator's
+  gesture and goes out under the connection's grant (`posted_as:
+  connection`), as does `runs merge` of a run whose pinned forge secret is
+  the repository's bot (`forgeTokenForRun`): the bot is minted at
+  Developer, which cannot merge into a protected target branch. Listing and
+  reading pull requests keep the grant. A
   repository with no minted bot — never enabled, or its bots disabled —
   answers `409` to the write (enable the repository's bots first) rather
   than posting as the person. A pull request opened from a card carries an
