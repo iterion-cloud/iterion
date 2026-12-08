@@ -11,7 +11,8 @@ import (
 )
 
 // ProjectBotLifetime is the default bound on a minted project bot token's
-// lifetime. The token is a Maintainer `api` credential on its repository, so
+// lifetime. The token is an `api` credential on its repository (Developer, or
+// Maintainer where its bots arm merges), so
 // a leaked copy is worth exactly as long as it lives: a week, renewed at half
 // its life (rotateProjectBot), leaves three days to read and act on a
 // rotation the forge refuses. An operator moves the bound with

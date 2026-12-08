@@ -144,8 +144,16 @@ func (f *runCloneFixture) setStatus(t *testing.T, runID string, status store.Run
 
 func (f *runCloneFixture) mint(t *testing.T, runID string, gp *secrets.GitPushAllowance) cloudpublisher.RunCloneTokenGrant {
 	t.Helper()
+	return f.mintWriting(t, runID, gp, false)
+}
+
+// mintWriting mints with the run's stored RepositoryWrite (the manifest's
+// repository write, decided at the launch chokepoint).
+func (f *runCloneFixture) mintWriting(t *testing.T, runID string, gp *secrets.GitPushAllowance, repositoryWrite bool) cloudpublisher.RunCloneTokenGrant {
+	t.Helper()
 	grant, minted, err := f.s.mintRunCloneToken(context.Background(), cloudpublisher.RunCloneTokenRequest{
 		TenantID: "t1", RunID: runID, SecretName: "forge_token", SecretID: "sec-app", RepoURL: f.repoURL, GitPush: gp,
+		RepositoryWrite: repositoryWrite,
 	})
 	if err != nil {
 		t.Fatalf("mint: %v", err)
@@ -209,6 +217,39 @@ func TestRunCloneToken_MintIsNarrowedToTheRunsRepositoryAndAllowance(t *testing.
 			}
 			if got := f.recordToken(t, grant.Ref); got != grant.Token {
 				t.Errorf("the per-run record does not hold the minted token")
+			}
+		})
+	}
+}
+
+// A run whose bot writes its repository (the manifest declares repository
+// write: its runner banks the run's commits host-side) gets contents write
+// even when it pushes nothing through the gateway; a pure reader such as
+// review-pr gets read; a pusher gets write whatever the manifest flag says.
+func TestRunCloneToken_TheBankingRuleSetsContentsWrite(t *testing.T) {
+	read := map[string]string{"contents": "read", "metadata": "read"}
+	write := map[string]string{"contents": "write", "metadata": "read"}
+	for _, c := range []struct {
+		name            string
+		gp              *secrets.GitPushAllowance
+		repositoryWrite bool
+		want            map[string]string
+	}{
+		{"banking bot, pushes nothing", &secrets.GitPushAllowance{Mode: secrets.GitPushNone}, true, write},
+		{"banking bot, no allowance", nil, true, write},
+		{"pure reader", &secrets.GitPushAllowance{Mode: secrets.GitPushNone}, false, read},
+		{"pusher without the manifest flag", &secrets.GitPushAllowance{Mode: secrets.GitPushBranches}, false, write},
+		{"pusher with the manifest flag", &secrets.GitPushAllowance{Mode: secrets.GitPushStateRef, Ref: "refs/heads/iterion/state/bot"}, true, write},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRunCloneFixture(t)
+			f.mintWriting(t, "run-1", c.gp, c.repositoryWrite)
+			mints, _ := f.gh.snapshot()
+			if len(mints) != 1 {
+				t.Fatalf("mints = %d, want 1", len(mints))
+			}
+			if !maps.Equal(mints[0].Permissions, c.want) {
+				t.Errorf("mint permissions = %v, want exactly %v", mints[0].Permissions, c.want)
 			}
 		})
 	}

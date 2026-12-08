@@ -51,23 +51,23 @@ func TestGitPushAllowanceTable(t *testing.T) {
 		want  store.RunGitPush
 	}{
 		{"branches, trusted", gitPushLaneBoard, pushManifest("feature-dev", "branches"), "feature-dev", gitPushFacts{defaultBranch: "main"}, store.RunTrustDefault,
-			store.RunGitPush{Mode: "branches", DefaultBranch: "main"}},
+			store.RunGitPush{Mode: "branches", DefaultBranch: "main", RepositoryWrite: true}},
 		{"branches, untrusted", gitPushLaneWebhook, pushManifest("feature-dev", "branches"), "feature-dev", gitPushFacts{}, store.RunTrustFork,
 			store.RunGitPush{Mode: "none"}},
 		{"state_ref is the slug's branch on any lane", gitPushLaneSchedule, pushManifest("feed-watch", "state_ref"), "feed-watch", gitPushFacts{}, store.RunTrustDefault,
-			store.RunGitPush{Mode: "state_ref", Ref: "refs/heads/iterion/state/feed-watch"}},
+			store.RunGitPush{Mode: "state_ref", Ref: "refs/heads/iterion/state/feed-watch", RepositoryWrite: true}},
 		{"state_ref, untrusted", gitPushLaneManual, pushManifest("feed-watch", "state_ref"), "feed-watch", gitPushFacts{}, store.RunTrustFork,
 			store.RunGitPush{Mode: "none"}},
 		{"pr_head on the payload's head", gitPushLaneWebhook, pushManifest("dep-update-guard", "pr_head"), "dep-update-guard", head, store.RunTrustDefault,
-			store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/deps/bump-x", DefaultBranch: "main"}},
+			store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/deps/bump-x", DefaultBranch: "main", RepositoryWrite: true}},
 		{"pr_head on a lane naming no head", gitPushLaneBoard, pushManifest("dep-update-guard", "pr_head"), "dep-update-guard", gitPushFacts{defaultBranch: "main"}, store.RunTrustDefault,
-			store.RunGitPush{Mode: "none", DefaultBranch: "main"}},
+			store.RunGitPush{Mode: "none", DefaultBranch: "main", RepositoryWrite: true}},
 		{"pr_head whose head is the default branch", gitPushLaneWebhook, pushManifest("dep-update-guard", "pr_head"), "dep-update-guard", gitPushFacts{prHead: "main", defaultBranch: "main"}, store.RunTrustDefault,
-			store.RunGitPush{Mode: "none", DefaultBranch: "main"}},
+			store.RunGitPush{Mode: "none", DefaultBranch: "main", RepositoryWrite: true}},
 		{"pr_head, untrusted", gitPushLaneWebhook, pushManifest("dep-update-guard", "pr_head"), "dep-update-guard", head, store.RunTrustFork,
 			store.RunGitPush{Mode: "none", DefaultBranch: "main"}},
-		{"none", gitPushLaneManual, pushManifest("review-pr", "none"), "review-pr", head, store.RunTrustDefault,
-			store.RunGitPush{Mode: "none", DefaultBranch: "main"}},
+		{"none, repository write", gitPushLaneManual, pushManifest("review-pr", "none"), "review-pr", head, store.RunTrustDefault,
+			store.RunGitPush{Mode: "none", DefaultBranch: "main", RepositoryWrite: true}},
 		{"no forge block", gitPushLaneManual, &bundle.Manifest{Name: "review-pr"}, "review-pr", gitPushFacts{}, store.RunTrustDefault,
 			store.RunGitPush{Mode: "none"}},
 		{"no manifest", gitPushLaneManual, nil, "inline", gitPushFacts{}, store.RunTrustDefault,
@@ -88,6 +88,38 @@ func TestGitPushAllowanceTable(t *testing.T) {
 	}
 	if _, err := gitPushAllowance(gitPushLaneWebhook, pushManifest("x", "everything"), "x", gitPushFacts{}, store.RunTrustDefault); err == nil {
 		t.Error("an unmapped forge.push mode was accepted")
+	}
+}
+
+// RepositoryWrite — the run's host-side clone credential may write the
+// repository (the runner banks there) — is read from the served manifest's
+// forge.token_scopes.repository at write, for a trusted run only: a banking
+// bot that pushes nothing through the gateway still writes, a pure reader
+// does not, and an untrusted run's commits are never written by its runner.
+func TestGitPushAllowanceRepositoryWrite(t *testing.T) {
+	scopes := func(level string) *bundle.Manifest {
+		return &bundle.Manifest{Name: "bot", Forge: &bundle.ForgeRequirements{TokenScopes: map[string]string{"repository": level}}}
+	}
+	for _, tc := range []struct {
+		name  string
+		m     *bundle.Manifest
+		trust store.RunTrust
+		want  bool
+	}{
+		{"repository write, no push, trusted", scopes("write"), store.RunTrustDefault, true},
+		{"repository admin, no push, trusted", scopes("admin"), store.RunTrustDefault, true},
+		{"repository write, untrusted", scopes("write"), store.RunTrustFork, false},
+		{"repository read", scopes("read"), store.RunTrustDefault, false},
+		{"no forge block", &bundle.Manifest{Name: "bot"}, store.RunTrustDefault, false},
+		{"no manifest", nil, store.RunTrustDefault, false},
+	} {
+		got, err := gitPushAllowance(gitPushLaneManual, tc.m, "bot", gitPushFacts{}, tc.trust)
+		if err != nil {
+			t.Fatalf("%s: gitPushAllowance: %v", tc.name, err)
+		}
+		if got.Mode != "none" || got.RepositoryWrite != tc.want {
+			t.Errorf("%s: allowance = %+v, want mode none with RepositoryWrite %v", tc.name, *got, tc.want)
+		}
 	}
 }
 
@@ -198,7 +230,7 @@ func TestAPullRequestDeliverySealsThePayloadHeadNotTheLaunchVars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.GitPush == nil || *r.GitPush != (store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/feature/x", DefaultBranch: "main"}) {
+	if r.GitPush == nil || *r.GitPush != (store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/feature/x", DefaultBranch: "main", RepositoryWrite: true}) {
 		t.Fatalf("stored git push = %+v, want the sealed allowance — every resume re-seals this value", r.GitPush)
 	}
 	if r.CloneForgeProvider != "github" {
@@ -228,7 +260,7 @@ func TestAScheduledTickDecidesTheStateRefAndCarriesTheIntegrationProvider(t *tes
 		t.Fatalf("launchScheduledBot = %v", err)
 	}
 	spec := pub.lastSpec()
-	if spec.GitPush == nil || *spec.GitPush != (store.RunGitPush{Mode: "state_ref", Ref: "refs/heads/iterion/state/watcher"}) {
+	if spec.GitPush == nil || *spec.GitPush != (store.RunGitPush{Mode: "state_ref", Ref: "refs/heads/iterion/state/watcher", RepositoryWrite: true}) {
 		t.Fatalf("scheduled git push = %+v, want state_ref on refs/heads/iterion/state/watcher", spec.GitPush)
 	}
 	if spec.CloneForgeProvider != "github" {

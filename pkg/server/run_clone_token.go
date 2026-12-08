@@ -60,19 +60,27 @@ const (
 var errRunCloneTokenUnavailable = errors.New("per-run forge token unavailable")
 
 // runClonePermissions is the exact permission set of a per-run installation
-// token for a push allowance: reading the repository, and writing its
-// contents only when the allowance lets the run push. Nothing else — the
-// run's API reads and writes go through the server's capabilities.
-func runClonePermissions(gp *secrets.GitPushAllowance) (map[string]string, error) {
+// token: reading the repository, and writing its contents only when the run
+// writes there — its allowance lets it push, or its runner banks host-side
+// (repositoryWrite: the served manifest declares repository write). The token
+// stays host-side; the git gateway bounds the agent's pushes by the
+// allowance. Nothing else — the run's API reads and writes go through the
+// server's capabilities.
+func runClonePermissions(gp *secrets.GitPushAllowance, repositoryWrite bool) (map[string]string, error) {
 	mode := secrets.GitPushNone
 	if gp != nil && gp.Mode != "" {
 		mode = gp.Mode
 	}
+	read := map[string]string{"contents": "read", "metadata": "read"}
+	write := map[string]string{"contents": "write", "metadata": "read"}
 	switch mode {
 	case secrets.GitPushNone:
-		return map[string]string{"contents": "read", "metadata": "read"}, nil
+		if repositoryWrite {
+			return write, nil
+		}
+		return read, nil
 	case secrets.GitPushBranches, secrets.GitPushPRHead, secrets.GitPushStateRef:
-		return map[string]string{"contents": "write", "metadata": "read"}, nil
+		return write, nil
 	}
 	return nil, fmt.Errorf("%w: push allowance mode %q maps to no token permission set", secrets.ErrGitPushMalformed, mode)
 }
@@ -140,7 +148,7 @@ func (s *Server) mintRunCloneToken(ctx context.Context, req cloudpublisher.RunCl
 	if err != nil {
 		return cloudpublisher.RunCloneTokenGrant{}, false, err
 	}
-	perms, err := runClonePermissions(req.GitPush)
+	perms, err := runClonePermissions(req.GitPush, req.RepositoryWrite)
 	if err != nil {
 		return cloudpublisher.RunCloneTokenGrant{}, false, err
 	}

@@ -68,6 +68,10 @@ type RunCloneTokenRequest struct {
 	RepoURL string
 	// GitPush is the run's sealed push allowance; nil pushes nothing.
 	GitPush *secrets.GitPushAllowance
+	// RepositoryWrite is the run's stored store.RunGitPush.RepositoryWrite:
+	// the runner writes the repository host-side (its bank), so the token
+	// needs contents write even when GitPush pushes nothing.
+	RepositoryWrite bool
 }
 
 // RunCloneTokenGrant is a per-run clone token the server minted: the value
@@ -163,6 +167,9 @@ func (p *Publisher) sealCloneCredential(ctx context.Context, runID, tenantID str
 			SecretID:   r.SecretID,
 			RepoURL:    repoURL,
 			GitPush:    secrets.GitPushFromRun(target.gitPush),
+			// Read from the stored allowance the launch chokepoint decided
+			// from the served manifest, never from launch vars.
+			RepositoryWrite: target.gitPush != nil && target.gitPush.RepositoryWrite,
 		})
 		if err != nil {
 			return fmt.Errorf("cloudpublisher: run %s: mint its own clone token for %q: %w", runID, name, err)

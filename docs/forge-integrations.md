@@ -229,10 +229,16 @@ clone credential is a GitHub App connection's managed secret, the publisher
 does not seal the connection-wide installation token as the run's
 `CloneCredential`: the server mints the run its **own** installation token
 (`pkg/server/run_clone_token.go`), with `repositories: [<the run's repo>]` and
-exactly the permissions its sealed push allowance needs — `none` →
-`contents: read, metadata: read`; `branches`, `pr_head`, `state_ref` →
-`contents: write, metadata: read`; nothing else (a token GitHub answers with
-more is revoked and the launch refused). A clone URL whose owner is not the
+exactly the permissions the run writes with — `contents: write,
+metadata: read` when its sealed push allowance is `branches`, `pr_head` or
+`state_ref`, or when the bot's manifest declares
+`forge.token_scopes.repository: write` and the run is trusted (the runner
+banks the run's commits host-side to `iterion/run-<id>` with this token;
+`store.RunGitPush.RepositoryWrite`, decided at the launch chokepoint from the
+served manifest, never from launch vars); `contents: read, metadata: read`
+otherwise (a pure reader such as review-pr); nothing else (a token GitHub
+answers with more is revoked and the launch refused). The token never reaches
+the agent: the git gateway bounds the agent's pushes by the allowance. A clone URL whose owner is not the
 installation's account is refused. The token lives in a per-run record
 (generic secret scoped `iterion:run-clone`, out of every team's secret list),
 which is the `CloneCredential.Ref` the runner re-reads at claim and every five
@@ -403,7 +409,12 @@ hooks, mint — and gives every enabled repository its **own** identity:
 
 - **Enable mints the bot.** `Provision` calls
   `POST /projects/:id/access_tokens` with the grant (name `iterion-bot`, role
-  Maintainer, scope `api`, and an expiry — always named, since a GitLab that
+  **Developer** — Maintainer only when one of the repository's bots declares
+  the merge-gate `merge` scope at write, since arming
+  merge-when-pipeline-succeeds on a protected branch needs the role allowed
+  to merge there (`forge.projectBotAccessLevel`); a token GitLab answers at
+  another role is revoked and the enable refused — scope `api`, which notes,
+  commit statuses and approvals need, and an expiry — always named, since a GitLab that
   requires the key refuses a request without one: the **lifetime bound**,
   seven days by default (`forge.ProjectBotLifetime`; the operator moves it
   with `ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS`, clamped to 7–365 days, a
@@ -431,7 +442,12 @@ hooks, mint — and gives every enabled repository its **own** identity:
   still due and a secret that works. A refusal is recorded on the integration
   (`project_bot.rotation_error`, shown on the Integrations tab) and retried
   each tick; a bot inside the first half of its lifetime (and within the
-  bound) is never rotated, so the sweep cannot churn.
+  bound) is never rotated, so the sweep cannot churn. A rotation keeps the
+  bot's role (GitLab's rotate takes no role): a bot minted Maintainer before
+  the least-privilege rule, or whose repository's bots changed, keeps its
+  role until the repository is disabled and re-enabled, which mints a new
+  bot (`project_bot.access_level` records the role; absent means a bot
+  minted Maintainer before it was recorded).
 - **Disable revokes.** Deprovision revokes the token (as the bot first, then
   through the grant) and deletes the integration's secret with the row.
 - **Refusals are typed.** A mint GitLab refuses — the account below

@@ -30,7 +30,7 @@ func projectBotLifetimeFromEnv(getenv func(string) string, warnf func(format str
 		return 0
 	}
 	if warnf != nil && time.Duration(days)*24*time.Hour > forge.ProjectBotLifetime {
-		warnf("forge: %s=%d widens the GitLab project bot token lifetime past the %s default — a leaked Maintainer token stays valid that long", projectBotLifetimeEnv, days, forge.ProjectBotLifetime)
+		warnf("forge: %s=%d widens the GitLab project bot token lifetime past the %s default — a leaked project bot token stays valid that long", projectBotLifetimeEnv, days, forge.ProjectBotLifetime)
 	}
 	return time.Duration(days) * 24 * time.Hour
 }

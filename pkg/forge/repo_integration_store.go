@@ -209,6 +209,11 @@ type ProjectBot struct {
 	UserID string `bson:"user_id,omitempty" json:"user_id,omitempty"`
 	// Name is the token's name and the bot's display name (ProjectBotName).
 	Name string `bson:"name,omitempty" json:"name,omitempty"`
+	// AccessLevel is the role the bot was minted at (GitLab: 30 Developer,
+	// 40 Maintainer — projectBotAccessLevel). Zero is a bot minted before the
+	// role was recorded, which holds Maintainer. A rotation keeps the role:
+	// changing it takes a new mint.
+	AccessLevel int `bson:"access_level,omitempty" json:"access_level,omitempty"`
 	// ExpiresAt is the token's expiry in the CLEAR, so the rotation worker
 	// lists due bots without opening a secret. Nil = the forge set none, and
 	// the bot is never due.

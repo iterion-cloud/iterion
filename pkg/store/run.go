@@ -2139,6 +2139,12 @@ type RunGitPush struct {
 	// DefaultBranch is the repository's default branch as the lane knew it;
 	// empty when it did not.
 	DefaultBranch string `json:"default_branch,omitempty" bson:"default_branch,omitempty"`
+	// RepositoryWrite reports that the served manifest declares
+	// forge.token_scopes.repository at write (or admin) and the run is
+	// trusted: the run's host-side clone credential may write the
+	// repository's contents, which the runner's bank (refs/heads/iterion/run-<id>)
+	// needs. The agent's own pushes stay bounded by Mode at the git gateway.
+	RepositoryWrite bool `json:"repository_write,omitempty" bson:"repository_write,omitempty"`
 }
 
 // BotOrigin is the durable provenance of the bot/workflow code executed by a

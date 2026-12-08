@@ -800,10 +800,17 @@ func (o *Orchestrator) Provision(ctx context.Context, req ProvisionRequest) (Pro
 	var managedSecretID string
 	committed := false
 	if conn.MintsProjectBots() {
+		wantLevel := projectBotAccessLevel(desiredBots, frByBot)
 		if hasExisting && existing.ProjectBot != nil && existing.ManagedSecretID != "" {
 			projectBot, managedSecretID = existing.ProjectBot, existing.ManagedSecretID
+			// A rotation keeps the bot's role, so a bot whose role no longer
+			// matches its repository's bots keeps it until it is minted again
+			// (disable and re-enable the repository).
+			if held := projectBotRecordedAccessLevel(existing.ProjectBot); held != wantLevel && o.LogWarn != nil {
+				o.LogWarn("forge: %s: the project bot holds access level %d, its bots call for %d — disable and re-enable the repository to mint it at the right role", req.RepoFullName, held, wantLevel)
+			}
 		} else {
-			pb, secID, err := o.mintProjectBot(ctx, conn, req.RepoFullName, req.ActorID)
+			pb, secID, err := o.mintProjectBot(ctx, conn, req.RepoFullName, req.ActorID, wantLevel)
 			if err != nil {
 				return ProvisionResult{}, err
 			}
