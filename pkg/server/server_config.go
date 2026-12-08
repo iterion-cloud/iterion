@@ -255,8 +255,10 @@ type Config struct {
 	// requireAuth. PATMaxTTL caps every token's lifetime: at mint
 	// (clampPATExpiry) and at every use, against the row's created_at
 	// (pat.Token.Usable), so it binds tokens minted before it was set too.
-	// 0 is no ceiling; the server binary fills it from ITERION_PAT_MAX_TTL
-	// (pat.MaxTTLFromEnv: 2160h unless set, "none" for 0).
+	// Zero (unset) is pat.DefaultMaxTTL and pat.NoMaxTTL is no ceiling
+	// (pat.Ceiling), so a caller that sets nothing still runs under the
+	// default; the server binary fills it from ITERION_PAT_MAX_TTL
+	// (pat.MaxTTLFromEnv: 2160h unless set, "none" for pat.NoMaxTTL).
 	PATs      pat.Store
 	PATMaxTTL time.Duration
 

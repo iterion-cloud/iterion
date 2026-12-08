@@ -82,16 +82,28 @@ func (t Token) Usable(now time.Time, maxTTL time.Duration) bool {
 }
 
 // Expired reports whether the token is past its effective expiry
-// (EffectiveExpiry). Under a ceiling (maxTTL > 0) a row whose created_at is
-// after now is expired too: a creation instant in the future would push the
-// ceiling out by as much, so the ceiling cannot be shown to hold. maxTTL <= 0
-// is no ceiling.
+// (EffectiveExpiry). Under a ceiling (Ceiling) a row whose creation instant
+// cannot date it (CreationReadable) is expired too: a created_at in the
+// future would push the ceiling out by as much, so the ceiling cannot be
+// shown to hold.
 func (t Token) Expired(now time.Time, maxTTL time.Duration) bool {
-	if maxTTL > 0 && t.CreatedAt.After(now) {
+	if _, capped := Ceiling(maxTTL); capped && !t.CreationReadable(now) {
 		return true
 	}
 	exp := t.EffectiveExpiry(maxTTL)
 	return exp != nil && now.After(*exp)
+}
+
+// MaxClockSkew is how far in the future a token's created_at may lie and
+// still date it: the clock drift tolerated between the replica that minted
+// the row and the replica that reads it.
+const MaxClockSkew = time.Minute
+
+// CreationReadable reports whether created_at dates the token at now: set,
+// and no later than now + MaxClockSkew. It is the one future check of the
+// ceiling: Expired and the regenerate route's refusal both ask it.
+func (t Token) CreationReadable(now time.Time) bool {
+	return !t.CreatedAt.IsZero() && !t.CreatedAt.After(now.Add(MaxClockSkew))
 }
 
 // EffectiveExpiry is the instant the token stops authenticating: the earlier
@@ -99,16 +111,17 @@ func (t Token) Expired(now time.Time, maxTTL time.Duration) bool {
 // ceiling binds every row, those minted before it was set or lowered
 // included. A row with no created_at (the zero time) is dated at year 1, so
 // under a ceiling its effective expiry is long past: an age that cannot be
-// read is refused, never taken for a young token. maxTTL <= 0 is no ceiling:
-// the row's own expiry, nil for none.
+// read is refused, never taken for a young token. maxTTL is resolved by
+// Ceiling; with no ceiling (NoMaxTTL) it is the row's own expiry, nil for
+// none.
 func (t Token) EffectiveExpiry(maxTTL time.Duration) *time.Time {
 	var out *time.Time
 	if t.ExpiresAt != nil {
 		e := *t.ExpiresAt
 		out = &e
 	}
-	if maxTTL > 0 {
-		ceiling := t.CreatedAt.Add(maxTTL)
+	if ttl, capped := Ceiling(maxTTL); capped {
+		ceiling := t.CreatedAt.Add(ttl)
 		if out == nil || ceiling.Before(*out) {
 			out = &ceiling
 		}
@@ -125,18 +138,41 @@ const DefaultMaxTTL = 2160 * time.Hour
 // MaxTTLNone is the MaxTTLEnv value that sets no ceiling.
 const MaxTTLNone = "none"
 
+// NoMaxTTL is the maxTTL that sets no ceiling, the value MaxTTLFromEnv answers
+// for MaxTTLNone. It is distinct from zero, which is unset and reads as
+// DefaultMaxTTL (Ceiling): a server built by a caller that never read
+// MaxTTLEnv still runs under the default, and only an explicit choice lifts
+// it.
+const NoMaxTTL time.Duration = -1
+
+// Ceiling resolves a configured maxTTL to the ceiling in force: zero (unset)
+// is DefaultMaxTTL, NoMaxTTL is none (capped false), a positive value is
+// itself. Any other negative value is no choice MaxTTLFromEnv makes, so it
+// keeps DefaultMaxTTL rather than lift the ceiling. Every reader of the
+// ceiling (Expired, EffectiveExpiry, the server's mint clamp) resolves it
+// here.
+func Ceiling(maxTTL time.Duration) (ttl time.Duration, capped bool) {
+	switch {
+	case maxTTL == NoMaxTTL:
+		return 0, false
+	case maxTTL > 0:
+		return maxTTL, true
+	}
+	return DefaultMaxTTL, true
+}
+
 // MaxTTLFromEnv reads MaxTTLEnv through getenv: unset or empty is
-// DefaultMaxTTL, "none" is no ceiling (0), any other value is a Go duration
-// greater than zero. A value that does not parse, or is not positive, is an
-// error: the operator stated a bound, and the server refuses to start rather
-// than run with none.
+// DefaultMaxTTL, "none" is NoMaxTTL, any other value is a Go duration greater
+// than zero. A value that does not parse, or is not positive, is an error:
+// the operator stated a bound, and the server refuses to start rather than
+// run with none.
 func MaxTTLFromEnv(getenv func(string) string) (time.Duration, error) {
 	raw := strings.TrimSpace(getenv(MaxTTLEnv))
 	switch raw {
 	case "":
 		return DefaultMaxTTL, nil
 	case MaxTTLNone:
-		return 0, nil
+		return NoMaxTTL, nil
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil {

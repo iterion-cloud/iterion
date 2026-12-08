@@ -802,8 +802,9 @@ binds twice:
   ceiling ([pkg/pat/pat.go:Token.Usable](../pkg/pat/pat.go)). This binds
   tokens minted before the ceiling was set or lowered: lowering it
   retires every token older than the new value at once. A row with no
-  `created_at`, or one in the future, is refused while a ceiling is in
-  force. The bearer resolution, the derivation chokepoint, the WS
+  `created_at`, or one more than a minute in the future (the clock skew
+  tolerated between replicas, `pat.MaxClockSkew`), is refused while a
+  ceiling is in force. The bearer resolution, the derivation chokepoint, the WS
   tickets a token mints and the `GET /api/me/tokens` view (whose
   `expires_at` is the effective expiry) all read this one predicate.
 

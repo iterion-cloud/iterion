@@ -182,3 +182,77 @@ func TestPATCeilingRegenerateRefusesATokenPastTheCeiling(t *testing.T) {
 		t.Fatalf("regenerate of a token past the ceiling = %d body=%s, want 409 pat_expired", status, body)
 	}
 }
+
+// A server built with PATs and no PATMaxTTL (a caller other than the server
+// binary, which never read ITERION_PAT_MAX_TTL) still runs under the default
+// ceiling, at use and at mint.
+func TestPATServerWithoutACeilingAppliesTheDefault(t *testing.T) {
+	p := newPATE2E(t)
+	if p.s.cfg.PATMaxTTL != 0 {
+		t.Fatalf("fixture PATMaxTTL = %s, want it unset", p.s.cfg.PATMaxTTL)
+	}
+	old, _ := mintAgedPAT(t, p, "old", time.Now().UTC().Add(-pat.DefaultMaxTTL-time.Hour))
+	if status, body := p.call(t, http.MethodGet, "/api/auth/me", old, ""); status != http.StatusUnauthorized {
+		t.Fatalf("GET /api/auth/me with a token older than the default ceiling = %d, want 401; body=%s", status, body)
+	}
+	status, body := p.call(t, http.MethodPost, "/api/me/tokens", p.jwt, `{"name":"fresh","team_id":"t1"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("mint status = %d body=%s", status, body)
+	}
+	var minted struct {
+		PAT pat.Token `json:"pat"`
+	}
+	if err := json.Unmarshal(body, &minted); err != nil {
+		t.Fatalf("decode mint: %v (%s)", err, body)
+	}
+	// The stored row, not the view: the view shows the effective expiry,
+	// which the use-time ceiling fills in even when the mint clamp did not.
+	row, err := p.s.pats.Get(context.Background(), minted.PAT.ID)
+	if err != nil {
+		t.Fatalf("read minted row: %v", err)
+	}
+	if row.ExpiresAt == nil {
+		t.Fatalf("a token minted with no expiry under the default ceiling is stored with none, want it clamped to %s", pat.DefaultMaxTTL)
+	}
+	if got := time.Until(*row.ExpiresAt); got > pat.DefaultMaxTTL || got < pat.DefaultMaxTTL-time.Hour {
+		t.Fatalf("stored expires_at is %s from now, want the default ceiling %s", got, pat.DefaultMaxTTL)
+	}
+}
+
+// ITERION_PAT_MAX_TTL=none, read as the server binary reads it, lifts the
+// ceiling end to end: an old token with no expiry of its own authenticates,
+// and a mint with no expiry carries none.
+func TestPATNoneLiftsTheCeilingEndToEnd(t *testing.T) {
+	p := newPATE2E(t)
+	maxTTL, err := pat.MaxTTLFromEnv(func(k string) string {
+		if k == pat.MaxTTLEnv {
+			return pat.MaxTTLNone
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("MaxTTLFromEnv(none): %v", err)
+	}
+	p.s.cfg.PATMaxTTL = maxTTL
+	old, _ := mintAgedPAT(t, p, "old", time.Now().UTC().Add(-pat.DefaultMaxTTL-time.Hour))
+	if status, body := p.call(t, http.MethodGet, "/api/auth/me", old, ""); status != http.StatusOK {
+		t.Fatalf("GET /api/auth/me with an old token under %s=none = %d, want 200; body=%s", pat.MaxTTLEnv, status, body)
+	}
+	status, body := p.call(t, http.MethodPost, "/api/me/tokens", p.jwt, `{"name":"forever","team_id":"t1"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("mint status = %d body=%s", status, body)
+	}
+	var minted struct {
+		PAT pat.Token `json:"pat"`
+	}
+	if err := json.Unmarshal(body, &minted); err != nil {
+		t.Fatalf("decode mint: %v (%s)", err, body)
+	}
+	row, err := p.s.pats.Get(context.Background(), minted.PAT.ID)
+	if err != nil {
+		t.Fatalf("read minted row: %v", err)
+	}
+	if row.ExpiresAt != nil || minted.PAT.ExpiresAt != nil {
+		t.Fatalf("a token minted with no expiry under %s=none expires at %v (view %v), want none", pat.MaxTTLEnv, row.ExpiresAt, minted.PAT.ExpiresAt)
+	}
+}

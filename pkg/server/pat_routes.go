@@ -98,13 +98,13 @@ func (s *Server) patView(t pat.Token) pat.Token {
 }
 
 // clampPATExpiry applies the platform ceiling at mint: when a ceiling is in
-// force (ITERION_PAT_MAX_TTL, 90 days unless set), a missing or longer expiry
-// is clamped to now + that TTL. Every use reads the same ceiling again
+// force (pat.Ceiling: ITERION_PAT_MAX_TTL, 90 days unless set), a missing or
+// longer expiry is clamped to now + that TTL. Every use reads the same ceiling again
 // against created_at (pat.Token.Usable), so a row minted before a ceiling
 // was set or lowered is bound by it as well.
 func (s *Server) clampPATExpiry(now time.Time, expiresAt *time.Time) *time.Time {
-	if max := s.cfg.PATMaxTTL; max > 0 {
-		ceiling := now.Add(max)
+	if ttl, capped := pat.Ceiling(s.cfg.PATMaxTTL); capped {
+		ceiling := now.Add(ttl)
 		if expiresAt == nil || expiresAt.After(ceiling) {
 			return &ceiling
 		}
@@ -396,8 +396,8 @@ func (s *Server) handleRegeneratePAT(w http.ResponseWriter, r *http.Request) {
 	// regenerate never extends the life the ceiling gave the token.
 	oldExpiry := old.EffectiveExpiry(s.cfg.PATMaxTTL)
 	if old.Expired(now, s.cfg.PATMaxTTL) {
-		when := "its creation instant is missing or in the future, so the lifetime ceiling cannot be read"
-		if s.cfg.PATMaxTTL <= 0 || (!old.CreatedAt.IsZero() && !old.CreatedAt.After(now)) {
+		when := "its creation instant is missing or beyond the tolerated clock skew in the future, so the lifetime ceiling cannot be read"
+		if _, capped := pat.Ceiling(s.cfg.PATMaxTTL); !capped || old.CreationReadable(now) {
 			when = "at " + oldExpiry.UTC().Format(time.RFC3339)
 		}
 		s.httpErrorCode(w, r, http.StatusConflict, "pat_expired", "token %s expired (%s): its replacement would keep that expiry, so create a new token instead", tokenID, when)

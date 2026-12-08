@@ -831,7 +831,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
-	if patMaxTTL == 0 {
+	if patMaxTTL == pat.NoMaxTTL {
 		logger.Info("server: personal access tokens have no lifetime ceiling (%s=%s)", pat.MaxTTLEnv, pat.MaxTTLNone)
 	} else {
 		logger.Info("server: personal access tokens live at most %s from their creation (%s)", patMaxTTL, pat.MaxTTLEnv)

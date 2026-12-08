@@ -455,7 +455,7 @@ function CreateTokenDialog({
           </Select>
         </label>
         <label className="block">
-          <div className="text-xs text-fg-muted mb-1">Expires in (days, 0 = no expiry)</div>
+          <div className="text-xs text-fg-muted mb-1">Expires in (days, 0 = none of its own; the platform maximum still applies)</div>
           <Input
             type="number"
             min={0}
