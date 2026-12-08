@@ -184,7 +184,7 @@ func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, struct {
 		Schedules []cloudsched.ScheduledBot `json:"schedules"`
-	}{Schedules: rows})
+	}{Schedules: cloudsched.SchedulesForRead(rows)})
 }
 
 func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
@@ -322,7 +322,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		"routing_set": sb.Routing != nil, "key_overrides_set": len(sb.KeyOverrides) > 0,
 	})
 	w.WriteHeader(http.StatusCreated)
-	writeJSON(w, sb)
+	writeJSON(w, cloudsched.ScheduleForRead(sb))
 }
 
 // resolveRepoIntegrationID maps a schedule's repo_url onto the team's
@@ -627,7 +627,7 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		"routing_set": updated.Routing != nil, "routing_changed": len(req.Routing) > 0,
 		"key_overrides_set": len(updated.KeyOverrides) > 0, "key_overrides_changed": keyPinsSpoke,
 	})
-	writeJSON(w, updated)
+	writeJSON(w, cloudsched.ScheduleForRead(updated))
 }
 
 func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {

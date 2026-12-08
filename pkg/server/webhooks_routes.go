@@ -1074,5 +1074,5 @@ func (s *Server) handleListWebhookDeliveries(w http.ResponseWriter, r *http.Requ
 	}
 	writeJSON(w, struct {
 		Deliveries []webhooks.Delivery `json:"deliveries"`
-	}{Deliveries: list})
+	}{Deliveries: webhooks.DeliveriesForRead(list)})
 }

@@ -820,6 +820,13 @@ team that spent it:
   callbacks and every assistant read (`runs.read`, the run context) serve it
   unnamed (`store.WithoutCredentialIdentities`). A team audit trail drops a
   stored `credential_window` below super-admin.
+- The copy of a run's error on a schedule, a trigger subscription, a webhook
+  delivery and a board card (`last_run_error`) carries no credential stamp to
+  judge, so every surface serving it reads it unnamed, a super-admin
+  included: one helper per record (`cloudsched.ScheduleForRead`,
+  `trigger.SubscriptionForRead`, `webhooks.DeliveryForRead`,
+  `native.IssueForRead`) behind the REST routes, the board tools, `iterion
+  issue` and the schedule-stall alert. The stored row is never rewritten.
 - An OAuth connection's provider-verified `account_email`, and an
   `account_label` that only repeats it, follow the fingerprint's verdict;
   `same_account_ranks` stays for every reader (it names no account).

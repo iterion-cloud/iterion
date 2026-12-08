@@ -358,7 +358,7 @@ func (s *Server) handleTriggerFromInvocation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.wakePolledSubscription(r.Context(), tenant, nil, sub)
-	dispatcher.WriteJSON(w, http.StatusCreated, sub)
+	dispatcher.WriteJSON(w, http.StatusCreated, trigger.SubscriptionForRead(sub))
 }
 
 // writeTriggerExists is the 409 of an invocation already enabled, naming
@@ -593,7 +593,7 @@ func (s *Server) handleListTriggers(w http.ResponseWriter, r *http.Request) {
 	if subs == nil {
 		subs = []trigger.Subscription{}
 	}
-	dispatcher.WriteJSON(w, http.StatusOK, map[string]any{"subscriptions": subs})
+	dispatcher.WriteJSON(w, http.StatusOK, map[string]any{"subscriptions": trigger.SubscriptionsForRead(subs)})
 }
 
 func (s *Server) handleGetTrigger(w http.ResponseWriter, r *http.Request) {
@@ -609,7 +609,7 @@ func (s *Server) handleGetTrigger(w http.ResponseWriter, r *http.Request) {
 		dispatcher.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	dispatcher.WriteJSON(w, http.StatusOK, sub)
+	dispatcher.WriteJSON(w, http.StatusOK, trigger.SubscriptionForRead(sub))
 }
 
 func (s *Server) handleCreateTrigger(w http.ResponseWriter, r *http.Request) {
@@ -715,7 +715,7 @@ func (s *Server) handleCreateTrigger(w http.ResponseWriter, r *http.Request) {
 	// 204 owes: answer with the row as the store now holds it.
 	pins.strip(sub.KeyOverrides)
 	pins.strip(sub.SecretOverrides)
-	dispatcher.WriteJSON(w, http.StatusCreated, triggerCreated{Subscription: sub, PinsUnreconciled: pins.Unreconciled})
+	dispatcher.WriteJSON(w, http.StatusCreated, triggerCreated{Subscription: trigger.SubscriptionForRead(sub), PinsUnreconciled: pins.Unreconciled})
 }
 
 // triggerCreated is the create answer: the stored row, flattened, and —
@@ -858,7 +858,7 @@ func (s *Server) handleUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 	// 204 owes: answer with the row as the store now holds it.
 	pins.strip(next.KeyOverrides)
 	pins.strip(next.SecretOverrides)
-	dispatcher.WriteJSON(w, http.StatusOK, next)
+	dispatcher.WriteJSON(w, http.StatusOK, trigger.SubscriptionForRead(next))
 }
 
 func (s *Server) handleDeleteTrigger(w http.ResponseWriter, r *http.Request) {

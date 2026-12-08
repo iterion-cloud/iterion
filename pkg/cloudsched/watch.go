@@ -99,7 +99,10 @@ func AssessScheduleStall(sb ScheduledBot, now time.Time, grace time.Duration) *S
 	// decision, not a stall.
 	status := store.RunStatus(sb.LastRunStatus)
 	if sb.LastRunID != "" && (status.IsFinalFailure() || status == store.RunStatusFailedResumable) {
-		detail := sb.LastRunError
+		// The alert leaves the server for the operator's channel: the copied
+		// run Error goes out as every outbound reader reads it, with no
+		// credential identity (ScheduleForRead).
+		detail := ScheduleForRead(sb).LastRunError
 		if sb.LastRunErrorCode != "" {
 			detail = fmt.Sprintf("[%s] %s", sb.LastRunErrorCode, detail)
 		}

@@ -1,6 +1,7 @@
 package native
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/SocialGouv/iterion/pkg/store"
@@ -87,34 +88,45 @@ func KeepStoredMintedVars(stored, kept map[string]string) map[string]string {
 
 // IssueForRead is iss as a read surface may hand it out: its bot args carry the
 // mask (store.RedactedLaunchVar) in place of a publish grant the card still
-// holds. Returns iss itself when the card carries no grant, and never mutates
-// it — the caller's record may be the store's own clone.
+// holds, and its LastRunError — a copy of the card's run's Error — reads
+// through store.WithoutCredentialIdentities. A copy stamped by a runner that
+// named a capped key, or restored from a backup, still carries the key's
+// fingerprint; the card carries no credential stamp to judge a reader by, so
+// no reader is shown it (the run's snapshot is where an administrator of the
+// run's credentials reads it). Returns iss itself when neither applies, and
+// never mutates it — the caller's record may be the store's own clone.
 //
-// A shallow copy is enough: only BotArgs is replaced, and it is replaced by a
-// fresh map rather than edited in place.
+// A shallow copy is enough: BotArgs is replaced by a fresh map rather than
+// edited in place, and LastRunError is a string.
 func IssueForRead(iss *Issue) *Issue {
-	if iss == nil || !store.HasServerMintedSecret(iss.BotArgs) {
+	if !issueNeedsReadMask(iss) {
 		return iss
 	}
 	out := *iss
-	out.BotArgs = store.RedactLaunchStringVars(iss.BotArgs)
+	if store.HasServerMintedSecret(iss.BotArgs) {
+		out.BotArgs = store.RedactLaunchStringVars(iss.BotArgs)
+	}
+	out.LastRunError = store.WithoutCredentialIdentities(iss.LastRunError)
 	return &out
 }
 
+// issueNeedsReadMask reports whether IssueForRead changes iss.
+func issueNeedsReadMask(iss *Issue) bool {
+	if iss == nil {
+		return false
+	}
+	return store.HasServerMintedSecret(iss.BotArgs) ||
+		store.WithoutCredentialIdentities(iss.LastRunError) != iss.LastRunError
+}
+
 // IssuesForRead is IssueForRead over a list — the board's list surfaces. It
-// returns the same slice when no card carries a grant, and never mutates the
+// returns the same slice when no card needs the mask, and never mutates the
 // caller's slice or the records in it.
 func IssuesForRead(issues []*Issue) []*Issue {
-	masked := false
-	for _, iss := range issues {
-		// A nil entry is a record the caller carries as it is, not a panic
-		// to take on a read surface.
-		if iss != nil && store.HasServerMintedSecret(iss.BotArgs) {
-			masked = true
-			break
-		}
-	}
-	if !masked {
+	// A nil entry is a record the caller carries as it is, not a panic to
+	// take on a read surface (issueNeedsReadMask and IssueForRead pass it
+	// through).
+	if !slices.ContainsFunc(issues, issueNeedsReadMask) {
 		return issues
 	}
 	out := make([]*Issue, len(issues))

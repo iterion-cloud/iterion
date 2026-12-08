@@ -201,8 +201,10 @@ func RunIssueShow(p *Printer, opts IssueRefOptions) error {
 	if outcome := FormatRunOutcome(iss.LastRunStatus, iss.LastRunErrorCode, iss.LastRunAt); outcome != "" {
 		p.KV("Last run result", outcome)
 	}
-	if iss.LastRunError != "" {
-		p.KV("Last run error", iss.LastRunError)
+	// The error is a copy of the run's: it reads through the same mask as
+	// the --json document (native.IssueForRead), credential identities out.
+	if lastRunError := native.IssueForRead(iss).LastRunError; lastRunError != "" {
+		p.KV("Last run error", lastRunError)
 	}
 	if len(iss.Fields) > 0 {
 		data, _ := json.MarshalIndent(iss.Fields, "  ", "  ")
