@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -692,6 +693,12 @@ func TestCleanNamesAGoneTreeItCannotTellIsTheTrains(t *testing.T) {
 	// registration: it is never named.
 	live := filepath.Join(t.TempDir(), "other", "A", "tree")
 	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", live)
+	// Nor is one whose directory is there without its .git.
+	husk := filepath.Join(t.TempDir(), "husk", "A", "tree")
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", husk)
+	if err := os.Rename(filepath.Join(husk, ".git"), filepath.Join(husk, "dot-git-moved")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(at, at+"-gone"); err != nil {
 		t.Fatal(err)
 	}
@@ -700,7 +707,7 @@ func TestCleanNamesAGoneTreeItCannotTellIsTheTrains(t *testing.T) {
 	}
 	var out strings.Builder
 	err = cmdClean(context.Background(), []string{"-id", "A"}, &out)
-	if err == nil || !strings.Contains(err.Error(), tree+" (gone)") || strings.Contains(err.Error(), live) {
+	if err == nil || !strings.Contains(err.Error(), tree+" (gone)") || strings.Contains(err.Error(), live) || strings.Contains(err.Error(), husk) {
 		t.Fatalf("clean of a train whose base symlink is gone: %v (said %q) — want a refusal naming %s as gone, and not the live %s", err, out.String(), tree, live)
 	}
 	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+tree+"\n") {
@@ -745,7 +752,7 @@ func TestCleanRemovesNothingFromATrainTreeBackWithoutItsGit(t *testing.T) {
 	}
 	var out strings.Builder
 	err := cmdClean(context.Background(), []string{"-id", "010"}, &out)
-	if err == nil || !strings.Contains(err.Error(), tree+" (its directory is there") || strings.Contains(err.Error(), "validation failed") {
+	if err == nil || !strings.Contains(err.Error(), tree+" (something is at its path") || strings.Contains(err.Error(), "validation failed") {
 		t.Fatalf("clean of a train tree whose directory came back: %v (said %q) — want it named, its directory there, and no removal tried", err, out.String())
 	}
 	if _, serr := os.Stat(keep); serr != nil {
@@ -767,8 +774,8 @@ func TestCleanNamesTwoRegistrationsEndingWithTheTrainsPathAndRemovesNeither(t *t
 	}
 	var out strings.Builder
 	err := cmdClean(context.Background(), []string{"-id", "008"}, &out)
-	if err == nil || !strings.Contains(err.Error(), tree) || !strings.Contains(err.Error(), otherTree) {
-		t.Fatalf("clean with two registrations ending with the train's path: %v (said %q) — want a refusal naming both", err, out.String())
+	if err == nil || strings.Count(err.Error(), tree+" (") != 1 || strings.Count(err.Error(), otherTree+" (") != 1 {
+		t.Fatalf("clean with two registrations ending with the train's path: %v (said %q) — want a refusal naming each once", err, out.String())
 	}
 	list := mustGit(t, repo, "worktree", "list", "--porcelain")
 	if !strings.Contains(list, "worktree "+tree+"\n") || !strings.Contains(list, "worktree "+otherTree+"\n") {
@@ -886,5 +893,300 @@ func TestCleanReadsADanglingRelativeSymlinkFromItsPhysicalDirectory(t *testing.T
 	}
 	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "worktree "+tree+"\n") {
 		t.Fatalf("the worktree is still registered:\n%s", list)
+	}
+}
+
+// trainUnderLinks registers train id's tree under the state base
+// <base>/state, whose iterion/ci-train component is the symlink text names,
+// made after the directories dirs exist; links are extra symlinks, path →
+// text. It returns the repository and the state base.
+func trainUnderLinks(t *testing.T, base, id, text string, dirs []string, links map[string]string) (repo, state string) {
+	t.Helper()
+	cleanRepo(t)
+	repo, _ = os.Getwd()
+	for _, d := range dirs {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for at, to := range links {
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(to, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state = filepath.Join(base, "state")
+	if err := os.MkdirAll(filepath.Join(state, "iterion"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(text, filepath.Join(state, "iterion", "ci-train")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	root, err := trainRoot(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", filepath.Join(root, "tree"))
+	return repo, state
+}
+
+// A `..` after a name in a link text is resolved through that name, which may
+// be a symlink: a lexical reading names another place. A dangling link whose
+// text climbs after a name had clean take a LIVE worktree at the lexical
+// place, uncommitted files included. Such a text is not followed: the live
+// worktree is kept, and the train's gone registration is named.
+func TestCleanDoesNotFollowALinkTextThatClimbsAfterAName(t *testing.T) {
+	for _, form := range []string{"relative", "absolute"} {
+		t.Run(form, func(t *testing.T) {
+			base := t.TempDir()
+			far := filepath.Join(base, "far", "p")
+			iter := filepath.Join(base, "state", "iterion")
+			text := "a/../b"
+			links := map[string]string{filepath.Join(iter, "a"): filepath.Join(far, "q")}
+			if form == "absolute" {
+				// <base>/s/a -> far/p/q, the text <base>/s/a/../b.
+				text = filepath.Join(base, "s", "a") + "/../b"
+				links = map[string]string{filepath.Join(base, "s", "a"): filepath.Join(far, "q")}
+			}
+			repo, _ := trainUnderLinks(t, base, "A", text, []string{filepath.Join(far, "q"), filepath.Join(far, "b")}, links)
+			train := filepath.Join(far, "b", "A", "tree")
+			if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+train+"\n") {
+				t.Fatalf("setup: git does not hold the train at %s:\n%s", train, list)
+			}
+			// The live worktree at the lexical reading of the text.
+			lexical := filepath.Join(iter, "b", "A", "tree")
+			if form == "absolute" {
+				lexical = filepath.Join(base, "s", "b", "A", "tree")
+			}
+			mustGit(t, repo, "worktree", "add", "--quiet", "--detach", lexical)
+			keep := filepath.Join(lexical, "uncommitted.txt")
+			if err := os.WriteFile(keep, []byte("u\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(far, "b"), filepath.Join(far, "b-gone")); err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			err := cmdClean(context.Background(), []string{"-id", "A"}, &out)
+			if _, serr := os.Stat(keep); serr != nil {
+				t.Fatalf("clean took a live worktree that is not the train's: %v (clean: %v, said %q)", serr, err, out.String())
+			}
+			list := mustGit(t, repo, "worktree", "list", "--porcelain")
+			if !strings.Contains(list, "worktree "+lexical+"\n") {
+				t.Fatalf("the live worktree is no longer registered:\n%s", list)
+			}
+			if err == nil || !strings.Contains(err.Error(), train+" (gone)") {
+				t.Fatalf("clean: %v (said %q) — want a refusal naming the train's gone registration %s", err, out.String(), train)
+			}
+		})
+	}
+}
+
+// ln -s keeps the trailing slash of a tab-completed target. The link text
+// is read cleaned: a trailing slash does not repeat its last name.
+func TestCleanFollowsADanglingLinkTextWithATrailingSlash(t *testing.T) {
+	base := t.TempDir()
+	disk := filepath.Join(base, "disk", "trains")
+	repo, _ := trainUnderLinks(t, base, "A", disk+"/", []string{disk}, nil)
+	tree := filepath.Join(disk, "A", "tree")
+	if err := os.Rename(filepath.Join(base, "disk"), filepath.Join(base, "disk-gone")); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := cmdClean(context.Background(), []string{"-id", "A"}, &out); err != nil {
+		t.Fatalf("clean of a train under a dangling link whose text ends with a slash: %v", err)
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "worktree "+tree+"\n") {
+		t.Fatalf("the worktree is still registered:\n%s", list)
+	}
+}
+
+// Two dangling links in a row are followed: the second one's text names
+// where the tree was.
+func TestCleanFollowsTwoDanglingLinksInARow(t *testing.T) {
+	base := t.TempDir()
+	disk := filepath.Join(base, "disk", "trains")
+	hop := filepath.Join(base, "hop")
+	repo, _ := trainUnderLinks(t, base, "A", hop, []string{disk}, map[string]string{hop: disk})
+	tree := filepath.Join(disk, "A", "tree")
+	if err := os.Rename(filepath.Join(base, "disk"), filepath.Join(base, "disk-gone")); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := cmdClean(context.Background(), []string{"-id", "A"}, &out); err != nil {
+		t.Fatalf("clean of a train under two dangling links: %v", err)
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "worktree "+tree+"\n") {
+		t.Fatalf("the worktree is still registered:\n%s", list)
+	}
+}
+
+// A link whose text climbs back onto itself ("x/../ci-train", x a symlink)
+// is not followed: clean names what it finds, and never reports a loop the
+// kernel does not see.
+func TestCleanNamesInsteadOfLoopingOnALinkTextThatClimbsBackOntoItself(t *testing.T) {
+	base := t.TempDir()
+	far := filepath.Join(base, "far", "q")
+	iter := filepath.Join(base, "state", "iterion")
+	cleanRepo(t)
+	repo, _ := os.Getwd()
+	if err := os.MkdirAll(iter, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(far, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The tree is registered while ci-train is a plain link to a disk.
+	disk := filepath.Join(base, "disk", "trains")
+	if err := os.MkdirAll(disk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(disk, filepath.Join(iter, "ci-train")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	root, _ := trainRoot("A")
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", filepath.Join(root, "tree"))
+	tree := filepath.Join(disk, "A", "tree")
+	// Then the disk goes, and ci-train is pointed at x/../ci-train, x -> far/q.
+	if err := os.Rename(filepath.Join(base, "disk"), filepath.Join(base, "disk-gone")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(iter, "ci-train"), filepath.Join(iter, "ci-train-old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(far, filepath.Join(iter, "x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("x/../ci-train", filepath.Join(iter, "ci-train")); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "A"}, &out)
+	if err == nil || strings.Contains(err.Error(), "too many levels") || !strings.Contains(err.Error(), tree+" (gone)") {
+		t.Fatalf("clean under a link text that climbs back onto itself: %v (said %q) — want %s named as gone, and no loop reported", err, out.String(), tree)
+	}
+}
+
+// The advice clean gives is a command line: a path with a space is quoted,
+// and the advice, run by a shell, unlocks the tree.
+func TestCleanQuotesThePathInTheAdviceItGives(t *testing.T) {
+	cleanRepo(t)
+	repo, _ := os.Getwd()
+	base := filepath.Join(t.TempDir(), "with space")
+	real := filepath.Join(base, "real")
+	link := filepath.Join(base, "link")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", filepath.Join(link, "iterion", "ci-train", "013", "tree"))
+	tree := filepath.Join(real, "iterion", "ci-train", "013", "tree")
+	mustGit(t, repo, "worktree", "lock", tree)
+	if err := os.Rename(link, link+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "elsewhere"), link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", link)
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "013"}, &out)
+	if err == nil {
+		t.Fatalf("clean of a locked tree: no error (said %q)", out.String())
+	}
+	_, rest, ok := strings.Cut(err.Error(), "`git worktree unlock ")
+	advice, _, ok2 := strings.Cut(rest, "` first")
+	if !ok || !ok2 {
+		t.Fatalf("clean: %v — want the unlock advice", err)
+	}
+	cmd := exec.Command("sh", "-c", "git worktree unlock "+advice)
+	cmd.Dir = repo
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the advice `git worktree unlock %s`, run by sh: %v: %s", advice, err, b)
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "locked") {
+		t.Fatalf("the advice did not unlock the tree:\n%s", list)
+	}
+}
+
+// What cannot be read is not said to be there: a registration whose path
+// lstat refuses is named as unreadable, with the error.
+func TestCleanNamesARegistrationItCannotReadAsSuch(t *testing.T) {
+	repo, tree := repointedBase(t, "014")
+	trains := filepath.Dir(filepath.Dir(tree))
+	if err := os.Rename(filepath.Dir(tree), filepath.Join(t.TempDir(), "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(trains, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(trains, 0o755) })
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "014"}, &out)
+	if err == nil || !strings.Contains(err.Error(), tree+" (cannot be read: ") || strings.Contains(err.Error(), "its directory is there") {
+		t.Fatalf("clean of a registration it cannot read: %v (said %q) — want it named as unreadable", err, out.String())
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+tree+"\n") {
+		t.Fatalf("the registration was removed:\n%s", list)
+	}
+}
+
+// A locked tree whose directory is still there is named as locked first:
+// unlocking is what clears the way.
+func TestCleanNamesALockedTreeThatIsThereAsLocked(t *testing.T) {
+	repo, tree := repointedBase(t, "015")
+	mustGit(t, repo, "worktree", "lock", tree)
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "015"}, &out)
+	if err == nil || !strings.Contains(err.Error(), tree+" (locked") {
+		t.Fatalf("clean of a locked tree that is there: %v (said %q) — want it named as locked", err, out.String())
+	}
+}
+
+// Something at a registration's path — a dangling symlink there — is not
+// nothing: the registration is not removed.
+func TestCleanRemovesNothingWhenADanglingLinkSitsAtTheTreesPath(t *testing.T) {
+	repo, tree := repointedBase(t, "016")
+	if err := os.Rename(tree, tree+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "nowhere"), tree); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "016"}, &out)
+	if err == nil || !strings.Contains(err.Error(), tree+" (something is at its path") {
+		t.Fatalf("clean with a dangling link at the tree's path: %v (said %q) — want it named, nothing removed", err, out.String())
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+tree+"\n") {
+		t.Fatalf("the registration was removed:\n%s", list)
+	}
+}
+
+// Only a registration ENDING with the train's path is the train's: one nested
+// under it is not removed, nor named.
+func TestCleanLeavesARegistrationNestedUnderTheTrainsPath(t *testing.T) {
+	cleanRepo(t)
+	repo, _ := os.Getwd()
+	base := t.TempDir()
+	nested := filepath.Join(base, "old", "iterion", "ci-train", "017", "tree", "sub")
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", nested)
+	if err := os.Rename(filepath.Join(base, "old"), filepath.Join(base, "old-gone")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "017"}, &out)
+	if err == nil || strings.Contains(err.Error(), nested) {
+		t.Fatalf("clean with a gone registration nested under the train's path: %v (said %q) — want a bare refusal", err, out.String())
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+nested+"\n") {
+		t.Fatalf("the nested registration was removed:\n%s", list)
 	}
 }

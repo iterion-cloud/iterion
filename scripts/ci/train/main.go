@@ -627,16 +627,25 @@ func nothingAt(path string) bool {
 }
 
 // standingInTheWay says, for a registration clean names, what keeps it from
-// being removed, and what unblocks it.
+// being removed, and what unblocks it. The advice is a command line: the
+// path in it is quoted for a shell.
 func standingInTheWay(w worktreeEntry) string {
-	switch {
-	case w.locked:
-		return "locked: `git worktree unlock " + w.path + "` first"
-	case !nothingAt(w.path):
-		return "its directory is there"
-	default:
-		return "gone"
+	if w.locked {
+		return "locked: `git worktree unlock " + shellQuote(w.path) + "` first"
 	}
+	switch _, err := os.Lstat(w.path); {
+	case errors.Is(err, fs.ErrNotExist):
+		return "gone"
+	case err != nil:
+		return "cannot be read: " + err.Error()
+	default:
+		return "something is at its path"
+	}
+}
+
+// shellQuote quotes s as one word for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // worktreeEntry is one worktree of `git worktree list --porcelain -z`: its
@@ -673,7 +682,10 @@ func registeredWorktrees(ctx context.Context, g *gitRunner, wd string) ([]worktr
 // physicalParent is Dir(p) under the name git registered it: every symlink
 // resolved — one that dangles through its link text, which names where it led
 // when it resolved — and the components past the first missing one kept as
-// written.
+// written. A link text with a `..` after a name is not followed: that `..` is
+// resolved through the name, which may be a symlink, and read lexically it
+// names another place. The link then reads as a name, which git does not
+// list, and removeWorktree names what it finds instead of removing it.
 func physicalParent(p string) (string, error) {
 	dir := filepath.Dir(p)
 	var missing []string
@@ -687,20 +699,22 @@ func physicalParent(p string) (string, error) {
 		}
 		// Readlink answers only when every directory above dir resolves:
 		// dir is then a link to nothing, and its text names where it led.
-		if target, lerr := os.Readlink(dir); lerr == nil {
+		if target, lerr := os.Readlink(dir); lerr == nil && !climbsAfterAName(target) {
 			if hops++; hops > 40 {
 				return "", fmt.Errorf("%s: too many levels of symbolic links", dir)
 			}
 			if !filepath.IsAbs(target) {
 				// A relative link is read from the directory that holds it,
-				// resolved: `..` there is the physical parent.
+				// resolved: its leading `..` climb physical parents.
 				above, err := filepath.EvalSymlinks(filepath.Dir(dir))
 				if err != nil {
 					return "", err
 				}
 				target = filepath.Join(above, target)
 			}
-			dir = target
+			// Cleaned: a trailing slash, as ln -s keeps from a completed
+			// target, does not repeat the last name.
+			dir = filepath.Clean(target)
 			continue
 		}
 		parent := filepath.Dir(dir)
@@ -710,4 +724,22 @@ func physicalParent(p string) (string, error) {
 		missing = append([]string{filepath.Base(dir)}, missing...)
 		dir = parent
 	}
+}
+
+// climbsAfterAName reports whether a link text holds a `..` after a name:
+// only a leading `..` reads the same lexically and physically.
+func climbsAfterAName(text string) bool {
+	named := false
+	for _, e := range strings.Split(filepath.ToSlash(text), "/") {
+		switch e {
+		case "", ".":
+		case "..":
+			if named {
+				return true
+			}
+		default:
+			named = true
+		}
+	}
+	return false
 }
