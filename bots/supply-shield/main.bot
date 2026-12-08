@@ -1315,15 +1315,17 @@ workflow supply_shield:
   ## reports zero findings (a façade — coverage_gate guards against it).
   ## iterion-sandbox-sec layers the toolchain (incl. js-x-ray + osv) onto
   ## the full image; build it from sandbox/sec/Dockerfile. Network
-  ## defaults to open, so the vuln DBs are reachable. (Until CI publishes
-  ## the ref, build locally and `docker tag` it to the ref below.)
+  ## defaults to open, so the vuln DBs are reachable. The stock class
+  ## `sec` resolves to ghcr.io/socialgouv/iterion-sandbox-sec pinned to
+  ## the running binary's release tag (`:edge` for a dev build); a
+  ## locally built image is `docker tag`ged to that reference.
   ## Image pin survives ADR-082 Phase 2: the scanner toolchain
   ## (js-x-ray, osv-scanner, trivy, …) genuinely needs the baked sec
   ## image — devbox-installing it per run costs minutes of Nix.
   ## Everything else (isolation, claude CLI, host-state mounts) is the
   ## platform default.
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-sec:edge"
+    image: "sec"
     env:
       FORGEJO_TOKEN: "${localEnv:FORGEJO_TOKEN}"
       ## Forge-token passthrough for the forge_report tail

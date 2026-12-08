@@ -44,9 +44,9 @@ devbox run -- iterion run bots/supply-shield-cve/main.bot \
 ## Sandbox image, cache, forge reporting, triggers
 
 Identical mechanics to `supply-shield` — see
-[`../supply-shield/README.md`](../supply-shield/README.md). Pins
-`ghcr.io/socialgouv/iterion-sandbox-sec:edge` (ships trivy + osv-scanner +
-the per-ecosystem SCA tools); the shared cache + `kind` discriminator are
+[`../supply-shield/README.md`](../supply-shield/README.md). Names
+the stock class `image: sec` (ships trivy + osv-scanner + the
+per-ecosystem SCA tools); the shared cache + `kind` discriminator are
 documented in [`skills/package-cache.md`](skills/package-cache.md); forge
 endpoints in [`skills/forge-report.md`](skills/forge-report.md). V1 ships
 the on-demand `/cve` command; automatic PR/push triggers are a follow-on.

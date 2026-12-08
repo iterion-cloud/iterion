@@ -366,8 +366,9 @@ gets no merge in place of the refused arming. Every head change re-arms
 through the carry and standby paths at no LLM cost.
 
 Workflow block: `entry: prepare`; budget `max_parallel_branches: 1`,
-`max_duration: "4h"`, `max_cost_usd: 25`; `sandbox.image:
-ghcr.io/socialgouv/iterion-sandbox-sec:edge` (the scanners + build toolchain).
+`max_duration: "4h"`, `max_cost_usd: 25`; `sandbox.image: sec`
+(the stock class, resolved to `ghcr.io/socialgouv/iterion-sandbox-sec` at the
+binary's release tag: the scanners + build toolchain).
 The bundle ships its own `devbox.json` pinning `go-containerregistry@0.21.6`
 (crane), since the sandbox image has no registry client for container-digest
 bumps. Secret `forge_token` is mounted `as: file` and is `optional: true`, so a

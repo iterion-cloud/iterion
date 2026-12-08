@@ -82,19 +82,32 @@ func TestCheckBuild(t *testing.T) {
 	}
 }
 
+// Each row is refused by exactly one rule of parseAllowList, so a rule that
+// stops refusing turns its own row red.
 func TestMalformedAllowList(t *testing.T) {
-	for _, allow := range []string{
-		"ghcr.io/socialgouv/x:edge",
-		"ghcr.io/socialgouv/x" + digest,
-		"ghcr.io/social*",
-		"ubuntu",
-		"/",
-		"*,ghcr.io/socialgouv",
+	for _, tc := range []struct {
+		name, allow, reason string
+	}{
+		{"tag", "ghcr.io/socialgouv/x:edge", "carries a tag"},
+		{"digest", "ghcr.io/socialgouv/x" + digest, "not a repository prefix"},
+		{"digest marker without a colon", "ghcr.io/socialgouv/x@sha256", "not a repository prefix"},
+		{"wildcard inside an entry", "ghcr.io/social*", "not a repository prefix"},
+		{"bare word", "ubuntu", "neither a registry host nor a repository path"},
+		{"empty once trimmed", "/", "is empty"},
+		{"star mixed with prefixes", "*,ghcr.io/socialgouv", "mixes"},
 	} {
-		t.Setenv(EnvAllow, allow)
-		if _, err := Load(true); err == nil || !strings.Contains(err.Error(), EnvAllow) {
-			t.Errorf("Load with %s=%q = %v, want an error naming the variable", EnvAllow, allow, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvAllow, tc.allow)
+			_, err := Load(true)
+			if err == nil {
+				t.Fatalf("Load with %s=%q admitted a malformed allow-list", EnvAllow, tc.allow)
+			}
+			for _, want := range []string{EnvAllow, tc.reason} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Load with %s=%q = %v, want an error naming %q", EnvAllow, tc.allow, err, want)
+				}
+			}
+		})
 	}
 }
 

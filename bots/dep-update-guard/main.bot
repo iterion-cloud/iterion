@@ -5137,7 +5137,7 @@ workflow dep_update_guard:
   ## sandbox for the whole run; network open by default so the auditors
   ## reach OSV/advisory DBs and the commit/feedback steps reach the forge.
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-sec:edge"
+    image: "sec"
 
   entry: prepare
 
