@@ -281,8 +281,12 @@ func (s *Service) standing(ctx context.Context, presented Identity) (identity.Us
 	}
 	switch presented.Credential {
 	case CredentialAccessToken:
+		// An access token that names no session answers to nothing: a
+		// revocation, a sign-out and a purge all act on the session. Every
+		// mint sets it (login, Refresh, SwitchTeam), so an absent one is
+		// forged or predates sessions, and neither still stands.
 		if presented.SessionLineage == "" {
-			return u, nil
+			return identity.User{}, fmt.Errorf("%w: an access token that names no session", ErrTokenInvalid)
 		}
 		cctx, cancel := context.WithTimeout(ctx, sessionOpTimeout)
 		defer cancel()
@@ -297,6 +301,16 @@ func (s *Service) standing(ctx context.Context, presented Identity) (identity.Us
 		}
 		if revoked {
 			return identity.User{}, ErrSessionRevoked
+		}
+		// A revocation row is not the only way a session stops standing:
+		// DeleteAccountSessions and DeleteExpired remove rows without
+		// writing one, and a lineage id can be invented outright. The
+		// lineage's live row is what decides, read through the predicate
+		// RevokeLineageSessions writes through.
+		if _, found, err := s.sessions.LiveLineageSession(cctx, u.ID, presented.SessionLineage); err != nil {
+			return identity.User{}, fmt.Errorf("auth: read the live session of an access token: %w", err)
+		} else if !found {
+			return identity.User{}, fmt.Errorf("%w: its session no longer exists", ErrSessionRevoked)
 		}
 	case CredentialPAT:
 		if presented.CredentialID == "" {
