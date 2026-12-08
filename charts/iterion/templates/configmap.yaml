@@ -97,10 +97,10 @@ data:
   {{- else }}
   # Sibling-pod sandboxing is NOT provisioned on this deployment (no sandbox
   # RBAC, no ITERION_POD_IP): neutralize any bot-declared `sandbox:` block at
-  # CLI-override strength so runs execute directly in the runner pod — the
-  # pod is the isolation boundary and the runner image ships the toolchain
-  # (e.g. iterion-runner-devbox). Without this a bot's inline sandbox block
-  # (written for local runs) hard-errors the kubernetes driver mid-run.
+  # CLI-override strength. A cloud runner refuses every run without a
+  # container sandbox, so under this override it refuses to start — unless
+  # config.extraEnv sets ITERION_SANDBOX_CLOUD_REQUIRED=off (development
+  # stacks only), which lets runs execute in the runner pod.
   ITERION_SANDBOX_OVERRIDE: "none"
   {{- end }}
   {{- if .Values.image.requireDigest }}

@@ -249,8 +249,13 @@ runner:
   # Sandbox toggle for the runner pod. When enabled, the chart
   # provisions the additional RBAC the runner needs to create per-run
   # sibling pods via the kubernetes sandbox driver (Phase 5 V1).
-  # Disabled by default for clusters that haven't opted into the
-  # sandbox feature; turn on per-environment via values-prod.yaml.
+  # A cloud runner executes every run in such a sibling pod or refuses it:
+  # left false, the chart renders ITERION_SANDBOX_OVERRIDE=none and the
+  # runner REFUSES TO START (every run would execute in the runner pod,
+  # beside the platform's secrets). Turn it on for any deployment that
+  # runs workflows; a development install without a sandbox driver sets
+  # config.extraEnv.ITERION_SANDBOX_CLOUD_REQUIRED: "off" instead (see
+  # values-dev.yaml, docs/sandbox.md).
   # The release-wide flag: a runnerPools[] entry overrides it for that pool
   # alone (runnerPools[].sandbox.enabled, below).
   sandbox:

@@ -122,6 +122,21 @@ For the fuller control-plane / data-plane view, see [cloud-architecture.md](clou
 - **runner** pulls RunMessages, claims a NATS-KV lease, executes the
   workflow, and writes events + artifacts to Mongo + S3.
 
+**Every cloud run executes in a sandbox pod.** The runner refuses, typed
+at admission (`cloud_without_sandbox`), any run whose sandbox does not
+resolve to a real container, whatever its trust or its bot's `sandbox:`
+declaration: without one the run's code would execute inside the runner
+pod, beside the platform's secrets and every other run's workspace. A
+runner whose configuration would refuse every run — the chart's default
+`runner.sandbox.enabled: false` (it renders `ITERION_SANDBOX_OVERRIDE=none`),
+or no kubernetes driver usable from the pod — refuses to start, naming the
+remedy: set `runner.sandbox.enabled: true` (or a pool's own
+`sandbox.enabled`). A development install with no sandbox driver sets
+`config.extraEnv.ITERION_SANDBOX_CLOUD_REQUIRED: "off"`, as
+`values-dev.yaml` and `docker-compose.cloud.yml` do — never production.
+See [sandbox.md](sandbox.md) ("In cloud, every run executes in a container
+sandbox").
+
 ### Sovereign runner pools
 
 `runnerPools[]` renders one runner Deployment per sovereign pool
@@ -196,8 +211,10 @@ the shared ConfigMap: an empty `ITERION_SANDBOX_OVERRIDE`,
 `ITERION_SANDBOX_HOST_STATE=none` and `ITERION_SANDBOX_DEFAULT=auto` (a bot
 declaring no `sandbox:` block — `review-pr` declares none — resolves
 through that tier) to opt in; `ITERION_SANDBOX_OVERRIDE=none` and
-`automountServiceAccountToken: false` to opt out — the opted-out pool runs
-every job in its own pod while the release binds the shared ServiceAccount
+`automountServiceAccountToken: false` to opt out — the opted-out pool's
+runner refuses to start unless its env sets
+`ITERION_SANDBOX_CLOUD_REQUIRED=off` (then it runs every job in its own pod,
+beside the pool's secrets) while the release binds the shared ServiceAccount
 to the sandbox Role, and nothing on it calls the API (the override disables
 the driver and its orphan reaper). The pool's env block cannot spell the
 names its flag owns. The `sandbox` key takes `enabled` alone: any other key,

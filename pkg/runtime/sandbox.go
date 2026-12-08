@@ -3003,6 +3003,16 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 		localAttachmentsCleanup()
 		return noopCleanup, sbErr
 	}
+	// What actually started is judged before anything runs on this host:
+	// in cloud mode a run with no container sandbox is refused here even
+	// if admission's prediction said otherwise.
+	if err := e.refuseCloudRunWithoutSandbox(runID, active); err != nil {
+		if active != nil {
+			active.shutdown(ctx, e.logger)
+		}
+		localAttachmentsCleanup()
+		return noopCleanup, err
+	}
 	// No sandbox → every command of this run executes directly on this
 	// host (the cloud runner pod under ITERION_SANDBOX_OVERRIDE=none, or
 	// a local run without a sandbox declaration). The sandbox-side devbox

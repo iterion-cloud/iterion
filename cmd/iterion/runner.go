@@ -23,12 +23,15 @@ import (
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	"github.com/SocialGouv/iterion/pkg/errtrack"
 	"github.com/SocialGouv/iterion/pkg/eventbus"
+	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/memlimit"
 	"github.com/SocialGouv/iterion/pkg/orgusage"
 	"github.com/SocialGouv/iterion/pkg/platformcfg"
 	"github.com/SocialGouv/iterion/pkg/queue"
 	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
 	"github.com/SocialGouv/iterion/pkg/runner"
+	"github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/SocialGouv/iterion/pkg/sandbox"
 	k8ssandbox "github.com/SocialGouv/iterion/pkg/sandbox/kubernetes"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/store"
@@ -47,6 +50,22 @@ func resolveRunnerSandboxDefault(configured string) string {
 		return v
 	}
 	return "auto"
+}
+
+// armCloudRunner is the runner's cloud sandbox requirement at boot
+// (pkg/runtime/cloud_sandbox.go): a runner whose configuration would refuse
+// every run refuses to start instead, before it connects or binds a
+// consumer; past that, every engine this process builds — claimed runs,
+// resumes, sub-bot children — runs in cloud mode. drivers is the sandbox
+// driver set (nil = the shipped registry).
+func armCloudRunner(cfg iterconfig.Config, drivers map[string]sandbox.DriverConstructor, logger *iterlog.Logger) error {
+	if err := runtime.CheckCloudSandboxCapable(cfg.Sandbox.Override, resolveRunnerSandboxDefault(cfg.Sandbox.Default), drivers, func(format string, args ...any) {
+		logger.Warn("runner: "+format, args...)
+	}); err != nil {
+		return fmt.Errorf("runner: %w", err)
+	}
+	runtime.SetCloudExecution(true)
+	return nil
 }
 
 var runnerConfigPath string
@@ -89,6 +108,9 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 	logger.Info("runner: starting")
 	for _, name := range cfg.Sandbox.PlantedIgnored {
 		logger.Warn("runner: %s", isolationenv.PlantedWarning(name))
+	}
+	if err := armCloudRunner(cfg, nil, logger); err != nil {
+		return err
 	}
 	// Same derivation as the server (#2693): the runner compiles every
 	// workflow it executes, and its pod's ceiling is the chart's 4Gi —
