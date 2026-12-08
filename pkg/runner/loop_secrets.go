@@ -179,35 +179,32 @@ func (r *Runner) refreshFileSecretsOnce(ctx context.Context, tenantID string, re
 	}
 }
 
-// refreshGitCredentialsLoop keeps the clone's credential file live for the
+// refreshGitCredentialsLoop keeps the run's clone credential live for the
 // whole run. It is the counterpart of refreshFileSecretsLoop for the token git
 // itself uses: a GitHub App installation token lives 1h, an app-building run
 // takes several, and the push happens at the END — so without this the last
 // and most valuable action of the run is the one that fails.
 //
-// When the run executes inside a copy-based sandbox (kubernetes), the
-// rotated token is additionally written THROUGH into the pod workspace's
-// own credential store — the host rewrite below lands in a clone the
-// sandboxed git never reads (ADR-082 Phase 3 blocker 1).
+// The token lives in memory only, in two holders: host is the one every
+// host-side git command reads (hostGitToken — the bank, the LFS upload, the
+// workspace checkpoint), gateway the one the run's git gateway presents
+// upstream on the agent's behalf (nil when the run has none). Nothing is
+// written to the clone or into the sandbox: the agent's git reaches the forge
+// through the gateway, never with the token.
 //
 // Best-effort by design: a transient store error just leaves the previous
 // (still possibly valid) credential in place until the next tick.
 //
 // guard is the run's live secret guard, registered with each rotated token
-// before the write (#2756): the value git pushes with is exactly the one a
-// bot would print by `cat .git/iterion-credentials`, and without the
-// registration it crossed the run's sinks verbatim.
+// (#2756): a token git echoes into an error must not cross the run's sinks
+// verbatim.
 //
-// gateway is the token holder of the run's git gateway (nil when the run has
-// none): each rotated token replaces its value.
-//
-// judge decides which re-read token may reach git and the gateway
-// (refreshJudge), judging it under the clone credential's name: a refused
-// one leaves the credential the run holds.
-func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secretID, runID, dir, repoURL string, guard *runSecretGuard, gateway *gitTokenHolder, judge *refreshJudge, name string) {
+// judge decides which re-read token may reach the holders (refreshJudge),
+// judging it under the clone credential's name: a refused one leaves the
+// credential the run holds.
+func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secretID string, guard *runSecretGuard, host, gateway *gitTokenHolder, judge *refreshJudge, name string) {
 	tick := time.NewTicker(fileSecretRefreshInterval)
 	defer tick.Stop()
-	path := filepath.Join(dir, ".git", gitCredentialFile)
 	last := ""
 	for {
 		select {
@@ -215,20 +212,14 @@ func (r *Runner) refreshGitCredentialsLoop(ctx context.Context, tenantID, secret
 			return
 		case <-tick.C:
 		}
-		r.refreshGitCredentialsOnce(ctx, tenantID, secretID, runID, path, repoURL, &last, guard, gateway, judge, name)
+		r.refreshGitCredentialsOnce(ctx, tenantID, secretID, &last, guard, host, gateway, judge, name)
 	}
 }
 
-// refreshGitCredentialsOnce is one tick of refreshGitCredentialsLoop.
-// `last` advances ONLY when the rotation reached EVERY consumer — the
-// host clone file AND the sandbox workspace copy. Advancing it on a
-// partial delivery (host ok, pod exec transiently failed) would park the
-// pod on the previous token until the NEXT server-side rotation, ~1h
-// away — exactly the stale-push window this loop exists to close; by
-// keeping `last` unchanged the whole rotation is retried next tick (the
-// host rewrite is idempotent). A token judge refuses reaches no consumer;
-// `last` records it as judged, so the refusal is said once per token.
-func (r *Runner) refreshGitCredentialsOnce(ctx context.Context, tenantID, secretID, runID, path, repoURL string, last *string, guard *runSecretGuard, gateway *gitTokenHolder, judge *refreshJudge, name string) {
+// refreshGitCredentialsOnce is one tick of refreshGitCredentialsLoop. A token
+// judge refuses reaches no holder; `last` records it as judged, so the
+// refusal is said once per token.
+func (r *Runner) refreshGitCredentialsOnce(ctx context.Context, tenantID, secretID string, last *string, guard *runSecretGuard, host, gateway *gitTokenHolder, judge *refreshJudge, name string) {
 	val, err := r.readFreshSecret(ctx, tenantID, secretID)
 	if err != nil {
 		r.cfg.Logger.Warn("runner: refresh git credential (ref %s): %v", secretID, err)
@@ -242,18 +233,8 @@ func (r *Runner) refreshGitCredentialsOnce(ctx context.Context, tenantID, secret
 		return
 	}
 	guard.registerRotated("clone_git_credential", string(val))
-	// The run's git gateway reads its token from this holder on every
-	// upstream request: the rotation takes effect there at once, whatever
-	// the writes below do.
+	host.set(string(val))
 	gateway.set(string(val))
-	if err := writeGitCredentials(path, repoURL, string(val)); err != nil {
-		r.cfg.Logger.Warn("runner: refresh git credential: %v", err)
-		return
-	}
-	if err := r.writeThroughSandboxGitCredential(runID, repoURL, string(val)); err != nil {
-		r.cfg.Logger.Warn("runner: refresh git credential: %v — retrying the rotation next tick", err)
-		return
-	}
 	*last = string(val)
 	r.cfg.Logger.Info("runner: refreshed the clone's git credential from store (rotation picked up)")
 }
@@ -264,8 +245,8 @@ func (r *Runner) refreshGitCredentialsOnce(ctx context.Context, tenantID, secret
 // The id is the one of the secret the clone ACTUALLY authenticated with
 // (cloneCredentialToken), never the first ref'd name of the precedence: a
 // run can carry a snapshot-only forge_token beside a ref'd gitlab_token, and
-// refreshing the other secret's record rewrites the clone's credential store
-// with a token git never cloned with, under grants nobody read.
+// refreshing the other secret's record would hand the run's git a token it
+// never cloned with.
 func (r *Runner) gitCredentialSecretRef(ctx context.Context) string {
 	if r.cfg.GenericSecrets == nil || r.cfg.Sealer == nil {
 		return ""

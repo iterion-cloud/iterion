@@ -1025,10 +1025,10 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 			case credentialTierGeneric:
 				// An untrusted workspace resolves NO workflow secret. This is
 				// the tier that puts the tenant's forge_token into the run's
-				// credential bundle, and the runner writes that token into
-				// the clone's git credential store (pkg/runner/loop_gitws.go)
-				// — i.e. into a working tree whose content the PR author
-				// wrote. The refusal is loud rather than a silent skip: a bot
+				// credential bundle, and the runner authenticates its git
+				// with that token (pkg/runner/loop_gitws.go) against a
+				// working tree whose content the PR author wrote. The
+				// refusal is loud rather than a silent skip: a bot
 				// whose manifest declares a secret it cannot be given here is
 				// a misconfigured lane, not a run to start anyway.
 				//

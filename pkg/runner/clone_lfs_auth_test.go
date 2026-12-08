@@ -192,7 +192,7 @@ func TestTheRunRefSmudgesLFSObjectsBehindForgeAuth(t *testing.T) {
 	r, _ := forgeRunner(t)
 	f := newLFSForge(t, false, false)
 	msg := &queue.RunMessage{RunID: "run-lfs-ref", RepoURL: f.url, RepoSHA: "feat"}
-	dir, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), cloneCredWorkflow(), msg)
+	dir, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), msg)
 	if err != nil {
 		forge, _ := f.logs()
 		t.Fatalf("prepareRepoWorkspace on a private ref carrying an LFS object: %v\nthe forge saw:\n%s", err, strings.Join(forge, "\n"))
@@ -212,7 +212,7 @@ func TestTheRestoredChainSmudgesLFSObjectsBehindForgeAuth(t *testing.T) {
 		FinalCommit: gitOut(t, f.seed, "rev-parse", "HEAD")}); err != nil {
 		t.Fatalf("seed the banked run: %v", err)
 	}
-	dir, _, err := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg)
+	dir, _, err := r.prepareRepoWorkspace(ctx, msg)
 	if err != nil {
 		t.Fatalf("prepareRepoWorkspace on a re-execution: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestTheLFSStorageHostNeverSeesTheForgeCredential(t *testing.T) {
 	r, _ := forgeRunner(t)
 	f := newLFSForge(t, true, true)
 	msg := &queue.RunMessage{RunID: "run-lfs-storage", RepoURL: f.url}
-	dir, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), cloneCredWorkflow(), msg)
+	dir, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), msg)
 	if err != nil {
 		t.Fatalf("prepareRepoWorkspace: %v", err)
 	}

@@ -227,7 +227,11 @@ before the container starts and points the container's git at it through
 `GIT_CONFIG_*` (`url.<gateway>/r/0.git.insteadOf=<repo URL>`, a per-run bearer
 as `http.<gateway>/.extraHeader`, the gateway host in `NO_PROXY` —
 `pkg/runtime/sandbox_git_gateway.go`). An untrusted run, a run on the host and
-a noop driver get none of it. A subbot child pushes through its parent's
+a noop driver get none of it. The gateway is the container's only way to the
+forge with the run's rights: the clone keeps no credential (no store, no
+`credential.helper`), and the runner's own git — the clone, the bank, the LFS
+upload, the workspace checkpoint, pushed from the host clone — presents the
+token through its environment. A subbot child pushes through its parent's
 gateway and is refused adoption when its own allowance is wider. The upstream
 waits `ITERION_GIT_GATEWAY_RESPONSE_TIMEOUT` (default `10m`) for the forge's
 answer to one request; `ITERION_GIT_GATEWAY_MAX_PACK` bounds one push (2 GiB).

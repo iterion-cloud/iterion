@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/SocialGouv/iterion/internal/gittest"
+	gitlib "github.com/SocialGouv/iterion/pkg/git"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/sandbox"
 	"github.com/SocialGouv/iterion/pkg/store"
@@ -31,94 +33,264 @@ func checkpointRunner(t *testing.T, runID string) *Runner {
 	return &Runner{cfg: Config{Logger: iterlog.Nop(), Store: st}}
 }
 
-// checkpointRun fakes a copy-based driver: it records every exec and
-// answers the checkpoint script with a scripted sha.
-type checkpointRun struct {
+// podRun fakes a copy-based driver (kubernetes) over a real directory: the
+// sandbox's copy of the run's clone. Every exec runs there for real — the
+// checkpoint script, the pack it streams out — and is recorded, so a test
+// can say what the sandbox was asked to do. It holds no credential: its
+// origin is the forge, unauthenticated, as a pod's would be.
+type podRun struct {
 	sandbox.Run
-	mu     sync.Mutex
-	execs  []string
-	shas   []string // answers for successive checkpoint-script execs
-	pushRC int      // exit code the push exec returns
-	pushEr string
-	// remote is what `git ls-remote` reports the checkpoint ref already
-	// holds; empty means the ref does not exist yet (first generation).
-	remote string
-	keepRC int // exit code of the fetch+push that preserves it
-	keepEr string
-	lsRC   int // exit code of the ls-remote that READS the ref
+	dir   string
+	mu    sync.Mutex
+	execs [][]string
 }
 
-func (f *checkpointRun) Driver() string { return "fake-k8s" }
+func (p *podRun) Driver() string { return "fake-k8s" }
 
 // ExportWorkspace makes this driver copy-based in the eyes of the observer.
-func (f *checkpointRun) ExportWorkspace(context.Context) error { return nil }
+func (p *podRun) ExportWorkspace(context.Context) error { return nil }
 
-func (f *checkpointRun) ExportRunFiles(context.Context) error { return nil }
+func (p *podRun) ExportRunFiles(context.Context) error { return nil }
 
-func (f *checkpointRun) Exec(_ context.Context, cmd []string, _ sandbox.ExecOpts) (sandbox.ExecResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	// The sandbox runs shell strings (`sh -c <script> <arg0>`) AND plain
-	// argv (the checkpoint's git now runs hookless, as argv): reconstruct
-	// the invocation either way, so the subcommand dispatch below reads
-	// both.
-	var script string
-	if len(cmd) > 1 && cmd[0] == "sh" {
-		script = cmd[2]
+func (p *podRun) Exec(ctx context.Context, cmd []string, opts sandbox.ExecOpts) (sandbox.ExecResult, error) {
+	p.mu.Lock()
+	p.execs = append(p.execs, append([]string(nil), cmd...))
+	p.mu.Unlock()
+	var c *exec.Cmd
+	if cmd[0] == "git" {
+		c = gittest.Cmd(p.dir, cmd[1:]...)
 	} else {
-		script = strings.Join(cmd, " ")
+		c = exec.CommandContext(ctx, cmd[0], cmd[1:]...)
+		c.Dir = p.dir
+		c.Env = gittest.Env()
 	}
-	f.execs = append(f.execs, script)
-	if isGitSubcommand(script, "push") {
-		return sandbox.ExecResult{ExitCode: f.pushRC, Stderr: []byte(f.pushEr)}, nil
+	var stdout, stderr bytes.Buffer
+	c.Stdin = opts.Stdin
+	c.Stdout, c.Stderr = io.Writer(&stdout), io.Writer(&stderr)
+	if opts.Stdout != nil {
+		c.Stdout = opts.Stdout
 	}
-	// Dispatched BEFORE the scripted-sha fallback: answering ls-remote out of
-	// the `shas` queue would silently shift every later tick's answer, which
-	// is how adding one exec to the product broke two tests that had nothing
-	// to do with it.
-	if isGitSubcommand(script, "ls-remote") {
-		// The real command answers `<sha>\t<ref>`; lsRC makes the READ fail.
-		out, rc, errOut := f.remote+"\trefs/heads/x\n", f.lsRC, "fatal: unable to access origin"
-		if f.remote == "" {
-			out = ""
-		}
-		if rc != 0 {
-			out = ""
-		}
-		// A REAL `sh -c` is emulated here for the one property that matters:
-		// a POSIX pipeline exits with its LAST stage's status, and `cut` exits
-		// 0 on empty input. Without this, a fake that reports the FIRST
-		// stage's status makes the piped and unpiped forms indistinguishable —
-		// and the test that exists to forbid the pipeline passes over it.
-		if strings.Contains(script, "| cut") {
-			rc, errOut = 0, ""
-			if i := strings.IndexByte(out, '\t'); i >= 0 {
-				out = out[:i] + "\n"
-			}
-		}
-		return sandbox.ExecResult{ExitCode: rc, Stdout: []byte(out), Stderr: []byte(errOut)}, nil
+	if opts.Stderr != nil {
+		c.Stderr = opts.Stderr
 	}
-	if isGitSubcommand(script, "fetch") {
-		return sandbox.ExecResult{ExitCode: f.keepRC, Stderr: []byte(f.keepEr)}, nil
+	err := c.Run()
+	res := sandbox.ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	if c.ProcessState != nil {
+		res.ExitCode = c.ProcessState.ExitCode()
 	}
-	answer := "h0 t0 aaaaaaaa"
-	if len(f.shas) > 0 {
-		answer = f.shas[0]
-		f.shas = f.shas[1:]
+	if _, isExit := err.(*exec.ExitError); isExit {
+		err = nil
 	}
-	return sandbox.ExecResult{Stdout: []byte(answer + "\n")}, nil
+	return res, err
 }
 
-func (f *checkpointRun) pushes() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// networkExecs is every exec that asked the sandbox's git to reach a remote.
+func (p *podRun) networkExecs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	var out []string
-	for _, e := range f.execs {
-		if isGitSubcommand(e, "push") {
-			out = append(out, e)
+	for _, c := range p.execs {
+		joined := strings.Join(c, " ")
+		for _, sub := range []string{"push", "fetch", "ls-remote", "clone", "pull"} {
+			if isGitSubcommand(joined, sub) || strings.Contains(joined, "git "+sub) || strings.Contains(joined, " "+sub+" origin") {
+				out = append(out, joined)
+				break
+			}
 		}
 	}
 	return out
+}
+
+// checkpointFixture is a run whose sandbox is a copy-based pod: a private
+// https forge, the host clone as prepareRepoWorkspace leaves it (cloned with
+// the forge header in git's environment, no credential kept), and the pod's
+// copy of it.
+type checkpointFixture struct {
+	forge *gittest.Forge
+	host  string
+	pod   *podRun
+	r     *Runner
+	o     sandboxObserverOpts
+	ctx   context.Context
+	logs  *bytes.Buffer
+}
+
+func newCheckpointFixture(t *testing.T, runID string) *checkpointFixture {
+	t.Helper()
+	forge := noStoreForge(t)
+	root := t.TempDir()
+	host := filepath.Join(root, "host")
+	gittest.Run(t, "", "-c", "http.extraHeader=AUTHORIZATION: "+gitlib.BasicAuthorization(cloneCredTestToken),
+		"clone", "--quiet", forge.URL(), host)
+	pod := filepath.Join(root, "pod")
+	gittest.Run(t, "", "clone", "--quiet", host, pod)
+	gittest.Run(t, pod, "remote", "set-url", "origin", forge.URL())
+	r := checkpointRunner(t, runID)
+	var logs bytes.Buffer
+	r.cfg.Logger = iterlog.New(iterlog.LevelInfo, &logs)
+	return &checkpointFixture{
+		forge: forge, host: host, pod: &podRun{dir: pod}, r: r, logs: &logs,
+		ctx: cloneCredCtx("forge_token"),
+		o: sandboxObserverOpts{runID: runID, tenantID: "team-a", checkpoint: true,
+			hostClone: host, repoURL: forge.URL()},
+	}
+}
+
+func (f *checkpointFixture) ref() string {
+	return "refs/heads/iterion/run-" + f.o.runID + "-checkpoint"
+}
+
+func (f *checkpointFixture) tick(last string) string {
+	return f.r.checkpointWorkspaceOnce(f.ctx, f.o, f.pod, last)
+}
+
+// write puts content at name in the pod's working tree, uncommitted.
+func (f *checkpointFixture) write(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.pod.dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pushes counts the pushes the forge received.
+func (f *checkpointFixture) pushes() int {
+	n := 0
+	for _, req := range f.forge.Requests() {
+		if strings.HasPrefix(req, "POST ") && strings.HasSuffix(req, "/git-receive-pack") {
+			n++
+		}
+	}
+	return n
+}
+
+// plantOnForge writes a commit that neither the host clone nor the pod holds
+// straight into the forge's repository, at ref, and returns it: what a
+// previous runner generation left there.
+func (f *checkpointFixture) plantOnForge(t *testing.T, ref, content string) string {
+	t.Helper()
+	work := t.TempDir()
+	gittest.Run(t, work, "clone", "--quiet", f.forge.Bare(), "w")
+	w := filepath.Join(work, "w")
+	if err := os.WriteFile(filepath.Join(w, "previous-generation.txt"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, w, "add", "-A")
+	gittest.Run(t, w, "commit", "--quiet", "-m", "a previous generation's checkpoint")
+	sha := gittest.Run(t, w, "rev-parse", "HEAD")
+	gittest.Run(t, w, "push", "--quiet", "--force", "origin", "HEAD:"+ref)
+	return sha
+}
+
+// supersededRefs lists the forge's -superseded- copies.
+func (f *checkpointFixture) supersededRefs(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, line := range strings.Split(gittest.Run(t, f.forge.Bare(), "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"), "\n") {
+		if strings.Contains(line, "-superseded-") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// The checkpoint is built in the sandbox and pushed from the host: the
+// commit's objects cross the exec stream into the host clone, and the host
+// clone pushes them with the run's clone credential presented through
+// git's environment. The sandbox is never asked to reach a remote — it holds
+// no credential, and the run's git gateway refuses `iterion/run-*` refs to
+// the agent by design.
+func TestCheckpointIsPushedFromTheHostNeverFromTheSandbox(t *testing.T) {
+	f := newCheckpointFixture(t, "R1")
+	f.write(t, "uncommitted.txt", "eight hours of work\n")
+
+	last := f.tick("")
+	if last == "" {
+		t.Fatalf("the checkpoint did not land; the runner said:\n%s", f.logs.String())
+	}
+	sha := f.forge.Ref(f.ref())
+	if sha == "" {
+		t.Fatalf("the forge holds no %s; the runner said:\n%s", f.ref(), f.logs.String())
+	}
+	if got := gittest.Run(t, f.forge.Bare(), "show", sha+":uncommitted.txt"); got != "eight hours of work" {
+		t.Fatalf("the pushed checkpoint does not carry the uncommitted work: %q", got)
+	}
+	if net := f.pod.networkExecs(); len(net) != 0 {
+		t.Fatalf("the sandbox was asked to reach a remote: %q", net)
+	}
+	// The host clone gained the objects, and no credential.
+	if _, err := os.Stat(filepath.Join(f.host, ".git", gitlib.CredentialStoreFile)); !os.IsNotExist(err) {
+		t.Fatalf("the host clone carries a credential store (stat: %v)", err)
+	}
+	assertNoTokenBytes(t, f.host, cloneCredTestToken)
+}
+
+// TestCheckpointOncePushesOnlyWhatMoved pins the cadence's cost: a tick
+// that finds the same work as the last one pushes nothing, so a run that
+// sits idle for hours costs one exec per tick and no network.
+func TestCheckpointOncePushesOnlyWhatMoved(t *testing.T) {
+	f := newCheckpointFixture(t, "R1")
+	f.write(t, "work.txt", "one\n")
+	last := f.tick("")
+	if last == "" || f.pushes() != 1 {
+		t.Fatalf("first checkpoint must push: last=%q pushes=%d\n%s", last, f.pushes(), f.logs.String())
+	}
+	if last = f.tick(last); f.pushes() != 1 {
+		t.Fatalf("an unchanged tree must not push again: %d pushes", f.pushes())
+	}
+	f.write(t, "work.txt", "two\n")
+	moved := f.tick(last)
+	if moved == last || f.pushes() != 2 {
+		t.Fatalf("a moved tree must push: last=%q -> %q, pushes=%d", last, moved, f.pushes())
+	}
+}
+
+// TestCheckpointOnceComparesTheWorkNotTheCommit pins what "nothing moved"
+// means. A checkpoint commit embeds a timestamp, so a dirty tree that has
+// STOPPED changing still yields a fresh sha every tick. Comparing the commit
+// force-pushed the target repository every ten minutes for identical content
+// — and, worse, emitted an event each time: every event re-arms stall
+// detection, so a run stuck with a dirty workspace would have read as alive
+// forever, the safety net blinding the alarm it was laid beside. And a new
+// HEAD over the SAME tree — the run committed exactly what was checkpointed —
+// must push: the history that carries the content is what a resume reads.
+func TestCheckpointOnceComparesTheWorkNotTheCommit(t *testing.T) {
+	f := newCheckpointFixture(t, "R1")
+	f.write(t, "work.txt", "dirty\n")
+	last := f.tick("")
+	for i := 0; i < 2; i++ {
+		last = f.tick(last)
+	}
+	if n := f.pushes(); n != 1 {
+		t.Fatalf("an unchanged workspace pushed %d times — the comparison is on the commit, not the work", n)
+	}
+	gittest.Run(t, f.pod.dir, "add", "-A")
+	gittest.Run(t, f.pod.dir, "commit", "--quiet", "-m", "the run commits what was checkpointed")
+	if f.tick(last); f.pushes() != 2 {
+		t.Fatalf("a new commit over an unchanged tree must be preserved: %d pushes", f.pushes())
+	}
+	if got, want := f.forge.Ref(f.ref()), gittest.Run(t, f.pod.dir, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("the checkpoint ref is at %s, want the run's new HEAD %s (a clean tree checkpoints HEAD itself)", got, want)
+	}
+}
+
+// TestCheckpointOnceKeepsTheLastGoodOnAFailedPush: a failed push must not
+// record the work as preserved, or the next tick would skip it and the work
+// would be lost with the pod anyway — silently, which is the failure mode
+// this whole file exists against.
+func TestCheckpointOnceKeepsTheLastGoodOnAFailedPush(t *testing.T) {
+	f := newCheckpointFixture(t, "R1")
+	f.write(t, "work.txt", "one\n")
+	f.forge.Refuse("git-receive-pack", true)
+	if last := f.tick(""); last != "" {
+		t.Fatalf("a failed push must not read as preserved, got %q", last)
+	}
+	if !strings.Contains(f.logs.String(), "FAILED") {
+		t.Fatalf("a failed push must be said:\n%s", f.logs.String())
+	}
+	f.forge.Refuse("git-receive-pack", false)
+	if last := f.tick(""); last == "" || f.forge.Ref(f.ref()) == "" {
+		t.Fatalf("the next tick must try again and land: last=%q\n%s", last, f.logs.String())
+	}
 }
 
 // isGitSubcommand matches the subcommand of a logged git invocation the way
@@ -135,94 +307,6 @@ func isGitSubcommand(script, sub string) bool {
 		i += 2
 	}
 	return i < len(fields) && fields[i] == sub
-}
-
-// TestCheckpointOncePushesOnlyWhatMoved pins the cadence's cost: a tick
-// that finds the same commit as the last one pushes nothing, so a run that
-// sits idle for hours costs one exec per tick and no network.
-func TestCheckpointOncePushesOnlyWhatMoved(t *testing.T) {
-	r := checkpointRunner(t, "R1")
-	run := &checkpointRun{shas: []string{"h1 t1 c0ffee", "h1 t1 c0ffee", "h1 t2 beef01"}}
-	o := sandboxObserverOpts{runID: "R1", tenantID: "team-a", checkpoint: true}
-
-	last := r.checkpointWorkspaceOnce(context.Background(), o, run, "")
-	if last != "h1 t1" || len(run.pushes()) != 1 {
-		t.Fatalf("first checkpoint must push: last=%q pushes=%v", last, run.pushes())
-	}
-	// The checkpoint is the net that preserves the run's work against the
-	// run: its push runs no hook the run's tree could plant.
-	if !strings.Contains(run.pushes()[0], "-c core.hooksPath=/dev/null -c core.fsmonitor=false") {
-		t.Fatalf("the checkpoint push runs the repository's hooks: %q", run.pushes()[0])
-	}
-	if !strings.Contains(checkpointScript, "-c core.hooksPath=/dev/null -c core.fsmonitor=false") {
-		t.Fatal("the checkpoint's staging runs the repository's hooks")
-	}
-	if !strings.Contains(run.pushes()[0], "c0ffee:refs/heads/iterion/run-R1-checkpoint") {
-		t.Fatalf("the checkpoint must land on the run's own ref: %q", run.pushes()[0])
-	}
-	last = r.checkpointWorkspaceOnce(context.Background(), o, run, last)
-	if len(run.pushes()) != 1 {
-		t.Fatalf("an unchanged tree must not push again: %v", run.pushes())
-	}
-	last = r.checkpointWorkspaceOnce(context.Background(), o, run, last)
-	if last != "h1 t2" || len(run.pushes()) != 2 {
-		t.Fatalf("a moved tree must push: last=%q pushes=%v", last, run.pushes())
-	}
-}
-
-// TestCheckpointOnceComparesTheWorkNotTheCommit pins what "nothing moved"
-// means. A checkpoint commit embeds a timestamp, so a dirty tree that has
-// STOPPED changing still yields a fresh sha every tick. Comparing the commit
-// force-pushed the target repository every ten minutes for identical content
-// — and, worse, emitted an event each time: every event re-arms stall
-// detection, so a run stuck with a dirty workspace would have read as alive
-// forever, the safety net blinding the alarm it was laid beside.
-func TestCheckpointOnceComparesTheWorkNotTheCommit(t *testing.T) {
-	r := checkpointRunner(t, "R1")
-	// Same HEAD, same tree, a different commit sha every tick — exactly what
-	// `git commit-tree` produces over an unchanged dirty workspace.
-	run := &checkpointRun{shas: []string{"h1 t1 c0ffee01", "h1 t1 c0ffee02", "h1 t1 c0ffee03"}}
-	o := sandboxObserverOpts{runID: "R1", tenantID: "team-a", checkpoint: true}
-
-	last := r.checkpointWorkspaceOnce(context.Background(), o, run, "")
-	for i := 0; i < 2; i++ {
-		last = r.checkpointWorkspaceOnce(context.Background(), o, run, last)
-	}
-	if n := len(run.pushes()); n != 1 {
-		t.Fatalf("an unchanged workspace pushed %d times — the comparison is on the commit, not the work", n)
-	}
-	// And a moved tree still pushes: the guard must not silence the net.
-	// Then a new HEAD over the SAME tree — the run committed exactly what was
-	// checkpointed — must push too: the content is already held, but the
-	// HISTORY that carries it is what a resume reads. Threaded through the
-	// state the previous tick RETURNED, so a state that dropped HEAD would
-	// go quiet here instead of pushing.
-	run.shas = []string{"h1 t2 c0ffee04", "h2 t2 c0ffee05"}
-	last = r.checkpointWorkspaceOnce(context.Background(), o, run, last)
-	if len(run.pushes()) != 2 {
-		t.Fatalf("a changed tree must still be preserved: %v", run.pushes())
-	}
-	if r.checkpointWorkspaceOnce(context.Background(), o, run, last); len(run.pushes()) != 3 {
-		t.Fatalf("a new commit over an unchanged tree must be preserved: %v", run.pushes())
-	}
-}
-
-// TestCheckpointOnceKeepsTheLastGoodOnAFailedPush: a failed push must not
-// record the sha as preserved, or the next tick would skip it and the work
-// would be lost with the pod anyway — silently, which is the failure mode
-// this whole file exists against.
-func TestCheckpointOnceKeepsTheLastGoodOnAFailedPush(t *testing.T) {
-	r := checkpointRunner(t, "R1")
-	run := &checkpointRun{shas: []string{"h1 t1 beef01", "h1 t1 beef01"}, pushRC: 128, pushEr: "fatal: could not read Username"}
-	o := sandboxObserverOpts{runID: "R1", tenantID: "team-a", checkpoint: true}
-
-	last := r.checkpointWorkspaceOnce(context.Background(), o, run, "")
-	if last != "" {
-		t.Fatalf("a failed push must not read as preserved, got %q", last)
-	}
-	if r.checkpointWorkspaceOnce(context.Background(), o, run, last); len(run.pushes()) != 2 {
-		t.Fatalf("the next tick must try again: %v", run.pushes())
-	}
 }
 
 // TestCheckpointOnceIsQuietWhenThereIsNothingToHold: exit 3 is the script
@@ -401,11 +485,14 @@ func TestCheckpointScriptPreservesTheTreeAndTouchesNothing(t *testing.T) {
 // a push every ten minutes. The second: a subbot child under a SHARED
 // sandbox is handed its parent's handle, so a second loop would push the
 // same tree under a second name and tell two stories about one workspace.
+// And a run with no host clone has nowhere to push from: the checkpoint is
+// pushed from the host, never from the sandbox.
 func TestCheckpointsWorkspaceOnlyWhereWorkCanBeLost(t *testing.T) {
-	copyBased := &checkpointRun{}
+	copyBased := &podRun{}
 	bindMount := fakeSandboxRun{}
-	owner := sandboxObserverOpts{runID: "R1", checkpoint: true}
+	owner := sandboxObserverOpts{runID: "R1", checkpoint: true, hostClone: "/host/clone", repoURL: "https://forge.example/o/r.git"}
 	child := sandboxObserverOpts{runID: "R2"}
+	noClone := sandboxObserverOpts{runID: "R3", checkpoint: true}
 
 	if !checkpointsWorkspace(copyBased, owner) {
 		t.Fatal("a copy-based sandbox owned by this run must be checkpointed: its work is unreachable until teardown")
@@ -415,6 +502,9 @@ func TestCheckpointsWorkspaceOnlyWhereWorkCanBeLost(t *testing.T) {
 	}
 	if checkpointsWorkspace(copyBased, child) {
 		t.Fatal("a shared child must not open a second loop on its parent's pod")
+	}
+	if checkpointsWorkspace(copyBased, noClone) {
+		t.Fatal("a run with no host clone has nowhere to push a checkpoint from")
 	}
 }
 
@@ -428,126 +518,102 @@ func TestCheckpointsWorkspaceOnlyWhereWorkCanBeLost(t *testing.T) {
 // object already unreferenced and waiting for GC.
 func TestCheckpointPreservesWhatANewGenerationWouldErase(t *testing.T) {
 	t.Run("a differing ref is copied aside FIRST, then overwritten", func(t *testing.T) {
-		r := checkpointRunner(t, "R1")
-		run := &checkpointRun{shas: []string{"h9 t9 newsha0"}, remote: "0123456789abcdef0123"}
-		o := sandboxObserverOpts{runID: "R1", tenantID: "team-a", checkpoint: true}
+		f := newCheckpointFixture(t, "R1")
+		prev := f.plantOnForge(t, f.ref(), "the pre-crash work\n")
+		f.write(t, "work.txt", "the reset tree's work\n")
 
 		// last == "" is the generation's first push: the destructive one.
-		r.checkpointWorkspaceOnce(context.Background(), o, run, "")
-
-		var keep, force int
-		var keepBeforeForce bool
-		for _, e := range run.execs {
-			switch {
-			case isGitSubcommand(e, "fetch"):
-				keep++
-				if force == 0 {
-					keepBeforeForce = true
-				}
-			case isGitSubcommand(e, "push") && strings.Contains(e, "--force"):
-				force++
-			}
+		if last := f.tick(""); last == "" {
+			t.Fatalf("the checkpoint did not land:\n%s", f.logs.String())
 		}
-		if keep != 1 || force != 1 {
-			t.Fatalf("want one preserve and one checkpoint push, got keep=%d force=%d: %v", keep, force, run.execs)
+		// The copy names the previous commit by a name of its own. It could
+		// only be fetched while the ref still pointed at it — the forge
+		// serves no unreferenced sha — so its presence proves the copy came
+		// BEFORE the force-push.
+		keep := "refs/heads/iterion/run-R1-checkpoint-superseded-" + shortSHA(prev)
+		if got := f.forge.Ref(keep); got != prev {
+			t.Fatalf("the previous generation's checkpoint was not preserved at %s (got %q):\n%s", keep, got, f.logs.String())
 		}
-		if !keepBeforeForce {
-			t.Fatal("the copy must happen BEFORE the force-push — after it, there is nothing left to copy")
+		if got := f.forge.Ref(f.ref()); got == "" || got == prev {
+			t.Fatalf("the checkpoint ref was not overwritten with the new work: %q", got)
 		}
-		// The fetch is what makes the copy possible at all: the pod is pushing
-		// a commit it does not have, because the reset clone never contained
-		// the previous generation's checkpoint.
-		var kept string
-		for _, e := range run.execs {
-			if isGitSubcommand(e, "fetch") {
-				kept = e
-			}
-		}
-		if !strings.Contains(kept, "fetch --no-tags origin 0123456789abcdef0123") {
-			t.Fatalf("the previous commit must be fetched before it can be pushed: %q", kept)
-		}
-		if !strings.Contains(kept, ":refs/heads/iterion/run-R1-checkpoint-superseded-0123456789ab") {
-			t.Fatalf("the copy must land on its own name, distinguishable by name alone: %q", kept)
+		if net := f.pod.networkExecs(); len(net) != 0 {
+			t.Fatalf("the sandbox was asked to reach a remote: %q", net)
 		}
 	})
 
 	t.Run("nothing is copied when there is nothing to lose", func(t *testing.T) {
-		for name, run := range map[string]*checkpointRun{
-			"first generation — the ref does not exist":        {shas: []string{"h1 t1 c0ffee"}, remote: ""},
-			"the ref already holds what we are about to write": {shas: []string{"h1 t1 c0ffee"}, remote: "c0ffee"},
-		} {
-			r := checkpointRunner(t, "R2")
-			o := sandboxObserverOpts{runID: "R2", tenantID: "team-a", checkpoint: true}
-			r.checkpointWorkspaceOnce(context.Background(), o, run, "")
-			for _, e := range run.execs {
-				if isGitSubcommand(e, "fetch") {
-					t.Fatalf("%s: preserved a ref that was not at risk: %v", name, run.execs)
-				}
-			}
+		// First generation: the ref does not exist.
+		f := newCheckpointFixture(t, "R2")
+		f.write(t, "work.txt", "first\n")
+		f.tick("")
+		if got := f.supersededRefs(t); len(got) != 0 {
+			t.Fatalf("first generation: preserved a ref that was not at risk: %v", got)
+		}
+		// The ref already holds what this generation writes: a clean tree
+		// checkpoints HEAD itself, so a second generation over the same
+		// HEAD writes the very commit the ref holds.
+		g := newCheckpointFixture(t, "R3")
+		g.write(t, "work.txt", "committed\n")
+		gittest.Run(t, g.pod.dir, "add", "-A")
+		gittest.Run(t, g.pod.dir, "commit", "--quiet", "-m", "the run's commit")
+		g.tick("")
+		g.tick("")
+		if got := g.supersededRefs(t); len(got) != 0 {
+			t.Fatalf("the ref held the commit about to be written, and was copied aside anyway: %v", got)
 		}
 	})
 
 	t.Run("only the FIRST push of a generation pays for it", func(t *testing.T) {
-		r := checkpointRunner(t, "R3")
-		run := &checkpointRun{shas: []string{"h1 t1 aaa111", "h1 t2 bbb222"}, remote: "0123456789abcdef0123"}
-		o := sandboxObserverOpts{runID: "R3", tenantID: "team-a", checkpoint: true}
-
-		last := r.checkpointWorkspaceOnce(context.Background(), o, run, "")
-		last = r.checkpointWorkspaceOnce(context.Background(), o, run, last)
-		_ = last
-
-		keeps := 0
-		for _, e := range run.execs {
-			if isGitSubcommand(e, "fetch") {
-				keeps++
-			}
-		}
-		if keeps != 1 {
-			t.Fatalf("the copy is a per-generation cost, not a per-tick one: %d fetches in %v", keeps, run.execs)
+		f := newCheckpointFixture(t, "R4")
+		f.plantOnForge(t, f.ref(), "generation one\n")
+		f.write(t, "work.txt", "a\n")
+		last := f.tick("")
+		// Something else moves the ref between two ticks of this
+		// generation: the copy is a per-generation cost, not a per-tick one.
+		f.plantOnForge(t, f.ref(), "moved meanwhile\n")
+		f.write(t, "work.txt", "b\n")
+		f.tick(last)
+		if got := f.supersededRefs(t); len(got) != 1 {
+			t.Fatalf("want the one copy of the first tick, got %v", got)
 		}
 	})
 
 	t.Run("a failed copy does not stop the checkpoint", func(t *testing.T) {
-		r := checkpointRunner(t, "R4")
-		run := &checkpointRun{shas: []string{"h1 t1 c0ffee"}, remote: "0123456789abcdef0123",
-			keepRC: 1, keepEr: "remote rejected"}
-		o := sandboxObserverOpts{runID: "R4", tenantID: "team-a", checkpoint: true}
-
+		f := newCheckpointFixture(t, "R5")
+		f.plantOnForge(t, f.ref(), "generation one\n")
+		hook := filepath.Join(f.forge.Bare(), "hooks", "pre-receive")
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\nwhile read old new ref; do case $ref in *-superseded-*) echo refused >&2; exit 1;; esac; done\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.write(t, "work.txt", "a\n")
 		// Best-effort by construction: a run's outcome is decided by its
 		// nodes, never by whether its safety net could be laid.
-		if last := r.checkpointWorkspaceOnce(context.Background(), o, run, ""); last != "h1 t1" {
-			t.Fatalf("the checkpoint must still land when the copy fails: last=%q", last)
+		if last := f.tick(""); last == "" {
+			t.Fatalf("the checkpoint must still land when the copy fails:\n%s", f.logs.String())
 		}
-		if len(run.pushes()) != 1 {
-			t.Fatalf("want the checkpoint push despite the failed copy: %v", run.pushes())
+		if !strings.Contains(f.logs.String(), "could NOT preserve") {
+			t.Fatalf("a failed copy must be said:\n%s", f.logs.String())
 		}
 	})
 }
 
 // An UNREADABLE ref is not an ABSENT one, and conflating them destroys the
-// very checkpoint this preservation exists to save.
-//
-// The first version of this probe ran `git ls-remote … | cut -f1`. A POSIX
-// pipeline exits with its LAST command's status and `cut` exits 0 on empty
-// input, so a dead ls-remote — a network flake, a credential hiccup, exit 128
-// — reported success with no output. That read as "the ref does not exist,
-// the force-push destroys nothing", in exactly the flaky conditions where a
-// resume happens in the first place.
+// very checkpoint this preservation exists to save: a failed read of the ref
+// must SAY so — a silent one is indistinguishable from "the ref does not
+// exist, the force-push destroys nothing" — and the checkpoint still lands,
+// because refusing to preserve the new work when the old could not be read
+// trades one loss for another.
 func TestCheckpointDoesNotReadAFailedProbeAsAnEmptyRef(t *testing.T) {
-	var buf bytes.Buffer
-	r := checkpointRunner(t, "R5")
-	r.cfg.Logger = iterlog.New(iterlog.LevelWarn, &buf)
-	run := &checkpointRun{shas: []string{"h1 t1 c0ffee"}, remote: "", lsRC: 128}
-	o := sandboxObserverOpts{runID: "R5", tenantID: "team-a", checkpoint: true}
+	f := newCheckpointFixture(t, "R6")
+	f.plantOnForge(t, f.ref(), "unreadable generation\n")
+	f.forge.Refuse("git-upload-pack", true)
+	f.write(t, "work.txt", "a\n")
 
-	r.checkpointWorkspaceOnce(context.Background(), o, run, "")
-
-	if !strings.Contains(buf.String(), "cannot read") {
-		t.Fatalf("a failed read must SAY so — a silent one is indistinguishable from an absent ref: %q", buf.String())
+	if last := f.tick(""); last == "" {
+		t.Fatalf("the checkpoint must still land:\n%s", f.logs.String())
 	}
-	// And it must still checkpoint: refusing to preserve the new work because
-	// the old could not be read trades one loss for another.
-	if len(run.pushes()) != 1 {
-		t.Fatalf("the checkpoint must still land: %v", run.pushes())
+	if !strings.Contains(f.logs.String(), "cannot read") {
+		t.Fatalf("a failed read must SAY so:\n%s", f.logs.String())
 	}
 }

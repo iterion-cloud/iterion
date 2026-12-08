@@ -26,8 +26,8 @@ var CloneCredentialNames = []string{"forge_token", "gitlab_token", "github_token
 // one of Origins.
 type CloneCredential struct {
 	// Name is the declared workflow secret the token was resolved for
-	// (forge_token, …): the runner judges that declaration's `sinks:` grants
-	// before the token reaches the clone's credential store.
+	// (forge_token, …): the name the runner's host lock and mid-run
+	// rotation read the token under.
 	Name string `json:"name"`
 	// Token is the plaintext forge token.
 	Token string `json:"token"`

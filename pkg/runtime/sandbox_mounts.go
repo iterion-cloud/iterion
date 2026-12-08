@@ -1268,7 +1268,7 @@ func addWorktreeGitMount(spec *sandbox.Spec, gitDir string, logger *iterlog.Logg
 		return
 	}
 	// ADR-162 U5: an untrusted run binds no .git. The git-private tree is
-	// where the rotated credential store, the repo's config and every
+	// where the repo's config, its hooks and every
 	// sibling worktree's state live — and the kubernetes copy floors the
 	// same tree out (populateWorkspace skips `.git`, fixupWorkspaceGit is
 	// skipped whole): one answer on both drivers, so in-sandbox git fails

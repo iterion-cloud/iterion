@@ -200,43 +200,30 @@ func TestRefreshSandboxFileSecretsOnce_RefusesAKindTheLaunchValueDidNotCarry(t *
 }
 
 // The clone's credential, rewritten mid-run to a personal token, reaches
-// neither the credential file nor the run's git gateway.
+// neither the host-side holder nor the run's git gateway.
 func TestRefreshGitCredentialsOnce_RefusesAKindTheLaunchTokenDidNotCarry(t *testing.T) {
 	f := newRefreshJudgeFixture(t, "forge_token", refreshInstallationV1)
 	ctx := secrets.WithCredentials(context.Background(), secrets.Credentials{
 		Clone: &secrets.CloneCredential{Name: "forge_token", Token: refreshInstallationV1, Ref: f.id},
 	})
 	judge, name := cloneRefreshJudge(ctx, refreshRunID, "team-1", "owner-1")
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, ".git", gitCredentialFile)
-	const repoURL = "https://github.com/org/repo.git"
-	if err := writeGitCredentials(path, repoURL, refreshInstallationV1); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	holder := newGitTokenHolder(refreshInstallationV1)
+	host, gateway := newGitTokenHolder(refreshInstallationV1), newGitTokenHolder(refreshInstallationV1)
 	last := refreshInstallationV1
 
 	f.rotate(t, refreshPersonalToken)
-	f.r.refreshGitCredentialsOnce(context.Background(), "team-1", f.id, refreshRunID, path, repoURL, &last, nil, holder, judge, name)
+	f.r.refreshGitCredentialsOnce(context.Background(), "team-1", f.id, &last, nil, host, gateway, judge, name)
 
-	if got, _ := os.ReadFile(path); !bytes.Equal(got, before) {
-		t.Fatal("the refused token reached the clone's credential file")
+	if tok, _ := host.token(); tok != refreshInstallationV1 {
+		t.Fatal("the refused token reached the host-side git")
 	}
-	if tok, _ := holder.token(); tok != refreshInstallationV1 {
+	if tok, _ := gateway.token(); tok != refreshInstallationV1 {
 		t.Fatal("the refused token reached the run's git gateway")
 	}
 	f.assertOneRefusal(t, "forge_token", refreshStageGitCredential, refreshPersonalToken, "ghp_")
 }
 
 // The clone's credential re-minted by the server (an installation token
-// rotated) reaches the credential file and the gateway: the judge built
+// rotated) reaches the host-side holder and the gateway: the judge built
 // from the run's clone credential admits its own kind.
 func TestRefreshGitCredentialsOnce_AdmitsAnInstallationTokenRotation(t *testing.T) {
 	f := newRefreshJudgeFixture(t, "forge_token", refreshInstallationV1)
@@ -244,23 +231,17 @@ func TestRefreshGitCredentialsOnce_AdmitsAnInstallationTokenRotation(t *testing.
 		Clone: &secrets.CloneCredential{Name: "forge_token", Token: refreshInstallationV1, Ref: f.id},
 	})
 	judge, name := cloneRefreshJudge(ctx, refreshRunID, "team-1", "owner-1")
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, ".git", gitCredentialFile)
-	const repoURL = "https://github.com/org/repo.git"
-	holder := newGitTokenHolder(refreshInstallationV1)
+	host, gateway := newGitTokenHolder(refreshInstallationV1), newGitTokenHolder(refreshInstallationV1)
 	last := refreshInstallationV1
 
 	f.rotate(t, refreshInstallationV2)
-	f.r.refreshGitCredentialsOnce(context.Background(), "team-1", f.id, refreshRunID, path, repoURL, &last, nil, holder, judge, name)
+	f.r.refreshGitCredentialsOnce(context.Background(), "team-1", f.id, &last, nil, host, gateway, judge, name)
 
-	if tok, _ := holder.token(); tok != refreshInstallationV2 {
+	if tok, _ := gateway.token(); tok != refreshInstallationV2 {
 		t.Fatal("an installation token rotation did not reach the run's git gateway")
 	}
-	if got, _ := os.ReadFile(path); !strings.Contains(string(got), refreshInstallationV2) {
-		t.Fatal("an installation token rotation did not reach the clone's credential file")
+	if tok, _ := host.token(); tok != refreshInstallationV2 {
+		t.Fatal("an installation token rotation did not reach the host-side git")
 	}
 	if evs := f.refusals(t); len(evs) != 0 {
 		t.Fatalf("an admitted rotation recorded a refusal: %+v", evs)

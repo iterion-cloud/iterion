@@ -399,10 +399,11 @@ func (g credentialReadGate) refused(path string) bool {
 func iterionCredentialPath(path string) bool {
 	clean := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
 	base := filepath.Base(clean)
-	// The clone's own credential store: `.git/iterion-credentials` holds the
-	// run's live forge token in plaintext. A prefix match also covers the
-	// sibling the atomic replace writes first (`.tmp` on the host,
-	// `.tmp.$$` in the sandbox), which a failed replace leaves on disk.
+	// The clone credential store a runner once wrote: `.git/iterion-credentials`
+	// holds a forge token in plaintext wherever it still exists, so it stays
+	// refused as defense in depth. A prefix match also covers the sibling an
+	// atomic replace writes first (`.tmp`, `.tmp.$$`), which a failed replace
+	// leaves on disk.
 	if strings.HasPrefix(base, gitlib.CredentialStoreFile) {
 		return true
 	}

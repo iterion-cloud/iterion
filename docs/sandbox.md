@@ -2831,23 +2831,23 @@ Architecture:
   has no host filesystem to bind-mount, so it copies. A git worktree's
   `.git` is a pointer file, so the *clone root* is copied (real `.git` +
   `origin`) so the sandboxed bot can commit and push.
-- **In-pod git auth (ADR-082 Phase 3 blocker 1).** After the copy, the
-  driver re-anchors the clone's git plumbing on the pod path: the
-  `credential.helper store --file=…` entry (recorded with the runner's
-  HOST absolute path) is re-pointed at the pod-local
-  `.git/iterion-credentials`, and stale `.git/worktrees/` registrations
-  are removed. Because the workspace is a COPY, the runner's mid-run
-  git-credential refresher also *writes through*: on each rotation of the
-  forge token it rewrites the pod's credential store via the driver's
-  `RefreshWorkspaceFile` seam (value streamed over stdin, never argv) —
-  so a `git push` hours into the run still authenticates.
+- **In-pod git auth (ADR-082 Phase 3 blocker 1).** The copied clone
+  carries no credential: the runner keeps none in it, and the pod's git
+  reaches the repository through the run's git gateway (per-run bearer,
+  `GIT_CONFIG_*` in the container env), never with the forge token. After
+  the copy the driver removes stale `.git/worktrees/` registrations; its
+  `credential.helper` re-point fires only for a clone that brings a
+  `.git/iterion-credentials` along, which the runner's never does. The
+  mid-run workspace checkpoint is built in the pod but pushed from the
+  host clone: the pod streams the checkpoint's objects out over the exec
+  seam and the runner pushes them with the run's clone credential.
 - **Workspace write-back.** Because the workspace is a COPY, the driver
   exports it back at sandbox teardown (reverse tar stream,
   `ExportWorkspace`) onto the host clone — before the pod is destroyed
   and before worktree finalization / the runner's git-metadata capture
   read the host workspace — so in-pod commits survive the pod and feed
-  the Commits/Files panels. The host's `.git/config` and
-  `.git/iterion-credentials` are excluded (host-authoritative). An
+  the Commits/Files panels. The host's `.git/config`, its hooks and any
+  pod-side `.git/iterion-credentials` are excluded (host-authoritative). An
   export failure is loud: warn log + a
   `sandbox_workspace_export_failed` run event.
 - **In-pod Claude forfait (blocker 3).** A run whose sealed bundle

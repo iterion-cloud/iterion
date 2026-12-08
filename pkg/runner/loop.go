@@ -2956,7 +2956,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	gitBase := ""
 	if strings.TrimSpace(msg.RepoURL) != "" {
 		cloneStart := time.Now()
-		repoDir, baseline, derr := r.prepareRepoWorkspace(ctx, wf, msg)
+		repoDir, baseline, derr := r.prepareRepoWorkspace(ctx, msg)
 		// Observed on BOTH outcomes (a clone that limps 10 minutes into an
 		// auth failure is exactly what the histogram exists to show), with
 		// the same nil guard every other Metrics site carries.
@@ -3041,17 +3041,24 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// workflow declares no `as: file` secret at all, and its push is the last
 	// thing the run does — hours after the credential was minted.
 	//
-	// The run's git gateway reads the same token: its holder is seeded here
-	// from the bundle's clone credential, before the loop starts, so every
-	// rotation the loop picks up reaches it.
+	// The token lives in memory only, in two holders seeded here from the
+	// bundle, before the loop starts, so every rotation the loop picks up
+	// reaches both: the host-side git commands read hostGitToken (the run's
+	// ctx carries its holder from here on — the bank, the LFS upload, the
+	// workspace checkpoint), and the run's git gateway presents its own.
 	gitGatewayToken := gitGatewayHolder(ctx, msg)
+	var hostGitTok *gitTokenHolder
+	if msg.RepoURL != "" {
+		hostGitTok = hostGitTokenHolder(ctx)
+		ctx = withHostGitToken(ctx, hostGitTok)
+	}
 	if msg.RepoURL != "" && workDir != "" {
 		if ref := r.gitCredentialSecretRef(ctx); ref != "" {
 			gitCredCtx, stopGitCred := context.WithCancel(ctx)
 			defer stopGitCred()
 			judge, name := cloneRefreshJudge(ctx, msg.RunID, msg.TenantID, msg.OwnerID)
 			errtrack.Go("runner.refreshGitCredentials", func() {
-				r.refreshGitCredentialsLoop(gitCredCtx, msg.TenantID, ref, msg.RunID, workDir, msg.RepoURL, secretGuard, gitGatewayToken, judge, name)
+				r.refreshGitCredentialsLoop(gitCredCtx, msg.TenantID, ref, secretGuard, hostGitTok, gitGatewayToken, judge, name)
 			})
 		}
 	}
@@ -3288,8 +3295,8 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	}
 	// Sandbox-run observer: registers the live sandbox Run so the mid-run
 	// credential refreshers can write rotated tokens THROUGH into the
-	// container (forfait credentials + the k8s workspace's git credential
-	// copy — see sandbox_registry.go), and starts the sandboxed
+	// container (forfait credentials — see sandbox_registry.go), and starts
+	// the workspace checkpoint loop and the sandboxed
 	// file-secret refresh loop when the run carries refreshable file
 	// secrets (a `sandbox: auto` run mounts them as a launch-time
 	// snapshot — docker bind-mount / k8s Secret — so a long run would
@@ -3306,12 +3313,24 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	if !checkpointOn {
 		r.cfg.Logger.Info("runner: run %s: workspace_checkpoint is off — the sandbox tree is NOT preserved mid-run and no checkpoint branch is pushed to the run's remote; node outputs remain durable in the store", msg.RunID)
 	}
+	// The checkpoint is pushed from the host clone, with the run's clone
+	// credential: the sandbox holds no credential to push with, and the
+	// run's git gateway refuses `iterion/run-*` refs to the agent. A run
+	// with no repository has no host clone and no forge to push to.
+	checkpointClone := ""
+	if checkpointOn && strings.TrimSpace(msg.RepoURL) != "" {
+		checkpointClone = workDir
+	} else if checkpointOn {
+		r.cfg.Logger.Info("runner: run %s: no repository bound — the sandbox tree is NOT preserved mid-run (the checkpoint pushes from the host clone of the run's repository)", msg.RunID)
+	}
 	engineOpts = append(engineOpts, runtime.WithSandboxRunObserver(
 		r.sandboxRunObserver(sbObsCtx, sandboxObserverOpts{
 			runID: msg.RunID, tenantID: msg.TenantID, ownerID: msg.OwnerID,
 			secretRefs:  r.sandboxFileSecretRefs(ctx, wf),
 			secretJudge: runRefreshJudge(ctx, msg.RunID, msg.TenantID, msg.OwnerID),
-			checkpoint:  checkpointOn,
+			checkpoint:  checkpointClone != "",
+			hostClone:   checkpointClone,
+			repoURL:     msg.RepoURL,
 			// The sandboxed file-secret refresher registers each rotated
 			// value on the run's live guard too (#2756) — same handle the
 			// pod-side loops carry, filled by buildExecutor above.

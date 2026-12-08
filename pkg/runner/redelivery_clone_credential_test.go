@@ -133,7 +133,7 @@ func TestARedeliveredRunClonesWithTheRefreshedForgeToken(t *testing.T) {
 		t.Fatalf("injectCredentials: %v", err)
 	}
 	msg := &queue.RunMessage{RunID: redeliveryRunID, TenantID: redeliveryTenant, RepoURL: forge.url, RepoSHA: "feat"}
-	if _, _, err := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg); err != nil {
+	if _, _, err := r.prepareRepoWorkspace(ctx, msg); err != nil {
 		log, _ := forge.logs()
 		t.Fatalf("prepareRepoWorkspace on a redelivery whose store record is live: %v\nthe forge saw:\n%s", err, strings.Join(log, "\n"))
 	}
@@ -149,7 +149,7 @@ func TestACloneRefusedWith401IsTypedAsARefusedForgeCredential(t *testing.T) {
 		Generic: map[string]string{"forge_token": redeliveryExpiredTok},
 	})
 	msg := &queue.RunMessage{RunID: "run-401", RepoURL: forge.url, RepoSHA: "feat"}
-	_, _, err := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg)
+	_, _, err := r.prepareRepoWorkspace(ctx, msg)
 	if err == nil {
 		t.Fatal("prepareRepoWorkspace succeeded with a token the forge refuses")
 	}

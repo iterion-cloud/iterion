@@ -2,10 +2,12 @@ package gittest
 
 import (
 	"encoding/base64"
+	"encoding/pem"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -22,17 +24,33 @@ type Forge struct {
 	bare string
 	srv  *httptest.Server
 
-	mu     sync.Mutex
-	tokens map[string]bool
-	log    []string
+	caFile string
+
+	mu      sync.Mutex
+	tokens  map[string]bool
+	refused map[string]bool
+	log     []string
 }
 
 // NewForge starts a forge whose repository is empty, accepting token. It is
 // closed when the test ends.
 func NewForge(t testing.TB, token string) *Forge {
 	t.Helper()
+	return newForge(t, token, false)
+}
+
+// NewTLSForge is NewForge served over https, the only http transport the
+// runner clones over. Its certificate is written to CAFile, which the test
+// points git at (GIT_SSL_CAINFO).
+func NewTLSForge(t testing.TB, token string) *Forge {
+	t.Helper()
+	return newForge(t, token, true)
+}
+
+func newForge(t testing.TB, token string, tls bool) *Forge {
+	t.Helper()
 	root := t.TempDir()
-	f := &Forge{t: t, bare: filepath.Join(root, "repo.git"), tokens: map[string]bool{token: true}}
+	f := &Forge{t: t, bare: filepath.Join(root, "repo.git"), tokens: map[string]bool{token: true}, refused: map[string]bool{}}
 	Run(t, root, "init", "--bare", "--quiet", f.bare)
 	Run(t, f.bare, "config", "http.receivepack", "true")
 	execPath := Run(t, "", "--exec-path")
@@ -51,7 +69,7 @@ func NewForge(t testing.TB, token string) *Forge {
 			"PATH=" + os.Getenv("PATH"),
 		},
 	}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.log = append(f.log, r.Method+" "+r.URL.RequestURI())
 		ok := false
@@ -60,16 +78,48 @@ func NewForge(t testing.TB, token string) *Forge {
 				ok = true
 			}
 		}
+		service := r.URL.Query().Get("service")
+		if service == "" {
+			service = path.Base(r.URL.Path)
+		}
+		refused := f.refused[service]
 		f.mu.Unlock()
 		if !ok {
 			w.Header().Set("WWW-Authenticate", `Basic realm="forge"`)
 			http.Error(w, "bad credentials", http.StatusUnauthorized)
 			return
 		}
+		if refused {
+			http.Error(w, "service refused by the test", http.StatusForbidden)
+			return
+		}
 		backend.ServeHTTP(w, r)
-	}))
+	})
+	if !tls {
+		f.srv = httptest.NewServer(handler)
+		t.Cleanup(f.srv.Close)
+		return f
+	}
+	f.srv = httptest.NewTLSServer(handler)
 	t.Cleanup(f.srv.Close)
+	f.caFile = filepath.Join(root, "ca.pem")
+	if err := os.WriteFile(f.caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatalf("write the forge's CA file: %v", err)
+	}
 	return f
+}
+
+// CAFile is the PEM file holding a TLS forge's certificate, "" for a plain
+// http forge.
+func (f *Forge) CAFile() string { return f.caFile }
+
+// Refuse makes the forge answer 403 to every authenticated request for
+// service ("git-upload-pack": clone, fetch, ls-remote; "git-receive-pack":
+// push) while on is true.
+func (f *Forge) Refuse(service string, on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refused[service] = on
 }
 
 // URL is the repository's clone URL.

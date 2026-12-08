@@ -1925,12 +1925,12 @@ func authoringSensitivePath(path string) bool {
 	if base == ".netrc" || base == ".git-credentials" || base == "secrets.json" || base == "secrets.key" || base == "auth.json" {
 		return true
 	}
-	// The clone's own credential store holds the run's LIVE forge token in
-	// plaintext, and for a repo-targeted run the workspace scope IS the clone
-	// root — so a `{scope: workspace, path: .git/iterion-credentials}`
-	// declaration would hand the token to the authoring surface. The name
-	// comes from gitlib, where its writer reads it too; the prefix also covers
-	// the sibling the atomic replace writes first (`.tmp`, `.tmp.$$`).
+	// A clone credential store (`.git/iterion-credentials`) holds a forge
+	// token in plaintext wherever one still exists, and for a repo-targeted
+	// run the workspace scope IS the clone root — so a `{scope: workspace,
+	// path: .git/iterion-credentials}` declaration stays refused, as defense
+	// in depth. The name comes from gitlib; the prefix also covers the
+	// sibling an atomic replace writes first (`.tmp`, `.tmp.$$`).
 	if strings.HasPrefix(base, gitlib.CredentialStoreFile) {
 		return true
 	}

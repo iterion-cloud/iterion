@@ -180,7 +180,7 @@ func TestTheRunnerClonesWithTheBundleCloneCredentialBeforeAnyGenericSecret(t *te
 	}, nil)
 	ctx := injectClone(t, r, msg)
 	msg.RepoURL, msg.RepoSHA = forge.url, "main"
-	if _, _, err := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg); err != nil {
+	if _, _, err := r.prepareRepoWorkspace(ctx, msg); err != nil {
 		log := forge.logs()
 		t.Fatalf("prepareRepoWorkspace with a bound clone credential: %v\nthe forge saw:\n%s", err, strings.Join(log, "\n"))
 	}
@@ -213,7 +213,7 @@ func TestARedeliveryRefreshesTheCloneCredentialFromItsRecord(t *testing.T) {
 	}, gen)
 	ctx := injectClone(t, r, msg)
 	msg.RepoURL, msg.RepoSHA = forge.url, "main"
-	if _, _, err := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg); err != nil {
+	if _, _, err := r.prepareRepoWorkspace(ctx, msg); err != nil {
 		log := forge.logs()
 		t.Fatalf("prepareRepoWorkspace on a redelivery whose clone credential record is live: %v\nthe forge saw:\n%s", err, strings.Join(log, "\n"))
 	}
@@ -234,7 +234,7 @@ func TestACloneOutsideTheCloneCredentialOriginsIsRefusedBeforeTheClone(t *testin
 		}, nil)
 		ctx := injectClone(t, r, msg)
 		msg.RepoURL, msg.RepoSHA = forge.url("https"), "main"
-		_, _, err := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg)
+		_, _, err := r.prepareRepoWorkspace(ctx, msg)
 		if !errors.Is(err, ErrCloneHostOutsideCredentialLock) {
 			t.Fatalf("prepareRepoWorkspace = %v, want ErrCloneHostOutsideCredentialLock", err)
 		}
@@ -252,7 +252,7 @@ func TestACloneOutsideTheCloneCredentialOriginsIsRefusedBeforeTheClone(t *testin
 		}, nil)
 		ctx := injectClone(t, r, msg)
 		msg.RepoURL, msg.RepoSHA = forge.url("https"), "main"
-		_, _, err := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg)
+		_, _, err := r.prepareRepoWorkspace(ctx, msg)
 		if errors.Is(err, ErrCloneHostOutsideCredentialLock) {
 			t.Fatalf("a clone on the credential's own origin was refused: %v", err)
 		}

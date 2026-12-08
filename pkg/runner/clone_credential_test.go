@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -12,14 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	dslast "github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
-	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/store"
 )
@@ -32,155 +27,10 @@ func cloneCredCtx(name string) context.Context {
 	})
 }
 
-// The residue ADR-146 recorded and did not govern: the runner writes the
-// run's forge token into `<clone>/.git/iterion-credentials` — a file the
-// agent can read and the pod copy keeps — whatever the secret's `sinks:`
-// said. A declaration that withholds `file` asks for a credential this
-// channel cannot serve, so the run is refused, typed, with a verdict that
-// names the secret, its grants and both remedies.
-func TestTheCloneCredentialRefusesASecretThatWithholdsTheFileSink(t *testing.T) {
-	wf := &ir.Workflow{Secrets: map[string]*ir.Secret{
-		"forge_token": {Name: "forge_token", Sinks: []string{secretsink.Prompt, secretsink.Egress}},
-	}}
-
-	err := refuseUngrantedCloneCredential(cloneCredCtx("forge_token"), wf, "run-1")
-	if err == nil {
-		t.Fatal("a forge_token granting [prompt, egress] must refuse the run: the clone credential is a file the workspace holds")
-	}
-	// Typed, with the code the delivery path reads to ack instead of
-	// redelivering a verdict eight times (retrypolicy: deterministic).
-	if code := runtimeCodeOf(err); code != runtime.ErrCodeCapabilityUnsupported {
-		t.Errorf("runtime code = %q, want %q", code, runtime.ErrCodeCapabilityUnsupported)
-	}
-	// … and the disposition the delivery path reads from it: deterministic,
-	// so the refusal is acked with its cause on the run's timeline instead
-	// of being redelivered eight times to reach the same verdict.
-	if code := refusalCode(err); !retrypolicy.IsDeterministic(code) {
-		t.Errorf("refusal code %q must be deterministic, or every delivery pays a pod and a clone to be told the same thing", code)
-	}
-	unservable, ok := runtime.IsSecretGrantUnservable(err)
-	if !ok {
-		t.Fatalf("the refusal must carry runtime.SecretGrantUnservableError as its cause, got %T: %v", err, err)
-	}
-	if got := unservable.Secret(); got != "forge_token" {
-		t.Errorf("refused secret = %q, want forge_token", got)
-	}
-	if len(unservable.Secrets) != 1 || strings.Join(unservable.Secrets[0].Sinks, ",") != "prompt,egress" {
-		t.Fatalf("the refusal must name the declaration's grants, got %+v", unservable.Secrets)
-	}
-	// The verdict this gate carries is "one sink the run spends is
-	// withheld", not the launch gate's "no granted sink can be served":
-	// the cause says which, and its Paths pair with THAT verdict — the one
-	// channel spending the withheld sink, never an entry for a sink the
-	// declaration does not grant.
-	refused := unservable.Secrets[0]
-	if refused.Withheld != secretsink.File {
-		t.Errorf("withheld sink = %q, want %q", refused.Withheld, secretsink.File)
-	}
-	if len(refused.Paths) != 1 || !strings.Contains(refused.Paths[0], gitCredentialFile) {
-		t.Errorf("the cause's paths must hold the one channel spending the withheld sink, got %q", refused.Paths)
-	}
-	text := err.Error()
-	for _, want := range []string{"forge_token", secretsink.File, gitCredentialFile, `withhold the "file" sink`} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the refusal must say %q: %s", want, text)
-		}
-	}
-	if strings.Contains(text, "none of which this run can serve") {
-		t.Errorf("the refusal asserts the launch gate's verdict, which is false here (this run serves prompt and egress): %s", text)
-	}
-	// Both remedies, never one picked for the operator.
-	hint := runtime.RemedyOf(err).Hint
-	for _, want := range []string{"`file` sink", "gitlab_token"} {
-		if !strings.Contains(hint, want) {
-			t.Errorf("the remedy must name %q: %s", want, hint)
-		}
-	}
-	if strings.Contains(text+hint, cloneCredTestToken) {
-		t.Error("the refusal carries the token itself")
-	}
-
-}
-
-// The gate fails closed: a run that holds a clone credential and reaches
-// the gate with no compiled workflow has no grants to read. That shape is a
-// caller's programming error, never a legitimate run, and the answer is a
-// loud refusal — not a silent pass that writes a credential whose
-// declaration nobody read.
-func TestTheCloneCredentialIsRefusedWhenThereIsNoWorkflowToReadItsGrantsFrom(t *testing.T) {
-	err := refuseUngrantedCloneCredential(cloneCredCtx("forge_token"), nil, "run-1")
-	if err == nil {
-		t.Fatal("a clone credential with no workflow to read its grants from must refuse the run, not pass it")
-	}
-	for _, want := range []string{"run-1", "forge_token", "no compiled workflow"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal must name %q: %v", want, err)
-		}
-	}
-	if strings.Contains(err.Error(), cloneCredTestToken) {
-		t.Error("the refusal carries the token itself")
-	}
-}
-
-// The other side of the gate: a declaration that grants `file`, one that
-// declares no `sinks:` at all (every sink — today's behaviour), a token
-// from a secret the workflow never declared, and a withheld declaration on
-// a secret this run did NOT clone with, all proceed to the clone.
-func TestTheCloneCredentialIsKeptWhenFileIsGranted(t *testing.T) {
-	cases := []struct {
-		name    string
-		cloned  string
-		secrets map[string]*ir.Secret
-	}{
-		{
-			name:   "file granted beside prompt",
-			cloned: "forge_token",
-			secrets: map[string]*ir.Secret{
-				"forge_token": {Name: "forge_token", Sinks: []string{secretsink.Prompt, secretsink.File}},
-			},
-		},
-		{
-			name:   "no sinks declared grants every sink",
-			cloned: "forge_token",
-			secrets: map[string]*ir.Secret{
-				"forge_token": {Name: "forge_token"},
-			},
-		},
-		{
-			name:    "the token comes from no declaration",
-			cloned:  "github_token",
-			secrets: map[string]*ir.Secret{},
-		},
-		{
-			name:   "the withheld declaration is another secret",
-			cloned: "gitlab_token",
-			secrets: map[string]*ir.Secret{
-				"gitlab_token": {Name: "gitlab_token", Sinks: []string{secretsink.File}},
-				"db_password":  {Name: "db_password", Sinks: []string{secretsink.Command}},
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := refuseUngrantedCloneCredential(cloneCredCtx(tc.cloned), &ir.Workflow{Secrets: tc.secrets}, "run-1"); err != nil {
-				t.Fatalf("the run must proceed, got %v", err)
-			}
-		})
-	}
-	// A run with no forge token at all reads no declaration and refuses
-	// nothing (the clone ran credential-less).
-	wf := &ir.Workflow{Secrets: map[string]*ir.Secret{
-		"forge_token": {Name: "forge_token", Sinks: []string{secretsink.Prompt, secretsink.Egress}},
-	}}
-	if err := refuseUngrantedCloneCredential(context.Background(), wf, "run-1"); err != nil {
-		t.Fatalf("a run carrying no clone credential must proceed, got %v", err)
-	}
-}
-
-// The precedence IS the behaviour of the one list five readers share: the
-// clone's token pick, the two host-side pushes, the rotation's store ref
-// and the grant gate all agree on which secret a run clones with only
-// because they read the same order. A run carrying several of the names
+// The precedence IS the behaviour of the one list every reader shares: the
+// clone's token pick, the host-side pushes, the rotation's store ref and the
+// host lock all agree on which secret a run clones with only because they
+// read the same order. A run carrying several of the names
 // clones with the highest one that holds a VALUE — a blank value is no
 // credential, so the next name is the clone's secret.
 func TestTheCloneCredentialIsTheHighestNameTheRunCarriesAValueFor(t *testing.T) {
@@ -223,9 +73,8 @@ func TestTheCloneCredentialIsTheHighestNameTheRunCarriesAValueFor(t *testing.T) 
 // independent walks over the name precedence — the clone's over the values,
 // the refresher's over the store refs — answered differently the moment a
 // run carried a snapshot-only forge_token beside a ref'd gitlab_token: the
-// rotation then rewrote the clone's credential store every five minutes
-// with a token git had never cloned with, from a declaration whose grants
-// the gate above never read.
+// rotation then handed the run's git, every five minutes, a token it had
+// never cloned with.
 func TestTheCloneCredentialRotationFollowsTheSecretTheCloneUsed(t *testing.T) {
 	sealer, err := secrets.NewAESGCMSealerFromBase64("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 	if err != nil {
@@ -376,109 +225,12 @@ func forgeRunner(t *testing.T) (*Runner, string) {
 	return &Runner{cfg: Config{Store: st, WorkDir: workDir, Logger: iterlog.Nop()}}, workDir
 }
 
-// cloneCredWorkflow declares the run's forge_token with sinks (none: every
-// sink).
-func cloneCredWorkflow(sinks ...string) *ir.Workflow {
-	return &ir.Workflow{Secrets: map[string]*ir.Secret{
-		"forge_token": {Name: "forge_token", Sinks: sinks},
-	}}
-}
-
 const cloneGateRunID = "run-clone-gate"
-
-// The gate sits BEFORE the clone, on every transport: a run whose forge
-// secret withholds the `file` sink is refused with nothing spent on it — no
-// clone attempt, no workspace directory, so the token reaches neither the
-// forge nor the credential store. Driven
-// through prepareRepoWorkspace itself; each granted control proves the
-// stand-in forge sees a clone when one happens on that transport, so the
-// refused case's zero is a measurement, not a blind spot.
-func TestAWithheldCloneCredentialIsRefusedBeforeTheClone(t *testing.T) {
-	for _, transport := range []string{"https", "ssh"} {
-		t.Run(transport+"/withheld: refused with no clone spent", func(t *testing.T) {
-			forge := newStandInForge(t)
-			r, workDir := forgeRunner(t)
-			msg := &queue.RunMessage{RunID: cloneGateRunID, RepoURL: forge.url(transport), RepoSHA: "main"}
-			_, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), cloneCredWorkflow(secretsink.Prompt, secretsink.Egress), msg)
-			if n := forge.attempts(t); n != 0 {
-				t.Errorf("the refused run reached the forge %d time(s) over %s: the grant gate runs after the clone", n, transport)
-			}
-			entries, rerr := os.ReadDir(workDir)
-			if rerr != nil {
-				t.Fatalf("read the work dir: %v", rerr)
-			}
-			if len(entries) != 0 {
-				t.Errorf("the refused run spent a workspace (%s holds %d entr(ies), first %q): the grant gate runs after the workspace is prepared", workDir, len(entries), entries[0].Name())
-			}
-			if _, ok := runtime.IsSecretGrantUnservable(err); !ok {
-				t.Fatalf("prepareRepoWorkspace = %v, want the typed grant refusal (cause runtime.SecretGrantUnservableError) the delivery path reads with errors.As", err)
-			}
-			if code := runtimeCodeOf(err); code != runtime.ErrCodeCapabilityUnsupported {
-				t.Errorf("runtime code = %q, want %q", code, runtime.ErrCodeCapabilityUnsupported)
-			}
-		})
-		t.Run(transport+"/granted: the clone reaches the forge", func(t *testing.T) {
-			forge := newStandInForge(t)
-			r, workDir := forgeRunner(t)
-			msg := &queue.RunMessage{RunID: cloneGateRunID, RepoURL: forge.url(transport), RepoSHA: "main"}
-			_, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), cloneCredWorkflow(secretsink.Prompt, secretsink.File), msg)
-			if _, ok := runtime.IsSecretGrantUnservable(err); ok {
-				t.Fatalf("a forge_token granting `file` was refused by the grant gate: %v", err)
-			}
-			if n := forge.attempts(t); n == 0 {
-				t.Errorf("the granted run never reached the stand-in forge over %s (err = %v): the refused case's zero proves nothing", transport, err)
-			}
-			if _, serr := os.Stat(filepath.Join(workDir, "repos")); serr != nil {
-				t.Errorf("the granted run prepared no workspace parent under %s: %v", workDir, serr)
-			}
-		})
-	}
-}
-
-// The refusal reaches the delivery path typed: executeRun hands the gate's
-// verdict on with its cause reachable, so the delivery classifies it as a
-// deterministic failure and acks it — a redelivery would reach the same
-// bundle and the same verdict, and spend a pod to be told so. Driven
-// through executeRun from the run's compiled IR, the workflow the run
-// executes.
-func TestAWithheldCloneCredentialIsAckedByTheDeliveryNotRedelivered(t *testing.T) {
-	forge := newStandInForge(t)
-	r, workDir := forgeRunner(t)
-	pr := parsertest.Parse("main.bot", "secrets:\n  forge_token:\n    sinks: [prompt, egress]\n\nworkflow main:\n  entry: done\n")
-	body, err := dslast.MarshalFile(pr.File)
-	if err != nil {
-		t.Fatalf("marshal the workflow: %v", err)
-	}
-	ctx := secrets.WithCredentials(store.WithIdentity(context.Background(), "team-1", "u1"), secrets.Credentials{
-		Generic: map[string]string{"forge_token": cloneCredTestToken},
-	})
-	msg := &queue.RunMessage{RunID: cloneGateRunID, TenantID: "team-1", OwnerID: "u1", WorkflowName: "main", IRCompiled: body,
-		RepoURL: forge.url("https"), RepoSHA: "main"}
-	if _, err := r.cfg.Store.CreateRun(ctx, msg.RunID, "main", nil); err != nil {
-		t.Fatal(err)
-	}
-	execErr := r.executeRun(ctx, msg, nil, nil)
-	if _, ok := runtime.IsSecretGrantUnservable(execErr); !ok {
-		t.Fatalf("executeRun = %v, want the typed grant refusal: its cause no longer reaches the delivery path", execErr)
-	}
-	if code := refusalCode(execErr); code != store.FailureCapabilityUnsupported {
-		t.Errorf("refusalCode = %q, want %q: the run's timeline would name no code", code, store.FailureCapabilityUnsupported)
-	}
-	if got := classifyExecResult(execErr, msg.RunID); got.action != actionAck || got.finalStatus != "deterministic_failure" {
-		t.Errorf("the delivery classifies the refusal as %s/%v, want deterministic_failure/ack: it would be redelivered", got.finalStatus, got.action)
-	}
-	if n := forge.attempts(t); n != 0 {
-		t.Errorf("the refused run reached the forge %d time(s)", n)
-	}
-	if _, serr := os.Stat(filepath.Join(workDir, "repos")); !os.IsNotExist(serr) {
-		t.Errorf("the refused run prepared a workspace under %s (stat: %v)", workDir, serr)
-	}
-}
 
 // Only an accepted workspace keeps the run's clone. A tree an earlier
 // attempt left on this pod is wiped before the verdict, so a refusal does
-// not leave it holding the credential it was cloned with; and a preparation
-// that fails after the clone removes the clone it made.
+// not leave whatever it held in place; and a preparation that fails after
+// the clone removes the clone it made.
 func TestAFailedPreparationLeavesNoCloneBehind(t *testing.T) {
 	t.Run("a refused run wipes the tree an earlier attempt left", func(t *testing.T) {
 		forge := newStandInForge(t)
@@ -487,16 +239,16 @@ func TestAFailedPreparationLeavesNoCloneBehind(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(stale, ".git"), 0o755); err != nil {
 			t.Fatalf("stage the earlier attempt's tree: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(stale, ".git", gitCredentialFile), []byte("https://oauth2:"+cloneCredTestToken+"@forge.invalid\n"), 0o600); err != nil {
-			t.Fatalf("stage the earlier attempt's credential store: %v", err)
+		if err := os.WriteFile(filepath.Join(stale, ".git", "earlier-attempt"), []byte("left by a killed preparation\n"), 0o600); err != nil {
+			t.Fatalf("stage the earlier attempt's file: %v", err)
 		}
 		msg := &queue.RunMessage{RunID: cloneGateRunID, RepoURL: forge.url("https"), RepoSHA: "main"}
-		_, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), cloneCredWorkflow(secretsink.Prompt, secretsink.Egress), msg)
-		if _, ok := runtime.IsSecretGrantUnservable(err); !ok {
-			t.Fatalf("prepareRepoWorkspace = %v, want the typed grant refusal", err)
+		_, _, err := r.prepareRepoWorkspace(cloneCredCtxLocked("gitlab.real.example"), msg)
+		if !errors.Is(err, ErrCloneHostOutsideCredentialLock) {
+			t.Fatalf("prepareRepoWorkspace = %v, want the host-lock refusal", err)
 		}
 		if _, serr := os.Stat(stale); !os.IsNotExist(serr) {
-			t.Errorf("the refused run left the earlier attempt's tree %s in place (stat: %v): its credential store keeps the token", stale, serr)
+			t.Errorf("the refused run left the earlier attempt's tree %s in place (stat: %v)", stale, serr)
 		}
 	})
 	t.Run("a preparation that fails after the clone removes it", func(t *testing.T) {
@@ -506,7 +258,7 @@ func TestAFailedPreparationLeavesNoCloneBehind(t *testing.T) {
 		// one the forge never served, so the preparation fails after both.
 		msg := &queue.RunMessage{RunID: cloneGateRunID, RepoURL: forge.url("ssh"), RepoSHA: "main",
 			RepoSHAExpected: strings.Repeat("de", 20)}
-		_, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), cloneCredWorkflow(), msg)
+		_, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), msg)
 		if err == nil || !strings.Contains(err.Error(), "admitted for") {
 			t.Fatalf("prepareRepoWorkspace = %v, want the fetched-commit refusal that follows the clone", err)
 		}

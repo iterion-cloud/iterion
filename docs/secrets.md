@@ -565,8 +565,8 @@ secrets:
 `sinks: [prompt, egress]` keeps a token out of every command line and every
 container: the agent's `curl` carries the placeholder, the proxy substitutes
 it toward the approved host, and nothing in the workspace ever holds the
-value — a cloud run's clone credential needs the `file` sink and refuses the
-run without it, below. `sinks: [command]` keeps a password off the model's
+value — a cloud run's clone credential included: the runner presents it from
+its own git, never from the workspace, below. `sinks: [command]` keeps a password off the model's
 path entirely: the placeholder a model would emit is left as written. One a
 model wrote into DATA — an output a prompt or an edge carries into a tool body
 through `{{outputs.x}}`, `{{input.x}}`, `{{vars.x}}` — is resolved by no
@@ -669,25 +669,21 @@ keeps the value it holds, the pod log says why, and the run's timeline
 records a `secret_refresh_refused` event (secret, stage, reason — never the
 value), once per refused value.
 
-**The clone credential of a cloud run is governed, and it needs `file`.** A
+**The clone credential of a cloud run never enters the workspace.** A
 repo-targeted run clones with the first of `forge_token`, `gitlab_token`,
-`github_token` its bundle carries a value for, and the runner keeps THAT
-token in the clone's own credential store (`.git/iterion-credentials`,
-rewritten on every rotation) so the agent's late `git push` re-reads a live
-one. That store is a file the workspace holds, so the clone credential
-spends the `file` sink: a declaration that withholds it fails the run,
-typed (`CAPABILITY_UNSUPPORTED`, cause `runtime.SecretGrantUnservableError`)
-before the clone, naming the secret and both remedies — grant it `file`, or
-declare the withheld value under a name the runner never clones with. The
-verdict reads the compiled workflow and the sealed bundle, both in hand
-before any workspace exists, so a refused run spends no clone, no workspace
-and no forge connection, and its token is never written anywhere. Only an
-accepted workspace keeps its clone: every other end of the preparation — a
-refusal, or a failure after the clone — removes the run's clone directory,
-so no failed run leaves a token-bearing tree in the runner's workdir. The
-secret the rotation refreshes is the one the clone authenticated with, never
-another name of the precedence. A secret with no `sinks:` grants every sink
-and is never refused here.
+`github_token` its bundle carries a value for. The runner holds THAT token in
+memory, refreshed on every rotation, and presents it only from its own git on
+the runner host — the clone, the fetches, the LFS smudges, the bank's pushes,
+the LFS upload and the workspace checkpoint — as a header in git's
+environment, bound to the forge's origin. The clone keeps no credential: no
+credential store, no `credential.helper`, no token in `.git/config`. The
+agent's own `git` reaches the repository through the run's git gateway, with
+a per-run bearer instead of the token. The clone credential therefore spends
+no sink of the workspace, and its `sinks:` declaration has nothing to grant
+there. Only an accepted workspace keeps its clone: every other end of the
+preparation — a refusal, or a failure after the clone — removes the run's
+clone directory. The secret the rotation refreshes is the one the clone
+authenticated with, never another name of the precedence.
 
 **The clone credential is bound to its forge's origins.** The publisher seals
 that token in the bundle's own `clone_credential` field, with the exact

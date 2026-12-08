@@ -267,7 +267,7 @@ func TestAResumeWhoseRunWasBornAgainStopsAtItsWorkspace(t *testing.T) {
 		Generic: map[string]string{"forge_token": cloneCredTestToken},
 	})
 	bornAgain(t, st, id)
-	dir, _, err := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg)
+	dir, _, err := r.prepareRepoWorkspace(ctx, msg)
 	if !errors.Is(err, store.ErrRunDataIdentityChanged) || !stoppedAttempt(err) || dir != "" {
 		t.Fatalf("prepareRepoWorkspace of a resume whose run was born again = (%q, %v), want ErrRunDataIdentityChanged, a stopped attempt", dir, err)
 	}

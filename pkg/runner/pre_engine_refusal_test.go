@@ -39,9 +39,6 @@ func TestEveryPreEngineRefusalRecordsItsVerdict(t *testing.T) {
 			work := synctestWorkDir(t)
 			r := &Runner{cfg: Config{Store: st, WorkDir: work, Logger: iterlog.Nop()}}
 			src := "workflow main:\n  entry: done\n"
-			if name == "workspace" {
-				src = "secrets:\n  forge_token:\n    sinks: [prompt, egress]\n\n" + src
-			}
 			if name == "usage_cap" {
 				src = "workflow main:\n  entry: act\n  act -> done\nagent act:\n  backend: \"claude_code\"\n  model: \"claude-sonnet-4-5\"\n  system: sys\nprompt sys:\n  no paid execution\n"
 			}
@@ -78,10 +75,15 @@ func TestEveryPreEngineRefusalRecordsItsVerdict(t *testing.T) {
 				}
 				want = "resolve MCP servers"
 			case "workspace":
+				// The clone credential's host lock does not cover the
+				// repository: refused before git presents it.
 				msg.RepoURL = "https://example.invalid/no-clone.git"
-				ctx = secrets.WithCredentials(ctx, secrets.Credentials{Generic: map[string]string{"forge_token": "synthetic-token"}})
-				want = "withhold"
-				code = store.FailureCapabilityUnsupported
+				ctx = secrets.WithCredentials(ctx, secrets.Credentials{
+					Generic:      map[string]string{"forge_token": "synthetic-token"},
+					GenericHosts: map[string][]string{"forge_token": {"gitlab.real.example"}},
+				})
+				want = "host lock"
+				code = store.FailureWorkspaceSafety
 				status = store.RunStatusFailedResumable
 			case "executor":
 				msg.Vars = map[string]any{"unserializable": func() {}}
@@ -174,7 +176,7 @@ func TestEveryPreEngineRefusalRecordsItsVerdict(t *testing.T) {
 			if !status.IsQueued() && doc.FailureCode != code {
 				t.Fatalf("failure code=%s", doc.FailureCode)
 			}
-			if name == "workspace" && !strings.Contains(doc.Error, "grant") {
+			if name == "workspace" && !strings.Contains(doc.Error, "host lock") {
 				t.Fatal("clone remedy missing from durable error")
 			}
 		})

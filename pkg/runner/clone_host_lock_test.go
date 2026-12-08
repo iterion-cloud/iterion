@@ -29,7 +29,7 @@ func TestACloneOutsideTheCredentialHostLockIsRefusedBeforeTheClone(t *testing.T)
 			forge := newStandInForge(t)
 			r, _ := forgeRunner(t)
 			msg := &queue.RunMessage{RunID: cloneGateRunID, RepoURL: forge.url(transport), RepoSHA: "main"}
-			_, _, err := r.prepareRepoWorkspace(cloneCredCtxLocked("gitlab.real.example"), cloneCredWorkflow(), msg)
+			_, _, err := r.prepareRepoWorkspace(cloneCredCtxLocked("gitlab.real.example"), msg)
 			if !errors.Is(err, ErrCloneHostOutsideCredentialLock) {
 				t.Fatalf("prepareRepoWorkspace = %v, want ErrCloneHostOutsideCredentialLock", err)
 			}
@@ -43,7 +43,7 @@ func TestACloneOutsideTheCredentialHostLockIsRefusedBeforeTheClone(t *testing.T)
 			msg := &queue.RunMessage{RunID: cloneGateRunID, RepoURL: forge.url(transport), RepoSHA: "main"}
 			// The lock names the forge's exact host:port: the rule is
 			// equality, so a bare 127.0.0.1 would not cover it.
-			_, _, err := r.prepareRepoWorkspace(cloneCredCtxLocked("gitlab.real.example", forge.ln.Addr().String()), cloneCredWorkflow(), msg)
+			_, _, err := r.prepareRepoWorkspace(cloneCredCtxLocked("gitlab.real.example", forge.ln.Addr().String()), msg)
 			if errors.Is(err, ErrCloneHostOutsideCredentialLock) {
 				t.Fatalf("a lock covering the forge's host refused the clone: %v", err)
 			}
