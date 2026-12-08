@@ -241,7 +241,7 @@ func declaredWorkflowSecrets(wf *ir.Workflow, vars map[string]string, generic ma
 		s := wf.Secrets[name]
 		val := ""
 		if s.HasInlineValue() {
-			val = resolveSecretValue(s.Value, vars)
+			val = ResolveInlineSecretValue(s.Value, vars)
 		} else if generic != nil {
 			val = generic[name]
 		}
@@ -296,19 +296,31 @@ func effectiveSecretHosts(workflow, binding []string) []string {
 	return isect
 }
 
-// resolveSecretValue resolves a declared secret's value expression:
-// ${ENV} / ${ENV:-default} via the shared IR expander, or a single
-// {{vars.NAME}} reference against the run's vars. A plain literal is
-// returned unchanged.
-func resolveSecretValue(expr string, vars map[string]string) string {
-	expr = strings.TrimSpace(expr)
-	if strings.HasPrefix(expr, "{{") && strings.HasSuffix(expr, "}}") {
-		inner := strings.TrimSpace(expr[2 : len(expr)-2])
-		if rest, ok := strings.CutPrefix(inner, "vars."); ok {
-			return vars[strings.TrimSpace(rest)]
-		}
+// ResolveInlineSecretValue resolves a declared secret's inline value
+// expression the way the guard materialises it: a single {{vars.NAME}}
+// reference against the run's launch vars, as given, or ${ENV} /
+// ${ENV:-default} via the shared IR expander. A plain literal is returned
+// unchanged.
+func ResolveInlineSecretValue(expr string, vars map[string]string) string {
+	if key, ok := InlineSecretVarRef(expr); ok {
+		return vars[key]
 	}
-	return ir.ExpandEnvWithDefault(expr)
+	return ir.ExpandEnvWithDefault(strings.TrimSpace(expr))
+}
+
+// InlineSecretVarRef reports the var an inline secret value expression of the
+// form {{vars.NAME}} names. Both readers of an inline value — the guard's
+// (ResolveInlineSecretValue) and the sandbox file mount's — parse it here.
+func InlineSecretVarRef(expr string) (string, bool) {
+	expr = strings.TrimSpace(expr)
+	if !strings.HasPrefix(expr, "{{") || !strings.HasSuffix(expr, "}}") {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(strings.TrimSpace(expr[2:len(expr)-2]), "vars.")
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
 }
 
 // secretGuardConfigFromEnv resolves the guard's tunables from the

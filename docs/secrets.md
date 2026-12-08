@@ -623,6 +623,33 @@ vetter judges every resolved secret, whatever its name:
 Each refusal is `cloudpublisher.ErrRunForgeCredentialRefused`, names the
 secret, its record and the remedy, and never the value.
 
+The vetter sees only the secrets the publisher resolves; two channels reach
+a run without passing it, and each is judged where its value exists:
+
+- **launch vars.** The cloud publisher refuses a launch whose vars carry a
+  GitHub- or GitLab-issued token (the same detection), before anything
+  persists, and judges the run's stored inputs again on every resume — a
+  fork's supplied values and a run stored before the rule reach the runner
+  through there. A launch var reaches the run whatever the workflow does
+  with it: a prompt, a tool command, an inline secret's `{{vars.x}}`. The
+  refusal wraps `ErrRunForgeCredentialRefused` and
+  `connection.ErrRunValueForgeToken`;
+- **inline `value:` secrets**, resolved by the run itself. A cloud server
+  and runner arm `runtime.SetCloudInlineSecretPolicy` at boot: an inline
+  value must not read the process environment — its own `$NAME` /
+  `${NAME}` forms, nor the launch value or declared default of the var a
+  `{{vars.x}}` value names (the runner's environment holds the platform's
+  credentials, never a tenant's secret; the engine-supplied `${PROJECT_DIR}`
+  family is run state and admitted) — and its resolved value must not carry
+  a forge token. The runner judges it twice, each time on the value its
+  channel delivers: at the executor build, before the engine (the value the
+  secret guard materialises), and at the sandbox file mount, before the
+  file is written. The refusal is `CAPABILITY_UNSUPPORTED` (cause
+  `runtime.ErrInlineSecretReadsProcessEnv` or
+  `connection.ErrRunValueForgeToken`), deterministic: the delivery is not
+  redelivered. A local process leaves the policy off — there the
+  environment and the tokens are the operator's own.
+
 **The clone credential of a cloud run is governed, and it needs `file`.** A
 repo-targeted run clones with the first of `forge_token`, `gitlab_token`,
 `github_token` its bundle carries a value for, and the runner keeps THAT

@@ -58,6 +58,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/pricefeed"
 	"github.com/SocialGouv/iterion/pkg/queue"
 	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
+	"github.com/SocialGouv/iterion/pkg/runtime"
 	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/runview/runstream"
 	"github.com/SocialGouv/iterion/pkg/runwatch"
@@ -544,6 +545,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// Workflow text never reads a credential-shaped name from this process's
 	// environment: it holds the platform's credentials, not the tenant's.
 	ir.SetProcessEnvPolicy(platformcfg.CloudProcessEnvPolicy())
+	// …nor an inline secret value: a run secret is a stored, vetted secret or a
+	// literal, never the process environment, and never a forge token
+	// iterion did not provide (runtime.SetCloudInlineSecretPolicy).
+	runtime.SetCloudInlineSecretPolicy(true)
 	// One fetcher for both halves of the plugin-source contract: the
 	// publisher materialises a team's sources at launch, the server verifies
 	// a source the same way at registration.

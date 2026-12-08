@@ -2,10 +2,12 @@ package cloudpublisher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 
+	"github.com/SocialGouv/iterion/pkg/connection"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 )
@@ -15,7 +17,8 @@ import (
 // token (a PAT or OAuth connection's managed copy, or a hand-entered token
 // on a GitHub lane), a stored personal access token of a refused kind, a
 // GitHub or GitLab token iterion did not provide, or a forge, tracker or
-// registry credential within reach of a model-driven workflow.
+// registry credential within reach of a model-driven workflow — or a launch
+// var carrying a GitHub or GitLab token (refuseLaunchVarForgeTokens).
 var ErrRunForgeCredentialRefused = errors.New("forge credential refused for runs")
 
 // RunForgeSecret is one resolved workflow secret the run would receive.
@@ -97,6 +100,40 @@ func (p *Publisher) vetRunForgeSecrets(ctx context.Context, runID, tenantID stri
 	if p.logger != nil {
 		for _, w := range warnings {
 			p.logger.Warn("cloudpublisher: run %s: %s", runID, w)
+		}
+	}
+	return nil
+}
+
+// refuseLaunchVarForgeTokens refuses a run whose launch vars carry a GitHub-
+// or GitLab-issued token (connection.RunValueForgeTokenRefusal). A launch var
+// reaches the run whatever the workflow does with it — a prompt, a tool
+// command, an inline secret's `{{vars.x}}` the runner expands — and the
+// vetter judges only the secrets the publisher resolves, so the launch values
+// are judged here, at the launch and at every resume, before anything is
+// sealed or queued. A value that is not text is judged as its JSON encoding,
+// so a token inside a structured value is found too. Keys are judged in
+// sorted order: the same launch names the same var on every attempt.
+func refuseLaunchVarForgeTokens(runID string, inputs map[string]any) error {
+	keys := make([]string, 0, len(inputs))
+	for k := range inputs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		text, isText := inputs[k].(string)
+		if !isText {
+			if inputs[k] == nil {
+				continue
+			}
+			raw, err := json.Marshal(inputs[k])
+			if err != nil {
+				return fmt.Errorf("cloudpublisher: run %s: launch var %q: encode its value to judge it for a forge token: %w", runID, k, err)
+			}
+			text = string(raw)
+		}
+		if err := connection.RunValueForgeTokenRefusal(fmt.Sprintf("launch var %q", k), text); err != nil {
+			return fmt.Errorf("cloudpublisher: run %s: %w: %w", runID, ErrRunForgeCredentialRefused, err)
 		}
 	}
 	return nil

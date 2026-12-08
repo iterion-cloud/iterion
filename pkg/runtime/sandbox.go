@@ -272,6 +272,9 @@ type SandboxParams struct {
 	RepoRoot      string
 	WorkspacePath string
 	SecretVars    map[string]any
+	// SecretInputs are the launch values SecretVars were resolved from: the
+	// cloud inline-secret policy reads a var's own text (inlineSecretRefusal).
+	SecretInputs  map[string]any
 	CLIOverride   string            // "" means no override
 	GlobalDefault string            // "" means no global default
 	DefaultImage  string            // "" lets the runtime pick the built-in default
@@ -952,7 +955,7 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 		addRewriterMounts(spec)
 		addWorktreeGitMount(spec, p.WorktreeGitDir, logger, p.Trust)
 	}
-	if err := addSecretFileMounts(ctx, spec, p.Workflow, p.SecretVars); err != nil {
+	if err := addSecretFileMounts(ctx, spec, p.Workflow, p.SecretVars, p.SecretInputs); err != nil {
 		return nil, err
 	}
 
@@ -3006,9 +3009,10 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 	}()
 
 	bundleHost := e.resourceDirForRun()
-	var secretVars map[string]any
+	var secretVars, secretInputs map[string]any
 	if workflowHasFileSecrets(e.workflow) {
 		secretVars = e.resolveVars(inputs)
+		secretInputs = inputs
 	}
 	active, sbErr := resolveAndStartSandbox(ctx, SandboxParams{
 		Workflow:                 e.workflow,
@@ -3018,6 +3022,7 @@ func (e *Engine) startSandbox(ctx context.Context, runID string, repoRoot string
 		WorkspacePath:            e.workDir,
 		Trust:                    e.trust,
 		SecretVars:               secretVars,
+		SecretInputs:             secretInputs,
 		CLIOverride:              e.sandboxOverride,
 		GlobalDefault:            e.sandboxDefault,
 		DefaultImage:             e.sandboxDefaultImage,

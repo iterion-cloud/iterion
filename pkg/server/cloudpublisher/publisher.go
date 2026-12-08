@@ -4107,6 +4107,11 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 				strings.Join(refused, ", "), strings.Join(ir.DeclaredVarNames(wf), ", "))
 		}
 	}
+	// A launch var carrying a GitHub or GitLab token is refused here, before
+	// anything persists: the run's model and shell would read it.
+	if err := refuseLaunchVarForgeTokens(runID, inputs); err != nil {
+		return runview.LaunchSubmission{}, err
+	}
 	// The team's pool mapping, resolved BEFORE anything persists: the run
 	// document freezes it (a later re-mapping must not move this run), and
 	// a mapped team whose pool dispatch is not wired yet is refused here —
@@ -5200,6 +5205,13 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 			return fmt.Errorf("cloudpublisher: persist resume budget activation: %w", err)
 		}
 		prior.BudgetOverrides = persisted
+	}
+
+	// The run's stored inputs are judged again on every resume: a fork's
+	// supplied values and a run launched before the launch judged them reach
+	// the runner through here.
+	if err := refuseLaunchVarForgeTokens(spec.RunID, prior.Inputs); err != nil {
+		return err
 	}
 
 	// Keys may have rotated between launch and resume; using the prior run's

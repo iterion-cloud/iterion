@@ -359,6 +359,23 @@ func consultsAnyEnvName(raw any, vt VarType) bool {
 	return probesVarText(raw, vt, func(string) bool { return true })
 }
 
+// ProcessEnvNamesRead names, sorted and deduplicated, every name reading raw
+// as a var of type vt would consult outside the engine-supplied ones — the
+// process environment and its settings overlay (LookupEnv) — through the
+// same walk as consultsAnyEnvName. A name consulted but discarded (the unset
+// arm of a `:-` default) still counts. Nil for a value that reads none.
+func ProcessEnvNamesRead(raw any, vt VarType) []string {
+	var names []string
+	probesVarText(raw, vt, func(name string) bool {
+		if !isEngineSuppliedName(name) && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+		return true
+	})
+	slices.Sort(names)
+	return names
+}
+
 func isEngineSuppliedName(name string) bool {
 	return slices.Contains(EngineSuppliedVarNames, name)
 }
