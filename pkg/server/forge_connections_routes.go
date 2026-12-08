@@ -627,6 +627,21 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 			httpError(w, http.StatusUnprocessableEntity, "%v", err)
 			return
 		}
+		// Pinning a base re-aims a team token: the next reconcile — open to
+		// a stored personal access token, since it mints nothing —
+		// re-registers every hook of this connection, durable `iwh_` secret
+		// included, at the pinned base, and a GitLab hook sends that secret
+		// in clear to its URL on every delivery. So the pin asks the
+		// question the token's mint asked (auth.MintTeamToken): the access
+		// token of a revoked session pins nothing (401), a personal access
+		// token pins nothing (403). Clearing the pin hands the hooks back
+		// to the deployment's own public URL and stays open.
+		if base != "" {
+			if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+				s.derivationError(w, r, err)
+				return
+			}
+		}
 		// A non-loopback http base means the forge delivers the payload AND
 		// the signature header in the clear. Warned rather than refused: an
 		// internal-network endpoint is a legitimate thing to pin, and the

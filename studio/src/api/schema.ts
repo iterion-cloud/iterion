@@ -5337,7 +5337,10 @@ export interface paths {
         delete: operations["deleteTeamsByIdForgeConnectionsByConnId"];
         options?: never;
         head?: never;
-        /** PATCH /api/teams/{id}/forge/connections/{conn_id} */
+        /**
+         * PATCH /api/teams/{id}/forge/connections/{conn_id}
+         * @description Team admin. One of webhook_base_url, security_read_enabled or pat per request. Pinning a non-empty webhook_base_url takes a live session: the next reconcile re-registers every hook of the connection, durable secret included, at that base, so a personal access token is refused (403) and the access token of a revoked session too (401). Clearing the pin ("") and the two other fields stay open to a personal access token.
+         */
         patch: operations["patchTeamsByIdForgeConnectionsByConnId"];
         trace?: never;
     };
@@ -6324,7 +6327,10 @@ export interface paths {
         delete: operations["deleteTeamsByIdWebhooksByWebhookId"];
         options?: never;
         head?: never;
-        /** PATCH /api/teams/{id}/webhooks/{webhook_id} */
+        /**
+         * PATCH /api/teams/{id}/webhooks/{webhook_id}
+         * @description Team admin. Updates a webhook: its forge host (forge_base_url), the stored keys and secrets it spends (key_overrides, secret_overrides), its connector binding and its delivery settings. The update re-aims the channel the webhook token opened, so it takes a live session, as the create and the rotate do: a personal access token is refused (403), the access token of a revoked session too (401).
+         */
         patch: operations["patchTeamsByIdWebhooksByWebhookId"];
         trace?: never;
     };
@@ -20003,8 +20009,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Response */
-            default: {
+            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21606,8 +21619,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Response */
-            default: {
+            /** @description The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

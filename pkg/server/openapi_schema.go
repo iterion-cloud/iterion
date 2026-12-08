@@ -582,6 +582,15 @@ func routeSchemas() map[string]routeOp {
 			response: connectionDTO{},
 			errors:   map[int]string{404: "connection not found (including another tenant's)"},
 		},
+		// The two re-aims of a team token's channel: each asks the
+		// derivation chokepoint what the token's mint asks
+		// (gatedRouteChokepointCodes carries their 401 and 403).
+		"PATCH /api/teams/{id}/webhooks/{webhook_id}": {
+			description: "Team admin. Updates a webhook: its forge host (forge_base_url), the stored keys and secrets it spends (key_overrides, secret_overrides), its connector binding and its delivery settings. The update re-aims the channel the webhook token opened, so it takes a live session, as the create and the rotate do: a personal access token is refused (403), the access token of a revoked session too (401).",
+		},
+		"PATCH /api/teams/{id}/forge/connections/{conn_id}": {
+			description: "Team admin. One of webhook_base_url, security_read_enabled or pat per request. Pinning a non-empty webhook_base_url takes a live session: the next reconcile re-registers every hook of the connection, durable secret included, at that base, so a personal access token is refused (403) and the access token of a revoked session too (401). Clearing the pin (\"\") and the two other fields stay open to a personal access token.",
+		},
 		"PATCH /api/teams/{id}/connections/{conn_id}": {
 			request: connectionPatchReq{}, response: connectionDTO{}, requestOptional: true,
 			errors: map[int]string{404: "connection not found (including another tenant's)"},

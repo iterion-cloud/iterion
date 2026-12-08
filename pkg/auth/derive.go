@@ -69,7 +69,14 @@ const (
 	// /api/teams/{id}/config-shares and its rotate), a team invitation token
 	// handed back to the minter (POST /api/teams/{id}/invitations, POST
 	// /api/orgs/{id}/invitations, from a session — a personal access token
-	// mints MintEmailedInvitation there instead).
+	// mints MintEmailedInvitation there instead). It is also the re-aim of
+	// such a token's channel, which outlives the credential that writes it
+	// exactly as the token does: the update of a webhook (PATCH
+	// /api/teams/{id}/webhooks/{webhook_id} — its forge host, the stored
+	// keys and secrets it spends) and the pin of a forge connection's hook
+	// base (PATCH /api/teams/{id}/forge/connections/{conn_id} with a
+	// webhook_base_url), where the next reconcile re-registers the hook
+	// secret.
 	// None of them authenticates AS the account, but each opens a door that
 	// stays open after the minter's session is gone — a delivery channel that
 	// launches runs, a public read of the team's configuration, a

@@ -652,6 +652,7 @@ card's own team beyond that. Sources:
 |---|---|---|---|
 | `GET` | `/api/teams/{id}/forge/connections` | team member | List forge connections |
 | `POST` | `/api/teams/{id}/forge/connections` | team admin | Connect a forge (PAT / OAuth / GitHub-App install) |
+| `PATCH` | `/api/teams/{id}/forge/connections/{conn_id}` | team admin | One of `webhook_base_url`, `security_read_enabled`, `pat` per request. Pinning a non-empty `webhook_base_url` takes a live session — the next reconcile re-registers the connection's hook secrets at that base — so a personal access token is refused (`403`); clearing it (`""`) stays open |
 | `DELETE` | `/api/teams/{id}/forge/connections/{conn_id}` | team admin | Remove a connection |
 | `GET` | `/api/teams/{id}/forge/connections/{conn_id}/health` | team member | Connection health / token probe |
 | `POST` | `/api/teams/{id}/forge/connections/{conn_id}/refresh` | team member | GitHub App only: re-probe live installation grants, persist them, and force a fresh token mint |
@@ -725,7 +726,7 @@ CRUD (operator-side) plus per-provider delivery URLs.
 | `GET` | `/api/teams/{id}/webhooks` | team member | List |
 | `POST` | `/api/teams/{id}/webhooks` | team admin | Create + mint `iwh_` token (shown once) |
 | `GET` | `/api/teams/{id}/webhooks/{webhook_id}` | team member | Get one |
-| `PATCH` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin | Update |
+| `PATCH` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin, live session | Update — re-aims the channel the token opened (forge host, key and secret pins), so it asks what the create asks: a personal access token is refused (`403`), a revoked session's access token too (`401`) |
 | `DELETE` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin | Delete |
 | `POST` | `/api/teams/{id}/webhooks/{webhook_id}/rotate` | team admin | Rotate token + re-seal HMAC |
 | `GET` | `/api/teams/{id}/webhooks/{webhook_id}/deliveries` | team member | Last ~100 deliveries |

@@ -192,6 +192,9 @@ func TestTheChokepointTableMatchesTheRegistrations(t *testing.T) {
 		"POST /api/teams/{id}/forge/repo-bots":                          "MintTeamToken",
 		"PATCH /api/teams/{id}/forge/repo-bots/{integration_id}":        "MintTeamToken",
 		"POST /api/orgs/{id}/provision-approvals/{approval_id}/approve": "MintTeamToken",
+		// handlePatchForgeConnection, asked on the pin of a hook base
+		// alone: the token and security-read arms re-aim no team token.
+		"PATCH /api/teams/{id}/forge/connections/{conn_id}": "MintTeamToken",
 	}
 	byMiddleware := map[string]bool{}
 	for _, reg := range parsedRouteRegistrations(t) {

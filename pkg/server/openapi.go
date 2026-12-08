@@ -288,6 +288,7 @@ var gatedRouteChokepointCodes = map[string][]int{
 	"POST /api/orgs/{id}/sso/domains/{domain_id}/verify": {http.StatusUnauthorized, http.StatusForbidden},
 	"DELETE /api/orgs/{id}/sso/domains/{domain_id}":      {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/webhooks":                      {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/teams/{id}/webhooks/{webhook_id}":        {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/webhooks/{webhook_id}/rotate":  {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/config-shares":                 {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/config-shares/{sid}/rotate":    {http.StatusUnauthorized, http.StatusForbidden},
@@ -299,6 +300,10 @@ var gatedRouteChokepointCodes = map[string][]int{
 	"POST /api/teams/{id}/forge/repo-bots":                          {http.StatusUnauthorized, http.StatusForbidden},
 	"PATCH /api/teams/{id}/forge/repo-bots/{integration_id}":        {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/orgs/{id}/provision-approvals/{approval_id}/approve": {http.StatusUnauthorized, http.StatusForbidden},
+	// A connection's hook-base pin is asked inside the handler, on the
+	// pin of a base alone: the reconcile that follows it re-registers every
+	// hook of the connection, durable secret included, at that base.
+	"PATCH /api/teams/{id}/forge/connections/{conn_id}": {http.StatusUnauthorized, http.StatusForbidden},
 }
 
 // chokepointResponses answers the refusal response objects a route carries:
