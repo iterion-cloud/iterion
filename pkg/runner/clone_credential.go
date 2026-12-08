@@ -16,12 +16,15 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 
+	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
+	gitlib "github.com/SocialGouv/iterion/pkg/git"
 	"github.com/SocialGouv/iterion/pkg/runtime"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 )
@@ -104,5 +107,44 @@ func refuseUngrantedCloneCredential(ctx context.Context, wf *ir.Workflow, runID 
 			Paths: []string{"the cloud runner writes this run's forge token into " +
 				filepath.Join(".git", gitCredentialFile) + " of the clone, and rewrites it on every rotation, so the agent's late `git push` re-reads a live token — the clone channel spends no other sink"},
 		}}},
+	}
+}
+
+// ErrCloneHostOutsideCredentialLock identifies a clone refused because the
+// repository's host is outside the clone credential's sealed host lock.
+var ErrCloneHostOutsideCredentialLock = errors.New("clone host outside the clone credential's host lock")
+
+// refuseCloneOutsideCredentialHosts refuses a repo-targeted run whose clone
+// credential carries a sealed host lock (the bundle's GenericSecretHosts:
+// the secret's own AllowedHosts, intersected with a binding's) that does not
+// cover the repository URL's host. The URL comes from the launch — a trigger
+// event, a connector payload, a webhook body — and the clone presents the
+// credential to that host, so a forge connection's token pinned for its
+// repository would otherwise authenticate to whatever host the event named.
+// Every launch lane clones here, so this is the one point that holds for
+// all of them. A credential without a lock, or no credential, passes.
+func refuseCloneOutsideCredentialHosts(ctx context.Context, repoURL string) error {
+	name, tok := cloneCredentialToken(ctx)
+	if name == "" || tok == "" {
+		return nil
+	}
+	creds, _ := secrets.CredentialsFromContext(ctx)
+	hosts := creds.GenericHosts[name]
+	if len(hosts) == 0 {
+		return nil
+	}
+	host, err := gitlib.RepoHost(repoURL)
+	if err != nil {
+		return fmt.Errorf("runner: read the host of the repository URL to check clone credential %q against its host lock: %w", name, err)
+	}
+	if secretguard.HostAllowed(hosts, host) {
+		return nil
+	}
+	return &runtime.RuntimeError{
+		Code: runtime.ErrCodeWorkspaceSafety,
+		Message: fmt.Sprintf("this repo-targeted run clones from host %q with secret %q, whose host lock [%s] does not cover that host — the clone was refused before git presented the credential",
+			host, name, strings.Join(hosts, ", ")),
+		Hint:  "launch the run on a repository of the forge the credential belongs to, or pin the forge credential of that repository's own connection",
+		Cause: ErrCloneHostOutsideCredentialLock,
 	}
 }

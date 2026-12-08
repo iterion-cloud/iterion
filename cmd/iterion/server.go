@@ -64,7 +64,6 @@ import (
 	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/server"
 	"github.com/SocialGouv/iterion/pkg/server/cloudpublisher"
-	"github.com/SocialGouv/iterion/pkg/store"
 	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
 	"github.com/SocialGouv/iterion/pkg/trigger"
 	"github.com/SocialGouv/iterion/pkg/usagecap"
@@ -548,7 +547,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// One fetcher for both halves of the plugin-source contract: the
 	// publisher materialises a team's sources at launch, the server verifies
 	// a source the same way at registration.
-	pluginFetcher := newPluginSourceFetcher(stores, sealer)
+	pluginFetcher := newPluginSourceFetcher(stores)
 	// One readings ledger shared by the publisher's credential walk and the
 	// admin route that clears a credential's readings, and one trust bound
 	// for the walk — resolved once, so a malformed value refuses the boot
@@ -1207,29 +1206,16 @@ func buildCloudStores(ctx context.Context, st *mongostore.Store, logger *iterlog
 // record, so a cold pod re-derives its checkouts instead of depending on
 // pod-local state that a restart would silently lose.
 //
-// The read credential is used strictly BY REFERENCE — the secret id travels on
-// the source record, the value is unsealed here and handed to the fetcher,
-// which passes it to git via an askpass helper (never argv, never a log line).
-func newPluginSourceFetcher(stores *cloudStores, sealer secrets.Sealer) *pluginsource.Fetcher {
-	if stores == nil || stores.pluginSources == nil || sealer == nil {
+// The read credential is used strictly BY REFERENCE: server.New installs the
+// server's credential reader as CredentialFor, which binds the source's
+// secret to its git_url's origin before unsealing it for git's askpass
+// helper (never argv, never a log line).
+func newPluginSourceFetcher(stores *cloudStores) *pluginsource.Fetcher {
+	if stores == nil || stores.pluginSources == nil {
 		return nil
 	}
 	return &pluginsource.Fetcher{
 		CacheDir: filepath.Join(os.TempDir(), "iterion-plugin-sources"),
-		CredentialFor: func(ctx context.Context, s pluginsource.PluginSource) (string, error) {
-			if s.SecretID == "" {
-				return "", nil // public repository
-			}
-			gs, err := stores.genericSecrets.Get(store.WithTenant(ctx, s.TenantID), s.SecretID)
-			if err != nil {
-				return "", err
-			}
-			plain, err := secrets.OpenGenericSecret(sealer, gs.ID, gs.SealedSecret)
-			if err != nil {
-				return "", err
-			}
-			return string(plain), nil
-		},
 	}
 }
 

@@ -6,6 +6,9 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +61,7 @@ func overrideBindingServer(t *testing.T) *Server {
 	}
 	if err := srv.forgeIntegrations.Create(ctx, forge.RepoIntegration{
 		ID: "ri-api", TenantID: "team-a", ConnectionID: "conn-real", Provider: forge.ProviderGitLab,
-		RepoFullName: "group/api", CreatedAt: time.Now().UTC(),
+		RepoFullName: "group/api", ManagedSecretID: overrideManagedID, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -259,6 +262,52 @@ func TestSecretOverrides_TriggerRefusesAManagedSecretOnARepoItsConnectionDoesNot
 	assertNoTriggerStored(t, srv)
 }
 
+// The orchestrator stamps the connection's managed secret on every
+// integration of the connection: a pin of that secret serves each of its
+// repositories, not only the integration created first.
+func TestSecretOverrides_TriggerAcceptsTheConnectionSecretOnEveryRepoItIntegrates(t *testing.T) {
+	srv := overrideBindingServer(t)
+	ctx := store.WithTenant(t.Context(), "team-a")
+	if err := srv.forgeIntegrations.Create(ctx, forge.RepoIntegration{
+		ID: "ri-web", TenantID: "team-a", ConnectionID: "conn-real", Provider: forge.ProviderGitLab,
+		RepoFullName: "group/web", ManagedSecretID: overrideManagedID, CreatedAt: time.Now().UTC().Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{"group/api", "group/web"} {
+		if rec := createOverrideTrigger(t, srv, repo, `{"forge_token":"`+overrideManagedID+`"}`); rec.Code != http.StatusCreated {
+			t.Fatalf("trigger on %s: code = %d, want 201 (conn-real integrates it); body=%s", repo, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// A repository's own minted project-bot token serves that repository only:
+// pinned on a trigger of a sibling repository of the same connection, it is
+// refused.
+func TestSecretOverrides_TriggerRefusesAProjectBotSecretOnASiblingRepo(t *testing.T) {
+	srv := overrideBindingServer(t)
+	ctx := store.WithTenant(t.Context(), "team-a")
+	for _, ri := range []forge.RepoIntegration{
+		{ID: "ri-pb-api", RepoFullName: "group/pb-api", ManagedSecretID: "pb-secret-api"},
+		{ID: "ri-pb-web", RepoFullName: "group/pb-web", ManagedSecretID: "pb-secret-web"},
+	} {
+		ri.TenantID, ri.ConnectionID, ri.Provider, ri.CreatedAt = "team-a", "conn-real", forge.ProviderGitLab, time.Now().UTC()
+		if err := srv.forgeIntegrations.Create(ctx, ri); err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.genericSecrets.Create(ctx, secrets.GenericSecret{
+			ID: ri.ManagedSecretID, TenantID: "team-a", ScopeTeamID: "team-a", Name: "forge_pb_" + ri.ID, CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rec := createOverrideTrigger(t, srv, "group/pb-api", `{"forge_token":"pb-secret-api"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("setup: the project-bot token on its own repository: code = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	rec := createOverrideTrigger(t, srv, "group/pb-web", `{"forge_token":"pb-secret-api"}`)
+	assertOverrideRefused(t, rec, "secret_overrides[forge_token]", "does not serve", "group/pb-web")
+}
+
 // The positive control: the forge-secret name on the connection's own
 // repository is stored; a hand-entered secret keeps any alias.
 func TestSecretOverrides_TriggerAcceptsTheManagedSecretOnItsRepoAndAHandEnteredAlias(t *testing.T) {
@@ -368,5 +417,66 @@ func TestManagedSecret_DeleteIsRefused(t *testing.T) {
 	srv.handleDeleteGenericSecret(rec, r)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("delete of a hand-entered secret = %d, want 204; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// writeForgeSecretBot writes a minimal bot named name under root, whose
+// manifest is manifest.
+func writeForgeSecretBot(t *testing.T, root, name, manifest string) {
+	t.Helper()
+	dir := filepath.Join(root, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bot := "workflow " + name + ":\n  entry: chat\n  human chat:\n    prompt: wait\n    output_schema:\n      type: object\n  chat -> chat\n"
+	if err := os.WriteFile(filepath.Join(dir, "main.bot"), []byte(bot), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The bot scope decides the forge-secret names a managed pin may sit under:
+// a webhook PATCH that moves only bot_ids, wildcard_bots or default_bot_id
+// is judged against the pins it keeps, and refused when the document it
+// would store is one a create refuses. One scenario per input.
+func TestSecretOverrides_WebhookPatchOfTheBotScopeAloneIsJudged(t *testing.T) {
+	for _, tc := range []struct {
+		name, createScope, patch string
+	}{
+		{"bot_ids", `"bot_ids":["alpha"]`, `{"bot_ids":["beta"]}`},
+		{"wildcard_bots", `"bot_ids":["alpha"]`, `{"wildcard_bots":true}`},
+		{"default_bot_id", `"bot_ids":["beta"],"default_bot_id":"alpha"`, `{"default_bot_id":"beta"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := overrideBindingServer(t)
+			root := filepath.Join(t.TempDir(), "bots")
+			writeForgeSecretBot(t, root, "alpha", "name: alpha\nforge:\n  secret: alpha_forge\n")
+			writeForgeSecretBot(t, root, "beta", "name: beta\n")
+			srv.cfg.Bots.Paths = []string{root}
+
+			body := `{"name":"wh","provider":"gitlab",` + tc.createScope + `,"forge_base_url":"` + overrideRealBase + `","secret_overrides":{"alpha_forge":"` + overrideManagedID + `"}}`
+			rec := httptest.NewRecorder()
+			srv.handleCreateWebhook(rec, webhookAdminReq(t, http.MethodPost, "/api/teams/team-a/webhooks", "", body))
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("setup: create under bot alpha = %d; body=%s", rec.Code, rec.Body.String())
+			}
+			cfgs, _ := srv.webhookConfigs.ListByTenant(context.Background(), "team-a")
+			if len(cfgs) != 1 {
+				t.Fatalf("setup: %d webhooks", len(cfgs))
+			}
+			id := cfgs[0].ID
+			rec = httptest.NewRecorder()
+			srv.handleUpdateWebhook(rec, webhookAdminReq(t, http.MethodPatch, "/api/teams/team-a/webhooks/"+id, id, tc.patch))
+			assertOverrideRefused(t, rec, "secret_overrides[alpha_forge]", "managed token of forge connection conn-real")
+			got, err := srv.webhookConfigs.Get(context.Background(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got.BotIDs, cfgs[0].BotIDs) || got.DefaultBotID != cfgs[0].DefaultBotID || got.WildcardBots != cfgs[0].WildcardBots {
+				t.Fatalf("the refused patch changed the stored bot scope: %v/%q/%v", got.BotIDs, got.DefaultBotID, got.WildcardBots)
+			}
+		})
 	}
 }

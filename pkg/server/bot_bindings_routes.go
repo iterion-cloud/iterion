@@ -93,6 +93,20 @@ func (s *Server) bindingCredentialsAreBindable(r *http.Request, teamID string, b
 	return "", true
 }
 
+// judgeContextBindingSecret refuses a context binding whose read credential
+// the shared plugin-source fetcher would not present to its git_url
+// (bindPluginSourceSecret). It writes the error and reports false.
+func (s *Server) judgeContextBindingSecret(w http.ResponseWriter, r *http.Request, teamID string, b secrets.BotSecretBinding) bool {
+	if b.Context == nil || b.Context.SecretID == "" {
+		return true
+	}
+	if _, err := s.bindPluginSourceSecret(r.Context(), teamID, b.Context.SecretID, b.Context.GitURL, false); err != nil {
+		httpError(w, pluginSourceSecretStatus(err), "context.secret_id: %s", err.Error())
+		return false
+	}
+	return true
+}
+
 func (s *Server) bindingForTenantBot(w http.ResponseWriter, r *http.Request, teamID, botID, bindingID string) (secrets.BotSecretBinding, bool) {
 	b, err := s.botBindings.Get(teamTenantCtx(r.Context(), teamID), bindingID)
 	if err != nil || b.TenantID != teamID || b.BotID != botID {
@@ -161,6 +175,9 @@ func (s *Server) handleCreateBotBinding(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusBadRequest, "%s is not a team-scoped secret in this org", field)
 		return
 	}
+	if !s.judgeContextBindingSecret(w, r, teamID, b) {
+		return
+	}
 	// The context kind is stored and served, and this server materialises it
 	// into every launch of the bot when it has the two ingredients (the
 	// binding store and the pinned-source fetcher — botContextResolver). On
@@ -227,6 +244,9 @@ func (s *Server) handleUpdateBotBinding(w http.ResponseWriter, r *http.Request) 
 	// not field by field.
 	if err := b.Validate(); err != nil {
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
+		return
+	}
+	if req.Context != nil && !s.judgeContextBindingSecret(w, r, teamID, b) {
 		return
 	}
 	b.UpdatedAt = time.Now().UTC()

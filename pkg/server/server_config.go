@@ -331,7 +331,9 @@ type Config struct {
 	// with before persisting it (clone + parse the manifest + read the
 	// contributions — the same materialisation a launch performs). Nil skips
 	// the verification, with a warning per registration: a source accepted
-	// unverified is only found broken by the launches that skip it.
+	// unverified is only found broken by the launches that skip it. New
+	// installs the server's credential reader as its CredentialFor (the
+	// source's secret, bound to its git_url's origin), replacing any other.
 	PluginSourceFetcher *pluginsource.Fetcher
 
 	// BotSources holds team-authored bot bundles (pkg/botsource). Non-nil

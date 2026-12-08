@@ -910,8 +910,11 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	// The pins are judged on the document this edit stores, not on the
 	// request: a new forge_base_url changes what every stored pin may reach,
-	// so an edit of the pin alone is judged against the pins it keeps.
-	if req.SecretOverrides != nil || req.ForgeBaseURL != nil {
+	// and the bot scope (bot_ids, wildcard_bots, default_bot_id) decides the
+	// forge-secret names a managed pin may sit under, so an edit of any of
+	// them alone is judged against the pins it keeps.
+	if req.SecretOverrides != nil || req.ForgeBaseURL != nil ||
+		req.BotIDs != nil || req.WildcardBots != nil || req.DefaultBotID != nil {
 		tctx := teamTenantCtx(r.Context(), teamID)
 		if err := s.validateSecretOverrides(tctx, teamID, cfg.SecretOverrides, s.webhookOverrideLane(tctx, cfg)); err != nil {
 			httpError(w, secretOverrideStatus(err), "%s", err.Error())

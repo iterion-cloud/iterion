@@ -115,6 +115,24 @@ func findSecurityReadSecret(ctx context.Context, st secrets.GenericSecretStore, 
 	return secrets.GenericSecret{}, false, nil
 }
 
+// findOwnSecurityReadSecretForWithdrawal returns the team-scoped
+// dependabot_tokens secret iterion's security-read flow created, ok=false
+// when the team has none. A foreign secret of that name is skipped, not
+// refused: the mint never writes into one, so it holds no token iterion
+// filed, and a withdrawal must still reach iterion's own map beside it.
+func findOwnSecurityReadSecretForWithdrawal(ctx context.Context, st secrets.GenericSecretStore, tenantID string) (secrets.GenericSecret, bool, error) {
+	list, err := st.ListByTeam(ctx, tenantID, "")
+	if err != nil {
+		return secrets.GenericSecret{}, false, fmt.Errorf("forge: list team secrets: %w", err)
+	}
+	for _, s := range list {
+		if s.Name == SecurityReadSecretName && s.ScopeUserID == "" && s.CreatedBy == securityReadCreatedBy {
+			return s, true, nil
+		}
+	}
+	return secrets.GenericSecret{}, false, nil
+}
+
 // findOwnSecurityReadSecret returns the team-scoped dependabot_tokens
 // secret iterion's security-read flow created (CreatedBy ==
 // securityReadCreatedBy), ok=false when the team has none. Any other
@@ -297,11 +315,12 @@ func unionHosts(a, b []string) []string {
 }
 
 // RemoveSecurityReadToken drops the connection's org entry from the
-// dependabot_tokens secret. When the map empties, the secret is deleted ONLY
-// if iterion created it (securityReadCreatedBy) — an operator's hand-set
-// secret is never destroyed, it keeps an explicit empty map instead (the
-// bot's missing-org gate then fails loudly, which is the honest outcome).
-// No-op when the secret or the entry is absent. Same CAS discipline as the
+// dependabot_tokens secret iterion created (securityReadCreatedBy), and
+// deletes that secret when its map empties. A team secret of the same name
+// that iterion did not create — an operator's hand-set map, or any secret
+// renamed to that name — is never read, edited nor deleted: the mint never
+// writes into one, so it holds no token iterion filed. No-op when iterion's
+// own secret or the entry is absent. Same CAS discipline as the
 // upsert: a plain overwrite could resurrect a concurrent writer's entry.
 func RemoveSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore, sealer secrets.Sealer, conn *Connection) error {
 	// Both the key the token was FILED under and the one derivable now: an org
@@ -322,7 +341,7 @@ func RemoveSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore,
 		keys[org] = true
 	}
 	for attempt := 0; ; attempt++ {
-		gs, ok, err := findSecurityReadSecret(ctx, st, conn.TenantID)
+		gs, ok, err := findOwnSecurityReadSecretForWithdrawal(ctx, st, conn.TenantID)
 		if err != nil || !ok {
 			return err
 		}
@@ -344,7 +363,7 @@ func RemoveSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore,
 		if !removed {
 			return nil
 		}
-		if len(tokens) == 0 && gs.CreatedBy == securityReadCreatedBy {
+		if len(tokens) == 0 {
 			if err := st.Delete(ctx, gs.ID); err != nil {
 				return fmt.Errorf("forge: delete emptied %s secret: %w", SecurityReadSecretName, err)
 			}

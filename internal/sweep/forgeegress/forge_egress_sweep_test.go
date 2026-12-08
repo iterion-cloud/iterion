@@ -73,6 +73,10 @@ var plaintextReaders = map[string][]string{
 	modulePath + "/pkg/secrets.ResolveGenericWithBindingsReport": nil,
 	modulePath + "/pkg/secrets.ResolveGeneric":                   nil,
 	modulePath + "/pkg/secrets.OpenGenericSecret": {
+		// The plugin-source fetcher's read credential: opened only after
+		// cred.permits(git_url) passed on its bound origins, for git's
+		// askpass helper (the fetcher runs git without redirects).
+		"pkg/server/forge_egress.go:bindPluginSourceSecret",
 		"pkg/server/forge_clients.go:forgeWriterFor",
 		"pkg/server/forge_delivery_preflight.go:handleForgeDeliveryPreflight",
 		"pkg/server/runs_merge.go:forgeTokenForRun",

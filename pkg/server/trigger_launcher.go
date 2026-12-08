@@ -54,6 +54,11 @@ type serviceLauncher struct {
 	// (runview.Service.AnswerSubmission): a run its key already handed on is
 	// that launch's answer, and the gate is not charged for it again.
 	answer func(ctx context.Context, spec *runview.LaunchSpec) (*runview.LaunchResult, error)
+	// repoURL is the clone URL a plan that pins secrets launches with
+	// (Server.triggerRepoURL): a pinned forge connection's managed secret
+	// clones from that connection's own instance, never from the URL the
+	// event carried. REQUIRED for a plan with secret_overrides.
+	repoURL func(ctx context.Context, plan trigger.LaunchPlan) (string, error)
 }
 
 // triggerSpineActor is the identity the trigger spine launches under: the
@@ -75,6 +80,7 @@ func (s *Server) triggerLauncher() *serviceLauncher {
 		resolveBot:            s.resolveBotSource,
 		gate:                  s.gateLaunch,
 		answer:                s.answerTriggeredSubmission,
+		repoURL:               s.triggerRepoURL,
 	}
 }
 
@@ -90,13 +96,24 @@ func (l *serviceLauncher) Launch(ctx context.Context, plan trigger.LaunchPlan) (
 	if poolErr != nil {
 		return "", poolErr
 	}
+	repoURL := plan.RepoURL
+	if len(plan.SecretOverrides) > 0 {
+		if l.repoURL == nil {
+			return "", errors.New("trigger: no repository URL resolver wired for a direct launch that pins secrets")
+		}
+		u, err := l.repoURL(ctx, plan)
+		if err != nil {
+			return "", fmt.Errorf("trigger: %w", err)
+		}
+		repoURL = u
+	}
 	spec := runview.LaunchSpec{
 		// The spine mints nothing, so a grant var in a plan's vars came from
 		// outside — an emit payload, a promoted card — and naming an endpoint
 		// while the run keeps a bearer is how a live grant gets aimed
 		// elsewhere. The launch mints its own where it needs one.
 		Vars:            store.DropServerMintedVars(plan.Vars),
-		RepoURL:         plan.RepoURL,
+		RepoURL:         repoURL,
 		RepoRef:         plan.RepoRef,
 		ProjectPath:     plan.Repo,
 		KeyOverrides:    plan.KeyOverrides,

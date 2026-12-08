@@ -240,6 +240,9 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, wf *ir.Workflow, msg 
 	if err := refuseUngrantedCloneCredential(ctx, wf, msg.RunID); err != nil {
 		return "", "", err
 	}
+	if err := refuseCloneOutsideCredentialHosts(ctx, msg.RepoURL); err != nil {
+		return "", "", err
+	}
 	// RepoURL/RepoSHA arrive from a webhook payload (the generic webhook
 	// body is fully attacker-controlled) and flow into git below
 	// unmodified. Validate the transport + ref shape BEFORE touching the

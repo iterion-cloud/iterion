@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -341,14 +342,14 @@ func TestUpsertSecurityReadToken_NeverWritesIntoAForeignSecret(t *testing.T) {
 	}
 }
 
-func TestRemoveSecurityReadToken_KeepsAnOperatorsHandSetSecret(t *testing.T) {
+func TestRemoveSecurityReadToken_LeavesAnOperatorsHandSetSecretUntouched(t *testing.T) {
 	sealer, _ := secrets.NewAESGCMSealer(make([]byte, 32))
 	st := secrets.NewMemoryGenericSecretStore()
 	ctx := context.Background()
 
-	// Hand-set (CreatedBy is the operator, not iterion): emptying the map
-	// must NOT destroy their secret — that would silently replace an
-	// explicit choice, and they may be about to refill it.
+	// Hand-set (CreatedBy is the operator, not iterion): the mint never
+	// writes into it, so the withdrawal neither edits nor deletes it — the
+	// operator's entry for the org is theirs to keep.
 	id := secrets.NewGenericSecretID()
 	body := `{"acme":"ghp_hand"}`
 	sealed, _ := secrets.SealGenericSecret(sealer, id, []byte(body))
@@ -362,13 +363,62 @@ func TestRemoveSecurityReadToken_KeepsAnOperatorsHandSetSecret(t *testing.T) {
 	if err := RemoveSecurityReadToken(ctx, st, sealer, conn); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
-	gs, ok, _ := findSecurityReadSecret(ctx, st, "t1")
-	if !ok {
-		t.Fatal("an operator's hand-set secret must survive an emptied map")
+	gs, err := st.Get(ctx, id)
+	if err != nil {
+		t.Fatalf("an operator's hand-set secret must survive a withdrawal: %v", err)
 	}
 	plain, _ := secrets.OpenGenericSecret(sealer, gs.ID, gs.SealedSecret)
-	if string(plain) != "{}" {
-		t.Fatalf("plaintext = %s, want an explicit empty map", plain)
+	if string(plain) != body {
+		t.Fatalf("plaintext = %s, want the operator's map unchanged", plain)
+	}
+}
+
+// createdAtOrderStore lists secrets by created_at ascending, the order the
+// Mongo store answers in, so an older secret comes first.
+type createdAtOrderStore struct{ secrets.GenericSecretStore }
+
+func (s createdAtOrderStore) ListByTeam(ctx context.Context, team, user string) ([]secrets.GenericSecret, error) {
+	out, err := s.GenericSecretStore.ListByTeam(ctx, team, user)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, err
+}
+
+// An older foreign secret renamed to dependabot_tokens lists before
+// iterion's own map: the withdrawal still removes the org's token from
+// iterion's own map, and leaves the foreign one as it was.
+func TestRemoveSecurityReadToken_WithdrawsFromItsOwnMapBehindAnOlderForeignOne(t *testing.T) {
+	sealer, _ := secrets.NewAESGCMSealer(make([]byte, 32))
+	st := createdAtOrderStore{secrets.NewMemoryGenericSecretStore()}
+	ctx := context.Background()
+	now := time.Unix(1700000000, 0).UTC()
+	conn := &Connection{ID: "c1", TenantID: "t1", Provider: ProviderGitHub, Kind: KindGitHubApp, AccountLogin: "x[bot]", InstallationAccount: "Acme", SecurityReadEnabled: true}
+	if err := UpsertSecurityReadToken(ctx, st, sealer, conn, "tok-live", now); err != nil {
+		t.Fatal(err)
+	}
+	foreignBody := `{"acme":"ghp_operator"}`
+	sealed, _ := secrets.SealGenericSecret(sealer, "sec-old", []byte(foreignBody))
+	if err := st.Create(ctx, secrets.GenericSecret{ID: "sec-old", TenantID: "t1", ScopeTeamID: "t1", Name: SecurityReadSecretName,
+		SealedSecret: sealed, CreatedBy: "u-admin", CreatedAt: now.Add(-24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveSecurityReadToken(ctx, st, sealer, conn); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	list, err := st.ListByTeam(ctx, "t1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, gs := range list {
+		plain, err := secrets.OpenGenericSecret(sealer, gs.ID, gs.SealedSecret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case gs.CreatedBy == securityReadCreatedBy:
+			t.Fatalf("iterion's own map %s survived the withdrawal of its only entry (plaintext keys: %d bytes)", gs.ID, len(plain))
+		case gs.ID == "sec-old" && string(plain) != foreignBody:
+			t.Fatalf("the foreign secret was edited: %s", plain)
+		}
 	}
 }
 
