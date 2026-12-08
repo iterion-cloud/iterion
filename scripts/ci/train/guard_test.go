@@ -1267,10 +1267,13 @@ func TestCleanNamesWhatItFindsWhenALinkTextsClimbCannotBeResolved(t *testing.T) 
 // shellQuote leaves a plain word as it is and quotes anything else as one
 // word for a POSIX shell: sh reads back exactly what it was given.
 func TestShellQuoteRoundTripsThroughSh(t *testing.T) {
-	for _, s := range []string{"t1", "/plain/path-1.2_x", "", "/a b/c", "it's", "/x\ny", "a$HOME", "`id`", "-dash", "a\tb", "back\\slash", "a;b&c|d", "lot(2)", "trail\n"} {
-		out, err := exec.Command("sh", "-c", "printf %s "+shellQuote(s)).Output()
-		if err != nil || string(out) != s {
-			t.Errorf("shellQuote(%q) = %s, through sh: %q, %v", s, shellQuote(s), out, err)
+	for _, s := range []string{"t1", "/plain/path-1.2_x", "", "/a b/c", "it's", "/x\ny", "a$HOME", "`id`", "-dash", "a\tb", "back\\slash", "a;b&c|d", "lot(2)", "trail\n",
+		"{a,b}", "#c", "a #c", "~", "~x", "*", "?x", "[a]", "!x", "a=b"} {
+		for _, shell := range []string{"sh", "bash"} {
+			out, err := exec.Command(shell, "-c", "printf %s "+shellQuote(s)).Output()
+			if err != nil || string(out) != s {
+				t.Errorf("shellQuote(%q) = %s, through %s: %q, %v", s, shellQuote(s), shell, out, err)
+			}
 		}
 	}
 	if got := shellQuote("t1"); got != "t1" {
@@ -1363,5 +1366,46 @@ func TestLandingCleanupAdviceQuotesTheID(t *testing.T) {
 		if got, _ := os.ReadFile(record); string(got) != "ci:train\n--\nclean\n-id\n"+id+"\n" {
 			t.Fatalf("id %q: the advice %q ran task with %q", id, advice, got)
 		}
+	}
+}
+
+// Past the kernel's 40 links the state base does not resolve: lstat says
+// ELOOP, and clean refuses. filepath.EvalSymlinks would still follow up to
+// 255, to a live worktree at the end of the chain.
+func TestCleanRefusesAStateBaseBeyondTheKernelsLinkLimit(t *testing.T) {
+	cleanRepo(t)
+	repo, _ := os.Getwd()
+	base := t.TempDir()
+	other := filepath.Join(base, "other")
+	live := filepath.Join(other, "iterion", "ci-train", "A", "tree")
+	mustGit(t, repo, "worktree", "add", "--quiet", "--detach", live)
+	keep := filepath.Join(live, "uncommitted.txt")
+	if err := os.WriteFile(keep, []byte("u\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// l0 -> l1 -> ... -> l40 -> other: 41 links.
+	to := other
+	for i := 40; i >= 0; i-- {
+		at := filepath.Join(base, fmt.Sprintf("l%d", i))
+		if err := os.Symlink(to, at); err != nil {
+			t.Fatal(err)
+		}
+		to = at
+	}
+	t.Setenv("XDG_STATE_HOME", to)
+	root, _ := trainRoot("A")
+	if _, err := os.Stat(root); err == nil {
+		t.Fatalf("setup: %s resolves through 41 links", root)
+	}
+	var out strings.Builder
+	err := cmdClean(context.Background(), []string{"-id", "A"}, &out)
+	if _, serr := os.Stat(keep); serr != nil {
+		t.Fatalf("clean took the live worktree at the end of the chain: %v (clean: %v, said %q)", serr, err, out.String())
+	}
+	if err == nil {
+		t.Fatalf("clean of a train whose base does not resolve: no error (said %q) — want a refusal", out.String())
+	}
+	if list := mustGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(list, "worktree "+live+"\n") {
+		t.Fatalf("the live worktree is no longer registered:\n%s", list)
 	}
 }

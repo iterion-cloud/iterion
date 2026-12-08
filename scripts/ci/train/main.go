@@ -550,7 +550,9 @@ func cmdClean(ctx context.Context, args []string, stderr io.Writer) error {
 // returns the path git held the tree under.
 func removeWorktree(ctx context.Context, g *gitRunner, root string) (string, error) {
 	// root is a directory the train made, never a symlink: one that points
-	// to another train's directory would hand over that train's tree.
+	// to another train's directory would hand over that train's tree. Any
+	// other error refuses too: past the kernel's 40 links, lstat says ELOOP
+	// while EvalSymlinks, below, would still follow up to 255.
 	if fi, err := os.Lstat(root); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
 		return "", fmt.Errorf("%s is a symlink: a train's directory is one the train made — refusing to remove what it points to", root)
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
