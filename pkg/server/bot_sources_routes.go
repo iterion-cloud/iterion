@@ -660,6 +660,11 @@ func (e botSourceDeletedError) Error() string {
 // created since its absence was read is a 409 too. created reports a
 // creation.
 func (s *Server) storeBotSource(ctx context.Context, tenantID, userID string, bs botsource.BotSource, presented map[string]string, removedByName string) (out botsource.BotSource, created bool, err error) {
+	// The sandbox image the bundle names is the operator's image policy's to
+	// admit, here where every update and creation of a bot's files lands.
+	if err := s.refuseBundleSandboxImages(bs.Files); err != nil {
+		return botsource.BotSource{}, false, err
+	}
 	ctx = store.WithTenant(ctx, tenantID)
 	existing, err := s.botSources.GetBySlug(ctx, tenantID, bs.Slug)
 	switch {
@@ -823,6 +828,10 @@ func (s *Server) forkBotSourceFor(w http.ResponseWriter, r *http.Request, tenant
 		CreatedBy: userID,
 	}
 	if err := bs.Validate(); err != nil {
+		s.botSourceError(w, r, err)
+		return
+	}
+	if err := s.refuseBundleSandboxImages(bs.Files); err != nil {
 		s.botSourceError(w, r, err)
 		return
 	}
@@ -1155,6 +1164,8 @@ func (s *Server) botSourceError(w http.ResponseWriter, r *http.Request, err erro
 		s.httpErrorFor(w, r, http.StatusForbidden, "%v", err)
 	case errors.Is(err, bundle.ErrAuthorDocument):
 		s.httpErrorCode(w, r, http.StatusBadRequest, "author_document", "%v", err)
+	case isSandboxImageRefusal(err):
+		s.httpErrorCode(w, r, http.StatusBadRequest, "sandbox_image_refused", "%v", err)
 	default:
 		s.httpErrorFor(w, r, http.StatusBadRequest, "%v", err)
 	}

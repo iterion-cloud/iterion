@@ -737,7 +737,8 @@ is the single reader of every environment variable whose value could make the
 operator's run LESS isolated than it would be unset: the two sandbox-mode
 tiers `ITERION_SANDBOX_DEFAULT` and `ITERION_SANDBOX_OVERRIDE`, the image
 `sandbox: auto` starts (`ITERION_SANDBOX_DEFAULT_IMAGE` — the image is the
-code that runs with the host state mounted), the proxy's model-host list
+code that runs with the host state mounted), the image allow-list
+(`ITERION_SANDBOX_IMAGE_ALLOW` — `*` would admit any repository), the proxy's model-host list
 (`ITERION_SANDBOX_MODEL_HOSTS`, which decides whose request bodies keep their
 placeholders instead of the run's real secrets), and the two hatches
 `ITERION_SANDBOX_HOST_STATE_GUARD` and `ITERION_SANDBOX_FLOOR`. All are read
@@ -1753,7 +1754,42 @@ export ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/socialgouv/iterion-sandbox-full:edg
 your own image (must support `sleep infinity` as PID 1 — i.e. provide
 `/bin/sh` and `sleep`). Or commit a `.devcontainer/devcontainer.json`
 to the repo to disable the fallback for that workspace; iterion will
-read the devcontainer instead.
+read the devcontainer instead. Where the image policy below is armed (every
+cloud deployment), your own image is a digest reference from an allowed
+repository.
+
+### Image policy (`ITERION_SANDBOX_IMAGE_ALLOW`)
+
+The image is the code a run's isolation boundary is built from, so a source
+that can name it chooses the agent. The image policy
+(`pkg/sandbox/imagepolicy`) judges every image a **writable source** names:
+
+| Source | Who writes it | Judged at the write | Judged at the start |
+| ------ | ------------- | ------------------- | ------------------- |
+| Platform setting `sandbox.default_image` (`iterion remote admin sandbox set`) | super-admin | `PUT /api/admin/settings/sandbox` → 400 `sandbox_image_refused` | yes (the runner receives it pinned on the run message) |
+| A workflow's `sandbox: { image: … }` / `build:` | bot editors (bot-source writes, forks, the assistant) | bot-source write and fork → 400 `sandbox_image_refused` | yes |
+| The target repository's `.devcontainer/devcontainer.json` image / build | anyone who pushes to the repository | — (not written through iterion) | yes |
+| `--sandbox-default-image`, and the run record a resume replays | the launcher | — | yes |
+| `ITERION_SANDBOX_DEFAULT_IMAGE`, the built-in default, a stock class (`image: sec`) | the deployment (chart, binary) | not judged — the chart's `image.requireDigest` guards the env value | not judged |
+
+A judged image must be **pinned by digest** (`repo@sha256:<64 lowercase hex>`)
+**and** its repository must match an entry of `ITERION_SANDBOX_IMAGE_ALLOW`
+on a path boundary. A `build:` is refused whenever the policy is armed: an
+image built at run start has no digest anyone reviewed, and its `FROM` lines
+escape the list — build it in CI and reference it by digest. A refused start
+fails the run with `SANDBOX_IMAGE_REFUSED` before anything is pulled; the
+message names the source, the image, the rule it broke and the remedy.
+
+When the policy is armed: always in cloud mode (`ITERION_MODE=cloud`, or a
+pod the sandbox factory reads as cloud), and in local mode as soon as the
+allow-list is set. **In cloud mode an unset allow-list refuses every judged
+image** — an unset list never means "anything". The deployment keeps
+starting its runs from its own default image, so the boot does not stop on
+it; the server and the runner log a warning instead. The escape hatch is
+`ITERION_SANDBOX_IMAGE_ALLOW=*`, typed on purpose: every repository, still
+by digest. Local mode with no list stays unchecked. The admin read of the
+platform setting (`iterion remote admin sandbox`) names a stored value the
+policy refuses, since every run it reaches is refused at start.
 
 ## Devbox tools (`devbox.json`)
 

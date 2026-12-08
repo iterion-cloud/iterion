@@ -52,6 +52,12 @@ const (
 	// repository ships no devcontainer. The image is the code that runs with
 	// the operator's host state mounted: choosing it is choosing the agent.
 	SandboxDefaultImage = "ITERION_SANDBOX_DEFAULT_IMAGE"
+	// SandboxImageAllow is the allow-list of repositories a sandbox image
+	// chosen by a writable source (the platform setting, a workflow, a
+	// devcontainer, a launch override) must belong to. `*` admits every
+	// repository, so a planted value would widen which code the sandbox
+	// starts from.
+	SandboxImageAllow = "ITERION_SANDBOX_IMAGE_ALLOW"
 	// SandboxFloor=off honours every bot source's `sandbox: none` again.
 	SandboxFloor = "ITERION_SANDBOX_FLOOR"
 	// HostStateGuard=off restores the pre-#2069 posture where every host-state
@@ -69,6 +75,7 @@ const (
 var Names = []string{
 	SandboxDefault,
 	SandboxDefaultImage,
+	SandboxImageAllow,
 	SandboxFloor,
 	HostStateGuard,
 	ModelHosts,

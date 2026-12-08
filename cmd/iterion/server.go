@@ -384,6 +384,9 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	if w := trustedProxyWarning(cfg.Auth.TrustedProxyCIDRs); w != "" {
 		logger.Warn("%s", w)
 	}
+	if err := bootSandboxImagePolicy(logger, "server", cfg.Mode == iterconfig.ModeCloud); err != nil {
+		return err
+	}
 
 	// Local mode: keep the existing studio handlers; only difference
 	// from `iterion studio` is the cloud-friendly --bind default.

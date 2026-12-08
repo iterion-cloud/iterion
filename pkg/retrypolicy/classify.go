@@ -194,6 +194,10 @@ var classification = map[store.FailureCode]Disposition{
 	// a policy-holding driver), never a retry.
 	store.FailureSandboxCrossingRefused: DispositionDeterministic,
 	store.FailureSandboxNetworkRefused:  DispositionDeterministic,
+	// The image policy refuses the image the run names: a redelivery
+	// meets the same image and the same allow-list — the cure is the
+	// author's (pin it, use an allowed repository) or the operator's.
+	store.FailureSandboxImageRefused: DispositionDeterministic,
 	// The driver can neither bind nor copy the run's attachments: a
 	// redelivery meets the same driver.
 	store.FailureAttachmentsUndeliverable: DispositionDeterministic,

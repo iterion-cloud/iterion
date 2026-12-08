@@ -434,7 +434,9 @@ iterion remote admin roles                        # stored + effective + origin
 iterion remote admin roles set --reviewer my-reviewer
 iterion remote admin roles set --clear-reviewer   # back to the built-in default
 
-# `sandbox: auto` fallback image — resolved at publish, pinned on the RunMessage
+# `sandbox: auto` fallback image — resolved at publish, pinned on the RunMessage.
+# A digest reference from a repository in ITERION_SANDBOX_IMAGE_ALLOW, or 400
+# (docs/sandbox.md § Image policy)
 iterion remote admin sandbox
 iterion remote admin sandbox set --default-image ghcr.io/…/iterion-sandbox-slim@sha256:…
 iterion remote admin sandbox set --clear-default-image

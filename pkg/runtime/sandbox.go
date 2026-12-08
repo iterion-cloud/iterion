@@ -621,6 +621,13 @@ func resolveAndStartSandbox(ctx context.Context, p SandboxParams) (*activeSandbo
 			if err := admitSandboxImageBackends(p.Workflow, spec, p.EffectiveBackend); err != nil {
 				return nil, err
 			}
+			// The image policy (pkg/sandbox/imagepolicy), at the same site
+			// and for the same reason: the image is resolved, the sandbox
+			// will start, nothing is pulled yet. A value stored before the
+			// write-time checks existed is refused here.
+			if err := admitSandboxImagePolicy(res, p.DefaultImage); err != nil {
+				return nil, err
+			}
 			caps = driver.Capabilities()
 		}
 	}
@@ -1901,6 +1908,12 @@ type resolvedSpec struct {
 	// workflow — the workflow declared no network: block, an empty
 	// one, or rules without a preset, on a repo-defined sandbox.
 	repoNetworkDefaulted bool
+	// imageFrom / buildFrom name who chose spec.Image and spec.Build, for
+	// the sandbox image policy (admitSandboxImagePolicy). Carried with the
+	// spec rather than reconstructed from the reference: the same string
+	// can be the deployment's own default or a writable source's choice.
+	imageFrom imageOrigin
+	buildFrom imageOrigin
 }
 
 // resolveSandboxSpecWithFallback carries the registry fallback for a
@@ -1960,7 +1973,7 @@ func resolveSandboxSpecWithFallback(
 			spec.Image = defaultImage
 			spec.ImageFallback = defaultImageFallback
 			expandSandboxSpec(&spec, repoRoot)
-			return resolvedSpec{spec: &spec, source: source + " (untrusted workspace: repo devcontainer ignored; default image: " + defaultImage + ")"}, nil
+			return resolvedSpec{spec: &spec, source: source + " (untrusted workspace: repo devcontainer ignored; default image: " + defaultImage + ")", imageFrom: imageFromDefault, buildFrom: workflowBuildOrigin(spec)}, nil
 		}
 		dc, path, err := devcontainer.ReadFromRepo(repoRoot)
 		if err != nil {
@@ -1978,7 +1991,7 @@ func resolveSandboxSpecWithFallback(
 					spec.Image = defaultImage
 					spec.ImageFallback = defaultImageFallback
 					expandSandboxSpec(&spec, repoRoot)
-					return resolvedSpec{spec: &spec, source: source + " (default image: " + defaultImage + ")"}, nil
+					return resolvedSpec{spec: &spec, source: source + " (default image: " + defaultImage + ")", imageFrom: imageFromDefault, buildFrom: workflowBuildOrigin(spec)}, nil
 				}
 				// Reached only by a caller that resolves no default image:
 				// every product entry point routes through
@@ -2003,7 +2016,7 @@ func resolveSandboxSpecWithFallback(
 				spec.Image = defaultImage
 				spec.ImageFallback = defaultImageFallback
 				expandSandboxSpec(&spec, repoRoot)
-				return resolvedSpec{spec: &spec, source: source + fmt.Sprintf(" (devcontainer unusable — %v — default image: %s)", err, defaultImage)}, nil
+				return resolvedSpec{spec: &spec, source: source + fmt.Sprintf(" (devcontainer unusable — %v — default image: %s)", err, defaultImage), imageFrom: imageFromDefault, buildFrom: workflowBuildOrigin(spec)}, nil
 			}
 			return resolvedSpec{source: source, skipReason: fmt.Sprintf("devcontainer.json unreadable: %v", err)}, nil
 		}
@@ -2029,8 +2042,15 @@ func resolveSandboxSpecWithFallback(
 		// A bare class name (`image: rgaa`, #2632) resolves to the published
 		// variant image here — where the tag of the running binary is known.
 		// Everything else is the author's own reference, honoured verbatim.
+		declared := spec.Image
 		spec.Image, spec.ImageFallback = resolveSandboxImageClass(spec.Image)
-		return resolvedSpec{spec: &spec, source: source}, nil
+		imageFrom := imageFromWorkflow
+		if spec.Image != declared {
+			// A stock class the binary resolved to its own release: the
+			// deployment's choice, not the author's reference.
+			imageFrom = imageFromClass
+		}
+		return resolvedSpec{spec: &spec, source: source, imageFrom: imageFrom, buildFrom: workflowBuildOrigin(spec)}, nil
 	}
 
 	return resolvedSpec{source: source}, fmt.Errorf("runtime: sandbox: unknown mode %q", mode)
@@ -2076,9 +2096,14 @@ func fuseDevcontainerSpec(wf *ir.Workflow, dc *devcontainer.File, source, repoRo
 	}
 	spec.Mode = sandbox.ModeAuto
 
+	res.imageFrom, res.buildFrom = imageFromWorkflow, workflowBuildOrigin(spec)
 	if dcSpec.Image != "" || dcSpec.Build != nil {
 		spec.Image = dcSpec.Image
 		spec.Build = dcSpec.Build
+		res.imageFrom, res.buildFrom = imageFromDevcontainer, imageFromNone
+		if spec.Build != nil {
+			res.buildFrom = imageFromDevcontainer
+		}
 	}
 	if len(dcSpec.Mounts) > 0 {
 		spec.Mounts = dcSpec.Mounts

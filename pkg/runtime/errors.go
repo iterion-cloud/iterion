@@ -82,6 +82,12 @@ const (
 	// the container (sandbox.go's network floor, ADR-162 decision 7): the
 	// proxy env would be a convention, not a floor.
 	ErrCodeSandboxNetworkRefused = store.FailureSandboxNetworkRefused
+	// Raised at sandbox start when the image a writable source chose (the
+	// platform setting, a workflow, a devcontainer, a launch override) is
+	// not admitted by the operator's image policy: not pinned by digest,
+	// outside ITERION_SANDBOX_IMAGE_ALLOW, or a `build:`
+	// (sandbox_image_policy.go).
+	ErrCodeSandboxImageRefused = store.FailureSandboxImageRefused
 	// Raised at sandbox start when the run carries attachments and the
 	// selected driver can neither bind-mount nor copy their directory in
 	// (sandbox_attachments.go). The operator attached the files on purpose;

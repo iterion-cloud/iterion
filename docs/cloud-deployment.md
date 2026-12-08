@@ -824,10 +824,15 @@ One sibling of that env sits outside the render guard: the platform setting
 `sandbox.default_image` (`iterion remote admin sandbox set --default-image`,
 [platform bots § sandbox](platform-bots.md)) overrides
 `ITERION_SANDBOX_DEFAULT_IMAGE` at publish time from the DB, with no chart in
-the path. The server accepts any non-blank reference there and warns — in
-its log and in the response the CLI prints — when the value is not
-`repo@sha256:…`; on a digest-pinned install keep it unset or a digest
-reference.
+the path. The sandbox image policy holds it instead: the server refuses
+(400 `sandbox_image_refused`) a value that is not `repo@sha256:…` or whose
+repository is outside `ITERION_SANDBOX_IMAGE_ALLOW`, and the runner refuses
+(`SANDBOX_IMAGE_REFUSED`) a run pinned to such a value stored before the rule.
+The same policy holds a workflow's `sandbox.image` / `build:` and a target
+repository's devcontainer image. Set the allow-list on every server and runner
+pod, e.g. `config.extraEnv.ITERION_SANDBOX_IMAGE_ALLOW: "ghcr.io/socialgouv"`:
+unset in cloud, every such image is refused (`*` admits every repository on
+purpose, still by digest) — [sandbox § Image policy](sandbox.md#image-policy-iterion_sandbox_image_allow).
 
 ### Verifying that an infra-apps push landed (ArgoCD sync liveness)
 
