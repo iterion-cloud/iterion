@@ -878,7 +878,7 @@ func (s *Server) judgeOverridePin(name, secretID string, owner forge.Connection,
 		return fmt.Errorf("secret_overrides[%s]: forge_base_url: %v", name, err)
 	}
 	if !cred.allowsOrigin(o) {
-		return fmt.Errorf("secret_overrides[%s]: forge_base_url %s is not an origin of %s — %s", name, o, cred.describe(), cred.remedy())
+		return fmt.Errorf("secret_overrides[%s]: forge_base_url %s is not an origin of %s — %s", name, o, cred.describe(), cred.remedy(o))
 	}
 	return nil
 }
