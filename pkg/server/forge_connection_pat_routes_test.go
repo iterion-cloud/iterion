@@ -28,6 +28,10 @@ type patRotateGitLab struct {
 	reposSeen  []string
 	hookBearer []string // bearer of every hook write/delete
 	hooks      int      // live hooks
+	// selfFor overrides, per token, the introspection answer: a nil body
+	// answers 404 (a token GitLab cannot describe). A known token absent
+	// from it is an expiring api token.
+	selfFor map[string]map[string]any
 }
 
 func (m *patRotateGitLab) bearer(r *http.Request) string {
@@ -47,6 +51,27 @@ func (m *patRotateGitLab) server() *httptest.Server {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(body)
+	})
+	mux.HandleFunc("GET /api/v4/personal_access_tokens/self", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		tok := m.bearer(r)
+		if _, ok := m.users[tok]; !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		body, overridden := m.selfFor[tok]
+		switch {
+		case overridden && body == nil:
+			w.WriteHeader(http.StatusNotFound)
+		case overridden:
+			_ = json.NewEncoder(w).Encode(body)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"scopes": []string{"api"}, "expires_at": time.Now().AddDate(0, 6, 0).Format("2006-01-02"),
+				"active": true, "revoked": false,
+			})
+		}
 	})
 	mux.HandleFunc("/api/v4/projects", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()

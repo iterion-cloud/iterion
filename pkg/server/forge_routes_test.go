@@ -41,6 +41,7 @@ func newMockGitLab() *mockGitLab { return &mockGitLab{hooks: map[int]map[string]
 
 func (m *mockGitLab) server() *httptest.Server {
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "username": "botuser"})
 	})

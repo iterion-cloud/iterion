@@ -29,8 +29,9 @@ The forge account itself is plumbing, under **Integrations → Repositories**
 1. **Connect a forge** once — OAuth (when an OAuth app is configured) or
    paste a personal access token (the fallback, and the only path for
    self-hosted instances with no registrable OAuth app). iterion validates
-   the token (`GET /user`), reads the identity, and stores the credential
-   **sealed**. On **GitLab**, the OAuth path offers *Post as a dedicated
+   the token (`GET /user`), reads the identity, vets the token (see
+   [What a pasted token must be](#what-a-pasted-token-must-be)), and stores
+   the credential **sealed**. On **GitLab**, the OAuth path offers *Post as a dedicated
    project bot* (on by default): the OAuth grant stays the admin credential,
    and every repository enabled afterwards gets its own bot — see
    [GitLab: OAuth as the bootstrap, a project bot per repository](#gitlab-oauth-as-the-bootstrap-a-project-bot-per-repository).
@@ -267,6 +268,8 @@ the gesture (team admins); the API accepts the same two shapes.
   resealed under the same connection id and the managed `forge_token` secret
   is rewritten, the same two writes the refresh worker makes; the value is
   never logged (audit: `forge.connection.token_replaced`).
+  The new token is vetted as on connect ([What a pasted token must
+  be](#what-a-pasted-token-must-be)).
 - **An OAuth connection — Re-authorise.** A connection whose grant died
   (refresh refused, `needs_reauth`) shows **Re-authorise** on its card
   (`POST /connections/{conn_id}/reauthorize`): the same OAuth flow with the
@@ -285,6 +288,37 @@ the gesture (team admins); the API accepts the same two shapes.
 > to the iterion user who launched the bot (it doesn't — different planes),
 > least-privilege, and GitHub vs GitLab vs Forgejo are documented in
 > **[forge-permissions.md](forge-permissions.md)**.
+
+### What a pasted token must be
+
+A pasted token (`mode: pat`, or `PATCH {"pat": …}`) becomes a team
+credential every bot of the team acts with. Both routes refuse, with a 400
+naming the remedy and never the token:
+
+- **A person's own session token** — GitHub's `gho_` (an OAuth user token,
+  what `gh auth login` stores) and `ghu_` (a GitHub App user-to-server
+  token). Refused by shape, before the token leaves iterion.
+- **A token that never expires.** GitHub reports an expiring token's date in
+  the `GitHub-Authentication-Token-Expiration` header of `GET /user`; GitLab
+  in the `expires_at` of `GET /personal_access_tokens/self`.
+- **A scope iterion does not need.** GitHub classic tokens report theirs in
+  `X-OAuth-Scopes`; allowed: `repo` and its sub-scopes, `security_events`,
+  the `*:repo_hook` scopes, `workflow`, `read:org`, `read:user`,
+  `user:email`, `read:discussion`, `write:discussion`, `read:packages`,
+  `read:project`, `project`. A fine-grained token reports no scopes (its
+  grants are per repository). GitLab allows `api`, `read_api`, `read_user`,
+  `read_repository`, `write_repository`, `self_rotate`.
+- **A token the forge does not describe** — on GitLab an OAuth access token
+  (the introspection answers 404) — or one it reports revoked or inactive.
+
+Paste instead a GitHub fine-grained token limited to the served
+repositories, a classic token with an expiry and only the scopes above, or
+use the GitHub App mode; on GitLab a personal, project or group access token
+with an expiry. Forgejo exposes neither an expiry nor an introspection
+endpoint: its tokens are vetted by shape only. Connections stored before the
+policy are not re-vetted. The policy is `pastedTokenPrefixRefusal` and
+`pastedTokenFactsRefusal`
+([pkg/server/forge_pat_policy.go](../pkg/server/forge_pat_policy.go)).
 
 ## GitLab: OAuth as the bootstrap, a project bot per repository
 

@@ -65,6 +65,7 @@ func (m *projectBotGitLab) server() *httptest.Server {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": grant, "refresh_token": "refresh-1", "expires_in": 7200, "scope": "api", "token_type": "bearer"})
 	})
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("GET /api/v4/user", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		defer m.mu.Unlock()

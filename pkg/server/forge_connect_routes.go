@@ -134,6 +134,10 @@ func (s *Server) connectForgePAT(w http.ResponseWriter, r *http.Request, teamID,
 		httpError(w, http.StatusBadRequest, "pat required for mode=pat")
 		return
 	}
+	if err := pastedTokenPrefixRefusal(token); err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
 	admin, err := s.forgeAdminForToken(provider, baseURL, token)
 	if err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
@@ -158,6 +162,9 @@ func (s *Server) connectForgePAT(w http.ResponseWriter, r *http.Request, teamID,
 			// — never iterion's own state — so 502 is the true code.
 			httpError(w, http.StatusBadGateway, "could not reach %s: %v", provider, err)
 		}
+		return
+	}
+	if !s.vetPastedForgeToken(w, r, provider, admin, token) {
 		return
 	}
 	connID := uuid.NewString()

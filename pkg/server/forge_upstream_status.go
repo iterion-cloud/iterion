@@ -78,6 +78,7 @@ import (
 //	  forge.ErrOAuthAppExists              0
 //	  forge.ErrRepoExists                  0
 //	  forge.ErrFileConflict                0
+//	  forge.ErrTokenNotInspectable         0  a pasted token the forge cannot describe; the pat routes answer 400 with the remedy
 //	  forge.ErrBoardSyncLeaseLost          0
 //	  forge.ErrAvatarUnsupported           0
 //	  forge.ErrSecurityReadMalformed       0

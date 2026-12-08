@@ -763,7 +763,9 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 // the move, resealed under the same connection id, and the managed
 // forge_token secret rewritten — the same two writes the OAuth refresh worker
 // makes (pkg/forge/refresh.go) — so the connection, its hooks and every
-// enabled repo survive the old token's expiry. The value is never logged.
+// enabled repo survive the old token's expiry. The new token passes the
+// connect flow's pasted-token policy first (forge_pat_policy.go). The value
+// is never logged.
 func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request, teamID string, conn forge.Connection, req forgeConnectionPatchReq) {
 	token := strings.TrimSpace(*req.PAT)
 	if token == "" {
@@ -772,6 +774,10 @@ func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request,
 	}
 	if conn.Kind != forge.KindPAT {
 		httpError(w, http.StatusUnprocessableEntity, "only a pat connection takes a replacement token — an OAuth connection is re-authorised (POST …/reauthorize), a GitHub-App connection is re-installed")
+		return
+	}
+	if err := pastedTokenPrefixRefusal(token); err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
 	admin, err := s.forgeAdminForToken(conn.Provider, conn.BaseURL(), token)
@@ -788,6 +794,9 @@ func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request,
 		if !writeForgeUpstreamError(w, err, "could not reach %s: %v", conn.Provider, err) {
 			httpError(w, http.StatusBadGateway, "could not reach %s: %v", conn.Provider, err)
 		}
+		return
+	}
+	if !s.vetPastedForgeToken(w, r, conn.Provider, admin, token) {
 		return
 	}
 	// GitLab's "Rotate" keeps the bot user and issues a new token value —
