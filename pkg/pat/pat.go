@@ -7,10 +7,11 @@
 // resolved team. There are no granular scopes yet (v2); mitigations
 // are the optional team pin — which BOUNDS the token to one team and to
 // that team's org, at every authorization gate, not just at the team it
-// authenticates with — the optional expiry, ITERION_PAT_MAX_TTL,
-// instant revocation — of one token, or of every token of the account
-// by "sign out everywhere" and an admin disable — and audit rows on
-// create/revoke/use. A token can also be disabled — suspended, reversibly —
+// authenticates with — the optional expiry, the ITERION_PAT_MAX_TTL
+// ceiling (90 days unless set, read at every use against created_at —
+// Token.Usable), instant revocation — of one token, or of every token of
+// the account by "sign out everywhere" and an admin disable — and audit rows
+// on create/revoke/use. A token can also be disabled — suspended, reversibly —
 // and regenerated (a new plaintext replacing a revoked one, same name, pin
 // and expiry). A PAT mints no credential of its own account but a
 // WebSocket ticket: it never switches team or org, never mints another PAT,
@@ -25,6 +26,8 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
@@ -68,17 +71,81 @@ type Token struct {
 }
 
 // Usable reports whether the token can authenticate right now: not revoked,
-// not disabled, not past its expiry. It is the one predicate every reader of
-// a token's standing asks — the bearer resolution and the chokepoint's
-// reader (auth.PATState) alike.
-func (t Token) Usable(now time.Time) bool {
+// not disabled, not expired (Expired, which reads the platform ceiling
+// maxTTL). It is the one predicate every reader of a token's standing asks —
+// the bearer resolution and the chokepoint's reader (auth.PATState) alike.
+func (t Token) Usable(now time.Time, maxTTL time.Duration) bool {
 	if t.RevokedAt != nil || t.DisabledAt != nil {
 		return false
 	}
-	if t.ExpiresAt != nil && now.After(*t.ExpiresAt) {
-		return false
+	return !t.Expired(now, maxTTL)
+}
+
+// Expired reports whether the token is past its effective expiry
+// (EffectiveExpiry). Under a ceiling (maxTTL > 0) a row whose created_at is
+// after now is expired too: a creation instant in the future would push the
+// ceiling out by as much, so the ceiling cannot be shown to hold. maxTTL <= 0
+// is no ceiling.
+func (t Token) Expired(now time.Time, maxTTL time.Duration) bool {
+	if maxTTL > 0 && t.CreatedAt.After(now) {
+		return true
 	}
-	return true
+	exp := t.EffectiveExpiry(maxTTL)
+	return exp != nil && now.After(*exp)
+}
+
+// EffectiveExpiry is the instant the token stops authenticating: the earlier
+// of its own expires_at and created_at + maxTTL, the platform ceiling. The
+// ceiling binds every row, those minted before it was set or lowered
+// included. A row with no created_at (the zero time) is dated at year 1, so
+// under a ceiling its effective expiry is long past: an age that cannot be
+// read is refused, never taken for a young token. maxTTL <= 0 is no ceiling:
+// the row's own expiry, nil for none.
+func (t Token) EffectiveExpiry(maxTTL time.Duration) *time.Time {
+	var out *time.Time
+	if t.ExpiresAt != nil {
+		e := *t.ExpiresAt
+		out = &e
+	}
+	if maxTTL > 0 {
+		ceiling := t.CreatedAt.Add(maxTTL)
+		if out == nil || ceiling.Before(*out) {
+			out = &ceiling
+		}
+	}
+	return out
+}
+
+// MaxTTLEnv names the platform ceiling on a token's lifetime.
+const MaxTTLEnv = "ITERION_PAT_MAX_TTL"
+
+// DefaultMaxTTL is the ceiling when MaxTTLEnv is unset: 90 days.
+const DefaultMaxTTL = 2160 * time.Hour
+
+// MaxTTLNone is the MaxTTLEnv value that sets no ceiling.
+const MaxTTLNone = "none"
+
+// MaxTTLFromEnv reads MaxTTLEnv through getenv: unset or empty is
+// DefaultMaxTTL, "none" is no ceiling (0), any other value is a Go duration
+// greater than zero. A value that does not parse, or is not positive, is an
+// error: the operator stated a bound, and the server refuses to start rather
+// than run with none.
+func MaxTTLFromEnv(getenv func(string) string) (time.Duration, error) {
+	raw := strings.TrimSpace(getenv(MaxTTLEnv))
+	switch raw {
+	case "":
+		return DefaultMaxTTL, nil
+	case MaxTTLNone:
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s=%q is not a Go duration (e.g. 2160h) nor %q: %w", MaxTTLEnv, raw, MaxTTLNone, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("%s=%q must be greater than zero; set %q for no ceiling", MaxTTLEnv, raw, MaxTTLNone)
+	}
+	return d, nil
 }
 
 // Sentinel errors.

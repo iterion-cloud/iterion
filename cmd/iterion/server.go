@@ -824,6 +824,18 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
+	// The personal access token ceiling binds every token at every use: a
+	// value that does not parse refuses to start the server rather than run
+	// with no ceiling the operator did not choose.
+	patMaxTTL, err := pat.MaxTTLFromEnv(os.Getenv)
+	if err != nil {
+		return fmt.Errorf("server: %w", err)
+	}
+	if patMaxTTL == 0 {
+		logger.Info("server: personal access tokens have no lifetime ceiling (%s=%s)", pat.MaxTTLEnv, pat.MaxTTLNone)
+	} else {
+		logger.Info("server: personal access tokens live at most %s from their creation (%s)", patMaxTTL, pat.MaxTTLEnv)
+	}
 
 	srv := server.New(server.Config{
 		Port:        serverOpts.port,
@@ -954,7 +966,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		Marketplace:                 stores.marketplace,
 		Redis:                       redisClient,
 		PATs:                        stores.pat,
-		PATMaxTTL:                   patMaxTTLFromEnv(logger),
+		PATMaxTTL:                   patMaxTTL,
 		Queue:                       natsConn,
 		EventsBus:                   eventsBus,
 		PushSubscriptions:           pushSubs,
@@ -1347,23 +1359,6 @@ func buildAuthStack(ctx context.Context, cfg iterconfig.Config, st *mongostore.S
 	}
 	a.authSvc = svc
 	return a, nil
-}
-
-// patMaxTTLFromEnv parses ITERION_PAT_MAX_TTL (a Go duration, e.g.
-// "2160h" = 90 days) into the platform-wide cap applied to every
-// personal access token. Unset or invalid values return 0 (no cap);
-// an invalid value is logged so the operator notices.
-func patMaxTTLFromEnv(logger *iterlog.Logger) time.Duration {
-	v := os.Getenv("ITERION_PAT_MAX_TTL")
-	if v == "" {
-		return 0
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d <= 0 {
-		logger.Warn("server: invalid ITERION_PAT_MAX_TTL %q ignored", v)
-		return 0
-	}
-	return d
 }
 
 // botsPathsFromEnv reads ITERION_BOTS_PATH — the colon-separated list

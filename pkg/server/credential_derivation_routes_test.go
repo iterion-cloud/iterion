@@ -92,7 +92,7 @@ func (f *derivationFixture) tokensOf(t *testing.T) (all, usable int) {
 		t.Fatal(err)
 	}
 	for _, tk := range toks {
-		if tk.Usable(time.Now().UTC()) {
+		if tk.Usable(time.Now().UTC(), f.s.cfg.PATMaxTTL) {
 			usable++
 		}
 	}

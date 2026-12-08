@@ -195,7 +195,7 @@ var engineEnvNeutralisedFamilies = map[string]string{
 // image_env_engine_test.go.
 var engineEnvReportedNames = map[string]string{
 	"ITERION_SECURITY_HEADERS":          "the browser-facing response headers of the server's own pages (CSP, HSTS, frame options): the HEADER spelling is the shape's reach, and the name names no host and carries no credential",
-	"ITERION_PAT_MAX_TTL":               "a ceiling on the lifetime of the tokens the server mints: the PAT segment is the shape's reach, and a ceiling chooses no credential",
+	"ITERION_PAT_MAX_TTL":               "the ceiling on a personal access token's lifetime, read at mint and at every use (90 days unless set): the PAT segment is the shape's reach, and a ceiling chooses no credential",
 	"ITERION_CLOUD_MAX_TOKENS":          "a spend ceiling counted in model tokens: the TOKEN spelling is the shape's reach, and the value is a bound, not a token",
 	"ITERION_WEBHOOK_MAX_ATTEMPTS":      "how many times a webhook delivery is retried: the WEBHOOK segment is the shape's reach — a webhook URL carries its own bearer, this bound carries none",
 	"ITERION_WEBHOOK_SYNC_DEBOUNCE":     "the debounce window of the webhook-driven sync: the same reach, the same answer",

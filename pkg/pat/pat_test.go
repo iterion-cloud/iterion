@@ -57,7 +57,7 @@ func runStoreSuite(t *testing.T, s Store) {
 		if err != nil {
 			t.Fatalf("Get after revoke: %v", err)
 		}
-		if got.Usable(now.Add(2 * time.Hour)) {
+		if got.Usable(now.Add(2*time.Hour), 0) {
 			t.Fatal("revoked token still usable")
 		}
 	})
@@ -117,7 +117,7 @@ func runStoreSuite(t *testing.T, s Store) {
 			t.Fatalf("RevokeAllByUser revoked %d token(s), want the one still live", n)
 		}
 		live, _ := s.Get(ctx, "ra-1")
-		if live.RevokedAt == nil || !live.RevokedAt.Equal(at) || live.Usable(at.Add(time.Second)) {
+		if live.RevokedAt == nil || !live.RevokedAt.Equal(at) || live.Usable(at.Add(time.Second), 0) {
 			t.Fatalf("the live token after RevokeAllByUser: %+v", live)
 		}
 		kept, _ := s.Get(ctx, "ra-2")
@@ -166,7 +166,7 @@ func runStoreSuite(t *testing.T, s Store) {
 		if err != nil {
 			t.Fatalf("Get after disable: %v", err)
 		}
-		if got.DisabledAt == nil || !got.DisabledAt.Equal(first) || got.Usable(first.Add(time.Second)) {
+		if got.DisabledAt == nil || !got.DisabledAt.Equal(first) || got.Usable(first.Add(time.Second), 0) {
 			t.Fatalf("a disabled token reads %+v, want DisabledAt %v and unusable", got, first)
 		}
 		if err := s.Disable(ctx, "d1", first.Add(time.Hour)); err != nil {
@@ -179,7 +179,7 @@ func runStoreSuite(t *testing.T, s Store) {
 			t.Fatalf("Enable: %v", err)
 		}
 		got, _ = s.Get(ctx, "d1")
-		if got.DisabledAt != nil || !got.Usable(first.Add(time.Second)) {
+		if got.DisabledAt != nil || !got.Usable(first.Add(time.Second), 0) {
 			t.Fatalf("an enabled token reads %+v, want no DisabledAt and usable", got)
 		}
 		if err := s.Enable(ctx, "d1"); err != nil {
@@ -206,7 +206,7 @@ func runStoreSuite(t *testing.T, s Store) {
 		if err := s.Enable(ctx, "d2"); !errors.Is(err, ErrRevoked) {
 			t.Fatalf("Enable on a revoked token: %v, want ErrRevoked", err)
 		}
-		if got, _ := s.Get(ctx, "d2"); got.DisabledAt == nil || got.Usable(now.Add(2*time.Hour)) {
+		if got, _ := s.Get(ctx, "d2"); got.DisabledAt == nil || got.Usable(now.Add(2*time.Hour), 0) {
 			t.Fatalf("a refused Enable changed the revoked token: %+v", got)
 		}
 		if err := s.Disable(ctx, "p1", now); !errors.Is(err, ErrRevoked) {
@@ -273,7 +273,7 @@ func TestUsable(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := c.tok.Usable(now); got != c.want {
+			if got := c.tok.Usable(now, 0); got != c.want {
 				t.Fatalf("Usable = %v, want %v", got, c.want)
 			}
 		})

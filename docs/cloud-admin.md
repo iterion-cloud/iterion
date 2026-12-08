@@ -611,7 +611,9 @@ Also wired and admin-readable:
   [Iterion Cloud admin guide §1.5](cloud-admin-guide.md#15-audit-log).
 - **Personal access tokens** — `/api/me/tokens` (mint / list / revoke /
   regenerate / disable / enable / purge);
-  platform ceiling via `ITERION_PAT_MAX_TTL`. See
+  platform ceiling via `ITERION_PAT_MAX_TTL` (90 days unless set, `none`
+  for none, an invalid value refuses startup; read at mint and at every
+  use, so it binds tokens minted before it). See
   [Iterion Cloud admin guide §2.6](cloud-admin-guide.md#26-personal-access-tokens-for-ci).
 - **SMTP** — `ITERION_SMTP_*` env (or the chart's `config.smtp` +
   `secrets.smtp`); without it the `LogMailer` falls back to the log

@@ -252,8 +252,11 @@ type Config struct {
 
 	// PATs, when non-nil, enables personal access tokens: the
 	// /api/me/tokens CRUD plus `iap_` bearer authentication in
-	// requireAuth. PATMaxTTL (0 = none) caps every token's lifetime
-	// regardless of what the caller requests.
+	// requireAuth. PATMaxTTL caps every token's lifetime: at mint
+	// (clampPATExpiry) and at every use, against the row's created_at
+	// (pat.Token.Usable), so it binds tokens minted before it was set too.
+	// 0 is no ceiling; the server binary fills it from ITERION_PAT_MAX_TTL
+	// (pat.MaxTTLFromEnv: 2160h unless set, "none" for 0).
 	PATs      pat.Store
 	PATMaxTTL time.Duration
 

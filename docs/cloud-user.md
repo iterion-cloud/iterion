@@ -156,8 +156,11 @@ creation) and dies instantly on revoke, on **Sign out everywhere**, on
 account disable, or when you leave the pinned team; a password change
 keeps it, so your CI keeps working. A PAT is pinned: it switches no team
 or org and mints no other token (the server answers `403` — create the
-new token here, or from the CLI after `iterion remote login`). The
-operator may cap token lifetimes (`ITERION_PAT_MAX_TTL`). Details:
+new token here, or from the CLI after `iterion remote login`). A
+token lives at most the platform ceiling from its creation — 90 days
+unless the operator sets another (`ITERION_PAT_MAX_TTL`) — whatever
+expiry you chose; the token list shows the instant it stops working.
+Details:
 [secrets-reference.md](secrets-reference.md).
 
 ## 7. Password & account security
