@@ -204,21 +204,23 @@ var errShareRepoURL = errors.New("config share repo url refused")
 // is false when no forge_token resolves for the share's team and bot: no
 // credential, nothing to present. A refused URL wraps errShareRepoURL, a
 // refused origin errForgeEgressRefused; any other error is a store failure.
-func (s *Server) shareForgeCredential(ctx context.Context, sh *configshare.Share) (boundForgeCredential, string, bool, error) {
+// Every refusal returns the zero credential none: a boundForgeCredential is
+// built only by the constructors of forge_egress.go.
+func (s *Server) shareForgeCredential(ctx context.Context, sh *configshare.Share) (none boundForgeCredential, base string, ok bool, err error) {
 	strict := s.outboundStrict()
-	base, err := shareRepoBase(sh.RepoURL, strict)
+	base, err = shareRepoBase(sh.RepoURL, strict)
 	if err != nil {
-		return boundForgeCredential{}, "", false, err
+		return none, "", false, err
 	}
 	if s.genericSecrets == nil || s.sealer == nil {
-		return boundForgeCredential{}, base, false, nil
+		return none, base, false, nil
 	}
 	cred, ok, err := s.resolveBotForgeCredential(ctx, sh.TenantID, sh.BotID, forge.ProviderGitHub, nil)
 	if err != nil || !ok {
-		return boundForgeCredential{}, base, false, err
+		return none, base, false, err
 	}
 	if err := cred.permits(base, strict); err != nil {
-		return boundForgeCredential{}, base, true, err
+		return none, base, true, err
 	}
 	return cred, base, true, nil
 }

@@ -172,14 +172,14 @@ bot pushes state with** — and drives the GitHub contents API through
 The token only goes to an origin it is bound to (the forge credential egress
 rule of [forge-integrations](forge-integrations.md)): a secret a connection
 manages reaches that connection's forge, and a hand-entered secret reaches
-`github.com` (and `api.github.com`) or a host the operator lists in
-`ITERION_WEBHOOK_FORGE_HOSTS`. The mint refuses a `repo_url` outside that set,
+`github.com` (and `api.github.com`) or a host the operator lists for GitHub in
+`ITERION_WEBHOOK_FORGE_HOSTS` (`github:<host[:port]>`). The mint refuses a `repo_url` outside that set,
 and since a share's `repo_url` never changes after the mint, the same rule is
 enforced again on every read and write — scheme, host and port of each request,
 redirects included — so a share stored before the mint checked its origin
 reads nothing and sends the token nowhere. To share a repository on a
 self-hosted forge, connect that forge as a team integration or have the
-operator list its host. Local/desktop uses an in-memory share store; cloud wires a
+operator list its host for GitHub. Local/desktop uses an in-memory share store; cloud wires a
 Mongo store (`configshare.NewMongoStore`, TTL'd audit).
 
 ## MVP scope + follow-ups
