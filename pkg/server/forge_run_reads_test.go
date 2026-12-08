@@ -355,8 +355,9 @@ func newReadsWorld(t *testing.T) *readsWorld {
 	return &readsWorld{s: s, f: f, runs: rs}
 }
 
-// grant registers g under a fresh token and records run runID holding it,
-// trusted, of g's tenant. It returns the token.
+// grant registers g under a fresh token, bound to run runID (unless g names
+// its runs), and records run runID holding it, trusted, of g's tenant. It
+// returns the token.
 func (w *readsWorld) grant(t *testing.T, runID string, g ForgePublishGrant) string {
 	t.Helper()
 	if g.TeamID == "" {
@@ -367,6 +368,9 @@ func (w *readsWorld) grant(t *testing.T, runID string, g ForgePublishGrant) stri
 	}
 	if g.Repo == "" {
 		g.Repo = "acme/widgets"
+	}
+	if g.RunIDs == nil {
+		g.RunIDs = []string{runID}
 	}
 	token := "grant-" + runID
 	if err := w.s.forgePublishTokens.Register(token, g); err != nil {
@@ -547,31 +551,33 @@ func TestRunReads_APullRequestGrantIsBoundToItsPullRequest(t *testing.T) {
 // may carry; an untrusted launch gets none and loses any minted var; a
 // launch naming a pull request is the pull-request lane's.
 //
-// Mutation witnessed: injectRepoReadGrant minting with NoPullRequest false
+// Mutation witnessed: injectRepoGrant minting with NoPullRequest false
 // → red.
 func TestRunReads_TheRepoLaneMintsAGrantBoundToNoPullRequest(t *testing.T) {
 	dw := newDispatchWorld(t)
 	host := hostOfURL(dw.f.srv.URL)
-	vars, minted, err := dw.s.injectRepoReadGrant(context.Background(), "team1", "", "security-posture", host, "acme/widgets",
+	vars, minted, err := dw.s.injectRepoGrant(context.Background(), "team1", "", "security-posture", host, "acme/widgets",
 		map[string]string{}, nil, store.RunTrustDefault)
 	if err != nil || minted == "" {
 		t.Fatalf("repo read grant = (%q, %v), want one minted (security-posture declares issues)", minted, err)
 	}
 	g, _ := dw.s.forgePublishTokens.lookup(string(minted))
-	if !g.NoPullRequest || g.PullNumber != 0 || g.Repo != "acme/widgets" || !slices.Equal(g.Capabilities, []string{publishCapIssuesRead}) {
-		t.Fatalf("grant = %+v, want acme/widgets, bound to no pull request, [%s]", g, publishCapIssuesRead)
+	// security-posture declares issues at write: the repo lane also carries
+	// its run writes (forge_run_writes.go).
+	if want := []string{publishCapIssueComment, publishCapIssueUpsert, publishCapIssuesRead}; !g.NoPullRequest || g.PullNumber != 0 || g.Repo != "acme/widgets" || !slices.Equal(g.Capabilities, want) {
+		t.Fatalf("grant = %+v, want acme/widgets, bound to no pull request, %v", g, want)
 	}
 	if vars[forgePublishVarReadIssues] == "" || vars[forgePublishVarPRThread] != "" || vars[forgePublishVarGateHistory] != "" {
 		t.Fatalf("vars %v: want the read-issues endpoint alone", vars)
 	}
 
 	untrusted := map[string]string{forgePublishVarToken: "smuggled", forgePublishVarReadIssues: "https://evil.example/x"}
-	out, minted, err := dw.s.injectRepoReadGrant(context.Background(), "team1", "", "security-posture", host, "acme/widgets",
+	out, minted, err := dw.s.injectRepoGrant(context.Background(), "team1", "", "security-posture", host, "acme/widgets",
 		untrusted, nil, store.RunTrustFork)
 	if err != nil || minted != "" || out[forgePublishVarToken] != "" || out[forgePublishVarReadIssues] != "" {
 		t.Fatalf("untrusted launch = (%v, %q, %v), want no grant and the minted vars withdrawn", out, minted, err)
 	}
-	_, minted, err = dw.s.injectRepoReadGrant(context.Background(), "team1", "", "security-posture", host, "acme/widgets",
+	_, minted, err = dw.s.injectRepoGrant(context.Background(), "team1", "", "security-posture", host, "acme/widgets",
 		map[string]string{"pr_url": dw.f.srv.URL + "/acme/widgets/pull/7"}, nil, store.RunTrustDefault)
 	if err != nil || minted != "" {
 		t.Fatalf("a launch naming a pull request = (%q, %v), want the repo lane to stand aside", minted, err)
@@ -702,7 +708,7 @@ func TestRunReads_AnExpiredGrantIs401(t *testing.T) {
 // redirects the read to another origin sends it nowhere, and the bearer
 // never reaches that origin.
 //
-// Mutation witnessed: runReadClientFor building its client on the plain
+// Mutation witnessed: runGrantClientFor building its client on the plain
 // forge client (s.forgeHTTPClient()) instead of forgeEgressClient(cred) →
 // red on every surface (elsewhere receives the read).
 func TestRunReads_AReadGoesThroughTheEgressClient(t *testing.T) {
@@ -728,7 +734,7 @@ func TestRunReads_AReadGoesThroughTheEgressClient(t *testing.T) {
 // Each read mints a token for the one call, narrowed to the grant's one
 // repository and to the read permissions its endpoint is gated on.
 //
-// Mutation witnessed: mintRunReadToken minting without Repositories → red.
+// Mutation witnessed: mintRunGrantToken minting without Repositories → red.
 func TestRunReads_EachReadMintsANarrowTokenForTheOneRepository(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, capability string

@@ -118,6 +118,9 @@ func (s *Server) launchRunWith(ctx context.Context, runs *runview.Service, from 
 	if err := decideGitPush(&spec, from); err != nil {
 		return nil, err
 	}
+	if err := s.bindLaunchGrant(ctx, &spec); err != nil {
+		return nil, err
+	}
 	res, err := runs.Launch(ctx, spec)
 	if err != nil {
 		if runview.RunMayHaveStarted(err) {

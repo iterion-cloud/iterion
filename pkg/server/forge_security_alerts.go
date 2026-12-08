@@ -188,6 +188,9 @@ type grantCallCodes struct {
 	capabilityOrigin string
 	// unsupportedStatus answers a connection supported refuses. Zero: 422.
 	unsupportedStatus int
+	// pull refuses a call on a pull request other than the grant's
+	// (authorizeBoundCall). Empty on a surface that names none.
+	pull string
 }
 
 // securityAlertsCodes are the alert endpoints' codes.
@@ -204,11 +207,12 @@ func (s *Server) authorizeSecurityAlertsCall(r *http.Request, token, runID, repo
 	return s.authorizeScheduleGrantCall(r, token, runID, repo, capability, securityAlertsCodes)
 }
 
-// authorizeScheduleGrantCall runs the checks every schedule-grant surface
-// shares, in the dispatch endpoint's order: the bearer, the capability, the
-// repository, the run (it holds this very grant, may present it, is still
-// running), the connection (a provider this surface serves). Every refusal is
-// decided before the forge is asked.
+// authorizeScheduleGrantCall runs the checks every grant surface shares, in
+// the dispatch endpoint's order: the bearer, the capability (none for a
+// surface every grant may call: capability ""), the repository, the run (one
+// the grant is bound to — grantRunFor —, holding this very grant, allowed to
+// present it, still running), the connection (a provider this surface
+// serves). Every refusal is decided before the forge is asked.
 func (s *Server) authorizeScheduleGrantCall(r *http.Request, token, runID, repo, capability string, c grantCallCodes) (securityAlertsCall, *securityAlertsRefusal) {
 	refuse := func(status int, code, reason string) (securityAlertsCall, *securityAlertsRefusal) {
 		return securityAlertsCall{}, &securityAlertsRefusal{status: status, code: code, reason: reason}
@@ -223,10 +227,10 @@ func (s *Server) authorizeScheduleGrantCall(r *http.Request, token, runID, repo,
 	if !ok {
 		return refuse(http.StatusUnauthorized, c.unknownGrant, "unknown or expired run token")
 	}
-	if runID == "" || repo == "" {
-		return refuse(http.StatusBadRequest, c.badRequest, "run_id and repo are required")
+	if repo == "" {
+		return refuse(http.StatusBadRequest, c.badRequest, "repo is required")
 	}
-	if !slices.Contains(grant.Capabilities, capability) {
+	if capability != "" && !slices.Contains(grant.Capabilities, capability) {
 		origin := c.capabilityOrigin
 		if origin == "" {
 			origin = "a repo-bound schedule's run"
@@ -236,6 +240,10 @@ func (s *Server) authorizeScheduleGrantCall(r *http.Request, token, runID, repo,
 	}
 	if !strings.EqualFold(repo, grant.Repo) {
 		return refuse(http.StatusForbidden, c.repo, fmt.Sprintf("the run token is scoped to repository %q, not %q", grant.Repo, repo))
+	}
+	runID, ref := grantRunFor(grant, runID, c)
+	if ref != nil {
+		return securityAlertsCall{}, ref
 	}
 	if s.cfg.Store == nil {
 		return refuse(http.StatusServiceUnavailable, c.unavailable, "no run store is wired, so the run presenting the grant cannot be verified")
@@ -270,6 +278,33 @@ func (s *Server) authorizeScheduleGrantCall(r *http.Request, token, runID, repo,
 		return refuse(status, c.unsupported, err.Error())
 	}
 	return securityAlertsCall{token: token, grant: grant, run: run, conn: conn}, nil
+}
+
+// grantBoundToNoRunReason is the typed refusal of a grant bound to no run
+// (ForgePublishGrant.RunIDs empty): minted before the binding existed, or by a
+// launch that never started a run. No surface acts on it.
+const grantBoundToNoRunReason = "grant_bound_to_no_run"
+
+// grantRunFor is THE answer to "which run is presenting this grant": the run
+// the request names, which must be one the grant is bound to, or — when the
+// request names none — the grant's one run. A grant shared by several runs
+// makes the request name its own; a grant bound to none is refused.
+func grantRunFor(grant ForgePublishGrant, runID string, c grantCallCodes) (string, *securityAlertsRefusal) {
+	runID = strings.TrimSpace(runID)
+	switch {
+	case len(grant.RunIDs) == 0:
+		return "", &securityAlertsRefusal{status: http.StatusForbidden, code: grantBoundToNoRunReason,
+			reason: "the publish grant is bound to no run: it was minted before grants were bound to their run, or by a launch that started none — launch again for a fresh grant"}
+	case runID != "" && !slices.Contains(grant.RunIDs, runID):
+		return "", &securityAlertsRefusal{status: http.StatusForbidden, code: c.run, reason: "run " + runID + " does not hold this publish grant"}
+	case runID != "":
+		return runID, nil
+	case len(grant.RunIDs) == 1:
+		return grant.RunIDs[0], nil
+	default:
+		return "", &securityAlertsRefusal{status: http.StatusBadRequest, code: c.badRequest,
+			reason: fmt.Sprintf("the publish grant is shared by %d runs: name the run presenting it (run_id)", len(grant.RunIDs))}
+	}
 }
 
 // securityAlertsSupported is THE predicate deciding which connections the

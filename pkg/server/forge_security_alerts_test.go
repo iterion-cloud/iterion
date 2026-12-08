@@ -570,7 +570,9 @@ func newAlertsWorld(t *testing.T) *alertsWorld {
 // securityManifest is a manifest declaring the security_alerts scope at
 // level ("" declares none), as the posture bot's does.
 func securityManifest(level string) *bundle.Manifest {
-	scopes := map[string]string{"repository": "write", "pull_requests": "write"}
+	// security-posture's own scopes but issues, whose run writes
+	// (writeCapabilitiesOf) are not what these tests witness.
+	scopes := map[string]string{"repository": "write"}
 	if level != "" {
 		scopes[bundle.ForgeScopeSecurityAlerts] = level
 	}
@@ -620,6 +622,7 @@ func (w *alertsWorld) holdRun(t *testing.T, runID, scheduleID string, vars map[s
 	if err := w.runs.SaveRun(context.Background(), run); err != nil {
 		t.Fatal(err)
 	}
+	bindHeldRun(t, w.s, runID, vars)
 }
 
 // post sends body to path through the server's FULL handler, as the run's

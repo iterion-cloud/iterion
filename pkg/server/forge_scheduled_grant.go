@@ -23,8 +23,8 @@ import (
 //   - security_alerts at write or above: publishCapSecurityAlertsDismiss too;
 //   - security_alerts_org at read or above: publishCapSecurityAlertsOrgRead;
 //   - forge.review_bots non-empty: publishCapReviewLaunch;
-//   - the run reads a grant bound to no pull request may carry
-//     (readCapabilitiesOf): publishCapIssuesRead.
+//   - the run reads and writes a grant bound to no pull request may carry
+//     (readCapabilitiesOf, writeCapabilitiesOf).
 //
 // The merge-gate scopes (approvals, merge, reviewers) mint nothing here: a
 // schedule names no pull request to cast them on. A nil manifest mints none.
@@ -49,6 +49,7 @@ func scheduledGrantCapabilities(m *bundle.Manifest) []string {
 		}
 	}
 	caps = append(caps, readCapabilitiesOf(m, false)...)
+	caps = append(caps, writeCapabilitiesOf(m, false)...)
 	slices.Sort(caps)
 	return caps
 }

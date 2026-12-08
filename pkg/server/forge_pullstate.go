@@ -60,9 +60,10 @@ type commitStatusWire struct {
 
 // handleForgePullRequest answers the state of the pull request a run's grant
 // covers. GET, read-only, and scoped exactly as the publish endpoint is: the
-// token IS the authority (a run carries no JWT), the grant's repo bounds what
-// it may read, and the connection must belong to the grant's team and serve
-// the URL's host.
+// token is the authority (a run carries no JWT), presented by a run it is
+// bound to (authorizePullRequestCall), the grant's repo and pull request bound
+// what it may read, and the connection must belong to the grant's team and
+// serve the URL's host.
 func (s *Server) handleForgePullRequest(w http.ResponseWriter, r *http.Request) {
 	token := r.Header.Get("X-Iterion-Run")
 	if token == "" {
@@ -96,11 +97,14 @@ func (s *Server) handleForgePullRequest(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusForbidden, "run token is scoped to repo %q, not %q", grant.Repo, repo)
 		return
 	}
-	conn, err := s.forgeConnections.Get(r.Context(), grant.TeamID, grant.ConnectionID)
-	if err != nil {
-		httpError(w, http.StatusNotFound, "connection not found")
+	// The run presenting the grant (the run_id query parameter, or the
+	// grant's one run): bound to it, trusted, of its tenant, still running —
+	// and the pull request the grant's own.
+	call, ok := s.authorizePullRequestCall(w, r, token, r.URL.Query().Get("run_id"), repo, number, "pull-request read")
+	if !ok {
 		return
 	}
+	conn := call.conn
 	if connHost := hostOfURL(conn.BaseURL()); connHost == "" || !strings.EqualFold(connHost, host) {
 		httpError(w, http.StatusBadRequest, "pr_url host %q is not on the connection's forge host", host)
 		return

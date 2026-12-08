@@ -237,6 +237,10 @@ var forgeSentinelFamilies = map[string]forgeSentinelFamily{
 		err: forge.ErrUnsupportedRead, wantStatus: 0,
 		why: "a run read the provider does not serve in the shape asked — the run-read endpoints answer 501 forge_read_unsupported themselves",
 	},
+	"forge.ErrUnsupportedWrite": {
+		err: forge.ErrUnsupportedWrite, wantStatus: 0,
+		why: "a run write the provider does not serve in the shape asked — the run-write endpoints answer 501 forge_write_unsupported themselves",
+	},
 	"forge.ErrAlertNotDismissed": {
 		err: forge.ErrAlertNotDismissed, wantStatus: 0,
 		why: "the forge refused a dismissal, the alert is unchanged — the dismissal endpoint reports the item security_alerts_refused_by_forge itself",

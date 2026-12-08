@@ -150,6 +150,14 @@ type ForgePublishGrant struct {
 	// and no other. Zero on a grant bound to none, and on a record minted
 	// before the field existed: those surfaces refuse it.
 	PullNumber int `json:"pull_number,omitempty"`
+	// RunIDs are the runs that hold this grant: the run its launch created,
+	// bound at the launch chokepoint before the run exists (bindLaunchGrant),
+	// then every run that shares it — a launch that pinned the token, a fork
+	// (bindGrantRun). Every surface the grant is presented to acts for one of
+	// these runs and no other (grantRunFor): a request naming another run is
+	// refused, and a grant naming none — minted before the binding existed, or
+	// never launched — is refused at every surface.
+	RunIDs []string `json:"run_ids,omitempty"`
 	// Dispatches records the workflow dispatch spent on this grant — at most
 	// one, claimed BEFORE the forge is asked (claimWorkflowDispatch). The
 	// claim is the grant's, not a run's: every run that presents the grant
@@ -410,6 +418,38 @@ func (s *Server) pullRequestGrant(token string) (ForgePublishGrant, bool, error)
 	return g, true, nil
 }
 
+// pullRequestGrantCodes are the typed codes the pull-request surfaces —
+// publish-review (with its gate and verdict), the pull-request read, the
+// delivery preflight — answer the shared grant checks with.
+var pullRequestGrantCodes = grantCallCodes{
+	what: "pull-request grant call", noToken: "forge_grant_no_token", unknownGrant: "forge_grant_unknown",
+	notEnabled: "forge_grant_not_enabled_on_server", badRequest: "forge_grant_bad_request", noCapability: "forge_grant_no_capability",
+	repo: "forge_grant_repo_outside_grant", run: "forge_grant_run_not_grant_holder", runOver: "forge_grant_run_over",
+	noConnection: "forge_grant_connection_missing", unsupported: "forge_grant_unsupported", unavailable: "forge_grant_unavailable",
+	pull:      "forge_grant_pull_outside_grant",
+	supported: func(forge.Connection) error { return nil },
+}
+
+// authorizePullRequestCall runs, for a pull-request surface, the checks every
+// grant surface shares (authorizeBoundCall): the run the grant is bound to —
+// named by runID, or the grant's one run — holds it, is trusted, of its
+// tenant and still running; the repository is the grant's; the pull request
+// is the grant's own (number). A refusal is answered here, typed, before any
+// forge call; ok is false then.
+func (s *Server) authorizePullRequestCall(w http.ResponseWriter, r *http.Request, token, runID, repo string, number int, surface string) (securityAlertsCall, bool) {
+	if number <= 0 {
+		s.httpErrorCode(w, r, http.StatusBadRequest, pullRequestGrantCodes.badRequest, "%s: the pull request number must be positive", surface)
+		return securityAlertsCall{}, false
+	}
+	call, ref := s.authorizeBoundCall(r, strings.TrimSpace(token), runID, repo, "", number, pullRequestGrantCodes)
+	if ref != nil {
+		s.logWarn("forge publish: %s on %s#%d by run %q refused (%s): %s", surface, repo, number, runID, ref.code, ref.reason)
+		s.httpErrorCode(w, r, ref.status, ref.code, "%s", ref.reason)
+		return securityAlertsCall{}, false
+	}
+	return call, true
+}
+
 // refuseUnboundGrant answers a pull-request endpoint presented a grant bound
 // to no pull request: 403 with the typed error_code, before any forge call.
 func (s *Server) refuseUnboundGrant(w http.ResponseWriter, r *http.Request, surface string, err error) {
@@ -528,6 +568,9 @@ type publishReviewComment struct {
 }
 
 type publishReviewRequest struct {
+	// RunID names the run presenting the grant; empty means the grant's one
+	// run (grantRunFor).
+	RunID   string `json:"run_id,omitempty"`
 	PRURL   string `json:"pr_url"`
 	Summary string `json:"summary"`
 	// Mode "inline" (default) posts the comments inline; "summary" folds
@@ -620,7 +663,33 @@ const (
 	// pull-request lane from the statuses and pull_requests scopes, both at
 	// read or above.
 	publishCapGateHistoryRead = "gate_history_read"
+	// publishCapIssueComment comments on an issue or pull request of the
+	// grant repository — on a pull-request lane, on the grant's pull request
+	// only (forge_run_writes.go). Minted from the issues scope at write.
+	publishCapIssueComment = "issue_comment"
+	// publishCapPRThreadReply replies in the discussion of the grant's pull
+	// request: inside a review thread, or on its conversation
+	// (forge_run_writes.go). Minted on a pull-request lane from the
+	// pull_requests scope at write.
+	publishCapPRThreadReply = "pr_thread_reply"
+	// publishCapIssueUpsert creates or updates the bot's own issue of the
+	// grant repository, found by the marker the server writes into it
+	// (forge_run_writes.go). Minted on a lane bound to no pull request from
+	// the issues scope at write.
+	publishCapIssueUpsert = "issue_upsert"
+	// publishCapPullOpen opens a pull request from a branch the run may push
+	// onto the repository's default branch, or answers the open one of that
+	// branch (forge_run_writes.go). Minted on a lane bound to no pull
+	// request from the pull_requests and repository scopes, both at write.
+	publishCapPullOpen = "pull_open"
 )
+
+// runWriteCapabilities are the run writes of forge_run_writes.go: mutations
+// (mutatingCapability), and the capabilities a grant loses once every run
+// holding it is over (retireRunWrites).
+var runWriteCapabilities = []string{
+	publishCapIssueComment, publishCapPRThreadReply, publishCapIssueUpsert, publishCapPullOpen,
+}
 
 // readCapabilities are the grant capabilities that change nothing on the
 // forge. It is the one list mutatingCapability reads.
@@ -802,12 +871,6 @@ func (s *Server) handleForgePublishReview(w http.ResponseWriter, r *http.Request
 		httpError(w, http.StatusUnauthorized, "unknown or expired run token")
 		return
 	}
-	// No runOwnsGrant here, and that is the contract rather than an omission:
-	// the request names no run — the token IS the authority on this endpoint —
-	// so there is no run tenant to compare the grant against. The crossing is
-	// refused where both facts exist instead, at injectForgePublishVars, which
-	// is why a run can never be handed a grant of another team to present here.
-
 	var req publishReviewRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -836,6 +899,11 @@ func (s *Server) handleForgePublishReview(w http.ResponseWriter, r *http.Request
 	}
 	if !strings.EqualFold(repo, grant.Repo) {
 		httpError(w, http.StatusForbidden, "run token is scoped to repo %q, not %q", grant.Repo, repo)
+		return
+	}
+	// The run presenting the grant: bound to it, trusted, of its tenant,
+	// still running — and the pull request the grant's own.
+	if _, ok := s.authorizePullRequestCall(w, r, token, req.RunID, repo, number, "publish-review"); !ok {
 		return
 	}
 	if strings.TrimSpace(req.Summary) == "" && len(req.Comments) == 0 {
@@ -1669,6 +1737,12 @@ const (
 	forgePublishVarPRThread    = store.ForgePRThreadURLVar
 	forgePublishVarGateHistory = store.ForgeGateHistoryURLVar
 	forgePublishVarProvider    = store.ForgeProviderVar
+	// The run-write endpoints, each named only to a grant carrying its write
+	// capability.
+	forgePublishVarIssueComment  = store.ForgeIssueCommentURLVar
+	forgePublishVarPRThreadReply = store.ForgePRThreadReplyURLVar
+	forgePublishVarIssueUpsert   = store.ForgeIssueUpsertURLVar
+	forgePublishVarPullOpen      = store.ForgePullOpenURLVar
 )
 
 // injectForgePublishVars mints a per-run forge-publish grant and injects the
@@ -1905,6 +1979,10 @@ func (s *Server) registerRunGrant(g ForgePublishGrant, host string, provider for
 		{[]string{publishCapIssuesRead}, forgePublishVarReadIssues, forgeReadIssuesPath},
 		{[]string{publishCapPRThreadRead}, forgePublishVarPRThread, forgePRThreadPath},
 		{[]string{publishCapGateHistoryRead}, forgePublishVarGateHistory, forgeGateHistoryPath},
+		{[]string{publishCapIssueComment}, forgePublishVarIssueComment, forgeIssueCommentPath},
+		{[]string{publishCapPRThreadReply}, forgePublishVarPRThreadReply, forgePRThreadReplyPath},
+		{[]string{publishCapIssueUpsert}, forgePublishVarIssueUpsert, forgeIssueUpsertPath},
+		{[]string{publishCapPullOpen}, forgePublishVarPullOpen, forgePullOpenPath},
 	} {
 		if slices.ContainsFunc(ep.capabilities, func(c string) bool { return slices.Contains(g.Capabilities, c) }) {
 			vars[ep.name] = base + ep.path

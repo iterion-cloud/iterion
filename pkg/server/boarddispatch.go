@@ -2063,7 +2063,7 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 	// A card naming no pull request gets the repo read grant of its
 	// repository on the integration it names, for a bot declaring a run read.
 	if err == nil && minted == "" && integration != nil {
-		lc.Vars, minted, err = s.injectRepoReadGrant(ctx, tenant, "", iss.Bot, hostOfURL(integration.ForgeBaseURL), boardCardRepoIdentity(integration, lc), lc.Vars, nil, store.RunTrustDefault)
+		lc.Vars, minted, err = s.injectRepoGrant(ctx, tenant, "", iss.Bot, hostOfURL(integration.ForgeBaseURL), boardCardRepoIdentity(integration, lc), lc.Vars, nil, store.RunTrustDefault)
 	}
 	if err != nil {
 		if errors.Is(err, errPRLaunchForkGuard) || errors.Is(err, errForgePublishGrantTenant) {

@@ -327,8 +327,9 @@ func verdictMissingCaps(caps []string, v *publishReviewVerdict) []string {
 // gesture records, with the mode that claimed to drive it.
 const auditActionVerdictGesture = "forge.verdict.gesture"
 
-// pullRequestGrantCapabilitiesFor resolves the merge-gate gestures and the
-// run reads (readCapabilitiesOf) a pull-request launch's grant carries: the
+// pullRequestGrantCapabilitiesFor resolves the merge-gate gestures, the run
+// reads (readCapabilitiesOf) and the run writes (writeCapabilitiesOf) a
+// pull-request launch's grant carries: the
 // ones declared by the manifest of
 // the bundle teamID's launch of botID runs (servingBotManifest — a team row
 // without a manifest declares nothing, it never inherits a same-slug
@@ -352,6 +353,7 @@ func (s *Server) pullRequestGrantCapabilitiesFor(ctx context.Context, teamID, bo
 		return nil
 	}
 	caps := append(mergeGateCapabilitiesOf(m), readCapabilitiesOf(m, true)...)
+	caps = append(caps, writeCapabilitiesOf(m, true)...)
 	sort.Strings(caps)
 	if len(caps) == 0 {
 		return nil

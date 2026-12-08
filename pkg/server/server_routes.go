@@ -477,6 +477,14 @@ func (s *Server) routes() {
 		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/read-issues", s.handleForgeReadIssues)
 		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/pr-thread", s.handleForgePRThread)
 		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/gate-history", s.handleForgeGateHistory)
+		// The run writes of the same grant, each honoured only for a grant
+		// carrying its write capability (forge_run_writes.go). Spelled
+		// literally (= forgeIssueCommentPath, forgePRThreadReplyPath,
+		// forgeIssueUpsertPath, forgePullOpenPath) for the REST inventory.
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/issue-comment", s.handleForgeIssueComment)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/pr-thread-reply", s.handleForgePRThreadReply)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/issue-upsert", s.handleForgeIssueUpsert)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/pull-open", s.handleForgePullOpen)
 	}
 	// Event-driven trigger subscription CRUD backing the Triggers /
 	// Automations view. No-op without a TriggerStore.

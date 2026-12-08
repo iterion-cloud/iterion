@@ -25,7 +25,8 @@ func (s *Server) handleForgeDeliveryPreflight(w http.ResponseWriter, r *http.Req
 		httpError(w, http.StatusNotFound, "forge delivery preflight is unavailable")
 		return
 	}
-	grant, ok, err := s.pullRequestGrant(r.Header.Get("X-Iterion-Run"))
+	grantToken := r.Header.Get("X-Iterion-Run")
+	grant, ok, err := s.pullRequestGrant(grantToken)
 	if err != nil {
 		s.refuseUnboundGrant(w, r, "delivery preflight", err)
 		return
@@ -35,6 +36,9 @@ func (s *Server) handleForgeDeliveryPreflight(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var req struct {
+		// RunID names the run presenting the grant; empty means the
+		// grant's one run (grantRunFor).
+		RunID            string `json:"run_id"`
 		PRURL            string `json:"pr_url"`
 		CredentialSHA256 string `json:"credential_sha256"`
 	}
@@ -47,13 +51,19 @@ func (s *Server) handleForgeDeliveryPreflight(w http.ResponseWriter, r *http.Req
 		httpError(w, http.StatusBadRequest, "credential_sha256 must be a full SHA256 digest")
 		return
 	}
-	host, repo, _, err := forge.ParsePullURL(req.PRURL)
+	host, repo, number, err := forge.ParsePullURL(req.PRURL)
 	if err != nil {
 		httpError(w, http.StatusBadRequest, "invalid pr_url")
 		return
 	}
 	if !strings.EqualFold(repo, grant.Repo) {
 		httpError(w, http.StatusForbidden, "run token is scoped to another repository")
+		return
+	}
+	// The run presenting the grant: bound to it, trusted, of its tenant,
+	// still running — and the pull request the grant's own. A refusal is a
+	// status, never a verdict: it says nothing about the credential.
+	if _, ok := s.authorizePullRequestCall(w, r, grantToken, req.RunID, repo, number, "delivery preflight"); !ok {
 		return
 	}
 	ctx := store.WithTenant(r.Context(), grant.TeamID)

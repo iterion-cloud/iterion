@@ -819,7 +819,7 @@ func (s *Server) launchTicketNow(ctx context.Context, teamID string, from launch
 	// A ticket naming no pull request gets the repo read grant of its
 	// repository on the integration it names, for a bot declaring a run read.
 	if err == nil && minted == "" && teamID != "" && integration != nil {
-		launchVars, minted, err = s.injectRepoReadGrant(ctx, teamID, "", iss.Bot, hostOfURL(integration.ForgeBaseURL), boardCardRepoIdentity(integration, lc), launchVars, nil, store.RunTrustDefault)
+		launchVars, minted, err = s.injectRepoGrant(ctx, teamID, "", iss.Bot, hostOfURL(integration.ForgeBaseURL), boardCardRepoIdentity(integration, lc), launchVars, nil, store.RunTrustDefault)
 	}
 	if err != nil {
 		s.logger.Warn("pipeline admission: ticket %s: %v", iss.ID, err)

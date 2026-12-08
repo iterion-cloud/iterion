@@ -937,7 +937,7 @@ func (s *Server) handleLaunchRun(w http.ResponseWriter, r *http.Request) {
 		// A repo-targeted launch naming no pull request gets the repo read
 		// grant of its reach-checked target, for a bot declaring a run read.
 		if err == nil && minted == "" && repoProjectPath != "" {
-			vars, minted, err = s.injectRepoReadGrant(r.Context(), launchID.TeamID, req.ConnectionID, botID, hostOfURL(req.RepoURL), repoProjectPath, vars, r, store.RunTrustDefault)
+			vars, minted, err = s.injectRepoGrant(r.Context(), launchID.TeamID, req.ConnectionID, botID, hostOfURL(req.RepoURL), repoProjectPath, vars, r, store.RunTrustDefault)
 		}
 		if err != nil {
 			// One table for the whole class (prLaunchContextStatus): an

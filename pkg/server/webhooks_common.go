@@ -1576,7 +1576,7 @@ func (s *Server) prepareWebhookTarget(
 		// read grant of its target instead, for a bot declaring a run read:
 		// the repository the webhook verified, never a var.
 		if verr == nil && minted == "" {
-			vars, minted, verr = s.injectRepoReadGrant(ctx, cfg.TenantID, "", botID, hostOfURL(t.RepoURL), meta.ProjectPath, vars, r, t.Trust)
+			vars, minted, verr = s.injectRepoGrant(ctx, cfg.TenantID, "", botID, hostOfURL(t.RepoURL), meta.ProjectPath, vars, r, t.Trust)
 		}
 		if verr != nil {
 			// Two refusals reach here: a launch pinning another team's publish

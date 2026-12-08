@@ -146,6 +146,7 @@ func (w *reviewWorld) holdRun(t *testing.T, runID, scheduleID string, vars map[s
 	if err := w.s.cfg.Store.SaveRun(context.Background(), run); err != nil {
 		t.Fatal(err)
 	}
+	bindHeldRun(t, w.s, runID, vars)
 }
 
 func (w *reviewWorld) launch(t *testing.T, body any) (int, launchReviewResponse, string) {

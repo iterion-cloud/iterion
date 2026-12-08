@@ -187,6 +187,11 @@ func (s *Server) handleForgeDispatchWorkflow(w http.ResponseWriter, r *http.Requ
 	// (5) The run: it must hold this very grant, be one the grant may speak
 	// for — runOwnsGrant decides trust (a fork-lane run never dispatches)
 	// and tenancy, and audits a refusal itself — and still be running.
+	// The run named must be one the grant is bound to (grantRunFor).
+	if _, ref := grantRunFor(grant, req.RunID, grantCallCodes{run: dispatchRefusedRun, badRequest: dispatchRefusedBadRequest}); ref != nil {
+		refuse(ref.status, ref.code, ref.reason)
+		return
+	}
 	if s.cfg.Store == nil {
 		refuse(http.StatusServiceUnavailable, dispatchUnavailable, "no run store is wired, so the run presenting the grant cannot be verified")
 		return

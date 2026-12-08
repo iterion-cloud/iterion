@@ -198,6 +198,10 @@ never holds it:
 | `issues` at `read` or above | `issues_read` | read issues of the grant's repository by number, bounded, and on a pull-request grant the issues its pull request closes (`POST /api/v1/forge/read-issues`) |
 | `pull_requests` at `read` or above, pull-request launch | `pr_thread_read` | read the discussion of the grant's pull request, bounded (`POST /api/v1/forge/pr-thread`) |
 | `pull_requests` and `statuses` at `read` or above, pull-request launch | `gate_history_read` | read the gate history of the grant's pull request: the connection's identity, the reviews with their edit record, a commit's statuses with their authors, the head's check rollup — whole or refused (`POST /api/v1/forge/gate-history`, GitHub) |
+| `issues` at `write` | `issue_comment` | comment on an issue or pull request of the grant's repository; on a pull-request launch, on its pull request only (`POST /api/v1/forge/issue-comment`) |
+| `issues` at `write`, launch bound to no pull request | `issue_upsert` | create or update the bot's own issue, found by the marker the server writes into it (`POST /api/v1/forge/issue-upsert`) |
+| `pull_requests` at `write`, pull-request launch | `pr_thread_reply` | reply in the discussion of the grant's pull request: inside a review thread, or on its conversation (`POST /api/v1/forge/pr-thread-reply`) |
+| `pull_requests` and `repository` at `write`, launch bound to no pull request | `pull_open` | open a pull request from a branch the run pushed onto the default branch, or answer the open one of that branch (`POST /api/v1/forge/pull-open`) |
 
 (`statuses` is what makes a bot a required check; alone it mints no capability.)
 
@@ -290,10 +294,42 @@ dependency guard's own bounds, 4 MiB per answer); a gate history past its bound
 is refused `forge_read_incomplete`, never truncated. A provider without the
 read answers `501 forge_read_unsupported` (Forgejo names no closing issues and
 no review thread by id; the gate history is GitHub's).
+The four **run writes** (`issue_comment`, `pr_thread_reply`, `issue_upsert`,
+`pull_open`) replace the forge API writes a bot used to make with its token,
+under the same checks, minted on the same lanes, with the endpoint vars
+`forge_issue_comment_url`, `forge_pr_thread_reply_url`,
+`forge_issue_upsert_url`, `forge_pull_open_url`. On a GitHub App connection
+each write mints a token narrowed to the one repository and the write its
+endpoint needs (`issues: write` for an issue, `pull_requests: write` for a pull
+request). A text past its bound (`pkg/server/forge_run_writes.go`: 60 KiB per
+body, 256 bytes per title) is refused, never cut. `issue_upsert` finds the
+bot's issue only by the marker `<!-- iterion:issue-upsert bot=<bot> key=<key> -->`
+the server appends, among the open issues carrying the request's first label
+(10 pages of 100 at most, else refused `forge_write_search_incomplete`); a text
+carrying a marker is refused. `pull_open` serves only a run whose stored push
+allowance is `branches` (any other, or none, is refused
+`forge_write_run_push_not_branches` before the forge is asked), refuses the
+default branch and the engine's namespaces (`iterion/state/*`,
+`iterion/run-*`) as a head, and never merges or arms anything. A write grant loses its writes when the last run
+holding it is over and expires five minutes later
+(`forgeWriteGrantPostRunGrace`), unless a gate repair or a deferred verdict
+still needs it, writeless.
+
+Every grant is **bound to its runs**: the launch chokepoint binds it to the
+run it is about to create, a fork and a pinned launch are added to it. Every
+grant surface — the run reads and writes, the security alerts, the dispatch,
+the review launch, `publish-review`, `pull-request` and `delivery-preflight` —
+acts for the run the request names (`run_id`, in the body or the
+`pull-request` query), which must be one the grant is bound to, or, when it
+names none, for the grant's one run; a grant several runs share needs the
+`run_id`. That run must hold the grant, be trusted, of the grant's tenant and
+still running, and a pull-request grant acts on its own pull request only. A
+grant bound to no run is refused `grant_bound_to_no_run`.
+
 The four merge-gate and dispatch scopes mint at `write` (or `admin`).
 The operator pin `forge_publish_mutations` set to anything but `true` strips
-every capability that changes the forge, and leaves `security_alerts_read`,
-`security_alerts_org_read` and the three run reads standing: a disarmed repository's posture bot keeps reporting and hides
+every capability that changes the forge — the run writes among them — and
+leaves `security_alerts_read`, `security_alerts_org_read` and the three run reads standing: a disarmed repository's posture bot keeps reporting and hides
 nothing. The security-alert surface, its guards and the App permissions it
 needs are in [forge-security-alerts.md](forge-security-alerts.md).
 

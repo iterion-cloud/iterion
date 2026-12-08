@@ -54,11 +54,64 @@ func newForgePublishTestServer(t *testing.T) (*Server, *fakeReviewClient) {
 	return s, fake
 }
 
+// testGrantPullNumber is the pull request a test's pull-request grant is
+// bound to when it names none: #42, the one these fixtures publish on.
+const testGrantPullNumber = 42
+
+// registerPublishToken registers g under token; a pull-request grant naming
+// no pull request is bound to testGrantPullNumber. A grant naming no run is
+// bound to the run a launch would have created for it — "run-<token>",
+// trusted and running, holding the token (bindTestGrantRun) — as every grant
+// the launch chokepoint mints is: the grant surfaces act for that run.
 func registerPublishToken(t *testing.T, s *Server, token string, g ForgePublishGrant) {
 	t.Helper()
+	if len(g.RunIDs) == 0 {
+		g.RunIDs = []string{bindTestGrantRun(t, s, token)}
+	}
+	if !g.NoPullRequest && g.PullNumber == 0 {
+		g.PullNumber = testGrantPullNumber
+	}
 	if err := s.forgePublishTokens.Register(token, g); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// holdTestGrant binds the grant behind token to its test run
+// (bindTestGrantRun), as the launch chokepoint binds a launched run to the
+// grant it minted.
+func holdTestGrant(t *testing.T, s *Server, token string) {
+	t.Helper()
+	if _, err := s.bindGrantRun(token, bindTestGrantRun(t, s, token)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// bindTestGrantRun records run "run-<token>", trusted and running, holding
+// token, in the server's run store (a file store of the test's own when the
+// server has none), and returns its id.
+func bindTestGrantRun(t *testing.T, s *Server, token string) string {
+	t.Helper()
+	if s.cfg.Store == nil {
+		st, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.cfg.Store = st
+	}
+	id := "run-" + token
+	if _, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(context.Background()), id); err == nil {
+		return id
+	}
+	run, err := s.cfg.Store.CreateRun(context.Background(), id, "grant-holder", map[string]any{forgePublishVarToken: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Status = store.RunStatusRunning
+	run.Trust = store.RunTrustDefault
+	if err := s.cfg.Store.SaveRun(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func publishReq(token, body string) *http.Request {

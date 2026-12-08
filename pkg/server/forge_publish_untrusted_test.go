@@ -118,14 +118,20 @@ func TestInjectForgePublishVars_RefusesAnUntrustedLaunch(t *testing.T) {
 				t.Fatalf("the pull-request mint named the schedule-lane endpoint %s=%q: only a schedule's grant does", k, minted[k])
 			}
 		}
-		// The run-read endpoints are written only for a grant carrying the
-		// matching read capability, which depends on the bot's manifest: one
-		// the mint did not write is carried by hand like the schedule-lane
-		// ones.
+		// The run-read and run-write endpoints are written only for a grant
+		// carrying the matching capability, which depends on the bot's
+		// manifest: one the mint did not write is carried by hand like the
+		// schedule-lane ones.
 		readOnly := map[string]string{
 			forgePublishVarReadIssues:  forgeReadIssuesPath,
 			forgePublishVarPRThread:    forgePRThreadPath,
 			forgePublishVarGateHistory: forgeGateHistoryPath,
+			// The run-write endpoints, the same way: each written only for
+			// a grant carrying its write capability.
+			forgePublishVarIssueComment:  forgeIssueCommentPath,
+			forgePublishVarPRThreadReply: forgePRThreadReplyPath,
+			forgePublishVarIssueUpsert:   forgeIssueUpsertPath,
+			forgePublishVarPullOpen:      forgePullOpenPath,
 		}
 		if len(mintedKeys) < len(store.ServerMintedLaunchVars)-len(scheduleOnly)-len(readOnly) {
 			t.Fatalf("the trusted mint produced %v — expected every server-minted var but the schedule-lane and run-read endpoints, so this test would not notice one surviving", mintedKeys)

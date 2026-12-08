@@ -296,6 +296,8 @@ func TestPullRequestGrant_KeepsItsReviewStatusAndRead(t *testing.T) {
 	if g, _ := w.s.forgePublishTokens.lookup(string(minted)); g.NoPullRequest {
 		t.Fatalf("a pull-request launch's grant is bound to no pull request: %+v", g)
 	}
+	// The run the launch creates, bound to its grant.
+	w.holdRun(t, "run-review", vars, store.RunTrustDefault)
 	body, _ := json.Marshal(map[string]any{
 		"pr_url":  w.prURL(),
 		"summary": "review",
@@ -366,6 +368,8 @@ func TestEveryPullRequestSurfaceResolvesItsGrantThroughTheBinding(t *testing.T) 
 		"injectForgePublishVars":      "the tenant door of a pinned token; the binding is asked of pullRequestGrant right after it",
 		"withoutCardGrant":            "the tenant door of a board card's token, which is dropped whatever its binding",
 		"relaunchStillRunning":        "reads Deferred, which only a pull-request surface writes",
+		"bindLaunchGrant":             "binds a launch's token to the run it creates, whatever the grant's pull-request binding — it acts on no pull request",
+		"retireRunWrites":             "strips the run writes once the grant's runs are over — it acts on no pull request",
 	}
 	// The binding is DECIDED in pullRequestGrant alone; the Valkey store
 	// keeps it in the key namespace, which is storage, not a decision.

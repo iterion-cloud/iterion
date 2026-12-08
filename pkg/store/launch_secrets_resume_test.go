@@ -22,6 +22,10 @@ func grantedRun(token string) *Run {
 		ForgeReadIssuesURLVar:        "https://iterion.example/api/v1/forge/read-issues",
 		ForgePRThreadURLVar:          "https://iterion.example/api/v1/forge/pr-thread",
 		ForgeGateHistoryURLVar:       "https://iterion.example/api/v1/forge/gate-history",
+		ForgeIssueCommentURLVar:      "https://iterion.example/api/v1/forge/issue-comment",
+		ForgePRThreadReplyURLVar:     "https://iterion.example/api/v1/forge/pr-thread-reply",
+		ForgeIssueUpsertURLVar:       "https://iterion.example/api/v1/forge/issue-upsert",
+		ForgePullOpenURLVar:          "https://iterion.example/api/v1/forge/pull-open",
 		ForgeProviderVar:             "github",
 		"pr_url":                     "https://github.com/org/repo/pull/7",
 		"base_ref":                   "main",
@@ -45,10 +49,14 @@ func TestMintedLaunchVarsOfRun_ReturnsWhatTheRecordHoldsUnderTheMintedNames(t *t
 		ForgeReadIssuesURLVar:        "https://iterion.example/api/v1/forge/read-issues",
 		ForgePRThreadURLVar:          "https://iterion.example/api/v1/forge/pr-thread",
 		ForgeGateHistoryURLVar:       "https://iterion.example/api/v1/forge/gate-history",
+		ForgeIssueCommentURLVar:      "https://iterion.example/api/v1/forge/issue-comment",
+		ForgePRThreadReplyURLVar:     "https://iterion.example/api/v1/forge/pr-thread-reply",
+		ForgeIssueUpsertURLVar:       "https://iterion.example/api/v1/forge/issue-upsert",
+		ForgePullOpenURLVar:          "https://iterion.example/api/v1/forge/pull-open",
 		ForgeProviderVar:             "github",
 	}
 	if !maps.Equal(got, want) {
-		t.Fatalf("MintedLaunchVarsOfRun = %v, want the record's twelve minted launch vars and no other input", got)
+		t.Fatalf("MintedLaunchVarsOfRun = %v, want the record's sixteen minted launch vars and no other input", got)
 	}
 }
 

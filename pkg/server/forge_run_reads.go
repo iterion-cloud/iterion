@@ -125,7 +125,7 @@ var runReadCodes = grantCallCodes{
 	what: "forge run read", noToken: runReadRefusedNoToken, unknownGrant: runReadRefusedUnknownGrant,
 	notEnabled: runReadRefusedNotEnabled, badRequest: runReadRefusedBadRequest, noCapability: runReadRefusedNoCapability,
 	repo: runReadRefusedRepo, run: runReadRefusedRun, runOver: runReadRefusedRunOver, noConnection: runReadRefusedNoConnection,
-	unsupported: runReadUnsupported, unavailable: runReadUnavailable,
+	unsupported: runReadUnsupported, unavailable: runReadUnavailable, pull: runReadRefusedPull,
 	supported:         func(forge.Connection) error { return nil },
 	capabilityOrigin:  "a repo-targeted run",
 	unsupportedStatus: http.StatusNotImplemented,
@@ -161,10 +161,11 @@ func readCapabilitiesOf(m *bundle.Manifest, pullRequest bool) []string {
 	return caps
 }
 
-// injectRepoReadGrant mints the grant of a repo-targeted launch that names no
+// injectRepoGrant mints the grant of a repo-targeted launch that names no
 // pull request — an issue lane, a board card, a studio or API launch on a
-// repository — for a bot whose manifest declares a run-read capability a
-// grant bound to no pull request may carry (readCapabilitiesOf). A launch
+// repository — for a bot whose manifest declares a run read or a run write a
+// grant bound to no pull request may carry (readCapabilitiesOf,
+// writeCapabilitiesOf). A launch
 // naming a pull request is the pull-request lane's (injectForgePublishVars).
 //
 // (host, repo) are the launch's target as the SERVER decided it — the
@@ -181,7 +182,7 @@ func readCapabilitiesOf(m *bundle.Manifest, pullRequest bool) []string {
 // manifest, no read capability, no connection covering the target, no public
 // URL) launches without a grant and logs why; a registry that refuses the
 // grant refuses the launch (errForgePublishGrantUnavailable).
-func (s *Server) injectRepoReadGrant(ctx context.Context, teamID, preferredConnID, botID, host, repo string, vars map[string]string, r *http.Request, trust store.RunTrust) (map[string]string, mintedGrant, error) {
+func (s *Server) injectRepoGrant(ctx context.Context, teamID, preferredConnID, botID, host, repo string, vars map[string]string, r *http.Request, trust store.RunTrust) (map[string]string, mintedGrant, error) {
 	if strings.TrimSpace(vars["pr_url"]) != "" {
 		return vars, "", nil
 	}
@@ -203,10 +204,11 @@ func (s *Server) injectRepoReadGrant(ctx context.Context, teamID, preferredConnI
 	}
 	m, err := s.servingBotManifest(ctx, teamID, strings.TrimSpace(botID))
 	if err != nil {
-		s.logWarn("forge run read: the manifest of bot %q for team %s could not be resolved — no repo read grant minted for %s: %v", botID, teamID, repo, err)
+		s.logWarn("forge run read: the manifest of bot %q for team %s could not be resolved — no repo grant minted for %s: %v", botID, teamID, repo, err)
 		return vars, "", nil
 	}
-	caps := readCapabilitiesOf(m, false)
+	caps := append(readCapabilitiesOf(m, false), writeCapabilitiesOf(m, false)...)
+	slices.Sort(caps)
 	if len(caps) == 0 {
 		return vars, "", nil
 	}
@@ -226,17 +228,17 @@ func (s *Server) injectRepoReadGrant(ctx context.Context, teamID, preferredConnI
 	}, host, conn.Provider, vars, base)
 }
 
-// runReadClientFor is the client a run read on (conn, repo) goes through. On
-// a GitHub App connection it is a client of its own, backed by an
+// runGrantClientFor is the client a run read or write on (conn, repo) goes
+// through. On a GitHub App connection it is a client of its own, backed by an
 // installation token minted for this one call with perms, narrowed to the
-// one repository. Every other connection reads with the client every
+// one repository. Every other connection calls with the client every
 // server-mediated forge call on the repository uses (forgeWriterFor). Both
 // leave through the credential's egress client.
-func (s *Server) runReadClientFor(ctx context.Context, conn forge.Connection, repo string, perms map[string]string) (forge.Admin, error) {
+func (s *Server) runGrantClientFor(ctx context.Context, conn forge.Connection, repo string, perms map[string]string) (forge.Admin, error) {
 	if conn.Kind != forge.KindGitHubApp {
 		return s.forgeWriterFor(ctx, conn, repo)
 	}
-	tok, err := s.mintRunReadToken(ctx, conn, repo, perms)
+	tok, err := s.mintRunGrantToken(ctx, conn, repo, perms)
 	if err != nil {
 		return nil, err
 	}
@@ -248,16 +250,16 @@ func (s *Server) runReadClientFor(ctx context.Context, conn forge.Connection, re
 	}, nil
 }
 
-// mintRunReadToken mints a run read's per-call token: perms, narrowed to the
-// one repository. An installation that does not grant perms refuses the mint
+// mintRunGrantToken mints a run read's or write's per-call token: perms,
+// narrowed to the one repository. An installation that does not grant perms refuses the mint
 // (forge.ErrPermissionsNotGranted).
-func (s *Server) mintRunReadToken(ctx context.Context, conn forge.Connection, repo string, perms map[string]string) (string, error) {
+func (s *Server) mintRunGrantToken(ctx context.Context, conn forge.Connection, repo string, perms map[string]string) (string, error) {
 	if len(perms) == 0 {
-		return "", errors.New("forge run read: no permission set to mint")
+		return "", errors.New("forge run call: no permission set to mint")
 	}
 	name := shortRepoName(repo)
 	if name == "" {
-		return "", fmt.Errorf("forge run read: %q names no repository", repo)
+		return "", fmt.Errorf("forge run call: %q names no repository", repo)
 	}
 	cfg, _, err := s.githubAppConfigForConnection(ctx, conn)
 	if err != nil {
@@ -332,11 +334,19 @@ func decodeRunRead(w http.ResponseWriter, r *http.Request, into any) error {
 	return dec.Decode(into)
 }
 
-// authorizeRunRead runs the grant checks every run read shares, and, for a
-// read bound to a pull request (number > 0), the pull-request binding: the
-// grant must be bound to one (pullRequestGrant) and to this one.
+// authorizeRunRead runs the grant checks every run read shares
+// (authorizeBoundCall) with the run-read codes.
 func (s *Server) authorizeRunRead(r *http.Request, token, runID, repo, capability string, number int) (securityAlertsCall, *securityAlertsRefusal) {
-	call, ref := s.authorizeScheduleGrantCall(r, token, runID, repo, capability, runReadCodes)
+	return s.authorizeBoundCall(r, token, runID, repo, capability, number, runReadCodes)
+}
+
+// authorizeBoundCall runs the grant checks every grant surface shares
+// (authorizeScheduleGrantCall), and, for a call bound to a pull request
+// (number > 0), the pull-request binding: the grant must be bound to one
+// (pullRequestGrant) and to this one. A grant a pre-binding record left at
+// PullNumber zero is bound to none it may act on.
+func (s *Server) authorizeBoundCall(r *http.Request, token, runID, repo, capability string, number int, c grantCallCodes) (securityAlertsCall, *securityAlertsRefusal) {
+	call, ref := s.authorizeScheduleGrantCall(r, token, runID, repo, capability, c)
 	if ref != nil || number <= 0 {
 		return call, ref
 	}
@@ -345,9 +355,9 @@ func (s *Server) authorizeRunRead(r *http.Request, token, runID, repo, capabilit
 	case err != nil:
 		return securityAlertsCall{}, &securityAlertsRefusal{status: http.StatusForbidden, code: grantNoPullRequestReason, reason: err.Error()}
 	case !ok:
-		return securityAlertsCall{}, &securityAlertsRefusal{status: http.StatusUnauthorized, code: runReadRefusedUnknownGrant, reason: "unknown or expired run token"}
+		return securityAlertsCall{}, &securityAlertsRefusal{status: http.StatusUnauthorized, code: c.unknownGrant, reason: "unknown or expired run token"}
 	case g.PullNumber != number:
-		return securityAlertsCall{}, &securityAlertsRefusal{status: http.StatusForbidden, code: runReadRefusedPull,
+		return securityAlertsCall{}, &securityAlertsRefusal{status: http.StatusForbidden, code: c.pull,
 			reason: fmt.Sprintf("the run token is scoped to pull request %s#%d, not #%d", g.Repo, g.PullNumber, number)}
 	}
 	return call, nil
@@ -449,7 +459,7 @@ func (s *Server) handleForgeReadIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	repo := call.grant.Repo
 	out := runReadIssuesResponse{Repo: repo, Provider: string(call.conn.Provider)}
-	client, err := s.runReadClientFor(r.Context(), call.conn, repo, forgegithub.IssueReadOrPullInstallationPermissions())
+	client, err := s.runGrantClientFor(r.Context(), call.conn, repo, forgegithub.IssueReadOrPullInstallationPermissions())
 	if err != nil {
 		status, code, reason := runReadMintFailure(err)
 		s.auditRunRead(call, "issues", 0, code)
@@ -569,7 +579,7 @@ func (s *Server) handleForgePRThread(w http.ResponseWriter, r *http.Request) {
 	if req.DiscussionID != "" {
 		perms = forgegithub.PRReviewCommentsInstallationPermissions()
 	}
-	client, err := s.runReadClientFor(r.Context(), call.conn, repo, perms)
+	client, err := s.runGrantClientFor(r.Context(), call.conn, repo, perms)
 	if err != nil {
 		status, code, reason := runReadMintFailure(err)
 		s.auditRunRead(call, "thread", 0, code)
@@ -696,7 +706,7 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	repo := call.grant.Repo
-	client, err := s.runReadClientFor(r.Context(), call.conn, repo, perms)
+	client, err := s.runGrantClientFor(r.Context(), call.conn, repo, perms)
 	if err != nil {
 		status, code, reason := runReadMintFailure(err)
 		s.auditRunRead(call, "gate_history:"+req.Kind, 0, code)
