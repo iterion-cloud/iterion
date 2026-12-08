@@ -92,8 +92,9 @@ const irContentNonceBytes = 16
 // publisher stashes a run's oversized IR under ir/<run_id>.json, so a run
 // named after this id would have its program written there. No caller can
 // predict the id: it exists from the publication on, carried by the run's
-// own queue message, and named only in operator logs and in the run's own
-// error when loading it fails. A failed or short read of random is an
+// own queue message, and named whole only in operator logs. Every text a run
+// shows — its error when loading the IR fails, a refusal, a park — names it
+// with its nonce redacted (RedactIRContentNonces). A failed or short read of random is an
 // error: the id is never built from a predictable nonce.
 //
 // It lives in the run's "-bundle-" family on purpose, so the release before

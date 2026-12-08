@@ -235,7 +235,7 @@ func deliveredIR(ctx context.Context, blobs store.IRBlobStore, msg *queue.RunMes
 	}
 	raw, err := blobs.GetIRBlob(ctx, msg.IRRef.StorageKey)
 	if err != nil {
-		return nil, fmt.Errorf("runview: freeze the program of run %s: fetch its out-of-band IR %s: %w", msg.RunID, msg.IRRef.StorageKey, err)
+		return nil, store.RedactIRContentNonceErr(fmt.Errorf("runview: freeze the program of run %s: fetch its out-of-band IR %s: %w", msg.RunID, msg.IRRef.StorageKey, err))
 	}
 	return raw, nil
 }

@@ -2,6 +2,7 @@ package runview
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -624,5 +625,36 @@ func TestSummariseDiagnostics_ErrorsOnly(t *testing.T) {
 	}
 	if got := summariseDiagnostics(errs); !strings.Contains(got, "C001") || strings.Contains(got, "C089") {
 		t.Fatalf("summary = %q, want the error named and the warnings absent", got)
+	}
+}
+
+// A freeze that cannot read the message's out-of-band IR refuses with the IR
+// content id's nonce redacted (#3867): the refusal reaches the park that
+// asked for the freeze, and the run's readers must not learn the nonce. The
+// store's error, which names the key, keeps its chain. Red when the nonce
+// survives in the refusal or os.ErrNotExist is no longer reachable.
+func TestFreezeProgram_AnUnreadableIRRefNeverShowsItsNonce(t *testing.T) {
+	blobs := newMemIRBlobs()
+	v1, h1 := transportOf(t, frozenV1)
+	id, err := store.IRContentLogicalID("run-a", queue.IRDigest(v1), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := blobs.PutIRBlob(context.Background(), id, v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := id[len(id)-32:]
+	blobs.getErr = fmt.Errorf("store/mongo: get IR blob %s: %w", key, os.ErrNotExist)
+	msg := &queue.RunMessage{RunID: "run-a", WorkflowName: "frozen", WorkflowHash: h1, IRRef: &queue.IRRef{StorageKey: key, Backend: queue.IRBackendS3, Digest: queue.IRDigest(v1)}}
+	_, err = FreezeProgram(context.Background(), blobs, msg, frozenRun("run-a", h1), store.FrozenProgramSourceCapacity)
+	if err == nil {
+		t.Fatal("the freeze succeeded although the IR could not be read")
+	}
+	if strings.Contains(err.Error(), nonce) || !strings.Contains(err.Error(), store.RedactedIRContentNonce) {
+		t.Fatalf("refusal %q, want the content id with its nonce redacted", err)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refusal %v lost the store's os.ErrNotExist", err)
 	}
 }

@@ -5739,7 +5739,10 @@ func (p *Publisher) offloadOversizedIR(ctx context.Context, msg *queue.RunMessag
 	}
 	key, err := blobs.PutIRBlob(ctx, logicalID, msg.IRCompiled)
 	if err != nil {
-		return fmt.Errorf("cloudpublisher: stash oversized IR for run %s: %w", msg.RunID, err)
+		// The launch's refusal names the content id without its nonce; the
+		// operator log keeps it whole.
+		p.logger.Error("cloudpublisher: run %s: stash oversized IR under %s: %v", msg.RunID, logicalID, err)
+		return store.RedactIRContentNonceErr(fmt.Errorf("cloudpublisher: stash oversized IR for run %s: %w", msg.RunID, err))
 	}
 	msg.IRCompiled = nil
 	msg.IRRef = &queue.IRRef{StorageKey: key, Backend: backend, Digest: digest}
