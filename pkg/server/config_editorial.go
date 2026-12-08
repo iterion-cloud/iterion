@@ -291,7 +291,7 @@ func (s *Server) handleEditorialStart(w http.ResponseWriter, r *http.Request) {
 		s.writeLaunchDenial(w, r, deny)
 		return
 	}
-	result, err := s.launchRun(ctx, requestLaunch(r), spec)
+	result, err := s.launchRun(ctx, requestLaunch(r).pushing(gitPushLaneEditorial, nil), spec)
 	if err != nil {
 		if !runview.RunMayHaveStarted(err) {
 			adm.rollback(s.logger)

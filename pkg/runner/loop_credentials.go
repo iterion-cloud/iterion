@@ -103,6 +103,14 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 	if err != nil {
 		return ctx, nil, fmt.Errorf("unseal run_secrets %s: %w", msg.SecretsRef, err)
 	}
+	// The push allowance is the server's decision: one this runner would
+	// not map onto its gateway's policy refuses the run, never narrows or
+	// widens silently.
+	if gp := bundle.GitPush; gp != nil {
+		if err := gp.Check(); err != nil {
+			return ctx, nil, fmt.Errorf("run_secrets %s: %w", msg.SecretsRef, err)
+		}
+	}
 	// The bundle is the LAUNCH's snapshot, and a redelivery opens the same
 	// one hours later: a ref'd secret is re-read from its store record now,
 	// before the clone and every other consumer reads it.
@@ -171,11 +179,14 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 		// Per-secret egress narrowing from bot-secret bindings; the guard
 		// intersects these with the workflow's declared hosts. Hostnames
 		// are not secret, so cleanup below leaves them untouched.
-		GenericHosts:         bundle.GenericSecretHosts,
-		GenericRefs:          bundle.GenericSecretRefs,
+		GenericHosts: bundle.GenericSecretHosts,
+		GenericRefs:  bundle.GenericSecretRefs,
 		// The server-bound clone credential: read by cloneCredentialToken
 		// before any generic secret, and judged on its exact origins.
 		Clone: bundle.CloneCredential,
+		// The server's push allowance (not secret): what the run's git
+		// gateway lets it push; nil pushes nothing.
+		GitPush:              bundle.GitPush,
 		OAuthCredentialFiles: map[string]string{},
 		ForgeAppBotLogin:     bundle.ForgeAppBotLogin,
 		// Slot names (not values) — safe to keep past cleanup. The

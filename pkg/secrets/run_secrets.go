@@ -106,6 +106,11 @@ type RunBundle struct {
 	// URL whose origin is one of them; nil otherwise. The runner reads it
 	// before any generic secret and refuses a clone outside its origins.
 	CloneCredential *CloneCredential `json:"clone_credential,omitempty"`
+	// GitPush is what the run may push to its bound repository, as the
+	// server decided it at launch (stored on the run, re-sealed as stored on
+	// every resume). Nil pushes nothing; it travels only beside the
+	// CloneCredential it governs.
+	GitPush *GitPushAllowance `json:"git_push,omitempty"`
 	// OAuthCredentials maps "claude_code" / "codex" → opaque blob
 	// that the runner materialises as a credentials.json /
 	// auth.json before spawning the CLI subprocess.
@@ -254,6 +259,9 @@ func SealRunBundle(sealer Sealer, tenantID, pool, runID string, b RunBundle) ([]
 		return nil, "", err
 	}
 	if err := b.checkCloneCredential(); err != nil {
+		return nil, "", err
+	}
+	if err := b.checkGitPush(); err != nil {
 		return nil, "", err
 	}
 	body, err := json.Marshal(b)

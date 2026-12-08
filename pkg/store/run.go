@@ -1917,6 +1917,18 @@ type Run struct {
 	// and mirrored onto the queue message so the runner's recordOrgSpend
 	// charges the author's dollars beside the org's.
 	ForkAuthorSubject string `json:"fork_author_subject,omitempty" bson:"fork_author_subject,omitempty"`
+	// GitPush is what the run may push to RepoURL through the runner's git
+	// gateway, as the server decided it at launch from the bot's manifest,
+	// the lane's own facts and the run's trust. Write-once like Trust: every
+	// resume and retry re-seals THIS value, never a re-derivation from a
+	// source that may have moved. Nil pushes nothing.
+	GitPush *RunGitPush `json:"git_push,omitempty" bson:"git_push,omitempty"`
+	// CloneForgeProvider is the forge provider (github, gitlab, forgejo) of
+	// the lane that named RepoURL, when that lane knew it: the publisher binds
+	// a hand-entered forge credential to that provider's origins alone, on the
+	// launch and on every resume. Empty binds it to every provider's. Write-
+	// once like Trust.
+	CloneForgeProvider string `json:"clone_forge_provider,omitempty" bson:"clone_forge_provider,omitempty"`
 	// ProjectPath is the stable forge slug ("group/project" on GitLab,
 	// "owner/repo" on GitHub/Forgejo) the run targets. Distinct from the
 	// raw RepoURL clone URL: it is the normalized, human-meaningful
@@ -2103,6 +2115,19 @@ type Run struct {
 	// node for a "final_answer" field. Set by callers that know their
 	// bot's terminal node id, to disambiguate.
 	CallbackAnswerNode string `json:"callback_answer_node,omitempty" bson:"callback_answer_node,omitempty"`
+}
+
+// RunGitPush is the push allowance a run stores (Run.GitPush): the data of
+// secrets.GitPushAllowance, which owns its vocabulary and validation.
+type RunGitPush struct {
+	// Mode is none, branches, pr_head or state_ref.
+	Mode string `json:"mode" bson:"mode"`
+	// Ref is the exact refs/heads/<branch> a pr_head or state_ref allowance
+	// names; empty otherwise.
+	Ref string `json:"ref,omitempty" bson:"ref,omitempty"`
+	// DefaultBranch is the repository's default branch as the lane knew it;
+	// empty when it did not.
+	DefaultBranch string `json:"default_branch,omitempty" bson:"default_branch,omitempty"`
 }
 
 // BotOrigin is the durable provenance of the bot/workflow code executed by a

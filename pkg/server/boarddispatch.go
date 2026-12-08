@@ -1761,6 +1761,16 @@ func retryLayerPolicy(cfg webhooks.Config) *retrypolicy.Policy {
 	return &p
 }
 
+// boardCloneForgeProvider is the forge provider a carded run's clone
+// credential is bound under: the card's integration's, "" when the card
+// names none.
+func boardCloneForgeProvider(integration *webhooks.Config) string {
+	if integration == nil {
+		return ""
+	}
+	return webhookCloneForgeProvider(integration.Provider)
+}
+
 // boardCardRepoIdentity derives the repository identity a carded run is
 // metered and bounded by (#2371, D33): the slug the launch's spend counts
 // against and the per-repo quota reads. integration is the card's own
@@ -2075,6 +2085,8 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 		RefuseUndecidedRoutingFields: true,
 		RepoURL:                      lc.RepoURL,
 		RepoRef:                      lc.RepoRef,
+		// The forge of the integration the card names, when it names one.
+		CloneForgeProvider: boardCloneForgeProvider(integration),
 		// ProjectPath is what the runner's spend meter reads back off the
 		// run document (repoForSpend): stamping it here is what CHARGES the
 		// board run to its repository, and the gate subject below is what
@@ -2121,7 +2133,7 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 		s.revokeUnlaunchedGrant(minted)
 		return &launchRefusal{cardID: iss.ID, cause: deny.err()}
 	}
-	res, err := s.launchRun(ctx, systemLaunch(boardDispatcherActor), spec)
+	res, err := s.launchRun(ctx, systemLaunch(boardDispatcherActor).pushing(gitPushLaneBoard, lb.Manifest), spec)
 	if err != nil {
 		// The fact travels on the error (RunPersistedError, or a queue
 		// publish that landed and then reported failure — the publisher

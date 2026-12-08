@@ -44,6 +44,7 @@ tags: [security, scheduled, board, triage]
 schema_version: 1
 
 forge:
+  push: state_ref  # push only refs/heads/iterion/state/security-posture
   secret: forge_token
   token_scopes:
     repository: write      # push the state branch (iterion/state/security-posture)

@@ -62,6 +62,12 @@ invocations:
     context_vars: { mode: watch }
     schedule: { suggested_cron: "17 * * * *" }
 
+## What a run may push through the runner's git gateway: only its own state branch, refs/heads/iterion/state/vuln-watch.
+forge:
+  push: state_ref
+  token_scopes:
+    repository: write
+
 ## Studio launch-form hierarchy: `primary` inputs render top-level in
 ## the declared order; `hidden` vars are internal plumbing kept out of
 ## the form (still settable via --var / bot_args).

@@ -194,6 +194,20 @@ never holds it:
 | `review_bots: [<slug>…]` (not a scope: a list beside `token_scopes`) | `review_launch` | launch a listed bot on a pull request the run opened (`POST /api/v1/forge/launch-review`, [forge-review-launch.md](forge-review-launch.md)) |
 
 (`statuses` is what makes a bot a required check; it mints no capability.)
+
+`push: none|branches|pr_head|state_ref` (beside `token_scopes`, absent =
+`none`) is what a run of the bot may push to its repository through the
+runner's git gateway; anything but `none` requires `repository: write`. The
+server decides each run's allowance at the launch chokepoint
+(`pkg/server/git_push_allowance.go`), stores it on the run (write-once) and
+seals it beside the clone credential; every resume re-seals the stored value.
+An untrusted run pushes nothing; `branches` is any branch but the default one
+and `iterion/state/*`, `iterion/run-*`; `pr_head` is the head branch of the
+same-repository pull request the verified webhook payload names (never a
+launch var — on every other lane it is `none`); `state_ref` is
+`refs/heads/iterion/state/<bot-slug>`, from the launched bot id, never a
+`state_branch` var. The catalog's declarations are pinned by
+`bots/forge_push_catalog_test.go`.
 The four merge-gate and dispatch scopes mint at `write` (or `admin`).
 The operator pin `forge_publish_mutations` set to anything but `true` strips
 every capability that changes the forge, and leaves `security_alerts_read`

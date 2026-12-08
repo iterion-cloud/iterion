@@ -278,7 +278,7 @@ func (s *Server) handleGitLabMergeRequestEvent(ctx context.Context, w http.Respo
 		// refuses everything but a PROVEN same-repo head, so the default
 		// trust here is stated rather than guessed: only a payload that
 		// proves the head lives in this project reaches the launch.
-		launchProvenance{})
+		launchProvenance{DefaultBranch: p.DefaultBranch})
 
 	// Push debounce: a synchronize launch waits out a quiet window so a
 	// volley of pushes costs one review of the final head (a re-request
@@ -1433,6 +1433,11 @@ func (s *Server) launchScheduledBot(ctx context.Context, sb cloudsched.Scheduled
 		return err
 	}
 	spec.ProjectPath = repo
+	if binding != nil {
+		// The integration's forge: a hand-entered clone credential is bound
+		// to that provider's origins alone.
+		spec.CloneForgeProvider = string(binding.integration.Provider)
+	}
 	keyPins, err := s.scheduledKeyOverrides(ctx, sb, binding, pinAudience{bot: botregistry.NormalizeName(lb.BotID), repo: repo})
 	if err != nil {
 		return err
@@ -1468,7 +1473,7 @@ func (s *Server) launchScheduledBot(ctx context.Context, sb cloudsched.Scheduled
 		return err
 	}
 	spec.Vars = vars
-	if _, err = s.launchRun(ctx, systemLaunch(scheduledLaunchActor), spec); err != nil {
+	if _, err = s.launchRun(ctx, systemLaunch(scheduledLaunchActor).pushing(gitPushLaneSchedule, lb.Manifest), spec); err != nil {
 		// The slot follows the error's own fact (#1725): a launch proven
 		// not to have started hands the metered unit back; a publish that
 		// landed keeps it — the run it describes exists or may be claimed.
@@ -1740,7 +1745,9 @@ func buildScheduledLaunchSpec(sb cloudsched.ScheduledBot, path, source string, r
 // it does not already prove.
 func (s *Server) webhookLauncherFor(cfg webhooks.Config, t forgeLaunchTarget, deliveryID string, from launchOrigin) func(context.Context, string, map[string]string, string, string, string, map[string]string, map[string]string) (string, error) {
 	return func(ctx context.Context, botID string, vars map[string]string, repoURL, repoRef, projectPath string, keyOverrides, secretOverrides map[string]string) (string, error) {
-		return s.launchWebhookBot(ctx, from, cfg, botID, vars, repoURL, repoRef, projectPath, keyOverrides, secretOverrides, t.Trust, t.ExpectedSHA, t.forkAuthorSubject(), deliveryID)
+		// The target's push facts ride the origin to the launch chokepoint,
+		// which decides the run's push allowance from them.
+		return s.launchWebhookBot(ctx, from.withPullRequestHead(t.PRHead, t.DefaultBranch), cfg, botID, vars, repoURL, repoRef, projectPath, keyOverrides, secretOverrides, t.Trust, t.ExpectedSHA, t.forkAuthorSubject(), deliveryID)
 	}
 }
 
@@ -1841,7 +1848,7 @@ func (s *Server) launchWebhookBot(ctx context.Context, from launchOrigin, cfg we
 		}
 	}
 	lb.Stamp(&spec)
-	res, err := s.launchRun(ctx, from, spec)
+	res, err := s.launchRun(ctx, from.pushing(gitPushLaneWebhook, lb.Manifest), spec)
 	if err != nil {
 		return "", err
 	}

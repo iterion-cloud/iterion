@@ -1118,6 +1118,9 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					if err := p.sealCloneCredential(ctx, runID, tenantID, clone, &bundle, resolved); err != nil {
 						return err
 					}
+					// The push allowance the server decided travels beside the
+					// clone credential it governs, as the run stores it.
+					sealGitPush(clone, &bundle)
 				}
 
 			case credentialTierOAuth:
@@ -4152,6 +4155,11 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		ProjectPath:       spec.ProjectPath,
 		BotID:             spec.BotID,
 		BotSourceTenant:   botSourceTenantOf(spec.BotBundle),
+
+		// The server's push allowance and the lane's forge provider, stored
+		// write-once: every resume re-seals and re-binds from these.
+		GitPush:            spec.GitPush,
+		CloneForgeProvider: spec.CloneForgeProvider,
 		// The tier the launch resolver actually served, in its own field:
 		// BotSourceTenant is empty for a baked bundle AND for a run that
 		// resolved no bot, so it cannot say which of the two happened.
@@ -4305,7 +4313,7 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	// The repository this launch serves rides the context into the walk:
 	// a key restricted to repositories is spent only for one of them.
 	ctx = secrets.WithLaunchRepo(ctx, spec.ProjectPath)
-	creds, err := p.resolveAndSealCredentials(ctx, runID, orgID, tenantID, ownerID, spec.BotID, runnerPool, wf, spec.KeyOverrides, spec.SecretOverrides, launchView, spec.Vars, spec.Trust, r.PinnedProviders, spec.LLMRoutePolicy, spec.PoolAttachment, boundaryDerived, cloneTarget{repoURL: spec.RepoURL, forgeProvider: spec.CloneForgeProvider})
+	creds, err := p.resolveAndSealCredentials(ctx, runID, orgID, tenantID, ownerID, spec.BotID, runnerPool, wf, spec.KeyOverrides, spec.SecretOverrides, launchView, spec.Vars, spec.Trust, r.PinnedProviders, spec.LLMRoutePolicy, spec.PoolAttachment, boundaryDerived, cloneTarget{repoURL: spec.RepoURL, forgeProvider: spec.CloneForgeProvider, gitPush: spec.GitPush})
 	// A donor's admission is consumed the moment it is granted. Armed BEFORE
 	// the error check: resolveAndSealCredentials can fail AFTER acquiring —
 	// sealing the bundle, persisting it — and still returns the grant. Every
@@ -5225,7 +5233,7 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 	// The run's content boundary replays as the launch froze it (ADR-131
 	// §4): the bundle this resume seals carries the ambient refusal, and the
 	// ladder screens, on the stamp the message replays beside it.
-	creds, secretsErr := p.resolveAndSealCredentials(secretsCtx, spec.RunID, priorOrgID, prior.TenantID, prior.OwnerID, prior.BotID, prior.RunnerPool, wf, prior.KeyOverrides, prior.SecretOverrides, resumeView, launchVarsAsStrings(prior.Inputs), prior.Trust, prior.PinnedProviders, prior.LLMRoutePolicy, prior.PoolAttachment, boundaryFrozen(prior.ContentBoundary).forkOf(prior.ForkedFrom), cloneTarget{repoURL: prior.RepoURL})
+	creds, secretsErr := p.resolveAndSealCredentials(secretsCtx, spec.RunID, priorOrgID, prior.TenantID, prior.OwnerID, prior.BotID, prior.RunnerPool, wf, prior.KeyOverrides, prior.SecretOverrides, resumeView, launchVarsAsStrings(prior.Inputs), prior.Trust, prior.PinnedProviders, prior.LLMRoutePolicy, prior.PoolAttachment, boundaryFrozen(prior.ContentBoundary).forkOf(prior.ForkedFrom), cloneTarget{repoURL: prior.RepoURL, forgeProvider: prior.CloneForgeProvider, gitPush: prior.GitPush})
 	grant = creds.poolLease()
 	releasedGrants = creds.releasedGrants
 	if len(creds.grants) > 1 {

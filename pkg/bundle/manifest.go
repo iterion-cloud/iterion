@@ -746,6 +746,49 @@ const (
 	ReviewLaunchMaxVar = "max_review_launches"
 )
 
+// ForgeScopeRepository is the scope a bot declares to write to the
+// repository's contents; forge.push other than none requires it at write.
+const ForgeScopeRepository = "repository"
+
+// The forge.push vocabulary: what a run of the bot may push to its bound
+// repository through the runner's git gateway. The server derives the run's
+// sealed allowance from it (pkg/secrets.GitPushMode spells the same words),
+// narrowed by the launch lane's facts and the run's trust; absent is none.
+const (
+	// ForgePushNone pushes nothing.
+	ForgePushNone = "none"
+	// ForgePushBranches creates and fast-forwards any branch but the default
+	// one and the engine's own namespaces.
+	ForgePushBranches = "branches"
+	// ForgePushPRHead fast-forwards the head branch of the same-repository
+	// pull request the forge payload names — only on a lane that has one.
+	ForgePushPRHead = "pr_head"
+	// ForgePushStateRef creates and fast-forwards the bot's own state branch,
+	// refs/heads/iterion/state/<bot-slug>.
+	ForgePushStateRef = "state_ref"
+)
+
+// knownForgePush is the accepted forge.push vocabulary.
+var knownForgePush = map[string]bool{ForgePushNone: true, ForgePushBranches: true, ForgePushPRHead: true, ForgePushStateRef: true}
+
+// KnownForgePushModes lists the forge.push vocabulary, sorted.
+func KnownForgePushModes() []string {
+	out := make([]string, 0, len(knownForgePush))
+	for m := range knownForgePush {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// PushMode is the manifest's forge.push, none when absent. Nil-safe.
+func (f *ForgeRequirements) PushMode() string {
+	if f == nil || strings.TrimSpace(f.Push) == "" {
+		return ForgePushNone
+	}
+	return f.Push
+}
+
 // DispatchWorkflowVar is the launch var naming the workflow file a bot
 // declaring ForgeScopeActions dispatches. The server binds the dispatch grant
 // to its value on the schedule row, which only an operator writes (the
@@ -826,6 +869,15 @@ type ForgeRequirements struct {
 	// Rationale is free text shown verbatim in the Integrations enable
 	// dialog so the operator understands why each scope is requested.
 	Rationale string `yaml:"rationale,omitempty"`
+
+	// Push is what a run of this bot may push to its bound repository
+	// through the runner's git gateway: none, branches, pr_head or
+	// state_ref (ForgePush*). Absent is none. Anything but none requires
+	// token_scopes.repository at write. The server narrows it per launch: an
+	// untrusted run pushes nothing, pr_head only on a lane whose forge
+	// payload names a same-repository pull request head, state_ref only the
+	// bot's own refs/heads/iterion/state/<bot-slug>.
+	Push string `yaml:"push,omitempty"`
 
 	// ReviewBots names the catalogue bots (slugs) a repo-bound schedule's
 	// run of this bot may ask the server to launch on a pull request it
@@ -1941,6 +1993,18 @@ func validateForgeRequirements(f *ForgeRequirements) error {
 		}
 		if !knownForgeScopeLevels[level] {
 			return fmt.Errorf("forge.token_scopes[%s]: invalid level %q (want read, write, or admin)", key, level)
+		}
+	}
+	if f.Push != "" {
+		if !knownForgePush[f.Push] {
+			return fmt.Errorf("forge.push: unknown value %q (known: %s)", f.Push, strings.Join(KnownForgePushModes(), ", "))
+		}
+		if f.Push != ForgePushNone {
+			switch f.TokenScopes[ForgeScopeRepository] {
+			case "write", "admin":
+			default:
+				return fmt.Errorf("forge.push: %s pushes to the repository, which needs token_scopes.%s: write (declared: %q)", f.Push, ForgeScopeRepository, f.TokenScopes[ForgeScopeRepository])
+			}
 		}
 	}
 	seenReview := map[string]bool{}

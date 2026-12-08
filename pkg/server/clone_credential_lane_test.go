@@ -123,7 +123,7 @@ func ghOpenPRCloning(t *testing.T, cloneURL string) string {
 // github.com's origins only.
 func TestUnpinnedGitHubWebhookRefusesAHandEnteredTokenForAPayloadCloneURLOffItsForge(t *testing.T) {
 	for name, cloneURL := range map[string]string{
-		"an attacker's host":  "https://evil.example/acme/widgets.git",
+		"an attacker's host":   "https://evil.example/acme/widgets.git",
 		"another forge's SaaS": "https://gitlab.com/acme/widgets.git",
 	} {
 		t.Run(name, func(t *testing.T) {

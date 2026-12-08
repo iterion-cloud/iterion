@@ -1102,6 +1102,8 @@ func testRunTrustRoundTrip(t *testing.T, s store.RunStore) {
 	r.Trust = store.RunTrustFork
 	r.RepoSHAExpected = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 	r.ForkAuthorSubject = conformanceForkAuthor
+	r.GitPush = conformanceGitPush()
+	r.CloneForgeProvider = "gitlab"
 	if err := s.SaveRun(ctx, r); err != nil {
 		t.Fatalf("SaveRun: %v", err)
 	}
@@ -1121,6 +1123,20 @@ func testRunTrustRoundTrip(t *testing.T, s store.RunStore) {
 	if got.ForkAuthorSubject != conformanceForkAuthor {
 		t.Errorf("persisted ForkAuthorSubject = %q; want %q — a backend that drops it un-meters the fork author on every resume and on the runner's second charge", got.ForkAuthorSubject, conformanceForkAuthor)
 	}
+	// The push allowance and the lane's forge provider are what every resume
+	// re-seals: a backend that drops them pushes nothing on resume, or binds
+	// a hand-entered clone credential to every forge's origins.
+	if got.GitPush == nil || *got.GitPush != *conformanceGitPush() {
+		t.Errorf("persisted GitPush = %+v; want %+v", got.GitPush, *conformanceGitPush())
+	}
+	if got.CloneForgeProvider != "gitlab" {
+		t.Errorf("persisted CloneForgeProvider = %q; want gitlab", got.CloneForgeProvider)
+	}
+}
+
+// conformanceGitPush is a stored push allowance naming every field.
+func conformanceGitPush() *store.RunGitPush {
+	return &store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/deps/bump", DefaultBranch: "main"}
 }
 
 // conformanceForkAuthor is a fork author metering subject in
@@ -1162,6 +1178,8 @@ func testRunTrustImmutable(t *testing.T, s store.RunStore) {
 	marking.Trust = store.RunTrustFork
 	marking.RepoSHAExpected = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 	marking.ForkAuthorSubject = conformanceForkAuthor
+	marking.GitPush = conformanceGitPush()
+	marking.CloneForgeProvider = "gitlab"
 	if err := s.SaveRun(ctx, marking); err != nil {
 		t.Fatalf("SaveRun (marking): %v", err)
 	}
@@ -1178,6 +1196,8 @@ func testRunTrustImmutable(t *testing.T, s store.RunStore) {
 	stale.Trust = ""
 	stale.RepoSHAExpected = ""
 	stale.ForkAuthorSubject = ""
+	stale.GitPush = nil
+	stale.CloneForgeProvider = ""
 	if err := s.SaveRun(ctx, stale); err != nil {
 		t.Fatalf("SaveRun (stale): %v", err)
 	}
@@ -1197,6 +1217,15 @@ func testRunTrustImmutable(t *testing.T, s store.RunStore) {
 	if got.ForkAuthorSubject != conformanceForkAuthor {
 		t.Errorf("ForkAuthorSubject = %q after a save that carried the zero value; want %q to survive", got.ForkAuthorSubject, conformanceForkAuthor)
 	}
+	// The launch's push allowance and lane provider: cleared, a resume
+	// pushes nothing it was allowed to, or binds the clone credential to
+	// every forge.
+	if got.GitPush == nil || *got.GitPush != *conformanceGitPush() {
+		t.Errorf("GitPush = %+v after a save that carried nil; want %+v to survive", got.GitPush, *conformanceGitPush())
+	}
+	if got.CloneForgeProvider != "gitlab" {
+		t.Errorf("CloneForgeProvider = %q after a save that carried the zero value; want gitlab to survive", got.CloneForgeProvider)
+	}
 	// And a saver carrying a DIFFERENT non-empty value must not overwrite it
 	// either: write-once means the first answer stands, whatever a later
 	// writer believes. The two store twins disagreed here — one kept the
@@ -1209,6 +1238,8 @@ func testRunTrustImmutable(t *testing.T, s store.RunStore) {
 	rival.Trust = store.RunTrustDefault + "some-other-class"
 	rival.RepoSHAExpected = "1111111111111111111111111111111111111111"
 	rival.ForkAuthorSubject = "forkauthor|org-1|github|1"
+	rival.GitPush = &store.RunGitPush{Mode: "branches"}
+	rival.CloneForgeProvider = "github"
 	if err := s.SaveRun(ctx, rival); err != nil {
 		t.Fatalf("SaveRun (rival): %v", err)
 	}
@@ -1224,6 +1255,12 @@ func testRunTrustImmutable(t *testing.T, s store.RunStore) {
 	}
 	if after.ForkAuthorSubject != conformanceForkAuthor {
 		t.Errorf("ForkAuthorSubject = %q after a rival save; want the original subject — re-pointing it moves the run's spend onto another author's bound", after.ForkAuthorSubject)
+	}
+	if after.GitPush == nil || *after.GitPush != *conformanceGitPush() {
+		t.Errorf("GitPush = %+v after a rival save; want the original %+v — a later saver must not widen what the launch allowed", after.GitPush, *conformanceGitPush())
+	}
+	if after.CloneForgeProvider != "gitlab" {
+		t.Errorf("CloneForgeProvider = %q after a rival save; want the original gitlab", after.CloneForgeProvider)
 	}
 }
 

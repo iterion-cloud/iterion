@@ -149,6 +149,7 @@ forge:
     pull_requests: write     # open the PR
     repository: write         # push the branch
     issues: write             # post the PR URL back onto the source issue
+  push: branches  # the run pushes its own feature branch, never the default one
   secret: forge_token
 
 invocations:

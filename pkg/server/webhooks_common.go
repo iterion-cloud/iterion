@@ -669,9 +669,25 @@ func forgePREventTargets(
 			// trusted default, so both of today's callers are unchanged.
 			Trust:       prov.Trust,
 			ExpectedSHA: prov.ExpectedSHA,
+			// The head every caller proved lives in this repository (an
+			// untrusted head is a fork's, and pushes nothing): the payload's
+			// own source branch, never the vars' source_branch, which the
+			// operator and rule layers above may rewrite.
+			PRHead:        prHeadIfSameRepo(prov.Trust, sourceBranch),
+			DefaultBranch: prov.DefaultBranch,
 		})
 	}
 	return targets
+}
+
+// prHeadIfSameRepo is the push fact a pull-request target carries: its head
+// branch when the provenance is trusted (a same-repository head), none for
+// a fork's.
+func prHeadIfSameRepo(trust store.RunTrust, sourceBranch string) string {
+	if !trust.Trusted() {
+		return ""
+	}
+	return strings.TrimSpace(sourceBranch)
 }
 
 // selectIssueLabeledBot picks the bot for a freshly-labeled issue. Unlike a
@@ -886,6 +902,10 @@ type launchProvenance struct {
 	// Nil on every lane but the fork gesture's — an untrusted target that
 	// names no author is refused by the gate, never launched unmetered.
 	ForkAuthor *webhooks.ForkAuthorRef
+	// DefaultBranch is the repository's default branch as the verified
+	// payload names it: the branch a push allowance never reaches. Empty
+	// when the payload does not say.
+	DefaultBranch string
 }
 
 // forgeLaunchTarget is one resolved (bot, idempotency key, vars) triple of a
@@ -939,6 +959,14 @@ type forgeLaunchTarget struct {
 	// per-contributor bound the tail's admission gate meters. Nil on every
 	// lane but the fork gesture's.
 	ForkAuthor *webhooks.ForkAuthorRef
+	// PRHead is the head branch of the same-repository pull request the
+	// verified payload names — the one ref a pr_head bot may push to — and
+	// DefaultBranch the repository's default branch when the payload says
+	// it. Set by the pull-request event builder alone (forgePREventTargets),
+	// from the payload's own fields, never from a launch var; empty on every
+	// other target.
+	PRHead        string
+	DefaultBranch string
 }
 
 // claimDecided reports the tail's claim decision to the target's observer.
@@ -1438,6 +1466,7 @@ func (s *Server) prepareWebhookTarget(
 			RepoURL: t.RepoURL, RepoRef: t.RepoRef, Trust: t.Trust, ExpectedSHA: t.ExpectedSHA,
 			ForkAuthor:     t.ForkAuthor,
 			SubscriptionID: t.subscriptionID, RoutedBy: t.routedBy,
+			PRHead: t.PRHead, DefaultBranch: t.DefaultBranch,
 		}
 		delivery.PublicBase = s.publicBaseURL(r)
 	}

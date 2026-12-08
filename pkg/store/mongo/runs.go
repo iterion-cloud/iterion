@@ -344,6 +344,16 @@ func writeOnceString(field, incoming string) bson.M {
 	}}
 }
 
+// writeOnceDocument is writeOnceString for an embedded document: the stored
+// one wins whenever present; otherwise incoming is written, or the field
+// stays absent when incoming is nil.
+func writeOnceDocument[T any](field string, incoming *T) bson.M {
+	if incoming == nil {
+		return bson.M{"$ifNull": bson.A{field, "$$REMOVE"}}
+	}
+	return bson.M{"$ifNull": bson.A{field, bson.M{"$literal": incoming}}}
+}
+
 func (s *Store) SaveRun(ctx context.Context, r *store.Run) error {
 	return s.saveRun(ctx, r, nil)
 }
@@ -517,6 +527,8 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 	delete(doc, "trust")
 	delete(doc, "repo_sha_expected")
 	delete(doc, "fork_author_subject")
+	delete(doc, "git_push")
+	delete(doc, "clone_forge_provider")
 	if park != nil {
 		// The retry state is the armings' (retryArmingSet), never the
 		// saver's: the persisted one is kept and the park's arming lands on
@@ -620,6 +632,10 @@ func (s *Store) saveRun(ctx context.Context, r *store.Run, park *store.CapacityP
 		// later re-entry — a resume, a retry, the runner's second charge —
 		// reads the subject back from this document.
 		"fork_author_subject": writeOnceString("$fork_author_subject", r.ForkAuthorSubject),
+		// The launch's push allowance and lane forge provider: every resume
+		// re-seals them as stored (the FS twin's write-once in SaveRun).
+		"git_push":             writeOnceDocument("$git_push", r.GitPush),
+		"clone_forge_provider": writeOnceString("$clone_forge_provider", r.CloneForgeProvider),
 		"routing_policy": bson.M{"$cond": bson.A{
 			bson.M{"$ne": bson.A{bson.M{"$ifNull": bson.A{"$routing_policy", nil}}, nil}},
 			"$routing_policy",

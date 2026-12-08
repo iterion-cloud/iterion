@@ -61,6 +61,9 @@ type Credentials struct {
 	// token git clones, fetches and banks with, and the exact origins it may
 	// be presented to. nil when the bundle carries none.
 	Clone *CloneCredential
+	// GitPush is the run's sealed push allowance (RunBundle.GitPush): nil
+	// pushes nothing.
+	GitPush *GitPushAllowance
 	// OAuthCredentialFiles maps "claude_code" / "codex" → the
 	// absolute path of a temp directory holding the materialised
 	// credentials.json or auth.json. The delegate backends pass

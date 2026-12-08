@@ -188,6 +188,7 @@ func (s *Server) deferSyncLaunch(
 			BotID: t.BotID, IdemKey: t.IdemKey, Vars: t.Vars,
 			RepoURL: t.RepoURL, RepoRef: t.RepoRef,
 			Trust: t.Trust, ExpectedSHA: t.ExpectedSHA, ForkAuthor: t.ForkAuthor,
+			PRHead: t.PRHead, DefaultBranch: t.DefaultBranch,
 		})
 	}
 	accepted, err := s.webhookDeferred.Upsert(ctx, d)
@@ -390,6 +391,8 @@ func (s *Server) fireDeferredWebhookLaunch(ctx context.Context, d webhooks.Defer
 			// per-contributor bound, and an untrusted target it cannot
 			// meter is refused, never launched unmetered.
 			Trust: t.Trust, ExpectedSHA: t.ExpectedSHA, ForkAuthor: t.ForkAuthor,
+			// The push facts the payload named, parked with the rest.
+			PRHead: t.PRHead, DefaultBranch: t.DefaultBranch,
 		}, d.PayloadHash, d.SourceIP)
 		if res.Status == webhooks.StatusLaunched {
 			s.scheduleForgeBoardProjection(meta.ProjectPath)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/SocialGouv/iterion/pkg/audit"
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/store"
 )
@@ -44,6 +45,10 @@ type launchOrigin struct {
 	// delivery replayed from a parked row carries the address the delivery
 	// arrived from, and the replay's request is synthetic.
 	ip string
+	// push is what the lane states for the run's git push allowance
+	// (pushing, withPullRequestHead); launchRunWith decides the allowance
+	// from it and refuses a repo-targeted launch that states no lane.
+	push gitPushFacts
 }
 
 // requestLaunch attributes a launch to the inbound request it serves.
@@ -108,6 +113,11 @@ func (s *Server) launchRunWith(ctx context.Context, runs *runview.Service, from 
 	if runs == nil {
 		return nil, errors.New("launch: no run service wired")
 	}
+	// The run's push allowance is decided here, for every surface, from the
+	// facts its lane stated on from.
+	if err := decideGitPush(&spec, from); err != nil {
+		return nil, err
+	}
 	res, err := runs.Launch(ctx, spec)
 	if err != nil {
 		if runview.RunMayHaveStarted(err) {
@@ -145,8 +155,8 @@ func (s *Server) answerTriggeredSubmission(ctx context.Context, spec *runview.La
 	return s.runs.AnswerSubmission(ctx, spec)
 }
 
-func (s *Server) launchTriggered(ctx context.Context, spec runview.LaunchSpec) (*runview.LaunchResult, error) {
-	return s.launchRun(ctx, systemLaunch(triggerSpineActor), spec)
+func (s *Server) launchTriggered(ctx context.Context, spec runview.LaunchSpec, m *bundle.Manifest) (*runview.LaunchResult, error) {
+	return s.launchRun(ctx, systemLaunch(triggerSpineActor).pushing(gitPushLaneTrigger, m), spec)
 }
 
 // auditRunLaunched writes the tenant-scoped `run.launched` line of one

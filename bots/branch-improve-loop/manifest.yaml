@@ -265,6 +265,7 @@ forge:
                              # pushed. Declaring this also makes provisioning
                              # derive review_on_sync ON for the repo, which is
                              # what gets the head this run created re-reviewed.
+  push: branches  # the run pushes its own feature branch, never the default one
   secret: forge_token
 
 # Start from Revi's review of the same PR when one exists, instead of

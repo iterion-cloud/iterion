@@ -405,7 +405,7 @@ func (s *Server) handlePRForgeReview(ctx context.Context, w http.ResponseWriter,
 		// Trusted: the fork guard above proved the head lives in this
 		// repository. The fork review lane fills this in with the commit its
 		// opt-in gesture proved.
-		launchProvenance{})
+		launchProvenance{DefaultBranch: p.DefaultBranch})
 
 	// Push debounce: a synchronize launch waits out a quiet window so a
 	// volley of pushes costs one review of the final head (a re-request

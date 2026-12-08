@@ -614,9 +614,14 @@ provenance — the same binding as every server-side presentation of it
 (`docs/forge-integrations.md`, the egress chokepoint): a secret a forge
 connection or a repository integration manages reaches that connection's
 base; any other secret reaches the SaaS origin of the launching lane's forge
-(every forge's when the lane names none — a trigger, a connector, a board
-card, a schedule) and the hosts `ITERION_WEBHOOK_FORGE_HOSTS` lists for it; a
-bot binding's `allowed_hosts` only narrow. A launch whose repository URL is on
+and the hosts `ITERION_WEBHOOK_FORGE_HOSTS` lists for it; a bot binding's
+`allowed_hosts` only narrow. The lane's forge is the webhook's provider, the
+card's or the schedule's repository integration's, the manual launch's
+connection's, or the connection a trigger plan's managed pin names; the run
+stores it (`clone_forge_provider`, write-once) and every resume binds under
+it. A lane that names none — a trigger or connector event without a managed
+pin, a card or schedule without an integration, a run launched before the
+field existed — binds to every forge's SaaS origin. A launch whose repository URL is on
 none of those origins — a payload clone URL on another host, an ssh remote —
 is refused before anything is sealed or published, and the runner refuses
 the clone again, before git runs, on the same origins. The run's

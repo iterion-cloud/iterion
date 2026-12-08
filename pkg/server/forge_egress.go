@@ -1039,7 +1039,10 @@ func (s *Server) installPluginSourceCredential(f *pluginsource.Fetcher) *plugins
 // connection must still serve the plan's repository, and two pins of
 // different connections are refused (no single instance to clone from).
 // A plan without a managed pin keeps the event's URL.
-func (s *Server) triggerRepoURL(ctx context.Context, plan trigger.LaunchPlan) (string, error) {
+//
+// The provider is the pinned connection's, empty when no managed pin names
+// one.
+func (s *Server) triggerRepoURL(ctx context.Context, plan trigger.LaunchPlan) (string, forge.Provider, error) {
 	names := make([]string, 0, len(plan.SecretOverrides))
 	for name := range plan.SecretOverrides {
 		names = append(names, name)
@@ -1051,30 +1054,30 @@ func (s *Server) triggerRepoURL(ctx context.Context, plan trigger.LaunchPlan) (s
 		secretID := plan.SecretOverrides[name]
 		conn, managed, err := s.forgeSecretOwner(ctx, plan.TenantID, secretID)
 		if err != nil {
-			return "", fmt.Errorf("bind secret_overrides[%s] of bot %s: %w", name, plan.BotID, err)
+			return "", "", fmt.Errorf("bind secret_overrides[%s] of bot %s: %w", name, plan.BotID, err)
 		}
 		if !managed {
 			continue
 		}
 		if conn.Provider == "" {
-			return "", fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which no longer exists — the launch has no forge instance to clone from", name, secretID, conn.ID)
+			return "", "", fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which no longer exists — the launch has no forge instance to clone from", name, secretID, conn.ID)
 		}
 		if pinnedName != "" && conn.ID != owner.ID {
-			return "", fmt.Errorf("secret_overrides[%s] and [%s] pin the managed secrets of two forge connections (%s, %s) — the launch clones from one instance only", pinnedName, name, owner.ID, conn.ID)
+			return "", "", fmt.Errorf("secret_overrides[%s] and [%s] pin the managed secrets of two forge connections (%s, %s) — the launch clones from one instance only", pinnedName, name, owner.ID, conn.ID)
 		}
 		served, err := s.connectionServesRepo(ctx, plan.TenantID, conn, secretID, plan.Repo)
 		if err != nil {
-			return "", fmt.Errorf("bind secret_overrides[%s] of bot %s: %w", name, plan.BotID, err)
+			return "", "", fmt.Errorf("bind secret_overrides[%s] of bot %s: %w", name, plan.BotID, err)
 		}
 		if !served {
-			return "", fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which does not serve repository %q — the launch is refused rather than cloning with that connection's token", name, secretID, conn.ID, plan.Repo)
+			return "", "", fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which does not serve repository %q — the launch is refused rather than cloning with that connection's token", name, secretID, conn.ID, plan.Repo)
 		}
 		owner, pinnedName = conn, name
 	}
 	if pinnedName == "" {
-		return plan.RepoURL, nil
+		return plan.RepoURL, "", nil
 	}
-	return forge.CloneURLFor(owner.BaseURL(), plan.Repo), nil
+	return forge.CloneURLFor(owner.BaseURL(), plan.Repo), owner.Provider, nil
 }
 
 // webhookCloneForgeProvider is the forge provider a webhook lane's clone

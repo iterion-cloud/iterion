@@ -286,6 +286,12 @@ invocations:
     schedule: { suggested_cron: "0 5 * * 1", default_vars: { mode: incremental, open_mr: "true" } }
   - kind: board
 
+## What a run may push through the runner's git gateway: its own docs branch, never the default one.
+forge:
+  push: branches
+  token_scopes:
+    repository: write
+
 ## Studio launch-form hierarchy: `primary` inputs render top-level in
 ## the declared order; `hidden` vars are internal plumbing kept out of
 ## the form (still settable via --var / bot_args).

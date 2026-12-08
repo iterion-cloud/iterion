@@ -918,7 +918,7 @@ func (s *Server) launchTicketNow(ctx context.Context, teamID string, from launch
 	// fund — the very tier this lane never consulted before (Background
 	// carries no owner).
 	launchCtx := store.WithIdentity(context.WithoutCancel(ctx), teamID, pipelineBoardLaunchActor)
-	res, err := s.launchRunWith(launchCtx, runs, from, spec)
+	res, err := s.launchRunWith(launchCtx, runs, from.pushing(gitPushLanePipeline, bot.Launch.Manifest), spec)
 	if err != nil {
 		if !runview.RunMayHaveStarted(err) {
 			s.revokeUnlaunchedGrant(minted)

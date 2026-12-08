@@ -560,6 +560,7 @@ forge:
                              # the repo's webhook re-reviews on every push —
                              # a gate that does not follow the head SHA blocks
                              # the PR it guards.
+  push: pr_head  # push only onto the dependency PR head the forge payload names
   secret: forge_token
   webhook:
     # React ONLY to the dependency bots, never human PRs. Maps to

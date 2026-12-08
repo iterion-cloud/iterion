@@ -48,6 +48,8 @@ func TestFork_CarriesTrustOntoARepoTargetedChild(t *testing.T) {
 		parent.SecretOverrides = map[string]string{"forge_token": "sec-1"}
 		parent.Trust = trust
 		parent.RepoSHAExpected = expectedSHA
+		parent.GitPush = &store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/deps/bump", DefaultBranch: "main"}
+		parent.CloneForgeProvider = "gitlab"
 		if !trust.Trusted() {
 			parent.ForkAuthorSubject = "forkauthor|t1|github|4242"
 		}
@@ -109,6 +111,19 @@ func TestFork_CarriesTrustOntoARepoTargetedChild(t *testing.T) {
 		child := forkFrom(t, store.RunTrustDefault, "")
 		if !child.Trust.Trusted() {
 			t.Fatalf("child.Trust = %q, want the trusted default — the carry must not invent a restriction either", child.Trust)
+		}
+	})
+
+	// The child re-executes the parent's bot on the parent's repository: it
+	// pushes what the parent's launch was allowed to, and binds its clone
+	// credential under the parent's lane provider, as stored.
+	t.Run("the push allowance and the lane provider travel", func(t *testing.T) {
+		child := forkFrom(t, store.RunTrustDefault, "")
+		if child.GitPush == nil || *child.GitPush != (store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/deps/bump", DefaultBranch: "main"}) {
+			t.Fatalf("child.GitPush = %+v, want the parent's stored allowance", child.GitPush)
+		}
+		if child.CloneForgeProvider != "gitlab" {
+			t.Fatalf("child.CloneForgeProvider = %q, want the parent's gitlab", child.CloneForgeProvider)
 		}
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 // CloneCredentialRequest is what the publisher asks the server to bind: the
@@ -56,6 +57,9 @@ func (p *Publisher) SetCloneCredentialBinder(b CloneCredentialBinder) {
 type cloneTarget struct {
 	repoURL       string
 	forgeProvider string
+	// gitPush is the run's stored push allowance (store.Run.GitPush, as the
+	// server's launch chokepoint decided it); nil pushes nothing.
+	gitPush *store.RunGitPush
 }
 
 // sealCloneCredential binds the clone credential of a repo-targeted run
@@ -109,4 +113,15 @@ func (p *Publisher) sealCloneCredential(ctx context.Context, runID, tenantID str
 	}
 	bundle.CloneCredential = cc
 	return nil
+}
+
+// sealGitPush places the run's stored push allowance beside the clone
+// credential it governs; SealRunBundle refuses a malformed one. A run with no
+// clone credential, or no stored allowance, seals none: nothing it could
+// push with, or nothing it may push.
+func sealGitPush(target cloneTarget, bundle *secrets.RunBundle) {
+	if bundle.CloneCredential == nil || target.gitPush == nil {
+		return
+	}
+	bundle.GitPush = secrets.GitPushFromRun(target.gitPush)
 }

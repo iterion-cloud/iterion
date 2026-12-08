@@ -41,6 +41,9 @@ type Repository struct {
 	FullName string `json:"full_name"` // "owner/repo"
 	CloneURL string `json:"clone_url"`
 	HTMLURL  string `json:"html_url"`
+	// DefaultBranch is the repository's default branch, empty when the
+	// payload omits it.
+	DefaultBranch string `json:"default_branch"`
 }
 
 type PullRequest struct {

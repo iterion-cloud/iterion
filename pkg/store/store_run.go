@@ -181,6 +181,16 @@ func (s *FilesystemRunStore) SaveRun(ctx context.Context, r *Run) error {
 		if persisted.ForkAuthorSubject != "" {
 			rr.ForkAuthorSubject = persisted.ForkAuthorSubject
 		}
+		// The push allowance and the lane's forge provider are the launch's
+		// server-side decisions, re-sealed as stored on every resume: the
+		// same write-once contract, so a stale saver can neither clear nor
+		// replace them.
+		if persisted.GitPush != nil {
+			rr.GitPush = persisted.GitPush
+		}
+		if persisted.CloneForgeProvider != "" {
+			rr.CloneForgeProvider = persisted.CloneForgeProvider
+		}
 		if persisted.Status == rr.Status {
 			rr.OutcomeSeq = persisted.OutcomeSeq
 			rr.ContinuationState = persisted.ContinuationState
