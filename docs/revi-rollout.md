@@ -93,7 +93,10 @@ A repo's **first** enable mints its `iwh_` webhook token, which a stored
 personal access token may not do (403, [cloud-cli](cloud-cli.md#tenant-scope-teams--orgs)):
 run this step from the studio (Team → Integrations) or from a CLI holding a
 session credential. The later `repo-bots update` that re-pins a launch var
-reuses the sealed secret and needs neither.
+reuses the sealed secret and needs neither. When the org requires provisioning
+approval, the request is parked, and the org admin's approval replays its bots,
+routing and pool: it takes a live session (the studio), new
+repo or update alike, and a personal access token is refused (`403`).
 
 ```sh
 iterion remote forge repo-bots create --team <team-id> --data '{

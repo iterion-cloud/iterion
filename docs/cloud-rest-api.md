@@ -408,8 +408,8 @@ asymmetry: not listable there, still mutable there.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/teams/{id}/api-keys` | team member | List team's BYOK keys (a user-scoped personal key is not listed — see `/api/me/api-keys`) |
-| `POST` | `/api/teams/{id}/api-keys` | team admin | Create — `base_url` required for `openai_compatible` (https, canonical; literal non-public addresses and reserved names refused) and refused elsewhere; `repos` restricts the key to repositories (full forge paths, no URL or glob); unknown fields and a second JSON value are refused (strict). A key created as the default (`is_default`) outranks the team's other keys, so it takes a live session: a personal access token is refused (`403`) |
-| `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Rename, toggle default, ROTATE the sealed secret (same shape gate as create, new `last4` + fingerprint), set `max_concurrent_runs` (0 = uncapped), replace the `bots` or `repos` audience, move a gateway key's `base_url` — a rotation: `secret` is required in the same request and is sealed under the new URL, a move without it is `400` (the stored secret is never re-sealed for a host its holder did not prove it for), re-sending the stored URL is a no-op — and every rotation of a gateway key answers `409` when another writer rotated or moved the key between the read and the write; `base_url` on a vendor key is `400`, blank included (a create ignores an empty one as absent); unknown fields and a second JSON value are refused (strict) — an absent field is left alone, `"bots": []` clears it. The write is a `$set` of the named fields only, never a replace of the row. A row whose `provider` this server build does not know (written by a newer server during a rolling update, or left by a rollback) is refused with `409`, audited as `refused`: update it from a current server, or delete it. A change of `is_default`, `bots` or `repos` decides which key the team's lanes spend, so it takes a live session: a personal access token is refused (`403`); a rename, a cap and a rotation stay open |
+| `POST` | `/api/teams/{id}/api-keys` | team admin | Create — `base_url` required for `openai_compatible` (https, canonical; literal non-public addresses and reserved names refused) and refused elsewhere; `repos` restricts the key to repositories (full forge paths, no URL or glob); unknown fields and a second JSON value are refused (strict). A key created as the default (`is_default`) outranks the team's other keys, and one carrying its own gateway (`base_url`) sends the team's prompts to that host, so either takes a live session: a personal access token is refused (`403`) |
+| `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Rename, toggle default, ROTATE the sealed secret (same shape gate as create, new `last4` + fingerprint), set `max_concurrent_runs` (0 = uncapped), replace the `bots` or `repos` audience, move a gateway key's `base_url` — a rotation: `secret` is required in the same request and is sealed under the new URL, a move without it is `400` (the stored secret is never re-sealed for a host its holder did not prove it for), re-sending the stored URL is a no-op — and every rotation of a gateway key answers `409` when another writer rotated or moved the key between the read and the write; `base_url` on a vendor key is `400`, blank included (a create ignores an empty one as absent); unknown fields and a second JSON value are refused (strict) — an absent field is left alone, `"bots": []` clears it. The write is a `$set` of the named fields only, never a replace of the row. A row whose `provider` this server build does not know (written by a newer server during a rolling update, or left by a rollback) is refused with `409`, audited as `refused`: update it from a current server, or delete it. A change of `is_default`, `bots` or `repos` decides which key the team's lanes spend, and a move of `base_url` where it sends their prompts, so each takes a live session: a personal access token is refused (`403`); a rename, a cap and a rotation that keeps the gateway stay open |
 | `DELETE` | `/api/teams/{id}/api-keys/{key_id}` | team admin, live session | Delete — the lanes that spent the key move onto the next one, so a personal access token is refused (`403`); `404` on a row that is absent or tenant-hidden, never a success receipt for a no-op revoke |
 | `GET` | `/api/me/api-keys` | member | List own user-scoped keys |
 | `POST` | `/api/me/api-keys` | member | Create personal key (same fields and rules as the team route) |
@@ -455,6 +455,22 @@ not enabled on this server`.
 | `DELETE` | `/api/teams/{id}/bot-sources/{slug}` | bot editor | Delete the bot |
 | `POST` | `/api/teams/{id}/bot-sources/{slug}/fork` | bot editor | Fork a baked catalog bot (`{from}`) into an editable copy |
 | `POST` | `/api/teams/{id}/bot-sources/{slug}/import` | bot editor | Import a `.botz` archive (multipart `file`) or a folder (multipart `files`, one part per file), plus `replace`, through the same write as the whole-bundle `PUT` |
+
+Every write of a bot source above — the bundle `PUT`, a file put or delete,
+a fork, an import, the bot's delete — and their platform twins
+(`/api/admin/bots/{slug}…`), the cloud create (`POST /api/v1/bots`) and the
+assistant's commit (`POST /api/v1/assistant/authoring/commit`) compare the
+bot's **credential facts** before and after: the manifest's `routing`,
+`forge.secret`, `forge.token_scopes`, `forge.review_bots` and
+`dependencies`, and each workflow's `secrets`, MCP servers, `mcp`,
+`sandbox`, `backend`, `default_backend`, `model`, `interaction_model`,
+`provider`, `fallbacks`, `capabilities` and `connection`. A write that
+changes one takes a live session: a personal access token is refused
+(`403`, the facts named in the message). A creation is judged against no
+bot at all, so a new bot naming any of them counts as a change; a bot's
+delete is judged against the bundle the lanes fall through to (the platform
+override, else the baked bot of the slug), and is open when nothing answers
+below. A write that leaves every fact as stored stays open.
 
 Every write validates the whole file map. A key ending in `.bot.yaml` — an
 author document, a draft of a `.bot`, never what launches — is refused with

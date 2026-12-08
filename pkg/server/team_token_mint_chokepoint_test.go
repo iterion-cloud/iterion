@@ -189,8 +189,10 @@ func TestTheChokepointTableMatchesTheRegistrations(t *testing.T) {
 		// forge.Orchestrator.ApproveTeamTokenMint, asked at the
 		// reservation of a NEW hook identity: a re-provision that reuses
 		// the integration's sealed secret mints nothing and answers 200.
-		"POST /api/teams/{id}/forge/repo-bots":                          "MintTeamToken",
-		"PATCH /api/teams/{id}/forge/repo-bots/{integration_id}":        "MintTeamToken",
+		"POST /api/teams/{id}/forge/repo-bots":                   "MintTeamToken",
+		"PATCH /api/teams/{id}/forge/repo-bots/{integration_id}": "MintTeamToken",
+		// handleApproveProvision, asked before any replay: the approver's
+		// session decides the parked request's credential choices.
 		"POST /api/orgs/{id}/provision-approvals/{approval_id}/approve": "MintTeamToken",
 		// handlePatchForgeConnection, asked on the pin of a hook base
 		// alone: the token and security-read arms re-aim no team token.
@@ -235,6 +237,21 @@ func TestTheChokepointTableMatchesTheRegistrations(t *testing.T) {
 		"POST /api/admin/llm/api-keys":             "MintTeamToken",
 		"PATCH /api/admin/llm/api-keys/{key_id}":   "MintTeamToken",
 		"DELETE /api/admin/llm/api-keys/{key_id}":  "MintTeamToken",
+		// botCredentialWriteAdmitted, asked on a bot-source write that
+		// changes the bundle's credential facts.
+		"PUT /api/teams/{id}/bot-sources/{slug}":                   "MintTeamToken",
+		"PUT /api/teams/{id}/bot-sources/{slug}/files/{path...}":    "MintTeamToken",
+		"DELETE /api/teams/{id}/bot-sources/{slug}/files/{path...}": "MintTeamToken",
+		"DELETE /api/teams/{id}/bot-sources/{slug}":                "MintTeamToken",
+		"POST /api/teams/{id}/bot-sources/{slug}/fork":             "MintTeamToken",
+		"POST /api/teams/{id}/bot-sources/{slug}/import":           "MintTeamToken",
+		"PUT /api/admin/bots/{slug}":                               "MintTeamToken",
+		"DELETE /api/admin/bots/{slug}":                            "MintTeamToken",
+		"PUT /api/admin/bots/{slug}/files/{path...}":               "MintTeamToken",
+		"DELETE /api/admin/bots/{slug}/files/{path...}":            "MintTeamToken",
+		"POST /api/admin/bots/{slug}/fork":                         "MintTeamToken",
+		"POST /api/v1/bots":                                        "MintTeamToken",
+		"POST /api/v1/assistant/authoring/commit":                  "MintTeamToken",
 	}
 	byMiddleware := map[string]bool{}
 	for _, reg := range parsedRouteRegistrations(t) {

@@ -92,8 +92,13 @@ const (
 	// a pool's audience, switch or entries (PUT /api/pools/{id}[/entries]),
 	// the org pool policy and a pledge (PUT /api/teams/{id}/pool, PUT
 	// /api/me/pool/{source}/{ref}), a tenant routing policy, the platform
-	// credential settings, a shared api key's default flag, audience or
-	// delete (/api/teams/{id}/api-keys and its org and platform twins), an OAuth app's
+	// credential settings, a shared api key's default flag, audience,
+	// gateway (base_url) or delete (/api/teams/{id}/api-keys and its org and
+	// platform twins), a bot source write that changes its credential facts
+	// (/api/teams/{id}/bot-sources and its file, fork, import, platform,
+	// create and assistant-commit twins), the approval of a parked
+	// provisioning (POST /api/orgs/{id}/provision-approvals/{approval_id}/
+	// approve), an OAuth app's
 	// hook base every connection inherits (POST /api/teams/{id}/forge/
 	// oauth-apps, POST /api/admin/forge/oauth-apps), and a reconcile that
 	// moves an existing hook to another origin (forge.Orchestrator.

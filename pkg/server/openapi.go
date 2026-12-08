@@ -254,7 +254,7 @@ func title(s string) string {
 // super-admin re-derivation at the identity) refuses, per status.
 var chokepointRefusalDescriptions = map[int]string{
 	http.StatusUnauthorized:       "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone.",
-	http.StatusForbidden:          "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience or removal), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route.",
+	http.StatusForbidden:          "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route.",
 	http.StatusConflict:           "The change conflicts with the account's state (see the error code in the body).",
 	http.StatusTooManyRequests:    "The proof is throttled like the sign-in it stands for; Retry-After names the wait.",
 	http.StatusServiceUnavailable: "The request's record landed but a later step failed; sign in again and repeat the request (every step is idempotent).",
@@ -366,6 +366,23 @@ var gatedRouteChokepointCodes = map[string][]int{
 	"POST /api/admin/llm/api-keys":                      {http.StatusUnauthorized, http.StatusForbidden},
 	"PATCH /api/admin/llm/api-keys/{key_id}":            {http.StatusUnauthorized, http.StatusForbidden},
 	"DELETE /api/admin/llm/api-keys/{key_id}":           {http.StatusUnauthorized, http.StatusForbidden},
+	// Every write of a bot source asks inside the handler when it changes
+	// the bundle's credential facts (botCredentialWriteAdmitted): a create,
+	// an update, a file put or delete, a fork, an import, the assistant's
+	// commit, and a delete that hands the lanes to the tier below.
+	"PUT /api/teams/{id}/bot-sources/{slug}":                   {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/bot-sources/{slug}/files/{path...}":    {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/teams/{id}/bot-sources/{slug}/files/{path...}": {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/teams/{id}/bot-sources/{slug}":                {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/bot-sources/{slug}/fork":             {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/bot-sources/{slug}/import":           {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/admin/bots/{slug}":                               {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/admin/bots/{slug}":                            {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/admin/bots/{slug}/files/{path...}":               {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/admin/bots/{slug}/files/{path...}":            {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/admin/bots/{slug}/fork":                         {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/v1/bots":                                        {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/v1/assistant/authoring/commit":                  {http.StatusUnauthorized, http.StatusForbidden},
 }
 
 // chokepointResponses answers the refusal response objects a route carries:

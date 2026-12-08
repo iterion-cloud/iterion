@@ -613,6 +613,7 @@ func (s *Server) writeBotSource(w http.ResponseWriter, r *http.Request, tenantID
 		var deleted botSourceDeletedError
 		switch {
 		case s.writeStoredFileRefusal(w, r, err):
+		case s.writeBotCredentialRefusal(w, r, err):
 		case errors.As(err, &deleted):
 			// 404 and not the version conflict: the bot was DELETED, not
 			// written by someone else, and a client told "another editor
@@ -657,8 +658,10 @@ func (e botSourceDeletedError) Error() string {
 // removal no reading decided. A version that moved is the
 // store's conflict (ErrVersionConflict, 409), checked here before the files
 // are, so no file is judged at a version the write would not land on; a bot
-// created since its absence was read is a 409 too. created reports a
-// creation.
+// created since its absence was read is a 409 too. A write that changes the
+// bundle's credential facts asks the derivation chokepoint first
+// (botCredentialWriteAdmitted), a creation judged against no bundle at all.
+// created reports a creation.
 func (s *Server) storeBotSource(ctx context.Context, tenantID, userID string, bs botsource.BotSource, presented map[string]string, removedByName string) (out botsource.BotSource, created bool, err error) {
 	ctx = store.WithTenant(ctx, tenantID)
 	existing, err := s.botSources.GetBySlug(ctx, tenantID, bs.Slug)
@@ -681,6 +684,9 @@ func (s *Server) storeBotSource(ctx context.Context, tenantID, userID string, bs
 		if err := checkStoredBotFiles(existing.Files, bs.Files, presented, removedByName); err != nil {
 			return botsource.BotSource{}, false, err
 		}
+		if err := s.botCredentialWriteAdmitted(ctx, bs.Slug, existing.Files, bs.Files); err != nil {
+			return botsource.BotSource{}, false, err
+		}
 		bs.ID = existing.ID
 		bs.UpdatedBy = userID
 		out, err = s.botSources.Update(ctx, bs)
@@ -692,6 +698,9 @@ func (s *Server) storeBotSource(ctx context.Context, tenantID, userID string, bs
 		// one, and the token is exactly what says so.
 		if bs.Version != 0 {
 			return botsource.BotSource{}, false, botSourceDeletedError{bs.Slug, bs.Version}
+		}
+		if err := s.botCredentialWriteAdmitted(ctx, bs.Slug, nil, bs.Files); err != nil {
+			return botsource.BotSource{}, false, err
 		}
 		bs.CreatedBy = userID
 		out, err = s.botSources.Create(ctx, bs)
@@ -748,6 +757,21 @@ func (s *Server) deleteBotSourceFor(w http.ResponseWriter, r *http.Request, tena
 	if botID != "" && botID != bs.ID {
 		s.httpErrorFor(w, r, http.StatusConflict, "bot source %q is no longer the bot this delete was decided on: it was deleted and re-created since — reload the bot and redo the delete", slug)
 		return
+	}
+	// The lanes naming this slug keep naming it: once the row is gone they
+	// run the bundle of the tier below, so the delete is judged as a write
+	// of that bundle over this one. A slug nothing answers below leaves the
+	// lanes no bot to run, and its delete chooses no credential.
+	below, err := s.botFallThroughFiles(r.Context(), tenantID, bs.Slug)
+	if err != nil {
+		s.httpErrorFor(w, r, http.StatusServiceUnavailable, "%v", err)
+		return
+	}
+	if below != nil {
+		if err := s.botCredentialWriteAdmitted(ctx, bs.Slug, bs.Files, below); err != nil {
+			s.writeBotCredentialRefusal(w, r, err)
+			return
+		}
 	}
 	if err := s.botSources.Delete(ctx, bs.ID, version); err != nil {
 		s.botSourceError(w, r, err)
@@ -824,6 +848,12 @@ func (s *Server) forkBotSourceFor(w http.ResponseWriter, r *http.Request, tenant
 	}
 	if err := bs.Validate(); err != nil {
 		s.botSourceError(w, r, err)
+		return
+	}
+	// A fork is a creation: the catalogue bot's credential facts become the
+	// team's own, judged against no bundle at all.
+	if err := s.botCredentialWriteAdmitted(r.Context(), slug, nil, bs.Files); err != nil {
+		s.writeBotCredentialRefusal(w, r, err)
 		return
 	}
 	out, err := s.botSources.Create(store.WithTenant(r.Context(), tenantID), bs)

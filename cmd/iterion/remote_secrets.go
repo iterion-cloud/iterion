@@ -142,12 +142,14 @@ var (
 
 var remoteAPIKeysCreateCmd = &cobra.Command{
 	Use:   "create",
-	Short: "Add an API key (--provider + --name; value from --from-env/--from-file/stdin) — a shared default: studio only from a stored token",
+	Short: "Add an API key (--provider + --name; value from --from-env/--from-file/stdin) — a shared default or gateway: studio only from a stored token",
 	Long: "Add an API key. A team, org or platform key created as the default " +
 		"(--default) outranks every other shared key of its provider, so it is what " +
-		"the scope's lanes spend: creating one takes a live session (the studio) — " +
-		"from the personal access token the CLI stores the instance answers 403. " +
-		"A non-default key, and a personal key (--scope me), stay open.",
+		"the scope's lanes spend, and one carrying its own gateway (--base-url, " +
+		"openai_compatible) sends the scope's prompts to that host: creating either " +
+		"takes a live session (the studio) — from the personal access token the CLI " +
+		"stores the instance answers 403. A non-default vendor key, and a personal " +
+		"key (--scope me), stay open.",
 	Args: cobra.NoArgs,
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		if remoteAPIKeyProvider == "" || remoteAPIKeyName == "" {
@@ -186,7 +188,13 @@ var remoteAPIKeysRotateBaseURL string
 var remoteAPIKeysRotateCmd = &cobra.Command{
 	Use:   "rotate <key-id>",
 	Short: "Rotate an API key's secret (value from --from-env/--from-file/stdin); --base-url moves a gateway key in the same write",
-	Args:  cobra.ExactArgs(1),
+	Long: "Rotate an API key's secret. --base-url moves an openai_compatible key to " +
+		"another gateway in the same write; on a team, org or platform key that move " +
+		"sends every prompt of the scope's lanes to another host, so it takes a live " +
+		"session (the studio): from the personal access token the CLI stores the " +
+		"instance answers 403. A rotation that keeps the gateway, and every rotation " +
+		"of a personal key (--scope me), stay open.",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		value, err := cli.ReadSecretValue(remoteSecretFromEnv, remoteSecretFromFile, true)
 		if err != nil {

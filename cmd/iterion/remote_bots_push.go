@@ -11,7 +11,12 @@ var remoteBotsPushCmd = &cobra.Command{
 	Use:   "push <dir|file.botz>",
 	Short: "Push a bot bundle (directory or .botz) to the team bot store",
 	Long: "Push a bot bundle to the team bot store, through the same write the studio editor uses: the server compiles it before it lands.\n\n" +
-		"The slug defaults to the manifest name, else the directory or file name. An existing team bot is replaced only with --replace.",
+		"The slug defaults to the manifest name, else the directory or file name. An existing team bot is replaced only with --replace.\n\n" +
+		"A push that changes the bot's credential facts — the manifest's routing, forge.secret, forge.token_scopes, " +
+		"forge.review_bots or dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, provider, " +
+		"fallbacks, capabilities or connection — takes a live session (the studio): from the personal access token " +
+		"the CLI stores the instance answers 403. A new bot naming any of them counts as a change. A push that leaves " +
+		"them as stored stays open.",
 	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		opts := remoteBotsPushOpts

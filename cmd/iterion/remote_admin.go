@@ -229,7 +229,13 @@ var remoteAdminLLMCmd = &cobra.Command{
 var remoteAdminLLMKeysCmd = &cobra.Command{
 	Use:   "api-keys [list|create|rotate|update|delete] [key-id]",
 	Short: "Platform provider API keys: list (default) or act on one (values from --from-env/--from-file/stdin)",
-	Args:  cobra.MaximumNArgs(2),
+	Long: "Platform provider API keys: list (default) or act on one. A create as the " +
+		"default or with --base-url, an update of is_default, bots or repos, a rotate " +
+		"whose --base-url moves the gateway, and a delete choose which stored key every " +
+		"tenant's lanes spend or where it sends them: they take a live session, and from " +
+		"the personal access token the CLI stores the instance answers 403, a " +
+		"super-admin's included.",
+	Args: cobra.MaximumNArgs(2),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		action := "list"
 		if len(args) > 0 {
@@ -435,7 +441,14 @@ the next launch; deleting it reverts to the baked catalog.
   iterion remote admin bots rm review-pr          # revert to the baked catalog
 
 An override is deployment-trusted code (the same trust as the image);
-every mutation lands on the platform audit log with a content digest.`,
+every mutation lands on the platform audit log with a content digest.
+
+A push, fork or rm that changes the bot's credential facts (routing, forge
+secret, token scopes, review bots, dependencies, or a workflow's secrets,
+MCP servers, sandbox, backend, model, capabilities or connection; rm is
+judged against the baked bot it reverts to) takes a live session: from the
+personal access token the CLI stores the instance answers 403, a
+super-admin's included.`,
 	Args: cobra.MaximumNArgs(2),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		if len(args) == 0 {

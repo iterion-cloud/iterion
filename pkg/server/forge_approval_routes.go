@@ -28,12 +28,11 @@ import (
 //
 // The approval REPLAYS the parked request through forge.Orchestrator.Provision,
 // so it mints the repo's webhook token exactly as the enable it stands for
-// does — when that enable mints one. An approval standing for a new repo
-// reserves a hook identity and answers to the derivation chokepoint
-// (auth.MintTeamToken, asked at the reservation itself through
-// forge.Orchestrator.ApproveTeamTokenMint); one standing for an UPDATE of a
-// live integration reuses its sealed secret and mints nothing, so it is not
-// refused. The reject deletes the record and mints nothing.
+// does — when that enable mints one — and applies the bots, routing and pool
+// it chose. Every approval answers to the derivation chokepoint
+// (auth.MintTeamToken) before it replays anything, whether it stands for a
+// new repo or an update: the approver's live session decides the credentials
+// the parked request chose. The reject deletes the record and mints nothing.
 func (s *Server) registerForgeApprovalRoutes() {
 	s.mux.Handle("GET /api/orgs/{id}/provision-approvals", s.requireAuth(http.HandlerFunc(s.handleListOrgProvisionApprovals)))
 	s.mux.Handle("POST /api/orgs/{id}/provision-approvals/{approval_id}/approve", s.requireAuth(http.HandlerFunc(s.handleApproveProvision)))
@@ -212,6 +211,42 @@ func (s *Server) parkProvisionRequest(w http.ResponseWriter, r *http.Request, id
 	})
 }
 
+// provisionApprovalView is a parked request as the approval queue answers
+// it: the record, and the credential choices approving it makes
+// (provisionCredentialChoices), so the approver sees them before deciding.
+type provisionApprovalView struct {
+	forge.ProvisionApproval
+	// CredentialChoices names what approving the request decides about the
+	// stored credentials the repo's launches spend: "bots" (each bot's
+	// forge secret binding and token scopes), "routing" and "pool" when the
+	// request set those blocks. The approval asks the approver's live
+	// session for them, whoever parked the request.
+	CredentialChoices []string `json:"credential_choices"`
+}
+
+// provisionCredentialChoices names the credential choices a parked request
+// makes once approved: its bot set always, its routing and pool blocks when
+// the request spoke them.
+func provisionCredentialChoices(a forge.ProvisionApproval) []string {
+	choices := []string{"bots"}
+	if a.RoutingSet {
+		choices = append(choices, "routing")
+	}
+	if a.PoolSet {
+		choices = append(choices, "pool")
+	}
+	return choices
+}
+
+// provisionApprovalViews wraps each record with its credential choices.
+func provisionApprovalViews(list []forge.ProvisionApproval) []provisionApprovalView {
+	out := make([]provisionApprovalView, 0, len(list))
+	for _, a := range list {
+		out = append(out, provisionApprovalView{ProvisionApproval: a, CredentialChoices: provisionCredentialChoices(a)})
+	}
+	return out
+}
+
 func (s *Server) handleListOrgProvisionApprovals(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	orgID := r.PathValue("id")
@@ -221,8 +256,8 @@ func (s *Server) handleListOrgProvisionApprovals(w http.ResponseWriter, r *http.
 	}
 	if s.provisionApprovals == nil {
 		writeJSON(w, struct {
-			Approvals []forge.ProvisionApproval `json:"approvals"`
-		}{Approvals: []forge.ProvisionApproval{}})
+			Approvals []provisionApprovalView `json:"approvals"`
+		}{Approvals: []provisionApprovalView{}})
 		return
 	}
 	all, err := s.provisionApprovals.ListByOrg(r.Context(), orgID)
@@ -239,8 +274,8 @@ func (s *Server) handleListOrgProvisionApprovals(w http.ResponseWriter, r *http.
 		}
 	}
 	writeJSON(w, struct {
-		Approvals []forge.ProvisionApproval `json:"approvals"`
-	}{Approvals: list})
+		Approvals []provisionApprovalView `json:"approvals"`
+	}{Approvals: provisionApprovalViews(list)})
 }
 
 func (s *Server) handleListTeamProvisionApprovals(w http.ResponseWriter, r *http.Request) {
@@ -252,8 +287,8 @@ func (s *Server) handleListTeamProvisionApprovals(w http.ResponseWriter, r *http
 	}
 	if s.provisionApprovals == nil {
 		writeJSON(w, struct {
-			Approvals []forge.ProvisionApproval `json:"approvals"`
-		}{Approvals: []forge.ProvisionApproval{}})
+			Approvals []provisionApprovalView `json:"approvals"`
+		}{Approvals: []provisionApprovalView{}})
 		return
 	}
 	list, err := s.provisionApprovals.ListByTenant(r.Context(), teamID)
@@ -265,8 +300,8 @@ func (s *Server) handleListTeamProvisionApprovals(w http.ResponseWriter, r *http
 		list = []forge.ProvisionApproval{}
 	}
 	writeJSON(w, struct {
-		Approvals []forge.ProvisionApproval `json:"approvals"`
-	}{Approvals: list})
+		Approvals []provisionApprovalView `json:"approvals"`
+	}{Approvals: provisionApprovalViews(list)})
 }
 
 // approvalForOrg loads the record and confirms it belongs to the route org
@@ -295,6 +330,20 @@ func (s *Server) handleApproveProvision(w http.ResponseWriter, r *http.Request) 
 	}
 	a, ok := s.approvalForOrg(w, r, id, orgID, r.PathValue("approval_id"))
 	if !ok {
+		return
+	}
+	// An approval replays the parked request whole: its bot set (the forge
+	// secret each bot is bound under, the token scopes requested), its
+	// routing and pool blocks — the credentials every launch of the repo
+	// spends. A request parked before its own route asked the chokepoint
+	// for those blocks may have been parked by a personal access token, so
+	// the approval itself asks it, every time (auth.MintTeamToken): the
+	// approver's live session is what decides them, and a personal access
+	// token approves nothing (403). What the approval decides is named on
+	// the record (provisionApprovalView.CredentialChoices) and on the org's
+	// audit entry.
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+		s.derivationError(w, r, err)
 		return
 	}
 	if s.forgeOrchestrator == nil {
@@ -418,6 +467,7 @@ func (s *Server) handleApproveProvision(w http.ResponseWriter, r *http.Request) 
 	}
 	s.auditOrg(r, orgID, "forge.provision.approved", "provision_approval", a.ID, map[string]any{
 		"repo": a.RepoFullName, "bots": res.BotIDs, "team_id": a.TenantID, "requested_by": a.RequestedBy,
+		"credential_choices": provisionCredentialChoices(a), "approved_with_session": true,
 	})
 	s.auditTenant(r, a.TenantID, "forge.integration.provisioned", "forge_integration", res.IntegrationID, map[string]any{
 		"repo": a.RepoFullName, "bots": res.BotIDs, "connection_id": a.ConnectionID, "approved_by": id.UserID,

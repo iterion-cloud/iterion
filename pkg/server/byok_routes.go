@@ -358,7 +358,11 @@ func (s *Server) handleCreateApiKey(w http.ResponseWriter, r *http.Request, team
 	// its provider (secrets.OrderedAPIKeyCandidates), so it is what the
 	// scope's lanes spend from then on: a choice of the stored key a lane
 	// spends, asked like a key's promotion (apiKeyChoiceAdmitted).
-	if userID == "" && req.IsDefault && !s.apiKeyChoiceAdmitted(w, r, id) {
+	// A shared key carrying its own gateway (openai_compatible's base_url)
+	// is a candidate of every lane of its scope that spends the provider: it
+	// sends the scope's prompts to a host its writer chose, which is asked
+	// like the default flag.
+	if userID == "" && (req.IsDefault || baseURL != "") && !s.apiKeyChoiceAdmitted(w, r, id) {
 		return
 	}
 	keyID := secrets.NewApiKeyID()
@@ -711,12 +715,15 @@ func (s *Server) handleUpdateApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 	// On a shared key, the default flag and the bot/repo audience decide
 	// which stored key a lane of the scope spends (keyRank, and the audience
 	// filter of the resolution walk): promoting, demoting or narrowing one
-	// moves the lanes onto another key. Those choices ask the chokepoint;
-	// a rename, a cap or a rotation does not.
+	// moves the lanes onto another key. Moving its gateway (base_url) sends
+	// every prompt of those lanes to another host. Those choices ask the
+	// chokepoint; a rename, a cap or a rotation that keeps the gateway does
+	// not.
 	if key.ScopeUserID == "" {
 		chooses := (req.IsDefault != nil && *req.IsDefault != key.IsDefault) ||
 			(patch.Bots != nil && !slices.Equal(*patch.Bots, key.Bots)) ||
-			(patch.Repos != nil && !slices.Equal(*patch.Repos, key.Repos))
+			(patch.Repos != nil && !slices.Equal(*patch.Repos, key.Repos)) ||
+			target.BaseURL != key.BaseURL
 		if chooses && !s.apiKeyChoiceAdmitted(w, r, id) {
 			return
 		}
@@ -833,8 +840,9 @@ func (s *Server) canMutateApiKey(ctx context.Context, id auth.Identity, k secret
 
 // apiKeyChoiceAdmitted asks the derivation chokepoint whether the request's
 // credential may choose which shared stored key (team, org or platform tier)
-// the scope's lanes spend: a key created as the default, a promotion or a
-// demotion, an audience change, a delete. Each choice outlives the credential
+// the scope's lanes spend, or where it sends them: a key created as the
+// default or with its own gateway, a promotion or a demotion, an audience
+// change, a gateway move, a delete. Each choice outlives the credential
 // writing it, as a binding does, so it asks the question a webhook's update
 // asks (auth.MintTeamToken): a personal access token chooses no shared key
 // (403), the access token of a revoked session neither (401). Reports

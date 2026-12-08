@@ -118,6 +118,7 @@ sequenceDiagram
         S->>DB: audit_events approval_requested, team and org trails
         S-->>U: 202 pending_approval, nothing exists forge-side
         OA->>S: POST /orgs/{id}/provision-approvals/{id}/approve
+        S->>S: derivation chokepoint, the approver's live session (a PAT is 403)
         S->>DB: staleness checks on integration, bot set, repo, connection
     end
     S->>O: Provision the request
@@ -445,7 +446,7 @@ authenticated by signed state + an agent-binding cookie:
 | GET | `/api/forge/oauth/callback` | **public** OAuth redirect target |
 | GET | `/repo-bots` | list active integrations |
 | GET | `/repo-bots/preview?connection_id=&bots=` | events + scopes + conflicts + the merge-gate posture (`gates_merges`) and the hook base (`hook_base_url`), no writes |
-| POST | `/repo-bots` | enable `{connection_id, repo, bot_ids}` → `ProvisionResult`, or `202 {pending_approval, approval_id}` when the org requires an org admin's approval — nothing is created forge-side until then |
+| POST | `/repo-bots` | enable `{connection_id, repo, bot_ids}` → `ProvisionResult`, or `202 {pending_approval, approval_id}` when the org requires an org admin's approval — nothing is created forge-side until then. The approval replays the request's bots, routing and pool, so it takes the approver's live session whatever the request stands for (a personal access token is refused `403`); the queue (`GET /api/orgs/{id}/provision-approvals`) names those choices on each record (`credential_choices`) |
 | PATCH | `/repo-bots/{integration_id}` | update an integration — bot set and/or operator settings |
 | DELETE | `/repo-bots/{integration_id}` | disable |
 

@@ -60,8 +60,12 @@ func teamAdminCtx() context.Context {
 	return auth.WithIdentity(context.Background(), auth.Identity{UserID: "teamadmin"})
 }
 
+// orgAdminCtx is the approver as a server without an auth service sees
+// it: the dev-mode principal, which the derivation chokepoint the approval
+// asks admits (asDevMode). The chokepoint's refusal of a personal access
+// token is covered over the real handler (bot_credential_gates_test.go).
 func orgAdminCtx() context.Context {
-	return auth.WithIdentity(context.Background(), auth.Identity{UserID: "orgadmin"})
+	return auth.WithIdentity(context.Background(), auth.Identity{UserID: "orgadmin", Credential: auth.CredentialDevMode})
 }
 
 // asDevMode stamps the identity ctx carries as the dev-mode principal. A
