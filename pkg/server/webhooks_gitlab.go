@@ -1182,7 +1182,11 @@ func forgeHostRefusal(provider forge.Provider, host string) string {
 			}
 		}
 	}
-	return "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist for " + string(provider)
+	refusal := "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist for " + string(provider)
+	if want := canonicalHostPort(host); want != "" {
+		refusal += ": the operator admits it with the entry " + operatorForgeHostEntry(provider, want)
+	}
+	return refusal
 }
 
 // pinnedForgeBase answers a webhook's pinned forge_base_url only when the

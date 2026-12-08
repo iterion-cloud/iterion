@@ -261,12 +261,17 @@ func (c boundForgeCredential) describe() string {
 	}
 }
 
-// remedy names what an operator does to legitimately reach a refused
-// origin with this kind of credential.
-func (c boundForgeCredential) remedy() string {
+// remedy names what an operator does to legitimately reach the refused
+// origin with this kind of credential. For a hand-entered secret it spells
+// the exact ITERION_WEBHOOK_FORGE_HOSTS entry that admits refused — and
+// only that entry: the caller chose the refused origin, so naming it
+// discloses nothing, while the list's content stays out of the
+// team-readable refusal.
+func (c boundForgeCredential) remedy(refused forgeOrigin) string {
 	switch c.provenance {
 	case provenanceHandEntered:
-		return "connect the forge as a team integration, or have the operator list the host in ITERION_WEBHOOK_FORGE_HOSTS"
+		return "connect the forge as a team integration, or have the operator add the entry " +
+			operatorForgeHostEntry(c.provider, refused.hostPort()) + " to ITERION_WEBHOOK_FORGE_HOSTS"
 	case provenanceManagedSecret, provenanceConnection:
 		return "use the connection of that forge instance"
 	default:
@@ -282,7 +287,7 @@ func (c boundForgeCredential) permits(rawURL string, strict bool) error {
 		return fmt.Errorf("%w: %v", errForgeEgressRefused, err)
 	}
 	if !c.allowsOrigin(o) {
-		return fmt.Errorf("%w: %s is not an origin of %s — %s", errForgeEgressRefused, o, c.describe(), c.remedy())
+		return fmt.Errorf("%w: %s is not an origin of %s — %s", errForgeEgressRefused, o, c.describe(), c.remedy(o))
 	}
 	return nil
 }
@@ -356,6 +361,19 @@ type operatorForgeHost struct {
 
 // operatorForgeHostsSyntax names the accepted entry shape in every refusal.
 const operatorForgeHostsSyntax = "comma-separated <provider>:<host[:port]> entries, provider one of github, gitlab, forgejo (e.g. gitlab:gitlab.corp.example,forgejo:git.example:8443)"
+
+// operatorForgeHostEntry spells the ITERION_WEBHOOK_FORGE_HOSTS entry that
+// admits hostPort (canonicalHostPort form) for provider, in the grammar
+// parseOperatorForgeHosts accepts. A credential that cannot know its lane's
+// provider (no single provider) gets the placeholder with its choices.
+func operatorForgeHostEntry(provider forge.Provider, hostPort string) string {
+	switch provider {
+	case forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderForgejo:
+		return string(provider) + ":" + hostPort
+	default:
+		return "<provider>:" + hostPort + " (<provider> one of github, gitlab, forgejo: the forge kind it runs)"
+	}
+}
 
 // parseOperatorForgeHosts parses ITERION_WEBHOOK_FORGE_HOSTS. Every entry
 // names its provider: a host listed for one forge kind never binds a
@@ -622,7 +640,7 @@ func (s *Server) forgeEgressClient(cred boundForgeCredential) *http.Client {
 		if cred.allowsOrigin(o) {
 			return nil
 		}
-		return fmt.Errorf("%w: %s is not an origin of %s — %s", errForgeEgressRefused, o, cred.describe(), cred.remedy())
+		return fmt.Errorf("%w: %s is not an origin of %s — %s", errForgeEgressRefused, o, cred.describe(), cred.remedy(o))
 	}
 	return &http.Client{
 		Timeout:   base.Timeout,

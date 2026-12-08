@@ -416,7 +416,8 @@ from it).
   - any other stored secret (a hand-entered `forge_token`) reaches the
     canonical SaaS origin of the lane's provider (`github.com`, `gitlab.com`,
     `codeberg.org`) or a host the operator lists in
-    `ITERION_WEBHOOK_FORGE_HOSTS` for that provider — never a team
+    `ITERION_WEBHOOK_FORGE_HOSTS` for that provider (an entry
+    `<provider>:<host[:port]>`, e.g. `gitlab:gitlab.corp.example`) — never a team
     connection's host, which a team admin chooses, and never a host listed
     for another provider;
   - a bot binding's `allowed_hosts` only narrows that set; an empty result
@@ -428,7 +429,11 @@ from it).
   `https` is required in strict outbound mode (cloud, or a non-loopback bind).
   A refusal names the refused origin and the credential's provenance, never
   the origins it is bound to: delivery rows are team-readable, and a
-  hand-entered secret's origins are the operator's host list.
+  hand-entered secret's origins are the operator's host list. For a
+  hand-entered secret it spells the one entry that would admit the refused
+  origin, in the list's scoped form (e.g. `gitlab:gitlab.corp.example`, or
+  `forgejo:git.example:8443` with a non-default port) — never the entries
+  already listed.
 
   What this guarantee does not cover:
   - an OAuth app's client secret and the codes it exchanges go to the base
