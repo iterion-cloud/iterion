@@ -358,6 +358,7 @@ func (s *Server) handleTriggerFromInvocation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.wakePolledSubscription(r.Context(), tenant, nil, sub)
+	s.auditTenant(r, tenant, "trigger.subscription.created", "trigger_subscription", sub.ID, triggerSubscriptionAuditMeta(sub, nil))
 	dispatcher.WriteJSON(w, http.StatusCreated, sub)
 }
 
@@ -711,6 +712,14 @@ func (s *Server) handleCreateTrigger(w http.ResponseWriter, r *http.Request) {
 	if pins.Err != nil {
 		s.logUnreconciledPins("trigger subscription", sub.ID, pins)
 	}
+	createMeta := triggerSubscriptionAuditMeta(sub, nil)
+	if len(pins.Cleared) > 0 {
+		createMeta["pins_cleared"] = pins.Cleared
+	}
+	if pins.Err != nil {
+		createMeta["pins_unreconciled"] = pins.Unreconciled
+	}
+	s.auditTenant(r, tenant, "trigger.subscription.created", "trigger_subscription", sub.ID, createMeta)
 	// The answer must not resell the swept pins — the honesty the delete's
 	// 204 owes: answer with the row as the store now holds it.
 	pins.strip(sub.KeyOverrides)
@@ -850,6 +859,14 @@ func (s *Server) handleUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 	if len(pins.Cleared) > 0 && s.logger != nil {
 		s.logger.Warn("triggers: subscription %s updated with a pin naming a record deleted in flight; swept: %v", next.ID, pins.Cleared)
 	}
+	updateMeta := triggerSubscriptionAuditMeta(next, &cur)
+	if len(pins.Cleared) > 0 {
+		updateMeta["pins_cleared"] = pins.Cleared
+	}
+	if pins.Err != nil {
+		updateMeta["pins_unreconciled"] = pins.Unreconciled
+	}
+	s.auditTenant(r, tenant, "trigger.subscription.updated", "trigger_subscription", next.ID, updateMeta)
 	if pins.Err != nil {
 		dispatcher.WriteErr(w, http.StatusInternalServerError, fmt.Errorf("subscription %s updated, but re-checking the records its pins name failed: %w — a pin may name a record deleted in flight and stand until it is cleared", next.ID, pins.Err))
 		return
@@ -888,6 +905,7 @@ func (s *Server) handleDeleteTrigger(w http.ResponseWriter, r *http.Request) {
 		dispatcher.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.auditTenant(r, cur.TenantID, "trigger.subscription.deleted", "trigger_subscription", cur.ID, triggerSubscriptionAuditMeta(cur, nil))
 	w.WriteHeader(http.StatusNoContent)
 }
 

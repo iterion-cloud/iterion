@@ -505,6 +505,7 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	defer guardCancel()
 	pins := s.reconcileLandedPins(guardCtx, teamID, cfg.KeyOverrides, cfg.SecretOverrides)
 	meta := map[string]any{"name": cfg.Name, "provider": string(cfg.Provider), "wildcard_bots": cfg.WildcardBots}
+	webhookPinAudit(cfg).put(meta, nil)
 	if len(pins.Cleared) > 0 {
 		meta["pins_cleared"] = pins.Cleared
 	}
@@ -674,6 +675,7 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	pinsBefore := webhookPinAudit(cfg)
 	var req webhookConfigReq
 	if !decodeJSON(w, r, &req) {
 		return
@@ -921,6 +923,7 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 	defer guardCancel()
 	pins := s.reconcileLandedPins(guardCtx, teamID, cfg.KeyOverrides, cfg.SecretOverrides)
 	meta := map[string]any{"name": cfg.Name, "enabled": cfg.Enabled}
+	webhookPinAudit(cfg).put(meta, pinsBefore)
 	if len(pins.Cleared) > 0 {
 		meta["pins_cleared"] = pins.Cleared
 	}

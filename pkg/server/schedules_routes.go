@@ -317,10 +317,12 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, teamID, "schedule.created", "schedule", sb.ID, map[string]any{
+	createMeta := map[string]any{
 		"bot_id": botID, "cron": cronExpr, "repo_url": sb.RepoURL != "", "disabled": sb.Disabled,
 		"routing_set": sb.Routing != nil, "key_overrides_set": len(sb.KeyOverrides) > 0,
-	})
+	}
+	schedulePinAudit(sb).put(createMeta, nil)
+	s.auditTenant(r, teamID, "schedule.created", "schedule", sb.ID, createMeta)
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, sb)
 }
@@ -622,11 +624,13 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, teamID, "schedule.updated", "schedule", updated.ID, map[string]any{
+	updateMeta := map[string]any{
 		"bot_id": updated.BotID, "cron_changed": req.Cron != nil, "disabled_changed": req.Disabled != nil,
 		"routing_set": updated.Routing != nil, "routing_changed": len(req.Routing) > 0,
 		"key_overrides_set": len(updated.KeyOverrides) > 0, "key_overrides_changed": keyPinsSpoke,
-	})
+	}
+	schedulePinAudit(updated).put(updateMeta, schedulePinAudit(cur))
+	s.auditTenant(r, teamID, "schedule.updated", "schedule", updated.ID, updateMeta)
 	writeJSON(w, updated)
 }
 

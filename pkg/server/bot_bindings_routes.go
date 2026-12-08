@@ -182,7 +182,9 @@ func (s *Server) handleCreateBotBinding(w http.ResponseWriter, r *http.Request) 
 		bindingStoreError(w, err)
 		return
 	}
-	s.auditTenant(r, teamID, "binding.created", "binding", b.ID, map[string]any{"bot_id": botID, "kind": b.EffectiveKind(), "secret_name": b.SecretNameForWorkflow, "allowed_hosts": len(b.AllowedHosts)})
+	createMeta := map[string]any{"bot_id": botID, "kind": b.EffectiveKind(), "secret_name": b.SecretNameForWorkflow}
+	bindingPinAudit(b).put(createMeta, nil)
+	s.auditTenant(r, teamID, "binding.created", "binding", b.ID, createMeta)
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, b)
 }
@@ -198,6 +200,7 @@ func (s *Server) handleUpdateBotBinding(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	pinsBefore := bindingPinAudit(b)
 	var req botBindingReq
 	if !decodeJSON(w, r, &req) {
 		return
@@ -234,7 +237,9 @@ func (s *Server) handleUpdateBotBinding(w http.ResponseWriter, r *http.Request) 
 		bindingStoreError(w, err)
 		return
 	}
-	s.auditTenant(r, teamID, "binding.updated", "binding", b.ID, map[string]any{"bot_id": botID, "kind": b.EffectiveKind(), "secret_name": b.SecretNameForWorkflow})
+	updateMeta := map[string]any{"bot_id": botID, "kind": b.EffectiveKind(), "secret_name": b.SecretNameForWorkflow}
+	bindingPinAudit(b).put(updateMeta, pinsBefore)
+	s.auditTenant(r, teamID, "binding.updated", "binding", b.ID, updateMeta)
 	writeJSON(w, b)
 }
 

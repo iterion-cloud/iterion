@@ -224,6 +224,9 @@ call sites for the full list):
 > · `secret.created` · `secret.updated` · `secret.deleted`
 > · `binding.created` · `binding.updated` · `binding.deleted`
 > · `webhook.created` · `webhook.updated` · `webhook.rotated` · `webhook.deleted`
+> · `trigger.subscription.created` · `trigger.subscription.updated` · `trigger.subscription.deleted`
+> · `plugin_source.created` · `plugin_source.updated` · `plugin_source.deleted`
+> · `config_share.created` · `config_share.rotated` · `config_share.deleted`
 > · `pat.created` · `pat.revoked` · `pat.disabled` · `pat.enabled` · `pat.purged`
 > · `dlq.replayed` · `dlq.discarded`
 > · `auth.login.succeeded` · `auth.login.failed`
@@ -257,6 +260,31 @@ launch: `POST /api/runs/{id}/fork` writes `run.forked` instead — the
 operator as actor, the child run as `target_id`, `meta.parent_run_id`
 naming the run it was forked from. A resume continues an existing run
 and writes no row.
+
+Every row that holds a **credential pin** — which stored key or secret a
+lane spends, and where that credential is sent — records the pins in its
+`meta`, so repointing one is never a banal edit in the trail. The pins
+are ids, URLs and host names, never a value, a fingerprint or a last4:
+
+| action | pin fields in `meta` |
+|---|---|
+| `webhook.created` · `webhook.updated` | `forge_base_url` (`""` when none), `key_overrides` (provider → api key id), `secret_overrides` (workflow name → secret id) |
+| `trigger.subscription.created` · `.updated` · `.deleted` | `bot_id`, `repo`, `connection_id`, `invocation`, `enabled`, `origin`, `key_overrides`, `secret_overrides` |
+| `binding.created` · `binding.updated` | `secret_id`, `allowed_hosts` (the list), `context_secret_id` |
+| `schedule.created` · `schedule.updated` | `key_overrides` |
+| `plugin_source.created` · `plugin_source.updated` | `git_url` (userinfo dropped), `secret_id` |
+| `forge.connection.created` | `forge_base_url` |
+| `forge.connection.webhook_base_url` | `webhook_base_url` |
+| `config_share.created` | `repo` (userinfo dropped), `repo_origin` (`scheme://host[:port]`, lower-cased, default port dropped) |
+
+An edit (`*.updated`, `forge.connection.webhook_base_url`) records each
+pin field's new value under its name and, when the edit changed it, the
+prior value under `<field>_before` (`forge_base_url_before`,
+`secret_overrides_before`, …): an edit that repoints a pin and a later
+one that restores it are two rows that each show the swap. An empty map
+or list is the recorded "no pin". Grep `credentialPinAudit`
+([pkg/server/audit_credential_pins.go](../pkg/server/audit_credential_pins.go))
+for the writers.
 
 Two scopes: tenant rows and platform rows (super-admin only at
 `/api/admin/audit`). A tenant row is keyed on a team or on an org, and each
