@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -158,5 +159,46 @@ func TestGateDecisionReassert_NeverPutsASyntheticBackOverARealVerdict(t *testing
 	s.reassertNewerVerdict(ctx, gc, key, "o/r", "deadbeef", "iterion/review", realDecision)
 	if gc.setCalls != 1 || gc.last.Description != "2 blocking finding(s) ≥high" {
 		t.Fatalf("a newer real verdict was not re-asserted (calls=%d last=%q) — the guard must exempt synthetics only", gc.setCalls, gc.last.Description)
+	}
+}
+
+// Both stores keep, under a check's mark, every live decision claimed there
+// (the chain of Prev): the publications the gate-history read reports
+// (gatePublicationsFor) are read from it, whichever store a deployment runs.
+//
+// Mutation that reddens the valkey case: the Valkey claim no longer keeps
+// the displaced live mark as Prev.
+func TestGatePublications_ParityAcrossStores(t *testing.T) {
+	_, rdb := newTestRedis(t)
+	stores := map[string]gateDecisionStore{
+		"memory": newMemoryGateDecisionStore(nil),
+		"valkey": newValkeyGateDecisionStore(rdb),
+	}
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	for name, store := range stores {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s := &Server{gateDecisions: store}
+			conn := forge.Connection{Provider: forge.ProviderGitHub, ForgeBaseURL: "https://api.github.com"}
+			key := gateDecisionKey(conn, "o/r", authorityHeadX, "vetty/deps")
+			var history []forge.GateStatus
+			var want []gatePublisherView
+			for i, url := range []string{"https://x/r/1", "https://x/r/2", "https://x/r/3"} {
+				m := gateMark{Decision: gateDecision{ID: url, At: at.Add(time.Duration(i) * time.Millisecond)},
+					Status: gateMarkStatus{State: "success", TargetURL: url}, Publisher: &gatePublisherRecord{Bot: "dep-update-guard", Tenant: "team1"}}
+				if ok, err := store.claim(ctx, key, m, gateDecisionTTL); err != nil || !ok {
+					t.Fatalf("claim %s: %v %v", url, ok, err)
+				}
+				history = append(history, forge.GateStatus{Context: "vetty/deps", TargetURL: url})
+				want = append(want, gatePublisherView{Context: "vetty/deps", TargetURL: url, Bot: "dep-update-guard", Tenant: "team1", State: "success", PublishedByBot: true})
+			}
+			got, err := s.gatePublicationsFor(ctx, conn, "o/r", authorityHeadX, "team1", history)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("publications = %+v, want every live decision %+v", got, want)
+			}
+		})
 	}
 }

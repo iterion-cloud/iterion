@@ -140,7 +140,16 @@ a commit anyone allowed to push to the pull request's branch put there — is
 held `hold_scope` before any audit, carry, carried hold or re-publication, the
 reason naming the files. The one exception is the alignment this App pushed:
 a file counts as it when an own, unedited review of this App's carries the
-`committed` marker of a commit with one parent that changed that file over the
+`committed` marker of a commit whose status history holds that publication —
+a green status of the gate context, stamped with its change, written by this
+App and linking that very review, which the server records
+(`iterion_publications`) as published by this bot's grant — the same slug,
+tenant and botsource as the reading grant's, never the slug alone. Neither another
+gating bot's review nor this bot's own hold on the commit names it; a later
+verdict of this bot on the commit (a `/vetty` re-audit) does not unmake it;
+and only this App's own unedited reviews are read for it, so an outsider's
+review or an edit of another review holds nothing. The commit has one parent
+and changed that file over the
 base's content (or over another such alignment), and the head still holds
 exactly what that commit wrote — read from the commits' trees, never from a
 committer name. Without the gate history (no publish grant, a forge other than

@@ -743,7 +743,9 @@ schema continuity_output:
   ## scope_hold: the head changes files outside the dependency files the
   ## audit reads, and not every one of them is the alignment this App pushed
   ## (an own, unedited `committed` verdict naming the commit that wrote it,
-  ## the head still holding what that commit wrote). Decided before every
+  ## whose green status on that commit links it and is recorded as this
+  ## bot's — the gate history's eligibility —, the head still holding what
+  ## that commit wrote). Decided before every
   ## other answer: no audit, carry or re-publication of a green covers a
   ## change nobody audited. outside_scope lists the files not accounted for.
   ## A degraded prepare (base unreachable) and a dependency diff past
@@ -1270,8 +1272,9 @@ print(json.dumps({'is_empty': len(files)==0 and not degraded, 'dep_files': dep,
 ##
 ## Before any of them, `scope_hold`: a head changing files outside the
 ## dependency files the audit reads — other than the alignment this App
-## pushed, attributed by content from its own unedited `committed` verdicts —
-## is held, whatever else the history says (the SCOPE block below).
+## pushed, attributed by content from its own `committed` verdicts the gate
+## history lists as eligible — is held, whatever else the history says (the
+## SCOPE block below).
 ##
 ## Its four answers are mutually exclusive. `scope_hold` publishes
 ## hold_scope; `carry` publishes the verdict
@@ -1486,6 +1489,182 @@ tool continuity:
             return grant_call(history_url, body)
         return read
 
+    # >>> vetty-gate-history/v1
+    # Byte-identical in `continuity` and `post_feedback`
+    # (dep_update_guard_continuity_test.go pins the two copies): ONE reading
+    # of the gate history of ONE change on the pull request, and the predicate
+    # that lets continuity carry a verdict onto a head and post_feedback repin
+    # or publish one there. It reads, through the server's gate-history
+    # endpoint (the run's publish grant, never a forge token), who the grant's
+    # connection speaks as (kind `viewer`), every review with its edit record
+    # (kind `reviews`), the last-line marker each carries, and the forge's one
+    # status for the context on every sha a marker names AND on the head
+    # (kind `commit_status`), with the identity that wrote it (kind
+    # `commit_statuses`) — and decides over SETS, never over an order: the
+    # forge pages reviews in whatever order it likes. `read(kind, sha)`
+    # returns the endpoint's answer and raises on a refusal; the server reads
+    # every list whole or refuses it, never truncated.
+    #
+    # This App is the identity the connection speaks as — the server
+    # publishes the gate under the same installation — told by user id alone:
+    # REST and GraphQL spell a bot's login differently (`slug[bot]` / `slug`),
+    # and a user account can register any spelling. An identity with no id
+    # owns nothing. A review this App published and somebody edited since —
+    # anyone with write access can, and the author stays the App — no longer
+    # says what was published: it vetoes, whatever it says now. A marker
+    # vetoes whoever wrote it, the safe direction. A status stamped with the
+    # change counts only when this App wrote it, and vetoes when anybody else
+    # did.
+    #
+    # Returns (veto, eligible). veto says why no green may be carried onto
+    # `head`: a history not read whole, an edited review of this App, a
+    # verdict on this change that is not green, a status stamped with it that
+    # is not green or not this App's, a red status on the head itself (a carry
+    # never paints over one). eligible lists this App's unedited green
+    # verdicts on the change whose status — written by this App — the forge
+    # holds green, stamped with the change and linking that review, and that
+    # the server records as published by THIS bot's grant
+    # (iterion_publishers naming the grant's bot: grant_bot, grant_tenant,
+    # grant_bot_source_tenant, grant_bot_source_tier): an App-written status
+    # alone is any bot's of the installation, and a slug alone any team's.
+    #
+    # want="hold" asks the mirror question: may this change's supply-chain
+    # hold be carried onto `head`? Same reading, same edit and foreign-stamp
+    # vetoes; unanimity then runs the other way — every verdict on the change
+    # must be hold_security and every status stamped with it red — and
+    # eligible lists this App's unedited holds whose status, written by this
+    # App, the forge holds red, stamped with the change and linking that
+    # review, recorded as published by this bot's grant. A red on the head
+    # vetoes nothing here: a hold paints red.
+    def gate_history(read, pid, gctx, head, want="green"):
+        green = ("clean", "committed", "carried")
+        carryable = ("hold_security",) if want == "hold" else green
+        settled = "failure" if want == "hold" else "success"
+        marker = re.compile(r"<!-- vetty-gate/v1 sha=([0-9a-f]{40}) id=(pid1:[0-9a-f]{24}) verdict=([a-z_]+) "
+                            r"origin=([0-9a-f]{40}) origin_at=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) -->")
+        def text(x):
+            return x.strip() if isinstance(x, str) else ""
+        def user_id(x):
+            return x if isinstance(x, int) and not isinstance(x, bool) else None
+        viewer = read("viewer").get("viewer")
+        uid = user_id(viewer.get("id")) if isinstance(viewer, dict) else None
+        reviews = read("reviews").get("reviews")
+        if not isinstance(reviews, list):
+            return "the review history is unreadable", []
+        marks, edited = [], []
+        for r in reviews:
+            if not isinstance(r, dict) or "last_edited_at" not in r:
+                return "the review history is unreadable (a review without its edit record)", []
+            own = uid is not None and user_id(r.get("author_id")) == uid
+            if own and r.get("last_edited_at") is not None:
+                edited.append((text(r.get("url")), text(r.get("last_edited_at")), text(r.get("editor_login"))))
+            lines = text(r.get("body")).splitlines()
+            mk = marker.fullmatch(lines[-1].strip()) if lines else None
+            if mk:
+                marks.append({"sha": mk.group(1), "id": mk.group(2), "verdict": mk.group(3),
+                              "origin": mk.group(4), "origin_at": mk.group(5), "own": own,
+                              "url": text(r.get("url"))})
+        if edited:
+            url, when, who = min(edited)
+            return ("a review this App published was edited after it was created (" + (url or "a review") + ", by " +
+                    (who or "an editor the forge does not name") + " at " + (when or "an unknown time") +
+                    "): the history no longer says what was published, and a tampered history carries nothing"), []
+        same = sorted((k for k in marks if k["id"] == pid),
+                      key=lambda k: (k["sha"], k["verdict"], k["origin_at"], k["origin"], k["url"]))
+        # Unanimity: one verdict on this change that is not green vetoes every
+        # carry, whatever greens sit beside it. It covers the hold whose gate
+        # the server refused because the head moved under it. A hold is
+        # carried under the mirror rule: every verdict on the change is the
+        # supply-chain hold, so a green beside it, or a hold about the build,
+        # is a disagreement only a full audit settles.
+        held = [k for k in same if k["verdict"] not in carryable]
+        if held and want == "hold":
+            return ("a verdict on this same change (" + pid + ") is " + held[0]["verdict"] + " on " +
+                    held[0]["sha"][:12] + ", and a hold is carried only when every verdict on it is hold_security"), []
+        if held:
+            return ("a verdict on this same change (" + pid + ") holds: " + held[0]["verdict"] + " on " +
+                    held[0]["sha"][:12] + ", and a carry needs every verdict on it green"), []
+        if uid is None:
+            return "the publish grant's connection speaks as an identity with no user id, so no verdict or status can be told as this App's", []
+        stamp = " · " + pid
+        statuses, publishers, grant_bots = {}, {}, set()
+        def grant_identity(answered):
+            return tuple(text(answered.get(f)) for f in
+                         ("grant_bot", "grant_tenant", "grant_bot_source_tenant", "grant_bot_source_tier"))
+        for sha in sorted(set([k["sha"] for k in same] + [head])):
+            answered = read("commit_status", sha)
+            publishers[sha] = answered.get("iterion_publishers")
+            grant_bots.add(grant_identity(answered))
+            combined = answered.get("combined_status")
+            listed = combined.get("statuses") if isinstance(combined, dict) else None
+            if not isinstance(listed, list) or (isinstance(combined.get("total_count"), int) and
+                                                combined["total_count"] > len(listed)):
+                return "the statuses on " + sha[:12] + " cannot be read whole", []
+            statuses[sha] = None
+            for st in listed:
+                if isinstance(st, dict) and text(st.get("context")) == gctx:
+                    statuses[sha] = st
+                    break
+        # Who wrote the status the forge holds current: the combined status
+        # names it by id only, so it is found by that id in the commit's
+        # status history, which carries its creator. None when it cannot be.
+        def written_by(sha, st):
+            sid = user_id(st.get("id"))
+            if sid is None:
+                return None
+            listed = read("commit_statuses", sha).get("statuses")
+            if not isinstance(listed, list):
+                return None
+            for x in listed:
+                if isinstance(x, dict) and user_id(x.get("id")) == sid:
+                    return user_id(x.get("creator_id"))
+            return None
+        for sha in sorted(statuses):
+            st = statuses[sha]
+            if st is None:
+                continue
+            state = text(st.get("state")) or "unset"
+            stamped = text(st.get("description")).endswith(stamp)
+            if stamped and state != settled:
+                return "the " + gctx + " status on " + sha[:12] + " for this same change (" + pid + ") is " + state, []
+            if want != "hold" and sha == head and state not in ("success", "pending"):
+                return "the " + gctx + " status on this head (" + sha[:12] + ") is " + state + ", and a carry never paints over it", []
+            if stamped:
+                who = written_by(sha, st)
+                if who is None:
+                    return "the author of the " + gctx + " status on " + sha[:12] + " cannot be read", []
+                if who != uid:
+                    return ("the " + gctx + " status on " + sha[:12] + " carries this change's stamp (" + pid +
+                            ") but another identity wrote it (user id " + str(who) + "): only this App's stamp is a "
+                            "source, and a foreign one vetoes"), []
+        # Who PUBLISHED the status the context holds current on a sha: the
+        # server's own record (iterion_publishers), matched against the bot
+        # the reading grant was minted for: its slug, its tenant and the
+        # botsource row and tier that served it (grant_bot, grant_tenant,
+        # grant_bot_source_tenant, grant_bot_source_tier). The App writes the
+        # status of every bot the installation serves, and another team's
+        # connection to the forge may run a bot under the same slug, so the
+        # forge's creator says nothing about which bot computed the verdict;
+        # only a record naming this whole bot makes it this bot's. An answer
+        # naming no grant bot or tenant, or several, attests nothing.
+        def bot_published(sha):
+            bots = sorted(grant_bots)
+            listed = publishers.get(sha)
+            if len(bots) != 1 or not bots[0][0] or not bots[0][1] or not isinstance(listed, list):
+                return False
+            bot, tenant, source_tenant, source_tier = bots[0]
+            return any(isinstance(p, dict) and text(p.get("context")) == gctx and p.get("published_by_bot") is True
+                       and text(p.get("bot")) == bot and text(p.get("tenant")) == tenant
+                       and text(p.get("bot_source_tenant")) == source_tenant
+                       and text(p.get("bot_source_tier")) == source_tier
+                       and text(p.get("state")) == settled for p in listed)
+        def eligible(k):
+            st = statuses.get(k["sha"])
+            return (k["own"] and k["verdict"] in carryable and st is not None and bool(k["url"])
+                    and text(st.get("state")) == settled and text(st.get("description")).endswith(stamp)
+                    and text(st.get("target_url")) == k["url"] and bot_published(k["sha"]))
+        return "", [k for k in same if eligible(k)]
+    # <<< vetty-gate-history/v1
     # SCOPE — decided before every other answer, the opt-out included. The
     # audit reads the dependency files' diff (bump_summary) and nothing else,
     # while a verdict, its gate and its arming cover the WHOLE head: a file
@@ -1495,12 +1674,14 @@ tool continuity:
     # says: no audit, carry, carried hold or re-publication covers it.
     #
     # One change outside the dependency files is accounted for: the alignment
-    # this App pushed. A file is its alignment when an own, unedited review of
-    # this App's carries the `committed` marker of a commit S (the alignment
-    # post_feedback pinned the verdict to), S has one parent P (the head that
-    # run read), S changed the file, the head holds exactly what S wrote, and
-    # what S changed was the base's content on P — or what another such
-    # alignment wrote. Read from the commits' trees, so the attribution is a
+    # this App pushed. A file is its alignment when this bot's own unedited
+    # `committed` verdict names a commit S (the alignment post_feedback pinned
+    # the verdict to) whose publication S's status history holds — green,
+    # stamped with that change, written by this App, linking that very
+    # review — and the server records as published by this bot's grant
+    # (alignment_commits), S has one parent P (the head that run read), S changed
+    # the file, the head holds exactly what S wrote, and what S changed was
+    # the base's content on P — or what another such alignment wrote. Read from the commits' trees, so the attribution is a
     # fact about content, never about a committer name, which any pusher
     # writes. No gate history (no grant, another forge, a refusal) accounts for
     # nothing, and the head is held: fail-closed.
@@ -1538,47 +1719,77 @@ tool continuity:
                 "cannot be named: held rather than audited", scope=True, change_id=pid)
 
     def alignment_commits(read):
-        # The commits this App's own, unedited reviews name as the alignment
-        # this bot pushed (verdict `committed`), whose current gate status the
-        # server records as published by this bot's grant. A review this App published and
-        # somebody edited since no longer says what was published: it names
-        # nothing.
+        # The commits S this bot pushed as an alignment, each judged on S's
+        # own facts. A candidate is a review this App published and nobody
+        # edited since, whose last line names S `committed`: a review of any
+        # other author is anybody's to write, and an edited one no longer
+        # says what was published — either names nothing, and vetoes nothing
+        # either (the change-wide vetoes of gate_history guard a carry, not
+        # this attribution: an outsider's marker would hold every alignment
+        # for good). S counts when its status HISTORY holds the status that
+        # publication posted — the gate context's, success, stamped with the
+        # marker's change, written by this App, linking that very review —
+        # and the server records that publication (iterion_publications:
+        # this context, that review) as the success of this grant's bot —
+        # its slug, tenant and botsource row and tier, never the slug alone:
+        # another team's connection to the forge may publish under it. The App
+        # writes the reviews and statuses of every bot it serves, so another
+        # gating bot's review can carry the marker, and this bot's own held
+        # verdict on S leaves a record naming this bot: only the green status
+        # linking the review that names S is the alignment's. Bound to the
+        # publication, not to the status S holds now: a later verdict on S —
+        # a /vetty re-audit — re-points S's current status without unmaking
+        # the alignment. Any piece missing or unreadable counts nothing.
+        def text(x):
+            return x.strip() if isinstance(x, str) else ""
+        def user_id(x):
+            return x if isinstance(x, int) and not isinstance(x, bool) else None
         viewer = read("viewer").get("viewer")
-        uid = viewer.get("id") if isinstance(viewer, dict) else None
-        if not isinstance(uid, int) or isinstance(uid, bool):
-            raise GrantRefusal(200, "", "the publish grant's connection speaks as an identity with no user id")
+        uid = user_id(viewer.get("id")) if isinstance(viewer, dict) else None
+        if uid is None:
+            raise GrantRefusal(200, "", "the publish grant's connection speaks as an identity with no user id, "
+                                        "so no review can be told as this App's")
         reviews = read("reviews").get("reviews")
         if not isinstance(reviews, list):
             raise GrantRefusal(200, "", "the review history is unreadable")
         marker = re.compile(r"<!-- vetty-gate/v1 sha=([0-9a-f]{40}) id=(pid1:[0-9a-f]{24}) verdict=([a-z_]+) "
                             r"origin=([0-9a-f]{40}) origin_at=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) -->")
-        shas = set()
+        named = set()
         for r in reviews:
             if not isinstance(r, dict) or "last_edited_at" not in r:
                 raise GrantRefusal(200, "", "the review history is unreadable (a review without its edit record)")
-            author = r.get("author_id")
-            if not isinstance(author, int) or isinstance(author, bool) or author != uid:
+            url = text(r.get("url"))
+            if user_id(r.get("author_id")) != uid or r.get("last_edited_at") is not None or not url:
                 continue
-            if r.get("last_edited_at") is not None:
-                continue
-            lines = (r.get("body") if isinstance(r.get("body"), str) else "").strip().splitlines()
+            lines = text(r.get("body")).splitlines()
             mk = marker.fullmatch(lines[-1].strip()) if lines else None
             if mk and mk.group(3) == "committed":
-                shas.add(mk.group(1))
-        # The status the context holds current on the commit must be one the
-        # server records as published by THIS bot's grant: the App writes
-        # every bot's status, so a marker in its review is no proof of which
-        # bot pushed the commit.
-        mine = []
-        for sha in sorted(shas):
-            answered = read("commit_status", sha)
-            me = answered.get("grant_bot") if isinstance(answered.get("grant_bot"), str) else ""
-            listed = answered.get("iterion_publishers")
-            if me.strip() and isinstance(listed, list) and any(
-                    isinstance(p, dict) and p.get("context") == gctx and p.get("published_by_bot") is True
-                    and p.get("bot") == me for p in listed):
-                mine.append(sha)
-        return mine
+                named.add((mk.group(1), mk.group(2), url))
+        mine, histories = set(), {}
+        for sha, cid, url in sorted(named):
+            if sha in mine:
+                continue
+            if sha not in histories:
+                histories[sha] = read("commit_statuses", sha)
+            answered = histories[sha]
+            listed, pubs = answered.get("statuses"), answered.get("iterion_publications")
+            bot, tenant = text(answered.get("grant_bot")), text(answered.get("grant_tenant"))
+            source_tenant = text(answered.get("grant_bot_source_tenant"))
+            source_tier = text(answered.get("grant_bot_source_tier"))
+            if not isinstance(listed, list) or not isinstance(pubs, list) or not bot or not tenant:
+                continue
+            stamp = " · " + cid
+            posted = any(isinstance(st, dict) and text(st.get("context")) == gctx and text(st.get("state")) == "success"
+                         and text(st.get("description")).endswith(stamp) and text(st.get("target_url")) == url
+                         and user_id(st.get("creator_id")) == uid for st in listed)
+            recorded = any(isinstance(p, dict) and text(p.get("context")) == gctx and text(p.get("target_url")) == url
+                           and p.get("published_by_bot") is True and text(p.get("bot")) == bot
+                           and text(p.get("tenant")) == tenant and text(p.get("bot_source_tenant")) == source_tenant
+                           and text(p.get("bot_source_tier")) == source_tier
+                           and text(p.get("state")) == "success" for p in pubs)
+            if posted and recorded:
+                mine.add(sha)
+        return sorted(mine)
 
     def unaccounted(paths, shas):
         # The paths no alignment of this App's accounts for, read from the
@@ -1689,171 +1900,6 @@ tool continuity:
     def epoch(stamp):
         return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
 
-    # >>> vetty-gate-history/v1
-    # Byte-identical in `continuity` and `post_feedback`
-    # (dep_update_guard_continuity_test.go pins the two copies): ONE reading
-    # of the gate history of ONE change on the pull request, and the predicate
-    # that lets continuity carry a verdict onto a head and post_feedback repin
-    # or publish one there. It reads, through the server's gate-history
-    # endpoint (the run's publish grant, never a forge token), who the grant's
-    # connection speaks as (kind `viewer`), every review with its edit record
-    # (kind `reviews`), the last-line marker each carries, and the forge's one
-    # status for the context on every sha a marker names AND on the head
-    # (kind `commit_status`), with the identity that wrote it (kind
-    # `commit_statuses`) — and decides over SETS, never over an order: the
-    # forge pages reviews in whatever order it likes. `read(kind, sha)`
-    # returns the endpoint's answer and raises on a refusal; the server reads
-    # every list whole or refuses it, never truncated.
-    #
-    # This App is the identity the connection speaks as — the server
-    # publishes the gate under the same installation — told by user id alone:
-    # REST and GraphQL spell a bot's login differently (`slug[bot]` / `slug`),
-    # and a user account can register any spelling. An identity with no id
-    # owns nothing. A review this App published and somebody edited since —
-    # anyone with write access can, and the author stays the App — no longer
-    # says what was published: it vetoes, whatever it says now. A marker
-    # vetoes whoever wrote it, the safe direction. A status stamped with the
-    # change counts only when this App wrote it, and vetoes when anybody else
-    # did.
-    #
-    # Returns (veto, eligible). veto says why no green may be carried onto
-    # `head`: a history not read whole, an edited review of this App, a
-    # verdict on this change that is not green, a status stamped with it that
-    # is not green or not this App's, a red status on the head itself (a carry
-    # never paints over one). eligible lists this App's unedited green
-    # verdicts on the change whose status — written by this App — the forge
-    # holds green, stamped with the change and linking that review, and that
-    # the server records as published by THIS bot's grant
-    # (iterion_publishers naming grant_bot): an App-written status alone is
-    # any bot's of the installation.
-    #
-    # want="hold" asks the mirror question: may this change's supply-chain
-    # hold be carried onto `head`? Same reading, same edit and foreign-stamp
-    # vetoes; unanimity then runs the other way — every verdict on the change
-    # must be hold_security and every status stamped with it red — and
-    # eligible lists this App's unedited holds whose status, written by this
-    # App, the forge holds red, stamped with the change and linking that
-    # review, recorded as published by this bot's grant. A red on the head
-    # vetoes nothing here: a hold paints red.
-    def gate_history(read, pid, gctx, head, want="green"):
-        green = ("clean", "committed", "carried")
-        carryable = ("hold_security",) if want == "hold" else green
-        settled = "failure" if want == "hold" else "success"
-        marker = re.compile(r"<!-- vetty-gate/v1 sha=([0-9a-f]{40}) id=(pid1:[0-9a-f]{24}) verdict=([a-z_]+) "
-                            r"origin=([0-9a-f]{40}) origin_at=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) -->")
-        def text(x):
-            return x.strip() if isinstance(x, str) else ""
-        def user_id(x):
-            return x if isinstance(x, int) and not isinstance(x, bool) else None
-        viewer = read("viewer").get("viewer")
-        uid = user_id(viewer.get("id")) if isinstance(viewer, dict) else None
-        reviews = read("reviews").get("reviews")
-        if not isinstance(reviews, list):
-            return "the review history is unreadable", []
-        marks, edited = [], []
-        for r in reviews:
-            if not isinstance(r, dict) or "last_edited_at" not in r:
-                return "the review history is unreadable (a review without its edit record)", []
-            own = uid is not None and user_id(r.get("author_id")) == uid
-            if own and r.get("last_edited_at") is not None:
-                edited.append((text(r.get("url")), text(r.get("last_edited_at")), text(r.get("editor_login"))))
-            lines = text(r.get("body")).splitlines()
-            mk = marker.fullmatch(lines[-1].strip()) if lines else None
-            if mk:
-                marks.append({"sha": mk.group(1), "id": mk.group(2), "verdict": mk.group(3),
-                              "origin": mk.group(4), "origin_at": mk.group(5), "own": own,
-                              "url": text(r.get("url"))})
-        if edited:
-            url, when, who = min(edited)
-            return ("a review this App published was edited after it was created (" + (url or "a review") + ", by " +
-                    (who or "an editor the forge does not name") + " at " + (when or "an unknown time") +
-                    "): the history no longer says what was published, and a tampered history carries nothing"), []
-        same = sorted((k for k in marks if k["id"] == pid),
-                      key=lambda k: (k["sha"], k["verdict"], k["origin_at"], k["origin"], k["url"]))
-        # Unanimity: one verdict on this change that is not green vetoes every
-        # carry, whatever greens sit beside it. It covers the hold whose gate
-        # the server refused because the head moved under it. A hold is
-        # carried under the mirror rule: every verdict on the change is the
-        # supply-chain hold, so a green beside it, or a hold about the build,
-        # is a disagreement only a full audit settles.
-        held = [k for k in same if k["verdict"] not in carryable]
-        if held and want == "hold":
-            return ("a verdict on this same change (" + pid + ") is " + held[0]["verdict"] + " on " +
-                    held[0]["sha"][:12] + ", and a hold is carried only when every verdict on it is hold_security"), []
-        if held:
-            return ("a verdict on this same change (" + pid + ") holds: " + held[0]["verdict"] + " on " +
-                    held[0]["sha"][:12] + ", and a carry needs every verdict on it green"), []
-        if uid is None:
-            return "the publish grant's connection speaks as an identity with no user id, so no verdict or status can be told as this App's", []
-        stamp = " · " + pid
-        statuses, publishers, grant_bots = {}, {}, set()
-        for sha in sorted(set([k["sha"] for k in same] + [head])):
-            answered = read("commit_status", sha)
-            publishers[sha] = answered.get("iterion_publishers")
-            grant_bots.add(text(answered.get("grant_bot")))
-            combined = answered.get("combined_status")
-            listed = combined.get("statuses") if isinstance(combined, dict) else None
-            if not isinstance(listed, list) or (isinstance(combined.get("total_count"), int) and
-                                                combined["total_count"] > len(listed)):
-                return "the statuses on " + sha[:12] + " cannot be read whole", []
-            statuses[sha] = None
-            for st in listed:
-                if isinstance(st, dict) and text(st.get("context")) == gctx:
-                    statuses[sha] = st
-                    break
-        # Who wrote the status the forge holds current: the combined status
-        # names it by id only, so it is found by that id in the commit's
-        # status history, which carries its creator. None when it cannot be.
-        def written_by(sha, st):
-            sid = user_id(st.get("id"))
-            if sid is None:
-                return None
-            listed = read("commit_statuses", sha).get("statuses")
-            if not isinstance(listed, list):
-                return None
-            for x in listed:
-                if isinstance(x, dict) and user_id(x.get("id")) == sid:
-                    return user_id(x.get("creator_id"))
-            return None
-        for sha in sorted(statuses):
-            st = statuses[sha]
-            if st is None:
-                continue
-            state = text(st.get("state")) or "unset"
-            stamped = text(st.get("description")).endswith(stamp)
-            if stamped and state != settled:
-                return "the " + gctx + " status on " + sha[:12] + " for this same change (" + pid + ") is " + state, []
-            if want != "hold" and sha == head and state not in ("success", "pending"):
-                return "the " + gctx + " status on this head (" + sha[:12] + ") is " + state + ", and a carry never paints over it", []
-            if stamped:
-                who = written_by(sha, st)
-                if who is None:
-                    return "the author of the " + gctx + " status on " + sha[:12] + " cannot be read", []
-                if who != uid:
-                    return ("the " + gctx + " status on " + sha[:12] + " carries this change's stamp (" + pid +
-                            ") but another identity wrote it (user id " + str(who) + "): only this App's stamp is a "
-                            "source, and a foreign one vetoes"), []
-        # Who PUBLISHED the status the context holds current on a sha: the
-        # server's own record (iterion_publishers), matched against the bot
-        # the reading grant was minted for (grant_bot). The App writes the
-        # status of every bot the installation serves, so the forge's creator
-        # says nothing about which bot computed the verdict; only a record
-        # naming this bot, published by its grant, makes it this bot's. An
-        # answer naming no grant bot, or several, attests nothing.
-        def bot_published(sha):
-            bots = sorted(grant_bots)
-            listed = publishers.get(sha)
-            if len(bots) != 1 or not bots[0] or not isinstance(listed, list):
-                return False
-            return any(isinstance(p, dict) and text(p.get("context")) == gctx and p.get("published_by_bot") is True
-                       and text(p.get("bot")) == bots[0] and text(p.get("state")) == settled for p in listed)
-        def eligible(k):
-            st = statuses.get(k["sha"])
-            return (k["own"] and k["verdict"] in carryable and st is not None and bool(k["url"])
-                    and text(st.get("state")) == settled and text(st.get("description")).endswith(stamp)
-                    and text(st.get("target_url")) == k["url"] and bot_published(k["sha"]))
-        return "", [k for k in same if eligible(k)]
-    # <<< vetty-gate-history/v1
     # >>> vetty-required-checks/v1
     # Byte-identical in `continuity`, `post_feedback` and `arm_automerge`
     # (dep_update_guard_continuity_test.go pins the three copies). The check
@@ -3476,8 +3522,9 @@ tool post_feedback:
     # verdicts on the change whose status — written by this App — the forge
     # holds green, stamped with the change and linking that review, and that
     # the server records as published by THIS bot's grant
-    # (iterion_publishers naming grant_bot): an App-written status alone is
-    # any bot's of the installation.
+    # (iterion_publishers naming the grant's bot: grant_bot, grant_tenant,
+    # grant_bot_source_tenant, grant_bot_source_tier): an App-written status
+    # alone is any bot's of the installation, and a slug alone any team's.
     #
     # want="hold" asks the mirror question: may this change's supply-chain
     # hold be carried onto `head`? Same reading, same edit and foreign-stamp
@@ -3539,10 +3586,13 @@ tool post_feedback:
             return "the publish grant's connection speaks as an identity with no user id, so no verdict or status can be told as this App's", []
         stamp = " · " + pid
         statuses, publishers, grant_bots = {}, {}, set()
+        def grant_identity(answered):
+            return tuple(text(answered.get(f)) for f in
+                         ("grant_bot", "grant_tenant", "grant_bot_source_tenant", "grant_bot_source_tier"))
         for sha in sorted(set([k["sha"] for k in same] + [head])):
             answered = read("commit_status", sha)
             publishers[sha] = answered.get("iterion_publishers")
-            grant_bots.add(text(answered.get("grant_bot")))
+            grant_bots.add(grant_identity(answered))
             combined = answered.get("combined_status")
             listed = combined.get("statuses") if isinstance(combined, dict) else None
             if not isinstance(listed, list) or (isinstance(combined.get("total_count"), int) and
@@ -3587,18 +3637,25 @@ tool post_feedback:
                             "source, and a foreign one vetoes"), []
         # Who PUBLISHED the status the context holds current on a sha: the
         # server's own record (iterion_publishers), matched against the bot
-        # the reading grant was minted for (grant_bot). The App writes the
-        # status of every bot the installation serves, so the forge's creator
-        # says nothing about which bot computed the verdict; only a record
-        # naming this bot, published by its grant, makes it this bot's. An
-        # answer naming no grant bot, or several, attests nothing.
+        # the reading grant was minted for: its slug, its tenant and the
+        # botsource row and tier that served it (grant_bot, grant_tenant,
+        # grant_bot_source_tenant, grant_bot_source_tier). The App writes the
+        # status of every bot the installation serves, and another team's
+        # connection to the forge may run a bot under the same slug, so the
+        # forge's creator says nothing about which bot computed the verdict;
+        # only a record naming this whole bot makes it this bot's. An answer
+        # naming no grant bot or tenant, or several, attests nothing.
         def bot_published(sha):
             bots = sorted(grant_bots)
             listed = publishers.get(sha)
-            if len(bots) != 1 or not bots[0] or not isinstance(listed, list):
+            if len(bots) != 1 or not bots[0][0] or not bots[0][1] or not isinstance(listed, list):
                 return False
+            bot, tenant, source_tenant, source_tier = bots[0]
             return any(isinstance(p, dict) and text(p.get("context")) == gctx and p.get("published_by_bot") is True
-                       and text(p.get("bot")) == bots[0] and text(p.get("state")) == settled for p in listed)
+                       and text(p.get("bot")) == bot and text(p.get("tenant")) == tenant
+                       and text(p.get("bot_source_tenant")) == source_tenant
+                       and text(p.get("bot_source_tier")) == source_tier
+                       and text(p.get("state")) == settled for p in listed)
         def eligible(k):
             st = statuses.get(k["sha"])
             return (k["own"] and k["verdict"] in carryable and st is not None and bool(k["url"])

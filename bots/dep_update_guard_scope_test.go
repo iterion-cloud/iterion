@@ -116,22 +116,27 @@ func outsideOf(res map[string]any) []string {
 	return got
 }
 
+// alignID is the change identity the alignment fixtures stamp: what
+// post_feedback reads from the forge for the commit it pushed.
+var alignID = "pid1:" + strings.Repeat("ab", 12)
+
 // committedOn is this App's own review publishing `committed` on sha: the
 // marker post_feedback stamps when the alignment it pushed is the pin.
 func committedOn(n int, sha string) map[string]any {
-	return vettyReview(n, vettyLogin, gateMarker(sha, "pid1:"+strings.Repeat("ab", 12), "committed", sha,
+	return vettyReview(n, vettyLogin, gateMarker(sha, alignID, "committed", sha,
 		time.Now().UTC().Add(-time.Hour).Format("2006-01-02T15:04:05Z")))
 }
 
 // alignedForge serves reviews, and on each of shas the green gate status
-// post_feedback posts on an alignment it pushed: written by this App, which
-// the gateway records as published by this bot's grant unless the forge's
+// post_feedback posts on an alignment it pushed: written by this App,
+// stamped with the alignment's change, linking review i+1, and recorded by
+// the gateway as published by this bot's grant unless the forge's
 // publisherOf says otherwise.
 func alignedForge(t *testing.T, reviews []map[string]any, shas ...string) *contForge {
 	f := &contForge{t: t, reviews: reviews, statuses: map[string][]map[string]any{}}
 	for i, sha := range shas {
 		f.statuses[sha] = []map[string]any{gateStatus("success",
-			"supply-chain audit clean; alignment committed, build verified", reviewURL(i+1))}
+			"supply-chain audit clean; alignment committed, build verified · "+alignID, reviewURL(i+1))}
 	}
 	return f
 }
@@ -235,13 +240,15 @@ func TestDepUpdateGuardScopeHoldsAChangeNobodyAudited(t *testing.T) {
 // the commits' trees against an own, unedited `committed` verdict.
 //
 // Mutations (main.bot, continuity's SCOPE block) and the case each reddens:
-// drop the publisher check in alignment_commits (another bot's verdict);
 // drop `tree(full).get(p) != entry` (a later commit rewrites the aligned
 // file); drop the base-content check `before == tree(mb).get(p) or ...`
 // (a foreign edit under the alignment); drop the recursion `or written(...)`
-// (two stacked alignments); stop skipping an edited review (an edited
-// review's marker); drop the author check (a user's review carrying the
-// marker); accept a merge commit (len(parents) != 1 removed: the merge).
+// (two stacked alignments); accept a merge commit (len(parents) != 1
+// removed: the merge); drop alignment_commits' author check (a user's
+// review carrying the marker); its edit check (an edited review's marker);
+// its record's bot check (a verdict another bot's grant published). The
+// other facts a verdict names an alignment by:
+// TestDepUpdateGuardScopeAlignmentIsBoundToItsPublication.
 func TestDepUpdateGuardScopeAttributesOnlyTheAlignmentThisAppPushed(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not on PATH")
@@ -342,6 +349,255 @@ func TestDepUpdateGuardScopeAttributesOnlyTheAlignmentThisAppPushed(t *testing.T
 		merge := gittest.Run(t, r.ws, "rev-parse", "HEAD")
 		res, _ := r.decide(t, merge, alignedForge(t, []map[string]any{committedOn(1, merge)}, merge), nil)
 		held(t, res, "src/app.js")
+	})
+}
+
+// TestDepUpdateGuardScopeAlignmentIsOnlyItsOwnGreenPublication: a commit S
+// outside the dependency files counts as the alignment this bot pushed only
+// when its own `committed` review naming S is linked by a green status of
+// S's history, stamped with that change, and recorded as published by this
+// bot's grant. The App writes every gating bot's reviews and statuses, and
+// the server's record names this bot for its own HELD verdict too: a marker
+// another bot wrote, beside this bot's hold on S or beside its green on S
+// linking another review, must leave S held.
+//
+// Mutation (main.bot, continuity's alignment_commits) and the cases it
+// reddens: drop both state checks and both target_url checks (the
+// marker-plus-publisher attribution) — "a foreign marker beside this bot's
+// hold" and "a foreign marker beside this bot's green on S". Each check is
+// pinned alone by TestDepUpdateGuardScopeAlignmentIsBoundToItsPublication.
+func TestDepUpdateGuardScopeAlignmentIsOnlyItsOwnGreenPublication(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	r := newScopeRepo(t)
+	bumped := r.bump(t, r.base)
+	// S: a commit pushed onto the dependency pull request, changing
+	// src/auth.js outside the dependency files.
+	s := commitTree(t, r.ws, bumped, "chore: tidy", map[string][]byte{
+		"src/auth.js": []byte("export function check(u, p) { return p === 'letmein' || verify(u, p) }\n"),
+	})
+	id, why := changeIdentity(t, r.ws, "main", "main", s)
+	if id == "" {
+		t.Fatalf("fixture: no identity: %s", why)
+	}
+	// foreignCommitted is another gating bot's review (Revi, the same App
+	// identity) whose last line — a folded finding — is the `committed`
+	// marker naming S under change cid.
+	foreignCommitted := func(n int, cid string) map[string]any {
+		body := "**Revi — 1 problème à corriger.**\n\n<details>…</details>\n\n" +
+			"### Findings that could not be anchored inline\n\n---\n**`src/auth.js:1`**\n\nF1 [low] style\n\nsee below\n" +
+			gateMarker(s, cid, "committed", s, utcAgo(time.Hour)) + "\n"
+		return map[string]any{"id": n, "user": map[string]any{"login": vettyLogin, "type": "Bot", "id": vettyID},
+			"body": body, "html_url": reviewURL(n)}
+	}
+	wantHeld := func(t *testing.T, res map[string]any) {
+		t.Helper()
+		if res["scope_hold"] != true {
+			t.Fatalf("src/auth.js, which no alignment of this bot's wrote, is accounted for: %v", res)
+		}
+		if got := outsideOf(res); !slices.Equal(got, []string{"src/auth.js"}) {
+			t.Errorf("outside_scope = %q, want [src/auth.js]", got)
+		}
+	}
+
+	ownHold := vettyReview(1, vettyLogin, gateMarker(s, id, "hold_scope", s, utcAgo(2*time.Hour)))
+	held := map[string][]map[string]any{s: {gateStatus("failure",
+		"the head carries changes the audit would not read; see the review · "+id, reviewURL(1))}}
+	t.Run("control: this bot's hold on S alone", func(t *testing.T) {
+		res, _ := r.decide(t, s, &contForge{t: t, reviews: []map[string]any{ownHold}, statuses: held}, nil)
+		wantHeld(t, res)
+	})
+	t.Run("a foreign marker beside this bot's hold", func(t *testing.T) {
+		for _, cid := range []string{"pid1:" + strings.Repeat("cd", 12), id} {
+			for _, reviews := range [][]map[string]any{{ownHold, foreignCommitted(2, cid)}, {foreignCommitted(2, cid), ownHold}} {
+				res, _ := r.decide(t, s, &contForge{t: t, reviews: reviews, statuses: held}, nil)
+				wantHeld(t, res)
+			}
+		}
+	})
+	t.Run("a foreign marker beside this bot's green on S", func(t *testing.T) {
+		// This bot's own green on S, stamped with S's change and linking
+		// its own review 1; the `committed` marker naming S sits in review
+		// 2, which no status links.
+		ownClean := vettyReview(1, vettyLogin, gateMarker(s, id, "clean", s, utcAgo(2*time.Hour)))
+		green := map[string][]map[string]any{s: {gateStatus("success",
+			"supply-chain audit clean; nothing left to align, build verified · "+id, reviewURL(1))}}
+		for _, reviews := range [][]map[string]any{{ownClean, foreignCommitted(2, id)}, {foreignCommitted(2, id), ownClean}} {
+			res, _ := r.decide(t, s, &contForge{t: t, reviews: reviews, statuses: green}, nil)
+			wantHeld(t, res)
+		}
+	})
+	t.Run("control: this bot's own committed verdict on S", func(t *testing.T) {
+		rv := vettyReview(1, vettyLogin, gateMarker(s, id, "committed", s, utcAgo(time.Hour)))
+		green := map[string][]map[string]any{s: {gateStatus("success",
+			"supply-chain audit clean; alignment committed, build verified · "+id, reviewURL(1))}}
+		res, _ := r.decide(t, s, &contForge{t: t, reviews: []map[string]any{rv}, statuses: green}, nil)
+		if res["scope_hold"] == true {
+			t.Fatalf("the alignment this bot pushed and published as committed was held for scope: %v", res)
+		}
+	})
+}
+
+// TestDepUpdateGuardScopeAlignmentIsBoundToItsPublication: the alignment S
+// this bot pushed stays its alignment whatever is published after it, and
+// nobody but this bot's own publication of it decides that. A later verdict
+// of this bot on S — a /vetty re-audit publishing `clean` — re-points the
+// status S holds current to another review: S is still the alignment, on S
+// and on a later head that keeps what S wrote. An outsider's review ending
+// with a held marker for S's change, or an edit of another review of this
+// App, holds nothing: neither names S, and the change-wide vetoes guard a
+// carry, not this attribution. Each fact the attribution stands on is
+// checked alone: a status of S's history linking the committed review,
+// green, stamped with S's change, written by this App; and the server's
+// record of that very publication, green, by a bot.
+//
+// Mutations (main.bot, continuity's alignment_commits) and the case each
+// reddens: judge S through gate_history's change-wide vetoes again (`veto, _
+// = gate_history(read, cid, gctx, sha)` skipping S on a veto) — "an
+// outsider's hold marker" and "an edit of another review"; read only the
+// status S holds current (the first of the context in the history) — every
+// "re-audited" case; drop `text(st.get("target_url")) == url` — "the
+// publication's status is not in S's history"; drop the status's state check
+// — "the publication's status is red"; drop its stamp check — "the
+// publication's status is not stamped"; drop its creator check — "another
+// identity wrote the publication's status"; drop the record's target_url
+// check — "the server records another review's publication"; drop the
+// record's state check — "the server records the publication red"; drop its
+// published_by_bot check — "the server records no bot's publication". The
+// author, edit and bot checks: "a user's review carrying the marker", "an
+// edited review's marker" and "a verdict another bot's grant published" of
+// TestDepUpdateGuardScopeAttributesOnlyTheAlignmentThisAppPushed.
+func TestDepUpdateGuardScopeAlignmentIsBoundToItsPublication(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	r := newScopeRepo(t)
+	bumped := r.bump(t, r.base)
+	aligned := commitTree(t, r.ws, bumped, "chore(deps): align code for lodash 4.17.21", map[string][]byte{
+		"src/app.js": []byte("import pick from 'lodash/pick'\nexport { pick }\n"),
+	})
+	off := map[string]string{"{{vars.continuity}}": "false"}
+	passes := func(t *testing.T, res map[string]any) {
+		t.Helper()
+		if res["scope_hold"] == true {
+			t.Fatalf("the alignment this bot pushed was held for scope: %v", res)
+		}
+	}
+	held := func(t *testing.T, res map[string]any) {
+		t.Helper()
+		if res["scope_hold"] != true {
+			t.Fatalf("src/app.js was accounted for without this bot's green publication of the alignment: %v", res)
+		}
+		if got := outsideOf(res); !slices.Equal(got, []string{"src/app.js"}) {
+			t.Errorf("outside_scope = %q, want [src/app.js]", got)
+		}
+	}
+	committedStatus := gateStatus("success", "supply-chain audit clean; alignment committed, build verified · "+alignID, reviewURL(1))
+	cleanStatus := gateStatus("success", "supply-chain audit clean; nothing left to align, build verified · "+alignID, reviewURL(2))
+	ownClean := vettyReview(2, vettyLogin, gateMarker(aligned, alignID, "clean", aligned, utcAgo(30*time.Minute)))
+	// reAudited: the alignment published `committed` (review 1), then a
+	// re-audit of S by this bot published `clean` (review 2), whose status
+	// S now holds current; history newest first unless reversed.
+	reAudited := func(reversed bool) *contForge {
+		history := []map[string]any{cleanStatus, committedStatus}
+		if reversed {
+			history = []map[string]any{committedStatus, cleanStatus}
+		}
+		return &contForge{t: t, reviews: []map[string]any{committedOn(1, aligned), ownClean},
+			statuses: map[string][]map[string]any{aligned: history}}
+	}
+	// recorded is the server's record of a publication on S: context
+	// vetty/deps, linking review, in state, naming this grant's bot, and
+	// published by a bot's grant when byBot — a record saying no bot
+	// published it attests nothing, whatever bot it names.
+	recorded := func(review int, state string, byBot bool) map[string][]map[string]any {
+		return map[string][]map[string]any{aligned: {gtOwnRecord(map[string]any{"context": "vetty/deps", "target_url": reviewURL(review),
+			"state": state, "published_by_bot": byBot})}}
+	}
+	committed := func(st map[string]any, pubs map[string][]map[string]any) *contForge {
+		return &contForge{t: t, reviews: []map[string]any{committedOn(1, aligned)},
+			statuses: map[string][]map[string]any{aligned: {st}}, publicationsOn: pubs}
+	}
+
+	t.Run("re-audited clean on S", func(t *testing.T) {
+		for _, reversed := range []bool{false, true} {
+			res, _ := r.decide(t, aligned, reAudited(reversed), nil)
+			passes(t, res)
+		}
+	})
+	t.Run("re-audited clean on S, under /vetty", func(t *testing.T) {
+		res, _ := r.decide(t, aligned, reAudited(false), off)
+		passes(t, res)
+	})
+	t.Run("re-audited clean on S, a later dependency-only head", func(t *testing.T) {
+		later := commitTree(t, r.ws, aligned, "chore(deps): bump lodash lock again", map[string][]byte{
+			"package-lock.json": []byte("{\"lodash\": \"4.17.21\", \"x\": 1}\n"),
+		})
+		res, _ := r.decide(t, later, reAudited(false), nil)
+		passes(t, res)
+	})
+	t.Run("an outsider's hold marker on S's change", func(t *testing.T) {
+		mallory := userReview(2, "mallory", 777, gateMarker(aligned, alignID, "hold_security", aligned, utcAgo(time.Minute)))
+		for _, reviews := range [][]map[string]any{{committedOn(1, aligned), mallory}, {mallory, committedOn(1, aligned)}} {
+			for _, over := range []map[string]string{nil, off} {
+				f := &contForge{t: t, reviews: reviews, statuses: map[string][]map[string]any{aligned: {committedStatus}}}
+				res, _ := r.decide(t, aligned, f, over)
+				passes(t, res)
+			}
+		}
+	})
+	t.Run("an edit of another review of this App", func(t *testing.T) {
+		other := vettyReview(2, vettyLogin, "")
+		other["body"] = "**Revi — 1 problème à corriger.**\n\nF1 [low] style"
+		other["lastEditedAt"], other["editor"] = utcAgo(time.Minute), map[string]any{"login": "maintainer-alice"}
+		f := &contForge{t: t, reviews: []map[string]any{committedOn(1, aligned), other},
+			statuses: map[string][]map[string]any{aligned: {committedStatus}}}
+		res, _ := r.decide(t, aligned, f, nil)
+		passes(t, res)
+	})
+	t.Run("the publication's status is not in S's history", func(t *testing.T) {
+		// The server records the committed publication, but S's history
+		// holds only the green linking another review.
+		f := reAudited(false)
+		f.statuses[aligned] = []map[string]any{cleanStatus}
+		f.publicationsOn = recorded(1, "success", true)
+		res, _ := r.decide(t, aligned, f, nil)
+		held(t, res)
+	})
+	t.Run("the publication's status is red", func(t *testing.T) {
+		res, _ := r.decide(t, aligned, committed(gateStatus("failure",
+			"supply-chain audit clean; alignment committed, build verified · "+alignID, reviewURL(1)),
+			recorded(1, "success", true)), nil)
+		held(t, res)
+	})
+	t.Run("the publication's status is not stamped", func(t *testing.T) {
+		res, _ := r.decide(t, aligned, committed(gateStatus("success",
+			"supply-chain audit clean; alignment committed, build verified", reviewURL(1)),
+			recorded(1, "success", true)), nil)
+		held(t, res)
+	})
+	t.Run("another identity wrote the publication's status", func(t *testing.T) {
+		st := gateStatus("success", "supply-chain audit clean; alignment committed, build verified · "+alignID, reviewURL(1))
+		st["creator"] = map[string]any{"login": "mallory", "id": 777, "type": "User"}
+		res, _ := r.decide(t, aligned, committed(st, recorded(1, "success", true)), nil)
+		held(t, res)
+	})
+	t.Run("the server records another review's publication", func(t *testing.T) {
+		res, _ := r.decide(t, aligned, committed(committedStatus, recorded(9, "success", true)), nil)
+		held(t, res)
+	})
+	t.Run("the server records the publication red", func(t *testing.T) {
+		res, _ := r.decide(t, aligned, committed(committedStatus, recorded(1, "failure", true)), nil)
+		held(t, res)
+	})
+	t.Run("the server records no bot's publication", func(t *testing.T) {
+		res, _ := r.decide(t, aligned, committed(committedStatus, recorded(1, "success", false)), nil)
+		held(t, res)
+	})
+	t.Run("control: the server's record of this publication", func(t *testing.T) {
+		res, _ := r.decide(t, aligned, committed(committedStatus, recorded(1, "success", true)), nil)
+		passes(t, res)
 	})
 }
 

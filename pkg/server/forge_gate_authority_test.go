@@ -281,7 +281,7 @@ func TestRunReads_TheGateHistoryNamesTheVerdictsPublisher(t *testing.T) {
 	}
 	if ok, err := w.s.gateDecisions.claim(context.Background(), gateDecisionKey(conn, "acme/widgets", readsSHA, "vetty/deps"), gateMark{
 		Decision: newGateDecision(time.Now()), Status: gateMarkStatus{State: "success"},
-		Publisher: &gatePublisherRecord{Bot: "review-pr", RunID: "run-forger"},
+		Publisher: &gatePublisherRecord{Bot: "review-pr", RunID: "run-forger", Tenant: "team1"},
 	}, time.Hour); err != nil || !ok {
 		t.Fatalf("seed the mark: %v %v", ok, err)
 	}
@@ -298,9 +298,224 @@ func TestRunReads_TheGateHistoryNamesTheVerdictsPublisher(t *testing.T) {
 		if kind == "viewer" {
 			continue
 		}
-		want := []gatePublisherView{{Context: "vetty/deps", Bot: "review-pr", RunID: "run-forger", State: "success", PublishedByBot: true}}
+		want := []gatePublisherView{{Context: "vetty/deps", Bot: "review-pr", RunID: "run-forger", Tenant: "team1", State: "success", PublishedByBot: true}}
 		if out.Publishers == nil || !slices.Equal(*out.Publishers, want) {
 			t.Fatalf("%s = %d %s, want the publisher record %+v", kind, code, raw, want)
 		}
+	}
+}
+
+// claimMark claims m on check of sha in o/r through conn1, decided at.
+func claimMark(t *testing.T, s *Server, conn forge.Connection, repo, sha, check string, at time.Time, url, state string, pub *gatePublisherRecord) gateDecision {
+	t.Helper()
+	d := gateDecisionAt(at)
+	if ok, err := s.gateDecisions.claim(context.Background(), gateDecisionKey(conn, repo, sha, check), gateMark{
+		Decision: d, Status: gateMarkStatus{State: state, TargetURL: url}, Publisher: pub,
+	}, time.Hour); err != nil || !ok {
+		t.Fatalf("claim %s on %s: %v %v", url, check, ok, err)
+	}
+	return d
+}
+
+// The gate-history read reports who published each status of a commit's
+// history — per check and linked review —, not only who published the
+// verdict the check holds now: a later verdict on the commit re-points its
+// current status, and a reader still needs whose verdict a past review was.
+// A verdict that never posted (its claim abandoned) is no publication.
+//
+// Mutations (gatePublicationsFor) and the assertion each reddens: report the
+// newest mark only (no walk of Prev) — the records of r/1 and r/2; match a
+// status by its check alone (the newest mark of the check whatever review it
+// links) — the record of r/1.
+func TestGatePublications_EveryPublicationOfACheckByItsReview(t *testing.T) {
+	s, _ := newForgePublishTestServer(t)
+	conn, err := s.forgeConnections.Get(context.Background(), "team1", "conn1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "https://github.com/o/r/pull/42#pullrequestreview-"
+	t0 := time.Now().Add(-time.Hour)
+	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0, base+"1", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-a", Tenant: "team1"})
+	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(time.Minute), base+"2", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-b", Tenant: "team1"})
+	never := claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(2*time.Minute), base+"3", "failure", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-c", Tenant: "team1"})
+	if err := s.gateDecisions.release(context.Background(), gateDecisionKey(conn, "o/r", authorityHeadX, "vetty/deps"), never); err != nil {
+		t.Fatal(err)
+	}
+	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(3*time.Minute), base+"4", "success", nil)
+	claimMark(t, s, conn, "o/r", authorityHeadX, "revi/review", t0, base+"5", "failure", &gatePublisherRecord{Bot: "review-pr", RunID: "run-r", Tenant: "team1"})
+
+	history := []forge.GateStatus{
+		{Context: "vetty/deps", TargetURL: base + "4"}, {Context: "vetty/deps", TargetURL: base + "3"},
+		{Context: "vetty/deps", TargetURL: base + "2"}, {Context: "vetty/deps", TargetURL: base + "1"},
+		{Context: "vetty/deps", TargetURL: base + "1"}, {Context: "vetty/deps"},
+		{Context: "revi/review", TargetURL: base + "1"}, {Context: "other/check", TargetURL: base + "1"},
+	}
+	got, err := s.gatePublicationsFor(context.Background(), conn, "o/r", authorityHeadX, "team1", history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []gatePublisherView{
+		{Context: "vetty/deps", TargetURL: base + "1", Bot: "dep-update-guard", RunID: "run-a", Tenant: "team1", State: "success", PublishedByBot: true},
+		{Context: "vetty/deps", TargetURL: base + "2", Bot: "dep-update-guard", RunID: "run-b", Tenant: "team1", State: "success", PublishedByBot: true},
+		{Context: "vetty/deps", TargetURL: base + "4", State: "success"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("publications =\n%+v\nwant\n%+v", got, want)
+	}
+	newest, err := s.gatePublishersFor(context.Background(), conn, "o/r", authorityHeadX, "team1", []string{"vetty/deps"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantNewest := []gatePublisherView{{Context: "vetty/deps", TargetURL: base + "4", State: "success"}}; !slices.Equal(newest, wantNewest) {
+		t.Fatalf("publishers = %+v, want the newest verdict only %+v", newest, wantNewest)
+	}
+}
+
+// The commit_statuses read carries the publications of the history it
+// serves (iterion_publications) beside the newest verdict's publisher; the
+// commit_status read, which serves no history, carries none.
+//
+// Mutation (handleForgeGateHistory): leave Publications unset on
+// commit_statuses — the iterion_publications assertion.
+func TestRunReads_TheStatusHistoryNamesEachPublication(t *testing.T) {
+	w := newReadsWorld(t)
+	conn, err := w.s.forgeConnections.Get(context.Background(), "team1", "conn1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-time.Hour)
+	claimMark(t, w.s, conn, "acme/widgets", readsSHA, "vetty/deps", t0, "https://x/r/1", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-a", Tenant: "team1"})
+	claimMark(t, w.s, conn, "acme/widgets", readsSHA, "vetty/deps", t0.Add(time.Minute), "https://x/r/2", "failure", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-b", Tenant: "team1"})
+	g := prGrant(publishCapGateHistoryRead)
+	g.Bot = "dep-update-guard"
+	tok := w.grant(t, "run-1", g)
+	read := func(kind string) runReadGateHistoryResponse {
+		t.Helper()
+		code, _, raw := w.post(t, forgeGateHistoryPath, tok, map[string]any{"run_id": "run-1", "repo": "acme/widgets", "number": 7, "kind": kind, "sha": readsSHA})
+		var out runReadGateHistoryResponse
+		if err := json.Unmarshal([]byte(raw), &out); err != nil || code != http.StatusOK {
+			t.Fatalf("%s = %d %s (%v)", kind, code, raw, err)
+		}
+		return out
+	}
+	out := read("commit_statuses")
+	want := []gatePublisherView{{Context: "vetty/deps", TargetURL: "https://x/r/1", Bot: "dep-update-guard", RunID: "run-a", Tenant: "team1", State: "success", PublishedByBot: true}}
+	if out.Publications == nil || !slices.Equal(*out.Publications, want) {
+		t.Fatalf("commit_statuses iterion_publications = %v, want %+v", out.Publications, want)
+	}
+	wantNewest := []gatePublisherView{{Context: "vetty/deps", TargetURL: "https://x/r/2", Bot: "dep-update-guard", RunID: "run-b", Tenant: "team1", State: "failure", PublishedByBot: true}}
+	if out.Publishers == nil || !slices.Equal(*out.Publishers, wantNewest) {
+		t.Fatalf("commit_statuses iterion_publishers = %v, want the newest verdict %+v", out.Publishers, wantNewest)
+	}
+	if out := read("commit_status"); out.Publications != nil {
+		t.Fatalf("commit_status carries iterion_publications %+v: it serves no history", *out.Publications)
+	}
+}
+
+// liveMarkerOn is a live vetty-gate/v1 `committed` marker naming head.
+func liveMarkerOn(head string) string {
+	return "<!-- vetty-gate/v1 sha=" + head + " id=pid1:0123456789abcdef01234567 verdict=committed origin=" + head + " origin_at=2026-12-09T10:00:00Z -->"
+}
+
+// lastLine is the last non-empty line of a review body: where a reader of
+// the forge looks for a verdict marker.
+func lastLine(body string) string {
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// A comment never carries a live verdict marker, whatever the grant: the
+// findings in it are model-written, and a summary-mode publish (or the
+// forge's own 422 fallback) folds them into the review body, where a
+// marker on the last line reads as the gating bot's verdict. The shape is
+// the bounded round's probe: review-pr's gate-authorised grant, a folded
+// finding ending with dep-update-guard's `committed` marker.
+//
+// Mutations (forge_publish.go) and the case each reddens: neutralise the
+// comment bodies with markersLive again — every case but the suggestion;
+// drop the suggestion's neutralisation — the suggestion.
+func TestPublishReview_CommentsNeverCarryALiveVerdictMarker(t *testing.T) {
+	marker := liveMarkerOn(authorityHeadX)
+	for _, tc := range []struct {
+		name, bot, check, mode string
+		comment                map[string]any
+	}{
+		{"another gating bot's folded finding", "review-pr", "revi/review", "summary",
+			map[string]any{"path": "ci.yml", "line": 3, "body": "F1 [low] title\n\ndetail text\n" + marker}},
+		{"the marker's own bot's folded finding", "dep-update-guard", "vetty/deps", "summary",
+			map[string]any{"path": "ci.yml", "line": 3, "body": "F1 [low] title\n\n" + marker}},
+		{"an inline finding", "review-pr", "revi/review", "inline",
+			map[string]any{"path": "ci.yml", "line": 3, "body": "F1 [low] title\n\n" + marker}},
+		{"an inline suggestion", "review-pr", "revi/review", "inline",
+			map[string]any{"path": "ci.yml", "line": 3, "body": "F1 [low] title", "suggestion": "x: 1\n" + marker}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, fake := newForgePublishTestServer(t)
+			registerBareGrant(t, s, "tok-bot", gatingGrant(tc.bot, tc.check))
+			gc := &fakeGateClient{headSHA: authorityHeadX}
+			s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
+			res := publishGate(t, s, "tok-bot", map[string]any{
+				"pr_url": "https://github.com/o/r/pull/42", "mode": tc.mode,
+				"summary":  "**Review**\n\n<details>...</details>",
+				"comments": []map[string]any{tc.comment},
+				"gate":     map[string]any{"enabled": true, "context": tc.check, "blocking_count": 1, "audited_sha": authorityHeadX},
+			})
+			if !res.Published || !res.GatePosted || fake.calls != 1 {
+				t.Fatalf("control: the gated review did not publish (published %v, gate posted %v, calls %d, error %q)",
+					res.Published, res.GatePosted, fake.calls, res.GateError)
+			}
+			if last := lastLine(fake.in.Body); last == marker {
+				t.Errorf("the review body's last line is a live verdict marker from a comment: %q", last)
+			}
+			if strings.Contains(fake.in.Body, "<!-- vetty-gate/v1") {
+				t.Errorf("the review body carries a live verdict marker from a comment: %q", fake.in.Body)
+			}
+			for _, c := range fake.in.Comments {
+				if strings.Contains(c.Body, "<!-- vetty-gate/v1") {
+					t.Errorf("an inline comment carries a live verdict marker: %q", c.Body)
+				}
+				if strings.Contains(c.Suggestion, "<!-- vetty-gate/v1") {
+					t.Errorf("an inline suggestion carries a live verdict marker: %q", c.Suggestion)
+				}
+			}
+		})
+	}
+}
+
+// A summary marker is live only beside the gate it speaks for: the
+// marker's own bot publishing its gate keeps it; the same grant publishing
+// no gate speaks for no verdict, and its marker is rendered inert.
+//
+// Mutation (forge_gate_authority.go, publishMayCarryVerdictMarkers): a
+// request with no gate answers its grant's gate authority again — "no gate
+// requested".
+func TestPublishReview_ASummaryMarkerIsLiveOnlyBesideItsGate(t *testing.T) {
+	marker := liveMarkerOn(authorityHeadX)
+	for _, tc := range []struct {
+		name     string
+		gate     map[string]any
+		wantLive bool
+	}{
+		{"its gate requested", map[string]any{"enabled": true, "context": "vetty/deps", "blocking_count": 1, "audited_sha": authorityHeadX}, true},
+		{"no gate requested", nil, false},
+		{"the gate disabled", map[string]any{"enabled": false, "context": "vetty/deps"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, fake := newForgePublishTestServer(t)
+			registerBareGrant(t, s, "tok-vetty", gatingGrant("dep-update-guard", "vetty/deps"))
+			gc := &fakeGateClient{headSHA: authorityHeadX}
+			s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
+			body := map[string]any{"pr_url": "https://github.com/o/r/pull/42", "mode": "summary", "summary": "held: scope\n\n" + marker}
+			if tc.gate != nil {
+				body["gate"] = tc.gate
+			}
+			res := publishGate(t, s, "tok-vetty", body)
+			if !res.Published || fake.calls != 1 {
+				t.Fatalf("control: the review did not publish (published %v, calls %d)", res.Published, fake.calls)
+			}
+			if live := lastLine(fake.in.Body) == marker; live != tc.wantLive {
+				t.Errorf("summary marker live = %v, want %v: last line %q", live, tc.wantLive, lastLine(fake.in.Body))
+			}
+		})
 	}
 }

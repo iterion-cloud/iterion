@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 // Every pull-request grant of a connection writes as that connection's
@@ -26,16 +27,39 @@ import (
 //     that derives from an earlier one — a re-publication, a carry — posts
 //     only when that record shows the original green and the same bot's.
 
-// gatePublisher is the bot and run a verdict is published for.
+// gatePublisher is the bot and run a verdict is published for. A bot slug
+// alone names no bot: two teams' grants on one forge share its status
+// stream, and each may run a bot under the same slug — its own fork, the
+// platform's override or the baked catalog. The bot is the slug together
+// with the tenant whose grant published (Tenant) and the botsource row that
+// served the run (BotSourceTenant, BotSourceTier — store.Run's fields).
 type gatePublisher struct {
-	Bot   string `json:"bot,omitempty"`
-	RunID string `json:"run_id,omitempty"`
+	Bot             string `json:"bot,omitempty"`
+	RunID           string `json:"run_id,omitempty"`
+	Tenant          string `json:"tenant,omitempty"`
+	BotSourceTenant string `json:"bot_source_tenant,omitempty"`
+	BotSourceTier   string `json:"bot_source_tier,omitempty"`
+}
+
+// gatePublisherOf is the publisher a grant and the run presenting it make.
+func gatePublisherOf(grant ForgePublishGrant, run *store.Run) gatePublisher {
+	p := gatePublisher{Bot: strings.TrimSpace(grant.Bot), Tenant: strings.TrimSpace(grant.TeamID)}
+	if run != nil {
+		p.RunID = strings.TrimSpace(run.ID)
+		p.BotSourceTenant = strings.TrimSpace(run.BotSourceTenant)
+		p.BotSourceTier = strings.TrimSpace(run.BotSourceTier)
+	}
+	return p
 }
 
 // gatePublisherRecord is a gatePublisher as a verdict-order mark records it.
+// A record with no Tenant predates the field: it names no tenant's bot.
 type gatePublisherRecord struct {
-	Bot   string `json:"bot"`
-	RunID string `json:"run_id,omitempty"`
+	Bot             string `json:"bot"`
+	RunID           string `json:"run_id,omitempty"`
+	Tenant          string `json:"tenant,omitempty"`
+	BotSourceTenant string `json:"bot_source_tenant,omitempty"`
+	BotSourceTier   string `json:"bot_source_tier,omitempty"`
 }
 
 // record is p as a mark records it; nil for a publish no bot made.
@@ -43,7 +67,17 @@ func (p gatePublisher) record() *gatePublisherRecord {
 	if strings.TrimSpace(p.Bot) == "" {
 		return nil
 	}
-	return &gatePublisherRecord{Bot: strings.TrimSpace(p.Bot), RunID: strings.TrimSpace(p.RunID)}
+	return &gatePublisherRecord{
+		Bot: strings.TrimSpace(p.Bot), RunID: strings.TrimSpace(p.RunID), Tenant: strings.TrimSpace(p.Tenant),
+		BotSourceTenant: strings.TrimSpace(p.BotSourceTenant), BotSourceTier: strings.TrimSpace(p.BotSourceTier),
+	}
+}
+
+// ofTenant reports whether r was published by a grant of tenant: a record
+// naming no tenant, or a reader with none, matches nothing.
+func (r *gatePublisherRecord) ofTenant(tenant string) bool {
+	t := strings.TrimSpace(tenant)
+	return r != nil && t != "" && r.Tenant == t
 }
 
 // grantGateContext is the context a pull-request launch's grant may post its
@@ -68,7 +102,8 @@ func (s *Server) postAuthorizedGateStatus(ctx context.Context, conn forge.Connec
 	if gate == nil || !gate.Enabled {
 		return gateOutcome{}
 	}
-	if why := s.gateAuthorityRefusal(ctx, conn, call.grant, gate, summary); why != "" {
+	pub := gatePublisherOf(call.grant, call.run)
+	if why := s.gateAuthorityRefusal(ctx, conn, call.grant, pub, gate, summary); why != "" {
 		runID := ""
 		if call.run != nil {
 			runID = call.run.ID
@@ -76,22 +111,19 @@ func (s *Server) postAuthorizedGateStatus(ctx context.Context, conn forge.Connec
 		s.logWarn("forge gate: %s on %s#%d by run %q (bot %q) refused: %s", gateContextOf(gate), call.grant.Repo, number, runID, call.grant.Bot, why)
 		return gateOutcome{requested: true, context: gateContextOf(gate), errText: why, forbidden: true}
 	}
-	pub := gatePublisher{Bot: call.grant.Bot}
-	if call.run != nil {
-		pub.RunID = call.run.ID
-	}
 	return s.postGateStatus(ctx, conn, call.grant.Repo, number, gate, reviewURL, decision, pub)
 }
 
 // gateAuthorityRefusal says why grant may not post gate, "" when it may: the
 // grant names a bot, carries publishCapGateStatus, the gate's context is the
 // one stamped on the grant, and a green verdict deriving from an earlier one
-// derives from the same bot's green (derivedVerdictRefusal).
-func (s *Server) gateAuthorityRefusal(ctx context.Context, conn forge.Connection, grant ForgePublishGrant, gate *publishReviewGate, summary string) string {
+// derives from the same bot's green (derivedVerdictRefusal). pub is the
+// publisher the grant and its run make (gatePublisherOf).
+func (s *Server) gateAuthorityRefusal(ctx context.Context, conn forge.Connection, grant ForgePublishGrant, pub gatePublisher, gate *publishReviewGate, summary string) string {
 	if why := grantGateRefusal(grant, gateContextOf(gate)); why != "" {
 		return why
 	}
-	return s.derivedVerdictRefusal(ctx, conn, grant, gate, summary)
+	return s.derivedVerdictRefusal(ctx, conn, grant, pub, gate, summary)
 }
 
 // grantGateRefusal says why grant may not post a gate status under check,
@@ -115,12 +147,17 @@ func grantGateRefusal(grant ForgePublishGrant, check string) string {
 var gateMarkerOpening = regexp.MustCompile(`<!--(\s*)([A-Za-z0-9_.-]+-gate/v[0-9]+)`)
 
 // neutraliseVerdictMarkers renders inert every verdict marker in text when
-// the publish may not post the gate it carries: the grant holds no gate
-// authority, or the gate requested is refused. The review lands under the
-// connection's identity, the same one a gating bot's own review shows, and a
-// reader of the forge takes a marker found there for that bot's verdict. An
-// inert marker keeps its text, prefixed "refused:", and no longer opens as
-// one.
+// authorised is false. The review lands under the connection's identity, the
+// same one a gating bot's own review shows, and a reader of the forge takes
+// a marker found there for that bot's verdict. An inert marker keeps its
+// text, prefixed "refused:", and no longer opens as one.
+//
+// A marker stays live only in the summary of a publish that posts the gate
+// it speaks for (publishMayCarryVerdictMarkers). Inline comments and their
+// suggestions are neutralised always: no bot writes its verdict there, they
+// carry model-written findings, and a summary-mode publish or the forge's
+// fallback folds them into the review body, whose last line is where a
+// reader looks for the marker.
 func neutraliseVerdictMarkers(text string, authorised bool) string {
 	if authorised {
 		return text
@@ -128,15 +165,25 @@ func neutraliseVerdictMarkers(text string, authorised bool) string {
 	return gateMarkerOpening.ReplaceAllString(text, "<!--${1}refused:${2}")
 }
 
-// publishMayCarryVerdictMarkers reports whether a publish-review request may
-// carry live verdict markers: its grant may post a gate status — under the
-// requested gate's context, else its own — and a requested gate is not
-// refused (gateAuthorityRefusal).
-func (s *Server) publishMayCarryVerdictMarkers(ctx context.Context, conn forge.Connection, grant ForgePublishGrant, gate *publishReviewGate, summary string) bool {
+// publishMayCarryVerdictMarkers reports whether a publish-review request's
+// summary may carry live verdict markers: the request posts a gate, and its
+// grant may post that gate (gateAuthorityRefusal). A publish with no gate
+// speaks for no verdict, whatever its grant may post elsewhere.
+//
+// The server cannot tell which bot a marker family belongs to — no manifest
+// declares one — so a gating bot's grant may write another gating bot's
+// marker in its own summary. A reader of the markers takes one for a verdict
+// only together with that bot's status: dep-update-guard's gate history
+// counts a marker when the status its context holds current on the commit
+// links that very review, is stamped with the change, and is recorded by
+// this server as published by the reading grant's bot — its slug, tenant and
+// botsource (gatePublishersFor) —
+// a status only that bot's grant posts under its context (grantGateRefusal).
+func (s *Server) publishMayCarryVerdictMarkers(ctx context.Context, conn forge.Connection, call securityAlertsCall, gate *publishReviewGate, summary string) bool {
 	if gate == nil || !gate.Enabled {
-		return grantGateRefusal(grant, strings.TrimSpace(grant.GateContext)) == ""
+		return false
 	}
-	return s.gateAuthorityRefusal(ctx, conn, grant, gate, summary) == ""
+	return s.gateAuthorityRefusal(ctx, conn, call.grant, gatePublisherOf(call.grant, call.run), gate, summary) == ""
 }
 
 // gateMarkerOrigin reads a verdict marker's head and origin out of a review
@@ -145,7 +192,9 @@ var gateMarkerOrigin = regexp.MustCompile(`<!--\s*[A-Za-z0-9_.-]+-gate/v[0-9]+\s
 
 // derivedVerdictOrigin is the head the verdict claims to derive from: the
 // gate's derived_from, else a summary marker naming an origin other than its
-// own head. claimed is false for a verdict that claims no derivation.
+// own head. claimed is false for a verdict that claims no derivation. The
+// summary is the only place a live marker can stand: the comments a publish
+// folds into the review body are neutralised before the fold.
 func derivedVerdictOrigin(gate *publishReviewGate, summary string) (origin string, claimed bool) {
 	if d := strings.TrimSpace(gate.DerivedFrom); d != "" {
 		return strings.ToLower(d), true
@@ -162,10 +211,11 @@ func derivedVerdictOrigin(gate *publishReviewGate, summary string) (origin strin
 // one may not post, "" when it may or claims no derivation. The original must
 // be on this server's record (the verdict-order mark of the origin head and
 // this context on this forge and repository), green, and published by the
-// grant's own bot: a verdict another bot — or no bot — published is never
-// re-published, whatever identity the forge shows it under. A red verdict is
-// never refused here: it merges nothing.
-func (s *Server) derivedVerdictRefusal(ctx context.Context, conn forge.Connection, grant ForgePublishGrant, gate *publishReviewGate, summary string) string {
+// grant's own bot — its tenant, slug and botsource row and tier:
+// a verdict another bot — another team's under the same slug included — or
+// no bot published is never re-published, whatever identity the forge shows
+// it under. A red verdict is never refused here: it merges nothing.
+func (s *Server) derivedVerdictRefusal(ctx context.Context, conn forge.Connection, grant ForgePublishGrant, pub gatePublisher, gate *publishReviewGate, summary string) string {
 	if gate.BlockingCount > 0 {
 		return ""
 	}
@@ -188,8 +238,13 @@ func (s *Server) derivedVerdictRefusal(ctx context.Context, conn forge.Connectio
 		return "the verdict derives from the one on " + shortSHA(origin) + ", and this server holds no record of a " + check + " verdict published there — a re-publication is refused"
 	case m.Publisher == nil:
 		return "the " + check + " verdict on " + shortSHA(origin) + " was not published by a bot (an operator's or the reconciler's) — bot " + grant.Bot + " does not re-publish it"
+	case !m.Publisher.ofTenant(pub.Tenant):
+		return "the " + check + " verdict on " + shortSHA(origin) + " was not published by a grant of this team — a bot re-publishes only its own verdict"
 	case m.Publisher.Bot != strings.TrimSpace(grant.Bot):
 		return "the " + check + " verdict on " + shortSHA(origin) + " was published by bot " + m.Publisher.Bot + ", not " + grant.Bot + " — a bot re-publishes only its own verdict"
+	case m.Publisher.BotSourceTenant != strings.TrimSpace(pub.BotSourceTenant) || m.Publisher.BotSourceTier != strings.TrimSpace(pub.BotSourceTier):
+		return "the " + check + " verdict on " + shortSHA(origin) + " was published by another bot " + grant.Bot + " of this team (botsource " +
+			strconv.Quote(m.Publisher.BotSourceTier) + ", not " + strconv.Quote(pub.BotSourceTier) + ") — a bot re-publishes only its own verdict"
 	case m.Status.State != string(forge.CommitStateSuccess):
 		return "the " + check + " verdict on " + shortSHA(origin) + " that bot " + grant.Bot + " published is " + m.Status.State + ", not success — a green is not derived from it"
 	}
@@ -197,23 +252,38 @@ func (s *Server) derivedVerdictRefusal(ctx context.Context, conn forge.Connectio
 }
 
 // gatePublisherView is one check's verdict publisher on a commit, as the
-// gate-history read reports it: the bot and run this server recorded for the
-// newest verdict it posted there, and that verdict's state.
+// gate-history read reports it to a reader of one tenant: the bot, run,
+// tenant and botsource this server recorded for a verdict it posted there,
+// that verdict's state, and the review its status links (TargetURL).
 type gatePublisherView struct {
-	Context string `json:"context"`
-	Bot     string `json:"bot,omitempty"`
-	RunID   string `json:"run_id,omitempty"`
-	State   string `json:"state"`
-	// PublishedByBot is false when the newest verdict this server ordered on the
-	// check was not a bot's publish (an operator's approval, the
-	// reconciler's synthetic verdict): Bot and RunID are empty then.
+	Context   string `json:"context"`
+	TargetURL string `json:"target_url,omitempty"`
+	Bot       string `json:"bot,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+	// Tenant, BotSourceTenant and BotSourceTier name which bot Bot is
+	// (gatePublisher): a reader compares all four with its own grant's
+	// (grant_bot, grant_tenant, grant_bot_source_tenant,
+	// grant_bot_source_tier), never the slug alone.
+	Tenant          string `json:"tenant,omitempty"`
+	BotSourceTenant string `json:"bot_source_tenant,omitempty"`
+	BotSourceTier   string `json:"bot_source_tier,omitempty"`
+	State           string `json:"state"`
+	// PublishedByBot is false when the verdict this server ordered was not a
+	// bot's publish (an operator's approval, the reconciler's synthetic
+	// verdict): Bot, RunID and the identity fields are empty then.
 	PublishedByBot bool `json:"published_by_bot"`
+	// OtherTenant is true for a bot's publish this server recorded for a
+	// grant of another tenant than the reader's — another team's connection
+	// to the same forge, or a record naming no tenant. Nothing of that
+	// tenant's is shown: Bot, RunID and the identity fields are empty.
+	OtherTenant bool `json:"other_tenant,omitempty"`
 }
 
 // gatePublishersFor reports, for each check named in contexts, the publisher
-// this server recorded for the newest verdict on sha. A check with no record
-// is absent: whoever wrote its status, this server did not order it.
-func (s *Server) gatePublishersFor(ctx context.Context, conn forge.Connection, repo, sha string, contexts []string) ([]gatePublisherView, error) {
+// this server recorded for the newest verdict on sha, as a reader of tenant
+// sees it (publisherViewOf). A check with no record is absent: whoever wrote
+// its status, this server did not order it.
+func (s *Server) gatePublishersFor(ctx context.Context, conn forge.Connection, repo, sha, tenant string, contexts []string) ([]gatePublisherView, error) {
 	out := []gatePublisherView{}
 	if s.gateDecisions == nil {
 		return out, nil
@@ -234,11 +304,84 @@ func (s *Server) gatePublishersFor(ctx context.Context, conn forge.Connection, r
 		if !found {
 			continue
 		}
-		v := gatePublisherView{Context: c, State: m.Status.State}
-		if m.Publisher != nil {
-			v.Bot, v.RunID, v.PublishedByBot = m.Publisher.Bot, m.Publisher.RunID, true
+		out = append(out, publisherViewOf(c, m, tenant))
+	}
+	return out, nil
+}
+
+// publisherViewOf is mark m of check c as the gate-history read reports it
+// to a reader of tenant. A bot's publish recorded for another tenant's grant
+// is reported as such, with nothing of that tenant's: its bot, run and
+// botsource are that tenant's data.
+func publisherViewOf(c string, m gateMark, tenant string) gatePublisherView {
+	v := gatePublisherView{Context: c, TargetURL: m.Status.TargetURL, State: m.Status.State}
+	switch p := m.Publisher; {
+	case p == nil:
+	case !p.ofTenant(tenant):
+		v.PublishedByBot, v.OtherTenant = true, true
+	default:
+		v.Bot, v.RunID, v.PublishedByBot = p.Bot, p.RunID, true
+		v.Tenant, v.BotSourceTenant, v.BotSourceTier = p.Tenant, p.BotSourceTenant, p.BotSourceTier
+	}
+	return v
+}
+
+// gatePublicationsFor reports, for each status in statuses — a commit's
+// status history —, the publication this server recorded for it: the newest
+// verdict it posted on sha in the status's check linking the status's review
+// (target_url). The newest verdict of a check says who holds it now; a
+// publication says who posted one given status, whatever was posted on the
+// check after it — what a reader needs to know whose verdict a review of the
+// past was. A verdict that never posted (its claim abandoned) is no
+// publication; a status with no record, or naming no review, is absent. Each
+// publication is reported as a reader of tenant sees it (publisherViewOf).
+func (s *Server) gatePublicationsFor(ctx context.Context, conn forge.Connection, repo, sha, tenant string, statuses []forge.GateStatus) ([]gatePublisherView, error) {
+	out := []gatePublisherView{}
+	if s.gateDecisions == nil {
+		return out, nil
+	}
+	type pub struct{ context, url string }
+	wanted := map[pub]bool{}
+	for _, st := range statuses {
+		c, u := strings.TrimSpace(st.Context), strings.TrimSpace(st.TargetURL)
+		if c != "" && u != "" {
+			wanted[pub{c, u}] = true
 		}
-		out = append(out, v)
+	}
+	keys := make([]pub, 0, len(wanted))
+	for k := range wanted {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].context != keys[j].context {
+			return keys[i].context < keys[j].context
+		}
+		return keys[i].url < keys[j].url
+	})
+	chains := map[string]*gateMark{}
+	for _, k := range keys {
+		head, read := chains[k.context]
+		if !read {
+			m, found, err := s.gateDecisions.newest(ctx, gateDecisionKey(conn, repo, sha, k.context))
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				head = &m
+			}
+			chains[k.context] = head
+		}
+		// The mark chain holds every decision claimed on the check, newest
+		// first: a claim keeps the live mark it displaces as Prev. A decision
+		// released after a newer one displaced it stays in the chain, marked
+		// abandoned (gateMark.abandon): it never posted, so it is skipped.
+		for m := head; m != nil; m = m.Prev {
+			if m.Abandoned || m.Status.TargetURL != k.url {
+				continue
+			}
+			out = append(out, publisherViewOf(k.context, *m, tenant))
+			break
+		}
 	}
 	return out, nil
 }

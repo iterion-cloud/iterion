@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -56,6 +57,16 @@ type grantGateway struct {
 	// sent empty when sendEmptyBot is set.
 	bot          string
 	sendEmptyBot bool
+	// tenant, sourceTenant and sourceTier are which bot of that slug the
+	// grant was minted for: the answer's grant_tenant,
+	// grant_bot_source_tenant and grant_bot_source_tier, sent beside
+	// grant_bot. A record the gateway makes names the same unless
+	// recordIdentity overrides it.
+	tenant, sourceTenant, sourceTier string
+	// recordIdentity, when set, is the tenant, botsource tenant and tier
+	// every record the gateway makes (publisherOf, publicationOf or this
+	// App's own statuses) names, in place of the grant's.
+	recordIdentity *[3]string
 	// publisherOf overrides the server's publish record of the status a
 	// context holds current on sha: the bot whose grant published it, and
 	// whether a bot did (false: an operator approval or a reconciler
@@ -63,11 +74,41 @@ type grantGateway struct {
 	// status this App wrote is recorded as published by this grant's bot,
 	// and no other status is.
 	publisherOf func(sha, context string) (bot string, byBot, known bool)
+	// publicationOf overrides the server's record of who published one
+	// status of sha's history (the commit_statuses kind's
+	// iterion_publications), by its context and linked review. Nil: the
+	// record publisherOf gives the context when it is set, else every status
+	// this App wrote is recorded as published by this grant's bot.
+	publicationOf func(sha, context, targetURL string) (bot string, byBot, known bool)
+	// publicationsOn, when set, is the whole iterion_publications answer per
+	// sha (none for a sha it does not name), whatever the history holds: a
+	// record of a publication whose status the forge does not show.
+	publicationsOn map[string][]map[string]any
 }
 
 // gtDefaultBot is the bot id a grant is minted for unless a test names
-// another.
-const gtDefaultBot = "dep-update-guard"
+// another; gtDefaultTenant and gtDefaultTier the tenant and botsource tier
+// it is minted under (a baked bot: no botsource tenant).
+const (
+	gtDefaultBot    = "dep-update-guard"
+	gtDefaultTenant = "team-1"
+	gtDefaultTier   = "baked"
+)
+
+// gtIdentity is a record's tenant, botsource tenant and tier, as the
+// server's iterion_publishers and iterion_publications entries name them.
+func gtIdentity(tenant, sourceTenant, tier string) map[string]any {
+	return map[string]any{"tenant": tenant, "bot_source_tenant": sourceTenant, "bot_source_tier": tier}
+}
+
+// gtOwnRecord is a publication entry of the default grant's bot: e plus its
+// bot, run and whole identity.
+func gtOwnRecord(e map[string]any) map[string]any {
+	out := map[string]any{"bot": gtDefaultBot, "run_id": grantRunID}
+	maps.Copy(out, gtIdentity(gtDefaultTenant, "", gtDefaultTier))
+	maps.Copy(out, e)
+	return out
+}
 
 type grantCall struct {
 	Endpoint string
@@ -82,7 +123,7 @@ var grantFullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // stub GitHub API gh (REST at /repos/..., GraphQL at /graphql).
 func newGrantGateway(t *testing.T, gh http.Handler, repo string, number int) *grantGateway {
 	t.Helper()
-	g := &grantGateway{t: t, repo: repo, number: number, bot: gtDefaultBot}
+	g := &grantGateway{t: t, repo: repo, number: number, bot: gtDefaultBot, tenant: gtDefaultTenant, sourceTier: gtDefaultTier}
 	g.api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The provider speaks to a GitHub Enterprise layout (REST under
 		// /api/v3, GraphQL at /api/graphql); the stub serves github.com's.
@@ -275,6 +316,9 @@ func (g *grantGateway) gateHistory(ctx context.Context, body map[string]any, sha
 	if err == nil && (kind == "commit_status" || kind == "commit_statuses") {
 		out["iterion_publishers"], err = g.publishers(ctx, sha)
 	}
+	if err == nil && kind == "commit_statuses" {
+		out["iterion_publications"], err = g.publications(ctx, sha)
+	}
 	if err != nil {
 		if errors.Is(err, forge.ErrIncompleteRead) {
 			answer(http.StatusBadGateway, "forge_read_incomplete", err.Error(), nil)
@@ -285,6 +329,7 @@ func (g *grantGateway) gateHistory(ctx context.Context, body map[string]any, sha
 	}
 	if g.bot != "" || g.sendEmptyBot {
 		out["grant_bot"] = g.bot
+		out["grant_tenant"], out["grant_bot_source_tenant"], out["grant_bot_source_tier"] = g.tenant, g.sourceTenant, g.sourceTier
 	}
 	answer(http.StatusOK, "", "", out)
 }
@@ -322,6 +367,64 @@ func (g *grantGateway) publishers(ctx context.Context, sha string) ([]map[string
 		e := map[string]any{"context": st.Context, "state": st.State, "published_by_bot": byBot}
 		if bot != "" {
 			e["bot"], e["run_id"] = bot, grantRunID
+			maps.Copy(e, g.identityOfRecords())
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// identityOfRecords is the tenant and botsource the gateway's records name:
+// recordIdentity when set, else the grant's own.
+func (g *grantGateway) identityOfRecords() map[string]any {
+	if g.recordIdentity != nil {
+		return gtIdentity(g.recordIdentity[0], g.recordIdentity[1], g.recordIdentity[2])
+	}
+	return gtIdentity(g.tenant, g.sourceTenant, g.sourceTier)
+}
+
+// publications is the server's record of who published each status of
+// sha's history (the commit_statuses kind's iterion_publications): one entry
+// per context and linked review the history names — context, target_url,
+// bot, run_id, state, published_by_bot.
+func (g *grantGateway) publications(ctx context.Context, sha string) ([]map[string]any, error) {
+	if g.publicationsOn != nil {
+		return append([]map[string]any{}, g.publicationsOn[sha]...), nil
+	}
+	viewer, err := g.client.GateViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	history, err := g.client.CommitStatusHistory(ctx, g.repo, sha, 10)
+	if err != nil {
+		return nil, err
+	}
+	out := []map[string]any{}
+	seen := map[[2]string]bool{}
+	for _, st := range history {
+		// Newest first: the first status of a context and review is the
+		// newest publication linking that review.
+		key := [2]string{st.Context, st.TargetURL}
+		if st.TargetURL == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		bot, byBot, known := "", false, false
+		switch {
+		case g.publicationOf != nil:
+			bot, byBot, known = g.publicationOf(sha, st.Context, st.TargetURL)
+		case g.publisherOf != nil:
+			bot, byBot, known = g.publisherOf(sha, st.Context)
+		case st.CreatorID != nil && viewer.ID != nil && *st.CreatorID == *viewer.ID:
+			bot, byBot, known = g.bot, true, true
+		}
+		if !known {
+			continue
+		}
+		e := map[string]any{"context": st.Context, "target_url": st.TargetURL, "state": st.State, "published_by_bot": byBot}
+		if bot != "" {
+			e["bot"], e["run_id"] = bot, grantRunID
+			maps.Copy(e, g.identityOfRecords())
 		}
 		out = append(out, e)
 	}

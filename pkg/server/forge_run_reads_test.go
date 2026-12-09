@@ -186,7 +186,7 @@ func newReadsForge(t *testing.T) *readsForge {
 		}
 		out := []map[string]any{}
 		if r.URL.Query().Get("page") == "1" {
-			out = append(out, map[string]any{"id": 1, "context": "vetty/deps", "state": "success", "creator": map[string]any{"id": 4242}})
+			out = append(out, map[string]any{"id": 1, "context": "vetty/deps", "state": "success", "target_url": "https://x/r/1", "creator": map[string]any{"id": 4242}})
 		}
 		reply(w, http.StatusOK, out)
 	})

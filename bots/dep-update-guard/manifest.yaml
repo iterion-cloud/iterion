@@ -10,16 +10,22 @@ version: 2.17.0
 ## scope first: a head changing such a file is held `hold_scope` — before any
 ## audit, carry, carried hold or re-publication of a green — the reason naming
 ## the files. The alignment this App pushed is the one exception, attributed by
-## content: an own, unedited `committed` verdict names the commit, which has one
-## parent, changed the file over the base's content (or another such
-## alignment), and the head still holds what it wrote. No gate history (no
+## content: an own, unedited `committed` verdict names the commit — one whose
+## status history holds that publication: green, stamped with its change,
+## written by this App, linking that very review, and recorded by the server
+## (`iterion_publications`) as this bot's, whatever was published on the
+## commit after it —, which has one parent, changed the file over the base's
+## content (or another such alignment), and the head still holds what it
+## wrote. No gate history (no
 ## grant, another forge, a refused read) attributes nothing: held. With no
 ## manifest recognised the audit already reads the full diff.
 ## A verdict is this bot's only on the server's word: continuity and
 ## post_feedback carry or re-publish a green (and attribute an alignment) only
-## when the gate-history commit read's `iterion_publishers` records the status
-## as published by the grant's own bot (`grant_bot`) — an App-written status
-## is any bot's of the installation. A carry, a carried hold and a
+## when the gate-history commit read's `iterion_publishers` (an alignment:
+## `iterion_publications`) records the status as published by the grant's own
+## bot — its slug, tenant and botsource (`grant_bot`, `grant_tenant`,
+## `grant_bot_source_tenant`, `grant_bot_source_tier`) — an App-written status
+## is any bot's of the installation, and a slug any team's. A carry, a carried hold and a
 ## re-publication send `gate.derived_from: <original audit head>`, so the
 ## server can hold a derived green to a same-bot origin.
 ## The audit is handed the whole change or the head is held: a dependency
