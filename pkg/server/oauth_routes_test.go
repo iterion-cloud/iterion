@@ -413,9 +413,15 @@ func TestOAuthAccountLabel(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("admin rename = %d body=%s", code, body)
 		}
-		code, body = oauthCall(t, hs, http.MethodGet, "/api/teams/t1/oauth/connections", vieTok, "")
+		code, body = oauthCall(t, hs, http.MethodGet, "/api/teams/t1/oauth/connections", admTok, "")
 		if code != http.StatusOK || !strings.Contains(body, `"account_label":"SocialGouv Revi"`) || !strings.Contains(body, `"fingerprint":"`) {
-			t.Fatalf("team listing = %d body=%s, want the new name beside the fingerprint", code, body)
+			t.Fatalf("admin team listing = %d body=%s, want the new name beside the fingerprint", code, body)
+		}
+		// A viewer reads the name, never the fingerprint: it is a credential
+		// descriptor (credentialDescriptorsFor).
+		code, body = oauthCall(t, hs, http.MethodGet, "/api/teams/t1/oauth/connections", vieTok, "")
+		if code != http.StatusOK || !strings.Contains(body, `"account_label":"SocialGouv Revi"`) || strings.Contains(body, `"fingerprint"`) {
+			t.Fatalf("viewer team listing = %d body=%s, want the new name and no fingerprint", code, body)
 		}
 	})
 }

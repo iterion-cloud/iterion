@@ -10000,7 +10000,7 @@ export interface components {
             aggregate_tokens: number;
             backends?: string[];
             cost_usd: number;
-            fingerprint: string;
+            fingerprint?: string;
             input_tokens: number;
             month: string;
             nature: string;

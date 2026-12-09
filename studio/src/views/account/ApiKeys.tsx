@@ -268,7 +268,8 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
           </label>
           <div className="text-xs text-fg-muted">
             The secret is sealed at rest with the deployment master key and never returned after
-            this submission. Display surfaces show only the last four characters and a fingerprint.
+            this submission. Display surfaces show only the last four characters and a fingerprint, and
+            only to the admins of the key's scope and to its owner.
           </div>
           <Button
             variant="primary"
@@ -321,7 +322,13 @@ export default function ApiKeysPanel({ team, platform = false }: Props) {
                     </div>
                   )}
                 </Td>
-                <Td className="font-mono">{k.last4 ?? "—"}</Td>
+                <Td className="font-mono">
+                  {k.last4 ?? (
+                    <span title="A key's last 4 characters and fingerprint are shown to the admins of its scope (and to its owner) only.">
+                      hidden
+                    </span>
+                  )}
+                </Td>
                 <Td>
                   {canManage ? (
                     <Checkbox

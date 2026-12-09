@@ -179,7 +179,7 @@ func (s *Server) handlePipelineBoardTaskCreate(w http.ResponseWriter, r *http.Re
 				w.Header().Set("Content-Type", "application/json")
 				s.reflectAllowedOrigin(w, r)
 				// 200 = updated existing; create stays 201.
-				_ = json.NewEncoder(w).Encode(issue)
+				_ = json.NewEncoder(w).Encode(native.IssueForRead(issue))
 				return
 			}
 		}

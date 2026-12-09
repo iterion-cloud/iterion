@@ -302,9 +302,10 @@ func (s *Server) releaseCredentialWindow(ctx context.Context, retryStore store.R
 		}
 		released++
 		s.countRetryProbe(metrics.RetryProbePulled)
+		// No credential_window: its key lists credential fingerprints, which
+		// the audit trail's readers do not all administer.
 		s.auditRetry(wait, "run.retry.released", map[string]any{
 			"announced_retry_after": announced,
-			"credential_window":     w.key,
 			"released_by":           answeredBy,
 		})
 		s.infof("retry sweeper: run %s (tenant %s) released — run %s, the probe of the same credentials pulled at %s, got past the provider's wall; its announced reset was %s",

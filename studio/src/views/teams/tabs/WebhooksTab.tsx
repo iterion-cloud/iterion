@@ -217,7 +217,13 @@ export default function WebhooksTab({ teamID, canManage }: Props) {
                   )}
                 </Td>
                 <Td className="text-xs font-mono text-fg-muted">
-                  …{w.token_last4 || "????"}
+                  {w.token_last4 ? (
+                    `…${w.token_last4}`
+                  ) : (
+                    <span title="The token's last 4 characters and fingerprint are shown to the team's admins only.">
+                      hidden
+                    </span>
+                  )}
                 </Td>
                 <Td>
                   {canManage ? (

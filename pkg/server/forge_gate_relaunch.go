@@ -445,7 +445,7 @@ func (s *Server) escalateDeadGateToBoard(ctx context.Context, d deadGateRun, pri
 	// then names d.run itself, and the card used to cite that one URL as both
 	// "dead run" and "relaunched run" while the original death stayed
 	// unfindable. The original's id travels on the relaunch's launch vars.
-	originalID, originalErr := d.run.ID, strings.TrimSpace(d.run.Error)
+	originalID, originalErr := d.run.ID, strings.TrimSpace(store.WithoutCredentialIdentities(d.run.Error))
 	relaunchID, relaunchErr := strings.TrimSpace(priorRelaunchRunID), ""
 	if relaunchID != "" && strings.EqualFold(relaunchID, d.run.ID) {
 		relaunchID, relaunchErr = d.run.ID, originalErr
@@ -540,7 +540,7 @@ func (s *Server) gateRunError(ctx context.Context, teamID, runID string) (string
 			runID, r.TenantID, teamID)
 		return "", false
 	}
-	return strings.TrimSpace(r.Error), true
+	return strings.TrimSpace(store.WithoutCredentialIdentities(r.Error)), true
 }
 
 // orNoError renders a run error for embedding in a markdown `code span`: an

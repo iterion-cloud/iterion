@@ -70,7 +70,7 @@ func (s *Server) handleListOrgApiKeys(w http.ResponseWriter, r *http.Request) {
 	// personal key hidden inside the org tier would be spendable by teams
 	// whose members cannot see it.
 	keys, err := s.apiKeys.ListByTeam(store.WithTenant(r.Context(), scope), scope, "")
-	s.writeApiKeyList(w, r, keys, err)
+	s.writeApiKeyList(w, r, scope, keys, err)
 }
 
 func (s *Server) handleCreateOrgApiKey(w http.ResponseWriter, r *http.Request) {

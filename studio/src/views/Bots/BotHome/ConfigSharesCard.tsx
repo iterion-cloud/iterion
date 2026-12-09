@@ -264,9 +264,18 @@ function ShareRow({
         {disabled && (
           <Badge variant="warning">{revoked ? "revoked" : "expired"}</Badge>
         )}
-        <span className="ml-auto text-caption text-fg-subtle">
-          token …{share.token_last4}
-        </span>
+        {share.token_last4 ? (
+          <span className="ml-auto text-caption text-fg-subtle">
+            token …{share.token_last4}
+          </span>
+        ) : (
+          <span
+            className="ml-auto text-caption text-fg-subtle"
+            title="The token's last 4 characters and fingerprint are shown to the team's admins only."
+          >
+            token hidden
+          </span>
+        )}
       </div>
       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-caption text-fg-subtle">
         <span className="truncate">{share.repo_url}#{share.repo_ref}</span>
@@ -645,8 +654,8 @@ function TokenOnceDialog({
         </section>
         <InlineBanner tone="warning" layout="inline">
           Once you close this dialog, the token is gone from this session. Only
-          the last 4 characters (…{minted.token_last4}) remain visible for
-          identification.
+          the last 4 characters (…{minted.token_last4}) remain visible, to the
+          team's admins, for identification.
         </InlineBanner>
       </div>
     </Dialog>

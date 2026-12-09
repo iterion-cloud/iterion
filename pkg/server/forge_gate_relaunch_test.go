@@ -428,6 +428,39 @@ func TestGateRelaunch(t *testing.T) {
 	// sweeps across a lease hand-over. The deterministic card id is what
 	// serialises them: the loser's Create is refused by the store, and neither
 	// a second card NOR a second PR comment lands.
+	// A run parked by a runner that named the capped key in its Error: the
+	// escalation card and its pull-request comment cite the error unnamed.
+	t.Run("the escalation cites a stored park error without its key", func(t *testing.T) {
+		w := build(t, nil)
+		w.s.forgeReviewClientFor = func(context.Context, forge.Connection) (forge.ReviewClient, error) {
+			return &fakeReviewClient{}, nil
+		}
+		runID := seedDeadRun(t, w.s)
+		run, err := w.s.cfg.Store.LoadRun(context.Background(), runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run.Error = "parked: the capacity place its admission reserved on fp-gate-capped was taken while the queue redelivered it"
+		d := deadGateRun{
+			run:   run,
+			grant: ForgePublishGrant{TeamID: team, ConnectionID: "c1", Repo: repo},
+			conn:  forge.Connection{ID: "c1", TenantID: team, Provider: forge.ProviderGitHub},
+			repo:  repo, number: 7,
+			pr:      forge.PullRef{HeadSHA: head},
+			gateCtx: gateNm, prURL: prURL,
+		}
+		if filed := w.s.escalateDeadGateToBoard(context.Background(), d, "", "recovery exhausted"); !filed {
+			t.Fatal("the escalation filed no card")
+		}
+		cards, err := w.board.List(native.ListFilter{Labels: []string{gateRelaunchLabel}})
+		if err != nil || len(cards) != 1 {
+			t.Fatalf("board cards = %d (%v), want 1", len(cards), err)
+		}
+		if strings.Contains(cards[0].Body, "fp-gate-capped") || !strings.Contains(cards[0].Body, "reserved on one of its capped credentials") {
+			t.Fatalf("the escalation card cites the park error with its key, or not at all: %s", cards[0].Body)
+		}
+	})
+
 	t.Run("two replicas racing the escalation file one card and one comment", func(t *testing.T) {
 		w := build(t, nil)
 		rc := &fakeReviewClient{}
@@ -1025,6 +1058,30 @@ func TestEscalationRefusesToCiteAnotherTeamsRun(t *testing.T) {
 	}
 	if got, ok := s.gateRunError(context.Background(), "t1", "run-mine"); !ok || got != "budget exceeded" {
 		t.Fatalf("gateRunError on the team's OWN run = (%q, %v), want (\"budget exceeded\", true)", got, ok)
+	}
+}
+
+// The error an escalation cites from another run is published on a pull
+// request: a park error that named the capped key is cited unnamed.
+func TestEscalationCitesAParkErrorWithoutItsKey(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newForgeGateTestServer(t, st)
+	parked, err := st.CreateRun(context.Background(), "run-parked", "dep_update_guard", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parked.TenantID = "t1"
+	parked.Status = store.RunStatusFailedResumable
+	parked.Error = "parked: the capacity place its admission reserved on fp-cited-capped was taken while the queue redelivered it"
+	if err := st.SaveRun(context.Background(), parked); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := s.gateRunError(context.Background(), "t1", "run-parked")
+	if !ok || strings.Contains(got, "fp-cited-capped") || !strings.Contains(got, "reserved on one of its capped credentials") {
+		t.Fatalf("gateRunError = (%q, %v), want the park error cited without its key", got, ok)
 	}
 }
 

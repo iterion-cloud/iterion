@@ -17,6 +17,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/backend/credroute"
 	"github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"
 	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/SocialGouv/iterion/pkg/store"
 	"github.com/SocialGouv/iterion/pkg/usagecap"
 )
 
@@ -99,10 +100,11 @@ const AmbientCredFPEnvKey = "ITERION_AMBIENT_CRED_FP"
 const facadeSourcePrefix = "facade:"
 
 // ambientSourceFamily opens every ambient-credential routing label, the bare
-// "anthropic-env" included. One constant, read by the renderer and by the
-// parser: two spellings of a wire shape is how a reading ends up charged to
-// the wrong key.
-const ambientSourceFamily = "anthropic-env"
+// "anthropic-env" included. One constant, read by the renderer, the parser
+// and the readers that reduce a label to its family
+// (store.WithoutAmbientSourceFingerprints): two spellings of a wire shape is
+// how a reading ends up charged to the wrong key.
+const ambientSourceFamily = store.AmbientSourceFamily
 
 // ambientSourcePrefix opens every FINGERPRINTED ambient-credential routing
 // label ("anthropic-env:<fingerprint>", extended with ":<base-url>" when an

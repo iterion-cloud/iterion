@@ -185,7 +185,7 @@ func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, struct {
 		Schedules []cloudsched.ScheduledBot `json:"schedules"`
-	}{Schedules: rows})
+	}{Schedules: cloudsched.SchedulesForRead(rows)})
 }
 
 func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +330,7 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	schedulePinAudit(sb).put(createMeta, nil)
 	s.auditTenant(r, teamID, "schedule.created", "schedule", sb.ID, createMeta)
 	w.WriteHeader(http.StatusCreated)
-	writeJSON(w, sb)
+	writeJSON(w, cloudsched.ScheduleForRead(sb))
 }
 
 // scheduleCredentialAimAdmitted asks the derivation chokepoint whether the
@@ -694,7 +694,7 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	schedulePinAudit(updated).put(updateMeta, schedulePinAudit(cur))
 	s.auditTenant(r, teamID, "schedule.updated", "schedule", updated.ID, updateMeta)
-	writeJSON(w, updated)
+	writeJSON(w, cloudsched.ScheduleForRead(updated))
 }
 
 func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {

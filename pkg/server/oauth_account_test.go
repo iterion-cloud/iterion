@@ -262,7 +262,7 @@ func TestOAuthViewHidesProfileFromLegacyWriterSwap(t *testing.T) {
 	// account_* fields therefore survive when an old server replaces the token.
 	checked := time.Now()
 	rec := secrets.OAuthRecord{Kind: secrets.OAuthKindClaudeCode, Fingerprint: "legacy-new-token-fingerprint", AccountID: "old-account", AccountEmail: "previous-owner@example.invalid", AccountLabel: "previous-owner@example.invalid", AccountCheckedAt: &checked}
-	view := toOAuthView(rec)
+	view := toOAuthView(rec, credentialDescriptors{scopeAdmin: true})
 	if view.AccountVerified || view.AccountEmail != "" || view.AccountCheckedAt != nil || view.AccountLabel != "" {
 		t.Fatalf("unverified replacement displays old profile email=%s and checked_at=%v", view.AccountEmail, view.AccountCheckedAt)
 	}

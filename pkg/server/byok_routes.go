@@ -110,7 +110,9 @@ type updateApiKeyReq struct {
 	BaseURL *string `json:"base_url,omitempty"`
 }
 
-func (s *Server) toApiKeyView(ctx context.Context, k secrets.ApiKey) apiKeyView {
+// toApiKeyView projects k for a caller whose descriptor verdict is d: Last4
+// and Fingerprint are served only where d makes them visible.
+func (s *Server) toApiKeyView(ctx context.Context, k secrets.ApiKey, d credentialDescriptors) apiKeyView {
 	v := apiKeyView{
 		ID:          k.ID,
 		Provider:    string(k.Provider),
@@ -133,6 +135,7 @@ func (s *Server) toApiKeyView(ctx context.Context, k secrets.ApiKey) apiKeyView 
 		v.RefusedUntil = &until
 		v.RefusedReason = ref.Reason
 	}
+	d.apply(k.ScopeUserID, &v.Last4, &v.Fingerprint)
 	return v
 }
 
@@ -212,16 +215,19 @@ func (s *Server) aliveRunsFor(ctx context.Context, k secrets.ApiKey) *int {
 
 // writeApiKeyList serialises a slice of ApiKey records into the
 // {"keys":[...]} envelope shared by the team and user-scoped list
-// endpoints. On error it writes a 500 and returns false so the
-// caller can early-out.
-func (s *Server) writeApiKeyList(w http.ResponseWriter, r *http.Request, keys []secrets.ApiKey, err error) bool {
+// endpoints; scope is the credential scope the keys were listed from, which
+// decides whether the caller reads their descriptors. On error it writes a
+// 500 and returns false so the caller can early-out.
+func (s *Server) writeApiKeyList(w http.ResponseWriter, r *http.Request, scope string, keys []secrets.ApiKey, err error) bool {
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return false
 	}
+	id, _ := auth.FromContext(r.Context())
+	d := s.credentialDescriptorsFor(r.Context(), id, scope)
 	views := make([]apiKeyView, 0, len(keys))
 	for _, k := range keys {
-		views = append(views, s.toApiKeyView(r.Context(), k))
+		views = append(views, s.toApiKeyView(r.Context(), k, d))
 	}
 	writeJSON(w, struct {
 		Keys []apiKeyView `json:"keys"`
@@ -273,7 +279,7 @@ func (s *Server) handleListTeamApiKeys(w http.ResponseWriter, r *http.Request) {
 	// personal credential, managed at /api/me/api-keys; a machine lane
 	// cannot spend one anyway — validateKeyOverrides refuses that pin.
 	keys, err := s.apiKeys.ListByTeam(teamPathTenantCtx(r), teamID, "")
-	s.writeApiKeyList(w, r, keys, err)
+	s.writeApiKeyList(w, r, teamID, keys, err)
 }
 
 func (s *Server) handleCreateTeamApiKey(w http.ResponseWriter, r *http.Request) {
@@ -293,7 +299,7 @@ func (s *Server) handleListMyApiKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keys, err := s.apiKeys.ListByUser(r.Context(), id.TeamID, id.UserID)
-	s.writeApiKeyList(w, r, keys, err)
+	s.writeApiKeyList(w, r, id.TeamID, keys, err)
 }
 
 func (s *Server) handleCreateMyApiKey(w http.ResponseWriter, r *http.Request) {
@@ -409,7 +415,7 @@ func (s *Server) handleCreateApiKey(w http.ResponseWriter, r *http.Request, team
 		meta["gateway_host"] = auditURL(key.BaseURL)
 	}
 	s.auditApiKey(r, teamID, "created", keyID, meta)
-	writeJSON(w, s.toApiKeyView(r.Context(), key))
+	writeJSON(w, s.toApiKeyView(r.Context(), key, s.credentialDescriptorsFor(r.Context(), id, teamID)))
 }
 
 // maxBotAudienceEntries bounds a key's workload audience. An allow-list is
@@ -757,7 +763,7 @@ func (s *Server) handleUpdateApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 		umeta["gateway_host"] = auditURL(target.BaseURL)
 	}
 	s.auditApiKey(r, updated.ScopeTeamID, "updated", updated.ID, umeta)
-	writeJSON(w, s.toApiKeyView(r.Context(), updated))
+	writeJSON(w, s.toApiKeyView(r.Context(), updated, s.credentialDescriptorsFor(r.Context(), id, updated.ScopeTeamID)))
 }
 
 func (s *Server) handleDeleteApiKey(w http.ResponseWriter, r *http.Request) {

@@ -405,7 +405,7 @@ asymmetry: not listable there, still mutable there.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/teams/{id}/api-keys` | team member | List team's BYOK keys (a user-scoped personal key is not listed — see `/api/me/api-keys`) |
+| `GET` | `/api/teams/{id}/api-keys` | team member | List team's BYOK keys (a user-scoped personal key is not listed — see `/api/me/api-keys`); `last4` / `fingerprint` only for a team admin, absent below |
 | `POST` | `/api/teams/{id}/api-keys` | team admin | Create — `base_url` required for `openai_compatible` (https, canonical; literal non-public addresses and reserved names refused) and refused elsewhere; `repos` restricts the key to repositories (full forge paths, no URL or glob); unknown fields and a second JSON value are refused (strict). A key created as the default (`is_default`) outranks the team's other keys, and one carrying its own gateway (`base_url`) sends the team's prompts to that host, so either takes a live session: a personal access token is refused (`403`) |
 | `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Rename, toggle default, ROTATE the sealed secret (same shape gate as create, new `last4` + fingerprint), set `max_concurrent_runs` (0 = uncapped), replace the `bots` or `repos` audience, move a gateway key's `base_url` — a rotation: `secret` is required in the same request and is sealed under the new URL, a move without it is `400` (the stored secret is never re-sealed for a host its holder did not prove it for), re-sending the stored URL is a no-op — and every rotation of a gateway key answers `409` when another writer rotated or moved the key between the read and the write; `base_url` on a vendor key is `400`, blank included (a create ignores an empty one as absent); unknown fields and a second JSON value are refused (strict) — an absent field is left alone, `"bots": []` clears it. The write is a `$set` of the named fields only, never a replace of the row. A row whose `provider` this server build does not know (written by a newer server during a rolling update, or left by a rollback) is refused with `409`, audited as `refused`: update it from a current server, or delete it. A change of `is_default`, `bots` or `repos` decides which key the team's lanes spend, and a move of `base_url` where it sends their prompts, so each takes a live session: a personal access token is refused (`403`); a rename, a cap and a rotation that keeps the gateway stay open |
 | `DELETE` | `/api/teams/{id}/api-keys/{key_id}` | team admin, live session | Delete — the lanes that spent the key move onto the next one, so a personal access token is refused (`403`); `404` on a row that is absent or tenant-hidden, never a success receipt for a no-op revoke |
@@ -413,7 +413,7 @@ asymmetry: not listable there, still mutable there.
 | `POST` | `/api/me/api-keys` | member | Create personal key (same fields and rules as the team route) |
 | `PATCH` | `/api/me/api-keys/{key_id}` | per record scope | Update — same write semantics and `409` on a row from a newer build as the team route; on a **team** key the same changes take a live session; a personal key stays open |
 | `DELETE` | `/api/me/api-keys/{key_id}` | per record scope | Delete — deleting a **team** key through this path takes a live session, as above; a personal key's delete stays open; `404` on a row that is absent or tenant-hidden (see the note above) |
-| `GET` | `/api/teams/{id}/secrets` | team member | List team's generic secrets |
+| `GET` | `/api/teams/{id}/secrets` | team member | List team's generic secrets; `last4` / `fingerprint` only for a team admin (and the owner of a personal record), absent below |
 | `POST` | `/api/teams/{id}/secrets` | team admin | Create — a secret named `forge_token`, `gitlab_token`, `github_token` or the `forge.secret` a bot of the team declares is what every lane with no pin or binding for that name presents to the forge: it takes a live session, a personal access token is refused (`403`); any other name stays open |
 | `PATCH` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Update — a **rename** takes a live session (a team secret's name is the workflow secret name every lane resolves it under, `forge_token` included): a personal access token is refused (`403`); so does **rotating the value** of a secret a lane presents to a forge — named `forge_token`, `gitlab_token`, `github_token` or a bot's `forge.secret`, or bound or pinned under one of those names; every other rotation stays open |
 | `DELETE` | `/api/teams/{id}/secrets/{secret_id}` | team admin, live session | Delete — every lane that pinned, bound or named the secret falls through to the next candidate, so a personal access token is refused (`403`), a revoked session's access token too (`401`); `404` on a row that is absent or tenant-hidden |
@@ -737,7 +737,7 @@ CRUD (operator-side) plus per-provider delivery URLs.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/teams/{id}/webhooks` | team member | List |
+| `GET` | `/api/teams/{id}/webhooks` | team member | List; `token_last4` / `fingerprint` only for a team admin, absent below |
 | `POST` | `/api/teams/{id}/webhooks` | team admin | Create + mint `iwh_` token (shown once) |
 | `GET` | `/api/teams/{id}/webhooks/{webhook_id}` | team member | Get one |
 | `PATCH` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin, live session | Update — re-aims the channel the token opened (forge host, key and secret pins), so it asks what the create asks: a personal access token is refused (`403`), a revoked session's access token too (`401`) |
@@ -1052,8 +1052,8 @@ so a new id-addressed route cannot land unclassified:
 | `POST` | `/api/v1/pipeline-board/tasks/{id}/launch` | member | Launch the bot a pipeline-board task names, bypassing the ready-state ranking — the same `gateLaunch` admission as `POST /api/runs` |
 | `POST` | `/api/runs/preview-cost` | authenticated (no role) | Estimate cost before launch — of the whole program a launch of the same `file_path`/`source` compiles, so a bot in several files is priced across its unit, fragments included, with the bundle's `prompts/*.md` merged the way the launch merges them. A main handed over inline with no directory behind it carries `import` lines whose fragments did not travel: no price is answered and `notes` says `unit_not_loaded`. A program the launch would refuse — a load error (a fragment the import cannot read) or a compile error (C003 and friends) — is not priced either: `notes` says `workflow_errors`. |
 | `POST` | `/api/runs/uploads` | authenticated (no role) | Upload an attachment — staged through the run store's `StagingStore` seam (the `staged_uploads` collection + `uploads/<upload-id>/` in the bucket, under the caller's tenant; swept after an hour), then promoted by the launch that names the id |
-| `GET` | `/api/runs/{id}` | viewer (run tenant) | Run state |
-| `GET` | `/api/runs/{id}/events` | viewer | Event log |
+| `GET` | `/api/runs/{id}` | viewer (run tenant) | Run state; `run.cred_fingerprints` only for an admin of the run's team, absent below |
+| `GET` | `/api/runs/{id}/events` | viewer | Event log; the `credential_fingerprint` payload keys only for an admin of the run's team, absent below |
 | `GET` | `/api/runs/{id}/workflow` | viewer | Workflow source attached to the run |
 | `GET` | `/api/runs/{id}/artifacts/{node}` | viewer | Artifact versions for a node |
 | `GET` | `/api/runs/{id}/artifacts/{node}/{version}` | viewer | One artifact |

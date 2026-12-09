@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -383,5 +384,29 @@ func TestFireForRun_LegacyParkedRowKeepsThePerTransitionBehaviour(t *testing.T) 
 	allowPrivateNotifier().FireForRun(ctx, st, "run-legacy")
 	if _, hits := cs.got(); hits != 1 {
 		t.Fatalf("a legacy parked row (no persisted wall) delivered %d callbacks, want 1 — the per-transition behaviour it shipped with", hits)
+	}
+}
+
+// The completion callback leaves the deployment: a run parked by a runner
+// that named the capped key in its Error is delivered with the key unnamed.
+func TestFireForRun_ParkErrorWithoutItsKey(t *testing.T) {
+	st := newTestStore(t)
+	cs := newCaptureServer(t)
+	seedRun(t, st, "run-parked", cs.URL, "thread-7", "answer", "", store.RunStatusFailed)
+	ctx := context.Background()
+	run, _ := st.LoadRun(ctx, "run-parked")
+	run.Error = "parked: the capacity place its admission reserved on fp-callback-capped was taken while the queue redelivered it"
+	if err := st.SaveRun(ctx, run); err != nil {
+		t.Fatalf("SaveRun: %v", err)
+	}
+
+	allowPrivateNotifier().FireForRun(ctx, st, "run-parked")
+
+	p, hits := cs.got()
+	if hits != 1 {
+		t.Fatalf("want 1 delivery, got %d", hits)
+	}
+	if strings.Contains(p.Error, "fp-callback-capped") || !strings.Contains(p.Error, "reserved on one of its capped credentials") {
+		t.Fatalf("Error = %q, want the park error without its key", p.Error)
 	}
 }

@@ -162,7 +162,7 @@ func gateInterruptedDescriptionFor(run *store.Run) string {
 	}
 	reason := ""
 	if run != nil {
-		reason = strings.TrimSpace(run.Error)
+		reason = strings.TrimSpace(store.WithoutCredentialIdentities(run.Error))
 	}
 	if i := strings.IndexByte(reason, '\n'); i >= 0 {
 		reason = strings.TrimSpace(reason[:i])

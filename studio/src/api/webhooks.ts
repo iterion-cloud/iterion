@@ -27,7 +27,9 @@ export interface WebhookConfig {
   name: string;
   provider: WebhookProvider;
   enabled: boolean;
-  token_last4: string;
+  // The token's descriptors (token_last4, fingerprint) are served to the
+  // team's admins only; a viewer or member gets the row without them.
+  token_last4?: string;
   // The connector ingress binding (ADR-168 §3/§6), serialized on every
   // row: which connection receives, its connector and installation, the
   // pinned contract and where the secret comes from.

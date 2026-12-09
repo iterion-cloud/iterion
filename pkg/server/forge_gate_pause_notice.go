@@ -326,7 +326,7 @@ func instantOrUnknown(t time.Time) string {
 // the part that tells a reader WHICH wall was hit. Bounded: the run error
 // can carry wrappers and a stack of context, and a comment is not a log.
 func gatePauseCause(run *store.Run) string {
-	msg := strings.TrimSpace(run.Error)
+	msg := strings.TrimSpace(store.WithoutCredentialIdentities(run.Error))
 	if msg == "" {
 		return ""
 	}

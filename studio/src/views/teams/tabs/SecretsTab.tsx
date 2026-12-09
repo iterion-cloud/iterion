@@ -348,7 +348,7 @@ function CreateSecretDialog({
         if (!v) onClose();
       }}
       title={scope === "team" ? "Add team secret" : "Add personal secret"}
-      description="The secret value is stored sealed; only the last4 + fingerprint are returned by the API."
+      description="The secret value is stored sealed; the API returns only its last 4 characters and fingerprint, and only to the team's admins."
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>

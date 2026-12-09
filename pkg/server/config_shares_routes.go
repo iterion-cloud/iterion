@@ -57,15 +57,24 @@ type createConfigShareReq struct {
 	NeverExpires bool `json:"never_expires"`
 }
 
-// shareView is the operator-facing projection — never the token hash.
-func (s *Server) shareView(sh *configshare.Share) map[string]any {
+// shareView is the operator-facing projection — never the token hash. The
+// token's last4 and fingerprint are served only where d makes them visible
+// (a share is the team's, never a person's); below that the keys are absent.
+func (s *Server) shareView(sh *configshare.Share, d credentialDescriptors) map[string]any {
 	v := map[string]any{
 		"id": sh.ID, "bot_id": sh.BotID, "label": sh.Label, "repo_url": sh.RepoURL,
 		"repo_ref": sh.RepoRef, "config_path": sh.ConfigPath, "category": sh.Category,
 		"schema_ref": sh.SchemaRef, "allowed_paths": sh.AllowedPaths, "visible_paths": sh.VisiblePaths,
-		"read_only": sh.ReadOnly, "enabled": sh.Enabled, "token_last4": sh.TokenLast4,
-		"fingerprint": sh.Fingerprint, "created_at": sh.CreatedAt,
+		"read_only": sh.ReadOnly, "enabled": sh.Enabled, "created_at": sh.CreatedAt,
 		"revoked_at": sh.RevokedAt, "last_used_at": sh.LastUsedAt,
+	}
+	last4, fingerprint := sh.TokenLast4, sh.Fingerprint
+	d.apply("", &last4, &fingerprint)
+	if last4 != "" {
+		v["token_last4"] = last4
+	}
+	if fingerprint != "" {
+		v["fingerprint"] = fingerprint
 	}
 	// Omit expires_at for a never-expiring share (zero time) so the UI renders
 	// "never" instead of the Go zero year.
@@ -260,7 +269,7 @@ func (s *Server) handleCreateConfigShare(w http.ResponseWriter, r *http.Request)
 		shareMeta["repo"], shareMeta["repo_origin"] = repo, origin
 	}
 	s.auditTenant(r, teamID, "config_share.created", "config_share", sh.ID, shareMeta)
-	view := s.shareView(sh)
+	view := s.shareView(sh, s.credentialDescriptorsFor(r.Context(), id, teamID))
 	view["token"] = plaintext // shown ONCE
 	view["url"] = s.shareURL(sh.ID, plaintext)
 	w.WriteHeader(http.StatusCreated)
@@ -279,9 +288,10 @@ func (s *Server) handleListConfigShares(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
+	d := s.credentialDescriptorsFor(r.Context(), id, teamID)
 	views := make([]map[string]any, 0, len(rows))
 	for _, sh := range rows {
-		views = append(views, s.shareView(sh))
+		views = append(views, s.shareView(sh, d))
 	}
 	writeJSON(w, map[string]any{"shares": views})
 }
@@ -321,7 +331,8 @@ func (s *Server) handleRotateConfigShare(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.auditTenant(r, sh.TenantID, "config_share.rotated", "config_share", sh.ID, nil)
-	view := s.shareView(sh)
+	id, _ := auth.FromContext(r.Context())
+	view := s.shareView(sh, s.credentialDescriptorsFor(r.Context(), id, sh.TenantID))
 	view["token"] = plaintext
 	view["url"] = s.shareURL(sh.ID, plaintext)
 	writeJSON(w, view)

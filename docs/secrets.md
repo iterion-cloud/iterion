@@ -772,7 +772,68 @@ Cloud setup API:
 - `PATCH/DELETE /api/teams/{id}/secrets/{secret_id}`
 
 Responses never include plaintext, only metadata (`name`, `last4`,
-`fingerprint`, timestamps, scope). At publish time the cloud publisher
+`fingerprint`, timestamps, scope).
+
+#### Credential descriptors
+
+`last4` and `fingerprint`
+identify a value without being it: anyone holding a token elsewhere can
+compute both and confirm it is stored here. Every view that can carry them —
+generic secrets, BYOK keys, OAuth connections, webhooks, config shares,
+per-credential usage, a run's `cred_fingerprints` and the
+`credential_fingerprint` keys of its events (REST and WebSocket) — serves them
+to the administrators of the credential's scope (team admin/owner, admin/owner
+of the team's org, org admin/owner for an org-tier credential, super-admin)
+and to the owner of a personal record. Below that rank the fields are
+**absent** from the answer, never blanked with a placeholder
+(`credentialDescriptorsFor` in `pkg/server/credential_descriptors.go`).
+
+A fingerprint belongs to the scope that **holds** the credential, not to the
+team that spent it:
+
+- Per-credential usage rows are judged by their tier: a team's own key by the
+  team's administrators, an org-tier key by the administrators of the spending
+  team's org, a platform or pool (donor) credential by super-admins only
+  (`credentialUsageDescriptors`).
+- A run's stamp does not record which fingerprint came from which tier. A
+  run's `cred_fingerprints` and the `credential_fingerprint` keys of its events
+  go to an administrator of the run's team only when every tier in
+  `credential_tiers` is one they administer as well (`byok`/`oauth-forfait`:
+  the team's; `org`: the team's org). A run funded by the pool or the
+  platform, or whose tiers are unknown, shows them to super-admins only. An
+  event fingerprint outside the current stamp (an earlier attempt's
+  credential, the pod's ambient one) goes to super-admins only
+  (`runCredentialsFor`). An open run WebSocket re-takes this verdict on every
+  standing tick.
+- A delegate session label of the ambient family carries the digest of the
+  deployment's inherited credential (`anthropic-env:<fingerprint>[:<base>]`);
+  below super-admin it is reduced to its family (`anthropic-env[:<base>]`)
+  wherever a run's snapshot or events carry it.
+- A capacity park names the capped key under `credential_fingerprint` only,
+  never in the run's error text; the credential-probe audit rows name no
+  credential window.
+- Run errors and audit rows already stored with a key — parked before the
+  runners stopped naming it, or restored from a backup — are masked at read
+  (`store.WithoutParkedCapacityFingerprints`): the run's snapshot, events and
+  WebSocket judge the key like the run's stamp; run listings, child runs,
+  board cards, outcome records, forge comments and statuses, completion
+  callbacks and every assistant read (`runs.read`, the run context) serve it
+  unnamed (`store.WithoutCredentialIdentities`). A team audit trail drops a
+  stored `credential_window` below super-admin.
+- The copy of a run's error on a schedule, a trigger subscription, a webhook
+  delivery and a board card (`last_run_error`) carries no credential stamp to
+  judge, so every surface serving it reads it unnamed, a super-admin
+  included: one helper per record (`cloudsched.ScheduleForRead`,
+  `trigger.SubscriptionForRead`, `webhooks.DeliveryForRead`,
+  `native.IssueForRead`) behind the REST routes, the board tools, `iterion
+  issue` and the schedule-stall alert. The stored row is never rewritten.
+- An OAuth connection's provider-verified `account_email`, and an
+  `account_label` that only repeats it, follow the fingerprint's verdict;
+  `same_account_ranks` stays for every reader (it names no account).
+
+#### Publish-time resolution
+
+At publish time the cloud publisher
 resolves declared secrets whose `value` is empty by name, seals them into
 the per-run bundle, and the runner injects them into the sandbox runtime.
 Secret names must be DSL identifiers (`[A-Za-z_][A-Za-z0-9_]*`) so they

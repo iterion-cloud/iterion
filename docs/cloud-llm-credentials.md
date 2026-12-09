@@ -485,6 +485,10 @@ It survives log rotation, which the lines above do not:
 { "cred_fingerprints": ["1cf39b47…"], "credential_tiers": ["oauth-forfait"] }
 ```
 
+`cred_fingerprints` (and the `credential_fingerprint` keys of the run's
+events) are served to the admins of the run's team only; a viewer or member
+reads the run without them, `credential_tiers` included as is.
+
 Beside it, `pinned_providers` records which providers the run's routes NAME,
 and it is the opposite kind of field: stamped **once, at launch**, and
 replayed by every resume. It is what lets a shared tier fund a pinned slot on

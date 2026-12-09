@@ -7372,7 +7372,6 @@
         },
         "required": [
           "month",
-          "fingerprint",
           "provider",
           "tier",
           "nature",

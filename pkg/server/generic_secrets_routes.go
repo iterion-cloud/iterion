@@ -46,8 +46,10 @@ type updateGenericSecretReq struct {
 	Secret *string `json:"secret,omitempty"`
 }
 
-func toGenericSecretView(rec secrets.GenericSecret) genericSecretView {
-	return genericSecretView{
+// toGenericSecretView projects rec for a caller whose descriptor verdict is
+// d: Last4 and Fingerprint are served only where d makes them visible.
+func toGenericSecretView(rec secrets.GenericSecret, d credentialDescriptors) genericSecretView {
+	v := genericSecretView{
 		ID:          rec.ID,
 		Name:        rec.Name,
 		Last4:       rec.Last4,
@@ -56,16 +58,18 @@ func toGenericSecretView(rec secrets.GenericSecret) genericSecretView {
 		CreatedAt:   rec.CreatedAt.Format(time.RFC3339),
 		LastUsedAt:  optRFC3339(rec.LastUsedAt),
 	}
+	d.apply(rec.ScopeUserID, &v.Last4, &v.Fingerprint)
+	return v
 }
 
-func writeGenericSecretList(w http.ResponseWriter, records []secrets.GenericSecret, err error) bool {
+func writeGenericSecretList(w http.ResponseWriter, records []secrets.GenericSecret, d credentialDescriptors, err error) bool {
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return false
 	}
 	views := make([]genericSecretView, 0, len(records))
 	for _, rec := range records {
-		views = append(views, toGenericSecretView(rec))
+		views = append(views, toGenericSecretView(rec, d))
 	}
 	writeJSON(w, struct {
 		Secrets []genericSecretView `json:"secrets"`
@@ -81,7 +85,7 @@ func (s *Server) handleListTeamSecrets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	records, err := s.genericSecrets.ListByTeam(teamPathTenantCtx(r), teamID, id.UserID)
-	writeGenericSecretList(w, records, err)
+	writeGenericSecretList(w, records, s.credentialDescriptorsFor(r.Context(), id, teamID), err)
 }
 
 func (s *Server) handleCreateTeamSecret(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +105,7 @@ func (s *Server) handleListMySecrets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	records, err := s.genericSecrets.ListByUser(r.Context(), id.TeamID, id.UserID)
-	writeGenericSecretList(w, records, err)
+	writeGenericSecretList(w, records, s.credentialDescriptorsFor(r.Context(), id, id.TeamID), err)
 }
 
 func (s *Server) handleCreateMySecret(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +156,7 @@ func (s *Server) handleCreateGenericSecret(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.auditTenant(r, teamID, "secret.created", "secret", secretID, map[string]any{"name": name, "user_scoped": userID != ""})
-	writeJSON(w, toGenericSecretView(rec))
+	writeJSON(w, toGenericSecretView(rec, s.credentialDescriptorsFor(r.Context(), id, teamID)))
 }
 
 func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +244,7 @@ func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Reques
 		updateMeta["name_before"] = nameBefore
 	}
 	s.auditTenant(r, rec.ScopeTeamID, "secret.updated", "secret", rec.ID, updateMeta)
-	writeJSON(w, toGenericSecretView(rec))
+	writeJSON(w, toGenericSecretView(rec, s.credentialDescriptorsFor(r.Context(), id, rec.ScopeTeamID)))
 }
 
 func (s *Server) handleDeleteGenericSecret(w http.ResponseWriter, r *http.Request) {

@@ -88,7 +88,7 @@ func gateDeclineNoticeBody(run *store.Run) string {
 	b.WriteString("It read the change and concluded that what it was asked to fix is not there — so acting would have meant pushing a commit nobody needed, on a head somebody may already be building. ")
 	b.WriteString("iterion does not retry a decline: re-dispatching reaches the same conclusion. ")
 	b.WriteString("If the premise was right after all, say so on this pull request (or re-trigger the bot with the detail it was missing); if it was wrong, this needs a human, not another run.\n")
-	if reason := strings.TrimSpace(run.Error); reason != "" {
+	if reason := strings.TrimSpace(store.WithoutCredentialIdentities(run.Error)); reason != "" {
 		fmt.Fprintf(&b, "\n> %s\n", reason)
 	}
 	return b.String()

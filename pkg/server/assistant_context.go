@@ -314,7 +314,7 @@ func loadAssistantRunExpecting(ctx context.Context, id, birth string, runStore s
 		WorkflowName: truncateRunes(run.WorkflowName, assistantContextMaxTitle),
 		Resumable:    run.Status == store.RunStatusFailedResumable || run.Status == store.RunStatusCancelled || run.Status == store.RunStatusPausedOperator || run.Status == store.RunStatusPausedWaitingHuman,
 		Rewindable:   runview.IsRewindableRun(run),
-		Error:        store.ClipRunError(run.Error, assistantContextMaxError),
+		Error:        store.ClipRunError(store.WithoutCredentialIdentities(run.Error), assistantContextMaxError),
 	}
 	if run.Status == store.RunStatusFailed || run.Status == store.RunStatusFailedResumable {
 		resolved.Repair = &assistantRepairContext{Repairable: false, Reason: "bot provenance unavailable"}
@@ -336,7 +336,9 @@ func loadAssistantRunExpecting(ctx context.Context, id, birth string, runStore s
 	}
 	// The run document owns status/error, while run_failed owns the precise
 	// failing node and classification. Keep only the latest such event and do
-	// not expose arbitrary tool/event payloads in the stamped prompt.
+	// not expose arbitrary tool/event payloads in the stamped prompt. Both
+	// texts reach a model's prompt: they carry no credential identity
+	// (store.WithoutCredentialIdentities, before any clip).
 	if err := runStore.ScanEvents(ctx, id, func(evt *store.Event) bool {
 		if evt == nil || evt.Type != store.EventRunFailed {
 			return true
@@ -348,7 +350,7 @@ func loadAssistantRunExpecting(ctx context.Context, id, birth string, runStore s
 			resolved.ErrorCode = truncateRunes(code, 80)
 		}
 		if message, ok := evt.Data["error"].(string); ok && resolved.Error == "" {
-			resolved.Error = truncateRunes(message, assistantContextMaxError)
+			resolved.Error = truncateRunes(store.WithoutCredentialIdentities(message), assistantContextMaxError)
 		}
 		return true
 	}); err != nil {

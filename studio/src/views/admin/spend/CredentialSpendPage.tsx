@@ -280,36 +280,41 @@ export default function CredentialSpendPage() {
                 <Th align="right">Actions</Th>
               </THead>
               <TBody>
-                {view.credentials.map((c) => (
-                  <Tr key={`${c.fingerprint}:${c.tenant_id ?? ""}:${c.repo_id ?? ""}`}>
-                    <Td className="font-mono text-caption break-all">{c.fingerprint}</Td>
-                    <Td className="text-fg-muted">{c.provider}</Td>
-                    <Td className="text-fg-muted">{c.tier}</Td>
-                    <Td>
-                      <span
-                        className={
-                          c.nature === "metered" ? "text-fg-default" : "text-fg-muted"
-                        }
-                      >
-                        {c.nature}
-                      </span>
-                    </Td>
-                    <Td align="right">{formatUSD(c.cost_usd)}</Td>
-                    <Td align="right">{c.runs}</Td>
-                    <Td className="text-caption text-fg-muted">{formatTokens(c)}</Td>
-                    <Td align="right" className="whitespace-nowrap">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        loading={clearing === c.fingerprint}
-                        disabled={clearing != null}
-                        onClick={() => void clearReadings(c.fingerprint)}
-                      >
-                        Clear readings
-                      </Button>
-                    </Td>
-                  </Tr>
-                ))}
+                {view.credentials.map((c) => {
+                  // The API serves the fingerprint to super-admins on this
+                  // route, so its absence is a server out of contract.
+                  const fp = c.fingerprint ?? "";
+                  return (
+                    <Tr key={`${fp}:${c.tenant_id ?? ""}:${c.repo_id ?? ""}`}>
+                      <Td className="font-mono text-caption break-all">{fp || "—"}</Td>
+                      <Td className="text-fg-muted">{c.provider}</Td>
+                      <Td className="text-fg-muted">{c.tier}</Td>
+                      <Td>
+                        <span
+                          className={
+                            c.nature === "metered" ? "text-fg-default" : "text-fg-muted"
+                          }
+                        >
+                          {c.nature}
+                        </span>
+                      </Td>
+                      <Td align="right">{formatUSD(c.cost_usd)}</Td>
+                      <Td align="right">{c.runs}</Td>
+                      <Td className="text-caption text-fg-muted">{formatTokens(c)}</Td>
+                      <Td align="right" className="whitespace-nowrap">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={clearing === fp}
+                          disabled={clearing != null || fp === ""}
+                          onClick={() => void clearReadings(fp)}
+                        >
+                          Clear readings
+                        </Button>
+                      </Td>
+                    </Tr>
+                  );
+                })}
               </TBody>
             </Table>
           )}

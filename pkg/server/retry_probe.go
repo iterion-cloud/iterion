@@ -194,8 +194,11 @@ func (s *Server) probeRetry(ctx context.Context, retryStore store.RunRetryStore,
 		"probe":                 probe,
 		"probe_budget":          bounds.budget,
 	}
+	// The credential window is a list of credential fingerprints: the audit
+	// trail, which the run's team reads, says that the probe stands for a
+	// window, never which credentials it names.
 	if window != "" {
-		meta["credential_window"] = window
+		meta["credential_window_probe"] = true
 	}
 	s.auditRetry(ref, "run.retry.probed", meta)
 	if window != "" {
