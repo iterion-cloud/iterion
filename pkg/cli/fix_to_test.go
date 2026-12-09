@@ -218,3 +218,30 @@ func TestFixToV8PlansAFileNamedTwiceOnce(t *testing.T) {
 		t.Fatalf("the preset file: %v", err)
 	}
 }
+
+// Two bundles that read one main.bot — c/main.bot a symlink to
+// b/main.bot — are two units: named both, each is planned, and neither
+// bundle loses a preset, whatever the run's exit. A preset is kept when
+// the main.bot the bundle reads still carries the block or the bundle's
+// own presets/ carries its file.
+func TestFixToV8KeepsThePresetsOfTwoBundlesSharingAMain(t *testing.T) {
+	inTempWorkspace(t)
+	main, _ := writeV7Bundle(t)
+	clifixture.WriteBot(t, "c/manifest.yaml", v7BundleManifest)
+	shared := filepath.Join("c", "main.bot")
+	if err := os.Symlink(filepath.Join("..", "b", "main.bot"), shared); err != nil {
+		t.Fatal(err)
+	}
+	p, out := humanPrinter()
+	_, runErr := RunFix(t.Context(), FixOptions{Paths: []string{main, shared}, To: fix.TargetV8, Printer: p})
+	for _, dir := range []string{"b", "c"} {
+		bot, err := os.ReadFile(filepath.Join(dir, "main.bot"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, statErr := os.Stat(filepath.Join(dir, "presets", "staging.md"))
+		if !strings.Contains(string(bot), "presets:") && statErr != nil {
+			t.Fatalf("bundle %s lost the preset \"staging\": its main.bot carries no block and %s (run: %v)\n%s", dir, statErr, runErr, out.String())
+		}
+	}
+}
