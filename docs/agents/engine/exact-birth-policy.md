@@ -110,7 +110,13 @@ on that uncommitted row until the server kills the caller's transaction
 (`TestOwnTransactionRefusesARunIDTheCallersTransactionHolds`). A read that
 fails there (another client's transaction, a read preference other than
 primary) refuses with its cause
-(`TestOwnTransactionRefusesAConflictItCannotReadThrough`). Without a conflict
+(`TestOwnTransactionRefusesAConflictItCannotReadThrough`); a failure the
+driver labels transient (a context transaction the server already aborted)
+keeps its label, and the insert is retried until the holder leaves, the
+context ends or the driver's 120 s budget runs out. The read cannot tell the
+caller's uncommitted row from a committed run its older snapshot still sees:
+an ID deleted after that snapshot is refused as `already exists` while
+another transaction holds it. Without a conflict
 it reads nothing through the context's transaction: a read there would fix
 the snapshot of a caller's transaction that has run no operation yet, before
 the store's commit, and hide the run from the caller's next read

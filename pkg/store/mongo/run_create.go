@@ -243,7 +243,14 @@ func isWriteConflict(err error) bool {
 // nil when ctx carries no running transaction or that transaction sees no
 // such run, and the conflict is retried. A failed read is the callback's
 // failure, with its cause: a transaction of another client, or one whose
-// read preference is not primary, refuses the insert. A transaction holds a
+// read preference is not primary, refuses the insert. A failure the driver
+// labels transient (a context transaction the server already aborted,
+// NoSuchTransaction) keeps its label through the wrap, so WithTransaction
+// retries the insert until the holder leaves, ctx ends or the driver's
+// 120 s budget runs out. The read cannot tell the caller's own uncommitted
+// row from a committed run that its older snapshot still sees: an ID
+// deleted after that snapshot is refused as "already exists" while another
+// transaction holds it. A transaction holds a
 // row only after an operation, which fixed its snapshot; one that has run
 // none takes its snapshot at this read, which only a write conflict brings
 // about. Without a conflict the store never reads through ctx's
