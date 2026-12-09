@@ -53,7 +53,9 @@ func (s *MongoStore) WithSchedule(ctx context.Context, id string, fn func(contex
 				if res.MatchedCount != 1 {
 					return nil, schedgate.ErrScheduleLeaseLost
 				}
-				return nil, write(ctx)
+				// The write runs in this guard's own transaction: a launch
+				// birth's insert joins it only under this mark.
+				return nil, write(store.WithLaunchTransaction(ctx))
 			}, options.Transaction().SetReadPreference(readpref.Primary()))
 			// A lost lease keeps its own hold: the successor owns the slot,
 			// so the scheduler records no verdict for this launch. Any other

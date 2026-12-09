@@ -66,10 +66,10 @@ func (s *Store) CreateRunWithValueFormat(ctx context.Context, spec store.RunCrea
 // SealRunLaunch is Mongo's phase 2 (ADR-181 D3). It reads the birth policy
 // and the parent (resolveLaunch), mints the birth and encodes its document
 // once (sealResolvedLaunch). It writes nothing. The birth's Insert joins a
-// transaction running in its context only under a launch persistence guard
-// (store.UnderLaunchPersistenceGuard); without one it runs in its own,
-// whatever transaction the context carries. Either way it re-reads the policy
-// and the parent (Verify), then inserts the sealed bytes: a parked launch
+// transaction running in its context only when a launch persistence guard
+// marked it as its own (store.InLaunchTransaction); otherwise it runs in its
+// own, whatever transaction the context carries. Either way it re-reads the
+// policy and the parent (Verify), then inserts the sealed bytes: a parked launch
 // through an insert-only upsert whose second stage arms the park's retry with
 // the arming SaveParkedLaunchRun uses (retryArmingSet).
 func (s *Store) SealRunLaunch(ctx context.Context, p *store.RunLaunchPreimage) (store.RunLaunchBirth, error) {
@@ -187,14 +187,13 @@ type launchRefusal struct{ error }
 func (r launchRefusal) Unwrap() error { return r.error }
 
 // insertRunLaunch performs a sealed birth's database operations: with join,
-// in a transaction ctx holds under a launch persistence guard; otherwise, or
-// when ctx holds none, in its own on the primary, which commits on its own.
-// Without a guard no transaction of ctx is joined: the caller would hold a
-// receipt for a row that a caller's abort rolls back. The join knows the
-// guard, not who started the transaction: under a guard that runs none, a
-// transaction of ctx is a caller's (store.LaunchPersistenceGuard).
+// in the transaction ctx holds when a launch persistence guard marked it as
+// its own (store.InLaunchTransaction); otherwise, or when ctx holds none, in
+// its own on the primary, which commits on its own. Any other transaction of
+// ctx is a caller's and is not joined, with or without a guard: the caller
+// would hold a receipt for a row that its abort rolls back.
 func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution, id string, format store.ValueFormat, raw, arming bson.Raw, join bool) error {
-	if session := mongo.SessionFromContext(ctx); join && store.UnderLaunchPersistenceGuard(ctx) && session != nil && session.TransactionRunning() {
+	if session := mongo.SessionFromContext(ctx); join && store.InLaunchTransaction(ctx) && session != nil && session.TransactionRunning() {
 		return s.insertRunLaunchIn(ctx, res, id, format, raw, arming)
 	}
 	session, err := s.client.StartSession()

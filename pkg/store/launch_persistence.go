@@ -17,17 +17,19 @@ import (
 // policy, the parent, an exact birth's namespace), and a read in a
 // transaction under any other preference fails.
 //
-// Under a guard, a sealed birth's Insert joins a transaction running in its
-// context; without one it joins none, and the birth is inserted in a
-// transaction or lock of the store's own (UnderLaunchPersistenceGuard). The
-// join knows the guard, not who started the
-// transaction: a guard that runs its write in no transaction, as cloudsched's
-// MemoryStore.WithSchedule, must not be handed a context that carries a
-// running one, which the Insert would join, handing out a receipt for a row
-// its caller can still abort.
+// Such a guard hands its write the context its transaction runs in, marked
+// WithLaunchTransaction, and a sealed birth's Insert joins a transaction its
+// context carries only under that mark. Any other transaction a context
+// carries is a caller's, which may still abort it: without a guard, and under
+// a guard that runs its write in no transaction, as cloudsched's
+// MemoryStore.WithSchedule, the birth is inserted in a transaction or lock of
+// the store's own, so the receipt names a committed run.
 type LaunchPersistenceGuard func(context.Context, func(context.Context) error) error
 
-type launchPersistenceKey struct{}
+type (
+	launchPersistenceKey struct{}
+	launchTransactionKey struct{}
+)
 
 // WithLaunchPersistenceGuard carries a scheduler's fenced admission through
 // compilation and credential resolution to the publisher's persistence boundary.
@@ -48,18 +50,36 @@ func PersistLaunch(ctx context.Context, write func(context.Context) error) error
 }
 
 // UnderLaunchPersistenceGuard reports whether ctx carries a launch persistence
-// guard. A sealed birth's Insert joins a transaction running in its context
-// only under one. Without a guard, a transaction the context carries belongs
-// to a caller that may still abort it: the birth is inserted in a transaction
-// of the store's own, so the receipt names a committed run. A guard's presence
-// says nothing about the transaction's owner: that is the guard's contract
-// (LaunchPersistenceGuard).
+// guard, which may replay its write: a reserved birth is refused under one
+// (RequireUnguardedReservedBirth). A guard's presence says nothing of the
+// transaction a context carries: a birth's Insert joins only the one its guard
+// marked as its own (InLaunchTransaction).
 func UnderLaunchPersistenceGuard(ctx context.Context) bool {
 	if ctx == nil {
 		return false
 	}
 	_, guarded := ctx.Value(launchPersistenceKey{}).(LaunchPersistenceGuard)
 	return guarded
+}
+
+// WithLaunchTransaction marks ctx as the context a launch persistence guard's
+// own transaction runs in: the guard started that transaction and commits or
+// aborts it as a whole, after its write returned (LaunchPersistenceGuard). A
+// guard marks the very context it hands its write, never one that carries a
+// transaction of somebody else's.
+func WithLaunchTransaction(ctx context.Context) context.Context {
+	return context.WithValue(ctx, launchTransactionKey{}, true)
+}
+
+// InLaunchTransaction reports whether ctx carries a guard's own transaction
+// (WithLaunchTransaction): a sealed birth's Insert joins a transaction its
+// context carries only then.
+func InLaunchTransaction(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	marked, _ := ctx.Value(launchTransactionKey{}).(bool)
+	return marked
 }
 
 // PersistLaunchRun persists r through PersistLaunch with a callback a guard may
@@ -121,10 +141,12 @@ func PersistLaunchRun(ctx context.Context, r *Run, save func(context.Context, *R
 //     receipt; a commit the guard reports uncertain is reported as not
 //     persisted, as the guard says.
 //
-// Without a guard the birth is inserted once, in the store's own transaction
-// or lock: the insert joins no transaction the context carries, so the run it
-// returns is committed
-// (TestPersistLaunchBirthWithoutAGuardCommitsInItsOwnTransaction).
+// Without a guard, or under one that runs its write in no transaction, the
+// birth is inserted once, in the store's own transaction or lock: the insert
+// joins no transaction the context carries unless its guard marked it as its
+// own (InLaunchTransaction), so the run it returns is committed
+// (TestPersistLaunchBirthWithoutAGuardCommitsInItsOwnTransaction,
+// TestMemoryScheduleGuardBirthJoinsNoCallerTransaction).
 func PersistLaunchBirth(ctx context.Context, runs RunStore, p *RunLaunchPreimage) (*Run, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
