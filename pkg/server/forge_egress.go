@@ -154,6 +154,28 @@ func canonicalHostPort(entry string) string {
 	return forgeOrigin{host: host, port: port}.hostPort()
 }
 
+// canonicalHostOnly is the host of an operator-written host[:port] entry
+// (or origin), folded as an origin's host is — IDNA-folded, lower-case, no
+// trailing dot, an IPv6 literal unbracketed — with any port dropped. "" when
+// the entry has no usable host.
+func canonicalHostOnly(entry string) string {
+	entry = strings.TrimSpace(entry)
+	if entry == "" {
+		return ""
+	}
+	if strings.Contains(entry, "://") {
+		if o, err := parseForgeOrigin(entry, false); err == nil {
+			return o.host
+		}
+		return ""
+	}
+	host := entry
+	if h, _, err := net.SplitHostPort(entry); err == nil {
+		host = h
+	}
+	return hostfold.Canonical(strings.Trim(host, "[]"))
+}
+
 // connectionOnHost reports whether a connection's base names host: both
 // sides folded by canonicalHostPort, so a base stored as https://host:443,
 // with a trailing dot or in another case is the host a delivery names.
@@ -299,23 +321,27 @@ func (c boundForgeCredential) permits(rawURL string, strict bool) error {
 }
 
 // narrowToHosts keeps the forges a host list names (a bot binding's
-// admin-set allowed_hosts): exact host[:port] equality against the forge's
-// web origin or one of its API origins. It never adds a forge, and an empty
-// result stays empty — the caller refuses.
+// admin-set allowed_hosts): exact equality of the canonical HOST
+// (canonicalHostOnly) against the forge's web origin or one of its API
+// origins, whatever port either names. A binding entry names a host, never a
+// port (the binding write refuses host:port), so a forge served on a custom
+// port is narrowed by its host; the port stays the credential's own, bound
+// from its connection or the operator's list. It never adds a forge, and an
+// empty result stays empty — the caller refuses.
 func (c boundForgeCredential) narrowToHosts(hosts []string, what string) boundForgeCredential {
 	if len(hosts) == 0 {
 		return c
 	}
 	want := map[string]bool{}
 	for _, h := range hosts {
-		if hp := canonicalHostPort(h); hp != "" {
-			want[hp] = true
+		if host := canonicalHostOnly(h); host != "" {
+			want[host] = true
 		}
 	}
 	var kept []boundForge
 	for _, f := range c.forges {
 		for _, o := range forgeAPIOrigins(f.provider, f.web) {
-			if want[o.hostPort()] {
+			if want[o.host] {
 				kept = append(kept, f)
 				break
 			}

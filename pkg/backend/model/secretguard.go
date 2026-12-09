@@ -17,6 +17,15 @@ import (
 // of its mid-run rotations) is registered under on the run's secret guard.
 const CloneCredentialGuardName = "clone_git_credential"
 
+// cloneCredentialHosts is the clone credential's egress scope on the guard:
+// one pattern no destination matches (an empty pattern matches no host), so
+// the egress gate (Guard.ExfiltratesTo) refuses the token toward every host —
+// its bound origins included. Host-side git presents it; nothing the run
+// sends through the egress proxy legitimately carries it. A rotation
+// registered under the same name keeps the scope (the guard carries a name's
+// attributes onto its new value).
+var cloneCredentialHosts = []string{""}
+
 // BuildSecretGuard assembles the per-run secret guard (Layer 0/1/2)
 // from every value iterion can already see as sensitive:
 //
@@ -65,14 +74,16 @@ func BuildSecretGuard(ctx context.Context, wf *ir.Workflow, vars map[string]stri
 		genericHosts = creds.GenericHosts
 		// The clone credential: the forge token host-side git presents,
 		// never mounted, never materialised — scrubbed from every sink so
-		// a token git echoes into an error cannot leave verbatim. Its
-		// mid-run rotations register under the same name
-		// (runner.refreshGitCredentialsOnce).
+		// a token git echoes into an error cannot leave verbatim, and
+		// refused by the egress gate toward every host
+		// (cloneCredentialHosts). Its mid-run rotations register under the
+		// same name (runner.refreshGitCredentialsOnce).
 		if c := creds.Clone; c != nil && strings.TrimSpace(c.Token) != "" {
 			known = append(known, secretguard.Secret{
 				Name:       CloneCredentialGuardName,
 				Value:      c.Token,
 				RedactOnly: true,
+				Hosts:      cloneCredentialHosts,
 			})
 		}
 	}

@@ -436,18 +436,18 @@ func TestMarkGateInFlight_AdvisoryBotClaimsNothing(t *testing.T) {
 	})
 }
 
-// The advisory posture is a claim-and-repair decision, not a publish refusal:
-// the publish endpoint does not read the declared scope, so a bot without the
-// `statuses` scope that still posts a gate verdict through its publish node is
-// honoured — what it loses is the claim and the repair, nothing it sends.
-func TestGateAdvisoryBot_PublishedVerdictIsStillHonoured(t *testing.T) {
+// A bot without the `statuses` scope at write holds no gate status
+// capability (publishCapGateStatus): the advisory posture loses the claim and
+// the repair, and its publish posts no gate verdict either — the review it
+// publishes lands, the status does not.
+func TestGateAdvisoryBot_PublishedVerdictIsRefused(t *testing.T) {
 	s, _ := newForgePublishTestServer(t)
 	s.forgeOrchestrator = &forge.Orchestrator{
 		Bots: func(context.Context, string, string) (*bundle.ForgeRequirements, error) {
 			return &bundle.ForgeRequirements{TokenScopes: map[string]string{"pull_requests": "write"}}, nil
 		},
 	}
-	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", Bot: "team-reviewer"})
+	registerBareGrant(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", Bot: "team-reviewer", GateContext: "iterion/review"})
 	gc := &fakeGateClient{headSHA: "deadbeefcafe"}
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
 
@@ -458,10 +458,10 @@ func TestGateAdvisoryBot_PublishedVerdictIsStillHonoured(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.handleForgePublishReview(w, publishReq("tok1", publishBodyWithGate(`{"enabled":true,"context":"iterion/review","blocking_count":0}`)))
 	if w.Code != http.StatusOK {
-		t.Fatalf("publish = %d %s, want 200", w.Code, w.Body.String())
+		t.Fatalf("publish = %d %s, want 200 — the review itself lands", w.Code, w.Body.String())
 	}
-	if gc.setCalls != 1 || gc.last.Context != "iterion/review" || gc.last.State != forge.CommitStateSuccess {
-		t.Fatalf("gate verdict = %d posts, %s=%s — the publish endpoint must not refuse a verdict on the declared scope", gc.setCalls, gc.last.Context, gc.last.State)
+	if gc.setCalls != 0 {
+		t.Fatalf("gate verdict = %d posts, %s=%s — a bot without the statuses scope posts no gate status", gc.setCalls, gc.last.Context, gc.last.State)
 	}
 }
 

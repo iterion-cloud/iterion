@@ -37,6 +37,8 @@ type writesIssue struct {
 	Title  string
 	Body   string
 	Labels []string
+	// Author is the login that opened the issue.
+	Author string
 }
 
 // writesForge is that forge: GitHub (/api/v3), GitLab (/api/v4) and
@@ -160,7 +162,7 @@ func newWritesForge(t *testing.T) *writesForge {
 		var all []map[string]any
 		for _, is := range f.issues {
 			if slices.Contains(is.Labels, label) {
-				all = append(all, map[string]any{"number": is.Number, "title": is.Title, "body": is.Body, "state": "open"})
+				all = append(all, map[string]any{"number": is.Number, "title": is.Title, "body": is.Body, "state": "open", "user": map[string]any{"login": is.Author}})
 			}
 		}
 		f.mu.Unlock()
@@ -430,7 +432,7 @@ func TestRunWrites_TheWriteCapabilitiesAreMutationsTheKillSwitchStrips(t *testin
 		}
 	}
 	w := newWritesWorld(t)
-	vars, minted, err := w.s.registerRunGrant(ForgePublishGrant{
+	vars, minted, err := w.s.registerRunGrant(context.Background(), ForgePublishGrant{
 		TeamID: "team1", ConnectionID: "conn1", Repo: "acme/widgets", NoPullRequest: true,
 		Capabilities: []string{publishCapIssueComment, publishCapIssueUpsert, publishCapIssuesRead, publishCapPullOpen},
 	}, "github.example", forge.ProviderGitHub, map[string]string{publishMutationKillSwitchVar: "false"}, "https://iterion.example")
@@ -446,7 +448,7 @@ func TestRunWrites_TheWriteCapabilitiesAreMutationsTheKillSwitchStrips(t *testin
 			t.Fatalf("var %s = %q on a disarmed grant", name, vars[name])
 		}
 	}
-	_, minted, _ = w.s.registerRunGrant(ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "acme/widgets", PullNumber: 7,
+	_, minted, _ = w.s.registerRunGrant(context.Background(), ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "acme/widgets", PullNumber: 7,
 		Capabilities: []string{publishCapIssueComment, publishCapPRThreadReply}}, "github.example", forge.ProviderGitHub, map[string]string{}, "https://iterion.example")
 	if g, _ := w.s.forgePublishTokens.lookup(string(minted)); len(g.Capabilities) != 2 {
 		t.Fatalf("an armed repository's grant carries %v, want both writes", g.Capabilities)
@@ -787,12 +789,15 @@ func TestRunWrites_PullOpenRequiresTheRunsBranchesPushAllowance(t *testing.T) {
 }
 
 // issue_upsert finds the bot's own issue by the marker the server wrote into
-// it — never by a title or a label a human shares —, updates the lowest one,
+// it, on an issue the grant's own identity opened — never by a title or a
+// label a human shares, nor by a marker an outsider copied —, updates the
+// lowest one,
 // creates one when none is found, refuses a text carrying a marker, and
 // refuses a search it could not finish rather than duplicate the issue.
 //
 // Mutations witnessed: findOwnIssues matching by label alone (the marker test
-// dropped) → red (the human's issue #5 is overwritten); the search bound
+// dropped) → red (the human's issue #5 is overwritten); the author test
+// dropped → red (the outsider's #4 is overwritten); the search bound
 // check removed (a partial search creates) → red.
 func TestRunWrites_IssueUpsertFindsTheBotsOwnIssueByItsMarker(t *testing.T) {
 	w := newWritesWorld(t)
@@ -800,9 +805,10 @@ func TestRunWrites_IssueUpsertFindsTheBotsOwnIssueByItsMarker(t *testing.T) {
 	marker := upsertMarker("security-posture", "posture")
 	w.f.set(func(f *writesForge) {
 		f.issues = []writesIssue{
-			{Number: 5, Title: "Security posture", Body: "a human's issue", Labels: []string{"yellow-card"}},
-			{Number: 12, Title: "old", Body: "x\n\n" + marker, Labels: []string{"yellow-card"}},
-			{Number: 9, Title: "older", Body: "y\n\n" + marker, Labels: []string{"yellow-card"}},
+			{Number: 5, Title: "Security posture", Body: "a human's issue", Labels: []string{"yellow-card"}, Author: "alice"},
+			{Number: 4, Title: "Security posture", Body: "an outsider's copy\n\n" + marker, Labels: []string{"yellow-card"}, Author: "mallory"},
+			{Number: 12, Title: "old", Body: "x\n\n" + marker, Labels: []string{"yellow-card"}, Author: "iterion-forge-x[bot]"},
+			{Number: 9, Title: "older", Body: "y\n\n" + marker, Labels: []string{"yellow-card"}, Author: "iterion-forge-x[bot]"},
 		}
 	})
 	upsert := func(body map[string]any) (int, runIssueUpsertResponse, map[string]any, string) {

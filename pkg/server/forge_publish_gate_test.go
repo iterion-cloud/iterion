@@ -122,7 +122,7 @@ func TestForgePublishReview_GateSuccessAndFailure(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := newForgePublishTestServer(t)
-			registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+			registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 			gc := &fakeGateClient{headSHA: "deadbeefcafe"}
 			s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
 
@@ -229,7 +229,7 @@ func TestForgePublishReview_GateRefusedOnAClosedPullRequest(t *testing.T) {
 	for _, state := range []string{"merged", "closed"} {
 		t.Run(state, func(t *testing.T) {
 			s, _ := newForgePublishTestServer(t)
-			registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+			registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 			gc := &fakeGateClient{headSHA: "deadbeefcafe", state: state}
 			s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
 			w := httptest.NewRecorder()
@@ -264,7 +264,7 @@ func TestForgePublishReview_GateRefusedOnAClosedPullRequest(t *testing.T) {
 // reaches the default branch.
 func TestForgePublishReview_GateRefusedWhenTheHeadMovedSinceTheAudit(t *testing.T) {
 	s, _ := newForgePublishTestServer(t)
-	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 	// The bot audited "aaaa11112222"; by the time it publishes, the head is "bbbb33334444".
 	gc := &fakeGateClient{headSHA: "bbbb33334444"}
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
@@ -298,7 +298,7 @@ func TestForgePublishReview_GateRefusedWhenTheHeadMovedSinceTheAudit(t *testing.
 
 func TestForgePublishReview_GatePostedWhenTheAuditedSHAIsTheHead(t *testing.T) {
 	s, _ := newForgePublishTestServer(t)
-	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 	gc := &fakeGateClient{headSHA: "deadbeefcafe"}
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
 
@@ -330,7 +330,7 @@ func TestForgePublishReview_GateAcceptsAnAbbreviatedPinOfTheSameCommit(t *testin
 	for _, pin := range []string{"1e2a3b4", "1e2a3b4c5d6e", "1E2A3B4C5D6E", head, strings.ToUpper(head)} {
 		t.Run(pin, func(t *testing.T) {
 			s, _ := newForgePublishTestServer(t)
-			registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+			registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 			gc := &fakeGateClient{headSHA: head}
 			s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
 			w := httptest.NewRecorder()
@@ -362,7 +362,7 @@ func TestForgePublishReview_GateRefusesAnUnreadablePinAsItsOwnFault(t *testing.T
 	} {
 		t.Run(strconv.Quote(pin), func(t *testing.T) {
 			s, _ := newForgePublishTestServer(t)
-			registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+			registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 			gc := &fakeGateClient{headSHA: "1e2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c"}
 			s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
 			w := httptest.NewRecorder()
@@ -391,7 +391,7 @@ func TestForgePublishReview_GateMismatchNamesBothRevisionsInFull(t *testing.T) {
 	const audited = "abcdef012345" + "1111111111111111111111111111"
 	const head = "abcdef012345" + "2222222222222222222222222222"
 	s, _ := newForgePublishTestServer(t)
-	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 	gc := &fakeGateClient{headSHA: head}
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
 	w := httptest.NewRecorder()
@@ -413,7 +413,7 @@ func TestForgePublishReview_GateMismatchNamesBothRevisionsInFull(t *testing.T) {
 // refusal a measurable decision instead of a blind one.
 func TestForgePublishReview_GateWithoutAnAuditedSHAIsReportedUnpinned(t *testing.T) {
 	s, _ := newForgePublishTestServer(t)
-	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 	gc := &fakeGateClient{headSHA: "deadbeefcafe"}
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }
 

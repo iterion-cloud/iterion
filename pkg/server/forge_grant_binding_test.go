@@ -366,6 +366,7 @@ func TestEveryPullRequestSurfaceResolvesItsGrantThroughTheBinding(t *testing.T) 
 		"handleForgeDispatchWorkflow": "a surface a grant bound to no pull request serves — gated on its dispatch capability",
 		"authorizeScheduleGrantCall":  "the schedule-grant surfaces (alert read and dismissal, review launch) a grant bound to no pull request serves — gated on the capabilities a schedule's grant alone carries",
 		"injectForgePublishVars":      "the tenant door of a pinned token; the binding is asked of pullRequestGrant right after it",
+		"injectRepoGrant":             "the tenant door of a pinned token on a launch naming no pull request — it acts on no pull request",
 		"withoutCardGrant":            "the tenant door of a board card's token, which is dropped whatever its binding",
 		"relaunchStillRunning":        "reads Deferred, which only a pull-request surface writes",
 		"bindLaunchGrant":             "binds a launch's token to the run it creates, whatever the grant's pull-request binding — it acts on no pull request",
@@ -375,6 +376,7 @@ func TestEveryPullRequestSurfaceResolvesItsGrantThroughTheBinding(t *testing.T) 
 	// keeps it in the key namespace, which is storage, not a decision.
 	fieldReadAllowed := map[string]string{
 		"pullRequestGrant":        "the binding itself",
+		"pullRequestBinding":      "the binding itself, on a grant already read (pullRequestGrant and the issue comment decide through it)",
 		"forgePublishRegisterKey": "the Valkey key namespace an unbound grant is written under, which older builds do not read",
 		"bindStoredGrant":         "a record read from that namespace is unbound whatever its body says",
 	}

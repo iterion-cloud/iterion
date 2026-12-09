@@ -65,7 +65,8 @@ var errGitPushUndecided = errors.New("launch: the run's git push allowance is de
 // gitPushAllowance decides what a run may push to its repository: the
 // manifest's forge.push, narrowed by the run's trust (an untrusted run
 // pushes nothing), the lane's facts (pr_head only where the verified forge
-// payload names a same-repository pull request head) and the bot slug
+// payload names a same-repository pull request head; a branches bot launched
+// there pushes onto that head alone) and the bot slug
 // (state_ref is that bot's own state branch, never a launch var's).
 // It also records whether the run's host-side clone credential may write the
 // repository (RepositoryWrite): a trusted run of a bot whose manifest
@@ -79,7 +80,17 @@ func gitPushAllowance(lane gitPushLane, m *bundle.Manifest, botSlug string, fact
 		switch mode := m.Forge.PushMode(); mode {
 		case bundle.ForgePushNone:
 		case bundle.ForgePushBranches:
+			// On a pull-request lane whose head the verified forge payload
+			// names (a same-repository head that is not the default
+			// branch), the run updates that head and nothing else: the
+			// gateway lets a branches run update only the branches it
+			// created, and a writer launched on a pull request — an amend,
+			// a re-run on its own pull request — pushes onto the head it
+			// was launched on. Every other lane keeps branches.
 			gp.Mode = secrets.GitPushBranches
+			if head := strings.TrimSpace(facts.prHead); head != "" && head != facts.defaultBranch {
+				gp.Mode, gp.Ref = secrets.GitPushPRHead, "refs/heads/"+head
+			}
 		case bundle.ForgePushStateRef:
 			ref, err := secrets.StateRefFor(botSlug)
 			if err != nil {

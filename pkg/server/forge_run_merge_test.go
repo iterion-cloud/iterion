@@ -454,7 +454,7 @@ func TestRunMerge_TheGesturesAreMutationsTheKillSwitchStrips(t *testing.T) {
 	}
 	w := newMergeWorld(t)
 	caps := append(slices.Clone(mergeGestureCapabilities), publishCapGateHistoryRead)
-	vars, minted, err := w.s.registerRunGrant(ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "acme/widgets", PullNumber: 7,
+	vars, minted, err := w.s.registerRunGrant(context.Background(), ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "acme/widgets", PullNumber: 7,
 		Capabilities: caps}, "github.example", forge.ProviderGitHub, map[string]string{publishMutationKillSwitchVar: "false"}, "https://iterion.example")
 	if err != nil || minted == "" {
 		t.Fatalf("registerRunGrant = (%q, %v)", minted, err)
@@ -468,7 +468,7 @@ func TestRunMerge_TheGesturesAreMutationsTheKillSwitchStrips(t *testing.T) {
 			t.Fatalf("var %s = %q on a disarmed grant", name, vars[name])
 		}
 	}
-	vars, _, _ = w.s.registerRunGrant(ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "acme/widgets", PullNumber: 7,
+	vars, _, _ = w.s.registerRunGrant(context.Background(), ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "acme/widgets", PullNumber: 7,
 		Capabilities: caps}, "github.example", forge.ProviderGitHub, map[string]string{}, "https://iterion.example")
 	for i, name := range names {
 		if want := "https://iterion.example" + mergeCalls[i].path; vars[name] != want {

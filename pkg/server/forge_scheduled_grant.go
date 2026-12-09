@@ -168,7 +168,7 @@ func (s *Server) scheduledRunGrant(ctx context.Context, sb cloudsched.ScheduledB
 	if slices.Contains(caps, publishCapReviewLaunch) {
 		reviewBots = slices.Clone(m.Forge.ReviewBots)
 	}
-	return s.registerRunGrant(ForgePublishGrant{
+	return s.registerRunGrant(ctx, ForgePublishGrant{
 		TeamID: sb.TenantID, Bot: strings.TrimSpace(sb.BotID), ConnectionID: conn.ID, Repo: integ.RepoFullName,
 		Capabilities:      caps,
 		DispatchWorkflow:  workflow,

@@ -86,6 +86,13 @@ type gateMark struct {
 	Status    gateMarkStatus `json:"status"`
 	Abandoned bool           `json:"abandoned,omitempty"`
 	Prev      *gateMark      `json:"prev,omitempty"`
+	// Publisher is the bot and run a publish-review verdict was published
+	// for (gatePublisher); nil on a mark no bot's publish wrote — the
+	// reconciler's synthetic verdict, an operator's approval. It is the
+	// server's own record of who published the verdict on this check of this
+	// head: what a derived verdict is judged against (derivedVerdictRefusal)
+	// and what the gate-history read reports (gatePublishersFor).
+	Publisher *gatePublisherRecord `json:"publisher,omitempty"`
 }
 
 // live is the decision this key effectively stands for: the mark itself while

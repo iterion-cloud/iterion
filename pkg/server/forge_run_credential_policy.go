@@ -144,6 +144,11 @@ func issuedTokenRemedy(issuer forge.Provider) string {
 		"or read through iterion's server-side surfaces, and remove the secret"
 }
 
+// managedFreeNameRemedy is what a refusal of a connection-managed secret
+// resolved under a non-clone name names.
+const managedFreeNameRemedy = "declare the forge credential under forge_token (or the bot's manifest forge.secret), " +
+	"or act on the forge through the run's server-side forge capabilities; remove the binding or workflow secret that names the managed record under another name"
+
 // runSecretSource names where a vetted secret's value came from.
 func runSecretSource(sec cloudpublisher.RunForgeSecret) string {
 	if sec.SecretID == "" {
@@ -166,7 +171,10 @@ func runSecretSource(sec cloudpublisher.RunForgeSecret) string {
 //     (connection.StoredPATRefusal), the value judged being the one the run
 //     would receive; a GitLab OAuth connection's own token is flagged. Under
 //     a clone credential name (secrets.CloneCredentialNames) it is the
-//     run's forge credential iterion provides, and is served;
+//     run's forge credential iterion provides, and is served; under any
+//     other name it is refused whatever its value's shape — the provenance
+//     decides, since a Forgejo, GitLab OAuth or self-hosted token carries
+//     no prefix a value scan would see;
 //   - any other value carrying a GitHub- or GitLab-issued token
 //     (connection.FindForgeIssuedToken: bare, inside a JSON document, or
 //     embedded) is refused: iterion did not provide it;
@@ -210,15 +218,17 @@ func (s *Server) vetRunForgeSecrets(ctx context.Context, req cloudpublisher.RunF
 					warnings = append(warnings, fmt.Sprintf("secret %s: %s", sec.Name, flag))
 				}
 			}
-			if slices.Contains(secrets.CloneCredentialNames, sec.Name) {
-				continue
+			if !slices.Contains(secrets.CloneCredentialNames, sec.Name) {
+				return nil, fmt.Errorf("%w: secret %s (record %s) is the token forge connection %s manages, resolved under a name that is no clone credential name (%s) — a connection's token reaches a run only as the run's forge credential, never under a free name; %s",
+					cloudpublisher.ErrRunForgeCredentialRefused, sec.Name, sec.SecretID, owner.ID, strings.Join(secrets.CloneCredentialNames, ", "), managedFreeNameRemedy)
 			}
+			continue
 		}
 		if tok, ok := connection.FindForgeIssuedToken(sec.Value); ok {
 			return nil, fmt.Errorf("%w: secret %s (%s) is carrying a %s-issued token (%s…) in %s, which iterion did not provide — a run receives only the forge credential iterion provides it; %s",
 				cloudpublisher.ErrRunForgeCredentialRefused, sec.Name, runSecretSource(sec), tok.IssuerName(), tok.Prefix, tok.Where, issuedTokenRemedy(tok.Issuer))
 		}
-		if managed || !slices.Contains(secrets.CloneCredentialNames, sec.Name) {
+		if !slices.Contains(secrets.CloneCredentialNames, sec.Name) {
 			continue
 		}
 		why, err := s.githubHandEnteredReason(req)

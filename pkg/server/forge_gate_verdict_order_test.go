@@ -94,7 +94,7 @@ func TestTheVerdictOrderIsPerForge(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	registerPublishToken(t, w.s, "tok-2", ForgePublishGrant{TeamID: "team2", ConnectionID: "conn2", Repo: "o/r", Bot: "review-pr"})
+	registerPublishToken(t, w.s, "tok-2", ForgePublishGrant{TeamID: "team2", ConnectionID: "conn2", Repo: "o/r", Bot: "review-pr", GateContext: pCtx})
 	reset := w.now.Add(30 * time.Minute).Truncate(time.Second)
 	w.f.limitedUntil = reset
 	if r := w.publish(t, "tok-gate", pGate(0, "deadbeef")); !strings.Contains(r.GateError, "deferred") {
@@ -224,6 +224,7 @@ func TestAReplaySettlesOnlyTheRunItAnswers(t *testing.T) {
 	reset := w.now.Add(30 * time.Minute).Truncate(time.Second)
 	w.f.limitedUntil = reset
 	gate := `{"enabled":true,"context":"other/check","blocking_count":0,"threshold":"high","total_findings":0,"audited_sha":"deadbeef"}`
+	restampGateContext(t, w.s, "tok-gate", "other/check")
 	if r := w.publish(t, "tok-gate", gate); !strings.Contains(r.GateError, "deferred") {
 		t.Fatalf("the other check's verdict was not deferred: %+v", r)
 	}
@@ -286,6 +287,7 @@ func TestAVerdictOnAnotherCheckLeavesTheDeferral(t *testing.T) {
 	}
 	*w.now = reset.Add(time.Minute)
 	other := `{"enabled":true,"context":"iterion/security","blocking_count":0,"threshold":"high","total_findings":0,"audited_sha":"deadbeef"}`
+	restampGateContext(t, w.s, "tok-gate", "iterion/security")
 	if r := w.publish(t, "tok-gate", other); !r.GatePosted {
 		t.Fatalf("the second check: %+v", r)
 	}
@@ -683,5 +685,16 @@ func TestAGrantIsKeptForARunParkedOnAnArmedRetry(t *testing.T) {
 	w.s.cutBackGrant(run, "tok-gate")
 	if g := mustGrant(t, w.s, "tok-gate"); g.CutBack {
 		t.Error("the grant of a run parked on an armed retry was cut back")
+	}
+}
+
+// restampGateContext re-stamps the context the grant behind token posts under.
+// A grant is stamped with one context at its mint (grantGateContext), so a
+// publish on another check is refused; the per-check deferral bookkeeping
+// still keys on the check, and these scenarios drive it by re-stamping.
+func restampGateContext(t *testing.T, s *Server, token, check string) {
+	t.Helper()
+	if found, err := s.forgePublishTokens.update(token, func(g *ForgePublishGrant) { g.GateContext = check }); err != nil || !found {
+		t.Fatalf("re-stamp the grant's gate context: found=%v err=%v", found, err)
 	}
 }

@@ -258,10 +258,22 @@ const maxGrantRuns = 32
 // errGrantRunsFull is bindGrantRun's refusal past maxGrantRuns.
 var errGrantRunsFull = errors.New("the publish grant is bound to its maximum number of runs")
 
+// maxLaunchGrantRuns bounds the runs LAUNCHES bind one grant to: the launch
+// that minted it and the launches that pinned its token. A pinned token is a
+// value any launching member may carry, so the launches stop at half of
+// maxGrantRuns, and the rest stays for the forks of the grant's own runs
+// (runs_control) — launches presenting a foreign token cannot exhaust it.
+const maxLaunchGrantRuns = maxGrantRuns / 2
+
 // bindGrantRun binds the grant behind token to runID (ForgePublishGrant.RunIDs):
 // the grant surfaces then act for that run. Binding a run twice is a no-op.
 // found is false when the grant is gone.
 func (s *Server) bindGrantRun(token, runID string) (found bool, err error) {
+	return s.bindGrantRunWithin(token, runID, maxGrantRuns)
+}
+
+// bindGrantRunWithin is bindGrantRun refusing past limit bound runs.
+func (s *Server) bindGrantRunWithin(token, runID string, limit int) (found bool, err error) {
 	if s.forgePublishTokens == nil || token == "" || runID == "" {
 		return false, nil
 	}
@@ -271,14 +283,14 @@ func (s *Server) bindGrantRun(token, runID string) (found bool, err error) {
 		if slices.Contains(g.RunIDs, runID) {
 			return
 		}
-		if len(g.RunIDs) >= maxGrantRuns {
+		if len(g.RunIDs) >= limit {
 			full = true
 			return
 		}
 		g.RunIDs = append(g.RunIDs, runID)
 	})
 	if err == nil && full {
-		err = fmt.Errorf("%w (%d): run %s is not bound", errGrantRunsFull, maxGrantRuns, runID)
+		err = fmt.Errorf("%w (%d): run %s is not bound", errGrantRunsFull, limit, runID)
 	}
 	return found, err
 }
@@ -303,8 +315,17 @@ func (s *Server) bindLaunchGrant(ctx context.Context, spec *runview.LaunchSpec) 
 	if token == "" || token == store.RedactedLaunchVar {
 		return nil
 	}
-	if _, ok := s.forgePublishTokens.lookup(token); !ok {
+	g, ok := s.forgePublishTokens.lookup(token)
+	if !ok {
 		return nil
+	}
+	// A grant serves its own team's runs only: a launch for another team
+	// presenting its token binds nothing and starts nothing. A launch naming
+	// no team (a single-tenant server's) is judged as runOwnsGrant judges
+	// the run it creates.
+	if tenant, ok := store.TenantFromContext(ctx); ok && !strings.EqualFold(strings.TrimSpace(tenant), strings.TrimSpace(g.TeamID)) {
+		return fmt.Errorf("%w: the launch presents a forge publish grant minted for team %q, but it launches for team %q",
+			errForgePublishGrantTenant, g.TeamID, tenant)
 	}
 	runID := strings.TrimSpace(spec.RunID)
 	switch {
@@ -319,7 +340,7 @@ func (s *Server) bindLaunchGrant(ctx context.Context, spec *runview.LaunchSpec) 
 		runID = generated
 		spec.RunID = runID
 	}
-	if _, err := s.bindGrantRun(token, runID); err != nil {
+	if _, err := s.bindGrantRunWithin(token, runID, maxLaunchGrantRuns); err != nil {
 		return fmt.Errorf("%w: bind the grant to run %s: %w", errForgePublishGrantUnavailable, runID, err)
 	}
 	return nil

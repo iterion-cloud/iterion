@@ -54,6 +54,14 @@ func TestGitPushAllowanceTable(t *testing.T) {
 			store.RunGitPush{Mode: "branches", DefaultBranch: "main", RepositoryWrite: true}},
 		{"branches, untrusted", gitPushLaneWebhook, pushManifest("feature-dev", "branches"), "feature-dev", gitPushFacts{}, store.RunTrustFork,
 			store.RunGitPush{Mode: "none"}},
+		{"branches on a verified pull request head", gitPushLaneWebhook, pushManifest("docs-refresh", "branches"), "docs-refresh", head, store.RunTrustDefault,
+			store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/deps/bump-x", DefaultBranch: "main", RepositoryWrite: true}},
+		{"branches on a lane naming no head", gitPushLaneManual, pushManifest("docs-refresh", "branches"), "docs-refresh", gitPushFacts{defaultBranch: "main"}, store.RunTrustDefault,
+			store.RunGitPush{Mode: "branches", DefaultBranch: "main", RepositoryWrite: true}},
+		{"branches whose head is the default branch", gitPushLaneWebhook, pushManifest("docs-refresh", "branches"), "docs-refresh", gitPushFacts{prHead: "main", defaultBranch: "main"}, store.RunTrustDefault,
+			store.RunGitPush{Mode: "branches", DefaultBranch: "main", RepositoryWrite: true}},
+		{"branches on a verified head, untrusted", gitPushLaneWebhook, pushManifest("docs-refresh", "branches"), "docs-refresh", head, store.RunTrustFork,
+			store.RunGitPush{Mode: "none", DefaultBranch: "main"}},
 		{"state_ref is the slug's branch on any lane", gitPushLaneSchedule, pushManifest("feed-watch", "state_ref"), "feed-watch", gitPushFacts{}, store.RunTrustDefault,
 			store.RunGitPush{Mode: "state_ref", Ref: "refs/heads/iterion/state/feed-watch", RepositoryWrite: true}},
 		{"state_ref, untrusted", gitPushLaneManual, pushManifest("feed-watch", "state_ref"), "feed-watch", gitPushFacts{}, store.RunTrustFork,
@@ -161,12 +169,18 @@ const prHeadProbeManifest = "name: review-pr\nschema_version: 1\nforge:\n  push:
 // declaring forge.push pr_head.
 func newPRHeadLaneServer(t *testing.T) (*Server, *clonePublisher, *store.FilesystemRunStore) {
 	t.Helper()
+	return newPushLaneServer(t, prHeadProbeManifest)
+}
+
+// newPushLaneServer is newPRHeadLaneServer with review-pr's manifest given.
+func newPushLaneServer(t *testing.T, manifest string) (*Server, *clonePublisher, *store.FilesystemRunStore) {
+	t.Helper()
 	s := newEgressServer(t)
 	botsDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(botsDir, "review-pr"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{"main.bot": cloneProbeBot, bundle.ManifestFile: prHeadProbeManifest} {
+	for name, body := range map[string]string{"main.bot": cloneProbeBot, bundle.ManifestFile: manifest} {
 		if err := os.WriteFile(filepath.Join(botsDir, "review-pr", name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -345,5 +359,29 @@ func TestAManualRepoLaunchCarriesItsConnectionProvider(t *testing.T) {
 	}
 	if spec.GitPush == nil || spec.GitPush.Mode != "none" {
 		t.Fatalf("manual git push of an inline workflow = %+v, want none", spec.GitPush)
+	}
+}
+
+// branchesProbeManifest declares the writers' branches allowance.
+const branchesProbeManifest = "name: review-pr\nschema_version: 1\nforge:\n  push: branches\n  token_scopes:\n    repository: write\n"
+
+// A pull-request delivery hands a branches bot the payload's verified head
+// alone (pr_head): the gateway lets a branches run update only branches it
+// created, and a writer launched on a pull request pushes onto that head.
+func TestAPullRequestDeliveryPinsABranchesBotToThePayloadHead(t *testing.T) {
+	s, pub, _ := newPushLaneServer(t, branchesProbeManifest)
+	cfg, pt := ghConfig(t, s)
+	body := strings.Replace(ghOpenPR, `"clone_url": "https://github.com/acme/widgets.git"}`, `"clone_url": "https://github.com/acme/widgets.git", "default_branch": "main"}`, 1)
+	if body == ghOpenPR {
+		t.Fatal("precondition: the fixture's repository was not given a default_branch")
+	}
+	w := httptest.NewRecorder()
+	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderPullRequest, pt))
+	if n := pub.count(); n != 1 {
+		t.Fatalf("published %d run(s), want 1 (code=%d body=%s, delivery error=%q)", n, w.Code, w.Body.String(), lastDeliveryError(t, s, cfg))
+	}
+	want := secrets.GitPushAllowance{Mode: secrets.GitPushPRHead, Ref: "refs/heads/feature/x", DefaultBranch: "main"}
+	if b := pub.bundle(t); b.GitPush == nil || *b.GitPush != want {
+		t.Fatalf("sealed git push = %+v, want %+v", b.GitPush, want)
 	}
 }

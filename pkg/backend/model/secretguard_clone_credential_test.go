@@ -37,11 +37,32 @@ func TestBuildSecretGuard_RedactsTheCloneCredentialOnly(t *testing.T) {
 		if s.Value != token {
 			continue
 		}
-		if !s.RedactOnly || s.EnvOnly || s.FilePath != "" || s.Env != "" || len(s.Hosts) != 0 {
+		if !s.RedactOnly || s.EnvOnly || s.FilePath != "" || s.Env != "" {
 			t.Fatalf("the clone credential is registered as %+v, want redaction only", s)
 		}
 	}
 	if g.Materializes() {
 		t.Fatal("a guard holding only the clone credential materialises something")
+	}
+}
+
+// The egress gate refuses the clone credential toward every host — an
+// attacker's, a sibling of the forge, and the origin it is bound to: git
+// presents it host-side, and nothing the run sends through the egress proxy
+// legitimately carries it.
+func TestBuildSecretGuard_TheCloneCredentialLeavesTowardNoHost(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_cloneguardtoken0123456789abcdef"
+	ctx := secrets.WithCredentials(context.Background(), secrets.Credentials{
+		Clone: &secrets.CloneCredential{Name: "forge_token", Token: token, Origins: []string{"https://github.com"}},
+	})
+	g := BuildSecretGuard(ctx, &ir.Workflow{Name: "w"}, nil, nil)
+	if g == nil {
+		t.Fatal("a run carrying a clone credential built no secret guard")
+	}
+	for _, host := range []string{"evil.example", "api.github.com", "github.com", "github.com:443", ""} {
+		if !g.ExfiltratesTo("Authorization: Bearer "+token, host) {
+			t.Fatalf("the egress gate lets the clone credential leave toward %q", host)
+		}
 	}
 }

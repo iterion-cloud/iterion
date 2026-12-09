@@ -7,14 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/forge"
 	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
-	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -120,6 +118,17 @@ type dispatchWorkflowResponse struct {
 	WorkflowURL string `json:"workflow_url,omitempty"`
 }
 
+// dispatchGrantCodes are the typed codes the dispatch answers the shared grant
+// checks with (authorizeScheduleGrantCall).
+var dispatchGrantCodes = grantCallCodes{
+	what: "workflow dispatch", noToken: dispatchRefusedNoToken, unknownGrant: dispatchRefusedUnknownGrant,
+	notEnabled: dispatchRefusedNotEnabled, badRequest: dispatchRefusedBadRequest, noCapability: dispatchRefusedNoCapability,
+	repo: dispatchRefusedRepo, run: dispatchRefusedRun, runOver: dispatchRefusedRunOver,
+	noConnection: dispatchRefusedNoConnection, unsupported: dispatchRefusedUnsupported, unavailable: dispatchUnavailable,
+	supported:        workflowDispatchSupported,
+	capabilityOrigin: "a repo-bound schedule's run of a bot declaring forge.token_scopes actions: write",
+}
+
 // handleForgeDispatchWorkflow is POST /api/v1/forge/dispatch-workflow.
 func (s *Server) handleForgeDispatchWorkflow(w http.ResponseWriter, r *http.Request) {
 	var req dispatchWorkflowRequest
@@ -158,13 +167,21 @@ func (s *Server) handleForgeDispatchWorkflow(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// (1) The capability: minted at a repo-bound schedule's tick from the
-	// manifest of the bundle it launched, never a request parameter.
-	if !slices.Contains(grant.Capabilities, publishCapDispatchWorkflow) {
-		refuse(http.StatusForbidden, dispatchRefusedNoCapability,
-			"the publish grant lacks capability "+publishCapDispatchWorkflow+" — it is minted only for a repo-bound schedule's run of a bot declaring forge.token_scopes actions: write")
+	// (1) The grant checks every grant surface shares
+	// (authorizeScheduleGrantCall): the capability, minted at a repo-bound
+	// schedule's tick from the manifest of the bundle it launched, never a
+	// request parameter; the repository, the grant's own, never retargeted;
+	// the run, one the grant is bound to, holding this very grant, allowed to
+	// present it (a fork-lane run never dispatches, nor another tenant's),
+	// read through the run door — a run being deleted holds no grant — and
+	// still running; the connection, a provider the server dispatches
+	// through.
+	call, ref := s.authorizeScheduleGrantCall(r, token, req.RunID, req.Repo, publishCapDispatchWorkflow, dispatchGrantCodes)
+	if ref != nil {
+		refuse(ref.status, ref.code, ref.reason)
 		return
 	}
+	grant, run, conn := call.grant, call.run, call.conn
 	// (2) The file: it lands in a forge API path.
 	if !forge.ValidWorkflowFile(req.Workflow) {
 		refuse(http.StatusBadRequest, dispatchRefusedBadFile,
@@ -176,58 +193,6 @@ func (s *Server) handleForgeDispatchWorkflow(w http.ResponseWriter, r *http.Requ
 	if grant.DispatchWorkflow == "" || req.Workflow != grant.DispatchWorkflow {
 		refuse(http.StatusForbidden, dispatchRefusedWorkflow,
 			fmt.Sprintf("the grant is bound to workflow %q (the schedule's %s var), not %q", grant.DispatchWorkflow, dispatchWorkflowVar, req.Workflow))
-		return
-	}
-	// (4) The repository: the grant's own, never retargeted.
-	if !strings.EqualFold(req.Repo, grant.Repo) {
-		refuse(http.StatusForbidden, dispatchRefusedRepo,
-			fmt.Sprintf("the run token is scoped to repository %q, not %q", grant.Repo, req.Repo))
-		return
-	}
-	// (5) The run: it must hold this very grant, be one the grant may speak
-	// for — runOwnsGrant decides trust (a fork-lane run never dispatches)
-	// and tenancy, and audits a refusal itself — and still be running.
-	// The run named must be one the grant is bound to (grantRunFor).
-	if _, ref := grantRunFor(grant, req.RunID, grantCallCodes{run: dispatchRefusedRun, badRequest: dispatchRefusedBadRequest}); ref != nil {
-		refuse(ref.status, ref.code, ref.reason)
-		return
-	}
-	if s.cfg.Store == nil {
-		refuse(http.StatusServiceUnavailable, dispatchUnavailable, "no run store is wired, so the run presenting the grant cannot be verified")
-		return
-	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(r.Context()), req.RunID)
-	if err != nil && !errors.Is(err, store.ErrRunNotFound) {
-		// The store did not answer: that says nothing about the run, so it
-		// is not a refusal of it.
-		refuse(http.StatusServiceUnavailable, dispatchUnavailable, "the run presenting the grant could not be read: "+err.Error())
-		return
-	}
-	if err != nil || run == nil || !sameGrantToken(runInputString(run, forgePublishVarToken), token) {
-		refuse(http.StatusForbidden, dispatchRefusedRun, "run "+req.RunID+" does not hold this publish grant")
-		return
-	}
-	if !s.runOwnsGrant(run, grant, "workflow dispatch") {
-		code := grantTenantMismatchReason
-		if !run.Trust.Trusted() {
-			code = grantUntrustedRunReason
-		}
-		refuse(http.StatusForbidden, code, "the run may not present this grant: a run whose workspace holds code the tenant did not write, or of another tenant, never dispatches")
-		return
-	}
-	if runIsOver(run, false) {
-		refuse(http.StatusForbidden, dispatchRefusedRunOver,
-			fmt.Sprintf("run %s is over (%s) — a grant outlives its run for the gate repairs, never for a dispatch", run.ID, run.Status))
-		return
-	}
-	// (6) The connection: a provider the server can dispatch through.
-	conn, err := s.forgeConnections.Get(r.Context(), grant.TeamID, grant.ConnectionID)
-	if err != nil {
-		refuse(http.StatusNotFound, dispatchRefusedNoConnection, "the grant's forge connection "+grant.ConnectionID+" could not be read: "+err.Error())
-		return
-	}
-	if err := workflowDispatchSupported(conn); err != nil {
-		refuse(http.StatusUnprocessableEntity, dispatchRefusedUnsupported, err.Error())
 		return
 	}
 	// (7) One dispatch per grant, claimed before the forge is asked, so no

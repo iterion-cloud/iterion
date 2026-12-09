@@ -44,6 +44,8 @@ var bodyRunExemptions = map[string]string{
 	"ForgePublishGrant.Dispatches.RunID":               "not a request body: the persisted forge publish grant, decoded from its own store",
 	"ForgePublishGrant.AlertDismissals.RunID":          "not a request body: the persisted forge publish grant, decoded from its own store",
 	"ForgePublishGrant.ReviewLaunches.RunID":           "not a request body: the persisted forge publish grant, decoded from its own store",
+	"ForgePublishGrant.Deferred.Publisher.RunID":       "not a request body: the persisted forge publish grant's deferred verdict, decoded from its own store",
+	"gateMark.Publisher.RunID":                         "not a request body: the verdict-order mark the server wrote, decoded from its own store",
 	"workspaceHandoff.SourceRunID":                     "not a request body: the durable handoff record WorkspaceHost reloads from disk",
 	"workspaceHandoff.DestinationRunID":                "not a request body: the durable handoff record WorkspaceHost reloads from disk",
 }

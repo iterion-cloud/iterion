@@ -372,9 +372,9 @@ func (s *Server) serveMergeStateRead(w http.ResponseWriter, r *http.Request, cal
 	if err != nil {
 		status, code, reason := runReadFailure(err)
 		s.auditRunRead(call, what, 0, code)
-		runReadAnswer(w, status, code, reason, runReadGateHistoryResponse{Code: code, Reason: reason, Repo: repo, Number: req.Number, Kind: req.Kind})
+		runReadAnswer(w, status, code, reason, runReadGateHistoryResponse{Code: code, Reason: reason, Repo: repo, Number: req.Number, Kind: req.Kind, GrantBot: call.grant.Bot})
 		return
 	}
 	s.auditRunRead(call, what, 1, "")
-	writeJSONStatus(w, http.StatusOK, runReadGateHistoryResponse{Repo: repo, Number: req.Number, Kind: req.Kind, MergeState: &st, Count: intPtr(1)})
+	writeJSONStatus(w, http.StatusOK, runReadGateHistoryResponse{Repo: repo, Number: req.Number, Kind: req.Kind, MergeState: &st, Count: intPtr(1), GrantBot: call.grant.Bot})
 }

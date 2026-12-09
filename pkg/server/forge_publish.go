@@ -88,6 +88,13 @@ type ForgePublishGrant struct {
 	// on the repo's pinned gate_context, because a repo shares one context
 	// across several gating bots on purpose (see forge_gate_reconcile.go).
 	Bot string `json:"bot,omitempty"`
+	// GateContext is the one commit-status context this grant may post a
+	// merge-gate verdict under: the gate_context the launch stamped on the
+	// run, else the bot's declared default for it, read at the mint
+	// (grantGateContext). Empty: the grant posts no gate status. The request
+	// names the context it posts under; publish-review refuses any other
+	// (gateAuthorityRefusal), so a grant cannot paint a check of its choice.
+	GateContext string `json:"gate_context,omitempty"`
 	// Verdict is the merge-gate verdict posted with this grant, recorded by
 	// the publish endpoint (recordGateVerdict). The status on the forge cannot
 	// say whose it is — its target URL is the review, where reviewers land —
@@ -411,11 +418,23 @@ func (s *Server) pullRequestGrant(token string) (ForgePublishGrant, bool, error)
 	if !ok {
 		return ForgePublishGrant{}, false, nil
 	}
-	if g.NoPullRequest {
-		return ForgePublishGrant{}, false, fmt.Errorf("%w (%s): the grant on %s names no pull request and carries [%s] only — no review, commit status, merge-gate gesture, pull-request read or delivery preflight is made with it",
-			errGrantNoPullRequest, grantNoPullRequestReason, g.Repo, strings.Join(g.Capabilities, ", "))
+	if err := pullRequestBinding(g); err != nil {
+		return ForgePublishGrant{}, false, err
 	}
 	return g, true, nil
+}
+
+// pullRequestBinding is the binding pullRequestGrant decides, on a grant
+// already read: nil for a grant bound to a pull request, an error wrapping
+// errGrantNoPullRequest for one bound to none. A surface that holds the
+// grant its authorization read decides the binding on that grant here,
+// never on a second registry read whose miss would read as "bound to none".
+func pullRequestBinding(g ForgePublishGrant) error {
+	if g.NoPullRequest {
+		return fmt.Errorf("%w (%s): the grant on %s names no pull request and carries [%s] only — no review, commit status, merge-gate gesture, pull-request read or delivery preflight is made with it",
+			errGrantNoPullRequest, grantNoPullRequestReason, g.Repo, strings.Join(g.Capabilities, ", "))
+	}
+	return nil
 }
 
 // pullRequestGrantCodes are the typed codes the pull-request surfaces —
@@ -618,6 +637,15 @@ type publishReviewGate struct {
 	// fail-closed placeholder. Describing that as a blocking finding sends the
 	// operator hunting for one that was never published (erreurs-explicites).
 	Note string `json:"note,omitempty"`
+	// DerivedFrom, when set, declares this verdict a re-publication or a
+	// carry of an earlier one: the full commit id of the head the ORIGINAL
+	// verdict was published on, under this gate's context. A green derived
+	// verdict posts only when this server's own record shows that original
+	// published green, under the same context on the same repository, by the
+	// same bot (derivedVerdictRefusal). A summary whose verdict marker names
+	// an origin other than its own head (`<!-- …-gate/v1 sha=… origin=… -->`)
+	// declares the same.
+	DerivedFrom string `json:"derived_from,omitempty"`
 }
 
 // The grant capability vocabulary: one per merge-gate gesture of the verdict
@@ -688,6 +716,12 @@ const (
 	// green gate verdict landed on, put it in or take it out of its base's
 	// merge queue, take its auto-merge down. Minted on a pull-request lane
 	// from the merge scope at write (mergeGestureCapabilitiesOf).
+	// publishCapGateStatus posts the merge-gate commit status of
+	// publish-review, under the grant's GateContext alone. Minted on a
+	// pull-request lane from the statuses scope at write: a grant whose bot
+	// declares no gate — an inline workflow's, a bot without the scope —
+	// posts no gate status (gateAuthorityRefusal).
+	publishCapGateStatus   = "gate_status"
 	publishCapMergeNow     = "merge_now"
 	publishCapMergeEnqueue = "merge_enqueue"
 	publishCapMergeDequeue = "merge_dequeue"
@@ -719,12 +753,15 @@ func mutatingCapability(capability string) bool {
 	return !slices.Contains(readCapabilities, capability)
 }
 
-// withoutMutatingCapabilities returns caps minus every mutating one, or nil
-// when none is left.
+// withoutMutatingCapabilities returns caps minus every capability the
+// operator's kill switch strips, or nil when none is left: every mutating one
+// but the gate status. A disarmed repository's bots keep gating — a required
+// check nothing may post deadlocks every pull request it guards — and a gate
+// status merges nothing by itself (the merge gestures are stripped).
 func withoutMutatingCapabilities(caps []string) []string {
 	var out []string
 	for _, c := range caps {
-		if !mutatingCapability(c) {
+		if !mutatingCapability(c) || c == publishCapGateStatus {
 			out = append(out, c)
 		}
 	}
@@ -917,7 +954,8 @@ func (s *Server) handleForgePublishReview(w http.ResponseWriter, r *http.Request
 	}
 	// The run presenting the grant: bound to it, trusted, of its tenant,
 	// still running — and the pull request the grant's own.
-	if _, ok := s.authorizePullRequestCall(w, r, token, req.RunID, repo, number, "publish-review"); !ok {
+	call, ok := s.authorizePullRequestCall(w, r, token, req.RunID, repo, number, "publish-review")
+	if !ok {
 		return
 	}
 	if strings.TrimSpace(req.Summary) == "" && len(req.Comments) == 0 {
@@ -974,7 +1012,14 @@ func (s *Server) handleForgePublishReview(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	review := forge.NewReview{Body: req.Summary}
+	// A verdict marker reaches the forge only from a publish that may post
+	// the gate it speaks for (neutraliseVerdictMarkers). Judged on the
+	// request as sent, before any marker is rendered inert.
+	markersLive := s.publishMayCarryVerdictMarkers(r.Context(), conn, call.grant, req.Gate, req.Summary)
+	review := forge.NewReview{Body: neutraliseVerdictMarkers(req.Summary, markersLive)}
+	for i := range req.Comments {
+		req.Comments[i].Body = neutraliseVerdictMarkers(req.Comments[i].Body, markersLive)
+	}
 	if mode == "inline" {
 		for _, c := range req.Comments {
 			review.Comments = append(review.Comments, forge.ReviewComment{
@@ -995,7 +1040,7 @@ func (s *Server) handleForgePublishReview(w http.ResponseWriter, r *http.Request
 		// PR's required check permanently absent — indistinguishable from
 		// "never reviewed", and unblockable by another review.
 		decision := newGateDecision(s.gateNow())
-		gate := s.postGateStatus(r.Context(), conn, grant.Repo, number, req.Gate, "", decision)
+		gate := s.postAuthorizedGateStatus(r.Context(), conn, call, number, req.Gate, req.Summary, "", decision)
 		deferred := s.deferGateVerdict(token, grant.Repo, number, req.Gate, "", decision, &gate)
 		if !deferred && !gate.posted && !gate.superseded {
 			s.releaseGateDecision(r.Context(), gate.markKey, decision)
@@ -1065,7 +1110,7 @@ func (s *Server) handleForgePublishReview(w http.ResponseWriter, r *http.Request
 	// head SHA. Additive — a failure here never fails the publish (the review
 	// already landed), it is reported in the response + logged.
 	decision := newGateDecision(s.gateNow())
-	gate := s.postGateStatus(r.Context(), conn, grant.Repo, number, req.Gate, res.URL, decision)
+	gate := s.postAuthorizedGateStatus(r.Context(), conn, call, number, req.Gate, req.Summary, res.URL, decision)
 	deferred := s.deferGateVerdict(token, grant.Repo, number, req.Gate, res.URL, decision, &gate)
 	if !deferred && !gate.posted && !gate.superseded {
 		s.releaseGateDecision(r.Context(), gate.markKey, decision)
@@ -1452,7 +1497,7 @@ func gateDisposition(gate gateOutcome, deferred bool) string {
 		return "deferred"
 	case gate.superseded:
 		return "superseded"
-	case gate.refusal != nil:
+	case gate.refusal != nil, gate.forbidden:
 		return "refused"
 	default:
 		return "failed"
@@ -1487,6 +1532,13 @@ type gateOutcome struct {
 	// markKey is the verdict-order mark this decision claimed (set once the
 	// claim was granted), for the caller that must release it again.
 	markKey string
+	// forbidden reports a gate the grant may not post at all
+	// (gateAuthorityRefusal): nothing was claimed or written, and nothing is
+	// deferred or recorded on the grant.
+	forbidden bool
+	// publisher is the bot and run the verdict is published for, recorded on
+	// the verdict-order mark and carried by a deferral to its replay.
+	publisher gatePublisher
 }
 
 // postGateStatus posts the deterministic merge-gate commit status. It resolves
@@ -1494,11 +1546,11 @@ type gateOutcome struct {
 // maps the bot's blocking-count verdict to success/failure, and writes the
 // commit status through the connection's live admin client. Every failure is
 // reported (never silently swallowed) but non-fatal to the publish.
-func (s *Server) postGateStatus(ctx context.Context, conn forge.Connection, repo string, number int, gate *publishReviewGate, reviewURL string, decision gateDecision) gateOutcome {
+func (s *Server) postGateStatus(ctx context.Context, conn forge.Connection, repo string, number int, gate *publishReviewGate, reviewURL string, decision gateDecision, pub gatePublisher) gateOutcome {
 	if gate == nil || !gate.Enabled {
 		return gateOutcome{}
 	}
-	out := gateOutcome{requested: true, context: strings.TrimSpace(gate.Context)}
+	out := gateOutcome{requested: true, context: strings.TrimSpace(gate.Context), publisher: pub}
 	if out.context == "" {
 		out.context = defaultGateContext
 	}
@@ -1600,7 +1652,7 @@ func (s *Server) postGateStatus(ctx context.Context, conn forge.Connection, repo
 	// The check is claimed for this decision before the post, so a verdict
 	// decided earlier and posted later does not overwrite a newer one.
 	markKey := gateDecisionKey(conn, repo, out.sha, out.context)
-	mark := gateMark{Decision: decision, Status: gateMarkStatus{State: string(state), Description: desc, TargetURL: reviewURL}}
+	mark := gateMark{Decision: decision, Status: gateMarkStatus{State: string(state), Description: desc, TargetURL: reviewURL}, Publisher: pub.record()}
 	switch ok, err := s.claimGateDecision(ctx, markKey, mark); {
 	case err != nil:
 		out.errText = "order the verdict against newer ones: " + err.Error()
@@ -1925,9 +1977,9 @@ func (s *Server) injectForgePublishVars(ctx context.Context, teamID, preferredCo
 		return vars, "", nil
 	}
 	caps := s.pullRequestGrantCapabilitiesFor(ctx, teamID, botID)
-	vars, minted, err := s.registerRunGrant(ForgePublishGrant{
+	vars, minted, err := s.registerRunGrant(ctx, ForgePublishGrant{
 		TeamID: teamID, Bot: strings.TrimSpace(botID), ConnectionID: conn.ID, Repo: repo, Capabilities: caps,
-		PullNumber: number,
+		PullNumber: number, GateContext: s.grantGateContext(ctx, teamID, botID, vars),
 	}, host, conn.Provider, vars, base)
 	if err != nil {
 		// A launch that reaches here has a connection covering the PR: it is
@@ -1960,22 +2012,27 @@ func (s *Server) injectForgePublishVars(ctx context.Context, teamID, preferredCo
 // endpoint of its choosing the bearer is scoped toward.
 //
 // The operator pin forge_publish_mutations (anything but "true") strips every
-// capability here, whichever lane minted. A registry that refuses the grant
+// mutating capability here, whichever lane minted (mutationKillSwitchPin): the
+// pin the launch's vars carry, and the one the target repository's own launch
+// policy carries — a caller's vars never re-arm a repository its policy
+// disarms. A registry that refuses the grant
 // is errForgePublishGrantUnavailable; vars is returned untouched then. No
 // token at all (crypto/rand failed) mints nothing and is not an error, the
 // historical answer.
-func (s *Server) registerRunGrant(g ForgePublishGrant, host string, provider forge.Provider, vars map[string]string, base string) (map[string]string, mintedGrant, error) {
+func (s *Server) registerRunGrant(ctx context.Context, g ForgePublishGrant, host string, provider forge.Provider, vars map[string]string, base string) (map[string]string, mintedGrant, error) {
 	token := newBoardMCPToken()
 	if token == "" {
 		return vars, "", nil
 	}
-	if ks := strings.TrimSpace(vars[publishMutationKillSwitchVar]); ks != "" && ks != "true" && len(g.Capabilities) > 0 {
-		kept := withoutMutatingCapabilities(g.Capabilities)
-		if s.logger != nil {
-			s.logger.Info("forge verdict: %s/%s: grant capabilities %v stripped to %v by operator pin %s=%q",
-				host, g.Repo, g.Capabilities, kept, publishMutationKillSwitchVar, ks)
+	if len(g.Capabilities) > 0 {
+		if ks, why := s.mutationKillSwitchPin(ctx, g, host, vars); ks != "" {
+			kept := withoutMutatingCapabilities(g.Capabilities)
+			if s.logger != nil {
+				s.logger.Info("forge verdict: %s/%s: grant capabilities %v stripped to %v by %s %s=%q",
+					host, g.Repo, g.Capabilities, kept, why, publishMutationKillSwitchVar, ks)
+			}
+			g.Capabilities = kept
 		}
-		g.Capabilities = kept
 	}
 	if err := s.forgePublishTokens.Register(token, g); err != nil {
 		return vars, "", fmt.Errorf("%w: %s/%s: %w", errForgePublishGrantUnavailable, host, g.Repo, err)
@@ -2021,6 +2078,41 @@ func (s *Server) registerRunGrant(g ForgePublishGrant, host string, provider for
 	}
 	vars[forgePublishVarToken] = token
 	return vars, mintedGrant(token), nil
+}
+
+// mutationKillSwitchPin is the forge_publish_mutations pin that disarms g's
+// mutating capabilities ("" when none does), and where it was read: the
+// launch's vars, or the launch policy of any integration of g's repository on
+// host — the policy is read here, at the one mint every lane crosses, whatever
+// layering the lane gave its vars (the API lane puts the policy UNDER the
+// caller's). A policy that cannot be read disarms: the mint cannot prove the
+// repository is armed.
+func (s *Server) mutationKillSwitchPin(ctx context.Context, g ForgePublishGrant, host string, vars map[string]string) (pin, where string) {
+	disarms := func(v string) bool { v = strings.TrimSpace(v); return v != "" && v != "true" }
+	if v := vars[publishMutationKillSwitchVar]; disarms(v) {
+		return strings.TrimSpace(v), "the launch's"
+	}
+	if s.forgeIntegrations == nil || s.forgeConnections == nil || strings.TrimSpace(g.Repo) == "" {
+		return "", ""
+	}
+	ris, err := s.forgeIntegrations.ListByTenant(ctx, g.TeamID)
+	if err != nil {
+		s.logWarn("forge verdict: %s/%s: the repository's launch policy could not be read (%v) — the grant's mutating capabilities are stripped", host, g.Repo, err)
+		return "unreadable", "the unreadable repository policy's"
+	}
+	for _, ri := range ris {
+		if !strings.EqualFold(ri.RepoFullName, g.Repo) {
+			continue
+		}
+		conn, cerr := s.forgeConnections.Get(ctx, ri.TenantID, ri.ConnectionID)
+		if cerr != nil || !connectionOnHost(conn.BaseURL(), host) {
+			continue
+		}
+		if v := s.repoLaunchPolicy(ctx, ri, g.Bot)[publishMutationKillSwitchVar]; disarms(v) {
+			return strings.TrimSpace(v), "repository integration " + ri.ID + "'s"
+		}
+	}
+	return "", ""
 }
 
 // dropMaskedGrant deletes from vars a server-minted secret var whose value is

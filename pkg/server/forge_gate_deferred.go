@@ -41,6 +41,9 @@ type gateDeferral struct {
 	RetryAt   time.Time         `json:"retry_at"`
 	// Attempts counts the posts tried, the refused original included.
 	Attempts int `json:"attempts"`
+	// Publisher is the bot and run the deferred verdict is published for,
+	// recorded on the mark its replay claims.
+	Publisher gatePublisher `json:"publisher,omitempty"`
 }
 
 // gateDeferBackoff is the first wait when the forge named none; it doubles
@@ -116,7 +119,7 @@ func (s *Server) deferGateVerdict(token, repo string, number int, gate *publishR
 		return false
 	}
 	retryAt := gateRetryAt(s.gateNow(), out.resetAt, 1)
-	d := &gateDeferral{Gate: *gate, ReviewURL: reviewURL, Repo: repo, Number: number, Decision: decision, RetryAt: retryAt, Attempts: 1}
+	d := &gateDeferral{Gate: *gate, ReviewURL: reviewURL, Repo: repo, Number: number, Decision: decision, RetryAt: retryAt, Attempts: 1, Publisher: out.publisher}
 	kept := false
 	found, err := s.forgePublishTokens.update(token, func(g *ForgePublishGrant) {
 		kept = false // the update may run again on a contended write
@@ -210,7 +213,7 @@ func (s *Server) replayGateDeferral(ctx context.Context, run *store.Run, token s
 	case !strings.EqualFold(strings.TrimSpace(d.Repo), strings.TrimSpace(grant.Repo)):
 		gate = gateOutcome{errText: "the deferral no longer matches its grant's tenant and repo"}
 	default:
-		gate = s.postGateStatus(ctx, conn, d.Repo, d.Number, &d.Gate, d.ReviewURL, d.Decision)
+		gate = s.postGateStatus(ctx, conn, d.Repo, d.Number, &d.Gate, d.ReviewURL, d.Decision, d.Publisher)
 	}
 	switch {
 	case gate.posted:

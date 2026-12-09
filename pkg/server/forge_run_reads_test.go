@@ -460,7 +460,7 @@ func TestRunReads_TheReadCapabilitiesAreReadsTheKillSwitchKeeps(t *testing.T) {
 		}
 	}
 	w := newReadsWorld(t)
-	vars, minted, err := w.s.registerRunGrant(ForgePublishGrant{
+	vars, minted, err := w.s.registerRunGrant(context.Background(), ForgePublishGrant{
 		TeamID: "team1", ConnectionID: "conn1", Repo: "acme/widgets", PullNumber: 7,
 		Capabilities: []string{publishCapApprove, publishCapGateHistoryRead, publishCapIssuesRead, publishCapPRThreadRead},
 	}, "github.example", forge.ProviderGitHub, map[string]string{publishMutationKillSwitchVar: "false"}, "https://iterion.example")
