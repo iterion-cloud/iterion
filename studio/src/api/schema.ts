@@ -10025,6 +10025,8 @@ export interface components {
             missing_security_permissions?: string[];
             provider: string;
             provisioned_repo_count: number;
+            run_credential?: string;
+            run_credential_reason?: string;
             security_read_enabled: boolean;
             status: string;
             status_reason?: string;
