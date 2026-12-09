@@ -115,8 +115,11 @@ minted, or split; `ExecutionContext` and `Budget` are split by sub-field.
 `TestScheduleGuardAbortLeavesNoBirthAndNoReceipt` (`pkg/cloudsched`) drive
 the real schedule guard on Mongo. Their Exact twin is
 `TestMongoExactLaunchReplaysTheSealedBirthThroughTheScheduleGuard`
-(`pkg/store/mongo`, tagged). The seal-to-insert window is held on both
-stores by `TestLaunchBirthInsertRefusesAParentMovedSinceTheSeal` and
+(`pkg/store/mongo`, tagged). The guard's transaction reads on the primary,
+whatever the URI prefers: a read in a transaction under another preference
+fails (`TestScheduleGuardBirthsOnAStoreThatPrefersASecondary`, a child; its
+tagged Exact twin, a root, plain and parked). The seal-to-insert window is
+held on both stores by `TestLaunchBirthInsertRefusesAParentMovedSinceTheSeal` and
 `TestMongoLaunchBirthInsertRefusesAParentMovedSinceTheSeal`, and, tagged, by
 `TestLaunchBirthInsertRefusesAPolicyMovedSinceTheSeal` and
 `TestMongoLaunchBirthInsertRefusesAPolicyMovedSinceTheSeal`: the insert

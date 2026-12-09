@@ -49,6 +49,12 @@ func launchBirthMongo(t *testing.T) (*mongostore.Store, *MongoStore, context.Con
 	if uri == "" {
 		t.Skip("ITERION_TEST_MONGO_URI not set; requires replica set")
 	}
+	return launchBirthMongoAt(t, uri)
+}
+
+// launchBirthMongoAt is launchBirthMongo on uri: both stores share its client.
+func launchBirthMongoAt(t *testing.T, uri string) (*mongostore.Store, *MongoStore, context.Context) {
+	t.Helper()
 	ctx, cancel := mongotest.Ctx(t)
 	t.Cleanup(cancel)
 	rst, err := mongostore.New(ctx, mongostore.Config{URI: uri, Database: "iterion_launch_birth_" + strings.ReplaceAll(time.Now().UTC().Format("20060102150405.000000000"), ".", "_"), Blob: launchBirthBlob{}})

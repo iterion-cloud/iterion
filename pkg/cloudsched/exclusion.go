@@ -12,6 +12,8 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 )
 
 // The renewable lease covers the slow guard/compile/resolve path. The lease
@@ -35,6 +37,10 @@ func (s *MongoStore) WithSchedule(ctx context.Context, id string, fn func(contex
 				return fmt.Errorf("%w: schedule transaction: %w", schedgate.ErrLaunchNotPersisted, err)
 			}
 			defer session.EndSession(context.WithoutCancel(ctx))
+			// The transaction reads on the primary, whatever the URI prefers:
+			// the write's insert reads in it (the birth policy, the parent,
+			// an exact birth's namespace), and a read in a transaction under
+			// any other preference fails.
 			_, err = session.WithTransaction(ctx, func(ctx context.Context) (any, error) {
 				// Writing this document conflicts with takeover. Checking the token in
 				// a separate read would reopen the very read/persistence race we fence.
@@ -48,7 +54,7 @@ func (s *MongoStore) WithSchedule(ctx context.Context, id string, fn func(contex
 					return nil, schedgate.ErrScheduleLeaseLost
 				}
 				return nil, write(ctx)
-			})
+			}, options.Transaction().SetReadPreference(readpref.Primary()))
 			// A lost lease keeps its own hold: the successor owns the slot,
 			// so the scheduler records no verdict for this launch. Any other
 			// failure is a run that could not be persisted.

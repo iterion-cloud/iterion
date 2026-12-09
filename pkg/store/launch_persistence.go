@@ -12,10 +12,15 @@ import (
 //
 // A guard that runs its write in a transaction owns that transaction: it
 // starts it and commits or aborts it as a whole, as cloudsched's
-// MongoStore.WithSchedule does. Under a guard, a sealed birth's Insert joins a
-// transaction running in its context; without one it joins none, and the birth
-// is inserted in a transaction or lock of the store's own
-// (UnderLaunchPersistenceGuard). The join knows the guard, not who started the
+// MongoStore.WithSchedule does. That transaction reads on the primary,
+// whatever the store's URI prefers: the Insert it runs reads in it (the birth
+// policy, the parent, an exact birth's namespace), and a read in a
+// transaction under any other preference fails.
+//
+// Under a guard, a sealed birth's Insert joins a transaction running in its
+// context; without one it joins none, and the birth is inserted in a
+// transaction or lock of the store's own (UnderLaunchPersistenceGuard). The
+// join knows the guard, not who started the
 // transaction: a guard that runs its write in no transaction, as cloudsched's
 // MemoryStore.WithSchedule, must not be handed a context that carries a
 // running one, which the Insert would join, handing out a receipt for a row
