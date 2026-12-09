@@ -183,29 +183,59 @@ func (s *Server) shareFileClient(ctx context.Context, sh *configshare.Share) (fo
 	if s.genericSecrets == nil || s.sealer == nil {
 		return nil, fmt.Errorf("forge credentials not configured")
 	}
-	cred, ok, err := s.resolveBotForgeCredential(ctx, sh.TenantID, sh.BotID, forge.ProviderGitHub, nil)
+	cred, base, ok, err := s.shareForgeCredential(ctx, sh)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, fmt.Errorf("no forge_token bound for team/bot")
 	}
-	base, err := shareRepoBase(sh.RepoURL)
-	if err != nil {
-		return nil, err
-	}
-	if err := cred.permits(base, s.outboundStrict()); err != nil {
-		return nil, err
-	}
 	return forgegithub.New(s.forgeEgressClient(cred), base, cred.token), nil
 }
 
-// shareRepoBase is the forge web origin of a share's repository URL, through
-// the egress chokepoint's canonicalisation.
-func shareRepoBase(repoURL string) (string, error) {
-	o, err := canonicalForgeBase(repoURL)
+// errShareRepoURL is the identity of a share repo_url refused on its shape or
+// scheme, before any credential is resolved.
+var errShareRepoURL = errors.New("config share repo url refused")
+
+// shareForgeCredential checks a share's repo_url and binds the bot's
+// forge_token to it, sending nothing. The URL must have the configshare shape
+// (no userinfo, query or fragment), be https (plain http only outside strict
+// outbound mode), and its origin must be one the credential is bound to. ok
+// is false when no forge_token resolves for the share's team and bot: no
+// credential, nothing to present. A refused URL wraps errShareRepoURL, a
+// refused origin errForgeEgressRefused; any other error is a store failure.
+// Every refusal returns the zero credential none: a boundForgeCredential is
+// built only by the constructors of forge_egress.go.
+func (s *Server) shareForgeCredential(ctx context.Context, sh *configshare.Share) (none boundForgeCredential, base string, ok bool, err error) {
+	strict := s.outboundStrict()
+	base, err = shareRepoBase(sh.RepoURL, strict)
 	if err != nil {
-		return "", fmt.Errorf("bad repo url %q: %v", repoURL, err)
+		return none, "", false, err
+	}
+	if s.genericSecrets == nil || s.sealer == nil {
+		return none, base, false, nil
+	}
+	cred, ok, err := s.resolveBotForgeCredential(ctx, sh.TenantID, sh.BotID, forge.ProviderGitHub, nil)
+	if err != nil || !ok {
+		return none, base, false, err
+	}
+	if err := cred.permits(base, strict); err != nil {
+		return none, base, true, err
+	}
+	return cred, base, true, nil
+}
+
+// shareRepoBase is the forge web origin of a share's repository URL, through
+// the configshare shape check and the egress chokepoint's canonicalisation
+// under the server's scheme policy. Errors wrap errShareRepoURL and never
+// echo the raw URL.
+func shareRepoBase(repoURL string, strict bool) (string, error) {
+	if _, err := configshare.ValidateRepoURL(repoURL); err != nil {
+		return "", fmt.Errorf("%w: %v", errShareRepoURL, err)
+	}
+	o, err := parseForgeOrigin(repoURL, strict)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errShareRepoURL, err)
 	}
 	return o.String(), nil
 }

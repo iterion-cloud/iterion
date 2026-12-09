@@ -158,23 +158,56 @@ func parseConfig(b []byte) (map[string]any, error) {
 
 var repoNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-// RepoSlug extracts the provider-native "owner/name" from a repo URL. Rejects a
-// URL whose last two path segments aren't clean names, so a mis-stored RepoURL
-// can't smuggle a path into the contents API call.
-func RepoSlug(repoURL string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(repoURL))
+// ValidateRepoURL checks the shape a share's repo_url must have: an absolute
+// http(s) URL with a host and no userinfo, query or fragment. Shape only: the
+// server decides whether plain http is acceptable (https in strict outbound
+// mode) and whether the URL's origin may receive the bot's forge credential.
+// Errors name the host at most, never the raw URL — a rejected URL may carry
+// a credential in its userinfo or query.
+func ValidateRepoURL(repoURL string) (*url.URL, error) {
+	raw := strings.TrimSpace(repoURL)
+	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("configshare: bad repo url %q: %w", repoURL, err)
+		return nil, fmt.Errorf("configshare: repo url does not parse as a URL")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "http":
+	default:
+		return nil, fmt.Errorf("configshare: repo url must be an https:// URL")
+	}
+	if u.Opaque != "" || u.Hostname() == "" {
+		return nil, fmt.Errorf("configshare: repo url must be an absolute https:// URL with a host")
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("configshare: repo url of host %q must not carry userinfo (credentials in the URL)", u.Hostname())
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		return nil, fmt.Errorf("configshare: repo url of host %q must not carry a query", u.Hostname())
+	}
+	if u.Fragment != "" || strings.Contains(raw, "#") {
+		return nil, fmt.Errorf("configshare: repo url of host %q must not carry a fragment", u.Hostname())
+	}
+	return u, nil
+}
+
+// RepoSlug extracts the provider-native "owner/name" from a repo URL. The URL
+// must pass ValidateRepoURL, and its last two path segments must be clean
+// names, so a mis-stored RepoURL can't smuggle a path into the contents API
+// call.
+func RepoSlug(repoURL string) (string, error) {
+	u, err := ValidateRepoURL(repoURL)
+	if err != nil {
+		return "", err
 	}
 	p := strings.Trim(strings.TrimSuffix(u.Path, ".git"), "/")
 	segs := strings.Split(p, "/")
 	if len(segs) < 2 {
-		return "", fmt.Errorf("configshare: repo url %q is not owner/name", repoURL)
+		return "", fmt.Errorf("configshare: repo url %q is not owner/name", u.String())
 	}
 	owner, name := segs[len(segs)-2], segs[len(segs)-1]
 	for _, s := range []string{owner, name} {
 		if !repoNameRe.MatchString(s) || s == "." || s == ".." || strings.Contains(s, "..") {
-			return "", fmt.Errorf("configshare: repo url %q has an illegal owner/name", repoURL)
+			return "", fmt.Errorf("configshare: repo url %q has an illegal owner/name", u.String())
 		}
 	}
 	return owner + "/" + name, nil
