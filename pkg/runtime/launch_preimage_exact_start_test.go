@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // runnableOptions is exactBaseOptions for an engine that executes the run to
@@ -327,5 +329,92 @@ func TestExactStartLaunchContextHoldsThroughItsFirstExecution(t *testing.T) {
 				t.Fatalf("launch fields %v moved after the birth: born context %+v, after the first execution %+v", moved, born.ExecutionContext, done.ExecutionContext)
 			}
 		})
+	}
+}
+
+// TestExactStartOnAReusedEngineComparesItsOptionsAlone: one engine whose
+// file path lies in a git repository births an Exact run with a stated bot
+// origin, then builds the launch preimage of another run stating none, which
+// carries the inferred origin. The same engine then starts the first run
+// through Engine.Run: the inferred origin is no option of the engine, so the
+// start is not refused on it, the stamp writes nothing, and the run keeps
+// its stated origin.
+func TestExactStartOnAReusedEngineComparesItsOptionsAlone(t *testing.T) {
+	repo := initRepoForGitChokepoint(t)
+	file := filepath.Join(repo, "main.bot")
+	if err := os.WriteFile(file, []byte("workflow stamp_launch:\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, repo, "add", "--", "main.bot")
+	gittest.Run(t, repo, "commit", "-qm", "bot")
+	s := exactCountingStore(t)
+	ctx := context.Background()
+	stated := &store.BotOrigin{Kind: "git", RepoRoot: "/launcher/checkout", Commit: "c0ffee", WorkflowPath: "main.bot", Package: "main.bot"}
+	e := New(stampWorkflow(launchBudget()), s, newStubExecutor(), append(runnableOptions(t), WithFilePath(file))...)
+	bound, born := bornLaunch(t, ctx, s, e, store.Run{ID: "stated", Status: store.RunStatusQueued, Inputs: exactInputs(), BotOrigin: stated})
+	requireBornExact(t, born)
+	if _, err := e.LaunchPreimage(ctx, store.Run{ID: "inferred"}); err != nil {
+		t.Fatalf("LaunchPreimage of a launch stating no origin: %v", err)
+	}
+	s.reset()
+	if err := e.Run(bound, "stated", exactInputs()); err != nil {
+		t.Fatalf("Run on the engine that built a launch stating no origin since the birth: %v", err)
+	}
+	if got := s.fromStamp(); len(got) != 0 {
+		t.Fatalf("the start stamp wrote %v, want nothing", got)
+	}
+	_, stored, err := store.ObserveRun(ctx, s, "stated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stored.BotOrigin, stated) || stored.Status != store.RunStatusFinished {
+		t.Fatalf("the run reads origin %+v status %s, want its stated origin %+v, finished", stored.BotOrigin, stored.Status, stated)
+	}
+}
+
+// TestExactStartOfAnUnstartableRunIsRefusedOnItsStatus: an Exact run no
+// longer queued or running (cancelled, failed, finished) is refused on its
+// status through Engine.Run, whatever the engine: one whose options
+// contradict the birth, and one on a store whose birth policy cannot be
+// given. Neither the comparison nor the policy read answers first, and
+// nothing is written.
+func TestExactStartOfAnUnstartableRunIsRefusedOnItsStatus(t *testing.T) {
+	for _, status := range []store.RunStatus{store.RunStatusCancelled, store.RunStatusFailed, store.RunStatusFinished} {
+		for name, tc := range map[string]struct {
+			opts     []EngineOption
+			censused bool
+		}{
+			"contradicting options": {opts: []EngineOption{WithRunName("other")}},
+			"no birth policy":       {censused: true},
+		} {
+			t.Run(string(status)+", "+name, func(t *testing.T) {
+				s := exactCountingStore(t)
+				ctx := context.Background()
+				bound, born := bornLaunch(t, ctx, s, New(stampWorkflow(launchBudget()), s, newStubExecutor(), exactBaseOptions()...), store.Run{ID: "ended", Status: store.RunStatusQueued, Inputs: exactInputs()})
+				requireBornExact(t, born)
+				if ok, err := s.UpdateRunStatusIf(bound, "ended", status, "", []store.RunStatus{store.RunStatusQueued}); !ok || err != nil {
+					t.Fatalf("fixture: move the run to %s: %v %v", status, ok, err)
+				}
+				bound, ended, err := store.ObserveRun(store.WithoutRunDataBinding(ctx), s, "ended")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.censused {
+					storetest.SetExactBirthsLedger(t, s, store.ExactBirthsCensused)
+				}
+				s.reset()
+				err = New(stampWorkflow(launchBudget()), s, newStubExecutor(), append(exactBaseOptions(), tc.opts...)...).Run(bound, "ended", exactInputs())
+				if err == nil || errors.Is(err, ErrLaunchContradiction) || errors.Is(err, store.ErrBirthRefused) || !strings.Contains(err.Error(), "already in status "+string(status)+", refusing to restart") {
+					t.Fatalf("Run of a %s Exact run = %v, want the refusal of its status", status, err)
+				}
+				_, stored, err := store.ObserveRun(ctx, s, "ended")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := s.fromStamp(); len(got) != 0 || stored.Status != status || stored.CASVersion != ended.CASVersion {
+					t.Fatalf("the refused start wrote %v, the run reads status %s version %d, want nothing written: %s at version %d", got, stored.Status, stored.CASVersion, status, ended.CASVersion)
+				}
+			})
+		}
 	}
 }

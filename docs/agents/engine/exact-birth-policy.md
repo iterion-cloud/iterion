@@ -139,7 +139,8 @@ fact the engine writes, then frozen; a fact both state differently is
 refused, the execution context the stamp keeps included, frozen normalized
 as the first execution saves it. `runResolveDoc`
 starts a run bound Exact × Incarnation on a store whose policy births Exact
-(`startsExact`) without a save: before the pickup transition,
+(`startsExact`) without a save: before the pickup transition, and only
+when it is queued or running (any other status is refused on its status),
 `compareBornExact` applies the stamp to a copy and compares it with the born
 run (`store.RunFieldDifferences`, exact encoding, a split field by
 sub-field), so a refusal writes nothing and a queued run stays queued.
@@ -147,7 +148,8 @@ Equal, nothing is written; budget caps the engine tightens (a pod ceiling)
 go through `SetRunBudgetSnapshot`; any other difference, a loosened cap
 included, is a `LaunchContradictionError` naming the first field, launch
 fields first. An Exact start infers no bot origin: one stated by option compares,
-the one the starting engine's checkout would show does not. Inputs compare
+the one the starting engine's checkout would show does not; the builder
+infers one for its launch alone, never caching it on the engine. Inputs compare
 in their value class: decoded from JSON without the exact codec (the
 queue's vars) they are refused, so such a consumer passes none and the born
 ones stand. A legacy run, and an explicit Exact binding

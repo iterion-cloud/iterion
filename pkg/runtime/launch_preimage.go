@@ -25,8 +25,9 @@ import (
 // started by an engine with the same options, on the same inputs, is found
 // equal by the post-birth stamp, which then saves nothing (stampBornExact).
 // A launch that states no bot origin carries the engine's: its option's, else
-// the one inferred from its file path (settleBotOrigin). An inferred origin
-// never contradicts a stated one.
+// the one inferred from its file path (inferredBotOrigin). An inferred origin
+// never contradicts a stated one, and the builder writes no engine state: the
+// next launch or start of a reused engine sees its options alone.
 func (e *Engine) LaunchPreimage(ctx context.Context, launch store.Run) (*store.RunLaunchPreimage, error) {
 	if e.workflow == nil {
 		return nil, fmt.Errorf("runtime: launch preimage of run %s: the engine has no workflow", launch.ID)
@@ -34,8 +35,8 @@ func (e *Engine) LaunchPreimage(ctx context.Context, launch store.Run) (*store.R
 	if launch.WorkflowName == "" {
 		launch.WorkflowName = e.workflow.Name
 	}
-	if launch.BotOrigin == nil {
-		e.settleBotOrigin()
+	if launch.BotOrigin == nil && e.botOrigin == nil {
+		launch.BotOrigin = e.inferredBotOrigin()
 	}
 	stamped := launch
 	if err := e.stampRunMetadata(&stamped); err != nil {
@@ -118,9 +119,10 @@ func (e *Engine) refuseKeptExecutionContext(ctx context.Context, launch *store.R
 }
 
 // settleBotOrigin infers the workflow's code provenance from the engine's
-// file path when no option stated one, once per engine: a legacy start
-// (runResolveDoc) and a launch preimage stating no origin settle it alike. An
-// Exact start never does: its origin is its birth's, and an origin observed
+// file path when no option stated one, once per engine, for a legacy start's
+// stamp (runResolveDoc). A launch preimage reads the inferred origin without
+// settling it (LaunchPreimage). An Exact start never settles it: its origin
+// is its birth's, and an origin observed
 // from the starting engine's checkout (another commit, a dirty tree, another
 // path) is no launch fact.
 func (e *Engine) settleBotOrigin() {

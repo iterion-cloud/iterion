@@ -429,17 +429,21 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		if start, _ := ctx.Value(preparedQueuedStartKey{}).(*preparedQueuedStart); start != nil && existing.Status != start.original.Status {
 			return nil, nil, ErrAdmissionStopped
 		}
-		var startErr error
-		if exact, startErr = e.startsExact(ctx, existing); startErr != nil {
-			return nil, nil, startErr
-		}
 		// An Exact run is compared before the pickup transition and the
 		// execution acquisition: a start its birth refuses writes nothing,
 		// and a queued run stays queued. The compared fields are the launch
 		// projection and the stamp's facts, which neither write touches.
-		if exact {
-			if exactStart, startErr = e.compareBornExact(ctx, existing, inputs); startErr != nil {
+		// Only a status the pickup starts is read and compared: any other
+		// is refused on its status below, the cause the caller is given.
+		if existing.Status == store.RunStatusQueued || existing.Status == store.RunStatusRunning {
+			var startErr error
+			if exact, startErr = e.startsExact(ctx, existing); startErr != nil {
 				return nil, nil, startErr
+			}
+			if exact {
+				if exactStart, startErr = e.compareBornExact(ctx, existing, inputs); startErr != nil {
+					return nil, nil, startErr
+				}
 			}
 		}
 		// Pickup path: the doc already exists.

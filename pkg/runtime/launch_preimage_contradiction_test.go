@@ -94,7 +94,9 @@ func TestLaunchPreimageRefusesAnExecutionContextItsOptionsContradict(t *testing.
 // TestLaunchPreimageKeepsAStatedBotOrigin: an engine with a file path in a
 // git repository infers a bot origin from it. A launch stating its own
 // origin is born with it, never refused on the inferred one; a launch
-// stating none is born with the inferred origin.
+// stating none is born with the inferred origin. The inference is no option
+// of the engine: on one engine reused, a launch stating none and then one
+// stating its own origin are both built.
 func TestLaunchPreimageKeepsAStatedBotOrigin(t *testing.T) {
 	repo := initRepoForGitChokepoint(t)
 	file := filepath.Join(repo, "main.bot")
@@ -132,5 +134,20 @@ func TestLaunchPreimageKeepsAStatedBotOrigin(t *testing.T) {
 	}
 	if born.BotOrigin == nil || born.BotOrigin.Commit != head {
 		t.Fatalf("born origin %+v, want the one inferred at commit %s", born.BotOrigin, head)
+	}
+
+	reused := engine()
+	if _, err := reused.LaunchPreimage(ctx, store.Run{ID: "reused-inferred"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err = reused.LaunchPreimage(ctx, store.Run{ID: "reused-stated", BotOrigin: stated})
+	if err != nil {
+		t.Fatalf("LaunchPreimage of a launch stating its origin, on an engine that built a launch stating none before: %v", err)
+	}
+	if born, err = store.PersistLaunchBirth(ctx, s, p); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(born.BotOrigin, stated) {
+		t.Fatalf("born origin %+v on a reused engine, want the stated %+v", born.BotOrigin, stated)
 	}
 }
