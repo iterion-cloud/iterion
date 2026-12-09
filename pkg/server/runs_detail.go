@@ -172,7 +172,10 @@ func (s *Server) handleGetRunEvents(w http.ResponseWriter, r *http.Request) {
 		if events == nil {
 			events = []*store.Event{}
 		}
-		load := func() (*store.Run, error) { return xs.LoadRun(r.Context(), id) }
+		load := func() (*store.Run, error) {
+			_, run, err := store.ObserveRun(r.Context(), xs, id)
+			return run, err
+		}
 		s.writeJSONFor(w, r, map[string]any{"events": s.runEventsView(r, id, load, events)})
 		return
 	}
@@ -194,7 +197,10 @@ func (s *Server) handleGetRunEvents(w http.ResponseWriter, r *http.Request) {
 	if events == nil {
 		events = []*store.Event{}
 	}
-	load := func() (*store.Run, error) { return s.runs.LoadRunCtx(ctx, id) }
+	load := func() (*store.Run, error) {
+		_, run, err := store.ObserveRun(ctx, s.runs.RunStore(), id)
+		return run, err
+	}
 	s.writeJSONFor(w, r, map[string]any{"events": s.runEventsView(r, id, load, events)})
 }
 

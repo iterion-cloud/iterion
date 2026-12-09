@@ -44,7 +44,7 @@ type Share struct {
 	VisiblePaths []string `json:"visible_paths" bson:"visible_paths"`
 	ReadOnly     bool     `json:"read_only" bson:"read_only"`
 
-	TokenHash   string `json:"-" bson:"token_hash"`
+	TokenHash string `json:"-" bson:"token_hash"`
 	// TokenLast4 and Fingerprint are the token's descriptors: the API serves
 	// them to the team's administrators only (omitted below that rank).
 	TokenLast4  string `json:"token_last4,omitempty" bson:"token_last4"`
