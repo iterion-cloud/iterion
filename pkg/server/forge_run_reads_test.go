@@ -525,6 +525,38 @@ func TestRunReads_TheManifestMapsOntoTheReads(t *testing.T) {
 	}
 }
 
+// The supply-shield bots call one forge surface, publish-review, which every
+// pull-request grant serves: a pull-request launch of either mints a grant
+// with no capability and no pull-request thread endpoint, and still names
+// the publish endpoint the review rides.
+//
+// Mutation witnessed: re-declaring `pull_requests: write` in
+// bots/supply-shield/manifest.yaml → red (pr_thread_read and
+// pr_thread_reply minted).
+func TestRunGrant_TheSupplyShieldBotsMintNoPullRequestThread(t *testing.T) {
+	dw := newDispatchWorld(t)
+	for _, bot := range []string{"supply-shield", "supply-shield-cve"} {
+		// The bot must resolve to its catalogue manifest: an unresolvable
+		// bot mints nothing too, and would pass this test for the wrong
+		// reason.
+		m, err := dw.s.servingBotManifest(context.Background(), "team1", bot)
+		if err != nil || m == nil || m.Forge == nil {
+			t.Fatalf("%s: catalogue manifest = (%v, %v), want one with a forge block", bot, m, err)
+		}
+		if caps := dw.s.pullRequestGrantCapabilitiesFor(context.Background(), "team1", bot); len(caps) != 0 {
+			t.Fatalf("%s mints %v on a pull-request lane, want no capability: it calls publish-review alone", bot, caps)
+		}
+		vars, minted, err := dw.s.injectForgePublishVars(context.Background(), "team1", "conn1", bot,
+			map[string]string{"pr_url": dw.f.srv.URL + "/acme/widgets/pull/7"}, nil, store.RunTrustDefault)
+		if err != nil || minted == "" {
+			t.Fatalf("%s: PR grant = (%q, %v), want one minted", bot, minted, err)
+		}
+		if vars[forgePublishVarURL] == "" || vars[forgePublishVarPRThread] != "" || vars[forgePublishVarPRThreadReply] != "" {
+			t.Fatalf("%s: vars %v, want the publish endpoint and no pull-request thread endpoint", bot, vars)
+		}
+	}
+}
+
 // A pull-request launch's grant is bound to its pull request (PullNumber)
 // and names the read endpoints its capabilities serve.
 //

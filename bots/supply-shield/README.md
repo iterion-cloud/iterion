@@ -73,8 +73,10 @@ server mints the run a publish grant, and the node posts ONE review —
 the summary table + inline comments on the lockfile lines of HIGH
 packages — through `POST /api/v1/forge/publish-review` with the grant's
 bearer (`X-Iterion-Run`). The run holds no forge token
-(`manifest.yaml` `forge:` declares `pull_requests: write`, push `none`,
-no secret). With no PR or no grant it posts nothing and says why
+(`manifest.yaml` `forge:` declares no token scope, push `none`, no
+secret: publish-review is served to every pull-request grant, and a
+`pull_requests` scope would only mint the pull-request thread read and
+reply this bot never calls). With no PR or no grant it posts nothing and says why
 (`mode=local-only`; the report stays at `report_path`); a refused publish
 is `mode=publish-failed`. It never fails the run.
 

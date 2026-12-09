@@ -111,7 +111,7 @@ func TestArmAutoMerge_PipelineAlreadyGreenReportsMerged(t *testing.T) {
 	c := newApprovalsTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"iid": 7, "state": "merged", "web_url": "https://gl/o/r/-/merge_requests/7"})
 	})
-	res, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{SHA: "abc123def"})
+	res, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{Method: forge.MergeMerge, SHA: "abc123def"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestArmAutoMerge_MapsRefusalsToTypedSentinels(t *testing.T) {
 				w.WriteHeader(tc.code)
 				_, _ = w.Write([]byte(tc.body))
 			})
-			_, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{SHA: "abc123def"})
+			_, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{Method: forge.MergeMerge, SHA: "abc123def"})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("arm refusal %d = %v, want errors.Is %v", tc.code, err, tc.wantErr)
 			}
@@ -158,7 +158,7 @@ func TestArmAutoMerge_ForbiddenIsTypedPermission(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"message":"403 forbidden"}`))
 	})
-	_, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{SHA: "abc123def"})
+	_, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{Method: forge.MergeMerge, SHA: "abc123def"})
 	var perr *forge.PermissionError
 	if !errors.As(err, &perr) {
 		t.Fatalf("a 403 arm must surface as *forge.PermissionError, got %T %v", err, err)
@@ -304,5 +304,49 @@ func TestAddPullReviewers_LoginQueryIsEscaped(t *testing.T) {
 	}
 	if !strings.Contains(gotRawQuery, "alice%26friends") {
 		t.Errorf("query = %q, want the login escaped (alice%%26friends) — a raw & splits the query", gotRawQuery)
+	}
+}
+
+// GitLab chooses squash or not per arming, always explicitly: a merge sends
+// squash=false so the project's "Encourage" default never squashes it.
+func TestArmAutoMerge_SendsSquashExplicitlyForMergeAndSquash(t *testing.T) {
+	for _, tc := range []struct {
+		method forge.MergeMethod
+		squash bool
+	}{
+		{forge.MergeMerge, false},
+		{forge.MergeSquash, true},
+	} {
+		t.Run(string(tc.method), func(t *testing.T) {
+			var gotBody map[string]any
+			c := newApprovalsTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewDecoder(r.Body).Decode(&gotBody)
+				_ = json.NewEncoder(w).Encode(map[string]any{"iid": 7, "state": "opened"})
+			})
+			if _, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{Method: tc.method, SHA: "abc123def"}); err != nil {
+				t.Fatal(err)
+			}
+			got, present := gotBody["squash"]
+			if !present || got != tc.squash {
+				t.Fatalf("method %q: body squash = %v (present %v), want %v sent explicitly", tc.method, got, present, tc.squash)
+			}
+		})
+	}
+}
+
+// An arming cannot choose rebase on GitLab (the project's merge method
+// decides how commits land), and a method that is no method is refused too:
+// both typed, before any request, never armed as a merge.
+func TestArmAutoMerge_RefusesRebaseAndUnknownMethodsTyped(t *testing.T) {
+	for _, m := range []forge.MergeMethod{forge.MergeRebase, "", "fast-forward"} {
+		t.Run(string(m), func(t *testing.T) {
+			c := newApprovalsTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				t.Errorf("the forge was asked to arm with method %q", m)
+			})
+			_, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{Method: m, SHA: "abc123def"})
+			if !errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+				t.Fatalf("method %q: err = %v, want forge.ErrUnsupportedMergeMethod", m, err)
+			}
+		})
 	}
 }

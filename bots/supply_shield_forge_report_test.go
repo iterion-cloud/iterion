@@ -443,8 +443,7 @@ func TestSupplyShieldForgeReportRunFooter(t *testing.T) {
 
 // Neither bot holds a forge credential: no secret declared, no token passed
 // into the sandbox, no environment read but the grant's placeholder, and a
-// manifest forge section declaring the review scope with no push and no
-// secret.
+// manifest forge section declaring no token scope, no push and no secret.
 //
 // Mutations (one at a time): re-add `GH_TOKEN: "${localEnv:GH_TOKEN}"` to
 // the sandbox env; declare `secrets: forge_token`; read
@@ -485,8 +484,11 @@ func TestSupplyShieldBotsHoldNoForgeToken(t *testing.T) {
 			if m.Forge.Secret != "" || m.Forge.PushMode() != bundle.ForgePushNone {
 				t.Fatalf("forge.secret %q push %q, want no secret and push none", m.Forge.Secret, m.Forge.PushMode())
 			}
-			if len(m.Forge.TokenScopes) != 1 || m.Forge.TokenScopes["pull_requests"] != "write" {
-				t.Fatalf("forge.token_scopes %v, want exactly pull_requests: write", m.Forge.TokenScopes)
+			// publish-review is served to every pull-request grant; a
+			// pull_requests scope would mint the thread read and reply this
+			// bot never calls.
+			if len(m.Forge.TokenScopes) != 0 {
+				t.Fatalf("forge.token_scopes %v, want none", m.Forge.TokenScopes)
 			}
 		})
 	}

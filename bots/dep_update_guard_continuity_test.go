@@ -1612,15 +1612,17 @@ func TestDepUpdateGuardCommandForcesAFullAudit(t *testing.T) {
 // from continuity along its carry, carry_hold and already_gated edges: no node they can
 // reach can call a model, by the engine's own predicate (ir.NodeUsesLLM — a
 // tool node whose recovery ladder has an agent or self-repair rung counts),
-// so a carry and a standby cost 0 LLM tokens and are immune to a provider's
-// quota wall; and both reach arm_automerge, which takes down what an earlier
-// pass left on a revision it no longer vouches for, or stands by.
+// so a carry and a re-publication cost 0 LLM tokens and are immune to a
+// provider's quota wall; and every one reaches arm_automerge, which arms
+// behind the verdict the run published, or takes down what an earlier pass
+// left on a revision it no longer vouches for.
 //
 // Mutations: route `continuity -> security_audit when carry` (or `when
 // carry_hold`), or insert an
 // agent on either path (an LLM node is reached); give feedback_health a
 // recovery ladder with an agent rung (a tool node that can call a model);
-// route `continuity_standby -> done` (arm_automerge is not reached).
+// route `continuity -> done when already_gated` (arm_automerge is not
+// reached).
 func TestDepUpdateGuardContinuityPathSpendsNoTokens(t *testing.T) {
 	wf := compilePlanPhaseBot(t, "dep-update-guard")
 	if _, ok := wf.Nodes["continuity"].(*ir.ToolNode); !ok {

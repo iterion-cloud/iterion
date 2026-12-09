@@ -71,6 +71,14 @@ func (c *AdminClient) ApprovePullRequest(ctx context.Context, repo string, numbe
 // conditions hold (pipeline green per the project's settings, no conflicts).
 // opts.SHA is the race guard: GitLab answers 406 when the MR's head is no
 // longer the audited revision.
+//
+// The method GitLab honours per arming is squash or not: merge sends
+// squash=false and squash sends squash=true, always explicitly, so the
+// project's "Encourage" default never squashes a merge asked as one (a
+// project that Requires or does not allow squashing still overrides it
+// forge-side). How the commits land — merge commit, semi-linear,
+// fast-forward — is the project's merge method, which no arming chooses:
+// rebase is refused (forge.ErrUnsupportedMergeMethod), as is anything else.
 func (c *AdminClient) ArmAutoMerge(ctx context.Context, repo string, number int, opts forge.AutoMergeOptions) (forge.AutoMergeResult, error) {
 	if opts.SHA == "" {
 		return forge.AutoMergeResult{}, fmt.Errorf("gitlab: ArmAutoMerge without sha: an unpinned arming is refused by contract")
@@ -80,8 +88,16 @@ func (c *AdminClient) ArmAutoMerge(ctx context.Context, repo string, number int,
 		"merge_when_pipeline_succeeds": true,
 		"sha":                          opts.SHA,
 	}
-	if opts.Method == forge.MergeSquash {
+	switch opts.Method {
+	case forge.MergeMerge:
+		body["squash"] = false
+	case forge.MergeSquash:
 		body["squash"] = true
+	case forge.MergeRebase:
+		return forge.AutoMergeResult{}, fmt.Errorf("%w: gitlab: an arming cannot choose rebase — the project's merge method (merge commit, semi-linear or fast-forward) decides how the commits land; arm with merge or squash, or set the project's merge method",
+			forge.ErrUnsupportedMergeMethod)
+	default:
+		return forge.AutoMergeResult{}, fmt.Errorf("%w: gitlab: auto-merge method %q is not merge or squash", forge.ErrUnsupportedMergeMethod, opts.Method)
 	}
 	if opts.DeleteBranch {
 		body["should_remove_source_branch"] = true

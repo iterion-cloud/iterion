@@ -749,8 +749,10 @@ type publishReviewVerdict struct {
 	// ArmMergeWhenPipelineSucceeds arms the forge's own merge-on-green. It is
 	// never a merge-now: the forge merges when ITS conditions hold.
 	ArmMergeWhenPipelineSucceeds bool `json:"arm_merge_when_pipeline_succeeds"`
-	// MergeMethod is the arming's integration method: "merge" (default) or
-	// "squash". Rebase is not an auto-merge method on any provider.
+	// MergeMethod is the arming's integration method: "merge" (the default
+	// when absent), "squash" or "rebase"; any other value refuses the
+	// publish (400). GitHub arms all three; GitLab refuses rebase, in band,
+	// as the verdict's merge_error.
 	MergeMethod string `json:"merge_method,omitempty"`
 	// RemoveSourceBranch deletes the source branch after the merge.
 	RemoveSourceBranch bool `json:"remove_source_branch"`

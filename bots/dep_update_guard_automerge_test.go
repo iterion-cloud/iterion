@@ -370,19 +370,17 @@ func (f *amForge) run(t *testing.T, script string, subs map[string]string, arm a
 		// Legacy node input: missing refs render as null (the Python shim
 		// maps it to None). The ownership scenarios set the new-launch
 		// default.
-		"{{vars.respect_human_arming}}": "null",
-		"{{vars.automerge_method}}":     `"squash"`,
-		"{{input.pr_url}}":              `"https://github.com/acme/widgets/pull/7"`,
-		"{{input.verdict}}":             `"committed"`,
-		"{{input.gate_posted}}":         "True",
-		"{{input.gate_state}}":          `"success"`,
-		"{{input.gate_sha}}":            quoted(amHead),
-		"{{input.audited_sha}}":         quoted(amHead),
-		"{{input.committed_sha}}":       `""`,
-		"{{input.merge_armed}}":         "False",
-		"{{input.arm_note}}":            quoted(arm.note),
-		// Producers that do not map it (post_feedback's edge) render null.
-		"{{input.standby}}":              "null",
+		"{{vars.respect_human_arming}}":  "null",
+		"{{vars.automerge_method}}":      `"squash"`,
+		"{{input.pr_url}}":               `"https://github.com/acme/widgets/pull/7"`,
+		"{{input.verdict}}":              `"committed"`,
+		"{{input.gate_posted}}":          "True",
+		"{{input.gate_state}}":           `"success"`,
+		"{{input.gate_sha}}":             quoted(amHead),
+		"{{input.audited_sha}}":          quoted(amHead),
+		"{{input.committed_sha}}":        `""`,
+		"{{input.merge_armed}}":          "False",
+		"{{input.arm_note}}":             quoted(arm.note),
 		"{{vars.gate_enabled}}":          "True",
 		"{{vars.automerge_on_unstable}}": `"merge"`,
 		"{{vars.automerge_settle_s}}":    "600",
@@ -1259,59 +1257,6 @@ func TestDepUpdateGuardArmAutomerge(t *testing.T) {
 		})
 	}
 
-	// The standby input: the head is already gated for its change, so this
-	// run publishes no verdict, the server armed nothing for it and holds no
-	// gate verdict of this run to merge behind. A commitment already on the
-	// head stands as placed, never taken down; nothing new is armed, merged
-	// or enqueued, and no merge gesture is even asked. Mutation: drop the
-	// standby door (`if bool(standby):` -> `if False:`) -> every row red.
-	standby := amArm{false, "standby: this run publishes no verdict, so it arms nothing"}
-	for _, tc := range []struct {
-		name     string
-		pr       map[string]any
-		queue    bool
-		standing bool
-		owner    string
-	}{
-		{"checks pending, nothing standing", blocked, false, false, ""},
-		{"CLEAN, nothing standing", clean, false, false, ""},
-		{"queue base, CLEAN, nothing standing", clean, true, false, ""},
-		{"the earlier pass's arming stands", armedBy(amBotLogin), false, true, amBotLogin},
-		{"the earlier pass's arming stands, legacy policy", armedBy(amBotLogin), false, true, amBotLogin},
-		{"a human's arming stands", armedBy("maintainer-alice"), false, true, "maintainer-alice"},
-	} {
-		t.Run("standby: nothing armed or merged, a commitment stands as placed: "+tc.name, func(t *testing.T) {
-			f := newAMForge(t, tc.pr)
-			f.queue = tc.queue
-			// The grant of a standby run posted no gate verdict.
-			f.verdict = "none"
-			policy := "True"
-			if strings.HasSuffix(tc.name, "legacy policy") {
-				policy = "null"
-			}
-			res := f.run(t, script, sub("{{vars.respect_human_arming}}", policy, "{{input.verdict}}", `"clean"`,
-				"{{input.standby}}", "True"), standby)
-			if got := f.names(); got != "" {
-				t.Fatalf("a standby pass sent %s: %v", got, res)
-			}
-			for _, c := range f.g.Calls() {
-				if strings.HasPrefix(c.Endpoint, "merge-") {
-					t.Errorf("a standby pass asked %s: %v", c.Endpoint, res)
-				}
-			}
-			if res["armed"] != tc.standing {
-				t.Errorf("armed = %v, want %v (an arming standing on the head is reported, nothing else): %v", res["armed"], tc.standing, res)
-			}
-			reason, _ := res["reason"].(string)
-			if !strings.Contains(reason, "standby") || strings.Contains(reason, "re-arm by hand") {
-				t.Errorf("reason = %q, want the standby named and the pull request not left bare", reason)
-			}
-			if tc.standing {
-				assertNamed(t, res, tc.owner, "stands as placed")
-			}
-		})
-	}
-
 	// An entry the forge serves with no detail ({}) is still an entry: the
 	// provider's merge state carries it as an empty object. Mutation: test
 	// it by truthiness (`is not None` -> a bare `pr.get(...)`) -> these rows
@@ -1324,22 +1269,9 @@ func TestDepUpdateGuardArmAutomerge(t *testing.T) {
 			t.Fatalf("want acknowledged as queued with nothing sent, got %v (%s)", res, f.names())
 		}
 	})
-	// The two queue-entry checks, one scenario each. The first read's: a
-	// standby pass on a pull request an earlier pass queued reports it
-	// queued, before the standby door. The queue door's re-read: an entry
-	// landing between the two reads is acknowledged, never enqueued again.
-	t.Run("an empty queue entry at the first read: standby reports it queued", func(t *testing.T) {
-		f := newAMForge(t, withState(map[string]any{"mergeQueueEntry": map[string]any{}}))
-		f.queue, f.verdict = true, "none"
-		res := f.run(t, script, sub("{{input.verdict}}", `"clean"`, "{{input.standby}}", "True"),
-			amArm{false, "standby: this run publishes no verdict, so it arms nothing"})
-		if reason, _ := res["reason"].(string); res["armed"] != true || !strings.Contains(reason, "already in the merge queue") {
-			t.Fatalf("want acknowledged as queued, got %v", res)
-		}
-		if f.gestured("merge-enqueue") || f.names() != "" {
-			t.Fatalf("a queued pull request was sent %s", f.names())
-		}
-	})
+	// The two queue-entry checks, one scenario each. The first read's is the
+	// scenario above. The queue door's re-read: an entry landing between the
+	// two reads is acknowledged, never enqueued again.
 	t.Run("an empty queue entry at the queue door's re-read: acknowledged, not enqueued", func(t *testing.T) {
 		f := newAMForge(t, blocked, withState(map[string]any{"mergeQueueEntry": map[string]any{}}))
 		f.queue = true

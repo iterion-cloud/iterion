@@ -1,7 +1,16 @@
 name: dep-update-guard
 display_name: Vetty
 icon: 💂
-version: 2.15.0
+version: 2.16.0
+## 2.16.0 — a head already gated re-publishes its verdict: continuity's
+## `already_gated` routes to post_feedback, which publishes the green verdict
+## the head carries again — pinned to that head (never repinned), its value
+## and original audit unchanged, re-read from the gate history right before
+## the publish, the review linking the earlier one — so the server holds a
+## verdict of this run to arm, enqueue or merge behind, and arm_automerge
+## decides as for any publishing run. A withdrawn re-publication publishes
+## nothing and leaves the head's gate as published (`kept`). The arming
+## sends `automerge_method` as named, `rebase` included.
 ## 2.15.0 — no node holds a forge token. continuity, post_feedback and
 ## arm_automerge read the gate history (viewer, reviews, commit statuses,
 ## check rollup, merge state) through the server's gate-history endpoint;

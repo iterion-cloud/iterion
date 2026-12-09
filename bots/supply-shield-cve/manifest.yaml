@@ -1,7 +1,11 @@
 name: supply-shield-cve
 display_name: Code Red
 icon: 🚨
-version: 0.2.0
+version: 0.2.1
+## 0.2.1 — least privilege: the manifest declares no forge token scope, so a
+## pull-request launch's grant carries no pr_thread_read / pr_thread_reply
+## capability; the review rides publish-review, served to every pull-request
+## grant.
 ## 0.2.0 — no forge token: forge_report is a deterministic tool node that
 ## publishes ONE review (summary + inline comments on HIGH packages) through
 ## the server's publish-review run-grant endpoint, for the pull request the
@@ -66,15 +70,18 @@ dispatch_vars:
     {{issue.body}}
 
 ## Forge: the run publishes through the server's run grant, never with a
-## token of its own. `pull_requests: write` sizes the connection for the
-## review forge_report publishes (`POST /api/v1/forge/publish-review`, served
-## to any pull-request grant); on a pull-request launch it also mints
-## pr_thread_read and pr_thread_reply, which this bot never calls. No push,
-## no secret.
+## token of its own. The one forge call it makes is the review forge_report
+## publishes (`POST /api/v1/forge/publish-review`), which the server serves to
+## every pull-request grant whatever the manifest declares. No token scope is
+## declared: `pull_requests` at read or write would mint the grant
+## pr_thread_read / pr_thread_reply, which this bot never calls. No push, no
+## secret.
 forge:
-  token_scopes:
-    pull_requests: write     # the review on the PR (publish-review)
   push: none
+  rationale: |
+    The review is posted by the iterion server under the connection's own
+    pull-request write; the run itself is granted nothing beyond publishing
+    that one review.
 
 invocations:
   - kind: command

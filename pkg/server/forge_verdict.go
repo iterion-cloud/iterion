@@ -63,10 +63,8 @@ func validatePublishVerdict(v *publishReviewVerdict) error {
 	if !verdictHasVerbs(v) {
 		return nil // mode echo only, nothing to validate
 	}
-	switch v.MergeMethod {
-	case "", "merge", "squash":
-	default:
-		return fmt.Errorf("verdict.merge_method must be \"merge\" or \"squash\" (got %q)", v.MergeMethod)
+	if _, err := verdictMergeMethod(v.MergeMethod); err != nil {
+		return err
 	}
 	audited := strings.TrimSpace(v.AuditedSHA)
 	if audited == "" {
@@ -84,6 +82,24 @@ func validatePublishVerdict(v *publishReviewVerdict) error {
 		}
 	}
 	return nil
+}
+
+// verdictMergeMethod maps the verdict's merge_method onto the forge method
+// the arming names. Absent is the verdict contract's declared default,
+// merge; merge, squash and rebase map to themselves; anything else is an
+// error, never another method. Whether the provider can honour the method
+// is the AutoMergeArmer's to answer (GitLab refuses rebase, typed).
+func verdictMergeMethod(m string) (forge.MergeMethod, error) {
+	switch m {
+	case "", string(forge.MergeMerge):
+		return forge.MergeMerge, nil
+	case string(forge.MergeSquash):
+		return forge.MergeSquash, nil
+	case string(forge.MergeRebase):
+		return forge.MergeRebase, nil
+	default:
+		return "", fmt.Errorf("verdict.merge_method must be \"merge\", \"squash\" or \"rebase\" (got %q)", m)
+	}
 }
 
 // maxVerdictReviewers bounds one verdict's reviewer list: each login costs a
@@ -270,9 +286,10 @@ func (s *Server) applyPublishVerdict(ctx context.Context, conn forge.Connection,
 		case ops.Armer == nil:
 			out.MergeError = "provider " + string(conn.Provider) + " implements no auto-merge capability"
 		default:
-			method := forge.MergeMethod(v.MergeMethod)
-			if strings.TrimSpace(v.MergeMethod) == "" {
-				method = forge.MergeMerge
+			method, merr := verdictMergeMethod(v.MergeMethod)
+			if merr != nil {
+				out.MergeError = merr.Error()
+				break
 			}
 			r, aerr := ops.Armer.ArmAutoMerge(ctx, grant.Repo, number, forge.AutoMergeOptions{
 				Method:       method,

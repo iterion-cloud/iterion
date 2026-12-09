@@ -188,7 +188,7 @@ never holds it:
 | scope | grant capability | what it lets the run ask the server to do |
 |---|---|---|
 | `approvals` | `approve` | approve the merge request ([merge gate](merge-gate.md)) |
-| `merge` | `merge` | arm merge-when-pipeline-succeeds |
+| `merge` | `merge` | arm merge-when-pipeline-succeeds, with the verdict's `merge_method` as named: `merge` (the default when absent), `squash` or `rebase`; any other value refuses the publish (400). GitHub arms all three; GitLab arms `merge` (squash off) or `squash` and refuses `rebase` in band (`merge_error`): its project merge method, not an arming, decides how commits land |
 | `reviewers` | `reviewers` | request reviewers on escalation |
 | `actions` | `dispatch_workflow` | dispatch one workflow of the grant's repository (`POST /api/v1/forge/dispatch-workflow`) |
 | `security_alerts` at `read` | `security_alerts_read` | read the grant repository's code-scanning and Dependabot alerts and its scanning analyses (`POST /api/v1/forge/security-alerts`) |

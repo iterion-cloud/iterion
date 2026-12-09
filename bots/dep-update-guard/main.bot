@@ -11,8 +11,8 @@
 ##   continuity     (tool)     DETERMINISTIC: is this head's change one a
 ##                             green verdict already covers (a pure rebase,
 ##                             or the alignment's own push)? Then carry the
-##                             gate, or stand by on a head already gated,
-##                             with no LLM call.
+##                             gate, or, on a head already gated, re-publish
+##                             the verdict it carries, with no LLM call.
 ##   security_audit (agent)    supply-chain audit of the bump: malware,
 ##                             typosquats, compromised-maintainer
 ##                             signals, CVEs introduced vs resolved.
@@ -42,7 +42,17 @@
 ##                             decision.
 ##
 ## Vetty NEVER merges past a REQUIRED check, and only ever the commit it
-## audited (opt-in `arm_automerge`; off by default). The deterministic
+## audited (opt-in `arm_automerge`; off by default). The iterion server arms,
+## enqueues or merges only behind a verdict the SAME run published. A run
+## that finds the head already gated green (continuity's `already_gated`)
+## therefore re-publishes the verdict that head carries — through the same
+## publish-review path, pinned to that same head, its value and its
+## original audit unchanged, the review saying it is a re-publication and
+## linking the earlier verdict — and then arms like any publishing run. A
+## verdict is never re-published onto a head it was not computed on (no
+## repin), never upgraded (only a green the head carries, still listed by
+## the gate history at publish time), and a held head is never re-published:
+## it takes the full audit or the carried hold. The deterministic
 ## gates (audit_gate / validate_gate) are the truth oracles: code is
 ## committed ONLY when the audit verdict is `safe` AND the deterministic
 ## verify gate is green (v2 — the v1 `validate` agent's self-reported
@@ -149,7 +159,8 @@ vars:
   ## carries the SAME change an earlier green verdict was about (identity
   ## contract v1: the verbatim patch-id of merge-base..head, folded with
   ## base_ref). If so the gate is carried with no LLM call, or the head is
-  ## already gated and the run stands by. The /vetty command pins
+  ## already gated and the run re-publishes the verdict it carries. The
+  ## /vetty command pins
   ## this false, so a human gesture buys a full audit — unless an operator
   ## pins it in the integration's launch_vars: launch_vars win over the
   ## command's own, on both lanes, so an operator pin of true makes /vetty
@@ -706,7 +717,8 @@ schema continuity_output:
   ## change holds, nor any red on this head.
   carry: bool
   ## already_gated: this head itself carries an eligible green verdict whose
-  ## original audit is younger than carry_max_age_h.
+  ## original audit is younger than carry_max_age_h. The run re-publishes
+  ## it on this head (post_feedback's re-publication), origin travelling.
   already_gated: bool
   ## carry_hold: no green can be carried, and an eligible hold_security of
   ## this App's, younger than carry_max_age_h, is on record for the identical
@@ -716,6 +728,10 @@ schema continuity_output:
   ## gated_verdict: on already_gated, the verdict this head carries (clean,
   ## committed or carried); empty otherwise.
   gated_verdict: string
+  ## gated_url: on already_gated, the review that published that verdict
+  ## (the status's target_url): the re-publication links it. Empty
+  ## otherwise.
+  gated_url: string
   ## origin_sha / origin_at: the ORIGINAL audit the carried verdict descends
   ## from, and when it was published (RFC 3339, UTC).
   origin_sha: string
@@ -911,6 +927,13 @@ schema feedback_input:
   ## run pushed.
   head_sha: string
   head_id: string
+  ## republish / republished_from: on the already_gated edge alone, this run
+  ## re-publishes the green verdict the head already carries — pinned to
+  ## that head, never repinned, its origin travelling — and the review links
+  ## the earlier one. Unmapped elsewhere: a missing ref renders null, read
+  ## as false.
+  republish: bool
+  republished_from: string
 
 schema feedback_output:
   ## verdict echoed back: the graph stamps it per-edge as a literal, so a
@@ -928,8 +951,10 @@ schema feedback_output:
   gate_skipped_reason: string
   ## gate_disposition: what the iterion server says became of the gate —
   ## posted | deferred | superseded | refused | failed ('' when the server
-  ## was not reached or asked no gate). Only a gate no one will answer is
-  ## this run's to type (feedback_health).
+  ## was not reached or asked no gate) — or `kept`, post_feedback's own: a
+  ## withdrawn re-publication left the head's gate as an earlier run
+  ## published it, with no claim of this run over it. Only a gate no one
+  ## will answer is this run's to type (feedback_health).
   gate_disposition: string
   ## gate_sha: the head the status was posted on, as the FORGE reported it at
   ## publish time. Not by itself proof of what was audited — a push landing in
@@ -987,15 +1012,9 @@ schema automerge_input:
   committed_sha: string
   ## merge_armed / arm_note: post_feedback's answer on the arming its
   ## publish asked for. The arming is the publish-review verdict's gesture:
-  ## a path that publishes nothing (the standby, the preflight stand-down)
-  ## arms nothing.
+  ## a path that publishes nothing (the preflight stand-down) arms nothing.
   merge_armed: bool
   arm_note: string
-  ## standby: the continuity standby (a head already gated) — this run
-  ## published nothing, so arm_automerge leaves the head as it stands.
-  ## Unmapped on the publishing edge: a missing ref renders null, read as
-  ## false.
-  standby: bool
 
 schema automerge_output:
   ## armed: the PR is on its way in — either the forge accepted the auto-merge
@@ -1206,7 +1225,8 @@ print(json.dumps({'is_empty': len(files)==0 and not degraded, 'dep_files': dep,
 ##
 ## Its three answers are mutually exclusive. `carry` publishes the verdict
 ## `carried` on this head; `carry_hold` publishes the carried hold;
-## `already_gated` stands by: nothing is published, armed or merged. No path
+## `already_gated` re-publishes the green verdict this head carries, on this
+## head, so the server holds a verdict of this run to arm behind. No path
 ## holds a node that can call a model (dep_update_guard_continuity_test.go
 ## walks them with the engine's own predicate).
 tool continuity:
@@ -1323,10 +1343,11 @@ tool continuity:
     def s(x):
         return (x or "").strip() if isinstance(x, str) else ("" if x is None else str(x).strip())
 
-    def out(reason, carry=False, already=False, origin="", origin_at="", change_id="", gated="", hold=False):
+    def out(reason, carry=False, already=False, origin="", origin_at="", change_id="", gated="", hold=False,
+            gated_url=""):
         print(json.dumps({"carry": bool(carry), "already_gated": bool(already), "carry_hold": bool(hold),
-                          "gated_verdict": gated, "origin_sha": origin, "origin_at": origin_at,
-                          "change_id": change_id, "reason": reason}))
+                          "gated_verdict": gated, "gated_url": gated_url, "origin_sha": origin,
+                          "origin_at": origin_at, "change_id": change_id, "reason": reason}))
         raise SystemExit(0)
 
     head = s(head_sha).lower()
@@ -1772,8 +1793,8 @@ tool continuity:
         if mine:
             k = max(mine, key=lambda k: (k["origin_at"], k["origin"], k["verdict"], k["url"]))
             out("this head already carries a green " + gctx + " for its change (" + pid + ", " + k["verdict"] +
-                "): standing by, nothing is re-audited, published, armed or merged", already=True,
-                origin=k["origin"], origin_at=k["origin_at"], change_id=pid, gated=k["verdict"])
+                "): it is re-published on this head, nothing is re-audited", already=True,
+                origin=k["origin"], origin_at=k["origin_at"], change_id=pid, gated=k["verdict"], gated_url=k["url"])
         if not fresh:
             out("every green verdict on this change (" + pid + ") is older than carry_max_age_h=" + s(max_age_h) +
                 "h, measured from the original audit: " + FULL, change_id=pid)
@@ -3031,6 +3052,8 @@ tool post_feedback:
     base_ref = {{vars.base_ref}}
     head_sha = {{input.head_sha}}
     head_id = {{input.head_id}}
+    republish = {{input.republish}}
+    republished_from = {{input.republished_from}}
     continuity_on = {{vars.continuity}}
     carry_max_age_h = {{vars.carry_max_age_h}}
 
@@ -3557,6 +3580,15 @@ tool post_feedback:
     # from the raw inputs, so a malformed origin is withdrawn below rather
     # than stamped as a fresh audit, which would restart its clock.
     carried_hold = s(verdict) == "hold_security" and bool(s(origin_sha) or s(origin_at))
+    # A RE-PUBLICATION (continuity's already_gated): this head already
+    # carries a green verdict of this App's for its change, and this run
+    # publishes that same verdict again — pinned to the same head, its value
+    # and its original audit unchanged — so the server holds a verdict of
+    # THIS run to arm, enqueue or merge behind. Never moved onto another head
+    # (no repin), never upgraded: only a green verdict the head carries, and
+    # only while the gate history read right before the publish still lists
+    # it on this head. Anything else withdraws it and publishes nothing.
+    republishing = bool(republish)
     publish_gate = bool(gate_enabled) and bool(s(pub_url)) and bool(s(pub_token))
     change_id, id_note = "", ""
     if publish_gate and FULL_SHA.fullmatch(pin_sha):
@@ -3629,8 +3661,49 @@ tool post_feedback:
     # stamp or an origin past carry_max_age_h is a disagreement only a full
     # audit settles. A withdrawn hold publishes nothing, and the run's gate
     # claim, unanswered, is closed red by the server's reconciler.
+    def republish_vetoed(owner, repo, num, pid, onto):
+        # Why the green verdict `onto` carries may not be re-published on it,
+        # "" when it may: the history vetoes nothing about the change, it
+        # still lists an eligible verdict of this App's ON `onto` with the
+        # same value and the same original audit, and — a carried verdict
+        # attesting no build — a check the base requires other than the gate
+        # builds it.
+        read = history_reader(owner + "/" + repo, num)
+        veto, good = gate_history(read, pid, gctx, onto)
+        if veto:
+            return veto
+        if not [k for k in good if k["sha"] == onto and k["verdict"] == s(verdict) and
+                k["origin"] == origin and k["origin_at"] == origin_when]:
+            return ("the gate history no longer lists a " + s(verdict) + " verdict of this App's on " + onto[:12] +
+                    " descending from the audit of " + origin[:12] + " (" + origin_when + ")")
+        if s(verdict) == "carried":
+            return build_owed(check_rollup(read, onto), gctx, onto)
+        return ""
+
     withdrawn = ""
-    if publish_gate and (s(verdict) == "carried" or carried_hold):
+    if republishing:
+        if s(verdict) not in GREEN:
+            withdrawn = "only a green verdict the head carries is re-published, and " + (s(verdict) or "(empty)") + " is not one"
+        elif not FULL_SHA.fullmatch(pin_sha) or pin_sha != read_head:
+            withdrawn = ("a verdict is re-published only on the head it was computed on (pinned to " +
+                         (pin_sha[:12] or "nothing") + ", the head read is " + (read_head[:12] or "unknown") + ")")
+        elif not publish_gate:
+            withdrawn = "the gate is off or the run holds no publish grant, and a re-publication exists to land this run's gate"
+        elif not (change_id and origin and origin_when):
+            withdrawn = "the re-published verdict names no change identity or no original audit"
+        elif reuse_off:
+            withdrawn = reuse_off
+        elif not on_github or not s(history_url) or not grant_token:
+            withdrawn = ("the gate history cannot be read again (a GitHub pull request and a publish grant with "
+                         "the gate-history read are needed)")
+        else:
+            try:
+                withdrawn = republish_vetoed(pull_ref.group(2), pull_ref.group(3), pull_ref.group(4), change_id, pin_sha)
+            except GrantRefusal as e:
+                withdrawn = "the gate history could not be read again (" + str(e)[:160] + ")"
+            except Exception as e:
+                withdrawn = "the gate history could not be read again (" + type(e).__name__ + ")"
+    elif publish_gate and (s(verdict) == "carried" or carried_hold):
         if not (change_id and origin and origin_when):
             withdrawn = "the carried verdict names no change identity or no original audit"
         elif reuse_off:
@@ -3639,7 +3712,9 @@ tool post_feedback:
             withdrawn = ("the gate history cannot be read again (a GitHub pull request and a publish grant with "
                          "the gate-history read are needed)")
     repinned_from, repin_note = "", ""
-    if change_id and s(verdict) in GREEN and on_github and reuse_off:
+    if republishing:
+        repin_note = "no repin: a re-published verdict stays on the head it was computed on"
+    elif change_id and s(verdict) in GREEN and on_github and reuse_off:
         repin_note = "no repin: " + reuse_off
     elif change_id and s(verdict) in GREEN and on_github and s(history_url) and grant_token and not withdrawn:
         owner, repo, num = pull_ref.group(2), pull_ref.group(3), pull_ref.group(4)
@@ -3672,8 +3747,9 @@ tool post_feedback:
         except Exception as e:
             repin_note = "not repinned: the forge could not be read (" + type(e).__name__ + ")"
     # A carry continuity decided and no repin moved: read again before it is
-    # published on the head it was decided for.
-    if publish_gate and (s(verdict) == "carried" or carried_hold) and not repinned_from and not withdrawn:
+    # published on the head it was decided for. A re-publication was read
+    # again above.
+    if publish_gate and (s(verdict) == "carried" or carried_hold) and not republishing and not repinned_from and not withdrawn:
         owner, repo, num = pull_ref.group(2), pull_ref.group(3), pull_ref.group(4)
         try:
             if carried_hold:
@@ -3685,10 +3761,14 @@ tool post_feedback:
         except Exception as e:
             withdrawn = "the gate history could not be read again (" + type(e).__name__ + ")"
     if withdrawn:
-        what = "carried hold" if carried_hold else "carried verdict"
+        what = "re-published verdict" if republishing else "carried hold" if carried_hold else "carried verdict"
+        # A withdrawn re-publication leaves the head's gate as the earlier run
+        # published it: the server claims no gate over a verdict, so no claim
+        # of this run waits for an answer (`kept`).
         out(False, skipped_reason="the " + what + " was withdrawn before publishing: " + withdrawn,
             summary="verdict=" + s(verdict) + " (" + what + ") withdrawn, nothing published: " + withdrawn,
-            gate_skipped_reason="the " + what + " was withdrawn before publishing: " + withdrawn)
+            gate_skipped_reason="the " + what + " was withdrawn before publishing: " + withdrawn,
+            gate_disposition="kept" if republishing else "")
     carried_from = (origin or repinned_from or pin_sha)[:12]
 
     badges = {
@@ -3780,6 +3860,17 @@ tool post_feedback:
                ") is carried to this head: the change is identical (" + (change_id or "no identity") + "), so nothing " +
                "was re-audited, aligned or committed here. Comment `/vetty` for a fresh audit; past carry_max_age_h " +
                "of the original audit the next head is audited again.")
+    # A re-publication says so, and links the review that published the
+    # verdict first (the forge's own URL, read from the gate history; a value
+    # that is no plain https URL is left out rather than rendered as a link).
+    if republishing:
+        earlier = s(republished_from)
+        link = (" ([the earlier verdict](" + earlier + "))") if re.fullmatch(r"https://[^\s()<>\[\]]+", earlier) else ""
+        did = ("Re-published the `" + s(verdict) + "` verdict this head already carries" + link + ": the " +
+               "supply-chain audit of `" + origin[:12] + "` (" + origin_when + ") of this identical change (" +
+               change_id + "), pinned to this same head `" + pin_sha[:12] + "`. Nothing was re-audited, aligned, " +
+               "built or committed by this run: it publishes the same verdict again so the merge gate's gestures run " +
+               "behind a verdict this run published.")
     did = (s(commit_summary) + " " if s(commit_summary) else "") + did + \
         " **Vetty never merges past a required check** — whether this lands is the repo's own required checks' " \
         "decision, and only the exact commit reported above can be merged."
@@ -3855,8 +3946,9 @@ tool post_feedback:
     # posts green, on the head it re-reads, pinned to audited_sha
     # (pkg/server/forge_verdict.go) — never unpinned. It is asked only for a
     # GitHub pull request, a gate pinned to a FULL commit id that is still the
-    # head, and automerge_method merge or squash: the verdict arms with those
-    # two, and an operator's rebase is refused here rather than replaced. An
+    # head, and automerge_method merge, squash or rebase, sent as named: the
+    # server arms each with its own method, and any other value is refused
+    # here rather than replaced. An
     # arming already on the pull request is opaque — its pin cannot be read
     # back — so one this App placed is taken down first (merge-disarm) and
     # replaced by the pinned one; another actor's is preserved under
@@ -3867,9 +3959,9 @@ tool post_feedback:
     # UNSTABLE) and every takedown.
     def ask_arming(payload):
         meth = s(automerge_method).lower() or "squash"
-        if meth not in ("merge", "squash"):
-            return ("arming not asked: automerge_method=" + meth + ", and the publish-review verdict arms with merge or "
-                    "squash only; the operator's method is never replaced")
+        if meth not in ("merge", "squash", "rebase"):
+            return ("arming not asked: automerge_method=" + meth + ", and the publish-review verdict arms with merge, "
+                    "squash or rebase only; the operator's method is never replaced")
         if not on_github:
             return "arming not asked: auto-merge arming is GitHub-only"
         pin = s(payload["gate"].get("audited_sha")).lower()
@@ -3990,7 +4082,8 @@ tool post_feedback:
             out(bool(res.get("published")),
                 comment_url=str(res.get("review_url") or ""),
                 skipped_reason=str(res.get("skipped_reason") or ""),
-                summary="verdict=" + s(verdict) + "; published via the iterion forge-publish endpoint" +
+                summary="verdict=" + s(verdict) + ("; re-published on the head that carries it" if republishing else "") +
+                        "; published via the iterion forge-publish endpoint" +
                         "".join("; " + n for n in (id_note, repin_note) if n),
                 gate_posted=bool(res.get("gate_posted")),
                 gate_state=str(res.get("gate_state") or ""),
@@ -4087,7 +4180,9 @@ else:
 # (superseded: a newer verdict owns the head; refused: the reconciler answers
 # a stale pin with its own diagnosis) is not this run's to type: a head that
 # moved while the review ran is the ordinary case, never a failure.
-answered_elsewhere = os.environ.get('GATE_DISPOSITION','') in ('deferred', 'superseded', 'refused')
+# kept: a withdrawn re-publication, on a head whose gate an earlier run of
+# this App already answered; the server claims no gate over a verdict.
+answered_elsewhere = os.environ.get('GATE_DISPOSITION','') in ('deferred', 'superseded', 'refused', 'kept')
 # A run without the server's publish grant (a local run) holds no claim:
 # nothing answers or relaunches it, and the banner above already says what
 # did not land.
@@ -4150,8 +4245,10 @@ print(json.dumps({'degraded': degraded or gate_degraded, 'banner': banner,
 ## (merge-disarm, merge-dequeue). A `clean` or `committed` verdict is
 ## Vetty's own build of the commit it pins (the deterministic verify), so
 ## its gate is that build's witness. A path that published nothing (the
-## standby, the preflight stand-down) arms and merges nothing: the server
-## holds no gate verdict of this run to merge behind.
+## preflight stand-down) arms and merges nothing: the server holds no gate
+## verdict of this run to merge behind. A head already gated is not such a
+## path: its run re-publishes the verdict the head carries, and arms behind
+## it like any publishing run.
 tool arm_automerge:
   script: |
     import json, os, re, time, urllib.request, urllib.error
@@ -4168,7 +4265,6 @@ tool arm_automerge:
     committed_sha = {{input.committed_sha}}
     merge_armed = {{input.merge_armed}}
     arm_note = {{input.arm_note}}
-    standby = {{input.standby}}
     gate_on = {{vars.gate_enabled}}
     on_unstable = {{vars.automerge_on_unstable}}
     settle_s = {{vars.automerge_settle_s}}
@@ -4713,16 +4809,6 @@ tool arm_automerge:
                 out(False, owed + " - neither armed nor merged")
         if (pr.get("queue_entry") is not None):
             out(True, "already in the merge queue")
-        # A standby run published nothing, so the server holds no gate
-        # verdict of this run to merge or enqueue behind, and it arms nothing:
-        # whatever commitment stands on the head stands as an earlier pass
-        # placed it — never taken down here, the head's green being this
-        # change's — and a merge waits for a run that publishes.
-        if bool(standby):
-            out((pr.get("auto_merge") is not None), "standby: this run published no verdict, so it arms, merges and "
-                "enqueues nothing" + ("; the arming by " + (arming_owner(pr) or "(unknown owner)") + " stands as placed"
-                                      if (pr.get("auto_merge") is not None) else
-                                      "; nothing is armed on this head, and a run that publishes decides"))
         # The server armed on this run's publish, pinned to the audited head
         # behind its green gate: the forge merges once its required checks
         # pass.
@@ -4951,26 +5037,6 @@ tool commit_probe:
   input: commit_probe_input
   output: commit_probe_output
 
-## continuity_standby — what arm_automerge needs when this head is already
-## gated: the head carries a green gate for its change, so nothing is
-## published — and, the arming being the publish's gesture, nothing is armed
-## or merged: a commitment already on the head stands as placed. The verdict is the one on
-## record for this head (clean, committed or carried); the gate is this
-## head's own, so every sha is it.
-compute continuity_standby:
-  output: automerge_input
-  expr:
-    pr_url: "vars.pr_url"
-    verdict: "outputs.continuity.gated_verdict"
-    gate_posted: "true"
-    gate_state: "'success'"
-    gate_sha: "outputs.prepare.head_sha"
-    audited_sha: "outputs.prepare.head_sha"
-    committed_sha: "''"
-    merge_armed: "false"
-    arm_note: "'standby: this run publishes no verdict, so it arms nothing'"
-    standby: "true"
-
 ## Deterministic gate: only `safe` proceeds to alignment; suspicious /
 ## malicious short-circuit to a HOLD comment (no code change).
 compute audit_gate:
@@ -5023,7 +5089,6 @@ compute preflight_standdown:
     committed_sha: "''"
     merge_armed: "false"
     arm_note: "''"
-    standby: "false"
 
 ## The delivery refusal, typed on the RUN — the hold comment and the red gate
 ## are for the humans reading the pull request; `failure_code` is what
@@ -5149,21 +5214,23 @@ workflow dep_update_guard:
     origin_at: "{{outputs.continuity.origin_at}}",
   }
 
-  ## This head is already gated green for its change: publish nothing, and
-  ## so arm and merge nothing (arm_automerge's standby).
-  continuity -> continuity_standby when already_gated
-
-  continuity_standby -> arm_automerge with {
-    pr_url: "{{outputs.continuity_standby.pr_url}}",
-    verdict: "{{outputs.continuity_standby.verdict}}",
-    gate_posted: "{{outputs.continuity_standby.gate_posted}}",
-    gate_state: "{{outputs.continuity_standby.gate_state}}",
-    gate_sha: "{{outputs.continuity_standby.gate_sha}}",
-    audited_sha: "{{outputs.continuity_standby.audited_sha}}",
-    committed_sha: "{{outputs.continuity_standby.committed_sha}}",
-    merge_armed: "{{outputs.continuity_standby.merge_armed}}",
-    arm_note: "{{outputs.continuity_standby.arm_note}}",
-    standby: "{{outputs.continuity_standby.standby}}",
+  ## This head is already gated green for its change: re-publish the verdict
+  ## it carries, on this same head, with no LLM call — the server arms,
+  ## enqueues or merges only behind a verdict this run published. The value
+  ## and the original audit travel unchanged; post_feedback never repins it,
+  ## reads the gate history again before publishing, and withdraws it unless
+  ## that history still lists the same green verdict on this head.
+  continuity -> post_feedback when already_gated with {
+    pr_url: "{{vars.pr_url}}",
+    verdict: "{{outputs.continuity.gated_verdict}}",
+    audit_summary: "Not re-audited on this head: {{outputs.continuity.reason}}",
+    audited_sha: "{{outputs.prepare.head_sha}}",
+    head_sha: "{{outputs.prepare.head_sha}}",
+    head_id: "{{outputs.continuity.change_id}}",
+    origin_sha: "{{outputs.continuity.origin_sha}}",
+    origin_at: "{{outputs.continuity.origin_at}}",
+    republish: "{{outputs.continuity.already_gated}}",
+    republished_from: "{{outputs.continuity.gated_url}}",
   }
 
   continuity -> security_audit else with {
@@ -5292,7 +5359,6 @@ workflow dep_update_guard:
     committed_sha: "{{outputs.preflight_standdown.committed_sha}}",
     merge_armed: "{{outputs.preflight_standdown.merge_armed}}",
     arm_note: "{{outputs.preflight_standdown.arm_note}}",
-    standby: "{{outputs.preflight_standdown.standby}}",
   }
 
   ## Red → HOLD comment, no commit.

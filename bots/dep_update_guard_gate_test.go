@@ -167,6 +167,8 @@ func TestDepUpdateGuardGateVerdict(t *testing.T) {
 			"{{vars.base_ref}}":                  `"main"`,
 			"{{input.head_sha}}":                 `""`,
 			"{{input.head_id}}":                  `""`,
+			"{{input.republish}}":                "null",
+			"{{input.republished_from}}":         "null",
 			"{{vars.continuity}}":                "True",
 			"{{vars.carry_max_age_h}}":           "72",
 		} {
@@ -604,6 +606,8 @@ func TestDepUpdateGuardGateVerdict(t *testing.T) {
 			"{{vars.base_ref}}":                  `"main"`,
 			"{{input.head_sha}}":                 `""`,
 			"{{input.head_id}}":                  `""`,
+			"{{input.republish}}":                "null",
+			"{{input.republished_from}}":         "null",
 			"{{vars.continuity}}":                "True",
 			"{{vars.carry_max_age_h}}":           "72",
 		} {
@@ -681,6 +685,8 @@ func TestDepUpdateGuardGateVerdict(t *testing.T) {
 			"{{vars.base_ref}}":                  `"main"`,
 			"{{input.head_sha}}":                 `""`,
 			"{{input.head_id}}":                  `""`,
+			"{{input.republish}}":                "null",
+			"{{input.republished_from}}":         "null",
 			"{{vars.continuity}}":                "True",
 			"{{vars.carry_max_age_h}}":           "72",
 		} {
@@ -980,6 +986,8 @@ func runFeedbackOut(t *testing.T, forge *feedbackForge, over map[string]string, 
 		"{{vars.base_ref}}":             `"main"`,
 		"{{input.head_sha}}":            `""`,
 		"{{input.head_id}}":             `""`,
+		"{{input.republish}}":           "null",
+		"{{input.republished_from}}":    "null",
 		"{{vars.continuity}}":           "True",
 		"{{vars.carry_max_age_h}}":      "72",
 		"{{vars.arm_automerge}}":        "False",
@@ -1721,16 +1729,18 @@ func TestDepUpdateGuardFallbackRepliesThroughTheGrant(t *testing.T) {
 // the server (ask_arming): on a green verdict with arm_automerge on, the
 // publish carries the pinned verdict block, and the server's answer
 // (verdict.merge_armed / merge_error / refused) is read back into
-// merge_armed / arm_note. Nothing is asked with arm_automerge off, on a
-// hold, with the rebase method, on a moved head, on a queue entry, or over
+// merge_armed / arm_note; merge, squash and rebase are each asked as named.
+// Nothing is asked with arm_automerge off, on a hold, with a method that is
+// none of those three, on a moved head, on a queue entry, or over
 // another actor's arming under respect_human_arming; an arming this App
 // placed is taken down (merge-disarm, pinned) BEFORE the publish asks for
 // the pinned one.
 //
 // Mutations (main.bot `post_feedback`): drop the pin from the verdict block
 // (the asked case); drop `bool(arm_on) and` (the arm-off case) or
-// `and blocking == 0` (the hold cases); admit rebase in ask_arming's method
-// check (the rebase case); drop the head check (the moved-head case), the
+// `and blocking == 0` (the hold cases); drop ask_arming's method check (the
+// unknown-method case) or narrow it to merge and squash (the rebase case);
+// drop the head check (the moved-head case), the
 // queue check (the queue case) or the respect_human_arming term (the
 // preserved case); drop the merge-disarm call (the owned case); read only
 // `refused` (the merge_error case); take merge_armed as true (the refused
@@ -1763,7 +1773,7 @@ func TestDepUpdateGuardAsksTheServerToArm(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ verdict, method string }{
-		{"clean", "squash"}, {"committed", "squash"}, {"clean", "merge"},
+		{"clean", "squash"}, {"committed", "squash"}, {"clean", "merge"}, {"clean", "rebase"},
 	} {
 		t.Run("a green verdict asks, pinned/"+tc.verdict+"/"+tc.method, func(t *testing.T) {
 			f := &feedbackForge{}
@@ -1796,8 +1806,8 @@ func TestDepUpdateGuardAsksTheServerToArm(t *testing.T) {
 		{name: "arm_automerge off", f: &feedbackForge{}, over: map[string]string{"{{vars.arm_automerge}}": "False"}, noReads: true},
 		{name: "a hold_security", f: &feedbackForge{}, over: map[string]string{"{{input.verdict}}": `"hold_security"`}, noReads: true},
 		{name: "a hold_unstable", f: &feedbackForge{}, over: map[string]string{"{{input.verdict}}": `"hold_unstable"`}, noReads: true},
-		{name: "the rebase method", f: &feedbackForge{}, over: map[string]string{"{{vars.automerge_method}}": `"rebase"`},
-			says: []string{"automerge_method=rebase", "never replaced"}, noReads: true},
+		{name: "a method that is none of merge, squash or rebase", f: &feedbackForge{}, over: map[string]string{"{{vars.automerge_method}}": `"fast-forward"`},
+			says: []string{"automerge_method=fast-forward", "never replaced"}, noReads: true},
 		{name: "a moved head", f: &feedbackForge{head: other}, says: []string{"the head is " + other[:12], "not the audited " + pin[:12]}},
 		{name: "a queue entry", f: &feedbackForge{queueEntry: true}, says: []string{"already in the merge queue"}},
 		{name: "another actor's arming under respect_human_arming", f: &feedbackForge{armedBy: "octocat"},

@@ -68,6 +68,10 @@ func (c *AdminClient) ArmAutoMerge(ctx context.Context, repo string, number int,
 	if opts.SHA == "" {
 		return forge.AutoMergeResult{}, fmt.Errorf("github: ArmAutoMerge without sha: an unpinned arming is refused by contract")
 	}
+	method, err := autoMergeMethodWire(opts.Method)
+	if err != nil {
+		return forge.AutoMergeResult{}, err
+	}
 	prPath := "/repos/" + repo + "/pulls/" + strconv.Itoa(number)
 	var pr struct {
 		NodeID  string `json:"node_id"`
@@ -81,10 +85,6 @@ func (c *AdminClient) ArmAutoMerge(ctx context.Context, repo string, number int,
 		return forge.AutoMergeResult{}, statusErr("GET pull request (node id)", code)
 	}
 
-	method := "MERGE"
-	if opts.Method == forge.MergeSquash {
-		method = "SQUASH"
-	}
 	var out struct {
 		EnablePullRequestAutoMerge struct {
 			PullRequest struct {
@@ -106,6 +106,23 @@ func (c *AdminClient) ArmAutoMerge(ctx context.Context, repo string, number int,
 		state = forge.AutoMergeMerged
 	}
 	return forge.AutoMergeResult{State: state, URL: pr.HTMLURL, SHA: opts.SHA}, nil
+}
+
+// autoMergeMethodWire maps a merge method onto GitHub's
+// PullRequestMergeMethod. Each method is named; anything else — the empty
+// value included — is refused before any request, never armed as another
+// method.
+func autoMergeMethodWire(m forge.MergeMethod) (string, error) {
+	switch m {
+	case forge.MergeMerge:
+		return "MERGE", nil
+	case forge.MergeSquash:
+		return "SQUASH", nil
+	case forge.MergeRebase:
+		return "REBASE", nil
+	default:
+		return "", fmt.Errorf("%w: github: auto-merge method %q is not merge, squash or rebase", forge.ErrUnsupportedMergeMethod, m)
+	}
 }
 
 // mapAutoMergeError maps a GraphQL refusal onto the forge sentinels the
@@ -144,8 +161,12 @@ func mapGestureError(op, sha string, need []string, err error) error {
 
 // ArmAutoMerge on an App connection mints a pull_requests:write token and
 // rides the AdminClient path — the GraphQL mutation and the node-id fetch
-// are both pull-request writes/reads on the same profile.
+// are both pull-request writes/reads on the same profile. A method the
+// mutation cannot carry is refused before a token is minted.
 func (a *AppClient) ArmAutoMerge(ctx context.Context, repo string, number int, opts forge.AutoMergeOptions) (forge.AutoMergeResult, error) {
+	if _, err := autoMergeMethodWire(opts.Method); err != nil {
+		return forge.AutoMergeResult{}, err
+	}
 	c, err := a.scopedREST(ctx, PullWriteInstallationPermissions())
 	if err != nil {
 		return forge.AutoMergeResult{}, err

@@ -78,6 +78,14 @@ import (
 //     is reached by the server alone (its own token), and every forge call
 //     the run makes carries the grant's bearer and this run's id — a bearer
 //     that appears in no argv and no recorded output.
+//  9. a supply-chain hold is carried red, with no model node;
+// 10. a head already gated re-publishes the verdict it carries — pinned to
+//     it, its value and original audit unchanged, the review saying so —
+//     and arms behind it like any publishing run, with the method the
+//     operator named (rebase included);
+// 11. a re-publication never lands on a head it was not computed on: a
+//     rebase between the decision and the publish leaves the new head
+//     ungated and unarmed.
 //
 // The mutants of the production bot that turn each one red are published
 // with the lane (the commit body); each subtest names its own.
@@ -354,9 +362,8 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// 6. Mutants: drop the build check before a carry in continuity (the
 	// carry decision of the gate-only base); drop it from post_feedback's
 	// carry_vetoed (the repin carries onto the head and the standing arming
-	// merges it); drop the carried door in arm_automerge (the standby rows
-	// are not refused as owing a build); drop the standby exit in
-	// arm_automerge (the CLEAN control sends merge-now).
+	// merges it); drop the build term of post_feedback's republish_vetoed
+	// (the re-delivery rows re-publish a carried head nothing builds).
 	t.Run("6 a base that requires only the gate never merges nor arms a carried head", func(t *testing.T) {
 		w := newGtWorld(t, gtGate)
 		x := w.bump(w.base0, "key20: v99")
@@ -396,8 +403,12 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 
 		// The doors. Y carries a carried green from a time the base required
 		// CI (and arming was off); the operator then drops CI from the
-		// required checks and turns arming on. A re-delivery on Y renews the
-		// arming through the standby path, with the carried verdict.
+		// required checks and turns arming on. A re-delivery on Y re-publishes
+		// the verdict Y carries — and a carried verdict attests no build, so
+		// on the gate-only base the re-publication is withdrawn at publish
+		// time: nothing is published, armed or merged, and Y's gate stands
+		// as the earlier run published it (the run is not typed as a claim
+		// left unanswered: the server claims no gate over a verdict).
 		w2 := newGtWorld(t, gtGate, gtCI)
 		x2 := w2.bump(w2.base0, "key20: v99")
 		w2.push(x2)
@@ -430,61 +441,120 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 			}
 			w2.f.setBehind(row.behind)
 			r := w2.launch(y2, nil)
-			if r.decision() != "already_gated" || r.out["continuity_standby"]["verdict"] != "carried" {
-				t.Fatalf("%s: control: the re-delivery did not renew Y's carried verdict: %v", row.name, r.out["continuity"])
+			if r.decision() != "already_gated" || r.out["continuity"]["gated_verdict"] != "carried" {
+				t.Fatalf("%s: control: the re-delivery did not find Y's carried verdict: %v", row.name, r.out["continuity"])
 			}
-			if am := r.out["arm_automerge"]; am["armed"] != false || !strings.Contains(fmt.Sprint(am["reason"]), "attests no build") {
-				t.Errorf("%s: a carried head nothing builds was not refused: %v", row.name, am)
+			if pf := r.out["post_feedback"]; pf["posted"] != false || pf["gate_posted"] != false ||
+				!strings.Contains(fmt.Sprint(pf["skipped_reason"]), "attests no build") {
+				t.Errorf("%s: a carried head nothing builds was re-published: %v", row.name, pf)
+			}
+			if am := r.out["arm_automerge"]; am["armed"] != false {
+				t.Errorf("%s: a withdrawn re-publication armed: %v", row.name, am)
 			}
 			if w2.f.armed(y2) || w2.f.mergedHead() != "" {
 				t.Fatalf("%s: a carried head nothing builds was armed (%v) or merged (%q)", row.name, w2.f.armed(y2), w2.f.mergedHead())
 			}
+			if r.stop != "done" {
+				t.Errorf("%s: a withdrawn re-publication ended the run at %s, want done (Y's gate stands as published)", row.name, r.stop)
+			}
+			if m := w2.f.markerOn(y2); m == nil || m["verdict"] != "carried" || m["origin"] != x2 {
+				t.Errorf("%s: Y's gate no longer stands as the earlier run published it: %v", row.name, m)
+			}
 		}
-		// The controls: CI the base requires is the build, so the carried
-		// door passes — and a standby run, which published nothing, holds no
-		// gate verdict the server would merge or enqueue behind: it arms,
-		// merges and enqueues nothing, sends no merge gesture, and takes no
-		// arming down. With nothing armed, CLEAN merges nothing.
+		// The control: CI the base requires is the build, so the carried
+		// verdict is re-published on Y, pinned to it, its original audit
+		// travelling, and the run merges Y behind it like any publishing
+		// run: CLEAN, so the merge is Y's, pinned, and nothing else's.
 		w2.f.setBehind(false)
 		w2.f.setRequired(gtGate, gtCI)
 		w2.f.setCI(y2, "COMPLETED", "SUCCESS")
-		standby := func(name string, armed bool) {
-			t.Helper()
-			r := w2.launch(y2, nil)
-			if r.decision() != "already_gated" {
-				t.Fatalf("%s: control: the re-delivery did not stand by on Y's carried verdict: %v", name, r.out["continuity"])
+		r := w2.launch(y2, nil)
+		if r.decision() != "already_gated" || r.out["post_feedback"]["posted"] != true {
+			t.Fatalf("control: the re-delivery did not re-publish Y's carried verdict: %v / %v", r.out["continuity"], r.out["post_feedback"])
+		}
+		w2.wantCarried(t, y2, x2)
+		if got := w2.f.mergedHead(); got != y2 {
+			t.Fatalf("merged %q, want Y behind its re-published verdict", got)
+		}
+	})
+
+	// 10. Mutants: withdraw every re-publication in post_feedback (`if
+	// republishing:` publishing nothing — the standby of old: the arming
+	// lost by the first audit waits for a run that publishes); route
+	// `continuity -> done when already_gated`; refuse rebase in
+	// ask_arming (the rebase row arms nothing).
+	for _, method := range []struct{ name, wire string }{{"squash", "SQUASH"}, {"rebase", "REBASE"}} {
+		t.Run("10 a head already gated re-publishes its own verdict, pinned to it, and arms/"+method.name, func(t *testing.T) {
+			w := newGtWorld(t, gtGate, gtCI)
+			x := w.bump(w.base0, "key20: v99")
+			w.push(x)
+			w.f.setCI(x, "IN_PROGRESS", "")
+			// The audit of X publishes clean and arms nothing: the arming is
+			// lost (here: switched off for that run).
+			w.launch(x, map[string]any{"arm_automerge": false}).audit(t, "clean")
+			first := w.f.markerOn(x)
+			if first == nil || first["verdict"] != "clean" || w.f.armed(x) {
+				t.Fatalf("control: X's audit did not publish an unarmed clean: marker %v, armed %v", first, w.f.armed(x))
 			}
-			am := r.out["arm_automerge"]
-			if am["armed"] != armed || !strings.Contains(fmt.Sprint(am["reason"]), "standby: this run published no verdict") {
-				t.Errorf("%s: the standby run did not stand by (want armed=%v): %v", name, armed, am)
+			r := w.launch(x, map[string]any{"automerge_method": method.name})
+			if r.decision() != "already_gated" || r.out["continuity"]["gated_verdict"] != "clean" {
+				t.Fatalf("control: the re-delivery did not find X already gated: %v", r.out["continuity"])
 			}
-			for _, c := range r.gw.Calls() {
-				if strings.HasPrefix(c.Endpoint, "merge-") {
-					t.Errorf("%s: the standby run sent a merge gesture: %s %v", name, c.Endpoint, c.Body)
+			if want := []string{"prepare", "continuity", "post_feedback", "feedback_health", "arm_automerge", "done"}; !slices.Equal(r.path, want) {
+				t.Errorf("the re-publication walked %v, want %v", r.path, want)
+			}
+			m := w.f.markerOn(x)
+			if m == nil || m["url"] == first["url"] {
+				t.Fatalf("the head already gated was not re-published: the gate on X still links %v", m)
+			}
+			if m["sha"] != x || m["verdict"] != "clean" || m["origin"] != first["origin"] || m["origin_at"] != first["origin_at"] {
+				t.Errorf("the re-published verdict is not X's own, pinned to X, its original audit travelling: %v, first %v", m, first)
+			}
+			if st := w.f.currentGate(x); st == nil || st["state"] != "success" || !strings.HasSuffix(st["description"].(string), " · "+m["id"]) {
+				t.Errorf("the re-published gate on X is not green and stamped: %v", st)
+			}
+			body := w.f.reviewBody(m["url"])
+			for _, want := range []string{"Re-published the `clean` verdict this head already carries",
+				"([the earlier verdict](" + first["url"] + "))", "(https://iterion.example/runs/01gt)"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("the re-published review does not say %q:\n%s", want, body)
 				}
 			}
+			if am := r.out["arm_automerge"]; am["armed"] != true || !w.f.armed(x) {
+				t.Fatalf("the re-publication did not arm X: %v (armed on %v)", am, w.f.armedOn)
+			}
+			if got := w.f.armMethods(); len(got) != 1 || got[0] != method.wire {
+				t.Errorf("the arming reached GitHub with methods %v, want [%s]", got, method.wire)
+			}
+		})
+	}
+
+	// 11. Mutant: let a re-publication take post_feedback's repin (drop the
+	// `if republishing:` branch ahead of it) — the green computed on X is
+	// carried onto Y.
+	t.Run("11 a re-publication never lands on a head it was not computed on", func(t *testing.T) {
+		w := newGtWorld(t, gtGate, gtCI)
+		x := w.bump(w.base0, "key20: v99")
+		w.push(x)
+		w.f.setCI(x, "IN_PROGRESS", "")
+		w.launch(x, map[string]any{"arm_automerge": false}).audit(t, "clean")
+		r := w.launchUntil(x, nil, "post_feedback")
+		if r.decision() != "already_gated" {
+			t.Fatalf("control: the re-delivery did not find X already gated: %v", r.out["continuity"])
 		}
-		standby("CLEAN, nothing armed", false)
-		if got := w2.f.mergedHead(); got != "" {
-			t.Fatalf("a standby run merged %s", got[:12])
+		// The pull request is rebased between continuity and the publish:
+		// Y carries the identical change, and nothing audited or gated it.
+		b1 := w.moveBase(w.base0, "two")
+		y := w.bump(b1, "key20: v99")
+		w.push(y)
+		w.f.setCI(y, "IN_PROGRESS", "")
+		r.resume(t)
+		w.wantNotGreen(t, y)
+		if pf := r.out["post_feedback"]; pf["gate_posted"] == true {
+			t.Errorf("the re-publication landed a gate on the moved head: %v", pf)
 		}
-		// An arming an earlier publish placed, pinned to Y, while CI still
-		// runs: the standby leaves it standing, and the forge merges Y
-		// through it once CI passes.
-		w2.f.setCI(y2, "IN_PROGRESS", "")
-		w2.f.mu.Lock()
-		w2.f.autoMerge, w2.f.armedOn = gtAppLogin, append(w2.f.armedOn, y2)
-		w2.f.mu.Unlock()
-		standby("an arming stands", true)
-		w2.f.mu.Lock()
-		standing := w2.f.autoMerge
-		w2.f.mu.Unlock()
-		if standing != gtAppLogin || w2.f.mergedHead() != "" {
-			t.Fatalf("the standby run did not leave the standing arming as placed: arming %q, merged %q", standing, w2.f.mergedHead())
-		}
-		w2.f.setCI(y2, "COMPLETED", "SUCCESS")
-		if got := w2.f.mergedHead(); got != y2 {
-			t.Fatalf("merged %q, want Y through the arming that stood", got)
+		if w.f.armed(y) || w.f.mergedHead() != "" {
+			t.Fatalf("the moved head was armed (%v) or merged (%q) behind a verdict computed on X", w.f.armed(y), w.f.mergedHead())
 		}
 	})
 
@@ -1389,6 +1459,9 @@ type gtForge struct {
 	// replies are the conversation comments the server posted on the
 	// pull request (pr-thread-reply), in order.
 	replies []string
+	// armedWith is the mergeMethod of every arming GitHub accepted, in
+	// order.
+	armedWith []string
 }
 
 func (f *gtForge) setRequired(contexts ...string) {
@@ -1439,6 +1512,24 @@ func (f *gtForge) mergedHead() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.merged
+}
+
+func (f *gtForge) armMethods() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.armedWith)
+}
+
+// reviewBody is the body of the review published at url.
+func (f *gtForge) reviewBody(url string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.reviews {
+		if r["html_url"] == url {
+			return r["body"].(string)
+		}
+	}
+	return ""
 }
 
 func (f *gtForge) armed(sha string) bool {
@@ -1791,9 +1882,9 @@ func gtValidateVerdict(v map[string]any) string {
 		return ""
 	}
 	switch m, _ := v["merge_method"].(string); m {
-	case "", "merge", "squash":
+	case "", "merge", "squash", "rebase":
 	default:
-		return fmt.Sprintf("verdict.merge_method must be \"merge\" or \"squash\" (got %q)", m)
+		return fmt.Sprintf("verdict.merge_method must be \"merge\", \"squash\" or \"rebase\" (got %q)", m)
 	}
 	audited, _ := v["audited_sha"].(string)
 	switch audited = strings.TrimSpace(audited); {
@@ -1949,6 +2040,8 @@ func (f *gtForge) graphql(w http.ResponseWriter, r *http.Request, raw []byte) {
 		default:
 			f.autoMerge = gtAppLogin
 			f.armedOn = append(f.armedOn, oid)
+			method, _ := q.Variables["method"].(string)
+			f.armedWith = append(f.armedWith, method)
 			f.settle()
 			data(map[string]any{"enablePullRequestAutoMerge": map[string]any{"clientMutationId": nil}})
 		}
