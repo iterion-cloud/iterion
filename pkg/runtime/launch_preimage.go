@@ -178,6 +178,9 @@ func (e *Engine) stampBornExact(ctx context.Context, run *store.Run, inputs map[
 			return fmt.Errorf("runtime: write the effective budget of run %s: %w", run.ID, err)
 		}
 	}
-	run.Inputs, run.Budget = want.Inputs, want.Budget
+	if len(inputs) > 0 {
+		run.Inputs = inputs
+	}
+	run.Budget = want.Budget
 	return nil
 }
