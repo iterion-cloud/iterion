@@ -611,6 +611,19 @@ for the command's own shell. Local runs are unaffected.
 | `ITERION_BOT_VARS_ENV_PINS` | Comma-separated `ITERION_*` names the process environment answers AHEAD of the platform bot-vars record (`PUT /api/admin/settings/bot-vars`), whose precedence elsewhere is setting > pod env > .bot default. The chart renders it from a sovereign pool's `runnerPools[].env`, so a model pin stored for the shared fleet never re-routes a pool on a name its env block spells ([sovereign pools](sovereign-pools.md#routing-dials-the-pools-env-block-is-pinned)). Read at boot by the server and the runner. | unset |
 | `ITERION_CLOUD_SCHEDULE_GUARDS` | `allow` lets a cloud schedule or trigger carry a `guard:`, which the server runs as a shell command in its own pod. Otherwise the field is refused at write (422) and a guard stored earlier does not run: its tick is recorded `guard_error` and the reason is raised on the schedule's own `last_error`. | unset |
 
+## Git gateway and forge tokens (cloud)
+
+Operator infrastructure: each one bounds what a run may do on its forge, so a
+stored bot variable may not set it (`internal/envtrust`); read from the
+process environment only. See
+[forge-integrations.md](forge-integrations.md).
+
+| Variable | Effect | Default |
+|---|---|---|
+| `ITERION_GIT_GATEWAY_RESPONSE_TIMEOUT` | How long a run's git gateway (runner) waits for the forge's answer to one request (Go duration). | `10m` |
+| `ITERION_GIT_GATEWAY_MAX_PACK` | The largest pack one push through a run's git gateway may carry; a bigger push is refused. | 2 GiB |
+| `ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS` | Lifetime of a GitLab project bot token the server mints (whole days, clamped to 7–365). A value past the default is logged as a widening; a value that is not a positive number of days keeps the default and warns. | `7` |
+
 ## See also
 
 - [probes-and-graceful-shutdown.md](probes-and-graceful-shutdown.md) — what the probe endpoints promise and how the delays compose.

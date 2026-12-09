@@ -14,7 +14,6 @@ adr-rechallenge/file_change_ticket	claude_code takes the `tools:` list as --disa
 adr-rechallenge/frame_arguments	claude_code takes the `tools:` list as --disallowedTools over a closed native roster iterion does not own, so a declared list bounds nothing (#1652)
 adr-rechallenge/survey_code	tools: bash
 adr-rechallenge/write_addendum	tools: bash, write_file, file_edit
-app-dev/board_backlink	capability board.comment
 app-dev/campaign	capability board.create
 app-dev/campaign	no `tools:` list declared on claude_code, the full native toolset
 app-dev/deploy	no `tools:` list declared on claude_code, the full native toolset
@@ -34,7 +33,6 @@ bmady/architect	tools: bash
 bmady/dev	tools: bash, write_file, file_edit
 bmady/pm	tools: bash
 bmady/qa	tools: bash
-branch-improve-loop/board_backlink	capability board.comment
 branch-improve-loop/campaign	no `tools:` list declared on claude_code, the full native toolset
 branch-improve-loop/finalize_mr	tools: bash
 branch-improve-loop/plan	no `tools:` list declared on claude_code, the full native toolset
@@ -52,7 +50,6 @@ dep-update-guard/security_audit	no `tools:` list declared on claude_code, the fu
 dep-update-guard/verify_build	no `tools:` list declared on claude_code, the full native toolset
 devbox-setup/detect_stack	tools: bash
 devbox-setup/generate_devbox	tools: write_file, bash
-docs-refresh/board_backlink	capability board.comment
 docs-refresh/campaign	backend {{vars.llm_backend}} is unresolved before the run, so no route it may take bounds what the node holds
 docs-refresh/campaign	capability board.create
 docs-refresh/coverage_audit	backend {{vars.llm_backend}} is unresolved before the run, so no route it may take bounds what the node holds
@@ -85,7 +82,6 @@ examples/review-merge-gate:provision_review_env	no `tools:` list declared on cla
 examples/supervisor/sample:implement	backend "" resolves at dispatch, where the compiled-in detection order's first choice is claude_code, which does not bound what the node holds (#1652)
 examples/ultracode/sample:implementer	tools: bash, write_file, file_edit
 examples/web-search/research:researcher	tools: web_search
-feature-dev/board_backlink	capability board.comment
 feature-dev/campaign	capability board.create
 feature-dev/campaign	no `tools:` list declared on claude_code, the full native toolset
 feature-dev/finalize_mr	tools: bash
@@ -106,7 +102,6 @@ golden-master/extend:extend_campaign	no `tools:` list declared on claude_code, t
 golden-master/mutants_adversary	no `tools:` list declared on claude_code, the full native toolset
 golden-master/oracle_campaign	no `tools:` list declared on claude_code, the full native toolset
 golden-master/reanchor:reanchor_campaign	no `tools:` list declared on claude_code, the full native toolset
-instrument/board_backlink	capability board.comment
 instrument/campaign	capability board.create
 instrument/campaign	no `tools:` list declared on claude_code, the full native toolset
 instrument/finalize_mr	tools: bash
@@ -117,7 +112,6 @@ issue-triage/triage	capability board.comment
 issue-triage/triage	capability board.label
 issue-triage/triage	tools: skill
 modernize/upgrade_campaign	tools: bash, write_file, file_edit, notebook_edit, agent, web_search, tool_search, todo_write, skill
-product-docs/board_backlink	capability board.comment
 product-docs/campaign	capability board.create
 product-docs/campaign	no `tools:` list declared on claude_code, the full native toolset
 product-docs/diagram	no `tools:` list declared on claude_code, the full native toolset
@@ -182,7 +176,6 @@ test-coverage/plan_review	tools: bash
 test-coverage/plan_revise	no `tools:` list declared on claude_code, the full native toolset
 test-coverage/verify_build	no `tools:` list declared on claude_code, the full native toolset
 whats-next/nexie	tools: skill, agent
-whole-improve-loop/board_backlink	capability board.comment
 whole-improve-loop/campaign	no `tools:` list declared on claude_code, the full native toolset
 whole-improve-loop/finalize_mr	tools: bash
 whole-improve-loop/plan	no `tools:` list declared on claude_code, the full native toolset
