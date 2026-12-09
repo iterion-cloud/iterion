@@ -500,10 +500,10 @@ func routeSchemas() map[string]routeOp {
 			request:        botBindingReq{},
 			response:       secrets.BotSecretBinding{},
 			responseStatus: http.StatusCreated,
-			description:    "Create a bot binding. One workflow name binds once per bot (secret or context alike). A context binding is refused 501 on a deployment that cannot materialise it.",
+			description:    "Create a bot binding. One workflow name binds once per bot (secret or context alike). A context binding is refused 501 on a deployment that cannot materialise it. A binding chooses which stored team secret every unattended lane of the bot presents under the workflow name, so it takes a live session of a team admin: a personal access token is refused (403), the access token of a revoked session too (401).",
 			errors: map[int]string{
 				http.StatusBadRequest:     "the payload contradicts its kind (Validate), or secret_id / context.secret_id is not a team-scoped secret of this org",
-				http.StatusForbidden:      "admin or owner required",
+				http.StatusForbidden:      "admin or owner required, or a personal access token presented",
 				http.StatusConflict:       "a binding for this workflow name already exists on this bot",
 				http.StatusNotImplemented: "context_binding_not_materialised — a context binding on a deployment with no pinned-source fetcher wired would be an operator-visible no-op",
 			},
@@ -512,19 +512,19 @@ func routeSchemas() map[string]routeOp {
 			request:         botBindingPatchReq{},
 			requestOptional: true, // every field is a partial update
 			response:        secrets.BotSecretBinding{},
-			description:     "Patch a binding's mutable payload (the name it resolves under, the secret or pinned source, the egress hosts). The merged record is re-validated against its kind. The kind itself is immutable — a kind in the request is ignored — and the degraded readout is the engine's: a PATCH neither sets nor clears it.",
+			description:     "Patch a binding's mutable payload (the name it resolves under, the secret or pinned source, the egress hosts). The merged record is re-validated against its kind. The kind itself is immutable — a kind in the request is ignored — and the degraded readout is the engine's: a PATCH neither sets nor clears it. Like the create, it takes a live session: a personal access token is refused (403), the access token of a revoked session too (401).",
 			errors: map[int]string{
 				http.StatusBadRequest: "the merged record contradicts its kind, or the referenced credential is not bindable",
-				http.StatusForbidden:  "admin or owner required",
+				http.StatusForbidden:  "admin or owner required, or a personal access token presented",
 				http.StatusNotFound:   "no binding with this id on this bot",
 				http.StatusConflict:   "the new name is already bound on this bot",
 			},
 		},
 		"DELETE /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}": {
 			responseStatus: http.StatusNoContent,
-			description:    "Delete a binding. 204 on success.",
+			description:    "Delete a binding. 204 on success. The bot's lanes then present the team's own secret of that workflow name (a binding outranks it), so the delete re-aims them and takes a live session, like the create: a personal access token is refused (403), the access token of a revoked session too (401).",
 			errors: map[int]string{
-				http.StatusForbidden: "admin or owner required",
+				http.StatusForbidden: "admin or owner required, or a personal access token presented",
 				http.StatusNotFound:  "no binding with this id on this bot",
 			},
 		},
@@ -582,6 +582,42 @@ func routeSchemas() map[string]routeOp {
 			response: connectionDTO{},
 			errors:   map[int]string{404: "connection not found (including another tenant's)"},
 		},
+		// The two re-aims of a team token's channel: each asks the
+		// derivation chokepoint what the token's mint asks
+		// (gatedRouteChokepointCodes carries their 401 and 403).
+		"PATCH /api/teams/{id}/webhooks/{webhook_id}": {
+			description: "Team admin. Updates a webhook: its forge host (forge_base_url), the stored keys and secrets it spends (key_overrides, secret_overrides), its connector binding and its delivery settings. The update re-aims the channel the webhook token opened, so it takes a live session, as the create and the rotate do: a personal access token is refused (403), the access token of a revoked session too (401).",
+		},
+		"POST /api/teams/{id}/triggers": {
+			description: "Member rung; a team admin for a subscription that pins a key or a secret (key_overrides, secret_overrides). A pin chooses which stored credential every fire spends, so a create that carries one takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). An unpinned subscription stays open to a personal access token.",
+		},
+		"PUT /api/teams/{id}/triggers/{sub}": {
+			description: "Member rung; a team admin for a write that decides a subscription's credential pins (it changes the pins, or anything but the enabled flag of a pinned row). Such a write takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). Pausing or resuming, and editing an unpinned row, stay open to a personal access token.",
+		},
+		"POST /api/v1/triggers": {
+			description: "Member rung; a team admin for a subscription that pins a key or a secret (key_overrides, secret_overrides). A pin chooses which stored credential every fire spends, so a create that carries one takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). An unpinned subscription stays open to a personal access token.",
+		},
+		"PUT /api/v1/triggers/{id}": {
+			description: "Member rung; a team admin for a write that decides a subscription's credential pins (it changes the pins, or anything but the enabled flag of a pinned row). Such a write takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). Pausing or resuming, and editing an unpinned row, stay open to a personal access token.",
+		},
+		"PATCH /api/teams/{id}/secrets/{secret_id}": {
+			description: "Team admin. Renames or rotates a team secret. A team secret's name is the workflow secret name every lane of the team resolves it under (forge_token for the webhook lanes), so a rename takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). Rotating the value of a secret a lane presents to a forge — named forge_token, gitlab_token, github_token or a forge.secret a bot of the team declares, or bound or pinned under one of those names — takes a live session too; every other rotation stays open to a personal access token.",
+		},
+		"POST /api/teams/{id}/secrets": {
+			description: "Team admin. Creates a team secret. A secret named forge_token, gitlab_token, github_token or the forge.secret a bot of the team declares is what every lane with no pin or binding for that name presents to the forge, so creating one takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). Any other name stays open to a personal access token.",
+		},
+		"DELETE /api/teams/{id}/secrets/{secret_id}": {
+			description: "Team admin. Deletes a team secret and clears the pins that named it. Every lane that pinned, bound or named the secret then falls through to the next candidate, so the delete takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). 404 on a row that is absent or tenant-hidden.",
+		},
+		"DELETE /api/me/secrets/{secret_id}": {
+			description: "Deletes a secret the caller may mutate: a personal secret, or a team secret of a team the caller administers. Deleting a team secret takes a live session — a personal access token is refused (403), the access token of a revoked session too (401); a personal secret's delete stays open to a personal access token. 404 on a row that is absent or tenant-hidden.",
+		},
+		"PATCH /api/me/secrets/{secret_id}": {
+			description: "Renames or rotates a secret the caller may mutate: a personal secret, or a team secret of a team the caller administers. The rename of a team secret takes a live session — a personal access token is refused (403), the access token of a revoked session too (401); so does the rotation of a team secret a lane presents to a forge (named, bound or pinned as forge_token, gitlab_token, github_token or a bot's forge.secret); a personal secret's rename and rotation, and every other rotation, stay open to a personal access token.",
+		},
+		"PATCH /api/teams/{id}/forge/connections/{conn_id}": {
+			description: "Team admin. One of webhook_base_url, security_read_enabled or pat per request. Pinning a non-empty webhook_base_url takes a live session: the next reconcile re-registers every hook of the connection, durable secret included, at that base, so a personal access token is refused (403) and the access token of a revoked session too (401). Clearing the pin (\"\") and the two other fields stay open to a personal access token.",
+		},
 		"PATCH /api/teams/{id}/connections/{conn_id}": {
 			request: connectionPatchReq{}, response: connectionDTO{}, requestOptional: true,
 			errors: map[int]string{404: "connection not found (including another tenant's)"},
@@ -598,8 +634,11 @@ func routeSchemas() map[string]routeOp {
 		// The team ⇄ project-board binding (ADR-097). Typed so the generated
 		// client sees the effective status map and the coverage report, which
 		// the settings card renders rather than re-deriving.
-		"GET /api/teams/{id}/board-binding":    {response: forge.BoardBinding{}},
-		"PUT /api/teams/{id}/board-binding":    {request: boardBindingReq{}, response: forge.BoardBinding{}},
+		"GET /api/teams/{id}/board-binding": {response: forge.BoardBinding{}},
+		"PUT /api/teams/{id}/board-binding": {
+			request: boardBindingReq{}, response: forge.BoardBinding{},
+			description: "Team admin. Binds or re-binds the team to a forge project board, resolving the board with the named connection. The binding chooses which stored connection the sync worker writes through, and to which board, on every pass, so it takes a live session: a personal access token is refused (403), the access token of a revoked session too (401).",
+		},
 		"DELETE /api/teams/{id}/board-binding": {},
 
 		"GET /api/teams/{id}/forge/oauth-apps": {
@@ -702,7 +741,10 @@ func routeSchemas() map[string]routeOp {
 		},
 		"GET /api/v1/triggers/{id}": {response: trigger.Subscription{}},
 
-		"POST /api/teams/{id}/forge/oauth-apps": {request: forgeOAuthAppReq{}, response: forge.ForgeOAuthApp{}},
+		"POST /api/teams/{id}/forge/oauth-apps": {
+			request: forgeOAuthAppReq{}, response: forge.ForgeOAuthApp{},
+			description: "Team admin. Registers the team's forge OAuth app (manual, auto or auto_from_connection). A non-empty webhook_base_url is the hook base every connection made through the app inherits, so it takes a live session: a personal access token is refused (403), the access token of a revoked session too (401). An app with no hook base stays open to a personal access token.",
+		},
 		// Platform forge OAuth apps (super-admin): the deployment's own
 		// registrations, inherited by every team's connect flow.
 		"GET /api/admin/forge/oauth-apps": {
@@ -710,7 +752,10 @@ func routeSchemas() map[string]routeOp {
 				Apps []forge.ForgeOAuthApp `json:"apps"`
 			}{},
 		},
-		"POST /api/admin/forge/oauth-apps":            {request: adminForgeOAuthAppReq{}, response: forge.ForgeOAuthApp{}},
+		"POST /api/admin/forge/oauth-apps": {
+			request: adminForgeOAuthAppReq{}, response: forge.ForgeOAuthApp{},
+			description: "Super-admin. Registers a platform forge OAuth app every team's connect flow inherits. A non-empty webhook_base_url is the hook base every connection made through the app inherits, so it takes a live session: a personal access token is refused (403).",
+		},
 		"DELETE /api/admin/forge/oauth-apps/{app_id}": {},
 		"POST /api/teams/{id}/forge/oauth-apps/github-manifest": {
 			request: forgeOAuthAppReq{},

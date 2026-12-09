@@ -55,6 +55,10 @@ const triggerPinRightDetail = "changing a trigger subscription's credential pins
 // workflow secret slot of a bot of their choosing, or point an admin's pin
 // at one.
 //
+// The admin's right is not enough on its own: the credential presenting it
+// must be one that may re-aim a stored credential (auth.MintTeamToken, asked
+// of the derivation chokepoint), so a personal access token decides no pin.
+//
 // Local mode (no identity store) has no roles to read — the arm
 // mutatingRungDenial opens with. A right the identity store could not judge
 // (an outage, not a refusal) answers 5xx with its cause, never a 403 telling
@@ -75,6 +79,16 @@ func (s *Server) authorizeTriggerCredentials(w http.ResponseWriter, r *http.Requ
 	id, _ := auth.FromContext(r.Context())
 	allowed, err := s.canManageTeamOrFail(r.Context(), id, tenant)
 	if allowed {
+		// The pin outlives the credential that writes it, as a webhook's
+		// secret_overrides do: the admin's right is asked of the account,
+		// and the derivation chokepoint of the credential presenting it
+		// (auth.MintTeamToken, the question the webhook update asks) — a
+		// personal access token decides no pin (403), the access token of
+		// a revoked session neither (401).
+		if _, derr := s.checkDerivation(r.Context(), id, auth.MintTeamToken); derr != nil {
+			s.derivationError(w, r, derr)
+			return false
+		}
 		return true
 	}
 	if err != nil {

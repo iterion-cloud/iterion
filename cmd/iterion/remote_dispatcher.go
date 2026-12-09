@@ -94,8 +94,12 @@ var remoteTriggersData string
 
 var remoteTriggersCreateCmd = &cobra.Command{
 	Use:   "create",
-	Short: "Create a trigger subscription (--data @file)",
-	Args:  cobra.NoArgs,
+	Short: "Create a trigger subscription (--data @file) — with key/secret pins, studio only from a stored token",
+	Long: "Create a trigger subscription. A subscription that pins a stored key " +
+		"or secret (key_overrides, secret_overrides) takes a team admin's live " +
+		"session (the studio): from the personal access token the CLI stores the " +
+		"instance answers 403. An unpinned subscription stays open.",
+	Args: cobra.NoArgs,
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		return cli.RemoteSendData(cmd.Context(), c, p, "POST", "/api/v1/triggers", remoteTriggersData, "trigger JSON")
 	}),
@@ -103,8 +107,13 @@ var remoteTriggersCreateCmd = &cobra.Command{
 
 var remoteTriggersUpdateCmd = &cobra.Command{
 	Use:   "update <id>",
-	Short: "Update a trigger subscription (--data @file)",
-	Args:  cobra.ExactArgs(1),
+	Short: "Update a trigger subscription (--data @file) — re-pinning: studio only from a stored token",
+	Long: "Update a trigger subscription. A write that changes a subscription's " +
+		"key or secret pins, or anything but the enabled flag of a pinned one, " +
+		"takes a team admin's live session (the studio): from the personal access " +
+		"token the CLI stores the instance answers 403. Pausing or resuming, and " +
+		"editing an unpinned subscription, stay open.",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		return cli.RemoteSendData(cmd.Context(), c, p, "PUT", "/api/v1/triggers/"+args[0], remoteTriggersData, "trigger JSON")
 	}),

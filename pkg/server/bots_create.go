@@ -144,6 +144,12 @@ func (s *Server) handleBotCreateCloud(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bs := botsource.BotSource{TenantID: teamID, Slug: spec.Slug, Files: files, CreatedBy: id.UserID}
+	// The scaffold's credential facts (its model, backend, secrets) are a
+	// creation's, judged against no bundle at all.
+	if err := s.botCredentialWriteAdmitted(r.Context(), spec.Slug, nil, bs.Files); err != nil {
+		s.writeBotCredentialRefusal(w, r, err)
+		return
+	}
 	if _, err := s.botSources.Create(store.WithTenant(r.Context(), teamID), bs); err != nil {
 		s.botSourceError(w, r, err)
 		return

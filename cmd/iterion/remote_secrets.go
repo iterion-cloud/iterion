@@ -58,8 +58,14 @@ var remoteSecretsListCmd = &cobra.Command{
 
 var remoteSecretsSetCmd = &cobra.Command{
 	Use:   "set <name>",
-	Short: "Create a secret (value from --from-env/--from-file/stdin)",
-	Args:  cobra.ExactArgs(1),
+	Short: "Create a secret (value from --from-env/--from-file/stdin) — a team secret under a forge secret name: studio only from a stored token",
+	Long: "Create a secret. A team secret named forge_token, gitlab_token, " +
+		"github_token or the forge.secret a bot of the team declares is what " +
+		"every lane with no pin or binding for that name presents to the forge, " +
+		"so creating one takes a live session (the studio): from the personal " +
+		"access token the CLI stores the instance answers 403. Any other name, " +
+		"and a personal secret (--scope me), stay open.",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		value, err := cli.ReadSecretValue(remoteSecretFromEnv, remoteSecretFromFile, true)
 		if err != nil {
@@ -71,8 +77,15 @@ var remoteSecretsSetCmd = &cobra.Command{
 
 var remoteSecretsRotateCmd = &cobra.Command{
 	Use:   "rotate <secret-id>",
-	Short: "Rotate a secret's value",
-	Args:  cobra.ExactArgs(1),
+	Short: "Rotate a secret's value — a team secret presented to a forge: studio only from a stored token",
+	Long: "Rotate a secret's value. The value of a team secret a lane presents to " +
+		"a forge — named forge_token, gitlab_token, github_token or the forge.secret " +
+		"a bot of the team declares, or bound or pinned under one of those names — " +
+		"is what every such lane authenticates with, so rotating it takes a live " +
+		"session (the studio): from the personal access token the CLI stores the " +
+		"instance answers 403. Every other rotation, and a personal secret's " +
+		"(--scope me), stay open.",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		value, err := cli.ReadSecretValue(remoteSecretFromEnv, remoteSecretFromFile, true)
 		if err != nil {
@@ -84,8 +97,12 @@ var remoteSecretsRotateCmd = &cobra.Command{
 
 var remoteSecretsDeleteCmd = &cobra.Command{
 	Use:   "delete <secret-id>",
-	Short: "Delete a secret",
-	Args:  cobra.ExactArgs(1),
+	Short: "Delete a secret — a team secret: studio only from a stored token",
+	Long: "Delete a secret. Deleting a team secret makes every lane that pinned, " +
+		"bound or named it present the next candidate instead, so it takes a " +
+		"live session (the studio): from the personal access token the CLI " +
+		"stores the instance answers 403. A personal secret (--scope me) stays open.",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := remoteScopedBase(cmd, c, "secrets")
 		if err != nil {
@@ -125,8 +142,15 @@ var (
 
 var remoteAPIKeysCreateCmd = &cobra.Command{
 	Use:   "create",
-	Short: "Add an API key (--provider + --name; value from --from-env/--from-file/stdin)",
-	Args:  cobra.NoArgs,
+	Short: "Add an API key (--provider + --name; value from --from-env/--from-file/stdin) — a shared default or gateway: studio only from a stored token",
+	Long: "Add an API key. A team, org or platform key created as the default " +
+		"(--default) outranks every other shared key of its provider, so it is what " +
+		"the scope's lanes spend, and one carrying its own gateway (--base-url, " +
+		"openai_compatible) sends the scope's prompts to that host: creating either " +
+		"takes a live session (the studio) — from the personal access token the CLI " +
+		"stores the instance answers 403. A non-default vendor key, and a personal " +
+		"key (--scope me), stay open.",
+	Args: cobra.NoArgs,
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		if remoteAPIKeyProvider == "" || remoteAPIKeyName == "" {
 			return fmt.Errorf("--provider and --name are required")
@@ -144,7 +168,12 @@ var remoteAPIKeysUpdateData string
 var remoteAPIKeysUpdateCmd = &cobra.Command{
 	Use:   "update <key-id>",
 	Short: "Update an API key's metadata (--data JSON); the secret and a gateway move go through rotate",
-	Args:  cobra.ExactArgs(1),
+	Long: "Update an API key's metadata. On a team, org or platform key, " +
+		"is_default, bots and repos decide which key the scope's lanes spend, so a " +
+		"change to one of them takes a live session (the studio): from the personal " +
+		"access token the CLI stores the instance answers 403. A rename, a cap, and " +
+		"every change to a personal key stay open.",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := remoteScopedBase(cmd, c, "api-keys")
 		if err != nil {
@@ -159,7 +188,13 @@ var remoteAPIKeysRotateBaseURL string
 var remoteAPIKeysRotateCmd = &cobra.Command{
 	Use:   "rotate <key-id>",
 	Short: "Rotate an API key's secret (value from --from-env/--from-file/stdin); --base-url moves a gateway key in the same write",
-	Args:  cobra.ExactArgs(1),
+	Long: "Rotate an API key's secret. --base-url moves an openai_compatible key to " +
+		"another gateway in the same write; on a team, org or platform key that move " +
+		"sends every prompt of the scope's lanes to another host, so it takes a live " +
+		"session (the studio): from the personal access token the CLI stores the " +
+		"instance answers 403. A rotation that keeps the gateway, and every rotation " +
+		"of a personal key (--scope me), stay open.",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		value, err := cli.ReadSecretValue(remoteSecretFromEnv, remoteSecretFromFile, true)
 		if err != nil {
@@ -171,8 +206,12 @@ var remoteAPIKeysRotateCmd = &cobra.Command{
 
 var remoteAPIKeysDeleteCmd = &cobra.Command{
 	Use:   "delete <key-id>",
-	Short: "Delete an API key",
-	Args:  cobra.ExactArgs(1),
+	Short: "Delete an API key — a shared key: studio only from a stored token",
+	Long: "Delete an API key. Deleting a team, org or platform key moves every lane " +
+		"that spent it onto the next key, so it takes a live session (the studio): " +
+		"from the personal access token the CLI stores the instance answers 403. " +
+		"A personal key (--scope me) stays open.",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := remoteScopedBase(cmd, c, "api-keys")
 		if err != nil {
@@ -188,8 +227,14 @@ var remoteBindingsData string
 
 var remoteBindingsCmd = &cobra.Command{
 	Use:   "bindings <bot-id> [create|delete <binding-id>]",
-	Short: "Bot↔secret bindings for a bot (team scope)",
-	Args:  cobra.RangeArgs(1, 3),
+	Short: "Bot↔secret bindings for a bot (team scope; create and delete — studio only from a stored token)",
+	Long: "List, create or delete a bot's secret bindings. A binding chooses which " +
+		"stored team secret every unattended lane of the bot presents under a " +
+		"workflow secret name, and deleting one makes those lanes present the " +
+		"team's own secret of that name instead, so creating or deleting one takes " +
+		"a live session (the studio): from the personal access token the CLI " +
+		"stores the instance answers 403.",
+	Args: cobra.RangeArgs(1, 3),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := teamBase(cmd, c, "/bots/"+args[0]+"/bindings")
 		if err != nil {

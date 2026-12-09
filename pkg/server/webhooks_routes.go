@@ -39,10 +39,15 @@ func (s *Server) registerWebhookRoutes() {
 	// outlives the credential it is minted from: they go through the
 	// derivation chokepoint (auth.MintTeamToken), so the access token of a
 	// revoked session mints none (401) and a personal access token never
-	// does (403).
+	// does (403). The update asks the same question: it re-aims the delivery
+	// channel the token opened — the forge host it calls (forge_base_url),
+	// the stored keys and secrets it spends (key_overrides,
+	// secret_overrides), the connection it answers to — and each of those
+	// choices outlives the credential that writes it exactly as the token
+	// does, so a credential that may not open the channel may not re-aim it.
 	s.mux.Handle("POST /api/teams/{id}/webhooks", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleCreateWebhook))))
 	s.mux.Handle("GET /api/teams/{id}/webhooks/{webhook_id}", s.requireAuth(http.HandlerFunc(s.handleGetWebhook)))
-	s.mux.Handle("PATCH /api/teams/{id}/webhooks/{webhook_id}", s.requireAuth(http.HandlerFunc(s.handleUpdateWebhook)))
+	s.mux.Handle("PATCH /api/teams/{id}/webhooks/{webhook_id}", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleUpdateWebhook))))
 	s.mux.Handle("DELETE /api/teams/{id}/webhooks/{webhook_id}", s.requireAuth(http.HandlerFunc(s.handleDeleteWebhook)))
 	s.mux.Handle("POST /api/teams/{id}/webhooks/{webhook_id}/rotate", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleRotateWebhook))))
 	s.mux.Handle("GET /api/teams/{id}/webhooks/{webhook_id}/deliveries", s.requireAuth(http.HandlerFunc(s.handleListWebhookDeliveries)))

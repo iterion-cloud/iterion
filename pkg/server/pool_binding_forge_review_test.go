@@ -48,7 +48,7 @@ func TestPoolForgeReview_SharedCredentialsScopeWavesAPoolBindingPastReview(t *te
 	connID := firstConnID(t, s)
 
 	w := httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(teamAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots",
+	s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(teamAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots",
 		`{"connection_id":"`+connID+`","repo":"group/api","bot_ids":["review-pr"],"pool":{"pool_id":"pool-o1","enabled":true}}`, "t1"))
 	t.Logf("enable with an org-pool block, shared_credentials scope, funded team: code=%d", w.Code)
 	if w.Code == http.StatusOK {

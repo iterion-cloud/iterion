@@ -316,9 +316,11 @@ func parkApproval(t *testing.T, f *derivationFixture, id, connID, repo, integrat
 // team-token mint owes (401 for a revoked session's access token, 403 for a
 // personal access token), while the gestures that reuse the integration's
 // sealed secret — the reconcile docs/webhooks.md prescribes, a settings-only
-// PATCH, the approval of an UPDATE record — mint nothing and stay open to a
-// stored token. Each of those is checked on the token HASH, which a mint
-// would change.
+// PATCH — mint nothing and stay open to a stored token. Each of those is
+// checked on the token HASH, which a mint would change. The approval of an
+// UPDATE record mints nothing either, but it replays the parked request's
+// credential choices and asks the approver's session for them
+// (TestProvisionApprove_APersonalAccessTokenApprovesNoParkedCredentialChoice).
 func TestTeamTokenMints_TheRepoBotProvisioningIsGatedWhereItMints(t *testing.T) {
 	t.Parallel()
 	t.Run("the first enable of a repo: a revoked session's access token mints none", func(t *testing.T) {
@@ -402,7 +404,6 @@ func TestTeamTokenMints_TheRepoBotProvisioningIsGatedWhereItMints(t *testing.T) 
 		}
 		minted := onlyHook(t, f)
 		patToken := patPinnedToTeamTA(t, f)
-		parkApproval(t, f, "00000000-0000-4000-8000-0000000000bb", connID, "group/api", enabled.IntegrationID, []string{"review-pr"})
 
 		for _, c := range []teamTokenMint{
 			// The reconcile docs/webhooks.md prescribes: the same POST,
@@ -410,8 +411,6 @@ func TestTeamTokenMints_TheRepoBotProvisioningIsGatedWhereItMints(t *testing.T) 
 			{http.MethodPost, "/api/teams/ta/forge/repo-bots", repoBotsEnableBody(connID, "group/api")},
 			// A settings-only patch: the gate switch of docs/merge-gate.md.
 			{http.MethodPatch, "/api/teams/ta/forge/repo-bots/" + enabled.IntegrationID, `{"launch_vars":{"gate_context":"iterion/revi"}}`},
-			// An org approval standing for an UPDATE of that integration.
-			{http.MethodPost, "/api/orgs/o1/provision-approvals/00000000-0000-4000-8000-0000000000bb/approve", ""},
 		} {
 			code, _, body := f.call(t, c.method, c.path, patToken, c.body)
 			if code != http.StatusOK {

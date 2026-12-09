@@ -406,25 +406,25 @@ asymmetry: not listable there, still mutable there.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/teams/{id}/api-keys` | team member | List team's BYOK keys (a user-scoped personal key is not listed — see `/api/me/api-keys`) |
-| `POST` | `/api/teams/{id}/api-keys` | team admin | Create — `base_url` required for `openai_compatible` (https, canonical; literal non-public addresses and reserved names refused) and refused elsewhere; `repos` restricts the key to repositories (full forge paths, no URL or glob); unknown fields and a second JSON value are refused (strict) |
-| `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Rename, toggle default, ROTATE the sealed secret (same shape gate as create, new `last4` + fingerprint), set `max_concurrent_runs` (0 = uncapped), replace the `bots` or `repos` audience, move a gateway key's `base_url` — a rotation: `secret` is required in the same request and is sealed under the new URL, a move without it is `400` (the stored secret is never re-sealed for a host its holder did not prove it for), re-sending the stored URL is a no-op — and every rotation of a gateway key answers `409` when another writer rotated or moved the key between the read and the write; `base_url` on a vendor key is `400`, blank included (a create ignores an empty one as absent); unknown fields and a second JSON value are refused (strict) — an absent field is left alone, `"bots": []` clears it. The write is a `$set` of the named fields only, never a replace of the row. A row whose `provider` this server build does not know (written by a newer server during a rolling update, or left by a rollback) is refused with `409`, audited as `refused`: update it from a current server, or delete it |
-| `DELETE` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Delete — `404` on a row that is absent or tenant-hidden, never a success receipt for a no-op revoke |
+| `POST` | `/api/teams/{id}/api-keys` | team admin | Create — `base_url` required for `openai_compatible` (https, canonical; literal non-public addresses and reserved names refused) and refused elsewhere; `repos` restricts the key to repositories (full forge paths, no URL or glob); unknown fields and a second JSON value are refused (strict). A key created as the default (`is_default`) outranks the team's other keys, and one carrying its own gateway (`base_url`) sends the team's prompts to that host, so either takes a live session: a personal access token is refused (`403`) |
+| `PATCH` | `/api/teams/{id}/api-keys/{key_id}` | team admin | Rename, toggle default, ROTATE the sealed secret (same shape gate as create, new `last4` + fingerprint), set `max_concurrent_runs` (0 = uncapped), replace the `bots` or `repos` audience, move a gateway key's `base_url` — a rotation: `secret` is required in the same request and is sealed under the new URL, a move without it is `400` (the stored secret is never re-sealed for a host its holder did not prove it for), re-sending the stored URL is a no-op — and every rotation of a gateway key answers `409` when another writer rotated or moved the key between the read and the write; `base_url` on a vendor key is `400`, blank included (a create ignores an empty one as absent); unknown fields and a second JSON value are refused (strict) — an absent field is left alone, `"bots": []` clears it. The write is a `$set` of the named fields only, never a replace of the row. A row whose `provider` this server build does not know (written by a newer server during a rolling update, or left by a rollback) is refused with `409`, audited as `refused`: update it from a current server, or delete it. A change of `is_default`, `bots` or `repos` decides which key the team's lanes spend, and a move of `base_url` where it sends their prompts, so each takes a live session: a personal access token is refused (`403`); a rename, a cap and a rotation that keeps the gateway stay open |
+| `DELETE` | `/api/teams/{id}/api-keys/{key_id}` | team admin, live session | Delete — the lanes that spent the key move onto the next one, so a personal access token is refused (`403`); `404` on a row that is absent or tenant-hidden, never a success receipt for a no-op revoke |
 | `GET` | `/api/me/api-keys` | member | List own user-scoped keys |
 | `POST` | `/api/me/api-keys` | member | Create personal key (same fields and rules as the team route) |
-| `PATCH` | `/api/me/api-keys/{key_id}` | per record scope | Update — same write semantics and `409` on a row from a newer build as the team route |
-| `DELETE` | `/api/me/api-keys/{key_id}` | per record scope | Delete — `404` on a row that is absent or tenant-hidden (see the note above) |
+| `PATCH` | `/api/me/api-keys/{key_id}` | per record scope | Update — same write semantics and `409` on a row from a newer build as the team route; on a **team** key the same changes take a live session; a personal key stays open |
+| `DELETE` | `/api/me/api-keys/{key_id}` | per record scope | Delete — deleting a **team** key through this path takes a live session, as above; a personal key's delete stays open; `404` on a row that is absent or tenant-hidden (see the note above) |
 | `GET` | `/api/teams/{id}/secrets` | team member | List team's generic secrets |
-| `POST` | `/api/teams/{id}/secrets` | team admin | Create |
-| `PATCH` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Update |
-| `DELETE` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Delete — `404` on a row that is absent or tenant-hidden |
+| `POST` | `/api/teams/{id}/secrets` | team admin | Create — a secret named `forge_token`, `gitlab_token`, `github_token` or the `forge.secret` a bot of the team declares is what every lane with no pin or binding for that name presents to the forge: it takes a live session, a personal access token is refused (`403`); any other name stays open |
+| `PATCH` | `/api/teams/{id}/secrets/{secret_id}` | team admin | Update — a **rename** takes a live session (a team secret's name is the workflow secret name every lane resolves it under, `forge_token` included): a personal access token is refused (`403`); so does **rotating the value** of a secret a lane presents to a forge — named `forge_token`, `gitlab_token`, `github_token` or a bot's `forge.secret`, or bound or pinned under one of those names; every other rotation stays open |
+| `DELETE` | `/api/teams/{id}/secrets/{secret_id}` | team admin, live session | Delete — every lane that pinned, bound or named the secret falls through to the next candidate, so a personal access token is refused (`403`), a revoked session's access token too (`401`); `404` on a row that is absent or tenant-hidden |
 | `GET` | `/api/me/secrets` | member | Personal secrets |
 | `POST` | `/api/me/secrets` | member | Create |
-| `PATCH` | `/api/me/secrets/{secret_id}` | per record scope | Update |
-| `DELETE` | `/api/me/secrets/{secret_id}` | per record scope | Delete — `404` on a row that is absent or tenant-hidden (see the note above) |
+| `PATCH` | `/api/me/secrets/{secret_id}` | per record scope | Update — renaming a **team** secret, or rotating one a lane presents to a forge, through this path takes a live session, as above; a personal secret's rename and rotation stay open |
+| `DELETE` | `/api/me/secrets/{secret_id}` | per record scope | Delete — deleting a **team** secret through this path takes a live session, as above; a personal secret's delete stays open; `404` on a row that is absent or tenant-hidden (see the note above) |
 | `GET` | `/api/teams/{id}/bots/{bot_id}/bindings` | team member | List bot bindings |
-| `POST` | `/api/teams/{id}/bots/{bot_id}/bindings` | team admin | Create binding |
-| `PATCH` | `/api/teams/{id}/bots/{bot_id}/bindings/{binding_id}` | team admin | Update |
-| `DELETE` | `/api/teams/{id}/bots/{bot_id}/bindings/{binding_id}` | team admin | Delete |
+| `POST` | `/api/teams/{id}/bots/{bot_id}/bindings` | team admin, live session | Create binding — it chooses which stored secret every unattended lane of the bot presents, so a personal access token is refused (`403`), a revoked session's access token too (`401`) |
+| `PATCH` | `/api/teams/{id}/bots/{bot_id}/bindings/{binding_id}` | team admin, live session | Update — refused to a personal access token (`403`), like the create |
+| `DELETE` | `/api/teams/{id}/bots/{bot_id}/bindings/{binding_id}` | team admin, live session | Delete — the bot's lanes then present the team's own secret of that name, so a personal access token is refused (`403`), like the create |
 
 Sources:
 [pkg/server/byok_routes.go](../pkg/server/byok_routes.go),
@@ -453,6 +453,22 @@ not enabled on this server`.
 | `DELETE` | `/api/teams/{id}/bot-sources/{slug}` | bot editor | Delete the bot |
 | `POST` | `/api/teams/{id}/bot-sources/{slug}/fork` | bot editor | Fork a baked catalog bot (`{from}`) into an editable copy |
 | `POST` | `/api/teams/{id}/bot-sources/{slug}/import` | bot editor | Import a `.botz` archive (multipart `file`) or a folder (multipart `files`, one part per file), plus `replace`, through the same write as the whole-bundle `PUT` |
+
+Every write of a bot source above — the bundle `PUT`, a file put or delete,
+a fork, an import, the bot's delete — and their platform twins
+(`/api/admin/bots/{slug}…`), the cloud create (`POST /api/v1/bots`) and the
+assistant's commit (`POST /api/v1/assistant/authoring/commit`) compare the
+bot's **credential facts** before and after: the manifest's `routing`,
+`forge.secret`, `forge.token_scopes`, `forge.review_bots` and
+`dependencies`, and each workflow's `secrets`, MCP servers, `mcp`,
+`sandbox`, `backend`, `default_backend`, `model`, `interaction_model`,
+`provider`, `fallbacks`, `capabilities` and `connection`. A write that
+changes one takes a live session: a personal access token is refused
+(`403`, the facts named in the message). A creation is judged against no
+bot at all, so a new bot naming any of them counts as a change; a bot's
+delete is judged against the bundle the lanes fall through to (the platform
+override, else the baked bot of the slug), and is open when nothing answers
+below. A write that leaves every fact as stored stays open.
 
 Every write validates the whole file map. A key ending in `.bot.yaml` — an
 author document, a draft of a `.bot`, never what launches — is refused with
@@ -650,6 +666,7 @@ card's own team beyond that. Sources:
 |---|---|---|---|
 | `GET` | `/api/teams/{id}/forge/connections` | team member | List forge connections |
 | `POST` | `/api/teams/{id}/forge/connections` | team admin | Connect a forge (PAT / OAuth / GitHub-App install) |
+| `PATCH` | `/api/teams/{id}/forge/connections/{conn_id}` | team admin | One of `webhook_base_url`, `security_read_enabled`, `pat` per request. Pinning a non-empty `webhook_base_url` takes a live session — the next reconcile re-registers the connection's hook secrets at that base — so a personal access token is refused (`403`); clearing it (`""`) stays open |
 | `DELETE` | `/api/teams/{id}/forge/connections/{conn_id}` | team admin | Remove a connection |
 | `GET` | `/api/teams/{id}/forge/connections/{conn_id}/health` | team member | Connection health / token probe |
 | `POST` | `/api/teams/{id}/forge/connections/{conn_id}/refresh` | team member | GitHub App only: re-probe live installation grants, persist them, and force a fresh token mint |
@@ -658,13 +675,13 @@ card's own team beyond that. Sources:
 | `GET` | `/api/teams/{id}/forge/repos` | team member | Team's forge-linked repos |
 | `POST` | `/api/teams/{id}/forge/repos` | team admin | Create a repo (opt-in `RepoCreator` capability) |
 | `GET` | `/api/teams/{id}/forge/oauth-apps` | team member | List per-tenant OAuth apps |
-| `POST` | `/api/teams/{id}/forge/oauth-apps` | team admin | Register an OAuth app (`manual` / `auto` / `auto_from_connection`) |
+| `POST` | `/api/teams/{id}/forge/oauth-apps` | team admin | Register an OAuth app (`manual` / `auto` / `auto_from_connection`). A non-empty `webhook_base_url` — the hook base every connection made through the app inherits — takes a live session: a personal access token is refused (`403`) |
 | `DELETE` | `/api/teams/{id}/forge/oauth-apps/{app_id}` | team admin | Remove an OAuth app |
 | `POST` | `/api/teams/{id}/forge/oauth-apps/github-manifest` | team admin | Start the GitHub App-manifest auto-create flow |
 | `GET` | `/api/teams/{id}/forge/repo-bots` | team member | List repo→bot provisionings (integrations) |
 | `GET` | `/api/teams/{id}/forge/repo-bots/preview` | team admin | Preview what enabling a bot set subscribes to (no forge writes) |
 | `POST` | `/api/teams/{id}/forge/repo-bots` | team admin; a repo's FIRST enable mints its hook token, so a personal access token is refused 403 (a reconcile of a provisioned repo mints nothing and passes) | Enable bots on a repo (provision webhook + hook + secret + bindings) |
-| `PATCH` | `/api/teams/{id}/forge/repo-bots/{integration_id}` | team admin | Set the bot set and the repo's operator settings. A PRESENT `bot_ids` replaces the stored set; an ABSENT one keeps it, so a settings-only patch need not echo it; an explicitly empty one is a `400` — `DELETE` removes the integration. In an org that requires provision approval, a patch that widens the repo's automation — adding a bot, turning auto-fix on or sending `schedule_crons`, for example — answers `202 pending_approval` (`409` while another request for the repo is pending) and changes nothing until approved; a caller who manages the org is not parked, nor, under the `shared_credentials` scope, a team that funds its own runs |
+| `PATCH` | `/api/teams/{id}/forge/repo-bots/{integration_id}` | team admin | Set the bot set and the repo's operator settings. A PRESENT `bot_ids` replaces the stored set; an ABSENT one keeps it, so a settings-only patch need not echo it; an explicitly empty one is a `400` — `DELETE` removes the integration. In an org that requires provision approval, a patch that widens the repo's automation — adding a bot, turning auto-fix on or sending `schedule_crons`, for example — answers `202 pending_approval` (`409` while another request for the repo is pending) and changes nothing until approved; a caller who manages the org is not parked, nor, under the `shared_credentials` scope, a team that funds its own runs. A `routing` or `pool` block that changes what the integration holds — here or on the enable — chooses which stored credential its launches spend: a personal access token is refused (`403`); an echoed block stays open |
 | `DELETE` | `/api/teams/{id}/forge/repo-bots/{integration_id}` | team admin | Disable / deprovision (tears down webhook + hook) |
 | `PUT` | `/api/teams/{id}/forge/repo-bots/{integration_id}/routing` | team admin | Flip one lane of the integration between `legacy`, `shadow` and `spine` (`{"lane": "issues", "mode": "spine"}`, ADR-172). It projects the subscriptions first and refuses spine (`409`, with the code and reason) when the lane has no enabled row, a bot's rows overlap, or the webhook config holds hand-pinned `launch_vars`. In an org that requires provision approval, a flip TO spine by a caller who does not manage the org answers `409 approval_required` — except, under the org's `shared_credentials` scope, for a team that funds its own runs; a flip back to `legacy` (`{"lane": "issues", "mode": "legacy"}`) never asks the gate |
 | `POST` | `/api/teams/{id}/forge/repo-bots/{integration_id}/subscriptions/sync` | team admin | Project the integration's forge subscriptions now and answer the report: enabled and disabled rows per bot with their labels and reasons, the warnings, the digest, any hand-pinned `launch_vars` keys. Run it after any manifest change of a bot on a spine-routed integration (until then its deliveries answer `503 subscriptions_stale`) |
@@ -686,7 +703,7 @@ onto cards as `area:`/`mode:`/`prio:` labels. Runbook:
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/teams/{id}/board-binding` | team member | The binding, incl. the effective status map and the last sync |
-| `PUT` | `/api/teams/{id}/board-binding` | team admin | Bind / re-bind (resolves the board and caches its ids) |
+| `PUT` | `/api/teams/{id}/board-binding` | team admin, live session | Bind / re-bind (resolves the board and caches its ids). It chooses which stored connection the sync worker writes through, and to which board, so a personal access token is refused (`403`), a revoked session's access token too (`401`) |
 | `DELETE` | `/api/teams/{id}/board-binding` | team admin | Unbind |
 
 `PUT` takes the board's **address**, never its ids — every id in the stored
@@ -723,7 +740,7 @@ CRUD (operator-side) plus per-provider delivery URLs.
 | `GET` | `/api/teams/{id}/webhooks` | team member | List |
 | `POST` | `/api/teams/{id}/webhooks` | team admin | Create + mint `iwh_` token (shown once) |
 | `GET` | `/api/teams/{id}/webhooks/{webhook_id}` | team member | Get one |
-| `PATCH` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin | Update |
+| `PATCH` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin, live session | Update — re-aims the channel the token opened (forge host, key and secret pins), so it asks what the create asks: a personal access token is refused (`403`), a revoked session's access token too (`401`) |
 | `DELETE` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin | Delete |
 | `POST` | `/api/teams/{id}/webhooks/{webhook_id}/rotate` | team admin | Rotate token + re-seal HMAC |
 | `GET` | `/api/teams/{id}/webhooks/{webhook_id}/deliveries` | team member | Last ~100 deliveries |
@@ -779,14 +796,29 @@ pool — full model in [credential-pool.md](credential-pool.md).
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/me/pool` | member | Your pledges and what they have served. Each entry carries its `id` (and `key_id` for an api_key pledge) |
-| `PUT` | `/api/me/pool/{source}/{ref}` | member | Create or update a pledge (ceilings, sharing window, bot allow-list). The body's `key_id` completes an api_key pledge's identity |
+| `PUT` | `/api/me/pool/{source}/{ref}` | member | Create or update a pledge (ceilings, sharing window, bot allow-list). The body's `key_id` completes an api_key pledge's identity. A pledge that lends (any body but `"enabled": false`) takes a live session: a personal access token is refused (`403`); a pause stays open |
 | `DELETE` | `/api/me/pool/entries/{pledge}` | member | Withdraw one pledge by its own id — the only address that names one of two keys of one provider. A pledge of somebody else answers 404 |
 | `DELETE` | `/api/me/pool/{source}/{ref}` | member | Withdraw, kept one release as a shim for the id route. Exact for an `oauth` pair; an api_key pair takes `?key_id=`, and without it a single match is withdrawn while several answer 400 |
 | `GET` | `/api/me/pool/history` | member | The runs your quota served |
 | `GET` | `/api/teams/{id}/pool` | team member | The pool's policy. The donor roster rides along only for an org admin/owner (`canManageOrg`) — who lends, and how much they have given, is the contributors' own business |
-| `PUT` | `/api/teams/{id}/pool` | org admin | Set the audience policy deciding who may draw. The pool document is keyed by ORG, so a team admin/owner who is not also an org admin/owner is refused `403` |
+| `PUT` | `/api/teams/{id}/pool` | org admin | Set the audience policy deciding who may draw. The pool document is keyed by ORG, so a team admin/owner who is not also an org admin/owner is refused `403`. A write that sets the audience or switches the pool on takes a live session: a personal access token is refused (`403`); `{"enabled": false}` alone stays open |
 
 Source: [pkg/server/credpool_routes.go](../pkg/server/credpool_routes.go).
+
+The named pools and the routing levels choose which stored credential a lane
+spends, so their writes take a live session too — a personal access token is
+refused (`403`), a revoked session's access token (`401`), a super-admin's
+token included: `PUT`/`DELETE` of a pool attachment at every level
+(`/api/teams/{id}/pool-attachment`, `/api/teams/{id}/bots/{bot}/pool-attachment`,
+`/api/orgs/{id}/pool-attachment`, `/api/admin/llm/pool-attachment`),
+`PUT /api/pools/{id}` (switching a pool off alone stays open),
+`PUT /api/pools/{id}/entries`, `PUT /api/teams/{id}/routing-policy`,
+`PUT /api/orgs/{id}/routing-policy` and
+`PUT /api/admin/settings/platform-credentials`,
+`PATCH /api/orgs/{id}/credential-audience` (which of the org's teams spend its
+shared credentials) and `PUT /api/admin/teams/{id}/llm-fallback`
+([pkg/server/pool_routes.go](../pkg/server/pool_routes.go),
+[pkg/server/routing_policy_routes.go](../pkg/server/routing_policy_routes.go)).
 
 ## Cloud schedules
 
@@ -796,8 +828,8 @@ Recurring bots, the cloud counterpart of `iterion schedule` —
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/teams/{id}/schedules` | team member | List the team's cron-scheduled bots |
-| `POST` | `/api/teams/{id}/schedules` | team admin | Create a schedule |
-| `PATCH` | `/api/teams/{id}/schedules/{sid}` | team admin | Update one |
+| `POST` | `/api/teams/{id}/schedules` | team admin | Create a schedule — one that sets `repo_url`, `key_overrides`, `routing` or `pool` takes a live session: a personal access token is refused (`403`) |
+| `PATCH` | `/api/teams/{id}/schedules/{sid}` | team admin | Update one — a patch that changes `repo_url`, `key_overrides`, `routing` or `pool` (set, replace or clear) takes a live session: a personal access token is refused (`403`); echoing the stored values back stays open |
 | `DELETE` | `/api/teams/{id}/schedules/{sid}` | team admin | Remove one |
 
 `key_overrides` (provider → api key id) on the create and the `PATCH` pins
@@ -827,9 +859,9 @@ on `server_info.triggers_enabled` —
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/api/v1/triggers` | authenticated (no role) | List subscriptions (team-scoped in cloud) |
-| `POST` | `/api/v1/triggers` | member | Create one |
+| `POST` | `/api/v1/triggers` | member | Create one — a team admin's live session when it pins a key or a secret (`key_overrides`, `secret_overrides`): a personal access token is refused (`403`) |
 | `GET` | `/api/v1/triggers/{id}` | authenticated (no role) | Read one |
-| `PUT` | `/api/v1/triggers/{id}` | member | Replace one |
+| `PUT` | `/api/v1/triggers/{id}` | member | Replace one — a team admin's live session when the write decides the pins (changes them, or anything but `enabled` on a pinned row): a personal access token is refused (`403`) |
 | `DELETE` | `/api/v1/triggers/{id}` | member | Remove one |
 | `POST` | `/api/v1/triggers/emit` | member | Publish a custom event onto the bus |
 | `GET` | `/api/v1/triggers/health` | authenticated (no role) | The in-process schedule scheduler's liveness — a local-mode surface: cloud fires schedules through cloudsched, so there it answers `scheduler_running: false` |

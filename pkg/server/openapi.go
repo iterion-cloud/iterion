@@ -254,7 +254,7 @@ func title(s string) string {
 // super-admin re-derivation at the identity) refuses, per status.
 var chokepointRefusalDescriptions = map[int]string{
 	http.StatusUnauthorized:       "The credential presented is refused: the access token's session is revoked (signed out everywhere, refresh reuse, a password change), the account is disabled or pending a password change, the token is expired, or a personal access token's row is revoked, expired or gone.",
-	http.StatusForbidden:          "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or the account is not a platform super-admin on a platform-admin route.",
+	http.StatusForbidden:          "The credential presented may not do this: a personal access token asked for a credential of its own account (a switch, a token, an SSO link, a password) or for a team token that would outlive it (a webhook, share-link or invitation token), or asked to re-aim which stored credential a team lane presents or where it sends it (a webhook's or trigger's pins, a bot binding or its removal, a team secret's name, its removal or its creation under a forge secret name, a schedule's key pins, routing, pool or repository, a project-board binding, a hook base, a team secret's value under a forge secret name, a repo integration's routing or pool, a pool attachment, a pool's audience or entries, a pledge, a routing policy, the platform credential settings, a shared api key's default flag, audience, gateway or removal, a bot source's credential facts — its routing, forge secret, token scopes, review bots, dependencies, or a workflow's secrets, MCP servers, sandbox, backend, model, capabilities or connection —, an org approval of a parked provisioning), an access token naming no session asked for an SSO link, or the account is not a platform super-admin on a platform-admin route.",
 	http.StatusConflict:           "The change conflicts with the account's state (see the error code in the body).",
 	http.StatusTooManyRequests:    "The proof is throttled like the sign-in it stands for; Retry-After names the wait.",
 	http.StatusServiceUnavailable: "The request's record landed but a later step failed; sign in again and repeat the request (every step is idempotent).",
@@ -288,6 +288,7 @@ var gatedRouteChokepointCodes = map[string][]int{
 	"POST /api/orgs/{id}/sso/domains/{domain_id}/verify": {http.StatusUnauthorized, http.StatusForbidden},
 	"DELETE /api/orgs/{id}/sso/domains/{domain_id}":      {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/webhooks":                      {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/teams/{id}/webhooks/{webhook_id}":        {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/webhooks/{webhook_id}/rotate":  {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/config-shares":                 {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/teams/{id}/config-shares/{sid}/rotate":    {http.StatusUnauthorized, http.StatusForbidden},
@@ -299,6 +300,89 @@ var gatedRouteChokepointCodes = map[string][]int{
 	"POST /api/teams/{id}/forge/repo-bots":                          {http.StatusUnauthorized, http.StatusForbidden},
 	"PATCH /api/teams/{id}/forge/repo-bots/{integration_id}":        {http.StatusUnauthorized, http.StatusForbidden},
 	"POST /api/orgs/{id}/provision-approvals/{approval_id}/approve": {http.StatusUnauthorized, http.StatusForbidden},
+	// A connection's hook-base pin is asked inside the handler, on the
+	// pin of a base alone: the reconcile that follows it re-registers every
+	// hook of the connection, durable secret included, at that base.
+	"PATCH /api/teams/{id}/forge/connections/{conn_id}": {http.StatusUnauthorized, http.StatusForbidden},
+	// The routes that re-aim which stored credential a team lane presents,
+	// or where its hook delivers the durable secret, ask what a webhook's
+	// update asks (auth.MintTeamToken): a bot binding (gated at the
+	// registration), and inside the handler a trigger's pins, a team
+	// secret's rename, a schedule's key pins or repository, an app's hook
+	// base.
+	"POST /api/teams/{id}/bots/{bot_id}/bindings":               {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}": {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/triggers":                             {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/triggers/{sub}":                        {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/v1/triggers":                                     {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/v1/triggers/{id}":                                 {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/teams/{id}/secrets/{secret_id}":                 {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/me/secrets/{secret_id}":                         {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/schedules":                            {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/teams/{id}/schedules/{sid}":                     {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/forge/oauth-apps":                     {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/admin/forge/oauth-apps":                          {http.StatusUnauthorized, http.StatusForbidden},
+	// The routes whose write makes a lane fall through to, or present,
+	// another stored credential ask the same: a binding's delete and a
+	// board binding (gated at the registration), and inside the handler a
+	// team secret's delete and its create under a forge secret name.
+	"DELETE /api/teams/{id}/bots/{bot_id}/bindings/{binding_id}": {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/board-binding":                          {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/secrets":                               {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/teams/{id}/secrets/{secret_id}":                 {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/me/secrets/{secret_id}":                         {http.StatusUnauthorized, http.StatusForbidden},
+	// The routes that choose which stored key, pool or routing pair a lane
+	// spends, or which lanes may spend a stored credential, ask the same:
+	// pool attachments at every level, a pool's audience and entries, the
+	// org pool policy and a donor's pledge, the tenant routing policies and
+	// the platform credential settings (gated at the registration), and
+	// inside the handler a shared api key's default flag, audience and
+	// delete.
+	"PUT /api/admin/llm/pool-attachment":                {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/admin/llm/pool-attachment":             {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/orgs/{id}/pool-attachment":                {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/orgs/{id}/pool-attachment":             {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/pool-attachment":               {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/teams/{id}/pool-attachment":            {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/bots/{bot}/pool-attachment":    {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/teams/{id}/bots/{bot}/pool-attachment": {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/pools/{id}":                               {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/pools/{id}/entries":                       {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/pool":                          {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/me/pool/{source}/{ref}":                   {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/orgs/{id}/routing-policy":                 {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/routing-policy":                {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/admin/settings/platform-credentials":      {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/orgs/{id}/credential-audience":          {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/admin/teams/{id}/llm-fallback":            {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/api-keys":                     {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/teams/{id}/api-keys/{key_id}":           {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/teams/{id}/api-keys/{key_id}":          {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/me/api-keys/{key_id}":                   {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/me/api-keys/{key_id}":                  {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/orgs/{id}/api-keys":                      {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/orgs/{id}/api-keys/{key_id}":            {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/orgs/{id}/api-keys/{key_id}":           {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/admin/llm/api-keys":                      {http.StatusUnauthorized, http.StatusForbidden},
+	"PATCH /api/admin/llm/api-keys/{key_id}":            {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/admin/llm/api-keys/{key_id}":           {http.StatusUnauthorized, http.StatusForbidden},
+	// Every write of a bot source asks inside the handler when it changes
+	// the bundle's credential facts (botCredentialWriteAdmitted): a create,
+	// an update, a file put or delete, a fork, an import, the assistant's
+	// commit, and a delete that hands the lanes to the tier below.
+	"PUT /api/teams/{id}/bot-sources/{slug}":                   {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/bot-sources/{slug}/files/{path...}":    {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/teams/{id}/bot-sources/{slug}/files/{path...}": {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/teams/{id}/bot-sources/{slug}":                {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/bot-sources/{slug}/fork":             {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/bot-sources/{slug}/import":           {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/admin/bots/{slug}":                               {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/admin/bots/{slug}":                            {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/admin/bots/{slug}/files/{path...}":               {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/admin/bots/{slug}/files/{path...}":            {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/admin/bots/{slug}/fork":                         {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/v1/bots":                                        {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/v1/assistant/authoring/commit":                  {http.StatusUnauthorized, http.StatusForbidden},
 }
 
 // chokepointResponses answers the refusal response objects a route carries:

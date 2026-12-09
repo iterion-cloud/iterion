@@ -60,8 +60,25 @@ func teamAdminCtx() context.Context {
 	return auth.WithIdentity(context.Background(), auth.Identity{UserID: "teamadmin"})
 }
 
+// orgAdminCtx is the approver as a server without an auth service sees
+// it: the dev-mode principal, which the derivation chokepoint the approval
+// asks admits (asDevMode). The chokepoint's refusal of a personal access
+// token is covered over the real handler (bot_credential_gates_test.go).
 func orgAdminCtx() context.Context {
-	return auth.WithIdentity(context.Background(), auth.Identity{UserID: "orgadmin"})
+	return auth.WithIdentity(context.Background(), auth.Identity{UserID: "orgadmin", Credential: auth.CredentialDevMode})
+}
+
+// asDevMode stamps the identity ctx carries as the dev-mode principal. A
+// write that chooses which stored credential a lane spends (a routing or
+// pool block, a shared api key's delete) asks the derivation chokepoint,
+// which admits the dev-mode principal on a server without an auth service:
+// a handler-direct test then reaches the right it exercises, while the
+// chokepoint itself is covered over the real handler
+// (credential_choice_route_gates_test.go).
+func asDevMode(ctx context.Context) context.Context {
+	id, _ := auth.FromContext(ctx)
+	id.Credential = auth.CredentialDevMode
+	return auth.WithIdentity(ctx, id)
 }
 
 func firstConnID(t *testing.T, s *Server) string {
@@ -562,7 +579,7 @@ func TestParkedProvision_ReplaysTheRoutingBlock(t *testing.T) {
 
 	block := &llmroute.Policy{Overrides: []llmroute.Override{{Selector: "judge", Backend: "claw"}}}
 	w := httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(teamAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots",
+	s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(teamAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots",
 		`{"connection_id":"`+connID+`","repo":"group/api","bot_ids":["review-pr"],"routing":`+string(mustJSON(t, block))+`}`, "t1"))
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("enable should park: code=%d body=%s", w.Code, w.Body.String())
@@ -583,7 +600,7 @@ func TestParkedProvision_ReplaysTheRoutingBlock(t *testing.T) {
 
 	// Approve → the block lands on BOTH records.
 	w = httptest.NewRecorder()
-	req := orgReq(orgAdminCtx(), "POST", "/api/orgs/o1/provision-approvals/"+approvalID+"/approve", "", "o1")
+	req := orgReq(asDevMode(orgAdminCtx()), "POST", "/api/orgs/o1/provision-approvals/"+approvalID+"/approve", "", "o1")
 	req.SetPathValue("approval_id", approvalID)
 	s.handleApproveProvision(w, req)
 	if w.Code != http.StatusOK {

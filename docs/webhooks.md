@@ -80,6 +80,14 @@ iterion remote forge connections webhook-base <conn-id> \
 iterion remote forge connections webhook-base <conn-id> --url ""   # clear
 ```
 
+Pinning a base takes a **live session** (the studio, or a CLI holding a
+session credential): the reconcile below re-registers every hook of the
+connection — its durable `iwh_` secret included, which a GitLab hook sends
+in clear to its URL — at the pinned base, so the pin asks what minting that
+secret asked, and a personal access token is refused (`403`). Clearing the
+pin hands the hooks back to the deployment's public URL and stays open to
+one.
+
 **From the studio**, the same pin lives on the connection card:
 **Integrations → Repositories** (`/integrations`) → the connection's
 **`Webhook delivery`** row, which says where this connection's hooks point:
@@ -109,9 +117,16 @@ the PATCH, on purpose: a wrong base does not fail when it is set — it fails
 as hooks that register successfully and never arrive.
 
 Re-provisioning a repo is the gesture that applies it, and it is a
-**reconcile** — and it mints nothing, so a stored personal access token may
-run it where the repo's first enable is refused
-([cloud-cli](cloud-cli.md#tenant-scope-teams--orgs)):
+**reconcile** — it mints nothing, so a stored personal access token may run
+it where the repo's first enable is refused
+([cloud-cli](cloud-cli.md#tenant-scope-teams--orgs)) — **as long as the hook
+stays on its origin**. A reconcile that moves an existing hook to another
+scheme or host (a base pinned on the connection, a deployment whose public
+URL changed, an integration with no recorded hook URL) re-issues the hook's
+durable `iwh_` secret at that origin, so it asks what minting the secret
+asked: it takes a live session, and a personal access token's reconcile is
+refused (`403`) with the hook left where it was. Run the move once from the
+studio; later reconciles keep the new origin and stay open to a token:
 `POST /api/teams/{id}/forge/repo-bots` with the repo's current
 `bot_ids` and nothing else (`launch_vars`, `overlap`,
 `auto_fix_on_gate_failure` and `hold_labels` all mean "leave the stored one
@@ -1711,7 +1726,7 @@ team admin (`canManageTeam`) for mutations; team membership
 | `GET` | `/api/teams/{id}/webhooks` | team member | List webhooks for the team |
 | `POST` | `/api/teams/{id}/webhooks` | team admin | Create + mint token (returned once) |
 | `GET` | `/api/teams/{id}/webhooks/{webhook_id}` | team member | Read a single webhook |
-| `PATCH` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin | Update name/enabled/scope/rate/quota/vars/key_overrides and the config keys below |
+| `PATCH` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin, live session | Update name/enabled/scope/rate/quota/vars/key_overrides and the config keys below — refused to a personal access token (`403`), like the create and the rotate |
 | `DELETE` | `/api/teams/{id}/webhooks/{webhook_id}` | team admin | Remove (deliveries kept for audit) |
 | `POST` | `/api/teams/{id}/webhooks/{webhook_id}/rotate` | team admin | Rotate token + re-seal HMAC secret |
 | `GET` | `/api/teams/{id}/webhooks/{webhook_id}/deliveries` | team member | List recent deliveries (default 100) |

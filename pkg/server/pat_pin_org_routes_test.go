@@ -97,9 +97,10 @@ func TestProvisionApprovals_APinnedTokenDecidesItsOwnTeamsRequestsOnly(t *testin
 		}
 	}
 	// Its own team's request passes the pin: the approve reaches the
-	// orchestrator, which this fixture does not build.
-	if code, _, body := f.call(t, http.MethodPost, "/api/orgs/o1/provision-approvals/req-ta/approve", patToken, ""); code != http.StatusServiceUnavailable {
-		t.Fatalf("a ta-pinned PAT approving ta's request: %d %s, want the 503 of the missing orchestrator, past the pin", code, body)
+	// derivation chokepoint, which refuses a personal access token any
+	// approval (the approver's session decides the parked credentials).
+	if code, _, body := f.call(t, http.MethodPost, "/api/orgs/o1/provision-approvals/req-ta/approve", patToken, ""); code != http.StatusForbidden || !strings.Contains(body, chokepointRefusal) {
+		t.Fatalf("a ta-pinned PAT approving ta's request: %d %s, want the chokepoint's 403, past the pin", code, body)
 	}
 	if code, _, body := f.call(t, http.MethodPost, "/api/orgs/o1/provision-approvals/req-ta/reject", patToken, ""); code != http.StatusNoContent {
 		t.Fatalf("a ta-pinned PAT rejecting ta's request: %d %s, want 204", code, body)

@@ -272,8 +272,13 @@ var (
 
 var remoteBoardBindCmd = &cobra.Command{
 	Use:   "bind",
-	Short: "Bind this team to a forge project board (GitHub Projects v2)",
+	Short: "Bind this team to a forge project board (GitHub Projects v2) — studio only from a stored token",
 	Long: `Bind the team to a forge project board.
+
+The binding chooses which stored forge connection the sync worker writes
+through, and to which board, on every pass, so it takes a live session (the
+studio): from the personal access token the CLI stores the instance answers
+403. Unbinding stays open.
 
 The board's Status column becomes two-way with the native board's columns
 (Inbox/Planned/In progress/Blocked/Done ↔ inbox/ready/in_progress/blocked/done

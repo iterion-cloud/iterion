@@ -64,8 +64,13 @@ var remoteWebhooksCreateCmd = &cobra.Command{
 
 var remoteWebhooksUpdateCmd = &cobra.Command{
 	Use:   "update <webhook-id>",
-	Short: "Update a webhook (--data @file)",
-	Args:  cobra.ExactArgs(1),
+	Short: "Update a webhook (--data @file) — studio only from a stored token",
+	Long: "Update a webhook's config. The update re-aims the channel the webhook's " +
+		"token opened — its forge host, the stored keys and secrets it spends — so " +
+		"it takes a live session, as create and rotate do: from the personal access " +
+		"token the CLI stores, the instance answers 403. Do it in the studio " +
+		"(Team → Webhooks).",
+	Args: cobra.ExactArgs(1),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := teamBase(cmd, c, "/webhooks")
 		if err != nil {
@@ -147,7 +152,11 @@ var remoteForgeConnectionsCmd = &cobra.Command{
 		"reach the deployment's public URL — GitLab refuses an unlisted webhook " +
 		"host with \"Invalid url given\", and listing one is the forge admin's " +
 		"call, not ours. The pin is what makes the exception survive a " +
-		"re-provision; --url \"\" clears it. Takes effect at the next provision.",
+		"re-provision; --url \"\" clears it. Takes effect at the next provision.\n\n" +
+		"Pinning a base takes a live session (the studio): the next reconcile " +
+		"re-registers every hook of the connection, durable secret included, at " +
+		"that base, so from the personal access token the CLI stores the instance " +
+		"answers 403. Clearing the pin (--url \"\") stays open.",
 	Args: cobra.MaximumNArgs(2),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := teamBase(cmd, c, "/forge/connections")
@@ -209,7 +218,17 @@ var (
 var remoteForgeRepoBotsCmd = &cobra.Command{
 	Use:   "repo-bots [create|preview|update <integration-id>|delete <integration-id>]",
 	Short: "Repo↔bot provisioning (forge integrations)",
-	Args:  cobra.MaximumNArgs(2),
+	Long: "Enable, preview, update or remove the bots provisioned on a repository. " +
+		"A repository's first enable mints its hook token, and a reconcile that " +
+		"moves an existing hook to another origin (a hook base pinned on the " +
+		"connection, a deployment whose public URL changed) re-issues the hook's " +
+		"durable secret there: both take a live session (the studio), and from " +
+		"the personal access token the CLI stores the instance answers 403. A " +
+		"reconcile that keeps the hook where it is stays open. A create or update " +
+		"whose routing or pool block changes what the integration holds chooses " +
+		"which stored credential its launches spend, and is refused to that token " +
+		"the same way; echoing the stored blocks back stays open.",
+	Args: cobra.MaximumNArgs(2),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		preview := len(args) > 0 && args[0] == "preview"
 		dataVerb := len(args) > 0 && (args[0] == "create" || args[0] == "update")
@@ -222,11 +241,12 @@ var remoteForgeRepoBotsCmd = &cobra.Command{
 		// No pre-flight here, deliberately: create and update provision,
 		// and the provisioning mints the repo's hook token only when no live
 		// hook identity exists yet — a repo's FIRST enable, or a retired
-		// integration re-reserving one. The reconcile docs/webhooks.md
+		// integration re-reserving one — or when the reconcile moves an
+		// existing hook to another origin. The reconcile docs/webhooks.md
 		// prescribes and a settings-only patch reuse the integration's
-		// sealed secret and mint nothing, so the instance allows them from a
-		// stored token; the question is asked where the mint is decided
-		// (forge.Orchestrator.ApproveTeamTokenMint). A refusal that does
+		// sealed secret where it is and mint nothing, so the instance allows
+		// them from a stored token; the question is asked where the mint or
+		// the move is decided (forge.Orchestrator.ApproveTeamTokenMint). A refusal that does
 		// come back carries the studio advice through the send itself.
 		readData := func() ([]byte, error) {
 			if !cmd.Flags().Changed("data") || strings.TrimSpace(remoteForgeData) == "" {
@@ -298,8 +318,13 @@ var remoteForgeRepoBotsCmd = &cobra.Command{
 
 var remoteForgeOAuthAppsCmd = &cobra.Command{
 	Use:   "oauth-apps [create|delete <app-id>]",
-	Short: "Per-tenant forge OAuth apps",
-	Args:  cobra.MaximumNArgs(2),
+	Short: "Per-tenant forge OAuth apps (create with webhook_base_url — studio only from a stored token)",
+	Long: "List, register or delete the team's forge OAuth apps. An app's " +
+		"webhook_base_url is the hook base every connection made through it " +
+		"inherits, so registering one with a base takes a live session (the " +
+		"studio): from the personal access token the CLI stores the instance " +
+		"answers 403. An app with no base stays open.",
+	Args: cobra.MaximumNArgs(2),
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		base, err := teamBase(cmd, c, "/forge/oauth-apps")
 		if err != nil {

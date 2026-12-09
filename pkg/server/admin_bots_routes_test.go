@@ -27,7 +27,7 @@ func adminBotsServer(t *testing.T) (*Server, auth.Identity, auth.Identity) {
 	t.Helper()
 	s, editor, _ := newBotSourceTestServer(t)
 	s.auditStore = audit.NewMemoryStore()
-	admin := auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "t1"}
+	admin := auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "t1", Credential: auth.CredentialDevMode}
 	return s, admin, editor
 }
 

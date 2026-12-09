@@ -189,9 +189,69 @@ func TestTheChokepointTableMatchesTheRegistrations(t *testing.T) {
 		// forge.Orchestrator.ApproveTeamTokenMint, asked at the
 		// reservation of a NEW hook identity: a re-provision that reuses
 		// the integration's sealed secret mints nothing and answers 200.
-		"POST /api/teams/{id}/forge/repo-bots":                          "MintTeamToken",
-		"PATCH /api/teams/{id}/forge/repo-bots/{integration_id}":        "MintTeamToken",
+		"POST /api/teams/{id}/forge/repo-bots":                   "MintTeamToken",
+		"PATCH /api/teams/{id}/forge/repo-bots/{integration_id}": "MintTeamToken",
+		// handleApproveProvision, asked before any replay: the approver's
+		// session decides the parked request's credential choices.
 		"POST /api/orgs/{id}/provision-approvals/{approval_id}/approve": "MintTeamToken",
+		// handlePatchForgeConnection, asked on the pin of a hook base
+		// alone: the token and security-read arms re-aim no team token.
+		"PATCH /api/teams/{id}/forge/connections/{conn_id}": "MintTeamToken",
+		// authorizeTriggerCredentials, asked on a write that decides a
+		// subscription's credential pins (decidesTriggerCredentials).
+		"POST /api/teams/{id}/triggers":      "MintTeamToken",
+		"PUT /api/teams/{id}/triggers/{sub}": "MintTeamToken",
+		"POST /api/v1/triggers":              "MintTeamToken",
+		"PUT /api/v1/triggers/{id}":          "MintTeamToken",
+		// handleUpdateGenericSecret, asked on the rename of a team secret.
+		"PATCH /api/teams/{id}/secrets/{secret_id}": "MintTeamToken",
+		"PATCH /api/me/secrets/{secret_id}":         "MintTeamToken",
+		// scheduleCredentialAimAdmitted, asked on a write that sets or
+		// changes a schedule's key pins or repository.
+		"POST /api/teams/{id}/schedules":        "MintTeamToken",
+		"PATCH /api/teams/{id}/schedules/{sid}": "MintTeamToken",
+		// oauthAppHookBaseAdmitted, asked on a non-empty hook base.
+		"POST /api/teams/{id}/forge/oauth-apps": "MintTeamToken",
+		"POST /api/admin/forge/oauth-apps":      "MintTeamToken",
+		// forgeSecretNameAdmitted, asked on a team secret created under a
+		// forge secret name.
+		"POST /api/teams/{id}/secrets": "MintTeamToken",
+		// handleDeleteGenericSecret, asked on the delete of a team secret.
+		"DELETE /api/teams/{id}/secrets/{secret_id}": "MintTeamToken",
+		"DELETE /api/me/secrets/{secret_id}":         "MintTeamToken",
+		// poolLendingAdmitted, asked on a pool write, an org pool policy or
+		// a pledge that may lend (a switch-off or a pause stays open).
+		"PUT /api/pools/{id}":             "MintTeamToken",
+		"PUT /api/teams/{id}/pool":        "MintTeamToken",
+		"PUT /api/me/pool/{source}/{ref}": "MintTeamToken",
+		// apiKeyChoiceAdmitted, asked on a shared key created as the
+		// default, a change of its default flag or audience, its delete.
+		"POST /api/teams/{id}/api-keys":            "MintTeamToken",
+		"PATCH /api/teams/{id}/api-keys/{key_id}":  "MintTeamToken",
+		"DELETE /api/teams/{id}/api-keys/{key_id}": "MintTeamToken",
+		"PATCH /api/me/api-keys/{key_id}":          "MintTeamToken",
+		"DELETE /api/me/api-keys/{key_id}":         "MintTeamToken",
+		"POST /api/orgs/{id}/api-keys":             "MintTeamToken",
+		"PATCH /api/orgs/{id}/api-keys/{key_id}":   "MintTeamToken",
+		"DELETE /api/orgs/{id}/api-keys/{key_id}":  "MintTeamToken",
+		"POST /api/admin/llm/api-keys":             "MintTeamToken",
+		"PATCH /api/admin/llm/api-keys/{key_id}":   "MintTeamToken",
+		"DELETE /api/admin/llm/api-keys/{key_id}":  "MintTeamToken",
+		// botCredentialWriteAdmitted, asked on a bot-source write that
+		// changes the bundle's credential facts.
+		"PUT /api/teams/{id}/bot-sources/{slug}":                   "MintTeamToken",
+		"PUT /api/teams/{id}/bot-sources/{slug}/files/{path...}":    "MintTeamToken",
+		"DELETE /api/teams/{id}/bot-sources/{slug}/files/{path...}": "MintTeamToken",
+		"DELETE /api/teams/{id}/bot-sources/{slug}":                "MintTeamToken",
+		"POST /api/teams/{id}/bot-sources/{slug}/fork":             "MintTeamToken",
+		"POST /api/teams/{id}/bot-sources/{slug}/import":           "MintTeamToken",
+		"PUT /api/admin/bots/{slug}":                               "MintTeamToken",
+		"DELETE /api/admin/bots/{slug}":                            "MintTeamToken",
+		"PUT /api/admin/bots/{slug}/files/{path...}":               "MintTeamToken",
+		"DELETE /api/admin/bots/{slug}/files/{path...}":            "MintTeamToken",
+		"POST /api/admin/bots/{slug}/fork":                         "MintTeamToken",
+		"POST /api/v1/bots":                                        "MintTeamToken",
+		"POST /api/v1/assistant/authoring/commit":                  "MintTeamToken",
 	}
 	byMiddleware := map[string]bool{}
 	for _, reg := range parsedRouteRegistrations(t) {

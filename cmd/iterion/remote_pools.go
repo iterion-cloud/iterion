@@ -48,7 +48,12 @@ var remotePoolsCmd = &cobra.Command{
 forfaits and gateway keys) that a scope attaches over a default, with a
 fallback strategy that switches entries when a forfait is exhausted — or
 is about to be. An attachment is an explicit opt-in; detaching restores
-the inheritance; Enabled=false pauses without deleting.`,
+the inheritance; Enabled=false pauses without deleting.
+
+Each write that chooses which stored credentials a lane draws — attach,
+detach, an entry, a pool's audience, visibility or switch-on — takes a
+live session (the studio): from the personal access token the CLI stores
+the instance answers 403. Switching a pool off stays open.`,
 }
 
 func poolsBase(cmd *cobra.Command, c *cli.RemoteClient) string {

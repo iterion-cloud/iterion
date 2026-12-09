@@ -70,6 +70,14 @@ var (
 	ErrGenericSecretConflict = errors.New("secrets: generic secret was modified concurrently")
 )
 
+// ForgeTokenSecretNames are the workflow secret names a run reads its forge
+// token by, highest precedence first: the token its clone, its host-side
+// pushes and its mid-run rotation authenticate with (pkg/runner). A stored
+// secret answering one of them is presented to a forge, so the server judges
+// a team secret's name against this list (with every forge.secret a bot of
+// the team declares) before it lets a write make a lane present it.
+var ForgeTokenSecretNames = []string{"forge_token", "gitlab_token", "github_token"}
+
 type GenericResolution struct {
 	Name        string
 	SecretID    string

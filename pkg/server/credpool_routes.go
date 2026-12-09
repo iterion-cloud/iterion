@@ -196,6 +196,13 @@ func (s *Server) handlePutMyPledge(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad json: %v", err)
 		return
 	}
+	// A pledge lends the account's stored credential to every lane its
+	// org's pool admits: a write that may lend asks the derivation
+	// chokepoint (poolLendingAdmitted). A pause (enabled=false) lends
+	// nothing and stays open, as the withdrawal does.
+	if (req.Enabled == nil || *req.Enabled) && !s.poolLendingAdmitted(w, r) {
+		return
+	}
 	cred.KeyID = strings.TrimSpace(req.KeyID)
 
 	// Lending requires actually holding the credential. Refusing here —
@@ -696,6 +703,13 @@ func (s *Server) handlePutTeamPool(w http.ResponseWriter, r *http.Request) {
 	var req poolRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
 		httpError(w, http.StatusBadRequest, "bad json: %v", err)
+		return
+	}
+	// The policy's audience and switch say which teams spend the
+	// contributors' stored credentials (poolLendingAdmitted); switching the
+	// pool off lends nothing and stays open.
+	switchesOffOnly := req.Enabled != nil && !*req.Enabled && req.Name == nil && req.Audience == nil
+	if !switchesOffOnly && !s.poolLendingAdmitted(w, r) {
 		return
 	}
 	pool, err := s.credPoolPools.GetByOrg(r.Context(), orgID)

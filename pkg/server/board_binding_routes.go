@@ -28,7 +28,15 @@ func (s *Server) registerBoardBindingRoutes() {
 		return
 	}
 	s.mux.Handle("GET /api/teams/{id}/board-binding", s.requireAuth(http.HandlerFunc(s.handleGetBoardBinding)))
-	s.mux.Handle("PUT /api/teams/{id}/board-binding", s.requireAuth(http.HandlerFunc(s.handlePutBoardBinding)))
+	// The PUT chooses which stored forge connection the sync worker writes
+	// through, and to which board, on every pass after the request: a choice
+	// of where a stored credential is presented that outlives the credential
+	// writing it, so it asks the derivation chokepoint what a webhook's
+	// update asks (auth.MintTeamToken) — a personal access token binds no
+	// board (403), the access token of a revoked session neither (401). The
+	// DELETE stays open: a team holds one binding, and removing it presents
+	// no credential anywhere.
+	s.mux.Handle("PUT /api/teams/{id}/board-binding", s.requireAuth(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handlePutBoardBinding))))
 	s.mux.Handle("DELETE /api/teams/{id}/board-binding", s.requireAuth(http.HandlerFunc(s.handleDeleteBoardBinding)))
 }
 

@@ -88,7 +88,9 @@ var remoteOrgsAudienceCmd = &cobra.Command{
 	Long: "Show the audience, or set it with --teams / --all-teams.\n\n" +
 		"The zero value admits NOBODY: lending a credential is an explicit act,\n" +
 		"so a team that was never named funds its own runs or does not run.\n" +
-		"A team of another org is refused — this is an authorization list.",
+		"A team of another org is refused — this is an authorization list.\n\n" +
+		"Setting it takes a live session (the studio): from the personal access\n" +
+		"token the CLI stores the instance answers 403. Showing it stays open.",
 	Args: cobra.NoArgs,
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		org, err := c.ResolveOrg(cmd.Context(), remoteOrgFlag)

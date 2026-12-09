@@ -63,7 +63,10 @@ var remotePoolShareCmd = &cobra.Command{
 	Short: "Start (or update) sharing a connected subscription",
 	Long: "Every limit is optional; leaving one out means no limit on that axis.\n" +
 		"--from-hour/--to-hour restrict sharing to a local time range (19 → 8 shares\n" +
-		"overnight); leave both at 0 to share around the clock.",
+		"overnight); leave both at 0 to share around the clock.\n" +
+		"Sharing lends your stored credential to every lane the org's pool admits,\n" +
+		"so it takes a live session (the studio): from the personal access token\n" +
+		"the CLI stores the instance answers 403. pause and withdraw stay open.",
 	Args: cobra.NoArgs,
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		in := cli.PoolPledgeInput{
@@ -166,7 +169,12 @@ flag clears the dials you do not restate, so repeat every one you mean
 to keep on each call; and STANDING A POOL UP requires an explicit
 --enabled — the command refuses to create one with the master switch
 unstated, because a pool born disabled is invisible to the broker and
-every pledge under it is dead.`,
+every pledge under it is dead.
+
+The audience and the switch say which teams spend the contributors' stored
+credentials, so a call that sets either takes a live session (the studio):
+from the personal access token the CLI stores the instance answers 403.
+` + "`--enabled=false`" + ` alone stays open.`,
 	Args: cobra.NoArgs,
 	RunE: remoteRunE(func(cmd *cobra.Command, args []string, c *cli.RemoteClient, p *cli.Printer) error {
 		team, err := c.ResolveTeam(cmd.Context(), remoteTeamFlag)

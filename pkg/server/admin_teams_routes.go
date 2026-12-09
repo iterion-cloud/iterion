@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/identity"
 	"github.com/SocialGouv/iterion/pkg/platformcfg"
 	"github.com/SocialGouv/iterion/pkg/queue"
@@ -20,7 +21,7 @@ import (
 
 func (s *Server) registerAdminTeamRoutes() {
 	s.mux.Handle("PUT /api/admin/teams/{id}/runner-pool", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminSetTeamRunnerPool)))
-	s.mux.Handle("PUT /api/admin/teams/{id}/llm-fallback", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminSetTeamLLMFallback)))
+	s.mux.Handle("PUT /api/admin/teams/{id}/llm-fallback", s.requireSuperAdmin(s.gateDerivation(auth.MintTeamToken, http.HandlerFunc(s.handleAdminSetTeamLLMFallback))))
 	s.mux.Handle("PUT /api/admin/teams/{id}/caps-override", s.requireSuperAdmin(http.HandlerFunc(s.handleAdminSetTeamCapsOverride)))
 	s.registerRunnerPoolRoutes()
 }

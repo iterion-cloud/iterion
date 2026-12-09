@@ -1559,7 +1559,7 @@ type authoringForbiddenError struct{ message string }
 func (e authoringForbiddenError) Error() string { return e.message }
 
 func (s *Server) authoringError(w http.ResponseWriter, r *http.Request, err error) {
-	if s.writeStoredFileRefusal(w, r, err) || s.writeBotTreeWait(w, r, err) {
+	if s.writeStoredFileRefusal(w, r, err) || s.writeBotCredentialRefusal(w, r, err) || s.writeBotTreeWait(w, r, err) {
 		return
 	}
 	var conflict authoringConflictError

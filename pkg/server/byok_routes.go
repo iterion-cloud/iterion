@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -351,6 +352,17 @@ func (s *Server) handleCreateApiKey(w http.ResponseWriter, r *http.Request, team
 	baseURL, uerr := gatewayBaseURLFor(provider, req.BaseURL)
 	if uerr != nil {
 		s.refuseApiKey(w, r, teamID, "", provider, uerr)
+		return
+	}
+	// A shared key created as the default outranks every other shared key of
+	// its provider (secrets.OrderedAPIKeyCandidates), so it is what the
+	// scope's lanes spend from then on: a choice of the stored key a lane
+	// spends, asked like a key's promotion (apiKeyChoiceAdmitted).
+	// A shared key carrying its own gateway (openai_compatible's base_url)
+	// is a candidate of every lane of its scope that spends the provider: it
+	// sends the scope's prompts to a host its writer chose, which is asked
+	// like the default flag.
+	if userID == "" && (req.IsDefault || baseURL != "") && !s.apiKeyChoiceAdmitted(w, r, id) {
 		return
 	}
 	keyID := secrets.NewApiKeyID()
@@ -700,6 +712,22 @@ func (s *Server) handleUpdateApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 		}
 		patch.Bots = &bots
 	}
+	// On a shared key, the default flag and the bot/repo audience decide
+	// which stored key a lane of the scope spends (keyRank, and the audience
+	// filter of the resolution walk): promoting, demoting or narrowing one
+	// moves the lanes onto another key. Moving its gateway (base_url) sends
+	// every prompt of those lanes to another host. Those choices ask the
+	// chokepoint; a rename, a cap or a rotation that keeps the gateway does
+	// not.
+	if key.ScopeUserID == "" {
+		chooses := (req.IsDefault != nil && *req.IsDefault != key.IsDefault) ||
+			(patch.Bots != nil && !slices.Equal(*patch.Bots, key.Bots)) ||
+			(patch.Repos != nil && !slices.Equal(*patch.Repos, key.Repos)) ||
+			target.BaseURL != key.BaseURL
+		if chooses && !s.apiKeyChoiceAdmitted(w, r, id) {
+			return
+		}
+	}
 	updated, err := s.apiKeys.Patch(ctx, key.ID, patch)
 	if err != nil {
 		if errors.Is(err, secrets.ErrApiKeyNotFound) {
@@ -774,6 +802,12 @@ func (s *Server) handleDeleteApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 		httpError(w, http.StatusForbidden, "cannot delete this key")
 		return
 	}
+	// Deleting a shared key moves every lane that spent it onto the next
+	// candidate of the walk — a choice of the key they spend. A personal
+	// key reaches only its owner's launches, and its delete stays open.
+	if key.ScopeUserID == "" && !s.apiKeyChoiceAdmitted(w, r, id) {
+		return
+	}
 	if err := s.apiKeys.Delete(ctx, key.ID); err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
@@ -802,4 +836,21 @@ func (s *Server) handleDeleteApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 
 func (s *Server) canMutateApiKey(ctx context.Context, id auth.Identity, k secrets.ApiKey) bool {
 	return s.canMutateScopedRecord(ctx, id, k.ScopeUserID, k.ScopeTeamID)
+}
+
+// apiKeyChoiceAdmitted asks the derivation chokepoint whether the request's
+// credential may choose which shared stored key (team, org or platform tier)
+// the scope's lanes spend, or where it sends them: a key created as the
+// default or with its own gateway, a promotion or a demotion, an audience
+// change, a gateway move, a delete. Each choice outlives the credential
+// writing it, as a binding does, so it asks the question a webhook's update
+// asks (auth.MintTeamToken): a personal access token chooses no shared key
+// (403), the access token of a revoked session neither (401). Reports
+// whether the write may proceed, having answered the refusal when it may not.
+func (s *Server) apiKeyChoiceAdmitted(w http.ResponseWriter, r *http.Request, id auth.Identity) bool {
+	if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+		s.derivationError(w, r, err)
+		return false
+	}
+	return true
 }

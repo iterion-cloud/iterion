@@ -119,6 +119,7 @@ sequenceDiagram
         S->>DB: audit_events approval_requested, team and org trails
         S-->>U: 202 pending_approval, nothing exists forge-side
         OA->>S: POST /orgs/{id}/provision-approvals/{id}/approve
+        S->>S: derivation chokepoint, the approver's live session (a PAT is 403)
         S->>DB: staleness checks on integration, bot set, repo, connection
     end
     S->>O: Provision the request
@@ -443,6 +444,9 @@ it inherits unless it pins its own — the one place an instance-wide fact
 ("this forge only delivers to these hosts") is said once, by whoever
 registered the application, instead of once per connection
 ([webhooks.md](webhooks.md#when-a-forge-cannot-reach-the-deployments-public-url)).
+Registering an app with a `webhook_base_url` — on the team route or the
+platform one — takes a live session, like the connection's own pin: a
+personal access token is refused (`403`); an app with no base stays open.
 
 ## Configuration (cloud)
 
@@ -551,7 +555,7 @@ authenticated by signed state + an agent-binding cookie:
 |---|---|---|
 | GET | `/connections` | list connections |
 | POST | `/connections` | connect (`mode: pat` \| `oauth` \| `app`) → `{connection}`, `{authorize_url}`, or `{install_url}` (GitHub-only `app`) |
-| PATCH | `/connections/{conn_id}` | pin or clear the hook base (`{"webhook_base_url": "<base>" \| ""}`, sent alone), toggle `security_read_enabled`, or replace a PAT connection's token (`{"pat": "<token>"}`, sent alone — see [Renewing a token](#renewing-a-token-in-place-keeping-the-connection)) |
+| PATCH | `/connections/{conn_id}` | pin or clear the hook base (`{"webhook_base_url": "<base>" \| ""}`, sent alone; a pin takes a live session — a personal access token is refused `403` — a clear does not, see [webhooks.md](webhooks.md)), toggle `security_read_enabled`, or replace a PAT connection's token (`{"pat": "<token>"}`, sent alone — see [Renewing a token](#renewing-a-token-in-place-keeping-the-connection)) |
 | POST | `/connections/{conn_id}/reauthorize` | OAuth connections: start the re-authorisation of the EXISTING connection (dead grant, `needs_reauth`) → `{authorize_url}`; the callback seals the fresh pair into the same row |
 | DELETE | `/connections/{conn_id}` | disconnect (deprovisions every repo first) |
 | GET | `/connections/{conn_id}/health` | stored + live connection and token health |
@@ -560,7 +564,7 @@ authenticated by signed state + an agent-binding cookie:
 | GET | `/api/forge/oauth/callback` | **public** OAuth redirect target |
 | GET | `/repo-bots` | list active integrations |
 | GET | `/repo-bots/preview?connection_id=&bots=` | events + scopes + conflicts + the merge-gate posture (`gates_merges`) and the hook base (`hook_base_url`), no writes |
-| POST | `/repo-bots` | enable `{connection_id, repo, bot_ids}` → `ProvisionResult`, or `202 {pending_approval, approval_id}` when the org requires an org admin's approval — nothing is created forge-side until then |
+| POST | `/repo-bots` | enable `{connection_id, repo, bot_ids}` → `ProvisionResult`, or `202 {pending_approval, approval_id}` when the org requires an org admin's approval — nothing is created forge-side until then. The approval replays the request's bots, routing and pool, so it takes the approver's live session whatever the request stands for (a personal access token is refused `403`); the queue (`GET /api/orgs/{id}/provision-approvals`) names those choices on each record (`credential_choices`) |
 | PATCH | `/repo-bots/{integration_id}` | update an integration — bot set and/or operator settings |
 | DELETE | `/repo-bots/{integration_id}` | disable |
 

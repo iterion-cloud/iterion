@@ -101,7 +101,7 @@ func TestParkedProvision_ReplaysThePoolBlock(t *testing.T) {
 	defer done()
 
 	w := httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(teamAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots",
+	s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(teamAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots",
 		`{"connection_id":"`+connID+`","repo":"group/api","bot_ids":["review-pr"],"pool":{"pool_id":"pool-o1","enabled":true}}`, "t1"))
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("enable should park: code=%d body=%s", w.Code, w.Body.String())
@@ -117,7 +117,7 @@ func TestParkedProvision_ReplaysThePoolBlock(t *testing.T) {
 	}
 
 	w = httptest.NewRecorder()
-	req := orgReq(orgAdminCtx(), "POST", "/api/orgs/o1/provision-approvals/"+approvalID+"/approve", "", "o1")
+	req := orgReq(asDevMode(orgAdminCtx()), "POST", "/api/orgs/o1/provision-approvals/"+approvalID+"/approve", "", "o1")
 	req.SetPathValue("approval_id", approvalID)
 	s.handleApproveProvision(w, req)
 	if w.Code != http.StatusOK {
@@ -148,7 +148,7 @@ func TestParkedProvision_ApplyRevalidatesThePoolConsent(t *testing.T) {
 	defer done()
 
 	w := httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(teamAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots",
+	s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(teamAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots",
 		`{"connection_id":"`+connID+`","repo":"group/api","bot_ids":["review-pr"],"pool":{"pool_id":"pool-o1","enabled":true}}`, "t1"))
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("enable should park: code=%d body=%s", w.Code, w.Body.String())
@@ -161,7 +161,7 @@ func TestParkedProvision_ApplyRevalidatesThePoolConsent(t *testing.T) {
 	}
 
 	w = httptest.NewRecorder()
-	req := orgReq(orgAdminCtx(), "POST", "/api/orgs/o1/provision-approvals/"+approvalID+"/approve", "", "o1")
+	req := orgReq(asDevMode(orgAdminCtx()), "POST", "/api/orgs/o1/provision-approvals/"+approvalID+"/approve", "", "o1")
 	req.SetPathValue("approval_id", approvalID)
 	s.handleApproveProvision(w, req)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "no longer admissible") {
@@ -374,13 +374,13 @@ func TestApprovalScope_sharedCredentialsParksAFundedTeamBindingAPool(t *testing.
 	conn := firstConnID(t, s)
 	bind := `{"connection_id":"` + conn + `","repo":"group/api","bot_ids":["review-pr"],"pool":{"pool_id":"pool-o1","enabled":true}}`
 	w := httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(teamAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots", bind, "t1"))
+	s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(teamAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots", bind, "t1"))
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("a funded team binding a live shared pool: code=%d body=%s, want 202 (parked for review)", w.Code, w.Body.String())
 	}
 	optOut := `{"connection_id":"` + conn + `","repo":"group/api","bot_ids":["review-pr"],"pool":{"pool_id":"pool-o1","enabled":false}}`
 	w = httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(teamAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots", optOut, "t1"))
+	s.handleEnableForgeRepoBots(w, forgeReq(asDevMode(teamAdminCtx()), "POST", "/api/teams/t1/forge/repo-bots", optOut, "t1"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("a funded team opting a repo OUT of a pool: code=%d body=%s, want 200 (direct — it binds nothing shared)", w.Code, w.Body.String())
 	}

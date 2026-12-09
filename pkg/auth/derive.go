@@ -69,7 +69,40 @@ const (
 	// /api/teams/{id}/config-shares and its rotate), a team invitation token
 	// handed back to the minter (POST /api/teams/{id}/invitations, POST
 	// /api/orgs/{id}/invitations, from a session — a personal access token
-	// mints MintEmailedInvitation there instead).
+	// mints MintEmailedInvitation there instead). It is also the re-aim of
+	// such a token's channel, which outlives the credential that writes it
+	// exactly as the token does: the update of a webhook (PATCH
+	// /api/teams/{id}/webhooks/{webhook_id} — its forge host, the stored
+	// keys and secrets it spends) and the pin of a forge connection's hook
+	// base (PATCH /api/teams/{id}/forge/connections/{conn_id} with a
+	// webhook_base_url), where the next reconcile re-registers the hook
+	// secret — and every other choice of which stored credential a team
+	// lane presents or where its hook secret goes: a bot binding (POST and
+	// PATCH /api/teams/{id}/bots/{bot_id}/bindings), a trigger
+	// subscription's key or secret pins (POST/PUT /api/teams/{id}/triggers
+	// and /api/v1/triggers), the rename of a team secret (PATCH
+	// /api/teams/{id}/secrets/{secret_id}), its delete and its creation
+	// under a forge secret name (DELETE and POST /api/teams/{id}/secrets),
+	// a binding's delete, a project-board binding (PUT /api/teams/{id}/
+	// board-binding), a schedule's key pins, routing, pool or repository
+	// (POST/PATCH /api/teams/{id}/schedules), the rotation of a team
+	// secret a lane presents to a forge (PATCH /api/teams/{id}/secrets/
+	// {secret_id}), a repo integration's routing or pool (POST/PATCH
+	// /api/teams/{id}/forge/repo-bots), a pool attachment at every level,
+	// a pool's audience, switch or entries (PUT /api/pools/{id}[/entries]),
+	// the org pool policy and a pledge (PUT /api/teams/{id}/pool, PUT
+	// /api/me/pool/{source}/{ref}), a tenant routing policy, the platform
+	// credential settings, a shared api key's default flag, audience,
+	// gateway (base_url) or delete (/api/teams/{id}/api-keys and its org and
+	// platform twins), a bot source write that changes its credential facts
+	// (/api/teams/{id}/bot-sources and its file, fork, import, platform,
+	// create and assistant-commit twins), the approval of a parked
+	// provisioning (POST /api/orgs/{id}/provision-approvals/{approval_id}/
+	// approve), an OAuth app's
+	// hook base every connection inherits (POST /api/teams/{id}/forge/
+	// oauth-apps, POST /api/admin/forge/oauth-apps), and a reconcile that
+	// moves an existing hook to another origin (forge.Orchestrator.
+	// Provision).
 	// None of them authenticates AS the account, but each opens a door that
 	// stays open after the minter's session is gone — a delivery channel that
 	// launches runs, a public read of the team's configuration, a

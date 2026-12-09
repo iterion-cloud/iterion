@@ -75,7 +75,7 @@ func deleteTeamKey(srv *Server, keyID, team string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodDelete, "/api/teams/"+team+"/api-keys/"+keyID, nil)
 	r.SetPathValue("id", team)
 	r.SetPathValue("key_id", keyID)
-	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: team})
+	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: team, Credential: auth.CredentialDevMode})
 	r = r.WithContext(store.WithTenant(ctx, team))
 	w := httptest.NewRecorder()
 	srv.handleDeleteApiKey(w, r)
@@ -88,7 +88,11 @@ func deleteTeamSecret(srv *Server, secretID, team string) *httptest.ResponseReco
 	r := httptest.NewRequest(http.MethodDelete, "/api/teams/"+team+"/secrets/"+secretID, nil)
 	r.SetPathValue("id", team)
 	r.SetPathValue("secret_id", secretID)
-	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: team})
+	// Dev mode: the derivation chokepoint a team secret's delete asks
+	// admits it on a server without an auth service; the credential gate
+	// itself is covered over the real handler
+	// (credential_fallthrough_route_gates_test.go).
+	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: team, Credential: auth.CredentialDevMode})
 	r = r.WithContext(store.WithTenant(ctx, team))
 	w := httptest.NewRecorder()
 	srv.handleDeleteGenericSecret(w, r)
@@ -365,7 +369,7 @@ func TestDeleteGenericSecret_RetryFinishesAnInterruptedSweep(t *testing.T) {
 func deleteMySecret(srv *Server, secretID, userID, activeTeam string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodDelete, "/api/me/secrets/"+secretID, nil)
 	r.SetPathValue("secret_id", secretID)
-	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: userID, TeamID: activeTeam})
+	ctx := auth.WithIdentity(r.Context(), auth.Identity{UserID: userID, TeamID: activeTeam, Credential: auth.CredentialDevMode})
 	r = r.WithContext(store.WithTenant(ctx, activeTeam))
 	w := httptest.NewRecorder()
 	srv.handleDeleteGenericSecret(w, r)
@@ -543,7 +547,7 @@ func TestDeleteApiKey_TheSweepOutlivesADisconnectedClient(t *testing.T) {
 	r := httptest.NewRequest(http.MethodDelete, "/api/teams/team-a/api-keys/"+dead.ID, nil)
 	r.SetPathValue("id", "team-a")
 	r.SetPathValue("key_id", dead.ID)
-	ctx, cancel := context.WithCancel(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"}))
+	ctx, cancel := context.WithCancel(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode}))
 	defer cancel()
 	r = r.WithContext(store.WithTenant(ctx, "team-a"))
 	cancel() // the client hung up before the delete even ran
@@ -580,7 +584,7 @@ func TestDeleteGenericSecret_TheSweepOutlivesADisconnectedClient(t *testing.T) {
 	r := httptest.NewRequest(http.MethodDelete, "/api/teams/team-a/secrets/sec-1", nil)
 	r.SetPathValue("id", "team-a")
 	r.SetPathValue("secret_id", "sec-1")
-	ctx, cancel := context.WithCancel(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"}))
+	ctx, cancel := context.WithCancel(auth.WithIdentity(r.Context(), auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode}))
 	defer cancel()
 	r = r.WithContext(store.WithTenant(ctx, "team-a"))
 	cancel()

@@ -36,7 +36,7 @@ import (
 // refreshes and the secret git authenticates with are the SAME secret: two
 // independent walks over these names answer differently as soon as a run
 // carries two of them.
-var cloneCredentialNames = []string{"forge_token", "gitlab_token", "github_token"}
+var cloneCredentialNames = secrets.ForgeTokenSecretNames
 
 // cloneCredentialToken returns the name of the declared secret this run's
 // git operations authenticate with and its token, both empty when the run
