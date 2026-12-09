@@ -526,7 +526,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/test-process-cleanup.md`](../test-process-cleanup.md) | Test helpers end with their test | Issue #956 exposed a sentinel loop in the dispatcher subbot lock fixture: | — |
 | [`docs/test-waits.md`](../test-waits.md) | Waiting for engine state in tests | Issue #930 separates the condition a test asserts from how quickly its host can | — |
 | [`docs/thinking-metrics.md`](../thinking-metrics.md) | Thinking (reasoning) metrics | Iterion surfaces two per-node extended-thinking metrics for LLM nodes: | — |
-| [`docs/ticket-context.md`](../ticket-context.md) | Ticket conformance — plugging tracker tickets into a review | Revi (`bots/review-pr` ≥ 0.6.0) can verify that a PR actually delivers | — |
+| [`docs/ticket-context.md`](../ticket-context.md) | Ticket conformance — plugging tracker tickets into a review | Revi (`bots/review-pr`) verifies that a PR actually delivers what its | — |
 | [`docs/tool-name-aliases.md`](../tool-name-aliases.md) | Claw tool-name aliases | Claw accepts the exact spellings `Read`, `Bash`, and `Grep` as `read_file`, `bash`, | — |
 | [`docs/ultracode.md`](../ultracode.md) | Ultracode | `reasoning_effort: ultracode` is the highest setting on the effort dial. | — |
 | [`docs/upstream/claude-code-positional-args-2-1-220.md`](../upstream/claude-code-positional-args-2-1-220.md) | `$1`–`$9` in project commands resolve one position early — draft upstream report, not… | Measured evidence for iterion issue #1713 across Claude Code 2.1.220 and 2.1.282: the CLI substitutes `$N` zero-based and did not change,… | — |

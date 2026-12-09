@@ -21,12 +21,8 @@ import (
 var modelReachRefusedToday = map[string][]string{
 	// Jira board read by a tool node, mounted for the whole run.
 	"docs-refresh": {"tracker_token"},
-	// GitLab read_registry token.
-	"gitops-warden": {"registry_token"},
 	// GitHub PAT with write:packages, used by the publish agent's shell.
 	"product-docs": {"registry_token"},
-	// Jira or forge issues, read by reviewers with a shell.
-	"review-pr": {"tracker_token"},
 }
 
 // TestModelReachCredentialsCatalogRefusals pins which catalog bots the

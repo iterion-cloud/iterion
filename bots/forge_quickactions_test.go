@@ -33,9 +33,9 @@ const quickActionGuardSed = `s#^([[:blank:]]*)/([[:alpha:]]|[^[:print:]])#\1\\/\
 // description), the two supply-shield report posts, and dep-update-guard's
 // note. Pinned so a renamed or split skill reddens instead of quietly
 // dropping out of the guard. revi-converse's reply note left the class with
-// its skill: a deterministic node posts it, carrying the same rewrite in
-// python (TestReviConversePublishReplyPostsOnEachForge's GitLab cases read
-// the posted body with the server's own predicate).
+// its skill: a deterministic node posts it through the server, carrying the
+// same rewrite in python (TestReviConversePublishReplyPostsOnEachForge's
+// GitLab cases read the posted body with the server's own predicate).
 var gitLabPostingSkills = []string{
 	"app-dev/skills/forge-mr-create.md",
 	"branch-improve-loop/skills/forge-mr-create.md",

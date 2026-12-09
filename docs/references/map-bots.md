@@ -26,16 +26,16 @@ The bundles under `bots/`, then the skills they carry.
 | `feature-dev` | 🛠️ Featurly | Autonomous end-to-end feature development — one capable agent, its natural flow, minimal framing. | 2.8.0 |
 | `feature-gap-fill` | 🧩 Fini | Gap-driven feature completer — one capable agent, its natural flow, minimal framing. | 2.5.0 |
 | `feed-watch` | 🔭 Vigie | Universal feed-watch + digest bot (Huginn-style veille pipeline as a single bot). | 1.8.0 |
-| `gitops-warden` | 🛡 Warden | GitOps merge gate. | 0.4.0 |
+| `gitops-warden` | 🛡 Warden | GitOps merge gate. | 0.5.0 |
 | `golden-master` | 🪞 Goldy | Builds a behavioural non-regression net for an EXISTING application, and PROVES it is not blind. | 0.2.0 |
 | `instrument` | 📡 Obsy | Observability instrumentation campaign — one capable agent wires a repo for error tracking and standardized logs, one verified semantic… | 0.3.0 |
 | `issue-triage` | 🏷️ Right Direction | Lightweight single-shot card triage. | 0.2.3 |
 | `modernize` | 🧱 Morphy | Carries a repository through a programme of modernisation LOTS — steps whose entry and exit are both deterministic gates — one… | 0.8.0 |
 | `prod-watch` | 👁️ Argus | Production watchdog for ONE deployed application (scheduled ticks, zero LLM in this slice — the compiled workflow contains no agent or… | 0.4.0 |
 | `product-docs` | 🧭 Prody | Functional documentation bot — one capable agent writes and maintains the BUSINESS-AUDIENCE documentation of a product ("what it does for… | 1.6.0 |
-| `revi-converse` | 💬 Revi (converse) | Conversational sibling of Revi (review-pr). | 0.3.0 |
+| `revi-converse` | 💬 Revi (converse) | Conversational sibling of Revi (review-pr). | 0.4.0 |
 | `review-env` | 🌐 Green Room | Deploys the CURRENT workspace's already-CI-published image to the operator-attached platform and hands back a LIVE https URL — a real… | 0.1.4 |
-| `review-pr` | 🔎 Revi | Read-only cross-family code reviewer. | 0.13.0 |
+| `review-pr` | 🔎 Revi | Read-only cross-family code reviewer. | 0.14.0 |
 | `rgaa-audit` | ♿ Acci | RGAA 4.1.2 / WCAG 2.2 AA accessibility audit (read-only) on the ultra11y engine. | 3.4.0 |
 | `rgaa-review` | 🤝 Inclusion | Read-only RGAA 4.1.2 accessibility review of a pull request, scoped to its diff so it costs a few criteria, not a whole audit. | 0.2.0 |
 | `sec-audit-deps` | 📦 Depsy | Universal supply-chain malware auditor. | 0.1.5 |
@@ -166,7 +166,7 @@ The pair a model sees before it decides to open the file.
 | `product-docs` | `product-docs` | Operating playbook for Prody — writing functional, business-audience product documentation in a dedicated docs repository from… |
 | `product-docs` | `publish-static-site` | Build the product documentation into a static site (GitBook blocks → MkDocs Material) and package it as a non-root nginx… |
 | `product-docs` | `ton-et-style` | Default tone and style rules for published functional pages — person, tense, sentence shape, the sourced-or-[à confirmer]… |
-| `review-pr` | `ticket-context` | How to obtain the ticket(s) a PR claims to deliver — from an external tracker (Jira Cloud/DC) or, with no configuration, from… |
+| `review-pr` | `ticket-context` | How to judge whether a PR's diff answers the ticket(s) it claims to deliver. |
 | `rgaa-audit` | `adjudication-protocol` | How to rule on one batch of criteria the engine could not decide: reading a brief and an evidence file, the four verdicts and… |
 | `rgaa-audit` | `iterion-board` | How to write to the iterion native kanban board from inside a `.bot` workflow. |
 | `rgaa-audit` | `refutation-protocol` | The second reader's protocol: a draft report's claims — every stated non-conformity and every conformity an agent landed —… |

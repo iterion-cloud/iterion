@@ -112,6 +112,19 @@ schema tier_resolution:
   ## what really ran. See publish_review's REVIEW_MODE env var below.
   effective_review_mode: string
 
+## What ticket_fetch hands the reviewers: the tickets it read and every
+## reference it could not read, with the reason, as one block of DATA.
+schema ticket_fetch_output:
+  ## "off" (ticket_context=off), "none" (nothing to read from: no
+  ## pr_url and no tracker), "forge" (the forge's own issues) or
+  ## "external" (an external tracker, never read).
+  mode: string
+  ## The rendered block the reviewers' user message carries verbatim.
+  block: string
+  ## How many tickets were read, and how many references are unverifiable.
+  read: int
+  unverifiable: int
+
 ## ─── Forge PR review (v0.3.0) schemas ───────────────────────────
 
 ## pr_gate: deterministic branch on whether a PR target was given, so

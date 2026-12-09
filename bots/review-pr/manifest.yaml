@@ -1,7 +1,17 @@
 name: review-pr
 display_name: Revi
 icon: 🔎
-version: 0.13.0
+version: 0.14.0
+## 0.14.0 — no agent reads a credential: the tickets a PR references are
+## read by a deterministic step (`ticket_fetch`) through the iterion
+## server's read-issues endpoint with the run's grant (`issues: read`
+## mints `issues_read`), and handed to the reviewers as data. The
+## `tracker_token` secret is gone: an external tracker's tickets
+## (`tracker_api_base`) are reported "unverifiable", since iterion serves a
+## run no external-tracker read and refuses a tracker credential to a
+## model-driven run. `forge_token` stays declared only as the clone
+## credential the runner presents from its own git; no prompt or skill
+## names it.
 ## 0.13.0 — model-agnostic roles on claw; inherit deployment routing.
 ## No authored provider pin or GLM fallback. See README migration guidance.
 ## 0.11.2 — the merge step reads the reviewers, not the repository:
@@ -335,8 +345,10 @@ requires:
   ## release-floors hook writes its number. Below it the engine's own
   ## resolver writes `mono`/`dual` into the run's inputs, and this bot's enum
   ## gate refuses every launch — an opaque refusal with no hint that the fix
-  ## is an engine upgrade.
-  iterion: ">= 7.15.0"
+  ## is an engine upgrade. Since 0.14.0, `next`: the server release that
+  ## serves the run reads (read-issues) ticket_fetch calls — below it no
+  ## read-issues endpoint is minted and every ticket reads unverifiable.
+  iterion: ">= next"
 ## 0.9.0 — ticket conformance now works with NO configuration on the
 ## forge's own issues. Since 0.6.0 the check only ran when an operator
 ## pinned `tracker_api_base` per repo, which meant that on 16 connected
@@ -511,19 +523,18 @@ description: |
   one-click ```suggestion blocks (GitHub / GitLab / Forgejo). Never
   edits, fixes, or commits code — that is the improve-loops' job
   (Billy / Willy).
-  Optional TICKET CONFORMANCE: with a tracker API base + a bound
-  read-only tracker token, it also fetches the ticket(s) the PR
-  references (Jira, GitHub/GitLab issues) and verifies the diff answers
-  the demand — per-ticket verdicts in the review, gaps as
-  "requirements" findings.
+  TICKET CONFORMANCE: the issues the PR closes or references are read
+  through the iterion server before the reviewers run, and the diff is
+  checked against them — per-ticket verdicts in the review, gaps as
+  "requirements" findings. An external tracker's tickets are reported
+  unverifiable.
 when_to_use: |
   Use when you want a PR/branch REVIEWED and its issues surfaced — to
   the board for triage and/or posted directly onto the PR (pass
   --var pr_url) as inline comments + ```suggestion fixes — but NOT
   auto-fixed. Read-only: Revi reports; Billy (branch-improve-loop)
-  reviews AND fixes AND commits. Set tracker_api_base (+ bind a
-  tracker_token secret) to also have it check the PR against the
-  tracker ticket(s) it references.
+  reviews AND fixes AND commits. Set ticket_context=off to skip the
+  ticket check.
 author: SocialGouv (devthejo) — review-pr/main.bot
 category: verify
 tags: [code-review, read-only]
@@ -548,13 +559,13 @@ forge:
                              # write"; without it SetCommitStatus 403s
                              # "insufficient scope" and the gate silently
                              # advises instead of blocking)
-    issues: read             # read the issues a PR links, for the 0.9.0
-                             # forge-native ticket conformance. Without this
-                             # scope the no-config path is INERT: every fetch
-                             # 403s and every verdict degrades to
-                             # "unverifiable", which reads like "no ticket"
-                             # rather than "the token may not look".
-  secret: forge_token        # cross-ref with main.bot `secrets: { forge_token }`
+    issues: read             # mints issues_read: ticket_fetch reads the
+                             # issues a PR closes or references through the
+                             # server's read-issues endpoint. Without it no
+                             # read-issues endpoint is bound and every
+                             # ticket is reported "unverifiable — this run
+                             # holds no issues_read grant".
+  secret: forge_token        # the clone credential (main.bot `secrets: { forge_token }`), read by no prompt or node
   webhook:
     launch_vars:
       post_to_board: "false"
