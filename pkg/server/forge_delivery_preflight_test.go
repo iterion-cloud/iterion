@@ -63,7 +63,7 @@ func TestForgeDeliveryPreflightUsesActualTokenProof(t *testing.T) {
 			if err := s.genericSecrets.Create(createCtx, rec); err != nil {
 				t.Fatal(err)
 			}
-			grant := ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"}
+			grant := ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", PullNumber: 1}
 			if name == "wrong-team" {
 				grant.TeamID = "team2"
 			}
@@ -190,7 +190,7 @@ func TestForgeDeliveryPreflightNeverAnswersItsOwnOutageAsAVerdict(t *testing.T) 
 			// Everything a verdict needs is in place before the break: the
 			// App connection is active and the proof carries workflows:write.
 			tc.breakIt(t, s, mem)
-			registerPublishToken(t, s, "grant", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+			registerPublishToken(t, s, "grant", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", PullNumber: 1})
 
 			body, _ := json.Marshal(map[string]string{"pr_url": "https://github.com/o/r/pull/1", "credential_sha256": secrets.TokenSHA256("ghs_runtime_secret")})
 			r := httptest.NewRequest(http.MethodPost, "/api/v1/forge/delivery-preflight", bytes.NewReader(body))
@@ -295,7 +295,7 @@ func TestForgeDeliveryPreflightAnswersAVerdictOnlyFromALiveProofOfTheMountedToke
 			if err := mem.Create(ctx, secrets.GenericSecret{ID: "managed", TenantID: "team1", ScopeTeamID: "team1", SealedSecret: sealed, ForgeTokenProof: proof}); err != nil {
 				t.Fatal(err)
 			}
-			registerPublishToken(t, s, "grant", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+			registerPublishToken(t, s, "grant", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", PullNumber: 1})
 
 			mounted := stored
 			if tc.mounted != "" {
@@ -821,7 +821,7 @@ func TestForgeDeliveryPreflightRefusesOnlyFromTheProvidersAnswer(t *testing.T) {
 			s.sealer = sealer
 			s.forgeConnections = forgePreflightVerbatimConnStore{s.forgeConnections, conn}
 			s.genericSecrets = forgePreflightVerbatimSecretStore{secrets.NewMemoryGenericSecretStore(), rec}
-			registerPublishToken(t, s, "grant", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+			registerPublishToken(t, s, "grant", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", PullNumber: 1})
 			body, _ := json.Marshal(map[string]string{
 				"pr_url": "https://github.com/o/r/pull/1", "credential_sha256": secrets.TokenSHA256(stored),
 			})
@@ -986,7 +986,7 @@ func TestForgeDeliveryPreflightRefusesOnlyFromTheProvidersAnswer(t *testing.T) {
 						if err := mem.Create(store.WithTenant(t.Context(), ow.tenant), rec); err != nil {
 							t.Fatal(err)
 						}
-						registerPublishToken(t, s, "grant", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+						registerPublishToken(t, s, "grant", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", PullNumber: 1})
 
 						body, _ := json.Marshal(map[string]string{
 							"pr_url": "https://github.com/o/r/pull/1", "credential_sha256": secrets.TokenSHA256(ms.token),

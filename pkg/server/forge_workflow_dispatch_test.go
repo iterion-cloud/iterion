@@ -352,6 +352,7 @@ func (w *dispatchWorld) holdRun(t *testing.T, runID string, vars map[string]stri
 	if err != nil {
 		t.Fatal(err)
 	}
+	bindHeldRun(t, w.s, runID, vars)
 	if trust != store.RunTrustDefault {
 		run.Trust = trust
 		if err := w.runs.SaveRun(context.Background(), run); err != nil {
@@ -456,8 +457,8 @@ func TestWorkflowDispatch_ABotWithoutTheActionsScopeHoldsNoCapability(t *testing
 			t.Fatalf("PR grant for gitops-warden = (%q, %v), want one minted — the fixture must hold a grant to be refused", minted, err)
 		}
 		g, _ := w.s.forgePublishTokens.lookup(string(minted))
-		if !slices.Equal(g.Capabilities, []string{publishCapApprove, publishCapMerge, publishCapReviewers}) {
-			t.Fatalf("gitops-warden grant capabilities = %v, want its three merge-gate gestures and nothing else", g.Capabilities)
+		if !slices.Equal(g.Capabilities, []string{publishCapApprove, publishCapGateHistoryRead, publishCapMerge, publishCapMergeDequeue, publishCapMergeDisarm, publishCapMergeEnqueue, publishCapMergeNow, publishCapPRThreadRead, publishCapPRThreadReply, publishCapReviewers}) {
+			t.Fatalf("gitops-warden grant capabilities = %v, want its three merge-gate gestures, its four merge gestures, the two pull-request reads and the thread reply its scopes mint, and no dispatch", g.Capabilities)
 		}
 		w.holdRun(t, "run-warden", vars, store.RunTrustDefault)
 		code, out, raw := w.dispatch(t, string(minted), "run-warden", "acme/widgets", "renovate.yml")
@@ -1039,5 +1040,16 @@ func TestWorkflowDispatch_AStoreThatCannotAnswerIsNotARefusalOfTheRun(t *testing
 	w.assertForgeUntouched(t)
 	if c := w.claims(t, token); len(c) != 0 {
 		t.Errorf("a blind store left claims %v on the grant", c)
+	}
+}
+
+// bindHeldRun binds the grant behind the token vars carry to runID, as the
+// launch chokepoint binds a launched run to its grant (bindLaunchGrant).
+func bindHeldRun(t *testing.T, s *Server, runID string, vars map[string]string) {
+	t.Helper()
+	if tok := vars[forgePublishVarToken]; tok != "" {
+		if _, err := s.bindGrantRun(tok, runID); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

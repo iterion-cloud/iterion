@@ -100,7 +100,7 @@ func TestGatewayKey_AResumeOfAPoolFundedTeamGatewayRunDrawsItsOwnEntry(t *testin
 			att := frozenAttachment("pool-att")
 			resolve := func(runID string, b boundarySource) (credResolution, error) {
 				wf := row.wf()
-				return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, b)
+				return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, b, cloneTarget{})
 			}
 			launch, err := resolve("run-gw-22", boundaryDerived)
 			if err != nil {
@@ -301,7 +301,7 @@ func TestGatewayKey_AReplayNeverSealsAGatewayKeyItsLaunchDidNot(t *testing.T) {
 		p, buf := gatewayKeyPublisher(t)
 		seedGatewayKey(t, p.apiKeys, p.sealer, "team1", nil)
 		resolve := func(b boundarySource) credResolution {
-			creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-23d", "", "team1", "owner1", gwBot, "pool-a", dial(), nil, nil, model.RouteView{Workflow: dial()}, nil, store.RunTrustDefault, nil, nil, nil, b)
+			creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), "run-gw-23d", "", "team1", "owner1", gwBot, "pool-a", dial(), nil, nil, model.RouteView{Workflow: dial()}, nil, store.RunTrustDefault, nil, nil, nil, b, cloneTarget{})
 			if err != nil {
 				t.Fatalf("resolveAndSealCredentials: %v (log:\n%s)", err, buf.String())
 			}
@@ -337,7 +337,7 @@ func TestGatewayKey_AnAttributedRouteNoTierSealsIsNamedAndLeftToTheEnvironment(t
 		ctx := secrets.WithLaunchRepo(store.WithTenant(context.Background(), poolTeam), gwRepo)
 		resolve := func(runID string) (credResolution, error) {
 			wf := gatewayOnlyWorkflow()
-			return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, boundaryDerived)
+			return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, boundaryDerived, cloneTarget{})
 		}
 		if _, err := resolve("run-gw-24a"); err != nil {
 			t.Fatalf("first launch: %v", err)
@@ -397,7 +397,7 @@ func TestGatewayKey_AnAttributedRouteNoTierSealsIsNamedAndLeftToTheEnvironment(t
 			f.pub.logger = iterlog.New(iterlog.LevelInfo, &buf)
 			ctx := secrets.WithLaunchRepo(store.WithTenant(context.Background(), poolTeam), gwRepo)
 			wf := gatewayOnlyWorkflow()
-			if _, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-24s", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, frozenAttachment("pool-att"), boundaryDerived); err != nil {
+			if _, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-24s", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, frozenAttachment("pool-att"), boundaryDerived, cloneTarget{}); err != nil {
 				t.Fatalf("launch: %v", err)
 			}
 			if !strings.Contains(buf.String(), envFundedLine) {
@@ -413,7 +413,7 @@ func TestGatewayKey_AnAttributedRouteNoTierSealsIsNamedAndLeftToTheEnvironment(t
 		ctx := secrets.WithLaunchRepo(store.WithTenant(context.Background(), poolTeam), gwRepo)
 		resolve := func(runID string) (credResolution, error) {
 			wf := gatewayOnlyWorkflow()
-			return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, frozenAttachment("pool-att"), boundaryDerived)
+			return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, frozenAttachment("pool-att"), boundaryDerived, cloneTarget{})
 		}
 		if _, err := resolve("run-gw-24h"); err != nil {
 			t.Fatalf("the holding run's launch: %v", err)
@@ -445,7 +445,7 @@ func TestGatewayKey_AnAttributedRouteNoTierSealsIsNamedAndLeftToTheEnvironment(t
 			"draft": &ir.AgentNode{BaseNode: ir.BaseNode{ID: "draft"}, LLMFields: ir.LLMFields{Backend: "claude_code", Model: "claude-opus-5", Provider: "anthropic"}, Tools: []string{}},
 		}}
 		ctx := secrets.WithLaunchRepo(store.WithTenant(context.Background(), poolTeam), gwRepo)
-		creds, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-24p", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, frozenAttachment("pool-att"), boundaryDerived)
+		creds, err := f.pub.resolveAndSealCredentials(ctx, "run-gw-24p", poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, frozenAttachment("pool-att"), boundaryDerived, cloneTarget{})
 		if err != nil {
 			t.Fatalf("launch: %v (log:\n%s)", err, buf.String())
 		}

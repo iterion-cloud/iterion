@@ -805,6 +805,7 @@ func (c *compiler) compile() *Workflow {
 		Contracts:           contracts,
 		Contract:            contract,
 		Worktree:            c.worktreeMode(wf.Name, wf.Worktree),
+		WorktreeDeclared:    strings.TrimSpace(wf.Worktree) != "",
 		Compress:            wf.Compress,
 		AutoMemory:          wf.AutoMemory,
 		AmbientContext:      wf.AmbientContext,
@@ -994,6 +995,15 @@ func defaultWorktreeMode(raw string) string {
 		// what worktreeMode refused, never a silent default.
 		return v
 	}
+}
+
+// DeclaresWorktreeAuto reports whether the workflow itself declares
+// `worktree: auto`: it works in a per-run worktree whose commits the runner
+// banks to the run's branch on the forge (refs/heads/iterion/run-<id>). The
+// auto default an unset field resolves to does not count — a bot that banks
+// says so.
+func (w *Workflow) DeclaresWorktreeAuto() bool {
+	return w != nil && w.WorktreeDeclared && w.Worktree == "auto"
 }
 
 // worktreeMode canonicalises a workflow's `worktree:` and refuses a value

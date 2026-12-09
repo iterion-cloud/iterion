@@ -311,6 +311,36 @@ func newFakeAlertsForge(t *testing.T) *fakeAlertsForge {
 		}
 		page(w, r, records)
 	})
+	// The organization's Dependabot list serves every repository's alerts,
+	// each naming its repository, to an installation-wide token only.
+	mux.HandleFunc("GET /api/v3/orgs/{org}/dependabot/alerts", func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		rec, ok := token(r)
+		if !ok {
+			reply(w, http.StatusUnauthorized, map[string]any{"message": "Bad credentials"})
+			return
+		}
+		if r.PathValue("org") != "acme" {
+			reply(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+			return
+		}
+		if len(rec.Repositories) != 0 || permRankTest(rec.Permissions["vulnerability_alerts"]) < permRankTest("read") {
+			reply(w, http.StatusForbidden, map[string]any{"message": "Resource not accessible by integration"})
+			return
+		}
+		f.mu.Lock()
+		repos := slices.Sorted(maps.Keys(f.dependabot))
+		var records []map[string]any
+		for _, repo := range repos {
+			for _, a := range byState(f.dependabot[repo], strings.Split(r.URL.Query().Get("state"), ",")) {
+				a = maps.Clone(a)
+				a["repository"] = map[string]any{"full_name": "acme/" + repo}
+				records = append(records, a)
+			}
+		}
+		f.mu.Unlock()
+		page(w, r, records)
+	})
 	mux.HandleFunc("GET /api/v3/repos/{owner}/{repo}/code-scanning/alerts/{n}/instances", func(w http.ResponseWriter, r *http.Request) {
 		record(r)
 		if !gate(w, r, "security_events", "read") {
@@ -540,7 +570,9 @@ func newAlertsWorld(t *testing.T) *alertsWorld {
 // securityManifest is a manifest declaring the security_alerts scope at
 // level ("" declares none), as the posture bot's does.
 func securityManifest(level string) *bundle.Manifest {
-	scopes := map[string]string{"repository": "write", "pull_requests": "write"}
+	// security-posture's own scopes but issues, whose run writes
+	// (writeCapabilitiesOf) are not what these tests witness.
+	scopes := map[string]string{"repository": "write"}
 	if level != "" {
 		scopes[bundle.ForgeScopeSecurityAlerts] = level
 	}
@@ -590,6 +622,7 @@ func (w *alertsWorld) holdRun(t *testing.T, runID, scheduleID string, vars map[s
 	if err := w.runs.SaveRun(context.Background(), run); err != nil {
 		t.Fatal(err)
 	}
+	bindHeldRun(t, w.s, runID, vars)
 }
 
 // post sends body to path through the server's FULL handler, as the run's

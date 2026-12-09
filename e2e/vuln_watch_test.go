@@ -5,12 +5,12 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,6 +59,7 @@ func vwSub(t *testing.T, script string, inputs, vars map[string]any, secrets map
 		b, _ := json.Marshal(path)
 		script = strings.ReplaceAll(script, "{{secrets."+name+".path}}", string(b))
 	}
+	script = strings.ReplaceAll(script, "{{run.id}}", `"`+vwRunID+`"`)
 	if i := strings.Index(script, "{{"); i >= 0 {
 		end := i + 60
 		if end > len(script) {
@@ -69,13 +70,110 @@ func vwSub(t *testing.T, script string, inputs, vars map[string]any, secrets map
 	return script
 }
 
+// The fake grant every harness run holds: the run, the repository its
+// schedule is bound to, and the endpoint the server mints.
+const (
+	vwRunID      = "run-vw-1"
+	vwRunTok     = "run-tok-vw"
+	vwRepo       = "testorg/veille"
+	vwAlertsPath = "/api/v1/forge/security-alerts"
+)
+
+// grantVars are the server-minted vars a repo-bound schedule's run holds.
+func (h *vulnWatchHarness) grantVars() map[string]any {
+	return map[string]any{"forge_security_alerts_url": h.srv.URL + vwAlertsPath}
+}
+
+// run executes a node script with the run's bearer in its environment, as
+// the engine hands it to a body that names it.
+func (h *vulnWatchHarness) run(t *testing.T, dir, script string) (map[string]any, string, error) {
+	t.Helper()
+	return vwRunPyEnv(t, dir, script, "__ITERION_SECRET_forge_publish_token__="+h.runTok)
+}
+
+// vwRunPyEnv is runPy with extra environment entries.
+func vwRunPyEnv(t *testing.T, dir, script string, env ...string) (map[string]any, string, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tool.py")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	c := exec.Command("python3", path) // #nosec G204 -- the script is this repository's own bot node
+	c.Dir = dir
+	c.Env = append(os.Environ(), env...)
+	var stdout, stderr strings.Builder
+	c.Stdout = &stdout
+	c.Stderr = &stderr
+	runErr := c.Run()
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	out := map[string]any{}
+	if strings.HasPrefix(last, "{") {
+		if err := json.Unmarshal([]byte(last), &out); err != nil && runErr == nil {
+			t.Fatalf("parse tool output %q: %v", last, err)
+		}
+	}
+	return out, stderr.String(), runErr
+}
+
+// vwNormalizeAlert turns a GitHub Dependabot alert document into the
+// normalized alert the server answers (forge.SecurityAlert).
+func vwNormalizeAlert(a map[string]any, state, created, updated string) map[string]any {
+	adv, _ := a["security_advisory"].(map[string]any)
+	dep, _ := a["dependency"].(map[string]any)
+	pkg, _ := dep["package"].(map[string]any)
+	repo, _ := a["repository"].(map[string]any)
+	ghsa, _ := adv["ghsa_id"].(string)
+	cve, _ := adv["cve_id"].(string)
+	var ids []string
+	for _, id := range []string{ghsa, cve} {
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	patched := ""
+	if sv, ok := a["security_vulnerability"].(map[string]any); ok {
+		fp, _ := sv["first_patched_version"].(map[string]any)
+		patched, _ = fp["identifier"].(string)
+	} else if vulns, ok := adv["vulnerabilities"].([]map[string]any); ok && len(vulns) > 0 {
+		fp, _ := vulns[0]["first_patched_version"].(map[string]any)
+		patched, _ = fp["identifier"].(string)
+	}
+	sev, _ := adv["severity"].(string)
+	if sev == "moderate" {
+		sev = "medium"
+	}
+	out := map[string]any{
+		"source": "dependabot", "state": state, "security_severity": sev,
+		"rule_id": ghsa, "summary": adv["summary"], "advisory_ids": ids,
+		"repository": repo["full_name"], "created_at": created, "updated_at": updated,
+		"package": map[string]any{"ecosystem": pkg["ecosystem"], "name": pkg["name"], "first_patched": patched},
+	}
+	if fixed, _ := a["fixed_at"].(string); fixed != "" {
+		out["fixed_at"] = fixed
+	}
+	return out
+}
+
 // vulnWatchHarness is one hermetic deployment: a workspace with config +
 // inventory, a fake GitHub API + advisory feed + webhook sink (httptest),
 // and mutable fixture state so successive runs see the world move.
 type vulnWatchHarness struct {
-	ws, scratch, kevPath     string
-	tokensFile, webhooksFile string
-	depAlerts                atomic.Value // []map[string]any served by /orgs/{org}/dependabot/alerts
+	ws, scratch, kevPath string
+	webhooksFile         string
+	// depAlerts are the org's Dependabot alerts, in GitHub's own document
+	// shape, served normalized by the fake security-alerts endpoint the way
+	// the iterion server serves them (kind org_alerts).
+	depAlerts atomic.Value
+	// runTok is the bearer h.run hands the scripts through their
+	// environment; the fake endpoint accepts vwRunTok only.
+	runTok string
+	// orgDisabled makes the fake answer security_alerts_org_not_enabled, as
+	// the server does for an org no security-read connection serves.
+	orgDisabled atomic.Bool
+	// incompleteRead makes the fake answer security_alerts_incomplete_read,
+	// as the server does for a list past its page bound.
+	incompleteRead atomic.Bool
 	feedItems                atomic.Value // []vwFeedItem
 	enrichBroken             atomic.Bool  // when set, <link>/json/ answers 503
 	epssScores               atomic.Value // map[string]string served by /epss
@@ -85,18 +183,18 @@ type vulnWatchHarness struct {
 	// the shape that gives urllib's default opener its chance to carry the
 	// Authorization header off the API origin.
 	redirectAdvisoriesTo atomic.Value
-	// rejectEcosystem makes the alerts endpoint 422 on any `ecosystem` filter,
-	// as the real one does for a value outside its own narrower vocabulary
-	// (`actions`, `erlang`, `other`, `swift` come back from /advisories and are
-	// all refused here).
+	// rejectEcosystem makes the alerts endpoint refuse a request naming an
+	// `ecosystem`, as the server refuses any field it does not know — and the
+	// alert vocabulary is narrower than /advisories' (`actions`, `erlang`,
+	// `other`, `swift`).
 	rejectEcosystem atomic.Bool
 	// refuseAdvisoryToken makes /advisories 403 any authenticated request while
 	// still serving the anonymous one — the shape of an App installation token
 	// scoped to something this endpoint does not recognise.
 	refuseAdvisoryToken atomic.Bool
-	// depQueries records every query string the alerts endpoint received, so a
-	// test can assert HOW it was asked — the `state=all` trap is invisible in
-	// the response (GitHub answers 200 + empty list, never an error).
+	// depQueries records every request body the alerts endpoint received, so
+	// a test can assert HOW it was asked — the `state=all` trap is invisible
+	// in GitHub's answer (200 + empty list, never an error).
 	depQueryMu sync.Mutex
 	depQueries []string
 	srv        *httptest.Server
@@ -139,98 +237,82 @@ func newVulnWatchHarness(t *testing.T) *vulnWatchHarness {
 	h.advisoryPkgs.Store(map[string][]map[string]string{})
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/orgs/testorg/dependabot/alerts", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer tok-testorg" {
-			w.WriteHeader(http.StatusUnauthorized)
+	h.runTok = vwRunTok
+	mux.HandleFunc(vwAlertsPath, func(w http.ResponseWriter, r *http.Request) {
+		refuse := func(status int, code, reason string) {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "reason": reason})
+		}
+		if r.Method != http.MethodPost || r.Header.Get("X-Iterion-Run") != vwRunTok {
+			refuse(http.StatusUnauthorized, "forge_publish_unauthorized", "no run bearer")
 			return
 		}
+		raw, _ := io.ReadAll(r.Body)
 		h.depQueryMu.Lock()
-		h.depQueries = append(h.depQueries, r.URL.RawQuery)
+		h.depQueries = append(h.depQueries, string(raw))
 		h.depQueryMu.Unlock()
-		if h.rejectEcosystem.Load() && r.URL.Query().Get("ecosystem") != "" {
-			w.WriteHeader(http.StatusUnprocessableEntity)
+		var req struct {
+			RunID        string   `json:"run_id"`
+			Repo         string   `json:"repo"`
+			Kind         string   `json:"kind"`
+			Org          string   `json:"org"`
+			States       []string `json:"states"`
+			UpdatedSince string   `json:"updated_since"`
+			MaxPages     int      `json:"max_pages"`
+		}
+		// The server refuses an unknown field: an `ecosystem` filter the
+		// alert list does not take is one.
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil || (h.rejectEcosystem.Load() && strings.Contains(string(raw), `"ecosystem"`)) {
+			refuse(http.StatusBadRequest, "security_alerts_invalid", fmt.Sprint(err))
 			return
+		}
+		if req.RunID != vwRunID || req.Repo != vwRepo || req.Kind != "org_alerts" {
+			refuse(http.StatusForbidden, "security_alerts_no_capability", "run "+req.RunID+" repo "+req.Repo+" kind "+req.Kind)
+			return
+		}
+		if req.Org != "testorg" || h.orgDisabled.Load() {
+			refuse(http.StatusForbidden, "security_alerts_org_not_enabled", "no security-read connection on "+req.Org)
+			return
+		}
+		if h.incompleteRead.Load() {
+			refuse(http.StatusBadGateway, "security_alerts_incomplete_read", "past max_pages")
+			return
+		}
+		states := map[string]bool{}
+		for _, st := range req.States {
+			// Mirror the forge: `state` is a list over {auto_dismissed,
+			// dismissed, fixed, open}; the server refuses anything else.
+			if st != "open" && st != "fixed" && st != "dismissed" && st != "auto_dismissed" {
+				refuse(http.StatusBadRequest, "security_alerts_invalid", "no state "+st)
+				return
+			}
+			states[st] = true
+		}
+		if len(states) == 0 {
+			states["open"] = true
 		}
 		alerts, _ := h.depAlerts.Load().([]map[string]any)
-		// Mirror the REAL endpoint: `state` is a comma-separated list over
-		// {auto_dismissed, dismissed, fixed, open} and `all` is not a member,
-		// so GitHub matches NOTHING and answers an empty list rather than
-		// erroring. A confirmation built on it would be silently, permanently
-		// empty — the fake reproduces the trap instead of papering over it,
-		// and honours the filter, or a test asserting one is vacuous.
-		if want := r.URL.Query().Get("state"); want != "" {
-			states := map[string]bool{}
-			for _, s := range strings.Split(want, ",") {
-				states[strings.TrimSpace(s)] = true
+		out := []map[string]any{}
+		for _, a := range alerts {
+			// A fixture that omits the state means the ordinary case, `open`.
+			st, _ := a["state"].(string)
+			if st == "" {
+				st = "open"
 			}
-			var kept []map[string]any
-			for _, a := range alerts {
-				// The real endpoint always carries a state; a fixture that
-				// omits one means the ordinary case, `open`.
-				st, _ := a["state"].(string)
-				if st == "" {
-					st = "open"
-				}
-				if states[st] {
-					kept = append(kept, a)
-				}
+			created, _ := a["created_at"].(string)
+			updated, _ := a["updated_at"].(string)
+			if updated == "" {
+				updated = created
 			}
-			if kept == nil {
-				kept = []map[string]any{}
+			if !states[st] || (req.UpdatedSince != "" && updated < req.UpdatedSince) {
+				continue
 			}
-			alerts = kept
+			out = append(out, vwNormalizeAlert(a, st, created, updated))
 		}
-		if want := r.URL.Query().Get("package"); want != "" {
-			names := map[string]bool{}
-			for _, n := range strings.Split(want, ",") {
-				names[strings.TrimSpace(n)] = true
-			}
-			var kept []map[string]any
-			for _, a := range alerts {
-				dep, _ := a["dependency"].(map[string]any)
-				pkg, _ := dep["package"].(map[string]any)
-				if name, _ := pkg["name"].(string); names[name] {
-					kept = append(kept, a)
-				}
-			}
-			if kept == nil {
-				kept = []map[string]any{}
-			}
-			alerts = kept
-		}
-		// Paginate like the real endpoint — per_page + a Link: rel="next"
-		// header — or a test asserting the walk is vacuous, and the silent
-		// truncation this reproduces stays invisible.
-		perPage := 100
-		if v := r.URL.Query().Get("per_page"); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				perPage = n
-			}
-		}
-		page := 1
-		if v := r.URL.Query().Get("page"); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				page = n
-			}
-		}
-		start := (page - 1) * perPage
-		if start > len(alerts) {
-			start = len(alerts)
-		}
-		end := start + perPage
-		if end > len(alerts) {
-			end = len(alerts)
-		}
-		if end < len(alerts) {
-			nextQ := r.URL.Query()
-			nextQ.Set("page", strconv.Itoa(page+1))
-			w.Header().Set("Link", "<"+h.srv.URL+r.URL.Path+"?"+nextQ.Encode()+`>; rel="next"`)
-		}
-		out := alerts[start:end]
-		if out == nil {
-			out = []map[string]any{}
-		}
-		_ = json.NewEncoder(w).Encode(out)
+		_ = json.NewEncoder(w).Encode(map[string]any{"repo": vwRepo, "kind": "org_alerts", "org": req.Org,
+			"source": "dependabot", "alerts": out, "count": len(out)})
 	})
 	mux.HandleFunc("/advisories", func(w http.ResponseWriter, r *http.Request) {
 		if to, _ := h.redirectAdvisoriesTo.Load().(string); to != "" {
@@ -343,10 +425,6 @@ func newVulnWatchHarness(t *testing.T) *vulnWatchHarness {
 	h.setKEV(nil)
 
 	// Secrets as mounted files.
-	h.tokensFile = filepath.Join(h.scratch, "dependabot_tokens.json")
-	if err := os.WriteFile(h.tokensFile, []byte(`{"testorg": "tok-testorg"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	h.webhooksFile = filepath.Join(h.scratch, "webhooks.json")
 	if err := os.WriteFile(h.webhooksFile, []byte(`{"w1": "`+h.srv.URL+`/hook"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -474,6 +552,16 @@ func (h *vulnWatchHarness) setKEV(entries []map[string]any) {
 	_ = os.WriteFile(h.kevPath, b, 0o644)
 }
 
+// planVars are the vars plan reads: the workspace's config, and a state kept
+// in the workspace (state_commit=false) for the schedule bound to vwRepo.
+func (h *vulnWatchHarness) planVars() map[string]any {
+	return map[string]any{
+		"workspace_dir": h.ws, "config_path": "vuln-watch.json",
+		"inventory_path": "inventory.json", "mode": "watch",
+		"state_commit": false, "state_dir": ".vuln-watch", "repo": vwRepo,
+	}
+}
+
 // runWatch drives one full watch tick through the REAL python scripts of
 // every tool node (plan → polls → match → notify → commit), in
 // trusted-local mode (httptest/file:// sources). Returns the match and
@@ -487,20 +575,16 @@ func (h *vulnWatchHarness) runWatch(t *testing.T, wf *ir.Workflow, dryRun bool) 
 // (the knobs a deployment tunes).
 func (h *vulnWatchHarness) runWatchOpts(t *testing.T, wf *ir.Workflow, dryRun bool, overrides map[string]any) (match, notify map[string]any) {
 	t.Helper()
-	vars := map[string]any{
-		"workspace_dir": h.ws, "config_path": "vuln-watch.json",
-		"inventory_path": "inventory.json", "mode": "watch",
-	}
-	plan, stderr, err := runPy(t, h.ws, vwSub(t, vwTool(t, wf, "plan").Script, nil, vars, nil))
+	plan, stderr, err := runPy(t, h.ws, vwSub(t, vwTool(t, wf, "plan").Script, nil, h.planVars(), nil))
 	if err != nil {
 		t.Fatalf("plan failed: %v\nstderr: %s", err, stderr)
 	}
 
-	dep, stderr, err := runPy(t, h.ws, vwSub(t, vwTool(t, wf, "poll_dependabot").Script, map[string]any{
-		"orgs": plan["github_orgs"], "api_base": plan["github_api_base"],
-		"timeout_secs": 5, "scratch_dir": h.scratch, "allow_private": true,
+	dep, stderr, err := h.run(t, h.ws, vwSub(t, vwTool(t, wf, "poll_dependabot").Script, map[string]any{
+		"orgs": plan["github_orgs"], "repo": plan["repo"],
+		"timeout_secs": 5, "scratch_dir": h.scratch,
 		"workspace": h.ws, "state_dir": ".vuln-watch",
-	}, nil, map[string]string{"dependabot_tokens": h.tokensFile}))
+	}, h.grantVars(), nil))
 	if err != nil {
 		t.Fatalf("poll_dependabot failed: %v\nstderr: %s", err, stderr)
 	}
@@ -549,11 +633,11 @@ func (h *vulnWatchHarness) runWatchOpts(t *testing.T, wf *ir.Workflow, dryRun bo
 	// what turns "these projects declare this technology" into "this repo runs
 	// an affected version". The harness drives nodes by hand, so a node added
 	// to the graph has to be added HERE too or it silently never runs.
-	confirm, stderr, err := runPy(t, h.ws, vwSub(t, vwTool(t, wf, "confirm_versions").Script, map[string]any{
-		"alerts": match["alerts"], "github_orgs": plan["github_orgs"],
+	confirm, stderr, err := h.run(t, h.ws, vwSub(t, vwTool(t, wf, "confirm_versions").Script, map[string]any{
+		"alerts": match["alerts"], "github_orgs": plan["github_orgs"], "repo": plan["repo"],
 		"github_api_base": plan["github_api_base"], "timeout_secs": 5,
 		"allow_private": true, "max_lookups": 40, "max_seconds": 0,
-	}, nil, map[string]string{"dependabot_tokens": h.tokensFile}))
+	}, h.grantVars(), nil))
 	if err != nil {
 		t.Fatalf("confirm_versions failed: %v\nstderr: %s", err, stderr)
 	}
@@ -735,30 +819,50 @@ func TestVulnWatch_WordBoundaryMatching(t *testing.T) {
 	}
 }
 
-// TestVulnWatch_MissingTokenFailsHard pins the explicit-error contract: a
-// configured org with no usable Dependabot token fails the poll outright —
-// never a silent zero-alert facade.
-func TestVulnWatch_MissingTokenFailsHard(t *testing.T) {
+// TestVulnWatch_UnreadableOrgFailsHard pins the explicit-error contract: a
+// configured org the run cannot read — no grant was minted, or the server
+// refuses the org — fails the poll outright, never a silent zero-alert
+// facade.
+func TestVulnWatch_UnreadableOrgFailsHard(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not on PATH")
 	}
 	wf := compileFixture(t, "vuln-watch/main.bot")
-	h := newVulnWatchHarness(t)
-	empty := filepath.Join(h.scratch, "empty-tokens.json")
-	if err := os.WriteFile(empty, []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, stderr, err := runPy(t, h.ws, vwSub(t, vwTool(t, wf, "poll_dependabot").Script, map[string]any{
-		"orgs": []string{"testorg"}, "api_base": h.srv.URL,
-		"timeout_secs": 5, "scratch_dir": h.scratch, "allow_private": true,
-		"workspace": h.ws, "state_dir": ".vuln-watch",
-	}, nil, map[string]string{"dependabot_tokens": empty}))
-	if err == nil {
-		t.Fatal("poll_dependabot must fail when a configured org has no token")
-	}
-	if !strings.Contains(stderr, "no Dependabot token") || !strings.Contains(stderr, "testorg") {
-		t.Fatalf("error must name the org and the remediation, got: %s", stderr)
+	// Two orgs, the first readable: a refusal on ONE org must fail the run by
+	// itself, not merely join the other orgs' transient errors.
+	for _, tc := range []struct {
+		name  string
+		orgs  []string
+		apply func(h *vulnWatchHarness) map[string]any
+		want  string
+	}{
+		{"no grant minted", []string{"testorg"}, func(h *vulnWatchHarness) map[string]any {
+			return map[string]any{"forge_security_alerts_url": ""}
+		}, "no security-alerts endpoint was bound"},
+		{"org not readable by the grant", []string{"testorg", "otherorg"}, func(h *vulnWatchHarness) map[string]any {
+			return h.grantVars()
+		}, "otherorg's Dependabot alerts (HTTP 403 security_alerts_org_not_enabled)"},
+		{"bearer refused", []string{"testorg"}, func(h *vulnWatchHarness) map[string]any {
+			h.runTok = "a-bearer-the-server-does-not-know"
+			return h.grantVars()
+		}, "HTTP 401"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newVulnWatchHarness(t)
+			vars := tc.apply(h)
+			_, stderr, err := h.run(t, h.ws, vwSub(t, vwTool(t, wf, "poll_dependabot").Script, map[string]any{
+				"orgs": tc.orgs, "repo": vwRepo,
+				"timeout_secs": 5, "scratch_dir": h.scratch,
+				"workspace": h.ws, "state_dir": ".vuln-watch",
+			}, vars, nil))
+			if err == nil {
+				t.Fatal("poll_dependabot must fail when a configured org cannot be read")
+			}
+			if !strings.Contains(stderr, tc.want) || !strings.Contains(stderr, tc.orgs[len(tc.orgs)-1]) {
+				t.Fatalf("the error must name the org and %q, got: %s", tc.want, stderr)
+			}
+		})
 	}
 }
 
@@ -1237,9 +1341,10 @@ func TestVulnWatch_RefireScanIsScopeAware(t *testing.T) {
 }
 
 // TestVulnWatch_PushConflictKeepsOperatorWork pins the data-safety rule:
-// commit_state runs in the operator's own checkout (worktree: none), so a
-// failed rebase may drop ONLY the bot's own commit — never their
-// uncommitted work or unpushed commits.
+// commit_state runs in the operator's own checkout (worktree: none), and a
+// state push that conflicts with another writer of the state branch fails
+// explicitly without touching their uncommitted work, their unpushed
+// commits, their HEAD or their index.
 func TestVulnWatch_PushConflictKeepsOperatorWork(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -1269,7 +1374,7 @@ func TestVulnWatch_PushConflictKeepsOperatorWork(t *testing.T) {
 	run(ws, "commit", "-m", "seed")
 	run(ws, "push", "origin", "main")
 
-	// A second clone pushes a CONFLICTING change to the same log file.
+	// A second writer pushes a CONFLICTING state to the state branch.
 	other := filepath.Join(dir, "other")
 	run(dir, "clone", bare, other)
 	run(other, "config", "user.email", "other@example.test")
@@ -1282,7 +1387,7 @@ func TestVulnWatch_PushConflictKeepsOperatorWork(t *testing.T) {
 	}
 	run(other, "add", ".")
 	run(other, "commit", "-m", "other writer")
-	run(other, "push", "origin", "main")
+	run(other, "push", "origin", "HEAD:refs/heads/iterion/state/vuln-watch")
 
 	// The operator has uncommitted work in THEIR checkout.
 	precious := filepath.Join(ws, "operator-wip.txt")
@@ -1295,6 +1400,7 @@ func TestVulnWatch_PushConflictKeepsOperatorWork(t *testing.T) {
 	}
 	run(ws, "add", "operator-commit.txt")
 	run(ws, "commit", "-m", "operator's own commit")
+	headBefore := strings.TrimSpace(gittest.Run(t, ws, "rev-parse", "HEAD"))
 
 	// The bot writes its state and tries to push into that conflict.
 	scratch := t.TempDir()
@@ -1311,10 +1417,16 @@ func TestVulnWatch_PushConflictKeepsOperatorWork(t *testing.T) {
 		"state_commit": true, "workspace": ws, "state_dir": ".vuln-watch",
 	}, nil, nil))
 	if err == nil {
-		t.Skip("the push succeeded — no conflict to assert against on this git version")
+		t.Fatal("a state that conflicts with the state branch must fail the push, not overwrite it")
 	}
-	if !strings.Contains(stderr, "vuln-watch:") {
-		t.Fatalf("expected an explicit vuln-watch failure, got: %s", stderr)
+	if !strings.Contains(stderr, "vuln-watch: could not rebase onto refs/heads/iterion/state/vuln-watch") {
+		t.Fatalf("expected the explicit rebase refusal, got: %s", stderr)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, ws, "rev-parse", "HEAD")); got != headBefore {
+		t.Fatalf("the operator's HEAD moved from %s to %s", headBefore, got)
+	}
+	if staged := gittest.Run(t, ws, "diff", "--cached", "--name-only"); strings.TrimSpace(staged) != "" {
+		t.Fatalf("the operator's index must stay untouched, it holds:\n%s", staged)
 	}
 	// Whatever happened to the bot's commit, the operator's work is intact.
 	if b, rerr := os.ReadFile(precious); rerr != nil || string(b) != "hours of work\n" {
@@ -1525,30 +1637,6 @@ func TestVulnWatch_PartialDeliveryFailsLoudly(t *testing.T) {
 	}
 }
 
-// TestVulnWatch_RefusesAPlaintextAPIBase pins the credential guard: the org
-// Dependabot token is sent to github_api_base as a bearer credential.
-func TestVulnWatch_RefusesAPlaintextAPIBase(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not on PATH")
-	}
-	wf := compileFixture(t, "vuln-watch/main.bot")
-	tokens := filepath.Join(t.TempDir(), "tok.json")
-	if err := os.WriteFile(tokens, []byte(`{"acme":"ghs_secret"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, stderr, err := runPy(t, t.TempDir(), vwSub(t, vwTool(t, wf, "poll_dependabot").Script, map[string]any{
-		"orgs": []string{"acme"}, "api_base": "http://api.example.com",
-		"timeout_secs": 5, "scratch_dir": t.TempDir(), "allow_private": false,
-		"workspace": t.TempDir(), "state_dir": ".vuln-watch",
-	}, nil, map[string]string{"dependabot_tokens": tokens}))
-	if err == nil {
-		t.Fatal("a plaintext api base must be refused — the token rides on it")
-	}
-	if !strings.Contains(stderr, "https://") {
-		t.Fatalf("the refusal must name the requirement, got: %s", stderr)
-	}
-}
 
 // TestVulnWatch_TechnologyWithNoProjectStillAlerts pins the empty-scope
 // trap: the empty set is a subset of everything, so a technology declared
@@ -1958,15 +2046,23 @@ func TestVulnWatch_VersionCheckNeverAsksForStateAll(t *testing.T) {
 
 	saw := false
 	for _, q := range h.queries() {
-		if strings.Contains(q, "state=all") {
-			t.Fatalf("the version check asked for state=all — GitHub answers an empty list, so it would never confirm anything: %q", q)
+		var body struct {
+			States []string `json:"states"`
 		}
-		if strings.Contains(q, "package=") {
+		if err := json.Unmarshal([]byte(q), &body); err != nil {
+			t.Fatalf("unreadable request body %q: %v", q, err)
+		}
+		for _, st := range body.States {
+			if st == "all" {
+				t.Fatalf("the version check asked for state all — GitHub answers an empty list, so it would never confirm anything: %q", q)
+			}
+		}
+		if strings.Join(body.States, ",") == "open,fixed" {
 			saw = true
 		}
 	}
 	if !saw {
-		t.Fatal("no package-filtered query was made — the version check never ran")
+		t.Fatalf("no open+fixed org read was made — the version check never ran: %q", h.queries())
 	}
 	if msg := h.lastBody(t); !strings.Contains(msg, "acme/site") {
 		t.Fatalf("the confirmation produced nothing:\n%s", msg)
@@ -2024,10 +2120,7 @@ func vwAlert(repo, pkg, eco, cve, state, created, fixedAt, patched string) map[s
 // can assert what the operator actually READS without replaying a whole tick.
 func vwRender(t *testing.T, wf *ir.Workflow, h *vulnWatchHarness, alerts any) string {
 	t.Helper()
-	plan, stderr, err := runPy(t, h.ws, vwSub(t, vwTool(t, wf, "plan").Script, nil, map[string]any{
-		"workspace_dir": h.ws, "config_path": "vuln-watch.json",
-		"inventory_path": "inventory.json", "mode": "watch",
-	}, nil))
+	plan, stderr, err := runPy(t, h.ws, vwSub(t, vwTool(t, wf, "plan").Script, nil, h.planVars(), nil))
 	if err != nil {
 		t.Fatalf("plan failed: %v\nstderr: %s", err, stderr)
 	}
@@ -2045,11 +2138,11 @@ func vwRender(t *testing.T, wf *ir.Workflow, h *vulnWatchHarness, alerts any) st
 // worth exercising directly rather than only through a whole watch cycle.
 func vwConfirm(t *testing.T, wf *ir.Workflow, h *vulnWatchHarness, apiBase string, alerts []map[string]any) (map[string]any, string, error) {
 	t.Helper()
-	return runPy(t, h.ws, vwSub(t, vwTool(t, wf, "confirm_versions").Script, map[string]any{
-		"alerts": alerts, "github_orgs": []string{"testorg"},
+	return h.run(t, h.ws, vwSub(t, vwTool(t, wf, "confirm_versions").Script, map[string]any{
+		"alerts": alerts, "github_orgs": []string{"testorg"}, "repo": vwRepo,
 		"github_api_base": apiBase, "timeout_secs": 5,
 		"allow_private": true, "max_lookups": 40, "max_seconds": 0,
-	}, nil, map[string]string{"dependabot_tokens": h.tokensFile}))
+	}, h.grantVars(), nil))
 }
 
 // urllib's default opener copies the Authorization header onto a redirected
@@ -2199,12 +2292,14 @@ func TestVulnWatch_UncheckedIsNeverRenderedAsAnAllClear(t *testing.T) {
 		{"no org configured", func(t *testing.T, h *vulnWatchHarness) ([]string, int) {
 			return []string{}, 40
 		}},
-		// A token map that covers no configured org: alerts_for used to return
-		// an empty list before making any request at all.
-		{"no token for the org", func(t *testing.T, h *vulnWatchHarness) ([]string, int) {
-			if err := os.WriteFile(h.tokensFile, []byte(`{"otherorg":"tok-other"}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
+		// An org the grant cannot read: the server refuses it.
+		{"org not readable by the grant", func(t *testing.T, h *vulnWatchHarness) ([]string, int) {
+			h.orgDisabled.Store(true)
+			return []string{"testorg"}, 40
+		}},
+		// No grant at all: the run holds no bearer.
+		{"no grant", func(t *testing.T, h *vulnWatchHarness) ([]string, int) {
+			h.runTok = ""
 			return []string{"testorg"}, 40
 		}},
 		// Budget spent on the advisory read, nothing left for the alert read.
@@ -2216,11 +2311,11 @@ func TestVulnWatch_UncheckedIsNeverRenderedAsAnAllClear(t *testing.T) {
 			h := newVulnWatchHarness(t)
 			h.setAdvisoryPkgs(adv)
 			orgs, maxLookups := tc.apply(t, h)
-			out, stderr, err := runPy(t, h.ws, vwSub(t, vwTool(t, wf, "confirm_versions").Script, map[string]any{
-				"alerts": unit(), "github_orgs": orgs, "github_api_base": h.srv.URL,
+			out, stderr, err := h.run(t, h.ws, vwSub(t, vwTool(t, wf, "confirm_versions").Script, map[string]any{
+				"alerts": unit(), "github_orgs": orgs, "repo": vwRepo, "github_api_base": h.srv.URL,
 				"timeout_secs": 5, "allow_private": true, "max_lookups": maxLookups,
 				"max_seconds": 0,
-			}, nil, map[string]string{"dependabot_tokens": h.tokensFile}))
+			}, h.grantVars(), nil))
 			if err != nil {
 				t.Fatalf("confirm_versions failed: %v\nstderr: %s", err, stderr)
 			}
@@ -2466,10 +2561,10 @@ func TestVulnWatch_ASlowAPICostsPrecisionNotDelivery(t *testing.T) {
 	}
 
 	start := time.Now()
-	out, stderr, err := runPy(t, h.ws, vwSub(t, vwTool(t, wf, "confirm_versions").Script, map[string]any{
-		"alerts": alerts, "github_orgs": []string{"testorg"}, "github_api_base": slow.URL,
+	out, stderr, err := h.run(t, h.ws, vwSub(t, vwTool(t, wf, "confirm_versions").Script, map[string]any{
+		"alerts": alerts, "github_orgs": []string{"testorg"}, "repo": vwRepo, "github_api_base": slow.URL,
 		"timeout_secs": 20, "allow_private": true, "max_lookups": 40, "max_seconds": 5,
-	}, nil, map[string]string{"dependabot_tokens": h.tokensFile}))
+	}, h.grantVars(), nil))
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("confirm_versions failed: %v\nstderr: %s", err, stderr)
@@ -2587,11 +2682,10 @@ func TestVulnWatch_TruncatedWalkIsReportedNotPresentedAsComplete(t *testing.T) {
 
 	unit := []map[string]any{{"key": "kev:CVE-2026-7071", "cves": []string{"CVE-2026-7071"},
 		"title": "big advisory", "severity": "critical", "project_names": []string{"proj"}}}
-	// Budget: one advisory lookup + exactly one alerts page, then nothing left.
-	out, stderr, err := runPy(t, h.ws, vwSub(t, vwTool(t, wf, "confirm_versions").Script, map[string]any{
-		"alerts": unit, "github_orgs": []string{"testorg"}, "github_api_base": h.srv.URL,
-		"timeout_secs": 5, "allow_private": true, "max_lookups": 2, "max_seconds": 0,
-	}, nil, map[string]string{"dependabot_tokens": h.tokensFile}))
+	// The server answers a list past its page bound with a refusal, never a
+	// partial list: the node must read that as "not verified".
+	h.incompleteRead.Store(true)
+	out, stderr, err := vwConfirm(t, wf, h, h.srv.URL, unit)
 	if err != nil {
 		t.Fatalf("confirm_versions failed: %v\nstderr: %s", err, stderr)
 	}

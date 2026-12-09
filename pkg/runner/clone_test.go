@@ -14,6 +14,7 @@ import (
 
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/queue"
+	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 // The run's forge token authenticates the clone and the fetches that follow
@@ -25,45 +26,17 @@ import (
 // operator's own GIT_CONFIG entry (an insteadOf onto a local origin) must
 // survive the credential's: the clone only succeeds through it. The bank
 // push that runs once the workspace is prepared (its ls-remote and its
-// push) carries no header at all: it reads the live token from the
-// credential store, so a GitHub App token frozen at clone time, dead an hour
-// later, never reaches it.
+// push) presents the token it is handed — the run's LIVE one, rotated since
+// the clone — and never the clone-time header, so a GitHub App token frozen
+// at clone time, dead an hour later, never reaches it. The clone keeps no
+// credential to fall back on.
 func TestTheCloneCredentialRidesTheEnvironmentNotArgv(t *testing.T) {
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git not available")
-	}
 	r, _ := forgeRunner(t)
-	tmp := t.TempDir()
-	origin := filepath.Join(tmp, "origin.git")
-	gitOut(t, tmp, "init", "--quiet", "--bare", "--initial-branch=main", origin)
-	seed := filepath.Join(tmp, "seed")
-	gitOut(t, tmp, "clone", "--quiet", origin, seed)
-	gitOut(t, seed, "config", "user.email", "t@test.invalid")
-	gitOut(t, seed, "config", "user.name", "t")
-	gitOut(t, seed, "commit", "--quiet", "--allow-empty", "-m", "baseline")
-	gitOut(t, seed, "push", "--quiet", "origin", "HEAD:main")
-
-	const repoURL = "https://127.0.0.1/o/r.git"
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+origin+".insteadOf")
-	t.Setenv("GIT_CONFIG_VALUE_0", repoURL)
-
-	bin := filepath.Join(tmp, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatalf("mkdir the recording git's dir: %v", err)
-	}
-	logPath := filepath.Join(tmp, "git.log")
-	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\t%%s\\n' \"$*\" \"$(env | grep '^GIT_CONFIG_VALUE_' | tr '\\n' ' ')\" >> %s\nexec %s \"$@\"\n",
-		strconv.Quote(logPath), strconv.Quote(realGit))
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
-		t.Fatalf("write the recording git: %v", err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	repoURL, _, _, logPath := recordingGitForge(t)
 
 	msg := &queue.RunMessage{RunID: "run-token-off-argv", RepoURL: repoURL, RepoSHA: "main"}
-	ctx := cloneCredCtx("forge_token")
-	dir, _, prepErr := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg)
+	ctx := cloneCredCtx(t, "forge_token", msg.RepoURL)
+	dir, _, prepErr := r.prepareRepoWorkspace(ctx, msg)
 	if prepErr != nil {
 		t.Fatalf("prepareRepoWorkspace: %v", prepErr)
 	}
@@ -73,7 +46,8 @@ func TestTheCloneCredentialRidesTheEnvironmentNotArgv(t *testing.T) {
 	}
 	gitOut(t, dir, "commit", "--quiet", "--allow-empty", "-m", "run work")
 	head := gitOut(t, dir, "rev-parse", "HEAD")
-	if _, _, err := r.pushBankWithRetry(ctx, msg, dir, cloneCredTestToken, "iterion/run/"+msg.RunID, head, "finished"); err != nil {
+	const rotated = "ghs_rotated_after_the_clone"
+	if _, _, err := r.pushBankWithRetry(ctx, msg, dir, rotated, "iterion/run/"+msg.RunID, head, "finished"); err != nil {
 		t.Fatalf("bank push after the preparation: %v", err)
 	}
 
@@ -88,17 +62,24 @@ func TestTheCloneCredentialRidesTheEnvironmentNotArgv(t *testing.T) {
 		if strings.Contains(argv, cloneCredTestToken) || strings.Contains(strings.ToLower(argv), "extraheader") {
 			t.Errorf("git argv carries the forge credential: %q", argv)
 		}
-		for _, verb := range []string{" clone ", " fetch "} {
+		for _, verb := range []string{" clone ", " fetch ", " checkout "} {
 			if strings.Contains(" "+argv+" ", verb) && strings.Contains(envHeader, header) {
 				authed[strings.TrimSpace(verb)] = true
 			}
 		}
 	}
+	rotatedHeader := "AUTHORIZATION: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+rotated))
 	bankCalls := 0
 	for _, line := range strings.Split(strings.TrimSuffix(strings.TrimPrefix(string(raw), string(prepared)), "\n"), "\n") {
 		argv, envValues, _ := strings.Cut(line, "\t")
 		if strings.Contains(" "+argv+" ", " ls-remote ") || strings.Contains(" "+argv+" ", " push ") {
 			bankCalls++
+			if !strings.Contains(envValues, rotatedHeader) {
+				t.Errorf("git %q of the bank does not present the live token it was handed in its environment", argv)
+			}
+		}
+		if strings.Contains(argv, rotated) {
+			t.Errorf("git argv carries the live forge credential: %q", argv)
 		}
 		if strings.Contains(envValues, header) {
 			t.Errorf("git %q after the preparation carries the clone-time forge header in its environment", argv)
@@ -107,7 +88,7 @@ func TestTheCloneCredentialRidesTheEnvironmentNotArgv(t *testing.T) {
 	if bankCalls < 2 {
 		t.Errorf("the bank push ran %d ls-remote/push git calls, want both; invocations after the preparation:\n%s", bankCalls, strings.TrimPrefix(string(raw), string(prepared)))
 	}
-	for _, verb := range []string{"clone", "fetch"} {
+	for _, verb := range []string{"clone", "fetch", "checkout"} {
 		if !authed[verb] {
 			t.Errorf("no git %s received the forge header through its environment; invocations:\n%s", verb, raw)
 		}
@@ -118,6 +99,94 @@ func TestTheCloneCredentialRidesTheEnvironmentNotArgv(t *testing.T) {
 	}
 	if strings.Contains(string(cfg), cloneCredTestToken) {
 		t.Errorf("the clone's .git/config carries the forge token:\n%s", cfg)
+	}
+}
+
+// recordingGitForge stands a forge at an https URL that an operator
+// insteadOf (GIT_CONFIG_COUNT) maps onto a local bare origin, and puts a
+// PATH-front git that records each invocation's argv and the
+// GIT_CONFIG_VALUE_* entries of its environment, one tab-separated line per
+// call in logPath, before handing over to the real git. The origin's main
+// carries one commit; seed is a working clone of it.
+func recordingGitForge(t *testing.T) (repoURL, origin, seed, logPath string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not available")
+	}
+	tmp := t.TempDir()
+	origin = filepath.Join(tmp, "origin.git")
+	gitOut(t, tmp, "init", "--quiet", "--bare", "--initial-branch=main", origin)
+	seed = filepath.Join(tmp, "seed")
+	gitOut(t, tmp, "clone", "--quiet", origin, seed)
+	gitOut(t, seed, "config", "user.email", "t@test.invalid")
+	gitOut(t, seed, "config", "user.name", "t")
+	gitOut(t, seed, "commit", "--quiet", "--allow-empty", "-m", "baseline")
+	gitOut(t, seed, "push", "--quiet", "origin", "HEAD:main")
+
+	repoURL = "https://127.0.0.1/o/r.git"
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "url.file://"+origin+".insteadOf")
+	t.Setenv("GIT_CONFIG_VALUE_0", repoURL)
+
+	bin := filepath.Join(tmp, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatalf("mkdir the recording git's dir: %v", err)
+	}
+	logPath = filepath.Join(tmp, "git.log")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\t%%s\\n' \"$*\" \"$(env | grep '^GIT_CONFIG_VALUE_' | tr '\\n' ' ')\" >> %s\nexec %s \"$@\"\n",
+		strconv.Quote(logPath), strconv.Quote(realGit))
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatalf("write the recording git: %v", err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return repoURL, origin, seed, logPath
+}
+
+// The checkouts and the fast-forward that put a restored chain in the tree
+// smudge the LFS objects it carries, and git-lfs authenticates with the
+// forge header of git's environment and nothing else — the clone keeps no
+// credential. So each of them presents the header, like the clone and the
+// fetch before them.
+func TestTheRestoredChainsCheckoutsPresentTheForgeHeader(t *testing.T) {
+	r, _ := forgeRunner(t)
+	repoURL, _, seed, logPath := recordingGitForge(t)
+	gitOut(t, seed, "commit", "--quiet", "--allow-empty", "-m", "the banked chain")
+	chainHead := gitOut(t, seed, "rev-parse", "HEAD")
+	gitOut(t, seed, "push", "--quiet", "origin", "HEAD:refs/heads/iterion/run-run-restore-auth")
+
+	msg := &queue.RunMessage{RunID: "run-restore-auth", TenantID: "team-a", RepoURL: repoURL, RepoSHA: "main", Resume: &queue.ResumeSpec{}}
+	ctx := store.WithIdentity(cloneCredCtx(t, "forge_token", msg.RepoURL), "team-a", "")
+	if err := r.cfg.Store.SaveRun(ctx, &store.Run{ID: msg.RunID, TenantID: msg.TenantID,
+		FinalBranch: "iterion/run-" + msg.RunID, FinalCommit: chainHead}); err != nil {
+		t.Fatalf("seed the banked run: %v", err)
+	}
+	dir, _, err := r.prepareRepoWorkspace(ctx, msg)
+	if err != nil {
+		t.Fatalf("prepareRepoWorkspace on a re-execution: %v", err)
+	}
+	if got := gitOut(t, dir, "rev-parse", "HEAD"); got != chainHead {
+		t.Fatalf("the chain was not restored: HEAD %s, want %s", got, chainHead)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read the recording git's log: %v", err)
+	}
+	header := "AUTHORIZATION: Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+cloneCredTestToken))
+	seen := map[string]int{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		argv, envValues, _ := strings.Cut(line, "\t")
+		for _, verb := range []string{" checkout ", " merge "} {
+			if strings.Contains(" "+argv+" ", verb) {
+				seen[verb]++
+				if !strings.Contains(envValues, header) {
+					t.Errorf("git %q smudges without the forge header in its environment", argv)
+				}
+			}
+		}
+	}
+	if seen[" checkout "] < 2 || seen[" merge "] < 1 {
+		t.Fatalf("want the ref's checkout, the restore's checkout and its fast-forward; saw %v in:\n%s", seen, raw)
 	}
 }
 

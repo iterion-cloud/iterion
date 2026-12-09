@@ -95,7 +95,7 @@ tree as the window, so the first commit is judged rather than refused for
 want of a base.
 
 What the gate does NOT bound is the same actor on two routes: `finalize_mr`
-is an agent holding bash and the mounted `forge_token`, and one that pushes
+is an agent holding bash and a push through the run's git gateway, and one that pushes
 from inside its own node is bounded by nothing here; and under `repo_devbox`
 the workspace's own devbox profile is prepended to the run's PATH
 (`pkg/runtime/devbox_host.go`), so the campaign — bash in that very tree —
@@ -115,10 +115,12 @@ gate node resolving its binaries from the engine's PATH, never the run's).
 - **`context_ingest`** — deterministic materialization of the OPTIONAL
   product context (runs ONCE, before the loop, per-run namespaced under
   `${scratch_dir}/context-<run id>/`): shallow-clones `context_git`
-  repos (forge_token via GIT_ASKPASS — never argv; PDFs pre-extracted
-  to `.txt` sidecars so claw reads them through bash) and renders the
-  Jira board snapshot to markdown. A configured source that fails fails
-  the node explicitly. See `skills/context-sources.md`.
+  repos anonymously (the run holds no forge credential, so a private
+  repository fails its clone, named; PDFs pre-extracted to `.txt`
+  sidecars so claw reads them through bash). A configured Jira source
+  fails the node explicitly: no server-side read serves an external
+  tracker to a run yet, and the run holds no tracker token. A
+  configured source that fails fails the node explicitly. See `skills/context-sources.md`.
 - **`scan_hints`** — ONE deterministic producer of **advisory** hints:
   missing repo-rooted paths cited in docs, dead internal links /
   heading anchors, code areas no doc mentions, plus coverage
@@ -165,8 +167,8 @@ gate node resolving its binaries from the engine's PATH, never the run's).
 | `pr_url` / `base_ref` | `""` | GENERIC PR-context vars iterion sets for ANY bot launched on a PR (webhook / `/doki`). Non-empty `pr_url` ⇒ Doki self-switches to AMEND: aligns the PR's own diff (incremental, base = `base_ref`) and pushes onto the PR head + comments, instead of opening a new PR. No docs-refresh-specific engine code |
 | `mr_branch` / `mr_base` | `""` | New-PR branch (default `iterion/docs-refresh/<run-id>`) / base; in amend mode `mr_branch` overrides the push target (default: the checked-out PR head) |
 | `source_issue_ref` | `""` | Issue to back-link the PR URL onto (forge URL or `native:<id>`) |
-| `context_git` | `""` | Comma-separated https URLs of reference repos to shallow-clone into `${scratch_dir}/context-<run id>/<slug>/` before pass 1 (e.g. a repo holding the product's reference PDFs). Auth via the mounted `forge_token` (never argv); PDFs are pre-extracted to `.txt` sidecars (poppler ships in the bundle's devbox) so any backend reads them through bash. Per-run dirs are reclaimed by the engine's scratch sweep (age-based, 168 h retention — `ITERION_SCRATCH_RETENTION` to tune) |
-| `context_jira_base` / `_project` / `_board` / `_user` | `""` | Tracker snapshot: fetch the board's issues once and render `context-<run id>/jira/board-<board>.md` (key, type, status, summary, trimmed description — Jira Cloud v3 ADF flattened). Auth = Basic `context_jira_user` + the `tracker_token` file secret (same name review-pr binds). A configured source that fails fails the run explicitly |
+| `context_git` | `""` | Comma-separated https URLs of reference repos to shallow-clone into `${scratch_dir}/context-<run id>/<slug>/` before pass 1 (e.g. a repo holding the product's reference PDFs). Cloned anonymously — the run holds no forge credential, so a private repository fails its clone, named; PDFs are pre-extracted to `.txt` sidecars (poppler ships in the bundle's devbox) so any backend reads them through bash. Per-run dirs are reclaimed by the engine's scratch sweep (age-based, 168 h retention — `ITERION_SCRATCH_RETENTION` to tune) |
+| `context_jira_base` / `_project` / `_board` / `_user` | `""` | Tracker snapshot — NOT served: a run reads no tracker token (the shell a model drives would read it too) and no server-side read serves an external tracker to a run yet. Setting `context_jira_base` fails `context_ingest` explicitly, naming the remedy: unset these vars |
 | `llm_backend` | `claude_code` | Backend running the campaign node (`--var llm_backend=claw` for a claw run; pass `ITERION_DOC_ALIGN_EFFORT_CLAUDE=high` then — `ultracode` is Claude-family and degrades to `xhigh` elsewhere). The default model id `claude-opus-5-5` is itself valid on claw (the claw client speaks anthropic natively) — the env override is for choosing a different model, not for making it work |
 
 Context is **read-only grounding** for the campaign's enrichment half
@@ -191,16 +193,18 @@ built from it (studio enable dialog, forge provisioning) delivers by
 construction. A `full` reconciliation is a deliberate manual launch.
 
 `open_mr=true` appends the feature-dev-verbatim PR tail: a deterministic
-`forge_auth_probe` checks for a push credential (mounted `forge_token`
-secret, `*_TOKEN` env, or host `gh` auth) and only then the
-`finalize_mr` agent pushes the doc-alignment series and opens one PR
-(GitHub `gh` / GitLab `glab` / Forgejo REST, per the shared
+`forge_auth_probe` checks for an origin remote, then the `finalize_mr`
+agent pushes the doc-alignment series with plain git (through the run's
+git gateway on cloud — the run holds no forge credential) and writes the
+pull request, and the deterministic `open_pull` opens it through the
+server's `pull-open` endpoint with the run's grant (per the shared
 `forge-mr-create` skill), reporting any `drift_remaining` honestly in
 the body — plus, when the campaign recorded unfulfilled promises
 (`<scratch>/promises.json`), an "Unfulfilled documented promises"
-section listing each doc claim and its big-picture code gap. Without a
-credential the tail skips cleanly and the commits stay on the run's
-storage branch. This is the delivery path for repo-targeted **cloud**
+section listing each doc claim and its big-picture code gap. Without an
+origin the tail skips cleanly and the commits stay on the run's storage
+branch; without a run grant (a local run) the branch is pushed and
+`open_pull` says no pull request was opened. This is the delivery path for repo-targeted **cloud**
 runs, whose runner clone is ephemeral — without a push the alignment
 commits die with the pod.
 
@@ -211,7 +215,8 @@ iterion sets for ANY bot on a PR (a forge PR webhook pointed at
 `docs-refresh`, or a `/doki` comment) — Doki self-switches to AMEND: the
 campaign scopes to the PR's own diff (incremental) and `finalize_mr` pushes
 the alignment commits onto the PR's head branch (`source_branch` — pushed by
-NAME, robust to `worktree: auto`'s detached HEAD) and comments, instead of
+NAME, robust to `worktree: auto`'s detached HEAD) and writes a comment that
+`open_pull` posts on the PR through the server, instead of
 opening a separate PR. `mr_gate` opens the tail on any PR launch (amending
 the contributor's PR IS the delivery), so `open_mr` need not be set.
 **Activate** by pointing a forge PR-open webhook at `docs-refresh` (or

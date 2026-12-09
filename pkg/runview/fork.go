@@ -335,6 +335,15 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 		// verified checkout. Trust stays hoisted — it has no such
 		// precondition, and the child inherits every withdrawal.
 		child.RepoSHAExpected = parent.RepoSHAExpected
+		// The child re-executes the parent's bot on the parent's repository:
+		// it pushes what the parent's launch was allowed to push, and binds
+		// its clone credential to the same lane provider, as stored — never
+		// re-derived.
+		if parent.GitPush != nil {
+			gp := *parent.GitPush
+			child.GitPush = &gp
+		}
+		child.CloneForgeProvider = parent.CloneForgeProvider
 	} else {
 		// Non-worktree local parent: child inherits the parent's WorkDir
 		// (typically the user's cwd). Rewind is meaningless; ignore

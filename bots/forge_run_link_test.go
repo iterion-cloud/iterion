@@ -39,17 +39,24 @@ const (
 	runLinkNoHostRule = "Never substitute a host"
 	runLinkIDRule     = "CALLER-CHOSEN at launch"
 	// A bundle whose `.bot` hands a node the mounted forge token can write
-	// on the forge with it — a deterministic publish node (revi-converse's
-	// publish_reply) as much as an agent following a posting skill.
+	// on the forge with it — a deterministic node as much as an agent
+	// following a posting skill.
 	forgeTokenMarker = "secrets.forge_token"
 )
+
+// runWriteEndpointMarkers are the server-minted endpoints of the run writes
+// (store.ForgeIssueCommentURLVar and siblings): a bundle naming one posts on
+// the forge through the server with its run's grant — revi-converse's
+// publish_reply through pr-thread-reply.
+var runWriteEndpointMarkers = []string{"forge_issue_comment_url", "forge_pr_thread_reply_url", "forge_issue_upsert_url", "forge_pull_open_url"}
 
 // forgeFacingBots are the bundles whose run posts text on a forge: the
 // server publishes for them (their `.bot` names forge_publish_url), they
 // post through the forge API themselves (they ship a `skills/forge-*.md`),
-// or a node of theirs is handed the mounted forge token (their `.bot` names
-// `secrets.forge_token` — revi-converse's deterministic publish_reply posts
-// with it, and no skill of that bundle posts any more). The expected
+// a node of theirs is handed the mounted forge token (their `.bot` names
+// `secrets.forge_token`), or a node of theirs posts through a run-write
+// endpoint (their `.bot` names one of runWriteEndpointMarkers —
+// revi-converse's deterministic publish_reply). The expected
 // membership is pinned below, so a bundle that LEAVES the class — a renamed
 // marker, a deleted skill — reddens instead of quietly dropping out of
 // every check.
@@ -96,6 +103,11 @@ func forgeFacingBots(t *testing.T) map[string][]string {
 			text := string(readFileOrFail(t, src))
 			if strings.Contains(text, "forge_publish_url") || strings.Contains(text, forgeTokenMarker) {
 				facing = true
+			}
+			for _, marker := range runWriteEndpointMarkers {
+				if strings.Contains(text, marker) {
+					facing = true
+				}
 			}
 		}
 		if facing {

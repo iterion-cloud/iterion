@@ -164,7 +164,7 @@ func stubProductDocs(exec *scenarioExecutor, st *productDocsState) {
 	// available=true keeps the opt-in PR path reachable; the probe only runs
 	// behind the open_mr gate.
 	exec.on("forge_auth_probe", func(_ map[string]any) (map[string]any, error) {
-		return map[string]any{"available": true, "reason": "env:GH_TOKEN", "_tokens": 1}, nil
+		return map[string]any{"available": true, "reason": "the workspace has an origin remote", "_tokens": 1}, nil
 	})
 	// The deterministic delivery bound on the only in-edge of finalize_mr.
 	// It is stubbed on the green path because the edge is FAIL-CLOSED: an
@@ -178,9 +178,18 @@ func stubProductDocs(exec *scenarioExecutor, st *productDocsState) {
 	exec.on("finalize_mr", func(in map[string]any) (map[string]any, error) {
 		st.gateInputs["finalize_mr"] = in
 		return map[string]any{
-			"opened": true, "url": "https://forge/pr/7", "branch": "iterion/product-docs/demo",
-			"draft": true, "back_linked": false, "skipped_reason": "",
-			"summary": "draft PR opened", "_tokens": 5,
+			"pushed": true, "branch": "iterion/product-docs/demo", "base": "main", "fresh_repo": false,
+			"title": "t", "body": "b", "skipped_reason": "", "summary": "pushed", "_tokens": 5,
+		}, nil
+	})
+	// open_pull is the deterministic delivery: the pull request opened
+	// through the server with the run's grant.
+	exec.on("open_pull", func(in map[string]any) (map[string]any, error) {
+		st.gateInputs["open_pull"] = in
+		return map[string]any{
+			"opened": true, "url": "https://forge/pr/7", "number": 1, "branch": "iterion/product-docs/demo",
+			"created": true, "draft": false, "back_linked": false, "board_backlink": false,
+			"board_ref": "", "note": "", "skipped_reason": "", "_tokens": 1,
 		}, nil
 	})
 }
@@ -569,6 +578,9 @@ func TestProductDocs_MRPathOpensADraft(t *testing.T) {
 	}
 	if got := render(st.gateInputs["finalize_mr"]["draft"]); got != "true" {
 		t.Errorf("finalize_mr draft = %q, want \"true\" — mr_draft defaults to a DRAFT PR", got)
+	}
+	if got := render(st.gateInputs["open_pull"]["draft"]); got != "true" {
+		t.Errorf("open_pull draft = %q, want \"true\" — the server is asked for a DRAFT PR by default", got)
 	}
 	if !exec.wasCalled("surface_pr_link") {
 		t.Errorf("surface_pr_link never ran — the opened PR must surface as the run's headline link")

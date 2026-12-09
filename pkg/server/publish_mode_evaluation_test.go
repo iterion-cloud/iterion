@@ -110,6 +110,9 @@ func TestInjectForgePublishVars_EvaluationLaunchHoldsNoGrant(t *testing.T) {
 				t.Fatal(err)
 			}
 			tok := out[forgePublishVarToken]
+			if minted != "" {
+				holdTestGrant(t, s, tok)
+			}
 			if !tc.wantGrant {
 				for _, k := range forgePublishVars() {
 					if v, ok := out[k]; ok {

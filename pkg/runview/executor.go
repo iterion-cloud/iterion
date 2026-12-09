@@ -546,6 +546,12 @@ func BuildExecutor(spec ExecutorSpec) (*model.ClawExecutor, error) {
 		return nil, err
 	}
 	ctx = stamped
+	// The cloud inline-secret policy, on the values the guard below
+	// materialises: refused here, before the engine, so a cloud runner
+	// records the refusal pre-engine and nothing of the run starts.
+	if err := runtime.RefuseInlineSecrets(spec.Workflow, spec.Vars); err != nil {
+		return nil, err
+	}
 	// Build the per-run secret guard (Layer 0/1/2) from the resolved
 	// credentials in ctx + sensitive host env + declared workflow
 	// secrets, then thread it through the event hooks so every sink is

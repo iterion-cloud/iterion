@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -81,12 +82,21 @@ func stubFeatureDevCampaign(exec *scenarioExecutor, st *featureDevState) {
 	// available=true keeps the opt-in MR path reachable (finalize_mr fires
 	// when open_mr=true); the probe only runs behind the open_mr gate.
 	exec.on("forge_auth_probe", func(_ map[string]any) (map[string]any, error) {
-		return map[string]any{"available": true, "reason": "env:GH_TOKEN", "_tokens": 1}, nil
+		return map[string]any{"available": true, "reason": "the workspace has an origin remote", "_tokens": 1}, nil
 	})
 	exec.on("finalize_mr", func(_ map[string]any) (map[string]any, error) {
 		return map[string]any{
-			"opened": true, "url": "https://forge/mr/1", "branch": "iterion/improve/x",
-			"back_linked": false, "skipped_reason": "", "summary": "opened", "_tokens": 5,
+			"pushed": true, "branch": "iterion/improve/x", "base": "main", "fresh_repo": false,
+			"title": "t", "body": "b", "skipped_reason": "", "summary": "pushed", "_tokens": 5,
+		}, nil
+	})
+	// open_pull is the deterministic delivery: the pull request opened
+	// through the server with the run's grant.
+	exec.on("open_pull", func(_ map[string]any) (map[string]any, error) {
+		return map[string]any{
+			"opened": true, "url": "https://forge/mr/1", "number": 1, "branch": "iterion/improve/x",
+			"created": true, "draft": false, "back_linked": false, "board_backlink": false,
+			"board_ref": "", "note": "", "skipped_reason": "", "_tokens": 1,
 		}, nil
 	})
 }
@@ -271,6 +281,11 @@ func TestVibeFeatureDev_MRPathOnConverge(t *testing.T) {
 	if !exec.wasCalled("finalize_mr") {
 		t.Errorf("finalize_mr did not fire with open_mr=true — the converged series must open an MR")
 	}
+	// The agent pushes and writes; the deterministic open_pull opens the
+	// pull request through the server with the run's grant.
+	if !exec.wasCalled("open_pull") || !exec.wasCalled("surface_pr_link") {
+		t.Errorf("open_pull / surface_pr_link did not follow a pushed finalize_mr — the pushed branch was never opened as a pull request")
+	}
 }
 
 // TestVibeFeatureDev_Structural pins the v2 IR shape: the campaign entry,
@@ -380,5 +395,77 @@ func TestVibeFeatureDev_ProbeSeesLoopIteration(t *testing.T) {
 		if probeIters[i] != w {
 			t.Fatalf("verify_probe pass %d saw iteration=%d, want %d (full: %v)", i+1, probeIters[i], w, probeIters)
 		}
+	}
+}
+
+// TestVibeFeatureDev_NativeBoardBackLink pins the native card's back-link
+// route: a native:<id> source sends the opened pull request's URL to the
+// deterministic board_backlink action node; a posted comment reads
+// back_linked, and a refused one is reported by board_backlink_outcome
+// while the run — whose pull request is already open — finishes and still
+// surfaces the pull request link.
+func TestVibeFeatureDev_NativeBoardBackLink(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		commentErr error
+		backLinked bool
+	}{
+		{"the comment posts", nil, true},
+		{"the comment is refused", errors.New("capability denied: tool \"comment_issue\" needs capability \"board.comment\""), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wf := compileFixtureStubSafe(t, "feature-dev/main.bot")
+			exec := newScenarioExecutor()
+			stubFeatureDevCampaign(exec, &featureDevState{completeBy: 1})
+			exec.on("open_pull", func(_ map[string]any) (map[string]any, error) {
+				return map[string]any{
+					"opened": true, "url": "https://forge/mr/1", "number": 1, "branch": "iterion/improve/x",
+					"created": true, "draft": false, "back_linked": false, "board_backlink": true,
+					"board_ref": "abc123", "note": "", "skipped_reason": "", "_tokens": 1,
+				}, nil
+			})
+			exec.on("board_backlink", func(_ map[string]any) (map[string]any, error) {
+				if tc.commentErr != nil {
+					return nil, tc.commentErr
+				}
+				return map[string]any{"status": 200, "pending": false, "data": map[string]any{"id": "abc123"}}, nil
+			})
+
+			s := tmpStore(t)
+			eng := newEngine(t, wf, s, exec)
+			runID := "run-fd-board-" + strings.ReplaceAll(tc.name, " ", "-")
+			if err := eng.Run(context.Background(), runID, map[string]any{"open_mr": true, "source_issue_ref": "native:abc123"}); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			run, err := s.LoadRun(context.Background(), runID)
+			if err != nil {
+				t.Fatalf("LoadRun: %v", err)
+			}
+			if run.Status != store.RunStatusFinished {
+				t.Fatalf("status = %s, want %s — a back-link outcome never fails the run whose pull request is open", run.Status, store.RunStatusFinished)
+			}
+			if got := exec.callCount("board_backlink"); got != 1 {
+				t.Fatalf("board_backlink ran %d time(s), want 1", got)
+			}
+			if !exec.wasCalled("surface_pr_link") {
+				t.Errorf("surface_pr_link did not follow the back-link")
+			}
+			events, err := s.LoadEvents(context.Background(), runID)
+			if err != nil {
+				t.Fatalf("LoadEvents: %v", err)
+			}
+			out := nodeOutput(t, events, "board_backlink_outcome")
+			if out == nil {
+				t.Fatal("board_backlink_outcome never finished")
+			}
+			if out["back_linked"] != tc.backLinked {
+				t.Fatalf("board_backlink_outcome = %v, want back_linked %v", out, tc.backLinked)
+			}
+			if reason, _ := out["reason"].(string); (reason == "") != tc.backLinked {
+				t.Errorf("board_backlink_outcome reason = %q, want one only when the comment did not post", reason)
+			}
+		})
 	}
 }

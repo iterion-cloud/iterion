@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	gitlib "github.com/SocialGouv/iterion/pkg/git"
 	"github.com/SocialGouv/iterion/pkg/llmroute"
 	"github.com/SocialGouv/iterion/pkg/retrypolicy"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
 // CurrentManifestSchema is the manifest schema version this build understands.
@@ -651,11 +653,17 @@ const (
 	ForgeEventIssueLabeled = "issue_labeled"
 )
 
-// DefaultForgeSecretName is the workflow-secret name an integration
-// binds the connection's forge token under when a manifest's
-// forge.secret is empty. Matches the name review-pr / revi-converse
-// declare in their .bot `secrets:` block.
+// DefaultForgeSecretName is the name an integration pins the
+// connection's forge token under when a manifest's forge.secret is empty:
+// the first of secrets.CloneCredentialNames, the names the server resolves
+// a run's clone credential under.
 const DefaultForgeSecretName = "forge_token"
+
+// ErrForgeSecretNotCloneCredential identifies a manifest whose forge.secret
+// names no clone credential (secrets.CloneCredentialNames): the server
+// resolves a run's clone credential under those names only, so a pin under
+// any other name would be silently ignored.
+var ErrForgeSecretNotCloneCredential = errors.New("forge.secret is not a clone credential name")
 
 // KnownForgeEvents is the closed set of normalized event names a
 // manifest may declare in forge.events. decodeManifest rejects anything
@@ -725,6 +733,15 @@ const ForgeScopeActions = "actions"
 // carries the forge's security_events or vulnerability_alerts permission.
 const ForgeScopeSecurityAlerts = "security_alerts"
 
+// ForgeScopeSecurityAlertsOrg is the scope a bot declares to read the
+// Dependabot alerts of a whole GitHub organization, as the vulnerability
+// sentinel does: at read or above it mints the org alert-read capability
+// into the run's publish grant. The read crosses the deterministic publish
+// surface, where the server mints a token per call from the team's GitHub
+// App connection installed on that organization with security read
+// enabled. No run holds an organization-wide token.
+const ForgeScopeSecurityAlertsOrg = "security_alerts_org"
+
 // The schedule-row vars the server reads for a bot declaring
 // ForgeScopeSecurityAlerts at write. SecurityAlertsModeVar must read
 // SecurityAlertsModeEnforce on the row that launched the run for the
@@ -746,6 +763,63 @@ const (
 	ReviewLaunchMaxVar = "max_review_launches"
 )
 
+// ForgeScopeRepository is the scope a bot declares to write to the
+// repository's contents; forge.push other than none requires it at write.
+const ForgeScopeRepository = "repository"
+
+// The forge.push vocabulary: what a run of the bot may push to its bound
+// repository through the runner's git gateway. The server derives the run's
+// sealed allowance from it (pkg/secrets.GitPushMode spells the same words),
+// narrowed by the launch lane's facts and the run's trust; absent is none.
+const (
+	// ForgePushNone pushes nothing.
+	ForgePushNone = "none"
+	// ForgePushBranches creates and fast-forwards any branch but the default
+	// one and the engine's own namespaces.
+	ForgePushBranches = "branches"
+	// ForgePushPRHead fast-forwards the head branch of the same-repository
+	// pull request the forge payload names — only on a lane that has one.
+	ForgePushPRHead = "pr_head"
+	// ForgePushStateRef creates and fast-forwards the bot's own state branch,
+	// refs/heads/iterion/state/<bot-slug>.
+	ForgePushStateRef = "state_ref"
+)
+
+// knownForgePush is the accepted forge.push vocabulary.
+var knownForgePush = map[string]bool{ForgePushNone: true, ForgePushBranches: true, ForgePushPRHead: true, ForgePushStateRef: true}
+
+// KnownForgePushModes lists the forge.push vocabulary, sorted.
+func KnownForgePushModes() []string {
+	out := make([]string, 0, len(knownForgePush))
+	for m := range knownForgePush {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// PushMode is the manifest's forge.push, none when absent. Nil-safe.
+func (f *ForgeRequirements) PushMode() string {
+	if f == nil || strings.TrimSpace(f.Push) == "" {
+		return ForgePushNone
+	}
+	return f.Push
+}
+
+// WritesRepository reports whether the bot declares
+// token_scopes.repository at write or admin: it writes to its repository
+// (it pushes, or its runner banks the run's commits there). Nil-safe.
+func (f *ForgeRequirements) WritesRepository() bool {
+	if f == nil {
+		return false
+	}
+	switch f.TokenScopes[ForgeScopeRepository] {
+	case "write", "admin":
+		return true
+	}
+	return false
+}
+
 // DispatchWorkflowVar is the launch var naming the workflow file a bot
 // declaring ForgeScopeActions dispatches. The server binds the dispatch grant
 // to its value on the schedule row, which only an operator writes (the
@@ -766,6 +840,8 @@ var (
 		ForgeScopeActions:   true, // dispatch a repository workflow
 		// read and dismiss security alerts
 		ForgeScopeSecurityAlerts: true,
+		// read an organization's Dependabot alerts
+		ForgeScopeSecurityAlertsOrg: true,
 	}
 	knownForgeScopeLevels = map[string]bool{
 		"read":  true,
@@ -804,19 +880,21 @@ type ForgeRequirements struct {
 	// TokenScopes is a normalized permission map (key -> "read" |
 	// "write" | "admin"); keys ∈ {pull_requests, repository, issues,
 	// webhooks, statuses, approvals, merge, reviewers, actions,
-	// security_alerts}. The provisioner always needs webhook-admin
-	// regardless of this map. Declaring it is informational, except the
-	// merge-gate scopes (statuses, approvals, merge, reviewers), actions and
-	// security_alerts, which mint the matching capabilities into the bots'
-	// publish grants. Unioned across co-enabled bots to size the requested
+	// security_alerts, security_alerts_org}. The provisioner always needs
+	// webhook-admin regardless of this map. Declaring it is informational,
+	// except the merge-gate scopes (statuses, approvals, merge, reviewers),
+	// actions, security_alerts and security_alerts_org, which mint the
+	// matching capabilities into the bots' publish grants. Unioned across co-enabled bots to size the requested
 	// OAuth scope.
 	TokenScopes map[string]string `yaml:"token_scopes,omitempty"`
 
-	// Secret is the workflow-secret name the bundle's main.bot
-	// `secrets:` block expects (e.g. "forge_token"). Empty defaults to
-	// DefaultForgeSecretName. The orchestrator binds the connection's
-	// managed forge token under this name; botregistry cross-references
-	// it against the parsed .bot secret names.
+	// Secret is the name the orchestrator pins the connection's managed
+	// forge token under, as a secret override of the integration's
+	// launches. Empty defaults to DefaultForgeSecretName; any other value
+	// must be one of secrets.CloneCredentialNames, the names the server
+	// resolves a run's clone credential under (refused at load otherwise:
+	// ErrForgeSecretNotCloneCredential). No workflow declares it: the token
+	// is never mounted.
 	Secret string `yaml:"secret,omitempty"`
 
 	// Webhook carries the launch-side knobs the orchestrator copies into
@@ -826,6 +904,15 @@ type ForgeRequirements struct {
 	// Rationale is free text shown verbatim in the Integrations enable
 	// dialog so the operator understands why each scope is requested.
 	Rationale string `yaml:"rationale,omitempty"`
+
+	// Push is what a run of this bot may push to its bound repository
+	// through the runner's git gateway: none, branches, pr_head or
+	// state_ref (ForgePush*). Absent is none. Anything but none requires
+	// token_scopes.repository at write. The server narrows it per launch: an
+	// untrusted run pushes nothing, pr_head only on a lane whose forge
+	// payload names a same-repository pull request head, state_ref only the
+	// bot's own refs/heads/iterion/state/<bot-slug>.
+	Push string `yaml:"push,omitempty"`
 
 	// ReviewBots names the catalogue bots (slugs) a repo-bound schedule's
 	// run of this bot may ask the server to launch on a pull request it
@@ -1848,12 +1935,12 @@ func authoringSensitivePath(path string) bool {
 	if base == ".netrc" || base == ".git-credentials" || base == "secrets.json" || base == "secrets.key" || base == "auth.json" {
 		return true
 	}
-	// The clone's own credential store holds the run's LIVE forge token in
-	// plaintext, and for a repo-targeted run the workspace scope IS the clone
-	// root — so a `{scope: workspace, path: .git/iterion-credentials}`
-	// declaration would hand the token to the authoring surface. The name
-	// comes from gitlib, where its writer reads it too; the prefix also covers
-	// the sibling the atomic replace writes first (`.tmp`, `.tmp.$$`).
+	// A clone credential store (`.git/iterion-credentials`) holds a forge
+	// token in plaintext wherever one still exists, and for a repo-targeted
+	// run the workspace scope IS the clone root — so a `{scope: workspace,
+	// path: .git/iterion-credentials}` declaration stays refused, as defense
+	// in depth. The name comes from gitlib; the prefix also covers the
+	// sibling an atomic replace writes first (`.tmp`, `.tmp.$$`).
 	if strings.HasPrefix(base, gitlib.CredentialStoreFile) {
 		return true
 	}
@@ -1920,9 +2007,8 @@ func validateRepoRequirement(r *RepoRequirement) error {
 
 // validateForgeRequirements rejects an unknown event name or a malformed
 // token-scope entry in a manifest `forge:` block at parse time, so a typo
-// fails fast (same bar as attachments:). The forge.secret cross-reference
-// against the bundle's main.bot `secrets:` block is a soft check surfaced
-// by botregistry, not enforced here — decodeManifest does not see main.bot.
+// fails fast (same bar as attachments:). forge.secret must be one of
+// secrets.CloneCredentialNames (ErrForgeSecretNotCloneCredential).
 func validateForgeRequirements(f *ForgeRequirements) error {
 	if f == nil {
 		return nil
@@ -1935,12 +2021,28 @@ func validateForgeRequirements(f *ForgeRequirements) error {
 	if err := validateForgeLabels("forge.labels", f.Labels); err != nil {
 		return err
 	}
+	if name := strings.TrimSpace(f.Secret); name != "" && !slices.Contains(secrets.CloneCredentialNames, name) {
+		return fmt.Errorf("forge.secret %q: %w — the server seals a run's clone credential only under %s, so a pin under %q would reach no run; use forge_token, gitlab_token or github_token (or omit forge.secret: it defaults to %s)",
+			name, ErrForgeSecretNotCloneCredential, strings.Join(secrets.CloneCredentialNames, ", "), name, DefaultForgeSecretName)
+	}
 	for key, level := range f.TokenScopes {
 		if !knownForgeScopeKeys[key] {
 			return fmt.Errorf("forge.token_scopes: unknown scope %q (known: %s)", key, strings.Join(knownForgeScopeNames(), ", "))
 		}
 		if !knownForgeScopeLevels[level] {
 			return fmt.Errorf("forge.token_scopes[%s]: invalid level %q (want read, write, or admin)", key, level)
+		}
+	}
+	if f.Push != "" {
+		if !knownForgePush[f.Push] {
+			return fmt.Errorf("forge.push: unknown value %q (known: %s)", f.Push, strings.Join(KnownForgePushModes(), ", "))
+		}
+		if f.Push != ForgePushNone {
+			switch f.TokenScopes[ForgeScopeRepository] {
+			case "write", "admin":
+			default:
+				return fmt.Errorf("forge.push: %s pushes to the repository, which needs token_scopes.%s: write (declared: %q)", f.Push, ForgeScopeRepository, f.TokenScopes[ForgeScopeRepository])
+			}
 		}
 	}
 	seenReview := map[string]bool{}

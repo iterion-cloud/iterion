@@ -858,12 +858,16 @@ func withBoardOpenedPullMarker(body string) string {
 	return body + "\n\n" + boardOpenedPullMarker
 }
 
+// boardPostedAsGrant is the audit meta posted_as of a board write that
+// reached the forge under the connection's own credential (its admin grant).
+const boardPostedAsGrant = "connection"
+
 // boardForgeAuditMeta is what a board-lane write records in the tenant's
 // audit log next to the acting user: the connection, the repository, the
 // number on the forge, and which identity posted there — the repository's
 // minted bot, or the connection's own credential.
 func boardForgeAuditMeta(conn forge.Connection, repo string, number int) map[string]any {
-	identity := "connection"
+	identity := boardPostedAsGrant
 	if conn.MintsProjectBots() {
 		identity = "project_bot"
 	}
@@ -978,14 +982,36 @@ func (s *Server) handleCreateIssuePull(w http.ResponseWriter, r *http.Request) {
 }
 
 type mergePullReq struct {
-	Method        string `json:"method,omitempty"` // "merge" | "squash" | "rebase"
+	// Method is "merge" (the default when absent), "squash" or "rebase";
+	// any other value is a 400, and one the forge cannot honour (GitLab and
+	// rebase) a 422 — never merged as another method.
+	Method        string `json:"method,omitempty"`
 	CommitTitle   string `json:"commit_title,omitempty"`
 	CommitMessage string `json:"commit_message,omitempty"`
 	DeleteBranch  bool   `json:"delete_branch,omitempty"`
 }
 
+// boardMergeMethod is the method a board merge asks for: absent is the
+// route's documented default, merge; merge, squash and rebase are
+// themselves; anything else is an error, never another method.
+func boardMergeMethod(m string) (forge.MergeMethod, error) {
+	if m == "" {
+		return forge.MergeMerge, nil
+	}
+	method, err := forge.ParseMergeMethod(m)
+	if err != nil {
+		return "", fmt.Errorf("method: %w", err)
+	}
+	return method, nil
+}
+
 // handleMergeIssuePull merges the PR/MR linked to a card via its forge
 // connection. The card must be forge-linked (so the connection+repo are known).
+//
+// The merge is the operator's gesture, so it goes out under the connection's
+// admin grant (connAdminFor, bound to the connection's base through its
+// egress client) — never a repository's project bot, which is minted at
+// Developer and cannot merge into a protected target branch.
 func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	board, ok := s.activeTeamBoard(w, id)
@@ -1008,21 +1034,32 @@ func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 	}
 	var req mergePullReq
 	_ = decodeJSONOptional(r, &req)
-	pc, conn, ok := s.pullWriterForConn(w, r.Context(), id.TeamID, connID, repo)
+	method, err := boardMergeMethod(req.Method)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	pc, conn, ok := s.pullClientForConn(w, r.Context(), id.TeamID, connID)
 	if !ok {
 		return
 	}
 	ref, err := pc.MergePull(r.Context(), repo, number, forge.MergeOptions{
-		Method:        forge.MergeMethod(req.Method),
+		Method:        method,
 		CommitTitle:   req.CommitTitle,
 		CommitMessage: req.CommitMessage,
 		DeleteBranch:  req.DeleteBranch,
 	})
+	if errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+		httpError(w, http.StatusUnprocessableEntity, "merge pull request: %v", err)
+		return
+	}
 	if err != nil {
 		writeForgePullError(w, "merge pull request", err)
 		return
 	}
-	s.auditTenant(r, id.TeamID, "forge.board.pull_merged", "board_card", card.ID, boardForgeAuditMeta(conn, repo, number))
+	meta := boardForgeAuditMeta(conn, repo, number)
+	meta["posted_as"] = boardPostedAsGrant
+	s.auditTenant(r, id.TeamID, "forge.board.pull_merged", "board_card", card.ID, meta)
 	writeJSON(w, ref)
 }
 

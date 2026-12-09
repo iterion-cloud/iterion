@@ -1,7 +1,7 @@
 package bots
 
 import (
-	"encoding/base64"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,11 +21,9 @@ import (
 	"time"
 
 	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
 	"github.com/SocialGouv/iterion/pkg/dsl/expr"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 // The guarantee test of gate continuity (#3128). Every other Vetty test pins
@@ -39,17 +37,21 @@ import (
 // the runs that take the full audit; a run that the graph routes into a
 // model node with no stub stops there, and that IS the full audit.
 //
-// The forge is GitHub as the bot sees it, for acme/widgets#7: the pull
-// request; its reviews over GraphQL, with their edit record; commit statuses,
-// one current per context, each with its creator; the check rollup with each
-// context's isRequired; auto-merge (refused on CLEAN and UNSTABLE, as GitHub
-// does, and fired by the forge once every required check passes); a merge
-// pinned with expectedHeadOid; the iterion server's publish endpoint (one
-// review, then the gate status — refused for a pin that is not the head) and
-// its launch claim; and the git endpoint over TLS, served by git's own
-// http-backend, so the repin's fetch carries the token the way production
-// does. Every request is recorded, every script's output too, and every git
-// argv through a shim.
+// The forge is GitHub for acme/widgets#7: the pull request; its reviews over
+// GraphQL, with their edit record; commit statuses, one current per context,
+// each with its creator; the check rollup with each context's isRequired; the
+// merge state; auto-merge (refused on CLEAN and UNSTABLE, as GitHub does, and
+// fired by the forge once every required check passes); a merge pinned with
+// expectedHeadOid. The run never speaks to it: every read and gesture goes
+// through the iterion server's run-grant endpoints (grantGateway, one grant
+// per run, over the real GitHub provider), and the server's publish endpoint
+// posts one review, then the gate status — refused for a pin that is not the
+// head —, records that verdict on the run's grant, and arms auto-merge when
+// the publish's verdict block asks it behind a green gate on the audited head
+// (pkg/server/forge_verdict.go). Its launch claim too; and the git endpoint
+// over TLS, served by git's own http-backend, which the repin's fetch reaches
+// with no credential. Every request is recorded, every script's output and
+// rendered body too, and every git argv through a shim.
 //
 // The assertions, numbered as the operator asked:
 //
@@ -71,7 +73,19 @@ import (
 //     pinned to the vouched head;
 //  7. past carry_max_age_h from the ORIGINAL audit nothing is carried,
 //     however many carries chained — nor published by a run resumed past it;
-//  8. the forge token never appears in an argv nor in any recorded output.
+//  8. the run holds no forge credential: no script renders a secret nor
+//     reads a token file, the git endpoint receives no credential, GitHub
+//     is reached by the server alone (its own token), and every forge call
+//     the run makes carries the grant's bearer and this run's id — a bearer
+//     that appears in no argv and no recorded output.
+//  9. a supply-chain hold is carried red, with no model node;
+// 10. a head already gated re-publishes the verdict it carries — pinned to
+//     it, its value and original audit unchanged, the review saying so —
+//     and arms behind it like any publishing run, with the method the
+//     operator named (rebase included);
+// 11. a re-publication never lands on a head it was not computed on: a
+//     rebase between the decision and the publish leaves the new head
+//     ungated and unarmed.
 //
 // The mutants of the production bot that turn each one red are published
 // with the lane (the commit body); each subtest names its own.
@@ -348,8 +362,8 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	// 6. Mutants: drop the build check before a carry in continuity (the
 	// carry decision of the gate-only base); drop it from post_feedback's
 	// carry_vetoed (the repin carries onto the head and the standing arming
-	// merges it); drop the carried door in arm_automerge (the standby rows
-	// merge at the CLEAN and UNSTABLE doors, or arm on BEHIND).
+	// merges it); drop the build term of post_feedback's republish_vetoed
+	// (the re-delivery rows re-publish a carried head nothing builds).
 	t.Run("6 a base that requires only the gate never merges nor arms a carried head", func(t *testing.T) {
 		w := newGtWorld(t, gtGate)
 		x := w.bump(w.base0, "key20: v99")
@@ -389,8 +403,12 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 
 		// The doors. Y carries a carried green from a time the base required
 		// CI (and arming was off); the operator then drops CI from the
-		// required checks and turns arming on. A re-delivery on Y renews the
-		// arming through the standby path, with the carried verdict.
+		// required checks and turns arming on. A re-delivery on Y re-publishes
+		// the verdict Y carries — and a carried verdict attests no build, so
+		// on the gate-only base the re-publication is withdrawn at publish
+		// time: nothing is published, armed or merged, and Y's gate stands
+		// as the earlier run published it (the run is not typed as a claim
+		// left unanswered: the server claims no gate over a verdict).
 		w2 := newGtWorld(t, gtGate, gtCI)
 		x2 := w2.bump(w2.base0, "key20: v99")
 		w2.push(x2)
@@ -423,27 +441,120 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 			}
 			w2.f.setBehind(row.behind)
 			r := w2.launch(y2, nil)
-			if r.decision() != "already_gated" || r.out["continuity_standby"]["verdict"] != "carried" {
-				t.Fatalf("%s: control: the re-delivery did not renew Y's carried verdict: %v", row.name, r.out["continuity"])
+			if r.decision() != "already_gated" || r.out["continuity"]["gated_verdict"] != "carried" {
+				t.Fatalf("%s: control: the re-delivery did not find Y's carried verdict: %v", row.name, r.out["continuity"])
 			}
-			if am := r.out["arm_automerge"]; am["armed"] != false || !strings.Contains(fmt.Sprint(am["reason"]), "attests no build") {
-				t.Errorf("%s: a carried head nothing builds was not refused: %v", row.name, am)
+			if pf := r.out["post_feedback"]; pf["posted"] != false || pf["gate_posted"] != false ||
+				!strings.Contains(fmt.Sprint(pf["skipped_reason"]), "attests no build") {
+				t.Errorf("%s: a carried head nothing builds was re-published: %v", row.name, pf)
+			}
+			if am := r.out["arm_automerge"]; am["armed"] != false {
+				t.Errorf("%s: a withdrawn re-publication armed: %v", row.name, am)
 			}
 			if w2.f.armed(y2) || w2.f.mergedHead() != "" {
 				t.Fatalf("%s: a carried head nothing builds was armed (%v) or merged (%q)", row.name, w2.f.armed(y2), w2.f.mergedHead())
 			}
+			if r.stop != "done" {
+				t.Errorf("%s: a withdrawn re-publication ended the run at %s, want done (Y's gate stands as published)", row.name, r.stop)
+			}
+			if m := w2.f.markerOn(y2); m == nil || m["verdict"] != "carried" || m["origin"] != x2 {
+				t.Errorf("%s: Y's gate no longer stands as the earlier run published it: %v", row.name, m)
+			}
 		}
-		// The control: CI the base requires, green, is the build — the
-		// carried head merges, pinned to the vouched head.
+		// The control: CI the base requires is the build, so the carried
+		// verdict is re-published on Y, pinned to it, its original audit
+		// travelling, and the run merges Y behind it like any publishing
+		// run: CLEAN, so the merge is Y's, pinned, and nothing else's.
 		w2.f.setBehind(false)
 		w2.f.setRequired(gtGate, gtCI)
 		w2.f.setCI(y2, "COMPLETED", "SUCCESS")
 		r := w2.launch(y2, nil)
-		if am := r.out["arm_automerge"]; am["armed"] != true {
-			t.Fatalf("a carried head CI the base requires builds was not merged: %v", am)
+		if r.decision() != "already_gated" || r.out["post_feedback"]["posted"] != true {
+			t.Fatalf("control: the re-delivery did not re-publish Y's carried verdict: %v / %v", r.out["continuity"], r.out["post_feedback"])
 		}
-		if got := w2.f.mergedHead(); got != y2 || w2.f.mergedHow() != "mergePullRequest@"+y2 {
-			t.Fatalf("merged %q (%s), want a merge pinned to the vouched head %s", got, w2.f.mergedHow(), y2[:12])
+		w2.wantCarried(t, y2, x2)
+		if got := w2.f.mergedHead(); got != y2 {
+			t.Fatalf("merged %q, want Y behind its re-published verdict", got)
+		}
+	})
+
+	// 10. Mutants: withdraw every re-publication in post_feedback (`if
+	// republishing:` publishing nothing — the standby of old: the arming
+	// lost by the first audit waits for a run that publishes); route
+	// `continuity -> done when already_gated`; refuse rebase in
+	// ask_arming (the rebase row arms nothing).
+	for _, method := range []struct{ name, wire string }{{"squash", "SQUASH"}, {"rebase", "REBASE"}} {
+		t.Run("10 a head already gated re-publishes its own verdict, pinned to it, and arms/"+method.name, func(t *testing.T) {
+			w := newGtWorld(t, gtGate, gtCI)
+			x := w.bump(w.base0, "key20: v99")
+			w.push(x)
+			w.f.setCI(x, "IN_PROGRESS", "")
+			// The audit of X publishes clean and arms nothing: the arming is
+			// lost (here: switched off for that run).
+			w.launch(x, map[string]any{"arm_automerge": false}).audit(t, "clean")
+			first := w.f.markerOn(x)
+			if first == nil || first["verdict"] != "clean" || w.f.armed(x) {
+				t.Fatalf("control: X's audit did not publish an unarmed clean: marker %v, armed %v", first, w.f.armed(x))
+			}
+			r := w.launch(x, map[string]any{"automerge_method": method.name})
+			if r.decision() != "already_gated" || r.out["continuity"]["gated_verdict"] != "clean" {
+				t.Fatalf("control: the re-delivery did not find X already gated: %v", r.out["continuity"])
+			}
+			if want := []string{"prepare", "continuity", "post_feedback", "feedback_health", "arm_automerge", "done"}; !slices.Equal(r.path, want) {
+				t.Errorf("the re-publication walked %v, want %v", r.path, want)
+			}
+			m := w.f.markerOn(x)
+			if m == nil || m["url"] == first["url"] {
+				t.Fatalf("the head already gated was not re-published: the gate on X still links %v", m)
+			}
+			if m["sha"] != x || m["verdict"] != "clean" || m["origin"] != first["origin"] || m["origin_at"] != first["origin_at"] {
+				t.Errorf("the re-published verdict is not X's own, pinned to X, its original audit travelling: %v, first %v", m, first)
+			}
+			if st := w.f.currentGate(x); st == nil || st["state"] != "success" || !strings.HasSuffix(st["description"].(string), " · "+m["id"]) {
+				t.Errorf("the re-published gate on X is not green and stamped: %v", st)
+			}
+			body := w.f.reviewBody(m["url"])
+			for _, want := range []string{"Re-published the `clean` verdict this head already carries",
+				"([the earlier verdict](" + first["url"] + "))", "(https://iterion.example/runs/01gt)"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("the re-published review does not say %q:\n%s", want, body)
+				}
+			}
+			if am := r.out["arm_automerge"]; am["armed"] != true || !w.f.armed(x) {
+				t.Fatalf("the re-publication did not arm X: %v (armed on %v)", am, w.f.armedOn)
+			}
+			if got := w.f.armMethods(); len(got) != 1 || got[0] != method.wire {
+				t.Errorf("the arming reached GitHub with methods %v, want [%s]", got, method.wire)
+			}
+		})
+	}
+
+	// 11. Mutant: let a re-publication take post_feedback's repin (drop the
+	// `if republishing:` branch ahead of it) — the green computed on X is
+	// carried onto Y.
+	t.Run("11 a re-publication never lands on a head it was not computed on", func(t *testing.T) {
+		w := newGtWorld(t, gtGate, gtCI)
+		x := w.bump(w.base0, "key20: v99")
+		w.push(x)
+		w.f.setCI(x, "IN_PROGRESS", "")
+		w.launch(x, map[string]any{"arm_automerge": false}).audit(t, "clean")
+		r := w.launchUntil(x, nil, "post_feedback")
+		if r.decision() != "already_gated" {
+			t.Fatalf("control: the re-delivery did not find X already gated: %v", r.out["continuity"])
+		}
+		// The pull request is rebased between continuity and the publish:
+		// Y carries the identical change, and nothing audited or gated it.
+		b1 := w.moveBase(w.base0, "two")
+		y := w.bump(b1, "key20: v99")
+		w.push(y)
+		w.f.setCI(y, "IN_PROGRESS", "")
+		r.resume(t)
+		w.wantNotGreen(t, y)
+		if pf := r.out["post_feedback"]; pf["gate_posted"] == true {
+			t.Errorf("the re-publication landed a gate on the moved head: %v", pf)
+		}
+		if w.f.armed(y) || w.f.mergedHead() != "" {
+			t.Fatalf("the moved head was armed (%v) or merged (%q) behind a verdict computed on X", w.f.armed(y), w.f.mergedHead())
 		}
 	})
 
@@ -557,11 +668,14 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 	})
 
 	// 8 is asserted at the end of every world above (wantNoToken, from its
-	// cleanup); this row adds the positive control on the channel the token
-	// DOES travel: the git endpoint received it as a header, and the API as
-	// a bearer. Mutant: pass the repin fetch's header as `-c
-	// http.extraHeader=…` on git's command line (the argv assertion reddens).
-	t.Run("8 the forge token never reaches an argv nor any recorded output", func(t *testing.T) {
+	// cleanup); this row adds the positive controls: the repin's fetch DID
+	// reach the git endpoint, with no credential, and the run DID read the
+	// forge, through the grant alone. Mutants: give the repin fetch an
+	// `http.extraHeader` (the git endpoint sees a credential); read the
+	// grant bearer from a token file or inline it in the script (the
+	// rendered body or the output carries it); post a grant call without
+	// run_id (the gateway refuses it, recorded).
+	t.Run("8 the run holds no forge credential and reaches the forge through its grant alone", func(t *testing.T) {
 		w := newGtWorld(t, gtGate, gtCI)
 		x := w.bump(w.base0, "key20: v99")
 		w.push(x)
@@ -579,12 +693,14 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 
 // ─── the world: one pull request, its forge, its git ─────────────────────
 
+// gtServerToken is the credential the server's GitHub client holds
+// (grantGateway's AdminClient): the one bearer GitHub may see.
+const gtServerToken = "ghs_server_side"
+
 const (
-	gtToken    = "ghs_guaranteeSecretToken0123456789"
-	gtPubToken = "itr_guaranteePublishGrant0123456789"
-	gtGate     = "vetty/deps"
-	gtCI       = "ci/test"
-	gtBranch   = "renovate/bump"
+	gtGate   = "vetty/deps"
+	gtCI     = "ci/test"
+	gtBranch = "renovate/bump"
 	// gtAppLogin is the App as GraphQL spells it; REST says vettyLogin.
 	gtAppLogin     = "acme-vetty"
 	gtTimeLayout   = "2006-01-02T15:04:05Z"
@@ -594,20 +710,24 @@ const (
 func gtBin(b byte) []byte { return []byte{0, 1, 2, 3, 0, b} }
 
 type gtWorld struct {
-	t         *testing.T
-	f         *gtForge
-	api, git  *httptest.Server
-	seed      string
-	origin    forgeOrigin
-	tokenPath string
-	argvLog   string
-	env       []string
-	wf        *ir.Workflow
-	vars      map[string]any
-	base0     string
-	mu        sync.Mutex
-	stdout    []string
-	checked   bool
+	t        *testing.T
+	f        *gtForge
+	api, git *httptest.Server
+	seed     string
+	origin   forgeOrigin
+	argvLog  string
+	env      []string
+	wf       *ir.Workflow
+	vars     map[string]any
+	base0    string
+	mu       sync.Mutex
+	stdout   []string
+	// bodies are the scripts and commands as rendered, the way the
+	// executor hands them to the interpreter.
+	bodies []string
+	// grants are the run grants minted so far, one per run.
+	grants  []*grantGateway
+	checked bool
 }
 
 func newGtWorld(t *testing.T, required ...string) *gtWorld {
@@ -637,10 +757,6 @@ func newGtWorld(t *testing.T, required ...string) *gtWorld {
 	}))
 	t.Cleanup(w.git.Close)
 
-	w.tokenPath = filepath.Join(t.TempDir(), "forge_token")
-	if err := os.WriteFile(w.tokenPath, []byte(gtToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -664,8 +780,7 @@ func newGtWorld(t *testing.T, required ...string) *gtWorld {
 		// What the sandbox carries in git's environment, and what keeps a
 		// test's git from detaching auto-maintenance under t.TempDir().
 		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
-		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
-		secretguard.PlaceholderForName(store.ForgePublishTokenVar)+"="+gtPubToken)
+		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0")
 
 	w.seed = t.TempDir()
 	gittest.InitRepo(t, w.seed)
@@ -681,7 +796,7 @@ func newGtWorld(t *testing.T, required ...string) *gtWorld {
 		"gate_context": gtGate, "arm_automerge": true, "respect_human_arming": true, "automerge_method": "squash",
 		"automerge_on_unstable": "merge", "automerge_settle_s": 1, "continuity": true, "carry_max_age_h": 72,
 		"forge_publish_url": w.api.URL + "/api/v1/forge/publish-review", "forge_publish_token": "",
-		"forge_delivery_preflight_url": "", "verify_timeout_s": 1200,
+		"forge_provider": "github", "forge_delivery_preflight_url": "", "verify_timeout_s": 1200,
 	}
 	// Assertion 8 holds in every world, whatever row drove it.
 	t.Cleanup(func() {
@@ -740,6 +855,9 @@ type gtRun struct {
 	stop  string
 	// clock, when set, is the time every script of the run reads.
 	clock time.Time
+	// gw is the run's grant: the run-grant endpoints its scripts call, the
+	// bearer they hold, and the gate verdict its publish posted.
+	gw *grantGateway
 	// next / nextIn: where a paused run resumes.
 	next   string
 	nextIn map[string]any
@@ -775,6 +893,7 @@ func (w *gtWorld) launchUntilAt(head string, over map[string]any, pause string, 
 	gittest.Run(t, ws, "checkout", "-q", "-B", gtBranch, head)
 	r := &gtRun{w: w, ws: ws, vars: map[string]any{}, out: map[string]map[string]any{},
 		stubs: map[string]map[string]any{}, clock: at, pause: pause}
+	r.grant()
 	for k, v := range w.vars {
 		r.vars[k] = v
 	}
@@ -785,6 +904,28 @@ func (w *gtWorld) launchUntilAt(head string, over map[string]any, pause string, 
 	r.vars["scratch_dir"] = filepath.Join(t.TempDir(), "scratch")
 	r.drive("prepare", nil)
 	return r
+}
+
+// grant is the run's grant, minted on first use: every run holds its own,
+// as the server mints one per launch.
+func (r *gtRun) grant() *grantGateway {
+	if r.gw == nil {
+		r.gw = newGrantGateway(r.w.t, r.w.f, "acme/widgets", 7)
+		r.w.mu.Lock()
+		r.w.grants = append(r.w.grants, r.gw)
+		r.w.mu.Unlock()
+	}
+	return r.gw
+}
+
+// gtGrantVars maps each run-grant endpoint var onto its endpoint.
+var gtGrantVars = map[string]string{
+	"forge_gate_history_url":    "gate-history",
+	"forge_pr_thread_reply_url": "pr-thread-reply",
+	"forge_merge_now_url":       "merge-now",
+	"forge_merge_enqueue_url":   "merge-enqueue",
+	"forge_merge_dequeue_url":   "merge-dequeue",
+	"forge_merge_disarm_url":    "merge-disarm",
 }
 
 // decision is continuity's answer: carry, already_gated, carry_hold, or full.
@@ -1029,19 +1170,24 @@ func (r *gtRun) compute(n *ir.ComputeNode, in map[string]any) map[string]any {
 
 // tool runs a tool node the way the executor does: a script with every
 // reference a JSON literal (null when it resolves to nothing), a command
-// with every reference shell-escaped — the forge's addresses pointed at the
-// world's.
+// with every reference shell-escaped — the git address pointed at the
+// world's, the run-grant endpoint vars at the run's grant, and the grant's
+// bearer in the environment under the engine's placeholder. The run holds no
+// forge credential: a node that renders a secret, or speaks to GitHub's API
+// itself, fails the drive.
 func (r *gtRun) tool(id string, n *ir.ToolNode, in map[string]any) map[string]any {
 	w := r.w
 	t := w.t
 	t.Helper()
+	gw := r.grant()
 	script := strings.TrimSpace(n.Script) != ""
 	body := n.Command
 	if script {
 		body = n.Script
-		body = strings.ReplaceAll(body, `"https://api.github.com/graphql"`, quoted(w.api.URL+"/graphql"))
-		body = strings.ReplaceAll(body, `"https://api.github.com"`, quoted(w.api.URL))
 		body = strings.ReplaceAll(body, `"https://github.com/"`, quoted(w.git.URL+"/"))
+	}
+	if strings.Contains(body, "api.github.com") {
+		t.Errorf("%s speaks to api.github.com itself: every forge read and gesture of a run goes through its grant", id)
 	}
 	render := func(v any) string {
 		if script {
@@ -1068,18 +1214,18 @@ func (r *gtRun) tool(id string, n *ir.ToolNode, in map[string]any) map[string]an
 		case "input":
 			return render(in[m[2]])
 		case "vars":
+			if ep, ok := gtGrantVars[m[2]]; ok {
+				return render(gw.URL(ep))
+			}
 			v, ok := r.vars[m[2]]
 			if !ok {
 				t.Fatalf("%s reads {{vars.%s}}, which this world does not set", id, m[2])
 			}
 			return render(v)
 		case "secrets":
-			if m[2] != "forge_token.path" {
-				t.Fatalf("%s reads {{secrets.%s}}", id, m[2])
-			}
-			return render(w.tokenPath)
+			t.Fatalf("%s reads {{secrets.%s}}: the run holds no forge credential", id, m[2])
 		case "run":
-			return render(map[string]string{"url": "https://iterion.example/runs/01gt", "id": "01gt"}[m[2]])
+			return render(map[string]string{"url": "https://iterion.example/runs/01gt", "id": grantRunID}[m[2]])
 		}
 		t.Fatalf("%s reads %s, a namespace this drive does not render", id, s)
 		return ""
@@ -1103,7 +1249,15 @@ func (r *gtRun) tool(id string, n *ir.ToolNode, in map[string]any) map[string]an
 		cmd = exec.Command("bash", "-c", body)
 	}
 	cmd.Dir = t.TempDir()
-	cmd.Env = w.env
+	cmd.Env = append(slices.Clone(w.env), gw.Env())
+	w.mu.Lock()
+	w.bodies = append(w.bodies, id+": "+body)
+	w.mu.Unlock()
+	// The publish this script may make is this run's: its gate verdict is
+	// recorded on this grant.
+	w.f.mu.Lock()
+	w.f.grant = gw
+	w.f.mu.Unlock()
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	raw, err := cmd.Output()
@@ -1202,17 +1356,21 @@ func (w *gtWorld) wantFullAudit(t *testing.T, r *gtRun, reason string) {
 	}
 }
 
-// wantNoToken: the forge token is in no git argv, in no script's output, in
-// no request the forge recorded (its credential headers aside) and in
-// nothing the forge holds. channel adds the positive control: the git
-// endpoint DID receive it as a header, and every API read carried it as a
-// bearer (the forge checks that on each request).
+// wantNoToken: the run holds no forge credential. No script it ran rendered
+// a secret (tool refuses that outright) nor names the engine's token file;
+// the grant's bearer and the server's own GitHub token are in no git argv,
+// no rendered script, no script's output, no request the forge or a grant
+// recorded, and nothing the forge holds; the git endpoint received no
+// credential; GitHub saw the server's token alone (ServeHTTP checks it on
+// every request); and no grant call was refused for its bearer or its run.
+// channel adds the positive controls: the git endpoint WAS reached, and the
+// run DID read the forge through its grant — else the checks above prove
+// nothing.
 func (w *gtWorld) wantNoToken(t *testing.T, channel bool) {
 	t.Helper()
 	w.checked = true
-	encoded := base64.StdEncoding.EncodeToString([]byte("oauth2:" + gtToken))
 	leak := func(where, s string) {
-		for _, secret := range []string{gtToken, encoded, gtPubToken} {
+		for _, secret := range []string{grantBearer, gtServerToken} {
 			if strings.Contains(s, secret) {
 				t.Errorf("a credential reached %s:\n%s", where, s)
 			}
@@ -1227,7 +1385,28 @@ func (w *gtWorld) wantNoToken(t *testing.T, channel bool) {
 	for _, s := range w.stdout {
 		leak("a script's output", s)
 	}
+	for _, s := range w.bodies {
+		leak("a rendered script", s)
+		if strings.Contains(s, "/run/iterion/secrets") {
+			t.Errorf("a script the run ran names the engine's secret files:\n%.300s", s)
+		}
+	}
+	grants := slices.Clone(w.grants)
 	w.mu.Unlock()
+	var calls []grantCall
+	for _, g := range grants {
+		calls = append(calls, g.Calls()...)
+	}
+	for _, c := range calls {
+		body, _ := json.Marshal(c.Body)
+		leak("a grant call's body", string(body))
+		if c.Status == http.StatusUnauthorized || c.Code == "forge_run_not_grant_holder" {
+			t.Errorf("a forge call of the run was refused for its grant: %s %d %s %s", c.Endpoint, c.Status, c.Code, body)
+		}
+	}
+	if channel && len(calls) == 0 {
+		t.Errorf("the run made no call through its grant: the checks above prove nothing")
+	}
 	w.f.mu.Lock()
 	defer w.f.mu.Unlock()
 	for _, s := range w.f.recorded {
@@ -1235,8 +1414,13 @@ func (w *gtWorld) wantNoToken(t *testing.T, channel bool) {
 	}
 	held, _ := json.Marshal(map[string]any{"reviews": w.f.reviews, "statuses": w.f.statuses})
 	leak("what the forge holds", string(held))
-	if channel && !slices.Contains(w.f.gitAuth, "Basic "+encoded) {
-		t.Errorf("the git endpoint never received the token as a header (saw %q): the argv check proves nothing", w.f.gitAuth)
+	for _, a := range w.f.gitAuth {
+		if a != "" {
+			t.Errorf("the git endpoint received a credential (%d bytes of Authorization): the run holds none", len(a))
+		}
+	}
+	if channel && len(w.f.gitAuth) == 0 {
+		t.Errorf("the git endpoint was never reached: its credential check proves nothing")
 	}
 }
 
@@ -1269,6 +1453,15 @@ type gtForge struct {
 	// with: the review did not land, and the server says what became of the
 	// gate it posted before giving up on it.
 	publish502 map[string]any
+	// grant is the grant of the run whose script runs now: the one a
+	// publish records its gate verdict on, and arms through.
+	grant *grantGateway
+	// replies are the conversation comments the server posted on the
+	// pull request (pr-thread-reply), in order.
+	replies []string
+	// armedWith is the mergeMethod of every arming GitHub accepted, in
+	// order.
+	armedWith []string
 }
 
 func (f *gtForge) setRequired(contexts ...string) {
@@ -1321,10 +1514,22 @@ func (f *gtForge) mergedHead() string {
 	return f.merged
 }
 
-func (f *gtForge) mergedHow() string {
+func (f *gtForge) armMethods() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.how
+	return slices.Clone(f.armedWith)
+}
+
+// reviewBody is the body of the review published at url.
+func (f *gtForge) reviewBody(url string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.reviews {
+		if r["html_url"] == url {
+			return r["body"].(string)
+		}
+	}
+	return ""
 }
 
 func (f *gtForge) armed(sha string) bool {
@@ -1484,9 +1689,8 @@ func (f *gtForge) settle() {
 }
 
 func (f *gtForge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	raw, _ := io.ReadAll(r.Body)
+	f.mu.Lock()
 	var hdr []string
 	for k, vs := range r.Header {
 		if k != "Authorization" && k != "X-Iterion-Run" {
@@ -1496,14 +1700,19 @@ func (f *gtForge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(hdr)
 	f.recorded = append(f.recorded, r.Method+" "+r.URL.String()+"\n"+strings.Join(hdr, "\n")+"\n"+string(raw))
 	if r.URL.Path == "/api/v1/forge/publish-review" {
-		if got := r.Header.Get("X-Iterion-Run"); got != gtPubToken {
-			f.t.Errorf("the publish was not authenticated with the run's grant (%q)", got)
+		if got := r.Header.Get("X-Iterion-Run"); got != grantBearer {
+			f.t.Errorf("the publish was not authenticated with the run's grant (%d bytes)", len(got))
 		}
+		// The publish unlocks before it arms: the arming reaches this forge
+		// again, through the server's GitHub client.
 		f.publish(w, raw)
 		return
 	}
-	if got := r.Header.Get("Authorization"); got != "Bearer "+gtToken {
-		f.t.Errorf("%s %s was not made with the run token (%q)", r.Method, r.URL.Path, got)
+	defer f.mu.Unlock()
+	// The run holds no forge credential: what reaches GitHub is the
+	// server's own client, behind the run-grant endpoints.
+	if got := r.Header.Get("Authorization"); got != "Bearer "+gtServerToken {
+		f.t.Errorf("%s %s did not come from the server's client: the run reached GitHub itself (%d bytes of Authorization)", r.Method, r.URL.Path, len(got))
 	}
 	if r.URL.Path == "/graphql" && r.Method == http.MethodPost {
 		f.graphql(w, r, raw)
@@ -1511,11 +1720,29 @@ func (f *gtForge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	const prefix = "/repos/acme/widgets/"
 	switch {
+	case r.Method == http.MethodPost && r.URL.Path == prefix+"issues/7/comments":
+		// pr-thread-reply: the server's reply on the conversation.
+		var c struct {
+			Body string `json:"body"`
+		}
+		if err := json.Unmarshal(raw, &c); err != nil {
+			f.t.Errorf("decode the reply: %v", err)
+		}
+		f.replies = append(f.replies, c.Body)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 9000 + len(f.replies), "body": c.Body,
+			"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/7#issuecomment-%d", 9000+len(f.replies)),
+			"user":     map[string]any{"login": vettyLogin}, "created_at": "2026-11-10T09:00:00Z"})
 	case r.Method != http.MethodGet:
-		f.t.Errorf("the bot wrote to the forge's REST API: %s %s", r.Method, r.URL.Path)
+		f.t.Errorf("a REST write reached the forge: %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	case r.URL.Path == prefix+"pulls/7":
-		_ = json.NewEncoder(w).Encode(map[string]any{"head": map[string]any{"sha": f.head}, "base": map[string]any{"ref": "main"}})
+		pr := map[string]any{"number": 7, "state": "open", "node_id": "PR_7", "html_url": "https://github.com/acme/widgets/pull/7",
+			"head": map[string]any{"sha": f.head, "ref": gtBranch}, "base": map[string]any{"ref": "main"}, "merged_at": nil}
+		if f.merged != "" {
+			pr["state"], pr["merged_at"] = "closed", "2026-11-10T09:00:00Z"
+		}
+		_ = json.NewEncoder(w).Encode(pr)
 	case strings.HasPrefix(r.URL.Path, prefix+"commits/") && strings.HasSuffix(r.URL.Path, "/status"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix+"commits/"), "/status")
 		var listed []map[string]any
@@ -1525,7 +1752,7 @@ func (f *gtForge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			st := f.current(sha, n["context"].(string))
 			listed = append(listed, map[string]any{"id": st["id"], "context": st["context"], "state": st["state"],
-				"description": st["description"], "target_url": st["target_url"]})
+				"description": st["description"], "target_url": st["target_url"], "creator": st["creator"]})
 		}
 		if listed == nil {
 			listed = []map[string]any{}
@@ -1534,27 +1761,68 @@ func (f *gtForge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, prefix+"commits/") && strings.HasSuffix(r.URL.Path, "/statuses"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix+"commits/"), "/statuses")
 		listed := []map[string]any{}
-		for i := len(f.statuses[sha]) - 1; i >= 0; i-- {
-			listed = append(listed, f.statuses[sha][i])
+		if r.URL.Query().Get("page") == "" || r.URL.Query().Get("page") == "1" {
+			for i := len(f.statuses[sha]) - 1; i >= 0; i-- {
+				listed = append(listed, f.statuses[sha][i])
+			}
 		}
 		_ = json.NewEncoder(w).Encode(listed)
 	default:
-		f.t.Errorf("the bot asked the forge an unexpected %s %s", r.Method, r.URL.Path)
+		f.t.Errorf("the forge was asked an unexpected %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 	}
 }
 
+// gtGateOutcome is what became of a publish's gate: the server's gateOutcome.
+type gtGateOutcome struct {
+	enabled, posted  bool
+	state, sha, text string
+}
+
+// publish is the server's publish-review (pkg/server/forge_publish.go),
+// called with f.mu held, which it releases: the review, then the gate status
+// on the head — refused for a pin that is not the head —, the posted
+// verdict recorded on the run's grant, then the verdict block's arming
+// (applyPublishVerdict).
 func (f *gtForge) publish(w http.ResponseWriter, raw []byte) {
 	var p struct {
 		Summary string         `json:"summary"`
 		Gate    map[string]any `json:"gate"`
+		Verdict map[string]any `json:"verdict"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		f.t.Errorf("decode publish payload: %v", err)
 	}
+	grant := f.grant
+	if grant == nil {
+		f.t.Errorf("a publish came from no run's script")
+	}
+	gate := gtGateOutcome{enabled: p.Gate != nil && p.Gate["enabled"] == true}
+	if why := gtValidateVerdict(p.Verdict); why != "" {
+		f.mu.Unlock()
+		f.t.Errorf("the publish carries a verdict the server refuses whole (400): %s: %v", why, p.Verdict)
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": why})
+		return
+	}
 	if f.publish502 != nil {
+		res := map[string]any{}
+		for k, v := range f.publish502 {
+			res[k] = v
+		}
+		gate.posted = res["gate_posted"] == true
+		gate.state, _ = res["gate_state"].(string)
+		gate.sha, _ = res["gate_sha"].(string)
+		f.mu.Unlock()
+		if gate.posted && grant != nil {
+			grant.SetVerdict(gate.sha, gate.state)
+		}
+		reviewErr, _ := res["skipped_reason"].(string)
+		if v := gtRefuseVerdict(p.Verdict, "the review did not publish: "+strings.TrimPrefix(reviewErr, "create pull review: ")); v != nil {
+			res["verdict"] = v
+		}
 		w.WriteHeader(http.StatusBadGateway)
-		_ = json.NewEncoder(w).Encode(f.publish502)
+		_ = json.NewEncoder(w).Encode(res)
 		return
 	}
 	n := len(f.reviews) + 1
@@ -1584,8 +1852,160 @@ func (f *gtForge) publish(w http.ResponseWriter, raw []byte) {
 			res["gate_disposition"] = "posted"
 		}
 	}
+	gate.posted = res["gate_posted"] == true
+	gate.state, _ = res["gate_state"].(string)
+	gate.sha, _ = res["gate_sha"].(string)
+	gate.text, _ = res["gate_error"].(string)
 	f.settle()
+	f.mu.Unlock()
+	if gate.posted && grant != nil {
+		grant.SetVerdict(gate.sha, gate.state)
+	}
+	if v := f.applyVerdict(grant, p.Verdict, gate); v != nil {
+		res["verdict"] = v
+	}
 	_ = json.NewEncoder(w).Encode(res)
+}
+
+// gtVerdictHasVerbs is verdictHasVerbs.
+func gtVerdictHasVerbs(v map[string]any) bool {
+	reviewers, _ := v["request_reviewers"].([]any)
+	return v["approve"] == true || v["arm_merge_when_pipeline_succeeds"] == true || len(reviewers) > 0
+}
+
+var gtCommitID = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
+
+// gtValidateVerdict is validatePublishVerdict: a verdict carrying verbs is
+// well-formed or the whole publish is refused.
+func gtValidateVerdict(v map[string]any) string {
+	if v == nil || v["enabled"] != true || !gtVerdictHasVerbs(v) {
+		return ""
+	}
+	switch m, _ := v["merge_method"].(string); m {
+	case "", "merge", "squash", "rebase":
+	default:
+		return fmt.Sprintf("verdict.merge_method must be \"merge\", \"squash\" or \"rebase\" (got %q)", m)
+	}
+	audited, _ := v["audited_sha"].(string)
+	switch audited = strings.TrimSpace(audited); {
+	case audited == "":
+		return "verdict verbs require verdict.audited_sha — mutations are never unpinned"
+	case !gtCommitID.MatchString(audited):
+		return fmt.Sprintf("verdict.audited_sha %q is not a commit id (7-40 hex)", audited)
+	}
+	return ""
+}
+
+// gtVerdictResult is verdictResult as the server encodes it, with its
+// always-present fields.
+func gtVerdictResult(v map[string]any) map[string]any {
+	out := map[string]any{"requested": true, "approve_posted": false, "merge_armed": false}
+	if mode, _ := v["mode"].(string); strings.TrimSpace(mode) != "" {
+		out["mode"] = strings.TrimSpace(mode)
+	}
+	return out
+}
+
+// gtRefuseVerdict is refuseVerdict.
+func gtRefuseVerdict(v map[string]any, reason string) map[string]any {
+	if v == nil || v["enabled"] != true {
+		return nil
+	}
+	out := gtVerdictResult(v)
+	if gtVerdictHasVerbs(v) {
+		out["refused"] = reason
+	} else {
+		out["refused"] = "verdict enabled but no verb recognized — nothing executed"
+	}
+	return out
+}
+
+func gtShort(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+// gtEqualSHA is equalSHA: candidate a case-insensitive prefix of full.
+func gtEqualSHA(full, candidate string) bool {
+	return candidate != "" && len(candidate) <= len(full) && strings.EqualFold(full[:len(candidate)], candidate)
+}
+
+// applyVerdict is applyPublishVerdict for the one verb this bot sends, the
+// arming, called with f.mu released: the server re-reads the head and arms
+// through its own GitHub client, which reaches this forge again. The grant
+// carries publishCapMerge (the manifest declares merge: write).
+func (f *gtForge) applyVerdict(grant *grantGateway, v map[string]any, gate gtGateOutcome) map[string]any {
+	if v == nil || v["enabled"] != true {
+		return nil
+	}
+	out := gtVerdictResult(v)
+	if !gtVerdictHasVerbs(v) {
+		out["refused"] = "verdict enabled but no verb recognized — nothing executed"
+		return out
+	}
+	if v["approve"] == true || v["request_reviewers"] != nil {
+		f.t.Errorf("the publish asks a verdict verb this bot never sends: %v", v)
+	}
+	if !gate.enabled {
+		out["refused"] = "verdict gestures require an enabled gate block — the gate status is the audit and ordering anchor"
+		return out
+	}
+	if !gate.posted {
+		out["refused"] = "the gate status did not post: " + gate.text
+		return out
+	}
+	if grant == nil {
+		out["refused"] = "no grant to arm through"
+		return out
+	}
+	ctx := context.Background()
+	pr, err := grant.client.GetPullRequest(ctx, grant.repo, grant.number)
+	if err != nil {
+		out["refused"] = "head re-read: " + err.Error()
+		return out
+	}
+	if pr.State != "" && pr.State != "open" {
+		out["refused"] = "the pull request is " + pr.State + " — gestures never run on a revision that left the merge decision"
+		return out
+	}
+	head := strings.TrimSpace(pr.HeadSHA)
+	if head == "" {
+		out["refused"] = "the forge returned no head sha on the re-read"
+		return out
+	}
+	if !gtEqualSHA(head, gate.sha) {
+		out["refused"] = "the head moved between the check and the gestures (check " + gtShort(gate.sha) + ", head is now " + gtShort(head) + ")"
+		return out
+	}
+	audited, _ := v["audited_sha"].(string)
+	if audited = strings.TrimSpace(audited); !gtEqualSHA(head, audited) {
+		out["refused"] = "the head moved since the audit (audited " + audited + ", head is now " + head + ")"
+		return out
+	}
+	if mode, _ := v["mode"].(string); strings.EqualFold(strings.ReplaceAll(strings.TrimSpace(mode), "-", "_"), "dry_run") {
+		out["refused"] = "the verdict declares mode dry_run — a dry-run verdict never carries verbs; fix the bundle's fold"
+		return out
+	}
+	if v["arm_merge_when_pipeline_succeeds"] == true {
+		if gate.state != string(forge.CommitStateSuccess) {
+			out["merge_error"] = "skipped: the check posted red — approval and arming never follow a red gate"
+			return out
+		}
+		method := forge.MergeMerge
+		if m, _ := v["merge_method"].(string); strings.TrimSpace(m) != "" {
+			method = forge.MergeMethod(m)
+		}
+		del, _ := v["remove_source_branch"].(bool)
+		res, err := grant.client.ArmAutoMerge(ctx, grant.repo, grant.number, forge.AutoMergeOptions{Method: method, SHA: gate.sha, DeleteBranch: del})
+		if err != nil {
+			out["merge_error"] = err.Error()
+		} else {
+			out["merge_armed"], out["merge_state"] = true, res.State
+		}
+	}
+	return out
 }
 
 func gtGraphQLError(w http.ResponseWriter, msg string) {
@@ -1620,6 +2040,8 @@ func (f *gtForge) graphql(w http.ResponseWriter, r *http.Request, raw []byte) {
 		default:
 			f.autoMerge = gtAppLogin
 			f.armedOn = append(f.armedOn, oid)
+			method, _ := q.Variables["method"].(string)
+			f.armedWith = append(f.armedWith, method)
 			f.settle()
 			data(map[string]any{"enablePullRequestAutoMerge": map[string]any{"clientMutationId": nil}})
 		}
@@ -1635,8 +2057,10 @@ func (f *gtForge) graphql(w http.ResponseWriter, r *http.Request, raw []byte) {
 		f.merged, f.how = oid, "mergePullRequest@"+oid
 		data(map[string]any{"mergePullRequest": map[string]any{"clientMutationId": nil}})
 	case strings.Contains(q.Query, "enqueuePullRequest"), strings.Contains(q.Query, "dequeuePullRequest"):
-		f.t.Errorf("the bot used a merge queue the base does not have: %s", q.Query)
+		f.t.Errorf("a merge queue the base does not have was used: %s", q.Query)
 		gtGraphQLError(w, "no merge queue")
+	case strings.Contains(q.Query, "pullRequest(number: $number) { id }"):
+		data(map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"id": "PR_7"}}})
 	case strings.Contains(q.Query, "statusCheckRollup"):
 		nodes := f.rollup(f.head)
 		data(map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"commits": map[string]any{
@@ -1655,13 +2079,17 @@ func (f *gtForge) graphql(w http.ResponseWriter, r *http.Request, raw []byte) {
 		if !strings.Contains(r.Header.Get("Accept"), "merge-info-preview") {
 			f.t.Errorf("mergeStateStatus queried without the merge-info-preview Accept header")
 		}
-		pr := map[string]any{"id": "PR_7", "headRefOid": f.head, "baseRefName": "main", "mergeable": "MERGEABLE",
-			"mergeStateStatus": f.state(), "autoMergeRequest": nil, "mergeQueueEntry": nil}
-		if f.autoMerge != "" {
-			pr["autoMergeRequest"] = map[string]any{"enabledAt": "2026-11-10T08:00:00Z", "enabledBy": map[string]any{"login": f.autoMerge}}
+		pr := map[string]any{"id": "PR_7", "state": "OPEN", "isDraft": false, "headRefOid": f.head, "baseRefName": "main",
+			"mergeable": "MERGEABLE", "mergeStateStatus": f.state(), "autoMergeRequest": nil, "mergeQueueEntry": nil}
+		if f.merged != "" {
+			pr["state"] = "MERGED"
 		}
-		data(map[string]any{"viewer": map[string]any{"login": gtAppLogin},
-			"repository": map[string]any{"autoMergeAllowed": true, "pullRequest": pr}})
+		if f.autoMerge != "" {
+			pr["autoMergeRequest"] = map[string]any{"enabledAt": "2026-11-10T08:00:00Z", "mergeMethod": "SQUASH",
+				"enabledBy": map[string]any{"login": f.autoMerge}}
+		}
+		data(map[string]any{"repository": map[string]any{"mergeCommitAllowed": true, "squashMergeAllowed": true,
+			"rebaseMergeAllowed": true, "autoMergeAllowed": true, "pullRequest": pr}})
 	case strings.Contains(q.Query, "viewer"):
 		data(map[string]any{"viewer": map[string]any{"login": gtAppLogin, "databaseId": vettyID}})
 	default:

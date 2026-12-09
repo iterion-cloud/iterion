@@ -678,6 +678,41 @@ func MintInstallationTokenWithPermissions(ctx context.Context, httpClient *http.
 	return forge.RefreshedToken{AccessToken: out.Token, ExpiresAt: exp, TokenProof: proof}, nil
 }
 
+// RevokeInstallationToken revokes one installation access token by
+// presenting it to DELETE /installation/token. apiBase is the REST API base
+// (APIBaseFor). Idempotent: a token GitHub no longer accepts (401 — already
+// revoked, or expired) is what the call exists to reach, and answers nil.
+// Every other non-2xx answer is an error naming the status: the token stays
+// live until its expiry, and the caller retries.
+func RevokeInstallationToken(ctx context.Context, httpClient *http.Client, apiBase, token string) error {
+	if strings.TrimSpace(token) == "" {
+		return fmt.Errorf("github: revoke installation token: no token to revoke")
+	}
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, apiBase+"/installation/token", nil)
+	if err != nil {
+		return fmt.Errorf("%w: build installation token revocation: %w", forge.ErrLocalPreflight, err)
+	}
+	req.Header.Set("Authorization", "token "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := forge.DoHTTP(httpClient, req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized:
+		return nil
+	case resp.StatusCode/100 == 2:
+		return nil
+	}
+	return statusErr("DELETE /installation/token", resp.StatusCode)
+}
+
 // lastMintedPermissions remembers what the most recent RUNTIME token for an
 // installation actually CARRIED, keyed by installation id.
 //

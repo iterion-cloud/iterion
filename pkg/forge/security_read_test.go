@@ -781,3 +781,28 @@ func TestRefreshWorker_WatchOnlyPermanentFailureWithdrawsAndRecords(t *testing.T
 		t.Fatalf("StatusReason = %q, want the security-read explanation", got.StatusReason)
 	}
 }
+
+// Only the team-scoped dependabot_tokens map the security-read flow created
+// in the tenant is iterion's: each field alone disqualifies another record.
+func TestIsIterionSecurityReadSecret(t *testing.T) {
+	own := secrets.GenericSecret{ID: "s1", TenantID: "t1", ScopeTeamID: "t1", Name: SecurityReadSecretName, CreatedBy: securityReadCreatedBy}
+	if !IsIterionSecurityReadSecret(own, "t1") {
+		t.Fatal("witness: the flow's own map is not recognised")
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*secrets.GenericSecret)
+		tenant string
+	}{
+		{"another name", func(s *secrets.GenericSecret) { s.Name = "forge_token" }, "t1"},
+		{"another tenant's record", func(*secrets.GenericSecret) {}, "t2"},
+		{"a user-scoped record", func(s *secrets.GenericSecret) { s.ScopeUserID = "u1" }, "t1"},
+		{"a hand-set record", func(s *secrets.GenericSecret) { s.CreatedBy = "u1" }, "t1"},
+	} {
+		rec := own
+		tc.mutate(&rec)
+		if IsIterionSecurityReadSecret(rec, tc.tenant) {
+			t.Errorf("%s is recognised as iterion's security-read map", tc.name)
+		}
+	}
+}

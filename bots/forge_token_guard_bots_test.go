@@ -1,0 +1,98 @@
+package bots
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+)
+
+// guardBots are the dependency-guard bots: none declares a secret at all —
+// the server resolves and seals a run's clone credential itself.
+var guardBots = []string{"dep-update-guard", "supply-shield", "supply-shield-cve"}
+
+// guardBotsTokenReadExemptNode names a node allowed to read forge_token, per
+// bot. None is: the delivery probe, byte-shared with branch-improve-loop,
+// asks the server with the run grant alone.
+var guardBotsTokenReadExemptNode = map[string]string{}
+
+// forgeTokenNames are the spellings an agent or a script would use to reach
+// a forge, tracker or registry credential: the secret names, the env vars a
+// forge CLI reads, and GitLab's token header.
+var forgeTokenNames = []string{
+	"forge_token", "FORGE_TOKEN", "tracker_token", "registry_token", "dependabot_tokens",
+	"GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "GL_TOKEN", "FORGEJO_TOKEN", "GITEA_TOKEN", "PRIVATE-TOKEN",
+}
+
+var secretRefPattern = regexp.MustCompile(`\{\{-?\s*secrets\.[A-Za-z0-9_]+`)
+
+// TestGuardBotsHoldNoForgeToken pins the dependency-guard bots
+// (dep-update-guard, supply-shield, supply-shield-cve) to the run grant:
+// every forge read and gesture goes through the server's run-grant
+// endpoints and every push through the run's git gateway, so none of them
+// declares a secret, no node references a secret outside the exempt node,
+// and no prompt, script or skill names a token to reach the forge with.
+func TestGuardBotsHoldNoForgeToken(t *testing.T) {
+	for _, bot := range guardBots {
+		t.Run(bot, func(t *testing.T) {
+			wf := compileBot(t, bot)
+			if wf == nil {
+				t.Fatalf("%s does not compile", bot)
+			}
+			for name := range wf.Secrets {
+				t.Errorf("%s declares secret %q: the bot reaches the forge through its run grant and its git gateway, never a token", bot, name)
+			}
+
+			exempt := ""
+			if id, ok := guardBotsTokenReadExemptNode[bot]; ok {
+				node, ok := wf.Nodes[id].(*ir.ToolNode)
+				if !ok {
+					t.Fatalf("%s: the exempt node %q is not a tool node any more: drop the exemption", bot, id)
+				}
+				exempt = node.Command + node.Script
+			}
+			raw, err := os.ReadFile(filepath.Join(botsDir(t), bot, "main.bot"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := string(raw)
+			inFile := secretRefPattern.FindAllString(src, -1)
+			inExempt := secretRefPattern.FindAllString(exempt, -1)
+			if len(inFile) != len(inExempt) {
+				t.Errorf("%s references a secret outside %q: %d secret reference(s) in main.bot, %d in the exempt node (%v)",
+					bot, guardBotsTokenReadExemptNode[bot], len(inFile), len(inExempt), inFile)
+			}
+
+			// Everything an agent or a script reads, outside the exempt node:
+			// main.bot without its `##` comments, and every bundled skill.
+			text := strings.Replace(src, exempt, "", 1)
+			var lines []string
+			for _, line := range strings.Split(text, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "##") {
+					continue
+				}
+				lines = append(lines, line)
+			}
+			sources := map[string]string{"main.bot": strings.Join(lines, "\n")}
+			skills, _ := filepath.Glob(filepath.Join(botsDir(t), bot, "skills", "*.md"))
+			for _, p := range skills {
+				b, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sources["skills/"+filepath.Base(p)] = string(b)
+			}
+			for where, body := range sources {
+				for _, name := range forgeTokenNames {
+					if strings.Contains(body, name) {
+						t.Errorf("%s/%s names %s: no prompt, script or skill of this bot reaches the forge with a token", bot, where, name)
+					}
+				}
+			}
+		})
+	}
+}

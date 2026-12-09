@@ -103,10 +103,31 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 	if err != nil {
 		return ctx, nil, fmt.Errorf("unseal run_secrets %s: %w", msg.SecretsRef, err)
 	}
+	// The forge token travels as the clone credential only: a bundle that
+	// carries it among its generic secrets would mount it into the run, and
+	// is refused before anything reads it.
+	if err := refuseGenericCloneCredential(bundle); err != nil {
+		return ctx, nil, fmt.Errorf("run_secrets %s: %w", msg.SecretsRef, err)
+	}
+	// The push allowance is the server's decision: one this runner would
+	// not map onto its gateway's policy refuses the run, never narrows or
+	// widens silently.
+	if gp := bundle.GitPush; gp != nil {
+		if err := gp.Check(); err != nil {
+			return ctx, nil, fmt.Errorf("run_secrets %s: %w", msg.SecretsRef, err)
+		}
+	}
 	// The bundle is the LAUNCH's snapshot, and a redelivery opens the same
 	// one hours later: a ref'd secret is re-read from its store record now,
 	// before the clone and every other consumer reads it.
 	r.refreshRefdSecretsAtClaim(ctx, msg, rec.CreatedAt, bundle.GenericSecrets, bundle.GenericSecretRefs)
+	if c := bundle.CloneCredential; c != nil && c.Ref != "" {
+		// The clone credential is its own carrier: re-read from its record
+		// like a generic secret, so the clone never presents a dead snapshot.
+		values := map[string]string{c.Name: c.Token}
+		r.refreshRefdSecretsAtClaim(ctx, msg, rec.CreatedAt, values, map[string]string{c.Name: c.Ref})
+		c.Token = values[c.Name]
+	}
 
 	// The audit identity of each credential: cleanup zeroes the secrets,
 	// the fingerprints stay — they are what lets the usage-cap meter key
@@ -164,8 +185,14 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 		// Per-secret egress narrowing from bot-secret bindings; the guard
 		// intersects these with the workflow's declared hosts. Hostnames
 		// are not secret, so cleanup below leaves them untouched.
-		GenericHosts:         bundle.GenericSecretHosts,
-		GenericRefs:          bundle.GenericSecretRefs,
+		GenericHosts: bundle.GenericSecretHosts,
+		GenericRefs:  bundle.GenericSecretRefs,
+		// The server-bound clone credential: the only token
+		// cloneCredentialToken reads, judged on its exact origins.
+		Clone: bundle.CloneCredential,
+		// The server's push allowance (not secret): what the run's git
+		// gateway lets it push; nil pushes nothing.
+		GitPush:              bundle.GitPush,
 		OAuthCredentialFiles: map[string]string{},
 		ForgeAppBotLogin:     bundle.ForgeAppBotLogin,
 		// Slot names (not values) — safe to keep past cleanup. The
@@ -199,6 +226,9 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 		}
 		for k := range bundle.GenericSecrets {
 			bundle.GenericSecrets[k] = ""
+		}
+		if bundle.CloneCredential != nil {
+			bundle.CloneCredential.Token = ""
 		}
 		for _, dir := range tmpDirs {
 			_ = os.RemoveAll(dir)
@@ -252,6 +282,11 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 // the snapshot's age: the snapshot may still be valid (a token younger than
 // its lifetime, a static PAT), and the clone's own refusal is typed
 // (ErrForgeCredentialRefused) if it is not.
+//
+// values arrive as the bundle sealed them, the values the server's run
+// vetter judged: a re-read value carrying a forge token of a kind its
+// sealed value did not carry keeps the snapshot (refreshJudge), refused,
+// logged and recorded on the run's timeline.
 func (r *Runner) refreshRefdSecretsAtClaim(ctx context.Context, msg *queue.RunMessage, sealedAt time.Time, values, refs map[string]string) {
 	if len(refs) == 0 || len(values) == 0 {
 		return
@@ -270,6 +305,7 @@ func (r *Runner) refreshRefdSecretsAtClaim(ctx context.Context, msg *queue.RunMe
 		return
 	}
 	sort.Strings(names)
+	judge := newRefreshJudge(msg.RunID, msg.TenantID, msg.OwnerID, values)
 	if r.cfg.GenericSecrets == nil || r.cfg.Sealer == nil {
 		r.cfg.Logger.Warn("runner: run %s: secret(s) %s run on the launch-time snapshot (%s): this runner has no generic-secret store or key to re-read their records — a short-lived token older than its lifetime will be refused by its forge",
 			msg.RunID, strings.Join(names, ", "), age)
@@ -289,6 +325,9 @@ func (r *Runner) refreshRefdSecretsAtClaim(ctx context.Context, msg *queue.RunMe
 			continue
 		}
 		if string(val) == values[name] {
+			continue
+		}
+		if r.refused(ctx, judge, refreshStageClaim, name, val) {
 			continue
 		}
 		values[name] = string(val)

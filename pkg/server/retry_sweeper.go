@@ -383,6 +383,15 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 			s.abandonRetry(runCtx, retryStore, ref, fmt.Sprintf("auto-retry abandoned: %v", err))
 			return
 		}
+		// A forge credential no run receives — a launch var of the run's
+		// stored inputs carrying a forge token, which every resume judges
+		// again, or a resolved secret the run vetter refuses — is refused
+		// identically on every cycle, before any publish: only a person
+		// removing the token, or relaunching without it, lifts it.
+		if errors.Is(err, cloudpublisher.ErrRunForgeCredentialRefused) {
+			s.abandonRetry(runCtx, retryStore, ref, fmt.Sprintf("auto-retry abandoned: resuming needs an operator (%v)", err))
+			return
+		}
 		// A slot wait is not an attempt: the key the run sealed is full of
 		// OTHER runs, the resume refused before any publish, and the only
 		// thing that ends the wait is one of those runs ending. Asked again

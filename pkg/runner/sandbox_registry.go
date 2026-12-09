@@ -1,17 +1,17 @@
 // Runner-side registry of live sandbox Run handles + the mid-run
 // credential write-through paths that depend on it (ADR-082 Phase 3).
 //
-// The kubernetes sandbox workspace is a tar COPY of the runner's clone,
-// and the forfait CLAUDE_CONFIG_DIR is a seeded in-pod copy — so every
-// host-side credential rewrite the refreshers perform must ALSO be
-// pushed through the sandbox exec seam, or the run's last (and most
-// valuable) actions — `git push`, the forge review post, a late LLM
-// call — authenticate with the launch-time token.
+// The forfait CLAUDE_CONFIG_DIR is a seeded in-pod copy, and file secrets
+// are mounted as a launch-time snapshot — so every host-side credential
+// rewrite the refreshers perform must ALSO be pushed through the sandbox
+// exec seam, or the run's late actions — the forge review post, a late LLM
+// call — authenticate with the launch-time token. The clone credential is
+// not among them: it never enters the sandbox (the agent's git reaches the
+// forge through the run's git gateway).
 package runner
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"time"
 
@@ -65,14 +65,24 @@ type sandboxObserverOpts struct {
 	ownerID  string
 	// secretRefs are the run's refreshable file secrets (empty = none).
 	secretRefs map[string]string
+	// secretJudge decides which re-read value of those secrets may reach
+	// the container (refreshJudge); nil admits no forge token.
+	secretJudge *refreshJudge
 	// secretGuard is the run's late-bound guard handle (#2756): the
 	// sandboxed file-secret refresher registers each rotated value on it.
 	secretGuard *runSecretGuard
 	// checkpoint preserves the sandbox workspace mid-run. True only for
-	// the run that OWNS the pod AND whose workflow did not decline the net
-	// (`workspace_checkpoint: off` — a run that writes no commit for the
-	// repository it reads, resolved at the launch site).
+	// the run that OWNS the pod, is bound to a repository, AND whose
+	// workflow did not decline the net (`workspace_checkpoint: off` — a run
+	// that writes no commit for the repository it reads, resolved at the
+	// launch site).
 	checkpoint bool
+	// hostClone is the run's clone on the runner host, the one the
+	// checkpoint imports the sandbox's objects into and pushes from;
+	// repoURL is the repository it pushes to, the origin the clone
+	// credential is presented to. Both set whenever checkpoint is.
+	hostClone string
+	repoURL   string
 }
 
 // checkpointsWorkspace answers the one question that decides whether this
@@ -90,7 +100,7 @@ type sandboxObserverOpts struct {
 // push the same tree to two refs, doubling the cost and inventing a
 // second story about one workspace.
 func checkpointsWorkspace(run sandbox.Run, o sandboxObserverOpts) bool {
-	if !o.checkpoint {
+	if !o.checkpoint || o.hostClone == "" {
 		return false
 	}
 	_, copyBased := run.(sandbox.WorkspaceExporter)
@@ -119,43 +129,9 @@ func (r *Runner) sandboxRunObserver(ctx context.Context, o sandboxObserverOpts) 
 			return
 		}
 		errtrack.Go("runner.refreshSandboxFileSecrets", func() {
-			r.refreshSandboxFileSecretsLoop(ctx, o.tenantID, o.secretRefs, refresher, o.secretGuard)
+			r.refreshSandboxFileSecretsLoop(ctx, o.tenantID, o.secretRefs, refresher, o.secretGuard, o.secretJudge)
 		})
 	}
-}
-
-// writeThroughSandboxGitCredential pushes a rotated forge token into the
-// sandbox workspace's COPY of the clone credential store
-// (`.git/iterion-credentials`). Only drivers whose workspace is a copy
-// implement [sandbox.WorkspaceFileRefresher] (kubernetes); bind-mount
-// drivers (docker) share the host inode with the file
-// refreshGitCredentialsLoop just rewrote, and the noop passthrough IS
-// the host — both are correctly a nil no-op here.
-//
-// A non-nil error means the pod is still holding the PREVIOUS token: the
-// caller must NOT record the rotation as applied (it would otherwise
-// only retry on the next server-side rotation, ~1h away) — retrying the
-// same value next tick is the recovery.
-func (r *Runner) writeThroughSandboxGitCredential(runID, repoURL, token string) error {
-	run := r.sandboxRunFor(runID)
-	if run == nil {
-		return nil
-	}
-	refresher, ok := run.(sandbox.WorkspaceFileRefresher)
-	if !ok {
-		return nil
-	}
-	line, err := renderGitCredentialLine(repoURL, token)
-	if err != nil {
-		return fmt.Errorf("sandbox git-credential write-through: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), sandboxWriteThroughTimeout)
-	defer cancel()
-	if err := refresher.RefreshWorkspaceFile(ctx, ".git/"+gitCredentialFile, []byte(line)); err != nil {
-		return fmt.Errorf("sandbox git-credential write-through: %w", err)
-	}
-	r.cfg.Logger.Info("runner: rotated git credential written through into the sandbox workspace")
-	return nil
 }
 
 // propagateForfaitToSandbox pushes the just-refreshed Claude forfait

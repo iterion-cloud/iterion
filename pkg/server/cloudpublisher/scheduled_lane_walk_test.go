@@ -26,7 +26,7 @@ const (
 func scheduledLaneWalk(t *testing.T, p *Publisher, runID, repo string, wf *ir.Workflow, pins map[string]string) (secrets.RunBundle, error) {
 	t.Helper()
 	ctx := secrets.WithLaunchRepo(store.WithTenant(context.Background(), "team1"), repo)
-	creds, err := p.resolveAndSealCredentials(ctx, runID, "", "team1", scheduledLaneOwner, scheduledLaneBot, "", wf, pins, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(ctx, runID, "", "team1", scheduledLaneOwner, scheduledLaneBot, "", wf, pins, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		return secrets.RunBundle{}, err
 	}

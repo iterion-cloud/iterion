@@ -118,11 +118,11 @@ vars:
   merge_method: string [enum: "merge", "squash"] = "squash"
   ## Remove the source branch when the merge completes.
   remove_source_branch: bool = false
-  ## OCI registry hosts the helm render may authenticate to when pulling a
-  ## chart dependency (comma-separated, exact hostnames). Empty = the
-  ## render never presents the registry credential to any host — the
-  ## diff names the host, so an unpinned host is an exfiltration channel.
-  ## Pin per repo via the integration's launch_vars.
+  ## Repository hosts the helm render may pull a chart dependency from
+  ## (comma-separated, exact hostnames), anonymously. Empty = the render
+  ## pulls nothing — the diff names the host, so an unpinned host is a
+  ## channel out of the runner. Pin per repo via the integration's
+  ## launch_vars.
   render_registry_hosts: string = ""
   ## Deterministic forge publish grant — INJECTED BY THE ITERION SERVER at
   ## launch (the same grant review-pr uses). forge_pr_state_url is the
@@ -132,27 +132,14 @@ vars:
   forge_publish_token: string = ""
   forge_pr_state_url: string = ""
 
-secrets:
-  ## The connection's forge token, bound automatically at provisioning.
-  ## Used ONLY for cloning the private repository into the workspace —
-  ## every forge WRITE (comment, gate status, gestures) crosses the
-  ## server's deterministic publish endpoint, which holds the live
-  ## connection client. Never read into a prompt.
-  forge_token:
-    as: file
-    optional: true
-  ## Optional registry credentials (a GitLab token with read_registry on
-  ## the charts' registry). Needed ONLY to render gitops wrappers whose
-  ## Chart.yaml bumps an OCI dependency: helm pulls the old and new
-  ## versions before diffing the renders. Consumed by the deterministic
-  ## tool node through the mounted secret files, never read into a
-  ## prompt.
-  registry_user:
-    as: file
-    optional: true
-  registry_token:
-    as: file
-    optional: true
+## No secret is declared. The server resolves and seals the run's clone
+## credential itself; every forge WRITE (comment, gate status, gestures)
+## crosses the server's deterministic publish endpoint. No registry
+## credential either: the run vetter refuses a `registry_token` to a
+## workflow a model drives (docs/secrets.md), and this one has a judge. A
+## chart dependency on a private registry leaves the helm render
+## unavailable, said in the verdict comment; the verdict does not read the
+## render.
 
 ## A run that held the merge-gate claim and did not answer it, typed on the
 ## RUN: the run list, the studio and the server's gate reconciler read

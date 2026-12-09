@@ -130,7 +130,7 @@ packages:
   internal/sweep/forgeegress:
     reads: ["**/*.go"]
     module: true
-    why: "the forge-egress and credential-use sweeps run modtypes.Load (go list -export over the module from sweepwalk.ModuleRoot) and walk every package's syntax and types; pkg/server/board_forge.go is a file name handed to the in-memory checker of a synthetic body, not a read"
+    why: "the forge-egress, credential-use and cloud publisher reader sweeps run modtypes.Load (go list -export over the module from sweepwalk.ModuleRoot) and walk every package's syntax and types, pkg/server and pkg/server/cloudpublisher included; pkg/server/board_forge.go is a file name handed to the in-memory checker of a synthetic body, not a read"
   internal/sweep/fortestcallers:
     reads: ["**/*.go"]
     why: "TestNoProductionCodeCallsATestSeam walks every non-test .go file from sweepwalk.ModuleRoot and parses each one"

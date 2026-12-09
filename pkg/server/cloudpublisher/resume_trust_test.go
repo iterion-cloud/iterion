@@ -15,9 +15,9 @@ import (
 // The neutering has to hold on attempt 2..N, not just on the launch. A resume
 // rebuilds the credential bundle from the PRIOR RUN DOCUMENT — and it is
 // reached UNATTENDED, by the retry sweeper, after a provider usage window.
-// The credential that matters is not the LLM key: the runner writes the
-// resolved forge_token into the clone as a git credential store, on a tree
-// the pull-request author wrote.
+// The credential that matters is not the LLM key: the server resolves the
+// run's clone credential itself, whatever the workflow declares, and the
+// runner's git presents it against a tree the pull-request author wrote.
 //
 // The fixture is the structural twin of TestSubmitResumeReusesWebhookRepoAndBotSecretBinding:
 // same bot-secret binding, same shape — so the ONLY difference is the trust
@@ -65,10 +65,14 @@ func TestSubmitResume_CarriesTrustAndWithholdsSecretsOnTheSecondAttempt(t *testi
 				return nil
 			},
 		}
+		admitRunForgeSecrets(p)
+		// The server's binder, as production installs it: the bot-bound
+		// token is bound to the github.com origins the launch clones from.
+		p.SetCloneCredentialBinder(fixedCloneBinder("https://github.com", "https://api.github.com"))
 		ctx := store.WithIdentity(context.Background(), "team", "webhook:user")
-		// Optional, so the fork arm withholds rather than refusing — the
-		// required case has its own test.
-		wf := &ir.Workflow{Name: "review", Secrets: map[string]*ir.Secret{"forge_token": {Optional: true}}}
+		// The workflow declares no secret: the clone credential is the
+		// server's own resolution, and only the trust withholds it.
+		wf := &ir.Workflow{Name: "review"}
 		spec := runview.LaunchSpec{
 			FilePath: "review.bot",
 			Source:   "workflow review:\n  start -> done\n",
@@ -119,8 +123,8 @@ func TestSubmitResume_CarriesTrustAndWithholdsSecretsOnTheSecondAttempt(t *testi
 		if !resume.Trust.Trusted() {
 			t.Fatalf("resume.Trust = %q, want the trusted default", resume.Trust)
 		}
-		if got := bundle.GenericSecrets["forge_token"]; got != "bot-bound-token" {
-			t.Fatalf("trusted resume forge_token = %q, want bot-bound-token — the fixture must be able to resolve it, or the fork arm proves nothing", got)
+		if cc := bundle.CloneCredential; cc == nil || cc.Token != "bot-bound-token" {
+			t.Fatal("the trusted resume sealed no bot-bound-token clone credential — the fixture must be able to resolve it, or the fork arm proves nothing")
 		}
 	})
 
@@ -129,8 +133,11 @@ func TestSubmitResume_CarriesTrustAndWithholdsSecretsOnTheSecondAttempt(t *testi
 		if resume.Trust != store.RunTrustFork {
 			t.Fatalf("resume.Trust = %q, want %q — the resume message is rebuilt from the prior document, and a resume that loses the marker resolves credentials as a trusted run", resume.Trust, store.RunTrustFork)
 		}
-		if got, ok := bundle.GenericSecrets["forge_token"]; ok {
-			t.Fatalf("resume bundle carried forge_token = %q onto an untrusted workspace — the runner would write it into the fork author's clone", got)
+		if bundle.CloneCredential != nil {
+			t.Fatal("the resume bundle carried a clone credential onto an untrusted workspace — the runner's git would present it against the fork author's tree")
+		}
+		if _, ok := bundle.GenericSecrets["forge_token"]; ok {
+			t.Fatal("the resume bundle carried forge_token among its generic secrets onto an untrusted workspace")
 		}
 	})
 }

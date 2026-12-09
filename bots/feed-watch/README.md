@@ -56,7 +56,7 @@ every item pending (`notify -> done when not posted`).
 | `state_dir` | string | `.feed-watch` | Workspace-relative state root |
 | `dry_run` | bool | `false` | digest: print the would-be payloads, deliver nothing |
 | `silence_alert_days` | int | `3` | Days without a delivered digest before warning on the same sinks; `0` disables |
-| `state_commit` | bool | `false` | Commit + push the state dir after each mutation (required on ephemeral runners) |
+| `state_commit` | bool | `false` | Keep the state dir on the branch `iterion/state/feed-watch`: load it first, commit + push it there after each mutation (required on ephemeral runners) |
 | `fetch_timeout_secs` | int | `20` | Per-feed HTTP timeout at collect |
 | `max_items_per_feed` | int | `30` | Freshest-N cap per feed at collect |
 | `allow_private_feeds` | bool | `false` | Relax the SSRF guard — trusted single-tenant / on-prem only |
@@ -90,14 +90,22 @@ per category; the full recipe (incl. `--tz`) is in
 
 ## Notable
 
-- **Secrets** — `webhooks` (JSON map name → incoming-webhook URL) and
-  `forge_token`, both mounted `as: file` and `optional: true`, so collect runs
-  and dry-run digests need no binding. Sinks reference webhooks by NAME, so
-  URLs never enter the repo.
+- **Secrets** — `webhooks` (JSON map name → incoming-webhook URL), mounted
+  `as: file` and `optional: true`, so collect runs and dry-run digests need no
+  binding. Sinks reference webhooks by NAME, so URLs never enter the repo.
+  No forge secret is declared: the server resolves and seals the cloud run's
+  clone credential, never mounted.
+- **State branch** — with `state_commit=true` the state lives on
+  `iterion/state/feed-watch` (manifest `forge.push: state_ref`): the first
+  reader of each mode loads it, every commit is made on top of what was
+  loaded in a private repository and pushed to that one ref (through the
+  run's git gateway in the cloud), rebased and retried when another run
+  pushed first. The workspace's own branch is never written.
 - **`worktree: none`** — the state IS the product and must persist in the
   workspace; a run worktree would discard it at finalization.
 - **Delivery** — the push carries `DELIVERY_OWNED_PATHS`, the state dir and
-  nothing else: the staging and the refusal both read that tuple, so a
+  nothing else: the refusal reads that tuple off the commit about to be
+  pushed, so a
   `.github/workflows/**` path can never be in the diff and the bot owes no
   delivery-permission preflight ([why](../../docs/auto-maintenance.md#every-pusher-answers-for-its-delivery)).
 - **`permission: deny` + `allow: ["WebFetch(*)", "TodoWrite"]`** — `synthesize`

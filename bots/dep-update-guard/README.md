@@ -33,7 +33,8 @@ prepare        (tool, deterministic)  diff base_ref..HEAD, classify the changed
 continuity     (tool, deterministic)  is this head's change one a green verdict
                                       already covers? carry → post_feedback
                                       (`carried`); already gated →
-                                      continuity_standby → arm_automerge; held
+                                      post_feedback (the head's own verdict,
+                                      re-published on it); held
                                       for its supply chain → post_feedback
                                       (the hold, carried); else (a head moved
                                       since prepare included) → audit
@@ -102,7 +103,8 @@ only as ONE commit whose only parent is the audited revision — a commit someon
 else pushed meanwhile, rebased or merged under the alignment, would otherwise
 ride on a verdict that never saw it — that the branch holds in the repository
 `pr_url` names (`git ls-remote` from a scratch repository, system and global
-config cut off, the forge token in git's environment: the workspace's remote
+config cut off, no credential added — the run's git gateway, named by the
+sandbox's `GIT_CONFIG_*` entries, reads with the run's rights: the workspace's remote
 and the url rewrites are the agents' to write; only a local run with no
 `pr_url`, which publishes nothing, reads the workspace's `origin`); a report
 that names a resolvable commit id must name that same commit, and one that
@@ -111,8 +113,9 @@ mis-transcribed one — 40 hex for sha-1, 64 for sha-256) is set aside; a
 full-width id the workspace cannot resolve still refuses. The published
 verdict and auto-merge pin use
 that full id. The commit agent is told to make exactly one commit, and pushes
-with the token in git's environment (the skill's recipe), never in a URL or on
-a command line. A failed proof counts as no commit,
+with a plain `git push` through the run's git gateway, which holds the forge
+credential and accepts only the pull request's head branch (`forge.push:
+pr_head`); the agent holds no token. A failed proof counts as no commit,
 preserving the existing lost-alignment decision. A refusal can
 disarm or dequeue only while the PR head still matches this run's revision;
 a stale run leaves a newer revision's commitment in place. Forge takedowns
@@ -203,8 +206,7 @@ repositories, and carries nothing (the full audit, never a wrong carry).
 every answer — the `/vetty` opt-out included — and `post_feedback` stamps that
 identity on a verdict pinned to the head prepare read. The alignment a run
 pushes, and a head a repin moves to, are identified from the **forge** instead
-(below): the agents ran in the workspace with a shell and the forge token, and
-its refs, replace objects, grafts, config and object store are theirs to
+(below): the agents ran in the workspace with a shell, and its refs, replace objects, grafts, config and object store are theirs to
 rewrite.
 
 The fact travels **with the gate**, never from run artifacts or "the latest
@@ -212,7 +214,9 @@ comment". `post_feedback` ends the status note with ` · pid1:<id>` (within
 GitHub's 140 characters on every verdict) and writes the review's **last line**
 as `<!-- vetty-gate/v1 sha=… id=… verdict=… origin=… origin_at=… -->`; the
 opener is defused wherever an agent-written section carries it. `continuity`
-reads the pull request, its reviews with their edit record (GraphQL), the
+reads, through the server's gate-history endpoint (the run's publish grant —
+no node holds a forge token), the pull request's merge state, its reviews with
+their edit record, the
 forge's status for the gate context on every sha a marker names **and on the
 head**, and who wrote each, and decides by predicates over sets (one shared
 block, the one `post_feedback` decides with):
@@ -232,9 +236,18 @@ block, the one `post_feedback` decides with):
   on ANOTHER head of the change is not found — that would take the pull
   request's force-push timeline);
 - this head carries an eligible green whose ORIGINAL audit is younger than
-  `carry_max_age_h` → `already_gated`: `continuity_standby` hands
-  `arm_automerge` the head and the verdict on record for it, the arming is
-  renewed pinned to it, and nothing is published;
+  `carry_max_age_h` → `already_gated`: the run re-publishes the verdict on
+  record for this head (`clean`, `committed` or `carried`) through
+  `post_feedback`, pinned to this same head, its value and original audit
+  unchanged, the review saying it is a re-publication and linking the earlier
+  one — then `arm_automerge` decides as for any publishing run (the server
+  arms, merges or enqueues only behind a gate verdict the run itself posted,
+  so a lost arming no longer waits for the next audit). It is never repinned
+  onto another head; the gate history is read again right before the publish
+  and must still list that green verdict on this head, and a carried one still
+  needs a check the base requires other than the gate — otherwise it is
+  withdrawn, nothing is published, and the head's gate stands as the earlier
+  run published it;
 - another head carries an eligible green whose ORIGINAL audit is younger than
   `carry_max_age_h`, and the base requires a check other than the gate on this
   head (the check rollup's `isRequired`, in any state) → the verdict
@@ -259,21 +272,22 @@ Eligible means an unedited review this App published names the sha and the
 id, and the forge's one status for the context on that sha — written by this
 App — is green (red, for a hold), ends with the same stamp and links that
 review. This App is
-the identity the run token speaks as, told by **user id alone** (REST and
+the identity the publish grant's connection speaks as (gate-history kind
+`viewer`), told by **user id alone** (REST and
 GraphQL spell a bot's login differently, `slug[bot]` / `slug`, and a user
 account can register any spelling): a review's author id against the GraphQL
 viewer's, a status's creator id — read from the commit's status list, since
-the combined status names no creator — against the same. A token whose viewer
-has no id owns nothing, and nothing is carried. Authorship decides
+the combined status names no creator — against the same. A viewer with no id
+owns nothing, and nothing is carried. Authorship decides
 eligibility, never a marker's veto: a marker vetoes whoever wrote it, so
 Vetty's own holds published by a user (a PAT connection) are read, and an
-outsider's marker can only force the full audit. Where the forge token is not
+outsider's marker can only force the full audit. Where the connection is not
 the publishing App (a PAT beside an App connection) no review or stamped
 status is this App's, and nothing is carried: the full audit.
 GitHub-only; a history not
 read whole, or any read that fails, is the full audit, said so in the reason.
-No carry path — a green, a hold — nor the standby holds a node that can call
-a model, by the engine's own `ir.NodeUsesLLM`.
+No carry path — a green, a hold — nor the re-publication holds a node that
+can call a model, by the engine's own `ir.NodeUsesLLM`.
 
 **Why a hold is carried with less than a green.** Carrying a red is
 fail-closed: the gate it paints refuses the merge by itself, and the worst a
@@ -310,8 +324,8 @@ elsewhere with the same three context lines is the same change.
 `post_feedback` also **repins**: when a green audit finishes after a rebase
 moved the head, the new head's identity is computed in a scratch repository the
 node creates and fills from the forge alone — an explicit URL, system and
-global config cut off, the base branch as the forge holds it now, the token in
-git's environment — and, when it equals the audited change's and the new head's
+global config cut off, the base branch as the forge holds it now, fetched
+through the run's git gateway with no credential added — and, when it equals the audited change's and the new head's
 own gate history vetoes nothing (the same predicate, one shared block), the
 verdict is published there as `carried`, its origin the commit actually
 audited. The repin never moves a hold — a hold reaches a new head only
@@ -363,7 +377,7 @@ door, and an arming an earlier pass of this run's identity left on it is taken
 down. `clean` and `committed` need no such check: their gate is Vetty's own
 build of the commit it pins. A repository that does not allow auto-merge
 gets no merge in place of the refused arming. Every head change re-arms
-through the carry and standby paths at no LLM cost.
+through the carry and re-publication paths at no LLM cost.
 
 Workflow block: `entry: prepare`; budget `max_parallel_branches: 1`,
 `max_duration: "4h"`, `max_cost_usd: 25`; `sandbox.image: sec`
@@ -371,8 +385,11 @@ Workflow block: `entry: prepare`; budget `max_parallel_branches: 1`,
 binary's release tag: the scanners + build toolchain).
 The bundle ships its own `devbox.json` pinning `go-containerregistry@0.21.6`
 (crane), since the sandbox image has no registry client for container-digest
-bumps. Secret `forge_token` is mounted `as: file` and is `optional: true`, so a
-local run relying on host git auth still works. Per-node models/effort are
+bumps. No secret is declared: the server resolves and seals the run's clone
+credential and never mounts it (`bots/forge_token_guard_bots_test.go`). Every forge read and gesture goes
+through the run's publish grant (`forge_gate_history_url`,
+`forge_pr_thread_reply_url`, `forge_merge_*_url`), every push through the run's
+git gateway. Per-node models/effort are
 overridable via `VETTY_MODEL_*` / `VETTY_EFFORT_*` env vars.
 
 ## Configuration
@@ -388,15 +405,16 @@ overridable via `VETTY_MODEL_*` / `VETTY_EFFORT_*` env vars.
 | `post_to_board` | bool | `false` | Also mirror the verdict to the native board; the PR comment is the primary sink |
 | `gate_enabled` | bool | `true` | Post a commit status on the PR head carrying the verdict — `success` only when audited safe AND verify green |
 | `gate_context` | string | `"vetty/deps"` | The status context / name in the repo's required checks; share it per repo with any co-enabled reviewer |
-| `arm_automerge` | bool | `false` | Opt-in: on a green verdict with a landed green gate, ask the forge to merge once ITS required checks pass |
-| `automerge_method` | string (enum: `squash`, `merge`, `rebase`) | `"squash"` | Merge method asked for when arming; must be one the repo allows |
+| `arm_automerge` | bool | `false` | Opt-in: on a green verdict, `post_feedback` asks the server to arm auto-merge in the publish (the publish-review verdict, pinned to the audited head behind the green gate); `arm_automerge` then decides the other doors (merge-enqueue, merge-now on CLEAN or UNSTABLE) through the merge gestures. A run on a head already gated re-publishes that head's verdict and arms behind it like any publishing run |
+| `automerge_method` | string (enum: `squash`, `merge`, `rebase`) | `"squash"` | Merge method; must be one the repo allows. The arming the publish asks and the merge-now door both use it as named, `rebase` included |
 | `respect_human_arming` | bool | `true` | Preserve another actor's arming, on a refusal and on a replacement |
 | `automerge_on_unstable` | string (enum: `merge`, `wait`) | `"merge"` | When GitHub refuses to arm an UNSTABLE pull request whose required checks all pass: merge the audited head now, or wait for CLEAN |
 | `automerge_settle_s` | int | `600` | The bound on the `wait` policy, in seconds |
-| `continuity` | bool | `true` | Reuse a verdict on a head whose change it already covers — a green (carry, renewal, repin) or a supply-chain hold (carry); the `/vetty` command pins it false, and an operator pin in `launch_vars` wins over that on both lanes |
+| `continuity` | bool | `true` | Reuse a verdict on a head whose change it already covers — a green (carry, re-publication, repin) or a supply-chain hold (carry); the `/vetty` command pins it false, and an operator pin in `launch_vars` wins over that on both lanes |
 | `carry_max_age_h` | int | `72` | Age past which a verdict is no longer reused, measured from the original audit; `0` turns every reuse off |
-| `forge_publish_url` | string | `""` | Deterministic forge-publish grant, injected by the iterion server at launch; empty → direct comment, no gate |
-| `forge_publish_token` | string | `""` | Token for the publish endpoint above (server-injected) |
+| `forge_publish_url` | string | `""` | Deterministic forge-publish grant, injected by the iterion server at launch; empty → nothing is published, said so |
+| `forge_publish_token` | string | `""` | The grant's bearer, presented in `X-Iterion-Run` to every run-grant endpoint (server-injected; read from the environment, never inlined) |
+| `forge_gate_history_url`, `forge_pr_thread_reply_url`, `forge_merge_now_url`, `forge_merge_enqueue_url`, `forge_merge_dequeue_url`, `forge_merge_disarm_url`, `forge_provider` | string | `""` | The run-grant endpoints (server-injected): the gate history (viewer, reviews, statuses, check rollup, merge state), the pull-request reply that carries a verdict the publish could not land, the merge gestures |
 | `forge_delivery_preflight_url` | string | `""` | Read-only delivery-permission proof endpoint (server-injected on the same launch); empty → a workflow-touching alignment is refused rather than pushed |
 | `scratch_dir` | string | `"${PROJECT_SCRATCH_DIR}/dep-update-guard"` | Out-of-tree scratch for the gate's `verify.sh` + log — never pollutes the PR branch |
 | `verify_timeout_s` | int | `1200` | Seconds the deterministic verify may run before it is called red (reported as exit 124, never a crashed node) |
@@ -438,8 +456,8 @@ rebase. Enforcing that list as written would silence the synchronize lane.
 
 The manifest's `forge:` block drives the studio Integrations auto-provisioner:
 webhook events `pull_request` + `pull_request_comment`; token scopes
-`pull_requests: write`, `repository: write`, `statuses: write`; secret
-`forge_token`; an author allowlist of `dependabot[bot]` / `renovate[bot]` (plus
+`pull_requests: write`, `repository: write`, `statuses: write`, `merge: write`;
+`push: pr_head`; no secret (the server seals the clone credential); an author allowlist of `dependabot[bot]` / `renovate[bot]` (plus
 suffix wildcards for self-hosted Apps) with `author_scope: exclusive`, so a
 general reviewer co-enabled on the repo does not also review the PRs Vetty owns.
 

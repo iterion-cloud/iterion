@@ -403,6 +403,10 @@ type Server struct {
 	// built from and evicted by forgetForgeAppClient.
 	forgeAppClients   map[string]*cachedForgeAppClient
 	forgeAppClientsMu sync.Mutex
+	// projectBotRolesChecked is set once this replica's forge sweep has
+	// listed the over-privileged project bots
+	// (warnOverPrivilegedProjectBotsOnce).
+	projectBotRolesChecked atomic.Bool
 	// boardBindings ties a team to one forge PROJECT board (ADR-097). Nil in
 	// local mode, which is what self-disables the endpoints and the sync
 	// worker.
@@ -706,6 +710,12 @@ type Server struct {
 	// forgePublishExpiryCancel unsubscribes the publish-grant reaper — the
 	// consumer that shortens a grant once its run can no longer publish.
 	forgePublishExpiryCancel func(context.Context)
+	// runCloneRevokeCancel unsubscribes the per-run forge token revocation
+	// (startRunCloneTokenRevocation).
+	runCloneRevokeCancel func(context.Context)
+	// runCloneGrace, when positive, replaces runCloneTokenPostRunGrace (a
+	// test's shortened grace).
+	runCloneGrace time.Duration
 	// boardSyncCancel stops the project-board reconciliation worker at
 	// shutdown, so a drain does not leave a pass writing to a forge.
 	// This one is a goUntilShutdown context.CancelFunc, NOT a bus
@@ -1261,12 +1271,15 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 			// projection, and every switch to the spine refused — when no
 			// trigger store is wired. Its role bots are the ones the router's
 			// staleness check reads, so both sides hash the same digest.
-			Subscriptions:   s.forgeSubscriptionProjector(cfg.TriggerStore),
-			AdminFor:        s.forgeAdminFor,
-			AdminForToken:   s.forgeAdminForToken,
-			BotAvatar:       s.projectBotAvatar(),
-			GitHubAppMinter: s.forgeAppMinter,
-			PublicURL:       cfg.PublicURL,
+			Subscriptions: s.forgeSubscriptionProjector(cfg.TriggerStore),
+			AdminFor:      s.forgeAdminFor,
+			AdminForToken: s.forgeAdminForToken,
+			BotAvatar:     s.projectBotAvatar(),
+			// ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS, the operator's
+			// lever over the bound (forge.ProjectBotLifetime by default).
+			ProjectBotLifetime: projectBotLifetimeFromEnv(os.Getenv, s.warnf),
+			GitHubAppMinter:    s.forgeAppMinter,
+			PublicURL:          cfg.PublicURL,
 		}
 	}
 	s.hub = NewHub(logger)

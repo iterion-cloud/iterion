@@ -24,7 +24,7 @@ func TestAddSecretFileMounts_GenericSecret(t *testing.T) {
 		Generic: map[string]string{"kubeconfig": "apiVersion: v1"},
 	})
 	var spec sandbox.Spec
-	if err := addSecretFileMounts(ctx, &spec, wf, nil); err != nil {
+	if err := addSecretFileMounts(ctx, &spec, wf, nil, nil); err != nil {
 		t.Fatalf("addSecretFileMounts: %v", err)
 	}
 	if len(spec.SecretFiles) != 1 {
@@ -47,7 +47,7 @@ func TestAddSecretFileMounts_ValueExpressionAndDefaultPath(t *testing.T) {
 		},
 	}}
 	var spec sandbox.Spec
-	err := addSecretFileMounts(context.Background(), &spec, wf, map[string]any{"secret_payload": "payload"})
+	err := addSecretFileMounts(context.Background(), &spec, wf, map[string]any{"secret_payload": "payload"}, nil)
 	if err != nil {
 		t.Fatalf("addSecretFileMounts: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestAddSecretFileMounts_MissingValueFails(t *testing.T) {
 		"kubeconfig": {As: "file"},
 	}}
 	var spec sandbox.Spec
-	if err := addSecretFileMounts(context.Background(), &spec, wf, nil); err == nil {
+	if err := addSecretFileMounts(context.Background(), &spec, wf, nil, nil); err == nil {
 		t.Fatal("expected missing file secret value to fail")
 	}
 }
@@ -72,7 +72,7 @@ func TestAddSecretFileMounts_OptionalUnresolvedSkips(t *testing.T) {
 		"gitlab_token": {As: "file", Optional: true},
 	}}
 	var spec sandbox.Spec
-	if err := addSecretFileMounts(context.Background(), &spec, wf, nil); err != nil {
+	if err := addSecretFileMounts(context.Background(), &spec, wf, nil, nil); err != nil {
 		t.Fatalf("optional unresolved file secret should be skipped, not error: %v", err)
 	}
 	if len(spec.SecretFiles) != 0 {
@@ -86,7 +86,7 @@ func TestAddSecretFileMounts_DuplicatePathFails(t *testing.T) {
 		"b": {As: "file", Value: "two", MountPath: "/run/iterion/secrets/shared"},
 	}}
 	var spec sandbox.Spec
-	if err := addSecretFileMounts(context.Background(), &spec, wf, nil); err == nil {
+	if err := addSecretFileMounts(context.Background(), &spec, wf, nil, nil); err == nil {
 		t.Fatal("expected duplicate mount_path to fail")
 	}
 }
@@ -96,7 +96,7 @@ func TestAddSecretFileMounts_DirtyPathFails(t *testing.T) {
 		"kubeconfig": {As: "file", Value: "payload", MountPath: "/run/iterion/secrets/../kubeconfig"},
 	}}
 	var spec sandbox.Spec
-	if err := addSecretFileMounts(context.Background(), &spec, wf, nil); err == nil {
+	if err := addSecretFileMounts(context.Background(), &spec, wf, nil, nil); err == nil {
 		t.Fatal("expected dirty mount_path to fail")
 	}
 }

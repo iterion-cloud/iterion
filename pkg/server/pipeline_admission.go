@@ -816,6 +816,11 @@ func (s *Server) launchTicketNow(ctx context.Context, teamID string, from launch
 	if err == nil && teamID != "" {
 		launchVars, minted, err = s.applyPRLaunchContext(ctx, teamID, "", iss.Bot, launchVars, nil)
 	}
+	// A ticket naming no pull request gets the repo read grant of its
+	// repository on the integration it names, for a bot declaring a run read.
+	if err == nil && minted == "" && teamID != "" && integration != nil {
+		launchVars, minted, err = s.injectRepoGrant(ctx, teamID, "", iss.Bot, hostOfURL(integration.ForgeBaseURL), boardCardRepoIdentity(integration, lc), launchVars, nil, store.RunTrustDefault)
+	}
 	if err != nil {
 		s.logger.Warn("pipeline admission: ticket %s: %v", iss.ID, err)
 		return "", fmt.Errorf("%w: %w", errTicketPRLaunchContext, err)
@@ -918,7 +923,7 @@ func (s *Server) launchTicketNow(ctx context.Context, teamID string, from launch
 	// fund — the very tier this lane never consulted before (Background
 	// carries no owner).
 	launchCtx := store.WithIdentity(context.WithoutCancel(ctx), teamID, pipelineBoardLaunchActor)
-	res, err := s.launchRunWith(launchCtx, runs, from, spec)
+	res, err := s.launchRunWith(launchCtx, runs, from.pushing(gitPushLanePipeline, bot.Launch.Manifest), spec)
 	if err != nil {
 		if !runview.RunMayHaveStarted(err) {
 			s.revokeUnlaunchedGrant(minted)

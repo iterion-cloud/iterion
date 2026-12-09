@@ -254,10 +254,16 @@ type SecretsStep struct {
 	// Sources preserves the alternatives hidden by Bound's coverage verdict:
 	// same-name team fallback, caller's personal secret and every launch pin.
 	// No decryption, secret fragment or fingerprint is part of this view.
-	Sources  []SetupSecretSource `json:"sources"`
-	Required []string            `json:"required"`
+	Sources []SetupSecretSource `json:"sources"`
+	// Required lists the declared secrets a launch must resolve, and, for a
+	// repo-targeted bot whose launch writes the repository, the clone
+	// credential name the server resolves itself (forge_token).
+	Required []string `json:"required"`
 	// Optional lists the declared `optional: true` secrets: a run starts
-	// without them, and the steps reading one skip or degrade.
+	// without them, and the steps reading one skip or degrade. A
+	// repo-targeted bot whose launch writes nothing lists the clone
+	// credential name here when something binds it; unbound, it is not
+	// listed — its clone proceeds anonymously.
 	Optional []string           `json:"optional"`
 	Bound    []SetupBoundSecret `json:"bound"`
 	Unbound  []string           `json:"unbound"`

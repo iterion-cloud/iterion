@@ -137,6 +137,7 @@ func (s *Server) StartEmbedded() error {
 		s.startOperatorAlerts()
 		s.startGateReconciler()
 		s.startForgePublishGrantExpiry()
+		s.startRunCloneTokenRevocation()
 		s.startBoardSync()
 		s.startGateAutofix()
 		s.startOutcomeRouter()
@@ -300,6 +301,7 @@ func (s *Server) ListenAndServe() error {
 	s.startOperatorAlerts()
 	s.startGateReconciler()
 	s.startForgePublishGrantExpiry()
+	s.startRunCloneTokenRevocation()
 	s.startBoardSync()
 	s.startGateAutofix()
 	s.startOutcomeRouter()
@@ -561,6 +563,13 @@ func (s *Server) forgeCredentialSweep(ctx context.Context, worker *forge.Refresh
 	record("forge token refresh", renewed, err)
 	rotated, err := s.forgeOrchestrator.RotateDueProjectBots(ctx, 0)
 	record("forge project bot rotation", rotated, err)
+	s.warnOverPrivilegedProjectBotsOnce(ctx)
+	// The per-run forge tokens: re-minted while their run is live, revoked
+	// once it is not. A server whose store cannot hold them minted none.
+	if _, err := s.runCloneTokenStore(); err == nil {
+		swept, err := s.sweepRunCloneTokens(ctx, time.Now().UTC())
+		record("per-run forge token sweep", swept, err)
+	}
 	return pass.Verdict()
 }
 
@@ -947,6 +956,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.forgePublishExpiryCancel != nil {
 		s.forgePublishExpiryCancel(subCancelCtx)
 		s.forgePublishExpiryCancel = nil
+	}
+	if s.runCloneRevokeCancel != nil {
+		s.runCloneRevokeCancel(subCancelCtx)
+		s.runCloneRevokeCancel = nil
 	}
 	if s.watcher != nil {
 		s.watcher.Stop()

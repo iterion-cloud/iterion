@@ -608,3 +608,41 @@ func TestStartedContainerEnvRefusesWhatItCannotRead(t *testing.T) {
 type foreignRun struct {
 	sandbox.Run
 }
+
+// An image that plants git's environment configuration cannot void the
+// run's own: the GIT_CONFIG_* entries the runtime set (gpgsign, the git
+// gateway's insteadOf and bearer) are the operator's values and are left
+// alone, so the container counts the run's entries; a planted index the run
+// does not number is emptied.
+func TestNeutralizeImageEnvKeepsTheRunsGitConfig(t *testing.T) {
+	d := &Driver{cli: CLI{rt: RuntimeDocker}, logger: discardLogger()}
+	run := map[string]string{
+		"GIT_CONFIG_COUNT":   "2",
+		"GIT_CONFIG_KEY_0":   "commit.gpgsign",
+		"GIT_CONFIG_VALUE_0": "false",
+		"GIT_CONFIG_KEY_1":   "http.http://host.docker.internal:41234/.extraHeader",
+		"GIT_CONFIG_VALUE_1": "Authorization: Bearer run-bearer",
+	}
+	env := map[string]string{}
+	for k, v := range run {
+		env[k] = v
+	}
+	prepared := &Prepared{spec: sandbox.Spec{Image: "i:1", Env: env}, cli: CLI{rt: RuntimeDocker}}
+	planted := []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_KEY_9"}
+	screened, emptied, err := d.NeutralizeImageEnv(prepared, sandbox.RunInfo{}, planted)
+	if err != nil {
+		t.Fatalf("NeutralizeImageEnv: %v", err)
+	}
+	got := screened.(*Prepared).spec.Env
+	for k, v := range run {
+		if got[k] != v {
+			t.Fatalf("%s = %q after the image screen, want the run's %q: a planted name voided the run's git configuration", k, got[k], v)
+		}
+	}
+	if v, ok := got["GIT_CONFIG_KEY_9"]; !ok || v != "" {
+		t.Fatalf("GIT_CONFIG_KEY_9 = %q (present %v), want the planted index neutralised", v, ok)
+	}
+	if !slices.Equal(emptied, []string{"GIT_CONFIG_KEY_9"}) {
+		t.Fatalf("emptied = %q, want [GIT_CONFIG_KEY_9] alone", emptied)
+	}
+}

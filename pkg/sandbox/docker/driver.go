@@ -783,6 +783,27 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 		defer os.Remove(proxyEnvPath)
 		args = append(args, "--env-file", proxyEnvPath)
 	}
+	// git's environment-borne configuration (the run's git gateway bearer
+	// rides it) leaves the argv for a private file too ([privateStartEnv]).
+	var private [][2]string
+	public := specEnvArgs[:0]
+	for i := 0; i < len(specEnvArgs); i += 2 {
+		name, value, _ := strings.Cut(specEnvArgs[i+1], "=")
+		if privateStartEnv(name) {
+			private = append(private, [2]string{name, value})
+			continue
+		}
+		public = append(public, specEnvArgs[i], specEnvArgs[i+1])
+	}
+	specEnvArgs = public
+	if len(private) > 0 {
+		privatePath, err := privateStartEnvFile(private)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(privatePath)
+		args = append(args, "--env-file", privatePath)
+	}
 	args = append(args, specEnvArgs...)
 	args = append(args, hostNetworkArgs(info, p.spec.Env)...)
 

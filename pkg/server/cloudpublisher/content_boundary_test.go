@@ -62,7 +62,7 @@ func resolveBoundaryRun(t *testing.T, p *Publisher, runID, orgID string, wf *ir.
 // pool (D13) — "" is the default runner.
 func resolveBoundaryRunOn(t *testing.T, p *Publisher, runID, orgID, runnerPool string, wf *ir.Workflow, trust store.RunTrust, policy *store.RunLLMRoutePolicy) credResolution {
 	t.Helper()
-	creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), runID, orgID, "team1", "owner1", gwBot, runnerPool, wf, nil, nil, model.RouteView{Workflow: wf}, nil, trust, nil, policy, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(gatewayLaunchCtx(), runID, orgID, "team1", "owner1", gwBot, runnerPool, wf, nil, nil, model.RouteView{Workflow: wf}, nil, trust, nil, policy, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -436,7 +436,7 @@ func TestContentBoundary_TheFallbackDoorAsksNoDonorForAGatewayNode(t *testing.T)
 			}
 			tctx := secrets.WithLaunchRepo(store.WithTenant(ctx, poolTeam), gwRepo)
 			launchWF := wf()
-			creds, err := p.resolveAndSealCredentials(tctx, "run-cb-7", poolOrg, poolTeam, "owner1", gwBot, "", launchWF, nil, nil, model.RouteView{Workflow: launchWF}, nil, store.RunTrustDefault, nil, ladderPolicy(), nil, boundaryDerived)
+			creds, err := p.resolveAndSealCredentials(tctx, "run-cb-7", poolOrg, poolTeam, "owner1", gwBot, "", launchWF, nil, nil, model.RouteView{Workflow: launchWF}, nil, store.RunTrustDefault, nil, ladderPolicy(), nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatalf("resolveAndSealCredentials: %v", err)
 			}

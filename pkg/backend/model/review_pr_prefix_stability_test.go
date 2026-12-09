@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
 	"github.com/SocialGouv/iterion/pkg/backend/tool"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
 // TestReviewPrAssembledRequestIsByteStableAcrossWorkspaces is review-pr's
@@ -21,8 +21,8 @@ import (
 // cache serves the second run from the first's prefix. review_system carries
 // no template since 0.9.25 (the bots-package guard names one at its source);
 // the AGENTS.md ambient header is workspace-relative (the S3 engine half);
-// the secret files ride their stable sandbox mount paths — the assembled
-// proof covers all three, first divergent byte reported.
+// the run's clone credential renders nowhere — the assembled proof covers
+// all three, first divergent byte reported.
 //
 // Mutations that redden it: a workspace-bound template back into
 // review_system; the absolute header spelling back into claw_ambient.go.
@@ -46,24 +46,11 @@ func TestReviewPrAssembledRequestIsByteStableAcrossWorkspaces(t *testing.T) {
 
 	build := func(t *testing.T, ws, home string) ([]string, []byte) {
 		t.Helper()
-		guard := secretguard.New([]secretguard.Secret{
-			{
-				Name:        "forge_token",
-				Value:       "prefix-stability-forge-41ba",
-				Placeholder: secretguard.PlaceholderForName("forge_token"),
-				FilePath:    "/run/iterion/secrets/forge_token",
-				Env:         wf.Secrets["forge_token"].Env,
-				Sinks:       append([]string(nil), wf.Secrets["forge_token"].Sinks...),
-			},
-			{
-				Name:        "tracker_token",
-				Value:       "prefix-stability-tracker-41ba",
-				Placeholder: secretguard.PlaceholderForName("tracker_token"),
-				FilePath:    "/run/iterion/secrets/tracker_token",
-				Env:         wf.Secrets["tracker_token"].Env,
-				Sinks:       append([]string(nil), wf.Secrets["tracker_token"].Sinks...),
-			},
-		}, secretguard.DefaultConfig())
+		// The run's clone credential, redaction only: review-pr declares no
+		// secret, so nothing renders a mount path into the request.
+		guard := BuildSecretGuard(secrets.WithCredentials(context.Background(), secrets.Credentials{
+			Clone: &secrets.CloneCredential{Name: "forge_token", Token: "prefix-stability-forge-41ba", Origins: []string{"https://gitlab.example"}},
+		}), wf, nil, nil)
 		tools := tool.NewRegistry()
 		if err := tool.RegisterClawBuiltinsWithEnv(tools, ws, []string{"HOME=" + home, "TMPDIR=" + t.TempDir()}); err != nil {
 			t.Fatal(err)

@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/SocialGouv/iterion/pkg/sandbox"
@@ -102,4 +103,60 @@ func TestBuildPodManifest_GitSafeDirectoryEnv(t *testing.T) {
 			t.Fatal("expected a hard error on a malformed GIT_CONFIG_COUNT")
 		}
 	})
+}
+
+// TestBuildPodManifest_GitGatewayEnv pins the pod shape of a run's git
+// gateway (step 10): the runtime's GIT_CONFIG entries pointing the workload's
+// git at the gateway survive into the pod in their order, the workspace's
+// safe.directory is appended after them, and the runner pod IP the gateway is
+// advertised at joins NO_PROXY so a proxied run's git goes to the gateway
+// directly. (That the spec the runtime renders holds no forge token is
+// pkg/runtime's TestSandboxGitGateway_TheTrustedContainerReachesTheRepoThroughTheGateway.)
+func TestBuildPodManifest_GitGatewayEnv(t *testing.T) {
+	const (
+		podIP  = "10.42.0.7"
+		gw     = "http://10.42.0.7:41234"
+		repo   = "https://forge.example.test/org/repo.git"
+		bearer = "gateway-bearer-of-the-run-0123456789abcdef0123456789"
+	)
+	out, err := BuildPodManifest(PodManifestInput{
+		Namespace: "ns", Name: "iterion-run-x",
+		Spec: sandbox.Spec{Image: "img", Env: map[string]string{
+			"GIT_CONFIG_COUNT":   "4",
+			"GIT_CONFIG_KEY_0":   "commit.gpgsign",
+			"GIT_CONFIG_VALUE_0": "false",
+			"GIT_CONFIG_KEY_1":   "url." + gw + "/r/0.git.insteadOf",
+			"GIT_CONFIG_VALUE_1": repo,
+			"GIT_CONFIG_KEY_2":   "url." + gw + "/r/0.git.insteadOf",
+			"GIT_CONFIG_VALUE_2": "https://forge.example.test/org/repo",
+			"GIT_CONFIG_KEY_3":   "http." + gw + "/.extraHeader",
+			"GIT_CONFIG_VALUE_3": "Authorization: Bearer " + bearer,
+		}},
+		ProxyEndpoint:    "http://" + podIP + ":40000",
+		HostGatewayAlias: true,
+		RunnerPodIP:      podIP,
+	})
+	if err != nil {
+		t.Fatalf("BuildPodManifest: %v", err)
+	}
+	env := manifestEnv(t, out)
+	want := map[string]string{
+		"GIT_CONFIG_KEY_1":   "url." + gw + "/r/0.git.insteadOf",
+		"GIT_CONFIG_VALUE_1": repo,
+		"GIT_CONFIG_KEY_3":   "http." + gw + "/.extraHeader",
+		"GIT_CONFIG_VALUE_3": "Authorization: Bearer " + bearer,
+		"GIT_CONFIG_KEY_4":   "safe.directory",
+		"GIT_CONFIG_VALUE_4": "/workspace",
+		"GIT_CONFIG_COUNT":   "5",
+	}
+	for k, v := range want {
+		if env[k] != v {
+			t.Fatalf("pod env %s = %q, want %q (env: %v)", k, env[k], v, env)
+		}
+	}
+	for _, k := range []string{"NO_PROXY", "no_proxy"} {
+		if !strings.Contains(","+env[k]+",", ","+podIP+",") {
+			t.Fatalf("pod env %s = %q does not exempt the runner pod IP %s the git gateway is advertised at", k, env[k], podIP)
+		}
+	}
 }

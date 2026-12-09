@@ -14,11 +14,11 @@
 //     installation token / PAT) lives sealed on a connection.ForgeConnection
 //     and is used only to manage iterion's footprint on the forge (create
 //     hooks, list repos). It is NEVER the token a bot posts with.
-//   - The bot-runtime forge token (what review-pr posts comments with)
-//     stays a secrets.GenericSecret + secrets.BotSecretBinding. The
-//     orchestrator DERIVES a managed generic secret from the connection,
-//     so the entire downstream (ResolveGenericWithBindings → RunBundle →
-//     /run/iterion/secrets/forge_token → glab/gh) is unchanged.
+//   - The bot-runtime forge token stays a secrets.GenericSecret +
+//     secrets.BotSecretBinding: the orchestrator DERIVES a managed generic
+//     secret from the connection and pins it under forge_token, which the
+//     publisher resolves (ResolveGenericWithBindings) and seals as the run's
+//     clone credential (RunBundle.CloneCredential), never mounted.
 //
 // The connection MODEL — the ForgeConnection record, the ForgeStore
 // persistence contract and the credential sealer — is pkg/connection's

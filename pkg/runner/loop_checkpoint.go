@@ -21,10 +21,20 @@
 // (`iterion/run-<id>-checkpoint`) authored by iterion — so it cannot be
 // mistaken for the work of the party a gate judges, and a bot whose whole
 // contract is "the lot commits its own work" is not silently committed for.
+//
+// The sandbox only BUILDS the checkpoint and hands its objects out; every
+// conversation with the forge — the read of the ref, the copy aside, the push
+// — runs on the runner host, from the run's host clone, with the run's clone
+// credential presented through git's environment (runGitAuthEnv). The sandbox
+// holds no credential to push with, and the run's git gateway refuses
+// `iterion/run-*` refs to the agent by design.
 package runner
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -38,8 +48,9 @@ import (
 // the last one — so this is the maximum a hard pod death may destroy.
 const workspaceCheckpointInterval = 10 * time.Minute
 
-// workspaceCheckpointTimeout bounds one checkpoint round-trip (exec +
-// push). Generous: the push crosses the network from inside the pod.
+// workspaceCheckpointTimeout bounds one checkpoint round-trip (the build
+// exec, the object transfer out of the pod, the push). Generous: the objects
+// cross the exec stream, then the network to the forge.
 const workspaceCheckpointTimeout = 4 * time.Minute
 
 // checkpointScript builds — and prints — the commit that preserves the
@@ -144,6 +155,16 @@ func (r *Runner) checkpointWorkspaceOnce(ctx context.Context, o sandboxObserverO
 		return last
 	}
 
+	// The commit exists only in the pod: its objects come out to the host
+	// clone first, the one place the forge is pushed to from.
+	if err := r.importCheckpointObjects(cctx, o, run, sha); err != nil {
+		r.cfg.Logger.Warn("runner: run %s: workspace checkpoint: cannot bring %s out of the sandbox: %v — the work is still only inside the pod",
+			o.runID, sha[:min(12, len(sha))], err)
+		r.recordCheckpoint(o, map[string]any{"ref": ref, "error": "copy out of the sandbox: " + err.Error()})
+		return last
+	}
+	tok := hostGitToken(ctx)
+
 	// The FIRST push of this runner generation is the destructive one.
 	// Whatever the ref holds was written by a PREVIOUS generation, and the
 	// force below erases it — which is fine when the resume continued the
@@ -157,26 +178,83 @@ func (r *Runner) checkpointWorkspaceOnce(ctx context.Context, o sandboxObserverO
 	// object already unreferenced and waiting for GC. The safety net was
 	// destroyed by the one gesture that should have consulted it.
 	if last == "" {
-		r.preserveSupersededCheckpoint(cctx, o, run, ref, sha)
+		r.preserveSupersededCheckpoint(cctx, o, tok, ref, sha)
 	}
 
-	// No hook runs: the checkpoint ref is the runner's net, not the run's to
-	// refuse through a pre-push hook planted in its own tree.
-	pres, perr := run.Exec(cctx, []string{"git", "-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false", "push", "--force", "origin",
-		sha + ":refs/heads/" + ref}, sandbox.ExecOpts{})
-	if perr != nil || pres.ExitCode != 0 {
-		r.cfg.Logger.Warn("runner: run %s: workspace checkpoint: push of %s to %s FAILED (%v; exit %d): %s — the work is still only inside the pod",
-			o.runID, sha[:min(12, len(sha))], ref, perr, pres.ExitCode, strings.TrimSpace(string(pres.Stderr)))
+	// newGitCmd runs no hook: the checkpoint ref is the runner's net, and
+	// the host clone's hooks are not the run's to refuse it with.
+	if perr := r.runGitAuthEnv(cctx, o.hostClone, tok, o.repoURL, nil, "push", "--force", "origin", sha+":refs/heads/"+ref); perr != nil {
+		r.cfg.Logger.Warn("runner: run %s: workspace checkpoint: push of %s to %s FAILED (%v) — the work is still only inside the pod",
+			o.runID, sha[:min(12, len(sha))], ref, perr)
 		r.recordCheckpoint(o, map[string]any{
 			"ref":   ref,
-			"error": strutilFirstLine(string(pres.Stderr), perr),
+			"error": strutilFirstLine("", perr),
 		})
 		return last
 	}
 	r.cfg.Logger.Info("runner: run %s: workspace checkpoint pushed: %s -> %s", o.runID, sha[:min(12, len(sha))], ref)
 	r.recordCheckpoint(o, map[string]any{"ref": ref, "commit": sha})
 	return state
+}
+
+// checkpointPackCommand packs, inside the sandbox, the objects a checkpoint
+// commit reaches that the host clone already holds none of: the revisions
+// arrive on stdin (the commit, then the host clone's HEAD negated), the pack
+// leaves on stdout. Not thin, so the host indexes it on its own. No hook and
+// no fsmonitor, like every git the checkpoint runs in the run's tree.
+var checkpointPackCommand = []string{"git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+	"pack-objects", "--revs", "--stdout", "-q"}
+
+// importCheckpointObjects makes sha — a commit built inside the sandbox —
+// present in the host clone with everything it reaches: the sandbox packs
+// what the host clone lacks (checkpointPackCommand), the pack crosses the
+// exec stream into a scratch file, and the host clone indexes it (`git
+// index-pack --stdin`, which stores the pack in the clone's object store). A
+// commit the host clone already holds costs nothing. The workspace started
+// as a copy of the host clone, so the host clone's HEAD is in the sandbox and
+// bounds the pack to the run's own work.
+func (r *Runner) importCheckpointObjects(ctx context.Context, o sandboxObserverOpts, run sandbox.Run, sha string) error {
+	if r.hostHasCommit(ctx, o.hostClone, sha) {
+		return nil
+	}
+	base, err := r.runGitOutEnv(ctx, o.hostClone, "", nil, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return fmt.Errorf("read the host clone's HEAD to bound the pack: %w", err)
+	}
+	pack, err := os.CreateTemp("", "iterion-checkpoint-*.pack")
+	if err != nil {
+		return fmt.Errorf("scratch file for the checkpoint pack: %w", err)
+	}
+	defer func() {
+		_ = pack.Close()
+		if rerr := os.Remove(pack.Name()); rerr != nil {
+			r.cfg.Logger.Warn("runner: run %s: workspace checkpoint: remove the scratch pack %s: %v", o.runID, pack.Name(), rerr)
+		}
+	}()
+	var stderr bytes.Buffer
+	res, err := run.Exec(ctx, checkpointPackCommand, sandbox.ExecOpts{
+		Stdin:  strings.NewReader(sha + "\n^" + strings.TrimSpace(base) + "\n"),
+		Stdout: pack,
+		Stderr: &stderr,
+	})
+	if err != nil || res.ExitCode != 0 {
+		return fmt.Errorf("pack the checkpoint's objects in the sandbox (exit %d): %v: %s", res.ExitCode, err, strings.TrimSpace(stderr.String()))
+	}
+	if _, err := pack.Seek(0, 0); err != nil {
+		return fmt.Errorf("rewind the checkpoint pack: %w", err)
+	}
+	cmd, _, err := newGitCmd(ctx, o.hostClone, "", "", nil, "index-pack", "--stdin")
+	if err != nil {
+		return err
+	}
+	cmd.Stdin = pack
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("index the checkpoint pack in the host clone: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if !r.hostHasCommit(ctx, o.hostClone, sha) {
+		return fmt.Errorf("the pack the sandbox produced does not carry %s", sha)
+	}
+	return nil
 }
 
 // preserveSupersededCheckpoint copies what the checkpoint ref already holds to
@@ -188,54 +266,49 @@ func (r *Runner) checkpointWorkspaceOnce(ctx context.Context, o sandboxObserverO
 // later generation was about to erase, and it is only ever written when the two
 // actually differ.
 //
-// The fetch is not optional and not a detail: the pod is pushing a commit it
-// does NOT have. After a resume that reset the workspace, the previous
-// generation's checkpoint is not in this clone at all, and `git push <sha>:...`
-// resolves its argument locally. Fetching it first is what makes the copy
-// possible; without it the push fails and the ref is lost exactly when it
-// mattered most.
+// The fetch is not optional and not a detail: the host clone is pushing a
+// commit it does NOT have. After a resume that reset the workspace, the
+// previous generation's checkpoint is in no clone at all, and `git push
+// <sha>:...` resolves its argument locally. Fetching it first is what makes
+// the copy possible; without it the push fails and the ref is lost exactly
+// when it mattered most.
+//
+// An UNREADABLE ref is not an ABSENT one: the read's own error is judged, so
+// a failed ls-remote says so instead of reading as "nothing to lose" — the
+// force-push would otherwise destroy the very checkpoint this exists to save,
+// in exactly the flaky conditions where a resume happens.
 //
 // Best-effort throughout, like every gesture in this file: a run's outcome is
 // decided by its nodes, never by whether its safety net could be laid. Each
 // failure says which step could not be taken, because a silent one here is
 // indistinguishable from having had nothing to preserve.
-func (r *Runner) preserveSupersededCheckpoint(ctx context.Context, o sandboxObserverOpts, run sandbox.Run, ref, next string) {
-	// NO PIPELINE HERE. A POSIX pipeline exits with its LAST command's status,
-	// and `cut` exits 0 on empty input — so `ls-remote | cut -f1` reports
-	// success with empty output when ls-remote itself died (network flake,
-	// credential hiccup, exit 128). An UNREADABLE ref would then read as an
-	// ABSENT one, this function would return silently as "nothing to lose",
-	// and the force-push would destroy the very checkpoint it is here to save,
-	// in exactly the flaky conditions where a resume happens. The field is cut
-	// in Go instead, where the exit status is the one that matters.
-	res, err := run.Exec(ctx, []string{"git", "-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false", "ls-remote", "origin", "refs/heads/" + ref}, sandbox.ExecOpts{})
-	if err != nil || res.ExitCode != 0 {
-		r.cfg.Logger.Warn("runner: run %s: cannot read %s before overwriting it (%v; exit %d): %s — pushing anyway, but a previous generation's checkpoint may be lost",
-			o.runID, ref, err, res.ExitCode, strings.TrimSpace(string(res.Stderr)))
+func (r *Runner) preserveSupersededCheckpoint(ctx context.Context, o sandboxObserverOpts, tok, ref, next string) {
+	out, err := r.runGitAuthOut(ctx, o.hostClone, tok, o.repoURL, nil, "ls-remote", "origin", "refs/heads/"+ref)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: cannot read %s before overwriting it (%v) — pushing anyway, but a previous generation's checkpoint may be lost",
+			o.runID, ref, err)
 		r.recordCheckpoint(o, map[string]any{"ref": ref,
-			"error": "could not read the ref before overwriting it: " + strutilFirstLine(string(res.Stderr), err)})
+			"error": "could not read the ref before overwriting it: " + strutilFirstLine("", err)})
 		return
 	}
-	// `<sha>\t<ref>`, one line per match; empty output means the ref does not
-	// exist. Reached only on a SUCCESSFUL read, so empty now means absent.
-	prev, _, _ := strings.Cut(strings.TrimSpace(string(res.Stdout)), "\t")
-	prev = strings.TrimSpace(prev)
+	// Reached only on a SUCCESSFUL read, so no line naming the ref means
+	// the ref is absent.
+	prev := parseLsRemoteHead(out, ref)
 	// Nothing there (first generation), or the very commit we are about to
 	// write: in both cases the force-push destroys nothing.
 	if prev == "" || prev == next {
 		return
 	}
 	keep := ref + "-superseded-" + shortSHA(prev)
-	pres, perr := run.Exec(ctx, []string{"sh", "-c",
-		`git -c core.hooksPath=/dev/null -c core.fsmonitor=false fetch --no-tags origin ` + prev +
-			` && git -c core.hooksPath=/dev/null -c core.fsmonitor=false push origin ` + prev + ":refs/heads/" + keep,
-		"checkpoint-preserve"}, sandbox.ExecOpts{})
-	if perr != nil || pres.ExitCode != 0 {
-		r.cfg.Logger.Warn("runner: run %s: could NOT preserve %s @ %.12s as %s (%v; exit %d): %s — it is about to be overwritten and will survive only as an unreferenced object",
-			o.runID, ref, prev, keep, perr, pres.ExitCode, strings.TrimSpace(string(pres.Stderr)))
+	step, perr := "fetch", r.runGitAuthEnv(ctx, o.hostClone, tok, o.repoURL, nil, "fetch", "--no-tags", "origin", prev)
+	if perr == nil {
+		step, perr = "push", r.runGitAuthEnv(ctx, o.hostClone, tok, o.repoURL, nil, "push", "origin", prev+":refs/heads/"+keep)
+	}
+	if perr != nil {
+		r.cfg.Logger.Warn("runner: run %s: could NOT preserve %s @ %.12s as %s (%s: %v) — it is about to be overwritten and will survive only as an unreferenced object",
+			o.runID, ref, prev, keep, step, perr)
 		r.recordCheckpoint(o, map[string]any{"ref": keep, "commit": prev,
-			"error": strutilFirstLine(string(pres.Stderr), perr)})
+			"error": step + ": " + strutilFirstLine("", perr)})
 		return
 	}
 	r.cfg.Logger.Info("runner: run %s: previous generation's checkpoint preserved: %.12s -> %s", o.runID, prev, keep)

@@ -34,12 +34,13 @@ func (s *Server) handleListForgeConnections(w http.ResponseWriter, r *http.Reque
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	if list == nil {
-		list = []forge.Connection{}
+	views := make([]forgeConnectionView, 0, len(list))
+	for _, c := range list {
+		views = append(views, viewForgeConnection(c))
 	}
 	writeJSON(w, struct {
-		Connections []forge.Connection `json:"connections"`
-	}{Connections: list})
+		Connections []forgeConnectionView `json:"connections"`
+	}{Connections: views})
 }
 
 // forgeTeamRepo is one row of the team-wide connected-repo aggregator: a
@@ -196,7 +197,7 @@ func (s *Server) handleListTeamForgeRepos(w http.ResponseWriter, r *http.Request
 				row.BotLogin, row.BotTokenExpiresAt, row.BotRotationError = pb.Login, pb.ExpiresAt, pb.RotationError
 			}
 			if c, ok := byConn[it.ConnectionID]; ok {
-				row.ConnectionStatus = string(c.Status)
+				row.ConnectionStatus = string(viewForgeConnection(c).Status)
 				row.CloneURL = forge.CloneURLFor(c.BaseURL(), it.RepoFullName)
 				row.WebURL = forge.WebURLFor(c.BaseURL(), it.RepoFullName)
 			}
@@ -237,6 +238,13 @@ type forgeConnectionHealth struct {
 	// LiveError reports a failed live probe (token mint / API call)
 	// without failing the endpoint — the stored status is still useful.
 	LiveError string `json:"live_error,omitempty"`
+	// RunCredential is "refused" for a connection whose token no run
+	// receives (a GitHub PAT or OAuth connection: Status then reads
+	// degraded) and "flagged" for one whose runs receive a person's own
+	// token (a GitLab OAuth connection without project bots), with the
+	// reason and the remedy in RunCredentialReason.
+	RunCredential       string `json:"run_credential,omitempty"`
+	RunCredentialReason string `json:"run_credential_reason,omitempty"`
 	// GrantedPermissions is what the installation's owner actually approved.
 	// MissingPermissions names the delivery grants it lacks — publishing a CI
 	// workflow or an image is refused outright without them, and that refusal
@@ -367,9 +375,12 @@ func (s *Server) handleForgeConnectionHealth(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
+	view := viewForgeConnection(conn)
 	h := forgeConnectionHealth{
-		Status:              string(conn.Status),
-		StatusReason:        conn.StatusReason,
+		Status:              string(view.Status),
+		StatusReason:        view.StatusReason,
+		RunCredential:       view.RunCredential,
+		RunCredentialReason: view.RunCredentialReason,
 		Provider:            string(conn.Provider),
 		Kind:                string(conn.Kind),
 		AccountLogin:        conn.AccountLogin,
@@ -669,7 +680,7 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 		baseMeta := map[string]any{}
 		forgeConnectionPinAudit(conn).put(baseMeta, pinsBefore)
 		s.auditTenant(r, teamID, "forge.connection.webhook_base_url", "forge_connection", conn.ID, baseMeta)
-		writeJSON(w, conn)
+		writeJSON(w, viewForgeConnection(conn))
 		return
 	}
 	enable := *req.SecurityReadEnabled
@@ -784,7 +795,7 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 	s.auditTenant(r, teamID, "forge.connection.security_read", "forge_connection", conn.ID, map[string]any{
 		"enabled": enable, "account": securityReadOrgOf(conn),
 	})
-	writeJSON(w, conn)
+	writeJSON(w, viewForgeConnection(conn))
 }
 
 // patchForgeConnectionPAT replaces a pat connection's token IN PLACE (#2488):
@@ -882,7 +893,7 @@ func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request,
 	s.auditTenant(r, teamID, "forge.connection.token_replaced", "forge_connection", conn.ID, map[string]any{
 		"provider": conn.Provider, "account": ident.Login, "account_changed": accountChange,
 	})
-	writeJSON(w, conn)
+	writeJSON(w, viewForgeConnection(conn))
 }
 
 func (s *Server) handleListForgeRepos(w http.ResponseWriter, r *http.Request) {

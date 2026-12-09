@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/eventbus"
+	"github.com/SocialGouv/iterion/pkg/forge"
 	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/trigger"
 )
@@ -60,7 +62,7 @@ func TestTriggerLaunch_ClonesAManagedPinFromItsConnectionNotTheEventURL(t *testi
 	}
 	var spec runview.LaunchSpec
 	sl := srv.triggerLauncher()
-	sl.launch = func(_ context.Context, s runview.LaunchSpec) (*runview.LaunchResult, error) {
+	sl.launch = func(_ context.Context, s runview.LaunchSpec, _ *bundle.Manifest) (*runview.LaunchResult, error) {
 		spec = s
 		return &runview.LaunchResult{RunID: "run-1"}, nil
 	}
@@ -83,17 +85,17 @@ func TestTriggerLaunch_ClonesAManagedPinFromItsConnectionNotTheEventURL(t *testi
 func TestTriggerRepoURL_Verdicts(t *testing.T) {
 	srv := overrideBindingServer(t)
 	const eventURL = "https://attacker.example/group/api.git"
-	got, err := srv.triggerRepoURL(t.Context(), trigger.LaunchPlan{TenantID: "team-a", BotID: "feature-dev", Repo: "group/api", RepoURL: eventURL,
+	got, prov, err := srv.triggerRepoURL(t.Context(), trigger.LaunchPlan{TenantID: "team-a", BotID: "feature-dev", Repo: "group/api", RepoURL: eventURL,
 		SecretOverrides: map[string]string{"forge_token": overrideManagedID}})
-	if err != nil || got != overrideRealBase+"/group/api.git" {
-		t.Fatalf("managed pin: %q, %v; want conn-real's clone URL", got, err)
+	if err != nil || got != overrideRealBase+"/group/api.git" || prov != forge.ProviderGitLab {
+		t.Fatalf("managed pin: %q, %q, %v; want conn-real's clone URL and its provider gitlab", got, prov, err)
 	}
-	got, err = srv.triggerRepoURL(t.Context(), trigger.LaunchPlan{TenantID: "team-a", BotID: "feature-dev", Repo: "group/api", RepoURL: eventURL,
+	got, prov, err = srv.triggerRepoURL(t.Context(), trigger.LaunchPlan{TenantID: "team-a", BotID: "feature-dev", Repo: "group/api", RepoURL: eventURL,
 		SecretOverrides: map[string]string{"EXTRA_TOKEN": "sec-org"}})
-	if err != nil || got != eventURL {
-		t.Fatalf("no managed pin: %q, %v; want the event's URL", got, err)
+	if err != nil || got != eventURL || prov != "" {
+		t.Fatalf("no managed pin: %q, %q, %v; want the event's URL and no provider", got, prov, err)
 	}
-	_, err = srv.triggerRepoURL(t.Context(), trigger.LaunchPlan{TenantID: "team-a", BotID: "feature-dev", Repo: "other/repo", RepoURL: eventURL,
+	_, _, err = srv.triggerRepoURL(t.Context(), trigger.LaunchPlan{TenantID: "team-a", BotID: "feature-dev", Repo: "other/repo", RepoURL: eventURL,
 		SecretOverrides: map[string]string{"forge_token": overrideManagedID}})
 	if err == nil || !strings.Contains(err.Error(), "does not serve") {
 		t.Fatalf("managed pin on an unserved repository: err = %v, want a refusal", err)

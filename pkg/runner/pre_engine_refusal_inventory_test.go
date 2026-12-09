@@ -95,7 +95,7 @@ func TestEveryPreEngineReturnHasARecorder(t *testing.T) {
 	if firstEngine == 0 {
 		t.Fatal("no engine boundary")
 	}
-	for _, phase := range []string{"workflow", "budget", "credentials", "repository_pin", "workspace", "mcp", "executor", "bundle", "launch_inputs"} {
+	for _, phase := range []string{"workflow", "budget", "credentials", "repository_pin", "workspace", "mcp", "executor", "git_gateway", "bundle", "launch_inputs"} {
 		if phases[phase] != 1 {
 			t.Errorf("phase %s has %d recorder calls", phase, phases[phase])
 		}
@@ -178,8 +178,8 @@ func TestEveryPreEngineReturnHasARecorder(t *testing.T) {
 	for pos := range unvisited {
 		t.Errorf("new control flow before engine needs recorder inventory: %s", fs.Position(pos))
 	}
-	if direct != 9 {
-		t.Errorf("direct refusal exits=%d want9", direct)
+	if direct != 10 {
+		t.Errorf("direct refusal exits=%d want10", direct)
 	}
 	for _, name := range []string{"r.failUnloadableIR", "r.admitAttempt", "r.guardEngineRequirement", "r.capacityBeforeEngine"} {
 		if specialized[name] != 1 {

@@ -254,7 +254,8 @@ dispatch_vars:
 
 ## Forge access for the PR push + creation + the issue back-link.
 ## The auto-provisioner requests these scopes and binds the connection
-## token under `forge_token` (cross-ref main.bot `secrets: { forge_token }`).
+## token under `forge_token`, the name the server resolves the run's clone
+## credential under (main.bot declares no secret for it).
 forge:
   events: [pull_request_comment]
   token_scopes:
@@ -265,6 +266,7 @@ forge:
                              # pushed. Declaring this also makes provisioning
                              # derive review_on_sync ON for the repo, which is
                              # what gets the head this run created re-reviewed.
+  push: branches  # the run pushes its own feature branch, never the default one
   secret: forge_token
 
 # Start from Revi's review of the same PR when one exists, instead of

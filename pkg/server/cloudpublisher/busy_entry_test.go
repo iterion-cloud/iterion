@@ -219,7 +219,7 @@ func TestBusyPoolEntry_AFrozenTeamGatewayResumeWaitsForABusyAttachedEntry(t *tes
 			att := frozenAttachment("pool-att")
 			resolve := func(runID string, b boundarySource) (credResolution, error) {
 				wf := row.wf()
-				return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, b)
+				return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, b, cloneTarget{})
 			}
 			stamp := frozen
 			if row.launch {
@@ -260,7 +260,7 @@ func TestBusyPoolEntry_AFrozenTeamGatewayResumeWaitsForABusyLegacyDonor(t *testi
 	ctx := store.WithTenant(context.Background(), poolTeam)
 	resolve := func(runID string, b boundarySource) (credResolution, error) {
 		wf := mixedGatewayWorkflow()
-		return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, b)
+		return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, b, cloneTarget{})
 	}
 	launch, err := resolve("run-legacy", boundaryDerived)
 	if err != nil || !launch.contentBoundary.TeamGateway() || launch.grant == nil {
@@ -310,7 +310,7 @@ func TestBusyPoolEntry_ALaunchOnABusyVendorEntryWaitsAndThePreviewSaysSo(t *test
 	att := frozenAttachment("pool-att")
 	resolve := func(runID string) (credResolution, error) {
 		wf := mixed()
-		return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, boundaryDerived)
+		return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, boundaryDerived, cloneTarget{})
 	}
 	if other, err := resolve("run-busy-other"); err != nil || len(other.grants) != 2 {
 		t.Fatalf("fixture: the other run's launch = %v, grants %d, want the forfait and the gateway entry", err, len(other.grants))
@@ -378,7 +378,7 @@ func TestBusyPoolEntry_ALaunchWaitsOnlyForAnEntryThatWouldServeIt(t *testing.T) 
 			att := frozenAttachment("pool-att")
 			resolve := func(runID string) (credResolution, error) {
 				wf := mixed()
-				return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, boundaryDerived)
+				return f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, att, boundaryDerived, cloneTarget{})
 			}
 			if row.held {
 				shapePledge(t, f.pledges, forfaitEntryPledge(), func(p *credpool.Pledge) { p.Limits = credpool.Limits{MaxConcurrentRuns: 1} })
@@ -484,7 +484,7 @@ func legacyRoutes(nodes ...string) *ir.Workflow {
 func TestBusyPoolEntry_TheLegacyPoolsBusyEntriesWaitForOneProviderOnly(t *testing.T) {
 	resolve := func(p *Publisher, runID string, wf *ir.Workflow) (credResolution, error) {
 		ctx := store.WithTenant(context.Background(), poolTeam)
-		return p.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+		return p.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	}
 	hold := func(t *testing.T, p *Publisher, runID string, wf *ir.Workflow) {
 		t.Helper()

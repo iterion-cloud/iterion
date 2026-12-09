@@ -22,7 +22,6 @@ import (
 type writeThroughRun struct {
 	sandbox.Run
 	workspaceFiles map[string][]byte // relPath → value (RefreshWorkspaceFile)
-	workspaceErr   error             // when set, RefreshWorkspaceFile fails
 	secretFiles    map[string][]byte // name → value (RefreshSecretFile)
 	execStdin      [][]byte          // payloads streamed to Exec (WriteFileExec)
 	execPaths      []string          // $1 of each Exec invocation
@@ -38,9 +37,6 @@ func newWriteThroughRun() *writeThroughRun {
 func (f *writeThroughRun) Driver() string { return "fake-k8s" }
 
 func (f *writeThroughRun) RefreshWorkspaceFile(_ context.Context, relPath string, value []byte) error {
-	if f.workspaceErr != nil {
-		return f.workspaceErr
-	}
 	f.workspaceFiles[relPath] = append([]byte(nil), value...)
 	return nil
 }
@@ -68,57 +64,13 @@ func (f *writeThroughRun) Exec(_ context.Context, cmd []string, opts sandbox.Exe
 	return sandbox.ExecResult{}, nil
 }
 
-// TestWriteThroughSandboxGitCredential proves a rotated forge token is
-// pushed into the sandbox workspace's credential-store copy — the file
-// the k8s pod's git actually reads (the host clone rewrite alone never
-// reaches the tar-copied workspace).
-func TestWriteThroughSandboxGitCredential(t *testing.T) {
-	r := &Runner{cfg: Config{Logger: iterlog.New(iterlog.LevelError, os.Stderr)}}
-	fake := newWriteThroughRun()
-	r.registerSandboxRun("run-1", fake)
-	defer r.unregisterSandboxRun("run-1")
-
-	if err := r.writeThroughSandboxGitCredential("run-1", "https://github.com/org/repo.git", "rotated-tok"); err != nil {
-		t.Fatalf("write-through: %v", err)
-	}
-
-	got, ok := fake.workspaceFiles[".git/"+gitCredentialFile]
-	if !ok {
-		t.Fatalf("no workspace write-through recorded: %+v", fake.workspaceFiles)
-	}
-	if want := "https://oauth2:rotated-tok@github.com\n"; string(got) != want {
-		t.Errorf("written credential line = %q, want %q", got, want)
-	}
-
-	// A transient pod exec failure must SURFACE — the caller keeps the
-	// rotation pending and retries next tick instead of recording it done.
-	fake.workspaceErr = context.DeadlineExceeded
-	if err := r.writeThroughSandboxGitCredential("run-1", "https://github.com/org/repo.git", "t2"); err == nil {
-		t.Fatal("expected the refresher failure to propagate")
-	}
-
-	// Unknown run / no sandbox: nil no-op, never a panic.
-	if err := r.writeThroughSandboxGitCredential("run-absent", "https://github.com/org/repo.git", "t"); err != nil {
-		t.Fatalf("absent run must be a nil no-op, got %v", err)
-	}
-
-	// A driver without the WorkspaceFileRefresher capability (docker's
-	// bind-mounted workspace shares the host inode) is a clean nil no-op.
-	r.registerSandboxRun("run-2", fakeSandboxRun{})
-	defer r.unregisterSandboxRun("run-2")
-	if err := r.writeThroughSandboxGitCredential("run-2", "https://github.com/org/repo.git", "t"); err != nil {
-		t.Fatalf("non-refresher driver must be a nil no-op, got %v", err)
-	}
-}
-
-// TestRefreshGitCredentialsOnce_PartialDeliveryRetries pins the rotation
-// bookkeeping: when the host rewrite succeeds but the sandbox
-// write-through fails transiently, `last` must NOT advance — otherwise
-// the pod keeps the previous token until the NEXT server-side rotation
-// (~1h away). The unchanged `last` makes the next tick retry the whole
-// rotation; once the write-through succeeds, `last` advances and the
-// rotation stops re-applying.
-func TestRefreshGitCredentialsOnce_PartialDeliveryRetries(t *testing.T) {
+// TestRefreshGitCredentialsOnce_FeedsTheHoldersAndWritesNothing pins where a
+// rotated clone credential goes: into the two in-memory holders — the one the
+// host-side git reads (hostGitToken) and the run's git gateway's — and
+// nowhere else. A copy-based sandbox registered for the run receives no
+// write, and the host clone gains no credential file: the token never enters
+// the workspace the agent holds.
+func TestRefreshGitCredentialsOnce_FeedsTheHoldersAndWritesNothing(t *testing.T) {
 	sealer, err := secrets.NewAESGCMSealerFromBase64("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 	if err != nil {
 		t.Fatal(err)
@@ -133,51 +85,39 @@ func TestRefreshGitCredentialsOnce_PartialDeliveryRetries(t *testing.T) {
 	if err := mem.Create(tctx, secrets.GenericSecret{ID: id, TenantID: "team-1", ScopeTeamID: "team-1", Name: "forge_token", SealedSecret: sealed}); err != nil {
 		t.Fatal(err)
 	}
-
 	r := &Runner{cfg: Config{
 		Logger:         iterlog.New(iterlog.LevelError, os.Stderr),
 		Sealer:         sealer,
 		GenericSecrets: mem,
 	}}
 	fake := newWriteThroughRun()
-	fake.workspaceErr = context.DeadlineExceeded // pod exec transiently down
 	r.registerSandboxRun("run-1", fake)
 	defer r.unregisterSandboxRun("run-1")
 
-	dir := t.TempDir()
-	gitDir := filepath.Join(dir, ".git")
-	if err := os.MkdirAll(gitDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(gitDir, gitCredentialFile)
-	const repoURL = "https://github.com/org/repo.git"
-
-	// Tick 1: rotation reaches the host but NOT the pod → last stays "".
+	host, gateway := newGitTokenHolder("token-v1"), newGitTokenHolder("token-v1")
 	last := ""
-	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, "run-1", path, repoURL, &last, nil)
-	if last != "" {
-		t.Fatalf("last advanced on a partial delivery: %q", last)
+	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, &last, nil, host, gateway, nil, "forge_token")
+	if got, _ := host.token(); got != "token-v2" {
+		t.Errorf("the host-side holder reads %q after the rotation, want token-v2", got)
 	}
-	if got, _ := os.ReadFile(path); string(got) != "https://oauth2:token-v2@github.com\n" {
-		t.Fatalf("host credential file = %q, want the rotated line", got)
+	if got := hostGitToken(withHostGitToken(context.Background(), host)); got != "token-v2" {
+		t.Errorf("hostGitToken reads %q after the rotation, want token-v2", got)
 	}
-
-	// Tick 2: pod exec recovered → the SAME rotation is retried and lands
-	// everywhere; only now does last advance.
-	fake.workspaceErr = nil
-	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, "run-1", path, repoURL, &last, nil)
+	if got, _ := gateway.token(); got != "token-v2" {
+		t.Errorf("the gateway's holder reads %q after the rotation, want token-v2", got)
+	}
 	if last != "token-v2" {
-		t.Fatalf("last = %q after full delivery, want token-v2", last)
+		t.Errorf("last = %q, want token-v2", last)
 	}
-	if got := string(fake.workspaceFiles[".git/"+gitCredentialFile]); got != "https://oauth2:token-v2@github.com\n" {
-		t.Fatalf("pod credential copy = %q, want the rotated line", got)
+	if len(fake.workspaceFiles) != 0 || len(fake.execStdin) != 0 || len(fake.execPaths) != 0 {
+		t.Errorf("the rotation wrote into the sandbox: files %v, exec stdin %d, exec paths %v", fake.workspaceFiles, len(fake.execStdin), fake.execPaths)
 	}
-
-	// Tick 3: nothing new — no re-push to the pod.
-	fake.workspaceFiles = map[string][]byte{}
-	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, "run-1", path, repoURL, &last, nil)
-	if len(fake.workspaceFiles) != 0 {
-		t.Fatalf("unchanged rotation re-pushed to the pod: %+v", fake.workspaceFiles)
+	// A run with no gateway (nil holder) still feeds the host side.
+	host2 := newGitTokenHolder("token-v1")
+	last = ""
+	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, &last, nil, host2, nil, nil, "forge_token")
+	if got, _ := host2.token(); got != "token-v2" {
+		t.Errorf("with no gateway, the host-side holder reads %q, want token-v2", got)
 	}
 }
 
@@ -218,14 +158,4 @@ func TestPropagateForfaitToSandbox(t *testing.T) {
 	r.registerSandboxRun("run-2", fakeSandboxRun{})
 	defer r.unregisterSandboxRun("run-2")
 	r.propagateForfaitToSandbox("run-2", path)
-}
-
-func TestRenderGitCredentialLine(t *testing.T) {
-	line, err := renderGitCredentialLine("https://gitlab.example.com/g/p.git", "tok")
-	if err != nil || line != "https://oauth2:tok@gitlab.example.com\n" {
-		t.Fatalf("line = %q, err = %v", line, err)
-	}
-	if _, err := renderGitCredentialLine("not a url", "tok"); err == nil {
-		t.Error("expected an error for a hostless repo URL")
-	}
 }

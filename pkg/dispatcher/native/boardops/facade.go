@@ -20,8 +20,9 @@ import (
 // it named its template.
 //
 // The filing/verifying surface (#2388): reads (list/get) and the mutating
-// verbs the filing half needs (create/label/transition), each gated by the
-// capability the native tool already names — the bot's explicit
+// verbs the filing half needs (create/label/transition), plus the comment a
+// writer bot's deterministic back-link posts on its source card, each gated
+// by the capability the native tool already names — the bot's explicit
 // `capabilities:` declaration IS the opt-in (#78=A), and A15's check-only
 // stays the default: a node granted nothing reads nothing.
 //
@@ -54,6 +55,7 @@ var actionBindings = map[string]string{
 	"board.issue.create":     "create_issue",
 	"board.issue.label":      "add_labels",
 	"board.issue.transition": "transition_issue",
+	"board.issue.comment":    "comment_issue",
 }
 
 // nativeExemptions records why a native tool is NOT exposed as an action.
@@ -68,7 +70,6 @@ var nativeExemptions = map[string]string{
 	"remove_labels": "outside the filing/verifying scope (#2388) — exposed on demand, not by default",
 	"set_labels":    "an ABSOLUTE label rewrite — the relative add_labels carries the facade's label verb; exposed on demand",
 	"close_issue":   "board.close — closing is a lifecycle act no filing workflow needs; exposed on demand",
-	"comment_issue": "board.comment — exposed on demand",
 	"assign_issue":  "board.assign — dispatch governance, not filing; exposed on demand",
 	"set_bot":       "board.assign — dispatch governance, not filing; exposed on demand",
 	// Read, but not part of the filing/verifying surface the facade exists
@@ -156,6 +157,22 @@ func FacadePackage() *spec.Package {
 				str("to", "Target state name.", true),
 			},
 		},
+		{
+			// The deterministic back-link a writer bot posts on its source
+			// card: the comment's author is the tool's default, never a
+			// parameter, so a node cannot sign a comment as somebody else.
+			ID:            "board.issue.comment",
+			Resource:      "issue",
+			Verb:          "comment",
+			Summary:       "Append one comment to an issue's discussion thread",
+			Deterministic: true,
+			Effect:        spec.EffectCreate,
+			Anonymous:     true,
+			Params: []spec.Param{
+				str("id", "Issue ID or unambiguous prefix.", true),
+				str("body", "Markdown comment body.", true),
+			},
+		},
 	}
 	return &spec.Package{
 		Connector: spec.Connector{
@@ -165,8 +182,9 @@ func FacadePackage() *spec.Package {
 			Description:   "The instance's own kanban board, served in process — the connector facade's native transport.",
 			// Version tracks the FACADE, not the board: bumped when the
 			// exposed operation set changes (0.2.0 = the mutating verbs,
-			// #2834's second lot).
-			Version:  "0.2.0",
+			// #2834's second lot; 0.3.0 = board.issue.comment, the writer
+			// bots' deterministic back-link).
+			Version:  "0.3.0",
 			Maturity: spec.MaturityQualified,
 		},
 		Ops: []spec.OpsFile{{

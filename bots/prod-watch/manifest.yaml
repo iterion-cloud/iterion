@@ -1,7 +1,13 @@
 name: prod-watch
 display_name: Argus
 icon: 👁️
-version: 0.4.0
+version: 0.5.0
+## 0.5.0 — with state_commit=true the state lives on the bot's own branch,
+## refs/heads/iterion/state/prod-watch (forge.push: state_ref): plan reads
+## it into the state dir, commit_state commits onto it and pushes through
+## the run's git gateway; the workspace's branch, index and HEAD are never
+## written. No forge secret is declared: the server resolves and seals
+## the clone credential, never mounted.
 ## 0.4.0 — the digest and the session modes (#1701, #1708). `mode=digest`
 ## posts the daily digest — ALWAYS: its absence is the alert — carrying the
 ## watchdog's own health (ticks executed vs expected, lanes silent) and
@@ -151,6 +157,12 @@ invocations:
 ## setting is declared now so the analysis slice inherits it.)
 retry:
   usage_window: off
+
+## What a run may push through the runner's git gateway: only its own state branch, refs/heads/iterion/state/prod-watch.
+forge:
+  push: state_ref
+  token_scopes:
+    repository: write
 
 ## Studio launch-form hierarchy: `primary` inputs render top-level in
 ## the declared order; `hidden` vars are internal plumbing kept out of

@@ -93,8 +93,8 @@ func TestBuildExecutorDeliversTheLiveGuardOnTheRunnerPath(t *testing.T) {
 }
 
 // TestRotatedCloneTokenIsRedactedByTheLiveGuard is the rotation integration
-// witness #2756 B3 asks for: the clone token rotates mid-run, the bot
-// prints the credential file, and the run's log — through the guard the
+// witness #2756 B3 asks for: the clone token rotates mid-run, a host-side
+// git command echoes the credential it presented, and the run's log — through the guard the
 // executor wired as its redactor — plus the event payload the hooks scrub
 // show the placeholder, never the token. Mutant: drop the registerRotated
 // call in refreshGitCredentialsOnce and the verbatim token reddens this
@@ -132,15 +132,10 @@ func TestRotatedCloneTokenIsRedactedByTheLiveGuard(t *testing.T) {
 		Sealer:         sealer,
 		GenericSecrets: mem,
 	}}
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, ".git", gitCredentialFile)
-	const repoURL = "https://forgejo.example.test/org/repo.git"
+	host := newGitTokenHolder(tokenV1)
 
 	last := ""
-	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, "run-1", path, repoURL, &last, holder)
+	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, &last, holder, host, nil, nil, "forge_token")
 	if last != tokenV1 {
 		t.Fatalf("first tick did not deliver the launch token: last=%q", last)
 	}
@@ -154,21 +149,20 @@ func TestRotatedCloneTokenIsRedactedByTheLiveGuard(t *testing.T) {
 	if err := mem.Update(tctx, secrets.GenericSecret{ID: id, TenantID: "team-1", ScopeTeamID: "team-1", Name: "forge_token", SealedSecret: sealed2}); err != nil {
 		t.Fatal(err)
 	}
-	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, "run-1", path, repoURL, &last, holder)
+	r.refreshGitCredentialsOnce(context.Background(), "team-1", id, &last, holder, host, nil, nil, "forge_token")
 	if last != tokenV2 {
 		t.Fatalf("rotation did not land: last=%q", last)
 	}
 
-	// The bot prints the credential file after the rotation.
-	printed, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	// A host-side git command echoes the credential it presented (git
+	// prints a remote URL, a helper a header) and the run logs it.
+	presented, _ := host.token()
+	if presented != tokenV2 {
+		t.Fatal("scenario broken: the host-side holder does not carry the rotated token")
 	}
-	if !strings.Contains(string(printed), tokenV2) {
-		t.Fatal("scenario broken: the printed file does not carry the rotated token")
-	}
-	runLogger.Info("bot printed the clone credential file: %s", string(printed))
-	eventPayload := guard.Redact(string(printed)) // the event hooks' scrub
+	printed := "fatal: unable to access 'https://oauth2:" + presented + "@forgejo.example.test/org/repo.git/'"
+	runLogger.Info("git said: %s", printed)
+	eventPayload := guard.Redact(printed) // the event hooks' scrub
 
 	for name, sink := range map[string]string{"run log": logBuf.String(), "event payload": eventPayload} {
 		if strings.Contains(sink, tokenV2) {
@@ -229,7 +223,7 @@ func TestRotatedFileSecretIsRegisteredOnTheLiveGuard(t *testing.T) {
 	if err := mem.Update(tctx, secrets.GenericSecret{ID: id, TenantID: "team-1", ScopeTeamID: "team-1", Name: "forge_token", SealedSecret: sealed2}); err != nil {
 		t.Fatal(err)
 	}
-	r.refreshFileSecretsOnce(context.Background(), "team-1", refs, files, last, holder)
+	r.refreshFileSecretsOnce(context.Background(), "team-1", refs, files, last, holder, nil)
 
 	redacted := guard.Redact("the file read back: " + tokenV2)
 	if strings.Contains(redacted, tokenV2) {

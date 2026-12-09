@@ -63,3 +63,11 @@ launch:
 ## declaration — the floor keeps such a runner from admitting the bundle.
 requires:
   iterion: ">= 3.225.0"
+
+## The run writes its repository: an addendum the operator accepts at the gate
+## is committed in the run's workspace (commit_changes). The runner banks
+## those commits to refs/heads/iterion/run-<id>, so the run's per-run forge
+## token needs contents write; the bot pushes nothing through the git gateway.
+forge:
+  token_scopes:
+    repository: write

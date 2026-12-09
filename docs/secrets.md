@@ -565,8 +565,8 @@ secrets:
 `sinks: [prompt, egress]` keeps a token out of every command line and every
 container: the agent's `curl` carries the placeholder, the proxy substitutes
 it toward the approved host, and nothing in the workspace ever holds the
-value — a cloud run's clone credential needs the `file` sink and refuses the
-run without it, below. `sinks: [command]` keeps a password off the model's
+value — a cloud run's clone credential included: the runner presents it from
+its own git, never from the workspace, below. `sinks: [command]` keeps a password off the model's
 path entirely: the placeholder a model would emit is left as written. One a
 model wrote into DATA — an output a prompt or an edge carries into a tool body
 through `{{outputs.x}}`, `{{input.x}}`, `{{vars.x}}` — is resolved by no
@@ -587,25 +587,146 @@ still do. `sinks: []` reads as no list — every
 sink — since the printers and the JSON transport drop an empty list, and a
 meaning they could not keep would change on the way.
 
-**The clone credential of a cloud run is governed, and it needs `file`.** A
-repo-targeted run clones with the first of `forge_token`, `gitlab_token`,
-`github_token` its bundle carries a value for, and the runner keeps THAT
-token in the clone's own credential store (`.git/iterion-credentials`,
-rewritten on every rotation) so the agent's late `git push` re-reads a live
-one. That store is a file the workspace holds, so the clone credential
-spends the `file` sink: a declaration that withholds it fails the run,
-typed (`CAPABILITY_UNSUPPORTED`, cause `runtime.SecretGrantUnservableError`)
-before the clone, naming the secret and both remedies — grant it `file`, or
-declare the withheld value under a name the runner never clones with. The
-verdict reads the compiled workflow and the sealed bundle, both in hand
-before any workspace exists, so a refused run spends no clone, no workspace
-and no forge connection, and its token is never written anywhere. Only an
-accepted workspace keeps its clone: every other end of the preparation — a
-refusal, or a failure after the clone — removes the run's clone directory,
-so no failed run leaves a token-bearing tree in the runner's workdir. The
-secret the rotation refreshes is the one the clone authenticated with, never
-another name of the precedence. A secret with no `sinks:` grants every sink
-and is never refused here.
+**On GitHub a cloud run receives no personal token.** Before anything is
+sealed the server vets every workflow secret a run resolved: the managed
+secret of a GitHub PAT or OAuth connection, the managed copy of a stored PAT
+of a refused kind, and a hand-entered clone credential (a stored
+`forge_token` / `gitlab_token` / `github_token` the server resolves for the
+run) carrying a GitHub token prefix, on a GitHub lane or cloning a
+GitHub forge refuse the launch (`cloudpublisher.ErrRunForgeCredentialRefused`),
+naming the remedy: a GitHub App connection, whose installation token is the
+only GitHub credential a run receives. A GitLab OAuth connection's own token
+is served with a launch warning
+([forge-integrations.md](forge-integrations.md#github-only-app-connections-serve-runs)).
+
+**A cloud run receives no forge token iterion did not provide.** The same
+vetter judges every resolved secret, whatever its name:
+
+- a value carrying a GitHub- or GitLab-issued token — the whole value, any
+  string of a JSON document (an `{org: token}` map), or a token-shaped run
+  inside a longer value (a `.netrc` line, a credential URL) — is refused,
+  unless iterion provides it: a forge connection's managed secret resolved
+  as the clone credential (`forge_token`, `gitlab_token`, `github_token`),
+  or the `dependabot_tokens` map below. A GitLab token pasted as a
+  `forge_token` is refused too: connect the forge instead. Forgejo tokens
+  carry no prefix and are not recognised;
+- `dependabot_tokens`, `tracker_token` and `registry_token`
+  (`secrets.ModelReachCredentialNames`) are refused to a workflow holding a
+  node a model drives (`ir.Workflow.UsesLLM`: an agent, a judge, an LLM
+  router, a subbot, a supervisor): such a node may hold a shell, and a shell
+  reads every secret the run mounts — an `as: file` secret is mounted for
+  the whole run. A tool-only workflow keeps them;
+- `dependabot_tokens` is served only as the team map iterion's security-read
+  flow maintains (created by it, team-scoped, resolved at team tier): a
+  hand-set map, or a user-scoped secret of that name, is refused
+  ([forge-security-read.md](forge-security-read.md)).
+
+Each refusal is `cloudpublisher.ErrRunForgeCredentialRefused`, names the
+secret, its record and the remedy, and never the value.
+
+The vetter sees only the secrets the publisher resolves; two channels reach
+a run without passing it, and each is judged where its value exists:
+
+- **launch vars.** The cloud publisher refuses a launch whose vars carry a
+  GitHub- or GitLab-issued token (the same detection), before anything
+  persists, and judges the run's stored inputs again on every resume — a
+  fork's supplied values and a run stored before the rule reach the runner
+  through there. A launch var reaches the run whatever the workflow does
+  with it: a prompt, a tool command, an inline secret's `{{vars.x}}`. The
+  refusal wraps `ErrRunForgeCredentialRefused` and
+  `connection.ErrRunValueForgeToken`;
+- **inline `value:` secrets**, resolved by the run itself. A cloud server
+  and runner arm `runtime.SetCloudInlineSecretPolicy` at boot: an inline
+  value must not read the process environment — its own `$NAME` /
+  `${NAME}` forms, nor the launch value or declared default of the var a
+  `{{vars.x}}` value names (the runner's environment holds the platform's
+  credentials, never a tenant's secret; the engine-supplied `${PROJECT_DIR}`
+  family is run state and admitted) — and its resolved value must not carry
+  a forge token. The runner judges it twice, each time on the value its
+  channel delivers: at the executor build, before the engine (the value the
+  secret guard materialises), and at the sandbox file mount, before the
+  file is written. The refusal is `CAPABILITY_UNSUPPORTED` (cause
+  `runtime.ErrInlineSecretReadsProcessEnv` or
+  `connection.ErrRunValueForgeToken`), deterministic: the delivery is not
+  redelivered. A local process leaves the policy off — there the
+  environment and the tokens are the operator's own.
+
+A resume refused for a forge credential (`ErrRunForgeCredentialRefused`,
+the stored launch vars or a resolved secret) is final for automation: the
+retry sweeper abandons the retry with the refusal as its reason instead of
+re-arming it, as it does for a required secret that resolves to nothing.
+
+The vetter judges the values it seals. Every later re-read of a secret's
+store record — the claim-time refresh of a redelivered bundle, the mid-run
+refresh of a file secret (in the pod or in the sandbox), the refresh of the
+clone's credential — is judged by the runner before the value reaches the
+run (`connection.RefreshedValueForgeTokenRefusal`): a value carrying a
+GitHub- or GitLab-issued token of a kind (an issuer prefix) the launch value
+did not carry is not delivered. The forge credential iterion provides keeps
+its kind when the server re-mints it (an App installation token stays
+`ghs_`); a token in a secret that carried none, or the managed copy of a
+connection's token replaced by a token of another kind, is refused. The run
+keeps the value it holds, the pod log says why, and the run's timeline
+records a `secret_refresh_refused` event (secret, stage, reason — never the
+value), once per refused value.
+
+**The clone credential of a cloud run never enters the workspace.** The
+server resolves a repo-targeted run's clone credential itself — the first of
+`forge_token`, `gitlab_token`, `github_token` that resolves over the launch's
+pins, the bot's bindings, the owner's and the team's records — and seals it
+in the bundle's `clone_credential` field only, never among the generic
+secrets: it is never mounted as a file or an env var. A workflow that
+declares any of those names is refused at launch
+(`secrets.ErrCloneCredentialDeclared`, bundle diagnostic C216), and a runner
+refuses at claim a bundle that carries one as a generic secret. A run whose
+push allowance writes the repository (a push mode other than `none`, or
+repository write) and for which none resolves is refused at launch; any other
+repo-targeted run clones anonymously. The run's secret guard registers the
+token redaction-only. The runner holds THAT token in
+memory, refreshed on every rotation, and presents it only from its own git on
+the runner host — the clone, the fetches, the LFS smudges, the bank's pushes,
+the LFS upload and the workspace checkpoint — as a header in git's
+environment, bound to the forge's origin. The clone keeps no credential: no
+credential store, no `credential.helper`, no token in `.git/config`. The
+agent's own `git` reaches the repository through the run's git gateway, with
+a per-run bearer instead of the token. The clone credential therefore spends
+no sink of the workspace. Only an accepted workspace keeps its clone: every other end of the
+preparation — a refusal, or a failure after the clone — removes the run's
+clone directory. The record the rotation refreshes is the clone credential's
+own (`clone_credential.ref`).
+
+**The clone credential is bound to its forge's origins.** The publisher seals
+that token in the bundle's own `clone_credential` field, with the exact
+origins (`scheme://host[:port]`) the server binds the secret to from its
+provenance — the same binding as every server-side presentation of it
+(`docs/forge-integrations.md`, the egress chokepoint): a secret a forge
+connection or a repository integration manages reaches that connection's
+base; any other secret reaches the SaaS origin of the launching lane's forge
+and the hosts `ITERION_WEBHOOK_FORGE_HOSTS` lists for it; a bot binding's
+`allowed_hosts` only narrow. The lane's forge is the webhook's provider, the
+card's or the schedule's repository integration's, the manual launch's
+connection's, or the connection a trigger plan's managed pin names; the run
+stores it (`clone_forge_provider`, write-once) and every resume binds under
+it. A lane that names none — a trigger or connector event without a managed
+pin, a card or schedule without an integration, a run launched before the
+field existed — binds to every forge's SaaS origin. A launch whose repository URL is on
+none of those origins — a payload clone URL on another host, an ssh remote —
+is refused before anything is sealed or published, and the runner refuses
+the clone again, before git runs, on the same origins. The run's
+`forge_base_url` var on a pinned webhook is the pin in that canonical form.
+
+**A GitHub App connection's clone credential is the run's own token.** When
+the resolved secret is a GitHub App connection's managed secret, the sealed
+`clone_credential` is not the stored connection-wide token: the server mints
+an installation token for the run's one repository, with `contents: read`
+(or `contents: write` when the run's push allowance lets it push, or the
+trusted run's bot declares `forge.token_scopes.repository: write` or its
+workflow declares `worktree: auto` — its runner banks host-side) and
+`metadata: read` only, and records it in a per-run record its `ref` names. The
+runner's claim re-read and its 5-minute refresh read that record; the server
+re-mints it while the run is live and revokes it once the run ends
+([forge-integrations.md](forge-integrations.md), *Per-run clone token*). A
+mint that fails refuses the launch.
 
 Two things the grants do NOT govern, said here rather than discovered:
 `ITERION_SECRETS_PLACEHOLDERS=off` renders a declared secret's VALUE
@@ -715,16 +836,14 @@ that only needs the credential on *some* runs:
 
 ```iter fragment
 secrets:
-  forge_token:
+  deploy_token:
     as: file
     optional: true   # mounted when bound/resolved; skipped otherwise
 ```
 
-This is how a forge-agnostic reviewer (Revi) accepts an org's posting
-token on an unattended webhook launch (the org binds its credential to
-`forge_token`) while still running locally with host CLI auth when it
-isn't provided. The agent reads the file path/env only — never the
-contents.
+A forge credential is never declared this way: the server resolves a
+repo-targeted run's clone credential itself and refuses a workflow that
+declares `forge_token`, `gitlab_token` or `github_token`.
 
 #### Recipe: deploy to a real test instance + e2e loop
 

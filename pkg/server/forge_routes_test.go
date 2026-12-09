@@ -381,7 +381,7 @@ func TestListTeamForgeRepos_Aggregator(t *testing.T) {
 		t.Helper()
 		if err := s.forgeConnections.Create(bg, forge.Connection{
 			ID: id, TenantID: tenant, Provider: forge.ProviderGitHub,
-			Kind: forge.KindPAT, Status: forge.StatusActive,
+			Kind: forge.KindGitHubApp, Status: forge.StatusActive,
 		}); err != nil {
 			t.Fatal(err)
 		}

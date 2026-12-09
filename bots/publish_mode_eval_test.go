@@ -29,11 +29,11 @@ import (
 
 const evalWithheldReason = "evaluation mode (publish_mode=off)"
 
-// A valid draft, a usable token mounted, every forge lane: in evaluation mode
-// the forge sees no request at all — not the POST, not the duplicate check's
-// read. The output says why, carries the draft's preview and the call it
-// would have made, and flags the reply as withheld. The same case with the
-// var at its default posts once: the var is what decides.
+// A valid draft, the run's grant held, every forge lane: in evaluation mode
+// the server sees no request at all — not the reply, not the duplicate
+// check's read. The output says why, carries the draft's preview, and flags
+// the reply as withheld. The same case with the var at its default posts
+// once: the var is what decides.
 func TestReviConversePublishReplyEvaluationModeSendsNothing(t *testing.T) {
 	requirePython(t)
 	for _, tc := range publishForgeCases() {
@@ -44,17 +44,17 @@ func TestReviConversePublishReplyEvaluationModeSendsNothing(t *testing.T) {
 				vars["publish_mode"] = mode
 				script := renderReviConversePublish(t,
 					map[string]any{"answer": publishAnswer, "skipped_reason": "", "unchecked": ""},
-					vars, publishRunURL, writeToken(t))
-				res, raw := runPublish(t, script, noProxyEnv())
+					vars, publishRunURL)
+				res, raw := runPublish(t, script, grantEnv())
 				hits := f.seen()
 				if mode == "" {
-					if !*res.Posted || res.Evaluation || len(writes(hits)) != 1 {
-						t.Fatalf("publish_mode unset: posted = %v, evaluation %v, %d writes — want the one POST (%s)", *res.Posted, res.Evaluation, len(writes(hits)), raw)
+					if !*res.Posted || res.Evaluation || len(replies(hits)) != 1 {
+						t.Fatalf("publish_mode unset: posted = %v, evaluation %v, %d replies — want the one reply (%s)", *res.Posted, res.Evaluation, len(replies(hits)), raw)
 					}
 					continue
 				}
 				if len(hits) != 0 {
-					t.Fatalf("publish_mode=off: the forge saw %+v, want no request at all", hits)
+					t.Fatalf("publish_mode=off: the server saw %+v, want no request at all", hits)
 				}
 				if *res.Posted || res.ReplyURL != "" || !res.Evaluation {
 					t.Fatalf("publish_mode=off: posted = %v, reply_url %q, evaluation %v — want a withheld reply (%s)", *res.Posted, res.ReplyURL, res.Evaluation, raw)
@@ -65,19 +65,19 @@ func TestReviConversePublishReplyEvaluationModeSendsNothing(t *testing.T) {
 				if res.AnswerPreview != tc.wantBody {
 					t.Errorf("answer_preview = %q, want the body it would have posted %q", res.AnswerPreview, tc.wantBody)
 				}
-				if want := "POST " + f.srv.URL + tc.wantPost; !strings.Contains(res.Summary, want) {
-					t.Errorf("summary %q does not name the call it withheld, %q", res.Summary, want)
+				if !strings.Contains(res.Summary, "no request reached the server or the forge") {
+					t.Errorf("summary %q does not say no request was sent", res.Summary)
 				}
 			}
 		})
 	}
 }
 
-// Evaluation mode needs no token — it sends nothing — but it keeps every
+// Evaluation mode needs no grant — it sends nothing — but it keeps every
 // check that is about the draft or its target, under that check's own
 // reason: an empty draft, a pr_url this step cannot reply on, and an answer
-// carrying the forge token (its preview withheld) are not evaluation runs
-// that went fine. None of them reaches the forge either.
+// carrying a secret's placeholder (its preview withheld) are not evaluation
+// runs that went fine. None of them reaches the server either.
 func TestReviConversePublishReplyEvaluationModeKeepsItsChecks(t *testing.T) {
 	requirePython(t)
 	answer := map[string]any{"answer": publishAnswer, "skipped_reason": "", "unchecked": ""}
@@ -85,28 +85,29 @@ func TestReviConversePublishReplyEvaluationModeKeepsItsChecks(t *testing.T) {
 		name           string
 		input          map[string]any
 		prPath         string
-		noToken        bool
+		noGrant        bool
 		wantEvaluation bool
 		wantReason     string
 		wantPreview    string
 	}{
-		{name: "no token mounted", input: answer, prPath: "/o/r/pull/1", noToken: true, wantEvaluation: true, wantReason: evalWithheldReason, wantPreview: publishAnswer},
+		{name: "no grant", input: answer, prPath: "/o/r/pull/1", noGrant: true, wantEvaluation: true, wantReason: evalWithheldReason, wantPreview: publishAnswer},
 		{name: "an empty draft", input: map[string]any{"answer": "", "skipped_reason": "no question in the note", "unchecked": ""}, prPath: "/o/r/pull/1", wantReason: "no question in the note"},
 		{name: "a pr_url this step cannot reply on", input: answer, prPath: "/o/r/issues/1", wantReason: "not a pull request URL"},
-		{name: "an answer carrying the forge token", input: map[string]any{"answer": "Re: op\n\nThe key is " + publishToken + " (app.go:3).", "skipped_reason": "", "unchecked": ""}, prPath: "/o/r/pull/1", wantReason: "the answer carries the forge token", wantPreview: "(withheld: the answer carried a credential)"},
+		{name: "an answer carrying a secret's placeholder", input: map[string]any{"answer": "Re: op\n\nThe key is " + tokenPlaceholder + " (app.go:3).", "skipped_reason": "", "unchecked": ""}, prPath: "/o/r/pull/1", wantReason: "the answer carries a secret's placeholder", wantPreview: "(withheld: the answer carried a secret's placeholder)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newConverseFakeForge(t)
+			f := newConverseFakeServer(t)
 			pr := f.srv.URL + c.prPath
-			tokenPath := writeToken(t)
-			if c.noToken {
-				tokenPath = filepath.Join(t.TempDir(), "absent", "forge_token")
+			vars := map[string]any{"pr_url": pr, "publish_mode": "off", "forge_pr_thread_url": f.srv.URL + threadPath, "forge_pr_thread_reply_url": f.srv.URL + replyPath}
+			env := grantEnv()
+			if c.noGrant {
+				vars["forge_pr_thread_url"], vars["forge_pr_thread_reply_url"] = "", ""
+				env = noProxyEnv()
 			}
-			script := renderReviConversePublish(t, c.input,
-				map[string]any{"pr_url": pr, "publish_mode": "off"}, publishRunURL, tokenPath)
-			res, raw := runPublish(t, script, noProxyEnv())
+			script := renderReviConversePublish(t, c.input, vars, publishRunURL)
+			res, raw := runPublish(t, script, env)
 			if hits := f.seen(); len(hits) != 0 {
-				t.Fatalf("the forge saw %+v, want no request", hits)
+				t.Fatalf("the server saw %+v, want no request", hits)
 			}
 			if *res.Posted || res.Evaluation != c.wantEvaluation {
 				t.Fatalf("posted = %v, evaluation %v — want posted=false, evaluation=%v (%s)", *res.Posted, res.Evaluation, c.wantEvaluation, raw)
@@ -138,13 +139,13 @@ func TestReviConverseChainEvaluationModeWithholdsTheReply(t *testing.T) {
 			degraded, banner := r.health(t)
 			hits := r.forge.seen()
 			if mode == "" {
-				if len(writes(hits)) != 1 || degraded != false || !strings.HasPrefix(banner, "forge reply OK: ") {
-					t.Fatalf("publish_mode unset: %d writes, degraded %v, banner %q — want the reply posted and OK", len(writes(hits)), degraded, banner)
+				if len(replies(hits)) != 1 || degraded != false || !strings.HasPrefix(banner, "forge reply OK: ") {
+					t.Fatalf("publish_mode unset: %d replies, degraded %v, banner %q — want the reply posted and OK", len(replies(hits)), degraded, banner)
 				}
 				return
 			}
 			if len(hits) != 0 {
-				t.Fatalf("publish_mode=off: the forge saw %+v, want no request", hits)
+				t.Fatalf("publish_mode=off: the server saw %+v, want no request", hits)
 			}
 			if pub := r.exec.output("publish_reply"); pub["evaluation"] != true || pub["posted"] != false {
 				t.Errorf("publish_reply = %v, want posted=false and evaluation=true", pub)

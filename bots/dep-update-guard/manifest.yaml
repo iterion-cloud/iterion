@@ -1,7 +1,29 @@
 name: dep-update-guard
 display_name: Vetty
 icon: 💂
-version: 2.14.0
+version: 2.16.0
+## 2.16.0 — a head already gated re-publishes its verdict: continuity's
+## `already_gated` routes to post_feedback, which publishes the green verdict
+## the head carries again — pinned to that head (never repinned), its value
+## and original audit unchanged, re-read from the gate history right before
+## the publish, the review linking the earlier one — so the server holds a
+## verdict of this run to arm, enqueue or merge behind, and arm_automerge
+## decides as for any publishing run. A withdrawn re-publication publishes
+## nothing and leaves the head's gate as published (`kept`). The arming
+## sends `automerge_method` as named, `rebase` included.
+## 2.15.0 — no node holds a forge token. continuity, post_feedback and
+## arm_automerge read the gate history (viewer, reviews, commit statuses,
+## check rollup, merge state) through the server's gate-history endpoint;
+## the verdict that cannot be published lands as a pull-request reply
+## (pr-thread-reply, which also replaces the fallback that built a Forgejo
+## URL for a GitLab merge request); the auto-merge arming is the
+## publish-review verdict's, pinned to the audited head behind the green
+## gate; the enqueue, the merge on CLEAN or UNSTABLE, the dequeue and the
+## disarm are the merge-* gestures (`merge: write`). The agent's alignment
+## push is a plain `git push` through the run's git gateway (`push:
+## pr_head`). The standby path (a head already gated) publishes nothing and
+## so arms nothing. No secret is declared: the server resolves and seals
+## the clone credential, never mounted.
 ## 2.13.2 — the verify is sized to the sandbox and scoped to what the bump
 ## reaches (#3884). Live on iterion#3785 (run 01a21d43): a verify.sh
 ## mirroring CI with GOMAXPROCS=16 was OOM-killed (exit 137) in a 2-CPU /
@@ -551,7 +573,9 @@ dispatch_vars:
 forge:
   events: [pull_request, pull_request_comment]  # PR open → guard ; /vetty note → re-run
   token_scopes:
-    pull_requests: write     # post the review comment
+    pull_requests: write     # post the review comment; with statuses, read the
+                             # gate history; reply on the PR when the publish
+                             # fails
     repository: write        # push the code alignment onto the PR branch
     statuses: write          # post the merge-gate commit status carrying the
                              # verdict (GitHub App perm "Commit statuses: Read
@@ -560,7 +584,12 @@ forge:
                              # the repo's webhook re-reviews on every push —
                              # a gate that does not follow the head SHA blocks
                              # the PR it guards.
-  secret: forge_token
+    merge: write             # the merge gestures on the guarded PR (merge-now,
+                             # merge-enqueue, merge-dequeue, merge-disarm) and
+                             # the publish-review verdict's arming
+                             # (arm_automerge, off by default)
+  push: pr_head  # push only onto the dependency PR head the forge payload names
+  secret: forge_token  # the pin the server resolves the run's clone credential under; main.bot declares no secret
   webhook:
     # React ONLY to the dependency bots, never human PRs. Maps to
     # webhooks.Config.AuthorAllowlist via the orchestrator.

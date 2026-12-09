@@ -21,7 +21,10 @@ import (
 //   - actions at write: publishCapDispatchWorkflow;
 //   - security_alerts at read or above: publishCapSecurityAlertsRead;
 //   - security_alerts at write or above: publishCapSecurityAlertsDismiss too;
-//   - forge.review_bots non-empty: publishCapReviewLaunch.
+//   - security_alerts_org at read or above: publishCapSecurityAlertsOrgRead;
+//   - forge.review_bots non-empty: publishCapReviewLaunch;
+//   - the run reads and writes a grant bound to no pull request may carry
+//     (readCapabilitiesOf, writeCapabilitiesOf).
 //
 // The merge-gate scopes (approvals, merge, reviewers) mint nothing here: a
 // schedule names no pull request to cast them on. A nil manifest mints none.
@@ -37,10 +40,16 @@ func scheduledGrantCapabilities(m *bundle.Manifest) []string {
 		case "write", "admin":
 			caps = append(caps, publishCapSecurityAlertsRead, publishCapSecurityAlertsDismiss)
 		}
+		switch m.Forge.TokenScopes[bundle.ForgeScopeSecurityAlertsOrg] {
+		case "read", "write", "admin":
+			caps = append(caps, publishCapSecurityAlertsOrgRead)
+		}
 		if len(m.Forge.ReviewBots) > 0 {
 			caps = append(caps, publishCapReviewLaunch)
 		}
 	}
+	caps = append(caps, readCapabilitiesOf(m, false)...)
+	caps = append(caps, writeCapabilitiesOf(m, false)...)
 	slices.Sort(caps)
 	return caps
 }
@@ -143,6 +152,12 @@ func (s *Server) scheduledRunGrant(ctx context.Context, sb cloudsched.ScheduledB
 	}
 	base := s.publicBaseURL(nil)
 	if base == "" {
+		// A grant carrying the issue read alone serves a read the run can
+		// still do without: it launches, and the log says what it lacks.
+		if slices.Equal(caps, []string{publishCapIssuesRead}) {
+			s.logWarn("forge run read: schedule %s (%s): no public base URL (set PublicURL) — the run launches without its read grant %v", sb.ID, sb.BotID, caps)
+			return vars, "", nil
+		}
 		return vars, "", fmt.Errorf("schedule %s: no public base URL (set PublicURL) — the endpoints the run calls cannot be named", sb.ID)
 	}
 	out := maps.Clone(vars)
@@ -161,7 +176,7 @@ func (s *Server) scheduledRunGrant(ctx context.Context, sb cloudsched.ScheduledB
 		ScheduleID:        sb.ID,
 		RepoIntegrationID: sb.RepoIntegrationID,
 		ReviewBots:        reviewBots,
-	}, hostOfURL(conn.BaseURL()), out, base)
+	}, hostOfURL(conn.BaseURL()), conn.Provider, out, base)
 }
 
 // The typed codes a security-alert admission refuses a tick with.

@@ -1193,8 +1193,8 @@ func (r *Run) runPostCreate(ctx context.Context, snippet string) error {
 // An UNTRUSTED run's copy crosses the working tree only, never `.git`
 // (ADR-162 U5, the same floor the docker driver's addWorktreeGitMount
 // enforces by not binding the tree): the git-private half of the clone is
-// where the runner's rotated credential store (.git/iterion-credentials),
-// the repo config and its hooks live — a copy is a mount by other means,
+// where the repo config, its hooks and any credential store a clone carries
+// (.git/iterion-credentials) live — a copy is a mount by other means,
 // and no state location of the container makes it safe to hand over. An
 // in-pod git command then fails `fatal: not a git repository`, which is
 // the isolation working, not a defect.
@@ -1355,10 +1355,10 @@ func (r *Run) CaptureWorkspaceHead(ctx context.Context) (string, error) {
 // exportExcludes are the tar --exclude patterns for [Run.ExportWorkspace]
 // (member names start with "./" because the in-pod tar archives "."):
 //   - .git/config was re-pointed at POD paths by fixupWorkspaceGit — the
-//     host clone's own config (host credential-store path) must survive;
-//   - .git/iterion-credentials on the host is maintained LIVE by the
-//     runner's rotation refresher — the pod copy may be staler and must
-//     never overwrite it;
+//     host clone's own config must survive;
+//   - .git/iterion-credentials: the runner's clone keeps no credential
+//     store, and a pod-side one (planted, or carried in) must never land on
+//     the host — kept as defense in depth;
 //   - .git/hooks are programs git runs on the host clone — at the runner's
 //     commit and push — and what the pod wrote there is the sandboxed run's
 //     code: it stays in the pod.
@@ -1690,14 +1690,13 @@ func readArchiveTail(archive io.Reader) error {
 // Two host-path leftovers travel in with the tar copy and would break
 // in-pod git otherwise:
 //
-//   - credential.helper: installGitCredentialStore (pkg/runner) wires
-//     `store --file=<HOST clone abs path>/.git/iterion-credentials`.
-//     For a worktree run the pod workspace lives at the WORKTREE path
-//     while the copied content is the clone — so the recorded absolute
-//     path doesn't exist in the pod and every authenticated push would
-//     fail credential-less. Re-point it at the pod-local file,
-//     single-quoted because git runs the helper value through `sh -c`;
-//     a workspace path holding a single quote is refused.
+//   - credential.helper: a clone that carries a credential store at
+//     .git/iterion-credentials records it by its HOST absolute path,
+//     which does not exist in the pod. The runner's own clone carries
+//     none (its git reaches the forge through the run's git gateway), so
+//     this re-point only ever fires for a clone that brings one along.
+//     It is single-quoted because git runs the helper value through
+//     `sh -c`; a workspace path holding a single quote is refused.
 //   - .git/worktrees/: the engine's per-run worktree registration.
 //     Inside the pod the workspace is a standalone clone; the stale
 //     registration claims the storage branch is checked out elsewhere

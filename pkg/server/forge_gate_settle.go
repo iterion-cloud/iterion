@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/SocialGouv/iterion/pkg/forge"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/store"
 )
 
@@ -246,6 +248,81 @@ func (s *Server) shareGrant(token string) (cutBack, found bool, err error) {
 		}
 	})
 	return cutBack, found, err
+}
+
+// maxGrantRuns bounds the runs one grant is bound to: its launch's run and the
+// runs that share it (a pinned launch, a fork). Past it a share is refused —
+// a grant handed to that many runs is no longer one run's credential.
+const maxGrantRuns = 32
+
+// errGrantRunsFull is bindGrantRun's refusal past maxGrantRuns.
+var errGrantRunsFull = errors.New("the publish grant is bound to its maximum number of runs")
+
+// bindGrantRun binds the grant behind token to runID (ForgePublishGrant.RunIDs):
+// the grant surfaces then act for that run. Binding a run twice is a no-op.
+// found is false when the grant is gone.
+func (s *Server) bindGrantRun(token, runID string) (found bool, err error) {
+	if s.forgePublishTokens == nil || token == "" || runID == "" {
+		return false, nil
+	}
+	var full bool
+	found, err = s.forgePublishTokens.update(token, func(g *ForgePublishGrant) {
+		full = false // the update may run again on a contended write
+		if slices.Contains(g.RunIDs, runID) {
+			return
+		}
+		if len(g.RunIDs) >= maxGrantRuns {
+			full = true
+			return
+		}
+		g.RunIDs = append(g.RunIDs, runID)
+	})
+	if err == nil && full {
+		err = fmt.Errorf("%w (%d): run %s is not bound", errGrantRunsFull, maxGrantRuns, runID)
+	}
+	return found, err
+}
+
+// bindLaunchGrant binds the grant a launch carries (its forge_publish_token,
+// minted for it or pinned by it) to the run the launch is about to create,
+// BEFORE the run exists: the run never presents a grant that does not name
+// it. The run id is decided here when the launch leaves it to the run
+// service — the id a keyed submission derives, else a fresh one — and set
+// on spec, so the service creates exactly that run.
+//
+// A token naming no live grant binds nothing and launches (a pinned token
+// the in-memory registry forgot on a restart: its calls are refused, as
+// before). A grant the store cannot bind refuses the launch
+// (errForgePublishGrantUnavailable): a run whose every grant call would be
+// refused is not started.
+func (s *Server) bindLaunchGrant(ctx context.Context, spec *runview.LaunchSpec) error {
+	if s == nil || s.forgePublishTokens == nil || spec == nil {
+		return nil
+	}
+	token := strings.TrimSpace(spec.Vars[forgePublishVarToken])
+	if token == "" || token == store.RedactedLaunchVar {
+		return nil
+	}
+	if _, ok := s.forgePublishTokens.lookup(token); !ok {
+		return nil
+	}
+	runID := strings.TrimSpace(spec.RunID)
+	switch {
+	case spec.SubmissionKey != "":
+		tenant, _ := store.TenantFromContext(ctx)
+		runID = runview.SubmissionRunID(tenant, spec.SubmissionKey)
+	case runID == "":
+		generated, err := store.GenerateRunID()
+		if err != nil {
+			return fmt.Errorf("%w: mint the run id its grant is bound to: %w", errForgePublishGrantUnavailable, err)
+		}
+		runID = generated
+		spec.RunID = runID
+	}
+	if _, err := s.bindGrantRun(token, runID); err != nil {
+		return fmt.Errorf("%w: bind the grant to run %s: %w", errForgePublishGrantUnavailable, runID, err)
+	}
+	return nil
 }
 
 // --- Valkey ------------------------------------------------------------------

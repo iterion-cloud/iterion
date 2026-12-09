@@ -53,9 +53,16 @@ type Workflow struct {
 	// Contracts are the unit's `contract` declarations by name, each bound
 	// to this program (ADR-099); Contract is the one the workflow names by
 	// `contract:` (nil = none).
-	Contracts      map[string]*PublicContract
-	Contract       *PublicContract
-	Worktree       string // "auto" runs in a per-run git worktree; "" or "none" runs in-place
+	Contracts map[string]*PublicContract
+	Contract  *PublicContract
+	Worktree  string // "auto" runs in a per-run git worktree; "" or "none" runs in-place
+
+	// WorktreeDeclared reports that the workflow wrote its own `worktree:`
+	// field; false means Worktree holds the auto default. A workflow that
+	// declares `worktree: auto` commits its work in stride, which the
+	// runner banks to the forge (DeclaresWorktreeAuto).
+	WorktreeDeclared bool
+
 	Compress       string // compress output-compression mode: on|ultra|off ("" = unset)
 	AutoMemory     string // backend auto-memory (MEMORY.md) switch: on|off ("" = unset → off)
 	AmbientContext string // ambient context default for agent/judge nodes: none|workspace|operator|all ("" = unset)

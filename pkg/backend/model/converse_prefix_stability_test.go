@@ -12,12 +12,12 @@ import (
 
 	"github.com/SocialGouv/iterion/internal/gittest"
 	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
 	"github.com/SocialGouv/iterion/pkg/backend/tool"
 	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	"github.com/SocialGouv/iterion/pkg/dsl/unit"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
 // The cross-run prefix-cache promise of #3283 S3: the request claw assembles
@@ -31,13 +31,9 @@ import (
 // ambient and secret additions), so the proof assembles the real parts in
 // the real order.
 //
-// Scope of the promise, stated rather than implied: the secret file rides at
-// its stable sandbox mount path — the spelling a sandboxed runner
-// bind-mounts, the lane the gateway runs measure — so the secrets block is
-// part of the comparison. A HOST (unsandboxed) run materializes its secret
-// files into a per-run temp dir whose path enters the prompt; that residual
-// is not stabilized by S3 (plan F9) and is out of this test's scope. The
-// AGENTS.md ambient header is workspace-relative (the engine half of S3),
+// Scope of the promise, stated rather than implied: revi-converse declares
+// no secret, and the run's clone credential is registered redaction-only,
+// so no secret path enters the prompt. The AGENTS.md ambient header is workspace-relative (the engine half of S3),
 // and the node's system prompt carries no {{vars.*}} (the bot half): either
 // one regressing shows up as a byte divergence, first one reported.
 func TestConverseAssembledRequestIsByteStableAcrossWorkspaces(t *testing.T) {
@@ -61,7 +57,6 @@ func TestConverseAssembledRequestIsByteStableAcrossWorkspaces(t *testing.T) {
 		t.Fatalf("converse_agent is %T, want *ir.AgentNode", wf.Nodes["converse_agent"])
 	}
 
-	const mountPath = "/run/iterion/secrets/forge_token"
 	const token = "prefix-stability-token-41ba"
 
 	type assembled struct {
@@ -70,16 +65,11 @@ func TestConverseAssembledRequestIsByteStableAcrossWorkspaces(t *testing.T) {
 	}
 	build := func(t *testing.T, ws, home string) assembled {
 		t.Helper()
-		guard := secretguard.New([]secretguard.Secret{{
-			Name:        "forge_token",
-			Value:       token,
-			Placeholder: secretguard.PlaceholderForName("forge_token"),
-			// The sandbox mount spelling, identical in both runs: what a
-			// sandboxed runner bind-mounts, and what the prompt renders.
-			FilePath: mountPath,
-			Env:      wf.Secrets["forge_token"].Env,
-			Sinks:    append([]string(nil), wf.Secrets["forge_token"].Sinks...),
-		}}, secretguard.DefaultConfig())
+		// The run's clone credential, redaction only: the workflow declares
+		// no secret, so nothing renders a mount path into the prompt.
+		guard := BuildSecretGuard(secrets.WithCredentials(context.Background(), secrets.Credentials{
+			Clone: &secrets.CloneCredential{Name: "forge_token", Token: token, Origins: []string{"https://gitlab.example"}},
+		}), wf, nil, nil)
 		tools := tool.NewRegistry()
 		// The workspace is the tools' cwd at execution; the DEFS (name,
 		// description, schema) are static text. Registered per workspace so
@@ -256,9 +246,9 @@ func prefixWorkspace(t *testing.T) string {
 // witness of the same promise: two full claw executions of the REAL
 // converse_agent node on two checkouts, the scripted model capturing what
 // arrives in CreateMessageRequest — SystemBlocks (the built prompt and the
-// ambient block, joined) and the tool list. No secret guard here, so the
-// secrets block is absent by construction (the task-level test above
-// carries it at the sandbox mount spelling); what this adds is the proof
+// ambient block, joined) and the tool list. No secret guard here (the
+// task-level test above carries the clone credential's); what this adds is
+// the proof
 // that the assembly path itself — claw_backend's block order, the
 // recovery/nudge preamble excluded — reproduces the same bytes on the
 // wire, not just at task build.

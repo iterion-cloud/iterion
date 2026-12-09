@@ -82,7 +82,8 @@ dispatch_vars:
 
 ## Forge access for the PR push + creation + the issue back-link.
 ## The auto-provisioner requests these scopes and binds the connection
-## token under `forge_token` (cross-ref main.bot `secrets: { forge_token }`).
+## token under `forge_token`, the name the server resolves the run's clone
+## credential under (main.bot declares no secret for it).
 forge:
   ## issue_labeled: labeling an issue (e.g. "instrument") launches Obsy
   ## to wire the requested observability and open a PR back-linked to
@@ -93,6 +94,7 @@ forge:
     pull_requests: write     # open the PR
     repository: write         # push the branch
     issues: write             # post the PR URL back onto the source issue
+  push: branches  # the run pushes its own feature branch, never the default one
   secret: forge_token
 
 invocations:

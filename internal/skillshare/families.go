@@ -44,8 +44,8 @@ func Families() []Family {
 			Source:  "app-dev",
 			Mirrors: []string{"branch-improve-loop", "feature-dev", "instrument", "whole-improve-loop"},
 			Variants: []Variant{
-				{"docs-refresh", "adds §6 amend mode: when the run was launched ON a pull request, it lands its commits in that PR and comments instead of opening a second one."},
-				{"product-docs", "adds §4b draft mode and its own iterion/product-docs branch prefix: functional documentation is marked ready by the people who own the product, never by the bot."},
+				{"docs-refresh", "adds §4 amend mode: when the run was launched ON a pull request, it lands its commits in that PR and writes the comment the workflow posts there, instead of a second pull request."},
+				{"product-docs", "adds §2b draft mode and its own iterion/product-docs branch prefix: functional documentation is marked ready by the people who own the product, never by the bot."},
 			},
 		},
 		{

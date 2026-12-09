@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/SocialGouv/iterion/pkg/backend/model"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/sandbox"
@@ -27,7 +28,11 @@ func workflowHasFileSecrets(wf *ir.Workflow) bool {
 	return false
 }
 
-func addSecretFileMounts(ctx context.Context, spec *sandbox.Spec, wf *ir.Workflow, vars map[string]any) error {
+// vars are the run's resolved vars an inline `{{vars.X}}` value reads;
+// inputs are the launch values they were resolved from, which the cloud
+// inline-secret policy reads to see whether a var's text reads the process
+// environment (inlineSecretRefusal).
+func addSecretFileMounts(ctx context.Context, spec *sandbox.Spec, wf *ir.Workflow, vars, inputs map[string]any) error {
 	if spec == nil || wf == nil || len(wf.Secrets) == 0 {
 		return nil
 	}
@@ -46,6 +51,10 @@ func addSecretFileMounts(ctx context.Context, spec *sandbox.Spec, wf *ir.Workflo
 		value := ""
 		if s.HasInlineValue() {
 			value = resolveRuntimeSecretValue(s.Value, vars)
+			// Judged on the value this mount writes, before it is written.
+			if err := inlineSecretRefusal(wf, name, s, inputs, value); err != nil {
+				return err
+			}
 		} else {
 			value = creds.GenericSecret(name)
 		}
@@ -281,19 +290,11 @@ func seedForfaitConfigDir(ctx context.Context, run sandbox.Run, label, dir, moun
 }
 
 func resolveRuntimeSecretValue(expr string, vars map[string]any) string {
-	expr = strings.TrimSpace(expr)
-	if strings.HasPrefix(expr, "{{") && strings.HasSuffix(expr, "}}") {
-		inner := strings.TrimSpace(expr[2 : len(expr)-2])
-		if rest, ok := strings.CutPrefix(inner, "vars."); ok {
-			key := strings.TrimSpace(rest)
-			if vars == nil {
-				return ""
-			}
-			if v, ok := vars[key]; ok && v != nil {
-				return fmt.Sprint(v)
-			}
-			return ""
+	if key, ok := model.InlineSecretVarRef(expr); ok {
+		if v, ok := vars[key]; ok && v != nil {
+			return fmt.Sprint(v)
 		}
+		return ""
 	}
-	return ir.ExpandEnvWithDefault(expr)
+	return ir.ExpandEnvWithDefault(strings.TrimSpace(expr))
 }

@@ -256,6 +256,12 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if err != nil {
 			return nil, fmt.Errorf("compile child %q: %w", req.Source, err)
 		}
+		// A child declaring a clone credential name is refused as its
+		// parent's launch would be: the forge token reaches a run as its
+		// clone credential only, never as a declared secret.
+		if err := secrets.RefuseDeclaredCloneCredentials(childWf.Secrets); err != nil {
+			return nil, fmt.Errorf("subbot %q: %w", req.Source, err)
+		}
 		// A landing intent the child cannot act on never fires — its own
 		// `worktree: none` declaration, a parent sandbox it would adopt (the
 		// sandbox mounts one tree whatever the child declares), or this
@@ -453,6 +459,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 			runtime.WithSandboxRunObserver(r.sandboxRunObserver(sbObsCtx, sandboxObserverOpts{
 				runID: childRunID, tenantID: msg.TenantID, ownerID: msg.OwnerID,
 				secretRefs:  r.sandboxFileSecretRefs(ctx, childWf),
+				secretJudge: runRefreshJudge(ctx, childRunID, msg.TenantID, msg.OwnerID),
 				secretGuard: childGuard,
 				// No second checkpoint loop: a shared child is handed its
 				// parent's sandbox, and the parent's loop already preserves
@@ -513,6 +520,13 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		// the workspace, and its commits would die with that pod.
 		if req.ParentSandbox != nil {
 			opts = append(opts, runtime.WithSharedSandbox(req.ParentSandbox))
+		}
+		// The child runs on the parent's sealed credentials, its push
+		// allowance included: the sandbox it adopts refuses it when that
+		// allowance is wider than the parent sandbox's, whose git gateway is
+		// the one its git reaches.
+		if creds, ok := secrets.CredentialsFromContext(ctx); ok {
+			opts = append(opts, runtime.WithGitPushAllowance(creds.PushAllowance()))
 		}
 		// The sandboxed host-MCP transport (#2632): a child with a sandbox of
 		// its own gets the listener; a child sharing the parent's sandbox

@@ -18,6 +18,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/pluginsource"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/secure/hostfold"
+	"github.com/SocialGouv/iterion/pkg/server/cloudpublisher"
 	"github.com/SocialGouv/iterion/pkg/store"
 	"github.com/SocialGouv/iterion/pkg/trigger"
 	"github.com/SocialGouv/iterion/pkg/webhooks"
@@ -761,8 +762,10 @@ func secretOverrideStatus(err error) int {
 type secretOverrideLane struct {
 	// kind names the lane in a refusal ("webhook", "trigger subscription").
 	kind string
-	// forgeNames are the workflow-secret names the lane's bots read their
-	// forge token under: forge_token and each bot's manifest forge.secret.
+	// forgeNames are the names the server resolves the lane's bots' clone
+	// credential under: forge_token and each bot's manifest forge.secret —
+	// always among secrets.CloneCredentialNames, since a manifest naming
+	// another is refused at load (bundle.ErrForgeSecretNotCloneCredential).
 	forgeNames []string
 	// provider is a webhook lane's forge provider; "" on a webhook lane that
 	// talks to no forge (generic, connector) and on a trigger lane.
@@ -776,8 +779,9 @@ type secretOverrideLane struct {
 }
 
 // forgeSecretNamesFor is forge_token plus the manifest forge.secret of each
-// bot, as the team that owns the lane resolves it. A bot whose manifest does
-// not resolve contributes the default name only.
+// bot, as the team that owns the lane resolves it: a subset of
+// secrets.CloneCredentialNames. A bot whose manifest does not resolve
+// contributes the default name only.
 func (s *Server) forgeSecretNamesFor(ctx context.Context, tenantID string, botIDs ...string) []string {
 	seen := map[string]bool{bundle.DefaultForgeSecretName: true}
 	names := []string{bundle.DefaultForgeSecretName}
@@ -1056,7 +1060,10 @@ func (s *Server) installPluginSourceCredential(f *pluginsource.Fetcher) *plugins
 // connection must still serve the plan's repository, and two pins of
 // different connections are refused (no single instance to clone from).
 // A plan without a managed pin keeps the event's URL.
-func (s *Server) triggerRepoURL(ctx context.Context, plan trigger.LaunchPlan) (string, error) {
+//
+// The provider is the pinned connection's, empty when no managed pin names
+// one.
+func (s *Server) triggerRepoURL(ctx context.Context, plan trigger.LaunchPlan) (string, forge.Provider, error) {
 	names := make([]string, 0, len(plan.SecretOverrides))
 	for name := range plan.SecretOverrides {
 		names = append(names, name)
@@ -1068,28 +1075,103 @@ func (s *Server) triggerRepoURL(ctx context.Context, plan trigger.LaunchPlan) (s
 		secretID := plan.SecretOverrides[name]
 		conn, managed, err := s.forgeSecretOwner(ctx, plan.TenantID, secretID)
 		if err != nil {
-			return "", fmt.Errorf("bind secret_overrides[%s] of bot %s: %w", name, plan.BotID, err)
+			return "", "", fmt.Errorf("bind secret_overrides[%s] of bot %s: %w", name, plan.BotID, err)
 		}
 		if !managed {
 			continue
 		}
 		if conn.Provider == "" {
-			return "", fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which no longer exists — the launch has no forge instance to clone from", name, secretID, conn.ID)
+			return "", "", fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which no longer exists — the launch has no forge instance to clone from", name, secretID, conn.ID)
 		}
 		if pinnedName != "" && conn.ID != owner.ID {
-			return "", fmt.Errorf("secret_overrides[%s] and [%s] pin the managed secrets of two forge connections (%s, %s) — the launch clones from one instance only", pinnedName, name, owner.ID, conn.ID)
+			return "", "", fmt.Errorf("secret_overrides[%s] and [%s] pin the managed secrets of two forge connections (%s, %s) — the launch clones from one instance only", pinnedName, name, owner.ID, conn.ID)
 		}
 		served, err := s.connectionServesRepo(ctx, plan.TenantID, conn, secretID, plan.Repo)
 		if err != nil {
-			return "", fmt.Errorf("bind secret_overrides[%s] of bot %s: %w", name, plan.BotID, err)
+			return "", "", fmt.Errorf("bind secret_overrides[%s] of bot %s: %w", name, plan.BotID, err)
 		}
 		if !served {
-			return "", fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which does not serve repository %q — the launch is refused rather than cloning with that connection's token", name, secretID, conn.ID, plan.Repo)
+			return "", "", fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which does not serve repository %q — the launch is refused rather than cloning with that connection's token", name, secretID, conn.ID, plan.Repo)
 		}
 		owner, pinnedName = conn, name
 	}
 	if pinnedName == "" {
-		return plan.RepoURL, nil
+		return plan.RepoURL, "", nil
 	}
-	return forge.CloneURLFor(owner.BaseURL(), plan.Repo), nil
+	return forge.CloneURLFor(owner.BaseURL(), plan.Repo), owner.Provider, nil
+}
+
+// webhookCloneForgeProvider is the forge provider a webhook lane's clone
+// credential is bound under ("" for a lane that names no forge: generic,
+// connector).
+func webhookCloneForgeProvider(p webhooks.Provider) string {
+	switch p {
+	case webhooks.ProviderGitHub, webhooks.ProviderGitLab, webhooks.ProviderForgejo:
+		return string(laneForgeProvider(p))
+	}
+	return ""
+}
+
+// CloneCredentialBinder is the publisher's clone credential binder
+// (cloudpublisher.SetCloneCredentialBinder): the run's clone credential bound
+// by the constructors every server-side presentation of the same secret
+// uses, so a run carries its forge token toward exactly the origins the
+// server would present it to itself.
+func (s *Server) CloneCredentialBinder() cloudpublisher.CloneCredentialBinder {
+	return s.bindCloneCredential
+}
+
+// bindCloneCredential binds req's secret by its provenance — a secret a
+// connection or a repository integration manages reaches that connection's
+// forge; any other reaches the lane provider's SaaS origin and the
+// operator's ITERION_WEBHOOK_FORGE_HOSTS entries for it (every provider's
+// when the lane names none) — narrowed by the bot binding's hosts, and
+// answers the origins in secrets.CanonicalOrigin form. An empty binding is
+// a refusal naming its cause.
+func (s *Server) bindCloneCredential(ctx context.Context, req cloudpublisher.CloneCredentialRequest) ([]string, error) {
+	strict := s.outboundStrict()
+	// The origin the run would present the credential to: what an empty
+	// binding refuses.
+	repoOrigin, err := parseForgeOrigin(req.RepoURL, strict)
+	if err != nil {
+		return nil, fmt.Errorf("%w: clone credential %s: repository URL: %v", errForgeEgressRefused, req.SecretName, err)
+	}
+	owner, managed, err := s.forgeSecretOwner(ctx, req.TenantID, req.SecretID)
+	if err != nil {
+		return nil, err
+	}
+	source := req.SecretID
+	if source == "" {
+		source = "(value of " + req.SecretName + ")"
+	}
+	var cred boundForgeCredential
+	if managed {
+		cred = forgeCredentialForManagedSecret(owner, owner.Provider, source, "", strict)
+	} else {
+		providers := []forge.Provider{forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderForgejo}
+		switch p := forge.Provider(req.ForgeProvider); p {
+		case "":
+		case forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderForgejo:
+			providers = []forge.Provider{p}
+		default:
+			return nil, fmt.Errorf("clone credential %s: lane forge provider %q is not github, gitlab or forgejo", req.SecretName, req.ForgeProvider)
+		}
+		if cred, err = forgeCredentialForHandEnteredSecret(source, "", strict, providers...); err != nil {
+			return nil, err
+		}
+	}
+	cred = cred.narrowToHosts(req.BindingHosts, "the bot binding's allowed_hosts")
+	origins := cred.origins()
+	if len(origins) == 0 {
+		return nil, fmt.Errorf("%w: clone credential %s cannot reach %s: %s — %s", errForgeEgressRefused, req.SecretName, repoOrigin, cred.describe(), cred.remedy(repoOrigin))
+	}
+	out := make([]string, 0, len(origins))
+	for _, o := range origins {
+		canon, err := secrets.CanonicalOrigin(o.String())
+		if err != nil {
+			return nil, fmt.Errorf("clone credential %s: origin %s does not render canonically: %w", req.SecretName, o, err)
+		}
+		out = append(out, canon)
+	}
+	return out, nil
 }

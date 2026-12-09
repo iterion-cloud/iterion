@@ -915,10 +915,12 @@ webhook." No work needed beyond the override field above.
 
 ## Per-webhook secret override (e.g. a distinct forge token)
 
-The same per-webhook idea applies to the bot's **stored secrets** (the
-`secrets:` block), not just LLM keys. A bot like `review-pr` declares
-`forge_token` and the org binds it to one stored secret (bot-secret
+The same per-webhook idea applies to the bot's **stored secrets**, not just
+LLM keys. A repo-targeted run's clone credential is resolved by the server
+under `forge_token` (then `gitlab_token`, `github_token`) — no workflow
+declares it — and the org binds that name to one stored secret (bot-secret
 bindings; `ResolveGenericWithBindings` precedence user → binding → team).
+The server seals the token as the run's clone credential, never mounted.
 A webhook can **override** that binding per workflow-secret name via
 `webhooks.Config.SecretOverrides` (name → `secret_id`), threaded exactly
 like `KeyOverrides` (handler → `LaunchSpec` → `store.Run` →
@@ -955,9 +957,10 @@ at write time, naming the remedy, never a silent refusal at delivery:
   through its connection (`PATCH /api/teams/{id}/forge/connections/{conn_id}`
   with `pat`), and a repository's minted bot token is rotated by iterion.
 
-The override carries no binding-level `allowed_hosts`, so a run's
-egress falls back to the workflow's own `secrets.<name>.hosts` declaration.
-Server-side, the overridden `forge_token` is still bound to its origin: a
+The override carries no binding-level `allowed_hosts`, so a declared
+secret's egress falls back to the workflow's own `secrets.<name>.hosts`
+declaration. The overridden `forge_token` is sealed as the run's clone
+credential, bound to its origin: a
 secret a forge connection manages reaches that connection's forge only, and
 any other secret the provider's SaaS host or a host the operator lists in
 `ITERION_WEBHOOK_FORGE_HOSTS` for that provider (`gitlab:<host[:port]>`) —

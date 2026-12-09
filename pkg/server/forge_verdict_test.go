@@ -107,6 +107,38 @@ func TestForgePublishVerdict_CleanEnforceExecutesEveryVerb(t *testing.T) {
 	}
 }
 
+// The verdict's merge_method reaches the armer as the method it names —
+// rebase included — and an absent one as the contract's declared default,
+// merge: never another method.
+func TestForgePublishVerdict_ArmsWithTheNamedMergeMethod(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		want  forge.MergeMethod
+	}{
+		{`"merge_method":"rebase",`, forge.MergeRebase},
+		{`"merge_method":"squash",`, forge.MergeSquash},
+		{`"merge_method":"merge",`, forge.MergeMerge},
+		{``, forge.MergeMerge},
+	} {
+		t.Run(string(tc.want)+"/"+tc.field, func(t *testing.T) {
+			s, _ := newForgePublishTestServer(t)
+			registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r",
+				Capabilities: []string{publishCapMerge}})
+			ops := &fakeMergeOps{}
+			wireVerdict(t, s, &fakeGateClient{headSHA: "abc123def"}, ops)
+			verdict := `{"enabled":true,"arm_merge_when_pipeline_succeeds":true,` + tc.field + `"audited_sha":"abc123def","mode":"enforce"}`
+			w := httptest.NewRecorder()
+			s.handleForgePublishReview(w, publishReq("tok1", verdictBody(enabledGate, verdict)))
+			if w.Code != 200 {
+				t.Fatalf("code = %d body=%s", w.Code, w.Body.String())
+			}
+			if ops.armCalls != 1 || ops.armOpts.Method != tc.want {
+				t.Fatalf("arm calls=%d method=%q, want one arming with %q", ops.armCalls, ops.armOpts.Method, tc.want)
+			}
+		})
+	}
+}
+
 func TestForgePublishVerdict_RefusedWithoutCapabilities(t *testing.T) {
 	s, _ := newForgePublishTestServer(t)
 	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"}) // no caps
@@ -204,7 +236,7 @@ func TestForgePublishVerdict_MalformedVerdictIsA400(t *testing.T) {
 	}{
 		{"missing audited sha", `{"pr_url":"https://github.com/o/r/pull/42","summary":"s","verdict":{"enabled":true,"approve":true}}`},
 		{"unpinnable audited sha", `{"pr_url":"https://github.com/o/r/pull/42","summary":"s","verdict":{"enabled":true,"approve":true,"audited_sha":"main"}}`},
-		{"bad merge method", `{"pr_url":"https://github.com/o/r/pull/42","summary":"s","verdict":{"enabled":true,"arm_merge_when_pipeline_succeeds":true,"merge_method":"rebase","audited_sha":"abc123def"}}`},
+		{"bad merge method", `{"pr_url":"https://github.com/o/r/pull/42","summary":"s","verdict":{"enabled":true,"arm_merge_when_pipeline_succeeds":true,"merge_method":"fast-forward","audited_sha":"abc123def"}}`},
 		{"empty reviewer login", `{"pr_url":"https://github.com/o/r/pull/42","summary":"s","verdict":{"enabled":true,"request_reviewers":["  "],"audited_sha":"abc123def"}}`},
 	}
 	for _, tc := range cases {

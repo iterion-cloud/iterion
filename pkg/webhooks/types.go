@@ -953,6 +953,13 @@ type DeferredTarget struct {
 	// would not survive its first retry. Empty on a target legacy routed.
 	SubscriptionID string `bson:"subscription_id,omitempty" json:"subscription_id,omitempty"`
 	RoutedBy       string `bson:"routed_by,omitempty" json:"routed_by,omitempty"`
+	// PRHead and DefaultBranch are the git push facts the verified payload
+	// named — the head branch of a same-repository pull request and the
+	// repository's default branch — parked so a replay decides the same
+	// push allowance the inbound delivery would have. Empty on a target that
+	// names no pull request head, and on a row written before the fields.
+	PRHead        string `bson:"pr_head,omitempty" json:"pr_head,omitempty"`
+	DefaultBranch string `bson:"default_branch,omitempty" json:"default_branch,omitempty"`
 }
 
 // DeferredLaunch parks one webhook delivery's resolved launch for a

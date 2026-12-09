@@ -62,7 +62,7 @@ forge:
     pull_requests: write     # the review and its inline comments
     repository: read         # clone + read the diff
     statuses: write          # the INFORMATIONAL inclusion/rgaa commit status
-  secret: forge_token        # cross-ref with main.bot `secrets: { forge_token }`
+  secret: forge_token        # the pin the server resolves the run's clone credential under; main.bot declares no secret
   rationale: |
     Inclusion reads the pull request's diff; the iterion server posts one
     forge review with inline comments through the team connection's live

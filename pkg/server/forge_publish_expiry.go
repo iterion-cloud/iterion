@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -140,6 +141,13 @@ func (s *Server) expireForgePublishGrantForRun(ctx context.Context, runID string
 		// window its runner stated: the run will publish again.
 		return nil
 	}
+	retired, err := s.retireRunWrites(ctx, token, run)
+	if err != nil {
+		return fmt.Errorf("forge publish: retire the run writes of run %s's grant: %w", runID, err)
+	}
+	if retired {
+		return nil
+	}
 	if runAwaitsGateRepair(run) {
 		s.forgePublishTokens.expireIn(token, forgePublishGateGrace)
 		return nil
@@ -153,6 +161,59 @@ func (s *Server) expireForgePublishGrantForRun(ctx context.Context, runID string
 		return fmt.Errorf("forge publish: retire the grant of run %s: %w — it lives out its TTL", runID, err)
 	}
 	return nil
+}
+
+// forgeWriteGrantPostRunGrace is how long a grant that carried a run write
+// (runWriteCapabilities) outlives the last run holding it: the run's own last
+// calls in flight when its outcome lands, and no more. Its writes are
+// stripped at once; only a gate repair or a deferred verdict keeps the
+// grant longer, without them.
+const forgeWriteGrantPostRunGrace = 5 * time.Minute
+
+// retireRunWrites ends the run writes of the grant behind token once every
+// run holding it is over: the write capabilities are stripped from the grant
+// at once, and the grant expires after forgeWriteGrantPostRunGrace — unless
+// a gate repair may still need it (runAwaitsGateRepair) or a deferred verdict
+// waits on it, which keep it, writeless, for the existing reaper. retired
+// reports the grant was settled here.
+//
+// A grant another run still holds alive (a fork, a pinned launch) keeps its
+// writes: that run's own end retires them. Each holder is read through the
+// door (store.ObserveRun); one missing or deleted holds nothing, and one the
+// store cannot read counts alive — keeping a grant longer is the safe error for a holder, never for a
+// write, and the writes stay refused to an over run at every surface anyway.
+func (s *Server) retireRunWrites(ctx context.Context, token string, run *store.Run) (retired bool, err error) {
+	g, ok := s.forgePublishTokens.lookup(token)
+	if !ok || !slices.ContainsFunc(g.Capabilities, func(c string) bool { return slices.Contains(runWriteCapabilities, c) }) {
+		return false, nil
+	}
+	for _, id := range g.RunIDs {
+		if id == run.ID {
+			continue
+		}
+		_, other, lerr := store.ObserveRun(store.WithoutRunDataBinding(store.WithoutTenantFilter(ctx)), s.cfg.Store, id)
+		if lerr != nil && !errors.Is(lerr, store.ErrRunNotFound) && !errors.Is(lerr, store.ErrRunDeleted) {
+			return false, nil
+		}
+		if lerr == nil && other != nil && !runIsOver(other, false) {
+			return false, nil
+		}
+	}
+	var deferred bool
+	if _, err := s.forgePublishTokens.update(token, func(g *ForgePublishGrant) {
+		g.Capabilities = slices.DeleteFunc(slices.Clone(g.Capabilities), func(c string) bool { return slices.Contains(runWriteCapabilities, c) })
+		deferred = g.Deferred != nil
+		if !deferred && !runAwaitsGateRepair(run) {
+			g.CutBack = true
+		}
+	}); err != nil {
+		return false, err
+	}
+	if deferred || runAwaitsGateRepair(run) {
+		return false, nil
+	}
+	s.forgePublishTokens.expireIn(token, forgeWriteGrantPostRunGrace)
+	return true, nil
 }
 
 // runOwesGateVerdict reports whether a dead run is one the merge-gate

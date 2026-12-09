@@ -2,7 +2,7 @@ package server
 
 import (
 	"context"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/SocialGouv/iterion/pkg/store"
@@ -98,7 +98,7 @@ func TestInjectForgePublishVars_RefusesAnUntrustedLaunch(t *testing.T) {
 		// copied here: a hand-copied list drifts the same way the strip did.
 		var mintedKeys []string
 		for k := range minted {
-			if strings.HasPrefix(k, "forge_publish") || strings.HasPrefix(k, "forge_pr_state") || strings.HasPrefix(k, "forge_delivery") || strings.HasPrefix(k, "forge_dispatch") {
+			if slices.Contains(store.ServerMintedLaunchVars[:], k) {
 				mintedKeys = append(mintedKeys, k)
 			}
 		}
@@ -118,12 +118,39 @@ func TestInjectForgePublishVars_RefusesAnUntrustedLaunch(t *testing.T) {
 				t.Fatalf("the pull-request mint named the schedule-lane endpoint %s=%q: only a schedule's grant does", k, minted[k])
 			}
 		}
-		if len(mintedKeys) < len(store.ServerMintedLaunchVars)-len(scheduleOnly) {
-			t.Fatalf("the trusted mint produced %v — expected every server-minted var but the schedule-lane endpoints, so this test would not notice one surviving", mintedKeys)
+		// The run-read and run-write endpoints are written only for a grant
+		// carrying the matching capability, which depends on the bot's
+		// manifest: one the mint did not write is carried by hand like the
+		// schedule-lane ones.
+		readOnly := map[string]string{
+			forgePublishVarReadIssues:  forgeReadIssuesPath,
+			forgePublishVarPRThread:    forgePRThreadPath,
+			forgePublishVarGateHistory: forgeGateHistoryPath,
+			// The run-write endpoints, the same way: each written only for
+			// a grant carrying its write capability.
+			forgePublishVarIssueComment:  forgeIssueCommentPath,
+			forgePublishVarPRThreadReply: forgePRThreadReplyPath,
+			forgePublishVarIssueUpsert:   forgeIssueUpsertPath,
+			forgePublishVarPullOpen:      forgePullOpenPath,
+			// The merge-gesture endpoints, the same way: each written only
+			// for a grant carrying its gesture capability.
+			forgePublishVarMergeNow:     forgeMergeNowPath,
+			forgePublishVarMergeEnqueue: forgeMergeEnqueuePath,
+			forgePublishVarMergeDequeue: forgeMergeDequeuePath,
+			forgePublishVarMergeDisarm:  forgeMergeDisarmPath,
+		}
+		if len(mintedKeys) < len(store.ServerMintedLaunchVars)-len(scheduleOnly)-len(readOnly) {
+			t.Fatalf("the trusted mint produced %v — expected every server-minted var but the schedule-lane and run-read endpoints, so this test would not notice one surviving", mintedKeys)
 		}
 		carried := prVars()
 		for _, k := range mintedKeys {
 			carried[k] = minted[k]
+		}
+		for k, path := range readOnly {
+			if _, ok := minted[k]; !ok {
+				carried[k] = "https://elsewhere.example" + path
+				mintedKeys = append(mintedKeys, k)
+			}
 		}
 		for k, path := range scheduleOnly {
 			carried[k] = "https://elsewhere.example" + path

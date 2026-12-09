@@ -100,6 +100,17 @@ type RunBundle struct {
 	// runner re-read the current value mid-run and rewrite the secret's
 	// materialised file — the bundle snapshot alone would go stale.
 	GenericSecretRefs map[string]string `json:"generic_secret_refs,omitempty"`
+	// CloneCredential is the token a repo-targeted run clones, fetches and
+	// banks with, bound to the exact origins the server derived from its
+	// provenance. Set by the publisher only for a run that names a repository
+	// URL whose origin is one of them; nil otherwise. The runner reads it
+	// before any generic secret and refuses a clone outside its origins.
+	CloneCredential *CloneCredential `json:"clone_credential,omitempty"`
+	// GitPush is what the run may push to its bound repository, as the
+	// server decided it at launch (stored on the run, re-sealed as stored on
+	// every resume). Nil pushes nothing; it travels only beside the
+	// CloneCredential it governs.
+	GitPush *GitPushAllowance `json:"git_push,omitempty"`
 	// OAuthCredentials maps "claude_code" / "codex" → opaque blob
 	// that the runner materialises as a credentials.json /
 	// auth.json before spawning the CLI subprocess.
@@ -245,6 +256,15 @@ func SealRunBundle(sealer Sealer, tenantID, pool, runID string, b RunBundle) ([]
 		return nil, "", fmt.Errorf("secrets: pool %q is not a valid runner pool name", pool)
 	}
 	if err := b.checkGatewayCarriage(); err != nil {
+		return nil, "", err
+	}
+	if err := b.checkCloneCredential(); err != nil {
+		return nil, "", err
+	}
+	if err := b.CheckNoGenericCloneCredential(); err != nil {
+		return nil, "", err
+	}
+	if err := b.checkGitPush(); err != nil {
 		return nil, "", err
 	}
 	body, err := json.Marshal(b)

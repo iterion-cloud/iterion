@@ -567,6 +567,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// Workflow text never reads a credential-shaped name from this process's
 	// environment: it holds the platform's credentials, not the tenant's.
 	ir.SetProcessEnvPolicy(platformcfg.CloudProcessEnvPolicy())
+	// …nor an inline secret value: a run secret is a stored, vetted secret or a
+	// literal, never the process environment, and never a forge token
+	// iterion did not provide (runtime.SetCloudInlineSecretPolicy).
+	runtime.SetCloudInlineSecretPolicy(true)
 	// One fetcher for both halves of the plugin-source contract: the
 	// publisher materialises a team's sources at launch, the server verifies
 	// a source the same way at registration.
@@ -1048,6 +1052,18 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		// an HPA scale-down).
 		ShutdownDelay: cfg.Server.ShutdownDelay,
 	}, logger)
+	// The publisher seals a repo-targeted run's clone credential bound to
+	// the origins the server binds that secret to; it refuses such a run
+	// until this binder is installed, which happens before the server serves.
+	pub.SetCloneCredentialBinder(srv.CloneCredentialBinder())
+	// It refuses every run that resolved a workflow secret until the vetter
+	// that refuses forge credentials of a kind no run receives (a GitHub
+	// personal token) is installed, also before the server serves.
+	pub.SetRunForgeSecretsVetter(srv.RunForgeSecretsVetter())
+	// A GitHub App connection's clone credential is minted per run, for the
+	// run's repository and push allowance alone, in place of the
+	// connection-wide token.
+	pub.SetRunCloneTokenMinter(srv.RunCloneTokenMinter())
 
 	// Every boot reader of the deployment's own credentials is done: none of
 	// them stays in the environment the rest of the process, its workflows

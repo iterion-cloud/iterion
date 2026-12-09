@@ -28,7 +28,9 @@ The forge account itself is plumbing, under **Integrations → Repositories**
 
 1. **Connect a forge** once — OAuth (when an OAuth app is configured) or
    paste a personal access token (the fallback, and the only path for
-   self-hosted instances with no registrable OAuth app). iterion validates
+   self-hosted instances with no registrable OAuth app). **On GitHub only
+   the GitHub App mode is accepted**: a GitHub PAT or OAuth connection is
+   refused (see [GitHub: only App connections serve runs](#github-only-app-connections-serve-runs)). iterion validates
    the token (`GET /user`), reads the identity, vets the token (see
    [What a pasted token must be](#what-a-pasted-token-must-be)), and stores
    the credential **sealed**. On **GitLab**, the OAuth path offers *Post as a dedicated
@@ -151,7 +153,7 @@ forge:
   token_scopes:
     pull_requests: write
     repository: read
-  secret: forge_token            # the workflow-secret name the bot consumes
+  secret: forge_token            # the pin name: forge_token, gitlab_token or github_token (any other is refused at load); main.bot declares no secret for it
   webhook:
     launch_vars: { pr_review_mode: summary }
     min_replier_role: developer
@@ -177,10 +179,10 @@ Unknown events / scope keys / levels fail manifest parsing
 ([pkg/bundle/manifest.go:validateForgeRequirements](../pkg/bundle/manifest.go)).
 
 The scope keys are `pull_requests`, `repository`, `issues`, `webhooks`,
-`statuses`, `approvals`, `merge`, `reviewers`, `actions` and
-`security_alerts`, each at `read`, `write` or `admin`. Most are informational
-— they size the requested OAuth scope and are shown in the enable dialog.
-Five mint a **capability into the run's publish grant** — read from the
+`statuses`, `approvals`, `merge`, `reviewers`, `actions`,
+`security_alerts` and `security_alerts_org`, each at `read`, `write` or
+`admin`. Most are informational — they size the requested OAuth scope and are
+shown in the enable dialog. Eight mint a **capability into the run's publish grant** — read from the
 manifest of the bundle the launch runs, so a team bundle shadowing a catalogue
 slug without declaring them holds none — and a bot that does not declare one
 never holds it:
@@ -188,18 +190,184 @@ never holds it:
 | scope | grant capability | what it lets the run ask the server to do |
 |---|---|---|
 | `approvals` | `approve` | approve the merge request ([merge gate](merge-gate.md)) |
-| `merge` | `merge` | arm merge-when-pipeline-succeeds |
+| `merge` | `merge` | arm merge-when-pipeline-succeeds, with the verdict's `merge_method` as named: `merge` (the default when absent), `squash` or `rebase`; any other value refuses the publish (400). GitHub arms all three; GitLab arms `merge` (squash off) or `squash` and refuses `rebase` in band (`merge_error`): its project merge method, not an arming, decides how commits land |
 | `reviewers` | `reviewers` | request reviewers on escalation |
 | `actions` | `dispatch_workflow` | dispatch one workflow of the grant's repository (`POST /api/v1/forge/dispatch-workflow`) |
 | `security_alerts` at `read` | `security_alerts_read` | read the grant repository's code-scanning and Dependabot alerts and its scanning analyses (`POST /api/v1/forge/security-alerts`) |
 | `security_alerts` at `write` | `security_alerts_read` + `security_alerts_dismiss` | also dismiss an alert, under the server's policy and the schedule row's `security_alerts_mode` pin (`POST /api/v1/forge/dismiss-alerts`) |
+| `security_alerts_org` at `read` | `security_alerts_org_read` | read the Dependabot alerts of a GitHub organization the team's security-read App connection is installed on (`POST /api/v1/forge/security-alerts`, kind `org_alerts`) |
 | `review_bots: [<slug>…]` (not a scope: a list beside `token_scopes`) | `review_launch` | launch a listed bot on a pull request the run opened (`POST /api/v1/forge/launch-review`, [forge-review-launch.md](forge-review-launch.md)) |
+| `issues` at `read` or above | `issues_read` | read issues of the grant's repository by number, bounded, and on a pull-request grant the issues its pull request closes (`POST /api/v1/forge/read-issues`) |
+| `pull_requests` at `read` or above, pull-request launch | `pr_thread_read` | read the discussion of the grant's pull request, bounded (`POST /api/v1/forge/pr-thread`) |
+| `pull_requests` and `statuses` at `read` or above, pull-request launch | `gate_history_read` | read the gate history of the grant's pull request: the connection's identity, the reviews with their edit record, a commit's statuses with their authors, the head's check rollup — whole or refused (`POST /api/v1/forge/gate-history`, GitHub) |
+| `issues` at `write` | `issue_comment` | comment on an issue or pull request of the grant's repository; on a pull-request launch, on its pull request only (`POST /api/v1/forge/issue-comment`) |
+| `issues` at `write`, launch bound to no pull request | `issue_upsert` | create or update the bot's own issue, found by the marker the server writes into it (`POST /api/v1/forge/issue-upsert`) |
+| `pull_requests` at `write`, pull-request launch | `pr_thread_reply` | reply in the discussion of the grant's pull request: inside a review thread, or on its conversation (`POST /api/v1/forge/pr-thread-reply`) |
+| `pull_requests` and `repository` at `write`, launch bound to no pull request | `pull_open` | open a pull request from a branch the run pushed onto the default branch, or answer the open one of that branch (`POST /api/v1/forge/pull-open`) |
+| `merge` at `write`, pull-request launch | `merge_now`, `merge_enqueue`, `merge_dequeue`, `merge_disarm` | merge the grant's pull request now, put it in or take it out of its base's merge queue (a GitLab merge train), take its auto-merge down (`POST /api/v1/forge/merge-now`, `merge-enqueue`, `merge-dequeue`, `merge-disarm`) |
 
-(`statuses` is what makes a bot a required check; it mints no capability.)
+(`statuses` is what makes a bot a required check; alone it mints no capability.)
+
+`push: none|branches|pr_head|state_ref` (beside `token_scopes`, absent =
+`none`) is what a run of the bot may push to its repository through the
+runner's git gateway; anything but `none` requires `repository: write`. The
+server decides each run's allowance at the launch chokepoint
+(`pkg/server/git_push_allowance.go`), stores it on the run (write-once) and
+seals it beside the clone credential; every resume re-seals the stored value.
+An untrusted run pushes nothing; `branches` is any branch but the default one
+and `iterion/state/*`, `iterion/run-*`; `pr_head` is the head branch of the
+same-repository pull request the verified webhook payload names (never a
+launch var — on every other lane it is `none`); `state_ref` is
+`refs/heads/iterion/state/<bot-slug>`, from the launched bot id, never a
+`state_branch` var. The catalog's declarations are pinned by
+`bots/forge_push_catalog_test.go`.
+The runner builds the gateway (`pkg/gitgateway`) per claim from the sealed
+allowance, the clone credential (its token re-read on every request, fed by the
+credential's mid-run refresh) and the run's repository URL
+(`pkg/runner/git_gateway.go`); the sandbox of a trusted run binds its listener
+before the container starts and points the container's git at it through
+`GIT_CONFIG_*` (`url.<gateway>/r/0.git.insteadOf=<repo URL>`, a per-run bearer
+as `http.<gateway>/.extraHeader`, the gateway host in `NO_PROXY` —
+`pkg/runtime/sandbox_git_gateway.go`). An untrusted run, a run on the host and
+a noop driver get none of it. The gateway is the container's only way to the
+forge with the run's rights: the clone keeps no credential (no store, no
+`credential.helper`), and the runner's own git — the clone, the bank, the LFS
+upload, the workspace checkpoint, pushed from the host clone — presents the
+token through its environment. A subbot child pushes through its parent's
+gateway and is refused adoption when its own allowance is wider. The upstream
+waits `ITERION_GIT_GATEWAY_RESPONSE_TIMEOUT` (default `10m`) for the forge's
+answer to one request; `ITERION_GIT_GATEWAY_MAX_PACK` bounds one push (2 GiB).
+Both are the operator's: a stored bot variable may not set them.
+
+**Per-run clone token (GitHub App connections).** When a repo-targeted run's
+clone credential is a GitHub App connection's managed secret, the publisher
+does not seal the connection-wide installation token as the run's
+`CloneCredential`: the server mints the run its **own** installation token
+(`pkg/server/run_clone_token.go`), with `repositories: [<the run's repo>]` and
+exactly the permissions the run writes with — `contents: write,
+metadata: read` when its sealed push allowance is `branches`, `pr_head` or
+`state_ref`, or when the run is trusted and its bot writes the repository:
+its manifest declares `forge.token_scopes.repository: write`, or its served
+workflow declares `worktree: auto` itself (an unset field, which resolves to
+the auto default, does not count). The runner banks the run's commits
+host-side to `iterion/run-<id>` with this token. The flag is
+`store.RunGitPush.RepositoryWrite`: the manifest half is decided at the
+launch chokepoint, the workflow half by the run service on the workflow it
+compiles for the publish (`runview.settleWorkflowRepositoryWrite`), never
+from launch vars, and it is stored write-once with the push allowance (kept
+on resume and fork). `contents: read, metadata: read` otherwise (a pure
+reader such as review-pr). A catalog bot that commits in its workspace
+without a `worktree: auto` declaration says so with
+`forge.token_scopes.repository: write`; `bots/forge_repository_write_catalog_test.go`
+holds the write/read split of every catalog bot; nothing else (a token GitHub
+answers with more is revoked and the launch refused). The token never reaches
+the agent: the git gateway bounds the agent's pushes by the allowance. A clone URL whose owner is not the
+installation's account is refused. The token lives in a per-run record
+(generic secret scoped `iterion:run-clone`, out of every team's secret list),
+which is the `CloneCredential.Ref` the runner re-reads at claim and every five
+minutes. The forge credential sweep (one elected replica, every 10 minutes)
+re-mints it when less than 20 minutes remain while the run is live — queued,
+running, held warm at a human gate, or failed with its message still queued
+for redelivery — and never otherwise; a resume mints a new one and retires
+the earlier record. Once the run is no longer live, the run-terminal event
+and the sweep revoke it (`DELETE /installation/token`, idempotent) together
+with the token the last refresh replaced, and delete the record, after a
+30-minute grace that covers the runner's bank push after the final status
+write; a record no run claims (a launch that failed after the mint) is
+revoked after 15 minutes. A revocation the forge refuses keeps the record and
+is retried by the next pass, logged. A failed mint refuses the launch — never
+a fallback to the connection-wide token. Other connections (GitHub PAT/OAuth,
+GitLab, Forgejo) keep sealing the stored value. The token reaches the run as
+its clone credential only — never as a generic secret, never mounted: the
+server resolves it itself and refuses a workflow that declares
+`forge_token`, `gitlab_token` or `github_token`.
+
+The three **run reads** (`issues_read`, `pr_thread_read`, `gate_history_read`)
+are how a bot reads the forge: no run holds a forge token it could call the
+API with.
+Every repo-targeted launch of a bot declaring them is minted a grant: a
+pull-request launch's grant is bound to its repository and its pull request
+(`pull_number`); any other repo-targeted launch — an issue webhook, a board
+card, a studio or API launch on a repository, a repo-bound schedule — is minted
+a grant bound to its one repository and to no pull request, carrying
+`issues_read` alone. The run also receives `forge_provider` (`github`,
+`gitlab`, `forgejo`) and the endpoint vars `forge_read_issues_url`,
+`forge_pr_thread_url`, `forge_gate_history_url` for the reads its grant
+carries. Each call names its `run_id`; the server checks the run holds the
+grant, is trusted, of the grant's tenant and still running, then reads with
+the connection's live credential through the egress chokepoint — on a GitHub
+App connection, a token minted for the one call, narrowed to the one
+repository and the read permissions of its endpoint. Sizes are bounded
+(`pkg/server/forge_run_reads.go`: 20 issues per call, 16 KiB per issue body,
+200 comments and 256 KiB per thread, gate-history pages of 100 up to the
+dependency guard's own bounds, 4 MiB per answer); a gate history past its bound
+is refused `forge_read_incomplete`, never truncated. A provider without the
+read answers `501 forge_read_unsupported` (Forgejo names no closing issues and
+no review thread by id; the gate history is GitHub's).
+The four **run writes** (`issue_comment`, `pr_thread_reply`, `issue_upsert`,
+`pull_open`) replace the forge API writes a bot used to make with its token,
+under the same checks, minted on the same lanes, with the endpoint vars
+`forge_issue_comment_url`, `forge_pr_thread_reply_url`,
+`forge_issue_upsert_url`, `forge_pull_open_url`. On a GitHub App connection
+each write mints a token narrowed to the one repository and the write its
+endpoint needs (`issues: write` for an issue, `pull_requests: write` for a pull
+request). A text past its bound (`pkg/server/forge_run_writes.go`: 60 KiB per
+body, 256 bytes per title) is refused, never cut. `issue_upsert` finds the
+bot's issue only by the marker `<!-- iterion:issue-upsert bot=<bot> key=<key> -->`
+the server appends, among the open issues carrying the request's first label
+(10 pages of 100 at most, else refused `forge_write_search_incomplete`); a text
+carrying a marker is refused. `pull_open` serves only a run whose stored push
+allowance is `branches` (any other, or none, is refused
+`forge_write_run_push_not_branches` before the forge is asked), refuses the
+default branch and the engine's namespaces (`iterion/state/*`,
+`iterion/run-*`) as a head, and never merges or arms anything. A write grant loses its writes when the last run
+holding it is over and expires five minutes later
+(`forgeWriteGrantPostRunGrace`), unless a gate repair or a deferred verdict
+still needs it, writeless.
+The four **merge gestures** (`merge_now`, `merge_enqueue`, `merge_dequeue`,
+`merge_disarm`) are the merge-now doors of a gating bot that merges what it
+audited (`pkg/server/forge_run_merge.go`); the arming stays the
+`publish-review` verdict's. They are minted with the `merge` scope on a
+pull-request launch only, with the endpoint vars `forge_merge_now_url`,
+`forge_merge_enqueue_url`, `forge_merge_dequeue_url`, `forge_merge_disarm_url`,
+and retire with the run writes. A call names the grant's pull request and the
+full head `sha` it decided on; the server re-reads the pull request and refuses
+a closed one (`forge_merge_pull_not_open`) or a moved head
+(`forge_merge_head_moved`), never retargets. `merge-now` and `merge-enqueue`
+also require the gate verdict this grant posted through `publish-review` to be
+`success` on that very sha (`forge_merge_no_green_gate_verdict`). `merge-now`
+then requires the forge's own verdict that the merge bypasses nothing
+(GitHub: `MERGEABLE` and `CLEAN`, `UNSTABLE` or `HAS_HOOKS`; GitLab:
+`mergeable`), refuses a base with a merge queue (`forge_merge_queue_required`)
+and a method the repository does not allow (`forge_merge_method_not_allowed`;
+empty picks squash, merge, rebase in that order), and merges pinned to the sha.
+`merge-enqueue` refuses a base without a queue (`forge_merge_no_merge_queue`).
+`merge-dequeue` and `merge-disarm` take a commitment down and need no verdict;
+each answers `done: false` when there is nothing to take down. On a GitHub App
+connection each gesture mints a token for the one repository: `contents: write`
+and `pull_requests: write` for the merge, `pull_requests: write` (and
+`contents: read`) for the others. Forgejo answers `501`. The merge state they
+decide on is the gate-history kind `merge_state` (GitHub and GitLab): head,
+mergeability and its provider detail, the armed auto-merge, the base's merge
+queue and the pull request's entry, the allowed methods, and the repository's
+own auto-merge switch (`auto_merge_allowed`, GitHub; null where the provider
+names none).
+
+Every grant is **bound to its runs**: the launch chokepoint binds it to the
+run it is about to create, a fork and a pinned launch are added to it. Every
+grant surface — the run reads and writes, the security alerts, the dispatch,
+the review launch, `publish-review`, `pull-request` and `delivery-preflight` —
+acts for the run the request names (`run_id`, in the body or the
+`pull-request` query), which must be one the grant is bound to, or, when it
+names none, for the grant's one run; a grant several runs share needs the
+`run_id`. That run must hold the grant, be trusted, of the grant's tenant and
+still running, and a pull-request grant acts on its own pull request only. A
+grant bound to no run is refused `grant_bound_to_no_run`.
+
 The four merge-gate and dispatch scopes mint at `write` (or `admin`).
 The operator pin `forge_publish_mutations` set to anything but `true` strips
-every capability that changes the forge, and leaves `security_alerts_read`
-standing: a disarmed repository's posture bot keeps reporting and hides
+every capability that changes the forge — the run writes among them — and
+leaves `security_alerts_read`, `security_alerts_org_read` and the three run reads standing: a disarmed repository's posture bot keeps reporting and hides
 nothing. The security-alert surface, its guards and the App permissions it
 needs are in [forge-security-alerts.md](forge-security-alerts.md).
 
@@ -236,16 +404,23 @@ guard owns. See [Inbound webhooks § Per-bot routing](webhooks.md#per-bot-routin
 for the runtime fan-out, idempotency, and the suffix-wildcard author
 match (`*renovate[bot]`).
 
-## The managed-token design (why the downstream is unchanged)
+## The managed-token design
 
 The connection's admin token (OAuth user token / installation token / PAT)
 is used **only** to manage iterion's footprint on the forge — create hooks,
 list repos. It is **never** what a bot posts with. Instead the orchestrator
-derives a managed, team-scoped `forge_token` generic secret from it and pins
-it on the webhook via `SecretOverrides` (Tier-0 in
-`ResolveGenericWithBindings`). So the entire existing run path —
-`forge_token` → `RunBundle` → `/run/iterion/secrets/forge_token` →
-`glab`/`gh` — is **unchanged**. OAuth/App tokens are kept fresh by a
+derives a managed, team-scoped generic secret from it and pins it on the
+webhook via `SecretOverrides` under `forge_token` (Tier-0 in
+`ResolveGenericWithBindings`). For a repo-targeted run the publisher resolves
+`forge_token`, `gitlab_token`, `github_token` itself — the workflow declares
+none of them — and seals the first that resolves as the run's
+`RunBundle.CloneCredential`, bound to the forge's origins (a GitHub App
+connection's is swapped for a per-run installation token). The runner presents
+it from its own git only; it is never mounted as a file or an env var, and
+every forge read or write the bot makes goes through the server with the
+run's grant. A run whose push allowance writes the repository and for which no
+clone credential resolves is refused at launch; any other repo-targeted run
+clones anonymously. OAuth/App tokens are kept fresh by a
 background worker ([pkg/forge/refresh.go](../pkg/forge/refresh.go)) that
 re-seals the connection blob, then rewrites the managed secret's plaintext;
 PAT connections never refresh.
@@ -335,8 +510,9 @@ A pat connection stored before the policy is re-vetted by shape — not by
 the forge's facts — every time the server opens its token for use
 (`connection.ForgeAdminToken`, the lanes that bind the managed secret that
 copies it, and a run's merge): a token the shape policy refuses is no
-longer presented to the forge by the server. A bot run that mounts the
-managed secret as `forge_token` is outside this check. The connection's
+longer presented to the forge by the server, and a run whose credential is
+that managed copy is refused at launch (see
+[GitHub: only App connections serve runs](#github-only-app-connections-serve-runs)). The connection's
 lanes fail, the server log names the connection id, and
 `GET /api/teams/{id}/forge/connections/{conn_id}/health` answers the
 refusal in `live_error`, with the remedy — replace the token in place
@@ -349,6 +525,50 @@ since iterion appends the API path to the base — a scheme other than
 `http`/`https`, or no host. A path is kept: a GitLab served under a
 sub-path is a real instance. The one gate is `connection.ParseForgeBaseURL`;
 the OAuth-app store applies it again before it writes.
+
+## GitHub: only App connections serve runs
+
+A run hands its forge credential to an agent whose shell can read it. On
+GitHub the only credential iterion hands a run is a GitHub App installation
+token: minted by iterion, short-lived, bounded to the installation. A PAT or
+OAuth connection holds a person's own long-lived token with the reach of
+their whole account, so ([`pkg/server/forge_run_credential_policy.go`](../pkg/server/forge_run_credential_policy.go)):
+
+- **Creation.** `POST /teams/{id}/forge/connections` with `provider: github`
+  and `mode: pat` or `mode: oauth` (or no mode) answers 400 naming the App
+  mode; a GitHub OAuth flow already pending is refused at its callback,
+  before its code is redeemed. A re-authorisation of an existing connection
+  is not a creation and is not refused.
+- **Launch.** The cloud publisher asks the server to vet every workflow
+  secret a run resolved before anything is sealed
+  (`cloudpublisher.SetRunForgeSecretsVetter`; a publisher without the vetter
+  refuses every run that resolved one). The launch is refused, with an error
+  wrapping `cloudpublisher.ErrRunForgeCredentialRefused` and the remedy
+  *migrate to a GitHub App connection*, when a secret is:
+  - the managed secret of a GitHub PAT or OAuth connection, under any name;
+  - the managed copy of a stored personal access token of a refused kind
+    (`connection.StoredPATRefusal`: a GitHub OAuth, user or installation
+    token, or a token another forge issued);
+  - a hand-entered forge credential (`forge_token`, `gitlab_token`,
+    `github_token`) carrying a GitHub token prefix, on a GitHub lane, or on a
+    laneless run cloning a GitHub forge (github.com or an
+    `ITERION_WEBHOOK_FORGE_HOSTS` GitHub host). A hand-entered token is the
+    same class as a PAT connection's managed copy: the same pasted personal
+    token, which nothing mints or bounds per run.
+  The refusal applies to resumes too: the resume re-resolves its secrets.
+- **Existing connections.** A GitHub PAT or OAuth connection keeps its
+  server-side uses (hooks, repository listing, server-side publishing). The
+  connection views (`GET …/forge/connections`, `…/health`, the PATCH
+  answers, the repository rows and the bot setup checklist) report it
+  `degraded` with the remedy in `status_reason`, and `run_credential:
+  "refused"`; the stored row is unchanged, so the refresh worker and the
+  server-side lanes are too. Migrate: connect GitHub in App mode, enable the
+  repositories on it, then remove the PAT or OAuth connection.
+- **GitLab OAuth is flagged, not refused.** A GitLab OAuth connection that
+  does not post as project bots hands its runs the authorising account's own
+  token: its views carry `run_credential: "flagged"` with the remedy
+  (reconnect with `bot_identity=project_token`), and each launch on its
+  token logs a warning naming the connection. Its runs still launch.
 
 ## GitLab: OAuth as the bootstrap, a project bot per repository
 
@@ -366,11 +586,18 @@ hooks, mint — and gives every enabled repository its **own** identity:
 
 - **Enable mints the bot.** `Provision` calls
   `POST /projects/:id/access_tokens` with the grant (name `iterion-bot`, role
-  Maintainer, scope `api`, and an expiry — always named, since a GitLab that
-  requires the key refuses a request without one: GitLab's 365-day ceiling
-  first, then shorter ladder steps (364, 180, 90, 30, 7 days) until the
-  instance or group policy accepts one; the rotation walks the same ladder
-  when a policy shrank after the mint), reads the
+  **Developer** — Maintainer only when one of the repository's bots declares
+  the merge-gate `merge` scope at write, since arming
+  merge-when-pipeline-succeeds on a protected branch needs the role allowed
+  to merge there (`forge.projectBotAccessLevel`); a token GitLab answers at
+  another role is revoked and the enable refused — scope `api`, which notes,
+  commit statuses and approvals need, and an expiry — always named, since a GitLab that
+  requires the key refuses a request without one: the **lifetime bound**,
+  seven days by default (`forge.ProjectBotLifetime`; the operator moves it
+  with `ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS`, clamped to 7–365 days, a
+  value past the default logged as a widening; never a bot variable), then shorter ladder steps
+  until the instance or group policy accepts one; the rotation walks the same
+  ladder when a policy shrank after the mint), reads the
   bot user's login with the minted token, seals the token as the
   integration's **own** managed `forge_token` secret (never the connection's,
   which is shared by every repo), gives the bot the iterion-bot avatar, and
@@ -380,16 +607,45 @@ hooks, mint — and gives every enabled repository its **own** identity:
   reviewable author, the bot's own echoes are still recognised. A mint that
   nothing records — a hook the forge refuses after it — is revoked on the
   way out.
-- **Rotation.** The same ticker as the OAuth refresh sweeps integrations
-  whose bot expires within fourteen days and rotates the token **as the bot
-  itself** (`POST /projects/:id/access_tokens/self/rotate`, asking for the
-  lifetime the forge granted at mint — the bare default would be one week);
-  a token already dead is rotated through the admin grant instead. The secret
+- **Rotation.** The same ticker as the OAuth refresh sweeps every minted
+  bot and rotates the token **as the bot itself**
+  (`POST /projects/:id/access_tokens/self/rotate`, asking for the lifetime
+  the forge granted at mint, capped by the bound) once half its lifetime has
+  passed — three and a half days under the default week. A token whose expiry
+  lies past the bound (one minted for a year before the bound existed) is
+  rotated down to it at the next tick, whatever its age. A token already dead
+  is rotated through the admin grant instead. The secret
   is rewritten first, the row second: a crash in between leaves a row that is
   still due and a secret that works. A refusal is recorded on the integration
   (`project_bot.rotation_error`, shown on the Integrations tab) and retried
-  each tick; a bot inside the first half of its lifetime is never rotated, so
-  an instance whose maximum lifetime is shorter than the lead cannot churn.
+  each tick; a bot inside the first half of its lifetime (and within the
+  bound) is never rotated, so the sweep cannot churn. A rotation keeps the
+  bot's role (GitLab's rotate takes no role): a bot minted Maintainer before
+  the least-privilege rule, or whose repository's bots changed, keeps its
+  role until the repository is disabled and re-enabled, which mints a new
+  bot (`project_bot.access_level` records the role; absent means a bot
+  minted Maintainer before it was recorded). Each replica's first forge
+  sweep logs a WARN naming every bot whose role is above what its
+  repository's bots call for (`forge.OverPrivilegedProjectBots`), with the
+  integration, connection and tenant.
+- **Re-minting an over-privileged bot at Developer.** No admin endpoint
+  re-mints a bot in place; the procedure is the disable/enable pair, per
+  repository the WARN names:
+  1. Note the repository's enabled bots (Integrations tab, or
+     `GET /api/teams/{team}/forge/repo-bots`).
+  2. Disable the repository's bots (Integrations tab, or
+     `DELETE /api/teams/{team}/forge/repo-bots/{integration_id}`): the old
+     token is revoked on GitLab and its secret deleted.
+  3. Enable the same bots again (`POST /api/teams/{team}/forge/repo-bots`
+     with the connection, the repository and the bot ids): a new bot is
+     minted at the role its bots call for — Developer unless one declares
+     the merge-gate `merge` scope.
+  4. Check `project_bot.access_level` on the integration (30 = Developer) and
+     that the WARN is gone after the next restart.
+  Do it when no run is live on the repository: a run pins the old bot's
+  secret, which the disable deletes. The
+  board's "merge" and `runs merge` act with the connection's grant, not the
+  bot, so they keep working at Developer on a protected target branch.
 - **Disable revokes.** Deprovision revokes the token (as the bot first, then
   through the grant) and deletes the integration's secret with the row.
 - **Refusals are typed.** A mint GitLab refuses — the account below
@@ -405,13 +661,18 @@ hooks, mint — and gives every enabled repository its **own** identity:
   cannot be, so on such a repository it finds no token rather than another
   repository's — making that lane repository-aware is a follow-up.
 
-- **Studio board writes.** A card pushed to a forge issue, a pull request
-  opened or merged from a card, post as the repository's minted bot — the
+- **Studio board writes.** A card pushed to a forge issue, or a pull
+  request opened from a card, post as the repository's minted bot — the
   same writer as the review lane — never as the person whose grant
   bootstrapped the connection; that person is recorded in the team's audit
   log (`forge.board.issue_pushed`, `issue_updated`, `pull_opened`,
   `pull_merged`, with the connection, repository, number and the identity
-  that posted). Listing and reading pull requests keep the grant. A
+  that posted). A pull request **merged** from a card is the operator's
+  gesture and goes out under the connection's grant (`posted_as:
+  connection`), as does `runs merge` of a run whose pinned forge secret is
+  the repository's bot (`forgeTokenForRun`): the bot is minted at
+  Developer, which cannot merge into a protected target branch. Listing and
+  reading pull requests keep the grant. A
   repository with no minted bot — never enabled, or its bots disabled —
   answers `409` to the write (enable the repository's bots first) rather
   than posting as the person. A pull request opened from a card carries an
@@ -506,8 +767,8 @@ from it).
   - an OAuth app's client secret and the codes it exchanges go to the base
     URL of the app's own record (`forge_oauth_apps`), which whoever
     registered the app chose;
-  - a run's `forge_token` handed to the runner in its sealed bundle is
-    bounded by the run's own egress rules, not by this chokepoint;
+  - a run's clone credential handed to the runner in its sealed bundle is
+    bounded by the origins the server bound it to, not by this chokepoint;
   - the `iterion issue import` CLI presents the caller's own token to the
     base the caller names, in the caller's process;
   - credential-less public requests (the GitLab client's Gravatar probe, the
@@ -611,7 +872,7 @@ a procedure, not just a PATCH — see [merge-gate.md](merge-gate.md#switch-gate)
 | Provider | Mode(s) | Status |
 |---|---|---|
 | GitLab | OAuth **+ project bot** · OAuth · PAT | live ([pkg/forge/gitlab](../pkg/forge/gitlab)) |
-| GitHub | OAuth App · PAT · **GitHub App** | live ([pkg/forge/github](../pkg/forge/github)) |
+| GitHub | **GitHub App** (OAuth App · PAT: existing connections only, no run receives their token) | live ([pkg/forge/github](../pkg/forge/github)) |
 | Forgejo / Gitea | OAuth · PAT¹ | live ([pkg/forge/forgejo](../pkg/forge/forgejo)) |
 
 ¹ Forgejo OAuth-token API auth uses the Gitea `token` scheme like the PAT

@@ -30,7 +30,7 @@ type redeliveryFixture struct {
 	msg    *queue.RunMessage
 }
 
-func newRedeliveryFixture(t *testing.T, recordValue string) *redeliveryFixture {
+func newRedeliveryFixture(t *testing.T, recordValue, origin string) *redeliveryFixture {
 	t.Helper()
 	sealer, err := secrets.NewAESGCMSealerFromBase64("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 	if err != nil {
@@ -59,8 +59,7 @@ func newRedeliveryFixture(t *testing.T, recordValue string) *redeliveryFixture {
 		t.Fatal(err)
 	}
 	sealed, keyID, err := secrets.SealRunBundle(dekSealer, redeliveryTenant, "", redeliveryRunID, secrets.RunBundle{
-		GenericSecrets:    map[string]string{"forge_token": redeliveryExpiredTok},
-		GenericSecretRefs: map[string]string{"forge_token": id},
+		CloneCredential: &secrets.CloneCredential{Name: "forge_token", Token: redeliveryExpiredTok, Ref: id, Origins: []string{origin}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +79,7 @@ func newRedeliveryFixture(t *testing.T, recordValue string) *redeliveryFixture {
 // snapshot: the snapshot's installation token has expired by the time the
 // redelivery claims the run.
 func TestARedeliveryReadsTheCloneCredentialFromItsStoreRecordNotTheLaunchSnapshot(t *testing.T) {
-	f := newRedeliveryFixture(t, cloneCredTestToken)
+	f := newRedeliveryFixture(t, cloneCredTestToken, "https://gitlab.example")
 	r := &Runner{cfg: Config{Logger: iterlog.Nop(), RunSecrets: f.run, Sealer: f.sealer, GenericSecrets: f.gen}}
 
 	ctx, cleanup, err := r.injectCredentials(context.Background(), f.msg)
@@ -100,7 +99,7 @@ func TestARedeliveryReadsTheCloneCredentialFromItsStoreRecordNotTheLaunchSnapsho
 // still carries its launch credential, which may be valid, and the clone's
 // own refusal says so when it is not.
 func TestAnUnreadableStoreRecordKeepsTheLaunchSnapshot(t *testing.T) {
-	f := newRedeliveryFixture(t, cloneCredTestToken)
+	f := newRedeliveryFixture(t, cloneCredTestToken, "https://gitlab.example")
 	empty := secrets.NewMemoryGenericSecretStore() // the ref names no record here
 	r := &Runner{cfg: Config{Logger: iterlog.Nop(), RunSecrets: f.run, Sealer: f.sealer, GenericSecrets: empty}}
 
@@ -121,7 +120,7 @@ func TestAnUnreadableStoreRecordKeepsTheLaunchSnapshot(t *testing.T) {
 // and the workspace preparation clones.
 func TestARedeliveredRunClonesWithTheRefreshedForgeToken(t *testing.T) {
 	forge := newLFSForge(t, false, false)
-	f := newRedeliveryFixture(t, cloneCredTestToken)
+	f := newRedeliveryFixture(t, cloneCredTestToken, mustOrigin(t, forge.url))
 	r, _ := forgeRunner(t)
 	r.cfg.RunSecrets, r.cfg.Sealer, r.cfg.GenericSecrets = f.run, f.sealer, f.gen
 
@@ -133,7 +132,7 @@ func TestARedeliveredRunClonesWithTheRefreshedForgeToken(t *testing.T) {
 		t.Fatalf("injectCredentials: %v", err)
 	}
 	msg := &queue.RunMessage{RunID: redeliveryRunID, TenantID: redeliveryTenant, RepoURL: forge.url, RepoSHA: "feat"}
-	if _, _, err := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg); err != nil {
+	if _, _, err := r.prepareRepoWorkspace(ctx, msg); err != nil {
 		log, _ := forge.logs()
 		t.Fatalf("prepareRepoWorkspace on a redelivery whose store record is live: %v\nthe forge saw:\n%s", err, strings.Join(log, "\n"))
 	}
@@ -146,10 +145,10 @@ func TestACloneRefusedWith401IsTypedAsARefusedForgeCredential(t *testing.T) {
 	forge := newLFSForge(t, false, false)
 	r, _ := forgeRunner(t)
 	ctx := secrets.WithCredentials(context.Background(), secrets.Credentials{
-		Generic: map[string]string{"forge_token": redeliveryExpiredTok},
+		Clone: &secrets.CloneCredential{Name: "forge_token", Token: redeliveryExpiredTok, Origins: []string{mustOrigin(t, forge.url)}},
 	})
 	msg := &queue.RunMessage{RunID: "run-401", RepoURL: forge.url, RepoSHA: "feat"}
-	_, _, err := r.prepareRepoWorkspace(ctx, cloneCredWorkflow(), msg)
+	_, _, err := r.prepareRepoWorkspace(ctx, msg)
 	if err == nil {
 		t.Fatal("prepareRepoWorkspace succeeded with a token the forge refuses")
 	}

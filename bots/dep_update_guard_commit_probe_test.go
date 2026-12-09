@@ -3,18 +3,13 @@ package bots
 import (
 	"bytes"
 	"crypto/sha1" //nolint:gosec // git's commit-graph checksum is SHA-1 by format
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/SocialGouv/iterion/internal/catalogtest"
@@ -39,12 +34,13 @@ func onForge(o forgeOrigin) probeRemote {
 	return probeRemote{prURL: "https://github.com/acme/widgets/pull/7", gitRoot: o.gitRoot()}
 }
 
-// runCommitProbe runs commit_probe in ws with the forge token at tokenPath.
-func runCommitProbe(t *testing.T, ws, prepared, reported, tokenPath string, remote probeRemote, env []string) (commitProbeResult, string) {
+// runCommitProbe runs commit_probe in ws with the environment env: the run
+// holds no forge credential, and the probe is handed none.
+func runCommitProbe(t *testing.T, ws, prepared, reported string, remote probeRemote, env []string) (commitProbeResult, string) {
 	t.Helper()
 	body := toolScript(t, "dep-update-guard/main.bot", "commit_probe")
 	for ref, value := range map[string]string{"{{vars.workspace_dir}}": ws, "{{input.head_sha}}": prepared,
-		"{{input.sha}}": reported, "{{secrets.forge_token.path}}": tokenPath, "{{vars.pr_url}}": remote.prURL} {
+		"{{input.sha}}": reported, "{{vars.pr_url}}": remote.prURL} {
 		encoded, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
@@ -98,7 +94,7 @@ func runCommitProbe(t *testing.T, ws, prepared, reported, tokenPath string, remo
 func TestDepUpdateGuardCommitProbeReadsGit(t *testing.T) {
 	readOn := func(t *testing.T, remote probeRemote, ws, prepared, reported string, extra ...string) commitProbeResult {
 		t.Helper()
-		got, _ := runCommitProbe(t, ws, prepared, reported, "", remote, append(gittest.Env(), extra...))
+		got, _ := runCommitProbe(t, ws, prepared, reported, remote, append(gittest.Env(), extra...))
 		return got
 	}
 	forge := newForgeOrigin(t)
@@ -379,79 +375,84 @@ func TestDepUpdateGuardCommitProbeReadsGit(t *testing.T) {
 	})
 }
 
-// TestDepUpdateGuardCommitProbeTokenTravelsByEnvironment: the push evidence
-// needs a credentialed read of the remote, and the forge token reaches git
-// through its ENVIRONMENT — never its argv, never the probe's output. The
-// remote is a TLS server that records what git sends; a git shim records
-// every argv.
+// TestDepUpdateGuardCommitProbeAddsNoCredential: the run holds no forge
+// token, so the push-evidence read adds no credential — none on git's argv,
+// none in its environment, no token read — and it keeps the sandbox's
+// GIT_CONFIG_COUNT/KEY/VALUE entries, the rewrite of the forge URL onto the
+// run's git gateway. Here that rewrite points https://github.com/ at a local
+// forge holding the pushed alignment: the only way the read can find it, so
+// a certified push proves the entries were honoured, and a rewrite onto an
+// empty forge (the control) certifies nothing. A git shim records every argv
+// and every credential-shaped variable git starts with.
 //
-// Mutation (main.bot `commit_probe`): pass the header as `-c
-// http.extraHeader=…` on the command line — the argv assertion reddens; drop
-// the header — the server assertion reddens.
-func TestDepUpdateGuardCommitProbeTokenTravelsByEnvironment(t *testing.T) {
-	const token = "ghs_probeSecretToken1234567890"
-	var mu sync.Mutex
-	var auth []string
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		auth = append(auth, r.Header.Get("Authorization"))
-		mu.Unlock()
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer srv.Close()
-
+// Mutations (main.bot `commit_probe`): add "GIT_CONFIG_COUNT" to the
+// variables the forge read drops (the rewrite case is not certified); put an
+// `-c http.extraHeader=…` on its ls-remote (the argv assertion reddens).
+func TestDepUpdateGuardCommitProbeAddsNoCredential(t *testing.T) {
+	if body := toolScript(t, "dep-update-guard/main.bot", "commit_probe"); strings.Contains(body, "forge_token") || strings.Contains(body, "{{secrets.") {
+		t.Fatal("commit_probe still names a forge token: the run holds none")
+	}
+	forge := newForgeOrigin(t)
 	ws := t.TempDir()
 	gittest.InitRepo(t, ws)
-	prepared := gittest.Run(t, ws, "rev-parse", "HEAD")
+	gittest.Run(t, ws, "commit", "--allow-empty", "-m", "dependency bump")
+	audited := gittest.Run(t, ws, "rev-parse", "HEAD")
 	gittest.Run(t, ws, "commit", "--allow-empty", "-m", "alignment")
-	tokenPath := filepath.Join(t.TempDir(), "forge_token")
-	if err := os.WriteFile(tokenPath, []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	aligned := gittest.Run(t, ws, "rev-parse", "HEAD")
+	gittest.Run(t, ws, "push", "-q", forge.dir, "HEAD:refs/heads/main")
+
+	shim, logged := gitShim(t)
+	rewrite := func(root string) []string {
+		return append(gittest.Env(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url."+root+".insteadOf", "GIT_CONFIG_VALUE_0=https://github.com/")
 	}
+	pr := probeRemote{prURL: "https://github.com/acme/widgets/pull/7"}
+	if got, _ := runCommitProbe(t, ws, audited, "", pr, rewrite(forge.gitRoot())); !got.Moved || got.SHA != aligned {
+		t.Errorf("the gateway rewrite in the environment was not honoured: %+v", got)
+	}
+	if got, _ := runCommitProbe(t, ws, audited, "", pr, rewrite(newForgeOrigin(t).gitRoot())); got.Moved || !strings.Contains(got.Reason, "no push") {
+		t.Errorf("control: a rewrite onto a forge that holds nothing certified a push: %+v", got)
+	}
+	assertNoGitCredential(t, logged, "ls-remote")
+}
+
+// gitShim is a PATH directory whose git records its argv and every
+// credential-shaped variable it starts with into the returned log, then runs
+// the real git.
+func gitShim(t *testing.T) (dir, log string) {
+	t.Helper()
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
-	shim, argv := t.TempDir(), filepath.Join(t.TempDir(), "argv.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + argv + "\nexec " + real + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o700); err != nil {
+	dir, log = t.TempDir(), filepath.Join(t.TempDir(), "git.log")
+	script := "#!/bin/sh\nprintf 'argv %s\\n' \"$*\" >> '" + log + "'\n" +
+		"env | grep -i -e extraheader -e authorization | sed 's/^/env /' >> '" + log + "'\n" +
+		"exec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	var env []string
-	for _, kv := range gittest.Env() {
-		name := strings.ToUpper(strings.SplitN(kv, "=", 2)[0])
-		if strings.HasSuffix(name, "_PROXY") || name == "PATH" {
-			continue
-		}
-		env = append(env, kv)
-	}
-	env = append(env, "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "GIT_SSL_NO_VERIFY=1")
+	return dir, log
+}
 
-	got, out := runCommitProbe(t, ws, prepared, "", tokenPath,
-		probeRemote{prURL: "https://github.com/acme/widgets/pull/7", gitRoot: srv.URL + "/"}, env)
-	if got.Moved {
-		t.Fatalf("a remote that refused every read certified a push: %+v", got)
-	}
-	mu.Lock()
-	seen := slices.Clone(auth)
-	mu.Unlock()
-	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+token))
-	if !slices.Contains(seen, want) {
-		t.Errorf("the remote never received the token as an Authorization header (saw %q)", seen)
-	}
-	logged, err := os.ReadFile(argv)
+// assertNoGitCredential fails when the shim's log shows no `want` call, or
+// any credential handed to git.
+func assertNoGitCredential(t *testing.T, log, want string) {
+	t.Helper()
+	raw, err := os.ReadFile(log)
 	if err != nil {
 		t.Fatalf("the git shim recorded nothing: %v", err)
 	}
-	if !strings.Contains(string(logged), "ls-remote") {
-		t.Fatalf("the shim did not see the push-evidence read:\n%s", logged)
+	if !strings.Contains(string(raw), want) {
+		t.Fatalf("the shim did not see the %s:\n%s", want, raw)
 	}
-	encoded := base64.StdEncoding.EncodeToString([]byte("oauth2:" + token))
-	if strings.Contains(string(logged), token) || strings.Contains(string(logged), encoded) {
-		t.Errorf("the forge token reached git's argv:\n%s", logged)
-	}
-	if strings.Contains(out, token) || strings.Contains(out, encoded) {
-		t.Errorf("the forge token reached the probe's output: %s", out)
+	for _, line := range strings.Split(string(raw), "\n") {
+		low := strings.ToLower(line)
+		for _, bad := range []string{"extraheader", "authorization", "credential.helper", "x-access-token", "oauth2:"} {
+			if strings.Contains(low, bad) {
+				t.Errorf("git was handed a credential (%s): %s", bad, line)
+			}
+		}
 	}
 }
 
@@ -497,29 +498,38 @@ func TestDepUpdateGuardCommitEvidenceReachesEveryConsumer(t *testing.T) {
 	}
 }
 
-// TestDepUpdateGuardPushRecipeCarriesTheTokenByEnvironment runs the push
-// recipe the commit agent is told to follow — the skill's own block, as
-// written — against a TLS remote that records what git sends, with a git
-// shim recording every argv: the token reaches the remote as an
-// Authorization header, and never a process argument or a URL.
-//
-// Mutations (skills/dependency-pr-guard.md): put the token back into the
-// push URL (the argv assertion reddens); drop the header (the remote
-// assertion reddens).
-func TestDepUpdateGuardPushRecipeCarriesTheTokenByEnvironment(t *testing.T) {
+// skillSection is section `heading` of the dependency-pr-guard skill, up to
+// the next `## ` heading.
+func skillSection(t *testing.T, heading string) string {
+	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("dep-update-guard", "skills", "dependency-pr-guard.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc := string(raw)
-	start := strings.Index(doc, "## 5. Committing & pushing back")
+	start := strings.Index(doc, heading)
 	if start < 0 {
-		t.Fatal("the skill no longer has its push section")
+		t.Fatalf("the skill no longer has its %q section", heading)
 	}
 	section := doc[start:]
 	if end := strings.Index(section[1:], "\n## "); end >= 0 {
 		section = section[:end+1]
 	}
+	return section
+}
+
+// TestDepUpdateGuardPushRecipeIsAPlainPush runs the push recipe the commit
+// agent is told to follow (skill §5) — its own block, as written — in a
+// workspace whose origin is the pull request's GitHub URL, with the
+// sandbox's GIT_CONFIG_* entries rewriting that URL onto a local forge (the
+// run's git gateway): the plain push lands the branch there, and git is
+// handed no credential — no token, no header, no helper, no force.
+//
+// Mutations (skills/dependency-pr-guard.md §5): put an `http.extraHeader`
+// with the token back on the push (the recipe-text and argv assertions
+// redden); add `--force` (the recipe-text assertion reddens).
+func TestDepUpdateGuardPushRecipeIsAPlainPush(t *testing.T) {
+	section := skillSection(t, "## 5. Committing & pushing back")
 	open := strings.Index(section, "```sh\n")
 	if open < 0 {
 		t.Fatal("the push section carries no sh recipe")
@@ -530,72 +540,31 @@ func TestDepUpdateGuardPushRecipeCarriesTheTokenByEnvironment(t *testing.T) {
 		t.Fatal("the push recipe is not closed")
 	}
 	recipe = recipe[:closing]
+	low := strings.ToLower(recipe)
+	for _, bad := range []string{"token", "authorization", "extraheader", "credential", "curl", "--force", "push -f", "+head"} {
+		if strings.Contains(low, bad) {
+			t.Errorf("the push recipe carries %q — the run's gateway carries the push, with no credential and no force:\n%s", bad, recipe)
+		}
+	}
 
-	const token = "ghs_recipeSecretToken1234567890"
-	var mu sync.Mutex
-	var auth []string
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		auth = append(auth, r.Header.Get("Authorization"))
-		mu.Unlock()
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer srv.Close()
-
+	forge := newForgeOrigin(t)
 	ws := t.TempDir()
 	gittest.InitRepo(t, ws)
 	gittest.Run(t, ws, "commit", "--allow-empty", "-m", "alignment")
-	gittest.Run(t, ws, "remote", "add", "origin", srv.URL+"/acme/widgets.git")
-	tokenPath := filepath.Join(t.TempDir(), "forge_token")
-	if err := os.WriteFile(tokenPath, []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	real, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	shim, argv := t.TempDir(), filepath.Join(t.TempDir(), "argv.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + argv + "\nexec " + real + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	var env []string
-	for _, kv := range gittest.Env() {
-		name := strings.ToUpper(strings.SplitN(kv, "=", 2)[0])
-		if strings.HasSuffix(name, "_PROXY") || name == "PATH" {
-			continue
-		}
-		env = append(env, kv)
-	}
-	env = append(env, "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "GIT_SSL_NO_VERIFY=1",
-		"FORGE_TOKEN="+tokenPath)
-
+	gittest.Run(t, ws, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	shim, logged := gitShim(t)
 	cmd := exec.Command("sh", "-c", recipe)
 	cmd.Dir = ws
-	cmd.Env = env
-	// The remote refuses the push: what matters is what it was sent.
-	out, _ := cmd.CombinedOutput()
-
-	mu.Lock()
-	seen := slices.Clone(auth)
-	mu.Unlock()
-	encoded := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	if !slices.Contains(seen, "Basic "+encoded) {
-		t.Errorf("the remote never received the token as an Authorization header (saw %q; recipe output %s)", seen, out)
+	cmd.Env = append(gittest.Env(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url."+forge.gitRoot()+".insteadOf", "GIT_CONFIG_VALUE_0=https://github.com/")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the plain push through the gateway rewrite failed: %v (%s)", err, out)
 	}
-	logged, err := os.ReadFile(argv)
-	if err != nil {
-		t.Fatalf("the git shim recorded nothing: %v", err)
+	head, branch := gittest.Run(t, ws, "rev-parse", "HEAD"), gittest.Run(t, ws, "rev-parse", "--abbrev-ref", "HEAD")
+	if got := gittest.Run(t, forge.dir, "rev-parse", "refs/heads/"+branch); got != head {
+		t.Errorf("the forge's %s holds %s, want the pushed %s", branch, got, head)
 	}
-	if !strings.Contains(string(logged), "push") {
-		t.Fatalf("the shim did not see the recipe's push:\n%s", logged)
-	}
-	if strings.Contains(string(logged), token) || strings.Contains(string(logged), encoded) {
-		t.Errorf("the forge token reached git's argv:\n%s", logged)
-	}
-	if strings.Contains(string(out), token) || strings.Contains(string(out), encoded) {
-		t.Errorf("the forge token reached the recipe's output: %s", out)
-	}
+	assertNoGitCredential(t, logged, "push origin HEAD:refs/heads/"+branch)
 }
 
 // reparentInCommitGraph rewrites the workspace's commit-graph file so that it
@@ -659,77 +628,33 @@ func reparentInCommitGraph(t *testing.T, ws, commit, parent string) {
 	}
 }
 
-// TestDepUpdateGuardCommentRecipeKeepsTheTokenOffArgv runs the GitHub comment
-// recipe the skill gives the agents — its own block, as written — with a curl
-// shim that records its argv and its stdin, and a jq shim: the token reaches
-// curl as a header on its STDIN, and never as a process argument, where every
-// process in the sandbox can read it.
+// TestDepUpdateGuardSkillLeavesTheCommentToTheTools: the agents hold no
+// forge credential, so the skill gives them no comment recipe (§6): the
+// verdict comment, the gate and every merge gesture are post_feedback's and
+// arm_automerge's, through the run grant. No section hands an agent a forge
+// API call, a token or a header.
 //
-// Mutation (skills/dependency-pr-guard.md §6): put the header back on the
-// command line (`-H "Authorization: Bearer $(cat …)"`) — the argv assertion
-// reddens, and so does the stdin one.
-func TestDepUpdateGuardCommentRecipeKeepsTheTokenOffArgv(t *testing.T) {
+// Mutation (skills/dependency-pr-guard.md §6): put a curl call to
+// api.github.com back into the section (the section and whole-skill
+// assertions redden).
+func TestDepUpdateGuardSkillLeavesTheCommentToTheTools(t *testing.T) {
+	section := skillSection(t, "## 6. The PR comment is not yours to post")
+	if strings.Contains(section, "```") {
+		t.Errorf("the comment section carries a recipe — an agent has nothing to post with:\n%s", section)
+	}
+	for _, want := range []string{"post_feedback", "arm_automerge", "No agent"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the comment section does not say %q:\n%s", want, section)
+		}
+	}
 	raw, err := os.ReadFile(filepath.Join("dep-update-guard", "skills", "dependency-pr-guard.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := string(raw)
-	start := strings.Index(doc, "## 6. Posting the comment")
-	if start < 0 {
-		t.Fatal("the skill no longer has its comment section")
-	}
-	section := doc[start:]
-	if end := strings.Index(section[1:], "\n## "); end >= 0 {
-		section = section[:end+1]
-	}
-	open := strings.Index(section, "```sh\n")
-	if open < 0 {
-		t.Fatal("the comment section carries no sh recipe")
-	}
-	recipe := section[open+len("```sh\n"):]
-	closing := strings.Index(recipe, "```")
-	if closing < 0 {
-		t.Fatal("the comment recipe is not closed")
-	}
-	recipe = recipe[:closing]
-	if !strings.Contains(recipe, "curl") || !strings.Contains(recipe, "api.github.com") {
-		t.Fatalf("the first recipe of the comment section is not the GitHub curl call:\n%s", recipe)
-	}
-
-	const token = "ghs_commentSecretToken1234567890"
-	tokenPath := filepath.Join(t.TempDir(), "forge_token")
-	if err := os.WriteFile(tokenPath, []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	shim, logs := t.TempDir(), t.TempDir()
-	argv, stdin := filepath.Join(logs, "argv.log"), filepath.Join(logs, "stdin.log")
-	for name, body := range map[string]string{
-		"curl": "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + argv + "\ncat >> " + stdin + "\nprintf '{}'\n",
-		"jq":   "#!/bin/sh\nprintf '{\"body\":\"verdict\"}'\n",
-	} {
-		if err := os.WriteFile(filepath.Join(shim, name), []byte(body), 0o700); err != nil {
-			t.Fatal(err)
+	low := strings.ToLower(string(raw))
+	for _, bad := range []string{"forge_token", "api.github.com", "authorization:", "extraheader", "x-access-token"} {
+		if strings.Contains(low, bad) {
+			t.Errorf("the skill still hands the agents %q", bad)
 		}
-	}
-	cmd := exec.Command("sh", "-c", recipe)
-	cmd.Env = []string{"PATH=" + shim + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"FORGE_TOKEN=" + tokenPath, "BODY=verdict"}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("the recipe failed: %v (%s)", err, out)
-	}
-	called, err := os.ReadFile(argv)
-	if err != nil {
-		t.Fatalf("the curl shim recorded nothing: %v", err)
-	}
-	if strings.Contains(string(called), token) {
-		t.Errorf("the forge token reached curl's argv:\n%s", called)
-	}
-	fed, _ := os.ReadFile(stdin)
-	if !strings.Contains(string(fed), "Authorization: Bearer "+token) {
-		t.Errorf("curl was not handed the token as a header on its stdin (stdin %q, argv %q)", fed, called)
-	}
-	if strings.Contains(string(out), token) {
-		t.Errorf("the forge token reached the recipe's output: %s", out)
 	}
 }

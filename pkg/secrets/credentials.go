@@ -57,6 +57,13 @@ type Credentials struct {
 	// materialised file before a short-TTL credential (e.g. a 1h GitHub
 	// App installation token) expires under a long run.
 	GenericRefs map[string]string
+	// Clone is the run's clone credential (RunBundle.CloneCredential): the
+	// token git clones, fetches and banks with, and the exact origins it may
+	// be presented to. nil when the bundle carries none.
+	Clone *CloneCredential
+	// GitPush is the run's sealed push allowance (RunBundle.GitPush): nil
+	// pushes nothing.
+	GitPush *GitPushAllowance
 	// OAuthCredentialFiles maps "claude_code" / "codex" → the
 	// absolute path of a temp directory holding the materialised
 	// credentials.json or auth.json. The delegate backends pass

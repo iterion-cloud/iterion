@@ -313,7 +313,7 @@ type FacadeOperationError struct {
 
 func (e *FacadeOperationError) Error() string {
 	return fmt.Sprintf("runview: tool node %q declares `action: %s`, which the native facade for connector %q does not expose (it serves: %s) — "+
-		"name one of those verbs; a board act the facade does not serve (closing, commenting, assigning, …) goes through an agent or judge node's board tools under its capabilities: grant (C336 warns this at compile time). "+
+		"name one of those verbs; a board act the facade does not serve (closing, assigning, …) goes through an agent or judge node's board tools under its capabilities: grant (C336 warns this at compile time). "+
 		ConnectorAdmissionEnv+"=off keeps the old behaviour — the run starts and fails at the node.",
 		e.Node.NodeID, e.Node.Action, e.Node.Connector, strings.Join(e.Exposed, ", "))
 }

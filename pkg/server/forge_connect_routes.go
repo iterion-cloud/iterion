@@ -133,6 +133,10 @@ func (s *Server) connectForgeGitHubApp(w http.ResponseWriter, r *http.Request, t
 }
 
 func (s *Server) connectForgePAT(w http.ResponseWriter, r *http.Request, teamID, userID string, provider forge.Provider, baseURL string, req forgeConnectReq) {
+	if err := githubPersonalConnectRefusal(provider, "pat"); err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
 	token := strings.TrimSpace(req.PAT)
 	if token == "" {
 		httpError(w, http.StatusBadRequest, "pat required for mode=pat")
@@ -235,6 +239,10 @@ func forgeBotIdentityFor(provider forge.Provider, raw string) (string, error) {
 func (s *Server) connectForgeOAuth(w http.ResponseWriter, r *http.Request, teamID, userID string, provider forge.Provider, baseURL string, req forgeConnectReq) {
 	botIdentity, err := forgeBotIdentityFor(provider, req.BotIdentity)
 	if err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	if err := githubPersonalConnectRefusal(provider, "oauth"); err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
@@ -471,6 +479,15 @@ func (s *Server) handleForgeOAuthCallback(w http.ResponseWriter, r *http.Request
 		cVal := s.sessionCookie(r, forgeAgentBindingCookie)
 		if subtle.ConstantTimeCompare([]byte(cVal), []byte(pending.AgentBinding)) != 1 {
 			httpError(w, http.StatusBadRequest, "agent binding mismatch")
+			return
+		}
+	}
+	// A pending flow that creates a connection is judged again here, before
+	// its code is redeemed: the refusal holds for a flow started before it.
+	// A re-authorisation keeps an existing connection's row, not a new one.
+	if pending.ConnectionID == "" {
+		if err := githubPersonalConnectRefusal(pending.Provider, "oauth"); err != nil {
+			httpError(w, http.StatusBadRequest, "%v", err)
 			return
 		}
 	}

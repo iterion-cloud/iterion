@@ -132,9 +132,7 @@ func TestForgePublishReview_ProjectBotConnectionPostsAsTheBot(t *testing.T) {
 	if s.forgePublishTokens == nil {
 		s.forgePublishTokens = NewForgePublishTokenRegistry()
 	}
-	if err := s.forgePublishTokens.Register("run-tok", ForgePublishGrant{TeamID: "t1", ConnectionID: conn.ID, Repo: "group/api"}); err != nil {
-		t.Fatal(err)
-	}
+	registerPublishToken(t, s, "run-tok", ForgePublishGrant{TeamID: "t1", ConnectionID: conn.ID, Repo: "group/api", PullNumber: 7})
 	s.forgeReviewClientFor = nil // the real client resolution
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/forge/publish-review",
 		strings.NewReader(`{"pr_url":"`+outer.URL+`/group/api/-/merge_requests/7","summary":"Revi review summary"}`))

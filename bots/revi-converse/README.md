@@ -4,9 +4,10 @@ Conversational sibling of Revi (`review-pr`). When an authorized forge user
 asks a focused question on an open pull request (merge request on GitLab) —
 `/revi why is the SSRF critical?` — this bot reads the question plus the PR
 diff against its merge-base, writes one concise, `file:line`-grounded answer,
-and posts it as a **reply in the same discussion thread** via the
-`forge_token`. The model only drafts; a deterministic step posts. It never
-edits, fixes, or commits code.
+and posts it as a **reply in the same discussion thread** through the
+iterion server. The model only drafts; a deterministic step posts. No step
+holds a forge credential: the thread read and the reply cross the server
+with the run's grant. It never edits, fixes, or commits code.
 
 Each reply is one short, idempotent run: the bot holds no state, the forge
 thread is the conversation state. See
@@ -41,6 +42,13 @@ converse_scope  (tool, deterministic python script — no LLM, the entry node)
     marker; its facts repeat review-pr's diff_precheck (the bots suite
     runs both scripts on the same fixture repos and compares the common
     ones), and changed_files: -1 stays the "scope unknown" sentinel
+thread_read     (tool, deterministic python script — no LLM)
+  → the discussion the question replies to: the webhook's thread_context
+    as given, or, when it is empty, the thread read through the server's
+    pr-thread endpoint with the run's grant (pr_thread_read) — the review
+    thread discussion_id names, or the conversation; an empty transcript
+    comes with a note saying why (no grant, an unusable pr_url, the
+    server's refusal)
 converse_agent  (agent, claw, model inherited, session: fresh)
   → reads the SCOPE block, the thread and the operator's question, drafts
     the answer and hands it back in `converse_output.answer` — it never
@@ -48,7 +56,8 @@ converse_agent  (agent, claw, model inherited, session: fresh)
     short, a failed fetch) rides `converse_output.unchecked`
 publish_reply   (tool, deterministic python script — no LLM)
   → reads the thread once (a note that is an exact copy of this run's reply
-    means it already posted), posts the draft with the forge_token —
+    means it already posted), posts the draft through the server's
+    pr-thread-reply endpoint with the run's grant (pr_thread_reply) —
     rendering the agent's `unchecked` as a visible "Lecture partielle"
     note — then re-reads the created note by its id; emits posted,
     reply_url and a skipped_reason saying why not
@@ -133,49 +142,48 @@ event carry the fields Gitea implements (the file path, when any): a payload
 that names no side has no current line to focus, and degrades to the file's
 whole diff, said in the block.
 
-`publish_reply` reads the forge from `pr_url`'s path and posts where each
-forge's REST API takes a reply:
+`publish_reply` reads the repository and the number from `pr_url` the way
+the server binds the run's grant (`forge.ParsePullURL`), and the forge from
+the `forge_provider` the server minted (`pr_url`'s shape without it). It
+posts through `POST /api/v1/forge/pr-thread-reply` (`X-Iterion-Run: <the
+run's bearer>`, `{run_id, repo, number, discussion_id?, body}`), and the
+server replies with the team connection's live client:
 
-| `pr_url` | `discussion_id` | Posts to |
+| `pr_url` | `discussion_id` | The reply lands |
 |---|---|---|
-| GitHub `…/<o>/<r>/pull/<n>` | set (review-thread reply lane) | `POST /repos/<o>/<r>/pulls/<n>/comments/<id>/replies` |
-| GitHub | empty (`/revi <question>` PR comment) | `POST /repos/<o>/<r>/issues/<n>/comments` |
-| GitLab `…/<project>/-/merge_requests/<iid>` | set (both GitLab lanes) | `POST /projects/<project>/merge_requests/<iid>/discussions/<id>/notes` |
-| GitLab | empty | `POST /projects/<project>/merge_requests/<iid>/notes` |
-| Forgejo `…/<o>/<r>/pulls/<n>` | ignored | `POST /repos/<o>/<r>/issues/<n>/comments` |
+| GitHub `…/<o>/<r>/pull/<n>` | set (review-thread reply lane) | in that review thread |
+| GitHub | empty (`/revi <question>` PR comment) | on the PR conversation |
+| GitLab `…/<project>/-/merge_requests/<iid>` | set (both GitLab lanes) | in that discussion |
+| GitLab | empty | as an MR note |
+| Forgejo `…/<o>/<r>/pulls/<n>` | ignored | on the PR conversation |
 
-The API base is `https://api.github.com` for github.com, `<base>/api/v3`
-for a GitHub Enterprise host, `<base>/api/v4` on GitLab, `<base>/api/v1`
-on Forgejo, where `<base>` is `forge_base_url` when the webhook pinned one —
-`pr_url` must then sit on its host and under its path — and `pr_url`'s origin
-otherwise. A GitLab or Forgejo served under a sub-path is reached only
-through a webhook provisioned from a forge connection, whose base URL keeps
-the path: a base pinned through the webhook API is stored as scheme://host
-(`validateForgeBaseURL`), and reaches the run as the origin. Auth is `Authorization: Bearer` (GitHub, GitLab) or `token`
-(Forgejo); redirects are not followed. The script receives every value as a
-JSON literal in its temp file, so no size or byte (a NUL is dropped before
-posting) keeps it from running. Before posting, the body loses its
-carriage returns; on GitLab, a line opening on `/` then a letter gets a
-backslash (the quick-action guard, #2422); on every forge, the first line
-the webhook's command grammar reads gets one too when it opens on `/`, so the
-bot's reply never re-fires `/revi`. An unclosed code fence is closed, an
-answer past 60000 UTF-16 units is cut with a visible marker, and the run
-footer ([run-link](../../docs/agents/bots/run-link.md)) is appended — never
-cut. Every failure (no token or an unreadable one, an unusable `pr_url`, the
-forge's status and message, a re-read that misses) is `posted=false` with its
-reason (capped at 2000 characters, NUL bytes dropped from every field —
-they ride `converse_health`'s environment), exit 0.
+Redirects are not followed. The script receives every value as a JSON
+literal in its temp file, so no size or byte (a NUL is dropped before
+posting) keeps it from running; the bearer comes from its environment and is
+never written into the file. Before posting, the body loses its carriage
+returns; on GitLab, a line opening on `/` then a letter gets a backslash (the
+quick-action guard, #2422); on every forge, the first line the webhook's
+command grammar reads gets one too when it opens on `/`, so the bot's reply
+never re-fires `/revi`. An unclosed code fence is closed, an answer past
+60000 UTF-16 units or UTF-8 bytes (the server refuses a body past 60 KiB) is
+cut with a visible marker, and the run footer
+([run-link](../../docs/agents/bots/run-link.md)) is appended — never cut.
+Every failure (no grant, an unusable `pr_url`, the server's status, code and
+reason, a re-read that misses) is `posted=false` with its reason (capped at
+2000 characters, NUL bytes dropped from every field — they ride
+`converse_health`'s environment), exit 0.
 
 **Evaluation mode** (`--var publish_mode=off`, #3283) measures a question's
 cost and answer on a live thread without answering in it. The agent drafts as
 always; `publish_reply` reads the draft, checks the target, builds the body
 and refuses a credential in it, then stops before its first request: the
-forge sees nothing — no duplicate read, no POST — and no token is needed. It
+forge sees nothing — no duplicate read, no reply — and no grant is needed. It
 reports `posted=false`, `evaluation=true`, a `skipped_reason` opening on
 `evaluation mode (publish_mode=off)` and a summary naming the call it
 withheld; `converse_health` reads that as `evaluation mode`, not degraded and
 never OK. A check that would have stopped a real post (an empty draft, a
-`pr_url` or discussion id it cannot reply on, an answer carrying the token)
+`pr_url` or discussion id it cannot reply on, an answer carrying a secret's
+placeholder)
 still speaks first, under its own reason. Operators set the var — a
 launch's `--var` or `bot_args`, a remote launch, an integration's pinned
 launch vars — and so can a bot holding `board.create`, through a card's
@@ -188,19 +196,14 @@ expansion is refused at its launch admission — and holds the run to it: its
 merge-gate arms owe it nothing, it mints it no publish grant, and its
 hand-off walk skips it ([merge gate](../../docs/merge-gate.md#evaluation-mode)).
 
-**The forge token is not posted in a body.** Two guards. `forge_token` is
-granted the `file` sink only, so a `__ITERION_SECRET_forge_token__` the agent
-quotes — planted in a public thread, a diff or a question — is defused by the
-engine before the script runs and never materialised: the placeholder path is
-closed whatever the script checks. And the script refuses a text carrying, as
-written or as a forge renders it (HTML comments and tags dropped, entities
-decoded): the token's placeholder, raw or defused; the token; its percent,
-base64 (standard or URL-safe, padded or not) or hex encoding; and, for a
-token of 16 letters and digits or more, the token, its base64 or its hex (any
-case) with anything but letters and digits between their characters. That
-list is what it refuses: an agent that read the token file and encodes it
-another way is not recognised. On a refusal the draft is withheld from the
-report.
+**No secret's placeholder is posted.** The workflow declares no secret, so a
+`__ITERION_SECRET_…__` the agent quotes — planted in a public thread, a diff
+or a question — names nothing a materialiser resolves. And the script refuses
+a text carrying `__ITERION_SECRET_` as written or as a forge renders it (HTML
+comments and tags dropped, entities decoded); on a refusal the draft is
+withheld from the report. The clone credential is never mounted: the server
+seals it for the runner's own git, and the run's secret guard redacts it from
+every sink.
 
 ## Configuration
 
@@ -208,12 +211,11 @@ report.
 |---|---|---|---|
 | `workspace_dir` | string | `${PROJECT_DIR}` | The repo checkout the agent diffs and reads. |
 | `base_ref` | string | `main` | Branch comparison base; the agent diffs `merge-base base_ref HEAD`. The webhook handler overrides it from the PR's target branch. |
-| `pr_url` | string | `""` | The PR/MR URL the conversation lives on; `publish_reply` derives the forge, its API base, the project and the number from it, and `converse_health` counts a `reply_url` only on its host. Manual runs MUST pass it. |
+| `pr_url` | string | `""` | The PR/MR URL the conversation lives on; `thread_read` and `publish_reply` derive the repository and the number from it, and `converse_health` counts a `reply_url` only on its host. Manual runs MUST pass it. |
 | `discussion_id` | string | `""` | The thread id to reply in. Empty posts a new PR comment (GitLab: an MR note) instead. |
-| `forge_base_url` | string | `""` | The webhook's pinned forge web base, stamped by the webhook lanes when the config names one. `publish_reply` derives the API from it; empty derives it from `pr_url`'s origin. A sub-path survives only from a forge connection's base URL (a pin set through the webhook API keeps scheme://host). |
 | `trigger_note` | string | `""` | The operator's raw note body, including the leading slash-command. |
 | `converse_question` | string | `""` | The question itself — the args after `/revi`. Empty falls back to `trigger_note`. |
-| `thread_context` | string | `""` | The discussion transcript fetched and injected by the webhook handler. Empty on manual runs; the agent then reads the thread itself (a GET). |
+| `thread_context` | string | `""` | The discussion transcript fetched and injected by the webhook handler. Empty on manual runs; `thread_read` then reads the thread through the server. |
 | `replier` | string | `""` | Forge username of the operator who asked, used to address the answer. |
 | `thread_anchor_path` | string | `""` | The thread ROOT's anchor file (the review comment the thread hangs on), set by the webhook lanes on both GitLab entries and the GitHub/Forgejo review-thread reply. Empty when the thread hangs off the conversation or the forge names no position. |
 | `thread_anchor_old_path` | string | `""` | The file before a rename, when the forge reports one (GitLab's `old_path`). |
@@ -224,8 +226,8 @@ report.
 | `publish_mode` | string `""` \| `"off"` | `""` | Evaluation mode: `off` drafts the answer and sends nothing to the forge (see above). Set by an operator or a bot holding `board.create`, never by a webhook payload. |
 
 The studio launch form renders `converse_question` and `pr_url` top-level;
-`discussion_id`, `trigger_note`, `thread_context`, `replier`,
-`forge_base_url`, the six `thread_anchor_*` keys and `publish_mode` are
+`discussion_id`, `trigger_note`, `thread_context`, `replier`, the six
+`thread_anchor_*` keys and `publish_mode` are
 hidden from the form (all still settable via `--var` or `bot_args`). A
 manual run can pass the anchor vars too — `--var
 thread_anchor_path=app.go --var thread_anchor_line=42 --var
@@ -254,28 +256,26 @@ iterion run bots/revi-converse/main.bot \
 Pass `--var publish_mode=off` to compose an answer without posting it;
 inspect it with `iterion report --run-id <id>` (the draft is the agent's
 `answer`). Such a run reads `evaluation mode`: nothing reached the forge, by
-design. A run without the `forge_token` and without the var does not post
-either, but reads degraded: `converse_health`'s banner is `publish_reply`'s
+design. A run without a forge grant (a bare CLI run, no server) does not
+post either, but reads degraded: `converse_health`'s banner is `publish_reply`'s
 `skipped_reason`.
 Omitting `discussion_id` posts a new PR comment instead of a thread reply.
 
 ## Notable
 
-- **Secret**: `forge_token`, mounted `as: file`, `optional: true`,
-  `sinks: [file]` (ADR-146; `requires.iterion >= 4.7.0` reads the grant).
-  `publish_reply` reads it by the path its script renders
-  (`{{secrets.forge_token.path}}`); the agent reads the same file only for
-  the read-only thread GET — never into a prompt. Same binding name as
-  `review-pr`, so one org-level binding resolves both, and the same forge
-  identity the webhook's loop guard recognises. Missing token ⇒
-  `posted=false` with a `skipped_reason`. Requested scopes:
-  `pull_requests: write`, `repository: read`.
+- **Secrets**: none declared. The clone credential of a repo-targeted launch
+  is resolved and sealed by the server and presented by the runner's own git,
+  never mounted (`bots/forge_token_readers_catalog_test.go`).
+  The reads and the reply use the run's grant, minted from the requested
+  scopes `pull_requests: write` (pr_thread_read, pr_thread_reply),
+  `repository: read`; no grant ⇒ nothing read, `posted=false` with a
+  `skipped_reason`.
 - **Workflow block**: `repo_devbox: off` (answering a question about a diff
   reads the repo, it never builds it); no `worktree:` and no `sandbox:` are
   declared. Budget: `max_parallel_branches: 1`, `max_duration: 30m` (the
   agent's 20-step loop at up to ~30 s a step on the gateway, with the
   deterministic steps on top), `max_cost_usd: 5`.
-- **Read-only by construction**: the only write is `publish_reply`'s POST,
+- **Read-only by construction**: the only write is `publish_reply`'s reply,
   withheld in evaluation mode (`publish_mode=off`). No board writes, no
   source mutation.
 - **Deferred**: a `forge.reply` DSL capability (sibling of `board.create`)

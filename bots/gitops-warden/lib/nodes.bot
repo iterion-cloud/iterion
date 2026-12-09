@@ -163,11 +163,11 @@ for fe in files:
 # rendered from DETACHED SCRATCH WORKTREES — the judged workspace is never
 # written. A chart dir holding a symlink is refused: helm follows links
 # out of the chart and the render would publish runner files into the MR
-# comment. Registry-gated dependencies pull only when the optional
-# registry_user/registry_token secrets are mounted AND the OCI host is on
-# the operator-pinned allowlist (RENDER_REGISTRY_HOSTS) — the credential
-# is never presented to a host the diff named. Caps: charts, rendered
-# lines, wall clock.
+# comment. Remote dependencies pull only from hosts on the operator-pinned
+# allowlist (RENDER_REGISTRY_HOSTS), and anonymously: no registry
+# credential reaches a run a model drives (docs/secrets.md), so a private
+# registry's chart degrades the render, said in french. Caps: charts,
+# rendered lines, wall clock.
 def _render_section(files, mb, head):
     import time, difflib
     deadline = time.monotonic() + 600.0
@@ -215,9 +215,6 @@ def _render_section(files, mb, head):
     if helm is None:
         return {'status': 'unavailable', 'reason': 'helm n' + chr(39) + 'est pas disponible dans l' + chr(39) + 'image du runner',
                 'charts': capped, 'stats': {}, 'diff': ''}
-    reg_tok = '/run/iterion/secrets/registry_token'
-    reg_usr = '/run/iterion/secrets/registry_user'
-    have_reg = os.path.isfile(reg_tok) and os.path.isfile(reg_usr)
     allowed_hosts = set(h.strip() for h in os.environ.get('RENDER_REGISTRY_HOSTS', '').split(',') if h.strip())
     def has_symlink(dirpath):
         for root, dirs, fnames in os.walk(dirpath):
@@ -265,21 +262,10 @@ def _render_section(files, mb, head):
             refused = sorted(h for h in (hosts | web_hosts) if h not in allowed_hosts)
             if refused:
                 return 'hôte de dépôt non épinglé par l' + chr(39) + 'opérateur (RENDER_REGISTRY_HOSTS) : ' + ', '.join(refused)
-            if hosts and not have_reg:
-                return 'dépendances dans un registre privé — les secrets registry_user/registry_token sont requis'
-            usr = pw = ''
-            if hosts:
-                try:
-                    usr = open(reg_usr, encoding='utf-8', errors='replace').read().strip()
-                    pw = open(reg_tok, encoding='utf-8', errors='replace').read().strip()
-                except OSError:
-                    return 'les secrets de registre n' + chr(39) + 'ont pas pu être lus'
-            for host in sorted(hosts):
-                r = run([helm, 'registry', 'login', host, '-u', usr, '--password-stdin'], timeout=60, stdin_data=pw + chr(10), env_extra=helm_env)
-                if r is None or r.returncode != 0:
-                    return 'authentification au registre ' + host + ' refusée'
             r = run([helm, 'dependency', 'build', dirpath], timeout=240, env_extra=helm_env)
             if r is None or r.returncode != 0:
+                if hosts:
+                    return 'le tirage des dépendances a échoué (tirage anonyme : aucun identifiant de registre n' + chr(39) + 'est servi au run, un registre privé reste illisible)'
                 return 'le tirage des dépendances a échoué'
             return ''
         for cdir in capped if not unavail else []:

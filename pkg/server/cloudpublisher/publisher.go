@@ -19,10 +19,12 @@ import (
 	"github.com/SocialGouv/iterion/pkg/dsl/unit"
 	"github.com/google/uuid"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -127,7 +129,7 @@ type Config struct {
 	// rotates would otherwise let a long run die at token expiry.
 	RotatedOAuthKinds []secrets.OAuthKind
 	// ForgeConnections, when non-nil, lets the publisher resolve the
-	// github_app connection a run's forge_token came from and thread its
+	// github_app connection a run's clone credential came from and thread its
 	// bot login to the runner, so an installation token's commits are
 	// attributed to the App bot (the runner can't self-resolve it — see
 	// RunBundle.ForgeAppBotLogin).
@@ -263,6 +265,7 @@ type Publisher struct {
 	oauthForfait         secrets.OAuthStore
 	rotatedOAuthKinds    map[string]bool
 	forgeConns           connection.ForgeStore
+	forgeSecretVetter    atomic.Pointer[RunForgeSecretsVetter] // SetRunForgeSecretsVetter; nil refuses a run that resolved a workflow secret
 	pluginSources        *pluginsource.Resolver
 	sandboxImage         func(context.Context) string
 	credPool             *credpool.Broker
@@ -275,6 +278,13 @@ type Publisher struct {
 	identity             TeamResolver
 	pools                RunnerPoolResolver
 	requireLLMCredential bool
+	// cloneBinder is the server's clone credential binder
+	// (SetCloneCredentialBinder); nil refuses a repo-targeted run that
+	// carries a forge credential.
+	cloneBinder atomic.Pointer[CloneCredentialBinder]
+	// cloneMinter is the server's per-run clone token minter
+	// (SetRunCloneTokenMinter); nil seals the stored secret's value.
+	cloneMinter atomic.Pointer[RunCloneTokenMinter]
 	// priceFeedEffective answers the run's effective gateway price-feed
 	// table (ADR-163): the server-side fold over the platform, org and
 	// team feeds, nil when no feed answers. A func, not a store handle:
@@ -724,7 +734,7 @@ var errUntrustedRequiresSecrets = errors.New("untrusted workspace cannot be give
 // the run's content boundary (a launch) or replays the one the run froze (a
 // resume) decides the bundle's ambient refusal and the ladder's screen
 // (content_boundary.go).
-func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID, tenantID, ownerID, botID, runnerPool string, wf *ir.Workflow, keyOverrides, secretOverrides map[string]string, view model.RouteView, launchVars map[string]string, trust store.RunTrust, pinnedProviders []string, routePolicy *store.RunLLMRoutePolicy, poolAttachment *store.RunPoolAttachment, boundary boundarySource) (credResolution, error) {
+func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID, tenantID, ownerID, botID, runnerPool string, wf *ir.Workflow, keyOverrides, secretOverrides map[string]string, view model.RouteView, launchVars map[string]string, trust store.RunTrust, pinnedProviders []string, routePolicy *store.RunLLMRoutePolicy, poolAttachment *store.RunPoolAttachment, boundary boundarySource, clone cloneTarget) (credResolution, error) {
 	// The launch-frozen pinned set (store.Run.PinnedProviders), passed in
 	// rather than derived here: the resume path must replay the launch's
 	// answer, not re-derive it from a source that may have moved. Only the
@@ -1031,12 +1041,13 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 				}
 
 			case credentialTierGeneric:
-				// An untrusted workspace resolves NO workflow secret. This is
-				// the tier that puts the tenant's forge_token into the run's
-				// credential bundle, and the runner writes that token into
-				// the clone's git credential store (pkg/runner/loop_gitws.go)
-				// — i.e. into a working tree whose content the PR author
-				// wrote. The refusal is loud rather than a silent skip: a bot
+				// An untrusted workspace resolves NO workflow secret and no
+				// clone credential. This is the tier that puts the tenant's
+				// secrets into the run's credential bundle, and the runner
+				// authenticates its git with the clone credential
+				// (pkg/runner/loop_gitws.go) against a working tree whose
+				// content the PR author wrote. The
+				// refusal is loud rather than a silent skip: a bot
 				// whose manifest declares a secret it cannot be given here is
 				// a misconfigured lane, not a run to start anyway.
 				//
@@ -1054,14 +1065,24 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					}
 					return nil
 				}
+				// A workflow declaring a clone credential name is refused:
+				// the forge token reaches a run as its clone credential only,
+				// never as a declared secret. SubmitLaunch and SubmitResume
+				// refuse it before anything persists; this is the backstop of
+				// every walk.
+				if err := refuseDeclaredCloneCredential(runID, wf); err != nil {
+					return err
+				}
 				// 2. Workflow/user generic secrets. A declared secret with an empty
 				// value means "resolve a stored secret of the same name" for this run.
+				genericResolved := map[string]secrets.GenericResolution{}
 				if p.genericSecrets != nil && wf != nil && len(wf.Secrets) > 0 {
 					names := genericSecretNamesForWorkflow(wf)
 					resolved, unreadable, err := secrets.ResolveGenericWithBindingsReport(ctx, p.genericSecrets, p.botBindings, tenantID, ownerID, botID, names, secretOverrides, p.sealer, p.credentialUses(), p.logger)
 					if err != nil {
 						return fmt.Errorf("cloudpublisher: resolve workflow secrets: %w", err)
 					}
+					genericResolved = resolved
 					// Required-secret launch gate: a non-`optional` declared secret with no
 					// inline value MUST resolve to a non-empty value. If it resolves to
 					// nothing (store secret deleted, no binding, no override) fail the launch
@@ -1109,13 +1130,51 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 							bundle.GenericSecretRefs[name] = r.SecretID
 						}
 					}
-					// When the run's forge token came from a github_app connection,
-					// thread the App bot login so the runner can seed the App-bot git
-					// committer (an installation token can't `GET /user`). Best-effort:
-					// a lookup failure just leaves the neutral fallback identity.
-					if login := p.appBotLoginForForgeToken(ctx, tenantID, resolved); login != "" {
+				}
+				// 3. The clone credential of a repo-targeted run, resolved by
+				// the server itself — whatever the workflow declares.
+				cloneName, cloneRes, err := p.resolveCloneCredential(ctx, runID, tenantID, ownerID, botID, secretOverrides, clone)
+				if err != nil {
+					return err
+				}
+				// A credential of a kind no run receives (a GitHub personal
+				// token, a refused stored PAT, a forge token iterion did not
+				// provide, a forge, tracker or registry credential within a
+				// model's reach) refuses the launch before anything is sealed:
+				// the declared secrets and the clone credential, judged
+				// together.
+				vetValues, vetRefs := map[string]string{}, map[string]string{}
+				vetResolved := map[string]secrets.GenericResolution{}
+				maps.Copy(vetValues, bundle.GenericSecrets)
+				maps.Copy(vetRefs, bundle.GenericSecretRefs)
+				maps.Copy(vetResolved, genericResolved)
+				if cloneName != "" {
+					vetValues[cloneName] = string(cloneRes.Plaintext)
+					vetRefs[cloneName] = cloneRes.SecretID
+					vetResolved[cloneName] = cloneRes
+				}
+				if err := p.vetRunForgeSecrets(ctx, runID, tenantID, clone, wf, vetValues, vetRefs, vetResolved); err != nil {
+					return err
+				}
+				if cloneName != "" {
+					// When the run's forge token came from a github_app
+					// connection, thread the App bot login so the runner can
+					// seed the App-bot git committer (an installation token
+					// can't `GET /user`). Best-effort: a lookup failure just
+					// leaves the neutral fallback identity.
+					if login := p.appBotLoginForForgeToken(ctx, tenantID, map[string]secrets.GenericResolution{cloneName: cloneRes}); login != "" {
 						bundle.ForgeAppBotLogin = login
 					}
+					// The clone credential is sealed bound to the origins its
+					// provenance allows, and the launch is refused when the
+					// repository URL is on none of them — whichever lane
+					// named that URL.
+					if err := p.sealCloneCredential(ctx, runID, tenantID, clone, &bundle, cloneName, cloneRes); err != nil {
+						return err
+					}
+					// The push allowance the server decided travels beside the
+					// clone credential it governs, as the run stores it.
+					sealGitPush(clone, &bundle)
 				}
 
 			case credentialTierOAuth:
@@ -1814,7 +1873,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 	// to refuse. A launch never reaches this with nothing (team_gateway needs
 	// the sealed key); a resume replaying the stamp may, when the team's key
 	// is gone since.
-	if noLLMCred && len(bundle.GenericSecrets) == 0 && !teamGateway {
+	if noLLMCred && len(bundle.GenericSecrets) == 0 && bundle.CloneCredential == nil && !teamGateway {
 		return res, nil
 	}
 
@@ -4081,6 +4140,18 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 				strings.Join(refused, ", "), strings.Join(ir.DeclaredVarNames(wf), ", "))
 		}
 	}
+	// A launch var carrying a GitHub or GitLab token is refused here, before
+	// anything persists: the run's model and shell would read it.
+	if err := refuseLaunchVarForgeTokens(runID, inputs); err != nil {
+		return runview.LaunchSubmission{}, err
+	}
+	// A workflow declaring a clone credential name is refused here, before
+	// anything persists: the server seals the run's forge token itself and
+	// never mounts it. Every cloud lane (API, studio, webhook, trigger,
+	// schedule, connector, board dispatch) launches through this point.
+	if err := refuseDeclaredCloneCredential(runID, wf); err != nil {
+		return runview.LaunchSubmission{}, err
+	}
 	// The team's pool mapping, resolved BEFORE anything persists: the run
 	// document freezes it (a later re-mapping must not move this run), and
 	// a mapped team whose pool dispatch is not wired yet is refused here —
@@ -4137,6 +4208,11 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		ProjectPath:       spec.ProjectPath,
 		BotID:             spec.BotID,
 		BotSourceTenant:   botSourceTenantOf(spec.BotBundle),
+
+		// The server's push allowance and the lane's forge provider, stored
+		// write-once: every resume re-seals and re-binds from these.
+		GitPush:            spec.GitPush,
+		CloneForgeProvider: spec.CloneForgeProvider,
 		// The tier the launch resolver actually served, in its own field:
 		// BotSourceTenant is empty for a baked bundle AND for a run that
 		// resolved no bot, so it cannot say which of the two happened.
@@ -4290,7 +4366,7 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	// The repository this launch serves rides the context into the walk:
 	// a key restricted to repositories is spent only for one of them.
 	ctx = secrets.WithLaunchRepo(ctx, spec.ProjectPath)
-	creds, err := p.resolveAndSealCredentials(ctx, runID, orgID, tenantID, ownerID, spec.BotID, runnerPool, wf, spec.KeyOverrides, spec.SecretOverrides, launchView, spec.Vars, spec.Trust, r.PinnedProviders, spec.LLMRoutePolicy, spec.PoolAttachment, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(ctx, runID, orgID, tenantID, ownerID, spec.BotID, runnerPool, wf, spec.KeyOverrides, spec.SecretOverrides, launchView, spec.Vars, spec.Trust, r.PinnedProviders, spec.LLMRoutePolicy, spec.PoolAttachment, boundaryDerived, cloneTarget{repoURL: spec.RepoURL, forgeProvider: spec.CloneForgeProvider, gitPush: spec.GitPush})
 	// A donor's admission is consumed the moment it is granted. Armed BEFORE
 	// the error check: resolveAndSealCredentials can fail AFTER acquiring —
 	// sealing the bundle, persisting it — and still returns the grant. Every
@@ -4858,6 +4934,11 @@ func publishInstant(now time.Time, marker time.Time, grant *credpool.Grant) time
 }
 
 func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, wf *ir.Workflow, cs *runview.CompiledSource) (retErr error) {
+	// A resume serves the workflow again, warm or cold: one declaring a
+	// clone credential name is refused before either continues it.
+	if err := refuseDeclaredCloneCredential(spec.RunID, wf); err != nil {
+		return err
+	}
 	// A run its runner holds warm (ADR-183) continues in place there; any
 	// other answer, or one the holder does not continue, resumes cold below.
 	handled, judged, err := p.tryWarmResume(ctx, spec)
@@ -5171,6 +5252,13 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 		prior.BudgetOverrides = persisted
 	}
 
+	// The run's stored inputs are judged again on every resume: a fork's
+	// supplied values and a run launched before the launch judged them reach
+	// the runner through here.
+	if err := refuseLaunchVarForgeTokens(spec.RunID, prior.Inputs); err != nil {
+		return err
+	}
+
 	// Keys may have rotated between launch and resume; using the prior run's
 	// secrets ref blindly would inject stale plaintext. Preserve BotID so bot-
 	// secret bindings remain durable across pause/failure/TTL republishes.
@@ -5210,7 +5298,7 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 	// The run's content boundary replays as the launch froze it (ADR-131
 	// §4): the bundle this resume seals carries the ambient refusal, and the
 	// ladder screens, on the stamp the message replays beside it.
-	creds, secretsErr := p.resolveAndSealCredentials(secretsCtx, spec.RunID, priorOrgID, prior.TenantID, prior.OwnerID, prior.BotID, prior.RunnerPool, wf, prior.KeyOverrides, prior.SecretOverrides, resumeView, launchVarsAsStrings(prior.Inputs), prior.Trust, prior.PinnedProviders, prior.LLMRoutePolicy, prior.PoolAttachment, boundaryFrozen(prior.ContentBoundary).forkOf(prior.ForkedFrom))
+	creds, secretsErr := p.resolveAndSealCredentials(secretsCtx, spec.RunID, priorOrgID, prior.TenantID, prior.OwnerID, prior.BotID, prior.RunnerPool, wf, prior.KeyOverrides, prior.SecretOverrides, resumeView, launchVarsAsStrings(prior.Inputs), prior.Trust, prior.PinnedProviders, prior.LLMRoutePolicy, prior.PoolAttachment, boundaryFrozen(prior.ContentBoundary).forkOf(prior.ForkedFrom), cloneTarget{repoURL: prior.RepoURL, forgeProvider: prior.CloneForgeProvider, gitPush: prior.GitPush})
 	grant = creds.poolLease()
 	releasedGrants = creds.releasedGrants
 	if len(creds.grants) > 1 {

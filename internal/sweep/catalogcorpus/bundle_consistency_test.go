@@ -26,6 +26,17 @@ func consistencyAllowed(bot, code string) bool {
 	return consistencyAllowlist[bot][code]
 }
 
+// pendingRewriteErrors are the ERRORS a catalog bot carries while its
+// rewrite is pending, keyed by bot and code, each with its reason. Unlike
+// consistencyAllowlist they are not accepted debt: the server refuses the
+// bot's launch for the same cause, so the error describes a bot that cannot
+// run. An entry that no longer matches an error fails the gate.
+var pendingRewriteErrors = map[string]map[string]string{
+	"security-posture": {
+		string(bundlelint.DiagCloneCredentialDeclared): "rewrite pending after #4092; its launch is refused by the server until then",
+	},
+}
+
 // TestCatalogBotsBundleConsistencyClean is the CI gate for the bundlelint
 // (manifest↔workflow) checks: every shipped bundle must cross-check clean.
 // A new dispatch_vars/context_vars/args_var/forge.secret/capability typo —
@@ -45,6 +56,7 @@ func TestCatalogBotsBundleConsistencyClean(t *testing.T) {
 	mainBots := append(teamEntryFiles(t), exampleEntryFiles(t)...)
 
 	checked := 0
+	pendingSeen := map[string]bool{}
 	for _, mainBot := range mainBots {
 		dir := filepath.Dir(mainBot)
 		manifestPath := filepath.Join(dir, "manifest.yaml")
@@ -100,11 +112,22 @@ func TestCatalogBotsBundleConsistencyClean(t *testing.T) {
 			if d.Severity != bundlelint.SeverityError && consistencyAllowed(filepath.Base(dir), string(d.Code)) {
 				continue
 			}
+			if _, pending := pendingRewriteErrors[filepath.Base(dir)][string(d.Code)]; pending {
+				pendingSeen[filepath.Base(dir)+"/"+string(d.Code)] = true
+				continue
+			}
 			t.Errorf("%s: %s\n  (fix the manifest/workflow; if this is accepted debt, add a consistencyAllowlist entry — but never for an error)", dir, d.Error())
 		}
 	}
 	if checked == 0 {
 		t.Fatal("no bundles cross-checked — discovery glob likely broke")
+	}
+	for bot, codes := range pendingRewriteErrors {
+		for code, reason := range codes {
+			if !pendingSeen[bot+"/"+code] {
+				t.Errorf("%s no longer carries %s (%s): remove its pendingRewriteErrors entry", bot, code, reason)
+			}
+		}
 	}
 }
 

@@ -89,7 +89,7 @@ func newPoolFixture(t *testing.T, limits credpool.Limits) *poolFixture {
 func (f *poolFixture) resolve(t *testing.T, runID string, wf *ir.Workflow) (secrets.RunBundle, credResolution) {
 	t.Helper()
 	ctx := store.WithTenant(context.Background(), poolTeam)
-	creds, err := f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := f.pub.resolveAndSealCredentials(ctx, runID, poolOrg, poolTeam, "requester", "docs-refresh", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}
@@ -487,7 +487,7 @@ func TestResolveAndSealCredentials_WarnsOnceWhenNothingResolvedForASpendingRun(t
 			_ = f.pledges.Upsert(context.Background(), pledge)
 
 			ctx := store.WithTenant(context.Background(), poolTeam)
-			creds, err := f.pub.resolveAndSealCredentials(ctx, "run-terminal", poolOrg, poolTeam, "u", "bot", "", tc.wf, nil, nil, model.RouteView{Workflow: tc.wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+			creds, err := f.pub.resolveAndSealCredentials(ctx, "run-terminal", poolOrg, poolTeam, "u", "bot", "", tc.wf, nil, nil, model.RouteView{Workflow: tc.wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatalf("resolveAndSealCredentials: %v", err)
 			}
@@ -522,7 +522,7 @@ func TestResolveAndSealCredentials_WarnsWhenOnlyAGenericSecretResolved(t *testin
 		t.Fatalf("SealGenericSecret: %v", err)
 	}
 	if err := genericStore.Create(context.Background(), secrets.GenericSecret{
-		ID: secretID, ScopeTeamID: poolTeam, Name: "forge_token",
+		ID: secretID, ScopeTeamID: poolTeam, Name: "api_token",
 		SealedSecret: sealed, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
@@ -535,13 +535,14 @@ func TestResolveAndSealCredentials_WarnsWhenOnlyAGenericSecretResolved(t *testin
 		sealer:         sealer,
 		logger:         iterlog.New(iterlog.LevelInfo, &buf),
 	}
+	admitRunForgeSecrets(p)
 	wf := &ir.Workflow{
 		Nodes:   map[string]ir.Node{"a": &ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}}},
-		Secrets: map[string]*ir.Secret{"forge_token": {Name: "forge_token"}},
+		Secrets: map[string]*ir.Secret{"api_token": {Name: "api_token"}},
 	}
 
 	ctx := store.WithTenant(context.Background(), poolTeam)
-	creds, err := p.resolveAndSealCredentials(ctx, "run-generic-only", poolOrg, poolTeam, "requester", "review-pr", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+	creds, err := p.resolveAndSealCredentials(ctx, "run-generic-only", poolOrg, poolTeam, "requester", "review-pr", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 	if err != nil {
 		t.Fatalf("resolveAndSealCredentials: %v", err)
 	}

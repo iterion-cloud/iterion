@@ -11,13 +11,13 @@ import (
 	gitlib "github.com/SocialGouv/iterion/pkg/git"
 )
 
-// The cloud runner writes the run's LIVE forge token, in plaintext, to
-// `<clone>/.git/iterion-credentials` and points git at it with
-// `credential.helper store --file=…` (pkg/runner/loop_gitws.go). The clone
-// root IS the claw workspace, so every workspace reader has to refuse that
-// file: `.git-credentials`, which the exclusion already named, is git's
-// DEFAULT store and a repo-targeted run never writes it — the runner's own
-// file is the one credential file such a run is guaranteed to have.
+// A cloud runner once wrote the run's forge token, in plaintext, to
+// `<clone>/.git/iterion-credentials` and pointed git at it with
+// `credential.helper store --file=…`. The runner's clone keeps no credential
+// any more, but a clone or a pod copy can still carry that file, and the
+// clone root IS the claw workspace — so every workspace reader keeps
+// refusing it, as defense in depth, beside `.git-credentials` (git's
+// DEFAULT store).
 //
 // Each guard that refuses it gets its own scenario. They cover each other on
 // the ordinary input (the early path check hides the resolved-path check, the
@@ -51,7 +51,7 @@ func cloneCredentialFixture(t *testing.T, workspace, name string) string {
 func TestWorkspaceReadFile_RefusesTheClonesCredentialStore(t *testing.T) {
 	t.Run("named directly", func(t *testing.T) {
 		// The atomic replace writes the token to a sibling before renaming it
-		// into place: `<name>.tmp` on the runner host (writeGitCredentials),
+		// into place: `<name>.tmp` on a runner host,
 		// `<name>.tmp.$$` inside the sandbox (pkg/sandbox/execwrite.go). A
 		// replace that fails leaves that sibling on disk with the token in it.
 		for _, name := range []string{

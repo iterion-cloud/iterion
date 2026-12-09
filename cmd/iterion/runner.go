@@ -310,6 +310,10 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 	// Workflow text never reads a credential-shaped name from this process's
 	// environment: it holds the platform's credentials, not the tenant's.
 	ir.SetProcessEnvPolicy(platformcfg.CloudProcessEnvPolicy())
+	// …nor an inline secret value: a run secret is a stored, vetted secret or a
+	// literal, never the process environment, and never a forge token
+	// iterion did not provide (runtime.SetCloudInlineSecretPolicy).
+	runtime.SetCloudInlineSecretPolicy(true)
 	// The schema is ensured unconditionally: a cap disabled in env can be
 	// armed at runtime through the settings record, and the readings
 	// ledger must exist by then.

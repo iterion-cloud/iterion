@@ -1,7 +1,15 @@
 name: feed-watch
 display_name: Vigie
 icon: 🔭
-version: 1.8.0
+version: 1.9.0
+## 1.9.0 — the state lives on the branch iterion/state/feed-watch: the
+## first reader of each mode (dedup_queue, load_pending) loads it, and
+## every state commit is made on top of what was loaded, in a private
+## repository, and pushed to that one ref through the run's git gateway
+## (forge.push: state_ref). The workspace's own branch, index and HEAD are
+## never written; nothing in the bot reads `forge_token` any more. A state
+## committed on the run branch by an earlier version seeds the state
+## branch on the first run.
 ## 1.8.0 — `synthesize` declares no model fallback: the resolved route
 ## (on iterion.cloud, the schedules' pin onto the team's PLIAGE gateway
 ## key) is the only one a digest spends. An unserved digest fails and its
@@ -94,6 +102,12 @@ config_share:
     - "categories.{category}.editorial"
   visible_paths:
     - "categories.{category}.digest_title"
+
+## What a run may push through the runner's git gateway: only its own state branch, refs/heads/iterion/state/feed-watch.
+forge:
+  push: state_ref
+  token_scopes:
+    repository: write
 
 ## Studio launch-form hierarchy: `primary` inputs render top-level in
 ## the declared order; `hidden` vars are internal plumbing kept out of

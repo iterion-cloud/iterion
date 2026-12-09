@@ -539,11 +539,11 @@ Pinned on an integration, it makes every launch of the repo an evaluation:
 write; the agents keep the surface they have in the default mode. The
 read-only contract of review-pr's reviewers and merge step stays
 prompt-enforced: the merge step keeps its `board.create` and `board.label`
-grants (only the prompt reads `post_to_board`), and the reviewers keep their
-shell beside review-pr's `forge_token`, whose declaration grants every sink;
-revi-converse's agent keeps its shell and the mounted `forge_token` file it
-may read a thread with. A model that disobeyed its prompt could write on the
-board or the forge in either mode.
+grants (only the prompt reads `post_to_board`), and the reviewers and
+revi-converse's agent keep their shells. No forge token is mounted in either
+bot — the server seals the clone credential for the runner's own git — so a
+model that disobeyed its prompt could write on the board in either mode, and
+on the forge only through the run's grant and its git gateway.
 
 ### GitHub merge queues
 

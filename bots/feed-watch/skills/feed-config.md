@@ -93,11 +93,17 @@ Two options for the state dir, pick ONE:
 - **gitignored** (default assumption): add `.feed-watch/` to the
   workspace `.gitignore`. Simplest; state lives on the host that runs
   the schedules.
-- **versioned** (`--var state_commit=true`): every mutation is
-  committed AND pushed (`chore(feed-watch): …`). Required when runs
-  execute on ephemeral runners (cloud) — git is the state store. The
-  state dir must NOT be gitignored and the workspace needs push
-  credentials.
+- **versioned** (`--var state_commit=true`): the state lives on the
+  branch `iterion/state/feed-watch` — loaded into the state dir before
+  the first read, and every mutation committed on top of what was loaded
+  and pushed there (`chore(feed-watch): …`). Required when runs execute
+  on ephemeral runners (cloud) — git is the state store. The workspace's
+  own branch, index and HEAD are never touched (the commit is made in a
+  private repository under the temp dir); a cloud run pushes through its
+  git gateway, which allows exactly `refs/heads/iterion/state/feed-watch`.
+  `.state-base` (beside `.lock`) records the branch commit the state dir
+  holds and is never pushed. A state committed on the run branch by an
+  earlier version seeds the branch on the first run.
 
 ## Scheduling recipe (host cron, no daemon)
 
@@ -127,7 +133,7 @@ retention: `iterion runs prune` (see docs/scheduling.md).
 | `config_path` | `feed-watch.json` | workspace-relative config |
 | `state_dir` | `.feed-watch` | workspace-relative state root |
 | `dry_run` | `false` | digest: print payloads, deliver nothing |
-| `state_commit` | `false` | commit+push state after each mutation |
+| `state_commit` | `false` | keep the state on the branch `iterion/state/feed-watch` (load, then commit+push after each mutation) |
 | `FEED_WATCH_MODEL` (env) | `""` | synthesis model spec (`""` = the resolved backend's default; per-run: `iterion run --model …`) |
 | `max_items_per_feed` | `30` | freshest-N cap per feed at collect |
 | `max_digest_items` | `150` | newest-N cap per digest (overflow is dropped WITH a count in the message) |

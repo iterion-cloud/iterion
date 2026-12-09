@@ -390,6 +390,7 @@ func (s *Service) Launch(parent context.Context, spec LaunchSpec) (*LaunchResult
 		if err := checkPinnedProgram(spec, cs); err != nil {
 			return nil, err
 		}
+		settleWorkflowRepositoryWrite(&spec, wf)
 		// Fail before persisting/publishing a queued run. The runner repeats
 		// this check in BuildExecutor, but discovering an unsafe backend only
 		// after queue admission would leave a paid launch to fail remotely.
@@ -2759,4 +2760,29 @@ func withRunDefaultBackend(wf *ir.Workflow, runBackend string) *ir.Workflow {
 	run := *wf
 	run.DefaultBackend = runBackend
 	return &run
+}
+
+// settleWorkflowRepositoryWrite completes the run's push allowance with the
+// one fact only the served workflow holds: a workflow that declares
+// `worktree: auto` commits its work in stride, and the runner banks those
+// commits host-side to refs/heads/iterion/run-<id>, so the run's host-side
+// clone credential must write the repository (RepositoryWrite) even when
+// the agent itself may push nothing. The server's launch chokepoint decided
+// the rest of the allowance (mode, ref, the manifest's repository write)
+// before the compile; this runs on the workflow just compiled for the
+// publish, never on a launch var. An untrusted run never gets it: its
+// runner writes nothing to the repository.
+func settleWorkflowRepositoryWrite(spec *LaunchSpec, wf *ir.Workflow) {
+	if spec.GitPush == nil || spec.GitPush.RepositoryWrite || !wf.DeclaresWorktreeAuto() {
+		return
+	}
+	// spec.Trust is the trust the run is published under: Launch has
+	// settled the source's trust onto it and held it to its admission
+	// (CheckLaunchAdmitted) before the compile.
+	if !spec.Trust.Trusted() {
+		return
+	}
+	gp := *spec.GitPush
+	gp.RepositoryWrite = true
+	spec.GitPush = &gp
 }

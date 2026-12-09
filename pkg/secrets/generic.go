@@ -43,6 +43,9 @@ type GenericSecret struct {
 	// Written with the sealed token by the forge minter/refresh worker.
 	// A changed plaintext invalidates it even if a writer retains the field.
 	ForgeTokenProof *TokenPermissionProof `bson:"forge_token_proof,omitempty" json:"forge_token_proof,omitempty"`
+	// RunClone marks a per-run forge token record (RunCloneScopeTeam): the
+	// token one run clones and pushes with, minted for that run alone.
+	RunClone *RunCloneToken `bson:"run_clone,omitempty" json:"-"`
 }
 
 type GenericSecretStore interface {

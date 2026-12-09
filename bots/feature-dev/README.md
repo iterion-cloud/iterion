@@ -35,7 +35,7 @@ held to the program by the compiler: its inputs mirror the launch vars above
 (the operator- and host-owned ones — `workspace_dir`, `scratch_dir`,
 `failure_context`, `delegation_instructions` — are plumbing, not inputs), its
 outputs name the nodes that produce them (`campaign`, `verify_run`, `review`,
-`gate`, `finalize_mr` — the PR ports are declared `nullable`: their producer
+`gate`, `open_pull` — the PR ports are declared `nullable`: their producer
 is the one node a finished run can skip), one criterion and its effects. `iterion validate
 bots/feature-dev/` renders it; `--json` returns it as `public_contract`.
 No criterion is evaluated at run time — by this bot or anywhere: a declared
@@ -54,12 +54,12 @@ campaign → verify_probe → verify_build → verify_run → review → gate
 gate → mr_gate         when converged (green AND feature_complete AND review.clean)
 gate → campaign        as continuation_loop(max_passes), carrying fail_log
 gate → mr_gate         (loop exhausted — ship what is banked)
-mr_gate → forge_auth_probe → finalize_mr  when open_mr   → done
+mr_gate → forge_auth_probe → finalize_mr → open_pull (→ board_backlink_fan → board_backlink → board_backlink_outcome) → surface_pr_link → done  when open_mr
 mr_gate → done         when not open_mr
 ```
 
 (`verify_probe` reuses a `verify.sh` it reads as a real gate on passes 2+,
-skipping the LLM `verify_build`; `forge_auth_probe` is a ~100ms credential
+skipping the LLM `verify_build`; `forge_auth_probe` is a ~100ms origin
 pre-flight before the `finalize_mr` agent.)
 
 **Precondition.** `workspace_probe` (a tool node, ~100ms, no LLM) is the
@@ -113,9 +113,19 @@ run.
   `converged = passed && feature_complete && review.clean`. `fail_log` carries
   the build failure (RED build) or the review findings (green but review-dirty)
   back to the campaign.
-- `finalize_mr` — opt-in: a `forge_auth_probe` credential pre-flight gates it,
-  then it pushes the series, opens the PR (`skills/forge-mr-create.md`), and
-  back-links the source issue.
+- `finalize_mr` — opt-in: a `forge_auth_probe` origin pre-flight gates it,
+  then it pushes the series with plain git and writes the PR
+  (`skills/forge-mr-create.md`). The run holds no forge credential: its git
+  reaches the forge through the runner's git gateway.
+- `open_pull` — deterministic: opens the PR through the server's `pull-open`
+  endpoint with the run's grant, and back-links a forge source issue of the
+  same repository through `issue-comment`; for a `native:<id>` card the
+  `board_backlink` action node posts `Opened PR: <url>` — the URL the server
+  answered — through the native board's `board.issue.comment` verb, with no
+  model and `board.comment` granted to that node alone (a refused comment is
+  reported by `board_backlink_outcome`, the run still finishes). Without a
+  grant (a local run, a launch on a pull request) the branch is pushed and no
+  PR is opened, said so.
 
 The v1 staged pipeline (plan → act → simplify session chain →
 alternating cross-family review/fix loop → prepare_commit →

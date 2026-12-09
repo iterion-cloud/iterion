@@ -87,6 +87,7 @@ import (
 //	  forge/github.ErrInstallationNotOwned  0
 //	  forge.ErrStaleHead                   0  the verdict surface reports it as a refusal, never a retry
 //	  forge.ErrNotMergeable                0  same — the forge stays authoritative on its merge state
+//	  forge.ErrUnsupportedMergeMethod      0  refused before the forge; the verdict surface reports it in band (merge_error), the board merge answers 422
 //	  forge.ErrProjectBotNotPermitted      0  the provisioning route answers 403 project_bot_not_permitted itself
 //	  forge.ErrProjectBotUnsupported       0  a configuration contradiction; the provisioning route answers 422
 //	  forge.ErrRepoNotEnabled              0  iterion's own state; the launch route and the board lane's writes answer 409
@@ -98,7 +99,9 @@ import (
 //	  forge.ErrMintNotApproved             0  the derivation chokepoint refused the credential behind a NEW hook identity's mint; writeForgeProvisionError hands it to derivationError, which answers the credential's own 401/403
 //	  forge.ErrWorkflowNotDispatched       0  a marker beside the forge's answer; the dispatch endpoint answers 422 workflow_dispatch_refused_by_forge itself
 //	  forge.ErrSecurityAlertsUnsupported   0  no security-alert path on the connection; the alert endpoints answer 422 security_alerts_unsupported
-//	  forge.ErrIncompleteRead              0  a list not served whole; the read endpoint answers 502 security_alerts_incomplete_read
+//	  forge.ErrIncompleteRead              0  a list not served whole; the read endpoints answer 502 security_alerts_incomplete_read / forge_read_incomplete
+//	  forge.ErrUnsupportedRead             0  a run read the provider does not serve; the run-read endpoints answer 501 forge_read_unsupported
+//	  forge.ErrUnsupportedWrite            0  a run write the provider does not serve; the run-write endpoints answer 501 forge_write_unsupported
 //	  forge.ErrAlertNotDismissed           0  a marker beside the forge's refusal; the dismissal reports security_alerts_refused_by_forge
 //	  forge.ErrAlertsNotEnabled            0  a channel fact; the read endpoint answers 422 security_alerts_producer_disabled
 //	  forge.ErrAlertNotOnDefaultBranch     0  an alert off the default branch; the alert endpoints answer 422 security_alerts_alert_not_on_default_branch

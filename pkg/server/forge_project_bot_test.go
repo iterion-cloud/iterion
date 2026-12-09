@@ -139,7 +139,7 @@ func (m *projectBotGitLab) server() *httptest.Server {
 		}
 		m.minted[pbMinted] = true
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": 58, "user_id": 575, "name": "iterion-bot", "token": pbMinted, "scopes": []string{"api"}, "access_level": 40, "expires_at": expires})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 58, "user_id": 575, "name": "iterion-bot", "token": pbMinted, "scopes": []string{"api"}, "access_level": m.mintBody["access_level"], "expires_at": expires})
 	})
 	mux.HandleFunc("DELETE /api/v4/projects/group%2Fapi/access_tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
@@ -275,7 +275,7 @@ func TestForgeIntegration_OAuthProjectBot_ConnectEnableDisable(t *testing.T) {
 	if mintAuth != pbGrant {
 		t.Errorf("the mint rode %q, want the OAuth grant", mintAuth)
 	}
-	if mintBody["name"] != "iterion-bot" || mintBody["access_level"] != float64(40) {
+	if mintBody["name"] != "iterion-bot" || mintBody["access_level"] != float64(forge.ProjectBotAccessLevel) {
 		t.Errorf("mint body = %v", mintBody)
 	}
 	if hookURL, _ := hookBody["url"].(string); !strings.HasPrefix(hookURL, "https://iterion.fabrique.example/api/webhooks/gitlab/") {

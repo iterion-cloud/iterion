@@ -470,6 +470,29 @@ func (s *Server) routes() {
 		// carrying publishCapReviewLaunch (forge.review_bots). Spelled
 		// literally (= forgeLaunchReviewPath) for the REST inventory.
 		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/launch-review", s.handleForgeLaunchReview)
+		// The run reads of the same grant, each honoured only for a grant
+		// carrying its read capability (forge_run_reads.go). Spelled
+		// literally (= forgeReadIssuesPath, forgePRThreadPath,
+		// forgeGateHistoryPath) for the REST inventory.
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/read-issues", s.handleForgeReadIssues)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/pr-thread", s.handleForgePRThread)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/gate-history", s.handleForgeGateHistory)
+		// The run writes of the same grant, each honoured only for a grant
+		// carrying its write capability (forge_run_writes.go). Spelled
+		// literally (= forgeIssueCommentPath, forgePRThreadReplyPath,
+		// forgeIssueUpsertPath, forgePullOpenPath) for the REST inventory.
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/issue-comment", s.handleForgeIssueComment)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/pr-thread-reply", s.handleForgePRThreadReply)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/issue-upsert", s.handleForgeIssueUpsert)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/pull-open", s.handleForgePullOpen)
+		// The merge gestures of the same grant, each honoured only for a
+		// grant carrying its gesture capability (forge_run_merge.go).
+		// Spelled literally (= forgeMergeNowPath, forgeMergeEnqueuePath,
+		// forgeMergeDequeuePath, forgeMergeDisarmPath) for the REST inventory.
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/merge-now", s.handleForgeMergeNow)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/merge-enqueue", s.handleForgeMergeEnqueue)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/merge-dequeue", s.handleForgeMergeDequeue)
+		s.mux.ServeMux.HandleFunc("POST /api/v1/forge/merge-disarm", s.handleForgeMergeDisarm)
 	}
 	// Event-driven trigger subscription CRUD backing the Triggers /
 	// Automations view. No-op without a TriggerStore.

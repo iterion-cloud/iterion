@@ -378,6 +378,7 @@ func (s *Server) parkFailedSpineClaim(ctx context.Context, cfg webhooks.Config, 
 		RepoURL: t.RepoURL, RepoRef: t.RepoRef, Trust: t.Trust, ExpectedSHA: t.ExpectedSHA,
 		ForkAuthor:     t.ForkAuthor,
 		SubscriptionID: t.subscriptionID, RoutedBy: t.routedBy,
+		PRHead: t.PRHead, DefaultBranch: t.DefaultBranch,
 	}
 	if err := s.webhookDeliveries.Insert(ctx, row); err != nil && !errors.Is(err, webhooks.ErrDuplicate) {
 		s.warnf("webhooks: %s/%s %s: the failed claim of %s could not be parked for retry (%v)",
@@ -492,6 +493,7 @@ func (s *Server) prepareWebhookRetry(ctx context.Context, d webhooks.Delivery) (
 		durableRetry: true, retryAttempt: &d.Attempts, BotID: d.BotID, IdemKey: d.IdempotencyKey, Vars: cloneWebhookVars(t.Vars), RepoURL: t.RepoURL,
 		RepoRef: t.RepoRef, Trust: t.Trust, ExpectedSHA: t.ExpectedSHA, ForkAuthor: t.ForkAuthor,
 		subscriptionID: t.SubscriptionID, routedBy: t.RoutedBy,
+		PRHead: t.PRHead, DefaultBranch: t.DefaultBranch,
 	}, d.PayloadHash, d.SourceIP)
 	if launch == nil {
 		return out, nil

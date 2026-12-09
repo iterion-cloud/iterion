@@ -90,7 +90,7 @@ if test "$op" = push; then
  fi
 fi
 `)
-			ctx := secrets.WithCredentials(context.Background(), secrets.Credentials{Generic: map[string]string{"forge_token": "fake-bank-token"}})
+			ctx := secrets.WithCredentials(context.Background(), secrets.Credentials{Clone: &secrets.CloneCredential{Name: "forge_token", Token: "fake-bank-token", Origins: []string{"https://gitlab.example"}}})
 			r.pushBank(ctx, msg, work, base, "finished")
 			got := loadRun(t, r, msg.RunID)
 			if got.Status != store.RunStatusFinished {

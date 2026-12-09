@@ -465,11 +465,11 @@ func TestSecretOverrides_WebhookPatchOfTheBotScopeAloneIsJudged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := overrideBindingServer(t)
 			root := filepath.Join(t.TempDir(), "bots")
-			writeForgeSecretBot(t, root, "alpha", "name: alpha\nforge:\n  secret: alpha_forge\n")
+			writeForgeSecretBot(t, root, "alpha", "name: alpha\nforge:\n  secret: gitlab_token\n")
 			writeForgeSecretBot(t, root, "beta", "name: beta\n")
 			srv.cfg.Bots.Paths = []string{root}
 
-			body := `{"name":"wh","provider":"gitlab",` + tc.createScope + `,"forge_base_url":"` + overrideRealBase + `","secret_overrides":{"alpha_forge":"` + overrideManagedID + `"}}`
+			body := `{"name":"wh","provider":"gitlab",` + tc.createScope + `,"forge_base_url":"` + overrideRealBase + `","secret_overrides":{"gitlab_token":"` + overrideManagedID + `"}}`
 			rec := httptest.NewRecorder()
 			srv.handleCreateWebhook(rec, webhookAdminReq(t, http.MethodPost, "/api/teams/team-a/webhooks", "", body))
 			if rec.Code != http.StatusCreated {
@@ -482,7 +482,7 @@ func TestSecretOverrides_WebhookPatchOfTheBotScopeAloneIsJudged(t *testing.T) {
 			id := cfgs[0].ID
 			rec = httptest.NewRecorder()
 			srv.handleUpdateWebhook(rec, webhookAdminReq(t, http.MethodPatch, "/api/teams/team-a/webhooks/"+id, id, tc.patch))
-			assertOverrideRefused(t, rec, "secret_overrides[alpha_forge]", "managed token of forge connection conn-real")
+			assertOverrideRefused(t, rec, "secret_overrides[gitlab_token]", "managed token of forge connection conn-real")
 			got, err := srv.webhookConfigs.Get(context.Background(), id)
 			if err != nil {
 				t.Fatal(err)

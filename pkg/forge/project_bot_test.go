@@ -16,10 +16,13 @@ import (
 // built with a token's plaintext (fakeBotClient) can act as that bot.
 type fakeBotForge struct {
 	*fakeAdmin
-	now          func() time.Time
-	lifetime     time.Duration // granted at mint; 0 = the forge sets no expiry
-	mints        []ProjectBotSpec
-	mintErr      error
+	now      func() time.Time
+	lifetime time.Duration // granted at mint; 0 = the forge sets no expiry
+	mints    []ProjectBotSpec
+	mintErr  error
+	// grantLevel, when set, is the role the forge answers every mint at
+	// whatever the spec asked; zero answers the spec's own role.
+	grantLevel   int
 	rotateErr    error // forced refusal of every rotation
 	adminRotates int
 	adminRevokes int
@@ -31,6 +34,7 @@ type fakeBotForge struct {
 type fakeToken struct {
 	id, plain, login, userID string
 	expiresAt                time.Time
+	accessLevel              int
 	revoked                  bool
 	avatar                   []byte
 	selfRotates, selfRevokes int
@@ -41,11 +45,14 @@ func newFakeBotForge(now func() time.Time) *fakeBotForge {
 		tokens: map[string]*fakeToken{}, byPlain: map[string]string{}}
 }
 
-func (f *fakeBotForge) issue(expiresAt time.Time) *fakeToken {
+// issue creates a token at accessLevel; a rotation issues the new token at
+// the old one's role, as GitLab's rotate keeps the bot user's membership.
+func (f *fakeBotForge) issue(expiresAt time.Time, accessLevel int) *fakeToken {
 	f.seq++
 	t := &fakeToken{
 		id: fmt.Sprintf("%d", 100+f.seq), plain: fmt.Sprintf("glpat-bot-%d", f.seq),
 		login: fmt.Sprintf("project_7_bot_%d", f.seq), userID: "166", expiresAt: expiresAt,
+		accessLevel: accessLevel,
 	}
 	f.tokens[t.id] = t
 	f.byPlain[t.plain] = t.id
@@ -53,7 +60,7 @@ func (f *fakeBotForge) issue(expiresAt time.Time) *fakeToken {
 }
 
 func (t *fakeToken) cred() ProjectBotCredential {
-	return ProjectBotCredential{TokenID: t.id, Token: t.plain, UserID: t.userID, ExpiresAt: t.expiresAt, Scopes: []string{"api"}, AccessLevel: 40}
+	return ProjectBotCredential{TokenID: t.id, Token: t.plain, UserID: t.userID, ExpiresAt: t.expiresAt, Scopes: []string{"api"}, AccessLevel: t.accessLevel}
 }
 
 func (f *fakeBotForge) MintProjectBot(_ context.Context, _ string, spec ProjectBotSpec) (ProjectBotCredential, error) {
@@ -65,7 +72,11 @@ func (f *fakeBotForge) MintProjectBot(_ context.Context, _ string, spec ProjectB
 	if f.lifetime > 0 {
 		exp = f.now().Add(f.lifetime)
 	}
-	return f.issue(exp).cred(), nil
+	level := spec.AccessLevel
+	if f.grantLevel != 0 {
+		level = f.grantLevel
+	}
+	return f.issue(exp, level).cred(), nil
 }
 
 func (f *fakeBotForge) RotateProjectBot(_ context.Context, _, tokenID string, expiresAt time.Time) (ProjectBotCredential, error) {
@@ -78,7 +89,7 @@ func (f *fakeBotForge) RotateProjectBot(_ context.Context, _, tokenID string, ex
 		return ProjectBotCredential{}, ErrUnauthorized // GitLab: a revoked or unknown token answers 401
 	}
 	old.revoked = true
-	return f.issue(expiresAt).cred(), nil
+	return f.issue(expiresAt, old.accessLevel).cred(), nil
 }
 
 func (f *fakeBotForge) RevokeProjectBot(_ context.Context, _, tokenID string) error {
@@ -142,7 +153,7 @@ func (c *fakeBotClient) RotateSelf(_ context.Context, _ string, expiresAt time.T
 	}
 	c.tok.selfRotates++
 	c.tok.revoked = true
-	return c.f.issue(expiresAt).cred(), nil
+	return c.f.issue(expiresAt, c.tok.accessLevel).cred(), nil
 }
 
 func (c *fakeBotClient) RevokeSelf(context.Context) error {
@@ -171,6 +182,11 @@ func newProjectBotOrch(t *testing.T) (*Orchestrator, *fakeBotForge, Connection) 
 	o.AdminFor = func(context.Context, Connection) (Admin, error) { return f, nil }
 	o.AdminForToken = f.clientFor
 	o.BotAvatar = []byte("png-bytes")
+	// These fixtures grant lifetimes of up to a year (fakeBotForge.lifetime)
+	// and exercise the rotation mechanics under them: the bound is pinned at
+	// GitLab's ceiling, so none of them is rotated for exceeding it.
+	// project_bot_lifetime_test.go covers the default bound.
+	o.ProjectBotLifetime = projectBotMaxLifetime
 	o.LogWarn = func(format string, args ...any) { t.Logf("warn: "+format, args...) }
 
 	const connID = "conn-oauth"
@@ -214,7 +230,10 @@ func TestProvision_ProjectBot_MintsAndPinsItsOwnToken(t *testing.T) {
 		t.Fatalf("mints = %d, want 1", len(f.mints))
 	}
 	spec := f.mints[0]
-	if spec.Name != ProjectBotName || spec.AccessLevel != 40 || len(spec.Scopes) != 1 || spec.Scopes[0] != "api" || !spec.ExpiresAt.IsZero() {
+	// The mint asks for the orchestrator's lifetime bound, never the forge's
+	// ceiling (project_bot_lifetime_test.go covers the default bound).
+	wantExpiry := o.clock().UTC().Truncate(24 * time.Hour).Add(o.projectBotLifetimeBound())
+	if spec.Name != ProjectBotName || spec.AccessLevel != ProjectBotAccessLevel || len(spec.Scopes) != 1 || spec.Scopes[0] != "api" || !spec.ExpiresAt.Equal(wantExpiry) {
 		t.Errorf("mint spec = %+v", spec)
 	}
 	ri, err := o.Integrations.Get(ctx, res.IntegrationID)

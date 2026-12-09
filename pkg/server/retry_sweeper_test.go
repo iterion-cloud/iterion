@@ -16,6 +16,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
+	"github.com/SocialGouv/iterion/pkg/connection"
 	"github.com/SocialGouv/iterion/pkg/eventbus"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/runview"
@@ -798,6 +799,34 @@ func TestSweepDueRetries_AForkLanePoolRefusalAbandonsInsteadOfReArming(t *testin
 	}
 	if len(st.rearmed) != 0 {
 		t.Fatalf("a fork-lane pool refusal must never be re-armed: %v", st.rearmed)
+	}
+}
+
+// A resume refused because the run would receive a forge credential no run
+// receives — here a launch var of its stored inputs carrying a GitHub token,
+// judged again on every resume — is refused identically on every cycle: the
+// sweeper abandons the retry, naming the refusal, instead of re-arming it
+// until the budget burns. Mutation: drop the ErrRunForgeCredentialRefused
+// branch → the retry is re-armed (red on the abandon assertion).
+func TestSweepDueRetries_AForgeCredentialRefusalAbandonsInsteadOfReArming(t *testing.T) {
+	st := newFakeRetryStore()
+	st.claimWins["run-a"] = true
+	resumer := &fakeResumer{failing: fmt.Errorf("cloudpublisher: run %s: %w: %w: launch var %q carries a GitHub-issued token (ghp_…) in the whole value, which iterion did not provide",
+		"run-a", cloudpublisher.ErrRunForgeCredentialRefused, connection.ErrRunValueForgeToken, "note")}
+	s := newRetrySweeperServer(t, st, resumer)
+
+	at := time.Now().UTC().Add(-time.Minute)
+	s.sweepDueRetries(context.Background(), &fakeRetryLister{refs: []mongostore.RetryDueRef{dueRef("run-a", at)}}, resumer, time.Now().UTC())
+
+	reason, ok := st.abandoned["run-a"]
+	if !ok {
+		t.Fatalf("a forge credential refusal must ABANDON the retry, got abandoned=%v re-armed=%v", st.abandoned, st.rearmed)
+	}
+	if !strings.Contains(reason, `launch var "note"`) || !strings.Contains(reason, "needs an operator") {
+		t.Fatalf("the abandon reason %q does not carry the refusal's own words", reason)
+	}
+	if len(st.rearmed) != 0 {
+		t.Fatalf("a forge credential refusal must never be re-armed: %v", st.rearmed)
 	}
 }
 

@@ -186,6 +186,26 @@ const (
 	//     resume publish) or "redelivery" (a checkpoint with no resume spec)
 	//   - repo_url / repo_sha: what the clone was re-anchored on
 	EventRunWorkspaceReset EventType = "run_workspace_reset"
+	// EventGitGatewayRefused records a push the run's git gateway refused
+	// (pkg/gitgateway): the forge received nothing of it. Data:
+	//   - ref / old / new: the refused command; empty when the refusal
+	//     concerns the whole push service (a none allowance)
+	//   - reason: why, as the agent's git printed it after "iterion gateway:"
+	EventGitGatewayRefused EventType = "git_gateway_refused"
+	// EventGitGatewayPushed records a push the run's git gateway forwarded to
+	// the forge after its policy and fast-forward proof. Data: ref / old /
+	// new, and status — the forge's HTTP status for the push.
+	EventGitGatewayPushed EventType = "git_gateway_pushed"
+	// EventSecretRefreshRefused records a re-read of a run's secret from its
+	// store record — at claim, or mid-run — whose value the runner did not
+	// deliver: it carries a GitHub- or GitLab-issued token of a kind the
+	// launch value, which the run vetter judged, did not carry. The run keeps
+	// the value it holds. Data:
+	//   - secret: the secret's name
+	//   - stage: claim, file, sandbox_file or git_credential
+	//   - reason: the refusal, naming the issuer and the token's prefix,
+	//     never the value
+	EventSecretRefreshRefused EventType = "secret_refresh_refused"
 	// EventRunWorkspaceBankRestored marks a re-executing repo-backed run being
 	// put back on the commits its earlier attempt banked (the storage branch
 	// on the run doc) or parked (a run_bank_attempt ref), instead of starting

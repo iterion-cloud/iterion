@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -107,6 +108,86 @@ func TestProxyStartEnvFileRefusesLineInjection(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "synthetic-token") {
 			t.Fatal("refusal leaked token")
+		}
+	}
+}
+
+// The run's git configuration through the environment carries the git
+// gateway's bearer (`http.<gateway>/.extraHeader`): Start hands the
+// GIT_CONFIG_* entries to the container through a private env file, never
+// the `docker run` argv any host user can read, and removes the file.
+func TestStartGitConfigEnvironmentStaysOffArgv(t *testing.T) {
+	cli, log := fakeDaemon(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	evidence := filepath.Join(t.TempDir(), "env-files")
+	t.Setenv("GITCFG_ENV_EVIDENCE", evidence)
+	raw, err := os.ReadFile(cli.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := `    prev=""
+    for arg do
+      if [ "$prev" = --env-file ]; then
+        [ "$(stat -c %a "$arg")" = 600 ] || exit 82
+        cat "$arg" >> "$GITCFG_ENV_EVIDENCE"
+      fi
+      prev="$arg"
+    done
+`
+	script := strings.Replace(string(raw), "  run)\n", "  run)\n"+probe, 1)
+	if err := os.WriteFile(cli.path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const bearer = "synthetic-gateway-bearer-3141592653"
+	spec := lifecycleSpec()
+	spec.Env["GIT_CONFIG_COUNT"] = "2"
+	spec.Env["GIT_CONFIG_KEY_0"] = "commit.gpgsign"
+	spec.Env["GIT_CONFIG_VALUE_0"] = "false"
+	spec.Env["GIT_CONFIG_KEY_1"] = "http.http://host.docker.internal:41234/.extraHeader"
+	spec.Env["GIT_CONFIG_VALUE_1"] = "Authorization: Bearer " + bearer
+	d := fakeDriver(t, cli)
+	prepared, err := d.Prepare(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := d.Start(context.Background(), prepared, sandbox.RunInfo{RunID: "gitcfg-file", WorkspacePath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = run.Cleanup(context.Background()) })
+	sawRun := false
+	for _, inv := range invocations(t, log) {
+		for i, a := range inv {
+			if strings.Contains(a, bearer) {
+				t.Fatalf("the git gateway bearer is on the runtime client's argv: %q", inv)
+			}
+			if a == "--env-file" {
+				if _, e := os.Stat(inv[i+1]); !os.IsNotExist(e) {
+					t.Fatalf("private env file survives Start: %v", e)
+				}
+			}
+		}
+		if inv[0] == "run" {
+			sawRun = true
+			if !slices.Contains(inv, "ITERION_TEST_MARKER=hello") {
+				t.Fatalf("control: an ordinary spec env pair left the argv too: %q", inv)
+			}
+		}
+	}
+	if !sawRun {
+		t.Fatal("no `run` invocation reached the stand-in daemon")
+	}
+	contents, err := os.ReadFile(evidence)
+	if err != nil {
+		t.Fatalf("no private env file reached the create: %v", err)
+	}
+	for _, want := range []string{
+		"GIT_CONFIG_COUNT=2\n",
+		"GIT_CONFIG_KEY_0=commit.gpgsign\n",
+		"GIT_CONFIG_VALUE_1=Authorization: Bearer " + bearer + "\n",
+	} {
+		if !strings.Contains(string(contents), want) {
+			t.Fatalf("private env file lacks %q:\n%s", want, contents)
 		}
 	}
 }

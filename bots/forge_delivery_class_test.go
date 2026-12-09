@@ -73,14 +73,17 @@ func pushesIn(body string) bool {
 }
 
 // forgeMRSkill is the bundle file an agent-driven delivery ships: the skill
-// that detects the forge, authenticates its CLI from the mounted token,
-// pushes the branch and opens the pull/merge request. A bundle shipping it
-// hands an agent the credential and a write over the whole tree — the exact
-// delivery whose diff can carry a workflow file.
+// that pushes the branch through the run's git gateway and writes the
+// pull/merge request the workflow then opens through the server. A bundle
+// shipping it hands an agent a push of the whole tree — the exact delivery
+// whose diff can carry a workflow file.
 const forgeMRSkill = "skills/forge-mr-create.md"
 
 // forgeTokenSecret is the managed credential: an org binds its forge
-// credential to this secret name, and the runner mounts it read-only.
+// credential to this name, and the server seals every repo-targeted run's
+// clone credential from it, whatever the workflow declares — the credential
+// the run's git gateway pushes with. Every bundle is therefore in the class
+// its push shape puts it in.
 const forgeTokenSecret = "forge_token"
 
 // deliveryPush is one node that pushes, with the program the run executes.
@@ -109,7 +112,7 @@ type forgePusher struct {
 	// run never evaluates, which is the same as no rule.
 	orphanGates []string
 	// deliveries are the nodes whose declared job is to deliver the diff: a
-	// program that pushes, and the agent that opens the pull request itself.
+	// program that pushes, and the agent that pushes the branch the pull request opens from.
 	deliveries []string
 	// undominated are the deliveries still reachable from the entry once
 	// every gate's verdict edge is cut: routes that deliver without the
@@ -206,20 +209,21 @@ func (p forgePusher) answered() bool {
 // product-docs left this list the day their delivery gates landed (#2437):
 // a documentation campaign owns a pathspec, so it can declare one.
 var unprovenForgePushers = map[string]string{
-	"app-dev":            "an agent writes the whole tree and opens the pull request itself, so the preflight has no pull request to be asked about yet; its delivery is code across the tree, which no pathspec bounds — epic #1409",
+	"app-dev":            "an agent writes the whole tree and pushes the branch the pull request opens from, so the preflight has no pull request to be asked about yet; its delivery is code across the tree, which no pathspec bounds — epic #1409",
 	"feature-dev":        "same shape as app-dev — epic #1409",
-	"instrument":         "holds the token and never calls git push itself: the MR is opened by an agent through the forge MR skill, and its delivery legitimately carries CI instrumentation, so no narrow owned set exists — epic #1409",
+	"instrument":         "never calls git push itself: the branch is pushed by an agent through the forge MR skill, and its delivery legitimately carries CI instrumentation, so no narrow owned set exists — epic #1409",
 	"whole-improve-loop": "same shape as app-dev — epic #1409",
 }
 
 // pullRequestContract is the output contract of the node whose declared job
-// is to deliver: whether it opened a pull request, its address, and the
-// branch it pushed. The discriminator is this contract and not the prompt,
+// is to deliver: whether it pushed, and the branch it pushed (the pull
+// request itself is opened afterwards by a deterministic node that pushes
+// nothing). The discriminator is this contract and not the prompt,
 // because every one of these bundles NAMES the forge MR skill in its
 // campaign prompt as well — to forbid the campaign from pushing — so prose
 // reads the loop body as a delivery, and a gate in the PR tail could never
 // be proven to dominate a node inside the loop it follows.
-var pullRequestContract = []string{"opened", "url", "branch"}
+var pullRequestContract = []string{"pushed", "branch"}
 
 // opensAPullRequest reports whether a node's output schema answers the
 // pull-request contract.
@@ -323,7 +327,7 @@ func discoverForgePushers(t *testing.T) []forgePusher {
 			continue
 		}
 		cr := ir.Compile(pr.File)
-		if cr.Workflow == nil || cr.Workflow.Secrets[forgeTokenSecret] == nil {
+		if cr.Workflow == nil {
 			continue
 		}
 		bundle := filepath.Dir(rel)
@@ -407,7 +411,7 @@ func discoverForgePushers(t *testing.T) []forgePusher {
 	// #2436 plus the three state-dir watchers are the minimum this repository
 	// has shipped since then.
 	if len(found) < 5 {
-		t.Fatalf("discovered %d forge pushers, want >= 5 — the discriminators are stale: a bundle declares the %q secret and delivers in a shape none of %q, %v or %q reads",
+		t.Fatalf("discovered %d forge pushers, want >= 5 — the discriminators are stale: a bundle pushes under the %q clone credential in a shape none of %q, %v or %q reads",
 			len(found), forgeTokenSecret, deliveryProbeMarker, gitPushSpellings, forgeMRSkill)
 	}
 	return found

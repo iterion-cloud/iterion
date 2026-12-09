@@ -122,13 +122,16 @@ func (r *Runner) restoreBankedChain(ctx context.Context, msg *queue.RunMessage, 
 	if branch = strings.TrimSpace(branch); branch == "" || branch == "HEAD" {
 		branch = "iterion/resume"
 	}
-	if err := r.runGit(ctx, dir, "", "checkout", "--quiet", "-B", branch, base); err != nil {
+	// The checkout and the fast-forward smudge the LFS objects the chain
+	// carries, so they present the forge header too (no proxy: the LFS
+	// storage host is not the forge's).
+	if err := r.runGitAuthEnv(ctx, dir, tok, msg.RepoURL, nil, "checkout", "--quiet", "-B", branch, base); err != nil {
 		return refuse("checkout_failed", err.Error())
 	}
-	if err := r.runGit(ctx, dir, "", "merge", "--ff-only", "--quiet", chain.Head); err != nil {
+	if err := r.runGitAuthEnv(ctx, dir, tok, msg.RepoURL, nil, "merge", "--ff-only", "--quiet", chain.Head); err != nil {
 		// Put the tree back where the clone left it: a half-restored
 		// workspace is worse than a fresh one.
-		if rerr := r.runGit(ctx, dir, "", "checkout", "--quiet", "-B", branch, current); rerr != nil {
+		if rerr := r.runGitAuthEnv(ctx, dir, tok, msg.RepoURL, nil, "checkout", "--quiet", "-B", branch, current); rerr != nil {
 			r.cfg.Logger.Error("runner: run %s: could not return to the fresh clone head %.12s after a failed fast-forward: %v", msg.RunID, current, rerr)
 		}
 		return refuse("fast_forward_failed", err.Error())

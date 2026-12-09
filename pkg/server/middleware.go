@@ -488,7 +488,12 @@ func isPublicPath(path string) bool {
 		path == "/api/v1/forge/publish-review" || path == "/api/v1/forge/pull-request" || path == "/api/v1/forge/delivery-preflight" ||
 		path == "/api/v1/forge/dispatch-workflow" ||
 		path == "/api/v1/forge/security-alerts" || path == "/api/v1/forge/dismiss-alerts" ||
-		path == "/api/v1/forge/launch-review" {
+		path == "/api/v1/forge/launch-review" ||
+		path == "/api/v1/forge/read-issues" || path == "/api/v1/forge/pr-thread" || path == "/api/v1/forge/gate-history" ||
+		path == "/api/v1/forge/issue-comment" || path == "/api/v1/forge/pr-thread-reply" ||
+		path == "/api/v1/forge/issue-upsert" || path == "/api/v1/forge/pull-open" ||
+		path == "/api/v1/forge/merge-now" || path == "/api/v1/forge/merge-enqueue" ||
+		path == "/api/v1/forge/merge-dequeue" || path == "/api/v1/forge/merge-disarm" {
 		return true
 	}
 	if strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/static/") {

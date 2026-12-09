@@ -306,7 +306,7 @@ func (s *Server) botSetup(ctx context.Context, id auth.Identity, teamID string, 
 		return botsetup.TriggersStep{Status: failed(botsetup.StepTriggers)(err), Declared: declaredKinds(bot.entry)}
 	})
 	secretsStep := awaitSetupStep(ctx, botsetup.StepSecrets, func(ctx context.Context) botsetup.SecretsStep {
-		return s.secretsStep(ctx, id, teamID, botID, compiled, forgeRead, subsRead)
+		return s.secretsStep(ctx, id, teamID, botID, bot.entry, compiled, forgeRead, subsRead)
 	}, func(err error) botsetup.SecretsStep {
 		return botsetup.SecretsStep{Status: failed(botsetup.StepSecrets)(err)}
 	})
@@ -475,7 +475,7 @@ func reposServing(integrations []forge.RepoIntegration, conns []connection.Forge
 			ProvisionPending: ri.ProvisionPending,
 		}
 		if c, ok := byID[ri.ConnectionID]; ok {
-			repo.ConnectionStatus = string(c.Status)
+			repo.ConnectionStatus = string(viewForgeConnection(*c).Status)
 			repo.WebURL = forge.WebURLFor(c.BaseURL(), ri.RepoFullName)
 		}
 		repos = append(repos, repo)
@@ -783,7 +783,7 @@ func (s *Server) compileSetupWorkflow(ctx context.Context, teamID, botID string)
 	return wf, nil
 }
 
-func (s *Server) secretsStep(ctx context.Context, id auth.Identity, teamID, botID string, compiled func() (*ir.Workflow, error), forgeRead func() (setupForgeRead, error), subsRead func() ([]trigger.Subscription, error)) botsetup.SecretsStep {
+func (s *Server) secretsStep(ctx context.Context, id auth.Identity, teamID, botID string, e botregistry.EntryWithSchema, compiled func() (*ir.Workflow, error), forgeRead func() (setupForgeRead, error), subsRead func() ([]trigger.Subscription, error)) botsetup.SecretsStep {
 	var out botsetup.SecretsStep
 	wf, err := compiled()
 	if err != nil {
@@ -792,6 +792,7 @@ func (s *Server) secretsStep(ctx context.Context, id auth.Identity, teamID, botI
 	}
 	out.Required = wf.RequiredSecretNames()
 	out.Optional = wf.OptionalSecretNames()
+	implicitOptional := addCloneCredentialName(&out, e, wf)
 	if s.genericSecrets == nil {
 		out.Status = notWired("Secrets are not enabled on this server")
 		return out
@@ -831,7 +832,8 @@ func (s *Server) secretsStep(ctx context.Context, id auth.Identity, teamID, botI
 		}
 	}
 	// Only the forge token is pinned by a launch on a repository: the forge
-	// stores are read for it alone.
+	// stores are read for it alone, for a repo-targeted bot
+	// (addCloneCredentialName put the name in its list).
 	var pins []repoLaunchPin
 	if s.forgeWired() && (slices.Contains(out.Required, repoLaunchSecretName) || slices.Contains(out.Optional, repoLaunchSecretName)) {
 		read, err := forgeRead()
@@ -842,8 +844,47 @@ func (s *Server) secretsStep(ctx context.Context, id auth.Identity, teamID, botI
 		pins = repoLaunchPins(read, botID)
 	}
 	narrow := matchSecrets(&out, visible, bindings, launchOverridesOf(hooks, subs), pins, teamID, id.UserID)
+	if implicitOptional {
+		dropUnboundCloneCredential(&out)
+	}
 	out.Status = secretsStatus(out, narrow)
 	return out
+}
+
+// addCloneCredentialName lists repoLaunchSecretName for a repo-targeted bot
+// (needsRepo: a forge block, a forge or command invocation), whose launch on
+// a repository the server resolves a clone credential for under that name —
+// no workflow declares it. It is Required when a trusted launch writes the
+// repository — the manifest pushes or declares repository write, or the
+// workflow declares `worktree: auto` (gitPushAllowance,
+// settleWorkflowRepositoryWrite) — since the server refuses such a launch
+// with no clone credential, and Optional otherwise (the clone proceeds
+// anonymously). A name the workflow already lists keeps its place. It
+// reports whether it listed the name as Optional.
+func addCloneCredentialName(out *botsetup.SecretsStep, e botregistry.EntryWithSchema, wf *ir.Workflow) bool {
+	if !needsRepo(e) || slices.Contains(out.Required, repoLaunchSecretName) || slices.Contains(out.Optional, repoLaunchSecretName) {
+		return false
+	}
+	if e.Forge.WritesRepository() || e.Forge.PushMode() != bundle.ForgePushNone || wf.DeclaresWorktreeAuto() {
+		out.Required = append(out.Required, repoLaunchSecretName)
+		sort.Strings(out.Required)
+		return false
+	}
+	out.Optional = append(out.Optional, repoLaunchSecretName)
+	sort.Strings(out.Optional)
+	return true
+}
+
+// dropUnboundCloneCredential unlists the clone credential name a read-only
+// repo-targeted bot was given (addCloneCredentialName) when nothing binds
+// it: its clone proceeds anonymously, which no step skips for, so the step
+// shows the name only when something resolves it.
+func dropUnboundCloneCredential(out *botsetup.SecretsStep) {
+	if !slices.Contains(out.UnboundOptional, repoLaunchSecretName) {
+		return
+	}
+	out.UnboundOptional = slices.DeleteFunc(out.UnboundOptional, func(n string) bool { return n == repoLaunchSecretName })
+	out.Optional = slices.DeleteFunc(out.Optional, func(n string) bool { return n == repoLaunchSecretName })
 }
 
 // bindableTeamSecret is the launch resolver's rule for what a binding or a

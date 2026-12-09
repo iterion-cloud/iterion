@@ -56,8 +56,8 @@ func TestMintProjectBot_RequestShapeAndCredential(t *testing.T) {
 	if gotBody["name"] != "iterion-bot" {
 		t.Errorf("name = %v", gotBody["name"])
 	}
-	if gotBody["access_level"] != float64(40) {
-		t.Errorf("access_level = %v, want 40 (Maintainer)", gotBody["access_level"])
+	if gotBody["access_level"] != float64(forge.ProjectBotAccessLevel) {
+		t.Errorf("access_level = %v, want the spec's %d", gotBody["access_level"], forge.ProjectBotAccessLevel)
 	}
 	if scopes, _ := gotBody["scopes"].([]any); len(scopes) != 1 || scopes[0] != "api" {
 		t.Errorf("scopes = %v, want [api]", gotBody["scopes"])

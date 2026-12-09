@@ -197,20 +197,22 @@ files) requires proof that the runtime token carries `workflows:write` and
 outside this GitHub permission check.
 
 The App mint response supplies the actual permission set. The server stores
-it with the sealed managed token, its full SHA256 identity and expiry;
-rotation replaces both together. The installation grant and the diagnostic
-last-minted-per-installation cache never authorize the check. The run sends
-only its token digest to the read-only, repository/team/host-scoped
-`POST /api/v1/forge/delivery-preflight` callback under its existing run grant.
-No permission is added to the App automatically.
+it with the sealed token, its full SHA256 identity and expiry; rotation
+replaces both together. The installation grant and the diagnostic
+last-minted-per-installation cache never authorize the check. The run holds no
+forge credential and sends none: it asks the read-only,
+repository/team/host-scoped `POST /api/v1/forge/delivery-preflight` callback
+about its pull request under its existing run grant, and the server answers
+about the run's own credential — the per-run installation token it minted for
+the run, the one the git gateway pushes with. No permission is added to the
+App automatically.
 
-A missing, expired, rotated or narrower proof — a refusal the server
-ANSWERED — refuses the run with `FORGE_PERMISSION_DENIED` before analysis. The operator can deliberately
-approve delivery permissions on the App, refresh its managed token and
-launch a new run. Classic PAT/OAuth tokens can instead prove `workflow` plus
-repository scopes through the actual token's GitHub `/user` response.
-Fine-grained PATs and external App tokens without managed mint evidence
-remain unverified; their permission cannot be inferred from token syntax.
+A missing, expired or narrower proof refuses the run with
+`FORGE_PERMISSION_DENIED` before analysis only when the server ANSWERED it from
+the permission map the forge recorded at mint; the per-run token carries
+`contents` and `metadata` only, so a workflow-changing diff is refused there.
+A connection that is not a GitHub App is outside this restriction and its
+delivery proceeds; the push reports its own refusal.
 A question nobody answered is a different refusal, and the only one the
 probe can reach without a well-formed answer in hand: every shape of
 no-response — a refused or dropped connection, a timeout, a status the endpoint

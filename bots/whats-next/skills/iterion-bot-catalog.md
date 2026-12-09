@@ -432,7 +432,7 @@ pull request (PR; merge request on GitLab).
   gate. A re-run against the generated app evolves it.
 - **Triggers**: new-app, greenfield, scaffold, bootstrap, app-from-prompt
 - **Tags**: ships-code, git
-- **Vars**: `app_prompt` (string), `baseline` (string), `deploy_enabled` (bool), `draft_review` (bool), `max_deploy_retries` (int), `max_draft_loops` (int), `max_interview_turns` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scratch_dir` (string), `source_issue_ref` (string), `stack` (string), `workspace_dir` (string)
+- **Vars**: `app_prompt` (string), `baseline` (string), `deploy_enabled` (bool), `draft_review` (bool), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `max_deploy_retries` (int), `max_draft_loops` (int), `max_interview_turns` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scratch_dir` (string), `source_issue_ref` (string), `stack` (string), `workspace_dir` (string)
 - **Path**: `bots/app-dev/main.bot`
 
 ### `bmady` — Bmady
@@ -503,7 +503,7 @@ pull request (PR; merge request on GitLab).
   flag). Also the route for "build a new bot" work — point
   feature_prompt at the new .bot file to author.
 - **Tags**: ships-code, git
-- **Vars**: `baseline` (string), `delegation_instructions` (string), `failure_context` (string), `feature_prompt` (string, required), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `baseline` (string), `delegation_instructions` (string), `failure_context` (string), `feature_prompt` (string, required), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/feature-dev/main.bot`
 
 ### `feature-gap-fill` — Fini
@@ -604,7 +604,7 @@ request (PR; merge request on GitLab) — `/revi <question>` (e.g.
 diff against the branch's merge-base, formulates a CONCISE,
 GROUNDED answer (a senior code reviewer's follow-up — not a
 fresh full review), and posts the answer as a REPLY in the same
-discussion thread via the forge_token. Never edits, fixes, or
+discussion thread through the iterion server. Never edits, fixes, or
 commits code. When `/revi` is sent without a question, the
 webhook handler routes to review-pr for a fresh re-review
 instead.
@@ -618,7 +618,7 @@ instead.
   board.
 - **Triggers**: revi-converse, ask, converse
 - **Tags**: code-review, conversational, read-only
-- **Vars**: `base_ref` (string), `converse_question` (string), `discussion_id` (string), `forge_base_url` (string), `pr_url` (string), `publish_mode` (string), `replier` (string), `thread_anchor_commit` (string), `thread_anchor_line` (string), `thread_anchor_old_line` (string), `thread_anchor_old_path` (string), `thread_anchor_path` (string), `thread_anchor_side` (string), `thread_context` (string), `trigger_note` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `converse_question` (string), `discussion_id` (string), `forge_pr_thread_reply_url` (string), `forge_pr_thread_url` (string), `forge_provider` (string), `forge_publish_token` (string), `pr_url` (string), `publish_mode` (string), `replier` (string), `thread_anchor_commit` (string), `thread_anchor_line` (string), `thread_anchor_old_line` (string), `thread_anchor_old_path` (string), `thread_anchor_path` (string), `thread_anchor_side` (string), `thread_context` (string), `trigger_note` (string), `workspace_dir` (string)
 - **Path**: `bots/revi-converse/main.bot`
 
 ### `review-pr` — Revi
@@ -634,23 +634,22 @@ forge review — inline comments anchored to file:line with
 one-click ```suggestion blocks (GitHub / GitLab / Forgejo). Never
 edits, fixes, or commits code — that is the improve-loops' job
 (Billy / Willy).
-Optional TICKET CONFORMANCE: with a tracker API base + a bound
-read-only tracker token, it also fetches the ticket(s) the PR
-references (Jira, GitHub/GitLab issues) and verifies the diff answers
-the demand — per-ticket verdicts in the review, gaps as
-"requirements" findings.
+TICKET CONFORMANCE: the issues the PR closes or references are read
+through the iterion server before the reviewers run, and the diff is
+checked against them — per-ticket verdicts in the review, gaps as
+"requirements" findings. An external tracker's tickets are reported
+unverifiable.
 
 - **Use when**:
   Use when you want a PR/branch REVIEWED and its issues surfaced — to
   the board for triage and/or posted directly onto the PR (pass
   --var pr_url) as inline comments + ```suggestion fixes — but NOT
   auto-fixed. Read-only: Revi reports; Billy (branch-improve-loop)
-  reviews AND fixes AND commits. Set tracker_api_base (+ bind a
-  tracker_token secret) to also have it check the PR against the
-  tracker ticket(s) it references.
+  reviews AND fixes AND commits. Set ticket_context=off to skip the
+  ticket check.
 - **Triggers**: review-pr, pr-review, review
 - **Tags**: code-review, read-only
-- **Vars**: `base_ref` (string), `fixer_hint` (string), `forge_publish_token` (string), `forge_publish_url` (string), `gate_context` (string), `gate_enabled` (bool), `gate_severity` (string), `max_findings` (int), `mono_family` (string), `post_to_board` (string), `pr_review_mode` (string), `pr_url` (string), `prior_pushback` (string), `publish_mode` (string), `report_path` (string), `review_mode` (string), `review_tier` (string), `scope_notes` (string), `severity_threshold` (string), `source_branch` (string), `ticket_context` (string), `ticket_refs` (string), `tracker_api_base` (string), `tracker_user` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `fixer_hint` (string), `forge_publish_token` (string), `forge_publish_url` (string), `forge_read_issues_url` (string), `gate_context` (string), `gate_enabled` (bool), `gate_severity` (string), `max_findings` (int), `mono_family` (string), `post_to_board` (string), `pr_review_mode` (string), `pr_url` (string), `prior_pushback` (string), `publish_mode` (string), `report_path` (string), `review_mode` (string), `review_tier` (string), `scope_notes` (string), `severity_threshold` (string), `source_branch` (string), `ticket_context` (string), `ticket_refs` (string), `tracker_api_base` (string), `tracker_user` (string), `workspace_dir` (string)
 - **Path**: `bots/review-pr/main.bot`
 
 ### `rgaa-audit` — Acci
@@ -806,9 +805,11 @@ trivy CVE baseline, and an LLM deep-read of install scripts /
 entry points when heuristics are inconclusive. A deterministic
 coverage gate hard-fails when the scanner floor did not run so a
 missing analyzer never reads as "0 malware found". Confirmed findings
-are reported back onto the PR (merge request on GitLab) via the
-native forge API (GitHub / GitLab / Forgejo) — a sticky summary comment, inline review comments,
-and a SARIF / code-scanning upload — and emitted to the kanban board.
+are reported back onto the PR (merge request on GitLab) as one review —
+a summary and inline comments on the lockfile lines of HIGH packages —
+published by the iterion server for the run (no forge token in the
+run), and emitted to the kanban board. The SARIF is written to the
+run's scratch, not uploaded to code scanning.
 
 Cross-run memory: the package cache is shared (a published package
 version is the same artifact everywhere), so reports are accessible
@@ -823,7 +824,7 @@ packages.jsonl` for host-wide cross-repo dedup.
   the forge and the board; does not fix. For a CVE-focused gate use the
   companion bot supply-shield-cve (Code Red).
 - **Tags**: security, supply-chain, read-only
-- **Vars**: `base_ref` (string), `bundle_skills_dir` (string), `cache_dir` (string), `cache_path` (string), `cache_ttl_days` (int), `forge_marker` (string), `head_ref` (string), `pr_ref` (string), `report_path` (string), `sarif_dir` (string), `sarif_path` (string), `scan_dir` (string), `scanner_version` (string), `scope_mode` (string), `scope_notes` (string), `severity_threshold` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `bundle_skills_dir` (string), `cache_dir` (string), `cache_path` (string), `cache_ttl_days` (int), `forge_marker` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_publish_url` (string), `head_ref` (string), `pr_url` (string), `report_path` (string), `sarif_dir` (string), `sarif_path` (string), `scan_dir` (string), `scanner_version` (string), `scope_mode` (string), `scope_notes` (string), `severity_threshold` (string), `workspace_dir` (string)
 - **Path**: `bots/supply-shield/main.bot`
 
 ### `supply-shield-cve` — Code Red
@@ -838,9 +839,11 @@ osv-scanner, no install needed) plus the per-ecosystem SCA scanners
 (npm audit / pip-audit / govulncheck), validates each advisory
 against the resolved version (affected range / fixed version / Go
 reachability) with an LLM reviewer, and reports confirmed CVEs back
-onto the PR (merge request on GitLab) via the native forge API
-(sticky comment, inline
-review, SARIF / code-scanning) and the kanban board. A deterministic
+onto the PR (merge request on GitLab) as one review — a summary and
+inline comments on the lockfile lines of HIGH packages — published by
+the iterion server for the run (no forge token in the run), and onto
+the kanban board; the SARIF stays in the run's scratch, not uploaded
+to code scanning. A deterministic
 coverage gate hard-fails when the CVE floor did not run so a missing
 scanner never reads as "0 CVEs found".
 
@@ -856,7 +859,7 @@ a CVE tomorrow as advisories land. Point `cache_path` at
   baseline. Reports back on the forge and the board; does not fix. For a
   MALWARE-focused gate use the companion bot supply-shield (Shieldy).
 - **Tags**: security, supply-chain, read-only
-- **Vars**: `base_ref` (string), `bundle_skills_dir` (string), `cache_dir` (string), `cache_path` (string), `cache_ttl_days` (int), `forge_marker` (string), `head_ref` (string), `pr_ref` (string), `report_path` (string), `sarif_dir` (string), `sarif_path` (string), `scan_dir` (string), `scanner_version` (string), `scope_mode` (string), `scope_notes` (string), `severity_threshold` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `bundle_skills_dir` (string), `cache_dir` (string), `cache_path` (string), `cache_ttl_days` (int), `forge_marker` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_publish_url` (string), `head_ref` (string), `pr_url` (string), `report_path` (string), `sarif_dir` (string), `sarif_path` (string), `scan_dir` (string), `scanner_version` (string), `scope_mode` (string), `scope_notes` (string), `severity_threshold` (string), `workspace_dir` (string)
 - **Path**: `bots/supply-shield-cve/main.bot`
 
 ### Harden — strengthen what exists
@@ -890,7 +893,7 @@ docs/references/productive-session-patterns.md.
   deterministic build/test gate is green. For a whole-codebase (not
   branch-scoped) cross-cutting improvement, use whole-improve-loop instead.
 - **Tags**: ships-code, code-review
-- **Vars**: `base_ref` (string), `baseline` (string), `delivery_reserve_floor_minutes` (int), `delivery_reserve_ratio` (float), `forge_delivery_preflight_url` (string), `forge_pr_state_url` (string), `forge_publish_token` (string), `forge_publish_url` (string), `gate_context` (string), `gate_enabled` (bool), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `pilot` (string), `plan_budget_ratio` (float), `plan_large_diff_lines` (int), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `pr_url` (string), `prior_review` (string), `push_branch` (string), `scope_notes` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `baseline` (string), `delivery_reserve_floor_minutes` (int), `delivery_reserve_ratio` (float), `forge_delivery_preflight_url` (string), `forge_issue_comment_url` (string), `forge_pr_state_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_publish_url` (string), `forge_pull_open_url` (string), `gate_context` (string), `gate_enabled` (bool), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `pilot` (string), `plan_budget_ratio` (float), `plan_large_diff_lines` (int), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `pr_url` (string), `prior_review` (string), `push_branch` (string), `scope_notes` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/branch-improve-loop/main.bot`
 
 ### `dep-update-guard` — Vetty
@@ -924,7 +927,7 @@ audit ran and the build is green before anything is committed.
   review-pr), and not for proactively opening update PRs (that is
   Renovacy / secured-renovacy).
 - **Tags**: deps, security, ships-code
-- **Vars**: `arm_automerge` (bool), `automerge_method` (string), `automerge_on_unstable` (string), `automerge_settle_s` (int), `base_ref` (string), `carry_max_age_h` (int), `continuity` (bool), `forge_delivery_preflight_url` (string), `forge_publish_token` (string), `forge_publish_url` (string), `gate_context` (string), `gate_enabled` (bool), `max_fix_iterations` (int), `post_to_board` (bool), `pr_author` (string), `pr_url` (string), `respect_human_arming` (bool), `scope_notes` (string), `scratch_dir` (string), `verify_cgroup_root` (string), `verify_cpus` (int), `verify_mem_per_job_mib` (int), `verify_timeout_s` (int), `workspace_dir` (string)
+- **Vars**: `arm_automerge` (bool), `automerge_method` (string), `automerge_on_unstable` (string), `automerge_settle_s` (int), `base_ref` (string), `carry_max_age_h` (int), `continuity` (bool), `forge_delivery_preflight_url` (string), `forge_gate_history_url` (string), `forge_merge_dequeue_url` (string), `forge_merge_disarm_url` (string), `forge_merge_enqueue_url` (string), `forge_merge_now_url` (string), `forge_pr_thread_reply_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_publish_url` (string), `gate_context` (string), `gate_enabled` (bool), `max_fix_iterations` (int), `post_to_board` (bool), `pr_author` (string), `pr_url` (string), `respect_human_arming` (bool), `scope_notes` (string), `scratch_dir` (string), `verify_cgroup_root` (string), `verify_cpus` (int), `verify_mem_per_job_mib` (int), `verify_timeout_s` (int), `workspace_dir` (string)
 - **Path**: `bots/dep-update-guard/main.bot`
 
 ### `e2e-coverage` — Endy
@@ -1034,7 +1037,7 @@ wired, tested and documented; an opt-in tail opens the pull request.
   general feature work (feature-dev) or for building dashboards —
   this bot wires the emission side only.
 - **Tags**: observability, ships-code
-- **Vars**: `baseline` (string), `dsn_env_var` (string), `max_passes` (int), `mission_notes` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `scope` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `baseline` (string), `dsn_env_var` (string), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `max_passes` (int), `mission_notes` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `scope` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/instrument/main.bot`
 
 ### `modernize` — Morphy
@@ -1210,7 +1213,7 @@ docs/references/productive-session-patterns.md.
   wrong" production-readiness audit (no single axis), point a review-loop bot
   at the tree instead — this bot needs an axis to sweep.
 - **Tags**: ships-code, code-review
-- **Vars**: `baseline` (string), `improvement_prompt` (string), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scope_globs` (string), `scope_notes` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `baseline` (string), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `improvement_prompt` (string), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scope_globs` (string), `scope_notes` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/whole-improve-loop/main.bot`
 
 ### Document — align words with code
@@ -1291,7 +1294,7 @@ doc-verification-checklist, forge-mr-create.
   needs an initial set authored from the code. Fixes and writes the
   DOCS only (never code logic) and commits.
 - **Tags**: docs, ships-code
-- **Vars**: `base_ref` (string), `bundle_self_path` (string), `context_git` (string), `context_jira_base` (string), `context_jira_board` (string), `context_jira_project` (string), `context_jira_user` (string), `diff_since` (string), `dismissed_path` (string), `doc_globs` (string), `docs_dir` (string), `excluded_dirs` (string), `llm_backend` (string), `max_hints` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `pr_url` (string), `scope_notes` (string), `scratch_dir` (string), `source_branch` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `bundle_self_path` (string), `context_git` (string), `context_jira_base` (string), `context_jira_board` (string), `context_jira_project` (string), `context_jira_user` (string), `diff_since` (string), `dismissed_path` (string), `doc_globs` (string), `docs_dir` (string), `excluded_dirs` (string), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `llm_backend` (string), `max_hints` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `pr_url` (string), `scope_notes` (string), `scratch_dir` (string), `source_branch` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/docs-refresh/main.bot`
 
 ### `product-docs` — Prody
@@ -1368,7 +1371,7 @@ container image and puts it live through the operator-attached
   repos there.
 - **Triggers**: product-docs, functional-docs, doc-produit
 - **Tags**: docs, ships-code
-- **Vars**: `catalog_path` (string), `clone_depth` (int), `coverage_citation_close` (string), `coverage_citation_open` (string), `coverage_exclusions_heading` (string), `coverage_max_anchorless` (int), `coverage_min_prose` (int), `coverage_no_anchor_marker` (string), `coverage_placeholders` (string), `coverage_routes_file` (string), `coverage_routes_probe_timeout` (int), `diff_since` (string), `dismissed_path` (string), `editorial_dir` (string), `extra_forbidden_headings` (string), `lint_rules` (string), `max_hints` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `mr_draft` (bool), `open_mr` (bool), `oracle_dir` (string), `product_id` (string), `publish` (bool), `publish_base_url` (string), `publish_image` (string), `publish_registry_user` (string), `publish_slug` (string), `publish_tools_ref` (string), `scope_notes` (string), `scratch_dir` (string), `secret_globs` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `catalog_path` (string), `clone_depth` (int), `coverage_citation_close` (string), `coverage_citation_open` (string), `coverage_exclusions_heading` (string), `coverage_max_anchorless` (int), `coverage_min_prose` (int), `coverage_no_anchor_marker` (string), `coverage_placeholders` (string), `coverage_routes_file` (string), `coverage_routes_probe_timeout` (int), `diff_since` (string), `dismissed_path` (string), `editorial_dir` (string), `extra_forbidden_headings` (string), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `lint_rules` (string), `max_hints` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `mr_draft` (bool), `open_mr` (bool), `oracle_dir` (string), `product_id` (string), `publish` (bool), `publish_base_url` (string), `publish_image` (string), `publish_registry_user` (string), `publish_slug` (string), `publish_tools_ref` (string), `scope_notes` (string), `scratch_dir` (string), `secret_globs` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/product-docs/main.bot`
 
 ### `wiki-gen` — Wikky
@@ -1593,7 +1596,8 @@ technology the inventory says you run.
 Three detection lanes, all structured (no LLM anywhere — the
 compiled workflow contains no agent/judge node, so a run can neither
 spend a token nor show a project name to a model):
-- GitHub org Dependabot alerts (library-level, per repo): new alerts
+- GitHub org Dependabot alerts (library-level, per repo), read
+  through the iterion server under the run's grant: new alerts
   grouped by advisory, repos joined to inventory projects.
 - Advisory feeds (CERT-FR-style): new publications matched
   word-boundary against the inventory technologies; CERT-FR's
@@ -1608,8 +1612,9 @@ spend a token nor show a project name to a model):
 Dedup is deterministic (CVE/GHSA alias sets in a seen state), alerts
 carry the affected projects/repos joined from the inventory, message
 wording is label-templated (any language via config), and source
-failures are explicit: a configured org without a usable token fails
-the run, a source silent for too long is announced on the sinks.
+failures are explicit: a configured org the run's grant cannot read
+fails the run, a source silent for too long is announced on the sinks.
+The state lives on the repository's branch iterion/state/vuln-watch.
 
 - **Use when**:
   Use to watch published vulnerabilities (CVE/GHSA/CERT-style
@@ -1622,7 +1627,7 @@ the run, a source silent for too long is announced on the sinks.
   supply-shield-cve), not a code audit (use sec-audit-*); it never
   edits code.
 - **Tags**: security, scheduled, ships-code
-- **Vars**: `allow_private_sources` (bool), `config_path` (string), `dry_run` (bool), `fetch_timeout_secs` (int), `inventory_path` (string), `kev_max_age_days` (int), `max_alerts_per_run` (int), `max_version_lookups` (int), `max_version_seconds` (int), `mode` (string), `observe_window_days` (int), `scratch_dir` (string), `source_stale_hours` (int), `state_commit` (bool), `state_dir` (string), `workspace_dir` (string)
+- **Vars**: `allow_private_sources` (bool), `config_path` (string), `dry_run` (bool), `fetch_timeout_secs` (int), `forge_publish_token` (string), `forge_security_alerts_url` (string), `inventory_path` (string), `kev_max_age_days` (int), `max_alerts_per_run` (int), `max_version_lookups` (int), `max_version_seconds` (int), `mode` (string), `observe_window_days` (int), `repo` (string), `scratch_dir` (string), `source_stale_hours` (int), `state_commit` (bool), `state_dir` (string), `workspace_dir` (string)
 - **Path**: `bots/vuln-watch/main.bot`
 
 ### `workflow-kick` — Kicky

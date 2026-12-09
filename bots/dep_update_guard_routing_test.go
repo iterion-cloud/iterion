@@ -183,7 +183,7 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 	// they observed: the carry edge publishes `carried`, pinned to the head
 	// prepare read, with the original audit travelling alongside; the else
 	// edge is the full audit.
-	var sawCarry, sawAudit, sawHold bool
+	var sawCarry, sawAudit, sawHold, sawRepublish bool
 	for _, e := range cr.Workflow.Edges {
 		if e.From == "prepare" && e.To == "security_audit" {
 			t.Errorf("prepare reaches security_audit directly: continuity is skipped and every rebase buys a full audit")
@@ -225,12 +225,34 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 					t.Errorf("continuity -> %s when carry_hold maps %s = %q, want post_feedback with %q", e.To, key, mapped[key], want)
 				}
 			}
+		case e.Condition == "already_gated" && !e.Negated:
+			// A head already gated re-publishes the verdict on record for
+			// it — a full audit's clean or committed stays what it is —
+			// pinned to the head prepare read, its original audit
+			// travelling. Mutations: map the constant 'carried' (an
+			// upgrade-or-rename of the recorded verdict), or pin it to
+			// continuity's origin_sha (another head).
+			sawRepublish = true
+			for key, want := range map[string]string{
+				"verdict":          "{{outputs.continuity.gated_verdict}}",
+				"audited_sha":      "{{outputs.prepare.head_sha}}",
+				"head_sha":         "{{outputs.prepare.head_sha}}",
+				"head_id":          "{{outputs.continuity.change_id}}",
+				"origin_sha":       "{{outputs.continuity.origin_sha}}",
+				"origin_at":        "{{outputs.continuity.origin_at}}",
+				"republish":        "{{outputs.continuity.already_gated}}",
+				"republished_from": "{{outputs.continuity.gated_url}}",
+			} {
+				if e.To != "post_feedback" || mapped[key] != want {
+					t.Errorf("continuity -> %s when already_gated maps %s = %q, want post_feedback with %q", e.To, key, mapped[key], want)
+				}
+			}
 		case e.IsElse:
 			sawAudit = e.To == "security_audit"
 		}
 	}
-	if !sawCarry || !sawAudit || !sawHold {
-		t.Errorf("continuity must carry to post_feedback (%v), carry a hold there (%v) and fall through to security_audit (%v)", sawCarry, sawHold, sawAudit)
+	if !sawCarry || !sawAudit || !sawHold || !sawRepublish {
+		t.Errorf("continuity must carry to post_feedback (%v), carry a hold there (%v), re-publish an already gated head there (%v) and fall through to security_audit (%v)", sawCarry, sawHold, sawRepublish, sawAudit)
 	}
 	// Exactly four ways out: carry, carry_hold, already_gated, and the full
 	// audit.
@@ -245,26 +267,9 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 		}
 	}
 	slices.Sort(outs)
-	if want := []string{"else -> security_audit", "when already_gated -> continuity_standby", "when carry -> post_feedback", "when carry_hold -> post_feedback"}; !slices.Equal(outs, want) {
+	if want := []string{"else -> security_audit", "when already_gated -> post_feedback", "when carry -> post_feedback", "when carry_hold -> post_feedback"}; !slices.Equal(outs, want) {
 		t.Errorf("continuity's edges are %q, want exactly %q", outs, want)
 	}
-	// The standby hands arm_automerge the verdict on record for the head — a
-	// full audit's clean or committed stays what it is. Mutation: map the
-	// constant 'carried' again.
-	standby, ok := cr.Workflow.Nodes["continuity_standby"].(*ir.ComputeNode)
-	if !ok {
-		t.Fatalf("continuity_standby is %T, want a compute node", cr.Workflow.Nodes["continuity_standby"])
-	}
-	standbyVerdict := ""
-	for _, e := range standby.Exprs {
-		if e.Key == "verdict" {
-			standbyVerdict = e.Raw
-		}
-	}
-	if standbyVerdict != "outputs.continuity.gated_verdict" {
-		t.Errorf("continuity_standby's verdict is %q, want the head's recorded verdict outputs.continuity.gated_verdict", standbyVerdict)
-	}
-
 	// The commit agent's nothing-to-commit summary is published on the clean
 	// comment, ahead of "Nothing left to align.": it has to be true on the
 	// pass whose head already carries an alignment (buildkit-operator#50).

@@ -157,7 +157,7 @@ func (f *botSetupFixture) summary(t *testing.T, id auth.Identity) (botsetup.BotS
 
 func (f *botSetupFixture) connect(t *testing.T, tenant, id string, status connection.Status) {
 	t.Helper()
-	if err := f.conns.Create(store.WithTenant(context.Background(), tenant), connection.ForgeConnection{ID: id, TenantID: tenant, Provider: connection.ProviderGitHub, Status: status}); err != nil {
+	if err := f.conns.Create(store.WithTenant(context.Background(), tenant), connection.ForgeConnection{ID: id, TenantID: tenant, Provider: connection.ProviderGitHub, Kind: connection.KindGitHubApp, Status: status}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -309,7 +309,7 @@ func TestBotSetup_StepStatesFollowTheContract(t *testing.T) {
 	if err := f.binds.Delete(ctx, "b2"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.conns.Update(ctx, connection.ForgeConnection{ID: "c1", TenantID: "t1", Provider: connection.ProviderGitHub, Status: connection.StatusActive}); err != nil {
+	if err := f.conns.Update(ctx, connection.ForgeConnection{ID: "c1", TenantID: "t1", Provider: connection.ProviderGitHub, Kind: connection.KindGitHubApp, Status: connection.StatusActive}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.scheds.Delete(ctx, "s1"); err != nil {
@@ -888,7 +888,7 @@ func TestBotSetup_AWebhookSecretOverrideBindsTheNameForItsDeliveries(t *testing.
 	f := newBotSetupFixture(t)
 	ctx := store.WithTenant(context.Background(), "t1")
 	if _, err := f.s.botSources.Create(ctx, botsource.BotSource{TenantID: "t1", Slug: "forgebot", Files: map[string]string{
-		botsource.MainBotFile: "secrets:\n  forge_token:\n    as: file\n\n" + testBotMain,
+		botsource.MainBotFile: testBotMain,
 		bundle.ManifestFile:   "name: forgebot\ndescription: d\ninvocations:\n  - kind: command\n    command: { name: fixit, scope: any }\n",
 	}}); err != nil {
 		t.Fatal(err)
@@ -1024,7 +1024,7 @@ func TestBotSetup_ARepositoryLaunchPinsTheForgeTokenItsWebhookOverrides(t *testi
 	f := newBotSetupFixture(t)
 	ctx := store.WithTenant(context.Background(), "t1")
 	if _, err := f.s.botSources.Create(ctx, botsource.BotSource{TenantID: "t1", Slug: "forgebot", Files: map[string]string{
-		botsource.MainBotFile: "secrets:\n  forge_token:\n    as: file\n  deploy_key:\n    as: file\n\n" + testBotMain,
+		botsource.MainBotFile: "secrets:\n  deploy_key:\n    as: file\n\n" + testBotMain,
 		bundle.ManifestFile:   "name: forgebot\ndescription: d\ninvocations:\n  - kind: command\n    command: { name: fixit, scope: any }\n",
 	}}); err != nil {
 		t.Fatal(err)

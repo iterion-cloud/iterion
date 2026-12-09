@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/SocialGouv/iterion/pkg/forge"
 )
@@ -78,8 +79,12 @@ func (a *AppClient) UpdatePull(ctx context.Context, repo string, number int, pat
 }
 
 // MergePull delegates the whole merge → re-fetch → optional branch-deletion
-// sequence, so the one token carries what all three steps need.
+// sequence, so the one token carries what all three steps need. A method the
+// endpoint cannot carry is refused before a token is minted.
 func (a *AppClient) MergePull(ctx context.Context, repo string, number int, opts forge.MergeOptions) (forge.PullRef, error) {
+	if _, err := forge.MergeMethodWire(opts.Method); err != nil {
+		return forge.PullRef{}, fmt.Errorf("github: %w", err)
+	}
 	c, err := a.scopedREST(ctx, PullMergeInstallationPermissions())
 	if err != nil {
 		return forge.PullRef{}, err

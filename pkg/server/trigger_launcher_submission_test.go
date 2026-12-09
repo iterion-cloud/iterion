@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/trigger"
 )
@@ -19,7 +20,7 @@ func TestAKeyedLaunchHandedOnIsAnsweredBeforeTheGate(t *testing.T) {
 	var handed bool
 	var answerErr error
 	l := &serviceLauncher{
-		launch: func(_ context.Context, spec runview.LaunchSpec) (*runview.LaunchResult, error) {
+		launch: func(_ context.Context, spec runview.LaunchSpec, _ *bundle.Manifest) (*runview.LaunchResult, error) {
 			launched++
 			launchedKey = spec.SubmissionKey
 			return &runview.LaunchResult{RunID: "run-new"}, nil

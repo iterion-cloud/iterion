@@ -207,9 +207,8 @@ const (
 	// outside the tenant — today, the head of a fork pull request served by
 	// the opt-in fork review lane. It WITHDRAWS, wherever it is read:
 	// the forge publish grant (no status, no review, no comment), the
-	// tenant's workflow/generic secrets (no forge_token in the run's
-	// credential bundle, hence none written into the workspace's git
-	// credential store), the tenant's bound connector connections for any
+	// tenant's workflow/generic secrets and the run's clone credential
+	// (none in the run's credential bundle), the tenant's bound connector connections for any
 	// MUTATING `action:` operation (refused where the credential is produced,
 	// pkg/connection's resolution; reads still resolve, which is what a review
 	// lane needs), and any mutating bot. It does NOT withdraw the LLM
@@ -290,12 +289,23 @@ var ErrChildParentUnreadable = errors.New("store: the parent run cannot be read,
 // untrusted parent would run the parent's checkout with every floor off. The
 // stores stamp it at creation (CreateChildRun) because the store is the one
 // place every launcher of a child crosses.
+//
+// The child also inherits the parent's push allowance and the lane's forge
+// provider, as stored: it executes in the parent's workspace and sandbox,
+// whose git gateway enforces the parent's allowance, so a resume or a fork of
+// the child re-seals what the parent was granted — never nothing, never a
+// re-derivation.
 func ChildTrustFromParent(child, parent *Run) {
 	if child == nil || parent == nil {
 		return
 	}
 	InheritTrustAndAuthor(child, parent)
 	child.RepoSHAExpected = parent.RepoSHAExpected
+	if parent.GitPush != nil {
+		gp := *parent.GitPush
+		child.GitPush = &gp
+	}
+	child.CloneForgeProvider = parent.CloneForgeProvider
 }
 
 // InheritTrustAndAuthor gives a run built from another the two facts it
@@ -1917,6 +1927,18 @@ type Run struct {
 	// and mirrored onto the queue message so the runner's recordOrgSpend
 	// charges the author's dollars beside the org's.
 	ForkAuthorSubject string `json:"fork_author_subject,omitempty" bson:"fork_author_subject,omitempty"`
+	// GitPush is what the run may push to RepoURL through the runner's git
+	// gateway, as the server decided it at launch from the bot's manifest,
+	// the lane's own facts and the run's trust. Write-once like Trust: every
+	// resume and retry re-seals THIS value, never a re-derivation from a
+	// source that may have moved. Nil pushes nothing.
+	GitPush *RunGitPush `json:"git_push,omitempty" bson:"git_push,omitempty"`
+	// CloneForgeProvider is the forge provider (github, gitlab, forgejo) of
+	// the lane that named RepoURL, when that lane knew it: the publisher binds
+	// a hand-entered forge credential to that provider's origins alone, on the
+	// launch and on every resume. Empty binds it to every provider's. Write-
+	// once like Trust.
+	CloneForgeProvider string `json:"clone_forge_provider,omitempty" bson:"clone_forge_provider,omitempty"`
 	// ProjectPath is the stable forge slug ("group/project" on GitLab,
 	// "owner/repo" on GitHub/Forgejo) the run targets. Distinct from the
 	// raw RepoURL clone URL: it is the normalized, human-meaningful
@@ -2103,6 +2125,27 @@ type Run struct {
 	// node for a "final_answer" field. Set by callers that know their
 	// bot's terminal node id, to disambiguate.
 	CallbackAnswerNode string `json:"callback_answer_node,omitempty" bson:"callback_answer_node,omitempty"`
+}
+
+// RunGitPush is the push allowance a run stores (Run.GitPush): the data of
+// secrets.GitPushAllowance, which owns its vocabulary and validation.
+type RunGitPush struct {
+	// Mode is none, branches, pr_head or state_ref.
+	Mode string `json:"mode" bson:"mode"`
+	// Ref is the exact refs/heads/<branch> a pr_head or state_ref allowance
+	// names; empty otherwise.
+	Ref string `json:"ref,omitempty" bson:"ref,omitempty"`
+	// DefaultBranch is the repository's default branch as the lane knew it;
+	// empty when it did not.
+	DefaultBranch string `json:"default_branch,omitempty" bson:"default_branch,omitempty"`
+	// RepositoryWrite reports that the run is trusted and its bot writes
+	// the repository: the served manifest declares
+	// forge.token_scopes.repository at write (or admin), or the served
+	// workflow declares `worktree: auto` (it commits in stride). The run's
+	// host-side clone credential may then write the repository's contents,
+	// which the runner's bank (refs/heads/iterion/run-<id>) needs. The
+	// agent's own pushes stay bounded by Mode at the git gateway.
+	RepositoryWrite bool `json:"repository_write,omitempty" bson:"repository_write,omitempty"`
 }
 
 // BotOrigin is the durable provenance of the bot/workflow code executed by a

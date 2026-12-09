@@ -135,14 +135,6 @@ vars:
   ## appends the run id, so two overlapping runs never share an audit file.
   run_dir: string = "${PROJECT_SCRATCH_DIR}/rgaa-review"
 
-secrets:
-  ## Forge API token for other forge uses (cloning a private repository on a
-  ## cloud runner). NOT the posting credential: the review is posted by the
-  ## server's publish endpoint. Mounted as a file, never read into a prompt.
-  forge_token:
-    as: file
-    optional: true
-
 ## ─── Prompts ──────────────────────────────────────────────────────────
 prompt adjudicate_system:
   You are Inclusion, an accessibility reviewer of a pull request. A

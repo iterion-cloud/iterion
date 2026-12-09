@@ -7,6 +7,47 @@ commit onto the PR branch, post the verdict comment. Never merges past a
 required check — and only ever the commit it audited. See
 [bots/dep-update-guard/](../../bots/dep-update-guard/).
 
+## 2026-12-09 — 2.16.0: a head already gated re-publishes its verdict, and arms behind it — no live run yet
+
+- Status: **structurally validated, live pending** (iterion.cloud is off
+  after the 2026-12-07 incident). Deterministic witnesses only.
+- What changed, and why. The server arms, enqueues or merges a pull request
+  only behind a gate verdict the SAME run published. The standby of 2.15.0 —
+  continuity's `already_gated`, a head that already carries this App's green
+  for its change — published nothing, so it could arm nothing either: an
+  arming lost by the run that audited the head (arming off at the time, a
+  refused or failed arming) waited for the next run that published, which on
+  a quiet pull request never came.
+  - `already_gated` now routes to `post_feedback` with the verdict on record
+    for the head (`gated_verdict`: `clean`, `committed` or `carried`), pinned
+    to the head prepare read, its origin and `origin_at` travelling, and the
+    earlier review's URL (`gated_url`). `post_feedback` re-publishes it
+    through the same publish-review path, gate context and validation as any
+    verdict; the review says it is a re-publication, links the earlier one
+    and the run (`{{run.url}}`); the marker keeps the original audit, so the
+    age bound is never reset. Then `feedback_health` and `arm_automerge` run
+    as for any publishing run.
+  - Never another head: a re-publication takes no repin, and is withdrawn
+    unless its pin is the head prepare read. Never an upgrade: only a green
+    verdict is re-published, and the gate history read right before the
+    publish must still list that same verdict, from that same original
+    audit, on this head (a hold landed on the change since vetoes it); a
+    `carried` one still needs a check the base requires other than the gate.
+    A withdrawn re-publication publishes nothing, the head's gate stands as
+    published, and the run is not typed as a claim left unanswered (the
+    server claims no gate over a verdict): `gate_disposition` `kept`.
+  - The `continuity_standby` node and `arm_automerge`'s standby door are
+    gone; `carry` and `carry_hold` are unchanged.
+  - `automerge_method: rebase` is now asked of the server as named (the
+    server's verdict accepts `rebase`, and GitHub arms it as `REBASE`); it
+    was refused before.
+- Witnesses: `bots/dep_update_guard_guarantee_test.go` rows 6 (the
+  re-delivery rows on a gate-only base, and the CLEAN control merging the
+  re-published head), 10 (re-published, pinned, armed, with `squash` and
+  `rebase`) and 11 (a rebase between the decision and the publish leaves the
+  new head ungated and unarmed); `dep_update_guard_routing_test.go` pins the
+  edge's mappings.
+
 ## 2026-11-27 — 2.13.2: the verify is sized to the sandbox, and scoped to what the bump reaches (#3785, #3884)
 
 - Revi finding R5d07cf on #3885 (medium): with a CPU request and no CPU limit, `cpu.max` reads `max` and the budget fell back to the node's `nproc`, so `GOMAXPROCS=16` could pass on a large node. The budget is now also capped by the cgroup memory limit (v2 `memory.max`, v1 `memory.limit_in_bytes`) at `verify_mem_per_job_mib` (2048 MiB) per job: an 8 Gi sandbox holds it to 4. Production also gained a sandbox CPU limit of 2 the same day (appsets `38bfc6f`), so its default case reads a quota of 2. Revi's second point is fixed too: a diagnostic `echo` that names `nproc` is no longer rejected, because only the value of a parallelism setting is judged. Mutations: the cap not applied, the next token always read, the v1 limit ignored; each went red on its own case.

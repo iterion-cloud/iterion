@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -470,7 +471,11 @@ func (c *AdminClient) UpdatePull(ctx context.Context, repo string, number int, p
 // has been merged"), a different endpoint — see
 // PullMergeInstallationPermissions for the two rows side by side.
 func (c *AdminClient) MergePull(ctx context.Context, repo string, number int, opts forge.MergeOptions) (forge.PullRef, error) {
-	body := map[string]any{"merge_method": forge.MergeMethodWire(opts.Method)}
+	method, err := forge.MergeMethodWire(opts.Method)
+	if err != nil {
+		return forge.PullRef{}, fmt.Errorf("github: %w", err)
+	}
+	body := map[string]any{"merge_method": method}
 	if opts.CommitTitle != "" {
 		body["commit_title"] = opts.CommitTitle
 	}

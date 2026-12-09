@@ -170,7 +170,6 @@ func TestCatalogUntrustedInputBoundaryOnActingPrompts(t *testing.T) {
 		"adr-cartograph/survey_code":  "DSL v2 session owns bots/adr-cartograph — fleet-contract § 1",
 		"adr-cartograph/verify_build": "DSL v2 session owns bots/adr-cartograph — fleet-contract § 1",
 		"docs-refresh/campaign":       "DSL v2 session owns bots/docs-refresh — fleet-contract § 1",
-		"docs-refresh/finalize_mr":    "DSL v2 session owns bots/docs-refresh — fleet-contract § 1",
 		"modernize/upgrade_campaign":  "modernization campaign owns bots/modernize — fleet-contract § 1",
 	}
 

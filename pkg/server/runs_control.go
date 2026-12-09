@@ -351,6 +351,11 @@ func (s *Server) shareForkGrant(ctx context.Context, childID string) {
 	if token == "" {
 		return
 	}
+	// The child is bound to the grant like any run holding it: the grant
+	// surfaces act for it, by the run_id it names.
+	if _, err := s.bindGrantRun(token, childID); err != nil {
+		s.warnf("fork %s: could not bind its inherited publish grant to it — every grant call it makes is refused: %v", childID, err)
+	}
 	cutBack, found, err := s.shareGrant(token)
 	switch {
 	case err != nil:

@@ -7,24 +7,23 @@ import (
 )
 
 // CredentialStoreFile is the basename, inside a clone's `.git/` directory,
-// of the credential store the cloud runner writes in git's
-// credential-store format and names in `credential.helper store --file=…`.
-// It holds the run's live forge token in plaintext (mode 0600).
+// of the credential store a cloud runner once wrote there in git's
+// credential-store format (`credential.helper store --file=…`), holding the
+// run's forge token in plaintext. The runner writes no such file any more —
+// its clone keeps no credential, and host-side git presents the token
+// through its environment — but a clone, a pod copy or a bundle can still
+// carry one, so the refusals stay as defense in depth.
 //
-// It lives here, in the package both its writer and its refusers import,
-// because the sites that must REFUSE it match on this name: the claw
-// workspace tools (`credentialReadGate`), a bundle manifest's
+// It lives here because the sites that REFUSE it match on this name: the
+// claw workspace tools (`credentialReadGate`), a bundle manifest's
 // `authoring.editable_files` (`authoringSensitivePath`) and the pod → host
-// export list (`exportExcludes`). A rename that moved only the writer's
-// literal would silently un-protect the file. The review-scope handlers
-// refuse it by a different rule — ValidateRelPath below rejects any `.git`
-// path component, whatever it holds.
+// export list (`exportExcludes`). The review-scope handlers refuse it by a
+// different rule — ValidateRelPath below rejects any `.git` path component,
+// whatever it holds.
 //
-// Readers match it as a PREFIX of the basename: the atomic replace writes
-// the value to a sibling first — `<name>.tmp` on the runner host
-// (writeGitCredentials) and `<name>.tmp.$$` inside the sandbox
-// (pkg/sandbox/execwrite.go) — and a replace that fails leaves that
-// sibling on disk with the token in it.
+// Readers match it as a PREFIX of the basename: an atomic replace writes the
+// value to a sibling first (`<name>.tmp`, `<name>.tmp.$$`), and a replace
+// that fails leaves that sibling on disk with the token in it.
 const CredentialStoreFile = "iterion-credentials"
 
 // ValidateRelPath accepts a path coming from an HTTP query and verifies

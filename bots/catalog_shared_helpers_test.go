@@ -5,23 +5,11 @@
 package bots
 
 import (
-	"slices"
-	"sort"
 	"strings"
 	"testing"
 
 	"github.com/SocialGouv/iterion/internal/catalogtest"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 )
-
-// secretShape is a declaration as the run materialises and guards it: every
-// field but the name and the description, the host and sink lists as sets.
-func secretShape(s *ir.Secret) ir.Secret {
-	c := *s
-	c.Name, c.Description = "", ""
-	c.Hosts, c.Sinks = sortedSet(s.Hosts), sortedSet(s.Sinks)
-	return c
-}
 
 // stripSkillsDeclarations removes everything the MODEL never reads, so that
 // what remains is prompt text and only prompt text:
@@ -89,12 +77,3 @@ func teamBotFiles(t *testing.T) []string {
 // discovery: the persona walk (catalog_naming_test.go) reads the catalogue
 // through it.
 var bundleManifestRoot = catalogtest.CatalogRoot{Glob: "*/manifest.yaml", Least: 30, What: "every bundle manifest under bots/"}
-
-func sortedSet(xs []string) []string {
-	if len(xs) == 0 {
-		return nil
-	}
-	out := slices.Clone(xs)
-	sort.Strings(out)
-	return slices.Compact(out)
-}

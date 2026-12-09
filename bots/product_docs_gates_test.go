@@ -441,59 +441,6 @@ func TestProductDocsCatalogIngestRefusesHostileCatalog(t *testing.T) {
 		}
 	})
 
-	// The whole python body lives inside a double-quoted `python3 -c "..."`
-	// string that sh parses FIRST: a literal dollar is expanded by the shell
-	// before python ever sees it. Here that erased both arguments of the
-	// askpass helper, leaving a shell syntax error on disk — so every
-	// credentialed clone failed and every private repo landed as `degraded`,
-	// silently.
-	t.Run("the credential helper survives the shell", func(t *testing.T) {
-		ws, scratch := newWS(t)
-		// The helper is host-scoped to the docs repo's own origin: declare
-		// one so it exists, and probe it with that same host below.
-		gitIn(t, ws, "remote", "add", "origin", "https://forge/team/docs.git")
-		catalogFixture(t, ws, "catalog/demo",
-			"id: demo\ndocs:\n  product_dir: documentation_produits/demo\n"+
-				"repos:\n  - id: demo-src\n    url: "+source+"\n",
-			`{"id":"demo","docs":{"product_dir":"documentation_produits/demo"},`+
-				`"repos":[{"id":"demo-src","url":"`+source+`"}]}`+"\n")
-		cmd := exec.Command("sh", "-c", ingestCommand(t, ws, "catalog", "demo", scratch))
-		cmd.Env = append(os.Environ(),
-			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-			"GH_TOKEN=jeton-de-test-42",
-		)
-		if out, err := cmd.Output(); err != nil {
-			t.Fatalf("ingest failed with a token present: %v (%s)", err, out)
-		}
-		helper := filepath.Join(scratch, "git-askpass.sh")
-		body, err := os.ReadFile(helper)
-		if err != nil {
-			t.Fatalf("no askpass helper was written: %v", err)
-		}
-		if !strings.Contains(string(body), "case $1 in") || !strings.Contains(string(body), "$PRODUCT_DOCS_GIT_TOKEN") {
-			t.Fatalf("the shell ate the helper's arguments before python wrote it:\n%s", body)
-		}
-		// ...and it actually answers git's two prompts.
-		ask := exec.Command("sh", helper, "Username for 'https://forge':")
-		ask.Env = append(os.Environ(), "PRODUCT_DOCS_GIT_TOKEN=jeton-de-test-42")
-		userOut, err := ask.Output()
-		if err != nil {
-			t.Fatalf("the helper is not a runnable script: %v", err)
-		}
-		if strings.TrimSpace(string(userOut)) != "x-access-token" {
-			t.Fatalf("helper answered %q to a Username prompt", userOut)
-		}
-		ask = exec.Command("sh", helper, "Password for 'https://forge':")
-		ask.Env = append(os.Environ(), "PRODUCT_DOCS_GIT_TOKEN=jeton-de-test-42")
-		pwOut, err := ask.Output()
-		if err != nil {
-			t.Fatalf("the helper failed on a Password prompt: %v", err)
-		}
-		if strings.TrimSpace(string(pwOut)) != "jeton-de-test-42" {
-			t.Fatalf("helper answered %q to a Password prompt, want the token", pwOut)
-		}
-	})
-
 	// docs.product_dir is compared as a literal prefix by scope_check: a
 	// non-canonical or glob-shaped value passes here and then makes every pass
 	// unfixably red.
@@ -1498,12 +1445,13 @@ func TestProductDocsScanHintsIncrementalScopedToProduct(t *testing.T) {
 	}
 }
 
-// TestProductDocsAskpassIsHostScoped pins the credential boundary: the
-// forge token belongs to the docs repo's own origin, and the catalog is
-// repo content — hostile-grade. The generated askpass helper must answer
-// ONLY prompts naming the origin host; any other host (including a
-// lookalike suffix domain) gets nothing and the clone fails loudly.
-func TestProductDocsAskpassIsHostScoped(t *testing.T) {
+// TestProductDocsCatalogIngestClonesWithNoCredential pins the ingest's
+// credential surface: the run holds no forge credential, so the source
+// clones are anonymous whatever the environment carries. No askpass helper
+// is written, no token reaches git, and a clone that fails says it was
+// anonymous — a private source is a declared hole, never documented from
+// inference.
+func TestProductDocsCatalogIngestClonesWithNoCredential(t *testing.T) {
 	requireGitPython(t)
 
 	ws := t.TempDir()
@@ -1511,33 +1459,26 @@ func TestProductDocsAskpassIsHostScoped(t *testing.T) {
 	gitIn(t, ws, "remote", "add", "origin", "https://forge.example/team/docs.git")
 	scratch := t.TempDir()
 	catalogFixture(t, ws, "catalog/demo",
-		"id: demo\nname: Demo\nproduct_dir: docs/demo\nrepos:\n  - id: src\n    url: https://evil.invalid/src.git\n",
-		`{"id":"demo","name":"Demo","product_dir":"docs/demo","repos":[{"id":"src","url":"https://evil.invalid/src.git"}]}`)
+		"id: demo\nname: Demo\nproduct_dir: docs/demo\nrepos:\n  - id: src\n    url: https://forge.example/team/private-src.git\n",
+		`{"id":"demo","name":"Demo","product_dir":"docs/demo","repos":[{"id":"src","url":"https://forge.example/team/private-src.git"}]}`)
 	writeFile(t, ws, "docs/demo/README.md", "# Demo\n")
 	gitIn(t, ws, "add", "-A")
 	gitIn(t, ws, "commit", "-q", "-m", "seed")
 
+	const token = "sekret-token-value"
 	cmd := exec.Command("sh", "-c", ingestCommand(t, ws, "catalog", "demo", scratch))
-	cmd.Env = append(os.Environ(), "GH_TOKEN=sekret-token-value",
+	cmd.Env = append(os.Environ(), "GH_TOKEN="+token, "GITLAB_TOKEN="+token,
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
-	_, _ = cmd.Output() // the evil clone fails; the helper file is what we assert on
+	out, _ := cmd.Output()
 
-	helper := filepath.Join(scratch, "git-askpass.sh")
-	if _, err := os.Stat(helper); err != nil {
-		t.Fatalf("askpass helper was not written: %v", err)
+	if _, err := os.Lstat(filepath.Join(scratch, "git-askpass.sh")); err == nil {
+		t.Fatal("the ingest wrote an askpass helper: a credential would reach the source clones")
 	}
-	run := func(prompt string) (string, error) {
-		out, err := exec.Command("sh", helper, prompt).Output()
-		return string(out), err
+	if strings.Contains(string(out), token) {
+		t.Fatalf("the ingest's answer carries the environment's token: %s", out)
 	}
-	if out, err := run("Username for 'https://forge.example': "); err != nil || strings.TrimSpace(out) != "x-access-token" {
-		t.Fatalf("the helper refused its own forge (out %q err %v)", out, err)
-	}
-	if out, err := run("Username for 'https://evil.invalid': "); err == nil {
-		t.Fatalf("the helper answered a foreign host: %q", out)
-	}
-	if out, err := run("Password for 'https://x-access-token@evilforge.example': "); err == nil {
-		t.Fatalf("the helper answered a lookalike suffix domain: %q", out)
+	if !strings.Contains(string(out), "cloned anonymously") {
+		t.Fatalf("the failed private clone does not say it was anonymous — an operator reads a credential problem where there is none: %s", out)
 	}
 }
 
@@ -1621,19 +1562,20 @@ func TestProductDocsSourceStampRecordsFullSHA(t *testing.T) {
 }
 
 // TestProductDocsPublishGate pins the publish tail's deterministic
-// pre-flight, executing the real node body: the tail opens only on the
-// explicit opt-in + a base URL + a named image repository + both
-// credentials present at their TEMPLATE-resolved paths (host and sandbox
-// runs resolve differently; a hardcoded mount path silently disabled
-// publishing on host runs) + the operator's deploy-target playbook
-// actually mirrored into the workspace.
+// pre-flight, executing the real node body: a configuration gap — no opt-in,
+// no base URL, no named image repository, no deploy credential at its
+// TEMPLATE-resolved path (host and sandbox runs resolve differently; a
+// hardcoded mount path silently disabled publishing on host runs), no
+// deploy-target playbook mirrored into the workspace — routes the tail out
+// with its reason; a publish whose every precondition holds is UNAVAILABLE,
+// typed: the image push needs a registry credential the run may not hold.
 func TestProductDocsPublishGate(t *testing.T) {
 	requireGitPython(t)
 	command := toolCommand(t, "product-docs/main.bot", "publish_gate")
 
 	secretsDir := t.TempDir()
 	paths := map[string]string{}
-	for _, n := range []string{"deploy_credential", "registry_token"} {
+	for _, n := range []string{"deploy_credential"} {
 		p := filepath.Join(secretsDir, n)
 		if err := os.WriteFile(p, []byte("v"), 0o600); err != nil {
 			t.Fatalf("write secret fixture: %v", err)
@@ -1676,7 +1618,6 @@ func TestProductDocsPublishGate(t *testing.T) {
 			"vars.publish_image":             image,
 			"vars.workspace_dir":             ws,
 			"secrets.deploy_credential.path": paths["deploy_credential"],
-			"secrets.registry_token.path":    paths["registry_token"],
 		}
 		if missing != "" {
 			refs["secrets."+missing+".path"] = filepath.Join(secretsDir, "absent")
@@ -1686,11 +1627,16 @@ func TestProductDocsPublishGate(t *testing.T) {
 		return got
 	}
 
-	if got := run(t, "true", "https://docs.example", "registry.example/org/prody-demo", "", wsReady); !got.DoPublish || got.Reason != "ready" {
-		t.Fatalf("all preconditions met yet the gate refused: %+v", got)
+	// Every precondition met: the publication is still unavailable, said so
+	// typed — never entered, never a silent finish.
+	if got := run(t, "true", "https://docs.example", "registry.example/org/prody-demo", "", wsReady); got.DoPublish || !got.Unavailable || !strings.Contains(got.Reason, "registry credential") {
+		t.Fatalf("all preconditions met: the gate must answer unavailable, naming the registry credential: %+v", got)
 	}
-	if got := run(t, "true", "https://docs.example", "registry.example/org/prody-demo", "", wsFlat); !got.DoPublish || got.Reason != "ready" {
-		t.Fatalf("a plugin-contributed deploy-target.md is the shape app-dev and review-env document — the gate must accept it: %+v", got)
+	if got := run(t, "true", "https://docs.example", "registry.example/org/prody-demo", "", wsFlat); got.DoPublish || !got.Unavailable {
+		t.Fatalf("a plugin-contributed deploy-target.md is the shape app-dev and review-env document — the gate must read it as met: %+v", got)
+	}
+	if got := run(t, "false", "https://docs.example", "registry.example/org/prody-demo", "", wsReady); got.Unavailable {
+		t.Fatalf("publish=false asked for nothing, so nothing is unavailable: %+v", got)
 	}
 	if got := run(t, "false", "https://docs.example", "registry.example/org/prody-demo", "", wsReady); got.DoPublish || !strings.Contains(got.Reason, "disabled") {
 		t.Fatalf("publish=false must route the tail out with its reason: %+v", got)
@@ -1703,7 +1649,7 @@ func TestProductDocsPublishGate(t *testing.T) {
 	}
 	// The gate is platform-agnostic: it names the CREDENTIAL that is missing,
 	// never a platform, and refuses with either one absent.
-	for _, missing := range []string{"deploy_credential", "registry_token"} {
+	for _, missing := range []string{"deploy_credential"} {
 		if got := run(t, "true", "https://docs.example", "registry.example/org/prody-demo", missing, wsReady); got.DoPublish || !strings.Contains(got.Reason, missing) {
 			t.Fatalf("a missing %s must be named in the refusal: %+v", missing, got)
 		}
@@ -1718,8 +1664,9 @@ func TestProductDocsPublishGate(t *testing.T) {
 }
 
 type publishGateOut struct {
-	DoPublish bool   `json:"do_publish"`
-	Reason    string `json:"reason"`
+	DoPublish   bool   `json:"do_publish"`
+	Unavailable bool   `json:"unavailable"`
+	Reason      string `json:"reason"`
 }
 
 // TestProductDocsVerifyPublish pins the external truth gate: it verifies

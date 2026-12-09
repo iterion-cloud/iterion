@@ -697,7 +697,7 @@ func newParkedGate(t *testing.T, f *credFleet, runs []string) (*Server, *parkedG
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return fg, nil }
 	for i, id := range runs {
 		n, tok := 100+i, "tok-"+id
-		registerPublishToken(t, s, tok, ForgePublishGrant{TeamID: "team-1", ConnectionID: "conn-team-1", Repo: "o/r", Bot: "review-pr"})
+		registerPublishToken(t, s, tok, ForgePublishGrant{TeamID: "team-1", ConnectionID: "conn-team-1", Repo: "o/r", Bot: "review-pr", RunIDs: []string{id}, PullNumber: n})
 		head := fmt.Sprintf("%040x", n)
 		fg.heads[n] = head
 		f.twin(id).Mutate(func(run *store.Run) {

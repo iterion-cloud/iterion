@@ -126,7 +126,7 @@ func TestArmAutoMerge_MapsStaleOidToTheTypedSentinel(t *testing.T) {
 			"errors": []map[string]any{{"type": "UNPROCESSABLE", "message": "Expected head oid to be abc123. However head oid is currently def456."}},
 		})
 	})
-	_, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{SHA: "abc123def"})
+	_, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{Method: forge.MergeMerge, SHA: "abc123def"})
 	if !errors.Is(err, forge.ErrStaleHead) {
 		t.Fatalf("a stale expectedHeadOid must map to forge.ErrStaleHead, got %v", err)
 	}
@@ -243,9 +243,76 @@ func TestArmAutoMerge_ClassifiesTheKnownRefusals(t *testing.T) {
 					"errors": []map[string]any{{"type": "UNPROCESSABLE", "message": tc.message}},
 				})
 			})
-			_, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{SHA: "abc123def"})
+			_, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{Method: forge.MergeMerge, SHA: "abc123def"})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("message %q → %v, want errors.Is %v", tc.message, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// Each merge method reaches GitHub as its own PullRequestMergeMethod: a
+// rebase is armed as REBASE, never folded into MERGE.
+func TestArmAutoMerge_MapsEveryMethodExplicitly(t *testing.T) {
+	for _, tc := range []struct {
+		method forge.MergeMethod
+		wire   string
+	}{
+		{forge.MergeMerge, "MERGE"},
+		{forge.MergeSquash, "SQUASH"},
+		{forge.MergeRebase, "REBASE"},
+	} {
+		t.Run(string(tc.method), func(t *testing.T) {
+			var calls []string
+			var gotVars map[string]any
+			c := armServer(t, &calls, func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Variables map[string]any `json:"variables"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				gotVars = req.Variables
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+					"enablePullRequestAutoMerge": map[string]any{"pullRequest": map[string]any{"state": "OPEN", "merged": false}},
+				}})
+			})
+			if _, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{Method: tc.method, SHA: "abc123def"}); err != nil {
+				t.Fatal(err)
+			}
+			if gotVars["method"] != tc.wire {
+				t.Fatalf("method %q armed as mergeMethod %v, want %s", tc.method, gotVars["method"], tc.wire)
+			}
+		})
+	}
+}
+
+// A method that is not merge, squash or rebase — the empty value included —
+// is refused typed before any request, on the admin and the App path: no
+// arming under a method the caller did not name.
+func TestArmAutoMerge_RefusesAnUnknownMethodBeforeTheForge(t *testing.T) {
+	for _, m := range []forge.MergeMethod{"", "fast-forward", "Squash"} {
+		t.Run("admin/"+string(m), func(t *testing.T) {
+			var calls []string
+			c := armServer(t, &calls, func(w http.ResponseWriter, _ *http.Request) {
+				t.Errorf("the forge was asked to arm with method %q", m)
+			})
+			_, err := c.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{Method: m, SHA: "abc123def"})
+			if !errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+				t.Fatalf("method %q: err = %v, want forge.ErrUnsupportedMergeMethod", m, err)
+			}
+			if len(calls) != 0 {
+				t.Fatalf("method %q: the forge was called: %v", m, calls)
+			}
+		})
+		t.Run("app/"+string(m), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("the App path minted or called %s %s for method %q", r.Method, r.URL.Path, m)
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(srv.Close)
+			a := &AppClient{HTTP: srv.Client(), WebBaseURL: srv.URL, Cfg: AppConfig{AppID: 42}, InstallationID: 99}
+			_, err := a.ArmAutoMerge(context.Background(), "o/r", 7, forge.AutoMergeOptions{Method: m, SHA: "abc123def"})
+			if !errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+				t.Fatalf("method %q: err = %v, want forge.ErrUnsupportedMergeMethod", m, err)
 			}
 		})
 	}

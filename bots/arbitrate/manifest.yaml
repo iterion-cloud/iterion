@@ -42,3 +42,11 @@ schema_version: 1
 ## declaration — the floor keeps such a runner from admitting the bundle.
 requires:
   iterion: ">= 3.225.0"
+
+## The run writes its repository: each consigned decision is committed to the
+## doctrine in the run's workspace (tool consign). The runner banks those
+## commits to refs/heads/iterion/run-<id>, so the run's per-run forge token
+## needs contents write; the bot pushes nothing through the git gateway.
+forge:
+  token_scopes:
+    repository: write
