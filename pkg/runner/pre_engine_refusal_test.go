@@ -80,8 +80,7 @@ func TestEveryPreEngineRefusalRecordsItsVerdict(t *testing.T) {
 				// repository: refused before git presents it.
 				msg.RepoURL = "https://example.invalid/no-clone.git"
 				ctx = secrets.WithCredentials(ctx, secrets.Credentials{
-					Generic:      map[string]string{"forge_token": "synthetic-token"},
-					GenericHosts: map[string][]string{"forge_token": {"gitlab.real.example"}},
+					Clone: &secrets.CloneCredential{Name: "forge_token", Token: "synthetic-token", Origins: []string{"https://gitlab.real.example"}},
 				})
 				want = "host lock"
 				code = store.FailureWorkspaceSafety

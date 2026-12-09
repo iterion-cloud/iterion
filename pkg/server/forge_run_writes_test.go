@@ -341,7 +341,6 @@ func (w *writesWorld) grant(t *testing.T, runID string, g ForgePublishGrant) str
 	return token
 }
 
-
 // run records run runID holding token, with trust and no push allowance.
 func (w *writesWorld) run(t *testing.T, runID, token string, trust store.RunTrust) *store.Run {
 	t.Helper()
