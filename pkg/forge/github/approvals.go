@@ -108,10 +108,10 @@ func (c *AdminClient) ArmAutoMerge(ctx context.Context, repo string, number int,
 	return forge.AutoMergeResult{State: state, URL: pr.HTMLURL, SHA: opts.SHA}, nil
 }
 
-// autoMergeMethodWire maps a merge method onto GitHub's
-// PullRequestMergeMethod. Each method is named; anything else — the empty
-// value included — is refused before any request, never armed as another
-// method.
+// autoMergeMethodWire maps a merge method onto GitHub's GraphQL
+// PullRequestMergeMethod (the auto-merge arming and merge-now's mutation).
+// Each method is named; anything else — the empty value included — is
+// refused before any request, never sent as another method.
 func autoMergeMethodWire(m forge.MergeMethod) (string, error) {
 	switch m {
 	case forge.MergeMerge:

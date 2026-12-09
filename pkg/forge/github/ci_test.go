@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -441,5 +442,59 @@ func TestGitHubGetPullRequest_AnUnidentifiedAuthorStaysUnidentified(t *testing.T
 				t.Fatalf("AuthorID = %q, want empty — an author the answer does not identify must stay unidentified, never metered on a shared key", pr.AuthorID)
 			}
 		})
+	}
+}
+
+// The REST merge sends the method as named — rebase as rebase — and refuses
+// an empty or unknown one typed before any request, on the admin and the App
+// path.
+func TestGitHubMergePull_NamesTheMethodAndRefusesTheRest(t *testing.T) {
+	var mergeBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/pulls/5/merge"):
+			_ = json.NewDecoder(r.Body).Decode(&mergeBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{"merged": true})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls/5"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 5, "state": "closed", "head": map[string]any{"ref": "f"}, "base": map[string]any{"ref": "main"}})
+		default:
+			t.Errorf("unexpected %s %q", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := &AdminClient{HTTP: srv.Client(), APIBase: srv.URL, Token: "t"}
+	if _, err := c.MergePull(context.Background(), "o/r", 5, forge.MergeOptions{Method: forge.MergeRebase}); err != nil {
+		t.Fatal(err)
+	}
+	if mergeBody["merge_method"] != "rebase" {
+		t.Errorf("merge_method = %v, want rebase", mergeBody["merge_method"])
+	}
+	for _, m := range []forge.MergeMethod{"", "fast-forward"} {
+		mergeBody = nil
+		if _, err := c.MergePull(context.Background(), "o/r", 5, forge.MergeOptions{Method: m}); !errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+			t.Errorf("admin MergePull(%q): err = %v, want forge.ErrUnsupportedMergeMethod", m, err)
+		}
+		if mergeBody != nil {
+			t.Errorf("admin MergePull(%q) sent %v", m, mergeBody)
+		}
+		app := &AppClient{HTTP: srv.Client(), WebBaseURL: srv.URL, Cfg: AppConfig{AppID: 42}, InstallationID: 99}
+		if _, err := app.MergePull(context.Background(), "o/r", 5, forge.MergeOptions{Method: m}); !errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+			t.Errorf("app MergePull(%q): err = %v, want forge.ErrUnsupportedMergeMethod", m, err)
+		}
+	}
+}
+
+// merge-now refuses an empty or unknown method typed, before any request.
+func TestGitHubMergePullNow_RefusesAnUnknownMethodTyped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the forge was called: %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+	c := &AdminClient{HTTP: srv.Client(), APIBase: srv.URL, Token: "t"}
+	for _, m := range []forge.MergeMethod{"", "fast-forward"} {
+		if err := c.MergePullNow(context.Background(), "o/r", 5, "abc123def", m); !errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+			t.Errorf("MergePullNow(%q): err = %v, want forge.ErrUnsupportedMergeMethod", m, err)
+		}
 	}
 }

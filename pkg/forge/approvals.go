@@ -145,11 +145,11 @@ type MergeabilityReader interface {
 // retry.
 var ErrStaleHead = errors.New("forge: head moved since the audited revision")
 
-// ErrUnsupportedMergeMethod is an auto-merge arming refused before it
-// reaches the forge: the method is not one the implementation can honour
-// (GitLab and rebase), or not a method at all. Refused, never replaced by
-// another method.
-var ErrUnsupportedMergeMethod = errors.New("forge: merge method not supported by this auto-merge arming")
+// ErrUnsupportedMergeMethod is a merge or an auto-merge arming refused
+// before it reaches the forge: the method is not one the implementation can
+// honour (GitLab and rebase), or not a method at all — the empty value
+// included. Refused, never replaced by another method.
+var ErrUnsupportedMergeMethod = errors.New("forge: merge method not supported")
 
 // ErrNotMergeable is a forge refusing a merge/arming because the merge
 // request is not in a state that can take one (conflicts, unresolved

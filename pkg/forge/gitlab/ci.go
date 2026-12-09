@@ -462,18 +462,30 @@ func (c *AdminClient) UpdatePull(ctx context.Context, repo string, number int, p
 }
 
 // MergePull merges a merge request via PUT /merge_requests/{iid}/merge, which
-// returns the merged MR. The "squash" method maps to GitLab's squash flag; the
-// merge endpoint has no rebase variant (GitLab exposes rebase as a separate
-// pre-merge step), so MergeRebase falls back to a standard merge.
+// returns the merged MR. The method maps onto GitLab's squash flag, sent
+// explicitly both ways (merge → false, squash → true) so the project's
+// "Encourage" default never squashes a merge asked as one. The merge endpoint
+// has no rebase variant — how commits land is the project's merge method —
+// so MergeRebase is refused (forge.ErrUnsupportedMergeMethod), as is any
+// other value: never merged as something else.
 func (c *AdminClient) MergePull(ctx context.Context, repo string, number int, opts forge.MergeOptions) (forge.PullRef, error) {
 	body := map[string]any{}
-	if opts.Method == forge.MergeSquash {
+	switch opts.Method {
+	case forge.MergeMerge:
+		body["squash"] = false
+		if opts.CommitMessage != "" {
+			body["merge_commit_message"] = opts.CommitMessage
+		}
+	case forge.MergeSquash:
 		body["squash"] = true
 		if opts.CommitMessage != "" {
 			body["squash_commit_message"] = opts.CommitMessage
 		}
-	} else if opts.CommitMessage != "" {
-		body["merge_commit_message"] = opts.CommitMessage
+	case forge.MergeRebase:
+		return forge.PullRef{}, fmt.Errorf("%w: gitlab: the merge endpoint cannot rebase — the project's merge method (merge commit, semi-linear or fast-forward) decides how commits land; merge with merge or squash",
+			forge.ErrUnsupportedMergeMethod)
+	default:
+		return forge.PullRef{}, fmt.Errorf("%w: gitlab: merge method %q is not merge or squash", forge.ErrUnsupportedMergeMethod, opts.Method)
 	}
 	if opts.DeleteBranch {
 		body["should_remove_source_branch"] = true

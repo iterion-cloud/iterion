@@ -215,7 +215,7 @@ var forgeSentinelFamilies = map[string]forgeSentinelFamily{
 	},
 	"forge.ErrUnsupportedMergeMethod": {
 		err: forge.ErrUnsupportedMergeMethod, wantStatus: 0,
-		why: "the arming named a method the implementation cannot honour — refused before the forge, reported in band as the verdict's merge_error",
+		why: "a merge or an arming named a method the implementation cannot honour — refused before the forge: the verdict's merge_error in band, the board merge a 422",
 	},
 
 	// The workflow dispatch. A marker riding BESIDE the forge's own answer

@@ -982,10 +982,27 @@ func (s *Server) handleCreateIssuePull(w http.ResponseWriter, r *http.Request) {
 }
 
 type mergePullReq struct {
-	Method        string `json:"method,omitempty"` // "merge" | "squash" | "rebase"
+	// Method is "merge" (the default when absent), "squash" or "rebase";
+	// any other value is a 400, and one the forge cannot honour (GitLab and
+	// rebase) a 422 — never merged as another method.
+	Method        string `json:"method,omitempty"`
 	CommitTitle   string `json:"commit_title,omitempty"`
 	CommitMessage string `json:"commit_message,omitempty"`
 	DeleteBranch  bool   `json:"delete_branch,omitempty"`
+}
+
+// boardMergeMethod is the method a board merge asks for: absent is the
+// route's documented default, merge; merge, squash and rebase are
+// themselves; anything else is an error, never another method.
+func boardMergeMethod(m string) (forge.MergeMethod, error) {
+	if m == "" {
+		return forge.MergeMerge, nil
+	}
+	method, err := forge.ParseMergeMethod(m)
+	if err != nil {
+		return "", fmt.Errorf("method: %w", err)
+	}
+	return method, nil
 }
 
 // handleMergeIssuePull merges the PR/MR linked to a card via its forge
@@ -1017,16 +1034,25 @@ func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 	}
 	var req mergePullReq
 	_ = decodeJSONOptional(r, &req)
+	method, err := boardMergeMethod(req.Method)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
 	pc, conn, ok := s.pullClientForConn(w, r.Context(), id.TeamID, connID)
 	if !ok {
 		return
 	}
 	ref, err := pc.MergePull(r.Context(), repo, number, forge.MergeOptions{
-		Method:        forge.MergeMethod(req.Method),
+		Method:        method,
 		CommitTitle:   req.CommitTitle,
 		CommitMessage: req.CommitMessage,
 		DeleteBranch:  req.DeleteBranch,
 	})
+	if errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+		httpError(w, http.StatusUnprocessableEntity, "merge pull request: %v", err)
+		return
+	}
 	if err != nil {
 		writeForgePullError(w, "merge pull request", err)
 		return

@@ -203,9 +203,9 @@ func (c *AdminClient) MergePullNow(ctx context.Context, repo string, number int,
 	if strings.TrimSpace(sha) == "" {
 		return errors.New("github: MergePullNow without sha: an unpinned merge is refused by contract")
 	}
-	wire := map[forge.MergeMethod]string{forge.MergeMerge: "MERGE", forge.MergeSquash: "SQUASH", forge.MergeRebase: "REBASE"}[method]
-	if wire == "" {
-		return fmt.Errorf("github: merge method %q is not merge, squash or rebase", method)
+	wire, err := autoMergeMethodWire(method)
+	if err != nil {
+		return err
 	}
 	id, err := c.pullNodeID(ctx, repo, number)
 	if err != nil {

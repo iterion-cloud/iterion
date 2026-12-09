@@ -455,3 +455,38 @@ func TestForgejoIssueErrorMapping(t *testing.T) {
 		t.Errorf("404 on a pull → %v: a missing PR is not a missing webhook", err)
 	}
 }
+
+// The merge's `Do` names the method — rebase as rebase — and an empty or
+// unknown one is refused typed before any request.
+func TestForgejoMergePull_NamesTheMethodAndRefusesTheRest(t *testing.T) {
+	var mergeBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls/6/merge"):
+			_ = json.NewDecoder(r.Body).Decode(&mergeBody)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls/6"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 6, "state": "closed", "merged": true,
+				"head": map[string]any{"ref": "f"}, "base": map[string]any{"ref": "main"}})
+		default:
+			t.Errorf("unexpected %s %q", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.Client(), srv.URL, "x")
+	if _, err := c.MergePull(context.Background(), "o/r", 6, forge.MergeOptions{Method: forge.MergeRebase}); err != nil {
+		t.Fatal(err)
+	}
+	if mergeBody["Do"] != "rebase" {
+		t.Errorf("Do = %v, want rebase", mergeBody["Do"])
+	}
+	for _, m := range []forge.MergeMethod{"", "fast-forward"} {
+		mergeBody = nil
+		if _, err := c.MergePull(context.Background(), "o/r", 6, forge.MergeOptions{Method: m}); !errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+			t.Errorf("MergePull(%q): err = %v, want forge.ErrUnsupportedMergeMethod", m, err)
+		}
+		if mergeBody != nil {
+			t.Errorf("MergePull(%q) sent %v", m, mergeBody)
+		}
+	}
+}

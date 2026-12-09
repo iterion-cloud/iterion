@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -248,8 +249,9 @@ type PullPatch struct {
 	State        *string
 }
 
-// MergeMethod selects how MergePull integrates the PR/MR. Empty → provider
-// default ("merge").
+// MergeMethod selects how a merge integrates the PR/MR: MergeMerge,
+// MergeSquash or MergeRebase, always named. No implementation picks a method
+// for an empty or unknown one: it is refused (ErrUnsupportedMergeMethod).
 type MergeMethod string
 
 const (
@@ -258,23 +260,38 @@ const (
 	MergeRebase MergeMethod = "rebase"
 )
 
-// MergeMethodWire maps a MergeMethod onto the provider wire value
-// ("merge"|"squash"|"rebase"); empty → "merge". GitHub (`merge_method`) and
-// Gitea/Forgejo (the `Do` field) share this exact vocabulary, so both reuse
-// this; GitLab expresses squash as a boolean instead and does not use it.
-func MergeMethodWire(m MergeMethod) string {
+// MergeMethodWire maps a MergeMethod onto the REST wire value GitHub
+// (`merge_method`) and Gitea/Forgejo (the `Do` field) share: "merge",
+// "squash" or "rebase". Anything else — the empty value included — is
+// refused with ErrUnsupportedMergeMethod, never sent as another method.
+// GitLab expresses squash as a boolean instead and does not use it.
+func MergeMethodWire(m MergeMethod) (string, error) {
 	switch m {
+	case MergeMerge:
+		return "merge", nil
 	case MergeSquash:
-		return "squash"
+		return "squash", nil
 	case MergeRebase:
-		return "rebase"
+		return "rebase", nil
 	default:
-		return "merge"
+		return "", fmt.Errorf("%w: merge method %q is not merge, squash or rebase", ErrUnsupportedMergeMethod, m)
 	}
 }
 
-// MergeOptions controls MergePull. Zero value = provider-default merge,
-// keeping the source branch.
+// ParseMergeMethod reads a merge method named by a caller (an API body, a
+// launch var): "merge", "squash" or "rebase", exactly. Anything else — the
+// empty value included — is ErrUnsupportedMergeMethod; a caller whose
+// contract documents a default for an absent method states it itself.
+func ParseMergeMethod(s string) (MergeMethod, error) {
+	m := MergeMethod(s)
+	if _, err := MergeMethodWire(m); err != nil {
+		return "", err
+	}
+	return m, nil
+}
+
+// MergeOptions controls MergePull. Method is required: an empty or unknown
+// one is refused (ErrUnsupportedMergeMethod).
 type MergeOptions struct {
 	Method        MergeMethod
 	CommitTitle   string

@@ -47,7 +47,7 @@ func TestBoardForge_ProjectBotConnectionWritesAsTheBot(t *testing.T) {
 		calls = append(calls, r.Method+" "+p+" bearer="+strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodPost {
+		if r.Method == http.MethodPost || r.Method == http.MethodPut {
 			raw, _ := io.ReadAll(r.Body)
 			mu.Lock()
 			bodies = append(bodies, string(raw))
@@ -211,6 +211,38 @@ func TestBoardForge_ProjectBotConnectionWritesAsTheBot(t *testing.T) {
 	if c := lastCall(); !strings.HasPrefix(c, "PUT ") || !strings.HasSuffix(c, "/merge bearer="+pbGrant) {
 		t.Errorf("the pull request merged from a card reached the forge as %q, want a PUT .../merge with the connection's grant %q, not the project bot %q", c, pbGrant, pbMinted)
 	}
+	// The method is named on the wire, and only a method the forge honours
+	// is sent: an absent one is the route's default, merge (GitLab: squash
+	// sent false); rebase, which GitLab's merge endpoint cannot do, is a
+	// 422; a method that is none of the three is a 400. Neither refusal
+	// reaches the forge.
+	// Mutation witnessed: boardMergeMethod passing an unknown method through
+	// (→ the gitlab client refuses it typed: 422, not 400).
+	w = drive("merge pull, no method", s.handleMergeIssuePull, "POST", "/api/board/issues/"+linked.ID+"/pulls/5/merge", ``, map[string]string{"id": linked.ID, "number": "5"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("merge pull with no method answered %d: %s", w.Code, w.Body.String())
+	}
+	mu.Lock()
+	merged := bodies[len(bodies)-1]
+	sentCalls := len(calls)
+	mu.Unlock()
+	if !strings.Contains(merged, `"squash":false`) {
+		t.Errorf("a merge with no method was sent as %s, want squash false: the route's default is merge", merged)
+	}
+	for _, tc := range []struct {
+		body string
+		code int
+	}{{`{"method":"rebase"}`, http.StatusUnprocessableEntity}, {`{"method":"fast-forward"}`, http.StatusBadRequest}} {
+		w = drive("merge pull "+tc.body, s.handleMergeIssuePull, "POST", "/api/board/issues/"+linked.ID+"/pulls/5/merge", tc.body, map[string]string{"id": linked.ID, "number": "5"})
+		if w.Code != tc.code {
+			t.Errorf("merge pull %s answered %d (%s), want %d", tc.body, w.Code, w.Body.String(), tc.code)
+		}
+	}
+	mu.Lock()
+	if len(calls) != sentCalls {
+		t.Errorf("a refused merge method reached the forge: %v", calls[sentCalls:])
+	}
+	mu.Unlock()
 
 	// Reads keep the grant: listing the card's pull requests and reading one
 	// are the person's.

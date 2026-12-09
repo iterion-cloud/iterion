@@ -527,3 +527,36 @@ func TestSetAvatar_RedirectAndOther2xx(t *testing.T) {
 		t.Errorf("a 201 is a success: url=%q err=%v", url, err)
 	}
 }
+
+// A merge sends squash=false explicitly; rebase (the merge endpoint cannot)
+// and an empty or unknown method are refused typed before any request, on
+// the board merge and on merge-now.
+func TestGitLabMergePull_ExplicitSquashAndTypedRefusals(t *testing.T) {
+	var body map[string]any
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"iid": 5, "state": "merged", "web_url": "https://gl/mr/5"})
+	}))
+	defer srv.Close()
+	c := New(srv.Client(), srv.URL, "tok")
+	if _, err := c.MergePull(context.Background(), "group/api", 5, forge.MergeOptions{Method: forge.MergeMerge}); err != nil {
+		t.Fatal(err)
+	}
+	if got, present := body["squash"]; !present || got != false {
+		t.Errorf("merge body squash = %v (present %v), want false sent explicitly", got, present)
+	}
+	before := calls
+	for _, m := range []forge.MergeMethod{forge.MergeRebase, "", "fast-forward"} {
+		if _, err := c.MergePull(context.Background(), "group/api", 5, forge.MergeOptions{Method: m}); !errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+			t.Errorf("MergePull(%q): err = %v, want forge.ErrUnsupportedMergeMethod", m, err)
+		}
+		if err := c.MergePullNow(context.Background(), "group/api", 5, "abc123def", m); !errors.Is(err, forge.ErrUnsupportedMergeMethod) {
+			t.Errorf("MergePullNow(%q): err = %v, want forge.ErrUnsupportedMergeMethod", m, err)
+		}
+	}
+	if calls != before {
+		t.Errorf("a refused method reached the forge (%d request(s))", calls-before)
+	}
+}

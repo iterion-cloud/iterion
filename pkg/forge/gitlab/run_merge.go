@@ -147,8 +147,10 @@ func (c *AdminClient) MergePullNow(ctx context.Context, repo string, number int,
 		body["squash"] = true
 	case forge.MergeMerge:
 		body["squash"] = false
+	case forge.MergeRebase:
+		return fmt.Errorf("%w: gitlab: the merge endpoint cannot rebase — the project's merge method decides how commits land", forge.ErrUnsupportedMergeMethod)
 	default:
-		return fmt.Errorf("gitlab: merge method %q is not merge or squash", method)
+		return fmt.Errorf("%w: gitlab: merge method %q is not merge or squash", forge.ErrUnsupportedMergeMethod, method)
 	}
 	code, errBody, err := c.http().DoErrBody(ctx, http.MethodPut, c.mrPath(repo, number)+"/merge", body, nil)
 	if err != nil {
