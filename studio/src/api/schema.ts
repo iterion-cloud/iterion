@@ -8478,6 +8478,8 @@ export interface components {
             kind: string;
             /** Format: date-time */
             last_refreshed_at?: string;
+            /** Format: date-time */
+            last_used_at?: string;
             namespace?: string;
             oauth_app_id?: string;
             provider: string;
@@ -8502,6 +8504,8 @@ export interface components {
             forge_base_url?: string;
             id: string;
             installable?: boolean;
+            /** Format: date-time */
+            last_used_at?: string;
             logo_upload_url?: string;
             owner_login?: string;
             platform?: boolean;
@@ -10067,6 +10071,8 @@ export interface components {
             missing_security_permissions?: string[];
             provider: string;
             provisioned_repo_count: number;
+            run_credential?: string;
+            run_credential_reason?: string;
             security_read_enabled: boolean;
             status: string;
             status_reason?: string;
