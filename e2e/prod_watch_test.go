@@ -56,7 +56,10 @@ var pwModeInputDefaults = map[string]any{
 	"reports": []any{}, "persist_state": true, "session_next_file": "",
 }
 
-var pwModeVarDefaults = map[string]any{"session_heartbeat_minutes": 30, "max_analyses_per_session": 10, "max_message_chars": 14000}
+// pwStateRef is the branch a state_commit=true tick keeps the state on.
+const pwStateRef = "refs/heads/iterion/state/prod-watch"
+
+var pwModeVarDefaults = map[string]any{"state_commit": false, "session_heartbeat_minutes": 30, "max_analyses_per_session": 10, "max_message_chars": 14000}
 
 // pwSub replaces {{input.K}} / {{vars.K}} refs with JSON literals (the
 // engine's injection contract for script nodes) and {{secrets.N.path}}
@@ -140,6 +143,34 @@ func pwSub(t *testing.T, script string, inputs, vars map[string]any, secrets map
 		t.Fatalf("unsubstituted template ref in script: %s", script[i:end])
 	}
 	return script
+}
+
+// pwSeedStateBranch puts files (relative to the state dir sdir) on the bare
+// remote's state branch as one commit and leaves the workspace as plan's
+// load leaves it: the files in the state dir and the branch commit they come
+// from recorded in its .state-base.
+func pwSeedStateBranch(t *testing.T, bare, ws, sdir string, files map[string]string) {
+	t.Helper()
+	seed := t.TempDir()
+	gittest.Run(t, seed, "init", "-q")
+	for rel, body := range files {
+		for _, root := range []string{seed, ws} {
+			path := filepath.Join(root, sdir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gittest.Run(t, seed, "add", "-A")
+	gittest.Run(t, seed, "commit", "-q", "-m", "seed state")
+	gittest.Run(t, seed, "push", "-q", bare, "HEAD:"+pwStateRef)
+	sha := strings.TrimSpace(gittest.Run(t, seed, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(ws, sdir, ".state-base"), []byte(sha+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // pwLedgerOff is commit_state's ledger input for tests that do not
@@ -3612,8 +3643,9 @@ func TestProdWatch_NotifyRendersTheReleaseInert(t *testing.T) {
 }
 
 // TestProdWatch_CommitStateGit exercises the real git path against a bare
-// remote: the happy push, the staged-path guard, the gitignored state dir,
-// the generation check, and the lock file kept out of git.
+// remote: the preflight, the happy push onto the state branch, the
+// workspace's ignore rules and index left out of it, the generation check,
+// and the lock file kept out of git.
 func TestProdWatch_CommitStateGit(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -3633,8 +3665,6 @@ func TestProdWatch_CommitStateGit(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(h.ws, "README.md"), []byte("ops\n"), 0o644)
 	git("add", "README.md")
 	git("commit", "-q", "-m", "init")
-	git("remote", "add", "origin", bare)
-	git("push", "-q", "-u", "origin", "main")
 
 	// alerts=0 is the watchdog's normal tick: nothing posted, an EMPTY
 	// alertlog delta.
@@ -3653,8 +3683,8 @@ func TestProdWatch_CommitStateGit(t *testing.T) {
 		// environment (last duplicate key wins in exec.Cmd.Env).
 		return runPyEnv(t, h.ws, pwSub(t, pwTool(t, wf, "commit_state").Script, in, nil, nil), gittest.Env())
 	}
-	// Preflights on a FRESH repo, before the happy path: an ignore rule
-	// that would make `git add` skip the state refuses BEFORE a byte of
+	// Preflight on a repository with no origin, before the happy path: the
+	// state branch has nowhere to live, so the tick refuses BEFORE a byte of
 	// state is written — a consumed tick on disk that git never carries
 	// would replay nothing and lose everything.
 	notWritten := func(what string) {
@@ -3663,47 +3693,61 @@ func TestProdWatch_CommitStateGit(t *testing.T) {
 			t.Fatalf("%s must refuse before the state is written; state.json exists", what)
 		}
 	}
-	_ = os.WriteFile(filepath.Join(h.ws, ".gitignore"), []byte(".prod-watch/\n"), 0o644)
 	_, stderr, err := run(stage(1, 0))
-	if err == nil || !strings.Contains(stderr, "git ignores") || !strings.Contains(stderr, ".prod-watch") || strings.Contains(stderr, "Traceback") {
-		t.Fatalf("a gitignored state dir must refuse by name: %v %s", err, stderr)
+	if err == nil || !strings.Contains(stderr, "no origin remote") || strings.Contains(stderr, "Traceback") {
+		t.Fatalf("a workspace with no origin must refuse by name: %v %s", err, stderr)
 	}
-	notWritten("the ignore preflight")
-	// a FILE-level rule lets the dir through and would drop state.json from
-	// the commit in silence: refused by file name.
-	_ = os.WriteFile(filepath.Join(h.ws, ".gitignore"), []byte("*.json\n"), 0o644)
-	_, stderr, err = run(stage(1, 0))
-	if err == nil || !strings.Contains(stderr, "git ignores") || !strings.Contains(stderr, "state.json") || strings.Contains(stderr, "Traceback") {
-		t.Fatalf("a file-level ignore rule must refuse naming the file: %v %s", err, stderr)
-	}
-	notWritten("the file-level ignore preflight")
-	_ = os.Remove(filepath.Join(h.ws, ".gitignore"))
-	// happy path: committed, pushed, the lock file NOT in git — nor a stray
-	// file an operator left in the state dir: the node stages what it
-	// writes, by name.
+	notWritten("the origin preflight")
+	git("remote", "add", "origin", bare)
+	git("push", "-q", "-u", "origin", "main")
+	mainAt := strings.TrimSpace(git("rev-parse", "HEAD"))
+	onBranch := func() string { return gittest.Run(t, bare, "ls-tree", "-r", "--name-only", pwStateRef) }
+
+	// happy path, under the workspace's own ignore rules — a dir rule and a
+	// file-level `*.json` one: they are the workspace's, and the state branch
+	// is committed from a repository of its own, so neither drops a state
+	// file. The lock file stays out of git — and so does a stray file an
+	// operator left in the state dir: the node commits what it writes, by
+	// name.
+	_ = os.WriteFile(filepath.Join(h.ws, ".gitignore"), []byte(".prod-watch/\n*.json\n"), 0o644)
 	_ = os.MkdirAll(filepath.Join(h.ws, ".prod-watch"), 0o755)
 	_ = os.WriteFile(filepath.Join(h.ws, ".prod-watch", "stray.md"), []byte("notes\n"), 0o644)
+	// An operator's own staged work, and an index.lock a crashed git left:
+	// the workspace's index is theirs, and the bot's commit neither reads
+	// nor writes it.
+	_ = os.WriteFile(filepath.Join(h.ws, "my_wip.txt"), []byte("wip\n"), 0o644)
+	git("add", "my_wip.txt")
+	_ = os.WriteFile(filepath.Join(h.ws, ".git", "index.lock"), []byte(""), 0o644)
 	var out map[string]any
 	out, stderr, err = run(stage(1, 0))
 	if err != nil || out["committed"] != true {
 		t.Fatalf("first commit must land: %v %s %v", out, stderr, err)
 	}
-	tracked := git("ls-files", ".prod-watch")
-	if strings.Contains(tracked, ".lock") || strings.Contains(tracked, "stray.md") || !strings.Contains(tracked, "state.json") || !strings.Contains(tracked, ".gitattributes") || !strings.Contains(tracked, ".gitignore") {
-		t.Fatalf("the state dir is tracked without its lock file or a stray file: %q", tracked)
+	tracked := onBranch()
+	if strings.Contains(tracked, ".lock") || strings.Contains(tracked, "stray.md") || strings.Contains(tracked, ".state-base") ||
+		!strings.Contains(tracked, ".prod-watch/state.json") || !strings.Contains(tracked, ".gitattributes") || !strings.Contains(tracked, ".gitignore") {
+		t.Fatalf("the state branch holds the state dir without its lock file, its base record or a stray file: %q", tracked)
 	}
 	if !strings.Contains(tracked, "alertlog.jsonl") || !strings.Contains(tracked, "ticks.jsonl") {
 		t.Fatalf("a quiet first tick (nothing posted) must land with its ledgers, empty or not: %q", tracked)
 	}
-	// git failing to stage (an index.lock left by a crashed git): a refusal
-	// that names it, never a "committed" — the add is judged by the index.
-	_ = os.WriteFile(filepath.Join(h.ws, ".git", "index.lock"), []byte(""), 0o644)
-	_, stderr, err = run(stage(2, 1))
-	if err == nil || !strings.Contains(stderr, "unstaged") || !strings.Contains(stderr, "index.lock") {
-		t.Fatalf("a failed git add must refuse by name: %v %s", err, stderr)
+	if strings.Contains(tracked, "my_wip.txt") || strings.Contains(tracked, "README.md") {
+		t.Fatalf("the state branch carries a path outside the state dir: %q", tracked)
+	}
+	if _, err := os.Stat(filepath.Join(h.ws, ".git", "index.lock")); err != nil {
+		t.Fatalf("the workspace's index.lock is not the bot's to touch: %v", err)
 	}
 	_ = os.Remove(filepath.Join(h.ws, ".git", "index.lock"))
-	if log := git("log", "--oneline", "origin/main"); !strings.Contains(log, "chore(prod-watch)") {
+	if staged := git("diff", "--cached", "--name-only"); strings.TrimSpace(staged) != "my_wip.txt" {
+		t.Fatalf("the operator's staged work must stay staged, alone: %q", staged)
+	}
+	if head := strings.TrimSpace(git("rev-parse", "HEAD")); head != mainAt {
+		t.Fatalf("the workspace's HEAD moved (%s -> %s): the state belongs on %s", mainAt, head, pwStateRef)
+	}
+	if remoteMain := strings.TrimSpace(gittest.Run(t, bare, "rev-parse", "main")); remoteMain != mainAt {
+		t.Fatalf("the remote's main moved (%s -> %s)", mainAt, remoteMain)
+	}
+	if log := gittest.Run(t, bare, "log", "--oneline", pwStateRef); !strings.Contains(log, "chore(prod-watch)") {
 		t.Fatalf("the state commit must reach the remote: %s", log)
 	}
 	// the generation check: state.json moved on since decide read it
@@ -3713,39 +3757,18 @@ func TestProdWatch_CommitStateGit(t *testing.T) {
 		t.Fatalf("a state rewritten by another tick must be refused, not overwritten: %v %s", err, stderr)
 	}
 	_ = os.WriteFile(filepath.Join(h.ws, ".prod-watch", "state.json"), []byte(`{"version":1,"generation":1,"cursors":{"loki":{}},"incidents":{},"health":{}}`), 0o644)
-	// the staged-path guard: an operator's pre-staged file must not ride the bot's commit
-	_ = os.WriteFile(filepath.Join(h.ws, "my_wip.txt"), []byte("wip\n"), 0o644)
-	git("add", "my_wip.txt")
-	_, stderr, err = run(stage(2, 1))
-	if err == nil || !strings.Contains(stderr, "outside the state dir") || !strings.Contains(stderr, "my_wip.txt") {
-		t.Fatalf("a foreign staged path must refuse by name: %v %s", err, stderr)
-	}
-	unmoved := func(what string) {
-		t.Helper()
-		if b, _ := os.ReadFile(filepath.Join(h.ws, ".prod-watch", "state.json")); !strings.Contains(string(b), `"generation":1`) {
-			t.Fatalf("%s must refuse BEFORE the state is written; state.json moved: %s", what, b)
-		}
-	}
-	unmoved("the staged-path preflight")
-	git("reset", "-q", "my_wip.txt")
-	_ = os.Remove(filepath.Join(h.ws, "my_wip.txt"))
-	// Once tracked, the state files are no longer subject to ignore rules
-	// (git carries a tracked file whatever the rules say): the node must
-	// not refuse what git accepts, or a repo-wide `*.json` rule halts the
-	// watchdog for nothing.
-	_ = os.WriteFile(filepath.Join(h.ws, ".gitignore"), []byte("*.json\n.prod-watch/\n"), 0o644)
 	out, stderr, err = run(stage(2, 1))
 	if err != nil || out["committed"] != true {
-		t.Fatalf("a tracked state under an ignore rule must still commit: %v %s %v", out, stderr, err)
+		t.Fatalf("the second tick must commit: %v %s %v", out, stderr, err)
 	}
-	if log := git("log", "--oneline", "origin/main"); strings.Count(log, "chore(prod-watch)") != 2 {
+	if log := gittest.Run(t, bare, "log", "--oneline", pwStateRef); strings.Count(log, "chore(prod-watch)") != 2 {
 		t.Fatalf("the second state commit must reach the remote: %s", log)
 	}
 }
 
 // TestProdWatch_CommitStateSubdirWorkspace: the workspace is a subdirectory
-// of the repository and `diff.relative=true` is set — the staged-path guard
-// compares in the repository's frame and the commit lands.
+// of the repository and `diff.relative=true` is set — the state lands on the
+// state branch in the repository's frame.
 func TestProdWatch_CommitStateSubdirWorkspace(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -3780,10 +3803,10 @@ func TestProdWatch_CommitStateSubdirWorkspace(t *testing.T) {
 	if err != nil || out["committed"] != true {
 		t.Fatalf("a subdirectory workspace under diff.relative=true must commit: %v %s %v", out, stderr, err)
 	}
-	if tracked := gittest.Run(t, root, "ls-files", "ops/.prod-watch"); !strings.Contains(tracked, "ops/.prod-watch/state.json") {
+	if tracked := gittest.Run(t, bare, "ls-tree", "-r", "--name-only", pwStateRef); !strings.Contains(tracked, "ops/.prod-watch/state.json") {
 		t.Fatalf("state.json must be tracked in the repository's frame: %q", tracked)
 	}
-	if log := gittest.Run(t, root, "log", "--oneline", "origin/main"); !strings.Contains(log, "chore(prod-watch)") {
+	if log := gittest.Run(t, bare, "log", "--oneline", pwStateRef); !strings.Contains(log, "chore(prod-watch)") {
 		t.Fatalf("the state commit must reach the remote: %s", log)
 	}
 }

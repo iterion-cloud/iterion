@@ -470,7 +470,7 @@ answers, and a bundle that joins the class owing none reddens the suite.
 | answer | who | what it buys |
 |---|---|---|
 | **probe the delivery** — ask the preflight above before pushing | `dep-update-guard`, `branch-improve-loop` | an answered denial becomes a typed hold; nothing unanswered ever does |
-| **own the paths delivered** — `DELIVERY_OWNED_PATHS` in the pushing program, which both stages and refuses from that tuple | `feed-watch`, `prod-watch`, `vuln-watch` (their state dir) | a `.github/workflows/**` path cannot be in the diff, so there is nothing to ask |
+| **own the paths delivered** — `DELIVERY_OWNED_PATHS` in the pushing program, which refuses from that tuple | `feed-watch`, `prod-watch`, `vuln-watch` (their state dir, on their state branch `iterion/state/<bot>`) | a `.github/workflows/**` path cannot be in the diff, so there is nothing to ask |
 | **gate the delivery** — the same declaration in a deterministic node standing on the only in-edge of the agent that pushes, exiting to a typed `fail` | `docs-refresh`, `product-docs` (their doc writeable-set) | the paths are refused BY NAME before the agent runs, so a run that would carry one ends on `DELIVERY_PATHS_REFUSED` instead of at the forge |
 
 The declaration is a name in the program, never a comment: the staging and the

@@ -282,8 +282,8 @@ func TestProdWatch_TheStateCommitHasAWindow(t *testing.T) {
 	git("commit", "-q", "-m", "init")
 	git("remote", "add", "origin", bare)
 	git("push", "-q", "-u", "origin", "main")
-	// The push hangs: its pre-push hook outlives the commit window.
-	hook := filepath.Join(h.ws, ".git", "hooks", "pre-push")
+	// The push hangs: the remote's pre-receive hook outlives the commit window.
+	hook := filepath.Join(bare, "hooks", "pre-receive")
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\nsleep 150\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -307,8 +307,9 @@ func TestProdWatch_TheStateCommitHasAWindow(t *testing.T) {
 }
 
 // TestProdWatch_TheStateCommitRetriesWithinItsWindow: a push the remote keeps
-// refusing slowly (its pre-push hook rejects after 40 s) is retried within
-// the state commit's window, never five times over.
+// refusing slowly as behind (its pre-receive hook answers non-fast-forward
+// after 40 s) is retried within the state commit's window, never five times
+// over.
 func TestProdWatch_TheStateCommitRetriesWithinItsWindow(t *testing.T) {
 	t.Parallel()
 	wf := compileFixture(t, "prod-watch/main.bot")
@@ -325,8 +326,11 @@ func TestProdWatch_TheStateCommitRetriesWithinItsWindow(t *testing.T) {
 	git("commit", "-q", "-m", "init")
 	git("remote", "add", "origin", bare)
 	git("push", "-q", "-u", "origin", "main")
-	hook := filepath.Join(h.ws, ".git", "hooks", "pre-push")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\nsleep 40\nexit 1\n"), 0o755); err != nil {
+	// The state branch exists (a retry rebases onto it), then every push to
+	// it is answered as behind, 40 s late.
+	pwSeedStateBranch(t, bare, h.ws, ".prod-watch", map[string]string{"ticks.jsonl": ""})
+	hook := filepath.Join(bare, "hooks", "pre-receive")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nsleep 40\necho 'rejected (non-fast-forward)' >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	st := filepath.Join(h.scratch, "state_next.json")
@@ -427,8 +431,8 @@ func TestProdWatch_TheRequiredSinksGoFirst(t *testing.T) {
 }
 
 // pwCommitRepo makes h.ws a clone of a bare remote holding one commit — hook,
-// when not empty, its pre-push hook — and stages a state for commit_state:
-// the inputs and the remote's path.
+// when not empty, the remote's pre-receive hook — and stages a state for
+// commit_state: the inputs and the remote's path.
 func pwCommitRepo(t *testing.T, h *pwHarness, hook string) (map[string]any, string) {
 	t.Helper()
 	bare := filepath.Join(t.TempDir(), "remote.git")
@@ -442,7 +446,7 @@ func pwCommitRepo(t *testing.T, h *pwHarness, hook string) (map[string]any, stri
 	gittest.Run(t, h.ws, "remote", "add", "origin", bare)
 	gittest.Run(t, h.ws, "push", "-q", "-u", "origin", "main")
 	if hook != "" {
-		if err := os.WriteFile(filepath.Join(h.ws, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\n"+hook+"\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte("#!/bin/sh\n"+hook+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -500,28 +504,25 @@ func TestProdWatch_ASlowRemoteTheBudgetAllowsIsPushed(t *testing.T) {
 	if err != nil || out["committed"] != true {
 		t.Fatalf("a 65-second push with 200 s left in the run's budget was not pushed: %v %v %s", out, err, lastN(stderr, 400))
 	}
-	if log := gittest.Run(t, bare, "log", "--oneline", "main"); !strings.Contains(log, "chore(prod-watch)") {
+	if log := gittest.Run(t, bare, "log", "--oneline", pwStateRef); !strings.Contains(log, "chore(prod-watch)") {
 		t.Fatalf("the state commit did not reach the remote: %s", log)
 	}
 }
 
-// TestProdWatch_AStateCommitPastItsTimeStillTries: a commit hook that eats
-// what the budget left the state commit (35 s of 50, the node started at
-// 640 s of 720 — the engine starts no node past 90 %) still leaves the push
-// half a minute: a 20-s push goes through, the tick does not replay.
+// TestProdWatch_AStateCommitPastItsTimeStillTries: a state commit that starts
+// with nothing left of what the budget gave it (the node started at 700 s of
+// 720, the engine's own end is 30 s) still has half a minute: a 20-s push
+// goes through, the tick does not replay.
 func TestProdWatch_AStateCommitPastItsTimeStillTries(t *testing.T) {
 	t.Parallel()
 	wf := compileFixture(t, "prod-watch/main.bot")
 	h := newPWHarness(t)
 	in, bare := pwCommitRepo(t, h, "sleep 20")
-	if err := os.WriteFile(filepath.Join(h.ws, ".git", "hooks", "pre-commit"), []byte("#!/bin/sh\nsleep 35\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	out, stderr, err := runPyEnv(t, h.ws, pwSub(t, pwCommitScript(t, wf, "720", "640"), in, nil, nil), gittest.Env())
+	out, stderr, err := runPyEnv(t, h.ws, pwSub(t, pwCommitScript(t, wf, "720", "700"), in, nil, nil), gittest.Env())
 	if err != nil || out["committed"] != true {
-		t.Fatalf("a state commit whose time a commit hook spent did not push: %v %v %s", out, err, lastN(stderr, 400))
+		t.Fatalf("a state commit started past its time did not push: %v %v %s", out, err, lastN(stderr, 400))
 	}
-	if log := gittest.Run(t, bare, "log", "--oneline", "main"); !strings.Contains(log, "chore(prod-watch)") {
+	if log := gittest.Run(t, bare, "log", "--oneline", pwStateRef); !strings.Contains(log, "chore(prod-watch)") {
 		t.Fatalf("the state commit did not reach the remote: %s", log)
 	}
 }
@@ -546,7 +547,7 @@ func TestProdWatch_AStateCommitWithoutARunBudgetHasNoWindow(t *testing.T) {
 			if err != nil || out["committed"] != true {
 				t.Fatalf("%s: the state was not pushed: %v %v %s", c.name, out, err, lastN(stderr, 400))
 			}
-			if log := gittest.Run(t, bare, "log", "--oneline", "main"); !strings.Contains(log, "chore(prod-watch)") {
+			if log := gittest.Run(t, bare, "log", "--oneline", pwStateRef); !strings.Contains(log, "chore(prod-watch)") {
 				t.Fatalf("%s: the state commit did not reach the remote: %s", c.name, log)
 			}
 		})

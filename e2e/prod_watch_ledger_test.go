@@ -270,9 +270,9 @@ func TestProdWatch_LedgerTicksLedgerRotatesToo(t *testing.T) {
 }
 
 // TestProdWatch_LedgerKeepPrunesTheOldestRotations: with keep=2 and a third
-// rotation arriving, the OLDEST leaves the tree AND the git index (a pruned
-// file is untracked, its versions stay in history), the rotation said in the
-// commit message that carries it.
+// rotation arriving, the OLDEST leaves the tree AND the state branch (a
+// pruned file is untracked, its versions stay in history), the rotation said
+// in the commit message that carries it.
 func TestProdWatch_LedgerKeepPrunesTheOldestRotations(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -295,15 +295,26 @@ func TestProdWatch_LedgerKeepPrunesTheOldestRotations(t *testing.T) {
 	}
 	_ = os.WriteFile(sdPath(h, "alertlog-1.jsonl"), []byte("rot one\n"), 0o644)
 	_ = os.WriteFile(sdPath(h, "alertlog-2.jsonl"), []byte("rot two\n"), 0o644)
-	git("add", ".prod-watch/alertlog-1.jsonl", ".prod-watch/alertlog-2.jsonl")
-	git("commit", "-q", "-m", "seed rotations")
+	// A first committing tick (no bound) carries both rotations onto the
+	// state branch and leaves the state at generation 3.
+	st := filepath.Join(h.scratch, "state_next.json")
+	_ = os.WriteFile(st, []byte(`{"version":1,"generation":3,"cursors":{"loki":{}},"incidents":{},"health":{}}`), 0o644)
+	al := filepath.Join(h.scratch, "alertlog_delta.jsonl")
+	_ = os.WriteFile(al, nil, 0o644)
+	tk := filepath.Join(h.scratch, "tick.json")
+	_ = os.WriteFile(tk, []byte(`{"at":"x","generation":3}`), 0o644)
+	if out, stderr, err := runPyEnv(t, h.ws, pwSub(t, pwTool(t, wf, "commit_state").Script, map[string]any{
+		"state_next_file": st, "alertlog_file": al, "tick_file": tk, "generation": 2, "state_commit": true,
+		"workspace": h.ws, "state_dir": ".prod-watch", "ledger": pwLedgerOff()}, nil, nil), gittest.Env()); err != nil || out["committed"] != true {
+		t.Fatalf("setup: the seeding tick must commit: %v %s %v", out, stderr, err)
+	}
+	if tracked := gittest.Run(t, bare, "ls-tree", "-r", "--name-only", pwStateRef); !strings.Contains(tracked, "alertlog-1.jsonl") {
+		t.Fatalf("setup: the rotations must be on the state branch: %q", tracked)
+	}
 	// The tick: its delta pushes the current file past the bound → the third
 	// rotation arrives, keep=2 prunes alertlog-1.jsonl.
-	st := filepath.Join(h.scratch, "state_next.json")
 	_ = os.WriteFile(st, []byte(`{"version":1,"generation":4,"cursors":{"loki":{}},"incidents":{},"health":{}}`), 0o644)
-	al := filepath.Join(h.scratch, "alertlog_delta.jsonl")
 	_ = os.WriteFile(al, []byte(`{"at":"x","fp":"probe:api"}`+"\n"), 0o644)
-	tk := filepath.Join(h.scratch, "tick.json")
 	_ = os.WriteFile(tk, []byte(`{"at":"x","generation":4}`), 0o644)
 	_ = os.WriteFile(sdPath(h, "alertlog.jsonl"), []byte(bigLines(3)), 0o644)
 	out, stderr, err := runPyEnv(t, h.ws, pwSub(t, pwTool(t, wf, "commit_state").Script, map[string]any{
@@ -321,7 +332,7 @@ func TestProdWatch_LedgerKeepPrunesTheOldestRotations(t *testing.T) {
 			t.Fatalf("%s must stay", name)
 		}
 	}
-	tracked := git("ls-files", ".prod-watch")
+	tracked := gittest.Run(t, bare, "ls-tree", "-r", "--name-only", pwStateRef)
 	if strings.Contains(tracked, "alertlog-1.jsonl") {
 		t.Fatalf("the pruned rotation must be untracked: %q", tracked)
 	}
@@ -333,8 +344,8 @@ func TestProdWatch_LedgerKeepPrunesTheOldestRotations(t *testing.T) {
 	if rots, _ := out["rotations"].([]any); len(rots) != 1 {
 		t.Fatalf("one rotation: %v", out["rotations"])
 	}
-	// The push reached the remote and SAID the rotation.
-	log := git("log", "--oneline", "origin/main")
+	// The push reached the state branch and SAID the rotation.
+	log := gittest.Run(t, bare, "log", "--oneline", pwStateRef)
 	if !strings.Contains(log, "rotated") {
 		t.Fatalf("the commit message carries the rotation: %s", log)
 	}
@@ -360,12 +371,12 @@ func TestProdWatch_LedgerKeepZeroKeepsEveryRotation(t *testing.T) {
 	}
 }
 
-// TestProdWatch_LedgerRotationThroughAHostileIgnoreRuleRefuses: an ignore
-// rule matching ONLY the rotation names (the base files stay clean) would
-// drop every rotation out of git while the summary still said "pushed" —
-// the tick refuses by name instead, and the rotation stays on disk (the
-// tick replays; nothing is lost).
-func TestProdWatch_LedgerRotationThroughAHostileIgnoreRuleRefuses(t *testing.T) {
+// TestProdWatch_LedgerRotationThroughAHostileIgnoreRuleIsCarried: an ignore
+// rule of the workspace matching ONLY the rotation names (the base files stay
+// clean) must not drop a rotation out of git while the summary says
+// "pushed": the state branch is committed from a repository of its own, so
+// the workspace's rules never reach it, and the rotation is on the branch.
+func TestProdWatch_LedgerRotationThroughAHostileIgnoreRuleIsCarried(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
@@ -399,17 +410,14 @@ func TestProdWatch_LedgerRotationThroughAHostileIgnoreRuleRefuses(t *testing.T) 
 		"state_next_file": st, "alertlog_file": al, "tick_file": tk, "generation": 5, "state_commit": true,
 		"workspace": h.ws, "state_dir": ".prod-watch", "ledger": map[string]any{"max_bytes": 100, "keep": 2}},
 		nil, nil), gittest.Env())
-	if err == nil || !strings.Contains(stderr, "did not take") || !strings.Contains(stderr, "alertlog-5.jsonl") {
-		t.Fatalf("a rotation an ignore rule refuses must fail the tick by name: %v %s", out, stderr)
+	if err != nil || out["committed"] != true {
+		t.Fatalf("a rotation the workspace's ignore rule matches must still be committed: %v %s %v", out, stderr, err)
 	}
-	if !mustExist(t, sdPath(h, "alertlog-5.jsonl")) {
-		t.Fatalf("the refused rotation stays on disk — the tick replays, nothing is lost")
+	if tracked := gittest.Run(t, bare, "ls-tree", "-r", "--name-only", pwStateRef); !strings.Contains(tracked, ".prod-watch/alertlog-5.jsonl") {
+		t.Fatalf("the rotation must be on the state branch: %q", tracked)
 	}
-	// The staged state landed locally before the push was refused (the
-	// existing discipline: "committed locally and NOT pushed") — the next
-	// tick replays from it and fails just as loudly until the rule is fixed.
 	if b, _ := os.ReadFile(filepath.Join(h.ws, ".prod-watch", "state.json")); !strings.Contains(string(b), `"generation":6`) {
-		t.Fatalf("the staged state is the one on disk after the refusal: %s", b)
+		t.Fatalf("the staged state is the one on disk: %s", b)
 	}
 }
 
@@ -463,9 +471,10 @@ func TestProdWatch_LedgerPruneKeepsTheNewestWithinAGeneration(t *testing.T) {
 
 // TestProdWatch_LedgerDeletionStagedAfterANonCommittingPrune: the prune runs
 // in every tick, including a state_commit=false one — a rotation TRACKED by
-// an earlier committing era is then gone from the tree with its deletion
-// unstaged, and the next committing era must hand that path to git (from the
-// index) or it rides in HEAD past `keep` while absent from the disk.
+// an earlier committing era is then gone from the tree while the state branch
+// still holds it, and the next committing era must hand that path to git
+// (read from the branch) or it rides on the branch past `keep` while absent
+// from the disk.
 func TestProdWatch_LedgerDeletionStagedAfterANonCommittingPrune(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -507,7 +516,8 @@ func TestProdWatch_LedgerDeletionStagedAfterANonCommittingPrune(t *testing.T) {
 	// Era 1-2: two committing ticks, two rotations tracked (gen 5, gen 6).
 	tick(5, true, 2)
 	tick(6, true, 2)
-	if tracked := git("ls-files", ".prod-watch"); !strings.Contains(tracked, "alertlog-5.jsonl") || !strings.Contains(tracked, "alertlog-6.jsonl") {
+	onBranch := func() string { return gittest.Run(t, bare, "ls-tree", "-r", "--name-only", pwStateRef) }
+	if tracked := onBranch(); !strings.Contains(tracked, "alertlog-5.jsonl") || !strings.Contains(tracked, "alertlog-6.jsonl") {
 		t.Fatalf("setup: both rotations must be tracked: %q", tracked)
 	}
 	// Era 3: a NON-committing tick lowers keep to 1 — the older rotation is
@@ -516,19 +526,19 @@ func TestProdWatch_LedgerDeletionStagedAfterANonCommittingPrune(t *testing.T) {
 	if mustExist(t, sdPath(h, "alertlog-5.jsonl")) {
 		t.Fatalf("setup: the pruned rotation must be gone from the tree")
 	}
-	if tracked := git("ls-files", ".prod-watch"); !strings.Contains(tracked, "alertlog-5.jsonl") {
-		t.Fatalf("setup: the deletion must be unstaged while not committing: %q", tracked)
+	if tracked := onBranch(); !strings.Contains(tracked, "alertlog-5.jsonl") {
+		t.Fatalf("setup: the branch must keep the rotation while not committing: %q", tracked)
 	}
-	// Era 4: committing again — the stranded deletion is staged from the
-	// index and the rotation leaves HEAD; the tree and the index agree.
+	// Era 4: committing again — the stranded deletion is read from the
+	// branch and the rotation leaves it; the tree and the branch agree.
 	tick(8, true, 1)
-	if tracked := git("ls-files", ".prod-watch"); strings.Contains(tracked, "alertlog-5.jsonl") || strings.Contains(tracked, "alertlog-6.jsonl") {
+	if tracked := onBranch(); strings.Contains(tracked, "alertlog-5.jsonl") || strings.Contains(tracked, "alertlog-6.jsonl") {
 		t.Fatalf("the stranded rotations must leave the index on the next committing tick: %q", tracked)
 	}
 	if !mustExist(t, sdPath(h, "alertlog-8.jsonl")) {
 		t.Fatalf("era 4's own rotation stays")
 	}
-	if log := git("log", "--oneline", "origin/main"); strings.Count(log, "chore(prod-watch)") != 3 {
+	if log := gittest.Run(t, bare, "log", "--oneline", pwStateRef); strings.Count(log, "chore(prod-watch)") != 3 {
 		t.Fatalf("the era-4 commit must reach the remote: %s", log)
 	}
 }

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 // path(s) outside the state dir" and the state never reached git. The
 // preflight now compares in git's own frame — relpath against the toplevel,
 // NUL-separated unquoted `git diff -z` — and each spelling commits and
-// pushes to a local bare remote.
+// pushes to the state branch of a local bare remote.
 func TestProdWatch_AStateDirSpelledOddStillCommits(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -70,9 +71,11 @@ func TestProdWatch_AStateDirSpelledOddStillCommits(t *testing.T) {
 			if err != nil || out["committed"] != true {
 				t.Fatalf("the state dir %s must commit and push: %v %s %v", sdir, out, stderr, err)
 			}
-			nowPushed := strings.TrimSpace(strings.SplitN(git("ls-remote", "origin", "refs/heads/main"), "\t", 2)[0])
-			if nowPushed == pushed || nowPushed == "" {
-				t.Fatalf("the state commit of %s never reached the bare remote: %s", sdir, nowPushed)
+			if main := strings.TrimSpace(strings.SplitN(git("ls-remote", "origin", "refs/heads/main"), "\t", 2)[0]); main != pushed {
+				t.Fatalf("the state commit of %s moved main (%s -> %s): the state belongs on %s", sdir, pushed, main, pwStateRef)
+			}
+			if state := strings.TrimSpace(git("ls-remote", "origin", pwStateRef)); state == "" {
+				t.Fatalf("the state commit of %s never reached %s on the bare remote", sdir, pwStateRef)
 			}
 			// The commit's TREE carries the files at git's own spelling of
 			// the dir — normalized in the repo frame, never the dir as
@@ -85,7 +88,7 @@ func TestProdWatch_AStateDirSpelledOddStillCommits(t *testing.T) {
 				}
 			}
 			inRepo = strings.TrimPrefix(filepath.ToSlash(inRepo), "./")
-			tree := git("ls-tree", "-r", "--name-only", "-z", "HEAD")
+			tree := gittest.Run(t, bare, "ls-tree", "-r", "--name-only", "-z", pwStateRef)
 			found := false
 			for _, e := range strings.Split(tree, "\x00") {
 				// `-z` prints raw names: a C-quoted one arrives wrapped in a
@@ -117,8 +120,8 @@ func TestProdWatch_AStateDirSpelledOddStillCommits(t *testing.T) {
 
 // TestProdWatch_ATrackedGoneRotationLeavesTheIndexEvenQuoted: the
 // tracked-but-gone rotation re-stager — a rotation pruned while
-// state_commit was false stays in the index, and the next committing tick
-// hands its deletion to git — reads the index with `git ls-files -z`
+// state_commit was false stays on the state branch, and the next committing
+// tick hands its deletion to git — reads the branch with `git ls-files -z`
 // (#2838's third reader of git's output). Under a dir git C-quotes
 // (données), the quoted form's basename ends in `"` and never matches the
 // rotation names: only the unquoted, NUL-separated read stages the
@@ -141,8 +144,9 @@ func TestProdWatch_ATrackedGoneRotationLeavesTheIndexEvenQuoted(t *testing.T) {
 	git("push", "-q", "-u", "origin", "main")
 	pushed := strings.TrimSpace(strings.SplitN(git("ls-remote", "origin", "refs/heads/main"), "\t", 2)[0])
 
-	// The rotation the state repo still tracks, gone from the tree: it was
-	// committed, then pruned off the disk during a state_commit=false era.
+	// The rotation the state branch still tracks, gone from the tree: a
+	// committing tick carried it, then it was pruned off the disk during a
+	// state_commit=false era.
 	sdir := "données"
 	sd := filepath.Join(h.ws, sdir)
 	if err := os.MkdirAll(sd, 0o755); err != nil {
@@ -150,37 +154,37 @@ func TestProdWatch_ATrackedGoneRotationLeavesTheIndexEvenQuoted(t *testing.T) {
 	}
 	rot := filepath.Join(sd, "ticks-2.jsonl")
 	_ = os.WriteFile(rot, []byte("old ticks\n"), 0o644)
-	git("add", sdir+"/ticks-2.jsonl")
-	git("commit", "-q", "-m", "rotation")
-	if err := os.Remove(rot); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gittest.Try(h.ws, "ls-files", "--error-unmatch", sdir+"/ticks-2.jsonl"); err != nil {
-		t.Fatalf("the fixture must seed a TRACKED rotation: %v", err)
-	}
-
 	st := filepath.Join(h.scratch, "state_next.json")
-	_ = os.WriteFile(st, []byte(`{"version":1,"generation":2,"cursors":{"loki":{}},"incidents":{},"health":{}}`), 0o644)
 	al := filepath.Join(h.scratch, "alertlog_delta.jsonl")
 	_ = os.WriteFile(al, []byte(""), 0o644)
 	tk := filepath.Join(h.scratch, "tick.json")
-	_ = os.WriteFile(tk, []byte(`{"at":"x","generation":2}`), 0o644)
-	out, stderr, err := runPyEnv(t, h.ws, pwSub(t, pwTool(t, wf, "commit_state").Script, map[string]any{
-		"state_next_file": st, "alertlog_file": al, "tick_file": tk, "session_next_file": "", "generation": 1,
-		"state_commit": true, "workspace": h.ws, "state_dir": sdir, "ledger": pwLedgerOff()}, nil, nil), gittest.Env())
+	tickAt := func(gen int) (map[string]any, string, error) {
+		_ = os.WriteFile(st, []byte(fmt.Sprintf(`{"version":1,"generation":%d,"cursors":{"loki":{}},"incidents":{},"health":{}}`, gen+1)), 0o644)
+		_ = os.WriteFile(tk, []byte(fmt.Sprintf(`{"at":"x","generation":%d}`, gen+1)), 0o644)
+		return runPyEnv(t, h.ws, pwSub(t, pwTool(t, wf, "commit_state").Script, map[string]any{
+			"state_next_file": st, "alertlog_file": al, "tick_file": tk, "session_next_file": "", "generation": gen,
+			"state_commit": true, "workspace": h.ws, "state_dir": sdir, "ledger": pwLedgerOff()}, nil, nil), gittest.Env())
+	}
+	if out, stderr, err := tickAt(0); err != nil || out["committed"] != true {
+		t.Fatalf("setup: the seeding tick must commit: %v %s %v", out, stderr, err)
+	}
+	if !strings.Contains(gittest.Run(t, bare, "ls-tree", "-r", "--name-only", pwStateRef), "ticks-2.jsonl") {
+		t.Fatalf("the fixture must seed a TRACKED rotation on the state branch")
+	}
+	if err := os.Remove(rot); err != nil {
+		t.Fatal(err)
+	}
+
+	out, stderr, err := tickAt(1)
 	if err != nil || out["committed"] != true {
 		t.Fatalf("the tick must commit and push: %v %s %v", out, stderr, err)
 	}
-	nowPushed := strings.TrimSpace(strings.SplitN(git("ls-remote", "origin", "refs/heads/main"), "\t", 2)[0])
-	if nowPushed == pushed || nowPushed == "" {
-		t.Fatalf("the state commit never reached the bare remote: %s", nowPushed)
+	if main := strings.TrimSpace(strings.SplitN(git("ls-remote", "origin", "refs/heads/main"), "\t", 2)[0]); main != pushed {
+		t.Fatalf("the state commit moved main (%s -> %s)", pushed, main)
 	}
-	// The deletion is STAGED — out of the index (git reads it, the disk
-	// never had it back) and out of the commit's tree.
-	if _, err := gittest.Try(h.ws, "ls-files", "--error-unmatch", sdir+"/ticks-2.jsonl"); err == nil {
-		t.Fatalf("the gone rotation is still tracked: the index reader never staged its deletion (quoted read?)")
-	}
-	tree := git("ls-tree", "-r", "--name-only", "HEAD", sdir)
+	// The deletion is STAGED — out of the commit's tree on the state branch
+	// (the branch reader found it, the disk never had it back).
+	tree := gittest.Run(t, bare, "ls-tree", "-r", "--name-only", pwStateRef, sdir)
 	if strings.Contains(tree, "ticks-2.jsonl") {
 		t.Fatalf("the commit still carries the gone rotation: %s", tree)
 	}

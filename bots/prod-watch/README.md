@@ -79,11 +79,16 @@ iterion run bots/prod-watch/main.bot --var mode=session --var state_commit=true 
 Secrets: `webhooks` (JSON map name → incoming-webhook URL, shared with
 feed-watch and vuln-watch), `grafana_token` (a Grafana service-account
 token with datasource query rights), `sentry_token` (a Sentry auth token
-with `project:read` + `event:read`), `forge_token` (push of the state dir
-on cloud runners). All mounted as read-only files; only deterministic nodes
-read them.
+with `project:read` + `event:read`). All mounted as read-only files; only
+deterministic nodes read them. `forge_token` is declared only as the carrier
+of the run's clone credential: nothing in the bot reads it.
 
-That push carries `DELIVERY_OWNED_PATHS` — the state dir and nothing else:
+With `state_commit=true` the state lives on the bot's own branch,
+`refs/heads/iterion/state/prod-watch` (manifest `forge.push: state_ref`):
+`plan` brings it into the workspace's state dir, `commit_state` commits the
+files it writes onto it and pushes through the run's git gateway, never
+touching the workspace's own branch, index or HEAD. That push carries
+`DELIVERY_OWNED_PATHS` — the state dir and nothing else:
 `commit_state` stages and refuses from that one tuple, so a
 `.github/workflows/**` path can never be in the diff and the bot owes no
 delivery-permission preflight

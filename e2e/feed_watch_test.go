@@ -263,7 +263,7 @@ func TestFeedWatch_ScriptsStateMachine(t *testing.T) {
 	loadInputs := map[string]any{
 		"category": "demo", "editorial": plan["editorial"], "digest_title": plan["digest_title"],
 		"sinks": plan["sinks"], "workspace": ws, "state_dir": ".feed-watch", "max_items": 150,
-		"silence_alert_days": 3,
+		"silence_alert_days": 3, "state_commit": false,
 	}
 	pending, stderr, err := runPy(t, ws, subScript(t, loadScript, loadInputs, ""))
 	if err != nil {
@@ -1393,7 +1393,7 @@ func TestFeedWatch_OverflowItemsSurviveCommit(t *testing.T) {
 	loadInputs := map[string]any{
 		"category": "demo", "editorial": plan["editorial"], "digest_title": plan["digest_title"],
 		"sinks": plan["sinks"], "workspace": ws, "state_dir": ".feed-watch", "max_items": 3,
-		"silence_alert_days": 3,
+		"silence_alert_days": 3, "state_commit": false,
 	}
 	pending, stderr, err := runPy(t, ws, subScript(t, loadScript, loadInputs, ""))
 	if err != nil {

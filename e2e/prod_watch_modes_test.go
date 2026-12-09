@@ -543,7 +543,7 @@ func TestProdWatch_TheSessionCapHoldsTheRest(t *testing.T) {
 }
 
 // TestProdWatch_AWatchCommitSurvivesTheSessionsRotation: once the session's
-// ledger rotated, `git ls-files -- <dir>` recursing into session/ handed the
+// ledger rotated, a listing of <dir> recursing into session/ handed the
 // rotation's basename to the watch's `git add` as a path its own dir never
 // had — every watch commit died after posting. The watch commit stages its
 // own files and leaves the session's alone.
@@ -563,14 +563,8 @@ func TestProdWatch_AWatchCommitSurvivesTheSessionsRotation(t *testing.T) {
 	git("commit", "-q", "-m", "init")
 	git("remote", "add", "origin", bare)
 	git("push", "-q", "-u", "origin", "main")
-	sd := filepath.Join(h.ws, ".prod-watch", "session")
-	if err := os.MkdirAll(sd, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.WriteFile(filepath.Join(sd, "ticks-2.jsonl"), []byte("{\"at\":\"x\"}\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(sd, "ticks.jsonl"), []byte(""), 0o644)
-	git("add", ".prod-watch/session/ticks-2.jsonl", ".prod-watch/session/ticks.jsonl")
-	git("commit", "-q", "-m", "a session rotation")
+	pwSeedStateBranch(t, bare, h.ws, ".prod-watch", map[string]string{
+		"session/ticks-2.jsonl": "{\"at\":\"x\"}\n", "session/ticks.jsonl": ""})
 	st := filepath.Join(h.scratch, "state_next.json")
 	_ = os.WriteFile(st, []byte(`{"version":1,"generation":1,"cursors":{"loki":{}},"incidents":{},"health":{}}`), 0o644)
 	al := filepath.Join(h.scratch, "alertlog_delta.jsonl")
@@ -583,7 +577,7 @@ func TestProdWatch_AWatchCommitSurvivesTheSessionsRotation(t *testing.T) {
 	if err != nil || out["committed"] != true {
 		t.Fatalf("the watch tick must commit beside a session rotation: %v %s %v", out, stderr, err)
 	}
-	shown := git("show", "--stat", "--format=", "HEAD")
+	shown := gittest.Run(t, bare, "show", "--stat", "--format=", pwStateRef)
 	if strings.Contains(shown, "session/") {
 		t.Fatalf("the watch commit carried the session's files:\n%s", shown)
 	}

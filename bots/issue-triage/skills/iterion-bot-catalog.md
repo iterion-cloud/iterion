@@ -1343,7 +1343,8 @@ technology the inventory says you run.
 Three detection lanes, all structured (no LLM anywhere — the
 compiled workflow contains no agent/judge node, so a run can neither
 spend a token nor show a project name to a model):
-- GitHub org Dependabot alerts (library-level, per repo): new alerts
+- GitHub org Dependabot alerts (library-level, per repo), read
+  through the iterion server under the run's grant: new alerts
   grouped by advisory, repos joined to inventory projects.
 - Advisory feeds (CERT-FR-style): new publications matched
   word-boundary against the inventory technologies; CERT-FR's
@@ -1358,8 +1359,9 @@ spend a token nor show a project name to a model):
 Dedup is deterministic (CVE/GHSA alias sets in a seen state), alerts
 carry the affected projects/repos joined from the inventory, message
 wording is label-templated (any language via config), and source
-failures are explicit: a configured org without a usable token fails
-the run, a source silent for too long is announced on the sinks.
+failures are explicit: a configured org the run's grant cannot read
+fails the run, a source silent for too long is announced on the sinks.
+The state lives on the repository's branch iterion/state/vuln-watch.
 
 - **Use when**:
   Use to watch published vulnerabilities (CVE/GHSA/CERT-style
@@ -1372,7 +1374,7 @@ the run, a source silent for too long is announced on the sinks.
   supply-shield-cve), not a code audit (use sec-audit-*); it never
   edits code.
 - **Tags**: security, scheduled, ships-code
-- **Vars**: `allow_private_sources` (bool), `config_path` (string), `dry_run` (bool), `fetch_timeout_secs` (int), `inventory_path` (string), `kev_max_age_days` (int), `max_alerts_per_run` (int), `max_version_lookups` (int), `max_version_seconds` (int), `mode` (string), `observe_window_days` (int), `scratch_dir` (string), `source_stale_hours` (int), `state_commit` (bool), `state_dir` (string), `workspace_dir` (string)
+- **Vars**: `allow_private_sources` (bool), `config_path` (string), `dry_run` (bool), `fetch_timeout_secs` (int), `forge_publish_token` (string), `forge_security_alerts_url` (string), `inventory_path` (string), `kev_max_age_days` (int), `max_alerts_per_run` (int), `max_version_lookups` (int), `max_version_seconds` (int), `mode` (string), `observe_window_days` (int), `repo` (string), `scratch_dir` (string), `source_stale_hours` (int), `state_commit` (bool), `state_dir` (string), `workspace_dir` (string)
 - **Path**: `bots/vuln-watch/main.bot`
 
 ### `workflow-kick` — Kicky
