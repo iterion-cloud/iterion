@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/SocialGouv/iterion/pkg/botsource"
@@ -139,7 +140,7 @@ func TestTeamSecretCreate_APersonalAccessTokenCreatesNoForgeSecret(t *testing.T)
 }
 
 // customForgeSecretManifest is a team bot whose forge: block binds the
-// connection's token under a name of its own.
+// connection's token under a name of its own, not a clone credential name.
 const customForgeSecretManifest = `name: deploy-bot
 display_name: Deploy Bot
 schema_version: 1
@@ -149,24 +150,37 @@ forge:
   secret: deploy_forge_token
 `
 
-// TestTeamSecretCreate_ABotsDeclaredForgeSecretNameIsGatedToo: the name a
-// team bot's manifest declares as its forge.secret is judged like
-// forge_token; before the bot exists the name is an ordinary one.
+// TestTeamSecretCreate_ABotsDeclaredForgeSecretNameIsGatedToo: the names a
+// lane presents to a forge are judged like forge_token. A team bot cannot
+// declare a forge.secret outside the clone credential names — the bundle
+// refuses the manifest, so no bot lane presents deploy_forge_token, which
+// stays an ordinary name a personal access token may write — and a bot's
+// forge.secret of a clone credential name is gated.
 func TestTeamSecretCreate_ABotsDeclaredForgeSecretNameIsGatedToo(t *testing.T) {
 	f := credentialAimFixture(t)
 	f.s.botSources = botsource.NewMemoryStore()
 	patToken := patPinnedToTeamTA(t, f)
-	body := `{"name":"deploy_forge_token","secret":"` + aimSecretValue + `"}`
 
 	first := createTeamSecretAs(t, f, patToken, "deploy_forge_token", aimSecretValue)
 	aimCall(t, f, http.MethodDelete, "/api/teams/ta/secrets/"+first, f.user.AccessToken, "", http.StatusNoContent)
-	if _, err := f.s.botSources.Create(store.WithTenant(context.Background(), "ta"), botsource.BotSource{
+	_, err := f.s.botSources.Create(store.WithTenant(context.Background(), "ta"), botsource.BotSource{
 		TenantID: "ta",
 		Slug:     "deploy-bot",
 		Files:    map[string]string{botsource.MainBotFile: screenProbeBot, "manifest.yaml": customForgeSecretManifest},
+	})
+	if err == nil || !strings.Contains(err.Error(), "not a clone credential name") {
+		t.Fatalf("a team bot declaring forge.secret deploy_forge_token was stored (err=%v): a lane would present that name to a forge ungated", err)
+	}
+	createTeamSecretAs(t, f, patToken, "deploy_forge_token", aimSecretValue)
+
+	if _, err := f.s.botSources.Create(store.WithTenant(context.Background(), "ta"), botsource.BotSource{
+		TenantID: "ta",
+		Slug:     "deploy-bot",
+		Files:    map[string]string{botsource.MainBotFile: screenProbeBot, "manifest.yaml": strings.Replace(customForgeSecretManifest, "deploy_forge_token", "gitlab_token", 1)},
 	}); err != nil {
 		t.Fatal(err)
 	}
+	body := `{"name":"gitlab_token","secret":"` + aimSecretValue + `"}`
 	aimRefused(t, f, http.MethodPost, "/api/teams/ta/secrets", patToken, body)
 	aimCall(t, f, http.MethodPost, "/api/teams/ta/secrets", f.user.AccessToken, body, http.StatusOK)
 }

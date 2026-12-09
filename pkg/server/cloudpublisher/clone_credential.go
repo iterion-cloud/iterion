@@ -131,7 +131,12 @@ func runWrites(gp *store.RunGitPush) bool {
 // the cascade every workflow secret walks (the launch's pins, the bot's
 // bindings, the owner's and the team's records), whatever the workflow
 // declares. It returns the first name that resolves a value, "" when none
-// does. A run that names no repository resolves none; a run that writes its
+// does. A name of higher precedence whose candidate could not be read (the
+// binding or pin that answers it exists, secrets.ResolveGenericWithBindingsReport)
+// refuses the launch, writing or not: the run goes neither anonymously nor
+// with a lower name's credential in its place (#3857), and the refusal is not
+// secrets.ErrRequiredSecretUnresolved, so an automatic resume is retried. A
+// run that names no repository resolves none; a run that writes its
 // repository and resolves none is refused (ErrWriteRunWithoutCloneCredential),
 // any other clones anonymously.
 func (p *Publisher) resolveCloneCredential(ctx context.Context, runID, tenantID, ownerID, botID string, secretOverrides map[string]string, target cloneTarget) (string, secrets.GenericResolution, error) {
@@ -139,9 +144,8 @@ func (p *Publisher) resolveCloneCredential(ctx context.Context, runID, tenantID,
 	if repoURL == "" {
 		return "", secrets.GenericResolution{}, nil
 	}
-	var unreadable map[string]error
 	if p.genericSecrets != nil {
-		resolved, unread, err := secrets.ResolveGenericWithBindingsReport(ctx, p.genericSecrets, p.botBindings, tenantID, ownerID, botID, secrets.CloneCredentialNames, secretOverrides, p.sealer, p.logger)
+		resolved, unreadable, err := secrets.ResolveGenericWithBindingsReport(ctx, p.genericSecrets, p.botBindings, tenantID, ownerID, botID, secrets.CloneCredentialNames, secretOverrides, p.sealer, p.credentialUses(), p.logger)
 		if err != nil {
 			return "", secrets.GenericResolution{}, fmt.Errorf("cloudpublisher: run %s: resolve its clone credential: %w", runID, err)
 		}
@@ -149,20 +153,13 @@ func (p *Publisher) resolveCloneCredential(ctx context.Context, runID, tenantID,
 			if r, ok := resolved[name]; ok && strings.TrimSpace(string(r.Plaintext)) != "" {
 				return name, r, nil
 			}
+			if rerr, ok := unreadable[name]; ok {
+				return "", secrets.GenericResolution{}, fmt.Errorf("cloudpublisher: run %s clones %s and its clone credential %q could not be read — the binding or pin that answers it exists, and neither an anonymous clone nor a lower credential stands in for it: %w", runID, repoURL, name, rerr)
+			}
 		}
-		unreadable = unread
 	}
 	if !runWrites(target.gitPush) {
 		return "", secrets.GenericResolution{}, nil
-	}
-	var readErrs []error
-	for _, name := range secrets.CloneCredentialNames {
-		if rerr, ok := unreadable[name]; ok {
-			readErrs = append(readErrs, fmt.Errorf("%q: %w", name, rerr))
-		}
-	}
-	if len(readErrs) > 0 {
-		return "", secrets.GenericResolution{}, fmt.Errorf("cloudpublisher: run %s writes %s and resolved no clone credential — a stored candidate could not be read: %w", runID, repoURL, errors.Join(readErrs...))
 	}
 	// Also secrets.ErrRequiredSecretUnresolved: nothing resolves, so an
 	// automatic resume ends here and waits for an operator, as a required

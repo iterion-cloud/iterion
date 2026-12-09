@@ -102,13 +102,17 @@ func assertPATRefused(t *testing.T, s *Server, w *httptest.ResponseRecorder, tok
 	}
 }
 
+// The shape refusals hold under every provider: a GitHub pat connect is
+// refused for its mode first (TestConnectForgePAT_AGitHubPATConnectIsRefusedWhateverItsToken),
+// so the person-reach and installation kinds are proven on a GitLab connect,
+// where only their shape refuses them before the token leaves iterion.
 func TestConnectForgePAT_RefusesAGitHubOAuthUserToken(t *testing.T) {
 	gh := &fakeGitHubPAT{expires: githubExpiry(24 * time.Hour)}
 	srv := gh.server()
 	defer srv.Close()
 	s := newForgeTestServer(t)
 	const token = "gho_16C7e42F292c6912E7710c838347Ae178B4a"
-	w := connectPAT(t, s, "github", srv.URL, token)
+	w := connectPAT(t, s, "gitlab", srv.URL, token)
 	assertPATRefused(t, s, w, token, "GitHub OAuth user token")
 	if n := gh.seen(); n != 0 {
 		t.Fatalf("the refused token reached the forge (%d request(s))", n)
@@ -121,7 +125,7 @@ func TestConnectForgePAT_RefusesAGitHubAppUserToken(t *testing.T) {
 	defer srv.Close()
 	s := newForgeTestServer(t)
 	const token = "ghu_16C7e42F292c6912E7710c838347Ae178B4a"
-	w := connectPAT(t, s, "github", srv.URL, token)
+	w := connectPAT(t, s, "gitlab", srv.URL, token)
 	assertPATRefused(t, s, w, token, "GitHub App user-to-server token")
 	if n := gh.seen(); n != 0 {
 		t.Fatalf("the refused token reached the forge (%d request(s))", n)
@@ -153,7 +157,7 @@ func TestConnectForgePAT_RefusesAGitHubAppInstallationToken(t *testing.T) {
 	defer srv.Close()
 	s := newForgeTestServer(t)
 	const token = "ghs_16C7e42F292c6912E7710c838347Ae178B4a"
-	w := connectPAT(t, s, "github", srv.URL, token)
+	w := connectPAT(t, s, "gitlab", srv.URL, token)
 	assertInstallationTokenRefused(t, w, token)
 	if n := len(storedConnections(t, s)); n != 0 {
 		t.Fatalf("%d connection(s) stored for a refused token", n)
@@ -163,33 +167,90 @@ func TestConnectForgePAT_RefusesAGitHubAppInstallationToken(t *testing.T) {
 	}
 }
 
-// The positive control: a fine-grained PAT that expires is stored.
-func TestConnectForgePAT_AcceptsAnExpiringFineGrainedToken(t *testing.T) {
+// A GitHub pat connect is refused for its mode, whatever its token: even a
+// fine-grained token that expires, which the token policy alone admits, is
+// not stored, and never leaves iterion.
+func TestConnectForgePAT_AGitHubPATConnectIsRefusedWhateverItsToken(t *testing.T) {
 	gh := &fakeGitHubPAT{expires: githubExpiry(90 * 24 * time.Hour)}
 	srv := gh.server()
 	defer srv.Close()
 	s := newForgeTestServer(t)
-	w := connectPAT(t, s, "github", srv.URL, "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz")
-	if w.Code != http.StatusOK {
-		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	const token = "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz"
+	w := connectPAT(t, s, "github", srv.URL, token)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("code=%d, want 400; body=%s", w.Code, w.Body.String())
 	}
-	conns := storedConnections(t, s)
-	if len(conns) != 1 || conns[0].Kind != forge.KindPAT || conns[0].AccountLogin != "octo-bot" {
-		t.Fatalf("stored = %+v, want one pat connection of @octo-bot", conns)
+	body := w.Body.String()
+	if !strings.Contains(body, "personal access token connection is refused") || !strings.Contains(body, "mode=app") {
+		t.Fatalf("the refusal does not name the mode and the App-mode remedy: %s", body)
+	}
+	if strings.Contains(body, token) {
+		t.Fatal("the refusal echoes the token")
+	}
+	if n := len(storedConnections(t, s)); n != 0 {
+		t.Fatalf("%d connection(s) stored for a refused GitHub pat connect", n)
+	}
+	if n := gh.seen(); n != 0 {
+		t.Fatalf("the refused token reached the forge (%d request(s))", n)
 	}
 }
 
-// The facts the forge answers decide on connect: a classic token that never
-// expires is refused even though its scopes are fine.
-func TestConnectForgePAT_RefusesANeverExpiringClassicToken(t *testing.T) {
-	scopes := "repo, workflow"
-	gh := &fakeGitHubPAT{scopes: &scopes}
+// replaceGitHubPAT seeds an existing GitHub pat connection on the fake and
+// replaces its token through PATCH pat.
+func replaceGitHubPAT(t *testing.T, gh *fakeGitHubPAT, token string) (*forgeRouteFixture, int, string) {
+	t.Helper()
 	srv := gh.server()
-	defer srv.Close()
-	s := newForgeTestServer(t)
+	t.Cleanup(srv.Close)
+	f := newForgeRouteFixture(t)
+	seedStoredPAT(t, f, "c-gh", forge.ProviderGitHub, srv.URL, "ghp_06C7e42F292c6912E7710c838347Ae178B4a")
+	code, _, body := f.call(t, http.MethodPatch, "/api/teams/ta/forge/connections/c-gh", f.user.AccessToken, `{"pat":"`+token+`"}`)
+	return f, code, body
+}
+
+// The positive control of the GitHub token facts, on the replacement of an
+// existing GitHub pat connection: a fine-grained token that expires is
+// stored.
+func TestForgeConnectionReplaceToken_AcceptsAnExpiringFineGrainedGitHubToken(t *testing.T) {
+	const token = "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz"
+	f, code, body := replaceGitHubPAT(t, &fakeGitHubPAT{expires: githubExpiry(90 * 24 * time.Hour)}, token)
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", code, body)
+	}
+	if got := storedGitHubPAT(t, f); got != token {
+		t.Fatal("the accepted replacement was not stored")
+	}
+}
+
+// The facts the forge answers decide on a GitHub replacement: a classic
+// token that never expires is refused even though its scopes are fine, and
+// the stored token stays.
+func TestForgeConnectionReplaceToken_RefusesANeverExpiringClassicGitHubToken(t *testing.T) {
+	scopes := "repo, workflow"
 	const token = "ghp_16C7e42F292c6912E7710c838347Ae178B4a"
-	w := connectPAT(t, s, "github", srv.URL, token)
-	assertPATRefused(t, s, w, token, "never expires")
+	f, code, body := replaceGitHubPAT(t, &fakeGitHubPAT{scopes: &scopes}, token)
+	if code != http.StatusBadRequest || !strings.Contains(body, "never expires") {
+		t.Fatalf("code=%d body=%s, want 400 naming the missing expiry", code, body)
+	}
+	if strings.Contains(body, token) {
+		t.Fatal("the refusal echoes the token")
+	}
+	if got := storedGitHubPAT(t, f); got != "ghp_06C7e42F292c6912E7710c838347Ae178B4a" {
+		t.Fatal("the connection's stored token changed on a refused replacement")
+	}
+}
+
+// storedGitHubPAT opens the token replaceGitHubPAT's connection holds.
+func storedGitHubPAT(t *testing.T, f *forgeRouteFixture) string {
+	t.Helper()
+	got, err := f.s.forgeConnections.Get(context.Background(), "ta", "c-gh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := connection.ForgeAdminToken(context.Background(), f.s.credentialUses(), f.s.sealer, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
 }
 
 func newPATRotateGitLab(users map[string]map[string]any) (*patRotateGitLab, *httptest.Server) {

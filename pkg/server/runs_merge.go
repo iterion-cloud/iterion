@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
 	gitlib "github.com/SocialGouv/iterion/pkg/git"
 
 	"github.com/SocialGouv/iterion/pkg/connection"
@@ -232,7 +231,7 @@ func (s *Server) forgeTokenForRun(ctx context.Context, r *store.Run) (string, er
 		// Developer, it cannot push to a protected target. The grant is
 		// bound to the same base the bot's secret was (the owning
 		// connection's), checked above against RepoURL.
-		tok, err := connection.ForgeAdminToken(s.sealer, owner)
+		tok, err := connection.ForgeAdminToken(tctx, s.credentialUses(), s.sealer, owner)
 		if err != nil {
 			return "", fmt.Errorf("run %s: open the admin grant of connection %s for the merge: %w", r.ID, owner.ID, err)
 		}

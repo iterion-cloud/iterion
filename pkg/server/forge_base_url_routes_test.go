@@ -206,7 +206,10 @@ func TestForgeBaseURL_AQueryCannotSwallowTheForgejoAPIPath(t *testing.T) {
 
 // TestForgePAT_ATokenAnotherForgeIssuedIsRefused: a pat connection holds
 // only a token its own provider issued. Each base is clean, so only the
-// provider/prefix check refuses, before the token leaves iterion.
+// provider/prefix check refuses, before the token leaves iterion. A GitHub
+// pat connection is no longer created (githubPersonalConnectRefusal), so the
+// check under provider github is proven on the replacement of an existing
+// one.
 func TestForgePAT_ATokenAnotherForgeIssuedIsRefused(t *testing.T) {
 	fake := &countingForge{}
 	srv := fake.server(t)
@@ -217,7 +220,6 @@ func TestForgePAT_ATokenAnotherForgeIssuedIsRefused(t *testing.T) {
 		{"forgejo", "ghp_16C7e42F292c6912E7710c838347Ae178B4a", "a GitHub token (ghp_…)"},
 		{"forgejo", "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz", "a GitHub token (github_pat_…)"},
 		{"gitlab", "ghp_16C7e42F292c6912E7710c838347Ae178B4a", "a GitHub token (ghp_…)"},
-		{"github", "glpat-abcdefghijklmnopqrst", "a GitLab token (glpat-…)"},
 		{"forgejo", "glpat-abcdefghijklmnopqrst", "a GitLab token (glpat-…)"},
 	} {
 		t.Run(tc.provider+"/"+tc.token[:5], func(t *testing.T) {
@@ -247,6 +249,19 @@ func TestForgePAT_ATokenAnotherForgeIssuedIsRefused(t *testing.T) {
 	}
 	if n := len(mustListConns(t, f)); n != 1 {
 		t.Fatalf("%d connection(s) stored, want only the seeded one", n)
+	}
+	// Under provider github, on an existing pat connection's replacement.
+	gh := seedStoredPAT(t, f, "c-gh", forge.ProviderGitHub, srv.URL, "ghp_16C7e42F292c6912E7710c838347Ae178B4a")
+	code, _, body = f.call(t, http.MethodPatch, "/api/teams/ta/forge/connections/"+gh.ID, f.user.AccessToken,
+		`{"pat":"glpat-abcdefghijklmnopqrst"}`)
+	if code != http.StatusBadRequest || !strings.Contains(body, "a GitLab token (glpat-…)") || !strings.Contains(body, "provider is github") {
+		t.Fatalf("PATCH pat under github: code=%d body=%s, want 400 naming the GitLab token under provider github", code, body)
+	}
+	if strings.Contains(body, "glpat-abcdefghijklmnopqrst") {
+		t.Fatal("the refusal echoes the token")
+	}
+	if seen := fake.requests(); len(seen) != 0 {
+		t.Fatalf("a refused token reached the forge: %v", seen)
 	}
 }
 

@@ -490,7 +490,9 @@ func (s *Server) retireRunCloneToken(ctx context.Context, rec secrets.GenericSec
 		if len(held.sealed) == 0 || !held.exp.After(now) {
 			continue
 		}
-		tok, err := secrets.OpenGenericSecret(s.sealer, rec.ID, held.sealed)
+		sealed := rec
+		sealed.SealedSecret = held.sealed
+		tok, err := secrets.UseGenericSecret(ctx, s.credentialUses(), s.sealer, sealed)
 		if err != nil {
 			return fmt.Errorf("run clone token %s (run %s): open the %s to revoke it: %w", rec.ID, meta.RunID, held.what, err)
 		}
