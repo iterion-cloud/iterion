@@ -433,9 +433,10 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		// execution acquisition: a start its birth refuses writes nothing,
 		// and a queued run stays queued. The compared fields are the launch
 		// projection and the stamp's facts, which neither write touches.
-		// Only a status the pickup starts is read and compared: any other
-		// is refused on its status below, the cause the caller is given.
-		if existing.Status == store.RunStatusQueued || existing.Status == store.RunStatusRunning {
+		// Only a status the pickup starts (CanStartExecution) is read and
+		// compared: any other is refused on its status below, the cause the
+		// caller is given.
+		if existing.Status.CanStartExecution() {
 			var startErr error
 			if exact, startErr = e.startsExact(ctx, existing); startErr != nil {
 				return nil, nil, startErr
