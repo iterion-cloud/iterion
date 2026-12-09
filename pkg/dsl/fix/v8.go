@@ -45,8 +45,9 @@ type Rewrite struct {
 	// File is the file the rewrite edits when it is not the bot (the
 	// bundle manifest); Line is then that file's.
 	File string `json:"file,omitempty"`
-	// Writes is the file beside the bot the rewrite creates to carry what
-	// it takes out of the bot (a preset).
+	// Writes is the file beside the bot that carries what the rewrite
+	// takes out of the bot (a preset): the one it creates, or the one that
+	// carries it already, byte for byte.
 	Writes string `json:"writes,omitempty"`
 }
 

@@ -43,10 +43,12 @@ type SideFileOutcome struct {
 // runFixTo is RunFix toward opts.To (pkg/dsl/fix.ToV8): every file is
 // planned and proven before any is written, and one refusal anywhere
 // writes nothing anywhere — the rule of `dsl migrate`, whose rewrite it
-// carries. A write that fails stops the run; the side files are written
-// before the bots, so a preset is then left in its file and in its block,
-// which read the same. A file named twice, under two spellings, is
-// planned once. A bundle with a file moved to profile 2 gets its
+// carries. A write that fails stops the run, reporting what it wrote
+// before the error; the side files are written before the bots, so a
+// preset is then left in its file and in its block, which read the same,
+// and a rerun finishes the move (a preset file that carries exactly what
+// the move writes is the preset moved already). A file named twice, under
+// two spellings, is planned once. A bundle with a file moved to profile 2 gets its
 // `requires.iterion` raised as `dsl migrate` raises it. Nothing is
 // written under DryRun or Check.
 func runFixTo(ctx context.Context, opts FixOptions) (FixResult, error) {
@@ -106,7 +108,7 @@ func runFixTo(ctx context.Context, opts FixOptions) (FixResult, error) {
 		plans = append(plans, planned{path, out})
 	}
 	if len(res.Refused) > 0 {
-		reportFixTo(opts, res)
+		reportFixTo(opts, res, true)
 		return res, fmt.Errorf("%w — nothing was written:\n  %s", ErrFixRefused, strings.Join(res.Refused, "\n  "))
 	}
 
@@ -131,7 +133,7 @@ func runFixTo(ctx context.Context, opts FixOptions) (FixResult, error) {
 		}
 		syntax := bundle.MaxSyntaxRequirementsDirStaged(dir, staged)
 		if len(syntax.Short) > 0 {
-			reportFixTo(opts, res)
+			reportFixTo(opts, res, true)
 			return res, fmt.Errorf("%w: %s: the floor its sources need cannot be told — not read whole (C256): %s — nothing was written", ErrFixRefused, dir, strings.Join(syntax.Short, "; "))
 		}
 		bundleFloor := floor
@@ -145,7 +147,13 @@ func runFixTo(ctx context.Context, opts FixOptions) (FixResult, error) {
 
 	// The side files go first, the bots after them: a write that fails
 	// part way then leaves a preset in its file and in the block it came
-	// from, which read the same, never in neither.
+	// from, which read the same, never in neither. From the first write on,
+	// a failure reports what was written before its error: the files left
+	// on disk are the author's to see.
+	stopped := func(err error) (FixResult, error) {
+		reportFixTo(opts, res, true)
+		return res, err
+	}
 	paths := make([]string, 0, len(sides))
 	for p := range sides {
 		paths = append(paths, p)
@@ -156,7 +164,7 @@ func runFixTo(ctx context.Context, opts FixOptions) (FixResult, error) {
 		o := SideFileOutcome{Path: path, Construct: sf.Construct, Created: sf.Original == nil}
 		if write {
 			if err := writeSideFile(ctx, sf); err != nil {
-				return res, fmt.Errorf("fix: write %s: %w", path, err)
+				return stopped(fmt.Errorf("fix: write %s: %w", path, err))
 			}
 			o.Written = true
 		}
@@ -169,10 +177,10 @@ func runFixTo(ctx context.Context, opts FixOptions) (FixResult, error) {
 			}
 			info, err := os.Stat(p.path)
 			if err != nil {
-				return res, fmt.Errorf("fix: %w", err)
+				return stopped(fmt.Errorf("fix: %w", err))
 			}
 			if err := replaceBotFile(ctx, p.path, p.out.Original, p.out.Fixed, info.Mode().Perm()); err != nil {
-				return res, fmt.Errorf("fix: write %s: %w", p.path, err)
+				return stopped(fmt.Errorf("fix: write %s: %w", p.path, err))
 			}
 			res.Targets[i].Written = true
 		}
@@ -196,12 +204,12 @@ func runFixTo(ctx context.Context, opts FixOptions) (FixResult, error) {
 			mf, err = raiseManifestFloor(mp, need[dir], write)
 		}
 		if err != nil {
-			return res, err
+			return stopped(err)
 		}
 		res.Manifests = append(res.Manifests, mf)
 	}
 
-	reportFixTo(opts, res)
+	reportFixTo(opts, res, false)
 	if opts.Check {
 		for _, f := range res.Targets {
 			if f.Changed {
@@ -263,7 +271,12 @@ func manifestFloorStaged(path string, body []byte, floor string) (ManifestFloor,
 	return out, nil
 }
 
-func reportFixTo(opts FixOptions, res FixResult) {
+// reportFixTo prints the run's outcome. stopped is a run that ended before
+// its writes were done — refused, nothing written, or cut short by a
+// failed write: a file is then called fixed only when it was written, and
+// the side files and manifests listed are the ones written before the
+// error.
+func reportFixTo(opts FixOptions, res FixResult, stopped bool) {
 	p := opts.Printer
 	if p == nil {
 		return
@@ -287,6 +300,8 @@ func reportFixTo(opts FixOptions, res FixResult) {
 			p.Line("%s: nothing v8 removes", f.Path)
 		case !f.Changed:
 			p.Line("%s: nothing mechanical to rewrite for v8, %d construct(s) left to you", f.Path, len(f.Left))
+		case stopped && !f.Written && verb == "fixed":
+			p.Line("%s not written: the run stopped before it (%d rewrite(s), %d construct(s) left to you)", f.Path, len(f.Rewrites), len(f.Left))
 		default:
 			p.Line("%s %s for v8 (%d rewrite(s), %d construct(s) left to you)", verb, f.Path, len(f.Rewrites), len(f.Left))
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -556,6 +557,115 @@ func TestV8PresetsSettingAnIntStay(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(tree, "presets")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a presets/ directory was written: %v", err)
+	}
+	if l := leftOf(res, "presets"); len(l) != 1 || !strings.Contains(l[0].Why, `"count" reads 3 (int64) in the block and 3 (int) in its file`) {
+		t.Fatalf("presets left: %+v", l)
+	}
+}
+
+// presetsTree copies a case's in/ tree, nothing rewritten, and plans the
+// rewrite of its main.bot: the path, its bytes, and the plan.
+func presetsTree(t *testing.T, name string) (string, []byte, *TargetResult) {
+	t.Helper()
+	tree := filepath.Join(t.TempDir(), "tree")
+	copyCase(t, filepath.Join("testdata", "v8", name, "in"), tree)
+	path := filepath.Join(tree, "main.bot")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := ToV8(path, src, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, src, res
+}
+
+// writePresetFiles writes files where the move would write them, as a
+// run stopped before its bot leaves them.
+func writePresetFiles(t *testing.T, files []SideFile) {
+	t.Helper()
+	for _, f := range files {
+		if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.Path, f.Content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A presets/<name>.md whose bytes are the ones the move writes is the
+// preset moved already — a run stopped between its preset files and its
+// bot: the preset leaves the block and no file is planned for it; the
+// others move as before.
+func TestV8PresetsMovedAlreadyLeaveTheBlock(t *testing.T) {
+	for _, moved := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d moved", moved), func(t *testing.T) {
+			path, src, first := presetsTree(t, "presets")
+			if len(first.Files) != 2 {
+				t.Fatalf("the fixture changed: files %+v", first.Files)
+			}
+			writePresetFiles(t, first.Files[:moved])
+			res, err := ToV8(path, src, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if l := leftOf(res, "presets"); len(l) != 0 {
+				t.Fatalf("presets left: %+v", l)
+			}
+			if !bytes.Equal(res.Fixed, first.Fixed) {
+				t.Fatalf("the rerun reads otherwise than the first run:\n%s", res.Fixed)
+			}
+			if !slices.EqualFunc(res.Files, first.Files[moved:], func(a, b SideFile) bool { return a.Path == b.Path && bytes.Equal(a.Content, b.Content) }) {
+				t.Fatalf("files planned: %+v, want the ones not moved yet: %+v", res.Files, first.Files[moved:])
+			}
+			if n := len(rewritesOf(res, "presets")); n != len(first.Files) {
+				t.Fatalf("%d presets rewrite(s), want %d", n, len(first.Files))
+			}
+		})
+	}
+}
+
+// A presets/<name>.md that reads otherwise than the move would write it is
+// the author's, even one byte off: the block stays.
+func TestV8PresetsCarriedOtherwiseStay(t *testing.T) {
+	path, src, first := presetsTree(t, "presets")
+	f := first.Files[0]
+	f.Content = append(slices.Clone(f.Content), '\n')
+	writePresetFiles(t, []SideFile{f})
+	res, err := ToV8(path, src, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Files) != 0 || !strings.Contains(string(res.Fixed), "presets:") {
+		t.Fatalf("the presets moved: %s %+v", res.Fixed, res.Files)
+	}
+	if l := leftOf(res, "presets"); len(l) != 1 || !strings.Contains(l[0].Why, "already, which wins over the block") {
+		t.Fatalf("presets left: %+v", l)
+	}
+}
+
+// A preset file the move would write byte for byte is still held to the
+// proof: one that sets an int var stays, as it would have without it.
+func TestV8PresetsMovedAlreadyStillProven(t *testing.T) {
+	path, src, _ := presetsTree(t, "presets-int")
+	before, err := loadSource(path, src, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := before.File.Presets.Entries[0]
+	content, err := presetFile(e, before.Workflow.Presets[e.Name].Values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePresetFiles(t, []SideFile{{Path: filepath.Join(filepath.Dir(path), "presets", e.Name+".md"), Content: content}})
+	res, err := ToV8(path, src, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Files) != 0 || !strings.Contains(string(res.Fixed), "presets:") {
+		t.Fatalf("the presets moved: %s %+v", res.Fixed, res.Files)
 	}
 	if l := leftOf(res, "presets"); len(l) != 1 || !strings.Contains(l[0].Why, `"count" reads 3 (int64) in the block and 3 (int) in its file`) {
 		t.Fatalf("presets left: %+v", l)

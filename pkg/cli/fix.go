@@ -123,10 +123,10 @@ func RunFix(ctx context.Context, opts FixOptions) (FixResult, error) {
 
 // unitFiles adds to files the fragments of every main among them: fixing a
 // bot fixes its unit, each file on its own bytes. A file already listed —
-// a fragment of a walked bundle, a file named twice under two spellings —
-// is not listed twice: `fix --to` plans every file before it writes one,
-// and the second write of a file planned twice would find the first's
-// bytes and refuse.
+// a fragment of a walked bundle, a file named twice under two spellings,
+// one of them through a symlinked directory — is not listed twice: `fix
+// --to` plans every file before it writes one, and the second write of a
+// file planned twice would find the first's bytes and refuse.
 func unitFiles(files []string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -136,8 +136,8 @@ func unitFiles(files []string) []string {
 			out = append(out, f)
 			continue
 		}
-		if !seen[abs] {
-			seen[abs] = true
+		if key := fileKey(abs); !seen[key] {
+			seen[key] = true
 			out = append(out, f)
 		}
 	}
@@ -158,10 +158,11 @@ func unitFiles(files []string) []string {
 		}
 		for _, rel := range rels[1:] {
 			name := filepath.Join(filepath.Dir(abs), filepath.FromSlash(rel))
-			if seen[name] {
+			key := fileKey(name)
+			if seen[key] {
 				continue
 			}
-			seen[name] = true
+			seen[key] = true
 			p := name
 			if cwd, err := os.Getwd(); err == nil {
 				if r, err := filepath.Rel(cwd, name); err == nil && !strings.HasPrefix(r, "..") {
@@ -172,6 +173,20 @@ func unitFiles(files []string) []string {
 		}
 	}
 	return out
+}
+
+// fileKey is the identity of the file at the absolute path abs for
+// unitFiles: its directory with the symlinks resolved, joined with its own
+// name, unresolved. A file named through a symlinked directory is the file
+// itself, while a symlinked main.bot stays its own bundle's: two bundles
+// that read one main.bot are two units, each with its own presets/ and
+// manifest; abs itself when the directory does not resolve.
+func fileKey(abs string) string {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return abs
+	}
+	return filepath.Join(dir, filepath.Base(abs))
 }
 
 func reportFix(opts FixOptions, res FixResult) {

@@ -539,7 +539,11 @@ var presetCodes = map[ir.DiagCode]bool{
 // file is the only workflow of a bundle (another would gain the presets),
 // no preset raises a diagnostic, no presets/ file carries one of its names
 // already (a file wins on a name), and the block carries no comment (a
-// preset file has no place for it). Each value is proven to resolve,
+// preset file has no place for it). A presets/<name>.md whose bytes are
+// exactly the ones the move writes is the preset moved already — a run
+// stopped between its preset files and its bot — so the preset leaves the
+// block and its file stays as it is, held to the same proof; a file that
+// reads otherwise is the author's. Each value is proven to resolve,
 // through the engine's reading of a var, to the in-source preset's, in the
 // same Go type: a block that sets an `int` var is left, its file integer
 // reaching the run as an int where the block's is an int64.
@@ -595,6 +599,9 @@ func (presetsBlock) Plan(src *Source) (*Plan, error) {
 		return left("the bot compiles to no workflow, so the values its presets resolve to cannot be read")
 	}
 	p := &Plan{}
+	// proof is every file the block's presets end in: the ones the plan
+	// writes and the ones the bundle carries already.
+	var proof []SideFile
 	named := map[string]bool{}
 	for _, e := range pb.Entries {
 		if named[e.Name] {
@@ -605,19 +612,30 @@ func (presetsBlock) Plan(src *Source) (*Plan, error) {
 			return left(fmt.Sprintf("the preset name %q is not a file name a preset is read from", e.Name))
 		}
 		path := filepath.Join(presetsDir, e.Name+".md")
+		content, contentErr := presetFile(e, src.Workflow.Presets[e.Name].Values)
+		carrier := path
 		if prev, ok := taken[e.Name]; ok {
-			return left(fmt.Sprintf("the preset %q is carried by %s already, which wins over the block on that name", e.Name, prev))
+			// The bundle reads prev as this preset (LoadPresets): its bytes
+			// alone tell whether it is the file the move writes.
+			got, err := os.ReadFile(prev)
+			if contentErr != nil || err != nil || !bytes.Equal(got, content) {
+				return left(fmt.Sprintf("the preset %q is carried by %s already, which wins over the block on that name", e.Name, prev))
+			}
+			proof = append(proof, SideFile{Path: prev, Construct: "presets", Original: got, Content: got})
+			carrier = prev
+		} else {
+			if _, err := os.Lstat(path); err == nil {
+				return left(fmt.Sprintf("%s exists already", path))
+			}
+			if contentErr != nil {
+				return left(contentErr.Error())
+			}
+			sf := SideFile{Path: path, Construct: "presets", Content: content}
+			p.Files = append(p.Files, sf)
+			proof = append(proof, sf)
 		}
-		if _, err := os.Lstat(path); err == nil {
-			return left(fmt.Sprintf("%s exists already", path))
-		}
-		content, err := presetFile(e, src.Workflow.Presets[e.Name].Values)
-		if err != nil {
-			return left(err.Error())
-		}
-		p.Files = append(p.Files, SideFile{Path: path, Construct: "presets", Content: content})
 		rw := rewriteOf("presets", e.Span.Start.Line, "", "presets: "+e.Name, "")
-		rw.Writes = path
+		rw.Writes = carrier
 		p.Rewrites = append(p.Rewrites, rw)
 	}
 	s, _ := rewrite.LineSpan(src.Text, starts, start)
@@ -633,7 +651,7 @@ func (presetsBlock) Plan(src *Source) (*Plan, error) {
 	}
 	p.Text = text
 	p.Aside = func(before, _ *ast.File) { before.Presets = nil }
-	p.Prove = func(before, _ *Source) string { return provePresetFiles(before, p.Files) }
+	p.Prove = func(before, _ *Source) string { return provePresetFiles(before, proof) }
 	return p, nil
 }
 

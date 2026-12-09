@@ -245,3 +245,115 @@ func TestFixToV8KeepsThePresetsOfTwoBundlesSharingAMain(t *testing.T) {
 		}
 	}
 }
+
+// stopBeforeTheBot writes a v7 bundle whose run stops between its preset
+// file and its bot: presets/ is writable, the bundle directory — where the
+// bot's authoring lock and atomic write go — is not. Its manifest carries
+// no compat:, so no side file is written in the bundle directory itself.
+// The directory is made writable again before the temp dir is removed.
+func stopBeforeTheBot(t *testing.T) (main, staging string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	main = clifixture.WriteBot(t, "b/main.bot", v7BundleBot)
+	clifixture.WriteBot(t, "b/manifest.yaml", "name: v7-bundle\nschema_version: 1\n")
+	if err := os.Mkdir(filepath.Join("b", "presets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := filepath.Abs("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Errorf("restore %s permissions: %v", dir, err)
+		}
+	})
+	return main, filepath.Join("b", "presets", "staging.md")
+}
+
+// A run that stops after its preset file is written says so: the report
+// names the file written, then the error; and it never calls the bot
+// fixed, since the bot was not written.
+func TestFixToV8StoppedRunNamesWhatItWrote(t *testing.T) {
+	inTempWorkspace(t)
+	main, staging := stopBeforeTheBot(t)
+	p, out := humanPrinter()
+	res, err := RunFix(t.Context(), FixOptions{Paths: []string{"b"}, To: fix.TargetV8, Printer: p})
+	if err == nil || !strings.Contains(err.Error(), main) {
+		t.Fatalf("fix --to v8 with the bundle directory read-only: %v, want the bot write to fail\n%s", err, out.String())
+	}
+	if _, statErr := os.Stat(staging); statErr != nil {
+		t.Fatalf("the preset file was not written, the run did not stop where the test means: %v", statErr)
+	}
+	if !strings.Contains(out.String(), "wrote "+staging) {
+		t.Fatalf("the report does not name the preset file the run wrote:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "fixed "+main) {
+		t.Fatalf("the report calls the bot fixed, which was not written:\n%s", out.String())
+	}
+	if len(res.Targets) != 1 || res.Targets[0].Written {
+		t.Fatalf("targets: %+v", res.Targets)
+	}
+}
+
+// A rerun finishes what a stopped run began: a presets/<name>.md that
+// carries exactly what the move writes is the preset moved already, so the
+// block goes and the file is left as it is.
+func TestFixToV8RerunFinishesAStoppedRun(t *testing.T) {
+	inTempWorkspace(t)
+	main, staging := stopBeforeTheBot(t)
+	if _, err := RunFix(t.Context(), FixOptions{Paths: []string{"b"}, To: fix.TargetV8}); err == nil {
+		t.Fatal("fix --to v8 with the bundle directory read-only succeeded")
+	}
+	written, err := os.ReadFile(staging)
+	if err != nil {
+		t.Fatalf("the preset file was not written, the run did not stop where the test means: %v", err)
+	}
+	if err := os.Chmod("b", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p, out := humanPrinter()
+	res, err := RunFix(t.Context(), FixOptions{Paths: []string{"b"}, To: fix.TargetV8, Printer: p})
+	if err != nil {
+		t.Fatalf("the rerun: %v\n%s", err, out.String())
+	}
+	if bot := clifixture.MustReadFile(t, main); strings.Contains(string(bot), "presets:") {
+		t.Fatalf("the rerun left the block:\n%s\n%s", bot, out.String())
+	}
+	if again := clifixture.MustReadFile(t, staging); string(again) != string(written) {
+		t.Fatalf("the rerun rewrote the preset file:\n%s", again)
+	}
+	for _, s := range res.SideFiles {
+		if s.Path == staging {
+			t.Fatalf("the rerun planned the preset file again: %+v", res.SideFiles)
+		}
+	}
+}
+
+// A file named through a symlinked directory and through the directory
+// itself is one file: c a symlink to b, `b/main.bot c/main.bot` plans b's
+// unit once and the run finishes.
+func TestFixToV8PlansAFileNamedThroughADirectorySymlinkOnce(t *testing.T) {
+	inTempWorkspace(t)
+	main, _ := writeV7Bundle(t)
+	if err := os.Symlink("b", "c"); err != nil {
+		t.Fatal(err)
+	}
+	via := filepath.Join("c", "main.bot")
+	p, out := humanPrinter()
+	res, err := RunFix(t.Context(), FixOptions{Paths: []string{main, via}, To: fix.TargetV8, Printer: p})
+	if err != nil {
+		t.Fatalf("fix --to v8 b/main.bot c/main.bot (c -> b): %v\n%s", err, out.String())
+	}
+	if len(res.Targets) != 1 || !res.Targets[0].Written {
+		t.Fatalf("targets: %+v", res.Targets)
+	}
+	if bot := clifixture.MustReadFile(t, main); strings.Contains(string(bot), "presets:") {
+		t.Fatalf("the bot was not rewritten:\n%s", bot)
+	}
+}
