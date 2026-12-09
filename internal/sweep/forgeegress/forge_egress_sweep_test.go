@@ -776,7 +776,7 @@ func f(s *Server, c boundForgeCredential) { _ = fgh.New(pick(s.forgeEgressClient
 		})
 	}
 	t.Run("refuses a token-only call it does not inventory", func(t *testing.T) {
-		const body = `func f(tok string) { _ = forge.RewriteManagedSecret(context.Background(), nil, nil, "sec", tok, nil) }`
+		const body = `func f(tok string) { _ = forge.RewriteManagedSecret(context.Background(), nil, nil, "sec", tok, nil, nil) }`
 		if w, _ := check(t, "pkg/server/probe.go", body); len(w.violations) > 0 {
 			t.Fatalf("an inventoried token-only call was refused: %v", w.violations)
 		}
