@@ -136,7 +136,8 @@ minted, or split; `ExecutionContext` and `Budget` are split by sub-field.
 one builder P6, P7 and P8 birth through: the launcher's own facts (run ID,
 inputs, bot, repository) stamped with `stampRunMetadata`, the list of every
 fact the engine writes, then frozen; a fact both state differently is
-refused, the execution context the stamp keeps included. `runResolveDoc`
+refused, the execution context the stamp keeps included, frozen normalized
+as the first execution saves it. `runResolveDoc`
 starts a run bound Exact × Incarnation on a store whose policy births Exact
 (`startsExact`) without a save: before the pickup transition,
 `compareBornExact` applies the stamp to a copy and compares it with the born
@@ -155,7 +156,8 @@ never reaches this stamp, so a re-stated override runs and the born one
 stands. Witnesses: `TestLaunchPreimage*` (among them
 `...CarriesEveryFactTheStampWrites`, a source census against the launch
 fields), `TestLegacyRunKeepsTheStampAndItsSave`, and, tagged,
-`TestExactStart*` and `TestMongoExactStartStampSavesNothing`.
+`TestExactStart*`, `TestMongoExactStartStampSavesNothing` and
+`TestMongoExactLaunchContextHoldsThroughItsFirstExecution`.
 
 **Witnesses.** `TestScheduleGuardReplaysASealedLaunchBirth` and
 `TestScheduleGuardAbortLeavesNoBirthAndNoReceipt` (`pkg/cloudsched`) drive

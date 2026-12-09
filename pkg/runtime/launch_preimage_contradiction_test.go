@@ -31,7 +31,9 @@ func optionContext() *store.ExecutionContext {
 // an engine option stating another would be born with the launch's and the
 // option dropped. The preimage refuses it, naming the first differing
 // sub-field, a launch sub-field or the execution one (Workspace). A launch
-// stating the same context, unnormalized, is carried.
+// stating the same context unnormalized, or one beside no option, is born
+// with its normalized form: the first execution normalizes the context it
+// reconciles, and a launch sub-field must not move after the birth.
 func TestLaunchPreimageRefusesAnExecutionContextItsOptionsContradict(t *testing.T) {
 	ctx := context.Background()
 	s := newCountingRunStore(t)
@@ -55,18 +57,37 @@ func TestLaunchPreimageRefusesAnExecutionContextItsOptionsContradict(t *testing.
 			}
 		})
 	}
-	same := optionContext()
-	same.Version = 0
-	p, err := e.LaunchPreimage(ctx, store.Run{ID: "same-context", ExecutionContext: same})
-	if err != nil {
-		t.Fatalf("a launch stating the options' context, unnormalized: %v", err)
-	}
-	born, err := store.PersistLaunchBirth(ctx, s, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if born.ExecutionContext == nil || born.ExecutionContext.RunStore != optionContext().RunStore || born.ExecutionContext.LaunchSurface != "test" {
-		t.Fatalf("born context %+v, want the stated one", born.ExecutionContext)
+	for name, tc := range map[string]struct {
+		e      *Engine
+		edit   func(*store.ExecutionContext)
+		policy store.ContextPolicy
+	}{
+		"beside the option": {e: e, edit: func(c *store.ExecutionContext) { c.Version = 0 }, policy: store.ContextPolicyReport},
+		"no option": {
+			e:      New(stampWorkflow(nil), s, newStubExecutor(), WithLogger(iterlog.Nop())),
+			edit:   func(c *store.ExecutionContext) { c.Version, c.Policy = 0, "" },
+			policy: store.ContextPolicyLegacy,
+		},
+	} {
+		t.Run("unnormalized, "+name, func(t *testing.T) {
+			stated := optionContext()
+			tc.edit(stated)
+			p, err := tc.e.LaunchPreimage(ctx, store.Run{ID: "unnormalized-context", ExecutionContext: stated})
+			if err != nil {
+				t.Fatalf("a launch stating the options' context, unnormalized: %v", err)
+			}
+			born, err := store.PersistLaunchBirth(ctx, newCountingRunStore(t), p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := born.ExecutionContext
+			if got == nil || got.Version != store.ExecutionContextVersion || got.Policy != tc.policy || got.RunStore != optionContext().RunStore || got.LaunchSurface != "test" {
+				t.Fatalf("born context %+v, want the stated one normalized: version %d, policy %q", got, store.ExecutionContextVersion, tc.policy)
+			}
+			if stated.Version != 0 {
+				t.Fatalf("the launch's own context reads version %d, want it left as stated", stated.Version)
+			}
+		})
 	}
 }
 

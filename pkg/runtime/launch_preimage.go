@@ -20,7 +20,8 @@ import (
 // A fact launch states and the engine's options state otherwise is refused
 // with a LaunchContradictionError naming it, never overwritten: a field the
 // stamp overwrites, and the execution context the stamp keeps when the run
-// carries one. A run born from the preimage (store.PersistLaunchBirth) and
+// carries one. That context is frozen normalized (normalizeLaunchContext).
+// A run born from the preimage (store.PersistLaunchBirth) and
 // started by an engine with the same options, on the same inputs, is found
 // equal by the post-birth stamp, which then saves nothing (stampBornExact).
 // A launch that states no bot origin carries the engine's: its option's, else
@@ -46,7 +47,28 @@ func (e *Engine) LaunchPreimage(ctx context.Context, launch store.Run) (*store.R
 	if err := e.refuseKeptExecutionContext(ctx, &launch); err != nil {
 		return nil, err
 	}
+	if err := normalizeLaunchContext(&stamped); err != nil {
+		return nil, err
+	}
 	return store.FreezeRunLaunch(ctx, &stamped)
+}
+
+// normalizeLaunchContext freezes the normalized form of the execution
+// context run carries. The first execution normalizes the whole context it
+// reconciles (reconcileExecutionWorkspace), so a launch stating one
+// unnormalized would see its launch sub-fields (Version, Policy,
+// BusinessStores) move after the birth. The launch's own value is left
+// untouched.
+func normalizeLaunchContext(run *store.Run) error {
+	if run.ExecutionContext == nil {
+		return nil
+	}
+	frozen := run.ExecutionContext.Clone()
+	if err := frozen.Normalize(); err != nil {
+		return fmt.Errorf("runtime: launch preimage of run %s: the launch's execution context: %w", run.ID, err)
+	}
+	run.ExecutionContext = frozen
+	return nil
 }
 
 // refuseOverwrittenLaunch refuses a stamp that changed a field the launch

@@ -271,3 +271,61 @@ func TestExactStartRefusesAStatedBotOriginItsBirthLacks(t *testing.T) {
 		t.Fatalf("the refused stamp wrote %v, want nothing", got)
 	}
 }
+
+// TestExactStartLaunchContextHoldsThroughItsFirstExecution: an Exact run
+// born from a launch stating its execution context unnormalized, beside the
+// engine's option or alone, runs to its end through Engine.Run, and no
+// launch field moves after its birth. The first execution reconciles the
+// workspace and normalizes the whole context (reconcileExecutionWorkspace);
+// the birth froze it normalized already.
+func TestExactStartLaunchContextHoldsThroughItsFirstExecution(t *testing.T) {
+	option := &store.ExecutionContext{
+		Version:       store.ExecutionContextVersion,
+		Policy:        store.ContextPolicyLegacy,
+		RunStore:      store.ContextRef{ID: "runs", Kind: "filesystem"},
+		LaunchSurface: "test",
+	}
+	for name, tc := range map[string]struct{ normalized, option bool }{
+		"unnormalized, beside the option": {option: true},
+		"unnormalized, no option":         {},
+		"normalized, beside the option":   {normalized: true, option: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := exactCountingStore(t)
+			ctx := context.Background()
+			opts := runnableOptions(t)
+			if tc.option {
+				opts = append(opts, WithExecutionContext(option.Clone()))
+			}
+			stated := option.Clone()
+			if !tc.normalized {
+				stated.Version, stated.Policy = 0, ""
+			}
+			bound, born := bornLaunch(t, ctx, s, New(stampWorkflow(launchBudget()), s, newStubExecutor(), opts...), store.Run{ID: "context", Status: store.RunStatusQueued, Inputs: exactInputs(), ExecutionContext: stated})
+			requireBornExact(t, born)
+			if err := New(stampWorkflow(launchBudget()), s, newStubExecutor(), opts...).Run(bound, "context", exactInputs()); err != nil {
+				t.Fatalf("Run of an Exact run born with a launch-stated context: %v", err)
+			}
+			_, done, err := store.ObserveRun(ctx, s, "context")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if done.Status != store.RunStatusFinished || done.ExecutionContext == nil || done.ExecutionContext.Workspace.Mode == "" {
+				t.Fatalf("fixture: the run reads status %s context %+v, want finished with its workspace reconciled", done.Status, done.ExecutionContext)
+			}
+			diffs, err := store.RunFieldDifferences(ctx, born, done)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var moved []string
+			for _, d := range diffs {
+				if d.Launch {
+					moved = append(moved, d.Field)
+				}
+			}
+			if len(moved) != 0 {
+				t.Fatalf("launch fields %v moved after the birth: born context %+v, after the first execution %+v", moved, born.ExecutionContext, done.ExecutionContext)
+			}
+		})
+	}
+}

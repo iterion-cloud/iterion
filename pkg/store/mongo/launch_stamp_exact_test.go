@@ -119,3 +119,47 @@ func TestMongoExactStartStampSavesNothing(t *testing.T) {
 		t.Fatalf("the refused start left codemode %q status %s version %d, want the born override, queued at version %d", kept.CodemodeOverride, kept.Status, kept.CASVersion, queued.CASVersion)
 	}
 }
+
+// TestMongoExactLaunchContextHoldsThroughItsFirstExecution: on the Mongo
+// store, an Exact run born from a launch stating its execution context
+// unnormalized (no version, no policy) runs to its end, and no launch
+// sub-field of its context moves after the birth: the first execution
+// reconciles the workspace and normalizes the context it saves, which the
+// birth froze normalized already.
+func TestMongoExactLaunchContextHoldsThroughItsFirstExecution(t *testing.T) {
+	base, ctx := stampExactMongo(t)
+	storetest.GrantExactBirths(t)
+	s := &stampCountingStore{Store: base}
+	storetest.SetExactBirthsLedger(t, base, store.ExactBirthsApplied)
+	storetest.SetExactBirthsLedger(t, s, store.ExactBirthsApplied)
+	inputs := map[string]any{"target": "main"}
+	stated := &store.ExecutionContext{RunStore: store.ContextRef{ID: "runs", Kind: "mongo"}, LaunchSurface: "test"}
+	bound, born := bornMongoLaunch(t, ctx, s, stampLaunchOptions(t, "off"), store.Run{ID: "mongo-context", Inputs: inputs, ExecutionContext: stated})
+	if born.FormatVersion != int(store.ExactValueFormat) || born.DataProtocol != store.IncarnationRunData {
+		t.Fatalf("fixture: run born format %d × protocol %d, want Exact × Incarnation", born.FormatVersion, born.DataProtocol)
+	}
+	if err := runtime.New(stampLaunchWorkflow(), s, &queuedMongoExecutor{}, stampLaunchOptions(t, "off")...).Run(bound, "mongo-context", inputs); err != nil {
+		t.Fatalf("Run of an Exact run born with a launch-stated context: %v", err)
+	}
+	// Read raw, as TestMongoExactStartStampSavesNothing reads a finished
+	// Exact run.
+	var done struct {
+		Status           store.RunStatus         `bson:"status"`
+		ExecutionContext *store.ExecutionContext `bson:"execution_context"`
+	}
+	if err := base.runs.FindOne(ctx, bson.M{"_id": "mongo-context"}).Decode(&done); err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != store.RunStatusFinished || done.ExecutionContext == nil || done.ExecutionContext.Workspace.Mode == "" {
+		t.Fatalf("fixture: the run reads status %s context %+v, want finished with its workspace reconciled", done.Status, done.ExecutionContext)
+	}
+	diffs, err := store.RunFieldDifferences(ctx, &store.Run{ID: "mongo-context", ExecutionContext: born.ExecutionContext}, &store.Run{ID: "mongo-context", ExecutionContext: done.ExecutionContext})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range diffs {
+		if d.Launch {
+			t.Errorf("launch field %s moved after the birth: born context %+v, after the first execution %+v", d.Field, born.ExecutionContext, done.ExecutionContext)
+		}
+	}
+}
