@@ -354,7 +354,7 @@ request (PR; merge request on GitLab) — `/revi <question>` (e.g.
 diff against the branch's merge-base, formulates a CONCISE,
 GROUNDED answer (a senior code reviewer's follow-up — not a
 fresh full review), and posts the answer as a REPLY in the same
-discussion thread via the forge_token. Never edits, fixes, or
+discussion thread through the iterion server. Never edits, fixes, or
 commits code. When `/revi` is sent without a question, the
 webhook handler routes to review-pr for a fresh re-review
 instead.
@@ -368,7 +368,7 @@ instead.
   board.
 - **Triggers**: revi-converse, ask, converse
 - **Tags**: code-review, conversational, read-only
-- **Vars**: `base_ref` (string), `converse_question` (string), `discussion_id` (string), `forge_base_url` (string), `pr_url` (string), `publish_mode` (string), `replier` (string), `thread_anchor_commit` (string), `thread_anchor_line` (string), `thread_anchor_old_line` (string), `thread_anchor_old_path` (string), `thread_anchor_path` (string), `thread_anchor_side` (string), `thread_context` (string), `trigger_note` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `converse_question` (string), `discussion_id` (string), `forge_pr_thread_reply_url` (string), `forge_pr_thread_url` (string), `forge_provider` (string), `forge_publish_token` (string), `pr_url` (string), `publish_mode` (string), `replier` (string), `thread_anchor_commit` (string), `thread_anchor_line` (string), `thread_anchor_old_line` (string), `thread_anchor_old_path` (string), `thread_anchor_path` (string), `thread_anchor_side` (string), `thread_context` (string), `trigger_note` (string), `workspace_dir` (string)
 - **Path**: `bots/revi-converse/main.bot`
 
 ### `review-pr` — Revi
@@ -384,23 +384,22 @@ forge review — inline comments anchored to file:line with
 one-click ```suggestion blocks (GitHub / GitLab / Forgejo). Never
 edits, fixes, or commits code — that is the improve-loops' job
 (Billy / Willy).
-Optional TICKET CONFORMANCE: with a tracker API base + a bound
-read-only tracker token, it also fetches the ticket(s) the PR
-references (Jira, GitHub/GitLab issues) and verifies the diff answers
-the demand — per-ticket verdicts in the review, gaps as
-"requirements" findings.
+TICKET CONFORMANCE: the issues the PR closes or references are read
+through the iterion server before the reviewers run, and the diff is
+checked against them — per-ticket verdicts in the review, gaps as
+"requirements" findings. An external tracker's tickets are reported
+unverifiable.
 
 - **Use when**:
   Use when you want a PR/branch REVIEWED and its issues surfaced — to
   the board for triage and/or posted directly onto the PR (pass
   --var pr_url) as inline comments + ```suggestion fixes — but NOT
   auto-fixed. Read-only: Revi reports; Billy (branch-improve-loop)
-  reviews AND fixes AND commits. Set tracker_api_base (+ bind a
-  tracker_token secret) to also have it check the PR against the
-  tracker ticket(s) it references.
+  reviews AND fixes AND commits. Set ticket_context=off to skip the
+  ticket check.
 - **Triggers**: review-pr, pr-review, review
 - **Tags**: code-review, read-only
-- **Vars**: `base_ref` (string), `fixer_hint` (string), `forge_publish_token` (string), `forge_publish_url` (string), `gate_context` (string), `gate_enabled` (bool), `gate_severity` (string), `max_findings` (int), `mono_family` (string), `post_to_board` (string), `pr_review_mode` (string), `pr_url` (string), `prior_pushback` (string), `publish_mode` (string), `report_path` (string), `review_mode` (string), `review_tier` (string), `scope_notes` (string), `severity_threshold` (string), `source_branch` (string), `ticket_context` (string), `ticket_refs` (string), `tracker_api_base` (string), `tracker_user` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `fixer_hint` (string), `forge_publish_token` (string), `forge_publish_url` (string), `forge_read_issues_url` (string), `gate_context` (string), `gate_enabled` (bool), `gate_severity` (string), `max_findings` (int), `mono_family` (string), `post_to_board` (string), `pr_review_mode` (string), `pr_url` (string), `prior_pushback` (string), `publish_mode` (string), `report_path` (string), `review_mode` (string), `review_tier` (string), `scope_notes` (string), `severity_threshold` (string), `source_branch` (string), `ticket_context` (string), `ticket_refs` (string), `tracker_api_base` (string), `tracker_user` (string), `workspace_dir` (string)
 - **Path**: `bots/review-pr/main.bot`
 
 ### `rgaa-audit` — Acci

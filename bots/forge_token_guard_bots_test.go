@@ -22,13 +22,10 @@ var guardBotsCloneCarrier = map[string]bool{
 	"supply-shield-cve": false,
 }
 
-// guardBotsTokenReadExemptNode is the one node of dep-update-guard still
-// allowed to read forge_token: the delivery probe, byte-shared with
-// branch-improve-loop (bots/delivery_probe_drift_test.go) and rewritten
-// token-free in both copies by its own change. The entry goes with it.
-var guardBotsTokenReadExemptNode = map[string]string{
-	"dep-update-guard": "delivery_probe",
-}
+// guardBotsTokenReadExemptNode names a node allowed to read forge_token, per
+// bot. None is: the delivery probe, byte-shared with branch-improve-loop,
+// asks the server with the run grant alone.
+var guardBotsTokenReadExemptNode = map[string]string{}
 
 // forgeTokenNames are the spellings an agent or a script would use to reach
 // a forge, tracker or registry credential: the secret names, the env vars a
