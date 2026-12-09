@@ -192,10 +192,16 @@ const (
 	//     concerns the whole push service (a none allowance)
 	//   - reason: why, as the agent's git printed it after "iterion gateway:"
 	EventGitGatewayRefused EventType = "git_gateway_refused"
-	// EventGitGatewayPushed records a push the run's git gateway forwarded to
-	// the forge after its policy and fast-forward proof. Data: ref / old /
-	// new, and status — the forge's HTTP status for the push.
+	// EventGitGatewayPushed records a ref the run's git gateway forwarded to
+	// the forge after its policy and fast-forward proof, and the forge
+	// confirmed (`ok <ref>` in its status report). Data: ref / old / new, and
+	// status — the forge's HTTP status for the push.
 	EventGitGatewayPushed EventType = "git_gateway_pushed"
+	// EventGitGatewayNotPushed records a ref the run's git gateway forwarded
+	// to the forge that the forge did not confirm. Data: ref / old / new,
+	// status, and reason — the forge's own refusal (`ng`), a failed unpack,
+	// another HTTP status, or a status report the gateway could not read.
+	EventGitGatewayNotPushed EventType = "git_gateway_not_pushed"
 	// EventSecretRefreshRefused records a re-read of a run's secret from its
 	// store record — at claim, or mid-run — whose value the runner did not
 	// deliver: it carries a GitHub- or GitLab-issued token of a kind the

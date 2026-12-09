@@ -245,6 +245,9 @@ func (r *Runner) gitGatewayEvents(ctx context.Context, runID string, logger *ite
 		case gitgateway.EventPushed:
 			typ = store.EventGitGatewayPushed
 			logger.Info("runner: run %s: git gateway forwarded a push of %s (%s..%s), forge status %d", runID, e.Ref, e.Old, e.New, e.Status)
+		case gitgateway.EventNotPushed:
+			typ = store.EventGitGatewayNotPushed
+			logger.Warn("runner: run %s: git gateway forwarded a push of %s (%s..%s) the forge did not confirm, forge status %d: %s", runID, e.Ref, e.Old, e.New, e.Status, e.Reason)
 		default:
 			logger.Warn("runner: run %s: git gateway event of unknown kind %q not recorded", runID, e.Kind)
 			return

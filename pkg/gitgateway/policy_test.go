@@ -29,6 +29,7 @@ func TestJudge(t *testing.T) {
 		// none
 		{"none refuses a creation", none, known, create("refs/heads/feature"), false, "may not push"},
 		{"none refuses an update", none, known, update("refs/heads/feature"), false, "may not push"},
+		{"none refuses when the default is unknown", none, unknown, create("refs/heads/feature"), false, "may not push"},
 
 		// branches
 		{"branches creates a branch", branches, known, create("refs/heads/feature"), true, ""},
@@ -67,7 +68,8 @@ func TestJudge(t *testing.T) {
 		{"pr_head refuses the default", prHead, known, update("refs/heads/main"), false, "only update"},
 		{"pr_head refuses its ref when it is the default", prHead, forgeView{defaults: []string{"refs/heads/feature"}}, update("refs/heads/feature"), false, "default branch"},
 		{"pr_head refuses a tag of its name", prHead, known, update("refs/tags/feature"), false, "only branches"},
-		{"pr_head updates with the default unknown", prHead, unknown, update("refs/heads/feature"), true, ""},
+		{"pr_head refuses everything when the default is unknown", prHead, unknown, update("refs/heads/feature"), false, "unknown"},
+		{"pr_head refuses the forge's head ref when the default is unknown", prHead, unknown, update("refs/heads/main"), false, "unknown"},
 
 		// state_ref
 		{"state_ref creates its ref", stateRef, known, create("refs/heads/iterion/state/feed-watch"), true, ""},
@@ -77,6 +79,8 @@ func TestJudge(t *testing.T) {
 		{"state_ref refuses a prefix sibling", stateRef, known, create("refs/heads/iterion/state/feed-watch2"), false, "only push"},
 		{"state_ref refuses the default", stateRef, known, update("refs/heads/main"), false, "only push"},
 		{"state_ref refuses a feature branch", stateRef, known, create("refs/heads/feature"), false, "only push"},
+		{"state_ref refuses everything when the default is unknown", stateRef, unknown, create("refs/heads/iterion/state/feed-watch"), false, "unknown"},
+		{"state_ref refuses updating its ref when the default is unknown", stateRef, unknown, update("refs/heads/iterion/state/feed-watch"), false, "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reason := judge(tc.a, tc.view, tc.cmd)

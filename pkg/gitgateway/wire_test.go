@@ -2,6 +2,7 @@ package gitgateway
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -144,7 +145,7 @@ func TestRefusalReport(t *testing.T) {
 		"ng refs/heads/main iterion gateway: the default branch is never pushed\n",
 		"ng refs/heads/feature iterion gateway: " + siblingRefused + "\n",
 	}
-	for _, caps := range [][]string{{"report-status"}, {"report-status", "side-band-64k"}, {"report-status-v2", "side-band"}} {
+	for _, caps := range [][]string{{"report-status"}, {"report-status", "side-band-64k"}, {"report-status-v2", "side-band-64k"}, {"report-status", "side-band"}} {
 		req := &pushRequest{commands: commands, caps: caps}
 		wire, err := refusalReport(req, []string{"the default branch\nis never pushed", ""})
 		if err != nil {
@@ -157,13 +158,14 @@ func TestRefusalReport(t *testing.T) {
 }
 
 // TestRefusalReportSplitsLongSideBandPayloads proves a report larger than a
-// side-band packet is split across packets, each within the limit.
+// side-band-64k packet is framed as git's send_sideband frames it: every
+// packet but the last fills maxPktLen, none exceeds it.
 func TestRefusalReportSplitsLongSideBandPayloads(t *testing.T) {
 	var commands []Command
-	for i := range 40 {
-		commands = append(commands, Command{Old: zero, New: oidA, Ref: "refs/heads/" + strings.Repeat("b", 60) + string(rune('a'+i%26))})
+	for i := range 600 {
+		commands = append(commands, Command{Old: zero, New: oidA, Ref: fmt.Sprintf("refs/heads/%s-%03d", strings.Repeat("b", 200), i)})
 	}
-	req := &pushRequest{commands: commands, caps: []string{"report-status", "side-band"}}
+	req := &pushRequest{commands: commands, caps: []string{"report-status", "side-band-64k"}}
 	wire, err := refusalReport(req, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +174,7 @@ func TestRefusalReportSplitsLongSideBandPayloads(t *testing.T) {
 	if len(lines) != len(commands)+1 {
 		t.Fatalf("report holds %d lines, want %d", len(lines), len(commands)+1)
 	}
+	var sizes []int
 	r := bytes.NewReader(wire)
 	for {
 		payload, flush, err := readPkt(r)
@@ -181,8 +184,14 @@ func TestRefusalReportSplitsLongSideBandPayloads(t *testing.T) {
 		if flush {
 			break
 		}
-		if len(payload) > sideBandChunk+1 {
-			t.Fatalf("a side-band packet carries %d bytes, over %d", len(payload), sideBandChunk+1)
+		sizes = append(sizes, len(payload)+4)
+	}
+	if len(sizes) < 2 {
+		t.Fatalf("a report of %d bytes travelled in %d side-band packet(s), want it split", len(wire), len(sizes))
+	}
+	for i, n := range sizes {
+		if n > maxPktLen || (i < len(sizes)-1 && n != maxPktLen) {
+			t.Fatalf("side-band packet %d of %d spans %d bytes, want %d for every packet but the last (sizes %v)", i+1, len(sizes), n, maxPktLen, sizes)
 		}
 	}
 }

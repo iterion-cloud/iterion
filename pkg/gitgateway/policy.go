@@ -101,12 +101,14 @@ func judge(a Allowance, forge forgeView, c Command) string {
 	if err := checkBranchRef(c.Ref); err != nil {
 		return fmt.Sprintf("only branches (refs/heads/<name>) may be pushed: %v", err)
 	}
+	// Every mode refuses to push while the default branch is unknown: an
+	// exact-ref allowance could otherwise name the default branch itself.
+	if len(forge.defaults) == 0 {
+		return "the repository's default branch is unknown, so no branch may be pushed"
+	}
 	isDefault := slices.Contains(forge.defaults, c.Ref)
 	switch a.Mode {
 	case ModeBranches:
-		if len(forge.defaults) == 0 {
-			return "the repository's default branch is unknown, so no branch may be pushed"
-		}
 		if isDefault {
 			// A fresh repository is bootstrapped by creating its default
 			// branch: allowed only while the forge holds no ref at all, and

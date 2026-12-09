@@ -61,13 +61,20 @@ type EventKind string
 const (
 	// EventRefused records a push (or a push service) the gateway refused.
 	EventRefused EventKind = "git_gateway_refused"
-	// EventPushed records a push the gateway forwarded to the forge.
+	// EventPushed records a ref the gateway forwarded to the forge and the
+	// forge confirmed (`ok <ref>` in a report whose pack it unpacked).
 	EventPushed EventKind = "git_gateway_pushed"
+	// EventNotPushed records a ref the gateway forwarded to the forge that
+	// the forge did not confirm: it refused it (`ng`, with the forge's
+	// reason), failed to unpack the push, answered another HTTP status, or
+	// answered a report the gateway could not read (the reason says which).
+	EventNotPushed EventKind = "git_gateway_not_pushed"
 )
 
 // Event is one gateway decision. Ref, Old and New are empty when the refusal
 // concerns the whole service rather than a command; Status is the forge's
-// HTTP status of a forwarded push.
+// HTTP status of a forwarded push; Reason says why a ref was refused or not
+// pushed.
 type Event struct {
 	Kind   EventKind
 	Ref    string
@@ -433,10 +440,13 @@ func (g *Gateway) serveReceivePack(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case req.shallow:
 			reasons[i] = "pushes from a shallow history are refused"
-		case req.pushOptions:
-			reasons[i] = "push options are refused"
+		case req.capRefusal != nil:
+			reasons[i] = req.capRefusal.Error()
 		default:
 			reasons[i] = judge(g.allowance, view, c)
+			if reasons[i] == "" && !req.reportStatus() {
+				reasons[i] = "a push that asks no status report (report-status) is refused: the gateway reads the forge's verdict on it"
+			}
 		}
 		refused = refused || reasons[i] != ""
 	}
@@ -499,15 +509,32 @@ func (g *Gateway) serveReceivePack(w http.ResponseWriter, r *http.Request) {
 	hdr.Set("Content-Type", contentTypeReceivePackRequest)
 	// The spool holds the decoded request: the forge reads it as identity.
 	hdr.Del("Content-Encoding")
+	// The gateway reads the forge's status report as it relays it.
+	hdr.Set("Accept-Encoding", "identity")
 	resp, err := g.upstream(r.Context(), http.MethodPost, "/git-receive-pack", spool, size, hdr)
 	if err != nil {
 		g.upstreamError(w, err)
 		return
 	}
+	status := resp.StatusCode
+	encoding := resp.Header.Get("Content-Encoding")
+	report := newForgeReport(req.sideBand())
+	relayTee(w, resp, report)
 	for _, c := range req.commands {
-		g.events(Event{Kind: EventPushed, Ref: c.Ref, Old: c.Old, New: c.New, Status: resp.StatusCode})
+		ev := Event{Kind: EventPushed, Ref: c.Ref, Old: c.Old, New: c.New, Status: status}
+		switch {
+		case status != http.StatusOK:
+			ev.Reason = fmt.Sprintf("the forge answered HTTP %d", status)
+		case encoding != "" && encoding != "identity":
+			ev.Reason = "the forge encoded its status report (" + encoding + ") although identity was asked; whether it applied the push is unknown"
+		default:
+			ev.Reason = report.verdict(c.Ref)
+		}
+		if ev.Reason != "" {
+			ev.Kind = EventNotPushed
+		}
+		g.events(ev)
 	}
-	relay(w, resp)
 }
 
 // refusePush drains what is left of the request (bounded), records one event
@@ -649,6 +676,13 @@ func forwardHeaders(in http.Header, withProtocol bool) http.Header {
 // client reads, and the body streamed with a flush per chunk (progress
 // messages on side-band arrive as they are sent).
 func relay(w http.ResponseWriter, resp *http.Response) {
+	relayTee(w, resp, nil)
+}
+
+// relayTee relays resp like relay and feeds every byte of its body to tee
+// when tee is set. A client gone mid-relay does not cut tee short: the rest
+// of the forge's answer is read for it.
+func relayTee(w http.ResponseWriter, resp *http.Response, tee io.Writer) {
 	defer func() { _ = resp.Body.Close() }()
 	for _, name := range []string{"Content-Type", "Content-Encoding", "Cache-Control", "Expires", "Pragma"} {
 		if v := resp.Header.Values(name); len(v) > 0 {
@@ -656,7 +690,13 @@ func relay(w http.ResponseWriter, resp *http.Response) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = copyFlushing(w, resp.Body)
+	src := io.Reader(resp.Body)
+	if tee != nil {
+		src = io.TeeReader(resp.Body, tee)
+	}
+	if _, err := copyFlushing(w, src); err != nil && tee != nil {
+		_, _ = io.Copy(io.Discard, src)
+	}
 }
 
 // copyFlushing copies src to w, flushing after every write.

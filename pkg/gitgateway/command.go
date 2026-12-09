@@ -30,14 +30,18 @@ func (c Command) IsDelete() bool { return isZeroOID(c.New) }
 // its flush; the pack follows it on the wire.
 type pushRequest struct {
 	commands []Command
-	caps     []string
+	// caps is the capability list of the first command, one token per
+	// capability exactly as receive-pack reads it (see parseCapabilities).
+	caps []string
 	// shallow is set when the client sent `shallow <oid>` lines: the forge
 	// would graft them, and the gateway's ancestry proof reads no graft.
 	shallow bool
-	// pushOptions is set when the client asked for the `push-options`
-	// capability: a list of options follows the commands, and a forge acts
-	// on some of them (GitLab's merge_request.create opens a merge request).
-	pushOptions bool
+	// capRefusal is set when caps holds a capability the gateway does not
+	// forward (push-options among them: a list of options follows the
+	// commands, and a forge acts on some of them — GitLab's
+	// merge_request.create opens a merge request). It wraps
+	// errRefusedCapability; the push is refused whole.
+	capRefusal error
 }
 
 // hasCap reports whether the client asked for capability name (an exact
@@ -52,14 +56,107 @@ func (p *pushRequest) hasCap(name string) bool {
 }
 
 // sideBand reports whether the client multiplexes the response on side-band 1.
+// side-band-64k is the only side-band receive-pack advertises and reads.
 func (p *pushRequest) sideBand() bool {
-	return p.hasCap("side-band-64k") || p.hasCap("side-band")
+	return p.hasCap("side-band-64k")
 }
 
 // reportStatus reports whether the client asked for a per-ref status report,
-// the only channel an in-protocol refusal reaches it through.
+// the only channel an in-protocol refusal reaches it through and the one the
+// gateway reads the forge's verdict on.
 func (p *pushRequest) reportStatus() bool {
 	return p.hasCap("report-status") || p.hasCap("report-status-v2")
+}
+
+// forwardedCaps are the client capabilities the gateway forwards to the
+// forge, each mapped to whether it carries a `=<value>`. They are what git's
+// send-pack asks of a receive-pack (report-status, report-status-v2,
+// side-band-64k, quiet, atomic, object-format, agent, session-id) plus
+// ofs-delta, which other clients send; none changes what the forge does with
+// the commands beyond how it reports them. Anything else is refused:
+// push-options (options a forge acts on), push-cert, and every capability
+// receive-pack does not read — the gateway forwards only what it understands.
+var forwardedCaps = map[string]bool{
+	"report-status":    false,
+	"report-status-v2": false,
+	"side-band-64k":    false,
+	"quiet":            false,
+	"atomic":           false,
+	"ofs-delta":        false,
+	"agent":            true,
+	"object-format":    true,
+	"session-id":       true,
+}
+
+// errRefusedCapability is wrapped by every capabilityRefusal.
+var errRefusedCapability = errors.New("capability refused by the gateway")
+
+// capabilityRefusal names the first capability of a push the gateway does
+// not forward; its message is the reason the client reads.
+type capabilityRefusal struct {
+	capability string
+	reason     string
+}
+
+func (e *capabilityRefusal) Error() string { return e.reason }
+
+func (e *capabilityRefusal) Unwrap() error { return errRefusedCapability }
+
+// parseCapabilities reads the capability segment of the first command — the
+// bytes between its first NUL and the end of the packet — the way git's
+// receive-pack must be assumed to read it, and refuses every spelling where
+// the two readings could differ. receive-pack reads the segment as a C string
+// (up to the next NUL) and finds a feature by substring, preceded by the start
+// or a space, tab, CR or LF and followed by the end, one of those or `=`
+// (parse_feature_value in git's connect.c). The gateway therefore accepts
+// only what git's send-pack writes: an optional leading space, then tokens of
+// printable ASCII separated by exactly one space, no token repeated. A NUL,
+// any other byte or separator, an empty token or a repeated name is
+// errMalformedPkt.
+func parseCapabilities(segment string) ([]string, error) {
+	list := strings.TrimPrefix(segment, " ")
+	if list == "" {
+		return nil, nil
+	}
+	for i := 0; i < len(list); i++ {
+		if c := list[i]; c != ' ' && (c < 0x21 || c > 0x7e) {
+			return nil, fmt.Errorf("%w: the capability list holds byte %#02x, outside printable ASCII", errMalformedPkt, c)
+		}
+	}
+	tokens := strings.Split(list, " ")
+	seen := make(map[string]bool, len(tokens))
+	for _, tok := range tokens {
+		if tok == "" {
+			return nil, fmt.Errorf("%w: the capability list %q separates its capabilities with other than one space", errMalformedPkt, segment)
+		}
+		name, _, _ := strings.Cut(tok, "=")
+		if seen[name] {
+			return nil, fmt.Errorf("%w: the capability list names %q twice", errMalformedPkt, name)
+		}
+		seen[name] = true
+	}
+	return tokens, nil
+}
+
+// refuseCapabilities returns a capabilityRefusal for the first token of caps
+// the gateway does not forward, or nil when it forwards them all.
+func refuseCapabilities(caps []string) error {
+	for _, tok := range caps {
+		name, value, hasValue := strings.Cut(tok, "=")
+		if name == "push-options" {
+			return &capabilityRefusal{capability: tok, reason: "push options are refused"}
+		}
+		takesValue, known := forwardedCaps[name]
+		switch {
+		case !known:
+			return &capabilityRefusal{capability: tok, reason: fmt.Sprintf("capability %q is not forwarded by the gateway", tok)}
+		case takesValue != hasValue || (hasValue && value == ""):
+			return &capabilityRefusal{capability: tok, reason: fmt.Sprintf("capability %q is not spelled as the gateway forwards it", tok)}
+		case name == "object-format" && value != "sha1" && value != "sha256":
+			return &capabilityRefusal{capability: tok, reason: fmt.Sprintf("object format %q is not one the gateway reads", value)}
+		}
+	}
+	return nil
 }
 
 // errPushCert is returned for a signed push: its commands ride inside a
@@ -102,9 +199,11 @@ func parsePushRequest(r io.Reader) (*pushRequest, error) {
 		}
 		cmdText := line
 		if len(req.commands) == 0 {
-			var caps string
-			cmdText, caps, _ = strings.Cut(line, "\x00")
-			req.caps = strings.Fields(caps)
+			var segment string
+			cmdText, segment, _ = strings.Cut(line, "\x00")
+			if req.caps, err = parseCapabilities(segment); err != nil {
+				return nil, err
+			}
 		} else if strings.Contains(line, "\x00") {
 			return nil, fmt.Errorf("%w: a NUL outside the first command", errMalformedPkt)
 		}
@@ -117,7 +216,7 @@ func parsePushRequest(r io.Reader) (*pushRequest, error) {
 	if len(req.commands) == 0 {
 		return nil, fmt.Errorf("%w: the push names no command", errMalformedPkt)
 	}
-	req.pushOptions = req.hasCap("push-options")
+	req.capRefusal = refuseCapabilities(req.caps)
 	oidLen := 40
 	if req.hasCap("object-format=sha256") {
 		oidLen = 64
