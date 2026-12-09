@@ -615,6 +615,16 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 	}
 	ctx := store.WithTenant(r.Context(), teamID)
 	if req.PAT != nil {
+		// Replacing the connection's token changes what every lane on the
+		// connection presents — with allow_account_change, another forge
+		// account's credential. It asks what the team token's mint asks
+		// (auth.MintTeamToken), as a team secret's value under a forge secret
+		// name does: a revoked session's access token replaces nothing
+		// (401), a personal access token nothing (403).
+		if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+			s.derivationError(w, r, err)
+			return
+		}
 		s.patchForgeConnectionPAT(w, r, teamID, conn, req)
 		return
 	}
@@ -663,6 +673,17 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 	}
 	enable := *req.SecurityReadEnabled
 	if enable {
+		// Switching security-read on mints an org-wide security-read
+		// installation token into the team's dependabot_tokens map, which
+		// every lane of the team that declares the secret presents. So it
+		// asks what the team token's mint asks (auth.MintTeamToken): the
+		// access token of a revoked session switches nothing on (401), a
+		// personal access token nothing (403). Switching it off withdraws
+		// the token and stays open.
+		if _, err := s.checkDerivation(r.Context(), id, auth.MintTeamToken); err != nil {
+			s.derivationError(w, r, err)
+			return
+		}
 		if conn.Kind != forge.KindGitHubApp {
 			httpError(w, http.StatusUnprocessableEntity, "security-read requires a github_app connection (this one is %s); a non-App deployment can set the %q team secret by hand instead", conn.Kind, forge.SecurityReadSecretName)
 			return
