@@ -64,7 +64,9 @@ func TestTriggerLaunch_ClonesAManagedPinFromItsConnectionNotTheEventURL(t *testi
 		spec = s
 		return &runview.LaunchResult{RunID: "run-1"}, nil
 	}
-	sl.resolveBot = func(context.Context, string, string) (*launchBot, error) { return &launchBot{BotID: "feature-dev"}, nil }
+	sl.resolveBot = func(context.Context, string, string) (*launchBot, error) {
+		return &launchBot{BotID: "feature-dev"}, nil
+	}
 	sl.gate = func(context.Context, launchSubject) (*launchAdmission, *launchDenial) { return &launchAdmission{}, nil }
 	sl.resolveRetry, sl.resolveRoute, sl.resolvePoolAttachment, sl.answer = nil, nil, nil, nil
 	if _, err := sl.Launch(context.Background(), plans.plans[0]); err != nil {
