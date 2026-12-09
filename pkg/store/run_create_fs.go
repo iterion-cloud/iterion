@@ -38,13 +38,10 @@ func (s *FilesystemRunStore) CreateRunWithValueFormat(ctx context.Context, spec 
 }
 
 // freezeFilesystemSpec is phase 0 of a creation spec on this store: the run
-// the spec names, its launch map carried unchanged (FreezeRunCreateSpec).
+// the spec names, its launch map carried unchanged, stamped with the
+// principal of ctx (FreezeRunCreateSpec).
 func freezeFilesystemSpec(ctx context.Context, spec RunCreateSpec) (*RunLaunchPreimage, error) {
-	// Match the cloud birth: an authenticated local server still needs the
-	// principal that owns a run. With no identity (ordinary CLI), both stay empty.
-	tenant, _ := TenantFromContext(ctx)
-	owner, _ := OwnerFromContext(ctx)
-	return FreezeRunCreateSpec(ctx, spec, Run{ID: spec.ID, WorkflowName: spec.WorkflowName, ParentRunID: spec.ParentRunID, FilePath: spec.FilePath, BotID: spec.BotID, Inputs: spec.Inputs, TenantID: tenant, OwnerID: owner})
+	return FreezeRunCreateSpec(ctx, spec, Run{ID: spec.ID, WorkflowName: spec.WorkflowName, ParentRunID: spec.ParentRunID, FilePath: spec.FilePath, BotID: spec.BotID, Inputs: spec.Inputs})
 }
 
 // SealRunLaunch is the filesystem's phase 2 (ADR-181 D3): under the store
