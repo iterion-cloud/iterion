@@ -558,11 +558,12 @@ OPERATOR-APPROVED DELEGATION INSTRUCTIONS:
   finalize_mr -> done when not pushed
 
   ## A native:<id> source → the board step comments the URL on the card.
-  open_pull -> board_backlink when board_backlink with {
+  open_pull -> board_backlink_fan when board_backlink
+  board_backlink_fan -> board_backlink with {
     board_ref: "{{outputs.open_pull.board_ref}}",
     url: "{{outputs.open_pull.url}}",
-    branch: "{{outputs.open_pull.branch}}",
   }
+  board_backlink -> board_backlink_outcome
 
   ## PR opened → surface its URL as a headline result-link in the run summary
   ## (deterministic stdout directive → preview_url_available kind=pr); an
@@ -571,7 +572,7 @@ OPERATOR-APPROVED DELEGATION INSTRUCTIONS:
     url: "{{outputs.open_pull.url}}"
   }
 
-  board_backlink -> surface_pr_link with {
+  board_backlink_outcome -> surface_pr_link with {
     url: "{{outputs.open_pull.url}}"
   }
 

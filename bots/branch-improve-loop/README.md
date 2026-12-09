@@ -106,7 +106,9 @@ both described under their own headings below.)
     path (`open_mr`) shipping the series of per-pass commits: the agent
     pushes the branch with plain git and writes the PR; `open_pull` opens it
     through the server's `pull-open` endpoint with the run's grant and
-    back-links a forge source issue (`board_backlink` for a `native:` card).
+    back-links a forge source issue; a `native:` card is back-linked by the
+    deterministic `board_backlink` action node (`board.issue.comment`, no
+    model, the server's URL as the whole body).
     The run holds no forge credential.
   - **`push_auth_probe` → `push_back_tool` → `publish_verdict`** — the
     **PR push-back** path (`push_branch` set, `open_mr=false`): a ~100ms

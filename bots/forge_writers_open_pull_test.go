@@ -160,6 +160,32 @@ func TestOpenPullHandsANativeCardToTheBoardStep(t *testing.T) {
 	}
 }
 
+// The board step posts the URL the server answered, so a native source with
+// no card id, or a server answer with no URL, hands the board step nothing:
+// the pull request stays opened and the note says why the card is not
+// back-linked.
+func TestOpenPullHandsTheBoardStepNothingToPostWithoutACardOrAURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, note string
+		pull               func(w http.ResponseWriter)
+	}{
+		{"no card id", "native:  ", "the source names no card", nil},
+		{"no URL in the server's answer", "native:abc123", "the server answered no pull request URL", func(w http.ResponseWriter) {
+			_, _ = w.Write([]byte(`{"repo":"acme/widgets","number":12,"head":"iterion/improve/x","base":"main","created":true}`))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &openPullServer{pull: tc.pull}
+			ts := httptest.NewServer(http.HandlerFunc(srv.handler))
+			defer ts.Close()
+			got := runOpenPull(t, ts, map[string]string{"input.source_issue_ref": tc.source})
+			if !got.Opened || got.BoardBacklink || got.BoardRef != "" || !strings.Contains(got.Note, tc.note) {
+				t.Fatalf("open_pull answered %+v, want the PR opened, the board step handed nothing and the note %q", got, tc.note)
+			}
+		})
+	}
+}
+
 // No run grant (a local run, a launch on a pull request): nothing is opened,
 // and the reason says the branch is pushed.
 func TestOpenPullWithoutAGrantOpensNothingAndSaysSo(t *testing.T) {

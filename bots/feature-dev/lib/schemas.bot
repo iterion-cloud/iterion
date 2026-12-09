@@ -136,13 +136,14 @@ schema open_pull_output:
   note: string
   skipped_reason: string
 
-## board_backlink — the native board card's back-link, the one gesture the
-## deterministic step cannot make (a board comment is an agent's tool).
+## board_backlink — the card open_pull resolved from the launch's source and
+## the pull request URL the server answered it: all the back-link posts.
 schema board_backlink_input:
   board_ref: string
   url: string
-  branch: string
 
+## board_backlink_outcome — whether the native board card's back-link
+## posted, and why not when it did not.
 schema board_backlink_output:
   back_linked: bool
   reason: string

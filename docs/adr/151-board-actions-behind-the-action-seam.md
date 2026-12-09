@@ -147,15 +147,16 @@ resource/verb matrix of the offer:
 | issue | create | `board.issue.create` | create | `board.create` | **exposed** (second lot) |
 | issue | label | `board.issue.label` | update | `board.label` | **exposed** (second lot; the RELATIVE `add_labels`, never an absolute rewrite) |
 | issue | transition | `board.issue.transition` | update | `board.move` | **exposed** (second lot) |
+| issue | comment | `board.issue.comment` | create | `board.comment` | **exposed** (facade 0.3.0: the writer bots' deterministic back-link of a `native:<id>` card, which replaced an agent node holding `board.comment`; params `id` and `body` only — the author is the tool's default) |
 
 The genericity owes a **two-way test matrix** and has one
 (`facade_matrix_test.go`): every exposed action id maps to a native tool of
 `boardops.allTools`, and every native tool is either exposed or carries its
 exemption **with its reason** (`nativeExemptions`) — a catalog with
 invisible holes being the other way to be wrong. The read half of
-`list_labels` is exempted as out of the filing/verifying scope; the nine
-mutating tools the facade does not serve (close, comment, assign, the
-absolute set_labels, …) stay exempted, each naming its capability.
+`list_labels` is exempted as out of the filing/verifying scope; the
+mutating tools the facade does not serve (close, assign, the absolute
+set_labels, …) stay exempted, each naming its capability.
 
 The mutating verbs say what a failure means for their effect, because the
 engine's generic recovery re-runs a failed node: every facade operation

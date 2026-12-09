@@ -235,3 +235,56 @@ func TestANativeBoardWriteKeepsTheSecretPlaceholder(t *testing.T) {
 		t.Errorf("the node's output carries the secret's value downstream: %s", rendered)
 	}
 }
+
+// The writer bots' back-link (board.issue.comment) runs as a native action:
+// a node that does not hold board.comment posts NOTHING on the card — read,
+// or any other board grant, opens no comment — and the node holding it posts
+// the body it renders, once. The oracle reads the card's thread on the board.
+func TestNativeBoardCommentPostsOnlyUnderBoardComment(t *testing.T) {
+	t.Parallel()
+	store := newBoardStore(t)
+	card, err := store.Create(native.Issue{Title: "Source card"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	e := model.NewClawExecutor(model.NewRegistry(), &ir.Workflow{},
+		model.WithActionTransports(boardops.NewActionTransport(store, boardops.CallEnv{})))
+	commentNode := func(caps []string) *ir.ToolNode {
+		node := boardActionNode("board.issue.comment", caps)
+		node.Params = []ir.ActionParam{
+			{Key: "id", Value: card.ID},
+			{Key: "body", Value: "Opened PR: https://github.com/acme/widgets/pull/12"},
+		}
+		return node
+	}
+	thread := func() []native.Comment {
+		t.Helper()
+		got, err := store.Get(card.ID)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		return got.Comments
+	}
+
+	for name, caps := range map[string][]string{
+		"declared empty":          {},
+		"read only":               {"board.read"},
+		"every other board grant": {"board.read", "board.create", "board.label", "board.move", "board.close", "board.assign"},
+	} {
+		_, err := e.Execute(context.Background(), commentNode(caps), nil)
+		if err == nil || !strings.Contains(err.Error(), "capability denied") || !strings.Contains(err.Error(), "board.comment") {
+			t.Fatalf("%s: Execute: err = %v, want the denial naming board.comment", name, err)
+		}
+		if got := thread(); len(got) != 0 {
+			t.Fatalf("%s: a node without board.comment posted on the card: %+v", name, got)
+		}
+	}
+
+	if _, err := e.Execute(context.Background(), commentNode([]string{"board.comment"}), nil); err != nil {
+		t.Fatalf("Execute under board.comment: %v", err)
+	}
+	got := thread()
+	if len(got) != 1 || got[0].Body != "Opened PR: https://github.com/acme/widgets/pull/12" {
+		t.Fatalf("thread = %+v, want the one comment carrying the rendered body", got)
+	}
+}

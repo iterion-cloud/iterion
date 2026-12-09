@@ -61,6 +61,7 @@ var ActionCapability = map[string]string{
 	"board.issue.create":     BoardCreate,
 	"board.issue.label":      BoardLabel,
 	"board.issue.transition": BoardMove,
+	"board.issue.comment":    BoardComment,
 }
 
 // ToolCapability maps every bare tool name of the board MCP family

@@ -54,7 +54,7 @@ campaign → verify_probe → verify_build → verify_run → review → gate
 gate → mr_gate         when converged (green AND feature_complete AND review.clean)
 gate → campaign        as continuation_loop(max_passes), carrying fail_log
 gate → mr_gate         (loop exhausted — ship what is banked)
-mr_gate → forge_auth_probe → finalize_mr → open_pull (→ board_backlink) → surface_pr_link → done  when open_mr
+mr_gate → forge_auth_probe → finalize_mr → open_pull (→ board_backlink_fan → board_backlink → board_backlink_outcome) → surface_pr_link → done  when open_mr
 mr_gate → done         when not open_mr
 ```
 
@@ -119,9 +119,13 @@ run.
   reaches the forge through the runner's git gateway.
 - `open_pull` — deterministic: opens the PR through the server's `pull-open`
   endpoint with the run's grant, and back-links a forge source issue of the
-  same repository through `issue-comment`; `board_backlink` comments a
-  `native:<id>` card. Without a grant (a local run, a launch on a pull
-  request) the branch is pushed and no PR is opened, said so.
+  same repository through `issue-comment`; for a `native:<id>` card the
+  `board_backlink` action node posts `Opened PR: <url>` — the URL the server
+  answered — through the native board's `board.issue.comment` verb, with no
+  model and `board.comment` granted to that node alone (a refused comment is
+  reported by `board_backlink_outcome`, the run still finishes). Without a
+  grant (a local run, a launch on a pull request) the branch is pushed and no
+  PR is opened, said so.
 
 The v1 staged pipeline (plan → act → simplify session chain →
 alternating cross-family review/fix loop → prepare_commit →
