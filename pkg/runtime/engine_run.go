@@ -190,9 +190,7 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 	if _, err := store.ValueFormatForWrite(ctx, runID); err != nil {
 		return e.stopPreparedEntry(ctx, runID, prepared, err, stopOptions)
 	}
-	if e.botOrigin == nil {
-		e.botOrigin = e.inferredBotOrigin()
-	}
+	e.settleBotOrigin()
 	entryCtx := ctx
 	ctx, run, err := e.runResolveDoc(ctx, runID, inputs)
 	if err != nil {
@@ -415,9 +413,14 @@ func (e *Engine) runPreparedEntry(ctx context.Context, runID string, inputs map[
 // row to running for cloud-pickup or rejecting an already-terminal
 // run, then stamps any engine-level metadata (workflow hash, file
 // path, parent run, run name, merge strategy, auto-merge, preset, bundle hash)
-// onto the persisted record.
+// onto the persisted record. A run born Exact is compared with that stamp
+// instead, and saved never (stampBornExact).
 func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[string]any) (context.Context, *store.Run, error) {
 	var run *store.Run
+	// exact marks a run born Exact × Incarnation from a launch preimage
+	// (startsExact): its stamp compares, never saves (stampBornExact). Every
+	// other run keeps the stamp and its save.
+	exact := false
 	bound, existing, loadErr := store.LoadRunWithValueFormat(ctx, e.store, runID)
 	if loadErr == nil {
 		ctx = bound
@@ -425,6 +428,10 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		// A peer already running must not select the historical running path.
 		if start, _ := ctx.Value(preparedQueuedStartKey{}).(*preparedQueuedStart); start != nil && existing.Status != start.original.Status {
 			return nil, nil, ErrAdmissionStopped
+		}
+		var startErr error
+		if exact, startErr = e.startsExact(ctx, existing); startErr != nil {
+			return nil, nil, startErr
 		}
 		// Pickup path: the doc already exists.
 		//   - queued: cloudpublisher pre-created the row before
@@ -460,7 +467,7 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		default:
 			return nil, nil, fmt.Errorf("runtime: run %s already in status %s, refusing to restart", runID, existing.Status)
 		}
-		if len(inputs) > 0 {
+		if len(inputs) > 0 && !exact {
 			existing.Inputs = inputs
 		}
 		run = existing
@@ -521,7 +528,11 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		}
 		run = created
 	}
-	if e.workflowHash != "" || e.workflowSource != "" || e.filePath != "" || e.trust != "" || e.repoSHAExpected != "" || e.botSourceTier != "" || e.runnerPool != "" || e.contentBoundary != nil || e.parentRunID != "" || e.parentNodeID != "" || e.runName != "" || e.mergeStrategy != "" || e.autoMerge || e.preset != "" || len(e.extraSkills) > 0 || e.bundle != nil || e.source != nil || e.callbackURL != "" || len(e.modelOverrides) > 0 || len(e.launchModelOverrides) > 0 || e.llmRoutePolicy != nil || e.workflow.Budget != nil || e.executionContext != nil ||
+	if exact {
+		if err := e.stampBornExact(ctx, run, inputs); err != nil {
+			return nil, nil, err
+		}
+	} else if e.workflowHash != "" || e.workflowSource != "" || e.filePath != "" || e.trust != "" || e.repoSHAExpected != "" || e.botSourceTier != "" || e.runnerPool != "" || e.contentBoundary != nil || e.parentRunID != "" || e.parentNodeID != "" || e.runName != "" || e.mergeStrategy != "" || e.autoMerge || e.preset != "" || len(e.extraSkills) > 0 || e.bundle != nil || e.source != nil || e.callbackURL != "" || len(e.modelOverrides) > 0 || len(e.launchModelOverrides) > 0 || e.llmRoutePolicy != nil || e.workflow.Budget != nil || e.executionContext != nil ||
 		e.routingPolicy != nil || e.budgetAsk != nil || e.budgetOverrides != nil || e.botOrigin != nil || e.delegation != nil ||
 		e.sandboxOverride != "" || e.sandboxDefaultImage != "" || e.sandboxHostStateOverride != "" || e.mergeInto != "" || e.branchName != "" || e.workflow.Contract != nil || len(run.PublicContract) > 0 ||
 		// The launch-time override choices are durable run intent on their
@@ -554,7 +565,9 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 // (workflow hash and source, file path, parent run, run name, merge
 // strategy, overrides, budget, bundle, contract, …) onto run. It depends on
 // engine state and on the document it is applied to, nothing else, so
-// saveRunOwned re-applies it to a fresh copy after a lost CAS.
+// saveRunOwned re-applies it to a fresh copy after a lost CAS. It is also
+// the list of facts a launch preimage carries (LaunchPreimage), and the
+// stamp an Exact run is compared with (stampBornExact).
 func (e *Engine) stampRunMetadata(run *store.Run) error {
 	if e.workflowHash != "" {
 		run.WorkflowHash = e.workflowHash

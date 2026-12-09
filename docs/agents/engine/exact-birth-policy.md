@@ -127,9 +127,25 @@ A reserved birth is refused under a guard, the reservation unspent
 guard may replay its write.
 
 **Field phases.** `runFieldPhases` classifies every `store.Run` field as
-launch (immutable after the birth, what P5's stamp compares), execution,
+launch (immutable after the birth, what the post-birth stamp compares), execution,
 minted, or split; `ExecutionContext` and `Budget` are split by sub-field.
 `TestEveryRunFieldIsClassified` fails on a field nobody classified.
+
+**The runtime preimage and the post-birth stamp (P5).**
+`runtime.Engine.LaunchPreimage` (`pkg/runtime/launch_preimage.go`) is the
+one builder P6, P7 and P8 birth through: the launcher's own facts (run ID,
+inputs, bot, repository) stamped with `stampRunMetadata`, the list of every
+fact the engine writes, then frozen; a fact both state differently is
+refused. `runResolveDoc` starts a run bound Exact × Incarnation on a store
+whose policy births Exact (`startsExact`) without a save: `stampBornExact`
+applies the stamp to a copy and compares it with the born run
+(`store.RunFieldDifferences`, exact encoding, a split field by sub-field). Equal, nothing is written; clamped budget caps go through
+`SetRunBudgetSnapshot`; any other difference is a `LaunchContradictionError`
+naming the first field, launch fields first. A legacy run, and an explicit
+Exact binding on a legacy-policy store (no preimage), keep the stamp and save. Resume never reaches this stamp, so a re-stated override runs and the
+born one stands. Witnesses: `TestLaunchPreimageCarriesEveryFactTheStampWrites`
+(source census against the launch fields), `TestExactStartStamp*` and
+`TestMongoExactStartStampSavesNothing` (tagged), `TestLegacyRunKeepsTheStampAndItsSave`.
 
 **Witnesses.** `TestScheduleGuardReplaysASealedLaunchBirth` and
 `TestScheduleGuardAbortLeavesNoBirthAndNoReceipt` (`pkg/cloudsched`) drive
