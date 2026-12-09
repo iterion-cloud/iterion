@@ -228,7 +228,11 @@ func (s *Server) handleGetRunDiagnostic(w http.ResponseWriter, r *http.Request) 
 			s.httpErrorFor(w, r, status, "load diagnostic from cross-store: %v", err)
 			return
 		}
-		s.writeJSONFor(w, r, diagnostic)
+		load := func() (*store.Run, error) {
+			_, run, err := store.ObserveRun(r.Context(), xs, id)
+			return run, err
+		}
+		s.writeJSONFor(w, r, s.runDiagnosticView(r, id, load, diagnostic))
 		return
 	}
 	diagnostic, err := runview.BuildDiagnostic(r.Context(), s.runs.RunStore(), id)
@@ -242,7 +246,11 @@ func (s *Server) handleGetRunDiagnostic(w http.ResponseWriter, r *http.Request) 
 		s.httpErrorFor(w, r, status, "load diagnostic: %v", err)
 		return
 	}
-	s.writeJSONFor(w, r, diagnostic)
+	load := func() (*store.Run, error) {
+		_, run, err := store.ObserveRun(r.Context(), s.runs.RunStore(), id)
+		return run, err
+	}
+	s.writeJSONFor(w, r, s.runDiagnosticView(r, id, load, diagnostic))
 }
 
 func (s *Server) handleGetRunWorkflow(w http.ResponseWriter, r *http.Request) {

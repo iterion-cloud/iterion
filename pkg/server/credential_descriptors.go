@@ -417,6 +417,31 @@ func (v runCredentials) snapshot(snap *runview.RunSnapshot) (any, error) {
 	return redacted, nil
 }
 
+// diagnostic returns d as v lets its caller read it: its message (the run's
+// Error, or the latest failure event's "error") and every string of its
+// evidence details through v.text, the snapshot's rule for the same
+// projection (RunSnapshot.Diagnostic). d is the request's own projection
+// (runview.BuildDiagnostic builds one per call): it is edited in place.
+func (v runCredentials) diagnostic(d *runview.DiagnosticProjection) *runview.DiagnosticProjection {
+	if v.all || d == nil {
+		return d
+	}
+	d.Message, _ = v.text(d.Message)
+	for i := range d.Evidence {
+		for k, val := range d.Evidence[i].Details {
+			d.Evidence[i].Details[k], _ = v.text(val)
+		}
+	}
+	return d
+}
+
+// runDiagnosticView is d as the request's caller reads it (runCredentials
+// over the run load reads).
+func (s *Server) runDiagnosticView(r *http.Request, runID string, load func() (*store.Run, error), d *runview.DiagnosticProjection) *runview.DiagnosticProjection {
+	id, _ := auth.FromContext(r.Context())
+	return s.runCredentialsOfRun(r.Context(), id, runID, load).diagnostic(d)
+}
+
 // runSnapshotView is snap as the request's caller reads it (runCredentials
 // over the snapshot's own run header).
 func (s *Server) runSnapshotView(r *http.Request, snap *runview.RunSnapshot) (any, error) {
