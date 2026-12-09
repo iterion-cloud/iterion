@@ -10,8 +10,10 @@ version: 2.17.0
 ## scope first: a head changing such a file is held `hold_scope` — before any
 ## audit, carry, carried hold or re-publication of a green — the reason naming
 ## the files. The alignment this App pushed is the one exception, attributed by
-## content: an own, unedited `committed` verdict names the commit, which has one
-## parent, changed the file over the base's content (or another such
+## content: an own, unedited `committed` verdict names the commit — one the
+## gate history lists as eligible: the status current on that commit green,
+## stamped with its change, linking that very review and recorded as this
+## bot's —, which has one parent, changed the file over the base's content (or another such
 ## alignment), and the head still holds what it wrote. No gate history (no
 ## grant, another forge, a refused read) attributes nothing: held. With no
 ## manifest recognised the audit already reads the full diff.

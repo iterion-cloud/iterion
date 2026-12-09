@@ -1012,13 +1012,16 @@ func (s *Server) handleForgePublishReview(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// A verdict marker reaches the forge only from a publish that may post
-	// the gate it speaks for (neutraliseVerdictMarkers). Judged on the
-	// request as sent, before any marker is rendered inert.
+	// A verdict marker reaches the forge only in the summary of a publish
+	// that may post the gate it speaks for (neutraliseVerdictMarkers). Judged
+	// on the request as sent, before any marker is rendered inert. The
+	// comments are neutralised whatever the grant, BEFORE the summary-mode
+	// fold below and the forge's own fallback fold put them in the body.
 	markersLive := s.publishMayCarryVerdictMarkers(r.Context(), conn, call.grant, req.Gate, req.Summary)
 	review := forge.NewReview{Body: neutraliseVerdictMarkers(req.Summary, markersLive)}
 	for i := range req.Comments {
-		req.Comments[i].Body = neutraliseVerdictMarkers(req.Comments[i].Body, markersLive)
+		req.Comments[i].Body = neutraliseVerdictMarkers(req.Comments[i].Body, false)
+		req.Comments[i].Suggestion = neutraliseVerdictMarkers(req.Comments[i].Suggestion, false)
 	}
 	if mode == "inline" {
 		for _, c := range req.Comments {

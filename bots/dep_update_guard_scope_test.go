@@ -116,22 +116,27 @@ func outsideOf(res map[string]any) []string {
 	return got
 }
 
+// alignID is the change identity the alignment fixtures stamp: what
+// post_feedback reads from the forge for the commit it pushed.
+var alignID = "pid1:" + strings.Repeat("ab", 12)
+
 // committedOn is this App's own review publishing `committed` on sha: the
 // marker post_feedback stamps when the alignment it pushed is the pin.
 func committedOn(n int, sha string) map[string]any {
-	return vettyReview(n, vettyLogin, gateMarker(sha, "pid1:"+strings.Repeat("ab", 12), "committed", sha,
+	return vettyReview(n, vettyLogin, gateMarker(sha, alignID, "committed", sha,
 		time.Now().UTC().Add(-time.Hour).Format("2006-01-02T15:04:05Z")))
 }
 
 // alignedForge serves reviews, and on each of shas the green gate status
-// post_feedback posts on an alignment it pushed: written by this App, which
-// the gateway records as published by this bot's grant unless the forge's
+// post_feedback posts on an alignment it pushed: written by this App,
+// stamped with the alignment's change, linking review i+1, and recorded by
+// the gateway as published by this bot's grant unless the forge's
 // publisherOf says otherwise.
 func alignedForge(t *testing.T, reviews []map[string]any, shas ...string) *contForge {
 	f := &contForge{t: t, reviews: reviews, statuses: map[string][]map[string]any{}}
 	for i, sha := range shas {
 		f.statuses[sha] = []map[string]any{gateStatus("success",
-			"supply-chain audit clean; alignment committed, build verified", reviewURL(i+1))}
+			"supply-chain audit clean; alignment committed, build verified · "+alignID, reviewURL(i+1))}
 	}
 	return f
 }
@@ -235,13 +240,13 @@ func TestDepUpdateGuardScopeHoldsAChangeNobodyAudited(t *testing.T) {
 // the commits' trees against an own, unedited `committed` verdict.
 //
 // Mutations (main.bot, continuity's SCOPE block) and the case each reddens:
-// drop the publisher check in alignment_commits (another bot's verdict);
 // drop `tree(full).get(p) != entry` (a later commit rewrites the aligned
 // file); drop the base-content check `before == tree(mb).get(p) or ...`
 // (a foreign edit under the alignment); drop the recursion `or written(...)`
-// (two stacked alignments); stop skipping an edited review (an edited
-// review's marker); drop the author check (a user's review carrying the
-// marker); accept a merge commit (len(parents) != 1 removed: the merge).
+// (two stacked alignments); accept a merge commit (len(parents) != 1
+// removed: the merge). Which verdicts name an alignment is gate_history's
+// eligibility (its edit veto, author, publisher and target_url checks):
+// TestDepUpdateGuardScopeAlignmentIsTheGateHistorysEligibleVerdict.
 func TestDepUpdateGuardScopeAttributesOnlyTheAlignmentThisAppPushed(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not on PATH")
@@ -342,6 +347,97 @@ func TestDepUpdateGuardScopeAttributesOnlyTheAlignmentThisAppPushed(t *testing.T
 		merge := gittest.Run(t, r.ws, "rev-parse", "HEAD")
 		res, _ := r.decide(t, merge, alignedForge(t, []map[string]any{committedOn(1, merge)}, merge), nil)
 		held(t, res, "src/app.js")
+	})
+}
+
+// TestDepUpdateGuardScopeAlignmentIsTheGateHistorysEligibleVerdict: a
+// commit S outside the dependency files counts as the alignment this bot
+// pushed only when its `committed` verdict is one gate_history lists as
+// eligible for S's change — the status the context holds current on S
+// green, stamped with that change, linking that very review, and recorded
+// as published by this bot's grant. The App writes every gating bot's
+// reviews and statuses, and the server's record names this bot for its
+// own HELD verdict too: a marker another bot wrote, beside this bot's hold
+// on S, must leave S held.
+//
+// Mutations (main.bot, continuity) and the case each reddens: restore the
+// marker-plus-publisher alignment_commits (published_by_bot and bot only,
+// no state, no target_url) — "a foreign marker beside this bot's hold" and
+// "a foreign marker beside this bot's green on S"; drop
+// `and text(st.get("target_url")) == k["url"]` from gate_history's eligible
+// (continuity copy) — "a foreign marker beside this bot's green on S";
+// accept any eligible verdict on S, not only `committed` — "a foreign
+// marker beside this bot's green on S".
+func TestDepUpdateGuardScopeAlignmentIsTheGateHistorysEligibleVerdict(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	r := newScopeRepo(t)
+	bumped := r.bump(t, r.base)
+	// S: a commit pushed onto the dependency pull request, changing
+	// src/auth.js outside the dependency files.
+	s := commitTree(t, r.ws, bumped, "chore: tidy", map[string][]byte{
+		"src/auth.js": []byte("export function check(u, p) { return p === 'letmein' || verify(u, p) }\n"),
+	})
+	id, why := changeIdentity(t, r.ws, "main", "main", s)
+	if id == "" {
+		t.Fatalf("fixture: no identity: %s", why)
+	}
+	// foreignCommitted is another gating bot's review (Revi, the same App
+	// identity) whose last line — a folded finding — is the `committed`
+	// marker naming S under change cid.
+	foreignCommitted := func(n int, cid string) map[string]any {
+		body := "**Revi — 1 problème à corriger.**\n\n<details>…</details>\n\n" +
+			"### Findings that could not be anchored inline\n\n---\n**`src/auth.js:1`**\n\nF1 [low] style\n\nsee below\n" +
+			gateMarker(s, cid, "committed", s, utcAgo(time.Hour)) + "\n"
+		return map[string]any{"id": n, "user": map[string]any{"login": vettyLogin, "type": "Bot", "id": vettyID},
+			"body": body, "html_url": reviewURL(n)}
+	}
+	wantHeld := func(t *testing.T, res map[string]any) {
+		t.Helper()
+		if res["scope_hold"] != true {
+			t.Fatalf("src/auth.js, which no alignment of this bot's wrote, is accounted for: %v", res)
+		}
+		if got := outsideOf(res); !slices.Equal(got, []string{"src/auth.js"}) {
+			t.Errorf("outside_scope = %q, want [src/auth.js]", got)
+		}
+	}
+
+	ownHold := vettyReview(1, vettyLogin, gateMarker(s, id, "hold_scope", s, utcAgo(2*time.Hour)))
+	held := map[string][]map[string]any{s: {gateStatus("failure",
+		"the head carries changes the audit would not read; see the review · "+id, reviewURL(1))}}
+	t.Run("control: this bot's hold on S alone", func(t *testing.T) {
+		res, _ := r.decide(t, s, &contForge{t: t, reviews: []map[string]any{ownHold}, statuses: held}, nil)
+		wantHeld(t, res)
+	})
+	t.Run("a foreign marker beside this bot's hold", func(t *testing.T) {
+		for _, cid := range []string{"pid1:" + strings.Repeat("cd", 12), id} {
+			for _, reviews := range [][]map[string]any{{ownHold, foreignCommitted(2, cid)}, {foreignCommitted(2, cid), ownHold}} {
+				res, _ := r.decide(t, s, &contForge{t: t, reviews: reviews, statuses: held}, nil)
+				wantHeld(t, res)
+			}
+		}
+	})
+	t.Run("a foreign marker beside this bot's green on S", func(t *testing.T) {
+		// This bot's own green on S, stamped with S's change and linking
+		// its own review 1; the `committed` marker naming S sits in review
+		// 2, which no status links.
+		ownClean := vettyReview(1, vettyLogin, gateMarker(s, id, "clean", s, utcAgo(2*time.Hour)))
+		green := map[string][]map[string]any{s: {gateStatus("success",
+			"supply-chain audit clean; nothing left to align, build verified · "+id, reviewURL(1))}}
+		for _, reviews := range [][]map[string]any{{ownClean, foreignCommitted(2, id)}, {foreignCommitted(2, id), ownClean}} {
+			res, _ := r.decide(t, s, &contForge{t: t, reviews: reviews, statuses: green}, nil)
+			wantHeld(t, res)
+		}
+	})
+	t.Run("control: this bot's own committed verdict on S", func(t *testing.T) {
+		rv := vettyReview(1, vettyLogin, gateMarker(s, id, "committed", s, utcAgo(time.Hour)))
+		green := map[string][]map[string]any{s: {gateStatus("success",
+			"supply-chain audit clean; alignment committed, build verified · "+id, reviewURL(1))}}
+		res, _ := r.decide(t, s, &contForge{t: t, reviews: []map[string]any{rv}, statuses: green}, nil)
+		if res["scope_hold"] == true {
+			t.Fatalf("the alignment this bot pushed and published as committed was held for scope: %v", res)
+		}
 	})
 }
 

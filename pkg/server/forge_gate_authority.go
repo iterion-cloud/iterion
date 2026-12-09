@@ -115,12 +115,17 @@ func grantGateRefusal(grant ForgePublishGrant, check string) string {
 var gateMarkerOpening = regexp.MustCompile(`<!--(\s*)([A-Za-z0-9_.-]+-gate/v[0-9]+)`)
 
 // neutraliseVerdictMarkers renders inert every verdict marker in text when
-// the publish may not post the gate it carries: the grant holds no gate
-// authority, or the gate requested is refused. The review lands under the
-// connection's identity, the same one a gating bot's own review shows, and a
-// reader of the forge takes a marker found there for that bot's verdict. An
-// inert marker keeps its text, prefixed "refused:", and no longer opens as
-// one.
+// authorised is false. The review lands under the connection's identity, the
+// same one a gating bot's own review shows, and a reader of the forge takes
+// a marker found there for that bot's verdict. An inert marker keeps its
+// text, prefixed "refused:", and no longer opens as one.
+//
+// A marker stays live only in the summary of a publish that posts the gate
+// it speaks for (publishMayCarryVerdictMarkers). Inline comments and their
+// suggestions are neutralised always: no bot writes its verdict there, they
+// carry model-written findings, and a summary-mode publish or the forge's
+// fallback folds them into the review body, whose last line is where a
+// reader looks for the marker.
 func neutraliseVerdictMarkers(text string, authorised bool) string {
 	if authorised {
 		return text
@@ -128,13 +133,22 @@ func neutraliseVerdictMarkers(text string, authorised bool) string {
 	return gateMarkerOpening.ReplaceAllString(text, "<!--${1}refused:${2}")
 }
 
-// publishMayCarryVerdictMarkers reports whether a publish-review request may
-// carry live verdict markers: its grant may post a gate status — under the
-// requested gate's context, else its own — and a requested gate is not
-// refused (gateAuthorityRefusal).
+// publishMayCarryVerdictMarkers reports whether a publish-review request's
+// summary may carry live verdict markers: the request posts a gate, and its
+// grant may post that gate (gateAuthorityRefusal). A publish with no gate
+// speaks for no verdict, whatever its grant may post elsewhere.
+//
+// The server cannot tell which bot a marker family belongs to — no manifest
+// declares one — so a gating bot's grant may write another gating bot's
+// marker in its own summary. A reader of the markers takes one for a verdict
+// only together with that bot's status: dep-update-guard's gate history
+// counts a marker when the status its context holds current on the commit
+// links that very review, is stamped with the change, and is recorded by
+// this server as published by the reading grant's bot (gatePublishersFor) —
+// a status only that bot's grant posts under its context (grantGateRefusal).
 func (s *Server) publishMayCarryVerdictMarkers(ctx context.Context, conn forge.Connection, grant ForgePublishGrant, gate *publishReviewGate, summary string) bool {
 	if gate == nil || !gate.Enabled {
-		return grantGateRefusal(grant, strings.TrimSpace(grant.GateContext)) == ""
+		return false
 	}
 	return s.gateAuthorityRefusal(ctx, conn, grant, gate, summary) == ""
 }
@@ -145,7 +159,9 @@ var gateMarkerOrigin = regexp.MustCompile(`<!--\s*[A-Za-z0-9_.-]+-gate/v[0-9]+\s
 
 // derivedVerdictOrigin is the head the verdict claims to derive from: the
 // gate's derived_from, else a summary marker naming an origin other than its
-// own head. claimed is false for a verdict that claims no derivation.
+// own head. claimed is false for a verdict that claims no derivation. The
+// summary is the only place a live marker can stand: the comments a publish
+// folds into the review body are neutralised before the fold.
 func derivedVerdictOrigin(gate *publishReviewGate, summary string) (origin string, claimed bool) {
 	if d := strings.TrimSpace(gate.DerivedFrom); d != "" {
 		return strings.ToLower(d), true
