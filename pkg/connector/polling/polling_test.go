@@ -233,11 +233,17 @@ func (w *world) worker(owner string, client *http.Client) *Worker {
 		// (TestAFeedOnAPrivateAddressIsRefused drives the real guard).
 		client = exec.MarkGuarded(w.vendor.srv.Client())
 	}
+	// The recorder the server's worker hands its resolvers
+	// (Server.credentialUses): a resolution records the connection's use on
+	// the store it read it from.
+	uses := secrets.NewUseLedger(nil, map[secrets.CredentialKind]secrets.UseMarker{
+		secrets.CredentialConnection: connection.ConnectionUseMarker(w.conns),
+	})
 	return &Worker{
 		Pollers: w.pollers, Intakes: w.intakes, Subscriptions: w.subs,
 		Catalog: func(string) connection.Catalog { return w.catalog },
 		Resolver: func(tenant string) *connection.Resolver {
-			return &connection.Resolver{Catalog: w.catalog, Store: w.conns, Sealer: w.sealer, TenantID: tenant}
+			return &connection.Resolver{Catalog: w.catalog, Store: w.conns, Sealer: w.sealer, Uses: uses, TenantID: tenant}
 		},
 		Client: client, Owner: owner, Policy: Policy{SeenRetention: DefaultSeenRetention, IntakeRetention: 30 * 24 * time.Hour},
 		Now: w.now,

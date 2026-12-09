@@ -201,9 +201,15 @@ func seedProbeConnection(t *testing.T, dir, baseURL string) *connection.Resolver
 		t.Fatalf("create connection: %v", err)
 	}
 	return &connection.Resolver{
-		Catalog:  connection.NewFSCatalog(catalogRoot),
-		Store:    st,
-		Sealer:   sealer,
+		Catalog: connection.NewFSCatalog(catalogRoot),
+		Store:   st,
+		Sealer:  sealer,
+		// The recorder a local launch's resolver carries
+		// (connection.LocalResolver): the use is recorded on the store the
+		// connection was read from.
+		Uses: secrets.NewUseLedger(nil, map[secrets.CredentialKind]secrets.UseMarker{
+			secrets.CredentialConnection: connection.ConnectionUseMarker(st),
+		}),
 		TenantID: connection.LocalTenant,
 		// The harness stands in for a LAUNCH SURFACE, so it bears the term
 		// every real one bears: whose code the run holds. A resolver that
