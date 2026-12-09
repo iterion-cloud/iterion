@@ -191,10 +191,14 @@ func (r launchRefusal) Unwrap() error { return r.error }
 // its own (store.InLaunchTransaction); otherwise, or when ctx holds none, in
 // its own on the primary, which commits on its own. Any other transaction of
 // ctx is a caller's and is not joined, with or without a guard: the caller
-// would hold a receipt for a row that its abort rolls back.
+// would hold a receipt for a row that its abort rolls back. A run ID that
+// transaction already holds is refused at once (refuseRunHeldByContext).
 func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution, id string, format store.ValueFormat, raw, arming bson.Raw, join bool) error {
 	if session := mongo.SessionFromContext(ctx); join && store.InLaunchTransaction(ctx) && session != nil && session.TransactionRunning() {
 		return s.insertRunLaunchIn(ctx, res, id, format, raw, arming)
+	}
+	if err := s.refuseRunHeldByContext(ctx, id); err != nil {
+		return err
 	}
 	session, err := s.client.StartSession()
 	if err != nil {
@@ -212,6 +216,29 @@ func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution
 		return refusal.error
 	}
 	return fmt.Errorf("store/mongo: insert run: %w", err)
+}
+
+// refuseRunHeldByContext is the own-transaction insert's first read, when ctx
+// carries a running transaction it does not join: it reads run id through
+// that transaction and refuses a run it holds with the insert's own words,
+// "already exists". An uncommitted row of that transaction under the same ID
+// would hold the store's insert until the server kills the transaction
+// (transactionLifetimeLimitSeconds), then let it commit and hand out a
+// receipt while the caller's commit fails. The read keys on _id alone, the
+// unique key the insert's duplicate would meet, whatever the tenant. A
+// context that carries no running transaction reads nothing here.
+func (s *Store) refuseRunHeldByContext(ctx context.Context, id string) error {
+	if session := mongo.SessionFromContext(ctx); session == nil || !session.TransactionRunning() {
+		return nil
+	}
+	err := s.runs.FindOne(ctx, bson.M{"_id": id}, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+	switch {
+	case err == nil:
+		return fmt.Errorf("store/mongo: run %s already exists", id)
+	case errors.Is(err, mongo.ErrNoDocuments):
+		return nil
+	}
+	return fmt.Errorf("store/mongo: insert run: read run %s through the context's transaction: %w", id, err)
 }
 
 // insertRunLaunchIn re-reads the birth policy and the parent, then inserts

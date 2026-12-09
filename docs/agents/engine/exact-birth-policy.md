@@ -102,7 +102,12 @@ runs its write in. Under a guard that runs no transaction
 (`MemoryStore.WithSchedule`), a transaction of the context is the caller's,
 and the birth commits in a transaction of the store's own
 (`TestMemoryScheduleGuardBirthJoinsNoCallerTransaction`,
-`TestMemoryScheduleGuardBirthCommitsTheRunItsReceiptNames`).
+`TestMemoryScheduleGuardBirthCommitsTheRunItsReceiptNames`). Before its own
+transaction, the insert of a birth or a creator reads the run ID through the
+context's and refuses at once an ID that transaction holds (`run <id> already
+exists`): the insert would otherwise wait on that uncommitted row until the
+server kills the caller's transaction
+(`TestOwnTransactionRefusesARunIDTheCallersTransactionHolds`).
 
 A reserved birth is refused under a guard, the reservation unspent
 (`store.ErrReservedBirthUnderGuard`): `Publish` consumes it on entry and a
