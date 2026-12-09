@@ -305,6 +305,113 @@ func TestRunReads_TheGateHistoryNamesTheVerdictsPublisher(t *testing.T) {
 	}
 }
 
+// claimMark claims m on check of sha in o/r through conn1, decided at.
+func claimMark(t *testing.T, s *Server, conn forge.Connection, repo, sha, check string, at time.Time, url, state string, pub *gatePublisherRecord) gateDecision {
+	t.Helper()
+	d := gateDecisionAt(at)
+	if ok, err := s.gateDecisions.claim(context.Background(), gateDecisionKey(conn, repo, sha, check), gateMark{
+		Decision: d, Status: gateMarkStatus{State: state, TargetURL: url}, Publisher: pub,
+	}, time.Hour); err != nil || !ok {
+		t.Fatalf("claim %s on %s: %v %v", url, check, ok, err)
+	}
+	return d
+}
+
+// The gate-history read reports who published each status of a commit's
+// history — per check and linked review —, not only who published the
+// verdict the check holds now: a later verdict on the commit re-points its
+// current status, and a reader still needs whose verdict a past review was.
+// A verdict that never posted (its claim abandoned) is no publication.
+//
+// Mutations (gatePublicationsFor) and the assertion each reddens: report the
+// newest mark only (no walk of Prev) — the records of r/1 and r/2; match a
+// status by its check alone (the newest mark of the check whatever review it
+// links) — the record of r/1.
+func TestGatePublications_EveryPublicationOfACheckByItsReview(t *testing.T) {
+	s, _ := newForgePublishTestServer(t)
+	conn, err := s.forgeConnections.Get(context.Background(), "team1", "conn1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "https://github.com/o/r/pull/42#pullrequestreview-"
+	t0 := time.Now().Add(-time.Hour)
+	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0, base+"1", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-a"})
+	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(time.Minute), base+"2", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-b"})
+	never := claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(2*time.Minute), base+"3", "failure", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-c"})
+	if err := s.gateDecisions.release(context.Background(), gateDecisionKey(conn, "o/r", authorityHeadX, "vetty/deps"), never); err != nil {
+		t.Fatal(err)
+	}
+	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(3*time.Minute), base+"4", "success", nil)
+	claimMark(t, s, conn, "o/r", authorityHeadX, "revi/review", t0, base+"5", "failure", &gatePublisherRecord{Bot: "review-pr", RunID: "run-r"})
+
+	history := []forge.GateStatus{
+		{Context: "vetty/deps", TargetURL: base + "4"}, {Context: "vetty/deps", TargetURL: base + "3"},
+		{Context: "vetty/deps", TargetURL: base + "2"}, {Context: "vetty/deps", TargetURL: base + "1"},
+		{Context: "vetty/deps", TargetURL: base + "1"}, {Context: "vetty/deps"},
+		{Context: "revi/review", TargetURL: base + "1"}, {Context: "other/check", TargetURL: base + "1"},
+	}
+	got, err := s.gatePublicationsFor(context.Background(), conn, "o/r", authorityHeadX, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []gatePublisherView{
+		{Context: "vetty/deps", TargetURL: base + "1", Bot: "dep-update-guard", RunID: "run-a", State: "success", PublishedByBot: true},
+		{Context: "vetty/deps", TargetURL: base + "2", Bot: "dep-update-guard", RunID: "run-b", State: "success", PublishedByBot: true},
+		{Context: "vetty/deps", TargetURL: base + "4", State: "success"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("publications =\n%+v\nwant\n%+v", got, want)
+	}
+	newest, err := s.gatePublishersFor(context.Background(), conn, "o/r", authorityHeadX, []string{"vetty/deps"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantNewest := []gatePublisherView{{Context: "vetty/deps", TargetURL: base + "4", State: "success"}}; !slices.Equal(newest, wantNewest) {
+		t.Fatalf("publishers = %+v, want the newest verdict only %+v", newest, wantNewest)
+	}
+}
+
+// The commit_statuses read carries the publications of the history it
+// serves (iterion_publications) beside the newest verdict's publisher; the
+// commit_status read, which serves no history, carries none.
+//
+// Mutation (handleForgeGateHistory): leave Publications unset on
+// commit_statuses — the iterion_publications assertion.
+func TestRunReads_TheStatusHistoryNamesEachPublication(t *testing.T) {
+	w := newReadsWorld(t)
+	conn, err := w.s.forgeConnections.Get(context.Background(), "team1", "conn1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-time.Hour)
+	claimMark(t, w.s, conn, "acme/widgets", readsSHA, "vetty/deps", t0, "https://x/r/1", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-a"})
+	claimMark(t, w.s, conn, "acme/widgets", readsSHA, "vetty/deps", t0.Add(time.Minute), "https://x/r/2", "failure", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-b"})
+	g := prGrant(publishCapGateHistoryRead)
+	g.Bot = "dep-update-guard"
+	tok := w.grant(t, "run-1", g)
+	read := func(kind string) runReadGateHistoryResponse {
+		t.Helper()
+		code, _, raw := w.post(t, forgeGateHistoryPath, tok, map[string]any{"run_id": "run-1", "repo": "acme/widgets", "number": 7, "kind": kind, "sha": readsSHA})
+		var out runReadGateHistoryResponse
+		if err := json.Unmarshal([]byte(raw), &out); err != nil || code != http.StatusOK {
+			t.Fatalf("%s = %d %s (%v)", kind, code, raw, err)
+		}
+		return out
+	}
+	out := read("commit_statuses")
+	want := []gatePublisherView{{Context: "vetty/deps", TargetURL: "https://x/r/1", Bot: "dep-update-guard", RunID: "run-a", State: "success", PublishedByBot: true}}
+	if out.Publications == nil || !slices.Equal(*out.Publications, want) {
+		t.Fatalf("commit_statuses iterion_publications = %v, want %+v", out.Publications, want)
+	}
+	wantNewest := []gatePublisherView{{Context: "vetty/deps", TargetURL: "https://x/r/2", Bot: "dep-update-guard", RunID: "run-b", State: "failure", PublishedByBot: true}}
+	if out.Publishers == nil || !slices.Equal(*out.Publishers, wantNewest) {
+		t.Fatalf("commit_statuses iterion_publishers = %v, want the newest verdict %+v", out.Publishers, wantNewest)
+	}
+	if out := read("commit_status"); out.Publications != nil {
+		t.Fatalf("commit_status carries iterion_publications %+v: it serves no history", *out.Publications)
+	}
+}
+
 // liveMarkerOn is a live vetty-gate/v1 `committed` marker naming head.
 func liveMarkerOn(head string) string {
 	return "<!-- vetty-gate/v1 sha=" + head + " id=pid1:0123456789abcdef01234567 verdict=committed origin=" + head + " origin_at=2026-12-09T10:00:00Z -->"

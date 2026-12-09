@@ -447,6 +447,12 @@ type contForge struct {
 	// publisherOf, when set, is the server's publish record the grant
 	// serves (grantGateway.publisherOf).
 	publisherOf func(sha, context string) (bot string, byBot, known bool)
+	// publicationOf, when set, is the server's record of who published one
+	// status of a sha's history (grantGateway.publicationOf).
+	publicationOf func(sha, context, targetURL string) (bot string, byBot, known bool)
+	// publicationsOn, when set, is the whole iterion_publications answer per
+	// sha (grantGateway.publicationsOn).
+	publicationsOn map[string][]map[string]any
 	// grantBot is how the gate-history answer names the grant's bot: ""
 	// as the server does, "absent" leaves the field out, "empty" sends "".
 	grantBot string
@@ -728,6 +734,10 @@ func runContinuityGrant(t *testing.T, ws, head string, forge http.Handler, over 
 		if cf.publisherOf != nil {
 			grant.publisherOf = cf.publisherOf
 		}
+		if cf.publicationOf != nil {
+			grant.publicationOf = cf.publicationOf
+		}
+		grant.publicationsOn = cf.publicationsOn
 		switch cf.grantBot {
 		case "absent":
 			grant.bot = ""

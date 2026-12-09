@@ -213,13 +213,15 @@ func (s *Server) derivedVerdictRefusal(ctx context.Context, conn forge.Connectio
 }
 
 // gatePublisherView is one check's verdict publisher on a commit, as the
-// gate-history read reports it: the bot and run this server recorded for the
-// newest verdict it posted there, and that verdict's state.
+// gate-history read reports it: the bot and run this server recorded for a
+// verdict it posted there, that verdict's state, and the review its status
+// links (TargetURL).
 type gatePublisherView struct {
-	Context string `json:"context"`
-	Bot     string `json:"bot,omitempty"`
-	RunID   string `json:"run_id,omitempty"`
-	State   string `json:"state"`
+	Context   string `json:"context"`
+	TargetURL string `json:"target_url,omitempty"`
+	Bot       string `json:"bot,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+	State     string `json:"state"`
 	// PublishedByBot is false when the newest verdict this server ordered on the
 	// check was not a bot's publish (an operator's approval, the
 	// reconciler's synthetic verdict): Bot and RunID are empty then.
@@ -250,11 +252,74 @@ func (s *Server) gatePublishersFor(ctx context.Context, conn forge.Connection, r
 		if !found {
 			continue
 		}
-		v := gatePublisherView{Context: c, State: m.Status.State}
-		if m.Publisher != nil {
-			v.Bot, v.RunID, v.PublishedByBot = m.Publisher.Bot, m.Publisher.RunID, true
+		out = append(out, publisherViewOf(c, m))
+	}
+	return out, nil
+}
+
+// publisherViewOf is mark m of check c as the gate-history read reports it.
+func publisherViewOf(c string, m gateMark) gatePublisherView {
+	v := gatePublisherView{Context: c, TargetURL: m.Status.TargetURL, State: m.Status.State}
+	if m.Publisher != nil {
+		v.Bot, v.RunID, v.PublishedByBot = m.Publisher.Bot, m.Publisher.RunID, true
+	}
+	return v
+}
+
+// gatePublicationsFor reports, for each status in statuses — a commit's
+// status history —, the publication this server recorded for it: the newest
+// verdict it posted on sha in the status's check linking the status's review
+// (target_url). The newest verdict of a check says who holds it now; a
+// publication says who posted one given status, whatever was posted on the
+// check after it — what a reader needs to know whose verdict a review of the
+// past was. A verdict that never posted (its claim abandoned) is no
+// publication; a status with no record, or naming no review, is absent.
+func (s *Server) gatePublicationsFor(ctx context.Context, conn forge.Connection, repo, sha string, statuses []forge.GateStatus) ([]gatePublisherView, error) {
+	out := []gatePublisherView{}
+	if s.gateDecisions == nil {
+		return out, nil
+	}
+	type pub struct{ context, url string }
+	wanted := map[pub]bool{}
+	for _, st := range statuses {
+		c, u := strings.TrimSpace(st.Context), strings.TrimSpace(st.TargetURL)
+		if c != "" && u != "" {
+			wanted[pub{c, u}] = true
 		}
-		out = append(out, v)
+	}
+	keys := make([]pub, 0, len(wanted))
+	for k := range wanted {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].context != keys[j].context {
+			return keys[i].context < keys[j].context
+		}
+		return keys[i].url < keys[j].url
+	})
+	chains := map[string]*gateMark{}
+	for _, k := range keys {
+		head, read := chains[k.context]
+		if !read {
+			m, found, err := s.gateDecisions.newest(ctx, gateDecisionKey(conn, repo, sha, k.context))
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				head = &m
+			}
+			chains[k.context] = head
+		}
+		// The mark chain holds every live decision claimed on the check,
+		// newest first: a claim keeps the live mark it displaces as Prev,
+		// and a live mark is never an abandoned one (gateMark.live).
+		for m := head; m != nil; m = m.Prev {
+			if m.Status.TargetURL != k.url {
+				continue
+			}
+			out = append(out, publisherViewOf(k.context, *m))
+			break
+		}
 	}
 	return out, nil
 }

@@ -676,6 +676,12 @@ type runReadGateHistoryResponse struct {
 	// under one identity: a reader decides whose verdict a status is from
 	// this record, never from the status's author.
 	Publishers *[]gatePublisherView `json:"iterion_publishers,omitempty"`
+	// Publications, on kind commit_statuses, is this server's record of who
+	// published each status of the history: per check and linked review
+	// (target_url), the bot and run of the verdict it posted there, whatever
+	// verdict the check holds now (gatePublicationsFor). A reader asks it
+	// whose verdict a past review was; Publishers says whose verdict stands.
+	Publications *[]gatePublisherView `json:"iterion_publications,omitempty"`
 	// GrantBot is the bot the grant presenting the read was minted for: the
 	// server's own word for the reader, which a bot compares a publisher
 	// record against (a team's fork of a bot serves under another slug).
@@ -783,6 +789,14 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 			}
 			out.Statuses, out.Count = &st, intPtr(len(st))
 			out.Publishers, err = s.gateHistoryPublishers(ctx, call.conn, repo, req.SHA, st)
+			if err == nil {
+				var pubs []gatePublisherView
+				if pubs, err = s.gatePublicationsFor(ctx, call.conn, repo, req.SHA, st); err != nil {
+					err = fmt.Errorf("read this server's verdict publications on %s: %w", shortSHA(req.SHA), err)
+				} else {
+					out.Publications = &pubs
+				}
+			}
 		}
 	case gateHistoryCheckRollup:
 		var cr forge.CheckRollup

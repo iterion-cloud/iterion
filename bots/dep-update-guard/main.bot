@@ -1663,12 +1663,12 @@ tool continuity:
     # says: no audit, carry, carried hold or re-publication covers it.
     #
     # One change outside the dependency files is accounted for: the alignment
-    # this App pushed. A file is its alignment when this bot's own `committed`
-    # verdict on a commit S (the alignment post_feedback pinned the verdict
-    # to) is one gate_history lists as eligible for S's change — so the
-    # status the context holds current on S is green, stamped with that
-    # change, linking that very review, and recorded as published by this
-    # bot's grant —, S has one parent P (the head that run read), S changed
+    # this App pushed. A file is its alignment when this bot's own unedited
+    # `committed` verdict names a commit S (the alignment post_feedback pinned
+    # the verdict to) whose publication S's status history holds — green,
+    # stamped with that change, written by this App, linking that very
+    # review — and the server records as published by this bot's grant
+    # (alignment_commits), S has one parent P (the head that run read), S changed
     # the file, the head holds exactly what S wrote, and what S changed was
     # the base's content on P — or what another such alignment wrote. Read from the commits' trees, so the attribution is a
     # fact about content, never about a committer name, which any pusher
@@ -1708,38 +1708,69 @@ tool continuity:
                 "cannot be named: held rather than audited", scope=True, change_id=pid)
 
     def alignment_commits(read):
-        # The commits S this bot pushed as an alignment: a review whose last
-        # line names S `committed` is a candidate, and S counts only when
-        # gate_history, asked about S's change (the marker's id) with S as the
-        # head, vetoes nothing and lists that `committed` verdict as eligible.
-        # A marker alone names nothing: the App writes the reviews and the
-        # statuses of every bot it serves, so another gating bot's review can
-        # carry one, and this bot's own HELD verdict on S still leaves a
-        # record naming this bot — only its current green status on S,
-        # linking the review that names S, is the alignment's. Every
-        # candidate is judged over one reading of the history.
-        memo = {}
-        def once(*args):
-            key = json.dumps(args, sort_keys=True)
-            if key not in memo:
-                memo[key] = read(*args)
-            return memo[key]
-        reviews = once("reviews").get("reviews")
+        # The commits S this bot pushed as an alignment, each judged on S's
+        # own facts. A candidate is a review this App published and nobody
+        # edited since, whose last line names S `committed`: a review of any
+        # other author is anybody's to write, and an edited one no longer
+        # says what was published — either names nothing, and vetoes nothing
+        # either (the change-wide vetoes of gate_history guard a carry, not
+        # this attribution: an outsider's marker would hold every alignment
+        # for good). S counts when its status HISTORY holds the status that
+        # publication posted — the gate context's, success, stamped with the
+        # marker's change, written by this App, linking that very review —
+        # and the server records that publication (iterion_publications:
+        # this context, that review) as this grant's bot's success. The App
+        # writes the reviews and statuses of every bot it serves, so another
+        # gating bot's review can carry the marker, and this bot's own held
+        # verdict on S leaves a record naming this bot: only the green status
+        # linking the review that names S is the alignment's. Bound to the
+        # publication, not to the status S holds now: a later verdict on S —
+        # a /vetty re-audit — re-points S's current status without unmaking
+        # the alignment. Any piece missing or unreadable counts nothing.
+        def text(x):
+            return x.strip() if isinstance(x, str) else ""
+        def user_id(x):
+            return x if isinstance(x, int) and not isinstance(x, bool) else None
+        viewer = read("viewer").get("viewer")
+        uid = user_id(viewer.get("id")) if isinstance(viewer, dict) else None
+        if uid is None:
+            raise GrantRefusal(200, "", "the publish grant's connection speaks as an identity with no user id, "
+                                        "so no review can be told as this App's")
+        reviews = read("reviews").get("reviews")
         if not isinstance(reviews, list):
             raise GrantRefusal(200, "", "the review history is unreadable")
         marker = re.compile(r"<!-- vetty-gate/v1 sha=([0-9a-f]{40}) id=(pid1:[0-9a-f]{24}) verdict=([a-z_]+) "
                             r"origin=([0-9a-f]{40}) origin_at=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) -->")
         named = set()
         for r in reviews:
-            body = r.get("body") if isinstance(r, dict) else None
-            lines = body.strip().splitlines() if isinstance(body, str) else []
+            if not isinstance(r, dict) or "last_edited_at" not in r:
+                raise GrantRefusal(200, "", "the review history is unreadable (a review without its edit record)")
+            url = text(r.get("url"))
+            if user_id(r.get("author_id")) != uid or r.get("last_edited_at") is not None or not url:
+                continue
+            lines = text(r.get("body")).splitlines()
             mk = marker.fullmatch(lines[-1].strip()) if lines else None
             if mk and mk.group(3) == "committed":
-                named.add((mk.group(1), mk.group(2)))
-        mine = set()
-        for sha, cid in sorted(named):
-            veto, good = gate_history(once, cid, gctx, sha)
-            if not veto and any(k["sha"] == sha and k["verdict"] == "committed" for k in good):
+                named.add((mk.group(1), mk.group(2), url))
+        mine, histories = set(), {}
+        for sha, cid, url in sorted(named):
+            if sha in mine:
+                continue
+            if sha not in histories:
+                histories[sha] = read("commit_statuses", sha)
+            answered = histories[sha]
+            listed, pubs = answered.get("statuses"), answered.get("iterion_publications")
+            bot = text(answered.get("grant_bot"))
+            if not isinstance(listed, list) or not isinstance(pubs, list) or not bot:
+                continue
+            stamp = " · " + cid
+            posted = any(isinstance(st, dict) and text(st.get("context")) == gctx and text(st.get("state")) == "success"
+                         and text(st.get("description")).endswith(stamp) and text(st.get("target_url")) == url
+                         and user_id(st.get("creator_id")) == uid for st in listed)
+            recorded = any(isinstance(p, dict) and text(p.get("context")) == gctx and text(p.get("target_url")) == url
+                           and p.get("published_by_bot") is True and text(p.get("bot")) == bot
+                           and text(p.get("state")) == "success" for p in pubs)
+            if posted and recorded:
                 mine.add(sha)
         return sorted(mine)
 
