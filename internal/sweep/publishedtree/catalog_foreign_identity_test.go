@@ -99,8 +99,7 @@ var catalogHostAllowlist = map[string]string{
 	"docs.fallow.tools": "the public documentation of a static analyser named in a skill",
 	// Placeholders that are not reserved names but name nobody: they appear in
 	// prose as "replace this with yours".
-	"myorg.atlassian.net": "a placeholder tenant in a ticket-tracker skill's example",
-	"x.fr":                "a placeholder URL in a truncation test fixture",
+	"x.fr": "a placeholder URL in a truncation test fixture",
 	// Identities the engine writes into throwaway git commits. They are not
 	// hosts: nothing resolves them, and they exist so a commit has an author.
 	"golden-master.iterion": "the synthetic committer identity of a bot's own commits",
