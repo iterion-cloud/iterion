@@ -18,6 +18,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/cloudsched"
 	"github.com/SocialGouv/iterion/pkg/connection"
 	"github.com/SocialGouv/iterion/pkg/credpool"
+	"github.com/SocialGouv/iterion/pkg/dsl/secrethost"
 	"github.com/SocialGouv/iterion/pkg/lease"
 	"github.com/SocialGouv/iterion/pkg/llmroute"
 	"github.com/SocialGouv/iterion/pkg/secrets"
@@ -1281,7 +1282,9 @@ func (o *Orchestrator) restoreConfig(ctx context.Context, w configWrite) error {
 // Empty (→ nil, unrestricted) only if the connection resolves no host,
 // which should not happen.
 func ForgeTokenEgressHosts(conn *Connection) []string {
-	h := conn.Host()
+	// The lock names hosts: a forge on a custom port (gitlab.corp:8443) is
+	// pinned to its host, the form every writer of a host list stores.
+	h := secrethost.Canonical(conn.Host())
 	if h == "" {
 		return nil
 	}

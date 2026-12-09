@@ -14,6 +14,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/SocialGouv/iterion/pkg/dsl/secrethost"
 	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/store"
@@ -160,6 +161,7 @@ func genericSecretRank(s GenericSecret, currentUserID string) int {
 }
 
 func buildGenericResolution(s GenericSecret, sealer Sealer, currentUserID string, logger *iterlog.Logger) (GenericResolution, bool) {
+	warnEgressLockServesNothing(s, logger)
 	scope := "team"
 	if currentUserID != "" && s.ScopeUserID == currentUserID {
 		scope = "user"
@@ -188,6 +190,28 @@ func buildGenericResolution(s GenericSecret, sealer Sealer, currentUserID string
 	r.Plaintext = pt
 	return r, true
 }
+
+// warnEgressLockServesNothing names, at every resolution of a stored secret,
+// an egress lock that no longer serves what it was written for: an entry the
+// host rule refuses matches no host, and a lock of github.com alone does not
+// reach api.github.com — hosts match exactly (pkg/dsl/secrethost). The value
+// still resolves under that lock; the warning makes the narrowing visible.
+// A forge connection's managed token regains its hosts on its next token
+// write (forge.RewriteManagedSecret).
+func warnEgressLockServesNothing(s GenericSecret, logger *iterlog.Logger) {
+	for _, h := range s.AllowedHosts {
+		if err := secrethost.Validate(secrethost.Canonical(h)); err != nil {
+			logger.Warn("secrets: generic secret %q (id=%s) carries the egress host entry %q, which matches no host: %v — rewrite its allowed_hosts", s.Name, s.ID, h, err)
+		}
+	}
+	if len(s.AllowedHosts) == 1 && secrethost.Canonical(s.AllowedHosts[0]) == githubDotCom {
+		logger.Warn("secrets: generic secret %q (id=%s) is egress-locked to %q alone: hosts match exactly, so the value does not reach api.github.com — a forge-managed token regains the API hosts on its next token write; add them to any other secret used against the GitHub API", s.Name, s.ID, s.AllowedHosts[0])
+	}
+}
+
+// githubDotCom is github.com's apex: a lock naming it alone serves git over
+// HTTPS, not the API.
+const githubDotCom = "github.com"
 
 // SealInto seals value for rec.ID and stamps the three derived fields
 // (SealedSecret + Last4 + Fingerprint) onto rec. rec.ID must already be set

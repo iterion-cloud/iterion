@@ -1,10 +1,13 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	iterlog "github.com/SocialGouv/iterion/pkg/log"
 )
 
 // A bot-secret binding whose allowed_hosts carries an entry that is no host
@@ -66,4 +69,46 @@ func TestFileStoreRefusesAnInvalidAllowedHost(t *testing.T) {
 			t.Fatalf("a refused Update changed the stored hosts: %v", got.AllowedHosts)
 		}
 	})
+}
+
+// A stored lock that serves nothing it was written for is named at
+// resolution — the secret id and the entry — never a silent narrowing: an
+// entry the host rule refuses, and a lock of github.com alone (which does
+// not reach api.github.com). A lock that serves its hosts stays quiet.
+func TestResolutionWarnsOnAnEgressLockThatServesNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		hosts []string
+		warn  string
+	}{
+		{"legacy", []string{"github.com"}, "does not reach api.github.com"},
+		{"invalid", []string{"api.example.org", "*.com"}, `"*.com", which matches no host`},
+		{"quiet", []string{"github.com", "api.github.com", "forge.svc:443"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewMemoryGenericSecretStore()
+			sealer := newSealer(t)
+			rec := mkGenericSecret(t, store, sealer, "team", "", "forge_token", "tok-lock-witness-0123456789")
+			rec.AllowedHosts = tc.hosts
+			if err := store.Update(context.Background(), rec); err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			got, err := ResolveGeneric(context.Background(), store, "team", "", []string{"forge_token"}, sealer, iterlog.New(iterlog.LevelWarn, &buf))
+			if err != nil || len(got) != 1 {
+				t.Fatalf("ResolveGeneric = %v, %v; want the secret resolved under its lock", got, err)
+			}
+			out := buf.String()
+			if tc.warn == "" {
+				if out != "" {
+					t.Fatalf("a lock that serves its hosts warned: %s", out)
+				}
+				return
+			}
+			if !strings.Contains(out, tc.warn) || !strings.Contains(out, rec.ID) {
+				t.Fatalf("log = %q, want a warning naming the secret id %s and %q", out, rec.ID, tc.warn)
+			}
+		})
+	}
 }
