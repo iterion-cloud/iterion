@@ -72,6 +72,20 @@ func (s *Server) verifyPluginSource(ctx context.Context, w http.ResponseWriter, 
 	return true
 }
 
+// judgePluginSourceSecret refuses, before anything is cloned, a source whose
+// read credential the fetcher would not present to its git_url
+// (bindPluginSourceSecret). It writes the error and reports false.
+func (s *Server) judgePluginSourceSecret(ctx context.Context, w http.ResponseWriter, r *http.Request, ps pluginsource.PluginSource) bool {
+	if ps.SecretID == "" {
+		return true
+	}
+	if _, err := s.bindPluginSourceSecret(ctx, ps.TenantID, ps.SecretID, ps.GitURL, false); err != nil {
+		s.httpErrorFor(w, r, pluginSourceSecretStatus(err), "plugin source %q: secret_id: %v", ps.Name, err)
+		return false
+	}
+	return true
+}
+
 // pluginSourceCtx authorises the request and returns a tenant-scoped context.
 func (s *Server) pluginSourceCtx(w http.ResponseWriter, r *http.Request) (teamID string, ok bool) {
 	if s.pluginSources == nil {
@@ -129,6 +143,9 @@ func (s *Server) handleCreatePluginSource(w http.ResponseWriter, r *http.Request
 		s.pluginSourceError(w, r, err)
 		return
 	}
+	if !s.judgePluginSourceSecret(ctx, w, r, ps) {
+		return
+	}
 	if !s.verifyPluginSource(ctx, w, r, ps) {
 		return
 	}
@@ -173,6 +190,9 @@ func (s *Server) handleUpdatePluginSource(w http.ResponseWriter, r *http.Request
 	if reverify {
 		if err := ps.Validate(); err != nil {
 			s.pluginSourceError(w, r, err)
+			return
+		}
+		if !s.judgePluginSourceSecret(ctx, w, r, ps) {
 			return
 		}
 		if !s.verifyPluginSource(ctx, w, r, ps) {

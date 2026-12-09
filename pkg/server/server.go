@@ -1102,6 +1102,10 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 	} else {
 		s.botVars = platformcfg.NewResolver(cfg.BotVarsSettings, logger.Warn)
 	}
+	// The fetcher is shared with the launch-time plugin resolver (cmd
+	// wiring): installing the origin-bound credential reader on it here
+	// covers the registration check, the context bindings and every launch.
+	s.installPluginSourceCredential(s.pluginSourceFetcher)
 	s.budgetFloorStore = cfg.BudgetFloorSettings
 	if cfg.BudgetFloorResolver != nil {
 		// Shared with the cloud publisher (cmd wiring): ONE resolver, so an

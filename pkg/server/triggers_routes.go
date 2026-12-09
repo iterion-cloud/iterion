@@ -664,8 +664,9 @@ func (s *Server) handleCreateTrigger(w http.ResponseWriter, r *http.Request) {
 		dispatcher.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.validateSecretOverrides(teamTenantCtx(r.Context(), tenant), tenant, req.SecretOverrides); err != nil {
-		dispatcher.WriteErr(w, http.StatusBadRequest, err)
+	tctx := teamTenantCtx(r.Context(), tenant)
+	if err := s.validateSecretOverrides(tctx, tenant, sub.SecretOverrides, s.triggerOverrideLane(tctx, sub)); err != nil {
+		dispatcher.WriteErr(w, secretOverrideStatus(err), err)
 		return
 	}
 	// The same refusal the schedule routes carry: a trigger guard is the
@@ -800,9 +801,13 @@ func (s *Server) handleUpdateTrigger(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.SecretOverrides != nil {
-		if err := s.validateSecretOverrides(teamTenantCtx(r.Context(), tenant), tenant, req.SecretOverrides); err != nil {
-			dispatcher.WriteErr(w, http.StatusBadRequest, err)
+	// The secret pins are judged on the row this edit stores: the bot and
+	// the repository decide which pins its lane may spend, so an edit that
+	// moves either is judged against the pins it keeps.
+	if req.SecretOverrides != nil || next.BotID != cur.BotID || !strings.EqualFold(next.Repo, cur.Repo) {
+		tctx := teamTenantCtx(r.Context(), tenant)
+		if err := s.validateSecretOverrides(tctx, tenant, next.SecretOverrides, s.triggerOverrideLane(tctx, next)); err != nil {
+			dispatcher.WriteErr(w, secretOverrideStatus(err), err)
 			return
 		}
 	}

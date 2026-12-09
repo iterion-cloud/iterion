@@ -717,7 +717,11 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 			conn.AccessTokenExpiresAt = &exp
 		}
 		if err := forge.UpsertSecurityReadToken(ctx, s.genericSecrets, s.sealer, &conn, tok, time.Now().UTC()); err != nil {
-			httpError(w, http.StatusInternalServerError, "%v", err)
+			status := http.StatusInternalServerError
+			if errors.Is(err, forge.ErrSecurityReadForeign) {
+				status = http.StatusConflict
+			}
+			httpError(w, status, "%v", err)
 			return
 		}
 	} else if conn.Kind == forge.KindGitHubApp {

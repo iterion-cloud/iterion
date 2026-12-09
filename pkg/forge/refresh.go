@@ -381,10 +381,10 @@ func (w *RefreshWorker) refreshSecurityOnly(ctx context.Context, conn Connection
 }
 
 // isPermanentSecurityReadErr classifies an upsert failure that no retry can
-// fix: the map an operator hand-wrote is not a map, or the connection has no
-// org name to file its token under.
+// fix: the map is not a map, the team's dependabot_tokens secret is not
+// iterion's own, or the connection has no org name to file its token under.
 func isPermanentSecurityReadErr(err error) bool {
-	return errors.Is(err, ErrSecurityReadMalformed) || errors.Is(err, ErrSecurityReadNoOrgKey)
+	return errors.Is(err, ErrSecurityReadMalformed) || errors.Is(err, ErrSecurityReadNoOrgKey) || errors.Is(err, ErrSecurityReadForeign)
 }
 
 // parkSecurityOnly takes an idle watch-only connection out of the refresh

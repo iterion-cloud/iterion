@@ -927,7 +927,35 @@ it on the webhook create/PATCH API as `secret_overrides`;
 `validateSecretOverrides` rejects a `secret_id` that isn't an org-scoped
 secret of the webhook's tenant. Use it to post under a **different GitLab
 token / bot identity per webhook** (webhook A → bot-1's token, webhook B →
-bot-2's). The override carries no binding-level `allowed_hosts`, so a run's
+bot-2's).
+
+The override must also cover the webhook's forge, by the rule the server
+applies when it presents the token; a pin that rule would refuse is a `400`
+at write time, naming the remedy, never a silent refusal at delivery:
+
+- A **managed** secret — the token a forge connection or a repository
+  integration holds — is accepted only under a forge-secret name of the
+  webhook's bots (`forge_token`, or a bot manifest's `forge.secret`), only
+  on a webhook of its connection's provider, and, when `forge_base_url` is
+  set, only if that pin is its connection's own origin.
+- A **hand-entered** secret pinned under a forge-secret name on a webhook
+  with `forge_base_url` must reach that pin: the provider's SaaS origin
+  (`github.com`, `gitlab.com`, `codeberg.org`) or a host the operator lists
+  in `ITERION_WEBHOOK_FORGE_HOSTS` for the webhook's provider
+  (`gitlab:<host>`; a host listed for another provider does not qualify).
+  Under any other name it keeps its alias.
+- A `PATCH` is judged on the document it stores: changing only
+  `forge_base_url` re-judges the overrides the webhook keeps.
+- A trigger subscription (`secret_overrides` on `POST /api/v1/triggers`,
+  `PUT /api/v1/triggers/{id}`) has no pin: a managed secret is accepted
+  there under a forge-secret name of its bot, and only when the
+  subscription's `repo` is one its connection integrates.
+- A managed secret is neither renamed nor rewritten through
+  `PATCH /api/teams/{id}/secrets/{secret_id}` (`409`): its token is replaced
+  through its connection (`PATCH /api/teams/{id}/forge/connections/{conn_id}`
+  with `pat`), and a repository's minted bot token is rotated by iterion.
+
+The override carries no binding-level `allowed_hosts`, so a run's
 egress falls back to the workflow's own `secrets.<name>.hosts` declaration.
 Server-side, the overridden `forge_token` is still bound to its origin: a
 secret a forge connection manages reaches that connection's forge only, and

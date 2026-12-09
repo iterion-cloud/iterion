@@ -486,8 +486,9 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "%s", err.Error())
 		return
 	}
-	if err := s.validateSecretOverrides(teamTenantCtx(r.Context(), teamID), teamID, cfg.SecretOverrides); err != nil {
-		httpError(w, http.StatusBadRequest, "%s", err.Error())
+	tctx := teamTenantCtx(r.Context(), teamID)
+	if err := s.validateSecretOverrides(tctx, teamID, cfg.SecretOverrides, s.webhookOverrideLane(tctx, cfg)); err != nil {
+		httpError(w, secretOverrideStatus(err), "%s", err.Error())
 		return
 	}
 	if err := s.webhookConfigs.Create(r.Context(), cfg); err != nil {
@@ -640,24 +641,37 @@ func keyPinFault(prov, keyID string, k secrets.ApiKey, tenantID, actor string) e
 	return nil
 }
 
-// validateSecretOverrides rejects a webhook secret override that references a
-// stored secret the webhook's tenant doesn't own at the org level. Like the
-// key-override guard, the resolver is already tenant-scoped (a foreign id
-// silently won't bind), so this is a fail-fast UX check.
-func (s *Server) validateSecretOverrides(ctx context.Context, tenantID string, overrides map[string]string) error {
+// validateSecretOverrides judges a machine lane's secret_overrides at write
+// time. Each pin must name an org-scoped secret of the lane's tenant (the
+// resolver is tenant-scoped anyway, so that arm is a fail-fast UX check),
+// and must pass the forge credential binding the chokepoint applies when
+// the secret is presented (judgeSecretOverrideBinding): a pin a delivery
+// would refuse is refused here, where the refusal still reaches the
+// operator. An error wrapping errForgeBindingCheck is a server fault
+// (secretOverrideStatus).
+func (s *Server) validateSecretOverrides(ctx context.Context, tenantID string, overrides map[string]string, lane secretOverrideLane) error {
 	if err := validateCredentialPinKeys("secret_overrides", overrides); err != nil {
 		return err
 	}
 	if len(overrides) == 0 || s.genericSecrets == nil {
 		return nil
 	}
-	for name, secretID := range overrides {
+	names := make([]string, 0, len(overrides))
+	for name := range overrides {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		secretID := overrides[name]
 		sec, err := s.genericSecrets.Get(ctx, secretID)
 		if err != nil {
 			return fmt.Errorf("secret_overrides[%s]: stored secret %q not found", name, secretID)
 		}
 		if sec.ScopeTeamID != tenantID || sec.ScopeUserID != "" {
 			return fmt.Errorf("secret_overrides[%s]: secret %q must be an org-scoped secret of this team", name, secretID)
+		}
+		if err := s.judgeSecretOverrideBinding(ctx, tenantID, name, secretID, lane); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -831,10 +845,6 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 		cfg.KeyOverrides = req.KeyOverrides
 	}
 	if req.SecretOverrides != nil {
-		if err := s.validateSecretOverrides(teamTenantCtx(r.Context(), teamID), teamID, req.SecretOverrides); err != nil {
-			httpError(w, http.StatusBadRequest, "%s", err.Error())
-			return
-		}
 		cfg.SecretOverrides = req.SecretOverrides
 	}
 	if req.AuthorizedRepliers != nil {
@@ -897,6 +907,19 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg.BotIDs, cfg.WildcardBots = newBotIDs, newWildcard
+	}
+	// The pins are judged on the document this edit stores, not on the
+	// request: a new forge_base_url changes what every stored pin may reach,
+	// and the bot scope (bot_ids, wildcard_bots, default_bot_id) decides the
+	// forge-secret names a managed pin may sit under, so an edit of any of
+	// them alone is judged against the pins it keeps.
+	if req.SecretOverrides != nil || req.ForgeBaseURL != nil ||
+		req.BotIDs != nil || req.WildcardBots != nil || req.DefaultBotID != nil {
+		tctx := teamTenantCtx(r.Context(), teamID)
+		if err := s.validateSecretOverrides(tctx, teamID, cfg.SecretOverrides, s.webhookOverrideLane(tctx, cfg)); err != nil {
+			httpError(w, secretOverrideStatus(err), "%s", err.Error())
+			return
+		}
 	}
 	cfg.UpdatedAt = time.Now().UTC()
 	if err := s.webhookConfigs.Update(r.Context(), cfg); err != nil {

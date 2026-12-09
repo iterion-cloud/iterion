@@ -19,7 +19,9 @@ import (
 // read the map from its file mount; resolution rides the ordinary
 // teamByName tier, so a deployment WITHOUT the GitHub App flow can fill the
 // same secret by hand with fine-grained PATs — the shape is the contract,
-// not the mint.
+// not the mint. The mint never writes into such a hand-set secret
+// (ErrSecurityReadForeign): one deployment fills the map by hand or by the
+// App flow, not both.
 const SecurityReadSecretName = "dependabot_tokens"
 
 // securityReadCreatedBy marks a dependabot_tokens secret CREATED by iterion's
@@ -40,6 +42,13 @@ var ErrSecurityReadMalformed = errors.New("forge: malformed security-read secret
 // permanent — retrying re-derives the same nothing — so the refresh worker
 // records it once instead of re-minting against the forge on every tick.
 var ErrSecurityReadNoOrgKey = errors.New("forge: connection has no org to key its security-read token by")
+
+// ErrSecurityReadForeign marks a team secret named dependabot_tokens that
+// iterion did not create (an operator's hand-set map, or any secret renamed
+// to that name). The mint never writes a token into it: a team admin can
+// give any secret that name, including one a forge connection of their own
+// manages — and that secret is presented to their connection's host.
+var ErrSecurityReadForeign = errors.New("forge: the team's dependabot_tokens secret was not created by iterion")
 
 // fingerprintGuardedStore is the optional CAS capability a GenericSecretStore
 // may implement. The dependabot_tokens map is the first generic secret SHARED
@@ -106,6 +115,51 @@ func findSecurityReadSecret(ctx context.Context, st secrets.GenericSecretStore, 
 	return secrets.GenericSecret{}, false, nil
 }
 
+// findOwnSecurityReadSecretForWithdrawal returns the team-scoped
+// dependabot_tokens secret iterion's security-read flow created, ok=false
+// when the team has none. A foreign secret of that name is skipped, not
+// refused: the mint never writes into one, so it holds no token iterion
+// filed, and a withdrawal must still reach iterion's own map beside it.
+func findOwnSecurityReadSecretForWithdrawal(ctx context.Context, st secrets.GenericSecretStore, tenantID string) (secrets.GenericSecret, bool, error) {
+	list, err := st.ListByTeam(ctx, tenantID, "")
+	if err != nil {
+		return secrets.GenericSecret{}, false, fmt.Errorf("forge: list team secrets: %w", err)
+	}
+	for _, s := range list {
+		if s.Name == SecurityReadSecretName && s.ScopeUserID == "" && s.CreatedBy == securityReadCreatedBy {
+			return s, true, nil
+		}
+	}
+	return secrets.GenericSecret{}, false, nil
+}
+
+// findOwnSecurityReadSecret returns the team-scoped dependabot_tokens
+// secret iterion's security-read flow created (CreatedBy ==
+// securityReadCreatedBy), ok=false when the team has none. Any other
+// team-scoped secret of that name is refused (ErrSecurityReadForeign): the
+// mint writes only into a secret it owns, and a foreign one beside its own
+// would shadow it at resolution.
+func findOwnSecurityReadSecret(ctx context.Context, st secrets.GenericSecretStore, tenantID string) (secrets.GenericSecret, bool, error) {
+	list, err := st.ListByTeam(ctx, tenantID, "")
+	if err != nil {
+		return secrets.GenericSecret{}, false, fmt.Errorf("forge: list team secrets: %w", err)
+	}
+	var own secrets.GenericSecret
+	found := false
+	for _, s := range list {
+		if s.Name != SecurityReadSecretName || s.ScopeUserID != "" {
+			continue
+		}
+		if s.CreatedBy != securityReadCreatedBy {
+			return secrets.GenericSecret{}, false, fmt.Errorf("%w: secret %s holds that name — delete or rename it to let iterion maintain the map, or disable security read on the connection", ErrSecurityReadForeign, s.ID)
+		}
+		if !found {
+			own, found = s, true
+		}
+	}
+	return own, found, nil
+}
+
 // securityReadOrgKey is the map key a connection's token is filed under: the
 // installation's account login (the GitHub org), lowercased so the bot's
 // config match is case-insensitive.
@@ -140,7 +194,9 @@ func securityReadOrgKey(conn *Connection) (string, error) {
 
 // UpsertSecurityReadToken merges {org_login: token} into the tenant's
 // dependabot_tokens secret, creating it (team-scoped, egress-pinned to the
-// forge host, marked as iterion-created) on first use. Shared by the refresh
+// forge host, marked as iterion-created) on first use. It writes only into
+// the secret it created: a team secret of that name iterion did not create
+// refuses the mint (ErrSecurityReadForeign). Shared by the refresh
 // worker's hourly re-mint and the enable endpoint's immediate mint, so both
 // write the same shape. Writes go through the store's fingerprint CAS when
 // available (one reread-retry): every replica runs a refresh worker, and a
@@ -151,7 +207,7 @@ func UpsertSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore,
 		return err
 	}
 	for attempt := 0; ; attempt++ {
-		gs, ok, err := findSecurityReadSecret(ctx, st, conn.TenantID)
+		gs, ok, err := findOwnSecurityReadSecret(ctx, st, conn.TenantID)
 		if err != nil {
 			return err
 		}
@@ -211,7 +267,7 @@ func UpsertSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore,
 			// org with no server-side signal. Re-read: if another writer's
 			// record is the one that resolves, fold our entry into it and
 			// drop ours.
-			winner, found, ferr := findSecurityReadSecret(ctx, st, conn.TenantID)
+			winner, found, ferr := findOwnSecurityReadSecret(ctx, st, conn.TenantID)
 			if ferr != nil || !found || winner.ID == gs.ID {
 				return nil
 			}
@@ -224,10 +280,9 @@ func UpsertSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore,
 			return nil
 		}
 		expected := gs.Fingerprint
-		// The egress lock must hold on EVERY write, not only at creation: a
-		// hand-created secret may carry no pin at all, and a second
-		// connection on another forge host must add its own host. Union —
-		// an operator's own pins are kept, never removed.
+		// The egress lock holds on EVERY write, not only at creation: a
+		// second connection on another forge host adds its own host. Union —
+		// the pins already there are kept, never removed.
 		gs.AllowedHosts = unionHosts(gs.AllowedHosts, forgeTokenEgressHosts(conn))
 		sealed, err := secrets.SealGenericSecret(sealer, gs.ID, encoded)
 		if err != nil {
@@ -260,11 +315,12 @@ func unionHosts(a, b []string) []string {
 }
 
 // RemoveSecurityReadToken drops the connection's org entry from the
-// dependabot_tokens secret. When the map empties, the secret is deleted ONLY
-// if iterion created it (securityReadCreatedBy) — an operator's hand-set
-// secret is never destroyed, it keeps an explicit empty map instead (the
-// bot's missing-org gate then fails loudly, which is the honest outcome).
-// No-op when the secret or the entry is absent. Same CAS discipline as the
+// dependabot_tokens secret iterion created (securityReadCreatedBy), and
+// deletes that secret when its map empties. A team secret of the same name
+// that iterion did not create — an operator's hand-set map, or any secret
+// renamed to that name — is never read, edited nor deleted: the mint never
+// writes into one, so it holds no token iterion filed. No-op when iterion's
+// own secret or the entry is absent. Same CAS discipline as the
 // upsert: a plain overwrite could resurrect a concurrent writer's entry.
 func RemoveSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore, sealer secrets.Sealer, conn *Connection) error {
 	// Both the key the token was FILED under and the one derivable now: an org
@@ -285,7 +341,7 @@ func RemoveSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore,
 		keys[org] = true
 	}
 	for attempt := 0; ; attempt++ {
-		gs, ok, err := findSecurityReadSecret(ctx, st, conn.TenantID)
+		gs, ok, err := findOwnSecurityReadSecretForWithdrawal(ctx, st, conn.TenantID)
 		if err != nil || !ok {
 			return err
 		}
@@ -307,7 +363,7 @@ func RemoveSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore,
 		if !removed {
 			return nil
 		}
-		if len(tokens) == 0 && gs.CreatedBy == securityReadCreatedBy {
+		if len(tokens) == 0 {
 			if err := st.Delete(ctx, gs.ID); err != nil {
 				return fmt.Errorf("forge: delete emptied %s secret: %w", SecurityReadSecretName, err)
 			}

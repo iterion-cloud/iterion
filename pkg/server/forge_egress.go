@@ -7,14 +7,19 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/connection"
 	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/SocialGouv/iterion/pkg/pluginsource"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 	"github.com/SocialGouv/iterion/pkg/secure/hostfold"
 	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/SocialGouv/iterion/pkg/trigger"
 	"github.com/SocialGouv/iterion/pkg/webhooks"
 )
 
@@ -694,4 +699,379 @@ func (t forgeEgressTransport) RoundTrip(req *http.Request) (*http.Response, erro
 // where the server's strictness is known).
 func canonicalForgeBase(raw string) (forgeOrigin, error) {
 	return parseForgeOrigin(raw, false)
+}
+
+// Write-time judgment of secret_overrides.
+//
+// A secret_overrides pin is judged when it is WRITTEN by the rule the
+// chokepoint applies when a credential is presented, so a pin that could
+// never be presented is a 400 naming its remedy instead of a refusal the
+// operator only meets in a delivery log. The judgment reads provenance the
+// way forgeCredentialForSecret does (who manages the secret's id), never
+// the secret's name: an admin renames a hand-entered secret at will, which
+// is also why a managed secret is never renamed (refuseManagedSecretGesture).
+//
+//   - A managed secret (a forge connection's token, or a repository
+//     integration's minted bot token) is accepted only under a forge-secret
+//     name of the lane's bots, only while its connection exists, and only on
+//     a lane that connection serves: a webhook of the connection's provider
+//     whose forge_base_url, when pinned, is one of the connection's
+//     origins; a trigger subscription naming a repository the connection
+//     integrates.
+//   - A hand-entered secret under a forge-secret name on a pinned forge
+//     webhook must be bound to the pin: the lane provider's SaaS origin or a
+//     host ITERION_WEBHOOK_FORGE_HOSTS lists for that provider. Under any
+//     other name, or on a lane without a pin, it keeps its alias: the server
+//     presents it to no forge but through the egress client, which binds it
+//     the same way.
+
+// errForgeBindingCheck marks a judgment that could not be made (a store
+// read failed): a server fault, never the caller's 400.
+var errForgeBindingCheck = errors.New("forge credential binding could not be checked")
+
+// secretOverrideStatus is the HTTP status a validateSecretOverrides error
+// answers.
+func secretOverrideStatus(err error) int {
+	if errors.Is(err, errForgeBindingCheck) {
+		return http.StatusInternalServerError
+	}
+	return http.StatusBadRequest
+}
+
+// secretOverrideLane is what a secret_overrides pin is judged against: the
+// lane that will spend it.
+type secretOverrideLane struct {
+	// kind names the lane in a refusal ("webhook", "trigger subscription").
+	kind string
+	// forgeNames are the workflow-secret names the lane's bots read their
+	// forge token under: forge_token and each bot's manifest forge.secret.
+	forgeNames []string
+	// provider is a webhook lane's forge provider; "" on a webhook lane that
+	// talks to no forge (generic, connector) and on a trigger lane.
+	provider forge.Provider
+	// pin is a webhook's forge_base_url ("" when unpinned).
+	pin string
+	// repo is a trigger subscription's repository; byRepo says the lane's
+	// forge is known through it (a trigger lane has no pin and no provider).
+	repo   string
+	byRepo bool
+}
+
+// forgeSecretNamesFor is forge_token plus the manifest forge.secret of each
+// bot, as the team that owns the lane resolves it. A bot whose manifest does
+// not resolve contributes the default name only.
+func (s *Server) forgeSecretNamesFor(ctx context.Context, tenantID string, botIDs ...string) []string {
+	seen := map[string]bool{bundle.DefaultForgeSecretName: true}
+	names := []string{bundle.DefaultForgeSecretName}
+	for _, id := range botIDs {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		var fr *bundle.ForgeRequirements
+		if m := s.botManifestFor(ctx, tenantID, id); m != nil {
+			fr = m.Forge
+		}
+		if n := fr.SecretName(); !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// webhookOverrideLane is the lane a webhook's pins are judged against. The
+// bots named are the config's bot_ids and default_bot_id; a wildcard
+// webhook names no bot, so only forge_token qualifies there.
+func (s *Server) webhookOverrideLane(ctx context.Context, cfg webhooks.Config) secretOverrideLane {
+	lane := secretOverrideLane{
+		kind:       "webhook",
+		forgeNames: s.forgeSecretNamesFor(ctx, cfg.TenantID, append([]string{cfg.DefaultBotID}, cfg.BotIDs...)...),
+		pin:        strings.TrimSpace(cfg.ForgeBaseURL),
+	}
+	switch cfg.Provider {
+	case webhooks.ProviderGitHub, webhooks.ProviderGitLab, webhooks.ProviderForgejo:
+		lane.provider = laneForgeProvider(cfg.Provider)
+	}
+	return lane
+}
+
+// triggerOverrideLane is the lane a trigger subscription's pins are judged
+// against: its bot, and the repository it names.
+func (s *Server) triggerOverrideLane(ctx context.Context, sub trigger.Subscription) secretOverrideLane {
+	return secretOverrideLane{
+		kind:       "trigger subscription",
+		forgeNames: s.forgeSecretNamesFor(ctx, sub.TenantID, sub.BotID),
+		repo:       strings.TrimSpace(sub.Repo),
+		byRepo:     true,
+	}
+}
+
+// judgeSecretOverrideBinding judges one pin (name → secretID) of tenantID
+// against lane; nil admits it.
+func (s *Server) judgeSecretOverrideBinding(ctx context.Context, tenantID, name, secretID string, lane secretOverrideLane) error {
+	owner, managed, err := s.forgeSecretOwner(ctx, tenantID, secretID)
+	if err != nil {
+		return fmt.Errorf("%w: secret_overrides[%s]: %v", errForgeBindingCheck, name, err)
+	}
+	isForgeName := slices.Contains(lane.forgeNames, name)
+	if !managed {
+		if !isForgeName || lane.provider == "" || lane.pin == "" {
+			return nil
+		}
+		return s.judgeOverridePin(name, secretID, owner, managed, lane)
+	}
+	if !isForgeName {
+		return fmt.Errorf("secret_overrides[%s]: secret %q is the managed token of forge connection %s, accepted only under a forge-secret name of this %s's bots (%s) — pin it under one of those names, or pin a secret of your own here",
+			name, secretID, owner.ID, lane.kind, strings.Join(lane.forgeNames, ", "))
+	}
+	if owner.Provider == "" {
+		return fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which no longer exists — pin the managed secret of a live connection, or clear the pin", name, secretID, owner.ID)
+	}
+	if lane.byRepo {
+		served, err := s.connectionServesRepo(ctx, tenantID, owner, secretID, lane.repo)
+		if err != nil {
+			return fmt.Errorf("%w: secret_overrides[%s]: %v", errForgeBindingCheck, name, err)
+		}
+		if !served {
+			repo := lane.repo
+			if repo == "" {
+				repo = "no repository"
+			}
+			return fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which does not serve this %s's repository (%s) — name a repository that connection integrates, or pin a secret of that repository's own connection",
+				name, secretID, owner.ID, lane.kind, repo)
+		}
+		return nil
+	}
+	if lane.provider == "" {
+		return fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, and this %s talks to no forge — a forge connection's token is pinned on a webhook of its own forge only", name, secretID, owner.ID, lane.kind)
+	}
+	if owner.Provider != lane.provider {
+		return fmt.Errorf("secret_overrides[%s]: secret %q is managed by %s connection %s, and this is a %s %s — pin it on a webhook of that forge, or pin that forge's own connection secret here",
+			name, secretID, owner.Provider, owner.ID, lane.provider, lane.kind)
+	}
+	if lane.pin == "" {
+		return nil
+	}
+	return s.judgeOverridePin(name, secretID, owner, managed, lane)
+}
+
+// judgeOverridePin asks the chokepoint whether the secret, bound by the
+// constructor a delivery binds it with (owner and managed as
+// forgeSecretOwner found them), may be presented to the webhook's pin: a
+// managed secret reaches its connection's forge, a hand-entered one the
+// lane provider's SaaS origin and that provider's ITERION_WEBHOOK_FORGE_HOSTS
+// entries.
+func (s *Server) judgeOverridePin(name, secretID string, owner forge.Connection, managed bool, lane secretOverrideLane) error {
+	strict := s.outboundStrict()
+	var cred boundForgeCredential
+	if managed {
+		cred = forgeCredentialForManagedSecret(owner, lane.provider, secretID, "", strict)
+	} else {
+		var err error
+		if cred, err = forgeCredentialForHandEnteredSecret(secretID, "", strict, lane.provider); err != nil {
+			return fmt.Errorf("%w: secret_overrides[%s]: %v", errForgeBindingCheck, name, err)
+		}
+	}
+	o, err := parseForgeOrigin(lane.pin, strict)
+	if err != nil {
+		return fmt.Errorf("secret_overrides[%s]: forge_base_url: %v", name, err)
+	}
+	if !cred.allowsOrigin(o) {
+		return fmt.Errorf("secret_overrides[%s]: forge_base_url %s is not an origin of %s — %s", name, o, cred.describe(), cred.remedy(o))
+	}
+	return nil
+}
+
+// connectionServesRepo reports whether conn serves repo through secretID.
+// The connection's own managed secret serves every live integration of the
+// connection — the orchestrator stamps it on each of them, so no single row
+// is "its" integration. Any other managed secret (a repository's minted
+// project-bot token) serves only the live integration it belongs to.
+func (s *Server) connectionServesRepo(ctx context.Context, tenantID string, conn forge.Connection, secretID, repo string) (bool, error) {
+	if repo == "" || secretID == "" || s.forgeIntegrations == nil {
+		return false, nil
+	}
+	ints, err := s.forgeIntegrations.ListByTenant(store.WithTenant(ctx, tenantID), tenantID)
+	if err != nil {
+		return false, fmt.Errorf("list the forge integrations of team %s: %w", tenantID, err)
+	}
+	connectionSecret := secretID == conn.ManagedSecretID
+	for _, ri := range ints {
+		if ri.ConnectionID != conn.ID || ri.Retired || !strings.EqualFold(ri.RepoFullName, repo) {
+			continue
+		}
+		if connectionSecret || ri.ManagedSecretID == secretID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// refuseManagedSecretGesture refuses a generic-secrets API gesture
+// (renaming, rewriting, deleting) on a secret a forge connection or a
+// repository integration manages: its name is what the orchestrator's pins,
+// the bot bindings and the by-name readers read, its value is the
+// connection's token, and its lifetime is the connection's — each changes
+// through the connection only. The error wraps errManagedSecretEdit (409) or
+// errForgeBindingCheck (500); nil when no connection manages the secret.
+func (s *Server) refuseManagedSecretGesture(ctx context.Context, rec secrets.GenericSecret, gesture string) error {
+	owner, managed, err := s.forgeSecretOwner(ctx, rec.ScopeTeamID, rec.ID)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errForgeBindingCheck, err)
+	}
+	if !managed {
+		return nil
+	}
+	remedy := "replace the token through the connection (PATCH /api/teams/{id}/forge/connections/" + owner.ID + " with \"pat\"); a repository's minted bot token is rotated by iterion"
+	if gesture == "deleted" {
+		remedy = "disconnect the connection (DELETE /api/teams/{id}/forge/connections/" + owner.ID + "), or disable the repository's bots, which removes the token it manages"
+	}
+	return fmt.Errorf("%w: secret %s is managed by forge connection %s and is not %s through the secrets API — %s",
+		errManagedSecretEdit, rec.ID, owner.ID, gesture, remedy)
+}
+
+// errManagedSecretEdit marks a refused gesture on a managed secret.
+var errManagedSecretEdit = errors.New("managed forge secret")
+
+// managedSecretGestureStatus is the HTTP status of a
+// refuseManagedSecretGesture error.
+func managedSecretGestureStatus(err error) int {
+	if errors.Is(err, errForgeBindingCheck) {
+		return http.StatusInternalServerError
+	}
+	return http.StatusConflict
+}
+
+// errPluginSourceSecretRefused marks a plugin-source or context-binding read
+// credential the server refuses to present to the source's git_url: a 400
+// at write time, a failed fetch at launch.
+var errPluginSourceSecretRefused = errors.New("plugin source read credential refused")
+
+// pluginSourceSecretStatus is the HTTP status of a bindPluginSourceSecret
+// error: the caller's choice is refused (400), anything else is the
+// server's failure to check it (500).
+func pluginSourceSecretStatus(err error) int {
+	if errors.Is(err, errPluginSourceSecretRefused) {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
+}
+
+// bindPluginSourceSecret binds the read credential a plugin source or a
+// context binding names (secretID, in team tenantID) to the origins it may
+// reach, and checks gitURL's origin is one of them. The fetcher hands the
+// value to git for an admin-chosen URL, so the secret is judged like any
+// other stored forge credential: it must be a team-scoped secret of the team
+// (never a member's personal one); a secret a forge connection or a
+// repository integration manages reaches only that connection's forge; any
+// other secret reaches the SaaS origin of the forge its URL names and the
+// operator's ITERION_WEBHOOK_FORGE_HOSTS entries. With open set it returns
+// the plaintext — only after the origin check passed.
+func (s *Server) bindPluginSourceSecret(ctx context.Context, tenantID, secretID, gitURL string, open bool) (string, error) {
+	if s.genericSecrets == nil {
+		return "", fmt.Errorf("plugin source read credential %s: this server has no secret store to read it from", secretID)
+	}
+	rec, err := s.genericSecrets.Get(store.WithTenant(ctx, tenantID), secretID)
+	if errors.Is(err, secrets.ErrGenericSecretNotFound) {
+		return "", fmt.Errorf("%w: secret %s is not a secret of team %s", errPluginSourceSecretRefused, secretID, tenantID)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read plugin source read credential %s of team %s: %w", secretID, tenantID, err)
+	}
+	if rec.ScopeTeamID != tenantID || rec.ScopeUserID != "" {
+		return "", fmt.Errorf("%w: secret %s is not a team-scoped secret of team %s — a plugin source or a context binding is team policy and reads a team secret, never a member's personal one", errPluginSourceSecretRefused, secretID, tenantID)
+	}
+	strict := s.outboundStrict()
+	owner, managed, err := s.forgeSecretOwner(ctx, tenantID, secretID)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errForgeBindingCheck, err)
+	}
+	var cred boundForgeCredential
+	if managed {
+		cred = forgeCredentialForManagedSecret(owner, owner.Provider, secretID, "", strict)
+	} else if cred, err = forgeCredentialForHandEnteredSecret(secretID, "", strict, forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderForgejo); err != nil {
+		return "", fmt.Errorf("%w: %v", errForgeBindingCheck, err)
+	}
+	if err := cred.permits(gitURL, strict); err != nil {
+		return "", fmt.Errorf("%w: git_url: %v", errPluginSourceSecretRefused, err)
+	}
+	if !open {
+		return "", nil
+	}
+	if s.sealer == nil {
+		return "", fmt.Errorf("plugin source read credential %s: this server has no sealer to open it", secretID)
+	}
+	plain, err := secrets.OpenGenericSecret(s.sealer, rec.ID, rec.SealedSecret)
+	if err != nil {
+		return "", fmt.Errorf("open plugin source read credential %s: %w", secretID, err)
+	}
+	return string(plain), nil
+}
+
+// pluginSourceCredential is the CredentialFor of the server's plugin-source
+// fetcher, which the plugin sources and the context bindings share: the
+// source's secret, bound to its git_url's origin before git receives it.
+func (s *Server) pluginSourceCredential(ctx context.Context, src pluginsource.PluginSource) (string, error) {
+	if src.SecretID == "" {
+		return "", nil
+	}
+	return s.bindPluginSourceSecret(ctx, src.TenantID, src.SecretID, src.GitURL, true)
+}
+
+// installPluginSourceCredential makes f read its credentials through
+// pluginSourceCredential: every fetch this server and the launch-time
+// resolver sharing f perform presents a secret only to an origin bound to
+// it. It replaces whatever CredentialFor f carried.
+func (s *Server) installPluginSourceCredential(f *pluginsource.Fetcher) *pluginsource.Fetcher {
+	if f != nil {
+		f.CredentialFor = s.pluginSourceCredential
+	}
+	return f
+}
+
+// triggerRepoURL is the clone URL a trigger launch whose plan pins secrets
+// clones with. A pinned managed secret of a forge connection clones from
+// that connection's instance — forge.CloneURLFor(base, repo) — whatever URL
+// the event carried: a custom emit, a connector payload or a forge event
+// names the URL, and the runner presents the pinned token to its host. The
+// connection must still serve the plan's repository, and two pins of
+// different connections are refused (no single instance to clone from).
+// A plan without a managed pin keeps the event's URL.
+func (s *Server) triggerRepoURL(ctx context.Context, plan trigger.LaunchPlan) (string, error) {
+	names := make([]string, 0, len(plan.SecretOverrides))
+	for name := range plan.SecretOverrides {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var owner forge.Connection
+	pinnedName := ""
+	for _, name := range names {
+		secretID := plan.SecretOverrides[name]
+		conn, managed, err := s.forgeSecretOwner(ctx, plan.TenantID, secretID)
+		if err != nil {
+			return "", fmt.Errorf("bind secret_overrides[%s] of bot %s: %w", name, plan.BotID, err)
+		}
+		if !managed {
+			continue
+		}
+		if conn.Provider == "" {
+			return "", fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which no longer exists — the launch has no forge instance to clone from", name, secretID, conn.ID)
+		}
+		if pinnedName != "" && conn.ID != owner.ID {
+			return "", fmt.Errorf("secret_overrides[%s] and [%s] pin the managed secrets of two forge connections (%s, %s) — the launch clones from one instance only", pinnedName, name, owner.ID, conn.ID)
+		}
+		served, err := s.connectionServesRepo(ctx, plan.TenantID, conn, secretID, plan.Repo)
+		if err != nil {
+			return "", fmt.Errorf("bind secret_overrides[%s] of bot %s: %w", name, plan.BotID, err)
+		}
+		if !served {
+			return "", fmt.Errorf("secret_overrides[%s]: secret %q is managed by forge connection %s, which does not serve repository %q — the launch is refused rather than cloning with that connection's token", name, secretID, conn.ID, plan.Repo)
+		}
+		owner, pinnedName = conn, name
+	}
+	if pinnedName == "" {
+		return plan.RepoURL, nil
+	}
+	return forge.CloneURLFor(owner.BaseURL(), plan.Repo), nil
 }
