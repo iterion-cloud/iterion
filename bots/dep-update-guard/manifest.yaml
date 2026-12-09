@@ -23,8 +23,9 @@ version: 2.17.0
 ## post_feedback carry or re-publish a green (and attribute an alignment) only
 ## when the gate-history commit read's `iterion_publishers` (an alignment:
 ## `iterion_publications`) records the status as published by the grant's own
-## bot (`grant_bot`) — an App-written status
-## is any bot's of the installation. A carry, a carried hold and a
+## bot — its slug, tenant and botsource (`grant_bot`, `grant_tenant`,
+## `grant_bot_source_tenant`, `grant_bot_source_tier`) — an App-written status
+## is any bot's of the installation, and a slug any team's. A carry, a carried hold and a
 ## re-publication send `gate.derived_from: <original audit head>`, so the
 ## server can hold a derived green to a same-bot origin.
 ## The audit is handed the whole change or the head is held: a dependency

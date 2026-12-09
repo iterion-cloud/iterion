@@ -143,7 +143,8 @@ a file counts as it when an own, unedited review of this App's carries the
 `committed` marker of a commit whose status history holds that publication —
 a green status of the gate context, stamped with its change, written by this
 App and linking that very review, which the server records
-(`iterion_publications`) as published by this bot's grant. Neither another
+(`iterion_publications`) as published by this bot's grant — the same slug,
+tenant and botsource as the reading grant's, never the slug alone. Neither another
 gating bot's review nor this bot's own hold on the commit names it; a later
 verdict of this bot on the commit (a `/vetty` re-audit) does not unmake it;
 and only this App's own unedited reviews are read for it, so an outsider's

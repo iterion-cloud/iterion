@@ -281,7 +281,7 @@ func TestRunReads_TheGateHistoryNamesTheVerdictsPublisher(t *testing.T) {
 	}
 	if ok, err := w.s.gateDecisions.claim(context.Background(), gateDecisionKey(conn, "acme/widgets", readsSHA, "vetty/deps"), gateMark{
 		Decision: newGateDecision(time.Now()), Status: gateMarkStatus{State: "success"},
-		Publisher: &gatePublisherRecord{Bot: "review-pr", RunID: "run-forger"},
+		Publisher: &gatePublisherRecord{Bot: "review-pr", RunID: "run-forger", Tenant: "team1"},
 	}, time.Hour); err != nil || !ok {
 		t.Fatalf("seed the mark: %v %v", ok, err)
 	}
@@ -298,7 +298,7 @@ func TestRunReads_TheGateHistoryNamesTheVerdictsPublisher(t *testing.T) {
 		if kind == "viewer" {
 			continue
 		}
-		want := []gatePublisherView{{Context: "vetty/deps", Bot: "review-pr", RunID: "run-forger", State: "success", PublishedByBot: true}}
+		want := []gatePublisherView{{Context: "vetty/deps", Bot: "review-pr", RunID: "run-forger", Tenant: "team1", State: "success", PublishedByBot: true}}
 		if out.Publishers == nil || !slices.Equal(*out.Publishers, want) {
 			t.Fatalf("%s = %d %s, want the publisher record %+v", kind, code, raw, want)
 		}
@@ -335,14 +335,14 @@ func TestGatePublications_EveryPublicationOfACheckByItsReview(t *testing.T) {
 	}
 	const base = "https://github.com/o/r/pull/42#pullrequestreview-"
 	t0 := time.Now().Add(-time.Hour)
-	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0, base+"1", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-a"})
-	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(time.Minute), base+"2", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-b"})
-	never := claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(2*time.Minute), base+"3", "failure", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-c"})
+	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0, base+"1", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-a", Tenant: "team1"})
+	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(time.Minute), base+"2", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-b", Tenant: "team1"})
+	never := claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(2*time.Minute), base+"3", "failure", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-c", Tenant: "team1"})
 	if err := s.gateDecisions.release(context.Background(), gateDecisionKey(conn, "o/r", authorityHeadX, "vetty/deps"), never); err != nil {
 		t.Fatal(err)
 	}
 	claimMark(t, s, conn, "o/r", authorityHeadX, "vetty/deps", t0.Add(3*time.Minute), base+"4", "success", nil)
-	claimMark(t, s, conn, "o/r", authorityHeadX, "revi/review", t0, base+"5", "failure", &gatePublisherRecord{Bot: "review-pr", RunID: "run-r"})
+	claimMark(t, s, conn, "o/r", authorityHeadX, "revi/review", t0, base+"5", "failure", &gatePublisherRecord{Bot: "review-pr", RunID: "run-r", Tenant: "team1"})
 
 	history := []forge.GateStatus{
 		{Context: "vetty/deps", TargetURL: base + "4"}, {Context: "vetty/deps", TargetURL: base + "3"},
@@ -350,19 +350,19 @@ func TestGatePublications_EveryPublicationOfACheckByItsReview(t *testing.T) {
 		{Context: "vetty/deps", TargetURL: base + "1"}, {Context: "vetty/deps"},
 		{Context: "revi/review", TargetURL: base + "1"}, {Context: "other/check", TargetURL: base + "1"},
 	}
-	got, err := s.gatePublicationsFor(context.Background(), conn, "o/r", authorityHeadX, history)
+	got, err := s.gatePublicationsFor(context.Background(), conn, "o/r", authorityHeadX, "team1", history)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []gatePublisherView{
-		{Context: "vetty/deps", TargetURL: base + "1", Bot: "dep-update-guard", RunID: "run-a", State: "success", PublishedByBot: true},
-		{Context: "vetty/deps", TargetURL: base + "2", Bot: "dep-update-guard", RunID: "run-b", State: "success", PublishedByBot: true},
+		{Context: "vetty/deps", TargetURL: base + "1", Bot: "dep-update-guard", RunID: "run-a", Tenant: "team1", State: "success", PublishedByBot: true},
+		{Context: "vetty/deps", TargetURL: base + "2", Bot: "dep-update-guard", RunID: "run-b", Tenant: "team1", State: "success", PublishedByBot: true},
 		{Context: "vetty/deps", TargetURL: base + "4", State: "success"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("publications =\n%+v\nwant\n%+v", got, want)
 	}
-	newest, err := s.gatePublishersFor(context.Background(), conn, "o/r", authorityHeadX, []string{"vetty/deps"})
+	newest, err := s.gatePublishersFor(context.Background(), conn, "o/r", authorityHeadX, "team1", []string{"vetty/deps"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,8 +384,8 @@ func TestRunReads_TheStatusHistoryNamesEachPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	t0 := time.Now().Add(-time.Hour)
-	claimMark(t, w.s, conn, "acme/widgets", readsSHA, "vetty/deps", t0, "https://x/r/1", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-a"})
-	claimMark(t, w.s, conn, "acme/widgets", readsSHA, "vetty/deps", t0.Add(time.Minute), "https://x/r/2", "failure", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-b"})
+	claimMark(t, w.s, conn, "acme/widgets", readsSHA, "vetty/deps", t0, "https://x/r/1", "success", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-a", Tenant: "team1"})
+	claimMark(t, w.s, conn, "acme/widgets", readsSHA, "vetty/deps", t0.Add(time.Minute), "https://x/r/2", "failure", &gatePublisherRecord{Bot: "dep-update-guard", RunID: "run-b", Tenant: "team1"})
 	g := prGrant(publishCapGateHistoryRead)
 	g.Bot = "dep-update-guard"
 	tok := w.grant(t, "run-1", g)
@@ -399,11 +399,11 @@ func TestRunReads_TheStatusHistoryNamesEachPublication(t *testing.T) {
 		return out
 	}
 	out := read("commit_statuses")
-	want := []gatePublisherView{{Context: "vetty/deps", TargetURL: "https://x/r/1", Bot: "dep-update-guard", RunID: "run-a", State: "success", PublishedByBot: true}}
+	want := []gatePublisherView{{Context: "vetty/deps", TargetURL: "https://x/r/1", Bot: "dep-update-guard", RunID: "run-a", Tenant: "team1", State: "success", PublishedByBot: true}}
 	if out.Publications == nil || !slices.Equal(*out.Publications, want) {
 		t.Fatalf("commit_statuses iterion_publications = %v, want %+v", out.Publications, want)
 	}
-	wantNewest := []gatePublisherView{{Context: "vetty/deps", TargetURL: "https://x/r/2", Bot: "dep-update-guard", RunID: "run-b", State: "failure", PublishedByBot: true}}
+	wantNewest := []gatePublisherView{{Context: "vetty/deps", TargetURL: "https://x/r/2", Bot: "dep-update-guard", RunID: "run-b", Tenant: "team1", State: "failure", PublishedByBot: true}}
 	if out.Publishers == nil || !slices.Equal(*out.Publishers, wantNewest) {
 		t.Fatalf("commit_statuses iterion_publishers = %v, want the newest verdict %+v", out.Publishers, wantNewest)
 	}

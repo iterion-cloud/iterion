@@ -107,6 +107,33 @@ func (m gateMark) live() gateMark {
 	return m
 }
 
+// abandon is m with decision id marked abandoned wherever it sits in m's
+// chain: a claim displaced by a newer one and released afterwards is no
+// longer the head, and it still never posted. The chain is copied down to the
+// marked entry, never written in place — a reader may hold the marks newest
+// returned. changed is false when no live entry names id.
+func (m gateMark) abandon(id string) (gateMark, bool) {
+	if id == "" {
+		return m, false
+	}
+	if m.Decision.ID == id {
+		if m.Abandoned {
+			return m, false
+		}
+		m.Abandoned = true
+		return m, true
+	}
+	if m.Prev == nil {
+		return m, false
+	}
+	prev, changed := m.Prev.abandon(id)
+	if !changed {
+		return m, false
+	}
+	m.Prev = &prev
+	return m, true
+}
+
 // gateDecisionStore holds the marks.
 type gateDecisionStore interface {
 	// claim records m on key unless the mark there names a newer decision, and
@@ -115,8 +142,9 @@ type gateDecisionStore interface {
 	// newest reads the decision key effectively stands for; found is false
 	// when there is none.
 	newest(ctx context.Context, key string) (m gateMark, found bool, err error)
-	// release abandons key's mark when it still names d: its decision will
-	// neither post nor wait, and older deferred verdicts must be able to land.
+	// release abandons d's mark on key wherever it sits in the chain: its
+	// decision will neither post nor wait, older deferred verdicts must be
+	// able to land, and it is no publication (gatePublicationsFor).
 	release(ctx context.Context, key string, d gateDecision) error
 }
 
@@ -322,11 +350,14 @@ func (v *valkeyGateDecisionStore) release(ctx context.Context, key string, d gat
 			return err
 		}
 		var cur gateMark
-		if json.Unmarshal(raw, &cur) != nil || cur.Abandoned || cur.Decision.ID != d.ID {
-			return nil // not this decision's claim any more, or already let go
+		if err := json.Unmarshal(raw, &cur); err != nil {
+			return fmt.Errorf("read the gate decision mark: %w", err)
 		}
-		cur.Abandoned = true
-		b, err := json.Marshal(cur)
+		next, changed := cur.abandon(d.ID)
+		if !changed {
+			return nil // no live entry of this decision: never claimed here, or already let go
+		}
+		b, err := json.Marshal(next)
 		if err != nil {
 			return err
 		}
@@ -373,10 +404,12 @@ func (s *memoryGateDecisionStore) release(_ context.Context, key string, d gateD
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cur, ok := s.marks[key]; ok && !cur.m.Abandoned && cur.m.Decision.ID == d.ID {
-		cur.m.Abandoned = true
-		cur.expires = now.Add(gateDecisionTTL)
-		s.marks[key] = cur
+	if cur, ok := s.marks[key]; ok {
+		if next, changed := cur.m.abandon(d.ID); changed {
+			cur.m = next
+			cur.expires = now.Add(gateDecisionTTL)
+			s.marks[key] = cur
+		}
 	}
 	return nil
 }

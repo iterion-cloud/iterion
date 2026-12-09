@@ -1017,7 +1017,7 @@ func (s *Server) handleForgePublishReview(w http.ResponseWriter, r *http.Request
 	// on the request as sent, before any marker is rendered inert. The
 	// comments are neutralised whatever the grant, BEFORE the summary-mode
 	// fold below and the forge's own fallback fold put them in the body.
-	markersLive := s.publishMayCarryVerdictMarkers(r.Context(), conn, call.grant, req.Gate, req.Summary)
+	markersLive := s.publishMayCarryVerdictMarkers(r.Context(), conn, call, req.Gate, req.Summary)
 	review := forge.NewReview{Body: neutraliseVerdictMarkers(req.Summary, markersLive)}
 	for i := range req.Comments {
 		req.Comments[i].Body = neutraliseVerdictMarkers(req.Comments[i].Body, false)
@@ -1044,7 +1044,7 @@ func (s *Server) handleForgePublishReview(w http.ResponseWriter, r *http.Request
 		// "never reviewed", and unblockable by another review.
 		decision := newGateDecision(s.gateNow())
 		gate := s.postAuthorizedGateStatus(r.Context(), conn, call, number, req.Gate, req.Summary, "", decision)
-		deferred := s.deferGateVerdict(token, grant.Repo, number, req.Gate, "", decision, &gate)
+		deferred := s.deferGateVerdict(r.Context(), token, grant.Repo, number, req.Gate, "", decision, &gate)
 		if !deferred && !gate.posted && !gate.superseded {
 			s.releaseGateDecision(r.Context(), gate.markKey, decision)
 		}
@@ -1114,7 +1114,7 @@ func (s *Server) handleForgePublishReview(w http.ResponseWriter, r *http.Request
 	// already landed), it is reported in the response + logged.
 	decision := newGateDecision(s.gateNow())
 	gate := s.postAuthorizedGateStatus(r.Context(), conn, call, number, req.Gate, req.Summary, res.URL, decision)
-	deferred := s.deferGateVerdict(token, grant.Repo, number, req.Gate, res.URL, decision, &gate)
+	deferred := s.deferGateVerdict(r.Context(), token, grant.Repo, number, req.Gate, res.URL, decision, &gate)
 	if !deferred && !gate.posted && !gate.superseded {
 		s.releaseGateDecision(r.Context(), gate.markKey, decision)
 	}

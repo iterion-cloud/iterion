@@ -259,9 +259,9 @@ func TestADeferralKeepsTheNewerOfTwoDecisions(t *testing.T) {
 	limited := func() *gateOutcome {
 		return &gateOutcome{requested: true, rateLimited: true, resetAt: reset, errText: "limited"}
 	}
-	w.s.deferGateVerdict("tok-gate", "o/r", 42, gate(3), "", newer, limited())
+	w.s.deferGateVerdict(context.Background(), "tok-gate", "o/r", 42, gate(3), "", newer, limited())
 	out := limited()
-	w.s.deferGateVerdict("tok-gate", "o/r", 42, gate(0), "", older, out)
+	w.s.deferGateVerdict(context.Background(), "tok-gate", "o/r", 42, gate(0), "", older, out)
 	if g := mustGrant(t, w.s, "tok-gate"); g.Deferred == nil || g.Deferred.Decision.ID != "newer" {
 		t.Fatalf("the grant keeps %+v, want the newer decision", g.Deferred)
 	}
@@ -596,13 +596,14 @@ func TestAReleasedClaimStandsForItsPredecessor(t *testing.T) {
 				t.Errorf("the predecessor re-claiming its own mark: %v (err %v)", ok, err)
 			}
 			// Releasing a decision that is not the claim's top — a's own
-			// claim is b's predecessor, not the top — is a no-op: only the
-			// top can let go.
+			// claim is b's predecessor, not the top — abandons it where it
+			// sits (gateMark.abandon): it will neither post nor wait, so the
+			// key stands for nothing once b, above it, is abandoned too.
 			if err := st.release(ctx, key, a.Decision); err != nil {
 				t.Fatal(err)
 			}
-			if m, found, _ := st.newest(ctx, key); !found || m.Decision.ID != "a" {
-				t.Errorf("after the no-op release the predecessor no longer stands: %+v (found %v)", m, found)
+			if m, found, _ := st.newest(ctx, key); found {
+				t.Errorf("after its release the predecessor still stands: %+v", m)
 			}
 		})
 	}

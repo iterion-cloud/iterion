@@ -512,8 +512,8 @@ func TestDepUpdateGuardScopeAlignmentIsBoundToItsPublication(t *testing.T) {
 	// published by a bot's grant when byBot — a record saying no bot
 	// published it attests nothing, whatever bot it names.
 	recorded := func(review int, state string, byBot bool) map[string][]map[string]any {
-		return map[string][]map[string]any{aligned: {{"context": "vetty/deps", "target_url": reviewURL(review),
-			"state": state, "published_by_bot": byBot, "bot": gtDefaultBot, "run_id": grantRunID}}}
+		return map[string][]map[string]any{aligned: {gtOwnRecord(map[string]any{"context": "vetty/deps", "target_url": reviewURL(review),
+			"state": state, "published_by_bot": byBot})}}
 	}
 	committed := func(st map[string]any, pubs map[string][]map[string]any) *contForge {
 		return &contForge{t: t, reviews: []map[string]any{committedOn(1, aligned)},

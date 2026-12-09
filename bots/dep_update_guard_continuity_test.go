@@ -456,6 +456,10 @@ type contForge struct {
 	// grantBot is how the gate-history answer names the grant's bot: ""
 	// as the server does, "absent" leaves the field out, "empty" sends "".
 	grantBot string
+	// grantIdentity, when set, is the tenant, botsource tenant and tier the
+	// answer names for the grant's bot (grantGateway.tenant…); recordIdentity
+	// the ones its records name (grantGateway.recordIdentity).
+	grantIdentity, recordIdentity *[3]string
 }
 
 func (f *contForge) requests() []string {
@@ -738,6 +742,10 @@ func runContinuityGrant(t *testing.T, ws, head string, forge http.Handler, over 
 			grant.publicationOf = cf.publicationOf
 		}
 		grant.publicationsOn = cf.publicationsOn
+		if cf.grantIdentity != nil {
+			grant.tenant, grant.sourceTenant, grant.sourceTier = cf.grantIdentity[0], cf.grantIdentity[1], cf.grantIdentity[2]
+		}
+		grant.recordIdentity = cf.recordIdentity
 		switch cf.grantBot {
 		case "absent":
 			grant.bot = ""

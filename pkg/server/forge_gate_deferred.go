@@ -44,6 +44,12 @@ type gateDeferral struct {
 	// Publisher is the bot and run the deferred verdict is published for,
 	// recorded on the mark its replay claims.
 	Publisher gatePublisher `json:"publisher,omitempty"`
+	// MarkKey is the verdict-order mark a post of this verdict claimed, once
+	// one did: a deferral given up — its attempts spent, its replay refused
+	// for good, or replaced on the grant by a newer one — releases it, since
+	// the verdict will then neither post nor wait. Empty while no post got as
+	// far as the claim.
+	MarkKey string `json:"mark_key,omitempty"`
 }
 
 // gateDeferBackoff is the first wait when the forge named none; it doubles
@@ -111,7 +117,7 @@ func (out *gateOutcome) noteTransient(err error) {
 // the newest decision of its run, it replaces the grant's record of an earlier
 // posted verdict — unless a verdict decided later already waits there, which
 // makes this one moot. The outcome's error says which.
-func (s *Server) deferGateVerdict(token, repo string, number int, gate *publishReviewGate, reviewURL string, decision gateDecision, out *gateOutcome) (owned bool) {
+func (s *Server) deferGateVerdict(ctx context.Context, token, repo string, number int, gate *publishReviewGate, reviewURL string, decision gateDecision, out *gateOutcome) (owned bool) {
 	if out == nil || out.posted || (!out.rateLimited && !out.transient) || gate == nil || s.forgePublishTokens == nil {
 		return false
 	}
@@ -119,16 +125,25 @@ func (s *Server) deferGateVerdict(token, repo string, number int, gate *publishR
 		return false
 	}
 	retryAt := gateRetryAt(s.gateNow(), out.resetAt, 1)
-	d := &gateDeferral{Gate: *gate, ReviewURL: reviewURL, Repo: repo, Number: number, Decision: decision, RetryAt: retryAt, Attempts: 1, Publisher: out.publisher}
+	d := &gateDeferral{Gate: *gate, ReviewURL: reviewURL, Repo: repo, Number: number, Decision: decision, RetryAt: retryAt, Attempts: 1, Publisher: out.publisher, MarkKey: out.markKey}
 	kept := false
+	var replaced *gateDeferral
 	found, err := s.forgePublishTokens.update(token, func(g *ForgePublishGrant) {
-		kept = false // the update may run again on a contended write
+		kept, replaced = false, nil // the update may run again on a contended write
 		if g.Deferred != nil && g.Deferred.Decision.newerThan(decision) {
 			return
+		}
+		if g.Deferred != nil && g.Deferred.Decision.ID != decision.ID {
+			replaced = g.Deferred
 		}
 		g.Deferred, g.Verdict = d, nil
 		kept = true
 	})
+	if err == nil && found && kept && replaced != nil {
+		// The verdict this one replaces will never be replayed: its claim
+		// leads to nothing now.
+		s.releaseDeferral(ctx, replaced)
+	}
 	switch {
 	case err != nil || !found:
 		if s.logger != nil {
@@ -137,6 +152,9 @@ func (s *Server) deferGateVerdict(token, repo string, number int, gate *publishR
 		}
 		return false
 	case !kept:
+		// A verdict decided later waits in this one's place: this one will
+		// neither post nor wait, and lets go of any check it claimed.
+		s.releaseGateDecision(ctx, out.markKey, decision)
 		out.errText = "a verdict decided later already waits to be posted: " + out.errText
 		return true
 	default:
@@ -187,8 +205,11 @@ func (s *Server) replaceDeferral(token string, d *gateDeferral, next *gateDeferr
 // on a shared grant.
 func (s *Server) replayGateDeferral(ctx context.Context, run *store.Run, token string, grant ForgePublishGrant, d *gateDeferral) bool {
 	if d.Attempts >= gateDeferMaxAttempts {
-		if _, err := s.replaceDeferral(token, d, nil); err != nil {
+		switch swapped, err := s.replaceDeferral(token, d, nil); {
+		case err != nil:
 			s.logWarn("forge gate: run %s's deferred verdict could not be cleared: %v", run.ID, err)
+		case swapped:
+			s.releaseDeferral(ctx, d)
 		}
 		s.logWarn("forge gate: run %s's deferred verdict was refused %d time(s) — answering the run as unanswered", run.ID, d.Attempts)
 		s.retireDeferredGrant(run, token)
@@ -233,11 +254,16 @@ func (s *Server) replayGateDeferral(ctx context.Context, run *store.Run, token s
 		s.retireDeferredGrant(run, token)
 		return false
 	case gate.rateLimited || gate.transient:
+		rearmed, changed := next, false
 		if gate.resetAt.After(s.gateNow()) {
-			rearmed := next
-			rearmed.RetryAt = gateRetryAt(s.gateNow(), gate.resetAt, next.Attempts)
+			rearmed.RetryAt, changed = gateRetryAt(s.gateNow(), gate.resetAt, next.Attempts), true
+		}
+		if gate.markKey != "" && gate.markKey != next.MarkKey {
+			rearmed.MarkKey, changed = gate.markKey, true
+		}
+		if changed {
 			if _, err := s.replaceDeferral(token, &next, &rearmed); err != nil {
-				s.logWarn("forge gate: run %s's deferred verdict keeps its backoff, the forge's reset could not be recorded: %v", run.ID, err)
+				s.logWarn("forge gate: run %s's deferred verdict keeps its backoff and its mark, the forge's reset or the claim could not be recorded: %v", run.ID, err)
 			}
 		}
 		return true
@@ -249,6 +275,7 @@ func (s *Server) replayGateDeferral(ctx context.Context, run *store.Run, token s
 		if _, err := s.replaceDeferral(token, &next, nil); err != nil {
 			s.logWarn("forge gate: run %s's deferred verdict could not be cleared: %v", run.ID, err)
 		}
+		s.releaseDeferral(ctx, deferralClaimed(&next, gate))
 		s.settleGateRun(run, gateSettledSuperseded, gate.sha)
 		s.cutBackGrant(run, token)
 		if s.logger != nil {
@@ -259,6 +286,7 @@ func (s *Server) replayGateDeferral(ctx context.Context, run *store.Run, token s
 	if _, err := s.replaceDeferral(token, &next, nil); err != nil {
 		s.logWarn("forge gate: run %s's deferred verdict could not be cleared: %v", run.ID, err)
 	}
+	s.releaseDeferral(ctx, deferralClaimed(&next, gate))
 	// A replay refused for its pin left nothing on the head, exactly like the
 	// endpoint's own refusal: record it, or the ordinary repair below paints
 	// "review died" over a verdict the gate declined (#1632).
@@ -266,6 +294,27 @@ func (s *Server) replayGateDeferral(ctx context.Context, run *store.Run, token s
 	s.logWarn("forge gate: run %s's deferred verdict was not posted (%s) — answering the run as unanswered", run.ID, gate.errText)
 	s.retireDeferredGrant(run, token)
 	return false
+}
+
+// deferralClaimed is d naming the mark its latest post claimed: the one this
+// replay's post took, else the one an earlier post recorded.
+func deferralClaimed(d *gateDeferral, gate gateOutcome) *gateDeferral {
+	if gate.markKey == "" {
+		return d
+	}
+	c := *d
+	c.MarkKey = gate.markKey
+	return &c
+}
+
+// releaseDeferral abandons the claim of a deferred verdict that will neither
+// post nor wait any more (releaseGateDecision). A deferral whose posts never
+// reached the claim holds none.
+func (s *Server) releaseDeferral(ctx context.Context, d *gateDeferral) {
+	if d == nil || d.MarkKey == "" {
+		return
+	}
+	s.releaseGateDecision(ctx, d.MarkKey, d.Decision)
 }
 
 // retireDeferredGrant brings the grant of a run that owes no gate repair down

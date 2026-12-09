@@ -1524,8 +1524,9 @@ tool continuity:
     # verdicts on the change whose status — written by this App — the forge
     # holds green, stamped with the change and linking that review, and that
     # the server records as published by THIS bot's grant
-    # (iterion_publishers naming grant_bot): an App-written status alone is
-    # any bot's of the installation.
+    # (iterion_publishers naming the grant's bot: grant_bot, grant_tenant,
+    # grant_bot_source_tenant, grant_bot_source_tier): an App-written status
+    # alone is any bot's of the installation, and a slug alone any team's.
     #
     # want="hold" asks the mirror question: may this change's supply-chain
     # hold be carried onto `head`? Same reading, same edit and foreign-stamp
@@ -1587,10 +1588,13 @@ tool continuity:
             return "the publish grant's connection speaks as an identity with no user id, so no verdict or status can be told as this App's", []
         stamp = " · " + pid
         statuses, publishers, grant_bots = {}, {}, set()
+        def grant_identity(answered):
+            return tuple(text(answered.get(f)) for f in
+                         ("grant_bot", "grant_tenant", "grant_bot_source_tenant", "grant_bot_source_tier"))
         for sha in sorted(set([k["sha"] for k in same] + [head])):
             answered = read("commit_status", sha)
             publishers[sha] = answered.get("iterion_publishers")
-            grant_bots.add(text(answered.get("grant_bot")))
+            grant_bots.add(grant_identity(answered))
             combined = answered.get("combined_status")
             listed = combined.get("statuses") if isinstance(combined, dict) else None
             if not isinstance(listed, list) or (isinstance(combined.get("total_count"), int) and
@@ -1635,18 +1639,25 @@ tool continuity:
                             "source, and a foreign one vetoes"), []
         # Who PUBLISHED the status the context holds current on a sha: the
         # server's own record (iterion_publishers), matched against the bot
-        # the reading grant was minted for (grant_bot). The App writes the
-        # status of every bot the installation serves, so the forge's creator
-        # says nothing about which bot computed the verdict; only a record
-        # naming this bot, published by its grant, makes it this bot's. An
-        # answer naming no grant bot, or several, attests nothing.
+        # the reading grant was minted for: its slug, its tenant and the
+        # botsource row and tier that served it (grant_bot, grant_tenant,
+        # grant_bot_source_tenant, grant_bot_source_tier). The App writes the
+        # status of every bot the installation serves, and another team's
+        # connection to the forge may run a bot under the same slug, so the
+        # forge's creator says nothing about which bot computed the verdict;
+        # only a record naming this whole bot makes it this bot's. An answer
+        # naming no grant bot or tenant, or several, attests nothing.
         def bot_published(sha):
             bots = sorted(grant_bots)
             listed = publishers.get(sha)
-            if len(bots) != 1 or not bots[0] or not isinstance(listed, list):
+            if len(bots) != 1 or not bots[0][0] or not bots[0][1] or not isinstance(listed, list):
                 return False
+            bot, tenant, source_tenant, source_tier = bots[0]
             return any(isinstance(p, dict) and text(p.get("context")) == gctx and p.get("published_by_bot") is True
-                       and text(p.get("bot")) == bots[0] and text(p.get("state")) == settled for p in listed)
+                       and text(p.get("bot")) == bot and text(p.get("tenant")) == tenant
+                       and text(p.get("bot_source_tenant")) == source_tenant
+                       and text(p.get("bot_source_tier")) == source_tier
+                       and text(p.get("state")) == settled for p in listed)
         def eligible(k):
             st = statuses.get(k["sha"])
             return (k["own"] and k["verdict"] in carryable and st is not None and bool(k["url"])
@@ -1719,7 +1730,9 @@ tool continuity:
         # publication posted — the gate context's, success, stamped with the
         # marker's change, written by this App, linking that very review —
         # and the server records that publication (iterion_publications:
-        # this context, that review) as this grant's bot's success. The App
+        # this context, that review) as the success of this grant's bot —
+        # its slug, tenant and botsource row and tier, never the slug alone:
+        # another team's connection to the forge may publish under it. The App
         # writes the reviews and statuses of every bot it serves, so another
         # gating bot's review can carry the marker, and this bot's own held
         # verdict on S leaves a record naming this bot: only the green status
@@ -1760,8 +1773,10 @@ tool continuity:
                 histories[sha] = read("commit_statuses", sha)
             answered = histories[sha]
             listed, pubs = answered.get("statuses"), answered.get("iterion_publications")
-            bot = text(answered.get("grant_bot"))
-            if not isinstance(listed, list) or not isinstance(pubs, list) or not bot:
+            bot, tenant = text(answered.get("grant_bot")), text(answered.get("grant_tenant"))
+            source_tenant = text(answered.get("grant_bot_source_tenant"))
+            source_tier = text(answered.get("grant_bot_source_tier"))
+            if not isinstance(listed, list) or not isinstance(pubs, list) or not bot or not tenant:
                 continue
             stamp = " · " + cid
             posted = any(isinstance(st, dict) and text(st.get("context")) == gctx and text(st.get("state")) == "success"
@@ -1769,6 +1784,8 @@ tool continuity:
                          and user_id(st.get("creator_id")) == uid for st in listed)
             recorded = any(isinstance(p, dict) and text(p.get("context")) == gctx and text(p.get("target_url")) == url
                            and p.get("published_by_bot") is True and text(p.get("bot")) == bot
+                           and text(p.get("tenant")) == tenant and text(p.get("bot_source_tenant")) == source_tenant
+                           and text(p.get("bot_source_tier")) == source_tier
                            and text(p.get("state")) == "success" for p in pubs)
             if posted and recorded:
                 mine.add(sha)
@@ -3505,8 +3522,9 @@ tool post_feedback:
     # verdicts on the change whose status — written by this App — the forge
     # holds green, stamped with the change and linking that review, and that
     # the server records as published by THIS bot's grant
-    # (iterion_publishers naming grant_bot): an App-written status alone is
-    # any bot's of the installation.
+    # (iterion_publishers naming the grant's bot: grant_bot, grant_tenant,
+    # grant_bot_source_tenant, grant_bot_source_tier): an App-written status
+    # alone is any bot's of the installation, and a slug alone any team's.
     #
     # want="hold" asks the mirror question: may this change's supply-chain
     # hold be carried onto `head`? Same reading, same edit and foreign-stamp
@@ -3568,10 +3586,13 @@ tool post_feedback:
             return "the publish grant's connection speaks as an identity with no user id, so no verdict or status can be told as this App's", []
         stamp = " · " + pid
         statuses, publishers, grant_bots = {}, {}, set()
+        def grant_identity(answered):
+            return tuple(text(answered.get(f)) for f in
+                         ("grant_bot", "grant_tenant", "grant_bot_source_tenant", "grant_bot_source_tier"))
         for sha in sorted(set([k["sha"] for k in same] + [head])):
             answered = read("commit_status", sha)
             publishers[sha] = answered.get("iterion_publishers")
-            grant_bots.add(text(answered.get("grant_bot")))
+            grant_bots.add(grant_identity(answered))
             combined = answered.get("combined_status")
             listed = combined.get("statuses") if isinstance(combined, dict) else None
             if not isinstance(listed, list) or (isinstance(combined.get("total_count"), int) and
@@ -3616,18 +3637,25 @@ tool post_feedback:
                             "source, and a foreign one vetoes"), []
         # Who PUBLISHED the status the context holds current on a sha: the
         # server's own record (iterion_publishers), matched against the bot
-        # the reading grant was minted for (grant_bot). The App writes the
-        # status of every bot the installation serves, so the forge's creator
-        # says nothing about which bot computed the verdict; only a record
-        # naming this bot, published by its grant, makes it this bot's. An
-        # answer naming no grant bot, or several, attests nothing.
+        # the reading grant was minted for: its slug, its tenant and the
+        # botsource row and tier that served it (grant_bot, grant_tenant,
+        # grant_bot_source_tenant, grant_bot_source_tier). The App writes the
+        # status of every bot the installation serves, and another team's
+        # connection to the forge may run a bot under the same slug, so the
+        # forge's creator says nothing about which bot computed the verdict;
+        # only a record naming this whole bot makes it this bot's. An answer
+        # naming no grant bot or tenant, or several, attests nothing.
         def bot_published(sha):
             bots = sorted(grant_bots)
             listed = publishers.get(sha)
-            if len(bots) != 1 or not bots[0] or not isinstance(listed, list):
+            if len(bots) != 1 or not bots[0][0] or not bots[0][1] or not isinstance(listed, list):
                 return False
+            bot, tenant, source_tenant, source_tier = bots[0]
             return any(isinstance(p, dict) and text(p.get("context")) == gctx and p.get("published_by_bot") is True
-                       and text(p.get("bot")) == bots[0] and text(p.get("state")) == settled for p in listed)
+                       and text(p.get("bot")) == bot and text(p.get("tenant")) == tenant
+                       and text(p.get("bot_source_tenant")) == source_tenant
+                       and text(p.get("bot_source_tier")) == source_tier
+                       and text(p.get("state")) == settled for p in listed)
         def eligible(k):
             st = statuses.get(k["sha"])
             return (k["own"] and k["verdict"] in carryable and st is not None and bool(k["url"])

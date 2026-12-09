@@ -185,14 +185,14 @@ func TestGatePublications_ParityAcrossStores(t *testing.T) {
 			var want []gatePublisherView
 			for i, url := range []string{"https://x/r/1", "https://x/r/2", "https://x/r/3"} {
 				m := gateMark{Decision: gateDecision{ID: url, At: at.Add(time.Duration(i) * time.Millisecond)},
-					Status: gateMarkStatus{State: "success", TargetURL: url}, Publisher: &gatePublisherRecord{Bot: "dep-update-guard"}}
+					Status: gateMarkStatus{State: "success", TargetURL: url}, Publisher: &gatePublisherRecord{Bot: "dep-update-guard", Tenant: "team1"}}
 				if ok, err := store.claim(ctx, key, m, gateDecisionTTL); err != nil || !ok {
 					t.Fatalf("claim %s: %v %v", url, ok, err)
 				}
 				history = append(history, forge.GateStatus{Context: "vetty/deps", TargetURL: url})
-				want = append(want, gatePublisherView{Context: "vetty/deps", TargetURL: url, Bot: "dep-update-guard", State: "success", PublishedByBot: true})
+				want = append(want, gatePublisherView{Context: "vetty/deps", TargetURL: url, Bot: "dep-update-guard", Tenant: "team1", State: "success", PublishedByBot: true})
 			}
-			got, err := s.gatePublicationsFor(ctx, conn, "o/r", authorityHeadX, history)
+			got, err := s.gatePublicationsFor(ctx, conn, "o/r", authorityHeadX, "team1", history)
 			if err != nil {
 				t.Fatal(err)
 			}
