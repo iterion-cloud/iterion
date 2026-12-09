@@ -142,7 +142,8 @@ format (refused: start from `WithoutRunDataBinding`) and, on FS, for a run
 whose `.deleted` marker sits beside its record (`ErrRunDeleted`), the one
 store exception. On Mongo it holds for every shape of `v` and `deleted_at`
 (another case, a repeated key, null, a whole double), and every later read,
-write or listing of the run that judges them reads them as `LoadRun` does:
+write or listing of the run in that store that judges them, under any tenant
+scope, reads them as `LoadRun` does:
 its decode (`runRecordMetadata.decode`), or its server half (`notDeleted`,
 which leaves a repeated key to that decode). Protocol 1
 is read only through it (a bare `LoadRun` answers `ErrRunDataBindingRequired`).

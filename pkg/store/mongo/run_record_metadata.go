@@ -85,10 +85,15 @@ func storedRunRecordMetadata(raw bson.Raw) (runRecordMetadata, error) {
 }
 
 // repeated reports whether an entry's key is spelled exactly as an earlier
-// entry's. Mongo reads a field by its first entry: a query, $objectToArray
-// and an aggregation projection give every entry of such a key the value of
-// the first one, so a projection cannot tell which value LoadRun's decode
-// takes, and the record's own elements must be read (readStoredRunRecordMetadata).
+// entry's. Mongo reads a field by its first entry: a query, and $objectToArray
+// in a find's projection or in a $project that follows a $match, give every
+// entry of such a key the value of the first one, so a projection cannot tell
+// which value LoadRun's decode takes, and the record's own elements must be
+// read (readStoredRunRecordMetadata). ListRoutableRuns' pipeline shows the
+// first value too (TestUnreadableDeletionMarkListings). Another plan can show
+// each entry's stored value (a $lookup on localField after a $match on other
+// fields than _id): the re-read's pin, a query, then refuses the entries
+// shown, and the read answers store.ErrRunConflict, never a verdict.
 func (m runRecordMetadata) repeated() bool {
 	seen := map[string]bool{}
 	for _, e := range m {
@@ -248,14 +253,18 @@ func (m runRecordMetadata) loaded(ctx context.Context, id string, format store.V
 
 // readStoredRunRecordMetadata reads the schema version and deletion mark
 // entries a record stores, for a record whose projection repeats one of their
-// keys (shown, runRecordMetadata.repeated). The read matches only while the
+// keys (shown, runRecordMetadata.repeated). The projection is that of a read
+// under its caller's own scope, which returned the record: this read names it
+// by its _id and carries no tenant clause, so a listing across every tenant,
+// under a context of another tenant or of none (ListAliveRunsForCapacity,
+// ListWarmHolds), reads the record it listed. The read matches only while the
 // record still shows Mongo the entries shown, so the entries it returns are
 // those of the record the projection read: a record rewritten in between
 // answers store.ErrRunConflict. Inside a transaction both reads see one
 // snapshot. The recorded workflow source and the codemode scratch stay on the
 // server (listingProjection), and no payload field is decoded.
 func readStoredRunRecordMetadata(ctx context.Context, runs *mongo.Collection, id string, shown runRecordMetadata) (runRecordMetadata, error) {
-	filter := withTenantFilter(ctx, bson.M{"_id": id, "$expr": bson.M{"$eq": bson.A{runRecordMetadataExpr(), bson.M{"$literal": shown.shownEntries()}}}})
+	filter := bson.M{"_id": id, "$expr": bson.M{"$eq": bson.A{runRecordMetadataExpr(), bson.M{"$literal": shown.shownEntries()}}}}
 	raw, err := runs.FindOne(ctx, filter, options.FindOne().SetProjection(listingProjection())).Raw()
 	if err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
