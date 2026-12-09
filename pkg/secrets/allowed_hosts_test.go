@@ -95,7 +95,7 @@ func TestResolutionWarnsOnAnEgressLockThatServesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			var buf bytes.Buffer
-			got, err := ResolveGeneric(context.Background(), store, "team", "", []string{"forge_token"}, sealer, iterlog.New(iterlog.LevelWarn, &buf))
+			got, err := ResolveGeneric(context.Background(), store, "team", "", []string{"forge_token"}, sealer, &recordingUses{}, iterlog.New(iterlog.LevelWarn, &buf))
 			if err != nil || len(got) != 1 {
 				t.Fatalf("ResolveGeneric = %v, %v; want the secret resolved under its lock", got, err)
 			}
