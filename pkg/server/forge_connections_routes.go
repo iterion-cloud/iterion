@@ -380,6 +380,16 @@ func (s *Server) handleForgeConnectionHealth(w http.ResponseWriter, r *http.Requ
 	if names, err := s.forgeConnRepoNames(r.Context(), conn); err == nil {
 		h.ProvisionedRepoCount = len(names)
 	}
+	if conn.Kind == forge.KindPAT {
+		// The client is built the way every lane builds it (no request is
+		// sent), so a pat whose stored token the pasted-token policy refuses
+		// reads here as the refusal every lane meets
+		// (connection.StoredPATRefusal), with the remedy, instead of as a
+		// healthy connection.
+		if _, err := s.forgeAdminFor(r.Context(), conn); err != nil {
+			h.LiveError = err.Error()
+		}
+	}
 	if conn.Kind == forge.KindGitHubApp && conn.InstallationID != 0 {
 		cfg, _, appErr := s.githubAppConfigForConnection(r.Context(), conn)
 		// A read that could not answer is reported, not skipped: this view is
@@ -767,7 +777,9 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 // the move, resealed under the same connection id, and the managed
 // forge_token secret rewritten — the same two writes the OAuth refresh worker
 // makes (pkg/forge/refresh.go) — so the connection, its hooks and every
-// enabled repo survive the old token's expiry. The value is never logged.
+// enabled repo survive the old token's expiry. The new token passes the
+// connect flow's pasted-token policy first (forge_pat_policy.go). The value
+// is never logged.
 func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request, teamID string, conn forge.Connection, req forgeConnectionPatchReq) {
 	token := strings.TrimSpace(*req.PAT)
 	if token == "" {
@@ -776,6 +788,10 @@ func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request,
 	}
 	if conn.Kind != forge.KindPAT {
 		httpError(w, http.StatusUnprocessableEntity, "only a pat connection takes a replacement token — an OAuth connection is re-authorised (POST …/reauthorize), a GitHub-App connection is re-installed")
+		return
+	}
+	if err := pastedTokenPrefixRefusal(conn.Provider, token); err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
 	admin, err := s.forgeAdminForToken(conn.Provider, conn.BaseURL(), token)
@@ -792,6 +808,9 @@ func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request,
 		if !writeForgeUpstreamError(w, err, "could not reach %s: %v", conn.Provider, err) {
 			httpError(w, http.StatusBadGateway, "could not reach %s: %v", conn.Provider, err)
 		}
+		return
+	}
+	if !s.vetPastedForgeToken(w, r, conn.Provider, admin, token) {
 		return
 	}
 	// GitLab's "Rotate" keeps the bot user and issues a new token value —

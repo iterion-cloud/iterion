@@ -173,6 +173,10 @@ var forgeSentinelFamilies = map[string]forgeSentinelFamily{
 		err: forge.ErrRepoExists, wantStatus: 0,
 		why: "a create-time name collision the connections route answers 409 itself",
 	},
+	"forge.ErrTokenNotInspectable": {
+		err: forge.ErrTokenNotInspectable, wantStatus: 0,
+		why: "the forge cannot describe a pasted token; the pat routes answer 400 with the remedy themselves",
+	},
 	"forge.ErrFileConflict": {
 		err: forge.ErrFileConflict, wantStatus: 0,
 		why: "a stale-sha write the config-share route answers 409 itself",

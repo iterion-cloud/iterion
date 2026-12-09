@@ -39,7 +39,11 @@ func (s *Server) handleStartGitHubManifest(w http.ResponseWriter, r *http.Reques
 	}
 	var req forgeOAuthAppReq
 	_ = readJSON(r, &req) // body optional: forge_base_url (GHE) + next
-	baseURL := forge.CanonicalBaseURL(forge.ProviderGitHub, req.ForgeBaseURL)
+	baseURL, err := forge.ParseForgeBaseURL(forge.ProviderGitHub, req.ForgeBaseURL)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
 
 	state, _, _, err := oidc.GenerateStateAndPKCE()
 	if err != nil {

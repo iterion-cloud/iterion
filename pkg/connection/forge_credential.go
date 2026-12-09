@@ -78,14 +78,22 @@ func SealForgeOAuthTokens(sealer secrets.Sealer, connID, accessToken, refreshTok
 }
 
 // ForgeAdminToken opens a connection's sealed payload and returns the token
-// its admin client should authenticate with (PAT or access token). Used by
-// the server's admin-client factory.
+// its admin client should authenticate with (PAT or access token). It is the
+// opener of a connection's token for use — the server's admin-client
+// factory, the orchestrator's managed secret — so it is where a pat
+// connection holding a token the pasted-token policy refuses
+// (PATPrefixRefusal) stops being served: the error wraps
+// ErrStoredPATRefused and names the connection and the remedy.
 func ForgeAdminToken(sealer secrets.Sealer, conn ForgeConnection) (string, error) {
 	sec, err := OpenForgeCredential(sealer, conn.ID, conn.SealedPayload)
 	if err != nil {
 		return "", err
 	}
-	return sec.AdminToken(), nil
+	token := sec.AdminToken()
+	if err := StoredPATRefusal(conn, token); err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 // forgeConnAAD binds a sealed connection blob to its record id so a sealed

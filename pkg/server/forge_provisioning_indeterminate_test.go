@@ -26,6 +26,7 @@ type unsettledGitLab struct {
 
 func (m *unsettledGitLab) server() *httptest.Server {
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "username": "botuser"})
 	})

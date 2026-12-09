@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/SocialGouv/iterion/pkg/connection"
 	gitlib "github.com/SocialGouv/iterion/pkg/git"
 
 	"github.com/SocialGouv/iterion/pkg/forge"
@@ -236,6 +237,16 @@ func (s *Server) forgeTokenForRun(ctx context.Context, r *store.Run) (string, er
 	raw, err := secrets.OpenGenericSecret(o.Sealer, gs.ID, gs.SealedSecret)
 	if err != nil {
 		return "", fmt.Errorf("unseal forge token %s: %w", secID, err)
+	}
+	// The binding above ran before the value was known; a pat connection's
+	// managed secret copies its token, and a token the pasted-token policy
+	// refuses is not presented — the refusal forgeCredentialForManagedSecret
+	// and connection.ForgeAdminToken apply to every other opener.
+	if conn != nil {
+		if err := connection.StoredPATRefusal(*conn, string(raw)); err != nil {
+			clear(raw)
+			return "", fmt.Errorf("run %s: refusing to open its forge token: %w", r.ID, err)
+		}
 	}
 	return string(raw), nil
 }

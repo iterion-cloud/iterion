@@ -1360,11 +1360,10 @@ func (o *Orchestrator) ensureManagedSecret(ctx context.Context, conn *Connection
 	if conn.ManagedSecretID != "" {
 		return conn.ManagedSecretID, nil
 	}
-	sec, err := connection.OpenForgeCredential(o.Sealer, conn.ID, conn.SealedPayload)
+	token, err := connection.ForgeAdminToken(o.Sealer, *conn)
 	if err != nil {
 		return "", err
 	}
-	token := sec.AdminToken()
 	if token == "" {
 		return "", fmt.Errorf("forge: connection %s holds no usable token", conn.ID)
 	}

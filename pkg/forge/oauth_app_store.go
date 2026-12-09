@@ -121,6 +121,9 @@ func (a ForgeOAuthApp) DeriveLogoUploadURL() string {
 // connections, and closing its hole is the connection store's sibling
 // follow-up, not part of the move.
 type OAuthAppStore interface {
+	// Create and Update store ForgeBaseURL in ParseForgeBaseURL's form and
+	// refuse a base it refuses (credentials, a query, a fragment, no http(s)
+	// host): the store is the last gate before the row, behind the routes'.
 	Create(ctx context.Context, a ForgeOAuthApp) error
 	Get(ctx context.Context, id string) (ForgeOAuthApp, error)
 	Update(ctx context.Context, a ForgeOAuthApp) error
@@ -184,7 +187,11 @@ func NewMemoryOAuthAppStore() *MemoryOAuthAppStore {
 }
 
 func (m *MemoryOAuthAppStore) Create(_ context.Context, a ForgeOAuthApp) error {
-	a.ForgeBaseURL = CanonicalBaseURL(a.Provider, a.ForgeBaseURL)
+	base, err := ParseForgeBaseURL(a.Provider, a.ForgeBaseURL)
+	if err != nil {
+		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
+	}
+	a.ForgeBaseURL = base
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, ex := range m.apps {
@@ -214,7 +221,11 @@ func (m *MemoryOAuthAppStore) Get(_ context.Context, id string) (ForgeOAuthApp, 
 }
 
 func (m *MemoryOAuthAppStore) Update(_ context.Context, a ForgeOAuthApp) error {
-	a.ForgeBaseURL = CanonicalBaseURL(a.Provider, a.ForgeBaseURL)
+	base, err := ParseForgeBaseURL(a.Provider, a.ForgeBaseURL)
+	if err != nil {
+		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
+	}
+	a.ForgeBaseURL = base
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.apps[a.ID]; !ok {
@@ -319,7 +330,11 @@ func (s *MongoOAuthAppStore) EnsureSchema(ctx context.Context) error {
 }
 
 func (s *MongoOAuthAppStore) Create(ctx context.Context, a ForgeOAuthApp) error {
-	a.ForgeBaseURL = CanonicalBaseURL(a.Provider, a.ForgeBaseURL)
+	base, err := ParseForgeBaseURL(a.Provider, a.ForgeBaseURL)
+	if err != nil {
+		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
+	}
+	a.ForgeBaseURL = base
 	if _, err := s.coll.InsertOne(ctx, a); err != nil {
 		if mongo.IsDuplicateKeyError(err) {
 			return fmt.Errorf("%w for %s on %s", ErrOAuthAppExists, a.Provider, ownerOrInstance(a))
@@ -334,7 +349,11 @@ func (s *MongoOAuthAppStore) Get(ctx context.Context, id string) (ForgeOAuthApp,
 }
 
 func (s *MongoOAuthAppStore) Update(ctx context.Context, a ForgeOAuthApp) error {
-	a.ForgeBaseURL = CanonicalBaseURL(a.Provider, a.ForgeBaseURL)
+	base, err := ParseForgeBaseURL(a.Provider, a.ForgeBaseURL)
+	if err != nil {
+		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
+	}
+	a.ForgeBaseURL = base
 	return mongoutil.ReplaceOneChecked(ctx, s.coll, bson.M{"_id": a.ID}, a, nil, ErrOAuthAppNotFound, "forge: update oauth app")
 }
 

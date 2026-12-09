@@ -37,6 +37,7 @@ type mockGitLabAvatar struct {
 
 func (m *mockGitLabAvatar) server() *httptest.Server {
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -532,6 +533,7 @@ func TestForgeConnectionAvatar_RefusalRecordsOnlyTheKind(t *testing.T) {
 	// Forced, with a forge whose /user is unreadable: the operator's word
 	// carries the apply, and the kind stays unknown rather than fatal.
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) })
 	mux.HandleFunc("PUT /api/v4/user/avatar", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"avatar_url": "https://gl/u.png"})
@@ -552,6 +554,7 @@ func TestForgeConnectionAvatar_ForcedApplyBailsWhenWhoAmIHangs(t *testing.T) {
 	release := make(chan struct{})
 	uploads := 0
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-release:
@@ -587,6 +590,7 @@ func TestForgeConnectionAvatar_UnreadableAccountAsksForTheWord(t *testing.T) {
 	s := newForgeTestServer(t)
 	uploads := 0
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) })
 	mux.HandleFunc("PUT /api/v4/user/avatar", func(w http.ResponseWriter, r *http.Request) {
 		uploads++
@@ -625,6 +629,7 @@ func TestForgeConnectionAvatar_RejectedCredentialIsAReconnectProblem(t *testing.
 	s := newForgeTestServer(t)
 	uploads, whoami := 0, 0
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, r *http.Request) { whoami++; w.WriteHeader(http.StatusUnauthorized) })
 	mux.HandleFunc("PUT /api/v4/user/avatar", func(w http.ResponseWriter, r *http.Request) {
 		uploads++
@@ -657,6 +662,7 @@ func TestForgeConnectionAvatar_SpentBudgetOutranksTheForgesAnswer(t *testing.T) 
 	s := newForgeTestServer(t)
 	uploads := 0
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		w.(http.Flusher).Flush()
@@ -690,6 +696,7 @@ func TestForgeConnectionAvatar_SpentBudgetOutranksTheForgesAnswer(t *testing.T) 
 func TestForgeConnectionAvatar_SpentBudgetErrorMeansTheExpiryNotTheSentinel(t *testing.T) {
 	s := newForgeTestServer(t)
 	mux := http.NewServeMux()
+	serveGitLabTokenSelf(mux)
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		w.(http.Flusher).Flush()

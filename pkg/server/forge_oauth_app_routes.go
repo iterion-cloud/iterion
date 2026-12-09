@@ -186,7 +186,11 @@ func (s *Server) handleRegisterForgeOAuthApp(w http.ResponseWriter, r *http.Requ
 // returned credentials — so the operator never hand-creates the app on the
 // forge or pastes its secret.
 func (s *Server) autoCreateForgeOAuthApp(w http.ResponseWriter, r *http.Request, teamID, userID string, provider forge.Provider, mode string, req forgeOAuthAppReq) {
-	baseURL := forge.CanonicalBaseURL(provider, req.ForgeBaseURL)
+	baseURL, err := forge.ParseForgeBaseURL(provider, req.ForgeBaseURL)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
 	var cred boundForgeCredential
 	switch mode {
 	case "auto":
@@ -344,7 +348,10 @@ type githubAppFacts struct {
 // Returns the stored app with SealedSecret nilled, ready to serialise.
 func (s *Server) createForgeOAuthApp(r *http.Request, teamID, userID string, provider forge.Provider, rawBaseURL, clientID, clientSecret, providerAppID string, autoCreated bool, mode string, gh githubAppFacts) (forge.ForgeOAuthApp, error) {
 	appManageURL, appSlug, privateKeyPEM := gh.ManageURL, gh.Slug, gh.PrivateKeyPEM
-	baseURL := forge.CanonicalBaseURL(provider, rawBaseURL)
+	baseURL, err := forge.ParseForgeBaseURL(provider, rawBaseURL)
+	if err != nil {
+		return forge.ForgeOAuthApp{}, forgeOAuthAppInputError{err}
+	}
 	appID := uuid.NewString()
 	sealed, err := forge.SealOAuthAppSecret(s.sealer, appID, clientSecret)
 	if err != nil {
@@ -386,13 +393,25 @@ func (s *Server) createForgeOAuthApp(r *http.Request, teamID, userID string, pro
 	return app, nil
 }
 
+// forgeOAuthAppInputError is a refusal of what the caller sent, found by
+// createForgeOAuthApp before any write: a 400. The store's own refusal of
+// the same value is not one — reaching it means a write skipped the gate,
+// an iterion fault.
+type forgeOAuthAppInputError struct{ err error }
+
+func (e forgeOAuthAppInputError) Error() string { return e.err.Error() }
+func (e forgeOAuthAppInputError) Unwrap() error { return e.err }
+
 // writeForgeOAuthAppError maps store / provider errors to HTTP responses,
 // including the auto-create scope errors used in a later step. The two
 // forge-shaped refusals keep their own wording (they name the remedy); the
 // rest goes through the shared upstream table, so a rate limit reads as one
 // and only an iterion fault reaches 500.
 func (s *Server) writeForgeOAuthAppError(w http.ResponseWriter, err error) {
+	var input forgeOAuthAppInputError
 	switch {
+	case errors.As(err, &input):
+		httpError(w, http.StatusBadRequest, "%v", input.err)
 	case errors.Is(err, forge.ErrOAuthAppExists):
 		httpError(w, http.StatusConflict, "%v", err)
 	case errors.Is(err, forge.ErrForbidden):
