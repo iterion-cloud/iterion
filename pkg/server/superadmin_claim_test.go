@@ -16,7 +16,7 @@ import (
 )
 
 // The super-admin claim is re-derived where the identity is established
-// (revokeSuperAdminClaim): a token that claims the flag carries it only while
+// (accessTokenStanding): a token that claims the flag carries it only while
 // the credential stands AND the account still is a super-admin, so a revoked
 // session's or a demoted super-admin's token exercises no platform authority
 // anywhere — the admin routes, the team/org RBAC escape hatches, the
@@ -312,8 +312,8 @@ func TestPlatformAuthority_ADemotedSuperAdminsTokenGetsNoOrgSSOProofBypass(t *te
 
 // TestPlatformAuthority_ARevokedSuperAdminsTokenKeepsNoTeamReach: the
 // team/org RBAC escape hatches (canViewTeam & co.) read the same flag; a
-// demoted super-admin's live token and a revoked session's token keep no
-// reach over a team they do not belong to.
+// demoted super-admin's live token keeps no reach over a team it does not
+// belong to, and a revoked session's token reaches no route at all.
 func TestPlatformAuthority_ARevokedSuperAdminsTokenKeepsNoTeamReach(t *testing.T) {
 	f := newDerivationFixture(t)
 	// A team nobody in the fixture belongs to.
@@ -324,10 +324,10 @@ func TestPlatformAuthority_ARevokedSuperAdminsTokenKeepsNoTeamReach(t *testing.T
 		t.Fatalf("a demoted super-admin's live token kept the team reach: %d %s", code, body)
 	}
 	revoked := testRevokedSuperAdmin(t, f, "sa2@example.com")
-	// The route is not a credential gate: the stripped flag sends the token
-	// down the ordinary membership path, which answers 403 (not a member).
-	if code, _, body := f.call(t, http.MethodGet, "/api/teams/oteam/members", revoked.AccessToken, ""); code != http.StatusForbidden {
-		t.Fatalf("a revoked session's super-admin token kept the team reach: %d %s", code, body)
+	// The route is not a credential gate: the identity middleware refuses
+	// the revoked session's token (401) before any route runs.
+	if code, _, body := f.call(t, http.MethodGet, "/api/teams/oteam/members", revoked.AccessToken, ""); code != http.StatusUnauthorized {
+		t.Fatalf("a revoked session's super-admin token kept the team reach: %d %s, want 401", code, body)
 	}
 	// Control: a live super-admin keeps the reach.
 	live := testSuperAdminNamed(t, f, "sa-live@example.com")

@@ -33,7 +33,7 @@ func TestRunWS_ThePassiveStreamDiesWithTheAxis(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := auth.Identity{UserID: "u-orgmember", Email: "orgmember@x", TeamID: "tenant-B",
-		Credential: auth.CredentialAccessToken, SessionLineage: "lin-orgmember"}
+		Credential: auth.CredentialAccessToken}
 	conn := dialWithTicket(t, srv, ts, "/api/ws/runs/run-1", id)
 	if err := conn.WriteJSON(runWSEnvelope{Type: wsTypeSubscribe, AckID: "s1"}); err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestRunWS_ThePassiveStreamDiesWithTheOrgMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := auth.Identity{UserID: "u-orgmember", Email: "orgmember@x", TeamID: "tenant-B",
-		Credential: auth.CredentialAccessToken, SessionLineage: "lin-orgmember"}
+		Credential: auth.CredentialAccessToken}
 	conn := dialWithTicket(t, srv, ts, "/api/ws/runs/run-1", id)
 	if err := conn.WriteJSON(runWSEnvelope{Type: wsTypeSubscribe, AckID: "s1"}); err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestRunWS_ADemotedSuperAdminsSocketSteersNoOtherTeamsRun(t *testing.T) {
 		t.Fatal("fixture: u-super is a member of tenant-A")
 	}
 	id := auth.Identity{UserID: "u-super", Email: "super@x", TeamID: "tenant-B", IsSuperAdmin: true,
-		Credential: auth.CredentialAccessToken, SessionLineage: "lin-super"}
+		Credential: auth.CredentialAccessToken}
 	conn := dialWithTicket(t, srv, ts, "/api/ws/runs/run-1", id)
 	no := false
 	if _, err := srv.authStore().PatchUser(ctx, "u-super", identity.UserPatch{IsSuperAdmin: &no}); err != nil {
@@ -145,7 +145,6 @@ func TestRunWS_AMemberRemovedFromTheTeamSteersNoRun(t *testing.T) {
 	srv, ts, _ := standingStack(t, store.RunStatusPausedWaitingHuman)
 	ctx := context.Background()
 	id := caller("u-member-a", "tenant-A")
-	id.SessionLineage = "lin-a"
 	conn := dialWithTicket(t, srv, ts, "/api/ws/runs/run-1", id)
 	if err := srv.authStore().DeleteMembership(ctx, "u-member-a", "tenant-A"); err != nil {
 		t.Fatal(err)
@@ -171,7 +170,6 @@ func TestRunWS_AMemberRemovedFromTheTeamSteersNoRun(t *testing.T) {
 func TestRunWS_ALiveMemberStillCancels(t *testing.T) {
 	srv, ts, _ := standingStack(t, store.RunStatusPausedWaitingHuman)
 	id := caller("u-member-a", "tenant-A")
-	id.SessionLineage = "lin-a"
 	conn := dialWithTicket(t, srv, ts, "/api/ws/runs/run-1", id)
 	if err := conn.WriteJSON(runWSEnvelope{Type: wsTypeCancel, AckID: "c1"}); err != nil {
 		t.Fatal(err)
@@ -213,7 +211,6 @@ func TestRunWS_AScopeReadThatFailsRefusesTheEnvelopeAndKeepsTheSocket(t *testing
 	}
 	srv.authSvc = svc
 	id := caller("u-member-a", "tenant-A")
-	id.SessionLineage = "lin-a"
 	conn := dialWithTicket(t, srv, ts, "/api/ws/runs/run-1", id)
 	gate.fail.Store(true)
 	if err := conn.WriteJSON(runWSEnvelope{Type: wsTypeCancel, AckID: "c1"}); err != nil {

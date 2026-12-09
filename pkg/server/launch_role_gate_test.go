@@ -63,7 +63,7 @@ func TestLaunchRunTakesTheMemberRung(t *testing.T) {
 
 	post := func(t *testing.T, id auth.Identity) (int, string) {
 		t.Helper()
-		token, _, err := srv.signer.IssueAccess(id)
+		token, _, err := issueLive(t, srv, id)
 		if err != nil {
 			t.Fatalf("mint bearer: %v", err)
 		}

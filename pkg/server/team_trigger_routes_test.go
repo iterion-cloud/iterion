@@ -48,7 +48,7 @@ func TestTheTeamTriggerFamilyIsScopedByItsPath(t *testing.T) {
 	}
 	outsider := auth.Identity{UserID: "out", TeamID: "t2"}
 	token := func(id auth.Identity) string {
-		tok, _, err := signer.IssueAccess(id)
+		tok, _, err := issueLive(t, s, id)
 		if err != nil {
 			t.Fatal(err)
 		}

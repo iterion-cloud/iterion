@@ -96,7 +96,7 @@ func newInviteE2E(t *testing.T) *inviteE2E {
 // jwt issues a session token for one of the seeded users.
 func (i *inviteE2E) jwt(t *testing.T, userID, teamID string, role identity.Role) string {
 	t.Helper()
-	tok, _, err := i.signer.IssueAccess(auth.Identity{
+	tok, _, err := issueLive(t, i.s, auth.Identity{
 		UserID: userID, Email: userID + "@x", TeamID: teamID, Role: role,
 	})
 	if err != nil {

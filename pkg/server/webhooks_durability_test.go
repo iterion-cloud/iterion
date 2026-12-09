@@ -203,7 +203,11 @@ func TestWebhookDurability_RetryRoute(t *testing.T) {
 	}
 	call := func(admin bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/api/webhooks/deliveries/"+d.ID+"/retry", nil)
-		token, _, err := s.signer.IssueAccess(auth.Identity{UserID: "admin", IsSuperAdmin: admin})
+		userID := "member"
+		if admin {
+			userID = "admin"
+		}
+		token, _, err := issueLive(t, s, auth.Identity{UserID: userID, IsSuperAdmin: admin})
 		if err != nil {
 			t.Fatal(err)
 		}

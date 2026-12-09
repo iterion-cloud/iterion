@@ -48,7 +48,7 @@ func newPATTestServer(t *testing.T) (*Server, context.Context) {
 	// The super-admin superAdminCtx presents — a token is minted from a live
 	// account only (auth.Service.CheckDerivation reads it) — is the one
 	// newOrgTestServer seeds.
-	ctx := auth.WithIdentity(context.Background(), auth.Identity{UserID: "u1", Email: "u1@x", TeamID: "t1", Role: identity.RoleMember, Credential: auth.CredentialAccessToken})
+	ctx := auth.WithIdentity(context.Background(), withLiveSession(t, s, auth.Identity{UserID: "u1", Email: "u1@x", TeamID: "t1", Role: identity.RoleMember}))
 	return s, ctx
 }
 
@@ -148,7 +148,8 @@ func TestPATExpiryAndPins(t *testing.T) {
 		// existence gate is what stops a slug-shaped pin minted 201 and
 		// then unable to authenticate ("token team unavailable" forever).
 		w := newErrorRecorder()
-		s.handleCreatePAT(w, orgReq(superAdminCtx(), "POST", "/api/me/tokens", `{"name":"slug","team_id":"pic-graal"}`, ""))
+		admin := auth.WithIdentity(context.Background(), withLiveSession(t, s, auth.Identity{UserID: "admin", IsSuperAdmin: true}))
+		s.handleCreatePAT(w, orgReq(admin, "POST", "/api/me/tokens", `{"name":"slug","team_id":"pic-graal"}`, ""))
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("mint for a non-existent team status = %d, want 400", w.Code)
 		}
@@ -183,7 +184,8 @@ func TestPATExpiryAndPins(t *testing.T) {
 		s2 := New(Config{}, iterlog.New(iterlog.LevelError, nil))
 		s2.authSvc = svc
 		w := newErrorRecorder()
-		s2.handleCreatePAT(w, orgReq(superAdminCtx(), "POST", "/api/me/tokens", `{"name":"outage","team_id":"t1"}`, ""))
+		admin := auth.WithIdentity(context.Background(), withLiveSession(t, s2, auth.Identity{UserID: "admin", IsSuperAdmin: true}))
+		s2.handleCreatePAT(w, orgReq(admin, "POST", "/api/me/tokens", `{"name":"outage","team_id":"t1"}`, ""))
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("a store outage must read 5xx, not the client-fault 400: status=%d body=%s", w.Code, w.Diagnostic(t))
 		}

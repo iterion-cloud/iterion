@@ -89,7 +89,7 @@ func newRunScopeServer(t *testing.T) (*Server, *tenantGuardStore) {
 	// The accounts behind the memberships: a WS ticket's redemption asks the
 	// minting credential's account again (auth.Service.CheckDerivation), and
 	// a super-admin CLAIM is re-read from the account at the identity
-	// (revokeSuperAdminClaim) — so the fixture's super-admin has a row.
+	// (accessTokenStanding) — so the fixture's super-admin has a row.
 	for _, uid := range []string{"u-member-a", "u-member-b", "u-both", "u-viewer-a", "u-configed-a", "u-orgadmin", "root", "sre"} {
 		u := identity.User{ID: uid, Email: uid + "@x", Status: identity.UserStatusActive}
 		if uid == "root" || uid == "sre" {
@@ -604,7 +604,7 @@ func TestRunByIDThroughRequireAuth(t *testing.T) {
 		return resp.StatusCode, out.Run.ID, out.Run.TenantID
 	}
 
-	pinned, _, err := srv.signer.IssueAccess(caller("u-both", "tenant-B"))
+	pinned, _, err := issueLive(t, srv, caller("u-both", "tenant-B"))
 	if err != nil {
 		t.Fatalf("mint bearer: %v", err)
 	}
@@ -613,7 +613,7 @@ func TestRunByIDThroughRequireAuth(t *testing.T) {
 		t.Fatalf("member of the run's team through the full chain: %d id=%q tenant=%q — the choke point is not on the bearer path", code, runID, tenant)
 	}
 
-	foreign, _, err := srv.signer.IssueAccess(caller("u-member-b", "tenant-B"))
+	foreign, _, err := issueLive(t, srv, caller("u-member-b", "tenant-B"))
 	if err != nil {
 		t.Fatalf("mint bearer: %v", err)
 	}
@@ -631,7 +631,7 @@ func TestWSRunTicketThroughRequireAuth(t *testing.T) {
 
 	ticket := func(userID, teamID string) string {
 		t.Helper()
-		id := caller(userID, teamID)
+		id := withLiveSession(t, srv, caller(userID, teamID))
 		tk, err := srv.wsTickets.Mint(context.Background(), id)
 		if err != nil {
 			t.Fatalf("mint ticket: %v", err)
@@ -692,7 +692,7 @@ func (mismatchedWatchStore) GetWatch(context.Context, string) (runwatch.Watch, e
 // applies over the event socket exactly as over HTTP.
 func TestWSDispatchRefusesAMutatingEnvelopeFromAViewer(t *testing.T) {
 	srv, _ := newRunScopeServer(t)
-	viewer := caller("u-viewer-a", "tenant-A")
+	viewer := withLiveSession(t, srv, caller("u-viewer-a", "tenant-A"))
 	viewer.Role = identity.RoleViewer // the resolved standing, as the upgrade stamps it
 	c := &runConn{server: srv, runID: "run-1", sendCh: make(chan []byte, 8), closed: make(chan struct{}),
 		identity: viewer}
@@ -703,7 +703,7 @@ func TestWSDispatchRefusesAMutatingEnvelopeFromAViewer(t *testing.T) {
 	// A member's envelope passes the gate: whatever happens further down
 	// the cancel path, the refusal is not the ladder's.
 	c2 := &runConn{server: srv, runID: "run-1", sendCh: make(chan []byte, 16), closed: make(chan struct{}),
-		identity: caller("u-member-a", "tenant-A")}
+		identity: withLiveSession(t, srv, caller("u-member-a", "tenant-A"))}
 	payload, _ := json.Marshal(map[string]any{"loop_name": "l", "delta": 1})
 	c2.dispatch(runWSEnvelope{Type: wsTypeBumpLoop, AckID: "a2", Payload: payload})
 	select {

@@ -130,9 +130,10 @@ func TestAdminEraseUser_ALostErasureLineIsReported(t *testing.T) {
 }
 
 // TestAdminEraseUser_ALiveTokenCannotRecreateAPushSubscription: an access
-// token outlives the erasure by up to its TTL; with it, the erased account
-// asks for a push subscription — endpoint, keys and user agent under the
-// pseudonym. The route refuses it and nothing is stored.
+// token minted before the erasure, still within its TTL, asks for a push
+// subscription — endpoint, keys and user agent under the pseudonym. The
+// identity middleware refuses it (the account is erased: 401) and nothing is
+// stored.
 func TestAdminEraseUser_ALiveTokenCannotRecreateAPushSubscription(t *testing.T) {
 	f := newEraseFixtureWithConfig(t, configshare.NewMemoryStore(), func(c *Config) {
 		c.WebPushVAPIDPublicKey, c.WebPushVAPIDPrivateKey = "test-public", "test-private"
@@ -145,8 +146,8 @@ func TestAdminEraseUser_ALiveTokenCannotRecreateAPushSubscription(t *testing.T) 
 	}
 	payload := `{"endpoint":"https://push.example/after-erasure","keys":{"p256dh":"k","auth":"a"}}`
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/notifications/push/subscriptions", f.user.AccessToken, payload)
-	if code != http.StatusForbidden {
-		t.Fatalf("a push subscription with the erased account's live token = %d %s, want 403", code, body)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("a push subscription with the erased account's live token = %d %s, want 401", code, body)
 	}
 	subs, err := f.push.ListForUsers(context.Background(), []string{userID})
 	if err != nil || len(subs) != 0 {

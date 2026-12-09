@@ -60,7 +60,7 @@ func TestSwitchTeam_ReadFailureIsNotARefusalNorAnOrglessToken(t *testing.T) {
 				t.Fatalf("GetUser: %v", err)
 			}
 			svc.SetStoreForTest(newNthCallGate(svc.store, errStoreUnreachable).fail(tc.read, tc.call))
-			sw, err := svc.SwitchTeam(ctx, Identity{Credential: CredentialAccessToken, UserID: uid}, teamID)
+			sw, err := svc.SwitchTeam(ctx, liveAccess(t, svc, uid), teamID)
 			if err == nil || errors.Is(err, ErrNotAMember) || !errors.Is(err, errStoreUnreachable) {
 				t.Fatalf("a team switch whose %s fails: got err=%v org=%q, want that read's error", tc.name, err, sw.Identity.OrgID)
 			}
@@ -85,7 +85,7 @@ func TestSwitchOrg_AdminLandingReadsTheOrgRoleOnce(t *testing.T) {
 	uid, orgID, teamID := orgAdminFixture(t, svc, "landing-once@example.com", identity.OrgRoleAdmin)
 	// The switch's own role read (call 1) answers; any later one fails.
 	svc.SetStoreForTest(newNthCallGate(svc.store, errStoreUnreachable).fail("GetOrgMembership", 2, 3, 4, 5))
-	sw, err := svc.SwitchOrg(ctx, Identity{Credential: CredentialAccessToken, UserID: uid}, orgID)
+	sw, err := svc.SwitchOrg(ctx, liveAccess(t, svc, uid), orgID)
 	if err != nil {
 		t.Fatalf("SwitchOrg: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestSwitchOrg_ReadFailureMovesNothing(t *testing.T) {
 				t.Fatalf("GetUser: %v", err)
 			}
 			svc.SetStoreForTest(newNthCallGate(svc.store, context.Canceled).fail(read, 1))
-			if _, err := svc.SwitchOrg(ctx, Identity{Credential: CredentialAccessToken, UserID: uid}, orgID); !errors.Is(err, context.Canceled) {
+			if _, err := svc.SwitchOrg(ctx, liveAccess(t, svc, uid), orgID); !errors.Is(err, context.Canceled) {
 				t.Fatalf("an org switch whose %s fails: got %v, want that read's error", read, err)
 			}
 			after, err := svc.store.GetUser(ctx, uid)
@@ -140,7 +140,7 @@ func TestSwitchOrg_SuperAdminOrgReadFailureIsNotOrgNotFound(t *testing.T) {
 		t.Fatalf("CreateOrg: %v", err)
 	}
 	svc.SetStoreForTest(newNthCallGate(svc.store, errStoreUnreachable).fail("GetOrg", 1))
-	if _, err := svc.SwitchOrg(ctx, Identity{Credential: CredentialAccessToken, UserID: res.User.ID}, org.ID); errors.Is(err, ErrOrgNotFound) || !errors.Is(err, errStoreUnreachable) {
+	if _, err := svc.SwitchOrg(ctx, liveAccess(t, svc, res.User.ID), org.ID); errors.Is(err, ErrOrgNotFound) || !errors.Is(err, errStoreUnreachable) {
 		t.Fatalf("a super-admin's org switch whose org read fails: got %v, want that read's error", err)
 	}
 }
@@ -152,7 +152,7 @@ func TestSwitchTeam_AnswersWithTheRowItWrote(t *testing.T) {
 	ctx := context.Background()
 	svc := newTestService(t, SignupOpen)
 	uid, _, teamID := orgAdminFixture(t, svc, "row@example.com", identity.OrgRoleAdmin)
-	sw, err := svc.SwitchTeam(ctx, Identity{Credential: CredentialAccessToken, UserID: uid}, teamID)
+	sw, err := svc.SwitchTeam(ctx, liveAccess(t, svc, uid), teamID)
 	if err != nil {
 		t.Fatalf("SwitchTeam: %v", err)
 	}

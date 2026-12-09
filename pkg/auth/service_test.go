@@ -283,7 +283,7 @@ func TestSwitchTeamRequiresMembership(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 	other, _ := svc.store.CreateTeam(ctx, identity.Team{ID: "other", Name: "Other", Slug: "other"})
-	if _, err := svc.SwitchTeam(ctx, Identity{Credential: CredentialAccessToken, UserID: res.User.ID}, other.ID); !errors.Is(err, ErrNotAMember) {
+	if _, err := svc.SwitchTeam(ctx, liveAccess(t, svc, res.User.ID), other.ID); !errors.Is(err, ErrNotAMember) {
 		t.Fatalf("expected ErrNotAMember, got %v", err)
 	}
 }

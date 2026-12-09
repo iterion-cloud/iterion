@@ -42,8 +42,8 @@ func codexJWTAccessToken(t *testing.T, exp time.Time) string {
 // record must be absent while its token is still fresh, and present once
 // the cutoff passes its deadline.
 func TestCodexConnect_LeavesARecordTheRefreshWorkerCanSee(t *testing.T) {
-	_, hs, signer, oauthStore := oauthTestServer(t)
-	jo := oauthJWT(t, signer, "jo")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	jo := oauthJWT(t, srv, "jo")
 
 	exp := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
 	blob := `{"tokens":{"access_token":"` + codexJWTAccessToken(t, exp) +
@@ -101,8 +101,8 @@ func dueForRefresh(t *testing.T, store secrets.OAuthStore, cutoff time.Time) boo
 // would put a dead token in front of a run claiming to be valid. Nothing is
 // lost by saying "unknown" — the sweep reads it as due.
 func TestCodexConnect_UnreadableExpiryIsNotInvented(t *testing.T) {
-	_, hs, signer, oauthStore := oauthTestServer(t)
-	jo := oauthJWT(t, signer, "jo")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	jo := oauthJWT(t, srv, "jo")
 
 	blob := `{"tokens":{"access_token":"opaque-not-a-jwt-token","refresh_token":"rt",` +
 		`"account_id":"acct-1"},"auth_mode":"chatgpt"}`
@@ -130,8 +130,8 @@ func TestCodexConnect_UnreadableExpiryIsNotInvented(t *testing.T) {
 // expires_in stays the fallback for a blob that carries one, so the older
 // shape keeps working.
 func TestCodexConnect_FallsBackToExpiresIn(t *testing.T) {
-	_, hs, signer, oauthStore := oauthTestServer(t)
-	jo := oauthJWT(t, signer, "jo")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	jo := oauthJWT(t, srv, "jo")
 
 	blob := `{"tokens":{"access_token":"opaque-not-a-jwt-token","refresh_token":"rt",` +
 		`"account_id":"acct-1","expires_in":3600},"auth_mode":"chatgpt"}`
@@ -162,10 +162,10 @@ func TestCodexConnect_FallsBackToExpiresIn(t *testing.T) {
 // operator may legitimately upload before logging in again, and the
 // deployment keeps the choice — the log is the thing that was missing.
 func TestCodexConnect_DeadOnArrivalCredentialSaysSo(t *testing.T) {
-	srv, hs, signer, oauthStore := oauthTestServer(t)
+	srv, hs, _, oauthStore := oauthTestServer(t)
 	var logs bytes.Buffer
 	srv.logger = iterlog.New(iterlog.LevelWarn, &logs)
-	jo := oauthJWT(t, signer, "jo")
+	jo := oauthJWT(t, srv, "jo")
 
 	expired := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
 	blob := `{"tokens":{"access_token":"` + codexJWTAccessToken(t, expired) +
@@ -198,8 +198,8 @@ func TestCodexConnect_DeadOnArrivalCredentialSaysSo(t *testing.T) {
 //   - claim lost in flight  → 409, and the tokens are discarded rather than
 //     written over the record that superseded them.
 func TestOAuthRefresh_ManualRefreshIsFencedByTheSameClaim(t *testing.T) {
-	srv, hs, signer, store := oauthTestServer(t)
-	jo := oauthJWT(t, signer, "jo")
+	srv, hs, _, store := oauthTestServer(t)
+	jo := oauthJWT(t, srv, "jo")
 
 	var hits atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -285,8 +285,8 @@ func TestOAuthRefresh_ManualRefreshIsFencedByTheSameClaim(t *testing.T) {
 // share one field on the record (a cool-down IS the lease instant with no
 // owner), so nothing but the stored record distinguishes them.
 func TestOAuthRefresh_ACoolDownIsNotReportedAsARefreshInFlight(t *testing.T) {
-	srv, hs, signer, store := oauthTestServer(t)
-	jo := oauthJWT(t, signer, "jo")
+	srv, hs, _, store := oauthTestServer(t)
+	jo := oauthJWT(t, srv, "jo")
 
 	var hits atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -377,8 +377,8 @@ func (rt reconnectMidFlightTransport) RoundTrip(req *http.Request) (*http.Respon
 // the upload succeeds either way, which is exactly why the bug would be
 // invisible from the endpoint.
 func TestCodexConnect_AnExpiredCredentialIsRefreshedWithoutWaitingForTheTicker(t *testing.T) {
-	srv, hs, signer, store := oauthTestServer(t)
-	jo := oauthJWT(t, signer, "jo")
+	srv, hs, _, store := oauthTestServer(t)
+	jo := oauthJWT(t, srv, "jo")
 
 	fresh := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Second)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -472,10 +472,10 @@ func TestCodexConnect_UnstampableRecordSaysWhetherAnythingCanRenewIt(t *testing.
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, hs, signer, oauthStore := oauthTestServer(t)
+			srv, hs, _, oauthStore := oauthTestServer(t)
 			var logs syncBuf
 			srv.logger = iterlog.New(iterlog.LevelWarn, &logs)
-			jo := oauthJWT(t, signer, "jo")
+			jo := oauthJWT(t, srv, "jo")
 
 			blob := `{"tokens":{"access_token":"opaque-not-a-jwt-token",` + tc.refreshToken +
 				`"account_id":"acct-1"},"auth_mode":"chatgpt"}`

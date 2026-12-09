@@ -43,6 +43,7 @@ func (g *wsTicketGate) Redeem(ctx context.Context, ticket string) (auth.Identity
 // through authMiddleware and requireAuth — on a gated WS-ticket store, with
 // its log captured.
 type wsTicketFixture struct {
+	s       *Server
 	tickets *wsTicketGate
 	logs    *syncBuffer
 	base    string // ws://host:port
@@ -76,15 +77,21 @@ func newWSTicketFixture(t *testing.T) *wsTicketFixture {
 		WorkDir: t.TempDir(), Bind: "127.0.0.1", SkipProjectRegistration: true,
 		AuthSigner: signer, AuthService: svc, WSTickets: f.tickets,
 	}, iterlog.New(iterlog.LevelError, f.logs))
+	f.s = s
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	f.base = "ws" + strings.TrimPrefix(srv.URL, "http")
 	return f
 }
 
-// mint stores a ticket for id the way POST /api/ws/ticket does.
+// mint stores a ticket for id the way POST /api/ws/ticket does. An access
+// token identity that names an account is given a live session first
+// (withLiveSession): a ticket stands as the credential that minted it.
 func (f *wsTicketFixture) mint(t *testing.T, id auth.Identity) string {
 	t.Helper()
+	if id.Credential == auth.CredentialAccessToken && id.UserID != "" {
+		id = withLiveSession(t, f.s, id)
+	}
 	ticket, err := f.tickets.Mint(context.Background(), id)
 	if err != nil {
 		t.Fatalf("mint a ws ticket: %v", err)

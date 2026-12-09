@@ -343,8 +343,8 @@ func TestHandleSwitchOrg_RefusalsAreRefusals(t *testing.T) {
 		status int
 		want   error
 	}{
-		{"a non-member", auth.Identity{UserID: f.user.User.ID, Credential: auth.CredentialAccessToken}, "o2", http.StatusForbidden, auth.ErrNotAnOrgMember},
-		{"a super-admin naming no org", auth.Identity{UserID: f.user.User.ID, IsSuperAdmin: true, Credential: auth.CredentialAccessToken}, "o-missing", http.StatusNotFound, auth.ErrOrgNotFound},
+		{"a non-member", withLiveSession(t, f.s, auth.Identity{UserID: f.user.User.ID}), "o2", http.StatusForbidden, auth.ErrNotAnOrgMember},
+		{"a super-admin naming no org", withLiveSession(t, f.s, auth.Identity{UserID: f.user.User.ID, IsSuperAdmin: true}), "o-missing", http.StatusNotFound, auth.ErrOrgNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.id.IsSuperAdmin {

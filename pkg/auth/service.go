@@ -826,18 +826,24 @@ func (s *Service) finishNewAccountLogin(ctx context.Context, u identity.User, pr
 // generation the root carries is the one the callback read) — and ONLY then
 // is the session minted. The refresh token exists from this call on and is
 // handed to the caller; before it, nothing of this login rested in any
-// store (#2635).
+// store (#2635). The lineage has no session row yet — this call writes its
+// root — so the account and the revocation records are what is asked, never
+// the row a presented access token must still hold (Service.standing).
 func (s *Service) RedeemDesktopLogin(ctx context.Context, d DesktopLogin, userAgent, ip string) (LoginResult, error) {
 	if d.UserID == "" || d.Root.ID == "" {
 		return LoginResult{}, errors.New("auth: a desktop login that names no account or no lineage")
 	}
-	u, err := s.standing(ctx, Identity{
+	pending := Identity{
 		UserID:            d.UserID,
 		Credential:        CredentialAccessToken,
 		SessionLineage:    d.Root.ID,
 		SessionGeneration: d.Root.Generation,
-	})
+	}
+	u, _, err := s.accountStanding(ctx, pending)
 	if err != nil {
+		return LoginResult{}, err
+	}
+	if err := s.sessionNotRevoked(ctx, u, pending); err != nil {
 		return LoginResult{}, err
 	}
 	lc, err := s.prepareLogin(ctx, u, d.PreferredTeamID)
@@ -1640,12 +1646,11 @@ func (s *Service) confirmSuccessor(ctx context.Context, next Session) error {
 // every device: it raises the account's session generation — the
 // revocation's commit point, the one write it waits for — so every session
 // born before it is refused at its next refresh (confirmSuccessor) and every
-// access token minted before it at its next derivation (CheckDerivation),
-// and a session written while it runs is covered too. The pass that marks
-// the live rows revoked runs detached (runPass). Used by "sign out
-// everywhere", a credential change and the admin disable. An access token of
-// the account keeps the access it grants until its own expiry (at most the
-// access TTL); it mints nothing from then on. A record that fails is
+// access token minted before it at its next request (CheckStanding, which
+// the identity middleware asks of every access token), and a session
+// written while it runs is covered too. The pass that marks the live rows
+// revoked runs detached (runPass). Used by "sign out everywhere", a
+// credential change and the admin disable. A record that fails is
 // returned, for the caller to answer as the failure it is: nothing was
 // revoked.
 func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
@@ -2213,6 +2218,11 @@ func (s *Service) AcceptInvitationForExistingUser(ctx context.Context, userID, t
 	if err != nil {
 		return identity.Membership{}, err
 	}
+	// The acceptee acts on its own account: one no session may continue on
+	// (disabled, erased, pending a password change) accepts nothing.
+	if refusal := sessionRefusal(u); refusal != nil {
+		return identity.Membership{}, refusal
+	}
 	if !inv.AddressedTo(u.Email) {
 		return identity.Membership{}, ErrInvitationMismatch
 	}
@@ -2348,6 +2358,24 @@ func (s *Service) Store() identity.Store { return s.store }
 // Store() keeps the grant guard under its wrapper, one that passes a bare
 // store runs without it.
 func (s *Service) SetStoreForTest(st identity.Store) { s.store = st }
+
+// OpenSessionForTest writes the root of a new session lineage of userID in
+// the service's session store, born under the account's current session
+// generation, and answers the root an access token names to stand
+// (Identity.SessionLineage, Identity.SessionGeneration). It exists for
+// tests of another package that mint an access token without a login: an
+// access token stands only while its session does (CheckStanding).
+// Production code opens sessions through a login and never calls this.
+func (s *Service) OpenSessionForTest(ctx context.Context, userID string) (SessionRoot, error) {
+	root, err := NewSessionRoot(ctx, s.sessions, userID)
+	if err != nil {
+		return SessionRoot{}, err
+	}
+	if _, _, err := IssueSession(ctx, s.sessions, root, userID, "test", "", s.refreshTTL); err != nil {
+		return SessionRoot{}, err
+	}
+	return root, nil
+}
 
 // provisionUndoTimeout bounds a compensation whose request context may
 // already be done — the provisioning often failed BECAUSE the caller went

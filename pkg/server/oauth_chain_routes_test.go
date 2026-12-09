@@ -58,8 +58,8 @@ func chainRecord(t *testing.T, st *secrets.MemoryOAuthStore, user string, rank i
 //     the name it had.
 func TestOAuthChainRoutes_AWriteAnswersAboutTheLinkItAddressed(t *testing.T) {
 	t.Run("rename reports the link it renamed, not the primary", func(t *testing.T) {
-		_, hs, signer, st := oauthTestServer(t)
-		tok := oauthJWT(t, signer, "alice")
+		srv, hs, _, st := oauthTestServer(t)
+		tok := oauthJWT(t, srv, "alice")
 
 		if code, body := oauthCall(t, hs, http.MethodPost,
 			"/api/me/oauth/claude_code/credentials?account_label=primary",
@@ -107,8 +107,8 @@ func TestOAuthChainRoutes_AWriteAnswersAboutTheLinkItAddressed(t *testing.T) {
 		// Without it the two links of a chain are indistinguishable in the
 		// only listing there is, and `?rank=` — which every write takes — has
 		// no value an operator could have read anywhere.
-		_, hs, signer, _ := oauthTestServer(t)
-		tok := oauthJWT(t, signer, "erin")
+		srv, hs, _, _ := oauthTestServer(t)
+		tok := oauthJWT(t, srv, "erin")
 		for _, up := range []struct{ path, token string }{
 			{"/api/me/oauth/claude_code/credentials", "sk-ant-oat01-PRIMARY"},
 			{"/api/me/oauth/claude_code/credentials?rank=1", "sk-ant-oat01-FALLBACK"},
@@ -137,8 +137,8 @@ func TestOAuthChainRoutes_AWriteAnswersAboutTheLinkItAddressed(t *testing.T) {
 	})
 
 	t.Run("refresh acts on the link it was asked for", func(t *testing.T) {
-		_, hs, signer, _ := oauthTestServer(t)
-		tok := oauthJWT(t, signer, "bob")
+		srv, hs, _, _ := oauthTestServer(t)
+		tok := oauthJWT(t, srv, "bob")
 
 		// The two links differ in exactly the property the handler branches on.
 		// The primary CAN refresh (and, with no client id configured, fails
@@ -166,8 +166,8 @@ func TestOAuthChainRoutes_AWriteAnswersAboutTheLinkItAddressed(t *testing.T) {
 	})
 
 	t.Run("a refused refresh describes the addressed link's state", func(t *testing.T) {
-		_, hs, signer, st := oauthTestServer(t)
-		tok := oauthJWT(t, signer, "carol")
+		srv, hs, _, st := oauthTestServer(t)
+		tok := oauthJWT(t, srv, "carol")
 
 		// Both links refreshable; only the FALLBACK is in a refresh cool-down.
 		// Reading the primary here answers "a refresh is already in flight",
@@ -198,8 +198,8 @@ func TestOAuthChainRoutes_AWriteAnswersAboutTheLinkItAddressed(t *testing.T) {
 	})
 
 	t.Run("re-uploading a link without a label keeps ITS name", func(t *testing.T) {
-		_, hs, signer, st := oauthTestServer(t)
-		tok := oauthJWT(t, signer, "dave")
+		srv, hs, _, st := oauthTestServer(t)
+		tok := oauthJWT(t, srv, "dave")
 		const fallback = "sk-ant-oat01-FALLBACK"
 
 		if code, body := oauthCall(t, hs, http.MethodPost,

@@ -107,7 +107,7 @@ records itself in `session_revocations`: a revoked lineage, or the
 account's session generation raised. That record is the revocation's
 commit point, the one write it waits for and answers from: from then on
 every session it covers is refused at its next refresh, and every access
-token minted for one of them at its next derivation (below). A pass then
+token minted for one of them at its next request (below). A pass then
 marks the covered sessions that are still live as revoked; it runs after
 the answer, retried, and its cost follows the live sessions, not the
 account's refresh history — a pass that fails, or that a restart cuts,
@@ -169,12 +169,25 @@ tokens and the identities, so a CI token survives a password change; a
 reuse detection removes the SSO identities the reused lineage connected;
 a sign-out keeps them.
 
-An access token names the session it was minted for, and stays a
-stateless credential: it authenticates every request until its own expiry
-(the access TTL, 15 minutes by default), whatever happened to its session
-since. Only the routes that mint a credential, grant or exercise platform
-authority, or change or remove a credential first check the credential
-presented to them (`auth.Service.CheckDerivation`):
+An access token names the session it was minted for, and stands only
+while that session does. Every request it authenticates first asks its
+standing (`auth.Service.CheckStanding`), where the request's identity is
+established and before any route runs: the token is refused (`401`) once
+its session is signed out, reuse-revoked, ended by "sign out everywhere",
+a password change or an admin disable, or deleted, and once its account is
+disabled, erased or pending a password change; an access token that names
+no session is refused outright. A read of that standing that fails
+answers an explicit `5xx`. It costs three store reads per request — the
+account, the session's revocation records and the session's rows — read
+once although the identity middleware runs twice on most routes (around
+the router, then in the route's own wrap: the second pass reuses what the
+first established for the same bearer). A route behind a derivation check
+(below) reads the three once more: six per request. A
+session whose refresh is mid-rotation (its row retired, its successor not
+written yet) still stands, for as long as that refresh can still complete
+it. On top of that, the routes that mint a credential, grant or exercise
+platform authority, or change or remove a credential check what the
+credential presented to them may do (`auth.Service.CheckDerivation`):
 
 - the team and org switches, and the creation of a personal access token
   (asked again once the token exists);
@@ -204,22 +217,19 @@ presented to them (`auth.Service.CheckDerivation`):
   None of them authenticates as the account, but each opens a door that
   stays open after the minter's session is gone, so the mint is gated.
 
-The super-admin claim itself is re-derived where every request's identity
-is established, before any route runs: a token that claims the flag keeps
-it only while the credential stands and the account still is a
-super-admin, so a demotion — or a revocation — takes the platform
-authority away at once, everywhere: the admin routes, and the
-super-admin's reach over every team's and org's routes
-(`auth_authz`'s escape hatches), and every route above that reads the
-flag. A read of the account that fails answers an explicit `5xx` — the
-request is never judged on an unchecked claim. Everything else the token
-of a revoked or demoted super-admin does in its remaining minutes is
-ordinary access and persists, as below.
+The super-admin claim itself is re-derived in the same standing check: a
+token that claims the flag keeps it only while the account still is a
+super-admin, so a demotion takes the platform authority away at once,
+everywhere: the admin routes, and the super-admin's reach over every
+team's and org's routes (`auth_authz`'s escape hatches), and every route
+above that reads the flag. A read of the account that fails answers an
+explicit `5xx` — the request is never judged on an unchecked claim. The
+token of a demoted super-admin keeps the ordinary access of its account;
+the token of a revoked one is refused, like any other.
 
 There, it refuses the access token of a session signed out or
 reuse-revoked, of an account signed out everywhere, whose password
-changed, disabled or pending a password change, and an access token that
-names no session asking for an SSO link; it refuses a personal access token
+changed, disabled or pending a password change; it refuses a personal access token
 revoked, expired or gone, and any personal access token asking for a
 credential of its own account — a switch, another token, an SSO link, a
 temporary password — or for a team token that would outlive it — a webhook,
@@ -227,13 +237,12 @@ share-link or invitation token (`403`: a token is pinned to its team and
 its own expiry); and what a route mints for the same use never outlives the
 presented credential — a switched access token expires when the presented
 one does, and a WebSocket ticket opens no WebSocket past it.
-Everything else the access token of a revoked session does in its
-remaining minutes is done and persists: it reads what its account may
-read, launches, steers and cancels runs, edits bots and configurations, and
-creates team and org state — a membership or a role, a team secret, an API
-key, a forge or OAuth connection, a webhook's non-token settings — that
-outlives it, listed and revocable in the team's, the org's or the
-account's settings. What it no longer mints is the tokens of that state:
+The team and org state a live session's access token creates — a
+membership or a role, a team secret, an API key, a forge or OAuth
+connection, a webhook's non-token settings — outlives that session, listed
+and revocable in the team's, the org's or the account's settings; the
+access token of a revoked session creates none of it, refused before any
+route runs. The tokens of that state are gated:
 the webhook and share-link tokens and the invitation are gated above, and
 so is the webhook token a repo-bot provisioning mints through the
 orchestrator. The mint travels with the chokepoint's verdict in the
@@ -342,8 +351,9 @@ during the overlap, guarantees above do not hold:
   pod's platform-admin and credential-removal routes check nothing but the
   token, and a "sign out everywhere" an old pod serves revokes no personal
   access token and removes no SSO identity;
-- an access token an old pod mints names no session: a new pod checks it
-  for its account alone, and refuses it an SSO link (`403`);
+- an access token an old pod mints names no session: a new pod refuses it
+  on every request (`401`), so a user signed in on an old pod signs in
+  again once a new pod serves them;
 - an SSO identity an old pod links records no session, and neither does one
   linked before this release: "sign out everywhere" and a disable keep it,
   like the identity an account was created with. Review the identities

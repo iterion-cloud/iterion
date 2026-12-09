@@ -73,7 +73,7 @@ func teamCall(t *testing.T, ts *httptest.Server, method, path, token, body strin
 
 func bearer(t *testing.T, srv *Server, id auth.Identity) string {
 	t.Helper()
-	token, _, err := srv.signer.IssueAccess(id)
+	token, _, err := issueLive(t, srv, id)
 	if err != nil {
 		t.Fatalf("mint bearer: %v", err)
 	}

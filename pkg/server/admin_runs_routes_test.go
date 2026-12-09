@@ -106,11 +106,11 @@ func newAdminRunsServer(t *testing.T) (audit.Store, *Server, *httptest.Server, s
 		}
 	}
 
-	adminTok, _, err := signer.IssueAccess(auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "team-root"})
+	adminTok, _, err := issueLive(t, s, auth.Identity{UserID: "root", IsSuperAdmin: true, TeamID: "team-root"})
 	if err != nil {
 		t.Fatalf("issue admin token: %v", err)
 	}
-	userTok, _, err := signer.IssueAccess(auth.Identity{UserID: "u1", TeamID: "team-a1", Role: identity.RoleAdmin})
+	userTok, _, err := issueLive(t, s, auth.Identity{UserID: "u1", TeamID: "team-a1", Role: identity.RoleAdmin})
 	if err != nil {
 		t.Fatalf("issue user token: %v", err)
 	}

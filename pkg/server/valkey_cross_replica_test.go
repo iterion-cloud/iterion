@@ -92,7 +92,7 @@ func newTwoReplicas(t *testing.T) *twoReplicas {
 		t.Fatalf("seed team-1: %v", err)
 	}
 	// The super-admin behind adminToken: a claim is re-read from the account
-	// at the identity (revokeSuperAdminClaim), so the row exists.
+	// at the identity (accessTokenStanding), so the row exists.
 	if _, err := idStore.CreateUser(context.Background(), identity.User{
 		ID: "root", Email: "root@x", Status: identity.UserStatusActive, IsSuperAdmin: true,
 	}); err != nil {
@@ -167,7 +167,7 @@ func newTwoReplicas(t *testing.T) *twoReplicas {
 	t.Cleanup(hsA.Close)
 	t.Cleanup(hsB.Close)
 
-	adminTok, _, err := signer.IssueAccess(auth.Identity{UserID: "root", IsSuperAdmin: true})
+	adminTok, _, err := issueLive(t, a, auth.Identity{UserID: "root", IsSuperAdmin: true})
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

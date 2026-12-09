@@ -156,9 +156,9 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	// token is revoked, and every SSO link a session wrote is removed, AFTER
 	// the status lands, so a sign-in committed before the deactivation dies
 	// with it too; from the landing on, no sign-in, refresh, switch or
-	// credential mint of the account succeeds, its personal access tokens are
-	// refused, and its access tokens keep the access they grant until their
-	// own expiry (at most the access TTL). The revocation is what keeps a
+	// credential mint of the account succeeds, and its personal access tokens
+	// and access tokens are refused at their next request (the identity
+	// middleware reads the account of each). The revocation is what keeps a
 	// later re-enable from resurrecting them: one that fails is answered as
 	// the failure it is — the account stays disabled — and the console's
 	// retry revokes again.

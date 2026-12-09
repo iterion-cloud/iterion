@@ -130,7 +130,7 @@ func TestIssueByIDThroughRequireAuth(t *testing.T) {
 	id := issueIn(t, storeA, "team A's card")
 	ts := fullStack(t, srv)
 
-	pinned, _, err := srv.signer.IssueAccess(caller("u-both", "tenant-B"))
+	pinned, _, err := issueLive(t, srv, caller("u-both", "tenant-B"))
 	if err != nil {
 		t.Fatalf("mint bearer: %v", err)
 	}

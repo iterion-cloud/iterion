@@ -21,8 +21,8 @@ import (
 // 200 over a payload a runner cannot parse would be the same failure one
 // layer down.
 func TestOAuthCredentialIngestion_AcceptsABareSetupToken(t *testing.T) {
-	srv, hs, signer, oauthStore := oauthTestServer(t)
-	alice := oauthJWT(t, signer, "alice")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	alice := oauthJWT(t, srv, "alice")
 	const token = "sk-ant-oat01-" + "AAAABBBBCCCCDDDDEEEEFFFF"
 
 	before := time.Now().UTC()
@@ -69,8 +69,8 @@ func TestOAuthCredentialIngestion_AcceptsABareSetupToken(t *testing.T) {
 // account label. Wrapping stamps a clock-derived expiry into the payload,
 // so this only holds because the identity is taken over the token.
 func TestOAuthCredentialIngestion_SetupTokenKeepsItsIdentityAcrossUploads(t *testing.T) {
-	_, hs, signer, oauthStore := oauthTestServer(t)
-	alice := oauthJWT(t, signer, "alice")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	alice := oauthJWT(t, srv, "alice")
 	const token = "sk-ant-oat01-" + "AAAABBBBCCCCDDDDEEEEFFFF"
 
 	code, body := oauthCall(t, hs, http.MethodPost,
@@ -113,8 +113,8 @@ func TestOAuthCredentialIngestion_SetupTokenKeepsItsIdentityAcrossUploads(t *tes
 // terminal transcript is not a token, and it must still be refused with the
 // message that says so.
 func TestOAuthCredentialIngestion_SetupTokenPathKeepsTheTypedRefusals(t *testing.T) {
-	_, hs, signer, oauthStore := oauthTestServer(t)
-	alice := oauthJWT(t, signer, "alice")
+	srv, hs, _, oauthStore := oauthTestServer(t)
+	alice := oauthJWT(t, srv, "alice")
 
 	for _, tc := range []struct{ name, blob, wantInErr string }{
 		{"a transcript that happens to contain a token", "Welcome to Claude Code\n> /login\nsk-ant-oat01-x", "is not a JSON object"},

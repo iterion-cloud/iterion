@@ -100,7 +100,6 @@ func TestResolvableSpellingMutatingRouteIsUnchanged(t *testing.T) {
 // never an absence.
 func TestTeamLookupOutageIsNotTheGhostRefusal(t *testing.T) {
 	srv, ts := newTeamSlugServer(t)
-	sre := bearer(t, srv, auth.Identity{UserID: "sre", IsSuperAdmin: true})
 
 	// Wrap the seeded store so ONLY the two canonicalization lookups fail,
 	// with an outage-class error; everything else (memberships, the generic
@@ -110,6 +109,8 @@ func TestTeamLookupOutageIsNotTheGhostRefusal(t *testing.T) {
 		teamErr: context.DeadlineExceeded,
 		slugErr: context.DeadlineExceeded,
 	})
+	// Minted after the swap: the rebuilt service holds the session.
+	sre := bearer(t, srv, auth.Identity{UserID: "sre", IsSuperAdmin: true})
 
 	// A mutating call on the REAL team (by its slug, which the outage
 	// hides) reaches the handler — the ghost 404 must not appear.
@@ -128,12 +129,13 @@ func TestTeamLookupOutageIsNotTheGhostRefusal(t *testing.T) {
 // the slug arm to "any error is a ghost" turns this red.
 func TestTeamSlugLookupOutageIsNotTheGhostRefusal(t *testing.T) {
 	srv, ts := newTeamSlugServer(t)
-	sre := bearer(t, srv, auth.Identity{UserID: "sre", IsSuperAdmin: true})
 	swapIdentityStore(t, srv, failingTeamLookup{
 		Store:   srv.authStore(),
 		teamErr: identity.ErrNotFound,
 		slugErr: context.DeadlineExceeded,
 	})
+	// Minted after the swap: the rebuilt service holds the session.
+	sre := bearer(t, srv, auth.Identity{UserID: "sre", IsSuperAdmin: true})
 
 	code, raw := teamCall(t, ts, "POST", "/api/teams/team-a/secrets", sre, `{"name":"outage_probe_2","secret":"s3cr3t-value"}`)
 	if code == http.StatusNotFound && strings.Contains(string(raw), "unknown team") {
@@ -152,11 +154,12 @@ func TestTeamSlugLookupOutageIsNotTheGhostRefusal(t *testing.T) {
 // turns red: the row would key team-a, invisible to tenant-A's readers.
 func TestTeamIDOutageStillCanonicalizesTheSlug(t *testing.T) {
 	srv, ts := newTeamSlugServer(t)
-	sre := bearer(t, srv, auth.Identity{UserID: "sre", IsSuperAdmin: true})
 	swapIdentityStore(t, srv, failingTeamLookup{
 		Store:   srv.authStore(),
 		teamErr: context.DeadlineExceeded,
 	})
+	// Minted after the swap: the rebuilt service holds the session.
+	sre := bearer(t, srv, auth.Identity{UserID: "sre", IsSuperAdmin: true})
 
 	code, raw := teamCall(t, ts, "POST", "/api/teams/team-a/secrets", sre, `{"name":"failover_probe","secret":"s3cr3t-value"}`)
 	if code != http.StatusOK && code != http.StatusCreated {
@@ -174,6 +177,8 @@ func TestTeamIDOutageStillCanonicalizesTheSlug(t *testing.T) {
 // swapIdentityStore rebuilds the server's auth service over st — the way
 // a test arms a degraded identity store without re-seeding the fixture.
 // The started httptest server closes over srv, so the swap is enough.
+// The rebuilt service starts with an empty session store: a bearer is
+// minted after the swap (withLiveSession), or it names no live session.
 func swapIdentityStore(t *testing.T, srv *Server, st identity.Store) {
 	t.Helper()
 	svc, err := auth.NewService(auth.Config{

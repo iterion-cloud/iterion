@@ -120,9 +120,10 @@ const (
 
 // ErrNotDerivable refuses a mint the presented credential may never make: a
 // personal access token asked for a credential of its own account (an access
-// token, another personal access token, an SSO link, a password), an access
-// token that names no session asked for an SSO link, a WS ticket asked for
-// anything, a synthetic principal. The HTTP layer answers 403.
+// token, another personal access token, an SSO link, a password), a WS ticket
+// asked for anything, a synthetic principal. The HTTP layer answers 403. An
+// access token that names no session is not refused here: it does not stand
+// (ErrTokenInvalid, 401).
 var ErrNotDerivable = errors.New("auth: this credential cannot mint that credential")
 
 // notDerivable is an ErrNotDerivable whose message tells the caller what to
@@ -172,12 +173,11 @@ func (s *Service) SetPATState(fn PATState) { s.patState = fn }
 // but an invitation delivered by email only (MintEmailedInvitation) — it is
 // pinned to its team and to its own expiry, and a switch, a child token, an
 // SSO link, a password or a token handed back to it would escape both — a WS
-// ticket mints nothing, and an access token
-// that names no session links no SSO identity.
+// ticket mints nothing.
 //
-// An access token that names no session (minted before access tokens named
-// their session) is otherwise checked for its account alone, and bounded by
-// its own expiry, which Verify already enforces.
+// An access token stands only while its session does: one that names no
+// session, or whose session holds no credential any more
+// (SessionStore.LineageStanding), is refused whatever it asks.
 //
 // It answers the account as the store reads it now and the expiry a credential
 // derived for the same use must not outlive (Derivation.NotAfter). A read
@@ -187,9 +187,7 @@ func (s *Service) CheckDerivation(ctx context.Context, presented Identity, mint 
 	case CredentialDevMode:
 		return devModeDerivation(presented), nil
 	case CredentialAccessToken:
-		if mint == MintSSOLink && presented.SessionLineage == "" {
-			return Derivation{}, notDerivable{msg: "an access token that names no session cannot link an SSO identity: sign in again to link one"}
-		}
+		// May ask for every mint: its session decides (standing, below).
 	case CredentialPAT:
 		switch mint {
 		case MintWSTicket, MintEmailedInvitation, ChangeCredential, ChangeSignIn, ExercisePlatformAuthority:
@@ -213,8 +211,10 @@ func (s *Service) CheckDerivation(ctx context.Context, presented Identity, mint 
 
 // CheckStanding asks whether the credential an identity was read from still
 // stands — what CheckDerivation asks of it, without the question of what its
-// kind may do: its account active, its session not revoked, a personal access
-// token's row usable, the credential not past its expiry. A WS ticket is
+// kind may do: its account active, its session not revoked and still holding
+// a credential, a personal access token's row usable, the credential not past
+// its expiry. The identity middleware asks it of every access token it
+// verifies, so it runs on every such request. A WS ticket is
 // asked as the credential that minted it (Identity.MintedBy). An open
 // WebSocket asks it again with the expiry left out (StandingOfOpenSocket).
 //
@@ -259,44 +259,21 @@ func devModeDerivation(presented Identity) Derivation {
 }
 
 // standing reads what decides whether an access token or a personal access
-// token still stands: its expiry, its account, its session's revocations (an
-// access token naming one) or its row (a personal access token).
+// token still stands: its expiry and its account (accountStanding), then
+// for an access token its session (sessionNotRevoked, sessionStands), for a
+// personal access token its row.
 func (s *Service) standing(ctx context.Context, presented Identity) (identity.User, error) {
-	if presented.UserID == "" {
-		return identity.User{}, errors.New("auth: a presented credential that names no account")
-	}
-	now := s.now()
-	if !presented.ExpiresAt.IsZero() && !now.Before(presented.ExpiresAt) {
-		return identity.User{}, ErrTokenExpired
-	}
-	u, err := s.store.GetUser(ctx, presented.UserID)
-	if errors.Is(err, identity.ErrNotFound) {
-		return identity.User{}, fmt.Errorf("%w: its account no longer exists", ErrSessionNotFound)
-	}
+	u, now, err := s.accountStanding(ctx, presented)
 	if err != nil {
-		return identity.User{}, fmt.Errorf("auth: read the account of a presented credential: %w", err)
-	}
-	if refusal := sessionRefusal(u); refusal != nil {
-		return identity.User{}, refusal
+		return identity.User{}, err
 	}
 	switch presented.Credential {
 	case CredentialAccessToken:
-		if presented.SessionLineage == "" {
-			return u, nil
+		if err := s.sessionNotRevoked(ctx, u, presented); err != nil {
+			return identity.User{}, err
 		}
-		cctx, cancel := context.WithTimeout(ctx, sessionOpTimeout)
-		defer cancel()
-		revoked, err := s.sessions.SessionRevoked(cctx, Session{
-			ID:         presented.SessionLineage,
-			UserID:     u.ID,
-			LineageID:  presented.SessionLineage,
-			Generation: presented.SessionGeneration,
-		})
-		if err != nil {
-			return identity.User{}, fmt.Errorf("auth: check the session of an access token against its revocations: %w", err)
-		}
-		if revoked {
-			return identity.User{}, ErrSessionRevoked
+		if err := s.sessionStands(ctx, u, presented); err != nil {
+			return identity.User{}, err
 		}
 	case CredentialPAT:
 		if presented.CredentialID == "" {
@@ -316,4 +293,92 @@ func (s *Service) standing(ctx context.Context, presented Identity) (identity.Us
 		}
 	}
 	return u, nil
+}
+
+// accountStanding reads what decides whether the account a presented
+// credential names may still be acted for: the credential not past its
+// expiry, the account present, neither disabled, erased nor pending a
+// password change. It answers the account and the instant it judged the
+// expiry at.
+func (s *Service) accountStanding(ctx context.Context, presented Identity) (identity.User, time.Time, error) {
+	if presented.UserID == "" {
+		return identity.User{}, time.Time{}, fmt.Errorf("%w: a presented credential that names no account", ErrTokenInvalid)
+	}
+	now := s.now()
+	if !presented.ExpiresAt.IsZero() && !now.Before(presented.ExpiresAt) {
+		return identity.User{}, time.Time{}, ErrTokenExpired
+	}
+	u, err := s.store.GetUser(ctx, presented.UserID)
+	if errors.Is(err, identity.ErrNotFound) {
+		return identity.User{}, time.Time{}, fmt.Errorf("%w: its account no longer exists", ErrSessionNotFound)
+	}
+	if err != nil {
+		return identity.User{}, time.Time{}, fmt.Errorf("auth: read the account of a presented credential: %w", err)
+	}
+	if refusal := sessionRefusal(u); refusal != nil {
+		return identity.User{}, time.Time{}, refusal
+	}
+	return u, now, nil
+}
+
+// sessionNotRevoked refuses an access token that names no session — a
+// revocation, a sign-out and a purge all act on the session, so one that
+// names none answers to nothing; every mint names one (a login, a refresh,
+// a switch), so an absent one is forged or predates sessions — and one
+// whose session a revocation record covers: its lineage signed out or
+// reuse-revoked, its account signed out everywhere or its password changed
+// since the generation it names. The covered session answers
+// ErrSessionRevoked itself, unwrapped: an open WebSocket closes with its
+// text.
+func (s *Service) sessionNotRevoked(ctx context.Context, u identity.User, presented Identity) error {
+	if presented.SessionLineage == "" {
+		return fmt.Errorf("%w: an access token that names no session", ErrTokenInvalid)
+	}
+	cctx, cancel := context.WithTimeout(ctx, sessionOpTimeout)
+	defer cancel()
+	revoked, err := s.sessions.SessionRevoked(cctx, Session{
+		ID:         presented.SessionLineage,
+		UserID:     u.ID,
+		LineageID:  presented.SessionLineage,
+		Generation: presented.SessionGeneration,
+	})
+	if err != nil {
+		return fmt.Errorf("auth: check the session of an access token against its revocations: %w", err)
+	}
+	if revoked {
+		return ErrSessionRevoked
+	}
+	return nil
+}
+
+// sessionStands refuses an access token whose session holds no credential
+// any more (SessionStore.LineageStanding): a revocation record is not the
+// only way a session ends — DeleteAccountSessions and the expiry sweep
+// remove rows without writing one, a sign-out of one session clears its
+// row, and a lineage id can be invented outright. A lineage whose refresh
+// retired its last row and has not written the successor yet still stands,
+// within the horizon that refresh completes it in (rotationStandingWindow).
+func (s *Service) sessionStands(ctx context.Context, u identity.User, presented Identity) error {
+	cctx, cancel := context.WithTimeout(ctx, sessionOpTimeout)
+	defer cancel()
+	state, err := s.sessions.LineageStanding(cctx, u.ID, presented.SessionLineage, s.rotationStandingWindow())
+	if err != nil {
+		return fmt.Errorf("auth: read the session of an access token: %w", err)
+	}
+	if state == LineageDead {
+		return fmt.Errorf("%w: its session no longer holds a credential", ErrSessionRevoked)
+	}
+	return nil
+}
+
+// rotationStandingWindow is how long after a rotation a lineage whose
+// successor is not written yet still stands: the horizon its retired token
+// still completes the successor within (refreshRetired), or zero when the
+// reuse grace is disabled — every later presentation of the retired token
+// is then reuse, and the lineage holds no credential.
+func (s *Service) rotationStandingWindow() time.Duration {
+	if s.refreshReuseGrace <= 0 {
+		return 0
+	}
+	return s.completionWithin()
 }

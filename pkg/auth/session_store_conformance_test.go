@@ -379,6 +379,97 @@ func runSessionStoreSuite(t *testing.T, st SessionStore) {
 		}
 	})
 
+	t.Run("a lineage stands on an unrevoked, unexpired row, or a rotation whose successor is not written yet", func(t *testing.T) {
+		const user = "user-standing"
+		const window = time.Hour
+		standing := func(t *testing.T, userID, lineage string, rotationWindow time.Duration) LineageState {
+			t.Helper()
+			got, err := st.LineageStanding(ctx, userID, lineage, rotationWindow)
+			if err != nil {
+				t.Fatalf("LineageStanding(%s, %s, %s): %v", userID, lineage, rotationWindow, err)
+			}
+			return got
+		}
+		want := func(t *testing.T, what, lineage string, rotationWindow time.Duration, wantState LineageState) {
+			t.Helper()
+			if got := standing(t, user, lineage, rotationWindow); got != wantState {
+				t.Fatalf("%s: lineage %s answers %s (window %s), want %s", what, lineage, got, rotationWindow, wantState)
+			}
+		}
+		retiredAgo := func(d time.Duration) *time.Time {
+			at := now.Add(-d)
+			return &at
+		}
+
+		seedFor(t, user, "st-live", Session{LineageID: "st-live"})
+		want(t, "an unrevoked, unexpired row", "st-live", 0, LineageLive)
+		if got := standing(t, "user-elsewhere", "st-live", window); got != LineageDead {
+			t.Fatalf("another user's name answers this lineage %s, want dead", got)
+		}
+		want(t, "a lineage no row holds", "st-unknown", window, LineageDead)
+		if _, err := st.LineageStanding(ctx, user, "", window); err == nil {
+			t.Fatal("a standing read without a lineage id reported success")
+		}
+
+		// Expired before the TTL sweep reaps it: a row stands only before
+		// its expires_at.
+		seedFor(t, user, "st-expired", Session{LineageID: "st-expired", ExpiresAt: now.Add(-time.Minute)})
+		want(t, "an unrevoked row past its expires_at", "st-expired", window, LineageDead)
+
+		// A root written before lineages answers to the same rule as any
+		// row: unrevoked it stands, revoked it does not.
+		seedFor(t, user, "st-legacy", Session{})
+		want(t, "an unrevoked pre-lineage root", "st-legacy", 0, LineageLive)
+		seedFor(t, user, "st-legacy-revoked", Session{RevokedAt: retiredAgo(time.Minute)})
+		want(t, "a revoked pre-lineage root", "st-legacy-revoked", window, LineageDead)
+
+		// A rotation whose successor is not written: rotating within the
+		// window, dead with no window (no reuse grace).
+		seedFor(t, user, "st-rot", Session{LineageID: "st-rot"})
+		if _, ok, err := st.RotateSession(ctx, "st-rot", Rotation{Nonce: "n-st", KeyID: "k0", SuccessorHash: "h-st-rot-next"}); err != nil || !ok {
+			t.Fatalf("rotation: ok=%v err=%v", ok, err)
+		}
+		want(t, "a rotation whose successor is not written", "st-rot", window, LineageRotating)
+		want(t, "a rotation whose successor is not written, with no rotation window", "st-rot", 0, LineageDead)
+		// Its successor written: the lineage stands on it, and once a
+		// revocation retires that successor, on nothing.
+		seedFor(t, user, "st-rot-next", Session{LineageID: "st-rot", RotatedFromID: "st-rot", IssuedAt: now.Add(time.Second)})
+		want(t, "a rotation whose successor is written", "st-rot", window, LineageLive)
+		if ok, err := st.RevokeSessionIfNotRevoked(ctx, "st-rot-next", time.Now().UTC()); err != nil || !ok {
+			t.Fatalf("revoke the successor: ok=%v err=%v", ok, err)
+		}
+		want(t, "a rotation whose successor was written and revoked", "st-rot", window, LineageDead)
+
+		// The window's bound: a rotation retired an hour ago stands within a
+		// two-hour window and not within a half-hour one.
+		seedFor(t, user, "st-old-rot", Session{LineageID: "st-old-rot", RevokedAt: retiredAgo(time.Hour), RotationNonce: "n-old", RotationKeyID: "k0", SuccessorHash: "h-st-old-next"})
+		want(t, "a rotation retired an hour ago, within two hours", "st-old-rot", 2*time.Hour, LineageRotating)
+		want(t, "a rotation retired an hour ago, within half an hour", "st-old-rot", 30*time.Minute, LineageDead)
+		// A retired row past its own expires_at completes nothing.
+		seedFor(t, user, "st-rot-expired", Session{LineageID: "st-rot-expired", RevokedAt: retiredAgo(time.Minute), ExpiresAt: now.Add(-time.Second), RotationNonce: "n-exp", RotationKeyID: "k0", SuccessorHash: "h-st-exp-next"})
+		want(t, "a rotation of a row past its expires_at", "st-rot-expired", window, LineageDead)
+		// A row revoked by anything but a rotation carries no record.
+		seedFor(t, user, "st-signed-out", Session{LineageID: "st-signed-out", RevokedAt: retiredAgo(time.Minute)})
+		want(t, "a row signed out a minute ago", "st-signed-out", window, LineageDead)
+
+		// A sign-out landing on a rotation in flight clears its record: the
+		// successor it named is never written, and nothing stands.
+		seedFor(t, user, "st-race", Session{LineageID: "st-race"})
+		if _, ok, err := st.RotateSession(ctx, "st-race", Rotation{Nonce: "n-race", KeyID: "k0", SuccessorHash: "h-st-race-next"}); err != nil || !ok {
+			t.Fatalf("rotation: ok=%v err=%v", ok, err)
+		}
+		want(t, "a rotation in flight", "st-race", window, LineageRotating)
+		if _, err := st.RevokeSession(ctx, "st-race", time.Now().UTC()); err != nil {
+			t.Fatalf("RevokeSession: %v", err)
+		}
+		want(t, "a rotation a sign-out landed on", "st-race", window, LineageDead)
+
+		// Reading writes nothing.
+		if got := read(t, "h-st-live"); got.RevokedAt != nil || got.DeliveredAt != nil {
+			t.Fatalf("a standing read wrote on the row: %+v", got)
+		}
+	})
+
 	t.Run("revoking every session of a user raises its generation and covers every session born under a lower one", func(t *testing.T) {
 		const user = "user-gen"
 		gen := func(t *testing.T) int64 {

@@ -144,7 +144,7 @@ func TestCuratorOrgAdminHTTP(t *testing.T) {
 	ts := fullStack(t, s)
 	id := caller("u-orgadmin", "tenant-A")
 	id.Role = identity.RoleAdmin
-	tok, _, err := s.signer.IssueAccess(id)
+	tok, _, err := issueLive(t, s, id)
 	if err != nil {
 		t.Fatal(err)
 	}

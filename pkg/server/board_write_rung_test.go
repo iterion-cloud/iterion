@@ -69,7 +69,7 @@ func boardRungFixture(t *testing.T) (*Server, *httptest.Server, *native.Store) {
 // reason token of the response envelope.
 func boardReq(t *testing.T, srv *Server, ts *httptest.Server, method, path, body string, id auth.Identity) (int, string) {
 	t.Helper()
-	token, _, err := srv.signer.IssueAccess(id)
+	token, _, err := issueLive(t, srv, id)
 	if err != nil {
 		t.Fatalf("mint bearer: %v", err)
 	}

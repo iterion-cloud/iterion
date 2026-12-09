@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/SocialGouv/iterion/pkg/identity"
 	"github.com/SocialGouv/iterion/pkg/store"
 )
 
@@ -24,10 +25,14 @@ func TestRequireAuthRefusesTeamlessOnTenantScopedRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{signer: signer}
+	svc, err := auth.NewService(auth.Config{Store: identity.NewMemoryStore(), Sessions: auth.NewMemorySessionStore(), Signer: signer, RefreshTTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{signer: signer, authSvc: svc}
 
 	mint := func(teamID string) string {
-		tok, _, err := signer.IssueAccess(auth.Identity{UserID: "u1", Email: "u@x", TeamID: teamID})
+		tok, _, err := issueLive(t, s, auth.Identity{UserID: "u1", Email: "u@x", TeamID: teamID})
 		if err != nil {
 			t.Fatal(err)
 		}
