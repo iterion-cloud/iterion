@@ -326,9 +326,16 @@ func TestSecretOverrides_TriggerAcceptsTheManagedSecretOnItsRepoAndAHandEnteredA
 	}
 }
 
+// patchTeamSecret is a super-admin's PATCH of a team-a secret, past the mux.
+// The identity is dev mode: a rename or a rotation of a team secret also asks
+// the derivation chokepoint, which this server (no auth service) answers for
+// dev mode only; what these tests judge is the managed-secret refusal, and
+// the chokepoint is covered over the real handler
+// (credential_aim_route_gates_test.go).
 func patchTeamSecret(t *testing.T, srv *Server, secretID, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := webhookAdminReq(t, http.MethodPatch, "/api/teams/team-a/secrets/"+secretID, "", body)
+	r = r.WithContext(asDevMode(r.Context()))
 	r.SetPathValue("secret_id", secretID)
 	rec := httptest.NewRecorder()
 	srv.handleUpdateGenericSecret(rec, r)
@@ -398,6 +405,11 @@ func TestManagedSecret_HandEnteredSecretStaysEditable(t *testing.T) {
 func TestManagedSecret_DeleteIsRefused(t *testing.T) {
 	srv := overrideBindingServer(t)
 	r := webhookAdminReq(t, http.MethodDelete, "/api/teams/team-a/secrets/"+overrideManagedID, "", "")
+	// Dev mode, as patchTeamSecret: the delete of a team secret asks the
+	// derivation chokepoint before the managed-secret refusal judged here;
+	// the chokepoint is covered over the real handler
+	// (credential_fallthrough_route_gates_test.go).
+	r = r.WithContext(asDevMode(r.Context()))
 	r.SetPathValue("secret_id", overrideManagedID)
 	rec := httptest.NewRecorder()
 	srv.handleDeleteGenericSecret(rec, r)
@@ -412,6 +424,7 @@ func TestManagedSecret_DeleteIsRefused(t *testing.T) {
 	}
 	// A hand-entered secret is still deleted.
 	r = webhookAdminReq(t, http.MethodDelete, "/api/teams/team-a/secrets/sec-org", "", "")
+	r = r.WithContext(asDevMode(r.Context()))
 	r.SetPathValue("secret_id", "sec-org")
 	rec = httptest.NewRecorder()
 	srv.handleDeleteGenericSecret(rec, r)
