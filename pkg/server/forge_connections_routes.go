@@ -659,15 +659,16 @@ func (s *Server) handlePatchForgeConnection(w http.ResponseWriter, r *http.Reque
 		if u, perr := url.Parse(base); perr == nil && u.Scheme == "http" && !httpdial.IsLoopbackBind(u.Hostname()) && s.logger != nil {
 			s.logger.Warn("forge: connection %s pins a plaintext webhook base (%s) — the forge will deliver payloads and the signature header unencrypted", conn.ID, base)
 		}
+		pinsBefore := forgeConnectionPinAudit(conn)
 		conn.WebhookBaseURL = base
 		conn.UpdatedAt = time.Now().UTC()
 		if err := s.forgeConnections.Update(ctx, conn); err != nil {
 			httpError(w, http.StatusInternalServerError, "persist connection: %v", err)
 			return
 		}
-		s.auditTenant(r, teamID, "forge.connection.webhook_base_url", "forge_connection", conn.ID, map[string]any{
-			"webhook_base_url": conn.WebhookBaseURL,
-		})
+		baseMeta := map[string]any{}
+		forgeConnectionPinAudit(conn).put(baseMeta, pinsBefore)
+		s.auditTenant(r, teamID, "forge.connection.webhook_base_url", "forge_connection", conn.ID, baseMeta)
 		writeJSON(w, conn)
 		return
 	}

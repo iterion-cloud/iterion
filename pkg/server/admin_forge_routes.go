@@ -145,7 +145,7 @@ func (s *Server) handleAdminDeleteForgeOAuthApp(w http.ResponseWriter, r *http.R
 		return
 	}
 	s.auditPlatform(r, secrets.PlatformTenantID, "forge.oauth_app.deleted", "forge_oauth_app", appID, map[string]any{
-		"provider": app.Provider, "instance": app.ForgeBaseURL,
+		"provider": app.Provider, "instance": auditURL(app.ForgeBaseURL),
 	})
 	w.WriteHeader(http.StatusNoContent)
 }

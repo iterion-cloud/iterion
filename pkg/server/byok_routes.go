@@ -406,7 +406,7 @@ func (s *Server) handleCreateApiKey(w http.ResponseWriter, r *http.Request, team
 	}
 	meta := map[string]any{"name": key.Name, "provider": string(provider), "user_scoped": userID != ""}
 	if key.BaseURL != "" {
-		meta["gateway_host"] = key.BaseURL
+		meta["gateway_host"] = auditURL(key.BaseURL)
 	}
 	s.auditApiKey(r, teamID, "created", keyID, meta)
 	writeJSON(w, s.toApiKeyView(r.Context(), key))
@@ -754,7 +754,7 @@ func (s *Server) handleUpdateApiKeyIn(w http.ResponseWriter, r *http.Request, sc
 	// What THIS request moved, not what the row happens to hold: a rename
 	// racing a concurrent move must not be audited as the move.
 	if target.BaseURL != key.BaseURL {
-		umeta["gateway_host"] = target.BaseURL
+		umeta["gateway_host"] = auditURL(target.BaseURL)
 	}
 	s.auditApiKey(r, updated.ScopeTeamID, "updated", updated.ID, umeta)
 	writeJSON(w, s.toApiKeyView(r.Context(), updated))

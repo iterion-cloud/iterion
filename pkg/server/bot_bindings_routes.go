@@ -215,7 +215,9 @@ func (s *Server) handleCreateBotBinding(w http.ResponseWriter, r *http.Request) 
 		bindingStoreError(w, err)
 		return
 	}
-	s.auditTenant(r, teamID, "binding.created", "binding", b.ID, map[string]any{"bot_id": botID, "kind": b.EffectiveKind(), "secret_name": b.SecretNameForWorkflow, "allowed_hosts": len(b.AllowedHosts)})
+	createMeta := map[string]any{"bot_id": botID, "kind": b.EffectiveKind(), "secret_name": b.SecretNameForWorkflow}
+	bindingPinAudit(b).put(createMeta, nil)
+	s.auditTenant(r, teamID, "binding.created", "binding", b.ID, createMeta)
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, b)
 }
@@ -231,6 +233,7 @@ func (s *Server) handleUpdateBotBinding(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	pinsBefore := bindingPinAudit(b)
 	var req botBindingReq
 	if !decodeJSON(w, r, &req) {
 		return
@@ -270,7 +273,9 @@ func (s *Server) handleUpdateBotBinding(w http.ResponseWriter, r *http.Request) 
 		bindingStoreError(w, err)
 		return
 	}
-	s.auditTenant(r, teamID, "binding.updated", "binding", b.ID, map[string]any{"bot_id": botID, "kind": b.EffectiveKind(), "secret_name": b.SecretNameForWorkflow})
+	updateMeta := map[string]any{"bot_id": botID, "kind": b.EffectiveKind(), "secret_name": b.SecretNameForWorkflow}
+	bindingPinAudit(b).put(updateMeta, pinsBefore)
+	s.auditTenant(r, teamID, "binding.updated", "binding", b.ID, updateMeta)
 	writeJSON(w, b)
 }
 
@@ -281,13 +286,16 @@ func (s *Server) handleDeleteBotBinding(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusForbidden, "admin or owner required")
 		return
 	}
-	if _, ok := s.bindingForTenantBot(w, r, teamID, botID, r.PathValue("binding_id")); !ok {
+	b, ok := s.bindingForTenantBot(w, r, teamID, botID, r.PathValue("binding_id"))
+	if !ok {
 		return
 	}
 	if err := s.botBindings.Delete(teamPathTenantCtx(r), r.PathValue("binding_id")); err != nil {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, teamID, "binding.deleted", "binding", r.PathValue("binding_id"), map[string]any{"bot_id": botID})
+	deleteMeta := map[string]any{"bot_id": botID, "kind": b.EffectiveKind(), "secret_name": b.SecretNameForWorkflow}
+	bindingPinAudit(b).put(deleteMeta, nil)
+	s.auditTenant(r, teamID, "binding.deleted", "binding", b.ID, deleteMeta)
 	w.WriteHeader(http.StatusNoContent)
 }

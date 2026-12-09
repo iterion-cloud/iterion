@@ -253,7 +253,13 @@ func (s *Server) handleCreateConfigShare(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusInternalServerError, "create failed")
 		return
 	}
-	s.auditTenant(r, teamID, "config_share.created", "config_share", sh.ID, map[string]any{"bot_id": sh.BotID, "repo": sh.RepoURL})
+	shareMeta := map[string]any{"bot_id": sh.BotID}
+	if repo, origin, err := auditRepo(sh.RepoURL); err != nil {
+		shareMeta["repo_error"] = err.Error()
+	} else {
+		shareMeta["repo"], shareMeta["repo_origin"] = repo, origin
+	}
+	s.auditTenant(r, teamID, "config_share.created", "config_share", sh.ID, shareMeta)
 	view := s.shareView(sh)
 	view["token"] = plaintext // shown ONCE
 	view["url"] = s.shareURL(sh.ID, plaintext)

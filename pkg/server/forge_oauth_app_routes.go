@@ -409,8 +409,8 @@ func (s *Server) createForgeOAuthApp(r *http.Request, teamID, userID string, pro
 		return forge.ForgeOAuthApp{}, err
 	}
 	meta := map[string]any{
-		"provider": provider, "mode": mode, "instance": baseURL, "auto_created": autoCreated,
-		"webhook_base_url": gh.WebhookBaseURL,
+		"provider": provider, "mode": mode, "instance": auditURL(baseURL), "auto_created": autoCreated,
+		"webhook_base_url": auditURL(gh.WebhookBaseURL),
 	}
 	if teamID == secrets.PlatformTenantID {
 		s.auditPlatform(r, teamID, "forge.oauth_app.created", "forge_oauth_app", appID, meta)

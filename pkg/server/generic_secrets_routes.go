@@ -172,6 +172,7 @@ func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusForbidden, "cannot mutate this secret")
 		return
 	}
+	nameBefore := rec.Name
 	var req updateGenericSecretReq
 	if !decodeJSON(w, r, &req) {
 		return
@@ -232,7 +233,13 @@ func (s *Server) handleUpdateGenericSecret(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, rec.ScopeTeamID, "secret.updated", "secret", rec.ID, map[string]any{"name": rec.Name, "rotated": req.Secret != nil && *req.Secret != ""})
+	// The name is what a lane resolves the secret by (forge_token is the
+	// tier-3 pin): a rename re-aims the secret, so the line keeps the old one.
+	updateMeta := map[string]any{"name": rec.Name, "rotated": req.Secret != nil && *req.Secret != ""}
+	if rec.Name != nameBefore {
+		updateMeta["name_before"] = nameBefore
+	}
+	s.auditTenant(r, rec.ScopeTeamID, "secret.updated", "secret", rec.ID, updateMeta)
 	writeJSON(w, toGenericSecretView(rec))
 }
 

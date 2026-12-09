@@ -511,6 +511,7 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	defer guardCancel()
 	pins := s.reconcileLandedPins(guardCtx, teamID, cfg.KeyOverrides, cfg.SecretOverrides)
 	meta := map[string]any{"name": cfg.Name, "provider": string(cfg.Provider), "wildcard_bots": cfg.WildcardBots}
+	webhookPinAudit(cfg).put(meta, nil)
 	if len(pins.Cleared) > 0 {
 		meta["pins_cleared"] = pins.Cleared
 	}
@@ -693,6 +694,7 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	pinsBefore := webhookPinAudit(cfg)
 	var req webhookConfigReq
 	if !decodeJSON(w, r, &req) {
 		return
@@ -949,6 +951,7 @@ func (s *Server) handleUpdateWebhook(w http.ResponseWriter, r *http.Request) {
 	defer guardCancel()
 	pins := s.reconcileLandedPins(guardCtx, teamID, cfg.KeyOverrides, cfg.SecretOverrides)
 	meta := map[string]any{"name": cfg.Name, "enabled": cfg.Enabled}
+	webhookPinAudit(cfg).put(meta, pinsBefore)
 	if len(pins.Cleared) > 0 {
 		meta["pins_cleared"] = pins.Cleared
 	}
@@ -986,7 +989,9 @@ func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "%s", err.Error())
 		return
 	}
-	s.auditTenant(r, teamID, "webhook.deleted", "webhook", r.PathValue("webhook_id"), nil)
+	deleteMeta := map[string]any{"name": cfg.Name}
+	webhookPinAudit(cfg).put(deleteMeta, nil)
+	s.auditTenant(r, teamID, "webhook.deleted", "webhook", cfg.ID, deleteMeta)
 	w.WriteHeader(http.StatusNoContent)
 }
 

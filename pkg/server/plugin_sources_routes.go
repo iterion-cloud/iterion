@@ -156,10 +156,12 @@ func (s *Server) handleCreatePluginSource(w http.ResponseWriter, r *http.Request
 	list, _ := s.pluginSources.ListByTenant(ctx, teamID)
 	for _, p := range list {
 		if p.Name == ps.Name {
+			s.auditPluginSourceCreated(r, teamID, p)
 			s.writeJSONFor(w, r, toPluginSourceView(p))
 			return
 		}
 	}
+	s.auditPluginSourceCreated(r, teamID, ps)
 	s.writeJSONFor(w, r, toPluginSourceView(ps))
 }
 
@@ -179,6 +181,7 @@ func (s *Server) handleUpdatePluginSource(w http.ResponseWriter, r *http.Request
 		s.pluginSourceError(w, r, err)
 		return
 	}
+	pinsBefore := pluginSourcePinAudit(ps)
 	applyPluginSourceReq(&ps, req)
 	// Re-verify whenever what a launch fetches changed, whenever the source
 	// is being switched on, and whenever it currently reads degraded — a
@@ -203,6 +206,9 @@ func (s *Server) handleUpdatePluginSource(w http.ResponseWriter, r *http.Request
 		s.pluginSourceError(w, r, err)
 		return
 	}
+	updateMeta := map[string]any{"name": ps.Name, "ref": ps.Ref, "enabled": ps.Enabled}
+	pluginSourcePinAudit(ps).put(updateMeta, pinsBefore)
+	s.auditTenant(r, teamID, "plugin_source.updated", "plugin_source", ps.ID, updateMeta)
 	if reverify && ps.Degraded() {
 		if err := s.pluginSources.ClearDegraded(ctx, teamID, ps.ID); err != nil {
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "plugin source %q verified but its degraded flag could not be cleared: %v", ps.Name, err)
@@ -223,7 +229,16 @@ func (s *Server) handleDeletePluginSource(w http.ResponseWriter, r *http.Request
 		s.pluginSourceError(w, r, err)
 		return
 	}
+	s.auditTenant(r, teamID, "plugin_source.deleted", "plugin_source", r.PathValue("source_id"), nil)
 	s.writeJSONFor(w, r, map[string]any{"deleted": true})
+}
+
+// auditPluginSourceCreated records a plugin source's registration, with the
+// credential it clones with and where that credential goes.
+func (s *Server) auditPluginSourceCreated(r *http.Request, teamID string, ps pluginsource.PluginSource) {
+	meta := map[string]any{"name": ps.Name, "ref": ps.Ref, "enabled": ps.Enabled}
+	pluginSourcePinAudit(ps).put(meta, nil)
+	s.auditTenant(r, teamID, "plugin_source.created", "plugin_source", ps.ID, meta)
 }
 
 func applyPluginSourceReq(ps *pluginsource.PluginSource, req pluginSourceReq) {
