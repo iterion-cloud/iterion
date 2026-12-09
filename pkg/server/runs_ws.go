@@ -629,7 +629,7 @@ func (c *runConn) watchStanding() {
 		}
 		scoped := c.identity
 		scoped.IsSuperAdmin = user.IsSuperAdmin
-		run, terr := c.server.runs.LoadRunCtx(store.TeamBlind(ctx), c.runID)
+		_, run, terr := store.ObserveRun(store.TeamBlind(ctx), c.server.runs.RunStore(), c.runID)
 		if terr != nil {
 			cancel()
 			if errors.Is(terr, store.ErrRunNotFound) || errors.Is(terr, store.ErrRunDeleted) {
