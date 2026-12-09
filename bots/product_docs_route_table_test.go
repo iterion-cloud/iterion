@@ -1122,22 +1122,4 @@ func TestProductDocsCatalogIngestNeverFollowsALinkInItsScratch(t *testing.T) {
 		}
 		runExpectingFailure(t, ingestCommand(t, ws, "catalog", "demo", scratch), "is a symbolic link")
 	})
-	t.Run("the askpass helper is a link", func(t *testing.T) {
-		ws, scratch := newWS(t), t.TempDir()
-		gitIn(t, ws, "remote", "add", "origin", "https://github.com/example/docs.git")
-		t.Setenv("GH_TOKEN", "t0ken-for-the-test")
-		victim := filepath.Join(t.TempDir(), "notes.txt")
-		if err := os.WriteFile(victim, []byte("precious user data\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(victim, filepath.Join(scratch, "git-askpass.sh")); err != nil {
-			t.Fatal(err)
-		}
-		runExpectingFailure(t, ingestCommand(t, ws, "catalog", "demo", scratch), "is a symbolic link")
-		st, err := os.Stat(victim)
-		b, rerr := os.ReadFile(victim)
-		if err != nil || rerr != nil || string(b) != "precious user data\n" || st.Mode().Perm() != 0o644 {
-			t.Fatalf("the file behind the helper link was touched: %q mode=%v %v %v", b, st.Mode(), err, rerr)
-		}
-	})
 }

@@ -18,12 +18,7 @@ import (
 // server refuses every launch that resolves one
 // (ErrRunForgeCredentialRefused). Each bot is rewritten to read through a
 // server-side surface instead, and the rewrite removes its entry here.
-var modelReachRefusedToday = map[string][]string{
-	// Jira board read by a tool node, mounted for the whole run.
-	"docs-refresh": {"tracker_token"},
-	// GitHub PAT with write:packages, used by the publish agent's shell.
-	"product-docs": {"registry_token"},
-}
+var modelReachRefusedToday = map[string][]string{}
 
 // TestModelReachCredentialsCatalogRefusals pins which catalog bots the
 // launch vetter refuses for a model-reach credential, from the compiled

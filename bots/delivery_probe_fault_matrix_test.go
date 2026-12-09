@@ -3,7 +3,6 @@ package bots
 import (
 	"bufio"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -14,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -99,10 +99,10 @@ type faultRow struct {
 	wantCalls int
 	wantIn    string
 	wantNotIn string
-	// token overrides the bytes written to the mounted token file, for a row
-	// whose fault is in the credential the environment carries rather than in
-	// what the service answers.
-	token []byte
+	// gatewayRewrite points the fixture's git at a gateway address through
+	// url.insteadOf, as the sandbox of a trusted run does: the configured
+	// origin is unchanged, and `git remote get-url` would answer the gateway.
+	gatewayRewrite bool
 	// origin overrides the fixture's github.com remote and prURL the pull
 	// request URL, for a row whose fault is in the forge the delivery is
 	// addressed to rather than in what the service answers.
@@ -128,8 +128,8 @@ type faultRow struct {
 // that misbehaves in one way. The assertion that matters is the first one: no
 // row but an answered denial may produce a hold.
 //
-// The last rows vary the OTHER side of the question instead — the credential
-// and the pull request the run was handed, under a well-formed permission.
+// The last rows vary the OTHER side of the question instead — the origin and
+// the pull request the run was handed, under a well-formed permission.
 // A term keyed on one of those rather than on the answer is the same defect
 // as a transport shape published as a hold, and the source counts of
 // TestDeliveryProbeCarriersRefuseAnUnprovableDelivery cannot see it: they
@@ -382,17 +382,17 @@ func TestDeliveryProbeOnlyAWellFormedAnswerCanHold(t *testing.T) {
 			want: probeUnavailable, wantCalls: 2, wantNotIn: "is missing or unverified",
 		},
 		{
-			// The last line of the complement: a shape that is not an HTTP
-			// answer at all. The mounted token is read in TEXT mode, so bytes
-			// that are not UTF-8 raise inside the program — the outer
-			// handler's own path, and the one a shape nobody foresaw lands on.
-			name:  "the mounted token is not valid UTF-8",
-			token: []byte{0x67, 0x68, 0x73, 0x5f, 0xff, 0xfe, 0x0a},
+			// The sandbox's git reaches the forge through the run's gateway:
+			// url.<gateway>.insteadOf=<origin>. The repository the push goes
+			// to is still the configured origin, and the pull request names
+			// the same one; read through the rewrite, the two would disagree
+			// and every workflow delivery would end unavailable.
+			name:           "the origin rewritten to the run's git gateway is still the pull request's repository",
+			gatewayRewrite: true,
 			serve: func(_ *testing.T, w http.ResponseWriter, _ *http.Request, _ int32, _ string) {
 				_, _ = w.Write([]byte(denyBody()))
 			},
-			want: probeUnavailable, wantNoCalls: true,
-			wantIn: "could not establish delivery permission", wantNotIn: "is missing or unverified",
+			want: probeHold, wantCalls: 1, wantIn: denyReason,
 		},
 		{
 			// GitHub ENTERPRISE SERVER, whose App enforces the `workflows`
@@ -460,29 +460,6 @@ func TestDeliveryProbeOnlyAWellFormedAnswerCanHold(t *testing.T) {
 			want: probeHold, wantCalls: 1, wantIn: denyReason,
 		},
 		{
-			// The credential's own SHAPE is not an answer. Every other row
-			// mounts the 23-byte fixture token, shorter than any token a
-			// forge mints: a term keyed on the token's length or spelling
-			// would hold on every production run and on no row above.
-			name:  "a production-length installation token under a well-formed permission",
-			token: []byte("ghs_16C7e42F292c6912E7710c838347Ae178B4a"),
-			serve: func(_ *testing.T, w http.ResponseWriter, _ *http.Request, _ int32, _ string) {
-				_, _ = w.Write([]byte(allowBody()))
-			},
-			want: probeDeliver, wantCalls: 1, wantIn: "confirmed workflows:write",
-		},
-		{
-			// The shape a MOUNTED secret really has: the file ends with the
-			// newline whoever wrote it left. The probe strips the text it
-			// reads, so this costs neither the question nor the answer.
-			name:  "the mounted token file ends with a newline",
-			token: []byte("ghs_vetty_runtime_token\n"),
-			serve: func(_ *testing.T, w http.ResponseWriter, _ *http.Request, _ int32, _ string) {
-				_, _ = w.Write([]byte(allowBody()))
-			},
-			want: probeDeliver, wantCalls: 1, wantIn: "confirmed workflows:write",
-		},
-		{
 			// The pull request the launch named is an input too, and no term
 			// of a verdict may read it: nine digits name a pull request as
 			// much as the fixture's single one.
@@ -517,10 +494,6 @@ func TestDeliveryProbeOnlyAWellFormedAnswerCanHold(t *testing.T) {
 			// so each carrier's own base binding (HEAD here, base_ref there)
 			// sees a delivery that needs the permission.
 			ws := workflowAlignmentFixture(t, "https://github.com/acme/widgets.git")
-			tokenPath := filepath.Join(t.TempDir(), "forge_token")
-			if err := os.WriteFile(tokenPath, []byte("ghs_vetty_runtime_token"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			for _, row := range rows {
 				t.Run(row.name, func(t *testing.T) {
 					t.Parallel()
@@ -539,21 +512,18 @@ func TestDeliveryProbeOnlyAWellFormedAnswerCanHold(t *testing.T) {
 						checkURL = deadAddress(t)
 					}
 
-					tokenAt := tokenPath
-					if row.token != nil {
-						tokenAt = filepath.Join(t.TempDir(), "forge_token")
-						if err := os.WriteFile(tokenAt, row.token, 0o600); err != nil {
-							t.Fatal(err)
-						}
-					}
 					at, prURL := ws, "https://github.com/acme/widgets/pull/7"
 					if row.origin != "" {
 						at = workflowAlignmentFixture(t, row.origin)
 					}
+					if row.gatewayRewrite {
+						at = workflowAlignmentFixture(t, "https://github.com/acme/widgets.git")
+						gittest.Run(t, at, "config", "url.http://127.0.0.1:9/r/0.git.insteadOf", "https://github.com/acme/widgets.git")
+					}
 					if row.prURL != "" {
 						prURL = row.prURL
 					}
-					got, elapsed := runDeliveryProbeAt(t, carrier, at, checkURL, tokenAt, prURL, nil)
+					got, elapsed := runDeliveryProbeAt(t, carrier, at, checkURL, prURL, nil)
 					outcome := outcomeOf(t, got)
 					// THE guarantee, asserted before the equality so that a
 					// false hold fails on the sentence written for it rather
@@ -581,7 +551,7 @@ func TestDeliveryProbeOnlyAWellFormedAnswerCanHold(t *testing.T) {
 							calls.Load(), row.wantCalls)
 					}
 					if redirected.Load() != 0 {
-						t.Errorf("the token digest was carried to a redirect target %d time(s)", redirected.Load())
+						t.Errorf("the run grant was carried to a redirect target %d time(s)", redirected.Load())
 					}
 					// A dead address answers nothing, so the pause between
 					// the two attempts is the only witness that there were
@@ -629,9 +599,8 @@ func workflowAlignmentFixture(t *testing.T, origin string) string {
 
 // runDeliveryProbeAt executes one carrier's compiled probe command against the
 // given workspace, preflight URL and pull request, with the host's own forge
-// credentials kept out of the run and whatever extra environment the row needs
-// (a CA file for a TLS stub, say).
-func runDeliveryProbeAt(t *testing.T, c deliveryProbeCarrier, ws, checkURL, tokenPath, prURL string, env []string) (deliveryVerdict, time.Duration) {
+// credentials kept out of the run and whatever extra environment the row needs.
+func runDeliveryProbeAt(t *testing.T, c deliveryProbeCarrier, ws, checkURL, prURL string, env []string) (deliveryVerdict, time.Duration) {
 	t.Helper()
 	cmd := c.command
 	for ref, val := range map[string]string{
@@ -640,7 +609,6 @@ func runDeliveryProbeAt(t *testing.T, c deliveryProbeCarrier, ws, checkURL, toke
 		"{{vars.pr_url}}":                       prURL,
 		"{{vars.forge_delivery_preflight_url}}": checkURL,
 		"{{vars.forge_publish_token}}":          "run-token",
-		"{{secrets.forge_token.path}}":          tokenPath,
 	} {
 		cmd = strings.ReplaceAll(cmd, ref, val)
 	}
@@ -720,7 +688,7 @@ func TestDeadAddressKeepsItsRefusedPortReserved(t *testing.T) {
 	}
 	if l, err := net.Listen("tcp", u.Host); err == nil {
 		_ = l.Close()
-		t.Fatal("another fixture can reclaim the refused endpoint and receive its token digest")
+		t.Fatal("another fixture can reclaim the refused endpoint and receive its run grant")
 	}
 	if c, err := net.DialTimeout("tcp", u.Host, time.Second); err == nil {
 		_ = c.Close()
@@ -730,130 +698,52 @@ func TestDeadAddressKeepsItsRefusedPortReserved(t *testing.T) {
 	}
 }
 
-// TestDeliveryProbeReadsTheForgeAPIsScopeListOnlyWhenItAnswers covers the
-// OTHER question the probe asks through the same helper. A classic PAT or
-// OAuth token (`forge.KindPAT` is a first-class connection kind) is judged on
-// the scope list GitHub stamps on its own answer, not on the delivery
-// preflight — the endpoint denies a non-App credential before reading any
-// permission, so that branch runs first and never asks it.
-//
-// The ANSWER here is a header, so the well-formedness term is the header's
-// presence: an absent `X-OAuth-Scopes` is not an empty scope list, it says
-// whatever answered is not the forge API. Without this test the branch has
-// only its wording — the previous rounds could not reach it at all, the probe
-// speaking TLS to an address built out of the git remote.
-func TestDeliveryProbeReadsTheForgeAPIsScopeListOnlyWhenItAnswers(t *testing.T) {
+// TestDeliveryProbeAsksWithTheGrantAndNoCredential pins the question itself:
+// the run holds no forge credential, so the probe sends the pull request under
+// the run grant and nothing that names a credential — no digest, no bearer of
+// its own. The server answers about the credential it sealed for the run.
+func TestDeliveryProbeAsksWithTheGrantAndNoCredential(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not on PATH")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
-	const token = "ghp_classic_personal_access_token"
-
-	for _, row := range []struct {
-		name string
-		// scopes is the X-OAuth-Scopes header value; absent omits it.
-		scopes    string
-		absent    bool
-		want      string
-		wantDials int
-		wantIn    string
-	}{
-		{
-			name:   "the token's own scopes carry workflow and repo",
-			scopes: "repo, workflow, read:org", want: probeDeliver, wantDials: 1,
-			wantIn: "confirms workflow and repository scopes",
-		},
-		{
-			// An ANSWERED denial, and the third cure of the hold: there is no
-			// App behind a classic token, so "approve the App's delivery
-			// permissions" is work this operator cannot perform.
-			name:   "the token's own scopes stop short of workflow",
-			scopes: "repo, read:org", want: probeHold, wantDials: 1,
-			wantIn: "reissue the token with the workflow and repo scopes",
-		},
-		{
-			// The OTHER half of the conjunct, and a real GitHub shape: the
-			// classic scopes are independent checkboxes, so `workflow`
-			// without `repo` grants the workflow files and not the push that
-			// carries them. Delivered, it 403s on `contents` and the bump's
-			// alignment is reported as lost instead of refused.
-			name:   "the token carries workflow and no repository scope",
-			scopes: "workflow, read:org", want: probeHold, wantDials: 1,
-			wantIn: "reissue the token with the workflow and repo scopes",
-		},
-		{
-			// 200 and no scope header: a proxy, a cache, anything but the
-			// forge API. Reading that as "no scopes" publishes a blocking
-			// verdict about a token nobody asked about.
-			name:   "the answer carries no scope list at all",
-			absent: true, want: probeUnavailable, wantDials: 2,
-			wantIn: "the forge API did not answer (asked twice)",
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			var dials atomic.Int32
-			forge := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				dials.Add(1)
-				if r.URL.Path != "/api/v3/user" {
-					t.Errorf("the forge API was asked for %q, want /api/v3/user", r.URL.Path)
-				}
-				if got := r.Header.Get("Authorization"); got != "Bearer "+token {
-					t.Errorf("the forge API was asked under %q, want the mounted token as a bearer", got)
-				}
-				if !row.absent {
-					w.Header().Set("X-OAuth-Scopes", row.scopes)
-				}
-				_, _ = w.Write([]byte(`{"login":"vetty"}`))
+	const prURL = "https://github.com/acme/widgets/pull/7"
+	for _, carrier := range discoverDeliveryProbeCarriers(t) {
+		t.Run(carrier.rel, func(t *testing.T) {
+			var mu sync.Mutex
+			var bodies []map[string]any
+			var grants, bearers []string
+			stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
+				bodies = append(bodies, body)
+				grants = append(grants, r.Header.Get("X-Iterion-Run"))
+				bearers = append(bearers, r.Header.Get("Authorization"))
+				mu.Unlock()
+				_, _ = w.Write([]byte(allowBody()))
 			}))
-			defer forge.Close()
-			// The CA python must trust: httptest's certificate is its own
-			// root. OpenSSL reads SSL_CERT_FILE whatever -I does to the
-			// PYTHON* environment; a nixpkgs OpenSSL reads NIX_SSL_CERT_FILE
-			// FIRST and ignores the other, so both are set or the handshake
-			// fails with "self-signed certificate" against the system store.
-			ca := filepath.Join(t.TempDir(), "forge-ca.pem")
-			if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: forge.Certificate().Raw}), 0o644); err != nil {
-				t.Fatal(err)
+			defer stub.Close()
+			ws := workflowAlignmentFixture(t, "https://github.com/acme/widgets.git")
+			got, _ := runDeliveryProbeAt(t, carrier, ws, stub.URL+"/api/v1/forge/delivery-preflight", prURL, nil)
+			if outcome := outcomeOf(t, got); outcome != probeDeliver {
+				t.Fatalf("outcome = %s, want %s (reason %q)", outcome, probeDeliver, got.Reason)
 			}
-			authority := strings.TrimPrefix(forge.URL, "https://")
-			tokenPath := filepath.Join(t.TempDir(), "forge_token")
-			if err := os.WriteFile(tokenPath, []byte(token), 0o600); err != nil {
-				t.Fatal(err)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(bodies) != 1 {
+				t.Fatalf("the preflight was asked %d time(s), want 1", len(bodies))
 			}
-			// The preflight must never be asked on this branch: the digest of
-			// a credential the endpoint would refuse anyway has no business
-			// leaving the run.
-			preflight := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-				t.Error("the classic-token branch asked the delivery preflight: the endpoint denies a non-App credential before reading any permission, and the digest left the run for nothing")
-			}))
-			defer preflight.Close()
-
-			for _, carrier := range discoverDeliveryProbeCarriers(t) {
-				t.Run(carrier.rel, func(t *testing.T) {
-					ws := workflowAlignmentFixture(t, "https://"+authority+"/acme/widgets.git")
-					before := dials.Load()
-					got, _ := runDeliveryProbeAt(t, carrier, ws, preflight.URL, tokenPath,
-						"https://"+authority+"/acme/widgets/pull/7",
-						[]string{"SSL_CERT_FILE=" + ca, "NIX_SSL_CERT_FILE=" + ca})
-					if outcome := outcomeOf(t, got); outcome != row.want {
-						if outcome == probeUnavailable && dials.Load() > before {
-							t.Fatalf("outcome = %s, want %s: the stub was dialled and answered, so the probe did not accept its certificate — the CA at %s reached neither SSL_CERT_FILE nor NIX_SSL_CERT_FILE (reason %q)",
-								outcome, row.want, ca, got.Reason)
-						}
-						t.Fatalf("outcome = %s, want %s (reason %q)", outcome, row.want, got.Reason)
-					}
-					if n := int(dials.Load() - before); n != row.wantDials {
-						t.Errorf("the forge API answered %d request(s), want exactly %d", n, row.wantDials)
-					}
-					if !strings.Contains(got.Reason, row.wantIn) {
-						t.Errorf("reason %q does not name %q", got.Reason, row.wantIn)
-					}
-					if strings.Contains(got.Reason, token) {
-						t.Error("the answer echoes the runtime token")
-					}
-				})
+			if len(bodies[0]) != 1 || bodies[0]["pr_url"] != prURL {
+				t.Errorf("the question is %v, want exactly {pr_url: %s}: anything else names a credential the run does not hold", bodies[0], prURL)
+			}
+			if grants[0] != "run-token" {
+				t.Errorf("the question carried X-Iterion-Run %q, want the run grant", grants[0])
+			}
+			if bearers[0] != "" {
+				t.Errorf("the question carried an Authorization header %q: the run sends no credential of its own", bearers[0])
 			}
 		})
 	}

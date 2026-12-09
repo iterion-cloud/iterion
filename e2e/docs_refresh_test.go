@@ -76,7 +76,7 @@ func stubDocsRefresh(exec *scenarioExecutor, st *docsRefreshState) {
 	// behind the open_mr gate, so the scenarios that leave open_mr at its
 	// default never reach it.
 	exec.on("forge_auth_probe", func(_ map[string]any) (map[string]any, error) {
-		return map[string]any{"available": true, "reason": "env:GH_TOKEN", "_tokens": 1}, nil
+		return map[string]any{"available": true, "reason": "the workspace has an origin remote", "_tokens": 1}, nil
 	})
 	// The deterministic delivery bound on the only in-edge of finalize_mr.
 	// It is stubbed on the green path because the edge is FAIL-CLOSED: an
@@ -93,8 +93,17 @@ func stubDocsRefresh(exec *scenarioExecutor, st *docsRefreshState) {
 	// instead of the behaviour it is about.
 	exec.on("finalize_mr", func(_ map[string]any) (map[string]any, error) {
 		return map[string]any{
-			"opened": true, "url": "https://forge/pr/11", "branch": "iterion/docs-refresh/demo",
-			"back_linked": false, "skipped_reason": "", "summary": "PR opened", "_tokens": 5,
+			"pushed": true, "branch": "iterion/docs-refresh/demo", "base": "main", "fresh_repo": false,
+			"title": "t", "body": "b", "skipped_reason": "", "summary": "pushed", "_tokens": 5,
+		}, nil
+	})
+	// open_pull is the deterministic delivery: the pull request opened
+	// through the server with the run's grant.
+	exec.on("open_pull", func(_ map[string]any) (map[string]any, error) {
+		return map[string]any{
+			"opened": true, "url": "https://forge/pr/11", "number": 1, "branch": "iterion/docs-refresh/demo",
+			"created": true, "draft": false, "back_linked": false, "board_backlink": false,
+			"board_ref": "", "note": "", "skipped_reason": "", "_tokens": 1,
 		}, nil
 	})
 }

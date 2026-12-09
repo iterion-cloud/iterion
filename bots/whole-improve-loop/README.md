@@ -57,7 +57,7 @@ campaign ──▶ verify_build ──▶ verify_run ──▶ gate
    └────────────── work → next pass) ◀──────────────┤
                                                      │  (converged:
                                                      ▼   green ∧ axis_complete)
-                                              mr_gate ──▶ (finalize_mr) ──▶ done
+                                              mr_gate ──▶ (finalize_mr ─▶ open_pull) ──▶ done
 ```
 
 (The diagram elides three deterministic pre-flight probes and the plan
@@ -66,8 +66,10 @@ phase: `workspace_probe` is the entry — see "Precondition" below;
 `verify.sh` it reads as a real gate on passes 2+, skipping the LLM
 `verify_build`; and `forge_auth_probe` sits between `mr_gate` and
 `finalize_mr` — a ~100ms
-credential check so the graph only pays the `finalize_mr` agent when a
-push can actually happen.)
+origin check so the graph only pays the `finalize_mr` agent when a push
+can actually happen. `finalize_mr` pushes with plain git and writes the
+PR; the deterministic `open_pull` opens it through the server with the
+run's grant.)
 
 - **`campaign`** (adaptive, claude_code, whole-repo, full tools) is the whole
   engine: it reads `git log`, builds a living todo list from a brief

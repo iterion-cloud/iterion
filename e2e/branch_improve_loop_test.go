@@ -91,12 +91,21 @@ func stubBranchCampaign(exec *scenarioExecutor, st *branchCampaignState) {
 	// available=true keeps the opt-in MR path reachable (finalize_mr fires
 	// when open_mr=true); the probe only runs behind the open_mr gate.
 	exec.on("forge_auth_probe", func(_ map[string]any) (map[string]any, error) {
-		return map[string]any{"available": true, "reason": "env:GH_TOKEN", "_tokens": 1}, nil
+		return map[string]any{"available": true, "reason": "the workspace has an origin remote", "_tokens": 1}, nil
 	})
 	exec.on("finalize_mr", func(_ map[string]any) (map[string]any, error) {
 		return map[string]any{
-			"opened": true, "url": "https://forge/mr/1", "branch": "iterion/improve/x",
-			"back_linked": false, "skipped_reason": "", "summary": "opened", "_tokens": 5,
+			"pushed": true, "branch": "iterion/improve/x", "base": "main", "fresh_repo": false,
+			"title": "t", "body": "b", "skipped_reason": "", "summary": "pushed", "_tokens": 5,
+		}, nil
+	})
+	// open_pull is the deterministic delivery: the pull request opened
+	// through the server with the run's grant.
+	exec.on("open_pull", func(_ map[string]any) (map[string]any, error) {
+		return map[string]any{
+			"opened": true, "url": "https://forge/mr/1", "number": 1, "branch": "iterion/improve/x",
+			"created": true, "draft": false, "back_linked": false, "board_backlink": false,
+			"board_ref": "", "note": "", "skipped_reason": "", "_tokens": 1,
 		}, nil
 	})
 }
@@ -244,6 +253,11 @@ func TestBranchImproveLoop_MRPathOnConverge(t *testing.T) {
 	}
 	if !exec.wasCalled("finalize_mr") {
 		t.Errorf("finalize_mr did not fire with open_mr=true — the converged series must open an MR")
+	}
+	// The agent pushes and writes; the deterministic open_pull opens the
+	// pull request through the server with the run's grant.
+	if !exec.wasCalled("open_pull") || !exec.wasCalled("surface_pr_link") {
+		t.Errorf("open_pull / surface_pr_link did not follow a pushed finalize_mr — the pushed branch was never opened as a pull request")
 	}
 }
 

@@ -401,35 +401,31 @@ Agreement 5 covers a real and narrow hole: Renovate **must** hold
 not — and GitHub refuses outright an App push touching that path without it.
 So Renovate can open an Actions bump whose alignment Vetty cannot push.
 
-Vetty asks before pushing. `delivery_probe` sends the digest of the token
-actually mounted in the run to the server's read-only
-`POST /api/v1/forge/delivery-preflight`, which answers against the permission
-proof recorded when that token was minted — never the installation's advertised
-grant. Only when the staged alignment touches `.github/workflows/**`: the
-probe measures what this run will push — `HEAD..worktree`, the index included,
-plus what `HEAD` adds on top of `origin/<branch>` — so the ordinary digest-pin
-bump (already committed and pushed by Renovate's own App, needing no alignment)
-is never held.
+Vetty asks before pushing. The run holds no forge credential — its pushes go
+through the runner's git gateway with the credential the server sealed for the
+run — so `delivery_probe` asks the server's read-only
+`POST /api/v1/forge/delivery-preflight` about the pull request alone, under the
+run grant. The server answers about the run's OWN credential: on a GitHub App
+connection, the per-run installation token it minted for the run, against the
+permission proof the forge answered at mint — never the installation's
+advertised grant. That token is minted with `contents` and `metadata` only, so
+a workflow-touching alignment is answered not pushable, typed. Any other
+connection kind is outside the App workflows restriction this preflight proves
+and is answered deliverable; a refusal there arrives at push, where the unmoved
+head reads as `hold_lost_alignment`. Only when the staged alignment touches
+`.github/workflows/**`: the probe measures what this run will push —
+`HEAD..worktree`, the index included, plus what `HEAD` adds on top of
+`origin/<branch>` — so the ordinary digest-pin bump (already committed and
+pushed by Renovate's own App, needing no alignment) is never held.
 
-Two credential kinds can be PROVED, and only those two: an App installation
-token (`ghs_`), against the permission proof recorded when it was minted, and a
-classic PAT or OAuth token (`ghp_`/`gho_`), against the scope list the forge API
-stamps on its own answer. A fine-grained PAT, an external App token or a
-user-to-server token is DELIVERED unverified — the App workflows restriction
-this preflight proves does not apply to it — so for those a refusal still
-arrives at push, where the unmoved head reads as `hold_lost_alignment`.
-
-An ANSWERED refusal — the preflight's verdict, or the forge API's scope list
-for a classic token — is the verdict `hold_delivery_permission`: a red comment
+An ANSWERED refusal — the preflight's verdict — is the verdict `hold_delivery_permission`: a red comment
 naming the permission, a red gate, no push attempted, and `arm_automerge` asked
 to take down a commitment an earlier pass placed (off by default, where the
 forge is deliberately not touched and an operator's own arming survives). The
 run then ends `FORGE_PERMISSION_DENIED`, quoting what `arm_automerge` actually
 reported. The cure is an operator's, and the reason the comment carries says
-which: a permission the App does not hold — approve the delivery permissions,
-refresh its managed token and re-run Vetty on the PR; a classic token short of
-a scope — reissue it as the reason names and re-run Vetty. Either way the
-alignment can be applied by hand instead.
+which: a permission the run's token does not hold — the per-run token carries
+no `workflows` permission, so such an alignment is applied by hand.
 
 A question **nobody answered** never becomes a verdict. Every shape of
 no-response — a refused or dropped connection, a timeout, a status the endpoint

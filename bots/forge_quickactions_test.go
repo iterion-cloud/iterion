@@ -29,24 +29,19 @@ import (
 const quickActionGuardSed = `s#^([[:blank:]]*)/([[:alpha:]]|[^[:print:]])#\1\\/\2#`
 
 // gitLabPostingSkills are the skills whose bot posts model-written text to
-// GitLab with its own token: the seven forge-mr-create copies (an MR
-// description), the two supply-shield report posts, and dep-update-guard's
-// note. Pinned so a renamed or split skill reddens instead of quietly
-// dropping out of the guard. revi-converse's reply note left the class with
-// its skill: a deterministic node posts it through the server, carrying the
-// same rewrite in python (TestReviConversePublishReplyPostsOnEachForge's
-// GitLab cases read the posted body with the server's own predicate).
+// GitLab with its own token: the two supply-shield report posts and
+// dep-update-guard's note. Pinned so a renamed or split skill reddens instead
+// of quietly dropping out of the guard. revi-converse's reply note left the
+// class with its skill: a deterministic node posts it, carrying the same
+// rewrite in python (TestReviConversePublishReplyPostsOnEachForge's GitLab
+// cases read the posted body with the server's own predicate). The seven
+// forge-mr-create copies left it too: the agent writes the pull request's
+// body and the server opens it (pull-open, issue-comment), applying its own
+// guard to every body it posts.
 var gitLabPostingSkills = []string{
-	"app-dev/skills/forge-mr-create.md",
-	"branch-improve-loop/skills/forge-mr-create.md",
 	"dep-update-guard/skills/dependency-pr-guard.md",
-	"docs-refresh/skills/forge-mr-create.md",
-	"feature-dev/skills/forge-mr-create.md",
-	"instrument/skills/forge-mr-create.md",
-	"product-docs/skills/forge-mr-create.md",
 	"supply-shield-cve/skills/forge-report.md",
 	"supply-shield/skills/forge-report.md",
-	"whole-improve-loop/skills/forge-mr-create.md",
 }
 
 // gitLabWrite marks a skill that WRITES to GitLab: a glab create/note, or

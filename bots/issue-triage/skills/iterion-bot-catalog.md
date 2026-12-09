@@ -182,7 +182,7 @@ pull request (PR; merge request on GitLab).
   gate. A re-run against the generated app evolves it.
 - **Triggers**: new-app, greenfield, scaffold, bootstrap, app-from-prompt
 - **Tags**: ships-code, git
-- **Vars**: `app_prompt` (string), `baseline` (string), `deploy_enabled` (bool), `draft_review` (bool), `max_deploy_retries` (int), `max_draft_loops` (int), `max_interview_turns` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scratch_dir` (string), `source_issue_ref` (string), `stack` (string), `workspace_dir` (string)
+- **Vars**: `app_prompt` (string), `baseline` (string), `deploy_enabled` (bool), `draft_review` (bool), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `max_deploy_retries` (int), `max_draft_loops` (int), `max_interview_turns` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scratch_dir` (string), `source_issue_ref` (string), `stack` (string), `workspace_dir` (string)
 - **Path**: `bots/app-dev/main.bot`
 
 ### `bmady` — Bmady
@@ -253,7 +253,7 @@ pull request (PR; merge request on GitLab).
   flag). Also the route for "build a new bot" work — point
   feature_prompt at the new .bot file to author.
 - **Tags**: ships-code, git
-- **Vars**: `baseline` (string), `delegation_instructions` (string), `failure_context` (string), `feature_prompt` (string, required), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `baseline` (string), `delegation_instructions` (string), `failure_context` (string), `feature_prompt` (string, required), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/feature-dev/main.bot`
 
 ### `feature-gap-fill` — Fini
@@ -640,7 +640,7 @@ docs/references/productive-session-patterns.md.
   deterministic build/test gate is green. For a whole-codebase (not
   branch-scoped) cross-cutting improvement, use whole-improve-loop instead.
 - **Tags**: ships-code, code-review
-- **Vars**: `base_ref` (string), `baseline` (string), `delivery_reserve_floor_minutes` (int), `delivery_reserve_ratio` (float), `forge_delivery_preflight_url` (string), `forge_pr_state_url` (string), `forge_publish_token` (string), `forge_publish_url` (string), `gate_context` (string), `gate_enabled` (bool), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `pilot` (string), `plan_budget_ratio` (float), `plan_large_diff_lines` (int), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `pr_url` (string), `prior_review` (string), `push_branch` (string), `scope_notes` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `baseline` (string), `delivery_reserve_floor_minutes` (int), `delivery_reserve_ratio` (float), `forge_delivery_preflight_url` (string), `forge_issue_comment_url` (string), `forge_pr_state_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_publish_url` (string), `forge_pull_open_url` (string), `gate_context` (string), `gate_enabled` (bool), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `pilot` (string), `plan_budget_ratio` (float), `plan_large_diff_lines` (int), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `pr_url` (string), `prior_review` (string), `push_branch` (string), `scope_notes` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/branch-improve-loop/main.bot`
 
 ### `dep-update-guard` — Vetty
@@ -784,7 +784,7 @@ wired, tested and documented; an opt-in tail opens the pull request.
   general feature work (feature-dev) or for building dashboards —
   this bot wires the emission side only.
 - **Tags**: observability, ships-code
-- **Vars**: `baseline` (string), `dsn_env_var` (string), `max_passes` (int), `mission_notes` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `scope` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `baseline` (string), `dsn_env_var` (string), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `max_passes` (int), `mission_notes` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `scope` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/instrument/main.bot`
 
 ### `modernize` — Morphy
@@ -960,7 +960,7 @@ docs/references/productive-session-patterns.md.
   wrong" production-readiness audit (no single axis), point a review-loop bot
   at the tree instead — this bot needs an axis to sweep.
 - **Tags**: ships-code, code-review
-- **Vars**: `baseline` (string), `improvement_prompt` (string), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scope_globs` (string), `scope_notes` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `baseline` (string), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `improvement_prompt` (string), `max_passes` (int), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `plan_phase` (string), `plan_review` (string), `plan_review_policy` (string), `scope_globs` (string), `scope_notes` (string), `scratch_dir` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/whole-improve-loop/main.bot`
 
 ### Document — align words with code
@@ -1041,7 +1041,7 @@ doc-verification-checklist, forge-mr-create.
   needs an initial set authored from the code. Fixes and writes the
   DOCS only (never code logic) and commits.
 - **Tags**: docs, ships-code
-- **Vars**: `base_ref` (string), `bundle_self_path` (string), `context_git` (string), `context_jira_base` (string), `context_jira_board` (string), `context_jira_project` (string), `context_jira_user` (string), `diff_since` (string), `dismissed_path` (string), `doc_globs` (string), `docs_dir` (string), `excluded_dirs` (string), `llm_backend` (string), `max_hints` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `pr_url` (string), `scope_notes` (string), `scratch_dir` (string), `source_branch` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `bundle_self_path` (string), `context_git` (string), `context_jira_base` (string), `context_jira_board` (string), `context_jira_project` (string), `context_jira_user` (string), `diff_since` (string), `dismissed_path` (string), `doc_globs` (string), `docs_dir` (string), `excluded_dirs` (string), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `llm_backend` (string), `max_hints` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `open_mr` (bool), `pr_url` (string), `scope_notes` (string), `scratch_dir` (string), `source_branch` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/docs-refresh/main.bot`
 
 ### `product-docs` — Prody
@@ -1118,7 +1118,7 @@ container image and puts it live through the operator-attached
   repos there.
 - **Triggers**: product-docs, functional-docs, doc-produit
 - **Tags**: docs, ships-code
-- **Vars**: `catalog_path` (string), `clone_depth` (int), `coverage_citation_close` (string), `coverage_citation_open` (string), `coverage_exclusions_heading` (string), `coverage_max_anchorless` (int), `coverage_min_prose` (int), `coverage_no_anchor_marker` (string), `coverage_placeholders` (string), `coverage_routes_file` (string), `coverage_routes_probe_timeout` (int), `diff_since` (string), `dismissed_path` (string), `editorial_dir` (string), `extra_forbidden_headings` (string), `lint_rules` (string), `max_hints` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `mr_draft` (bool), `open_mr` (bool), `oracle_dir` (string), `product_id` (string), `publish` (bool), `publish_base_url` (string), `publish_image` (string), `publish_registry_user` (string), `publish_slug` (string), `publish_tools_ref` (string), `scope_notes` (string), `scratch_dir` (string), `secret_globs` (string), `source_issue_ref` (string), `workspace_dir` (string)
+- **Vars**: `catalog_path` (string), `clone_depth` (int), `coverage_citation_close` (string), `coverage_citation_open` (string), `coverage_exclusions_heading` (string), `coverage_max_anchorless` (int), `coverage_min_prose` (int), `coverage_no_anchor_marker` (string), `coverage_placeholders` (string), `coverage_routes_file` (string), `coverage_routes_probe_timeout` (int), `diff_since` (string), `dismissed_path` (string), `editorial_dir` (string), `extra_forbidden_headings` (string), `forge_issue_comment_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_pull_open_url` (string), `lint_rules` (string), `max_hints` (int), `max_passes` (int), `mode` (string), `mr_base` (string), `mr_branch` (string), `mr_draft` (bool), `open_mr` (bool), `oracle_dir` (string), `product_id` (string), `publish` (bool), `publish_base_url` (string), `publish_image` (string), `publish_registry_user` (string), `publish_slug` (string), `publish_tools_ref` (string), `scope_notes` (string), `scratch_dir` (string), `secret_globs` (string), `source_issue_ref` (string), `workspace_dir` (string)
 - **Path**: `bots/product-docs/main.bot`
 
 ### `wiki-gen` — Wikky

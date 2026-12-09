@@ -66,7 +66,7 @@ The pair a model sees before it decides to open the file.
 | `adr-rechallenge` | `argument-framing` | White Elephant's contract for honest re-challenge arguments. |
 | `adr-rechallenge` | `rearchi` | Operating playbook for White Elephant — the human-in-the-loop ADR re-challenger. |
 | `app-dev` | `code-review-invariants` | The cross-cutting invariants an adversarial self-review must check on a code diff before it ships — the defect classes that… |
-| `app-dev` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `app-dev` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `app-dev` | `greenfield-bootstrap` | Stack-agnostic scaffold and walking-skeleton discipline for creating a NEW application in a bare workspace — stack detection,… |
 | `app-dev` | `interview-playbook` | Adaptive interview method for converging a decision-quality application spec (SPEC.md) with the operator before development… |
 | `app-dev` | `rgaa-dsfr` | Exploiter le Système de Design de l'État (DSFR) comme baseline d'accessibilité RGAA via les outils MCP DSFR. |
@@ -87,7 +87,7 @@ The pair a model sees before it decides to open the file.
 | `bmady` | `bmady-qa` | Quinn, the Bmady QA architect — judges the UNCOMMITTED work (git diff HEAD, never HEAD^) against the selected stories'… |
 | `bmady` | `bmady` | Operating playbook for the Bmady bot — the BMAD-inspired Analyst→PM→Architect→Dev→QA pipeline, the five human gates,… |
 | `branch-improve-loop` | `code-review-invariants` | The cross-cutting invariants an adversarial self-review must check on a code diff before it ships — the defect classes that… |
-| `branch-improve-loop` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `branch-improve-loop` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `branch-improve-loop` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `copilot` | `copi-conversation` | Copi's conversational playbook — opening and resuming a session, maintaining a compact continuity brief, presenting drafts and… |
 | `copilot` | `iterion-bot-architecture` | Complete embedded victor/iterion-bot-authoring/v1 standard for designing .bot graphs — responsibilities, contracts,… |
@@ -105,7 +105,7 @@ The pair a model sees before it decides to open the file.
 | `docs-refresh` | `doc-scope-enumeration` | Contract for Doki's deterministic documentation footprint, incremental base detection, advisory hints, and writeable set. |
 | `docs-refresh` | `doc-verification-checklist` | Per-pass verification checklist for Doki v3's adaptive campaign and deterministic truth gates. |
 | `docs-refresh` | `docs-refresh` | Operating playbook for Doki v3 — one adaptive documentation-alignment campaign guided by an advisory scan and gated only by… |
-| `docs-refresh` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `docs-refresh` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `e2e-coverage` | `coverage-matrix` | THE CONTRACT of the feature×coverage matrix file — exact table format, allowed statuses, which statuses require test… |
 | `e2e-coverage` | `e2e-coverage` | Endy's operating playbook for driving an application's FEATURE-level e2e coverage to complete in ANY repo. |
 | `e2e-coverage` | `feature-inventory` | How to enumerate an application's FEATURES from the outside (docs, CLI surface, API routes, configuration, grammar/DSL, UI… |
@@ -120,7 +120,7 @@ The pair a model sees before it decides to open the file.
 | `evolve` | `repo-maturity-assessment` | Heuristic for deciding whether a repository is mature/stable enough to warrant a long-horizon vision. |
 | `evolve` | `session-continuity` | How to use the iterion workspace memory tools (memory_read, memory_write, memory_list) to keep a compact, frontmatter-tagged… |
 | `feature-dev` | `code-review-invariants` | The cross-cutting invariants an adversarial self-review must check on a code diff before it ships — the defect classes that… |
-| `feature-dev` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `feature-dev` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `feature-dev` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `feature-gap-fill` | `fini` | Operating playbook for Fini's adaptive gap-closing campaign. |
 | `feature-gap-fill` | `gap-vs-feature` | When to use Fini (feature-gap-fill) vs Featurly (feature_dev), and the schema of a valid gap spec. |
@@ -143,7 +143,7 @@ The pair a model sees before it decides to open the file.
 | `golden-master` | `oracle-mutation` | Write mutants that prove the oracle is not blind — required archetypes, the apply/revert contract, and the sealed held-out set. |
 | `golden-master` | `surface-discovery` | Enumerate an application's observable surface and choose a corpus with real width — how to find routes, which personas to open,… |
 | `instrument` | `code-review-invariants` | The cross-cutting invariants an adversarial self-review must check on a code diff before it ships — the defect classes that… |
-| `instrument` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `instrument` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `instrument` | `instrumentation` | The observability-instrumentation playbook — how to survey a repo, what "done" means for the errors / logs / tracing families,… |
 | `instrument` | `lang-go` | Go reference for the instrument campaign — sentry-go for error tracking (init, recover, flush, mock transport tests), log/slog… |
 | `instrument` | `lang-js` | Node.js / TypeScript reference for the instrument campaign — @sentry/node for error tracking (init order, process handlers,… |
@@ -160,7 +160,7 @@ The pair a model sees before it decides to open the file.
 | `prod-watch` | `argus-config` | prod-watch (Argus) workspace configuration — the prod-watch.json format (app, release, grafana, loki, prometheus, probes,… |
 | `prod-watch` | `signals-and-queries` | prod-watch (Argus) signal lanes — the Loki window and cursor contract, the Sentry lists and what posts when, what the redaction… |
 | `product-docs` | `blocs-gitbook` | Default GitBook block vocabulary for published functional pages — which blocks are allowed, what each one means to the reader,… |
-| `product-docs` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `product-docs` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `product-docs` | `glossaire-produit` | How to build and maintain the per-product glossary page — which terms earn an entry, how each entry is written and grounded in… |
 | `product-docs` | `modele-documentaire` | Default documentary model for functional product pages — structure by user roles and journeys, one hub page per role/journey… |
 | `product-docs` | `product-docs` | Operating playbook for Prody — writing functional, business-audience product documentation in a dedicated docs repository from… |
@@ -246,7 +246,7 @@ The pair a model sees before it decides to open the file.
 | `whats-next` | `roadmap-synthesis` | Compose a roadmap study's synthesis — 6-9 named chantiers tiered now/next/later, quick-wins, an argued top-3, explicit blind… |
 | `whats-next` | `session-continuity` | Why this bundle keeps nothing of its own across sessions, where its durable record lives instead, and how to read the cross-bot… |
 | `whats-next` | `whats-next` | Operating playbook for Nexie, the conversational co-CTO — recommendation-first board intelligence, ticket curation against code… |
-| `whole-improve-loop` | `forge-mr-create` | How to push the current run's branch and open ONE pull request (merge request on GitLab) on GitHub (gh), GitLab (glab) or… |
+| `whole-improve-loop` | `forge-mr-create` | How to push the current run's branch with plain git and write the title and body of the ONE pull request (merge request on… |
 | `whole-improve-loop` | `lang-js-fallow` | Static analysis for JavaScript/TypeScript repos using fallow (dead code, duplication, complexity). |
 | `whole-improve-loop` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `wiki-gen` | `okf-format` | The Open Knowledge Format (OKF v0.1) contract for wiki pages — required YAML frontmatter, Markdown-links-as-concept-edges,… |

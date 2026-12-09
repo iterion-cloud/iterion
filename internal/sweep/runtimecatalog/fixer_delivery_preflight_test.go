@@ -2,8 +2,6 @@ package runtimecatalog
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
@@ -41,21 +39,20 @@ func (e *deliveryProbeExecutor) Execute(ctx context.Context, node ir.Node, input
 }
 
 // unanswered names the rows where NOBODY answered the question — no proof
-// service, no token to ask about, a status the endpoint never answers verdicts
-// with, a body that is not a verdict, a redirect, a dropped connection, a body
+// service, a status the endpoint never answers verdicts with, a body that is not a verdict, a redirect, a dropped connection, a body
 // cut mid-transfer. They end the run on the SERVICE
 // (FORGE_PREFLIGHT_UNAVAILABLE: relaunch, nothing to approve), never on the
 // credential (FORGE_PERMISSION_DENIED: a grant an operator must perform).
 // Telling them apart is the whole point of the pair: an unattended lane reads
 // the code, not the wording.
 var unanswered = map[string]bool{
-	"missing-proof": true, "missing-token": true, "server-error": true,
+	"missing-proof": true, "server-error": true,
 	"invalid-response": true, "redirect": true, "reset": true,
 	"truncated": true, "garbage": true,
 }
 
 func TestFixerWorkflowDiffRefusesBeforeAnalysis(t *testing.T) {
-	for _, name := range []string{"missing-proof", "missing-token", "denied", "allowed", "server-error", "invalid-response", "redirect", "reset", "truncated", "garbage", "ordinary-code", "workflow-reverted", "rename-out", "rename-in", "dirty-workflow", "untracked-workflow", "gitlab"} {
+	for _, name := range []string{"missing-proof", "denied", "allowed", "server-error", "invalid-response", "redirect", "reset", "truncated", "garbage", "ordinary-code", "workflow-reverted", "rename-out", "rename-in", "dirty-workflow", "untracked-workflow", "gitlab"} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(sweepwalk.ModuleRoot(t), "bots", "branch-improve-loop", "main.bot")
 			src, err := os.ReadFile(path)
@@ -115,22 +112,8 @@ func TestFixerWorkflowDiffRefusesBeforeAnalysis(t *testing.T) {
 				origin, prURL = "https://gitlab.example/example/project.git", "https://gitlab.example/example/project/-/merge_requests/1"
 			}
 			gittest.Run(t, ws, "remote", "add", "origin", origin)
-			token := "ghs_test_runtime_token"
-			if name == "missing-token" {
-				token = ""
-			}
-			// A GitLab connection mounts a GitLab credential: the exemption
-			// is read from the token's kind, and an installation token on a
-			// GitLab remote is a combination iterion cannot mint.
-			if name == "gitlab" {
-				token = "glpat-test_project_token"
-			}
-			// Bind an isolated file even for an absent token. Neither a standard
-			// mount on the test host nor its credential environment may enter this run.
-			tokenPath := filepath.Join(t.TempDir(), "forge_token")
-			if err := os.WriteFile(tokenPath, []byte(token), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			// The run holds no forge credential; neither may the test host's
+			// credential environment enter it.
 			t.Setenv("GH_TOKEN", "")
 			t.Setenv("GITHUB_TOKEN", "")
 			t.Setenv("GH_CONFIG_DIR", t.TempDir())
@@ -145,9 +128,10 @@ func TestFixerWorkflowDiffRefusesBeforeAnalysis(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 					t.Error(err)
 				}
-				sum := sha256.Sum256([]byte(token))
-				if payload["credential_sha256"] != hex.EncodeToString(sum[:]) || payload["pr_url"] != prURL || r.Header.Get("X-Iterion-Run") != "scoped-grant" {
-					t.Error("preflight did not bind the actual runtime token and PR to its run grant")
+				// The question names the pull request under the run grant and
+				// no credential: the server answers about the run's own.
+				if len(payload) != 1 || payload["pr_url"] != prURL || r.Header.Get("X-Iterion-Run") != "scoped-grant" {
+					t.Errorf("preflight asked %v under %q, want exactly the PR under the run grant", payload, r.Header.Get("X-Iterion-Run"))
 				}
 				switch name {
 				case "server-error":
@@ -187,7 +171,9 @@ func TestFixerWorkflowDiffRefusesBeforeAnalysis(t *testing.T) {
 			if name == "missing-proof" {
 				checkURL = ""
 			}
-			guard := secretguard.New([]secretguard.Secret{{Name: "forge_token", FilePath: tokenPath}}, secretguard.DefaultConfig())
+			// The guard is what hands the env-only run grant to the probe's
+			// environment; the run declares no credential for it to read.
+			guard := secretguard.New(nil, secretguard.DefaultConfig())
 			executor := &deliveryProbeExecutor{ClawExecutor: model.NewClawExecutor(nil, wf, model.WithWorkDir(ws), model.WithSecretGuard(guard))}
 			t.Cleanup(func() { _ = executor.Close() })
 			s := enginefixture.TmpStore(t)
@@ -215,7 +201,7 @@ func TestFixerWorkflowDiffRefusesBeforeAnalysis(t *testing.T) {
 					t.Fatalf("failure=%s want %s, reason=%s analysis=%d err=%v", run.FailureCode, wantCode, run.Error, executor.analysisCalls, err)
 				}
 			}
-			wantCall := name != "missing-proof" && name != "missing-token" && name != "ordinary-code" && name != "gitlab"
+			wantCall := name != "missing-proof" && name != "ordinary-code" && name != "gitlab"
 			wantCalls := map[bool]int{true: 1, false: 0}[wantCall]
 			if unanswered[name] && wantCall {
 				// No answer is asked again once, after the pause — a rolling

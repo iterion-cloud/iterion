@@ -209,8 +209,7 @@ func TestPublishSystemKeepsItsSafetyClauses(t *testing.T) {
 	// ends (pkg/dsl/ir/validate_skills.go warns on the NAME only;
 	// pkg/runtime/library_skills.go skips an unresolvable ref with a log line),
 	// so nothing but this clause and publish_gate stands between an unattached
-	// playbook and an agent improvising a deployment with a registry-write token
-	// and a cluster credential.
+	// playbook and an agent improvising a deployment with a cluster credential.
 	for _, want := range []string{
 		".claude/skills/deploy-target/SKILL.md",
 		".claude/skills/deploy-target.md",
@@ -225,12 +224,15 @@ func TestPublishSystemKeepsItsSafetyClauses(t *testing.T) {
 
 	// 2. The credential PATH is the contract. A file secret's `env:` is written
 	// into the SANDBOX spec only (pkg/runtime/sandbox_secret_files.go), so on a
-	// host run $DEPLOY_CREDENTIAL and $REGISTRY_TOKEN are unset. A prompt that
-	// names only the variables teaches the agent to report a missing credential
-	// that is mounted and readable.
+	// host run $DEPLOY_CREDENTIAL is unset. A prompt that names only the
+	// variable teaches the agent to report a missing credential that is
+	// mounted and readable. The run holds no registry token at all: a
+	// model-driven run may not hold one.
+	if strings.Contains(prompt, "registry_token") {
+		t.Errorf("%s: publish_system still names registry_token — a run whose workflow holds a model-driven node may not hold one", productDocsBotPath)
+	}
 	for _, want := range []string{
 		"{{secrets.deploy_credential.path}}",
-		"{{secrets.registry_token.path}}",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("%s: publish_system no longer renders %s — the agent is left with an "+
@@ -238,8 +240,8 @@ func TestPublishSystemKeepsItsSafetyClauses(t *testing.T) {
 		}
 	}
 	if !strings.Contains(prompt, "unset variable is therefore NOT a missing credential") {
-		t.Errorf("%s: publish_system no longer says an unset $DEPLOY_CREDENTIAL / "+
-			"$REGISTRY_TOKEN is not a missing credential — on a host run that is exactly "+
+		t.Errorf("%s: publish_system no longer says an unset $DEPLOY_CREDENTIAL "+
+			"is not a missing credential — on a host run that is exactly "+
 			"the wrong conclusion, and the bot reports a false remedy", productDocsBotPath)
 	}
 }

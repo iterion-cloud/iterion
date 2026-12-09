@@ -12,11 +12,12 @@ import (
 )
 
 // deliveryProbeMarker is the one line only the delivery permission probe
-// carries: the digest of the token actually mounted in the run, sent to the
-// scoped preflight endpoint. Reading carriers off the COMPILED command yields
-// the node name for free, so a bot that spells its probe node differently is
-// still found.
-const deliveryProbeMarker = "'credential_sha256': hashlib.sha256(token.encode()).hexdigest()"
+// carries: the question it sends the scoped preflight endpoint, which names
+// the pull request and no credential — the run holds none, and the server
+// answers about the credential it sealed for the run. Reading carriers off the
+// COMPILED command yields the node name for free, so a bot that spells its
+// probe node differently is still found.
+const deliveryProbeMarker = "payload = json.dumps({'pr_url': pr}).encode()"
 
 type deliveryProbeCarrier struct {
 	rel     string
@@ -26,7 +27,7 @@ type deliveryProbeCarrier struct {
 }
 
 // discoverDeliveryProbeCarriers compiles every bundle and returns each tool
-// node that asks the delivery preflight whether the mounted token may push a
+// node that asks the delivery preflight whether the run's own credential may push a
 // workflow file.
 func discoverDeliveryProbeCarriers(t *testing.T) []deliveryProbeCarrier {
 	t.Helper()
@@ -115,14 +116,14 @@ func pythonProgramOf(t *testing.T, rel, node, command string) string {
 // TestDeliveryProbeCopiesAreIdentical is the anti-drift guard this probe needs
 // because it CANNOT be shared: pkg/dsl/unit refuses an import outside the
 // bot's own lib/ (E045), so every bot that must prove its delivery permission
-// carries a copy of the same ~90 lines — the token read, the digest, the
+// carries a copy of the same ~90 lines — the delivery diff, the question, the
 // no-redirect opener, the typed refusals.
 //
 // That is the shape this repository has already paid for twice: a defect
 // reported against one bot and living in ten. A copy with no guard drifts
 // silently, and the halves that would drift first are the ones a reader
 // trusts most — the refusal wording a hold shows an operator, and the branch
-// that decides a token is good enough.
+// that decides a delivery is good enough.
 //
 // Deliberately NOT asserted: the environment prefix. branch-improve-loop
 // measures the whole branch it is about to bank (BASE={{vars.base_ref}});
@@ -153,8 +154,29 @@ func TestDeliveryProbeCarriersRefuseAnUnprovableDelivery(t *testing.T) {
 				{"FORGE_PERMISSION_DENIED", "a refusal with no code reads like any other failure on the run"},
 				{"FORGE_PREFLIGHT_UNAVAILABLE", "a service that did not answer, typed as the credential's refusal, makes an outage of ours read as a grant an operator must perform — and publishes it on a third party's pull request"},
 				{"no scoped delivery preflight service is available", "a probe with no proof service must refuse, not assume"},
-				{"class NoRedirect", "a redirect would carry the token digest to a host the grant never named"},
-				{"reissue the token with the workflow and repo scopes", "a classic token short of the `workflow` scope is a third cause of this one refusal, and the operator behind it has no App and no grant to approve: the cure has to travel with the reason, since a carrier's own comment may offer none"},
+				{"class NoRedirect", "a redirect would carry the run grant to a host the grant never named"},
+				{"'config', '--get', 'remote.origin.url'", "git remote get-url expands the url.insteadOf rewrite that points a sandboxed run's git at its gateway, whose address names no repository: the origin the probe compares the pull request with must be the configured one"},
+			} {
+				if !strings.Contains(c.program, want.frag) {
+					t.Errorf("the probe no longer carries %q — %s", want.frag, want.why)
+				}
+			}
+			// The run holds no forge credential and the probe reads none: the
+			// question names the pull request, and the server answers about
+			// the credential it sealed for the run.
+			for _, forbidden := range []struct{ frag, why string }{
+				{"forge_token", "the mounted forge token is the credential the run no longer holds"},
+				{"TOKEN_PATH", "a token path is a credential read"},
+				{"GH_TOKEN", "an environment token is a credential read"},
+				{"credential_sha256", "a digest names a credential the run does not hold"},
+				{"Authorization", "the probe sends no forge credential anywhere"},
+			} {
+				if strings.Contains(c.command, forbidden.frag) {
+					t.Errorf("the probe carries %q — %s", forbidden.frag, forbidden.why)
+				}
+			}
+			for _, want := range []struct{ frag, why string }{
+				{"{'pr_url': pr}", "the question carries the pull request and nothing else"},
 			} {
 				if !strings.Contains(c.program, want.frag) {
 					t.Errorf("the probe no longer carries %q — %s", want.frag, want.why)
@@ -162,13 +184,12 @@ func TestDeliveryProbeCarriersRefuseAnUnprovableDelivery(t *testing.T) {
 			}
 			// THE INVERSION, countable: `hold(` is the only path to a
 			// blocking verdict on a pull request, and the program names it
-			// three times — its definition and the two answered questions
-			// (the preflight's verdict, the forge API's scope list). A
-			// fourth is a new path to a hold, and the shape of every defect
-			// this probe has had: one more failure mode enumerated into the
-			// refusal rather than out of it.
-			if n := strings.Count(c.program, "hold("); n != 3 {
-				t.Errorf("the probe names hold( %d times, want 3 (the definition plus one answered denial per question asked) — every other outcome belongs on the unavailable path", n)
+			// twice — its definition and the one answered question (the
+			// preflight's verdict). A third is a new path to a hold, and the
+			// shape of every defect this probe has had: one more failure mode
+			// enumerated into the refusal rather than out of it.
+			if n := strings.Count(c.program, "hold("); n != 2 {
+				t.Errorf("the probe names hold( %d times, want 2 (the definition plus the one answered denial) — every other outcome belongs on the unavailable path", n)
 			}
 			// The same invariant under the OTHER spelling: `hold` is a name,
 			// `emit(False, True, ...)` is the blocking verdict itself, and a
@@ -176,12 +197,12 @@ func TestDeliveryProbeCarriersRefuseAnUnprovableDelivery(t *testing.T) {
 			if n := strings.Count(c.program, "emit(False, True"); n != 1 {
 				t.Errorf("the probe constructs the blocking verdict %d times, want 1 (inside hold) — a second constructor is a path to a red check on a third party's pull request that the count above cannot see", n)
 			}
-			// The token is read to be hashed and to be sent as a bearer. It
-			// must never reach a reason string: the reason is published in a
-			// hold comment on a public pull request.
-			for _, forbidden := range []string{"emit(False, token", "reason': token", "+ token)"} {
+			// The run grant is sent as a bearer. It must never reach a reason
+			// string: the reason is published in a hold comment on a public
+			// pull request.
+			for _, forbidden := range []string{"emit(False, auth", "reason': auth", "+ auth)"} {
 				if strings.Contains(c.program, forbidden) {
-					t.Errorf("the probe builds a message out of the credential (%q) — the reason is published on the pull request", forbidden)
+					t.Errorf("the probe builds a message out of the run grant (%q) — the reason is published on the pull request", forbidden)
 				}
 			}
 		})

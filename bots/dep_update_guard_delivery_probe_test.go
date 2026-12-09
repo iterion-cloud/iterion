@@ -1,8 +1,6 @@
 package bots
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -51,7 +49,6 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 
 	command := toolCommand(t, "dep-update-guard/main.bot", "delivery_probe")
 	const workflow = ".github/workflows/ci.yml"
-	const runtimeToken = "ghs_vetty_runtime_token"
 
 	write := func(t *testing.T, ws, rel, body string) {
 		t.Helper()
@@ -93,12 +90,11 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 		gitlab    bool
 		noService bool
 		allow     bool
-		// origin, prURL and token override the fixture's defaults; status,
-		// when set, is the HTTP status the preflight stub answers with
-		// instead of a verdict.
+		// origin and prURL override the fixture's defaults; status, when
+		// set, is the HTTP status the preflight stub answers with instead of
+		// a verdict.
 		origin string
 		prURL  string
-		token  string
 		status int
 		body   string
 		noRepo bool
@@ -106,20 +102,11 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 		// normally; reset DROPS the first request without answering it;
 		// truncated answers the first request with headers promising a body
 		// and then dies in the middle of it; dead points the probe at a port
-		// nothing listens on; deadForge leaves the classic-token branch's
-		// forge API unreachable.
+		// nothing listens on.
 		flaky     bool
 		reset     bool
 		truncated bool
 		dead      bool
-		deadForge bool
-		// forgePort puts a listener on a port and points the origin and the
-		// pull request at it, so wantForgeDials can count the connections the
-		// classic-token branch actually makes: the probe speaks TLS to the
-		// forge API and verifies the chain, so a stub can be DIALLED but
-		// never answered -- which is exactly what the address is about.
-		forgePort      bool
-		wantForgeDials int
 		// want is the outcome the row owes: a delivery, an answered denial
 		// (the hold), or a preflight that did not answer.
 		want      string
@@ -194,12 +181,8 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 			alignment: func(t *testing.T, ws string) {
 				write(t, ws, workflow, "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@dddd\n")
 			},
-			// The credential a GitLab connection mounts is a GitLab one:
-			// the exemption is read from the token's kind, and a `ghs_`
-			// installation token on a GitLab remote is a combination
-			// iterion's own minting cannot produce.
-			gitlab: true, token: "glpat-vetty_project_token",
-			allow: false, want: probeDeliver, wantCall: false,
+			gitlab: true,
+			allow:  false, want: probeDeliver, wantCall: false,
 		},
 		{
 			// pkg/forge.ParsePullURL -- the repository's own PR-URL parser --
@@ -207,15 +190,29 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 			// three. The GitHub `workflows` permission does not exist on
 			// Forgejo, so a pull there must never be held by this probe: the
 			// hold's stated cure, approving an App's delivery permissions,
-			// could not be performed on that forge at all.
-			name: "a Forgejo pull request is outside this permission",
+			// could not be performed on that forge at all. With no run grant
+			// there is no App credential in the run, so nothing is asked.
+			name: "a Forgejo pull request with no run grant is outside this permission",
 			alignment: func(t *testing.T, ws string) {
 				write(t, ws, workflow, "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@eeee\n")
 			},
+			origin:    "https://forge.example/acme/widgets.git",
+			prURL:     "https://forge.example/acme/widgets/pulls/7",
+			noService: true,
+			want:      probeDeliver, wantCall: false, wantIn: "Forgejo/Gitea pull request",
+		},
+		{
+			// /pulls/N is also a GitHub Enterprise Server's REST spelling, so
+			// with a run grant the path alone decides nothing: the server
+			// knows the connection's kind and answers — for a Forgejo
+			// connection, that the restriction does not apply.
+			name: "a /pulls/ pull request under a run grant is asked, and the server's answer decides",
+			alignment: func(t *testing.T, ws string) {
+				write(t, ws, workflow, "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@efef\n")
+			},
 			origin: "https://forge.example/acme/widgets.git",
 			prURL:  "https://forge.example/acme/widgets/pulls/7",
-			token:  "a7f3c9d1e5b80426fa91c3d7e4b208615c9fd3a0",
-			want:   probeDeliver, wantCall: false, wantIn: "Forgejo/Gitea pull request",
+			allow:  true, want: probeDeliver, wantCall: true,
 		},
 		{
 			// The forge the PUSH goes to decides the exemption, and that is
@@ -252,7 +249,6 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 			},
 			origin: "https://gitlab.example/acme/widgets.git",
 			prURL:  "https://gitlab.example/acme/widgets/merge_requests/7",
-			token:  "glpat-vetty_project_token",
 			want:   probeDeliver, wantCall: false,
 		},
 		{
@@ -301,32 +297,28 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 			want:  probeUnavailable, wantCall: false, wantIn: "different repositories",
 		},
 		{
-			// No recognised pull/merge-request shape, a non-GitHub host and a
-			// credential that is not a GitHub one either: nothing here says
-			// which forge enforces what, so the question cannot be asked and
-			// the push is not attempted.
+			// No recognised pull/merge-request shape and a non-GitHub host:
+			// nothing here says which forge enforces what, so the question
+			// cannot be asked and the push is not attempted.
 			name: "a forge the probe cannot identify is refused",
 			alignment: func(t *testing.T, ws string) {
 				write(t, ws, workflow, "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@4444\n")
 			},
 			origin: "https://forge.example/acme/widgets.git",
 			prURL:  "https://forge.example/acme/widgets",
-			token:  "a7f3c9d1e5b80426fa91c3d7e4b208615c9fd3a0",
 			want:   probeUnavailable, wantCall: false, wantIn: "cannot identify the forge",
 		},
 		{
-			// The credential names GitHub (an installation token is minted by
-			// it), so the forge is identified — and the URL still names no
-			// pull request. The endpoint refuses such a URL with a 400, so
-			// asking would spend the digest on a question nobody can answer
+			// The origin names GitHub, so the forge is identified — and the
+			// URL still names no pull request. The endpoint refuses such a URL
+			// with a 400, so asking would spend a question nobody can answer
 			// and report it as a service that stayed silent.
 			name: "a URL naming no pull request is refused before the question",
 			alignment: func(t *testing.T, ws string) {
 				write(t, ws, workflow, "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@4545\n")
 			},
-			origin: "https://ghe.corp.example/acme/widgets.git",
-			prURL:  "https://ghe.corp.example/acme/widgets",
-			want:   probeUnavailable, wantCall: false,
+			prURL: "https://github.com/acme/widgets",
+			want:  probeUnavailable, wantCall: false,
 			wantIn: "needs the GitHub pull request this delivery targets",
 		},
 		{
@@ -426,60 +418,6 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 			wantNotIn: "is missing or unverified", wantSlow: true,
 		},
 		{
-			// A classic PAT takes the forge-API branch, BEFORE the
-			// installation-token question is ever asked, and it owes the same
-			// contract: no response is not an answer about any scope. The
-			// reason names the service that went silent instead of falling
-			// into the catch-all, which says only "verify the credential and
-			// preflight service".
-			name: "an unreachable forge API is not a missing scope",
-			alignment: func(t *testing.T, ws string) {
-				write(t, ws, workflow, "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@4242\n")
-			},
-			token:     "ghp_classic_personal_access_token",
-			origin:    "https://127.0.0.1/acme/widgets.git",
-			prURL:     "https://127.0.0.1/acme/widgets/pull/7",
-			deadForge: true,
-			want:      probeUnavailable, wantCall: false, wantIn: "the forge API did not answer (asked twice)",
-			wantNotIn: "could not establish delivery permission", wantSlow: true,
-		},
-		{
-			// GitHub's refusal, and this preflight, are about an APP push:
-			// forge_delivery_preflight.go denies on conn.Kind before it reads
-			// any permission, so a PAT or OAuth connection would be held for
-			// ever under a cure -- approve the App's delivery permissions --
-			// that an operator with no App cannot perform. A fine-grained PAT
-			// carrying Workflows:write performs this push today.
-			name: "a non-App credential is not held for an App-only restriction",
-			alignment: func(t *testing.T, ws string) {
-				write(t, ws, workflow, "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@6666\n")
-			},
-			token: "github_pat_vetty_fine_grained_token",
-			want:  probeDeliver, wantCall: false, wantIn: "not a GitHub App installation token",
-		},
-		{
-			// The whole class, one row per kind the doctrine names as
-			// UNVERIFIED (docs/auto-maintenance.md): an external App token
-			// carries no managed mint evidence, so nothing here can prove it
-			// either way and the push reports its own refusal.
-			name: "an external App token is delivered unverified, not held",
-			alignment: func(t *testing.T, ws string) {
-				write(t, ws, workflow, "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@6a6a\n")
-			},
-			token: "v1.vetty_external_app_token",
-			want:  probeDeliver, wantCall: false, wantIn: "not a GitHub App installation token",
-		},
-		{
-			// A user-to-server token has no X-OAuth-Scopes list and no mint
-			// proof: the third unverifiable kind.
-			name: "a user-to-server token is delivered unverified, not held",
-			alignment: func(t *testing.T, ws string) {
-				write(t, ws, workflow, "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@6b6b\n")
-			},
-			token: "ghu_vetty_user_to_server_token",
-			want:  probeDeliver, wantCall: false, wantIn: "not a GitHub App installation token",
-		},
-		{
 			// Not a usable checkout at all. The refusal used to name
 			// `base_ref`, a launch var this probe never reads — it binds
 			// BASE=HEAD — in a feature whose whole job is to stop reporting
@@ -514,23 +452,6 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 			truncated: true, allow: true,
 			want: probeDeliver, wantCall: true, wantCalls: 2, wantSlow: true,
 		},
-		{
-			// A GHES does not have to listen on 443, and the classic-token
-			// branch builds its API base out of the origin. parsed.hostname
-			// DROPS the port, so the question went to an address nobody
-			// serves and the refusal named an outage that was not real. What
-			// this row can see is the ADDRESS: zero connections to the port
-			// the origin names, against two once it is kept.
-			name: "a forge API on a non-443 port is dialled, not declared unreachable",
-			alignment: func(t *testing.T, ws string) {
-				write(t, ws, workflow, "jobs:\n  t:\n    steps:\n      - uses: actions/checkout@4343\n")
-			},
-			token:     "ghp_classic_personal_access_token",
-			forgePort: true, wantForgeDials: 2,
-			want: probeUnavailable, wantCall: false, wantSlow: true,
-			wantIn:    "the forge API did not answer (asked twice)",
-			wantNotIn: "is missing or unverified",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			origin, prURL := "https://github.com/acme/widgets.git", "https://github.com/acme/widgets/pull/7"
@@ -542,34 +463,6 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 			}
 			if tc.prURL != "" {
 				prURL = tc.prURL
-			}
-			// The credential the run mounts: the probe may only ask about
-			// THIS one, and what it does with it depends on its kind.
-			token := runtimeToken
-			if tc.token != "" {
-				token = tc.token
-			}
-			// The forge API's address. It has to exist BEFORE the fixture,
-			// because the origin is what carries its port.
-			var forgeDials atomic.Int32
-			if tc.forgePort {
-				l, lerr := net.Listen("tcp", "127.0.0.1:0")
-				if lerr != nil {
-					t.Fatal(lerr)
-				}
-				defer func() { _ = l.Close() }()
-				go func() {
-					for {
-						conn, aerr := l.Accept()
-						if aerr != nil {
-							return
-						}
-						forgeDials.Add(1)
-						_ = conn.Close()
-					}
-				}()
-				origin = "https://" + l.Addr().String() + "/acme/widgets.git"
-				prURL = "https://" + l.Addr().String() + "/acme/widgets/pull/7"
 			}
 			ws := bumpedRepo(t, origin)
 			if tc.noRepo {
@@ -625,12 +518,11 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 					t.Error(err)
 				}
-				// The endpoint answers about the token the run actually holds,
-				// identified by digest. A probe that asked about anything else
-				// would certify a credential this push does not use.
-				sum := sha256.Sum256([]byte(token))
-				if payload["credential_sha256"] != hex.EncodeToString(sum[:]) {
-					t.Errorf("preflight asked about %q, want the digest of the mounted token", payload["credential_sha256"])
+				// The run holds no forge credential: the question names the
+				// pull request alone, and the server answers about the
+				// credential it sealed for the run.
+				if len(payload) != 1 {
+					t.Errorf("preflight asked %v, want the pull request and nothing that names a credential", payload)
 				}
 				if payload["pr_url"] != prURL {
 					t.Errorf("preflight asked about %q, want %q", payload["pr_url"], prURL)
@@ -646,15 +538,6 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": tc.allow, "code": code, "reason": reason})
 			}))
 			defer stub.Close()
-
-			tokenPath := filepath.Join(t.TempDir(), "forge_token")
-			if err := os.WriteFile(tokenPath, []byte(token), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			// Neither the host's gh credentials nor a stray GITHUB_TOKEN may
-			// stand in for the token this run actually mounts.
-			t.Setenv("GH_TOKEN", "")
-			t.Setenv("GITHUB_TOKEN", "")
 
 			checkURL := stub.URL
 			if tc.noService {
@@ -674,7 +557,6 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 				"{{vars.pr_url}}":                       prURL,
 				"{{vars.forge_delivery_preflight_url}}": checkURL,
 				"{{vars.forge_publish_token}}":          "run-token",
-				"{{secrets.forge_token.path}}":          tokenPath,
 			} {
 				cmd = strings.ReplaceAll(cmd, ref, val)
 			}
@@ -682,16 +564,6 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 				t.Fatalf("unsubstituted ref %s left in the probe command — it would run in a state production never reaches", rest)
 			}
 
-			if tc.deadForge {
-				// The classic-token branch builds https://<origin host>/api/v3
-				// out of the remote, so "the forge API is unreachable" is this
-				// machine's own :443. A listener there would answer the
-				// question this case is about nobody answering.
-				if conn, dialErr := net.DialTimeout("tcp", "127.0.0.1:443", time.Second); dialErr == nil {
-					_ = conn.Close()
-					t.Skip("something listens on 127.0.0.1:443 — this case needs the forge API unreachable")
-				}
-			}
 			start := time.Now()
 			out, err := exec.Command("sh", "-c", cmd).Output()
 			elapsed := time.Since(start)
@@ -719,20 +591,17 @@ func TestDepUpdateGuardDeliveryProbeJudgesTheAlignmentNotTheBump(t *testing.T) {
 			if tc.wantNotIn != "" && strings.Contains(got.Reason, tc.wantNotIn) {
 				t.Errorf("reason %q names %q — it diagnoses the cause as something else", got.Reason, tc.wantNotIn)
 			}
-			if strings.Contains(got.Reason, token) {
-				t.Error("the refusal echoes the runtime token")
+			if strings.Contains(got.Reason, "run-token") {
+				t.Error("the refusal echoes the run grant")
 			}
 			if (calls.Load() > 0) != tc.wantCall {
 				t.Errorf("preflight called %d time(s), want called=%v — a delivery carrying no workflow file must not even ask", calls.Load(), tc.wantCall)
-			}
-			if tc.forgePort && int(forgeDials.Load()) != tc.wantForgeDials {
-				t.Errorf("the forge API's own port was dialled %d time(s), want exactly %d — a question asked at the wrong address is reported as an outage of a service that is up", forgeDials.Load(), tc.wantForgeDials)
 			}
 			if tc.wantCalls != 0 && int(calls.Load()) != tc.wantCalls {
 				t.Errorf("preflight called %d time(s), want exactly %d — a transport failure is asked again once, and only once", calls.Load(), tc.wantCalls)
 			}
 			// The second attempt, measured rather than read off the message.
-			// The dead and deadForge cases point at a DIFFERENT server, so no
+			// The dead case points at a DIFFERENT server, so no
 			// call counter can see them; the 2 s pause is the only witness
 			// that the question was asked twice at all.
 			if tc.wantSlow && elapsed < 2*time.Second {
