@@ -115,11 +115,14 @@ func aimWebhook(t *testing.T, f *derivationFixture) webhooks.Config {
 // bot review-pr.
 func laneForgeToken(t *testing.T, f *derivationFixture, cfg webhooks.Config) string {
 	t.Helper()
-	tok, err := f.s.resolveForgeToken(context.Background(), cfg, "review-pr")
+	cred, ok, err := f.s.resolveForgeCredential(context.Background(), cfg, forge.ProviderGitLab, "review-pr")
 	if err != nil {
 		t.Fatalf("resolve the lane's forge_token: %v", err)
 	}
-	return tok
+	if !ok {
+		return ""
+	}
+	return cred.token
 }
 
 // TestBotBindingCreate_APersonalAccessTokenBindsNothing: the binding that

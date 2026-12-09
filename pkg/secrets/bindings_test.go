@@ -336,7 +336,7 @@ func TestResolveGenericWithBindings_AnUnreadableCandidateEndsTheNameAtItsTier(t 
 	store := &getFailing{GenericSecretStore: mem, ids: map[string]bool{bound.ID: true, pinned.ID: true}, err: blip}
 	names := []string{"user_tok", "pin_tok", "sealed_pin", "sealed_user", "sealed_bound", "deleted_token"}
 	got, unreadable, err := ResolveGenericWithBindingsReport(ctx, store, bindStore, "team", "dev", "bot", names,
-		map[string]string{"pin_tok": pinned.ID, "sealed_pin": stranger.ID}, sealer, nil)
+		map[string]string{"pin_tok": pinned.ID, "sealed_pin": stranger.ID}, sealer, &recordingUses{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestResolveGenericWithBindingsReport_HoldsTheCandidateThatStoppedTheName(t 
 	bindingErr := errors.New("binding: server selection error")
 	store := &getFailingPerId{GenericSecretStore: mem, errs: map[string]error{pinned.ID: pinErr, bound.ID: bindingErr}}
 	got, unreadable, err := ResolveGenericWithBindingsReport(ctx, store, bindStore, "team", "dev", "bot",
-		[]string{"both_tok", "user_tok"}, map[string]string{"both_tok": pinned.ID}, sealer, nil)
+		[]string{"both_tok", "user_tok"}, map[string]string{"both_tok": pinned.ID}, sealer, &recordingUses{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
