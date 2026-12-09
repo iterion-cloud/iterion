@@ -79,17 +79,17 @@ import (
 //     the run makes carries the grant's bearer and this run's id — a bearer
 //     that appears in no argv and no recorded output.
 //  9. a supply-chain hold is carried red, with no model node;
-// 10. a head already gated re-publishes the verdict it carries — pinned to
+//  10. a head already gated re-publishes the verdict it carries — pinned to
 //     it, its value and original audit unchanged, the review saying so —
 //     and arms behind it like any publishing run, with the method the
 //     operator named (rebase included);
-// 11. a re-publication never lands on a head it was not computed on: a
+//  11. a re-publication never lands on a head it was not computed on: a
 //     rebase between the decision and the publish leaves the new head
 //     ungated and unarmed;
-// 12. a green the server records as published by another bot's grant, by
+//  12. a green the server records as published by another bot's grant, by
 //     no bot, or not at all is never carried nor re-published, however
 //     App-written its status;
-// 13. a re-publication and a carry name the head of their original audit
+//  13. a re-publication and a carry name the head of their original audit
 //     to the server (gate.derived_from).
 //
 // The mutants of the production bot that turn each one red are published

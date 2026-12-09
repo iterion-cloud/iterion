@@ -339,7 +339,9 @@ func TestAFailedStoreWriteIsReportedUndecided(t *testing.T) {
 		{"board.issue.create", "Create", false, func(string) map[string]any { return map[string]any{"title": "filed once"} }},
 		{"board.issue.transition", "SetState", true, func(id string) map[string]any { return map[string]any{"id": id, "to": "done"} }},
 		{"board.issue.label", "AdjustLabels", true, func(id string) map[string]any { return map[string]any{"id": id, "labels": []any{"triaged"}} }},
-		{"board.issue.comment", "AddComment", true, func(id string) map[string]any { return map[string]any{"id": id, "body": "Opened PR: https://example.test/pull/1"} }},
+		{"board.issue.comment", "AddComment", true, func(id string) map[string]any {
+			return map[string]any{"id": id, "body": "Opened PR: https://example.test/pull/1"}
+		}},
 	} {
 		for _, afterWrite := range []bool{false, true} {
 			name := tc.verb + "/fails-before-the-write"

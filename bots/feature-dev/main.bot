@@ -559,10 +559,12 @@ OPERATOR-APPROVED DELEGATION INSTRUCTIONS:
 
   ## A native:<id> source → the board step comments the URL on the card.
   open_pull -> board_backlink_fan when board_backlink
+
   board_backlink_fan -> board_backlink with {
     board_ref: "{{outputs.open_pull.board_ref}}",
     url: "{{outputs.open_pull.url}}",
   }
+
   board_backlink -> board_backlink_outcome
 
   ## PR opened → surface its URL as a headline result-link in the run summary

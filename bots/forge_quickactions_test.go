@@ -36,8 +36,7 @@ const quickActionGuardSed = `s#^([[:blank:]]*)/([[:alpha:]]|[^[:print:]])#\1\\/\
 // GitLab writes make quick actions inert server-side
 // (forge.InertGitLabQuickActions). The list stays so a skill that starts
 // posting with its own token again must be pinned here.
-var gitLabPostingSkills = []string{
-}
+var gitLabPostingSkills = []string{}
 
 // gitLabWrite marks a skill that WRITES to GitLab: a glab create/note, or
 // an API POST/PUT at a notes/discussions endpoint (the prose and the code
