@@ -2066,7 +2066,7 @@ func (s *Server) processBoardCard(ctx context.Context, tenant string, iss native
 		lc.Vars, minted, err = s.injectRepoGrant(ctx, tenant, "", iss.Bot, hostOfURL(integration.ForgeBaseURL), boardCardRepoIdentity(integration, lc), lc.Vars, nil, store.RunTrustDefault)
 	}
 	if err != nil {
-		if errors.Is(err, errPRLaunchForkGuard) || errors.Is(err, errForgePublishGrantTenant) {
+		if errors.Is(err, errPRLaunchForkGuard) || errors.Is(err, errForgePublishGrantTenant) || errors.Is(err, errGateContextNotPinned) {
 			return fmt.Errorf("card %s: %w", iss.ID, err)
 		}
 		return &launchRefusal{cardID: iss.ID, cause: err}

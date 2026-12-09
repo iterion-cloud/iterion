@@ -2206,13 +2206,18 @@ func (s *Server) applyPRLaunchContext(ctx context.Context, teamID, preferredConn
 		return vars, "", nil
 	}
 	if host, repo, number, err := forge.ParsePullURL(prURL); err == nil {
+		var policy map[string]string
 		if ri, ok := s.repoIntegrationFor(ctx, teamID, host, repo); ok {
 			if preferredConnID == "" {
 				// Pin the grant to the connection the policy came from.
 				preferredConnID = ri.ConnectionID
 			}
-			fillVarGaps(vars, s.repoLaunchPolicy(ctx, ri, botID))
+			policy = s.repoLaunchPolicy(ctx, ri, botID)
 		}
+		if err := s.pinLaunchGateContext(ctx, teamID, botID, host, repo, policy, vars); err != nil {
+			return vars, "", err
+		}
+		fillVarGaps(vars, policy)
 		conn, proven, err := s.prLaunchForkGuard(ctx, teamID, preferredConnID, prURL, host, repo, number)
 		if err != nil {
 			return vars, "", err
@@ -2238,6 +2243,45 @@ func (s *Server) applyPRLaunchContext(ctx context.Context, teamID, preferredConn
 // forge that could not be asked, so the HTTP lane answers 422.
 var errForgePublishGrantTenant = errors.New("forge publish grant tenant mismatch")
 
+// errGateContextNotPinned marks a launch whose gate_context var names a check
+// other than the one the repository's launch policy (its operator layer
+// included), or else the bot's declared default, pins: the run's grant is
+// stamped with that context and posts its verdict there, so a caller choosing
+// it would satisfy another bot's required check (pinLaunchGateContext).
+var errGateContextNotPinned = errors.New("gate_context not pinned by the repository or the bot")
+
+// pinLaunchGateContext decides the gate_context of a pull-request launch on
+// the lanes whose vars a caller writes (the studio/API launch, the board
+// coordinator, the pipeline admission — applyPRLaunchContext), before any
+// forge call: the repository's launch policy for the bot (policy:
+// repoLaunchPolicy, its operator layer winning) pins it, else the bot's
+// declared default. A caller var naming the same check is honoured; one
+// naming another check is refused, typed and named — never silently
+// overridden, since the caller asked for a gate the run would not post. The
+// vars then carry the pinned check or none: the policy fills a gap
+// (fillVarGaps), and the grant's mint falls back to the bot's default
+// (grantGateContext). The webhook lanes build gate_context from the
+// webhook's own layers alone (applyWebhookVarLayers), which no caller
+// writes.
+func (s *Server) pinLaunchGateContext(ctx context.Context, teamID, botID, host, repo string, policy, vars map[string]string) error {
+	pinned := strings.TrimSpace(policy[gateContextVar])
+	source := "the repository's launch policy"
+	if pinned == "" && strings.TrimSpace(botID) != "" {
+		pinned = strings.TrimSpace(s.botVarDefault(ctx, teamID, strings.TrimSpace(botID), gateContextVar))
+		source = "bot " + strings.TrimSpace(botID) + "'s declared default"
+	}
+	asked := strings.TrimSpace(vars[gateContextVar])
+	if asked != "" && asked != pinned {
+		if pinned == "" {
+			return fmt.Errorf("%w: the launch names gate_context %q on %s/%s, and neither the repository's launch policy nor bot %q pins one — a launch never chooses the check its verdict answers; pin gate_context on the repository's integration",
+				errGateContextNotPinned, asked, host, repo, botID)
+		}
+		return fmt.Errorf("%w: the launch names gate_context %q on %s/%s, but %s pins %q — a launch never chooses the check its verdict answers; drop the var, or change the repository's pin",
+			errGateContextNotPinned, asked, host, repo, source, pinned)
+	}
+	return nil
+}
+
 // errPRLaunchForkGuard marks a launch the fork guard refused — the operator's
 // pull request is not admissible, as opposed to a forge that could not be
 // asked — so the HTTP lane answers 422 rather than 502.
@@ -2256,6 +2300,7 @@ var errPRLaunchNoPullCapability = errors.New("connection cannot read pull reques
 //
 //	errPRLaunchForkGuard             422  the pull request is not admissible
 //	errForgePublishGrantTenant       422  the launch pins ANOTHER team's grant
+//	errGateContextNotPinned          422  the launch names a gate its bot does not answer
 //	errPRLaunchNoPullCapability      422  the connection cannot prove same-repo
 //	errForgePublishGrantUnavailable  503  the server's own grant capacity, retriable as-is
 //	anything else                    502  a forge that could not be asked
@@ -2267,6 +2312,7 @@ func prLaunchContextStatus(err error) int {
 	switch {
 	case errors.Is(err, errPRLaunchForkGuard),
 		errors.Is(err, errForgePublishGrantTenant),
+		errors.Is(err, errGateContextNotPinned),
 		errors.Is(err, errPRLaunchNoPullCapability):
 		return http.StatusUnprocessableEntity
 	case errors.Is(err, errForgePublishGrantUnavailable):
