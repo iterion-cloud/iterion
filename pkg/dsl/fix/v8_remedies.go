@@ -24,6 +24,8 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/dsl/internal/rewrite"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/dsl/migrate"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 	"github.com/iterion-cloud/iterion/pkg/removed"
 )
 
@@ -166,7 +168,9 @@ var canonicalLanguage = map[string]string{"node": "js", "python": "py", "python3
 // languageAlias rewrites `language: node|python|python3` to the canonical
 // `js`/`py`. The interpreter is the same; the name the tool policy matches
 // is not (`script:<language>:<node>`), so a node is left to the author
-// when a `tool_policy:` pattern spells script nodes in either language.
+// when a `tool_policy:` pattern of a bot that runs it spells script nodes
+// in either language. A policy the sources do not carry — a recipe's
+// `tool_policy`, handed to `iterion run --recipe` — is not read here.
 type languageAlias struct{}
 
 func (languageAlias) Constructs() []removed.Removed {
@@ -175,7 +179,11 @@ func (languageAlias) Constructs() []removed.Removed {
 
 func (languageAlias) Plan(src *Source) (*Plan, error) {
 	p := &Plan{}
-	patterns := toolPolicyPatterns(src.Unit.Merged)
+	var (
+		patterns []policyPattern
+		unread   string
+		read     bool
+	)
 	var edits []rewrite.Edit
 	edited := map[string]bool{} // qualified tool name → its language is canonical in the rewrite
 	for _, td := range toolDecls(src.File) {
@@ -191,9 +199,17 @@ func (languageAlias) Plan(src *Source) (*Plan, error) {
 			p.Left = append(p.Left, leftover(construct, t.Span.Start.Line, node, "the `language:` line of the node is not located in the source"))
 			continue
 		}
-		if pat := policyNaming(patterns, t.Language, canon); pat != "" {
+		if !read {
+			patterns, unread = policyPatterns(src)
+			read = true
+		}
+		if unread != "" {
+			p.Left = append(p.Left, leftover(construct, sp.Start.Line, node, unread))
+			continue
+		}
+		if pat, ok := policyNaming(patterns, t.Language, canon); ok {
 			p.Left = append(p.Left, leftover(construct, sp.Start.Line, node, fmt.Sprintf(
-				"the tool policy pattern %q names script nodes by their language, and the policy matches `script:%s:<node>` and `script:%s:<node>` apart: the rewrite could allow what was denied, or deny what was allowed", pat, t.Language, canon)))
+				"the tool policy pattern %q%s names script nodes by their language, and the policy matches `script:%s:<node>` and `script:%s:<node>` apart: the rewrite could allow what was denied, or deny what was allowed", pat.pattern, pat.importer, t.Language, canon)))
 			continue
 		}
 		start, end, ok := propertyValue(src, sp)
@@ -258,19 +274,83 @@ func toolPolicyPatterns(f *ast.File) []string {
 	return out
 }
 
-// policyNaming is the first pattern that names script nodes of the
-// language alias or of its canonical spelling, "" when none does. The
-// policy matches the name `script:<language>:<node>` as written (exactly,
-// or by a `<prefix>.*`), so a pattern that spells either language can
-// allow one spelling and deny the other: the rewrite would flip it. A
-// pattern that spells neither matches both names alike.
-func policyNaming(patterns []string, alias, canon string) string {
-	for _, p := range patterns {
-		if strings.HasPrefix(p, "script:"+alias+":") || strings.HasPrefix(p, "script:"+canon+":") {
-			return p
+// policyPattern is a `tool_policy:` pattern; importer, when the pattern is
+// another bot's, says which bot imports the file.
+type policyPattern struct {
+	pattern, importer string
+}
+
+// policyPatterns are the `tool_policy:` patterns of every program that
+// runs the file's tool nodes: its unit's and, for a fragment, the units of
+// the other bots rooted beside its lib/ that import it (unit.LibRootOf: an
+// import resolves only under its own unit's lib/), each read with the
+// file's text as it stands. why, when not "", is what keeps one of those
+// programs from being read: a bot there that is not read whole or does not
+// parse, or the bundle exporting the fragment (`exports.fragments`) to
+// bundles that run it under policies no file of this tree carries.
+func policyPatterns(src *Source) (out []policyPattern, why string) {
+	for _, pat := range toolPolicyPatterns(src.Unit.Merged) {
+		out = append(out, policyPattern{pattern: pat})
+	}
+	if src.Rel == filepath.Base(src.Main) {
+		return out, ""
+	}
+	root := filepath.Dir(src.Main)
+	m, err := bundle.LoadManifestForDir(root)
+	if err != nil {
+		return nil, "the bundle's manifest does not read, so whether it exports the fragment to other bundles cannot be told: " + err.Error()
+	}
+	if m != nil {
+		for _, fe := range m.Exports.Fragments {
+			if filepath.ToSlash(filepath.Clean(filepath.FromSlash(fe.Path))) == src.Rel {
+				return nil, fmt.Sprintf("the bundle exports the fragment (exports.fragments, id %q): the bundles that install it run its nodes under their own tool policies, which this run does not read", fe.ID)
+			}
 		}
 	}
-	return ""
+	ents, err := os.ReadDir(root)
+	if err != nil {
+		return nil, "the bots that may import the fragment are not listed: " + err.Error()
+	}
+	staged := map[string][]byte{src.Rel: src.Bytes}
+	for _, e := range ents {
+		other := filepath.Join(root, e.Name())
+		if e.IsDir() || !workflowfile.IsWorkflowFile(e.Name()) || other == src.Main {
+			continue
+		}
+		rels, err := unit.MembersDir(other, staged)
+		if err != nil {
+			return nil, fmt.Sprintf("%s, beside the fragment's lib/, is not read whole, so whether it imports the fragment cannot be told: %v", e.Name(), err)
+		}
+		if !slices.Contains(rels, src.Rel) {
+			continue
+		}
+		u, err := unit.LoadDirStaged(other, staged)
+		if err != nil {
+			return nil, fmt.Sprintf("%s imports the fragment and is not read whole, so its tool policy cannot be read: %v", e.Name(), err)
+		}
+		if errs := parseErrors(u.Diagnostics); len(errs) > 0 || u.Merged == nil {
+			return nil, fmt.Sprintf("%s imports the fragment and does not parse, so its tool policy cannot be read: %s", e.Name(), strings.Join(errs, "; "))
+		}
+		for _, pat := range toolPolicyPatterns(u.Merged) {
+			out = append(out, policyPattern{pattern: pat, importer: " of " + e.Name() + ", which imports the file,"})
+		}
+	}
+	return out, ""
+}
+
+// policyNaming is the first pattern that names script nodes of the
+// language alias or of its canonical spelling; ok is false when none does.
+// The policy matches the name `script:<language>:<node>` as written
+// (exactly, or by a `<prefix>.*`), so a pattern that spells either
+// language can allow one spelling and deny the other: the rewrite would
+// flip it. A pattern that spells neither matches both names alike.
+func policyNaming(patterns []policyPattern, alias, canon string) (policyPattern, bool) {
+	for _, p := range patterns {
+		if strings.HasPrefix(p.pattern, "script:"+alias+":") || strings.HasPrefix(p.pattern, "script:"+canon+":") {
+			return p, true
+		}
+	}
+	return policyPattern{}, false
 }
 
 // ---- project_root ----
@@ -460,7 +540,9 @@ var presetCodes = map[ir.DiagCode]bool{
 // no preset raises a diagnostic, no presets/ file carries one of its names
 // already (a file wins on a name), and the block carries no comment (a
 // preset file has no place for it). Each value is proven to resolve,
-// through the engine's reading of a var, to the in-source preset's.
+// through the engine's reading of a var, to the in-source preset's, in the
+// same Go type: a block that sets an `int` var is left, its file integer
+// reaching the run as an int where the block's is an int64.
 type presetsBlock struct{}
 
 func (presetsBlock) Constructs() []removed.Removed { return []removed.Removed{entry("presets")} }
@@ -719,9 +801,9 @@ func provePresetFiles(before *Source, files []SideFile) string {
 }
 
 // sameVarReading reports why two launch values of a var of type vt do not
-// resolve to the same value — the same JSON in the same domain (an integer
-// is no float), through ir.ResolveVarText, the legacy run format's reading,
-// and ir.ResolveVarTextExact, the exact one's — or "".
+// resolve to the same value — the same JSON in the same Go type
+// (valueDomain), through ir.ResolveVarText, the legacy run format's
+// reading, and ir.ResolveVarTextExact, the exact one's — or "".
 func sameVarReading(a, b any, vt ir.VarType) string {
 	type reading func(v any) (any, error)
 	readings := map[string]reading{
@@ -746,20 +828,12 @@ func sameVarReading(a, b any, vt ir.VarType) string {
 	return ""
 }
 
-// valueDomain is the domain a resolved value is read in downstream: an
-// integer whatever its width (the expression language and the JSON every
-// persistence boundary writes read int and int64 alike), a float — which
-// an integer is not: `vars.x / 2` divides otherwise — or the Go type of
-// any other value.
-func valueDomain(v any) string {
-	switch v.(type) {
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
-		return "integer"
-	case float32, float64:
-		return "float"
-	}
-	return fmt.Sprintf("%T", v)
-}
+// valueDomain is the Go type a resolved value reaches the run in: the
+// expression language reads a value by its Go type, not by its JSON — an
+// integer of the block is an int64, one of a preset file an int, and
+// `-vars.x` negates the first and refuses the second (pkg/dsl/expr,
+// evalUnary) — so two values of one JSON in two types do not read the same.
+func valueDomain(v any) string { return fmt.Sprintf("%T", v) }
 
 // ---- compat: ----
 
@@ -816,11 +890,15 @@ func (manifestCompat) Plan(src *Source) (*Plan, error) {
 	}, nil
 }
 
+// yamlDocMarkerRe is a YAML document marker line: `---` that opens a
+// document, `...` that closes one, at column 0.
+var yamlDocMarkerRe = regexp.MustCompile(`^(---|\.\.\.)([ \t\r\n]|$)`)
+
 // dropCompat is a manifest's bytes without its top-level `compat:` key
-// and block — the lines from the key to the next top-level key, the blank
-// and column-0 comment lines that lead that key kept — and the key's
-// 1-based line; 0 when the manifest has none. why says what keeps the drop
-// from being mechanical.
+// and block — the lines from the key to the next top-level key or
+// document marker, the blank and column-0 comment lines that lead it
+// kept — and the key's 1-based line; 0 when the manifest has none. why
+// says what keeps the drop from being mechanical.
 func dropCompat(body []byte) (out []byte, line int, why string) {
 	var doc yamlv3.Node
 	if err := yamlv3.Unmarshal(body, &doc); err != nil {
@@ -857,6 +935,14 @@ func dropCompat(body []byte) (out []byte, line int, why string) {
 	end := len(lines) // exclusive, 0-based
 	if idx+2 < len(root.Content) {
 		end = root.Content[idx+2].Line - 1
+	}
+	// A document marker ends the block too: what follows it is another
+	// document of the file, or what closes this one.
+	for l := line; l < end; l++ {
+		if yamlDocMarkerRe.MatchString(lines[l]) {
+			end = l
+			break
+		}
 	}
 	for end > line && (strings.TrimSpace(lines[end-1]) == "" || strings.HasPrefix(lines[end-1], "#")) {
 		end--

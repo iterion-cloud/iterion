@@ -1,4 +1,4 @@
 ---
 vars:
-  count: 1
+  on: true
 ---

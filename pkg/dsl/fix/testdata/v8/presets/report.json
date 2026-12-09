@@ -13,7 +13,7 @@
       {
         "construct": "presets",
         "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#the-presets-block",
-        "line": 21,
+        "line": 20,
         "from": "presets: quick",
         "writes": "presets/quick.md"
       }

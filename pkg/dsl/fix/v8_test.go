@@ -121,12 +121,36 @@ func rootBots(t *testing.T, root string) []string {
 	return out
 }
 
-// fixTree rewrites every root `.bot` of tree toward v8 and writes what the
-// rewrite plans, the way the CLI does; it returns the results by file.
+// libBots are the `.bot` fragments under the lib/ of a tree, by path.
+func libBots(t *testing.T, root string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(filepath.Join(root, "lib"), func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return filepath.SkipDir
+		}
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".bot") {
+			out = append(out, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// fixTree rewrites every root `.bot` of tree toward v8, then every lib/
+// fragment, and writes what the rewrite plans, the way the CLI does; it
+// returns the results by file.
 func fixTree(t *testing.T, tree string) []*TargetResult {
 	t.Helper()
 	var out []*TargetResult
-	for _, path := range rootBots(t, tree) {
+	for _, path := range append(rootBots(t, tree), libBots(t, tree)...) {
 		src, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -348,6 +372,58 @@ func TestV8LanguageAliasLeftWhereAPolicySpellsTheLanguage(t *testing.T) {
 	}
 }
 
+// A node of a lib/ fragment runs under the policy of every bot beside
+// that lib/ that imports it: a sibling entry's policy that spells the
+// language keeps the node as it is, though the fragment's own main carries
+// no policy; a bot there that does not import the fragment does not.
+func TestV8LanguageAliasInAFragmentReadsEveryImporterPolicy(t *testing.T) {
+	tree := filepath.Join(t.TempDir(), "tree")
+	copyCase(t, filepath.Join("testdata", "v8", "language-fragment", "in"), tree)
+	frag := filepath.Join(tree, "lib", "tools.bot")
+	fixFrag := func(t *testing.T) *TargetResult {
+		t.Helper()
+		src, err := os.ReadFile(frag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ToV8(frag, src, Options{})
+		if err != nil {
+			t.Fatalf("ToV8(%s): %v", frag, err)
+		}
+		return res
+	}
+
+	res := fixFrag(t)
+	if !bytes.Equal(res.Fixed, res.Original) {
+		t.Fatalf("the fragment was rewritten though extend.bot's policy spells script:js:\n%s", res.Fixed)
+	}
+	if l := leftOf(res, "language:node"); len(l) != 1 || l[0].Node != "hello" || !strings.Contains(l[0].Why, `"script:js:hello" of extend.bot, which imports the file, names`) {
+		t.Fatalf("language:node left: %+v", l)
+	}
+
+	// extend.bot no longer imports the fragment: solo.bot's policy, which
+	// spells script:node: but runs none of its nodes, keeps nothing.
+	noImport := "dsl: 2\n\nworkflow extend_flow:\n  worktree: none\n  sandbox: none\n  tool_policy: [\"script:js:hello\"]\n  entry: done\n"
+	if err := os.WriteFile(filepath.Join(tree, "extend.bot"), []byte(noImport), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res = fixFrag(t)
+	if rw := rewritesOf(res, "language:node"); len(rw) != 1 || len(res.Left) != 0 {
+		t.Fatalf("with no importer spelling the language, rewrites %+v, left %+v", res.Rewrites, res.Left)
+	}
+
+	// A bundle that exports the fragment hands it to bundles whose
+	// policies no file of the tree carries: the node is left.
+	manifest := "name: language-fragment\nschema_version: 1\nexports:\n  fragments:\n    - id: tools\n      path: lib/tools.bot\n"
+	if err := os.WriteFile(filepath.Join(tree, "manifest.yaml"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res = fixFrag(t)
+	if l := leftOf(res, "language:node"); len(l) != 1 || !strings.Contains(l[0].Why, "exports the fragment") || !bytes.Equal(res.Fixed, res.Original) {
+		t.Fatalf("an exported fragment: left %+v, fixed:\n%s", l, res.Fixed)
+	}
+}
+
 // project_root goes where its removal reads the same — false, false with a
 // comment (the comment stays), true beside visibility (its C171 is
 // fixed), true in a memory block that is not enabled — and the file then
@@ -433,7 +509,7 @@ func TestV8PresetsWithADiagnosticStay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bad := bytes.Replace(src, []byte("  quick:\n    count: 1\n"), []byte("  quick:\n    count: 1\n    nope: 2\n"), 1)
+	bad := bytes.Replace(src, []byte("  quick:\n    on: true\n"), []byte("  quick:\n    on: true\n    nope: 2\n"), 1)
 	if bytes.Equal(bad, src) {
 		t.Fatal("the fixture changed: the quick preset is not where the test edits it")
 	}
@@ -466,6 +542,23 @@ func TestV8PresetsMoveToFilesThatReadTheSame(t *testing.T) {
 	}
 	if why := provePresetFiles(before, res.Files); why != "" {
 		t.Fatalf("the files do not read as the block: %s", why)
+	}
+}
+
+// A preset file hands the run an integer as an int, the block as an
+// int64, and the expression language does not read the two alike
+// (`-vars.count` negates one and refuses the other): a block that sets an
+// int var stays, the proof naming the two types, nothing written.
+func TestV8PresetsSettingAnIntStay(t *testing.T) {
+	tree, res := runCase(t, "presets-int")
+	if !bytes.Equal(res.Fixed, res.Original) || len(res.Files) != 0 {
+		t.Fatalf("the presets moved: %s %+v", res.Fixed, res.Files)
+	}
+	if _, err := os.Stat(filepath.Join(tree, "presets")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a presets/ directory was written: %v", err)
+	}
+	if l := leftOf(res, "presets"); len(l) != 1 || !strings.Contains(l[0].Why, `"count" reads 3 (int64) in the block and 3 (int) in its file`) {
+		t.Fatalf("presets left: %+v", l)
 	}
 }
 
@@ -516,6 +609,21 @@ func TestV8CompatWithAnAnchorIsLeft(t *testing.T) {
 	out, line, why := dropCompat([]byte("name: x\nschema_version: 1\ncompat: &bag\n  k: 1\ntriggers: []\n"))
 	if out != nil || line != 3 || !strings.Contains(why, "&bag") {
 		t.Fatalf("dropCompat = %q, %d, %q; want the anchor named and nothing dropped", out, line, why)
+	}
+}
+
+// A document marker ends the compat: block as a top-level key does: the
+// documents after it, and the marker that closes the first, stay.
+func TestV8CompatDropStopsAtADocumentMarker(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"name: m\nschema_version: 1\ncompat:\n  a: 1\n---\nname: second-doc\n", "name: m\nschema_version: 1\n---\nname: second-doc\n"},
+		{"name: m\nschema_version: 1\ncompat:\n  a: 1\n...\n# after the end\n", "name: m\nschema_version: 1\n...\n# after the end\n"},
+		{"name: m\nschema_version: 1\ncompat:\n  a: 1\n\n# leads the next document\n--- # second\nname: x\n", "name: m\nschema_version: 1\n\n# leads the next document\n--- # second\nname: x\n"},
+	} {
+		out, line, why := dropCompat([]byte(tc.in))
+		if line != 3 || why != "" || string(out) != tc.want {
+			t.Errorf("dropCompat(%q) = %q, %d, %q; want %q", tc.in, out, line, why, tc.want)
+		}
 	}
 }
 

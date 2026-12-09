@@ -11,7 +11,6 @@ vars:
 presets:
   staging:
     target: "staging.example.com"
-    count: 3
 
 prompt sys:
   Review the change.

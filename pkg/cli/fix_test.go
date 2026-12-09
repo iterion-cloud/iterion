@@ -232,3 +232,17 @@ func TestFixReachesAFragmentThroughItsMain(t *testing.T) {
 		}
 	}
 }
+
+// A file named twice, under two spellings, is fixed and reported once.
+func TestFixListsAFileNamedTwiceOnce(t *testing.T) {
+	inTempWorkspace(t)
+	path := clifixture.WriteBot(t, "q.bot", quotedRefBot)
+	p, out := humanPrinter()
+	res, err := RunFix(t.Context(), FixOptions{Paths: []string{path, "./" + path}, Printer: p})
+	if err != nil {
+		t.Fatalf("fix q.bot ./q.bot: %v\n%s", err, out.String())
+	}
+	if len(res.Files) != 1 || !res.Files[0].Written {
+		t.Fatalf("files: %+v", res.Files)
+	}
+}

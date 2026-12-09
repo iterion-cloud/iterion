@@ -122,16 +122,27 @@ func RunFix(ctx context.Context, opts FixOptions) (FixResult, error) {
 }
 
 // unitFiles adds to files the fragments of every main among them: fixing a
-// bot fixes its unit, each file on its own bytes. A fragment already listed
-// (a walked bundle) is not listed twice.
+// bot fixes its unit, each file on its own bytes. A file already listed —
+// a fragment of a walked bundle, a file named twice under two spellings —
+// is not listed twice: `fix --to` plans every file before it writes one,
+// and the second write of a file planned twice would find the first's
+// bytes and refuse.
 func unitFiles(files []string) []string {
 	seen := map[string]bool{}
+	var out []string
 	for _, f := range files {
-		if abs, err := filepath.Abs(f); err == nil {
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			out = append(out, f)
+			continue
+		}
+		if !seen[abs] {
 			seen[abs] = true
+			out = append(out, f)
 		}
 	}
-	out := append([]string(nil), files...)
+	files = out
+	out = append([]string(nil), files...)
 	for _, f := range files {
 		// The membership off the files' import lines (unit.MembersDir), which
 		// no read budget moves: a bot past the budget lists every fragment

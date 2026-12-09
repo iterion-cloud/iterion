@@ -13,13 +13,12 @@ vars:
 presets:
   staging:
     target: "staging.example.com"
-    count: 3
     ratio: 1
     on: true
     cfg: "{\"a\":1}"
     tags: "x,y"
   quick:
-    count: 1
+    on: true
 
 schema out:
   target: string

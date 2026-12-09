@@ -166,3 +166,55 @@ func TestFixWithoutToKeepsItsBehaviour(t *testing.T) {
 		t.Fatal("a refused run wrote the file")
 	}
 }
+
+// A write that fails part way never takes a preset out of the bot before
+// its file is written: with presets/ read-only the run fails, and the bot
+// still carries its block.
+func TestFixToV8WriteFailureKeepsThePresetsInTheBot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	inTempWorkspace(t)
+	main, _ := writeV7Bundle(t)
+	presets := filepath.Join("b", "presets")
+	if err := os.Mkdir(presets, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(presets, 0o755); err != nil {
+			t.Errorf("restore presets/ permissions: %v", err)
+		}
+	})
+	p, out := humanPrinter()
+	if _, err := RunFix(t.Context(), FixOptions{Paths: []string{"b"}, To: fix.TargetV8, Printer: p}); err == nil || !strings.Contains(err.Error(), "staging.md") {
+		t.Fatalf("fix --to v8 into a read-only presets/: %v, want the preset write to fail\n%s", err, out.String())
+	}
+	if got, _ := os.ReadFile(main); string(got) != v7BundleBot {
+		t.Fatalf("the bot was rewritten though its preset file was not written:\n%s", got)
+	}
+}
+
+// A file named twice, under two spellings, is planned and written once:
+// the run does not trip over its own first write.
+func TestFixToV8PlansAFileNamedTwiceOnce(t *testing.T) {
+	inTempWorkspace(t)
+	main, _ := writeV7Bundle(t)
+	abs, err := filepath.Abs(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, out := humanPrinter()
+	res, err := RunFix(t.Context(), FixOptions{Paths: []string{"b", "./" + main, abs}, To: fix.TargetV8, Printer: p})
+	if err != nil {
+		t.Fatalf("fix --to v8 b ./b/main.bot <abs>: %v\n%s", err, out.String())
+	}
+	if len(res.Targets) != 1 || !res.Targets[0].Written {
+		t.Fatalf("targets: %+v", res.Targets)
+	}
+	if got, _ := os.ReadFile(main); strings.Contains(string(got), "presets:") {
+		t.Fatalf("the bot was not rewritten:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join("b", "presets", "staging.md")); err != nil {
+		t.Fatalf("the preset file: %v", err)
+	}
+}

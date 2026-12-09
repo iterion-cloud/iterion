@@ -42,10 +42,13 @@ type SideFileOutcome struct {
 
 // runFixTo is RunFix toward opts.To (pkg/dsl/fix.ToV8): every file is
 // planned and proven before any is written, and one refusal anywhere
-// writes nothing anywhere, so a tree is never left half-rewritten — the
-// rule of `dsl migrate`, whose rewrite it carries. A bundle with a file
-// moved to profile 2 gets its `requires.iterion` raised as `dsl migrate`
-// raises it. Nothing is written under DryRun or Check.
+// writes nothing anywhere — the rule of `dsl migrate`, whose rewrite it
+// carries. A write that fails stops the run; the side files are written
+// before the bots, so a preset is then left in its file and in its block,
+// which read the same. A file named twice, under two spellings, is
+// planned once. A bundle with a file moved to profile 2 gets its
+// `requires.iterion` raised as `dsl migrate` raises it. Nothing is
+// written under DryRun or Check.
 func runFixTo(ctx context.Context, opts FixOptions) (FixResult, error) {
 	var res FixResult
 	if err := fix.CheckTarget(opts.To); err != nil {
@@ -140,21 +143,9 @@ func runFixTo(ctx context.Context, opts FixOptions) (FixResult, error) {
 		need[dir] = bundleFloor
 	}
 
-	if write {
-		for i, p := range plans {
-			if !bytesChanged(p.out) {
-				continue
-			}
-			info, err := os.Stat(p.path)
-			if err != nil {
-				return res, fmt.Errorf("fix: %w", err)
-			}
-			if err := replaceBotFile(ctx, p.path, p.out.Original, p.out.Fixed, info.Mode().Perm()); err != nil {
-				return res, fmt.Errorf("fix: write %s: %w", p.path, err)
-			}
-			res.Targets[i].Written = true
-		}
-	}
+	// The side files go first, the bots after them: a write that fails
+	// part way then leaves a preset in its file and in the block it came
+	// from, which read the same, never in neither.
 	paths := make([]string, 0, len(sides))
 	for p := range sides {
 		paths = append(paths, p)
@@ -170,6 +161,21 @@ func runFixTo(ctx context.Context, opts FixOptions) (FixResult, error) {
 			o.Written = true
 		}
 		res.SideFiles = append(res.SideFiles, o)
+	}
+	if write {
+		for i, p := range plans {
+			if !bytesChanged(p.out) {
+				continue
+			}
+			info, err := os.Stat(p.path)
+			if err != nil {
+				return res, fmt.Errorf("fix: %w", err)
+			}
+			if err := replaceBotFile(ctx, p.path, p.out.Original, p.out.Fixed, info.Mode().Perm()); err != nil {
+				return res, fmt.Errorf("fix: write %s: %w", p.path, err)
+			}
+			res.Targets[i].Written = true
+		}
 	}
 
 	for _, dir := range dirs {

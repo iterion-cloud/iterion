@@ -1,0 +1,10 @@
+dsl: 2
+
+import "lib/tools.bot"
+
+workflow extend_flow:
+  worktree: none
+  sandbox: none
+  tool_policy: ["script:js:hello"]
+  entry: hello
+  hello -> done

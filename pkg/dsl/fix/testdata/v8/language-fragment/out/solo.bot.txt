@@ -1,0 +1,16 @@
+dsl: 2
+
+schema out:
+  ok: bool
+
+tool other:
+  language: js
+  script: "console.log(JSON.stringify({ok: true}))"
+  output: out
+
+workflow solo_flow:
+  worktree: none
+  sandbox: none
+  tool_policy: ["script:node:hello"]
+  entry: other
+  other -> done

@@ -1,0 +1,25 @@
+dsl: 2
+
+## A bundle whose preset sets an int var: a preset file hands the run an
+## int where the block hands an int64, which `-vars.count` does not negate.
+
+vars:
+  count: int = 0
+
+presets:
+  staging:
+    count: 3
+
+schema out:
+  neg: int
+
+compute flip:
+  output: out
+  expr:
+    neg: "-vars.count"
+
+workflow int_preset:
+  worktree: none
+  sandbox: none
+  entry: flip
+  flip -> done
