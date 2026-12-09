@@ -88,9 +88,12 @@ func newReviEffortInstance(t *testing.T) *reviEffortInstance {
 	if err := os.WriteFile(filepath.Join(in.bin, "iterion"), []byte(reviEffortForwarder), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The script's requests present the super-admin's access token on a live
+	// session: the PATCH asks the derivation chokepoint, which refuses a
+	// token that names none.
+	id := withLiveSession(t, in.s, auth.Identity{UserID: "admin", IsSuperAdmin: true})
 	super := func(h http.HandlerFunc) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			id := auth.Identity{UserID: "admin", IsSuperAdmin: true, Credential: auth.CredentialAccessToken}
 			h(w, r.WithContext(testMintVerdictContext(auth.WithIdentity(r.Context(), id))))
 		})
 	}
@@ -141,7 +144,7 @@ func newReviEffortInstance(t *testing.T) *reviEffortInstance {
 func (in *reviEffortInstance) seed(glURL, teamID string, block llmroute.Policy) string {
 	in.t.Helper()
 	w := httptest.NewRecorder()
-	in.s.handleConnectForge(w, forgeReq(superAdminCtx(), "POST", "/api/teams/"+teamID+"/forge/connections",
+	in.s.handleConnectForge(w, forgeReq(liveSuperAdminCtx(in.t, in.s), "POST", "/api/teams/"+teamID+"/forge/connections",
 		`{"provider":"gitlab","mode":"pat","forge_base_url":"`+glURL+`","pat":"glpat-token"}`, teamID))
 	if w.Code != http.StatusOK {
 		in.t.Fatalf("connect %s: %d %s", teamID, w.Code, w.Body.String())
@@ -154,7 +157,7 @@ func (in *reviEffortInstance) seed(glURL, teamID string, block llmroute.Policy) 
 		`"launch_vars":{"gate_context":"revi/gate"},"hold_labels":["hold"],"overlap":"supersede",` +
 		`"routing":` + string(mustJSON(in.t, block)) + `}`
 	w = httptest.NewRecorder()
-	in.s.handleEnableForgeRepoBots(w, forgeReq(superAdminCtx(), "POST", "/api/teams/"+teamID+"/forge/repo-bots", body, teamID))
+	in.s.handleEnableForgeRepoBots(w, forgeReq(liveSuperAdminCtx(in.t, in.s), "POST", "/api/teams/"+teamID+"/forge/repo-bots", body, teamID))
 	if w.Code != http.StatusOK {
 		in.t.Fatalf("enable %s: %d %s", teamID, w.Code, w.Body.String())
 	}
@@ -177,7 +180,7 @@ func (in *reviEffortInstance) integ(id string) forge.RepoIntegration {
 // write is another writer's PATCH of a whole block, through the handler.
 func (in *reviEffortInstance) write(teamID, id string, block llmroute.Policy) {
 	in.t.Helper()
-	r := forgeReq(superAdminCtx(), "PATCH", "/api/teams/"+teamID+"/forge/repo-bots/"+id, `{"routing":`+string(mustJSON(in.t, block))+`}`, teamID)
+	r := forgeReq(liveSuperAdminCtx(in.t, in.s), "PATCH", "/api/teams/"+teamID+"/forge/repo-bots/"+id, `{"routing":`+string(mustJSON(in.t, block))+`}`, teamID)
 	r.SetPathValue("integration_id", id)
 	w := httptest.NewRecorder()
 	in.s.handleUpdateForgeRepoBots(w, r)
@@ -253,7 +256,7 @@ func cloneBlock(t *testing.T, p *llmroute.Policy) llmroute.Policy {
 // migrate-ids reads to know which node the integration ran as its reviewer.
 func (in *reviEffortInstance) writeLaunchVars(teamID, id string, vars map[string]string) {
 	in.t.Helper()
-	r := forgeReq(superAdminCtx(), "PATCH", "/api/teams/"+teamID+"/forge/repo-bots/"+id, `{"launch_vars":`+string(mustJSON(in.t, vars))+`,"launch_vars_replace":true}`, teamID)
+	r := forgeReq(liveSuperAdminCtx(in.t, in.s), "PATCH", "/api/teams/"+teamID+"/forge/repo-bots/"+id, `{"launch_vars":`+string(mustJSON(in.t, vars))+`,"launch_vars_replace":true}`, teamID)
 	r.SetPathValue("integration_id", id)
 	w := httptest.NewRecorder()
 	in.s.handleUpdateForgeRepoBots(w, r)

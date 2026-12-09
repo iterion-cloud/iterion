@@ -43,7 +43,7 @@ workflow screen_probe:
 func seedRoutedIntegration(t *testing.T, s *Server, srvURL string, block *llmroute.Policy) forge.ProvisionResult {
 	t.Helper()
 	w := httptest.NewRecorder()
-	s.handleConnectForge(w, forgeReq(superAdminCtx(), "POST", "/api/teams/t1/forge/connections",
+	s.handleConnectForge(w, forgeReq(liveSuperAdminCtx(t, s), "POST", "/api/teams/t1/forge/connections",
 		`{"provider":"gitlab","mode":"pat","forge_base_url":"`+srvURL+`","pat":"glpat-token"}`, "t1"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("connect: code=%d body=%s", w.Code, w.Body.String())
@@ -58,7 +58,7 @@ func seedRoutedIntegration(t *testing.T, s *Server, srvURL string, block *llmrou
 	}
 	body += `}`
 	w = httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(superAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots", body, "t1"))
+	s.handleEnableForgeRepoBots(w, forgeReq(liveSuperAdminCtx(t, s), "POST", "/api/teams/t1/forge/repo-bots", body, "t1"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("enable: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -69,8 +69,8 @@ func seedRoutedIntegration(t *testing.T, s *Server, srvURL string, block *llmrou
 	return res
 }
 
-func patchRepoBots(s *Server, integrationID, body string) *httptest.ResponseRecorder {
-	r := forgeReq(superAdminCtx(), "PATCH", "/api/teams/t1/forge/repo-bots/"+integrationID, body, "t1")
+func patchRepoBots(t *testing.T, s *Server, integrationID, body string) *httptest.ResponseRecorder {
+	r := forgeReq(liveSuperAdminCtx(t, s), "PATCH", "/api/teams/t1/forge/repo-bots/"+integrationID, body, "t1")
 	r.SetPathValue("integration_id", integrationID)
 	rec := httptest.NewRecorder()
 	s.handleUpdateForgeRepoBots(rec, r)
@@ -131,7 +131,7 @@ func TestRepoBotsRouting_RoundTrips(t *testing.T) {
 
 	// A PATCH replaces wholesale; `null` clears.
 	replacement := &llmroute.Policy{Providers: []string{"anthropic"}}
-	w = patchRepoBots(s, res.IntegrationID, `{"routing":`+string(mustJSON(t, replacement))+`}`)
+	w = patchRepoBots(t, s, res.IntegrationID, `{"routing":`+string(mustJSON(t, replacement))+`}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("patch replace: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -140,7 +140,7 @@ func TestRepoBotsRouting_RoundTrips(t *testing.T) {
 		t.Fatalf("the replace did not reach both stores: integ %+v, cfg %+v, want %+v", gotInteg, gotCfg, replacement)
 	}
 
-	w = patchRepoBots(s, res.IntegrationID, `{"routing":null}`)
+	w = patchRepoBots(t, s, res.IntegrationID, `{"routing":null}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("patch clear: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -150,11 +150,11 @@ func TestRepoBotsRouting_RoundTrips(t *testing.T) {
 	}
 
 	// And the silent PATCH (no routing field) keeps what is stored.
-	w = patchRepoBots(s, res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`)
+	w = patchRepoBots(t, s, res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("re-set: code=%d body=%s", w.Code, w.Body.String())
 	}
-	w = patchRepoBots(s, res.IntegrationID, `{}`)
+	w = patchRepoBots(t, s, res.IntegrationID, `{}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("silent patch: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -183,7 +183,7 @@ func TestRepoBotsPatch_RefusesLocks(t *testing.T) {
 	s := newForgeTestServer(t)
 	res := seedRoutedIntegration(t, s, srv.URL, nil)
 
-	w := patchRepoBots(s, res.IntegrationID, `{"routing":{"locks":["pair_order"]}}`)
+	w := patchRepoBots(t, s, res.IntegrationID, `{"routing":{"locks":["pair_order"]}}`)
 	if w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("locks: code=%d body=%s, want 422 — a binding-level lock would launder unset past the author", w.Code, w.Body.String())
 	}
@@ -201,7 +201,7 @@ func TestRepoBotsPatch_RefusesUnknownField(t *testing.T) {
 	s := newForgeTestServer(t)
 	res := seedRoutedIntegration(t, s, srv.URL, nil)
 
-	w := patchRepoBots(s, res.IntegrationID, `{"routing":{"backned":"claw"}}`)
+	w := patchRepoBots(t, s, res.IntegrationID, `{"routing":{"backned":"claw"}}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("unknown field: code=%d body=%s, want 400", w.Code, w.Body.String())
 	}
@@ -217,7 +217,7 @@ func TestRepoBotsPatch_RefusesTemplateValue(t *testing.T) {
 	s := newForgeTestServer(t)
 	res := seedRoutedIntegration(t, s, srv.URL, nil)
 
-	w := patchRepoBots(s, res.IntegrationID, `{"routing":{"overrides":[{"selector":"*","backend":"{{vars.b}}"}]}}`)
+	w := patchRepoBots(t, s, res.IntegrationID, `{"routing":{"overrides":[{"selector":"*","backend":"{{vars.b}}"}]}}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("template value: code=%d body=%s, want 400 — a templated pin is unreadable at the gate", w.Code, w.Body.String())
 	}
@@ -286,7 +286,7 @@ func TestRepoBotsPatch_WarnsOnAStarCellThatWouldRefuseACoEnabledBot(t *testing.T
 	res := seedRoutedIntegration(t, s, srv.URL, nil)
 
 	block := &llmroute.Policy{Overrides: []llmroute.Override{{Selector: "*", Backend: "codex"}}}
-	w := patchRepoBots(s, res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`)
+	w := patchRepoBots(t, s, res.IntegrationID, `{"routing":`+string(mustJSON(t, block))+`}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("the screen must WARN, not refuse: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -582,7 +582,7 @@ func TestRepoBotsWarnOnEmptyLabelAllowlist(t *testing.T) {
 	}
 
 	// An explicit allowlist silences it (the PATCH wiring judges the same way).
-	w = patchRepoBots(s, resp.IntegrationID, `{"bot_ids":["label-bot"],"label_allowlist":["maquette"]}`)
+	w = patchRepoBots(t, s, resp.IntegrationID, `{"bot_ids":["label-bot"],"label_allowlist":["maquette"]}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("patch with allowlist: code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -597,7 +597,7 @@ func TestRepoBotsWarnOnEmptyLabelAllowlist(t *testing.T) {
 	}
 
 	// A bot that declares no forge events stays silent behind an empty allowlist.
-	w = patchRepoBots(s, resp.IntegrationID, `{"bot_ids":["review-pr"]}`)
+	w = patchRepoBots(t, s, resp.IntegrationID, `{"bot_ids":["review-pr"]}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("patch review-pr: code=%d body=%s", w.Code, w.Body.String())
 	}

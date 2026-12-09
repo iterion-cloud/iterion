@@ -267,7 +267,7 @@ func TestRepoBotsPool_DirectLaneRoundTrips(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	s.handleConnectForge(w, forgeReq(superAdminCtx(), "POST", "/api/teams/t1/forge/connections",
+	s.handleConnectForge(w, forgeReq(liveSuperAdminCtx(t, s), "POST", "/api/teams/t1/forge/connections",
 		`{"provider":"gitlab","mode":"pat","forge_base_url":"`+srv.URL+`","pat":"glpat-token"}`, "t1"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("connect: code=%d body=%s", w.Code, w.Body.String())
@@ -277,7 +277,7 @@ func TestRepoBotsPool_DirectLaneRoundTrips(t *testing.T) {
 		t.Fatal(err)
 	}
 	w = httptest.NewRecorder()
-	s.handleEnableForgeRepoBots(w, forgeReq(superAdminCtx(), "POST", "/api/teams/t1/forge/repo-bots",
+	s.handleEnableForgeRepoBots(w, forgeReq(liveSuperAdminCtx(t, s), "POST", "/api/teams/t1/forge/repo-bots",
 		`{"connection_id":"`+connResp.Connection.ID+`","repo":"group/api","bot_ids":["review-pr"],"pool":{"pool_id":"pool-a","enabled":true}}`, "t1"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("enable: code=%d body=%s", w.Code, w.Body.String())
@@ -302,12 +302,12 @@ func TestRepoBotsPool_DirectLaneRoundTrips(t *testing.T) {
 	}
 	stored("enable", &credpool.Binding{PoolID: "pool-a", Enabled: true})
 
-	if w := patchRepoBots(s, res.IntegrationID, `{"pool":{"pool_id":"pool-b","enabled":true}}`); w.Code != http.StatusOK {
+	if w := patchRepoBots(t, s, res.IntegrationID, `{"pool":{"pool_id":"pool-b","enabled":true}}`); w.Code != http.StatusOK {
 		t.Fatalf("patch replace: code=%d body=%s", w.Code, w.Body.String())
 	}
 	stored("patch replace", &credpool.Binding{PoolID: "pool-b", Enabled: true})
 
-	if w := patchRepoBots(s, res.IntegrationID, `{}`); w.Code != http.StatusOK {
+	if w := patchRepoBots(t, s, res.IntegrationID, `{}`); w.Code != http.StatusOK {
 		t.Fatalf("silent patch: code=%d body=%s", w.Code, w.Body.String())
 	}
 	stored("silent patch keeps", &credpool.Binding{PoolID: "pool-b", Enabled: true})
@@ -315,7 +315,7 @@ func TestRepoBotsPool_DirectLaneRoundTrips(t *testing.T) {
 	// The integration's own PATCH: its read-modify-write keeps the block,
 	// and a pool field in its body is not its to apply.
 	w = httptest.NewRecorder()
-	r := forgeReq(superAdminCtx(), "PATCH", "/api/teams/t1/forge/integrations/"+res.IntegrationID,
+	r := forgeReq(liveSuperAdminCtx(t, s), "PATCH", "/api/teams/t1/forge/integrations/"+res.IntegrationID,
 		`{"sync_issues_enabled":true,"pool":{"pool_id":"pool-a","enabled":true}}`, "t1")
 	r.SetPathValue("iid", res.IntegrationID)
 	s.handlePatchForgeIntegration(w, r)
@@ -324,7 +324,7 @@ func TestRepoBotsPool_DirectLaneRoundTrips(t *testing.T) {
 	}
 	stored("the sync toggle is not a pool surface", &credpool.Binding{PoolID: "pool-b", Enabled: true})
 
-	if w := patchRepoBots(s, res.IntegrationID, `{"pool":null}`); w.Code != http.StatusOK {
+	if w := patchRepoBots(t, s, res.IntegrationID, `{"pool":null}`); w.Code != http.StatusOK {
 		t.Fatalf("patch clear: code=%d body=%s", w.Code, w.Body.String())
 	}
 	stored("patch clear", nil)

@@ -409,7 +409,7 @@ func TestLaunchScheduledBot_KeyPins(t *testing.T) {
 func (w *scheduledPinWorld) narrowKeyAudience(t *testing.T, keyID, body string) {
 	t.Helper()
 	r := httptest.NewRequest("PATCH", "/api/teams/t1/api-keys/"+keyID, strings.NewReader(body))
-	r = r.WithContext(superAdminCtx())
+	r = r.WithContext(liveSuperAdminCtx(t, w.s))
 	r.SetPathValue("id", "t1")
 	r.SetPathValue("key_id", keyID)
 	rw := httptest.NewRecorder()

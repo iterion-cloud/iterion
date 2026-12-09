@@ -13,7 +13,7 @@ import (
 // patchWebhookBase drives the real handler with a webhook-base-only body.
 func patchWebhookBase(t *testing.T, s *Server, connID, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := forgeReq(superAdminCtx(), "PATCH", "/api/teams/t1/forge/connections/"+connID, body, "t1")
+	req := forgeReq(liveSuperAdminCtx(t, s), "PATCH", "/api/teams/t1/forge/connections/"+connID, body, "t1")
 	req.SetPathValue("conn_id", connID)
 	w := httptest.NewRecorder()
 	s.handlePatchForgeConnection(w, req)

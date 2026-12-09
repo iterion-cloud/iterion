@@ -35,7 +35,7 @@ import (
 // config pins under forge_token.
 func enableProjectBotRepo(t *testing.T, s *Server, base string) (forge.ProvisionResult, string) {
 	t.Helper()
-	ctx := superAdminCtx()
+	ctx := liveSuperAdminCtx(t, s)
 	w := httptest.NewRecorder()
 	s.handleAdminRegisterForgeOAuthApp(w, forgeReq(ctx, "POST", "/api/admin/forge/oauth-apps",
 		`{"provider":"gitlab","forge_base_url":"`+base+`","client_id":"cid","client_secret":"csecret","webhook_base_url":"https://iterion.fabrique.example/"}`, ""))
@@ -97,7 +97,7 @@ func pinSecretElsewhere(t *testing.T, s *Server, secID string) {
 func disableRepo(t *testing.T, s *Server, integrationID string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	r := forgeReq(superAdminCtx(), "DELETE", "/api/teams/t1/forge/repo-bots/"+integrationID, "", "t1")
+	r := forgeReq(liveSuperAdminCtx(t, s), "DELETE", "/api/teams/t1/forge/repo-bots/"+integrationID, "", "t1")
 	r.SetPathValue("integration_id", integrationID)
 	s.handleDisableForgeRepoBots(w, r)
 	return w

@@ -62,3 +62,14 @@ func liveBearer(t testing.TB, s *Server, id auth.Identity) string {
 	}
 	return tok
 }
+
+// liveSuperAdminCtx is superAdminCtx on a live session of s: the super-admin
+// "admin" newOrgTestServer seeds, its access token naming a session s's auth
+// service holds (withLiveSession). A route that asks the derivation
+// chokepoint (auth.Service.CheckDerivation) refuses superAdminCtx's token,
+// which names no session; a handler-direct call to such a route presents
+// this identity instead.
+func liveSuperAdminCtx(t testing.TB, s *Server) context.Context {
+	t.Helper()
+	return auth.WithIdentity(context.Background(), withLiveSession(t, s, auth.Identity{UserID: "admin", IsSuperAdmin: true}))
+}

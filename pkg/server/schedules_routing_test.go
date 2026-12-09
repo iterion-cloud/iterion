@@ -17,7 +17,7 @@ import (
 // `null` clears it, an object replaces it wholesale.
 func TestSchedule_RoutingBlockLifecycle(t *testing.T) {
 	s := newScheduleTestServer(t)
-	ctx := superAdminCtx()
+	ctx := liveSuperAdminCtx(t, s)
 	create := func(body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		s.handleCreateSchedule(w, scheduleReq(ctx, "POST", "/api/teams/t1/schedules", body, "t1", ""))

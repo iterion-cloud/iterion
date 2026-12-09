@@ -176,7 +176,7 @@ func newProjectBotTestServer(t *testing.T) *Server {
 // GitLab OAuth connection posting as project bots, and returns the connection.
 func oauthConnectProjectBot(t *testing.T, s *Server, base string) forge.Connection {
 	t.Helper()
-	ctx := superAdminCtx()
+	ctx := liveSuperAdminCtx(t, s)
 	w := httptest.NewRecorder()
 	s.handleConnectForge(w, forgeReq(ctx, "POST", "/api/teams/t1/forge/connections",
 		`{"provider":"gitlab","mode":"oauth","forge_base_url":"`+base+`","bot_identity":"project_token","next":"/integrations"}`, "t1"))
@@ -212,7 +212,7 @@ func TestForgeIntegration_OAuthProjectBot_ConnectEnableDisable(t *testing.T) {
 	srv := gl.server()
 	defer srv.Close()
 	s := newProjectBotTestServer(t)
-	ctx := superAdminCtx()
+	ctx := liveSuperAdminCtx(t, s)
 
 	// The PLATFORM registration of the instance's application, carrying the
 	// hook base the instance accepts.

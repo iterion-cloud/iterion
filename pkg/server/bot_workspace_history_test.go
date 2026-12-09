@@ -57,7 +57,7 @@ func TestBotWorkspace_ScheduleRetargetDoesNotRewriteHistory(t *testing.T) {
 			// Exercise the real edit API, including its automatic binding resolver.
 			for _, url := range []string{"https://gitlab.example/org/same.git", ""} {
 				w := httptest.NewRecorder()
-				f.s.handleUpdateSchedule(w, scheduleReq(superAdminCtx(), "PATCH", "/api/teams/t1/schedules/mutable", `{"repo_url":"`+url+`"}`, "t1", "mutable"))
+				f.s.handleUpdateSchedule(w, scheduleReq(liveSuperAdminCtx(t, f.s), "PATCH", "/api/teams/t1/schedules/mutable", `{"repo_url":"`+url+`"}`, "t1", "mutable"))
 				if w.Code != 200 {
 					t.Fatalf("retarget HTTP%d", w.Code)
 				}

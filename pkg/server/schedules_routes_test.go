@@ -47,7 +47,7 @@ func scheduleReq(ctx context.Context, method, path, body, teamID, sid string) *h
 
 func TestSchedule_CreateHappy(t *testing.T) {
 	s := newScheduleTestServer(t)
-	ctx := superAdminCtx()
+	ctx := liveSuperAdminCtx(t, s)
 	body := `{
 		"bot_id":"feed-watch",
 		"cron":"*/5 * * * *",
@@ -273,7 +273,7 @@ func TestSchedule_CreateResolvesRepoIntegration(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	s.handleCreateSchedule(w, scheduleReq(superAdminCtx(), "POST", "/api/teams/t1/schedules",
+	s.handleCreateSchedule(w, scheduleReq(liveSuperAdminCtx(t, s), "POST", "/api/teams/t1/schedules",
 		`{"bot_id":"feed-watch","cron":"*/5 * * * *","repo_url":"https://github.com/acme/widgets"}`, "t1", ""))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create: code=%d body=%s", w.Code, w.Body.String())
@@ -288,7 +288,7 @@ func TestSchedule_CreateResolvesRepoIntegration(t *testing.T) {
 
 	// Unknown repo URL stays URL-bound (no integration id) — not an error.
 	w2 := httptest.NewRecorder()
-	s.handleCreateSchedule(w2, scheduleReq(superAdminCtx(), "POST", "/api/teams/t1/schedules",
+	s.handleCreateSchedule(w2, scheduleReq(liveSuperAdminCtx(t, s), "POST", "/api/teams/t1/schedules",
 		`{"bot_id":"feed-watch","cron":"*/5 * * * *","repo_url":"https://github.com/other/repo"}`, "t1", ""))
 	if w2.Code != http.StatusCreated {
 		t.Fatalf("create 2: code=%d", w2.Code)
@@ -328,14 +328,14 @@ func newSchedulePinRouteServer(t *testing.T) *Server {
 func createScheduleWith(t *testing.T, s *Server, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	s.handleCreateSchedule(w, scheduleReq(superAdminCtx(), "POST", "/api/teams/t1/schedules", body, "t1", ""))
+	s.handleCreateSchedule(w, scheduleReq(liveSuperAdminCtx(t, s), "POST", "/api/teams/t1/schedules", body, "t1", ""))
 	return w
 }
 
 func patchScheduleWith(t *testing.T, s *Server, id, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	s.handleUpdateSchedule(w, scheduleReq(superAdminCtx(), "PATCH", "/api/teams/t1/schedules/"+id, body, "t1", id))
+	s.handleUpdateSchedule(w, scheduleReq(liveSuperAdminCtx(t, s), "PATCH", "/api/teams/t1/schedules/"+id, body, "t1", id))
 	return w
 }
 
@@ -366,7 +366,7 @@ func TestSchedule_CreateKeyOverrides(t *testing.T) {
 		t.Fatalf("stored key_overrides = %v, want %v", got, want)
 	}
 	lw := httptest.NewRecorder()
-	s.handleListSchedules(lw, scheduleReq(superAdminCtx(), "GET", "/api/teams/t1/schedules", "", "t1", ""))
+	s.handleListSchedules(lw, scheduleReq(liveSuperAdminCtx(t, s), "GET", "/api/teams/t1/schedules", "", "t1", ""))
 	var lr struct {
 		Schedules []cloudsched.ScheduledBot `json:"schedules"`
 	}
@@ -499,7 +499,7 @@ func TestApiKeyPatch_NarrowsOnlyTheAudiences(t *testing.T) {
 	w := newScheduledPinWorld(t, nil)
 	patch := func(body string) int {
 		r := httptest.NewRequest("PATCH", "/api/teams/t1/api-keys/key-anthropic", strings.NewReader(body))
-		r = r.WithContext(superAdminCtx())
+		r = r.WithContext(liveSuperAdminCtx(t, w.s))
 		r.SetPathValue("id", "t1")
 		r.SetPathValue("key_id", "key-anthropic")
 		rw := httptest.NewRecorder()
