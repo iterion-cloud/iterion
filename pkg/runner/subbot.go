@@ -256,6 +256,12 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if err != nil {
 			return nil, fmt.Errorf("compile child %q: %w", req.Source, err)
 		}
+		// A child declaring a clone credential name is refused as its
+		// parent's launch would be: the forge token reaches a run as its
+		// clone credential only, never as a declared secret.
+		if err := secrets.RefuseDeclaredCloneCredentials(childWf.Secrets); err != nil {
+			return nil, fmt.Errorf("subbot %q: %w", req.Source, err)
+		}
 		// A landing intent the child cannot act on never fires — its own
 		// `worktree: none` declaration, a parent sandbox it would adopt (the
 		// sandbox mounts one tree whatever the child declares), or this

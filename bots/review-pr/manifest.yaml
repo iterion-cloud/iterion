@@ -9,9 +9,9 @@ version: 0.14.0
 ## `tracker_token` secret is gone: an external tracker's tickets
 ## (`tracker_api_base`) are reported "unverifiable", since iterion serves a
 ## run no external-tracker read and refuses a tracker credential to a
-## model-driven run. `forge_token` stays declared only as the clone
-## credential the runner presents from its own git; no prompt or skill
-## names it.
+## model-driven run. No secret is declared: the server resolves and seals
+## the clone credential the runner presents from its own git, and never
+## mounts it; no prompt or skill names it.
 ## 0.13.0 — model-agnostic roles on claw; inherit deployment routing.
 ## No authored provider pin or GLM fallback. See README migration guidance.
 ## 0.11.2 — the merge step reads the reviewers, not the repository:
@@ -565,7 +565,7 @@ forge:
                              # read-issues endpoint is bound and every
                              # ticket is reported "unverifiable — this run
                              # holds no issues_read grant".
-  secret: forge_token        # the clone credential (main.bot `secrets: { forge_token }`), read by no prompt or node
+  secret: forge_token        # the pin the server resolves the run's clone credential under; main.bot declares no secret
   webhook:
     launch_vars:
       post_to_board: "false"

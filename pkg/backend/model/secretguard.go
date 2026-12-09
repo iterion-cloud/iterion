@@ -13,6 +13,10 @@ import (
 	"github.com/SocialGouv/iterion/pkg/store"
 )
 
+// CloneCredentialGuardName is the name the run's clone credential (and each
+// of its mid-run rotations) is registered under on the run's secret guard.
+const CloneCredentialGuardName = "clone_git_credential"
+
 // BuildSecretGuard assembles the per-run secret guard (Layer 0/1/2)
 // from every value iterion can already see as sensitive:
 //
@@ -59,6 +63,18 @@ func BuildSecretGuard(ctx context.Context, wf *ir.Workflow, vars map[string]stri
 		}
 		genericSecrets = creds.Generic
 		genericHosts = creds.GenericHosts
+		// The clone credential: the forge token host-side git presents,
+		// never mounted, never materialised — scrubbed from every sink so
+		// a token git echoes into an error cannot leave verbatim. Its
+		// mid-run rotations register under the same name
+		// (runner.refreshGitCredentialsOnce).
+		if c := creds.Clone; c != nil && strings.TrimSpace(c.Token) != "" {
+			known = append(known, secretguard.Secret{
+				Name:       CloneCredentialGuardName,
+				Value:      c.Token,
+				RedactOnly: true,
+			})
+		}
 	}
 
 	// 2. Sensitive host env vars (local runs, where keys come from the

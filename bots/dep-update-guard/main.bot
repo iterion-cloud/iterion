@@ -220,18 +220,6 @@ vars:
   ## the memory cap off; verify_cpus, when set, wins over both.
   verify_mem_per_job_mib: int = 2048
 
-secrets:
-  ## The run's clone credential carrier: the publisher seals the clone
-  ## credential from a declared secret name, and the runner's own git (the
-  ## clone, the bank) presents it through its environment. No node, prompt
-  ## or skill of this bot reads it: the agent's git reaches the forge through
-  ## the run's git gateway, and every forge API call through the publish
-  ## grant (bots/forge_token_guard_bots_test.go pins it).
-  ## optional: true so a local dogfood relying on host git auth still runs.
-  forge_token:
-    as: file
-    optional: true
-
 ## ─── Prompts ────────────────────────────────────────────────────
 prompt security_audit_system:
   You are a supply-chain security auditor. A dependency bot (Dependabot

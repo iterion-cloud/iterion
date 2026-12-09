@@ -4,8 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/SocialGouv/iterion/pkg/backend/model"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	"github.com/SocialGouv/iterion/pkg/runtime"
 	"github.com/SocialGouv/iterion/pkg/sandbox"
@@ -37,9 +39,8 @@ func (r *Runner) materializeFileSecretsNoSandbox(ctx context.Context, wf *ir.Wor
 		// what matters:
 		//   - under ITERION_SANDBOX_OVERRIDE=none a bot's sandbox block is
 		//     neutralized and the run executes in this pod, so its file
-		//     secrets must be materialized here (run 019f4551's
-		//     push_auth_probe found no forge_token exactly because this gate
-		//     used to test the static declaration);
+		//     secrets must be materialized here, whatever the static
+		//     declaration says;
 		//   - a `sandbox: auto` run on a host with no container runtime
 		//     degrades to unsandboxed at engine start (sandbox_skipped), and
 		//     its secrets must be materialized here too — the mode alone
@@ -232,37 +233,25 @@ func (r *Runner) refreshGitCredentialsOnce(ctx context.Context, tenantID, secret
 		*last = string(val)
 		return
 	}
-	guard.registerRotated("clone_git_credential", string(val))
+	guard.registerRotated(model.CloneCredentialGuardName, string(val))
 	host.set(string(val))
 	gateway.set(string(val))
 	*last = string(val)
 	r.cfg.Logger.Info("runner: refreshed the clone's git credential from store (rotation picked up)")
 }
 
-// gitCredentialSecretRef returns the store id backing the run's forge token,
-// or "" when the run has no refreshable one (snapshot-only, or no store).
-//
-// The id is the one of the secret the clone ACTUALLY authenticated with
-// (cloneCredentialToken), never the first ref'd name of the precedence: a
-// run can carry a snapshot-only forge_token beside a ref'd gitlab_token, and
-// refreshing the other secret's record would hand the run's git a token it
-// never cloned with.
+// gitCredentialSecretRef returns the store id backing the run's clone
+// credential (its CloneCredential.Ref), or "" when the run has no refreshable
+// one (snapshot-only, no clone credential, or no store).
 func (r *Runner) gitCredentialSecretRef(ctx context.Context) string {
 	if r.cfg.GenericSecrets == nil || r.cfg.Sealer == nil {
 		return ""
 	}
 	creds, ok := secrets.CredentialsFromContext(ctx)
-	if !ok {
+	if !ok || creds.Clone == nil || strings.TrimSpace(creds.Clone.Token) == "" {
 		return ""
 	}
-	name, tok := cloneCredentialToken(ctx)
-	if name == "" {
-		return ""
-	}
-	if c := creds.Clone; c != nil && c.Token == tok {
-		return c.Ref
-	}
-	return creds.GenericRefs[name]
+	return creds.Clone.Ref
 }
 
 // sandboxFileSecretRefs returns the file secrets of wf that carry a store

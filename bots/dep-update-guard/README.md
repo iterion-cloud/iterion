@@ -376,10 +376,8 @@ Workflow block: `entry: prepare`; budget `max_parallel_branches: 1`,
 ghcr.io/socialgouv/iterion-sandbox-sec:edge` (the scanners + build toolchain).
 The bundle ships its own `devbox.json` pinning `go-containerregistry@0.21.6`
 (crane), since the sandbox image has no registry client for container-digest
-bumps. Secret `forge_token` stays declared (`as: file`, `optional: true`) only
-as the carrier the publisher seals the run's clone credential from; no node,
-prompt or skill reads it (`bots/forge_token_guard_bots_test.go`; the delivery
-probe's read goes with its own rewrite). Every forge read and gesture goes
+bumps. No secret is declared: the server resolves and seals the run's clone
+credential and never mounts it (`bots/forge_token_guard_bots_test.go`). Every forge read and gesture goes
 through the run's publish grant (`forge_gate_history_url`,
 `forge_pr_thread_reply_url`, `forge_merge_*_url`), every push through the run's
 git gateway. Per-node models/effort are
@@ -450,7 +448,7 @@ rebase. Enforcing that list as written would silence the synchronize lane.
 The manifest's `forge:` block drives the studio Integrations auto-provisioner:
 webhook events `pull_request` + `pull_request_comment`; token scopes
 `pull_requests: write`, `repository: write`, `statuses: write`, `merge: write`;
-`push: pr_head`; secret `forge_token` (the clone credential's carrier only); an author allowlist of `dependabot[bot]` / `renovate[bot]` (plus
+`push: pr_head`; no secret (the server seals the clone credential); an author allowlist of `dependabot[bot]` / `renovate[bot]` (plus
 suffix wildcards for self-hosted Apps) with `author_scope: exclusive`, so a
 general reviewer co-enabled on the repo does not also review the PRs Vetty owns.
 

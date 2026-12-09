@@ -3004,13 +3004,12 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// will NOT execute in a container — no sandbox declared, an explicit
 	// override none, or a `sandbox: auto` this host degrades to unsandboxed
 	// — needs them materialized as 0600 files at their mount paths in the
-	// runner pod so the in-pod agent can read them — e.g. review-pr's
-	// forge_token for glab. Removed on return.
+	// runner pod so the in-pod agent can read them. Removed on return.
 	fileSecrets, rm, ferr := r.materializeFileSecretsNoSandbox(ctx, wf, runtime.EngineRepoRoot(workDir), msg.BotSourceTier)
 	if rm != nil {
 		// Always schedule cleanup, even on error: materialize returns a
 		// non-nil remover covering the files it wrote BEFORE failing, so
-		// partial 0600 secret files (e.g. forge_token) don't leak on disk.
+		// partial 0600 secret files don't leak on disk.
 		defer rm()
 	}
 	if ferr != nil {
@@ -3070,7 +3069,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// whose `glab auth status` reports "ok" (against the stale token) skips
 	// re-login and posts under the PREVIOUS run's bot account — a cross-run /
 	// cross-tenant forge-identity leak (observed live: a review summary posted
-	// under a prior run's identity). The per-run forge_token FILE is already
+	// under a prior run's identity). The per-run secret files are already
 	// isolated above; this isolates the CLI's own persisted auth. The delegate
 	// subprocess inherits these from os.Environ(); no-op for sandboxed runs
 	// (fresh container HOME). Safe because each runner pod processes one

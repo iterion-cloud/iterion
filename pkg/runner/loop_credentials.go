@@ -103,6 +103,12 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 	if err != nil {
 		return ctx, nil, fmt.Errorf("unseal run_secrets %s: %w", msg.SecretsRef, err)
 	}
+	// The forge token travels as the clone credential only: a bundle that
+	// carries it among its generic secrets would mount it into the run, and
+	// is refused before anything reads it.
+	if err := refuseGenericCloneCredential(bundle); err != nil {
+		return ctx, nil, fmt.Errorf("run_secrets %s: %w", msg.SecretsRef, err)
+	}
 	// The push allowance is the server's decision: one this runner would
 	// not map onto its gateway's policy refuses the run, never narrows or
 	// widens silently.
@@ -181,8 +187,8 @@ func (r *Runner) injectCredentials(ctx context.Context, msg *queue.RunMessage) (
 		// are not secret, so cleanup below leaves them untouched.
 		GenericHosts: bundle.GenericSecretHosts,
 		GenericRefs:  bundle.GenericSecretRefs,
-		// The server-bound clone credential: read by cloneCredentialToken
-		// before any generic secret, and judged on its exact origins.
+		// The server-bound clone credential: the only token
+		// cloneCredentialToken reads, judged on its exact origins.
 		Clone: bundle.CloneCredential,
 		// The server's push allowance (not secret): what the run's git
 		// gateway lets it push; nil pushes nothing.

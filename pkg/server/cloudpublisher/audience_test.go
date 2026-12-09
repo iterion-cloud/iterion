@@ -210,7 +210,7 @@ func TestTheAudienceFoldDoesNotReachBotSecretBindings(t *testing.T) {
 		t.Fatalf("SealGenericSecret: %v", err)
 	}
 	if err := generic.Create(context.Background(), secrets.GenericSecret{
-		ID: secretID, ScopeTeamID: "team1", Name: "org_forge_token",
+		ID: secretID, ScopeTeamID: "team1", Name: "org_api_token",
 		SealedSecret: sealedSecret, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("generic Create: %v", err)
@@ -218,7 +218,7 @@ func TestTheAudienceFoldDoesNotReachBotSecretBindings(t *testing.T) {
 	bindings := secrets.NewMemoryBotSecretBindingStore()
 	if err := bindings.Create(context.Background(), secrets.BotSecretBinding{
 		ID: "binding-1", TenantID: "team1", BotID: underscoreBot,
-		SecretID: secretID, SecretNameForWorkflow: "forge_token",
+		SecretID: secretID, SecretNameForWorkflow: "api_token",
 		CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("binding Create: %v", err)
@@ -228,7 +228,7 @@ func TestTheAudienceFoldDoesNotReachBotSecretBindings(t *testing.T) {
 	p.genericSecrets = generic
 	p.botBindings = bindings
 	admitRunForgeSecrets(p)
-	wf := &ir.Workflow{Name: "w", Secrets: map[string]*ir.Secret{"forge_token": {}}}
+	wf := &ir.Workflow{Name: "w", Secrets: map[string]*ir.Secret{"api_token": {}}}
 
 	ctx := store.WithTenant(context.Background(), "team1")
 	if _, err := p.resolveAndSealCredentials(ctx, "run-binding", "", "team1", "owner1", underscoreBot, "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{}); err != nil {

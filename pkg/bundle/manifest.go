@@ -651,10 +651,10 @@ const (
 	ForgeEventIssueLabeled = "issue_labeled"
 )
 
-// DefaultForgeSecretName is the workflow-secret name an integration
-// binds the connection's forge token under when a manifest's
-// forge.secret is empty. Matches the name review-pr / revi-converse
-// declare in their .bot `secrets:` block.
+// DefaultForgeSecretName is the name an integration pins the
+// connection's forge token under when a manifest's forge.secret is empty:
+// the first of secrets.CloneCredentialNames, the names the server resolves
+// a run's clone credential under.
 const DefaultForgeSecretName = "forge_token"
 
 // KnownForgeEvents is the closed set of normalized event names a
@@ -880,11 +880,12 @@ type ForgeRequirements struct {
 	// OAuth scope.
 	TokenScopes map[string]string `yaml:"token_scopes,omitempty"`
 
-	// Secret is the workflow-secret name the bundle's main.bot
-	// `secrets:` block expects (e.g. "forge_token"). Empty defaults to
-	// DefaultForgeSecretName. The orchestrator binds the connection's
-	// managed forge token under this name; botregistry cross-references
-	// it against the parsed .bot secret names.
+	// Secret is the name the orchestrator pins the connection's managed
+	// forge token under, as a secret override of the integration's
+	// launches. Empty defaults to DefaultForgeSecretName. The server
+	// resolves a run's clone credential under secrets.CloneCredentialNames
+	// only, so a pin under any other name seals no clone credential. No
+	// workflow declares it: the token is never mounted.
 	Secret string `yaml:"secret,omitempty"`
 
 	// Webhook carries the launch-side knobs the orchestrator copies into
@@ -1997,9 +1998,7 @@ func validateRepoRequirement(r *RepoRequirement) error {
 
 // validateForgeRequirements rejects an unknown event name or a malformed
 // token-scope entry in a manifest `forge:` block at parse time, so a typo
-// fails fast (same bar as attachments:). The forge.secret cross-reference
-// against the bundle's main.bot `secrets:` block is a soft check surfaced
-// by botregistry, not enforced here — decodeManifest does not see main.bot.
+// fails fast (same bar as attachments:).
 func validateForgeRequirements(f *ForgeRequirements) error {
 	if f == nil {
 		return nil

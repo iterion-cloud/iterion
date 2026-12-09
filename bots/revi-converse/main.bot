@@ -36,9 +36,9 @@
 ## No step holds a forge credential: the reads and the reply cross the
 ## iterion server with the run's grant (`X-Iterion-Run`), minted from the
 ## manifest's `pull_requests: write` scope on a pull-request launch
-## (pr_thread_read, pr_thread_reply). The forge_token the workflow declares
-## is the clone credential the runner presents from its own git; nothing
-## here reads it.
+## (pr_thread_read, pr_thread_reply). The workflow declares no secret: the
+## server seals the clone credential the runner presents from its own git,
+## and never mounts it.
 ##
 ## Posting does not depend on how many steps the model spent reading: a
 ## loop that ran out of steps still hands back its draft, and the node
@@ -159,26 +159,6 @@ vars:
   forge_provider: string = ""
   forge_pr_thread_url: string = ""
   forge_pr_thread_reply_url: string = ""
-
-secrets:
-  ## The clone credential of a repo-targeted launch, and nothing else: the
-  ## publisher resolves a run's clone credential only from a secret its
-  ## workflow declares (secrets.CloneCredentialNames), and the runner
-  ## presents it from its own git, never from the workspace. No prompt or
-  ## node of this bot reads it: the thread is read and the answer posted
-  ## through the iterion server with the run's grant
-  ## (bots/forge_token_readers_catalog_test.go holds that). `optional: true`:
-  ## a public repository, or a local run on host-authenticated git, clones
-  ## without one.
-  ##
-  ## `sinks: [file]`: withheld `agent` and `command`, a
-  ## `__ITERION_SECRET_forge_token__` the agent merely QUOTES — planted in a
-  ## public thread, a diff or a question — is defused in data before any
-  ## body runs, and no materialiser resolves it.
-  forge_token:
-    as: file
-    optional: true
-    sinks: [file]
 
 ## ─── Prompts ────────────────────────────────────────────────────
 prompt converse_system:
@@ -936,11 +916,9 @@ tool thread_read:
 ## No secret's placeholder is posted: a text carrying
 ## `__ITERION_SECRET_` — raw, or as a forge renders it (HTML comments and
 ## tags dropped, entities decoded) — is refused, and the draft withheld
-## from the report. The declaration grants forge_token the `file` sink
-## only, so a forge_token placeholder the answer quotes is defused by the
-## engine before this body runs and no materialiser resolves it whatever
-## this body checks. The run's bearer is redacted from everything this
-## body reports.
+## from the report. The workflow declares no secret, so a placeholder the
+## answer quotes names nothing a materialiser resolves. The run's bearer is
+## redacted from everything this body reports.
 ##
 ## Idempotent: before posting, one bounded read of the thread through the
 ## pr-thread endpoint. A note that is an exact copy of the body this run

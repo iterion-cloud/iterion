@@ -130,7 +130,7 @@ func newCheckpointFixture(t *testing.T, runID string) *checkpointFixture {
 	r.cfg.Logger = iterlog.New(iterlog.LevelInfo, &logs)
 	return &checkpointFixture{
 		forge: forge, host: host, pod: &podRun{dir: pod}, r: r, logs: &logs,
-		ctx: cloneCredCtx("forge_token"),
+		ctx: cloneCredCtx(t, "forge_token", forge.URL()),
 		o: sandboxObserverOpts{runID: runID, tenantID: "team-a", checkpoint: true,
 			hostClone: host, repoURL: forge.URL()},
 	}

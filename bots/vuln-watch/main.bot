@@ -142,12 +142,6 @@ secrets:
   webhooks:
     as: file
     optional: true
-  ## Declared only so the cloud publisher resolves the run's clone
-  ## credential from it; nothing in this bot reads it. The state push goes
-  ## through the run's git gateway, the alert reads through the server.
-  forge_token:
-    as: file
-    optional: true
 
 ## ─── Schemas ────────────────────────────────────────────────────
 schema plan_output:

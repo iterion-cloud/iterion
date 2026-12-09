@@ -4,23 +4,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
 
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 )
 
-// guardBotsCloneCarrier are the dependency-guard bots that may DECLARE
-// forge_token: the publisher seals a run's clone credential from a declared
-// secret name, so a bot that clones keeps the declaration as that carrier
-// while no node, prompt or skill of it reads the value. Every other bot of
-// the group declares no secret at all.
-var guardBotsCloneCarrier = map[string]bool{
-	"dep-update-guard":  true,
-	"supply-shield":     false,
-	"supply-shield-cve": false,
-}
+// guardBots are the dependency-guard bots: none declares a secret at all —
+// the server resolves and seals a run's clone credential itself.
+var guardBots = []string{"dep-update-guard", "supply-shield", "supply-shield-cve"}
 
 // guardBotsTokenReadExemptNode names a node allowed to read forge_token, per
 // bot. None is: the delivery probe, byte-shared with branch-improve-loop,
@@ -41,25 +33,16 @@ var secretRefPattern = regexp.MustCompile(`\{\{-?\s*secrets\.[A-Za-z0-9_]+`)
 // (dep-update-guard, supply-shield, supply-shield-cve) to the run grant:
 // every forge read and gesture goes through the server's run-grant
 // endpoints and every push through the run's git gateway, so none of them
-// declares a forge, tracker or registry token beyond the clone credential's
-// carrier, no node references a secret outside the exempt node, and no
-// prompt, script or skill names a token to reach the forge with.
+// declares a secret, no node references a secret outside the exempt node,
+// and no prompt, script or skill names a token to reach the forge with.
 func TestGuardBotsHoldNoForgeToken(t *testing.T) {
-	names := make([]string, 0, len(guardBotsCloneCarrier))
-	for bot := range guardBotsCloneCarrier {
-		names = append(names, bot)
-	}
-	sort.Strings(names)
-	for _, bot := range names {
+	for _, bot := range guardBots {
 		t.Run(bot, func(t *testing.T) {
 			wf := compileBot(t, bot)
 			if wf == nil {
 				t.Fatalf("%s does not compile", bot)
 			}
 			for name := range wf.Secrets {
-				if name == "forge_token" && guardBotsCloneCarrier[bot] {
-					continue
-				}
 				t.Errorf("%s declares secret %q: the bot reaches the forge through its run grant and its git gateway, never a token", bot, name)
 			}
 
@@ -84,13 +67,12 @@ func TestGuardBotsHoldNoForgeToken(t *testing.T) {
 			}
 
 			// Everything an agent or a script reads, outside the exempt node:
-			// main.bot without its `##` comments and the secret's own
-			// declaration line, and every bundled skill.
+			// main.bot without its `##` comments, and every bundled skill.
 			text := strings.Replace(src, exempt, "", 1)
 			var lines []string
 			for _, line := range strings.Split(text, "\n") {
 				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "##") || (guardBotsCloneCarrier[bot] && trimmed == "forge_token:") {
+				if strings.HasPrefix(trimmed, "##") {
 					continue
 				}
 				lines = append(lines, line)

@@ -151,7 +151,7 @@ forge:
   token_scopes:
     pull_requests: write
     repository: read
-  secret: forge_token            # the workflow-secret name the bot consumes
+  secret: forge_token            # the pin name; the server seals a clone credential only under forge_token, gitlab_token or github_token (main.bot declares no secret for it)
   webhook:
     launch_vars: { pr_review_mode: summary }
     min_replier_role: developer
@@ -274,12 +274,14 @@ write; a record no run claims (a launch that failed after the mint) is
 revoked after 15 minutes. A revocation the forge refuses keeps the record and
 is retried by the next pass, logged. A failed mint refuses the launch — never
 a fallback to the connection-wide token. Other connections (GitHub PAT/OAuth,
-GitLab, Forgejo) keep sealing the stored value. The connection-wide token
-still reaches the run through `GenericSecrets` (the `forge_token` mount)
-until that channel is removed.
+GitLab, Forgejo) keep sealing the stored value. The token reaches the run as
+its clone credential only — never as a generic secret, never mounted: the
+server resolves it itself and refuses a workflow that declares
+`forge_token`, `gitlab_token` or `github_token`.
 
 The three **run reads** (`issues_read`, `pr_thread_read`, `gate_history_read`)
-replace the forge API reads a bot used to make with its mounted `forge_token`.
+are how a bot reads the forge: no run holds a forge token it could call the
+API with.
 Every repo-targeted launch of a bot declaring them is minted a grant: a
 pull-request launch's grant is bound to its repository and its pull request
 (`pull_number`); any other repo-targeted launch — an issue webhook, a board
@@ -399,16 +401,23 @@ guard owns. See [Inbound webhooks § Per-bot routing](webhooks.md#per-bot-routin
 for the runtime fan-out, idempotency, and the suffix-wildcard author
 match (`*renovate[bot]`).
 
-## The managed-token design (why the downstream is unchanged)
+## The managed-token design
 
 The connection's admin token (OAuth user token / installation token / PAT)
 is used **only** to manage iterion's footprint on the forge — create hooks,
 list repos. It is **never** what a bot posts with. Instead the orchestrator
-derives a managed, team-scoped `forge_token` generic secret from it and pins
-it on the webhook via `SecretOverrides` (Tier-0 in
-`ResolveGenericWithBindings`). So the entire existing run path —
-`forge_token` → `RunBundle` → `/run/iterion/secrets/forge_token` →
-`glab`/`gh` — is **unchanged**. OAuth/App tokens are kept fresh by a
+derives a managed, team-scoped generic secret from it and pins it on the
+webhook via `SecretOverrides` under `forge_token` (Tier-0 in
+`ResolveGenericWithBindings`). For a repo-targeted run the publisher resolves
+`forge_token`, `gitlab_token`, `github_token` itself — the workflow declares
+none of them — and seals the first that resolves as the run's
+`RunBundle.CloneCredential`, bound to the forge's origins (a GitHub App
+connection's is swapped for a per-run installation token). The runner presents
+it from its own git only; it is never mounted as a file or an env var, and
+every forge read or write the bot makes goes through the server with the
+run's grant. A run whose push allowance writes the repository and for which no
+clone credential resolves is refused at launch; any other repo-targeted run
+clones anonymously. OAuth/App tokens are kept fresh by a
 background worker ([pkg/forge/refresh.go](../pkg/forge/refresh.go)) that
 re-seals the connection blob, then rewrites the managed secret's plaintext;
 PAT connections never refresh.
@@ -689,8 +698,8 @@ from it).
   - an OAuth app's client secret and the codes it exchanges go to the base
     URL of the app's own record (`forge_oauth_apps`), which whoever
     registered the app chose;
-  - a run's `forge_token` handed to the runner in its sealed bundle is
-    bounded by the run's own egress rules, not by this chokepoint;
+  - a run's clone credential handed to the runner in its sealed bundle is
+    bounded by the origins the server bound it to, not by this chokepoint;
   - the `iterion issue import` CLI presents the caller's own token to the
     base the caller names, in the caller's process;
   - credential-less public requests (the GitLab client's Gravatar probe, the

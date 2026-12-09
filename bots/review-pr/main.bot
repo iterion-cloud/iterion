@@ -408,21 +408,6 @@ vars:
   ## this mode (docs/merge-gate.md).
   publish_mode: string [enum: "", "off"] = ""
 
-secrets:
-  ## The clone credential of a repo-targeted launch, and nothing else: the
-  ## publisher resolves a run's clone credential only from a secret its
-  ## workflow declares (secrets.CloneCredentialNames), and the runner
-  ## presents it from its own git (the clone, the fetches), never from the
-  ## workspace. No prompt, skill or node of this bot reads it: the review is
-  ## posted by publish_review and the tickets are read by ticket_fetch,
-  ## both through the iterion server with the run's grant
-  ## (bots/forge_token_readers_catalog_test.go holds that). `optional: true`:
-  ## a public repository, or a local run on host-authenticated git, clones
-  ## without one.
-  forge_token:
-    as: file
-    optional: true
-
 prompt pacer_policy:
   You pace a READ-ONLY code reviewer that has a hard cost budget. Its
   review is worthless unless it is DELIVERED — the budget can kill the

@@ -86,7 +86,7 @@ func TestAPreparedCloneHoldsNoCredential(t *testing.T) {
 	forge := noStoreForge(t)
 	r, _ := forgeRunner(t)
 	msg := &queue.RunMessage{RunID: "run-no-store", RepoURL: forge.URL(), RepoSHA: "main"}
-	dir, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), msg)
+	dir, _, err := r.prepareRepoWorkspace(cloneCredCtx(t, "forge_token", msg.RepoURL), msg)
 	if err != nil {
 		t.Fatalf("prepareRepoWorkspace on the private forge: %v\nthe forge saw:\n%s", err, strings.Join(forge.Requests(), "\n"))
 	}
@@ -114,7 +114,7 @@ func TestTheHostSidePushesPresentTheLiveCloneCredential(t *testing.T) {
 	forge := noStoreForge(t)
 	r, _ := forgeRunner(t)
 	msg := &queue.RunMessage{RunID: "run-bank-live", TenantID: "team-a", RepoURL: forge.URL(), RepoSHA: "main"}
-	ctx := cloneCredCtx("forge_token")
+	ctx := cloneCredCtx(t, "forge_token", msg.RepoURL)
 	dir, _, err := r.prepareRepoWorkspace(ctx, msg)
 	if err != nil {
 		t.Fatalf("prepareRepoWorkspace: %v", err)

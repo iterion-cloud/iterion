@@ -261,6 +261,9 @@ func SealRunBundle(sealer Sealer, tenantID, pool, runID string, b RunBundle) ([]
 	if err := b.checkCloneCredential(); err != nil {
 		return nil, "", err
 	}
+	if err := b.CheckNoGenericCloneCredential(); err != nil {
+		return nil, "", err
+	}
 	if err := b.checkGitPush(); err != nil {
 		return nil, "", err
 	}

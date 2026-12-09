@@ -149,7 +149,7 @@ func TestTheRunForgeSecretsVetterIsToldWhetherAModelDrivesTheWorkflow(t *testing
 			got = append(got, req)
 			return nil, ErrRunForgeCredentialRefused
 		})
-		wf := &ir.Workflow{Name: "review", Secrets: map[string]*ir.Secret{"forge_token": {}},
+		wf := &ir.Workflow{Name: "review",
 			Nodes: map[string]ir.Node{tc.node.NodeID(): tc.node}}
 		_, err := f.p.SubmitLaunch(store.WithIdentity(context.Background(), "team", "webhook:user"), "run-clone", runview.LaunchSpec{
 			FilePath: "review.bot", Source: "workflow review:\n  start -> done\n",

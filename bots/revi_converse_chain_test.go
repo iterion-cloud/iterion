@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
 	"github.com/SocialGouv/iterion/pkg/deeplink"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
 	"github.com/SocialGouv/iterion/pkg/forge"
 	"github.com/SocialGouv/iterion/pkg/runtime"
 	"github.com/SocialGouv/iterion/pkg/secrets"
@@ -27,11 +27,11 @@ import (
 // schema, and thread_read, publish_reply and converse_health run on a real
 // ClawExecutor under the run's own secret guard — model.BuildSecretGuard over
 // the compiled bundle and the launch vars, the grant bearer among them, with
-// the clone credential handed in as the run's resolved forge_token — which
-// the executor materialises on the host as an unsandboxed run does.
+// the clone credential the server sealed for the run (never mounted, never
+// declared).
 
-// cloneToken is the run's clone credential, resolved as forge_token: no node
-// may read it, and no request may carry it.
+// cloneToken is the run's clone credential, sealed under forge_token: no
+// node may read it, and no request may carry it.
 const cloneToken = "forge-token-clone-7c1e"
 
 // converseChainExec answers converse_agent with a draft and runs every other
@@ -73,15 +73,15 @@ func (c *converseChainExec) output(id string) map[string]any {
 }
 
 // reviConverseGuard is the run's secret guard, built by the production
-// builder from the compiled bundle and the launch vars: the forge_token
-// binding arrives as the run's resolved credential, the grant bearer as the
+// builder from the compiled bundle and the launch vars: the clone credential
+// arrives as the run's sealed CloneCredential, the grant bearer as the
 // server-minted launch var.
 func reviConverseGuard(t *testing.T, wf *ir.Workflow, vars map[string]any) *secretguard.Guard {
 	t.Helper()
-	if _, ok := wf.Secrets["forge_token"]; !ok {
-		t.Fatal("revi-converse declares no forge_token secret")
+	if len(wf.Secrets) != 0 {
+		t.Fatalf("revi-converse declares secrets %v: the clone credential is sealed by the server, never declared", slices.Sorted(maps.Keys(wf.Secrets)))
 	}
-	creds := secrets.Credentials{Generic: map[string]string{"forge_token": cloneToken}}
+	creds := secrets.Credentials{Clone: &secrets.CloneCredential{Name: "forge_token", Token: cloneToken, Origins: []string{"https://gitlab.example"}}}
 	text := map[string]string{}
 	for k, v := range vars {
 		if s, ok := v.(string); ok {
@@ -91,13 +91,12 @@ func reviConverseGuard(t *testing.T, wf *ir.Workflow, vars map[string]any) *secr
 	return model.BuildSecretGuard(secrets.WithCredentials(context.Background(), creds), wf, text, nil)
 }
 
-// The run's guard keeps forge_token off every materialiser: the bundle
-// grants it the `file` sink only, so its placeholder resolves neither in an
+// The run's guard keeps the clone credential off every materialiser: no
+// secret is declared, so a forge_token placeholder resolves neither in an
 // authored body (the `command` sink: a tool command, a script) nor in a
-// model's tool input (`agent`), and one arriving in data is defused — while
-// `{{secrets.forge_token.path}}` still renders a path. Built by the
-// production builder, so a builder that dropped the declared grants would
-// fail here, not only in a hand-built guard.
+// model's tool input (`agent`), and the token itself is scrubbed from what
+// the run persists. Built by the production builder, so a builder that
+// stopped registering the clone credential would fail here.
 func TestReviConverseRunGuardKeepsTheTokenOffEveryMaterialiser(t *testing.T) {
 	wf := reviConverseWorkflow(t)
 	guard := reviConverseGuard(t, wf, nil)
@@ -114,11 +113,11 @@ func TestReviConverseRunGuardKeepsTheTokenOffEveryMaterialiser(t *testing.T) {
 	if strings.Contains(authored, cloneToken) || len(env) != 0 {
 		t.Errorf("an authored command resolves forge_token: %q, env %v", authored, env)
 	}
-	if got := guard.DefuseUngranted(secretsink.Agent, text); strings.Contains(got, tokenPlaceholder) || !strings.Contains(got, tokenDefused) {
-		t.Errorf("a placeholder in data is not defused: %q", got)
+	if got := guard.Unmaterialize("git said " + cloneToken); strings.Contains(got, cloneToken) {
+		t.Errorf("the clone credential is not a known secret of the run's guard: %q", got)
 	}
-	if path := guard.ResolveSecretRef("forge_token"); path == "" || strings.Contains(path, "__ITERION_SECRET_") {
-		t.Errorf("{{secrets.forge_token.path}} renders %q, want the mounted path", path)
+	if path := guard.ResolveSecretRef("forge_token"); path != "" {
+		t.Errorf("{{secrets.forge_token.path}} renders %q: nothing is mounted", path)
 	}
 }
 

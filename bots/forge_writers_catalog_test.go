@@ -21,16 +21,11 @@ var forgeWriterBots = []string{
 	"instrument", "product-docs", "whole-improve-loop",
 }
 
-// forgeCredentialCarrier is the one credential secret a writer still
-// declares: the publisher seals the run's clone credential from it, and the
-// runner's git presents it host-side. Declared, and read by nothing the run
-// executes or a model is told.
-const forgeCredentialCarrier = "forge_token"
-
 // forgeCredentialSpellings are the ways a bot reads a forge credential: the
-// carrier itself, its mount, and the environment tokens a forge CLI reads.
+// clone credential's name, a secret mount, and the environment tokens a forge
+// CLI reads.
 var forgeCredentialSpellings = []string{
-	forgeCredentialCarrier,
+	"forge_token",
 	"/run/iterion/secrets/",
 	"GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "FORGEJO_TOKEN", "GITEA_TOKEN",
 }
@@ -51,8 +46,9 @@ func workflowTexts(wf *ir.Workflow) map[string]string {
 }
 
 // TestForgeWritersHoldNoForgeCredential pins the writers' credential
-// surface: the clone carrier declared and unreferenced, no other credential
-// secret at all, and no prompt, tool body or skill that reads one.
+// surface: no credential secret declared at all — the server seals the
+// clone credential itself — and no prompt, tool body or skill that reads
+// one.
 func TestForgeWritersHoldNoForgeCredential(t *testing.T) {
 	for _, bot := range forgeWriterBots {
 		t.Run(bot, func(t *testing.T) {
@@ -60,17 +56,10 @@ func TestForgeWritersHoldNoForgeCredential(t *testing.T) {
 			if wf == nil {
 				t.Fatalf("%s does not compile", bot)
 			}
-			carrier, ok := wf.Secrets[forgeCredentialCarrier]
-			if !ok {
-				t.Fatalf("%s declares no %s: the publisher seals the run's clone credential from that declaration, so the clone of a private repository would carry none", bot, forgeCredentialCarrier)
-			}
-			if carrier.HasInlineValue() {
-				t.Errorf("%s's %s carries an inline value: the launch's binding never fills it", bot, forgeCredentialCarrier)
-			}
 			var others []string
 			for name := range wf.Secrets {
 				lower := strings.ToLower(name)
-				if name != forgeCredentialCarrier && (strings.Contains(lower, "token") || strings.Contains(lower, "forge")) {
+				if strings.Contains(lower, "token") || strings.Contains(lower, "forge") {
 					others = append(others, name)
 				}
 			}

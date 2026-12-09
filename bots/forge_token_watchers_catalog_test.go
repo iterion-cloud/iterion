@@ -18,7 +18,7 @@ var watcherBots = []string{"feed-watch", "prod-watch", "vuln-watch"}
 // watcherRefusedTokenSecrets are the token secrets no watcher declares at all.
 var watcherRefusedTokenSecrets = []string{
 	"dependabot_tokens", "tracker_token", "registry_token",
-	"github_token", "gitlab_token", "forgejo_token",
+	"forge_token", "github_token", "gitlab_token", "forgejo_token",
 	"GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "FORGEJO_TOKEN",
 }
 
@@ -32,9 +32,9 @@ var watcherForgeTokenReads = []string{
 }
 
 // TestWatcherBotsHoldNoForgeToken pins the watchers' credential surface: no
-// token secret but `forge_token`, which stays declared only as the carrier
-// the cloud publisher resolves the clone credential from, and which nothing
-// in the bundle — a node's program, a prompt, a skill — reads.
+// token secret at all — the server resolves and seals the run's clone
+// credential itself — and nothing in the bundle — a node's program, a
+// prompt, a skill — reads one.
 func TestWatcherBotsHoldNoForgeToken(t *testing.T) {
 	for _, bot := range watcherBots {
 		t.Run(bot, func(t *testing.T) {
@@ -51,12 +51,6 @@ func TestWatcherBotsHoldNoForgeToken(t *testing.T) {
 				if cr.Workflow.Secrets[name] != nil {
 					t.Errorf("%s declares the secret %s: its forge reads go through the server and its pushes through the run's git gateway", bot, name)
 				}
-			}
-			// The cloud publisher resolves a run's clone credential only from a
-			// declared secret name: until that resolution stops reading the
-			// declaration, dropping it leaves the run without a clone.
-			if cr.Workflow.Secrets["forge_token"] == nil {
-				t.Errorf("%s no longer declares forge_token, which the publisher resolves the clone credential from", bot)
 			}
 			sources := map[string]string{rel: watcherUncommented(t, rel)}
 			skills, err := filepath.Glob(filepath.Join(bot, "skills", "*.md"))

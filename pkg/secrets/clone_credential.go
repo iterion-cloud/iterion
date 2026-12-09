@@ -13,10 +13,12 @@ import (
 )
 
 // CloneCredentialNames is the precedence a repo-targeted run's forge token is
-// picked by, highest first: the publisher seals the clone credential from the
-// first of these names that resolves, and the runner reads the same list when
-// a bundle carries no CloneCredential. One list, so the secret the server
-// binds and the secret git authenticates with cannot differ.
+// picked by, highest first: the publisher resolves these names itself, over
+// the secret cascade and the launch's pins, and seals the first that resolves
+// as the run's CloneCredential. No workflow declares them
+// (RefuseDeclaredCloneCredentials) and no bundle carries them as generic
+// secrets (CheckNoGenericCloneCredential): the token reaches git, never a
+// mount.
 var CloneCredentialNames = []string{"forge_token", "gitlab_token", "github_token"}
 
 // CloneCredential is the token a repo-targeted run clones, fetches and banks
@@ -25,9 +27,9 @@ var CloneCredentialNames = []string{"forge_token", "gitlab_token", "github_token
 // to git and to nothing else, and only for a repository URL whose origin is
 // one of Origins.
 type CloneCredential struct {
-	// Name is the declared workflow secret the token was resolved for
-	// (forge_token, …): the name the runner's host lock and mid-run
-	// rotation read the token under.
+	// Name is the secret name the server resolved the token under
+	// (forge_token, …; one of CloneCredentialNames): the name the runner's
+	// mid-run rotation judges the token under.
 	Name string `json:"name"`
 	// Token is the plaintext forge token.
 	Token string `json:"token"`

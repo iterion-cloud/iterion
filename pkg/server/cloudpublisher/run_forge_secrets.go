@@ -18,12 +18,15 @@ import (
 // on a GitHub lane), a stored personal access token of a refused kind, a
 // GitHub or GitLab token iterion did not provide, or a forge, tracker or
 // registry credential within reach of a model-driven workflow — or a launch
-// var carrying a GitHub or GitLab token (refuseLaunchVarForgeTokens).
+// var carrying a GitHub or GitLab token (refuseLaunchVarForgeTokens), or a
+// workflow declaring a clone credential name as a secret
+// (refuseDeclaredCloneCredential, wrapping secrets.ErrCloneCredentialDeclared).
 var ErrRunForgeCredentialRefused = errors.New("forge credential refused for runs")
 
 // RunForgeSecret is one resolved workflow secret the run would receive.
 type RunForgeSecret struct {
-	// Name is the declared workflow secret (forge_token, …).
+	// Name is the secret's name: a declared workflow secret, or the clone
+	// credential name the server resolved (secrets.CloneCredentialNames).
 	Name string
 	// SecretID is the generic-secret record the value was read from; "" for
 	// a value no record holds.
@@ -135,6 +138,22 @@ func refuseLaunchVarForgeTokens(runID string, inputs map[string]any) error {
 		if err := connection.RunValueForgeTokenRefusal(fmt.Sprintf("launch var %q", k), text); err != nil {
 			return fmt.Errorf("cloudpublisher: run %s: %w: %w", runID, ErrRunForgeCredentialRefused, err)
 		}
+	}
+	return nil
+}
+
+// refuseDeclaredCloneCredential refuses a run whose workflow declares a
+// secret under a clone credential name (secrets.CloneCredentialNames): the
+// server resolves and seals the run's forge token itself, as its clone
+// credential, and never mounts it. Typed twice — ErrRunForgeCredentialRefused
+// and secrets.ErrCloneCredentialDeclared — and judged at the launch and at
+// every resume, before anything is persisted or queued.
+func refuseDeclaredCloneCredential(runID string, wf *ir.Workflow) error {
+	if wf == nil {
+		return nil
+	}
+	if err := secrets.RefuseDeclaredCloneCredentials(wf.Secrets); err != nil {
+		return fmt.Errorf("cloudpublisher: run %s: %w: %w", runID, ErrRunForgeCredentialRefused, err)
 	}
 	return nil
 }

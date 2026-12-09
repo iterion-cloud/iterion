@@ -17,7 +17,8 @@ import (
 // secret's provenance, not from its value.
 type CloneCredentialRequest struct {
 	TenantID string
-	// SecretName is the declared workflow secret (forge_token, …).
+	// SecretName is the clone credential name the server resolved
+	// (secrets.CloneCredentialNames).
 	SecretName string
 	// SecretID is the generic-secret record the value was read from; "" for
 	// a value no record holds.
@@ -59,7 +60,8 @@ func (p *Publisher) SetCloneCredentialBinder(b CloneCredentialBinder) {
 type RunCloneTokenRequest struct {
 	TenantID string
 	RunID    string
-	// SecretName is the declared workflow secret (forge_token, …).
+	// SecretName is the clone credential name the server resolved
+	// (secrets.CloneCredentialNames).
 	SecretName string
 	// SecretID is the generic-secret record the stored value was read from;
 	// "" for a value no record holds.
@@ -107,32 +109,82 @@ type cloneTarget struct {
 	gitPush *store.RunGitPush
 }
 
-// sealCloneCredential binds the clone credential of a repo-targeted run
-// (the first of secrets.CloneCredentialNames the walk resolved a value for)
-// to the origins its provenance allows, refuses the launch when the run's
-// repository URL is on none of them, and seals it in the bundle's own
-// CloneCredential field. A run that names no repository, or resolved no
-// clone credential, is left untouched.
-func (p *Publisher) sealCloneCredential(ctx context.Context, runID, tenantID string, target cloneTarget, bundle *secrets.RunBundle, resolved map[string]secrets.GenericResolution) error {
+// ErrWriteRunWithoutCloneCredential identifies a repo-targeted launch refused
+// because its stored push allowance writes the repository (a push mode other
+// than none, or RepositoryWrite) and no clone credential resolves for it. The
+// refusal also wraps secrets.ErrRequiredSecretUnresolved.
+var ErrWriteRunWithoutCloneCredential = errors.New("a run that writes its repository resolved no clone credential")
+
+// writeRunRemedy is what ErrWriteRunWithoutCloneCredential tells the operator.
+const writeRunRemedy = "connect the forge (a forge connection) or pin forge_token for this bot"
+
+// runWrites reports whether a stored push allowance writes the repository.
+func runWrites(gp *store.RunGitPush) bool {
+	if gp == nil {
+		return false
+	}
+	return (gp.Mode != "" && gp.Mode != string(secrets.GitPushNone)) || gp.RepositoryWrite
+}
+
+// resolveCloneCredential resolves a trusted repo-targeted run's clone
+// credential itself: secrets.CloneCredentialNames in precedence order, over
+// the cascade every workflow secret walks (the launch's pins, the bot's
+// bindings, the owner's and the team's records), whatever the workflow
+// declares. It returns the first name that resolves a value, "" when none
+// does. A run that names no repository resolves none; a run that writes its
+// repository and resolves none is refused (ErrWriteRunWithoutCloneCredential),
+// any other clones anonymously.
+func (p *Publisher) resolveCloneCredential(ctx context.Context, runID, tenantID, ownerID, botID string, secretOverrides map[string]string, target cloneTarget) (string, secrets.GenericResolution, error) {
 	repoURL := strings.TrimSpace(target.repoURL)
 	if repoURL == "" {
-		return nil
+		return "", secrets.GenericResolution{}, nil
 	}
-	name := ""
-	for _, candidate := range secrets.CloneCredentialNames {
-		if strings.TrimSpace(bundle.GenericSecrets[candidate]) != "" {
-			name = candidate
-			break
+	var unreadable map[string]error
+	if p.genericSecrets != nil {
+		resolved, unread, err := secrets.ResolveGenericWithBindingsReport(ctx, p.genericSecrets, p.botBindings, tenantID, ownerID, botID, secrets.CloneCredentialNames, secretOverrides, p.sealer, p.logger)
+		if err != nil {
+			return "", secrets.GenericResolution{}, fmt.Errorf("cloudpublisher: run %s: resolve its clone credential: %w", runID, err)
+		}
+		for _, name := range secrets.CloneCredentialNames {
+			if r, ok := resolved[name]; ok && strings.TrimSpace(string(r.Plaintext)) != "" {
+				return name, r, nil
+			}
+		}
+		unreadable = unread
+	}
+	if !runWrites(target.gitPush) {
+		return "", secrets.GenericResolution{}, nil
+	}
+	var readErrs []error
+	for _, name := range secrets.CloneCredentialNames {
+		if rerr, ok := unreadable[name]; ok {
+			readErrs = append(readErrs, fmt.Errorf("%q: %w", name, rerr))
 		}
 	}
-	if name == "" {
+	if len(readErrs) > 0 {
+		return "", secrets.GenericResolution{}, fmt.Errorf("cloudpublisher: run %s writes %s and resolved no clone credential — a stored candidate could not be read: %w", runID, repoURL, errors.Join(readErrs...))
+	}
+	// Also secrets.ErrRequiredSecretUnresolved: nothing resolves, so an
+	// automatic resume ends here and waits for an operator, as a required
+	// secret that resolves to nothing does.
+	return "", secrets.GenericResolution{}, fmt.Errorf("cloudpublisher: run %s writes %s (push mode %q, repository write %v) and no clone credential resolves for it (%s): %w (%w); %s",
+		runID, repoURL, target.gitPush.Mode, target.gitPush.RepositoryWrite, strings.Join(secrets.CloneCredentialNames, ", "), ErrWriteRunWithoutCloneCredential, secrets.ErrRequiredSecretUnresolved, writeRunRemedy)
+}
+
+// sealCloneCredential binds the clone credential of a repo-targeted run
+// (name, resolved by resolveCloneCredential) to the origins its provenance
+// allows, refuses the launch when the run's repository URL is on none of
+// them, and seals it in the bundle's own CloneCredential field — never among
+// its generic secrets. A run that names no repository is left untouched.
+func (p *Publisher) sealCloneCredential(ctx context.Context, runID, tenantID string, target cloneTarget, bundle *secrets.RunBundle, name string, r secrets.GenericResolution) error {
+	repoURL := strings.TrimSpace(target.repoURL)
+	if repoURL == "" || name == "" {
 		return nil
 	}
 	bp := p.cloneBinder.Load()
 	if bp == nil || *bp == nil {
 		return fmt.Errorf("cloudpublisher: run %s clones %s with %q, and this publisher has no clone credential binder to decide which origins that credential may reach — refusing rather than sealing an unbound forge credential", runID, repoURL, name)
 	}
-	r := resolved[name]
 	origins, err := (*bp)(ctx, CloneCredentialRequest{
 		TenantID:      tenantID,
 		SecretName:    name,
@@ -149,7 +201,7 @@ func (p *Publisher) sealCloneCredential(ctx context.Context, runID, tenantID str
 	}
 	cc := &secrets.CloneCredential{
 		Name:    name,
-		Token:   bundle.GenericSecrets[name],
+		Token:   string(r.Plaintext),
 		Origins: append([]string(nil), origins...),
 		Ref:     r.SecretID,
 	}

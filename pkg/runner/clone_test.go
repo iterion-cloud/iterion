@@ -35,7 +35,7 @@ func TestTheCloneCredentialRidesTheEnvironmentNotArgv(t *testing.T) {
 	repoURL, _, _, logPath := recordingGitForge(t)
 
 	msg := &queue.RunMessage{RunID: "run-token-off-argv", RepoURL: repoURL, RepoSHA: "main"}
-	ctx := cloneCredCtx("forge_token")
+	ctx := cloneCredCtx(t, "forge_token", msg.RepoURL)
 	dir, _, prepErr := r.prepareRepoWorkspace(ctx, msg)
 	if prepErr != nil {
 		t.Fatalf("prepareRepoWorkspace: %v", prepErr)
@@ -156,7 +156,7 @@ func TestTheRestoredChainsCheckoutsPresentTheForgeHeader(t *testing.T) {
 	gitOut(t, seed, "push", "--quiet", "origin", "HEAD:refs/heads/iterion/run-run-restore-auth")
 
 	msg := &queue.RunMessage{RunID: "run-restore-auth", TenantID: "team-a", RepoURL: repoURL, RepoSHA: "main", Resume: &queue.ResumeSpec{}}
-	ctx := store.WithIdentity(cloneCredCtx("forge_token"), "team-a", "")
+	ctx := store.WithIdentity(cloneCredCtx(t, "forge_token", msg.RepoURL), "team-a", "")
 	if err := r.cfg.Store.SaveRun(ctx, &store.Run{ID: msg.RunID, TenantID: msg.TenantID,
 		FinalBranch: "iterion/run-" + msg.RunID, FinalCommit: chainHead}); err != nil {
 		t.Fatalf("seed the banked run: %v", err)

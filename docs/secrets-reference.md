@@ -94,8 +94,9 @@ never persisted on the run; only the sealed bundle is.
 ## Bot-secret bindings (the policy layer)
 
 A **binding** is metadata, not a secret value: it ties a stored generic
-secret to one bot under the name that bot's workflow declares in
-`secrets:` ([ADR 018](adr/018-bot-secret-binding-egress-enforcement.md),
+secret to one bot under a name — one the bot's workflow declares in
+`secrets:`, or `forge_token` / `gitlab_token` / `github_token`, which the
+server resolves itself as a repo-targeted run's clone credential ([ADR 018](adr/018-bot-secret-binding-egress-enforcement.md),
 [pkg/secrets/bindings.go:BotSecretBinding](../pkg/secrets/bindings.go)).
 
 Why exist: a synthetic webhook actor has **no user identity** of its

@@ -8,8 +8,8 @@ version: 0.5.0
 ## shares a sandbox with. Chart dependencies pull anonymously, from the
 ## hosts render_registry_hosts pins; a private registry's chart leaves the
 ## render unavailable, said in the comment — the verdict never read it.
-## `forge_token` stays declared only as the clone credential; nothing
-## reads it.
+## No secret is declared: the server resolves and seals the clone
+## credential, never mounted.
 ## 0.3.1 — the GLM rescue route moves to glm-5.4: classify's `glm`
 ## fallback (provider zai) names z.ai's current GLM, the id
 ## secrets.ZAIDefaultModel carries. A routing cell on the route still
@@ -76,7 +76,7 @@ forge:
     approvals: write         # ADR-124: cast the MR approval (enforce mode)
     merge: write             # ADR-124: arm merge-when-pipeline-succeeds (enforce mode)
     reviewers: write         # ADR-124: request reviewers on escalation
-  secret: forge_token        # the clone credential, read by no prompt or node
+  secret: forge_token        # the pin the server resolves the run's clone credential under; main.bot declares no secret
   webhook:
     launch_vars:
       post_to_board: "false"

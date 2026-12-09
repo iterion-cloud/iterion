@@ -522,7 +522,7 @@ func TestResolveAndSealCredentials_WarnsWhenOnlyAGenericSecretResolved(t *testin
 		t.Fatalf("SealGenericSecret: %v", err)
 	}
 	if err := genericStore.Create(context.Background(), secrets.GenericSecret{
-		ID: secretID, ScopeTeamID: poolTeam, Name: "forge_token",
+		ID: secretID, ScopeTeamID: poolTeam, Name: "api_token",
 		SealedSecret: sealed, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("Create: %v", err)
@@ -538,7 +538,7 @@ func TestResolveAndSealCredentials_WarnsWhenOnlyAGenericSecretResolved(t *testin
 	admitRunForgeSecrets(p)
 	wf := &ir.Workflow{
 		Nodes:   map[string]ir.Node{"a": &ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}}},
-		Secrets: map[string]*ir.Secret{"forge_token": {Name: "forge_token"}},
+		Secrets: map[string]*ir.Secret{"api_token": {Name: "api_token"}},
 	}
 
 	ctx := store.WithTenant(context.Background(), poolTeam)

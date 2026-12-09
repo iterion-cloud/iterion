@@ -27,9 +27,9 @@ import (
 	"github.com/SocialGouv/iterion/pkg/webhooks/prforge"
 )
 
-// cloneProbeBot is a review-pr that declares the forge_token every
-// repo-targeted catalog bot declares.
-const cloneProbeBot = "secrets:\n  forge_token:\n    optional: true\n\nworkflow review_pr:\n  worktree: none\n  entry: done\n"
+// cloneProbeBot is a review-pr that declares no secret, as every
+// repo-targeted catalog bot: the server resolves its clone credential itself.
+const cloneProbeBot = "workflow review_pr:\n  worktree: none\n  entry: done\n"
 
 const cloneLaneToken = "hand-entered-github-pat"
 
@@ -74,8 +74,9 @@ func (p *clonePublisher) bundle(t *testing.T) secrets.RunBundle {
 }
 
 // newCloneLaneServer is the egress test server whose run service publishes
-// through a real cloud publisher, with review-pr declaring forge_token and
-// a hand-entered (no connection manages it) forge_token in team t1.
+// through a real cloud publisher, with review-pr declaring no secret and a
+// hand-entered (no connection manages it) forge_token in team t1, which the
+// server resolves as the run's clone credential.
 func newCloneLaneServer(t *testing.T) (*Server, *clonePublisher) {
 	t.Helper()
 	s := newEgressServer(t)

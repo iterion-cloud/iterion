@@ -32,6 +32,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	"github.com/SocialGouv/iterion/pkg/dsl/parser"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
 // Code identifies a bundle-consistency diagnostic (C2xx family).
@@ -89,12 +90,15 @@ const (
 	// build that will honour the mode.
 	DiagInvocationModeUnsupported Code = "C215"
 
-	// DiagForgeSecretUnknown: the forge secret name the bot expects to be
-	// bound has no matching declaration in the main.bot secrets: block.
-	DiagForgeSecretUnknown Code = "C210"
-	// DiagForgeSecretNotFile: the forge secret is declared but not as a file
-	// mount (`as: file`), the form managed forge tokens are bound under.
-	DiagForgeSecretNotFile Code = "C211"
+	// C210 and C211 are retired (docs/references/diagnostics.md): they asked
+	// a forge-active bot to declare its forge secret as a file, the opposite
+	// of DiagCloneCredentialDeclared. The numbers are never reallocated.
+
+	// DiagCloneCredentialDeclared: the workflow declares a secret under a
+	// clone credential name (secrets.CloneCredentialNames). The server
+	// refuses the launch: it seals a repo-targeted run's forge token itself,
+	// as the run's clone credential, and never mounts it.
+	DiagCloneCredentialDeclared Code = "C216"
 
 	// DiagManifestCapNotInWorkflow: a manifest capability is granted by no
 	// workflow-level or node-level capabilities: list.
@@ -357,12 +361,12 @@ func CheckConsistency(in Input) []Diag {
 	// and its main.bot alone is owed the same answer.
 	checkDurableMemoryPromises(&diags, in.Skills, in.Workflow)
 	checkPresets(&diags, in.Presets, in.launchedWorkflow())
+	checkCloneCredentialDeclared(&diags, in.Workflow)
 	if m != nil {
 		checkContractManifest(&diags, m, in.Workflow)
 		checkVarMaps(&diags, m, in.Workflow)
 		checkInvocationModes(&diags, m)
 		checkChatSurface(&diags, m, in.Workflow)
-		checkForgeSecret(&diags, m, in.Workflow)
 		checkCapabilities(&diags, m, in.Workflow, in.Frontmatter)
 		checkBundleNameStability(&diags, m, in.Workflow, in.DirName)
 		checkSkills(&diags, in.Skills)
@@ -600,42 +604,25 @@ func checkVarMap(diags *[]Diag, w *ir.Workflow, vars map[string]string, code Cod
 	}
 }
 
-// checkForgeSecret fulfils the cross-reference the manifest parser documents
-// but cannot perform (it never sees main.bot): the forge secret the bot
-// expects must be declared, and as a file mount.
-func checkForgeSecret(diags *[]Diag, m *bundle.Manifest, w *ir.Workflow) {
+// checkCloneCredentialDeclared reports, as an error, every secret the
+// workflow declares under a clone credential name, whatever the declaration
+// says (file or env, optional or required, inline or not): the server
+// refuses such a launch (secrets.RefuseDeclaredCloneCredentials). Manifest-
+// free: a forge-active bot and any other are refused alike.
+func checkCloneCredentialDeclared(diags *[]Diag, w *ir.Workflow) {
 	if w == nil {
 		return
 	}
-	forgeActive := m.Forge != nil && len(m.Forge.Events) > 0
-	for _, inv := range m.Invocations {
-		if inv.Kind == bundle.InvocationKindForge {
-			forgeActive = true
-			break
+	for _, name := range secrets.CloneCredentialNames {
+		if _, ok := w.Secrets[name]; !ok {
+			continue
 		}
-	}
-	if !forgeActive {
-		return
-	}
-	name := m.Forge.SecretName() // nil-safe: returns DefaultForgeSecretName
-	sec, ok := w.Secrets[name]
-	if !ok {
 		*diags = append(*diags, Diag{
-			Code:     DiagForgeSecretUnknown,
-			Severity: SeverityWarning,
-			Field:    "forge.secret",
-			Message:  fmt.Sprintf("forge secret %q has no matching declaration in the workflow secrets: block; the managed forge token would be unbound at runtime", name),
-			Hint:     "declare `secrets: { " + name + ": { as: file, optional: true } }` in main.bot, or set forge.secret to an existing secret name",
-		})
-		return
-	}
-	if !sec.IsFile() {
-		*diags = append(*diags, Diag{
-			Code:     DiagForgeSecretNotFile,
-			Severity: SeverityWarning,
-			Field:    "forge.secret",
-			Message:  fmt.Sprintf("forge secret %q is declared as %q, but managed forge tokens are bound as a file mount (as: file)", name, sec.As),
-			Hint:     "set `as: file` on the secret declaration in main.bot",
+			Code:     DiagCloneCredentialDeclared,
+			Severity: SeverityError,
+			Field:    "secrets." + name,
+			Message:  fmt.Sprintf("the workflow declares secret %q, a clone credential name: the server refuses the launch — it seals a repo-targeted run's forge token itself and never mounts it", name),
+			Hint:     "remove the declaration; forge reads and writes go through the run's capabilities",
 		})
 	}
 }

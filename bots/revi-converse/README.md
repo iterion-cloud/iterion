@@ -196,15 +196,14 @@ expansion is refused at its launch admission — and holds the run to it: its
 merge-gate arms owe it nothing, it mints it no publish grant, and its
 hand-off walk skips it ([merge gate](../../docs/merge-gate.md#evaluation-mode)).
 
-**No secret's placeholder is posted.** `forge_token` is granted the `file`
-sink only, so a `__ITERION_SECRET_forge_token__` the agent quotes — planted in
-a public thread, a diff or a question — is defused by the engine before the
-script runs and never materialised. And the script refuses a text carrying
-`__ITERION_SECRET_` as written or as a forge renders it (HTML comments and
-tags dropped, entities decoded); on a refusal the draft is withheld from the
-report. Until the runner stops mounting the clone credential, an agent that
-read the mounted `forge_token` file could still quote its VALUE: nothing in
-this bot reads the token, so no step can recognise its value.
+**No secret's placeholder is posted.** The workflow declares no secret, so a
+`__ITERION_SECRET_…__` the agent quotes — planted in a public thread, a diff
+or a question — names nothing a materialiser resolves. And the script refuses
+a text carrying `__ITERION_SECRET_` as written or as a forge renders it (HTML
+comments and tags dropped, entities decoded); on a refusal the draft is
+withheld from the report. The clone credential is never mounted: the server
+seals it for the runner's own git, and the run's secret guard redacts it from
+every sink.
 
 ## Configuration
 
@@ -264,10 +263,9 @@ Omitting `discussion_id` posts a new PR comment instead of a thread reply.
 
 ## Notable
 
-- **Secret**: `forge_token`, `as: file`, `optional: true`, `sinks: [file]`
-  — the clone credential of a repo-targeted launch, which the publisher
-  resolves only from a declared secret and the runner presents from its own
-  git. No prompt or node reads it (`bots/forge_token_readers_catalog_test.go`).
+- **Secrets**: none declared. The clone credential of a repo-targeted launch
+  is resolved and sealed by the server and presented by the runner's own git,
+  never mounted (`bots/forge_token_readers_catalog_test.go`).
   The reads and the reply use the run's grant, minted from the requested
   scopes `pull_requests: write` (pr_thread_read, pr_thread_reply),
   `repository: read`; no grant ⇒ nothing read, `posted=false` with a

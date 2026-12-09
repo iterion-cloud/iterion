@@ -266,16 +266,6 @@ vars:
   ## run inherits the documented degradation of ultracode off opus.
   llm_backend: string = "claude_code"
 
-secrets:
-  ## The clone credential's carrier: the publisher seals the run's clone
-  ## credential from this declaration, and the runner's git (clone, bank,
-  ## the gateway the agent pushes through) presents it host-side. No node,
-  ## prompt or skill of this bot reads it — the pull request and the
-  ## back-link go through the server with the run's grant.
-  forge_token:
-    as: file
-    optional: true
-
 ## ─── Prompts ────────────────────────────────────────────────────
 prompt campaign_system:
   You are a senior technical writer-engineer running a DOC-ALIGNMENT

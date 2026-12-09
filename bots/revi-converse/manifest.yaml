@@ -10,8 +10,9 @@ version: 0.4.0
 ## `pull_requests: write` scope on a pull-request launch. The agent's
 ## thread GET with the mounted token is gone, and so is forge_base_url: the
 ## server derives the forge from its connection. The body refuses any
-## secret's placeholder. `forge_token` stays declared only as the clone
-## credential the runner presents from its own git; nothing reads it.
+## secret's placeholder. No secret is declared: the server resolves and
+## seals the clone credential the runner presents from its own git, and
+## never mounts it.
 ## 0.3.0 — model-agnostic roles on claw; inherit deployment routing.
 ## No authored provider pin or GLM fallback. See README migration guidance.
 ## 0.2.1 — the GLM rescue route moves to glm-5.4: converse_agent's `glm`
@@ -183,7 +184,7 @@ forge:
                              # thread read and the in-thread reply, through
                              # the server's pr-thread endpoints
     repository: read
-  secret: forge_token        # the clone credential, read by no prompt or node
+  secret: forge_token        # the pin the server resolves the run's clone credential under; main.bot declares no secret
   webhook:
     min_replier_role: developer
   rationale: |
@@ -206,11 +207,8 @@ launch:
   primary: [converse_question, pr_url]
   hidden: [discussion_id, trigger_note, thread_context, replier, publish_mode, thread_anchor_path, thread_anchor_old_path, thread_anchor_line, thread_anchor_old_line, thread_anchor_side, thread_anchor_commit]
 
-## Profile 2 (`dsl: 2` at the head of main.bot) needs 3.225.0, and the
-## `sinks:` grant on forge_token needs 4.7.0, the release that reads it (the
-## grant is what keeps a quoted placeholder from being materialised in
-## publish_reply's body): the floor keeps an older runner from admitting the
-## bundle. Evaluation mode (0.1.9) needs the release whose server reads
+## Profile 2 (`dsl: 2` at the head of main.bot) needs 3.225.0: the floor
+## keeps an older runner from admitting the bundle. Evaluation mode (0.1.9) needs the release whose server reads
 ## publish_mode — its gate arms, its publish-grant mint, its hand-off walk;
 ## below it the server claims and repairs the gate for a run that publishes
 ## nothing. `next` until that release is cut, when the release-floors hook

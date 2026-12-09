@@ -88,7 +88,9 @@ func (f *cloneLaunchFixture) recordingBinder(origins ...string) CloneCredentialB
 
 func (f *cloneLaunchFixture) launch(t *testing.T, repoURL, provider string) error {
 	t.Helper()
-	wf := &ir.Workflow{Name: "review", Secrets: map[string]*ir.Secret{"forge_token": {}}}
+	// The workflow declares no secret: the server resolves the clone
+	// credential itself for a repo-targeted run.
+	wf := &ir.Workflow{Name: "review"}
 	_, err := f.p.SubmitLaunch(store.WithIdentity(context.Background(), "team", "webhook:user"), "run-clone", runview.LaunchSpec{
 		FilePath: "review.bot", Source: "workflow review:\n  start -> done\n",
 		RepoURL: repoURL, RepoRef: "main", BotID: "review-pr", CloneForgeProvider: provider,

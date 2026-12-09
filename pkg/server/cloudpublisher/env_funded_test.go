@@ -31,7 +31,7 @@ var envFundedWorkflow = &ir.Workflow{
 func envFundedWorkflowWithSecrets() *ir.Workflow {
 	wf := *envFundedWorkflow
 	wf.Nodes = envFundedWorkflow.Nodes
-	wf.Secrets = map[string]*ir.Secret{"forge_token": {}}
+	wf.Secrets = map[string]*ir.Secret{"api_token": {}}
 	return &wf
 }
 
@@ -76,7 +76,7 @@ func TestEnvFundedRun_AcquiresNoLLMCredential(t *testing.T) {
 					t.Fatalf("SealGenericSecret: %v", err)
 				}
 				if err := genericStore.Create(context.Background(), secrets.GenericSecret{
-					ID: secretID, ScopeTeamID: "team1", ScopeUserID: "webhook:cfg-1", Name: "forge_token", SealedSecret: sealedGeneric, CreatedAt: time.Now().UTC(),
+					ID: secretID, ScopeTeamID: "team1", ScopeUserID: "webhook:cfg-1", Name: "api_token", SealedSecret: sealedGeneric, CreatedAt: time.Now().UTC(),
 				}); err != nil {
 					t.Fatalf("Create: %v", err)
 				}
@@ -107,7 +107,7 @@ func TestEnvFundedRun_AcquiresNoLLMCredential(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.wantGeneric && b.GenericSecrets["forge_token"] == "" {
+			if tc.wantGeneric && b.GenericSecrets["api_token"] == "" {
 				t.Error("the declared generic secret did not seal")
 			}
 			if got := b.APIKeys[secrets.ProviderZAI] != ""; got != tc.wantZAI {

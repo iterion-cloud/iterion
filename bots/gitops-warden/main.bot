@@ -132,24 +132,14 @@ vars:
   forge_publish_token: string = ""
   forge_pr_state_url: string = ""
 
-secrets:
-  ## The clone credential of a repo-targeted launch, and nothing else: the
-  ## publisher resolves a run's clone credential only from a secret its
-  ## workflow declares (secrets.CloneCredentialNames), and the runner
-  ## presents it from its own git, never from the workspace. Every forge
-  ## WRITE (comment, gate status, gestures) crosses the server's
-  ## deterministic publish endpoint, which holds the live connection
-  ## client. No prompt or node reads it
-  ## (bots/forge_token_readers_catalog_test.go holds that).
-  ##
-  ## No registry credential is declared: the run vetter refuses a
-  ## `registry_token` to a workflow a model drives (docs/secrets.md), and
-  ## this one has a judge. A chart dependency on a private registry leaves
-  ## the helm render unavailable, said in the verdict comment; the
-  ## verdict does not read the render.
-  forge_token:
-    as: file
-    optional: true
+## No secret is declared. The server resolves and seals the run's clone
+## credential itself; every forge WRITE (comment, gate status, gestures)
+## crosses the server's deterministic publish endpoint. No registry
+## credential either: the run vetter refuses a `registry_token` to a
+## workflow a model drives (docs/secrets.md), and this one has a judge. A
+## chart dependency on a private registry leaves the helm render
+## unavailable, said in the verdict comment; the verdict does not read the
+## render.
 
 ## A run that held the merge-gate claim and did not answer it, typed on the
 ## RUN: the run list, the studio and the server's gate reconciler read

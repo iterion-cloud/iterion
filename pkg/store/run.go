@@ -207,9 +207,8 @@ const (
 	// outside the tenant — today, the head of a fork pull request served by
 	// the opt-in fork review lane. It WITHDRAWS, wherever it is read:
 	// the forge publish grant (no status, no review, no comment), the
-	// tenant's workflow/generic secrets (no forge_token in the run's
-	// credential bundle, hence none written into the workspace's git
-	// credential store), the tenant's bound connector connections for any
+	// tenant's workflow/generic secrets and the run's clone credential
+	// (none in the run's credential bundle), the tenant's bound connector connections for any
 	// MUTATING `action:` operation (refused where the credential is produced,
 	// pkg/connection's resolution; reads still resolve, which is what a review
 	// lane needs), and any mutating bot. It does NOT withdraw the LLM

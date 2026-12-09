@@ -173,14 +173,6 @@ vars:
   max_deploy_retries: int = 2
 
 secrets:
-  ## The clone credential's carrier: the publisher seals the run's clone
-  ## credential from this declaration, and the runner's git (clone, bank,
-  ## the gateway the agent pushes through) presents it host-side. No node,
-  ## prompt or skill of this bot reads it — the pull request and the
-  ## back-link go through the server with the run's grant.
-  forge_token:
-    as: file
-    optional: true
   ## Deployment credential (opt-in). A single READ-ONLY file the deploy
   ## phase uses BY REFERENCE (env $DEPLOY_CREDENTIAL = its PATH) and is
   ## instructed never to open/print — its bytes are also redacted from

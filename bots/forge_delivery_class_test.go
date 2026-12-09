@@ -80,8 +80,10 @@ func pushesIn(body string) bool {
 const forgeMRSkill = "skills/forge-mr-create.md"
 
 // forgeTokenSecret is the managed credential: an org binds its forge
-// credential to this secret name, and the publisher seals the run's clone
-// credential from it — the credential the run's git gateway pushes with.
+// credential to this name, and the server seals every repo-targeted run's
+// clone credential from it, whatever the workflow declares — the credential
+// the run's git gateway pushes with. Every bundle is therefore in the class
+// its push shape puts it in.
 const forgeTokenSecret = "forge_token"
 
 // deliveryPush is one node that pushes, with the program the run executes.
@@ -325,7 +327,7 @@ func discoverForgePushers(t *testing.T) []forgePusher {
 			continue
 		}
 		cr := ir.Compile(pr.File)
-		if cr.Workflow == nil || cr.Workflow.Secrets[forgeTokenSecret] == nil {
+		if cr.Workflow == nil {
 			continue
 		}
 		bundle := filepath.Dir(rel)
@@ -409,7 +411,7 @@ func discoverForgePushers(t *testing.T) []forgePusher {
 	// #2436 plus the three state-dir watchers are the minimum this repository
 	// has shipped since then.
 	if len(found) < 5 {
-		t.Fatalf("discovered %d forge pushers, want >= 5 — the discriminators are stale: a bundle declares the %q secret and delivers in a shape none of %q, %v or %q reads",
+		t.Fatalf("discovered %d forge pushers, want >= 5 — the discriminators are stale: a bundle pushes under the %q clone credential in a shape none of %q, %v or %q reads",
 			len(found), forgeTokenSecret, deliveryProbeMarker, gitPushSpellings, forgeMRSkill)
 	}
 	return found

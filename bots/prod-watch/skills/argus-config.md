@@ -331,9 +331,10 @@ overrides).
   `poll_sentry`; one token on one line, never quoted. Unbound, blank,
   malformed or refused (401/403) is a lane error named in the coverage
   note; the other lanes still report.
-- `forge_token` — declared only as the carrier of the run's clone
-  credential; nothing in the bot reads it. A cloud run pushes its state
-  through the run's git gateway; local runs authenticate through the host.
+- No forge secret is declared: the server resolves and seals the run's
+  clone credential (under `forge_token`) and never mounts it. A cloud run
+  pushes its state through the run's git gateway; local runs authenticate
+  through the host.
 
 Cloud: bind team secrets by name (`POST /api/teams/<id>/secrets` with
 `{"name":"grafana_token","value":"glsa_…"}`), or a bot-secret binding with

@@ -888,7 +888,7 @@ func TestBotSetup_AWebhookSecretOverrideBindsTheNameForItsDeliveries(t *testing.
 	f := newBotSetupFixture(t)
 	ctx := store.WithTenant(context.Background(), "t1")
 	if _, err := f.s.botSources.Create(ctx, botsource.BotSource{TenantID: "t1", Slug: "forgebot", Files: map[string]string{
-		botsource.MainBotFile: "secrets:\n  forge_token:\n    as: file\n\n" + testBotMain,
+		botsource.MainBotFile: testBotMain,
 		bundle.ManifestFile:   "name: forgebot\ndescription: d\ninvocations:\n  - kind: command\n    command: { name: fixit, scope: any }\n",
 	}}); err != nil {
 		t.Fatal(err)
@@ -1024,7 +1024,7 @@ func TestBotSetup_ARepositoryLaunchPinsTheForgeTokenItsWebhookOverrides(t *testi
 	f := newBotSetupFixture(t)
 	ctx := store.WithTenant(context.Background(), "t1")
 	if _, err := f.s.botSources.Create(ctx, botsource.BotSource{TenantID: "t1", Slug: "forgebot", Files: map[string]string{
-		botsource.MainBotFile: "secrets:\n  forge_token:\n    as: file\n  deploy_key:\n    as: file\n\n" + testBotMain,
+		botsource.MainBotFile: "secrets:\n  deploy_key:\n    as: file\n\n" + testBotMain,
 		bundle.ManifestFile:   "name: forgebot\ndescription: d\ninvocations:\n  - kind: command\n    command: { name: fixit, scope: any }\n",
 	}}); err != nil {
 		t.Fatal(err)

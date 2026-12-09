@@ -52,11 +52,6 @@ vars:
   campaign_lot_room_s: int = 0
 
 secrets:
-  ## Forge access for the cloud clone/push on repo-targeted launches.
-  ## optional: local runs keep host-authenticated git.
-  forge_token:
-    as: file
-    optional: true
   ## Platform credential — a single READ-ONLY file used BY REFERENCE, never
   ## opened or printed. Same store name and same shape as the review-env,
   ## app-dev and product-docs bots', so one installed credential serves them

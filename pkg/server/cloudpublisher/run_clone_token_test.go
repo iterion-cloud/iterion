@@ -115,7 +115,7 @@ func TestTheMinterReceivesTheStoredRepositoryWrite(t *testing.T) {
 		if err := f.p.store.UpdateRunStatus(ctx, "run-push", store.RunStatusFailedResumable, "needs retry"); err != nil {
 			t.Fatal(err)
 		}
-		wf := &ir.Workflow{Name: "guard", Secrets: map[string]*ir.Secret{"forge_token": {}}}
+		wf := &ir.Workflow{Name: "guard"}
 		if err := f.p.SubmitResume(context.Background(), runview.ResumeSpec{
 			RunID: "run-push", Source: "workflow guard:\n  start -> done\n", Answers: map[string]any{"ok": true},
 		}, wf, &runview.CompiledSource{Hash: "hash"}); err != nil {

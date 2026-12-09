@@ -6,8 +6,8 @@ version: 0.5.0
 ## refs/heads/iterion/state/prod-watch (forge.push: state_ref): plan reads
 ## it into the state dir, commit_state commits onto it and pushes through
 ## the run's git gateway; the workspace's branch, index and HEAD are never
-## written. `forge_token` stays declared as the clone-credential carrier
-## only; nothing in the bot reads it.
+## written. No forge secret is declared: the server resolves and seals
+## the clone credential, never mounted.
 ## 0.4.0 — the digest and the session modes (#1701, #1708). `mode=digest`
 ## posts the daily digest — ALWAYS: its absence is the alert — carrying the
 ## watchdog's own health (ticks executed vs expected, lanes silent) and

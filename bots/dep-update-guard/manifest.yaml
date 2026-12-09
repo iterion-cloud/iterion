@@ -13,8 +13,8 @@ version: 2.15.0
 ## disarm are the merge-* gestures (`merge: write`). The agent's alignment
 ## push is a plain `git push` through the run's git gateway (`push:
 ## pr_head`). The standby path (a head already gated) publishes nothing and
-## so arms nothing. `forge_token` stays declared as the clone credential's
-## carrier only; no node reads it (the delivery probe's read is S3-B's).
+## so arms nothing. No secret is declared: the server resolves and seals
+## the clone credential, never mounted.
 ## 2.13.2 — the verify is sized to the sandbox and scoped to what the bump
 ## reaches (#3884). Live on iterion#3785 (run 01a21d43): a verify.sh
 ## mirroring CI with GOMAXPROCS=16 was OOM-killed (exit 137) in a 2-CPU /
@@ -580,7 +580,7 @@ forge:
                              # the publish-review verdict's arming
                              # (arm_automerge, off by default)
   push: pr_head  # push only onto the dependency PR head the forge payload names
-  secret: forge_token  # the clone credential's carrier; no node reads it
+  secret: forge_token  # the pin the server resolves the run's clone credential under; main.bot declares no secret
   webhook:
     # React ONLY to the dependency bots, never human PRs. Maps to
     # webhooks.Config.AuthorAllowlist via the orchestrator.

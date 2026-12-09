@@ -23,21 +23,21 @@ const (
 
 // cloudPublisherReaders are the functions of pkg/server/cloudpublisher that
 // read a forge credential's plaintext, by reader primitive, as
-// "file:function". The generic-secret walk resolves the run's forge token
-// with every other declared secret; the clone credential seal reads the
-// forge token back out of the bundle to bind it to its origins. A new site
-// is a decision, made here.
+// "file:function". The generic-secret walk resolves the workflow's declared
+// secrets; the clone credential resolution resolves the run's forge token
+// itself, under secrets.CloneCredentialNames, and the seal receives it from
+// there — no site reads a forge token back out of the bundle's generic
+// secrets. A new site is a decision, made here.
 var cloudPublisherReaders = map[string][]string{
 	modulePath + "/pkg/secrets.ResolveGenericWithBindingsReport": {
+		"pkg/server/cloudpublisher/clone_credential.go:resolveCloneCredential",
 		"pkg/server/cloudpublisher/publisher.go:resolveAndSealCredentials",
 	},
 	modulePath + "/pkg/secrets.ResolveGenericWithBindings": nil,
 	modulePath + "/pkg/secrets.ResolveGeneric":             nil,
 	modulePath + "/pkg/secrets.OpenGenericSecret":          nil,
 	modulePath + "/pkg/connection.ForgeAdminToken":         nil,
-	bundleSecretRead: {
-		"pkg/server/cloudpublisher/clone_credential.go:sealCloneCredential",
-	},
+	bundleSecretRead: nil,
 }
 
 // isBundleSecrets reports whether e selects the GenericSecrets field of a

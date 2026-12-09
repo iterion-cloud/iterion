@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -26,10 +27,6 @@ import (
 const (
 	cloneBundleTenant = "team-clone"
 	cloneBundleRunID  = "run-clone-bundle"
-	// cloneBundleDecoy is the generic forge_token beside the bundle's clone
-	// credential: the private forge refuses it, so a clone that read the
-	// generic secret first fails on authentication.
-	cloneBundleDecoy = "generic_forge_token_the_forge_refuses"
 )
 
 // privateGitForge is a private https forge (git smart-HTTP behind Basic
@@ -166,14 +163,11 @@ func mustOrigin(t *testing.T, raw string) string {
 	return o
 }
 
-// A bundle's CloneCredential is the token git clones with: the sealed bundle
-// also carries a generic forge_token the private forge refuses, and the
-// clone through prepareRepoWorkspace succeeds only with the clone
-// credential's token.
-func TestTheRunnerClonesWithTheBundleCloneCredentialBeforeAnyGenericSecret(t *testing.T) {
+// A bundle's CloneCredential is the token git clones with: the clone through
+// prepareRepoWorkspace on the private forge succeeds with it.
+func TestTheRunnerClonesWithTheBundleCloneCredential(t *testing.T) {
 	forge := newPrivateGitForge(t)
 	r, msg := sealCloneBundle(t, secrets.RunBundle{
-		GenericSecrets: map[string]string{"forge_token": cloneBundleDecoy},
 		CloneCredential: &secrets.CloneCredential{
 			Name: "forge_token", Token: cloneCredTestToken, Origins: []string{mustOrigin(t, forge.url)},
 		},
@@ -227,7 +221,6 @@ func TestACloneOutsideTheCloneCredentialOriginsIsRefusedBeforeTheClone(t *testin
 	t.Run("outside the origins: refused", func(t *testing.T) {
 		forge := newStandInForge(t)
 		r, msg := sealCloneBundle(t, secrets.RunBundle{
-			GenericSecrets: map[string]string{"forge_token": cloneCredTestToken},
 			CloneCredential: &secrets.CloneCredential{
 				Name: "forge_token", Token: cloneCredTestToken, Origins: []string{"https://gitlab.real.example"},
 			},
@@ -245,7 +238,6 @@ func TestACloneOutsideTheCloneCredentialOriginsIsRefusedBeforeTheClone(t *testin
 	t.Run("on its origin: reaches the forge", func(t *testing.T) {
 		forge := newStandInForge(t)
 		r, msg := sealCloneBundle(t, secrets.RunBundle{
-			GenericSecrets: map[string]string{"forge_token": cloneCredTestToken},
 			CloneCredential: &secrets.CloneCredential{
 				Name: "forge_token", Token: cloneCredTestToken, Origins: []string{"https://gitlab.real.example", mustOrigin(t, forge.url("https"))},
 			},
@@ -260,4 +252,66 @@ func TestACloneOutsideTheCloneCredentialOriginsIsRefusedBeforeTheClone(t *testin
 			t.Fatalf("the clone on the credential's origin never reached the stand-in forge (err = %v)", err)
 		}
 	})
+}
+
+// A bundle carrying a clone credential name among its generic secrets — what
+// a publisher that still mounted the forge token sealed — is refused at
+// claim, before any consumer reads it: the token would otherwise be mounted
+// into the run. Each generic map is refused on its own; a bundle carrying
+// only an unrelated generic secret beside its clone credential opens.
+func TestTheRunnerRefusesABundleCarryingTheCloneCredentialAsAGenericSecret(t *testing.T) {
+	clone := &secrets.CloneCredential{Name: "forge_token", Token: cloneCredTestToken, Origins: []string{"https://gitlab.example"}}
+	for _, tc := range []struct {
+		name    string
+		b       secrets.RunBundle
+		refused bool
+	}{
+		{"forge_token value", secrets.RunBundle{GenericSecrets: map[string]string{"forge_token": "mounted"}, CloneCredential: clone}, true},
+		{"gitlab_token ref", secrets.RunBundle{GenericSecretRefs: map[string]string{"gitlab_token": "id"}}, true},
+		{"github_token hosts", secrets.RunBundle{GenericSecretHosts: map[string][]string{"github_token": {"github.com"}}}, true},
+		{"an unrelated secret", secrets.RunBundle{GenericSecrets: map[string]string{"api_token": "v"}, CloneCredential: clone}, false},
+	} {
+		r, msg := sealRawCloneBundle(t, tc.b)
+		_, cleanup, err := r.injectCredentials(context.Background(), msg)
+		if cleanup != nil {
+			cleanup()
+		}
+		if got := errors.Is(err, secrets.ErrCloneCredentialAsGenericSecret); got != tc.refused {
+			t.Fatalf("%s: injectCredentials = %v, want refused=%v", tc.name, err, tc.refused)
+		}
+		if !tc.refused && err != nil {
+			t.Fatalf("%s: injectCredentials = %v", tc.name, err)
+		}
+	}
+}
+
+// sealRawCloneBundle seals b under the run's DEK the way an older publisher
+// did — without SealRunBundle's own checks — and answers a runner reading it.
+func sealRawCloneBundle(t *testing.T, b secrets.RunBundle) (*Runner, *queue.RunMessage) {
+	t.Helper()
+	dek, err := secrets.NewRunBundleDEK()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dekSealer, err := secrets.NewAESGCMSealer(dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := dekSealer.Seal(body, secrets.RunBundleAAD(cloneBundleTenant, "", cloneBundleRunID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := secrets.NewMemoryRunSecretsStore()
+	if err := runs.Put(store.WithTenant(context.Background(), cloneBundleTenant), secrets.RunSecretsRecord{
+		ID: "ref-raw", TenantID: cloneBundleTenant, RunID: cloneBundleRunID, KeyID: secrets.DEKKeyID, SealedBundle: sealed,
+		CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{cfg: Config{Logger: iterlog.Nop(), RunSecrets: runs}}
+	return r, &queue.RunMessage{RunID: cloneBundleRunID, TenantID: cloneBundleTenant, SecretsRef: "ref-raw", BundleDEK: dek}
 }

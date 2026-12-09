@@ -30,7 +30,7 @@ func (f *cloneLaunchFixture) openPublished(t *testing.T, n int) secrets.RunBundl
 
 func (f *cloneLaunchFixture) launchPushing(t *testing.T, gp *store.RunGitPush) error {
 	t.Helper()
-	wf := &ir.Workflow{Name: "guard", Secrets: map[string]*ir.Secret{"forge_token": {}}}
+	wf := &ir.Workflow{Name: "guard"}
 	_, err := f.p.SubmitLaunch(store.WithIdentity(context.Background(), "team", "webhook:user"), "run-push", runview.LaunchSpec{
 		FilePath: "guard.bot", Source: "workflow guard:\n  start -> done\n",
 		RepoURL: "https://gitlab.com/acme/widgets.git", RepoRef: "deps/bump", BotID: "dep-update-guard",
@@ -65,7 +65,7 @@ func TestTheResumeResealsTheStoredGitPushAndRebindsUnderTheStoredProvider(t *tes
 	if err := f.p.store.UpdateRunStatus(ctx, "run-push", store.RunStatusFailedResumable, "needs retry"); err != nil {
 		t.Fatal(err)
 	}
-	wf := &ir.Workflow{Name: "guard", Secrets: map[string]*ir.Secret{"forge_token": {}}}
+	wf := &ir.Workflow{Name: "guard"}
 	if err := f.p.SubmitResume(context.Background(), runview.ResumeSpec{
 		RunID: "run-push", Source: "workflow guard:\n  start -> done\n", Answers: map[string]any{"ok": true},
 	}, wf, &runview.CompiledSource{Hash: "hash"}); err != nil {

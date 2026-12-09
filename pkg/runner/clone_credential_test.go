@@ -21,61 +21,50 @@ import (
 
 const cloneCredTestToken = "ghs_live_installation_token"
 
-func cloneCredCtx(name string) context.Context {
+// cloneCredCtx is a run whose sealed bundle carries the clone credential
+// name, bound to repoURL's origin: the only carrier git authenticates with.
+func cloneCredCtx(t *testing.T, name, repoURL string) context.Context {
+	t.Helper()
+	origin, err := secrets.CanonicalOrigin(repoURL)
+	if err != nil {
+		t.Fatalf("the origin of %s: %v", repoURL, err)
+	}
 	return secrets.WithCredentials(context.Background(), secrets.Credentials{
-		Generic: map[string]string{name: cloneCredTestToken},
+		Clone: &secrets.CloneCredential{Name: name, Token: cloneCredTestToken, Origins: []string{origin}},
 	})
 }
 
-// The precedence IS the behaviour of the one list every reader shares: the
-// clone's token pick, the host-side pushes, the rotation's store ref and the
-// host lock all agree on which secret a run clones with only because they
-// read the same order. A run carrying several of the names
-// clones with the highest one that holds a VALUE — a blank value is no
-// credential, so the next name is the clone's secret.
-func TestTheCloneCredentialIsTheHighestNameTheRunCarriesAValueFor(t *testing.T) {
-	ctxOf := func(values map[string]string) context.Context {
-		return secrets.WithCredentials(context.Background(), secrets.Credentials{Generic: values})
+// Git authenticates with the bundle's clone credential only: generic
+// secrets under any clone credential name — the shape an older publisher
+// sealed — are never a git credential, alone or beside a clone credential.
+func TestTheRunnerNeverReadsAGenericSecretForGitAuth(t *testing.T) {
+	generic := map[string]string{"forge_token": "tok-forge", "gitlab_token": "tok-gitlab", "github_token": "tok-github"}
+	ctx := secrets.WithCredentials(context.Background(), secrets.Credentials{Generic: generic})
+	if name, token := cloneCredentialToken(ctx); name != "" || token != "" {
+		t.Fatalf("clone credential = %q (token set %v) from generic secrets alone, want none", name, token != "")
 	}
-	cases := []struct {
-		name   string
-		values map[string]string
-		want   string
-	}{
-		{"forge_token outranks gitlab_token and github_token", map[string]string{
-			"forge_token": "tok-forge", "gitlab_token": "tok-gitlab", "github_token": "tok-github",
-		}, "forge_token"},
-		{"gitlab_token outranks github_token", map[string]string{
-			"gitlab_token": "tok-gitlab", "github_token": "tok-github",
-		}, "gitlab_token"},
-		{"a blank forge_token is no credential: gitlab_token clones", map[string]string{
-			"forge_token": "  ", "gitlab_token": "tok-gitlab", "github_token": "tok-github",
-		}, "gitlab_token"},
-		{"github_token alone", map[string]string{"github_token": "tok-github"}, "github_token"},
+	if tok := hostGitToken(ctx); tok != "" {
+		t.Fatal("the host-side git token was read from a generic secret")
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			name, token := cloneCredentialToken(ctxOf(tc.values))
-			if name != tc.want {
-				t.Fatalf("clone credential = %q, want %q", name, tc.want)
-			}
-			if token != tc.values[tc.want] {
-				t.Errorf("clone token = %q, want %s's value %q", token, tc.want, tc.values[tc.want])
-			}
-		})
+	if h := hostGitTokenHolder(ctx); h != nil {
+		t.Fatal("a host-side token holder was seeded from a generic secret")
 	}
-	if name, token := cloneCredentialToken(ctxOf(map[string]string{"forge_token": "", "other": "x"})); name != "" || token != "" {
-		t.Errorf("a run with only blank or foreign names has no clone credential, got %q/%q", name, token)
+	if err := refuseCloneOutsideCredentialHosts(ctx, "https://anywhere.example/o/r.git"); err != nil {
+		t.Fatalf("a run with no clone credential has nothing to lock: %v", err)
+	}
+	ctx = secrets.WithCredentials(context.Background(), secrets.Credentials{
+		Generic: generic,
+		Clone:   &secrets.CloneCredential{Name: "gitlab_token", Token: "tok-clone", Origins: []string{"https://gitlab.example"}},
+	})
+	if name, token := cloneCredentialToken(ctx); name != "gitlab_token" || token != "tok-clone" {
+		t.Fatalf("clone credential = %q (clone token %v), want the bundle's gitlab_token clone credential", name, token == "tok-clone")
 	}
 }
 
-// The rotation must refresh the secret the clone AUTHENTICATED with. Two
-// independent walks over the name precedence — the clone's over the values,
-// the refresher's over the store refs — answered differently the moment a
-// run carried a snapshot-only forge_token beside a ref'd gitlab_token: the
-// rotation then handed the run's git, every five minutes, a token it had
-// never cloned with.
-func TestTheCloneCredentialRotationFollowsTheSecretTheCloneUsed(t *testing.T) {
+// The rotation refreshes the clone credential's own record
+// (CloneCredential.Ref), never a generic secret's ref under a clone
+// credential name.
+func TestTheCloneCredentialRotationFollowsTheCloneCredentialRecord(t *testing.T) {
 	sealer, err := secrets.NewAESGCMSealerFromBase64("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 	if err != nil {
 		t.Fatal(err)
@@ -85,36 +74,20 @@ func TestTheCloneCredentialRotationFollowsTheSecretTheCloneUsed(t *testing.T) {
 		Sealer:         sealer,
 		GenericSecrets: secrets.NewMemoryGenericSecretStore(),
 	}}
-	withCreds := func(values, refs map[string]string) context.Context {
+	withCreds := func(clone *secrets.CloneCredential) context.Context {
 		return secrets.WithCredentials(store.WithTenant(context.Background(), "team-1"), secrets.Credentials{
-			Generic: values, GenericRefs: refs,
+			Generic:     map[string]string{"forge_token": "generic"},
+			GenericRefs: map[string]string{"forge_token": "id-generic"},
+			Clone:       clone,
 		})
 	}
-
-	// The clone used gitlab_token's value: its id is the one to refresh,
-	// not forge_token's, which this run holds a ref for but never cloned
-	// with.
-	ctx := withCreds(
-		map[string]string{"gitlab_token": "cloned-with-this"},
-		map[string]string{"forge_token": "id-forge", "gitlab_token": "id-gitlab"},
-	)
-	if got := r.gitCredentialSecretRef(ctx); got != "id-gitlab" {
-		t.Errorf("rotation ref = %q, want id-gitlab (the secret the clone authenticated with)", got)
+	if got := r.gitCredentialSecretRef(withCreds(&secrets.CloneCredential{Name: "forge_token", Token: "cloned-with-this", Origins: []string{"https://git.example"}, Ref: "id-clone"})); got != "id-clone" {
+		t.Errorf("rotation ref = %q, want id-clone (the clone credential's record)", got)
 	}
-
-	// The clone's secret is snapshot-only: nothing to refresh. Refreshing
-	// the OTHER secret's record would overwrite the clone's credential with
-	// a different secret's value.
-	ctx = withCreds(
-		map[string]string{"forge_token": "cloned-with-this"},
-		map[string]string{"gitlab_token": "id-gitlab"},
-	)
-	if got := r.gitCredentialSecretRef(ctx); got != "" {
-		t.Errorf("rotation ref = %q, want \"\" — the clone's own secret carries no store ref", got)
+	if got := r.gitCredentialSecretRef(withCreds(&secrets.CloneCredential{Name: "forge_token", Token: "cloned-with-this", Origins: []string{"https://git.example"}})); got != "" {
+		t.Errorf("rotation ref = %q, want \"\" — the clone credential carries no record", got)
 	}
-
-	// No token at all: nothing to rotate.
-	if got := r.gitCredentialSecretRef(withCreds(nil, map[string]string{"forge_token": "id-forge"})); got != "" {
+	if got := r.gitCredentialSecretRef(withCreds(nil)); got != "" {
 		t.Errorf("rotation ref = %q, want \"\" for a run with no clone credential", got)
 	}
 }
@@ -243,7 +216,7 @@ func TestAFailedPreparationLeavesNoCloneBehind(t *testing.T) {
 			t.Fatalf("stage the earlier attempt's file: %v", err)
 		}
 		msg := &queue.RunMessage{RunID: cloneGateRunID, RepoURL: forge.url("https"), RepoSHA: "main"}
-		_, _, err := r.prepareRepoWorkspace(cloneCredCtxLocked("gitlab.real.example"), msg)
+		_, _, err := r.prepareRepoWorkspace(cloneCredCtxLocked("https://gitlab.real.example"), msg)
 		if !errors.Is(err, ErrCloneHostOutsideCredentialLock) {
 			t.Fatalf("prepareRepoWorkspace = %v, want the host-lock refusal", err)
 		}
@@ -258,7 +231,9 @@ func TestAFailedPreparationLeavesNoCloneBehind(t *testing.T) {
 		// one the forge never served, so the preparation fails after both.
 		msg := &queue.RunMessage{RunID: cloneGateRunID, RepoURL: forge.url("ssh"), RepoSHA: "main",
 			RepoSHAExpected: strings.Repeat("de", 20)}
-		_, _, err := r.prepareRepoWorkspace(cloneCredCtx("forge_token"), msg)
+		// No credential: a clone credential is presented over http(s) only,
+		// and this case is about the cleanup after a failed preparation.
+		_, _, err := r.prepareRepoWorkspace(context.Background(), msg)
 		if err == nil || !strings.Contains(err.Error(), "admitted for") {
 			t.Fatalf("prepareRepoWorkspace = %v, want the fetched-commit refusal that follows the clone", err)
 		}

@@ -175,8 +175,8 @@ func (r *Runner) recordWorkspaceReset(ctx context.Context, msg *queue.RunMessage
 
 // prepareRepoWorkspace clones the run's RepoURL@RepoSHA into a fresh per-run
 // directory and returns its path. For a private repo it authenticates the
-// HTTPS clone with the bound forge token (forge_token / gitlab_token /
-// github_token from the sealed bundle). The default branch is cloned first so
+// HTTPS clone with the sealed bundle's clone credential (the forge token the
+// server resolved and bound to its origins). The default branch is cloned first so
 // the review base (typically `main`) is present, then the run's ref is fetched
 // and checked out so merge-base diffs resolve.
 //
@@ -318,13 +318,11 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, msg *queue.RunMessage
 	// auto-followed by git.
 	if err := r.runGitAuthEnv(ctx, "", tok, msg.RepoURL, gitEnv, "-c", "http.followRedirects=false", "clone", "--no-tags", "--quiet", msg.RepoURL, dir); err != nil {
 		if tok == "" {
-			// The clone ran with NO forge credential in the run's bundle —
+			// The clone ran with NO clone credential in the run's bundle —
 			// for a private repo that fails on symptoms that never name this
-			// cause ("could not read Username…"). The usual reason: the
-			// workflow declares no forge_token secret, so the repo-targeted
-			// launch's SecretOverrides had nothing to fill (overrides only
-			// populate DECLARED secrets).
-			return "", "", fmt.Errorf("%w (clone ran credential-less: no forge_token/gitlab_token/github_token in the run's sealed bundle — a private repo needs the workflow to declare a forge_token secret for the launch override to fill)", err)
+			// cause ("could not read Username…"): the server resolved no
+			// forge_token/gitlab_token/github_token for the run.
+			return "", "", fmt.Errorf("%w (%s)", err, credentialLessCloneRemedy)
 		}
 		return "", "", forgeCredentialRefused(err, credName)
 	}
@@ -682,6 +680,11 @@ func withHostGitToken(ctx context.Context, h *gitTokenHolder) context.Context {
 	}
 	return context.WithValue(ctx, hostGitTokenKey{}, h)
 }
+
+// credentialLessCloneRemedy is what a failed clone that ran without a clone
+// credential tells the operator.
+const credentialLessCloneRemedy = "clone ran credential-less: the server resolved no clone credential for this run — " +
+	"a private repository needs the forge connected (a forge connection) or forge_token pinned for this bot"
 
 // hostGitToken is the token a host-side git command presents to the forge:
 // the current value of the holder executeRun attaches (withHostGitToken), so

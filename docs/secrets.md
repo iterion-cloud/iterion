@@ -590,8 +590,9 @@ meaning they could not keep would change on the way.
 **On GitHub a cloud run receives no personal token.** Before anything is
 sealed the server vets every workflow secret a run resolved: the managed
 secret of a GitHub PAT or OAuth connection, the managed copy of a stored PAT
-of a refused kind, and a hand-entered `forge_token` / `gitlab_token` /
-`github_token` carrying a GitHub token prefix, on a GitHub lane or cloning a
+of a refused kind, and a hand-entered clone credential (a stored
+`forge_token` / `gitlab_token` / `github_token` the server resolves for the
+run) carrying a GitHub token prefix, on a GitHub lane or cloning a
 GitHub forge refuse the launch (`cloudpublisher.ErrRunForgeCredentialRefused`),
 naming the remedy: a GitHub App connection, whose installation token is the
 only GitHub credential a run receives. A GitLab OAuth connection's own token
@@ -669,9 +670,19 @@ keeps the value it holds, the pod log says why, and the run's timeline
 records a `secret_refresh_refused` event (secret, stage, reason — never the
 value), once per refused value.
 
-**The clone credential of a cloud run never enters the workspace.** A
-repo-targeted run clones with the first of `forge_token`, `gitlab_token`,
-`github_token` its bundle carries a value for. The runner holds THAT token in
+**The clone credential of a cloud run never enters the workspace.** The
+server resolves a repo-targeted run's clone credential itself — the first of
+`forge_token`, `gitlab_token`, `github_token` that resolves over the launch's
+pins, the bot's bindings, the owner's and the team's records — and seals it
+in the bundle's `clone_credential` field only, never among the generic
+secrets: it is never mounted as a file or an env var. A workflow that
+declares any of those names is refused at launch
+(`secrets.ErrCloneCredentialDeclared`, bundle diagnostic C216), and a runner
+refuses at claim a bundle that carries one as a generic secret. A run whose
+push allowance writes the repository (a push mode other than `none`, or
+repository write) and for which none resolves is refused at launch; any other
+repo-targeted run clones anonymously. The run's secret guard registers the
+token redaction-only. The runner holds THAT token in
 memory, refreshed on every rotation, and presents it only from its own git on
 the runner host — the clone, the fetches, the LFS smudges, the bank's pushes,
 the LFS upload and the workspace checkpoint — as a header in git's
@@ -679,11 +690,10 @@ environment, bound to the forge's origin. The clone keeps no credential: no
 credential store, no `credential.helper`, no token in `.git/config`. The
 agent's own `git` reaches the repository through the run's git gateway, with
 a per-run bearer instead of the token. The clone credential therefore spends
-no sink of the workspace, and its `sinks:` declaration has nothing to grant
-there. Only an accepted workspace keeps its clone: every other end of the
+no sink of the workspace. Only an accepted workspace keeps its clone: every other end of the
 preparation — a refusal, or a failure after the clone — removes the run's
-clone directory. The secret the rotation refreshes is the one the clone
-authenticated with, never another name of the precedence.
+clone directory. The record the rotation refreshes is the clone credential's
+own (`clone_credential.ref`).
 
 **The clone credential is bound to its forge's origins.** The publisher seals
 that token in the bundle's own `clone_credential` field, with the exact
@@ -826,16 +836,14 @@ that only needs the credential on *some* runs:
 
 ```iter fragment
 secrets:
-  forge_token:
+  deploy_token:
     as: file
     optional: true   # mounted when bound/resolved; skipped otherwise
 ```
 
-This is how a forge-agnostic reviewer (Revi) accepts an org's posting
-token on an unattended webhook launch (the org binds its credential to
-`forge_token`) while still running locally with host CLI auth when it
-isn't provided. The agent reads the file path/env only — never the
-contents.
+A forge credential is never declared this way: the server resolves a
+repo-targeted run's clone credential itself and refuses a workflow that
+declares `forge_token`, `gitlab_token` or `github_token`.
 
 #### Recipe: deploy to a real test instance + e2e loop
 

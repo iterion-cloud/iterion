@@ -196,43 +196,33 @@ func TestCheckConsistency(t *testing.T) {
 			},
 		},
 		{
-			name: "forge secret declared as file is clean",
+			name: "a forge-active bot declaring no clone credential is clean",
+			in: bundlelint.Input{
+				Manifest: &bundle.Manifest{Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}}},
+				Workflow: wf("b", nil, nil, nil),
+			},
+		},
+		{
+			name: "a forge-active bot declaring forge_token as a file trips C216",
 			in: bundlelint.Input{
 				Manifest: &bundle.Manifest{Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}}},
 				Workflow: wf("b", nil, map[string]string{"forge_token": "file"}, nil),
 			},
+			codes: []string{"C216"},
 		},
 		{
-			name: "forge secret missing trips C210",
-			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}}},
-				Workflow: wf("b", nil, nil, nil),
-			},
-			codes: []string{"C210"},
-		},
-		{
-			name: "forge secret via kind:forge invocation, missing, trips C210",
-			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Invocations: []bundle.Invocation{
-					{Kind: bundle.InvocationKindForge, Forge: &bundle.InvocationForge{Event: bundle.ForgeEventPullRequest}},
-				}},
-				Workflow: wf("b", nil, nil, nil),
-			},
-			codes: []string{"C210"},
-		},
-		{
-			name: "forge secret declared as env trips C211",
-			in: bundlelint.Input{
-				Manifest: &bundle.Manifest{Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}, Secret: "gl_pat"}},
-				Workflow: wf("b", nil, map[string]string{"gl_pat": "env"}, nil),
-			},
-			codes: []string{"C211"},
-		},
-		{
-			name: "no forge block, no forge invocation: forge secret unchecked",
+			name: "a bot with no forge block declaring gitlab_token as env trips C216",
 			in: bundlelint.Input{
 				Manifest: &bundle.Manifest{Name: "b"},
-				Workflow: wf("b", nil, nil, nil),
+				Workflow: wf("b", nil, map[string]string{"gitlab_token": "env"}, nil),
+			},
+			codes: []string{"C216"},
+		},
+		{
+			name: "a secret of another name is not a clone credential",
+			in: bundlelint.Input{
+				Manifest: &bundle.Manifest{Name: "b", Forge: &bundle.ForgeRequirements{Events: []string{bundle.ForgeEventPullRequest}}},
+				Workflow: wf("b", nil, map[string]string{"gl_pat": "env"}, nil),
 			},
 		},
 		{

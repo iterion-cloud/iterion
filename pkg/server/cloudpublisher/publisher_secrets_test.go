@@ -189,12 +189,9 @@ func TestSubmitResumeReusesWebhookRepoAndBotSecretBinding(t *testing.T) {
 	// bound to the forge the launch clones from.
 	p.SetCloneCredentialBinder(fixedCloneBinder("https://git.example"))
 	ctx := store.WithIdentity(context.Background(), "team", "webhook:user")
-	wf := &ir.Workflow{
-		Name: "review",
-		Secrets: map[string]*ir.Secret{
-			"forge_token": {},
-		},
-	}
+	// The workflow declares no secret: the server resolves the clone
+	// credential through the bot's binding itself.
+	wf := &ir.Workflow{Name: "review"}
 	spec := runview.LaunchSpec{
 		FilePath: "review.bot",
 		Source:   "workflow review:\n  start -> done\n",
@@ -236,10 +233,11 @@ func TestSubmitResumeReusesWebhookRepoAndBotSecretBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenRunBundle: %v", err)
 	}
-	if got := bundle.GenericSecrets["forge_token"]; got != "bot-bound-token" {
-		t.Fatalf("resume generic secret forge_token = %q, want bot-bound-token (via bot binding, with no same-name team secret)", got)
+	if len(bundle.GenericSecrets) != 0 {
+		t.Fatalf("the resume bundle carries %d generic secret(s): the clone credential is never one", len(bundle.GenericSecrets))
 	}
-	// The resume re-binds the clone credential from the prior document's
+	// The resume re-resolves the clone credential through the bot binding
+	// (no same-name team secret) and re-binds it from the prior document's
 	// repository URL, like the launch did.
 	if cc := bundle.CloneCredential; cc == nil || cc.Token != "bot-bound-token" || len(cc.Origins) != 1 || cc.Origins[0] != "https://git.example" {
 		t.Fatal("the resume's clone credential is not bot-bound-token bound to exactly https://git.example")
@@ -532,11 +530,11 @@ func TestSubmitResume_UnreadableRequiredSecretIsRetried(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := mem.Create(context.Background(), secrets.GenericSecret{ID: id, ScopeTeamID: "team", Name: "org_forge_token", SealedSecret: sealed, CreatedAt: time.Now().UTC()}); err != nil {
+		if err := mem.Create(context.Background(), secrets.GenericSecret{ID: id, ScopeTeamID: "team", Name: "org_api_token", SealedSecret: sealed, CreatedAt: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
 		bindings := secrets.NewMemoryBotSecretBindingStore()
-		if err := bindings.Create(context.Background(), secrets.BotSecretBinding{ID: "b1", TenantID: "team", BotID: "review-pr", SecretID: id, SecretNameForWorkflow: "forge_token", CreatedAt: time.Now().UTC()}); err != nil {
+		if err := bindings.Create(context.Background(), secrets.BotSecretBinding{ID: "b1", TenantID: "team", BotID: "review-pr", SecretID: id, SecretNameForWorkflow: "api_token", CreatedAt: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
 		w := &world{st: st, gs: &flakyGetSecrets{GenericSecretStore: mem}}
@@ -549,7 +547,7 @@ func TestSubmitResume_UnreadableRequiredSecretIsRetried(t *testing.T) {
 	}
 	ctx := store.WithIdentity(context.Background(), "team", "webhook:user")
 	spec := runview.LaunchSpec{FilePath: "review.bot", Source: "workflow review:\n  start -> done\n", BotID: "review-pr"}
-	wf := &ir.Workflow{Name: "review", Secrets: map[string]*ir.Secret{"forge_token": {}}}
+	wf := &ir.Workflow{Name: "review", Secrets: map[string]*ir.Secret{"api_token": {}}}
 	launch := func(t *testing.T, w *world, p *Publisher, runID string) {
 		t.Helper()
 		if _, err := p.SubmitLaunch(ctx, runID, spec, wf, &runview.CompiledSource{Hash: "hash"}); err != nil {
@@ -570,7 +568,7 @@ func TestSubmitResume_UnreadableRequiredSecretIsRetried(t *testing.T) {
 		if errors.Is(err, secrets.ErrRequiredSecretUnresolved) || runview.ResumeNeedsOperator(err) {
 			t.Fatalf("a read error typed as a secret that resolves to nothing — the sweeper would abandon the run: %v", err)
 		}
-		if !strings.Contains(err.Error(), "forge_token") {
+		if !strings.Contains(err.Error(), "api_token") {
 			t.Fatalf("the refusal does not name the secret: %v", err)
 		}
 	}
@@ -610,7 +608,7 @@ func TestSubmitResume_UnreadableRequiredSecretIsRetried(t *testing.T) {
 		p := w.pub(sealer)
 		launch(t, w, p, "run-mixed")
 		w.gs.failing = true
-		both := &ir.Workflow{Name: "review", Secrets: map[string]*ir.Secret{"forge_token": {}, "never_stored": {}}}
+		both := &ir.Workflow{Name: "review", Secrets: map[string]*ir.Secret{"api_token": {}, "never_stored": {}}}
 		if err := resume(p, "run-mixed", both); !errors.Is(err, secrets.ErrRequiredSecretUnresolved) || !runview.ResumeNeedsOperator(err) {
 			t.Fatalf("a required secret stored nowhere: %v, want the operator's refusal", err)
 		}

@@ -93,8 +93,8 @@ per category; the full recipe (incl. `--tz`) is in
 - **Secrets** — `webhooks` (JSON map name → incoming-webhook URL), mounted
   `as: file` and `optional: true`, so collect runs and dry-run digests need no
   binding. Sinks reference webhooks by NAME, so URLs never enter the repo.
-  `forge_token` is declared only as the cloud run's clone credential; nothing
-  in the bot reads it.
+  No forge secret is declared: the server resolves and seals the cloud run's
+  clone credential, never mounted.
 - **State branch** — with `state_commit=true` the state lives on
   `iterion/state/feed-watch` (manifest `forge.push: state_ref`): the first
   reader of each mode loads it, every commit is made on top of what was

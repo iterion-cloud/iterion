@@ -492,7 +492,7 @@ func (m *converseModel) observed() converseSeen {
 // reminder — is the only turn that answers, and it fills skipped_reason with
 // filler beside its draft, as a step-limited model does. The draft it hands
 // back then runs through the bundle's real publish_reply on the same
-// executor, under a guard built from the bundle's forge_token declaration:
+// executor, under a guard holding the run's clone credential:
 // the fake forge receives exactly one POST carrying that draft and the run
 // link, and the node reports the posted note. Before the deterministic node,
 // this path ended with the answer drafted and never posted.
@@ -533,15 +533,11 @@ func TestReviConverseStepLimitedDraftIsStillPublished(t *testing.T) {
 	if err := tool.RegisterClawTodo(tools); err != nil {
 		t.Fatal(err)
 	}
-	tokenFile := filepath.Join(t.TempDir(), "forge_token")
+	// The run's clone credential, as the run's guard registers it: redaction
+	// only — the workflow declares no secret, and nothing is mounted.
 	const token = "forge-token-step-limit-91ab"
-	if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	decl := wf.Secrets["forge_token"]
 	guard := secretguard.New([]secretguard.Secret{{
-		Name: "forge_token", Value: token, Placeholder: secretguard.PlaceholderForName("forge_token"),
-		FilePath: tokenFile, Env: decl.Env, Sinks: append([]string(nil), decl.Sinks...),
+		Name: CloneCredentialGuardName, Value: token, RedactOnly: true,
 	}}, secretguard.DefaultConfig())
 	var onClaw ModelOverrides
 	onClaw.SetBackend(agent.ID, delegate.BackendClaw)

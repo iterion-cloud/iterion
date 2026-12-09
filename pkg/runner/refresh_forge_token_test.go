@@ -253,7 +253,7 @@ func TestRefreshGitCredentialsOnce_AdmitsAnInstallationTokenRotation(t *testing.
 // carry keeps the sealed value — the one the run vetter judged — and the
 // refusal is recorded on the run's timeline.
 func TestRefreshRefdSecretsAtClaim_RefusesAKindTheSealedValueDidNotCarry(t *testing.T) {
-	f := newRedeliveryFixture(t, refreshOAuthUserToken)
+	f := newRedeliveryFixture(t, refreshOAuthUserToken, "https://gitlab.example")
 	st, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

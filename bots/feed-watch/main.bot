@@ -136,12 +136,6 @@ secrets:
   webhooks:
     as: file
     optional: true
-  ## Declared only so the cloud publisher resolves the run's clone
-  ## credential from it; nothing in this bot reads it. The state push goes
-  ## through the run's git gateway.
-  forge_token:
-    as: file
-    optional: true
 
 ## ─── Prompts ────────────────────────────────────────────────────
 prompt synthesize_system:

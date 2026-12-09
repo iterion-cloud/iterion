@@ -80,8 +80,8 @@ Secrets: `webhooks` (JSON map name → incoming-webhook URL, shared with
 feed-watch and vuln-watch), `grafana_token` (a Grafana service-account
 token with datasource query rights), `sentry_token` (a Sentry auth token
 with `project:read` + `event:read`). All mounted as read-only files; only
-deterministic nodes read them. `forge_token` is declared only as the carrier
-of the run's clone credential: nothing in the bot reads it.
+deterministic nodes read them. No forge secret is declared: the server
+resolves and seals the run's clone credential, never mounted.
 
 With `state_commit=true` the state lives on the bot's own branch,
 `refs/heads/iterion/state/prod-watch` (manifest `forge.push: state_ref`):

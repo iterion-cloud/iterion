@@ -37,13 +37,6 @@ vars:
   ## arbitrations on one lot is a signal, not a queue to drain.
   budget_per_lot: int = 2
 
-secrets:
-  ## Forge access for the cloud clone/push on repo-targeted launches.
-  ## optional: local runs keep host-authenticated git.
-  forge_token:
-    as: file
-    optional: true
-
 ## ─── Prompts ───────────────────────────────────────────────────────
 prompt judge_system:
   You are the arbitration judge of a modernisation programme. Lots that hit

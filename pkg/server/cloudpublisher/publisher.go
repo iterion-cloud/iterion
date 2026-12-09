@@ -19,6 +19,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/dsl/unit"
 	"github.com/google/uuid"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -124,7 +125,7 @@ type Config struct {
 	// rotates would otherwise let a long run die at token expiry.
 	RotatedOAuthKinds []secrets.OAuthKind
 	// ForgeConnections, when non-nil, lets the publisher resolve the
-	// github_app connection a run's forge_token came from and thread its
+	// github_app connection a run's clone credential came from and thread its
 	// bot login to the runner, so an installation token's commits are
 	// attributed to the App bot (the runner can't self-resolve it — see
 	// RunBundle.ForgeAppBotLogin).
@@ -642,6 +643,25 @@ func requiredSecretsRefusal(missing []string, unreadable map[string]error) error
 	return fmt.Errorf("cloudpublisher: %s — a stored candidate could not be read: %w", secrets.RequiredSecretsError(missing, "this team/bot").Error(), errors.Join(readErrs...))
 }
 
+// markGenericSecretsUsed bumps last_used_at on the generic-secret records a
+// run was given. Best-effort observability, off the launch's critical path:
+// fired detached with a short timeout so a slow Mongo write does not block
+// the publish. Ids that are empty (a value no record holds) are skipped.
+func (p *Publisher) markGenericSecretsUsed(tenantID string, ids []string) {
+	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == "" })
+	if len(ids) == 0 || p.genericSecrets == nil {
+		return
+	}
+	t := time.Now().UTC()
+	p.goSafeDetached("generic-secret-markused", func() {
+		bg, cancel := context.WithTimeout(store.WithTenant(context.Background(), tenantID), 5*time.Second)
+		defer cancel()
+		for _, id := range ids {
+			_ = p.genericSecrets.MarkUsed(bg, id, t)
+		}
+	})
+}
+
 // appBotLoginForForgeToken returns the github_app bot login (e.g.
 // "iterion-forge-1234[bot]") whose managed secret backs the run's resolved
 // forge push token, or "" when the token is a PAT/OAuth/GitLab token (the
@@ -1023,11 +1043,12 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 				}
 
 			case credentialTierGeneric:
-				// An untrusted workspace resolves NO workflow secret. This is
-				// the tier that puts the tenant's forge_token into the run's
-				// credential bundle, and the runner authenticates its git
-				// with that token (pkg/runner/loop_gitws.go) against a
-				// working tree whose content the PR author wrote. The
+				// An untrusted workspace resolves NO workflow secret and no
+				// clone credential. This is the tier that puts the tenant's
+				// secrets into the run's credential bundle, and the runner
+				// authenticates its git with the clone credential
+				// (pkg/runner/loop_gitws.go) against a working tree whose
+				// content the PR author wrote. The
 				// refusal is loud rather than a silent skip: a bot
 				// whose manifest declares a secret it cannot be given here is
 				// a misconfigured lane, not a run to start anyway.
@@ -1046,14 +1067,24 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					}
 					return nil
 				}
+				// A workflow declaring a clone credential name is refused:
+				// the forge token reaches a run as its clone credential only,
+				// never as a declared secret. SubmitLaunch and SubmitResume
+				// refuse it before anything persists; this is the backstop of
+				// every walk.
+				if err := refuseDeclaredCloneCredential(runID, wf); err != nil {
+					return err
+				}
 				// 2. Workflow/user generic secrets. A declared secret with an empty
 				// value means "resolve a stored secret of the same name" for this run.
+				genericResolved := map[string]secrets.GenericResolution{}
 				if p.genericSecrets != nil && wf != nil && len(wf.Secrets) > 0 {
 					names := genericSecretNamesForWorkflow(wf)
 					resolved, unreadable, err := secrets.ResolveGenericWithBindingsReport(ctx, p.genericSecrets, p.botBindings, tenantID, ownerID, botID, names, secretOverrides, p.sealer, p.logger)
 					if err != nil {
 						return fmt.Errorf("cloudpublisher: resolve workflow secrets: %w", err)
 					}
+					genericResolved = resolved
 					// Required-secret launch gate: a non-`optional` declared secret with no
 					// inline value MUST resolve to a non-empty value. If it resolves to
 					// nothing (store secret deleted, no binding, no override) fail the launch
@@ -1069,7 +1100,6 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 					if missing := secrets.UnresolvedRequired(wf.RequiredSecretNames(), haveValue); len(missing) > 0 {
 						return requiredSecretsRefusal(missing, unreadable)
 					}
-					now := time.Now().UTC()
 					usedIDs := make([]string, 0, len(resolved))
 					for name, r := range resolved {
 						if len(r.Plaintext) == 0 {
@@ -1098,35 +1128,48 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 						}
 						usedIDs = append(usedIDs, r.SecretID)
 					}
-					if len(usedIDs) > 0 {
-						ids, t, tenant := usedIDs, now, tenantID
-						p.goSafeDetached("generic-secret-markused", func() {
-							bg, cancel := context.WithTimeout(store.WithTenant(context.Background(), tenant), 5*time.Second)
-							defer cancel()
-							for _, id := range ids {
-								_ = p.genericSecrets.MarkUsed(bg, id, t)
-							}
-						})
-					}
-					// A credential of a kind no run receives (a GitHub personal
-					// token, a refused stored PAT, a forge token iterion did not
-					// provide, a forge, tracker or registry credential within a
-					// model's reach) refuses the launch before anything is sealed.
-					if err := p.vetRunForgeSecrets(ctx, runID, tenantID, clone, wf, bundle.GenericSecrets, bundle.GenericSecretRefs, resolved); err != nil {
-						return err
-					}
-					// When the run's forge token came from a github_app connection,
-					// thread the App bot login so the runner can seed the App-bot git
-					// committer (an installation token can't `GET /user`). Best-effort:
-					// a lookup failure just leaves the neutral fallback identity.
-					if login := p.appBotLoginForForgeToken(ctx, tenantID, resolved); login != "" {
+					p.markGenericSecretsUsed(tenantID, usedIDs)
+				}
+				// 3. The clone credential of a repo-targeted run, resolved by
+				// the server itself — whatever the workflow declares.
+				cloneName, cloneRes, err := p.resolveCloneCredential(ctx, runID, tenantID, ownerID, botID, secretOverrides, clone)
+				if err != nil {
+					return err
+				}
+				// A credential of a kind no run receives (a GitHub personal
+				// token, a refused stored PAT, a forge token iterion did not
+				// provide, a forge, tracker or registry credential within a
+				// model's reach) refuses the launch before anything is sealed:
+				// the declared secrets and the clone credential, judged
+				// together.
+				vetValues, vetRefs := map[string]string{}, map[string]string{}
+				vetResolved := map[string]secrets.GenericResolution{}
+				maps.Copy(vetValues, bundle.GenericSecrets)
+				maps.Copy(vetRefs, bundle.GenericSecretRefs)
+				maps.Copy(vetResolved, genericResolved)
+				if cloneName != "" {
+					vetValues[cloneName] = string(cloneRes.Plaintext)
+					vetRefs[cloneName] = cloneRes.SecretID
+					vetResolved[cloneName] = cloneRes
+				}
+				if err := p.vetRunForgeSecrets(ctx, runID, tenantID, clone, wf, vetValues, vetRefs, vetResolved); err != nil {
+					return err
+				}
+				if cloneName != "" {
+					p.markGenericSecretsUsed(tenantID, []string{cloneRes.SecretID})
+					// When the run's forge token came from a github_app
+					// connection, thread the App bot login so the runner can
+					// seed the App-bot git committer (an installation token
+					// can't `GET /user`). Best-effort: a lookup failure just
+					// leaves the neutral fallback identity.
+					if login := p.appBotLoginForForgeToken(ctx, tenantID, map[string]secrets.GenericResolution{cloneName: cloneRes}); login != "" {
 						bundle.ForgeAppBotLogin = login
 					}
-					// A repo-targeted run's clone credential is sealed bound to
-					// the origins its provenance allows, and the launch is
-					// refused when the repository URL is on none of them —
-					// whichever lane named that URL.
-					if err := p.sealCloneCredential(ctx, runID, tenantID, clone, &bundle, resolved); err != nil {
+					// The clone credential is sealed bound to the origins its
+					// provenance allows, and the launch is refused when the
+					// repository URL is on none of them — whichever lane
+					// named that URL.
+					if err := p.sealCloneCredential(ctx, runID, tenantID, clone, &bundle, cloneName, cloneRes); err != nil {
 						return err
 					}
 					// The push allowance the server decided travels beside the
@@ -1830,7 +1873,7 @@ func (p *Publisher) resolveAndSealCredentials(ctx context.Context, runID, orgID,
 	// to refuse. A launch never reaches this with nothing (team_gateway needs
 	// the sealed key); a resume replaying the stamp may, when the team's key
 	// is gone since.
-	if noLLMCred && len(bundle.GenericSecrets) == 0 && !teamGateway {
+	if noLLMCred && len(bundle.GenericSecrets) == 0 && bundle.CloneCredential == nil && !teamGateway {
 		return res, nil
 	}
 
@@ -4115,6 +4158,13 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	if err := refuseLaunchVarForgeTokens(runID, inputs); err != nil {
 		return runview.LaunchSubmission{}, err
 	}
+	// A workflow declaring a clone credential name is refused here, before
+	// anything persists: the server seals the run's forge token itself and
+	// never mounts it. Every cloud lane (API, studio, webhook, trigger,
+	// schedule, connector, board dispatch) launches through this point.
+	if err := refuseDeclaredCloneCredential(runID, wf); err != nil {
+		return runview.LaunchSubmission{}, err
+	}
 	// The team's pool mapping, resolved BEFORE anything persists: the run
 	// document freezes it (a later re-mapping must not move this run), and
 	// a mapped team whose pool dispatch is not wired yet is refused here —
@@ -4897,6 +4947,11 @@ func publishInstant(now time.Time, marker time.Time, grant *credpool.Grant) time
 }
 
 func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, wf *ir.Workflow, cs *runview.CompiledSource) (retErr error) {
+	// A resume serves the workflow again, warm or cold: one declaring a
+	// clone credential name is refused before either continues it.
+	if err := refuseDeclaredCloneCredential(spec.RunID, wf); err != nil {
+		return err
+	}
 	// A run its runner holds warm (ADR-183) continues in place there; any
 	// other answer, or one the holder does not continue, resumes cold below.
 	handled, judged, err := p.tryWarmResume(ctx, spec)

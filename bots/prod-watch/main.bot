@@ -187,14 +187,6 @@ secrets:
   sentry_token:
     as: file
     optional: true
-  ## The forge connection's credential, declared only so the publisher
-  ## resolves the run's clone credential from it. Nothing in this bot reads
-  ## it: the state push goes through the run's git gateway, which holds the
-  ## credential outside the run. optional: true — a local run authenticates
-  ## git through the host.
-  forge_token:
-    as: file
-    optional: true
 
 ## ─── Schemas ────────────────────────────────────────────────────
 schema plan_output:

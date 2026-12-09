@@ -462,7 +462,8 @@ Vetty and Billy are not the only bots that push under the managed forge
 credential, and the same raw 403 waits for any of them. So the question is
 asked of the whole class rather than of a list, by
 [bots/forge_delivery_class_test.go](../bots/forge_delivery_class_test.go):
-every bundle that declares the `forge_token` secret **and** can deliver —
+every bundle that can deliver — every repo-targeted run holds the clone
+credential the server seals, so the class is the delivery shape alone:
 a program of its own calling `git push`, a bundle shipping
 `skills/forge-mr-create.md`, or a `delivery_probe` already — owes one of three
 answers, and a bundle that joins the class owing none reddens the suite.
