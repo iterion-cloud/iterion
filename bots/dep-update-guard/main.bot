@@ -230,6 +230,12 @@ vars:
   ## test-binary link of a large module needs on the order of 1-2 GiB. 0 turns
   ## the memory cap off; verify_cpus, when set, wins over both.
   verify_mem_per_job_mib: int = 2048
+  ## The size, in characters, of the dependency diff the audit is handed
+  ## (bump_summary). A diff past it is never audited in part: continuity
+  ## holds the head (hold_scope), the reason naming the size, because a
+  ## verdict covers the whole diff. Raise it for a repository whose lockfile
+  ## bumps are larger; the prompt grows with it.
+  audit_diff_max_chars: int = 18000
 
 ## ─── Prompts ────────────────────────────────────────────────────
 prompt security_audit_system:
@@ -701,8 +707,14 @@ schema prepare_output:
   ## WHICH package moved — say so rather than claim a clean read.
   no_manifest: bool
   ## degraded: the diff is not the true base..HEAD bump (base unreachable).
+  ## continuity holds such a head: what lies before HEAD~1 was never listed.
   degraded: bool
   degraded_reason: string
+  ## truncated: the audit's diff is longer than audit_diff_max_chars and
+  ## bump_summary holds only its start; diff_chars is its full length.
+  ## continuity holds such a head: the audit would read part of it.
+  truncated: bool
+  diff_chars: int
   ## head_sha: the commit this run read. The audit, the alignment and the
   ## verdict are all statements ABOUT this commit and no other.
   head_sha: string
@@ -711,14 +723,18 @@ schema continuity_input:
   ## head_sha: prepare.head_sha, the head whose change is identified.
   head_sha: string
   ## degraded: prepare could not diff against the true base, so no change
-  ## identity exists.
+  ## identity exists, and the head is held (degraded_reason says why).
   degraded: bool
+  degraded_reason: string
   ## The head's files outside the dependency files (prepare's
   ## has_non_dep_changes and non_dep_files), and no_manifest: with no
   ## manifest recognised, the audit scope is already the full diff.
   has_non_dep_changes: bool
   non_dep_files: string[]
   no_manifest: bool
+  ## truncated / diff_chars: the audit's diff is cut (prepare's own fields).
+  truncated: bool
+  diff_chars: int
 
 ## What the gate history says about this head's change. At most one of
 ## scope_hold / carry / already_gated / carry_hold is true; none means the
@@ -730,6 +746,9 @@ schema continuity_output:
   ## the head still holding what that commit wrote). Decided before every
   ## other answer: no audit, carry or re-publication of a green covers a
   ## change nobody audited. outside_scope lists the files not accounted for.
+  ## A degraded prepare (base unreachable) and a dependency diff past
+  ## audit_diff_max_chars are held the same way, outside_scope empty: the
+  ## audit would read part of the change only.
   scope_hold: bool
   outside_scope: string[]
   ## carry: an eligible green verdict, younger than carry_max_age_h, was
@@ -1125,12 +1144,16 @@ human escalate:
 ##    the scope to the full diff instead of handing over nothing.
 ##  - an unresolvable base (shallow clone, base ref not fetched) yields no
 ##    changed files, which reads as "nothing to do" and ends the run mute.
-##    It degrades LOUDLY: is_empty stays false, `degraded` says why.
+##    It degrades LOUDLY: is_empty stays false, `degraded` says why, and
+##    continuity holds the head: the commits before HEAD~1 were never read.
+##  - a diff past audit_diff_max_chars is cut for the prompt; `truncated`
+##    says so, and continuity holds the head rather than audit part of it.
 tool prepare:
-  command: `WS={{vars.workspace_dir}} BASE={{vars.base_ref}} python3 -I -c "
+  command: `WS={{vars.workspace_dir}} BASE={{vars.base_ref}} MAX_CHARS={{vars.audit_diff_max_chars}} python3 -I -c "
 import os, subprocess, json, re
 os.chdir(os.environ['WS'])
 base = os.environ.get('BASE', 'main') or 'main'
+max_chars = int(os.environ['MAX_CHARS'])
 
 def git(args):
     p = subprocess.run(['git'] + args, capture_output=True, text=True)
@@ -1194,10 +1217,11 @@ no_manifest = not dep
 # Never hand the auditor an empty diff: with nothing recognised, the WHOLE
 # change set is the audit scope.
 scope = dep if dep else files
-summary = ''
+summary, diff_chars = '', 0
 if scope:
     d = diff(scope)
-    summary = d[:18000] + ('\n…(truncated)…' if len(d) > 18000 else '')
+    diff_chars = len(d)
+    summary = d[:max_chars] + ('\n…(truncated)…' if len(d) > max_chars else '')
 non = [f for f in files if f not in dep]
 # The commit the audit is about to run against. Carried downstream so a merge
 # can prove it targets what was audited, rather than whatever the branch holds
@@ -1207,6 +1231,7 @@ print(json.dumps({'is_empty': len(files)==0 and not degraded, 'dep_files': dep,
                   'changed_files': len(files), 'bump_summary': summary,
                   'has_non_dep_changes': len(non)>0, 'non_dep_files': non, 'no_manifest': no_manifest,
                   'degraded': bool(degraded), 'degraded_reason': degraded,
+                  'truncated': diff_chars > max_chars, 'diff_chars': diff_chars,
                   'head_sha': head_sha}))
 "`
   output: prepare_output
@@ -1270,9 +1295,13 @@ tool continuity:
     run_id = {{run.id}}
     head_sha = {{input.head_sha}}
     degraded = {{input.degraded}}
+    degraded_reason = {{input.degraded_reason}}
     has_non_dep_changes = {{input.has_non_dep_changes}}
     non_dep_files = {{input.non_dep_files}}
     no_manifest = {{input.no_manifest}}
+    truncated = {{input.truncated}}
+    diff_chars = {{input.diff_chars}}
+    max_chars = {{vars.audit_diff_max_chars}}
 
     # >>> vetty-change-identity/v1
     # Byte-identical in `continuity` and `post_feedback`: the id one stamps is
@@ -1488,6 +1517,18 @@ tool continuity:
         spans = [chr(96) + plain(p) + chr(96) for p in paths[:10]]
         more = len(paths) - len(spans)
         return ", ".join(spans) + (" and " + str(more) + " more" if more > 0 else "")
+    # What the audit is handed must be the whole change. A degraded prepare
+    # listed only HEAD~1..HEAD — the commits before it were never read — and
+    # a diff past audit_diff_max_chars reaches the audit cut: either way a
+    # verdict would cover content nobody audited, so the head is held, by
+    # name, before anything else is decided.
+    if bool(degraded):
+        out("prepare could not diff against the true base (" + (s(degraded_reason) or "base unreachable") +
+            "), so only the last commit was listed and nothing before it was audited: held", scope=True)
+    if bool(truncated):
+        out("the dependency diff is " + s(diff_chars) + " characters, past audit_diff_max_chars=" + s(max_chars) +
+            ": the audit would be handed its first " + s(max_chars) + " only, and a verdict covers all of it: held "
+            "(raise audit_diff_max_chars for this repository to audit it whole)", scope=True, change_id=pid)
     outside = []
     if not bool(no_manifest):
         listed = non_dep_files if isinstance(non_dep_files, list) else []
@@ -1626,8 +1667,6 @@ tool continuity:
 
     if not head_ok:
         out("prepare read no full head commit id: " + FULL)
-    if bool(degraded):
-        out("prepare could not diff against the true base, so the change has no identity: " + FULL)
     # The opt-out comes before any read about verdict reuse: a human gesture
     # buys a full audit without the forge being asked anything more.
     if not bool(enabled):
@@ -4021,7 +4060,7 @@ tool post_feedback:
         "needs_decision": "\U0001F9ED Needs a human decision (architectural)",
         "hold_unstable":  "⚠️ HOLD — build/tests not green after alignment",
         "hold_lost_alignment": "\U0001F6D1 HOLD — the alignment for this bump is NOT on the branch",
-        "hold_scope":     "\U0001F6D1 HOLD — this pull request changes files outside the dependency files, which Vetty does not audit",
+        "hold_scope":     "\U0001F6D1 HOLD — this head carries changes the supply-chain audit would not read",
         "hold_delivery_permission": "\U0001F6D1 HOLD — this bump's alignment edits a workflow file, and the delivery permission for it was refused",
         "committed":      "✅ Aligned — code updated on this branch; review & merge",
         "clean":          "✅ Safe bump — nothing left to align",
@@ -4090,11 +4129,11 @@ tool post_feedback:
                                        "and refresh its token, then re-run Vetty on this PR; a classic token "
                                        "short of a scope — reissue it as the refusal names, then re-run "
                                        "Vetty. Either way the alignment can also be applied by hand.",
-           "hold_scope": "Held — nothing was audited, aligned or committed. A dependency update is judged on its "
-                         "dependency files; this head also changes the files named above, outside them, which no "
-                         "alignment of Vetty's accounts for, and a verdict would cover them unread. Drop them from "
-                         "this pull request (or open them as their own pull request for a human review), then "
-                         "Vetty audits the bump.",
+           "hold_scope": "Held — nothing was audited, aligned or committed. A verdict covers the whole head, and "
+                         "the reason above names what the audit would not have read: files outside the dependency "
+                         "files that no alignment of Vetty's accounts for (drop them from this pull request, or open "
+                         "them as their own for a human review), a dependency diff past audit_diff_max_chars (raise "
+                         "it for this repository), or a base that could not be read (fetch it, then re-run Vetty).",
            "clean": "Nothing left to align.",
            # A carry asserts the supply-chain audit and the alignment of an
            # IDENTICAL change, never a build of this tree: the build on the
@@ -4183,7 +4222,7 @@ tool post_feedback:
         "hold_security": "supply-chain risk: the bump was not applied",
         "hold_unstable": "build/tests not green after alignment",
         "hold_lost_alignment": "the code alignment for this bump is missing from the branch",
-        "hold_scope": "the head changes files outside the dependency files, which no audit read",
+        "hold_scope": "the head carries changes the audit would not read; see the review",
         "hold_delivery_permission": "the alignment edits a GitHub workflow file and the delivery credential was refused the workflows permission",
         "needs_decision": "an architectural decision is pending a human",
         "carried": "supply-chain audit carried from " + carried_from + ": identical change; this base is built by the repo's CI",
@@ -5443,9 +5482,12 @@ workflow dep_update_guard:
   prepare -> continuity when not is_empty with {
     head_sha: "{{outputs.prepare.head_sha}}",
     degraded: "{{outputs.prepare.degraded}}",
+    degraded_reason: "{{outputs.prepare.degraded_reason}}",
     has_non_dep_changes: "{{outputs.prepare.has_non_dep_changes}}",
     non_dep_files: "{{outputs.prepare.non_dep_files}}",
     no_manifest: "{{outputs.prepare.no_manifest}}",
+    truncated: "{{outputs.prepare.truncated}}",
+    diff_chars: "{{outputs.prepare.diff_chars}}",
   }
 
   ## The head changes files outside the dependency files that no alignment

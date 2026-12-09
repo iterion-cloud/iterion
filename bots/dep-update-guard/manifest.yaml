@@ -22,6 +22,10 @@ version: 2.17.0
 ## is any bot's of the installation. A carry, a carried hold and a
 ## re-publication send `gate.derived_from: <original audit head>`, so the
 ## server can hold a derived green to a same-bot origin.
+## The audit is handed the whole change or the head is held: a dependency
+## diff past the new `audit_diff_max_chars` (18000 by default, the old fixed
+## cut) and a degraded prepare (base unreachable, only HEAD~1..HEAD listed)
+## end `hold_scope`, named, where they used to reach the audit cut short.
 ## 2.16.0 — a head already gated re-publishes its verdict: continuity's
 ## `already_gated` routes to post_feedback, which publishes the green verdict
 ## the head carries again — pinned to that head (never repinned), its value

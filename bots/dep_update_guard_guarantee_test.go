@@ -884,6 +884,7 @@ func newGtWorld(t *testing.T, required ...string) *gtWorld {
 		"automerge_on_unstable": "merge", "automerge_settle_s": 1, "continuity": true, "carry_max_age_h": 72,
 		"forge_publish_url": w.api.URL + "/api/v1/forge/publish-review", "forge_publish_token": "",
 		"forge_provider": "github", "forge_delivery_preflight_url": "", "verify_timeout_s": 1200,
+		"audit_diff_max_chars": 18000,
 	}
 	// Assertion 8 holds in every world, whatever row drove it.
 	t.Cleanup(func() {

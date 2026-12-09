@@ -447,6 +447,9 @@ type contForge struct {
 	// publisherOf, when set, is the server's publish record the grant
 	// serves (grantGateway.publisherOf).
 	publisherOf func(sha, context string) (bot string, byBot, known bool)
+	// grantBot is how the gate-history answer names the grant's bot: ""
+	// as the server does, "absent" leaves the field out, "empty" sends "".
+	grantBot string
 }
 
 func (f *contForge) requests() []string {
@@ -721,8 +724,16 @@ var grantBearerEnv = []string{secretguard.PlaceholderForName(store.ForgePublishT
 func runContinuityGrant(t *testing.T, ws, head string, forge http.Handler, over map[string]string, env []string) (map[string]any, *grantGateway) {
 	t.Helper()
 	grant := newGrantGateway(t, forge, "acme/widgets", 7)
-	if cf, ok := forge.(*contForge); ok && cf.publisherOf != nil {
-		grant.publisherOf = cf.publisherOf
+	if cf, ok := forge.(*contForge); ok {
+		if cf.publisherOf != nil {
+			grant.publisherOf = cf.publisherOf
+		}
+		switch cf.grantBot {
+		case "absent":
+			grant.bot = ""
+		case "empty":
+			grant.bot, grant.sendEmptyBot = "", true
+		}
 	}
 	enc := func(v string) string {
 		b, _ := json.Marshal(v)
@@ -742,6 +753,10 @@ func runContinuityGrant(t *testing.T, ws, head string, forge http.Handler, over 
 		"{{input.has_non_dep_changes}}": "false",
 		"{{input.non_dep_files}}":       "[]",
 		"{{input.no_manifest}}":         "false",
+		"{{input.degraded_reason}}":     `""`,
+		"{{input.truncated}}":           "false",
+		"{{input.diff_chars}}":          "100",
+		"{{vars.audit_diff_max_chars}}": "18000",
 	}
 	for k, v := range grant.Subs() {
 		subs[k] = v

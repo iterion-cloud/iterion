@@ -52,8 +52,10 @@ type grantGateway struct {
 	verdict *[2]string
 	calls   []grantCall
 	// bot is the bot the grant was minted for: the gate-history answer's
-	// grant_bot. Empty: the answer names none.
-	bot string
+	// grant_bot. Empty: the answer names none — the field is left out, or
+	// sent empty when sendEmptyBot is set.
+	bot          string
+	sendEmptyBot bool
 	// publisherOf overrides the server's publish record of the status a
 	// context holds current on sha: the bot whose grant published it, and
 	// whether a bot did (false: an operator approval or a reconciler
@@ -281,7 +283,7 @@ func (g *grantGateway) gateHistory(ctx context.Context, body map[string]any, sha
 		answer(http.StatusBadGateway, "forge_read_forge_error", err.Error(), nil)
 		return
 	}
-	if g.bot != "" {
+	if g.bot != "" || g.sendEmptyBot {
 		out["grant_bot"] = g.bot
 	}
 	answer(http.StatusOK, "", "", out)

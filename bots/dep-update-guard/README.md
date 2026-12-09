@@ -146,7 +146,19 @@ exactly what that commit wrote — read from the commits' trees, never from a
 committer name. Without the gate history (no publish grant, a forge other than
 GitHub, a refused read) nothing is attributed and the head is held. With no
 manifest recognised (`no_manifest`), the audit already reads the full diff, so
-nothing is outside it. The last hold is also typed on
+nothing is outside it.
+
+The audit is also handed the whole change or nothing: a dependency diff longer
+than `audit_diff_max_chars` (default 18000 characters) would reach it cut, and
+a prepare that could not read the base (`degraded`) listed only the last
+commit — both are held `hold_scope`, the reason naming which, before any audit
+or reuse. Raise `audit_diff_max_chars` for a repository whose lockfile bumps
+are larger.
+
+A path git lists quoted — a non-ASCII file name, under git's default
+`core.quotePath` — matches no dependency signature and no alignment by name,
+so it counts as outside the dependency files and the head is held: such a
+path fails closed, by design. The last hold is also typed on
 the run (`FORGE_PERMISSION_DENIED`, the named `delivery_permission_denied` fail
 node) once the comment, the gate and `arm_automerge` have run. It needs an
 ANSWERED refusal — the preflight's verdict, or the forge API's scope list — and
@@ -439,6 +451,7 @@ overridable via `VETTY_MODEL_*` / `VETTY_EFFORT_*` env vars.
 | `verify_cpus` | int | `0` | CPU budget `verify.sh` is held to: a script forcing `GOMAXPROCS`, `go -p`, `GOFLAGS -p` or a test `-parallel` above it is sent back (OVERSIZED PARALLELISM), and it is exported as the script's `GOMAXPROCS`. `0` reads it from the sandbox (cgroup v2 `cpu.max`, v1 `cpu.cfs_quota_us`, `nproc`); set it when the sandbox pod has a CPU request but no limit, where `nproc` is the node's CPU count |
 | `verify_cgroup_root` | string | `"/sys/fs/cgroup"` | Where `verify_run` reads the cgroup CPU quota from |
 | `verify_mem_per_job_mib` | int | `2048` | Memory one parallel verify job is allowed, in MiB: the CPU budget is also capped at the cgroup memory limit (v2 `memory.max`, v1 `memory.limit_in_bytes`) divided by it, so a sandbox with no CPU limit and 8 Gi holds a forced `GOMAXPROCS=16` to 4; `0` turns the cap off, and `verify_cpus` wins over both |
+| `audit_diff_max_chars` | int | `18000` | Size of the dependency diff the audit is handed; a longer diff is held `hold_scope`, never audited in part |
 
 The studio launch form renders `pr_url` as the primary input and keeps
 `pr_author` hidden (still settable via `--var` / bot_args).

@@ -16,6 +16,18 @@ import (
 // with commitTree from the head the case names.
 type scopeRepo struct {
 	ws, base string
+	// max is audit_diff_max_chars for prepare and continuity; "" is the
+	// bot's default.
+	max string
+	// baseRef is the base prepare diffs against; "" is main.
+	baseRef string
+}
+
+func (r scopeRepo) maxChars() string {
+	if r.max == "" {
+		return "18000"
+	}
+	return r.max
 }
 
 func newScopeRepo(t *testing.T) scopeRepo {
@@ -44,7 +56,12 @@ func (r scopeRepo) prepared(t *testing.T, head string) map[string]any {
 	gittest.Run(t, r.ws, "switch", "-q", "--detach", head)
 	command := toolCommand(t, "dep-update-guard/main.bot", "prepare")
 	command = strings.ReplaceAll(command, "{{vars.workspace_dir}}", r.ws)
-	command = strings.ReplaceAll(command, "{{vars.base_ref}}", "main")
+	base := r.baseRef
+	if base == "" {
+		base = "main"
+	}
+	command = strings.ReplaceAll(command, "{{vars.base_ref}}", base)
+	command = strings.ReplaceAll(command, "{{vars.audit_diff_max_chars}}", r.maxChars())
 	cmd := exec.Command("sh", "-c", command)
 	cmd.Env = gittest.Env()
 	out, err := cmd.Output()
@@ -75,6 +92,10 @@ func (r scopeRepo) decide(t *testing.T, head string, forge *contForge, over map[
 		"{{input.non_dep_files}}":       enc(prep["non_dep_files"]),
 		"{{input.no_manifest}}":         enc(prep["no_manifest"]),
 		"{{input.degraded}}":            enc(prep["degraded"]),
+		"{{input.degraded_reason}}":     enc(prep["degraded_reason"]),
+		"{{input.truncated}}":           enc(prep["truncated"]),
+		"{{input.diff_chars}}":          enc(prep["diff_chars"]),
+		"{{vars.audit_diff_max_chars}}": r.maxChars(),
 	}
 	for k, v := range over {
 		subs[k] = v
@@ -322,4 +343,113 @@ func TestDepUpdateGuardScopeAttributesOnlyTheAlignmentThisAppPushed(t *testing.T
 		res, _ := r.decide(t, merge, alignedForge(t, []map[string]any{committedOn(1, merge)}, merge), nil)
 		held(t, res, "src/app.js")
 	})
+}
+
+// TestDepUpdateGuardScopeHoldsWhatTheAuditWouldReadInPart: the audit is
+// handed the whole change or the head is held, by name. A dependency diff
+// past audit_diff_max_chars would reach the audit cut, and a degraded
+// prepare listed only HEAD~1..HEAD: a verdict covers all of it either way.
+//
+// Mutations (main.bot) and the case each reddens: `if bool(truncated):` ->
+// `if False:` in continuity (the cut diff); prepare reporting
+// `'truncated': False` (the cut diff); `if bool(degraded):` -> `if False:` in
+// continuity (the unreachable base).
+func TestDepUpdateGuardScopeHoldsWhatTheAuditWouldReadInPart(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	r := newScopeRepo(t)
+	bumped := r.bump(t, r.base)
+	t.Run("a dependency diff past audit_diff_max_chars", func(t *testing.T) {
+		cut := r
+		cut.max = "40"
+		res, prep := cut.decide(t, bumped, &contForge{t: t}, nil)
+		if prep["truncated"] != true {
+			t.Fatalf("prepare did not report the cut diff: %v", prep)
+		}
+		if res["scope_hold"] != true {
+			t.Fatalf("a dependency diff the audit would read in part was not held: %v", res)
+		}
+		if reason, _ := res["reason"].(string); !strings.Contains(reason, "past audit_diff_max_chars=40") {
+			t.Errorf("the hold does not name the cut: %q", reason)
+		}
+	})
+	t.Run("the same diff under the default bound", func(t *testing.T) {
+		res, prep := r.decide(t, bumped, &contForge{t: t}, nil)
+		if prep["truncated"] != false || res["scope_hold"] == true {
+			t.Errorf("a whole diff was held or reported cut: %v / %v", prep, res)
+		}
+	})
+	t.Run("an unreachable base", func(t *testing.T) {
+		far := r
+		far.baseRef = "origin/does-not-exist"
+		res, prep := far.decide(t, bumped, &contForge{t: t}, nil)
+		if prep["degraded"] != true {
+			t.Fatalf("fixture: prepare did not degrade: %v", prep)
+		}
+		if res["scope_hold"] != true {
+			t.Fatalf("a degraded prepare, which never read the commits before HEAD~1, was not held: %v", res)
+		}
+		if reason, _ := res["reason"].(string); !strings.Contains(reason, "could not diff against the true base") {
+			t.Errorf("the hold does not name the unreachable base: %q", reason)
+		}
+	})
+}
+
+// carryForge is a gate history continuity carries from: an own clean on X
+// whose App-written status the server records as this bot's, and the
+// rebased head Y on the pull request.
+func carryForge(t *testing.T, fx contFixture) *contForge {
+	stamp := " · " + fx.id
+	return &contForge{t: t, head: fx.y, baseRef: "main",
+		reviews: []map[string]any{vettyReview(1, vettyLogin, gateMarker(fx.x, fx.id, "clean", fx.x, utcAgo(2*time.Hour)))},
+		statuses: map[string][]map[string]any{fx.x: {gateStatus("success",
+			"supply-chain audit clean; nothing left to align, build verified"+stamp, reviewURL(1))}},
+	}
+}
+
+// TestDepUpdateGuardScopeHoldsACarry: the carry path meets the scope rule
+// first — a rebase whose change touches a file outside the dependency
+// files is held, not carried, however green the identical change is.
+// Mutation: `if outside:` -> `if False:` in continuity's SCOPE block (the
+// check no longer precedes the carry): the head is carried.
+func TestDepUpdateGuardScopeHoldsACarry(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	fx := newContFixture(t)
+	if res := runContinuity(t, fx.ws, fx.y, carryForge(t, fx), nil); res["carry"] != true {
+		t.Fatalf("control: the rebase of a green change was not carried: %v", res)
+	}
+	res := runContinuity(t, fx.ws, fx.y, carryForge(t, fx), map[string]string{
+		"{{input.has_non_dep_changes}}": "true",
+		"{{input.non_dep_files}}":       `["src/evil.js"]`,
+	})
+	if res["scope_hold"] != true || res["carry"] == true {
+		t.Errorf("a carry onto a head changing src/evil.js outside the dependency files was not held: %v", res)
+	}
+}
+
+// TestDepUpdateGuardTrustsNoRecordWithoutAGrantBot: the server's record of
+// who published a status is matched against the bot the reading grant was
+// minted for; an answer naming none attests nothing, so nothing is carried.
+// Mutation (both gate-history copies): skip the bot comparison when
+// grant_bot is empty — the record of any bot is trusted.
+func TestDepUpdateGuardTrustsNoRecordWithoutAGrantBot(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	fx := newContFixture(t)
+	if res := runContinuity(t, fx.ws, fx.y, carryForge(t, fx), nil); res["carry"] != true {
+		t.Fatalf("control: the rebase of a green change was not carried: %v", res)
+	}
+	for _, mode := range []string{"absent", "empty"} {
+		t.Run("grant_bot "+mode, func(t *testing.T) {
+			f := carryForge(t, fx)
+			f.grantBot = mode
+			if res := runContinuity(t, fx.ws, fx.y, f, nil); res["carry"] == true || res["already_gated"] == true {
+				t.Errorf("a gate history naming no grant bot (%s) was trusted: %v", mode, res)
+			}
+		})
+	}
 }
