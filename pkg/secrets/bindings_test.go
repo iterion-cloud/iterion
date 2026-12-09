@@ -242,9 +242,10 @@ func (s *getFailing) Get(ctx context.Context, id string) (GenericSecret, error) 
 // The resolver tells a candidate it could not read from one that is absent:
 // a binding or an override whose Get fails other than with
 // ErrGenericSecretNotFound, and a sealed value that does not unseal, are
-// reported per name; a dangling binding (the secret deleted) is not; a lower
-// tier that resolves still wins. Red when a read error is reported as
-// nothing, or a deleted secret as unreadable.
+// reported per name; a dangling binding (the secret deleted) is not; and no
+// lower tier stands in for a candidate that could not be read (#3857). Red
+// when a read error is reported as nothing, a deleted secret as unreadable,
+// or the team's secret of a name resolved past an unreadable candidate.
 func TestResolveGenericWithBindingsReport_UnreadableIsNotAbsent(t *testing.T) {
 	ctx := context.Background()
 	sealer := newSealer(t)
@@ -287,7 +288,150 @@ func TestResolveGenericWithBindingsReport_UnreadableIsNotAbsent(t *testing.T) {
 	if e, ok := unreadable["deleted_token"]; ok {
 		t.Fatalf("deleted_token reported unreadable (%v), want absent: its secret is gone", e)
 	}
-	if string(got["fallback"].Plaintext) != "team-val" || got["fallback"].SourceScope != "team" {
-		t.Fatalf("fallback: %+v, want the team tier past the unreadable binding", got["fallback"])
+	if r, ok := got["fallback"]; ok {
+		t.Fatalf("fallback resolved %+v from %s, want nothing: the team's secret does not stand in for a bound secret that could not be read", r, r.SourceScope)
+	}
+	if !errors.Is(unreadable["fallback"], blip) {
+		t.Fatalf("fallback: unreadable %v, want the store's error on the bound secret", unreadable["fallback"])
+	}
+}
+
+// A candidate that cannot be read ends a name at its tier: no tier below it
+// answers that name, and the report holds that candidate's error — the one
+// that stopped the name, when several could not be read. A tier above it
+// answers as before. A candidate that is definitely absent, or not
+// bindable, still falls through. Red when a lower tier stands in for an
+// unreadable user secret or override, or when a dangling binding no longer
+// falls through.
+func TestResolveGenericWithBindings_AnUnreadableCandidateEndsTheNameAtItsTier(t *testing.T) {
+	ctx := context.Background()
+	sealer := newSealer(t)
+	mem := NewMemoryGenericSecretStore()
+	bindStore := NewMemoryBotSecretBindingStore()
+	bound := mkGenericSecret(t, mem, sealer, "team", "", "bound", "bound-val")
+	pinned := mkGenericSecret(t, mem, sealer, "team", "", "pinned", "pinned-val")
+	stranger := mkGenericSecret(t, mem, newSealer(t), "team", "", "other_ring", "other-ring-val")
+	healthy := mkGenericSecret(t, mem, sealer, "team", "", "healthy", "healthy-val")
+	for name, val := range map[string]string{"user_tok": "u", "pin_tok": "p", "sealed_pin": "s", "sealed_user": "u2", "sealed_bound": "b", "deleted_token": "d"} {
+		mkGenericSecret(t, mem, sealer, "team", "", name, val)
+	}
+	for _, b := range []BotSecretBinding{
+		{ID: "b-user", TenantID: "team", BotID: "bot", SecretID: bound.ID, SecretNameForWorkflow: "user_tok"},
+		{ID: "b-pin", TenantID: "team", BotID: "bot", SecretID: healthy.ID, SecretNameForWorkflow: "pin_tok"},
+		{ID: "b-sealed-pin", TenantID: "team", BotID: "bot", SecretID: healthy.ID, SecretNameForWorkflow: "sealed_pin"},
+		{ID: "b-sealed-user", TenantID: "team", BotID: "bot", SecretID: healthy.ID, SecretNameForWorkflow: "sealed_user"},
+		{ID: "b-sealed-bound", TenantID: "team", BotID: "bot", SecretID: stranger.ID, SecretNameForWorkflow: "sealed_bound"},
+		{ID: "b-deleted", TenantID: "team", BotID: "bot", SecretID: "ghost", SecretNameForWorkflow: "deleted_token"},
+	} {
+		b.CreatedAt = time.Now()
+		if err := bindStore.Create(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The user's own secrets, sealed on the run's ring and on another one.
+	mkGenericSecret(t, mem, sealer, "team", "dev", "user_tok", "dev-val")
+	mkGenericSecret(t, mem, newSealer(t), "team", "dev", "sealed_user", "dev-other-ring")
+
+	blip := errors.New("server selection error: context deadline exceeded")
+	store := &getFailing{GenericSecretStore: mem, ids: map[string]bool{bound.ID: true, pinned.ID: true}, err: blip}
+	names := []string{"user_tok", "pin_tok", "sealed_pin", "sealed_user", "sealed_bound", "deleted_token"}
+	got, unreadable, err := ResolveGenericWithBindingsReport(ctx, store, bindStore, "team", "dev", "bot", names,
+		map[string]string{"pin_tok": pinned.ID, "sealed_pin": stranger.ID}, sealer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := got["user_tok"]; string(r.Plaintext) != "dev-val" || r.SourceScope != "user" {
+		t.Fatalf("user_tok: %+v, want the user's secret — a tier above an unreadable binding answers", got["user_tok"])
+	}
+	if _, ok := unreadable["user_tok"]; ok {
+		t.Fatalf("user_tok reported unreadable (%v) although it resolved from the user tier", unreadable["user_tok"])
+	}
+	if r, ok := got["pin_tok"]; ok {
+		t.Fatalf("pin_tok resolved %q from %s past a pin that could not be read, want nothing", r.Plaintext, r.SourceScope)
+	}
+	if !errors.Is(unreadable["pin_tok"], blip) {
+		t.Fatalf("pin_tok: unreadable %v, want the pin's read error — the candidate that stopped the name", unreadable["pin_tok"])
+	}
+	if r, ok := got["sealed_pin"]; ok {
+		t.Fatalf("sealed_pin resolved %q from %s past a pin that does not unseal, want nothing", r.Plaintext, r.SourceScope)
+	}
+	if _, ok := unreadable["sealed_pin"]; !ok {
+		t.Fatal("sealed_pin resolved nothing and is not reported: a pin that does not unseal is not an absent one")
+	}
+	if r, ok := got["sealed_user"]; ok {
+		t.Fatalf("sealed_user resolved %q from %s past the user's own secret that does not unseal, want nothing", r.Plaintext, r.SourceScope)
+	}
+	if _, ok := unreadable["sealed_user"]; !ok {
+		t.Fatal("sealed_user resolved nothing and is not reported")
+	}
+	if r, ok := got["sealed_bound"]; ok {
+		t.Fatalf("sealed_bound resolved %q from %s past a bound secret that does not unseal, want nothing", r.Plaintext, r.SourceScope)
+	}
+	if _, ok := unreadable["sealed_bound"]; !ok {
+		t.Fatal("sealed_bound resolved nothing and is not reported")
+	}
+	if r := got["deleted_token"]; string(r.Plaintext) != "d" || r.SourceScope != "team" {
+		t.Fatalf("deleted_token: %+v, want the team's secret past the dangling binding", got["deleted_token"])
+	}
+	if e, ok := unreadable["deleted_token"]; ok {
+		t.Fatalf("deleted_token reported unreadable (%v), want absent: its secret is gone", e)
+	}
+}
+
+// getFailingPerId fails the Get of each listed secret with the error it names.
+type getFailingPerId struct {
+	GenericSecretStore
+	errs map[string]error
+}
+
+func (s *getFailingPerId) Get(ctx context.Context, id string) (GenericSecret, error) {
+	if err, ok := s.errs[id]; ok {
+		return GenericSecret{}, err
+	}
+	return s.GenericSecretStore.Get(ctx, id)
+}
+
+// Of several candidates of one name that could not be read, the report holds
+// the one of the highest tier — the one that stopped the name — so a refusal
+// names the binding or pin the operator chose, not a tier that would not
+// have answered anyway. Red when the report holds a lower tier's error, or
+// keeps one for a name a higher tier answered.
+func TestResolveGenericWithBindingsReport_HoldsTheCandidateThatStoppedTheName(t *testing.T) {
+	ctx := context.Background()
+	sealer := newSealer(t)
+	mem := NewMemoryGenericSecretStore()
+	bindStore := NewMemoryBotSecretBindingStore()
+	bound := mkGenericSecret(t, mem, sealer, "team", "", "bound", "bound-val")
+	pinned := mkGenericSecret(t, mem, sealer, "team", "", "pinned", "pinned-val")
+	mkGenericSecret(t, mem, sealer, "team", "", "user_tok", "team-val")
+	for _, b := range []BotSecretBinding{
+		{ID: "b-both", TenantID: "team", BotID: "bot", SecretID: bound.ID, SecretNameForWorkflow: "both_tok"},
+		{ID: "b-user", TenantID: "team", BotID: "bot", SecretID: bound.ID, SecretNameForWorkflow: "user_tok"},
+	} {
+		b.CreatedAt = time.Now()
+		if err := bindStore.Create(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkGenericSecret(t, mem, sealer, "team", "dev", "user_tok", "dev-val")
+	pinErr := errors.New("pin: server selection error")
+	bindingErr := errors.New("binding: server selection error")
+	store := &getFailingPerId{GenericSecretStore: mem, errs: map[string]error{pinned.ID: pinErr, bound.ID: bindingErr}}
+	got, unreadable, err := ResolveGenericWithBindingsReport(ctx, store, bindStore, "team", "dev", "bot",
+		[]string{"both_tok", "user_tok"}, map[string]string{"both_tok": pinned.ID}, sealer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := got["both_tok"]; ok {
+		t.Fatalf("both_tok resolved %+v past a pin and a binding that could not be read, want nothing", r)
+	}
+	if !errors.Is(unreadable["both_tok"], pinErr) || errors.Is(unreadable["both_tok"], bindingErr) {
+		t.Fatalf("both_tok reported %v, want the pin's error alone: the pin is the tier that stopped the name", unreadable["both_tok"])
+	}
+	if r := got["user_tok"]; string(r.Plaintext) != "dev-val" || r.SourceScope != "user" {
+		t.Fatalf("user_tok: %+v, want the user's secret past an unreadable binding below it", got["user_tok"])
+	}
+	if e, ok := unreadable["user_tok"]; ok {
+		t.Fatalf("user_tok reported %v although the user tier answered it", e)
 	}
 }
