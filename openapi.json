@@ -7572,6 +7572,12 @@
           "provisioned_repo_count": {
             "type": "integer"
           },
+          "run_credential": {
+            "type": "string"
+          },
+          "run_credential_reason": {
+            "type": "string"
+          },
           "security_read_enabled": {
             "type": "boolean"
           },
