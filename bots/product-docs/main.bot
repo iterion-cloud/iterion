@@ -1514,6 +1514,22 @@ agent finalize_mr:
   tool_max_steps: 20
   reasoning_effort: "${ITERION_PRODUCT_DOCS_MR_EFFORT:-medium}"
 
+## publish — the skill-driven publish agent. The platform playbook is
+## the operator-attached `deploy-target` skill (a plugin or library
+## skill, resolved by name); the build + packaging recipe is the
+## bundle's own publish-static-site skill, mirrored with the rest.
+agent publish:
+  model: "${ITERION_PRODUCT_DOCS_MODEL_CLAUDE:-claude-opus-5-5}"
+  backend: "claude_code"
+  input: publish_input
+  output: publish_output
+  system: publish_system
+  user: publish_user
+  tools: [bash, read_file, glob, grep]
+  skills: ["deploy-target"]
+  tool_max_steps: 60
+  reasoning_effort: "${ITERION_PRODUCT_DOCS_PUBLISH_EFFORT:-medium}"
+
 ## board_backlink — posts the opened pull request's URL on the native board
 ## card the run answers, with NO model in the loop: the engine executes the
 ## board facade's comment verb (ADR-151) against the instance's own store.
@@ -1533,38 +1549,12 @@ router board_backlink_fan:
 
 tool board_backlink:
   action: board.issue.comment
-  input: board_backlink_input
   params:
     id: "{{input.board_ref}}"
     body: "Opened PR: {{input.url}}"
   timeout: 30s
+  input: board_backlink_input
   capabilities: [board.comment]
-
-## board_backlink_outcome — the back-link's verdict: back_linked when the
-## comment posted; otherwise the branch failure, recorded on this run with
-## its error, is what the reason points at.
-compute board_backlink_outcome:
-  await: best_effort
-  output: board_backlink_output
-  expr:
-    back_linked: "if(outputs.board_backlink.data, true, false)"
-    reason: "if(outputs.board_backlink.data, '', 'the board comment did not post: the board_backlink branch failure on this run carries the error')"
-
-## publish — the skill-driven publish agent. The platform playbook is
-## the operator-attached `deploy-target` skill (a plugin or library
-## skill, resolved by name); the build + packaging recipe is the
-## bundle's own publish-static-site skill, mirrored with the rest.
-agent publish:
-  model: "${ITERION_PRODUCT_DOCS_MODEL_CLAUDE:-claude-opus-5-5}"
-  backend: "claude_code"
-  input: publish_input
-  output: publish_output
-  system: publish_system
-  user: publish_user
-  tools: [bash, read_file, glob, grep]
-  skills: ["deploy-target"]
-  tool_max_steps: 60
-  reasoning_effort: "${ITERION_PRODUCT_DOCS_PUBLISH_EFFORT:-medium}"
 
 ## ─── Nodes ──────────────────────────────────────────────────────
 
@@ -4846,6 +4836,16 @@ if u:
 "`
   input: surface_site_link_input
 
+## board_backlink_outcome — the back-link's verdict: back_linked when the
+## comment posted; otherwise the branch failure, recorded on this run with
+## its error, is what the reason points at.
+compute board_backlink_outcome:
+  output: board_backlink_output
+  await: best_effort
+  expr:
+    back_linked: "if(outputs.board_backlink.data, true, false)"
+    reason: "if(outputs.board_backlink.data, '', 'the board comment did not post: the board_backlink branch failure on this run carries the error')"
+
 ## gate — the deterministic continuation decision. converged = the
 ## writeable set is clean AND the published pages carry no working
 ## notes AND the documentation is EXHAUSTIVE against the net AND the
@@ -5104,10 +5104,12 @@ workflow product_docs:
 
   ## A native:<id> source → the board step comments the URL on the card.
   open_pull -> board_backlink_fan when board_backlink
+
   board_backlink_fan -> board_backlink with {
     board_ref: "{{outputs.open_pull.board_ref}}",
     url: "{{outputs.open_pull.url}}",
   }
+
   board_backlink -> board_backlink_outcome
 
   ## PR opened → surface its URL as a headline result-link in the run summary

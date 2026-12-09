@@ -93,15 +93,6 @@ func (g *Guard) ExfiltratesTo(s, host string) bool {
 	return false
 }
 
-// HostAllowed reports whether host (any case, with or without a port) is
-// permitted by the egress host list hosts, under the rule the guard applies
-// to every secret (secrethost.Match): an empty list permits every host, a
-// plain pattern matches the host exactly, and only an explicit wildcard
-// reaches a subdomain.
-func HostAllowed(hosts []string, host string) bool {
-	return hostAllowed(hosts, secrethost.Canonical(host))
-}
-
 // hostAllowed reports whether host is permitted by a secret's Hosts
 // list. An empty list means "no restriction" (allowed everywhere). Each
 // entry names hosts exactly (secrethost.Match): "github.com" does not

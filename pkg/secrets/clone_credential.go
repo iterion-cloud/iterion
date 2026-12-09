@@ -3,7 +3,6 @@ package secrets
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -128,70 +127,4 @@ func (b RunBundle) checkCloneCredential() error {
 		}
 	}
 	return nil
-}
-
-// defaultPorts are the ports a host lock entry names implicitly, by scheme.
-var defaultPorts = map[string]string{"https": "443", "http": "80", "ssh": "22"}
-
-// CanonicalHostPort folds a host lock entry (host or host:port, an IPv6
-// literal bracketed when it carries a port) the way RepoURLHostPort renders
-// a repository URL: IDNA-folded host without its trailing dot, port kept
-// unless it is 443. "" when the entry has no usable host.
-func CanonicalHostPort(entry string) string {
-	entry = strings.TrimSpace(entry)
-	host, port := entry, ""
-	if h, p, err := net.SplitHostPort(entry); err == nil {
-		host, port = h, p
-	}
-	return renderHostPort(host, port, "https")
-}
-
-// RepoURLHostPort is the exact host[:port] a repository URL reaches —
-// http(s), ssh:// or the scp-like user@host:path — with the scheme's default
-// port dropped. It is what a clone credential's host lock is compared with:
-// equality, never a parent-domain or port-blind rule.
-func RepoURLHostPort(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return "", fmt.Errorf("repository URL does not parse: %w", err)
-		}
-		scheme := strings.ToLower(u.Scheme)
-		if _, ok := defaultPorts[scheme]; !ok {
-			return "", fmt.Errorf("repository URL scheme %q is not http(s) or ssh", u.Scheme)
-		}
-		if hp := renderHostPort(u.Hostname(), u.Port(), scheme); hp != "" {
-			return hp, nil
-		}
-		return "", fmt.Errorf("repository URL %q has no usable host", u.Redacted())
-	}
-	// scp-like: [user@]host:path, no port.
-	at := strings.LastIndex(raw, "@")
-	rest := raw[at+1:]
-	colon := strings.Index(rest, ":")
-	if colon <= 0 {
-		return "", fmt.Errorf("repository URL %q is neither a URL nor user@host:path", raw)
-	}
-	if hp := renderHostPort(rest[:colon], "", "ssh"); hp != "" {
-		return hp, nil
-	}
-	return "", fmt.Errorf("repository URL %q has no usable host", raw)
-}
-
-func renderHostPort(host, port, scheme string) string {
-	host = hostfold.Canonical(strings.Trim(host, "[]"))
-	if host == "" {
-		return ""
-	}
-	if port == defaultPorts[scheme] {
-		port = ""
-	}
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	if port == "" {
-		return host
-	}
-	return host + ":" + port
 }

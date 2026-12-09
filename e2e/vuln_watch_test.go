@@ -174,9 +174,9 @@ type vulnWatchHarness struct {
 	// incompleteRead makes the fake answer security_alerts_incomplete_read,
 	// as the server does for a list past its page bound.
 	incompleteRead atomic.Bool
-	feedItems                atomic.Value // []vwFeedItem
-	enrichBroken             atomic.Bool  // when set, <link>/json/ answers 503
-	epssScores               atomic.Value // map[string]string served by /epss
+	feedItems      atomic.Value // []vwFeedItem
+	enrichBroken   atomic.Bool  // when set, <link>/json/ answers 503
+	epssScores     atomic.Value // map[string]string served by /epss
 	// advisoryPkgs feeds GET /advisories?cve_id=… : cve -> [{ecosystem,name}].
 	advisoryPkgs atomic.Value
 	// redirectAdvisoriesTo, when set, makes /advisories answer a 302 there —
@@ -1636,7 +1636,6 @@ func TestVulnWatch_PartialDeliveryFailsLoudly(t *testing.T) {
 		t.Fatalf("the failure must name the stuck half, got: %s", stderr)
 	}
 }
-
 
 // TestVulnWatch_TechnologyWithNoProjectStillAlerts pins the empty-scope
 // trap: the empty set is a subset of everything, so a technology declared

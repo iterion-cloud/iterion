@@ -846,22 +846,12 @@ router board_backlink_fan:
 
 tool board_backlink:
   action: board.issue.comment
-  input: board_backlink_input
   params:
     id: "{{input.board_ref}}"
     body: "Opened PR: {{input.url}}"
   timeout: 30s
+  input: board_backlink_input
   capabilities: [board.comment]
-
-## board_backlink_outcome — the back-link's verdict: back_linked when the
-## comment posted; otherwise the branch failure, recorded on this run with
-## its error, is what the reason points at.
-compute board_backlink_outcome:
-  await: best_effort
-  output: board_backlink_output
-  expr:
-    back_linked: "if(outputs.board_backlink.data, true, false)"
-    reason: "if(outputs.board_backlink.data, '', 'the board comment did not post: the board_backlink branch failure on this run carries the error')"
 
 ## verify_probe — DETERMINISTIC pre-check: is a usable verify.sh already in the
 ## scratch dir from an earlier pass of THIS run? verify_build is an LLM agent
@@ -1455,6 +1445,16 @@ if u:
 "`
   input: surface_pr_link_input
 
+## board_backlink_outcome — the back-link's verdict: back_linked when the
+## comment posted; otherwise the branch failure, recorded on this run with
+## its error, is what the reason points at.
+compute board_backlink_outcome:
+  output: board_backlink_output
+  await: best_effort
+  expr:
+    back_linked: "if(outputs.board_backlink.data, true, false)"
+    reason: "if(outputs.board_backlink.data, '', 'the board comment did not post: the board_backlink branch failure on this run carries the error')"
+
 ## gate — the deterministic continuation decision. Reads the build result
 ## (outputs.verify_run.passed), the campaign's termination output
 ## (outputs.campaign.instrumentation_complete), AND the adversarial review
@@ -1590,10 +1590,12 @@ workflow instrument:
 
   ## A native:<id> source → the board step comments the URL on the card.
   open_pull -> board_backlink_fan when board_backlink
+
   board_backlink_fan -> board_backlink with {
     board_ref: "{{outputs.open_pull.board_ref}}",
     url: "{{outputs.open_pull.url}}",
   }
+
   board_backlink -> board_backlink_outcome
 
   ## PR opened → surface its URL as a headline result-link in the run summary

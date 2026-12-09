@@ -346,42 +346,6 @@ agent finalize_mr:
       model: "kimi-code/kimi-for-coding"
       on: [usage_window, unavailable]
 
-## board_backlink — posts the opened pull request's URL on the native board
-## card the run answers, with NO model in the loop: the engine executes the
-## board facade's comment verb (ADR-151) against the instance's own store.
-## Reached only when open_pull opened a pull request for a native:<id>
-## source. The card is open_pull's board_ref — the launch's own
-## source_issue_ref — and the body is exactly the URL the server answered
-## open_pull: no branch name, no other text. board.comment is granted to
-## this node alone.
-##
-## The comment runs as the one branch of board_backlink_fan so that a
-## refused or failed comment (an unknown card, a store refusal) is reported
-## by board_backlink_outcome instead of failing a run whose pull request is
-## already open. A store write whose effect is undecided still stops the
-## run: repeating it blind could post the comment twice.
-router board_backlink_fan:
-  mode: fan_out_all
-
-tool board_backlink:
-  action: board.issue.comment
-  input: board_backlink_input
-  params:
-    id: "{{input.board_ref}}"
-    body: "Opened PR: {{input.url}}"
-  timeout: 30s
-  capabilities: [board.comment]
-
-## board_backlink_outcome — the back-link's verdict: back_linked when the
-## comment posted; otherwise the branch failure, recorded on this run with
-## its error, is what the reason points at.
-compute board_backlink_outcome:
-  await: best_effort
-  output: board_backlink_output
-  expr:
-    back_linked: "if(outputs.board_backlink.data, true, false)"
-    reason: "if(outputs.board_backlink.data, '', 'the board comment did not post: the board_backlink branch failure on this run carries the error')"
-
 ## plan_review — the blocking external reviewer. Kimi is a separate run from
 ## the author and is confirmed available here. The repair launch sets
 ## plan_review_policy=wait, so this review cannot be skipped before a write.
@@ -412,6 +376,32 @@ judge plan_review:
       on: [any]
       action: skip
       when: "vars.plan_review_policy == 'skip'"
+
+## board_backlink — posts the opened pull request's URL on the native board
+## card the run answers, with NO model in the loop: the engine executes the
+## board facade's comment verb (ADR-151) against the instance's own store.
+## Reached only when open_pull opened a pull request for a native:<id>
+## source. The card is open_pull's board_ref — the launch's own
+## source_issue_ref — and the body is exactly the URL the server answered
+## open_pull: no branch name, no other text. board.comment is granted to
+## this node alone.
+##
+## The comment runs as the one branch of board_backlink_fan so that a
+## refused or failed comment (an unknown card, a store refusal) is reported
+## by board_backlink_outcome instead of failing a run whose pull request is
+## already open. A store write whose effect is undecided still stops the
+## run: repeating it blind could post the comment twice.
+router board_backlink_fan:
+  mode: fan_out_all
+
+tool board_backlink:
+  action: board.issue.comment
+  params:
+    id: "{{input.board_ref}}"
+    body: "Opened PR: {{input.url}}"
+  timeout: 30s
+  input: board_backlink_input
+  capabilities: [board.comment]
 
 ## workspace_probe — DETERMINISTIC precondition and the run's ENTRY: a
 ## launch with nothing to work on is refused BEFORE any LLM node spends
@@ -1031,6 +1021,16 @@ if u:
     print('[iterion] preview_url=' + u + ' kind=pr scope=external')
 "`
   input: surface_pr_link_input
+
+## board_backlink_outcome — the back-link's verdict: back_linked when the
+## comment posted; otherwise the branch failure, recorded on this run with
+## its error, is what the reason points at.
+compute board_backlink_outcome:
+  output: board_backlink_output
+  await: best_effort
+  expr:
+    back_linked: "if(outputs.board_backlink.data, true, false)"
+    reason: "if(outputs.board_backlink.data, '', 'the board comment did not post: the board_backlink branch failure on this run carries the error')"
 
 ## plan_topology lifts the plan_phase switch into a bool so the entry
 ## edges use the C012-exhaustive simple form. No LLM. This gate is the
