@@ -205,7 +205,7 @@ func (s *Server) poolSignalProbeEntry(ctx context.Context, att credpool.Attachme
 			return false, nil
 		}
 	}
-	payload, err := secrets.OpenOAuthPayload(s.sealer, rec.UserID, rec.Kind, rec.SealedPayload)
+	payload, err := secrets.UseOAuthPayload(ctx, s.credentialUses(), s.sealer, rec)
 	if err != nil {
 		// A record we cannot open is the donor's to fix (a reconnect
 		// re-seals it); the sweep moves on and the reactive cooldowns the

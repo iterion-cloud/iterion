@@ -414,6 +414,12 @@ type Config struct {
 	// and run-scoped bundles in flight. Required when ApiKeys is set.
 	Sealer secrets.Sealer
 
+	// CredentialUses is the process's credential-use recorder
+	// (NewCredentialUseLedger), shared with the publisher and the
+	// credential pool so one throttle table spans every reader. nil builds
+	// one over this Config's stores.
+	CredentialUses secrets.UseRecorder
+
 	// OrgSSO is the per-tenant SSO provider store (per-org Keycloak +
 	// GitHub team-gating). When non-nil, the server registers
 	// /api/teams/{id}/sso/* CRUD, resolves per-org "oidc-org-<id>"

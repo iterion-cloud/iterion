@@ -1601,6 +1601,13 @@ type Config struct {
 	// today's launch-time-only behaviour is preserved byte-identical.
 	ApiKeys secrets.ApiKeyStore
 
+	// CredentialUses records each stored credential the runner itself opens
+	// from its store (a generic secret re-read mid-run, an OAuth record
+	// followed through a rotation). nil records through one ledger over
+	// GenericSecrets, ApiKeys and OAuthForfaits. The sealed run bundle is not a stored credential — its
+	// credentials were recorded where the publisher resolved them.
+	CredentialUses secrets.UseRecorder
+
 	// UsageCapSource answers the operator's ceiling on the LLM
 	// subscription's own usage windows (pkg/usagecap) — consulted per
 	// evaluation, so a DB-backed source (usagecap.Resolver) makes a
@@ -1706,6 +1713,10 @@ type Config struct {
 type Runner struct {
 	cfg      Config
 	consumer *natsq.Consumer
+
+	// usesDefault is the recorder of a runner whose Config names none,
+	// built once by credentialUses.
+	usesDefault secrets.UseRecorder
 
 	// completionNotifier POSTs a run-completion webhook when a run
 	// carrying a callback URL reaches a terminal state. Built in New;

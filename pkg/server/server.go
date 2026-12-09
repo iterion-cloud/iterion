@@ -244,9 +244,12 @@ type Server struct {
 	// /api/local/secrets handlers need its scope-aware ops (ForScope, Project,
 	// Global, ListScoped), so keeping the concrete type here avoids a
 	// type-assertion in every handler. Nil in cloud mode.
-	localSecrets    *secrets.LayeredGenericSecretStore
-	runSecrets      secrets.RunSecretsStore
-	sealer          secrets.Sealer
+	localSecrets *secrets.LayeredGenericSecretStore
+	runSecrets   secrets.RunSecretsStore
+	sealer       secrets.Sealer
+	// credUses is Config.CredentialUses; read it through credentialUses,
+	// which builds a ledger over the server's own stores when none is wired.
+	credUses        secrets.UseRecorder
 	oauthStore      secrets.OAuthStore
 	oauthPending    secrets.OAuthPendingStore
 	webhookConfigs  webhooks.ConfigStore
@@ -869,6 +872,7 @@ func (s *Server) connectorMCPDeps() (ConnectorMCPDeps, bool) {
 		// through the tenant's own composition (#2757).
 		CatalogForTenant: s.catalogForTenant,
 		Sealer:           s.sealer,
+		Uses:             s.credentialUses(),
 		Client:           client,
 		Logger:           s.logger,
 	}, true
@@ -1076,6 +1080,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		priceFeedStates:      cfg.PriceFeedStates,
 		priceFeedTransitions: map[string]string{},
 	}
+	s.credUses = cfg.CredentialUses
 	s.forgeRoutingDefault, s.forgeRoutingDefaultErr = parseForgeRoutingDefault(os.Getenv(envForgeRoutingDefault))
 	s.operatorForgeHostsErr = validateOperatorForgeHosts()
 	// The tenant routing-policy levels (ADR-121 delivery 2): per-org and
@@ -1247,6 +1252,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 			Secrets:     s.pinSweepingSecrets(),
 			ApiKeys:     s.apiKeys,
 			Sealer:      s.sealer,
+			Uses:        s.credentialUses(),
 			Bindings:    s.botBindings,
 			Bots:        s.forgeBotForge,
 			Invocations: s.forgeBotInvocations,

@@ -46,6 +46,11 @@ type RefreshWorker struct {
 	Connections connection.ForgeStore
 	Secrets     secrets.GenericSecretStore
 	Sealer      secrets.Sealer
+	// Uses records each connection whose credential a refresh opens (its
+	// refresh token is spent at the forge). nil records through one ledger
+	// over Connections and Secrets.
+	Uses        secrets.UseRecorder
+	usesDefault secrets.UseRecorder // built by credentialUses under defaultUsesMu
 	// Refresher resolves a per-provider/kind refresher for a connection.
 	// Returns (nil, nil) when the connection kind cannot/should-not refresh
 	// (e.g. PAT) — the worker skips it.
@@ -164,7 +169,7 @@ func (w *RefreshWorker) refreshOne(ctx context.Context, conn Connection) error {
 	// 401). Scope the ctx to THIS connection's tenant for all its store
 	// writes.
 	ctx = store.WithTenant(ctx, conn.TenantID)
-	cur, err := connection.OpenForgeCredential(w.Sealer, conn.ID, conn.SealedPayload)
+	cur, err := connection.UseForgeCredential(ctx, w.credentialUses(), w.Sealer, conn)
 	if err != nil {
 		return err
 	}
@@ -519,4 +524,18 @@ func (w *RefreshWorker) markDegraded(ctx context.Context, conn Connection, cause
 		cause)
 	conn.UpdatedAt = now
 	return w.Connections.Update(ctx, conn)
+}
+
+// credentialUses is Uses when wired, otherwise one ledger over the worker's
+// own stores, built once.
+func (w *RefreshWorker) credentialUses() secrets.UseRecorder {
+	if w.Uses != nil {
+		return w.Uses
+	}
+	defaultUsesMu.Lock()
+	defer defaultUsesMu.Unlock()
+	if w.usesDefault == nil {
+		w.usesDefault = forgeStoresUseLedger(w.Connections, w.Secrets)
+	}
+	return w.usesDefault
 }

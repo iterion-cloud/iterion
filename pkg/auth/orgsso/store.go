@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"sync"
+	"time"
 )
 
 // Store persists per-tenant SSO provider rows. Get is keyed by id only — the
@@ -31,6 +32,9 @@ type Store interface {
 	// no prior access is refused (ErrSSORestricted); when false, GitHub login
 	// behaves as before (no team-gating in this deployment).
 	GitHubGatingActive(ctx context.Context) (bool, error)
+
+	// MarkUsed writes ONLY last_used_at. Missing → ErrNotFound.
+	MarkUsed(ctx context.Context, id string, at time.Time) error
 }
 
 // ---- in-memory store (tests / local) ----
@@ -75,10 +79,25 @@ func (m *MemoryStore) Update(_ context.Context, p OrgSSOProvider) error {
 	p.Normalize()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.rows[p.ID]; !ok {
+	prev, ok := m.rows[p.ID]
+	if !ok {
 		return ErrNotFound
 	}
+	p.LastUsedAt = prev.LastUsedAt
 	m.rows[p.ID] = p
+	return nil
+}
+
+func (m *MemoryStore) MarkUsed(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.rows[id]
+	if !ok {
+		return ErrNotFound
+	}
+	t := at
+	p.LastUsedAt = &t
+	m.rows[id] = p
 	return nil
 }
 

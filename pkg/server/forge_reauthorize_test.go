@@ -157,7 +157,7 @@ func TestForgeReauthorize_RepairsTheConnectionInPlace(t *testing.T) {
 		t.Fatalf("AccessTokenExpiresAt = %v, want the fresh grant's expiry", got.AccessTokenExpiresAt)
 	}
 	// The fresh pair is sealed INTO the existing row…
-	tok, err := connection.ForgeAdminToken(s.sealer, got)
+	tok, err := connection.ForgeAdminToken(context.Background(), s.credentialUses(), s.sealer, got)
 	if err != nil {
 		t.Fatal(err)
 	}

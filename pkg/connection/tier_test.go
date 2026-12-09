@@ -176,6 +176,7 @@ func TestAMovedCredentialIsRefusedNamingTheTierThatMovedIt(t *testing.T) {
 			Catalog:  connection.NewLayeredCatalog(tiers...),
 			Store:    st,
 			Sealer:   sealer(t),
+			Uses:     &extUses{},
 			TenantID: "tenant-a",
 			Trust:    trustedRun(),
 		}

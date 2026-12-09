@@ -157,7 +157,7 @@ func (p *Publisher) gatewayPinFault(ctx context.Context, tenantID, ownerID, audi
 		}
 		return GatewayPinHeldOut, fmt.Sprintf("this run's frozen routing pair order names no pair for the %s slot", slot)
 	}
-	if _, err := secrets.OpenApiKey(p.sealer, k); err != nil {
+	if err := secrets.CheckApiKeyOpens(p.sealer, k); err != nil {
 		return GatewayPinUndecryptable, fmt.Sprintf("its sealed secret does not open (%v)", err)
 	}
 	return GatewayPinUnsealed, "the walk sealed it nowhere, though it reads spendable now — it changed while the launch walked"

@@ -45,6 +45,9 @@ type ConnectorMCPDeps struct {
 	Sealer  secrets.Sealer
 	Client  *http.Client
 	Logger  *iterlog.Logger
+	// Uses records each connection credential a call opens. nil builds a
+	// ledger over Store.
+	Uses secrets.UseRecorder
 	// CatalogForRun builds the catalog ONE RUN's calls resolve through, from
 	// that run's own workspace and trust — the shape the node path already
 	// resolves through (runview.LocalConnectors). Wired by local launches;
@@ -66,6 +69,9 @@ type ConnectorMCPDeps struct {
 // DEDICATED host-MCP mux of boardMCPServiceOption, never the authenticated
 // server mux: this handler's whole authorization is the run token.
 func RegisterConnectorMCPRoutes(mux hostmcp.RouteMux, prefix string, deps ConnectorMCPDeps, reg BoardMCPTokenStore) {
+	if deps.Uses == nil && deps.Store != nil {
+		deps.Uses = secrets.NewUseLedger(deps.Logger, map[secrets.CredentialKind]secrets.UseMarker{secrets.CredentialConnection: connection.ConnectionUseMarker(deps.Store)})
+	}
 	h := &connectorMCPHandler{deps: deps, registry: reg}
 	p := strings.TrimRight(prefix, "/")
 	mux.HandleFunc("POST "+p, h.serve)
@@ -338,6 +344,7 @@ func (h *connectorMCPHandler) resolverFor(grant boardMCPGrant, catalog connectio
 		Catalog:  catalog,
 		Store:    h.deps.Store,
 		Sealer:   h.deps.Sealer,
+		Uses:     h.deps.Uses,
 		TenantID: tenantID,
 		Trust:    trustOfGrant(grant),
 	}

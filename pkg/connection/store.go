@@ -45,6 +45,10 @@ type Store interface {
 	// reading `active`, and the leaked credential still authenticating.
 	Update(ctx context.Context, c Connection) error
 	Delete(ctx context.Context, tenantID, id string) error
+	// MarkUsed writes ONLY last_used_at of one connection of tenantID — not
+	// UpdatedAt, so a use never turns a concurrent edit into a conflict.
+	// Missing → ErrNotFound.
+	MarkUsed(ctx context.Context, tenantID, id string, at time.Time) error
 }
 
 // checkUnchanged is the precondition every twin applies, so the three cannot
@@ -139,6 +143,19 @@ func (s *MemoryStore) Create(_ context.Context, c Connection) error {
 	return nil
 }
 
+func (s *MemoryStore) MarkUsed(_ context.Context, tenantID, id string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.byID[id]
+	if !ok || c.TenantID != tenantID {
+		return ErrNotFound
+	}
+	t := at
+	c.LastUsedAt = &t
+	s.byID[id] = c
+	return nil
+}
+
 func (s *MemoryStore) Get(_ context.Context, tenantID, id string) (Connection, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -204,6 +221,7 @@ func (s *MemoryStore) Update(_ context.Context, c Connection) error {
 	if err := checkUnchanged(prev, c); err != nil {
 		return err
 	}
+	c.LastUsedAt = prev.LastUsedAt
 	// The alias is checked on UPDATE as well as on create, which it was not.
 	// Renaming one connection onto another's alias left two answering the same
 	// name, and `ByAlias` returns the first map match — so identical workflow

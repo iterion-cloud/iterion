@@ -241,7 +241,7 @@ func (s *Server) connectForgeOAuth(w http.ResponseWriter, r *http.Request, teamI
 		httpError(w, http.StatusBadRequest, "no OAuth app is registered for %s on this instance — register one in Integrations → OAuth apps, or paste a personal access token (mode=pat)", provider)
 		return
 	}
-	app, ok := s.forgeOAuthClientFromRecord(record)
+	app, ok := s.forgeOAuthClientFromRecord(r.Context(), record)
 	if !ok {
 		httpError(w, http.StatusInternalServerError, "the OAuth app registered for %s on this instance cannot be opened — re-register it", provider)
 		return
@@ -333,7 +333,7 @@ func (s *Server) handleReauthorizeForgeConnection(w http.ResponseWriter, r *http
 			return
 		}
 	}
-	app, ok := s.forgeOAuthClientFromRecord(record)
+	app, ok := s.forgeOAuthClientFromRecord(r.Context(), record)
 	if !ok {
 		httpError(w, http.StatusInternalServerError, "the OAuth app this connection was made through cannot be opened — re-register it")
 		return
@@ -495,7 +495,7 @@ func (s *Server) handleForgeOAuthCallback(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	app, ok := s.forgeOAuthClientFromRecord(record)
+	app, ok := s.forgeOAuthClientFromRecord(r.Context(), record)
 	if !ok {
 		httpError(w, http.StatusInternalServerError, "the OAuth app this flow started with cannot be opened — re-register it and reconnect")
 		return

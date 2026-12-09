@@ -86,7 +86,7 @@ func TestResolveGenericWithBindings_SecretOwnEgressLock(t *testing.T) {
 	// (a) Tier-0 override carries no binding hosts, but the secret's own lock
 	// must still apply so the token can't egress off github.com.
 	got, err := ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "billy",
-		[]string{"forge_token"}, map[string]string{"forge_token": id}, sealer, nil)
+		[]string{"forge_token"}, map[string]string{"forge_token": id}, sealer, &recordingUses{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestResolveGenericWithBindings_SecretOwnEgressLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ = ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "billy",
-		[]string{"forge_token"}, nil, sealer, nil)
+		[]string{"forge_token"}, nil, sealer, &recordingUses{}, nil)
 	if hosts := got["forge_token"].AllowedHosts; len(hosts) != 0 {
 		t.Fatalf("binding must narrow (github.com ∩ evil.com = ∅), got %v", hosts)
 	}
@@ -130,7 +130,7 @@ func TestResolveGenericWithBindings_TierOrdering(t *testing.T) {
 	}
 
 	// (a) unattended actor (no user secrets) → binding beats team-scoped.
-	got, err := ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "review-pr", []string{"gitlab_token"}, nil, sealer, nil)
+	got, err := ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "review-pr", []string{"gitlab_token"}, nil, sealer, &recordingUses{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,14 +143,14 @@ func TestResolveGenericWithBindings_TierOrdering(t *testing.T) {
 	}
 
 	// (b) no bot id → binding skipped, team-scoped wins.
-	got, _ = ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "", []string{"gitlab_token"}, nil, sealer, nil)
+	got, _ = ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "", []string{"gitlab_token"}, nil, sealer, &recordingUses{}, nil)
 	if string(got["gitlab_token"].Plaintext) != "team-val" || got["gitlab_token"].SourceScope != "team" {
 		t.Fatalf("no-bot tier: %+v", got["gitlab_token"])
 	}
 
 	// (c) a personal user secret of the same name beats the binding.
 	mkGenericSecret(t, secStore, sealer, "team", "alice", "gitlab_token", "user-val")
-	got, _ = ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "alice", "review-pr", []string{"gitlab_token"}, nil, sealer, nil)
+	got, _ = ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "alice", "review-pr", []string{"gitlab_token"}, nil, sealer, &recordingUses{}, nil)
 	if string(got["gitlab_token"].Plaintext) != "user-val" || got["gitlab_token"].SourceScope != "user" {
 		t.Fatalf("user tier: %+v", got["gitlab_token"])
 	}
@@ -158,7 +158,7 @@ func TestResolveGenericWithBindings_TierOrdering(t *testing.T) {
 	// (d) a webhook's override of the name beats the personal secret: the
 	// full order is override > user > binding > team.
 	pinned := mkGenericSecret(t, secStore, sealer, "team", "", "pinned_token", "override-val")
-	got, _ = ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "alice", "review-pr", []string{"gitlab_token"}, map[string]string{"gitlab_token": pinned.ID}, sealer, nil)
+	got, _ = ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "alice", "review-pr", []string{"gitlab_token"}, map[string]string{"gitlab_token": pinned.ID}, sealer, &recordingUses{}, nil)
 	if string(got["gitlab_token"].Plaintext) != "override-val" || got["gitlab_token"].SourceScope != "webhook-override" {
 		t.Fatalf("override tier: %+v", got["gitlab_token"])
 	}
@@ -183,7 +183,7 @@ func TestResolveGenericWithBindings_WebhookOverride(t *testing.T) {
 
 	// (a) with an override, Tier 0 (webhook-override) wins over the binding.
 	got, err := ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "review-pr",
-		[]string{"gitlab_token"}, map[string]string{"gitlab_token": alt.ID}, sealer, nil)
+		[]string{"gitlab_token"}, map[string]string{"gitlab_token": alt.ID}, sealer, &recordingUses{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestResolveGenericWithBindings_WebhookOverride(t *testing.T) {
 
 	// (b) a dangling override id is ignored → falls back to the binding.
 	got, _ = ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "review-pr",
-		[]string{"gitlab_token"}, map[string]string{"gitlab_token": "nonexistent"}, sealer, nil)
+		[]string{"gitlab_token"}, map[string]string{"gitlab_token": "nonexistent"}, sealer, &recordingUses{}, nil)
 	if string(got["gitlab_token"].Plaintext) != "binding-val" {
 		t.Fatalf("dangling override should fall back to binding: %+v", got["gitlab_token"])
 	}
@@ -210,7 +210,7 @@ func TestResolveGenericWithBindings_DanglingBindingSkipped(t *testing.T) {
 		SecretID: "ghost", SecretNameForWorkflow: "gitlab_token", CreatedAt: time.Now()})
 	var buf bytes.Buffer
 	logger := iterlog.New(iterlog.LevelWarn, &buf)
-	got, err := ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "review-pr", []string{"gitlab_token"}, nil, sealer, logger)
+	got, err := ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "review-pr", []string{"gitlab_token"}, nil, sealer, &recordingUses{}, logger)
 	if err != nil {
 		t.Fatalf("dangling binding should not error: %v", err)
 	}
@@ -269,7 +269,7 @@ func TestResolveGenericWithBindingsReport_UnreadableIsNotAbsent(t *testing.T) {
 	store := &getFailing{GenericSecretStore: mem, ids: map[string]bool{bound.ID: true, pinned.ID: true}, err: blip}
 	names := []string{"forge_token", "deleted_token", "sealed_token", "pinned_token", "fallback"}
 	got, unreadable, err := ResolveGenericWithBindingsReport(ctx, store, bindStore, "team", "", "bot", names,
-		map[string]string{"pinned_token": pinned.ID}, sealer, nil)
+		map[string]string{"pinned_token": pinned.ID}, sealer, &recordingUses{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

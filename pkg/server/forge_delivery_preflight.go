@@ -114,7 +114,7 @@ func (s *Server) handleForgeDeliveryPreflight(w http.ResponseWriter, r *http.Req
 		httpError(w, http.StatusForbidden, "the managed runtime credential is outside the run grant")
 		return
 	}
-	token, err := secrets.OpenGenericSecret(s.sealer, rec.ID, rec.SealedSecret)
+	token, err := secrets.UseGenericSecret(ctx, s.credentialUses(), s.sealer, rec)
 	if err != nil {
 		httpError(w, http.StatusServiceUnavailable, "the managed runtime credential could not be opened")
 		return

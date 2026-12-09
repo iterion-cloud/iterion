@@ -248,7 +248,7 @@ func TestResolve_RepositoryAudienceGatesBeforeThePin(t *testing.T) {
 	resolve := func(ctx context.Context, pin map[Provider]string) (map[Provider]Resolution, []AudienceRefusal) {
 		t.Helper()
 		var withheld []AudienceRefusal
-		out, err := Resolve(ctx, st, "team-a", "", "review-pr", []Provider{ProviderAnthropic}, pin, sealer, nil, func(_ ApiKey, why AudienceRefusal) { withheld = append(withheld, why) })
+		out, err := Resolve(ctx, st, "team-a", "", "review-pr", []Provider{ProviderAnthropic}, pin, sealer, &recordingUses{}, nil, func(_ ApiKey, why AudienceRefusal) { withheld = append(withheld, why) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -412,7 +412,7 @@ func TestResolve_AGatewayKeyResolvesWithItsBaseURL(t *testing.T) {
 	if err := st.Create(context.Background(), k); err != nil {
 		t.Fatal(err)
 	}
-	out, err := Resolve(context.Background(), st, "team-a", "", "review-pr", []Provider{ProviderOpenAICompatible}, nil, sealer, nil, nil)
+	out, err := Resolve(context.Background(), st, "team-a", "", "review-pr", []Provider{ProviderOpenAICompatible}, nil, sealer, &recordingUses{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestResolve_AGatewayKeyResolvesWithItsBaseURL(t *testing.T) {
 	if err := st.Create(context.Background(), v); err != nil {
 		t.Fatal(err)
 	}
-	out, err = Resolve(context.Background(), st, "team-a", "", "review-pr", []Provider{ProviderAnthropic}, nil, sealer, nil, nil)
+	out, err = Resolve(context.Background(), st, "team-a", "", "review-pr", []Provider{ProviderAnthropic}, nil, sealer, &recordingUses{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

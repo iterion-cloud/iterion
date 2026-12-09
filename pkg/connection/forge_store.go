@@ -85,6 +85,9 @@ type ForgeStore interface {
 	// platform app serves connections of many teams, and deleting it would
 	// silently end every one of their token refreshes.
 	ListByOAuthApp(ctx context.Context, appID string) ([]ForgeConnection, error)
+	// MarkUsed writes ONLY last_used_at of one connection of tenantID.
+	// Missing → ErrForgeConnectionNotFound.
+	MarkUsed(ctx context.Context, tenantID, id string, at time.Time) error
 }
 
 // ---- in-memory store (tests / local) ----
@@ -127,7 +130,21 @@ func (m *MemoryForgeStore) Update(_ context.Context, c ForgeConnection) error {
 	if !ok || prev.TenantID != c.TenantID {
 		return ErrForgeConnectionNotFound
 	}
+	c.LastUsedAt = prev.LastUsedAt
 	m.conns[c.ID] = c
+	return nil
+}
+
+func (m *MemoryForgeStore) MarkUsed(_ context.Context, tenantID, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.conns[id]
+	if !ok || c.TenantID != tenantID {
+		return ErrForgeConnectionNotFound
+	}
+	t := at
+	c.LastUsedAt = &t
+	m.conns[id] = c
 	return nil
 }
 
@@ -258,6 +275,14 @@ func (s *MongoForgeStore) Get(ctx context.Context, tenantID, id string) (ForgeCo
 }
 
 func (s *MongoForgeStore) Update(ctx context.Context, c ForgeConnection) error {
+	// last_used_at belongs to MarkUsed: an update carries the stored value,
+	// not the one of the read it was built from — the refresh worker records
+	// its own use, then writes back a snapshot read before it.
+	prev, err := s.Get(ctx, c.TenantID, c.ID)
+	if err != nil {
+		return err
+	}
+	c.LastUsedAt = prev.LastUsedAt
 	return mongoutil.ReplaceOneChecked(ctx, s.coll, bson.M{"_id": c.ID, "tenant_id": c.TenantID}, c, nil, ErrForgeConnectionNotFound, "forge: update connection")
 }
 
@@ -282,6 +307,10 @@ func (s *MongoForgeStore) RevokeIfPayload(ctx context.Context, tenantID, id stri
 		return false, err
 	}
 	return false, nil
+}
+
+func (s *MongoForgeStore) MarkUsed(ctx context.Context, tenantID, id string, at time.Time) error {
+	return mongoutil.UpdateOneChecked(ctx, s.coll, bson.M{"_id": id, "tenant_id": tenantID}, bson.M{"$set": bson.M{"last_used_at": at}}, ErrForgeConnectionNotFound, "forge: mark connection used")
 }
 
 func (s *MongoForgeStore) Delete(ctx context.Context, tenantID, id string) error {

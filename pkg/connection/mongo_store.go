@@ -192,6 +192,7 @@ func (s *MongoStore) Update(ctx context.Context, c Connection) error {
 	c.SealedPayload = keptCredential(prev, c)
 	c.CreatedAt = prev.CreatedAt
 	c.UpdatedAt = nextStamp(prev.UpdatedAt, s.clock())
+	c.LastUsedAt = prev.LastUsedAt
 	// The precondition is IN THE FILTER as well as checked above, and that is
 	// the half the other twins get from their lock: between the Get and this
 	// write another replica can land its own replace, and a compare in Go
@@ -205,6 +206,10 @@ func (s *MongoStore) Update(ctx context.Context, c Connection) error {
 		bson.M{"_id": c.ID, "tenant_id": c.TenantID, "updated_at": expected},
 		mongoDoc{Connection: c, AliasNorm: aliasNorm(c.Alias)},
 		ErrExists, ErrConflict, "connection: update")
+}
+
+func (s *MongoStore) MarkUsed(ctx context.Context, tenantID, id string, at time.Time) error {
+	return mongoutil.UpdateOneChecked(ctx, s.coll, bson.M{"_id": id, "tenant_id": tenantID}, bson.M{"$set": bson.M{"last_used_at": at}}, ErrNotFound, "connection: mark used")
 }
 
 func (s *MongoStore) Delete(ctx context.Context, tenantID, id string) error {

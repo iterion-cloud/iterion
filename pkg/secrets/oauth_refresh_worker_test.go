@@ -149,7 +149,7 @@ func TestRefreshRecord_NoRefreshTokenIsErrNotRefreshable(t *testing.T) {
 		t.Fatalf("seal: %v", err)
 	}
 	rec := OAuthRecord{UserID: "dave", Kind: OAuthKindClaudeCode, SealedPayload: sealed}
-	err = RefreshRecord(context.Background(), sealer, http.DefaultClient, "client-xyz", "", &rec)
+	err = RefreshRecord(context.Background(), sealer, &recordingUses{}, http.DefaultClient, "client-xyz", "", &rec)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -188,7 +188,7 @@ func TestRefreshRecord_SubscriptionFingerprintStampsOnceThenSticks(t *testing.T)
 	}
 
 	legacy := OAuthRecord{UserID: "erin", Kind: OAuthKindClaudeCode, SealedPayload: sealed}
-	_ = RefreshRecord(context.Background(), sealer, http.DefaultClient, "client-xyz", "", &legacy)
+	_ = RefreshRecord(context.Background(), sealer, &recordingUses{}, http.DefaultClient, "client-xyz", "", &legacy)
 	if legacy.Fingerprint == "" {
 		t.Fatal("legacy record not self-healed: fingerprint still empty after a refresh attempt")
 	}
@@ -198,7 +198,7 @@ func TestRefreshRecord_SubscriptionFingerprintStampsOnceThenSticks(t *testing.T)
 
 	stamped := OAuthRecord{UserID: "erin", Kind: OAuthKindClaudeCode,
 		SealedPayload: sealed, Fingerprint: "prior-identity"}
-	_ = RefreshRecord(context.Background(), sealer, http.DefaultClient, "client-xyz", "", &stamped)
+	_ = RefreshRecord(context.Background(), sealer, &recordingUses{}, http.DefaultClient, "client-xyz", "", &stamped)
 	if stamped.Fingerprint != "prior-identity" {
 		t.Fatalf("refresh replaced the fingerprint (%q): the meter identity must survive token rotation", stamped.Fingerprint)
 	}
@@ -228,7 +228,7 @@ func TestRefreshRecord_ASuccessfulRefreshKeepsTheSubscriptionIdentity(t *testing
 
 	rec := OAuthRecord{UserID: "erin", Kind: OAuthKindClaudeCode,
 		SealedPayload: sealed, Fingerprint: "connect-time-identity"}
-	if err := RefreshRecord(context.Background(), sealer, redirectingClient(srv.URL), "client-xyz", "", &rec); err != nil {
+	if err := RefreshRecord(context.Background(), sealer, &recordingUses{}, redirectingClient(srv.URL), "client-xyz", "", &rec); err != nil {
 		t.Fatalf("RefreshRecord: %v", err)
 	}
 

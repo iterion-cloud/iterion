@@ -609,7 +609,14 @@ func (s *Server) resolveBotForgeCredential(ctx context.Context, tenantID, botID 
 		return boundForgeCredential{}, false, nil
 	}
 	ctx = store.WithTenant(ctx, tenantID)
-	res, err := secrets.ResolveGenericWithBindings(ctx, s.genericSecrets, s.botBindings, tenantID, "", botID, []string{"forge_token"}, overrides, s.sealer, s.logger)
+	// The use is committed once the token is bound to a forge: a token the
+	// binding refuses (no owning connection, a refused pasted token) reaches
+	// nothing, so it records nothing.
+	pending, err := secrets.NewPendingUses(s.credentialUses())
+	if err != nil {
+		return boundForgeCredential{}, false, err
+	}
+	res, err := secrets.ResolveGenericWithBindings(ctx, s.genericSecrets, s.botBindings, tenantID, "", botID, []string{"forge_token"}, overrides, s.sealer, pending, s.logger)
 	if err != nil {
 		return boundForgeCredential{}, false, err
 	}
@@ -620,6 +627,9 @@ func (s *Server) resolveBotForgeCredential(ctx context.Context, tenantID, botID 
 	cred, err := s.forgeCredentialForSecret(ctx, tenantID, laneProvider, r.SecretID, string(r.Plaintext), r.BindingHosts)
 	if err != nil {
 		return boundForgeCredential{}, false, err
+	}
+	if len(cred.forges) > 0 {
+		pending.Commit(ctx)
 	}
 	return cred, true, nil
 }
@@ -1010,7 +1020,7 @@ func (s *Server) bindPluginSourceSecret(ctx context.Context, tenantID, secretID,
 	if s.sealer == nil {
 		return "", fmt.Errorf("plugin source read credential %s: this server has no sealer to open it", secretID)
 	}
-	plain, err := secrets.OpenGenericSecret(s.sealer, rec.ID, rec.SealedSecret)
+	plain, err := secrets.UseGenericSecret(ctx, s.credentialUses(), s.sealer, rec)
 	if err != nil {
 		return "", fmt.Errorf("open plugin source read credential %s: %w", secretID, err)
 	}

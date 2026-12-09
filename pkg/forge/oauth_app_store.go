@@ -35,6 +35,10 @@ type ForgeOAuthApp struct {
 	// "forge_oauth_app:<ID>" — never serialised out of the server.
 	ClientID     string `bson:"client_id" json:"client_id"`
 	SealedSecret []byte `bson:"sealed_secret" json:"-"`
+	// LastUsedAt is when the client secret or the App private key was last
+	// handed out (UseOAuthAppSecret, UseForgeAppPrivateKey), written by
+	// OAuthAppStore.MarkUsed only: Update keeps the stored value.
+	LastUsedAt *time.Time `bson:"last_used_at,omitempty" json:"last_used_at,omitempty"`
 
 	// Scopes requested at authorize time (observability) and RedirectURI the
 	// app was registered with (must match iterion's OAuth callback).
@@ -136,6 +140,8 @@ type OAuthAppStore interface {
 	// the right model.
 	ListByInstance(ctx context.Context, tenantID string, provider Provider, baseURL string) ([]ForgeOAuthApp, error)
 	GetByInstance(ctx context.Context, tenantID string, provider Provider, baseURL string) (ForgeOAuthApp, error)
+	// MarkUsed writes ONLY last_used_at. Missing → ErrOAuthAppNotFound.
+	MarkUsed(ctx context.Context, id string, at time.Time) error
 }
 
 // firstAppOnInstance collapses a per-instance listing to the legacy
@@ -228,10 +234,25 @@ func (m *MemoryOAuthAppStore) Update(_ context.Context, a ForgeOAuthApp) error {
 	a.ForgeBaseURL = base
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.apps[a.ID]; !ok {
+	prev, ok := m.apps[a.ID]
+	if !ok {
 		return ErrOAuthAppNotFound
 	}
+	a.LastUsedAt = prev.LastUsedAt
 	m.apps[a.ID] = a
+	return nil
+}
+
+func (m *MemoryOAuthAppStore) MarkUsed(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.apps[id]
+	if !ok {
+		return ErrOAuthAppNotFound
+	}
+	t := at
+	a.LastUsedAt = &t
+	m.apps[id] = a
 	return nil
 }
 
@@ -354,7 +375,19 @@ func (s *MongoOAuthAppStore) Update(ctx context.Context, a ForgeOAuthApp) error 
 		return fmt.Errorf("forge: oauth app %s not stored: %w", a.ID, err)
 	}
 	a.ForgeBaseURL = base
+	// last_used_at belongs to MarkUsed: an edit carries the stored value,
+	// not the one of the read it was built from (an admin edit is rare; the
+	// window between this read and the replace is the only one left).
+	prev, err := s.Get(ctx, a.ID)
+	if err != nil {
+		return err
+	}
+	a.LastUsedAt = prev.LastUsedAt
 	return mongoutil.ReplaceOneChecked(ctx, s.coll, bson.M{"_id": a.ID}, a, nil, ErrOAuthAppNotFound, "forge: update oauth app")
+}
+
+func (s *MongoOAuthAppStore) MarkUsed(ctx context.Context, id string, at time.Time) error {
+	return mongoutil.UpdateOneChecked(ctx, s.coll, bson.M{"_id": id}, bson.M{"$set": bson.M{"last_used_at": at}}, ErrOAuthAppNotFound, "forge: mark oauth app used")
 }
 
 func (s *MongoOAuthAppStore) Delete(ctx context.Context, id string) error {

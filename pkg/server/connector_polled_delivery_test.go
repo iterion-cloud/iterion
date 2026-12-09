@@ -206,7 +206,7 @@ func newPolledDeliveryWorld(t *testing.T) *polledDeliveryWorld {
 	w.ticker = &polling.Worker{
 		Pollers: w.pollers, Intakes: w.intakes, Subscriptions: w.subs, Catalog: catalog,
 		Resolver: func(tenant string) *connection.Resolver {
-			return &connection.Resolver{Catalog: cat, Store: conns, Sealer: sealer, TenantID: tenant}
+			return &connection.Resolver{Catalog: cat, Store: conns, Sealer: sealer, Uses: NewCredentialUseLedger(nil, CredentialUseStores{Connections: conns}), TenantID: tenant}
 		},
 		// The vendor double is loopback, which the guarded dialer refuses on
 		// purpose; MarkGuarded declares that one exemption.

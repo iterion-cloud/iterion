@@ -29,6 +29,10 @@ type Resolver struct {
 	// Sealer opens the credential. Required: without one, a resolver would
 	// have to either fail or run unsealed, and the second is worse.
 	Sealer secrets.Sealer
+	// Uses records each credential the resolver hands out (last_used_at).
+	// Required: a resolution without one is refused before anything is
+	// unsealed.
+	Uses secrets.UseRecorder
 	// TenantID is whose connections this resolver may read.
 	//
 	// A FIELD, not a parameter threaded from the caller. A resolver is built
@@ -143,6 +147,9 @@ func (r *Resolver) resolve(ctx context.Context, actionID string, ref connRef, wa
 		return nil, zero, exec.Credential{}, "", err
 	}
 
+	if err := secrets.CheckUseRecorder(r.Uses, secrets.CredentialConnection, conn.ID); err != nil {
+		return nil, zero, exec.Credential{}, "", err
+	}
 	blob, err := openCredential(r.Sealer, conn)
 	if err != nil {
 		return nil, zero, exec.Credential{}, "", err
@@ -164,6 +171,8 @@ func (r *Resolver) resolve(ctx context.Context, actionID string, ref connRef, wa
 			"connection %q holds a credential that expired at %s — reconnect it",
 			conn.Alias, blob.ExpiresAt.UTC().Format(time.RFC3339))
 	}
+
+	r.Uses.RecordUse(ctx, secrets.CredentialUse{Kind: secrets.CredentialConnection, ID: conn.ID, TenantID: conn.TenantID})
 
 	cred := exec.Credential{
 		SchemeID: conn.SchemeID,

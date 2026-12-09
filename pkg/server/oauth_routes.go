@@ -744,7 +744,7 @@ func (s *Server) refreshOAuthForOwner(w http.ResponseWriter, r *http.Request, ow
 		httpError(w, http.StatusConflict, "%s", s.refreshClaimRefusal(r.Context(), ownerKey, kind, rank))
 		return
 	}
-	if err := secrets.RefreshRecord(r.Context(), s.sealer, s.httpClient, s.cfg.AnthropicOAuthClientID, s.cfg.CodexOAuthClientID, &rec); err != nil {
+	if err := secrets.RefreshRecord(r.Context(), s.sealer, s.credentialUses(), s.httpClient, s.cfg.AnthropicOAuthClientID, s.cfg.CodexOAuthClientID, &rec); err != nil {
 		// Give the claim back so the sweep is not held off by a failed
 		// attempt; a claim already superseded has nothing to release.
 		if errors.Is(err, secrets.ErrNotRefreshable) {

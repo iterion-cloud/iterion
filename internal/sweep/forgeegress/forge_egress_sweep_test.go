@@ -72,7 +72,8 @@ var plaintextReaders = map[string][]string{
 	},
 	modulePath + "/pkg/secrets.ResolveGenericWithBindingsReport": nil,
 	modulePath + "/pkg/secrets.ResolveGeneric":                   nil,
-	modulePath + "/pkg/secrets.OpenGenericSecret": {
+	modulePath + "/pkg/secrets.OpenGenericSecret":                nil,
+	modulePath + "/pkg/secrets.UseGenericSecret": {
 		// The plugin-source fetcher's read credential: opened only after
 		// cred.permits(git_url) passed on its bound origins, for git's
 		// askpass helper (the fetcher runs git without redirects).
@@ -793,7 +794,8 @@ func f(s *Server, c boundForgeCredential) { _ = fgh.New(pick(s.forgeEgressClient
 	readers := []struct{ name, body, primitive string }{
 		{"an aliased OpenGenericSecret", `func f() { _, _ = sx.OpenGenericSecret(nil, "id", nil) }`, modulePath + "/pkg/secrets.OpenGenericSecret"},
 		{"OpenGenericSecret as a value", `func f() { open := sx.OpenGenericSecret; _ = open }`, modulePath + "/pkg/secrets.OpenGenericSecret"},
-		{"ForgeAdminToken", `func f(conn forge.Connection) { _, _ = connection.ForgeAdminToken(nil, conn) }`, modulePath + "/pkg/connection.ForgeAdminToken"},
+		{"an aliased UseGenericSecret", `func f(gs sx.GenericSecret) { _, _ = sx.UseGenericSecret(context.Background(), nil, nil, gs) }`, modulePath + "/pkg/secrets.UseGenericSecret"},
+		{"ForgeAdminToken", `func f(conn forge.Connection) { _, _ = connection.ForgeAdminToken(context.Background(), nil, nil, conn) }`, modulePath + "/pkg/connection.ForgeAdminToken"},
 		{"ResolveGeneric as a value", `var resolve = sx.ResolveGeneric`, modulePath + "/pkg/secrets.ResolveGeneric"},
 	}
 	for _, tc := range readers {

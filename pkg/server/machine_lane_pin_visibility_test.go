@@ -138,7 +138,7 @@ func TestAPersonalPinIsInertUnderAMachineActor(t *testing.T) {
 	for _, actor := range []string{webhookActor("wh1"), triggerSpineActor} {
 		withheld := 0
 		got, err := secrets.Resolve(ctx, keys, "t1", actor, "probe",
-			[]secrets.Provider{secrets.ProviderAnthropic}, pin, nil, nil,
+			[]secrets.Provider{secrets.ProviderAnthropic}, pin, nil, nil, nil,
 			func(secrets.ApiKey, secrets.AudienceRefusal) { withheld++ })
 		if err != nil {
 			t.Fatalf("Resolve under %q: %v", actor, err)
@@ -162,7 +162,7 @@ func TestAPersonalPinIsInertUnderAMachineActor(t *testing.T) {
 	// key's own owner the identical pin wins — so the refusal above is not
 	// a broken pin path being papered over.
 	got, err := secrets.Resolve(ctx, keys, "t1", "alice", "probe",
-		[]secrets.Provider{secrets.ProviderAnthropic}, pin, nil, nil, nil)
+		[]secrets.Provider{secrets.ProviderAnthropic}, pin, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Resolve under the key's owner: %v", err)
 	}

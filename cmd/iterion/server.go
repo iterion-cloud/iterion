@@ -504,6 +504,20 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	// The process's credential-use ledger: every reader of a stored
+	// credential — handlers, workers, publisher, pool — records its
+	// last_used_at through this one throttle table.
+	credUses := server.NewCredentialUseLedger(logger, server.CredentialUseStores{
+		GenericSecrets:   stores.genericSecrets,
+		ApiKeys:          stores.apiKeys,
+		OAuth:            stores.oauth,
+		ForgeConnections: stores.forgeConn,
+		Connections:      stores.connections,
+		ForgeOAuthApps:   stores.forgeOAuthApp,
+		Webhooks:         stores.webhooks.Configs,
+		OrgSSO:           stores.orgSSO,
+	})
+
 	// The mutualised credential pool: contributor-lent subscriptions a run
 	// with no credential of its own can draw on. One broker shared by the
 	// publisher (selection at launch) and the server (abandoned-lease
@@ -516,6 +530,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		OAuth:   stores.oauth,
 		APIKeys: stores.apiKeys,
 		Sealer:  sealer,
+		Uses:    credUses,
 		Logger:  logger,
 	})
 
@@ -577,6 +592,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		BotBindings:                stores.botBindings,
 		RunSecrets:                 stores.runSecrets,
 		Sealer:                     sealer,
+		CredentialUses:             credUses,
 		OAuthForfait:               stores.oauth,
 		RotatedOAuthKinds:          rotatedOAuthKinds(cfg),
 		ForgeConnections:           stores.forgeConn,
@@ -980,6 +996,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		MemoryStore:                 stores.memory,
 		RunSecrets:                  stores.runSecrets,
 		Sealer:                      sealer,
+		CredentialUses:              credUses,
 		OAuthForfait:                stores.oauth,
 		OAuthPending:                stores.oauthPending,
 		AnthropicOAuthClientID:      cfg.Auth.OAuthForfait.AnthropicClientID,

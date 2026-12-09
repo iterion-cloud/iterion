@@ -228,7 +228,7 @@ func TestForgeConnectionReplaceToken_SameAccountKeepsEverythingWorking(t *testin
 	if got.ID != conn.ID || got.AccountLogin != "botuser" {
 		t.Fatalf("the row must be replaced in place: %+v", got)
 	}
-	tok, err := connection.ForgeAdminToken(s.sealer, got)
+	tok, err := connection.ForgeAdminToken(context.Background(), s.credentialUses(), s.sealer, got)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestForgeConnectionReplaceToken_DifferentAccountIsRefused(t *testing.T) {
 	if got.Status != forge.StatusRevoked || got.AccountLogin != "botuser" {
 		t.Fatalf("a refused swap moved the row: %+v", got)
 	}
-	tok, _ := connection.ForgeAdminToken(s.sealer, got)
+	tok, _ := connection.ForgeAdminToken(context.Background(), s.credentialUses(), s.sealer, got)
 	if tok != "glpat-old" {
 		t.Fatalf("a refused swap replaced the sealed token with %q", tok)
 	}

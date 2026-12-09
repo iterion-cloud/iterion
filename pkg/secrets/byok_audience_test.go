@@ -18,7 +18,7 @@ func mkAudienceKey(t *testing.T, st *MemoryApiKeyStore, sealer Sealer, name stri
 // walk found none.
 func resolvedID(t *testing.T, st *MemoryApiKeyStore, sealer Sealer, botID string, pins map[Provider]string, usable func(ApiKey) bool) string {
 	t.Helper()
-	out, err := Resolve(t.Context(), st, "t", "", botID, []Provider{ProviderAnthropic}, pins, sealer, usable, nil)
+	out, err := Resolve(t.Context(), st, "t", "", botID, []Provider{ProviderAnthropic}, pins, sealer, &recordingUses{}, usable, nil)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}

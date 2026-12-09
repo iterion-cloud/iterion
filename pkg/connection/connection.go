@@ -196,6 +196,10 @@ type Connection struct {
 	// SealedPayload is the credential, sealed with AAD "connection:<ID>".
 	// NEVER serialised to JSON: this struct reaches the studio.
 	SealedPayload []byte `bson:"sealed_payload,omitempty" json:"-"`
+	// LastUsedAt is when the credential was last handed out to a call
+	// (Resolver), written by Store.MarkUsed only: Update keeps the stored
+	// value, and MarkUsed leaves UpdatedAt — the record's version — alone.
+	LastUsedAt *time.Time `bson:"last_used_at,omitempty" json:"last_used_at,omitempty"`
 
 	// AuthPlacement is WHERE and HOW this credential goes on the wire, pinned
 	// from the package's scheme at creation.

@@ -160,11 +160,14 @@ func ApplyAnthropicRefresh(payload []byte, r RefreshResult) ([]byte, error) {
 // (rec.UserID == OrgOwnerKey(tenantID)) refreshes identically to a
 // personal one. Returns an error when the provider rejects the refresh
 // or no client_id is configured for the record's kind.
-func RefreshRecord(ctx context.Context, sealer Sealer, hc *http.Client, anthropicClientID, codexClientID string, rec *OAuthRecord) error {
+//
+// The exchange spends the record's refresh token, so opening it records the
+// record's use through uses (required).
+func RefreshRecord(ctx context.Context, sealer Sealer, uses UseRecorder, hc *http.Client, anthropicClientID, codexClientID string, rec *OAuthRecord) error {
 	if rec == nil {
 		return fmt.Errorf("secrets: RefreshRecord nil record")
 	}
-	payload, err := OpenOAuthPayload(sealer, rec.UserID, rec.Kind, rec.SealedPayload)
+	payload, err := UseOAuthPayload(ctx, uses, sealer, *rec)
 	if err != nil {
 		return fmt.Errorf("secrets: unseal: %w", err)
 	}

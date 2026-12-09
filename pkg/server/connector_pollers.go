@@ -107,6 +107,7 @@ func (s *Server) connectorPollerWorker(getenv func(string) string) (*polling.Wor
 				Catalog:  s.connectorCatalogFor(tenantID),
 				Store:    s.connectionStore,
 				Sealer:   s.sealer,
+				Uses:     s.credentialUses(),
 				TenantID: tenantID,
 			}
 		},

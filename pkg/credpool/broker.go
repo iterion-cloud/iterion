@@ -156,6 +156,7 @@ type Broker struct {
 	oauth   secrets.OAuthStore
 	apiKeys secrets.ApiKeyStore
 	sealer  secrets.Sealer
+	uses    secrets.UseRecorder
 	logger  *iterlog.Logger
 	now     func() time.Time
 	// leaseTTL bounds an unreported lease. Overridable for tests.
@@ -176,7 +177,11 @@ type BrokerConfig struct {
 	// only pools subscriptions.
 	APIKeys secrets.ApiKeyStore
 	Sealer  secrets.Sealer
-	Logger  *iterlog.Logger
+	// Uses records each lent credential the broker opens (a grant, and the
+	// verification of a pledge, which runs the same open path). nil builds
+	// a ledger over OAuth and APIKeys.
+	Uses   secrets.UseRecorder
+	Logger *iterlog.Logger
 	// Now overrides the clock (tests). Defaults to time.Now().UTC().
 	Now func() time.Time
 	// LeaseTTL overrides DefaultLeaseTTL.
@@ -194,6 +199,10 @@ func NewBroker(cfg BrokerConfig) *Broker {
 	if cfg.Logger == nil {
 		cfg.Logger = iterlog.New(iterlog.LevelInfo, nil)
 	}
+	if cfg.Uses == nil {
+		// The broker opens lent credentials from these two stores only.
+		cfg.Uses = secrets.NewSecretStoresUseLedger(cfg.Logger, nil, cfg.APIKeys, cfg.OAuth)
+	}
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
@@ -202,7 +211,7 @@ func NewBroker(cfg BrokerConfig) *Broker {
 	}
 	return &Broker{
 		pools: cfg.Pools, pledges: cfg.Pledges, leases: cfg.Leases, ledger: cfg.Ledger,
-		oauth: cfg.OAuth, apiKeys: cfg.APIKeys, sealer: cfg.Sealer, logger: cfg.Logger,
+		oauth: cfg.OAuth, apiKeys: cfg.APIKeys, sealer: cfg.Sealer, uses: cfg.Uses, logger: cfg.Logger,
 		now: cfg.Now, leaseTTL: cfg.LeaseTTL,
 	}
 }
@@ -1272,7 +1281,7 @@ func (b *Broker) openCredential(ctx context.Context, p Pledge, now time.Time) (c
 		if gone := oauthCredentialGone(rec, now); gone != "" {
 			return openedCredential{}, gone, nil
 		}
-		pt, oerr := secrets.OpenOAuthPayload(b.sealer, rec.UserID, rec.Kind, rec.SealedPayload)
+		pt, oerr := secrets.UseOAuthPayload(ctx, b.uses, b.sealer, rec)
 		if oerr != nil {
 			return openedCredential{}, "", fmt.Errorf("credpool: unseal donated subscription: %w", oerr)
 		}
@@ -1310,7 +1319,7 @@ func (b *Broker) openCredential(ctx context.Context, p Pledge, now time.Time) (c
 		if gone := apiKeyCredentialGone(k, p, now); gone != "" {
 			return openedCredential{}, gone, nil
 		}
-		pt, oerr := secrets.OpenApiKey(b.sealer, k)
+		pt, oerr := secrets.UseApiKey(ctx, b.uses, b.sealer, k)
 		if oerr != nil {
 			return openedCredential{}, "", fmt.Errorf("credpool: unseal donated api key: %w", oerr)
 		}

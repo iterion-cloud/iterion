@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
@@ -21,8 +22,13 @@ import (
 // exactly the one that powers 24/7 automation, so keeping it fresh is the
 // whole point.
 type OAuthRefreshWorker struct {
-	Store             OAuthStore
-	Sealer            Sealer
+	Store  OAuthStore
+	Sealer Sealer
+	// Uses records each record whose refresh token a pass spends. nil
+	// records through one ledger over Store.
+	Uses              UseRecorder
+	usesOnce          sync.Once
+	usesDefault       UseRecorder
 	HTTP              *http.Client
 	AnthropicClientID string
 	CodexClientID     string
@@ -128,7 +134,7 @@ func (w *OAuthRefreshWorker) RunOnce(ctx context.Context) (int, error) {
 		if !claimed {
 			continue
 		}
-		if err := RefreshRecord(ctx, w.Sealer, w.HTTP, w.AnthropicClientID, w.CodexClientID, &rec); err != nil {
+		if err := RefreshRecord(ctx, w.Sealer, w.credentialUses(), w.HTTP, w.AnthropicClientID, w.CodexClientID, &rec); err != nil {
 			// Hand the claim back so the next sweep may retry at once
 			// rather than wait the lease out. Best-effort: a claim we no
 			// longer own has already been superseded, and there is nothing
@@ -188,4 +194,14 @@ func (w *OAuthRefreshWorker) RunOnce(ctx context.Context) (int, error) {
 		return refreshed, fmt.Errorf("secrets: oauth refresh: %d/%d failed: %w", failures, len(recs), firstErr)
 	}
 	return refreshed, nil
+}
+
+// credentialUses is Uses when wired, otherwise one ledger over Store, built
+// once.
+func (w *OAuthRefreshWorker) credentialUses() UseRecorder {
+	if w.Uses != nil {
+		return w.Uses
+	}
+	w.usesOnce.Do(func() { w.usesDefault = NewSecretStoresUseLedger(w.Logger, nil, nil, w.Store) })
+	return w.usesDefault
 }
