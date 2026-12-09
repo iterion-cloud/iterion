@@ -78,10 +78,13 @@ func TestLoadWorkflow_RefusesAnIRThatMissesItsDigest(t *testing.T) {
 	if !errors.Is(err, ErrIRDigestMismatch) || !errors.Is(err, ErrIRUnloadable) {
 		t.Fatalf("loadWorkflow = (%v, %v), want ErrIRDigestMismatch (an ErrIRUnloadable)", wf, err)
 	}
-	for _, want := range []string{ref.StorageKey, ref.Digest, queue.IRDigest(later)} {
+	for _, want := range []string{store.RedactIRContentNonces(ref.StorageKey), ref.Digest, queue.IRDigest(later)} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q does not name %s", err, want)
 		}
+	}
+	if strings.Contains(err.Error(), ref.StorageKey) {
+		t.Fatalf("refusal %q names the content id with its nonce, which a run must not show (#3867)", err)
 	}
 }
 

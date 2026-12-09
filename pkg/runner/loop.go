@@ -3721,15 +3721,15 @@ func loadWorkflow(ctx context.Context, msg *queue.RunMessage, blobs store.IRBlob
 			return nil, fmt.Errorf("runner: RunMessage for run %s carries neither IRCompiled nor IRRef", msg.RunID)
 		}
 		if blobs == nil {
-			return nil, fmt.Errorf("runner: run %s references out-of-band IR (%s:%s) but this store cannot fetch IR blobs", msg.RunID, msg.IRRef.Backend, msg.IRRef.StorageKey)
+			return nil, outOfBandIRError(msg, logger, fmt.Errorf("runner: run %s references out-of-band IR (%s:%s) but this store cannot fetch IR blobs", msg.RunID, msg.IRRef.Backend, msg.IRRef.StorageKey))
 		}
 		fetched, err := blobs.GetIRBlob(ctx, msg.IRRef.StorageKey)
 		if err != nil {
-			return nil, fmt.Errorf("runner: fetch out-of-band IR %s for run %s: %w", msg.IRRef.StorageKey, msg.RunID, err)
+			return nil, outOfBandIRError(msg, logger, fmt.Errorf("runner: fetch out-of-band IR %s for run %s: %w", msg.IRRef.StorageKey, msg.RunID, err))
 		}
 		if want := msg.IRRef.Digest; want != "" {
 			if got := queue.IRDigest(fetched); got != want {
-				return nil, fmt.Errorf("runner: %w: %s holds sha256 %s, run %s's message published sha256 %s", ErrIRDigestMismatch, msg.IRRef.StorageKey, got, msg.RunID, want)
+				return nil, outOfBandIRError(msg, logger, fmt.Errorf("runner: %w: %s holds sha256 %s, run %s's message published sha256 %s", ErrIRDigestMismatch, msg.IRRef.StorageKey, got, msg.RunID, want))
 			}
 		} else {
 			logger.Warn("runner: run %s: out-of-band IR %s carries no digest (a legacy reference) — loaded without the digest check", msg.RunID, msg.IRRef.StorageKey)

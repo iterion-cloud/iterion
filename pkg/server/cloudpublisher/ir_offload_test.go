@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
@@ -240,5 +241,38 @@ func TestOffloadOversizedIR_NoMaxPayloadIsNoop(t *testing.T) {
 	}
 	if msg.IRRef != nil || !bytes.Equal(msg.IRCompiled, ir) {
 		t.Fatal("with no max_payload the message must be untouched")
+	}
+}
+
+// putFailingIRStore refuses every IR write with an error that names the
+// logical id, as the S3 and Mongo stores do.
+type putFailingIRStore struct{ fakeIRStore }
+
+func (f *putFailingIRStore) PutIRBlob(_ context.Context, logicalID string, _ []byte) (string, error) {
+	return "", fmt.Errorf("store/mongo: put IR blob %s: %w", logicalID, errors.New("SlowDown: reduce your request rate"))
+}
+
+// A launch whose oversized IR cannot be stashed is refused with the IR
+// content id's nonce redacted (#3867): the refusal is the launcher's to read,
+// and the nonce is what keeps the id unguessable. The operator log keeps the
+// full id. Red when the nonce survives in the refusal, or leaves the
+// operator log.
+func TestOffloadOversizedIR_AStashFailureNeverShowsTheNonce(t *testing.T) {
+	var operator bytes.Buffer
+	p := testPublisher(&putFailingIRStore{}, 64*1024)
+	p.logger = iterlog.New(iterlog.LevelError, &operator)
+	seed := bytes.Repeat([]byte{0x5a}, 16)
+	p.irNonceSource = bytes.NewReader(seed)
+	nonce := strings.Repeat("5a", 16)
+	msg := &queue.RunMessage{V: queue.SchemaVersion, RunID: "run-big", WorkflowName: "wf", IRCompiled: bigIR(200 * 1024)}
+	err := p.offloadOversizedIR(context.Background(), msg)
+	if err == nil {
+		t.Fatal("the offload succeeded although the store refused the write")
+	}
+	if strings.Contains(err.Error(), nonce) || !strings.Contains(err.Error(), store.RedactedIRContentNonce) {
+		t.Fatalf("refusal %q, want the content id with its nonce redacted", err)
+	}
+	if !strings.Contains(operator.String(), nonce) {
+		t.Fatalf("the operator log lost the full content id:\n%s", operator.String())
 	}
 }
