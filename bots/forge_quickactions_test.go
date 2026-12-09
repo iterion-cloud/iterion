@@ -29,19 +29,14 @@ import (
 const quickActionGuardSed = `s#^([[:blank:]]*)/([[:alpha:]]|[^[:print:]])#\1\\/\2#`
 
 // gitLabPostingSkills are the skills whose bot posts model-written text to
-// GitLab with its own token: the two supply-shield report posts and
-// dep-update-guard's note. Pinned so a renamed or split skill reddens instead
-// of quietly dropping out of the guard. revi-converse's reply note left the
-// class with its skill: a deterministic node posts it, carrying the same
-// rewrite in python (TestReviConversePublishReplyPostsOnEachForge's GitLab
-// cases read the posted body with the server's own predicate). The seven
-// forge-mr-create copies left it too: the agent writes the pull request's
-// body and the server opens it (pull-open, issue-comment), applying its own
-// guard to every body it posts.
+// GitLab with its own token. None is left: revi-converse's reply note, the
+// seven forge-mr-create copies, the two supply-shield report posts and
+// dep-update-guard's note all post through the server's run-grant endpoints
+// (deterministic nodes, or the agent writes a body the server posts), whose
+// GitLab writes make quick actions inert server-side
+// (forge.InertGitLabQuickActions). The list stays so a skill that starts
+// posting with its own token again must be pinned here.
 var gitLabPostingSkills = []string{
-	"dep-update-guard/skills/dependency-pr-guard.md",
-	"supply-shield-cve/skills/forge-report.md",
-	"supply-shield/skills/forge-report.md",
 }
 
 // gitLabWrite marks a skill that WRITES to GitLab: a glab create/note, or

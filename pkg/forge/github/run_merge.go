@@ -27,7 +27,7 @@ const mergeInfoPreview = "application/vnd.github.merge-info-preview+json"
 
 const pullMergeStateQuery = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed
     pullRequest(number: $number) {
       id state isDraft headRefOid baseRefName mergeable mergeStateStatus
       autoMergeRequest { enabledAt mergeMethod enabledBy { login } }
@@ -63,9 +63,10 @@ const disarmAutoMergeMutation = `mutation($id: ID!) {
 
 type pullMergeStateWire struct {
 	Repository *struct {
-		MergeCommitAllowed bool `json:"mergeCommitAllowed"`
-		SquashMergeAllowed bool `json:"squashMergeAllowed"`
-		RebaseMergeAllowed bool `json:"rebaseMergeAllowed"`
+		MergeCommitAllowed bool  `json:"mergeCommitAllowed"`
+		SquashMergeAllowed bool  `json:"squashMergeAllowed"`
+		RebaseMergeAllowed bool  `json:"rebaseMergeAllowed"`
+		AutoMergeAllowed   *bool `json:"autoMergeAllowed"`
 		PullRequest        *struct {
 			ID               string `json:"id"`
 			State            string `json:"state"`
@@ -112,6 +113,7 @@ func (c *AdminClient) PullMergeState(ctx context.Context, repo string, number in
 		BaseBranch:       pr.BaseRefName,
 		MergeStateStatus: pr.MergeStateStatus,
 		Mergeable:        githubMergeVerdict(pr.Mergeable, pr.MergeStateStatus, pr.IsDraft),
+		AutoMergeAllowed: w.Repository.AutoMergeAllowed,
 	}
 	if a := pr.AutoMergeRequest; a != nil {
 		out.AutoMerge = &forge.PullAutoMerge{EnabledAt: a.EnabledAt, Method: a.MergeMethod}

@@ -344,7 +344,9 @@ and `pull_requests: write` for the merge, `pull_requests: write` (and
 `contents: read`) for the others. Forgejo answers `501`. The merge state they
 decide on is the gate-history kind `merge_state` (GitHub and GitLab): head,
 mergeability and its provider detail, the armed auto-merge, the base's merge
-queue and the pull request's entry, the allowed methods.
+queue and the pull request's entry, the allowed methods, and the repository's
+own auto-merge switch (`auto_merge_allowed`, GitHub; null where the provider
+names none).
 
 Every grant is **bound to its runs**: the launch chokepoint binds it to the
 run it is about to create, a fork and a pinned launch are added to it. Every

@@ -1,7 +1,15 @@
 name: supply-shield-cve
 display_name: Code Red
 icon: 🚨
-version: 0.1.6
+version: 0.2.0
+## 0.2.0 — no forge token: forge_report is a deterministic tool node that
+## publishes ONE review (summary + inline comments on HIGH packages) through
+## the server's publish-review run-grant endpoint, for the pull request the
+## launch names (`pr_url`, replacing `pr_ref`). The sandbox no longer passes
+## GH_TOKEN/GITHUB_TOKEN/GITLAB_TOKEN/FORGEJO_TOKEN/GITEA_TOKEN through. Two
+## gestures had no run-grant capability and are gone: the sticky comment edit
+## (each run posts a new review) and the SARIF code-scanning upload (the SARIF
+## stays in the run's scratch, and the output says so).
 ## 0.1.6 — every body it posts on a forge ends with the run that wrote it:
 ## the evidence behind the text, and the way into the platform for a reader
 ## meeting it on their own repository (AGENTS.md, docs/agents/bots/run-link.md)
@@ -29,9 +37,11 @@ description: |
   (npm audit / pip-audit / govulncheck), validates each advisory
   against the resolved version (affected range / fixed version / Go
   reachability) with an LLM reviewer, and reports confirmed CVEs back
-  onto the PR (merge request on GitLab) via the native forge API
-  (sticky comment, inline
-  review, SARIF / code-scanning) and the kanban board. A deterministic
+  onto the PR (merge request on GitLab) as one review — a summary and
+  inline comments on the lockfile lines of HIGH packages — published by
+  the iterion server for the run (no forge token in the run), and onto
+  the kanban board; the SARIF stays in the run's scratch, not uploaded
+  to code scanning. A deterministic
   coverage gate hard-fails when the CVE floor did not run so a missing
   scanner never reads as "0 CVEs found".
 
@@ -55,6 +65,17 @@ dispatch_vars:
     {{issue.title}}
     {{issue.body}}
 
+## Forge: the run publishes through the server's run grant, never with a
+## token of its own. `pull_requests: write` sizes the connection for the
+## review forge_report publishes (`POST /api/v1/forge/publish-review`, served
+## to any pull-request grant); on a pull-request launch it also mints
+## pr_thread_read and pr_thread_reply, which this bot never calls. No push,
+## no secret.
+forge:
+  token_scopes:
+    pull_requests: write     # the review on the PR (publish-review)
+  push: none
+
 invocations:
   - kind: command
     mode: board
@@ -66,8 +87,8 @@ invocations:
 ## the declared order; `hidden` vars are internal plumbing kept out of
 ## the form (still settable via --var / bot_args).
 launch:
-  primary: [base_ref, pr_ref]
-  hidden: [forge_marker]
+  primary: [base_ref, pr_url]
+  hidden: [forge_marker, forge_publish_url, forge_publish_token, forge_provider]
 
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown

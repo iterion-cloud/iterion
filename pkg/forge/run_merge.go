@@ -58,6 +58,12 @@ type PullMergeState struct {
 	// AllowedMethods are the merge methods the repository allows, in the
 	// MergeMethod vocabulary.
 	AllowedMethods []MergeMethod `json:"allowed_methods"`
+	// AutoMergeAllowed is the repository's own auto-merge switch (GitHub's
+	// autoMergeAllowed); nil when the provider does not say. A gating bot
+	// whose arming the forge refused reads it before merging in the
+	// arming's place: where the owner switched auto-merge off, nothing is
+	// merged instead.
+	AutoMergeAllowed *bool `json:"auto_merge_allowed"`
 }
 
 // PullMergeStateReader reads a pull request's merge state.

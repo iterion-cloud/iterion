@@ -1,7 +1,20 @@
 name: dep-update-guard
 display_name: Vetty
 icon: 💂
-version: 2.14.0
+version: 2.15.0
+## 2.15.0 — no node holds a forge token. continuity, post_feedback and
+## arm_automerge read the gate history (viewer, reviews, commit statuses,
+## check rollup, merge state) through the server's gate-history endpoint;
+## the verdict that cannot be published lands as a pull-request reply
+## (pr-thread-reply, which also replaces the fallback that built a Forgejo
+## URL for a GitLab merge request); the auto-merge arming is the
+## publish-review verdict's, pinned to the audited head behind the green
+## gate; the enqueue, the merge on CLEAN or UNSTABLE, the dequeue and the
+## disarm are the merge-* gestures (`merge: write`). The agent's alignment
+## push is a plain `git push` through the run's git gateway (`push:
+## pr_head`). The standby path (a head already gated) publishes nothing and
+## so arms nothing. `forge_token` stays declared as the clone credential's
+## carrier only; no node reads it (the delivery probe's read is S3-B's).
 ## 2.13.2 — the verify is sized to the sandbox and scoped to what the bump
 ## reaches (#3884). Live on iterion#3785 (run 01a21d43): a verify.sh
 ## mirroring CI with GOMAXPROCS=16 was OOM-killed (exit 137) in a 2-CPU /
@@ -551,7 +564,9 @@ dispatch_vars:
 forge:
   events: [pull_request, pull_request_comment]  # PR open → guard ; /vetty note → re-run
   token_scopes:
-    pull_requests: write     # post the review comment
+    pull_requests: write     # post the review comment; with statuses, read the
+                             # gate history; reply on the PR when the publish
+                             # fails
     repository: write        # push the code alignment onto the PR branch
     statuses: write          # post the merge-gate commit status carrying the
                              # verdict (GitHub App perm "Commit statuses: Read
@@ -560,8 +575,12 @@ forge:
                              # the repo's webhook re-reviews on every push —
                              # a gate that does not follow the head SHA blocks
                              # the PR it guards.
+    merge: write             # the merge gestures on the guarded PR (merge-now,
+                             # merge-enqueue, merge-dequeue, merge-disarm) and
+                             # the publish-review verdict's arming
+                             # (arm_automerge, off by default)
   push: pr_head  # push only onto the dependency PR head the forge payload names
-  secret: forge_token
+  secret: forge_token  # the clone credential's carrier; no node reads it
   webhook:
     # React ONLY to the dependency bots, never human PRs. Maps to
     # webhooks.Config.AuthorAllowlist via the orchestrator.

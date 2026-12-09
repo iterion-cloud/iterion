@@ -1,89 +1,57 @@
 package bots
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
-// rollupOffsetProg runs the check_rollup of a required-checks block — the
-// code under test — against a stub that pages the way GitHub does (#3829):
-// the cursor is an offset ("o<n>"), a page is 100 contexts, cut from the list
-// as it stands at THAT request. A case names the successive states of the
-// list, request k being served from states[min(k, len-1)], so a list
+// offsetCase is one rollup read the way GitHub pages it (#3829): the
+// cursor is an offset ("o<n>"), a page is 100 contexts, cut from the list as
+// it stands at THAT request. The case names the successive states of the
+// list, request k being served from States[min(k, len-1)], so a list
 // re-sorted between two page requests is reproduced exactly. totalCount is
-// the state's length unless the case sets `total`. It prints each verdict
-// ("null" when the rollup is unreadable) and how many requests the read sent.
-const rollupOffsetProg = `
-out = []
-for case in json.load(open(sys.argv[1])):
-    states, served = case["states"], [0]
-    def gql(q, v, states=states, case=case, served=served):
-        state = states[min(served[0], len(states) - 1)]
-        served[0] += 1
-        after = v.get("after")
-        if after is None:
-            offset = 0
-        elif isinstance(after, str) and after.startswith("o") and after[1:].isdigit():
-            offset = int(after[1:])
-        else:
-            raise RuntimeError("the stub never handed out the cursor %r" % (after,))
-        more = offset + 100 < len(state)
-        info = {"hasNextPage": more, "endCursor": "o%d" % (offset + 100) if more else None}
-        total = case.get("total") or len(state)
-        return {"repository": {"pullRequest": {"commits": {"nodes": [{"commit": {"oid": OID,
-            "statusCheckRollup": {"contexts": {"totalCount": total, "pageInfo": info,
-                "nodes": state[offset:offset + 100]}}}}]}}}}
-    out.append({"verdict": json.dumps(check_rollup(gql, "SocialGouv", "iterion", 3803, PIN)), "requests": served[0]})
-print(json.dumps(out))
-`
-
-// offsetCase is one rollup read through rollupOffsetProg.
+// the state's length unless Total is set.
 type offsetCase struct {
-	States [][]map[string]any `json:"states"`
-	Total  int                `json:"total,omitempty"`
+	States [][]map[string]any
+	Total  int
 }
 
-type offsetResult struct {
-	Verdict  string `json:"verdict"`
-	Requests int    `json:"requests"`
+// serve is the case as a stub GitHub rollup read.
+func (c offsetCase) serve() rollupServe {
+	return func(t *testing.T, request int, after any) map[string]any {
+		state := c.States[min(request, len(c.States)-1)]
+		offset := 0
+		if after != nil {
+			cur, _ := after.(string)
+			n, err := strconv.Atoi(strings.TrimPrefix(cur, "o"))
+			if !strings.HasPrefix(cur, "o") || err != nil || n < 0 {
+				t.Errorf("the rollup read sent the cursor %v, which the stub never handed out", after)
+				return map[string]any{"errors": []any{map[string]any{"message": "unknown cursor"}}}
+			}
+			offset = n
+		}
+		more := offset+100 < len(state)
+		total := c.Total
+		if total == 0 {
+			total = len(state)
+		}
+		return rollupEnvelope(rollupOid, total, more, fmt.Sprintf("o%d", offset+100), state[min(offset, len(state)):min(offset+100, len(state))])
+	}
 }
 
-func rollupOffsetVerdicts(t *testing.T, node string, cases []offsetCase) []offsetResult {
+// rollupOffsetVerdicts reads each case through the run-grant gateway — the
+// server's provider paging it, then node's check_rollup judging the answer
+// — and returns each verdict and the requests GitHub received for it.
+func rollupOffsetVerdicts(t *testing.T, node string, cases []offsetCase) []rollupResult {
 	t.Helper()
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not on PATH")
+	serves := make([]rollupServe, len(cases))
+	for i, c := range cases {
+		serves[i] = c.serve()
 	}
-	const open, closing = "# >>> vetty-required-checks/v1", "# <<< vetty-required-checks/v1"
-	prog := "import json, sys\n" + sentinelBlock(t, node, open, closing) + "\n" +
-		fmt.Sprintf("OID, PIN = %q, %q\n", rollupOid, rollupPin) + rollupOffsetProg
-	dir := t.TempDir()
-	progPath, inPath := filepath.Join(dir, "rollup.py"), filepath.Join(dir, "cases.json")
-	in, err := json.Marshal(cases)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(progPath, []byte(prog), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(inPath, in, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := exec.Command("python3", "-I", progPath, inPath).CombinedOutput()
-	if err != nil {
-		t.Fatalf("check_rollup of %s: %v\n%s", node, err, raw)
-	}
-	var got []offsetResult
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatalf("check_rollup of %s printed %q: %v", node, raw, err)
-	}
-	if len(got) != len(cases) {
-		t.Fatalf("check_rollup of %s answered %d reads of %d", node, len(got), len(cases))
-	}
+	got, _ := rollupGrantVerdicts(t, node, serves)
 	return got
 }
 
@@ -122,17 +90,23 @@ func inserted(nodes []map[string]any, i int, n map[string]any) []map[string]any 
 // TestDepUpdateGuardRollupPagedReadIsASnapshot: GitHub pages the rollup by
 // offset into a list it re-sorts on every request, so between two page
 // requests a context can slide across the boundary and be skipped — here the
-// failing required `test`. Each case below skips it in a way only one of the
-// rules catches, so each rule is seen to matter on its own:
+// failing required `test`. The pages are walked by the server's provider
+// (pkg/forge/github PullCheckRollup, through the gate-history endpoint) and
+// judged by the bot's block. Each case below skips it in a way only one of
+// the rules catches, so each rule is seen to matter on its own:
 //
 //   - a context removed and another added between the pages: the count holds
-//     and nothing repeats, only a second pass differs (mutation: read once);
+//     and nothing repeats, only a second pass differs (mutation, run_reads.go
+//     PullCheckRollup: read once);
 //   - a list that oscillates, so the second pass reproduces the skew, while
-//     `revi/review` sits on both pages (mutation: let a StatusContext repeat);
+//     `revi/review` sits on both pages (mutation, main.bot's block: let a
+//     StatusContext repeat);
 //   - a context removed while the list oscillates: the pages state different
-//     totals (mutation: drop the per-page totalCount check);
-//   - a last page shorter than the stated total (mutation: drop the length
-//     check).
+//     totals (mutation, run_reads.go readCheckRollup: drop the per-page
+//     totalCount check);
+//   - a last page shorter than the stated total (mutation, run_reads.go
+//     readCheckRollup: drop the length check — the bot's own count check is
+//     TestDepUpdateGuardRollupReadsTheServersAnswer's).
 //
 // The controls read a stable two-page rollup whole, and a one-page rollup
 // with a single request, never re-read.

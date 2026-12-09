@@ -18,7 +18,7 @@ The bundles under `bots/`, then the skills they carry.
 | `branch-improve-loop` | 🌿 Billy | Branch-scoped REVIEW-AND-IMPROVE campaign — one capable agent, its natural flow, minimal framing. | 1.11.0 |
 | `campaign` | 🧭 Campy | Supervises a WHOLE modernisation programme, lot after lot, by running the modernize bot as a subbot in a bounded loop — and holding the… | 0.1.4 |
 | `copilot` | 💬 Copi | Conversational iterion assistant. | 0.2.14 |
-| `dep-update-guard` | 💂 Vetty | Reactive security + alignment guard for automated dependency-update PRs (Dependabot / Renovate). | 2.14.0 |
+| `dep-update-guard` | 💂 Vetty | Reactive security + alignment guard for automated dependency-update PRs (Dependabot / Renovate). | 2.15.0 |
 | `devbox-setup` | 🥊 Devboxing | Bootstraps a reproducible dev environment for a repository. | 0.1.4 |
 | `docs-refresh` | 📚 Doki | Documentation alignment bot — one capable agent + a mission + truth gates only. | 3.8.0 |
 | `e2e-coverage` | 🕸️ Endy | Autonomous end-to-end coverage completion — one capable agent, its natural flow, minimal framing. | 0.6.0 |
@@ -42,8 +42,8 @@ The bundles under `bots/`, then the skills they carry.
 | `sec-audit-source` | 🛡️ Seki | Universal source-code security auditor. | 0.1.11 |
 | `secured-renovacy` | ⬆️ Renovacy | Multi-stack agentic dependency upgrade pipeline. | 0.3.6 |
 | `security-posture` | 🟨 Yellow Card | Keeps a repository's security posture in view, every week. | 0.1.0 |
-| `supply-shield` | ⛓️ Shieldy | Global supply-chain MALWARE shield. | 0.1.6 |
-| `supply-shield-cve` | 🚨 Code Red | Global supply-chain CVE shield. | 0.1.6 |
+| `supply-shield` | ⛓️ Shieldy | Global supply-chain MALWARE shield. | 0.2.0 |
+| `supply-shield-cve` | 🚨 Code Red | Global supply-chain CVE shield. | 0.2.0 |
 | `test-coverage` | 🧪 Testy | Autonomous test-coverage augmentation — one capable agent, its natural flow, minimal framing. | 2.5.0 |
 | `vuln-watch` | 🛡️ Senti | Inventory-scoped vulnerability sentinel (hourly watch, zero LLM). | 0.2.0 |
 | `whats-next` | 🧭 Nexie | Conversational co-CTO. | 0.3.12 |
@@ -209,7 +209,7 @@ The pair a model sees before it decides to open the file.
 | `secured-renovacy` | `package-managers` | Reference for package-manager operations across common ecosystems — discovery (what's outdated), upgrade (bump one or many),… |
 | `secured-renovacy` | `verify-build` | Detect and run a repository's OWN build + test so a deterministic gate can confirm the tree actually compiles and passes before… |
 | `supply-shield` | `diff-scope` | How supply-shield scopes a run to the dependency versions a PR / push ADDED or UPGRADED. |
-| `supply-shield` | `forge-report` | How supply-shield reports findings back onto a PR (merge request on GitLab) via the native forge API — GitHub, GitLab,… |
+| `supply-shield` | `forge-report` | How supply-shield reports findings back onto a PR (merge request on GitLab): the deterministic forge_report node publishes ONE… |
 | `supply-shield` | `iterion-board` | How to write to the iterion native kanban board from inside a `.bot` workflow. |
 | `supply-shield` | `js-xray` | js-x-ray AST malware analysis for npm/ts/js packages — the @nodesecure analyzer the no-package-malware project relied on. |
 | `supply-shield` | `lang-generic` | Language-agnostic supply-chain heuristics for sec-audit-deps. |
@@ -221,7 +221,7 @@ The pair a model sees before it decides to open the file.
 | `supply-shield` | `supply-shield` | Operating playbook for the supply-shield bot (Shieldy). |
 | `supply-shield-cve` | `cve-scanning` | The CVE floor for supply-shield-cve — trivy fs + osv-scanner over lockfiles (cross-ecosystem, no install) — and how the… |
 | `supply-shield-cve` | `diff-scope` | How supply-shield scopes a run to the dependency versions a PR / push ADDED or UPGRADED. |
-| `supply-shield-cve` | `forge-report` | How supply-shield reports findings back onto a PR (merge request on GitLab) via the native forge API — GitHub, GitLab,… |
+| `supply-shield-cve` | `forge-report` | How supply-shield reports findings back onto a PR (merge request on GitLab): the deterministic forge_report node publishes ONE… |
 | `supply-shield-cve` | `iterion-board` | How to write to the iterion native kanban board from inside a `.bot` workflow. |
 | `supply-shield-cve` | `lang-generic` | Language-agnostic supply-chain heuristics for sec-audit-deps. |
 | `supply-shield-cve` | `lang-go` | Go modules heuristic reference for sec-audit-deps. |

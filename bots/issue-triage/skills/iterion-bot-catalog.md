@@ -556,9 +556,11 @@ trivy CVE baseline, and an LLM deep-read of install scripts /
 entry points when heuristics are inconclusive. A deterministic
 coverage gate hard-fails when the scanner floor did not run so a
 missing analyzer never reads as "0 malware found". Confirmed findings
-are reported back onto the PR (merge request on GitLab) via the
-native forge API (GitHub / GitLab / Forgejo) — a sticky summary comment, inline review comments,
-and a SARIF / code-scanning upload — and emitted to the kanban board.
+are reported back onto the PR (merge request on GitLab) as one review —
+a summary and inline comments on the lockfile lines of HIGH packages —
+published by the iterion server for the run (no forge token in the
+run), and emitted to the kanban board. The SARIF is written to the
+run's scratch, not uploaded to code scanning.
 
 Cross-run memory: the package cache is shared (a published package
 version is the same artifact everywhere), so reports are accessible
@@ -573,7 +575,7 @@ packages.jsonl` for host-wide cross-repo dedup.
   the forge and the board; does not fix. For a CVE-focused gate use the
   companion bot supply-shield-cve (Code Red).
 - **Tags**: security, supply-chain, read-only
-- **Vars**: `base_ref` (string), `bundle_skills_dir` (string), `cache_dir` (string), `cache_path` (string), `cache_ttl_days` (int), `forge_marker` (string), `head_ref` (string), `pr_ref` (string), `report_path` (string), `sarif_dir` (string), `sarif_path` (string), `scan_dir` (string), `scanner_version` (string), `scope_mode` (string), `scope_notes` (string), `severity_threshold` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `bundle_skills_dir` (string), `cache_dir` (string), `cache_path` (string), `cache_ttl_days` (int), `forge_marker` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_publish_url` (string), `head_ref` (string), `pr_url` (string), `report_path` (string), `sarif_dir` (string), `sarif_path` (string), `scan_dir` (string), `scanner_version` (string), `scope_mode` (string), `scope_notes` (string), `severity_threshold` (string), `workspace_dir` (string)
 - **Path**: `bots/supply-shield/main.bot`
 
 ### `supply-shield-cve` — Code Red
@@ -588,9 +590,11 @@ osv-scanner, no install needed) plus the per-ecosystem SCA scanners
 (npm audit / pip-audit / govulncheck), validates each advisory
 against the resolved version (affected range / fixed version / Go
 reachability) with an LLM reviewer, and reports confirmed CVEs back
-onto the PR (merge request on GitLab) via the native forge API
-(sticky comment, inline
-review, SARIF / code-scanning) and the kanban board. A deterministic
+onto the PR (merge request on GitLab) as one review — a summary and
+inline comments on the lockfile lines of HIGH packages — published by
+the iterion server for the run (no forge token in the run), and onto
+the kanban board; the SARIF stays in the run's scratch, not uploaded
+to code scanning. A deterministic
 coverage gate hard-fails when the CVE floor did not run so a missing
 scanner never reads as "0 CVEs found".
 
@@ -606,7 +610,7 @@ a CVE tomorrow as advisories land. Point `cache_path` at
   baseline. Reports back on the forge and the board; does not fix. For a
   MALWARE-focused gate use the companion bot supply-shield (Shieldy).
 - **Tags**: security, supply-chain, read-only
-- **Vars**: `base_ref` (string), `bundle_skills_dir` (string), `cache_dir` (string), `cache_path` (string), `cache_ttl_days` (int), `forge_marker` (string), `head_ref` (string), `pr_ref` (string), `report_path` (string), `sarif_dir` (string), `sarif_path` (string), `scan_dir` (string), `scanner_version` (string), `scope_mode` (string), `scope_notes` (string), `severity_threshold` (string), `workspace_dir` (string)
+- **Vars**: `base_ref` (string), `bundle_skills_dir` (string), `cache_dir` (string), `cache_path` (string), `cache_ttl_days` (int), `forge_marker` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_publish_url` (string), `head_ref` (string), `pr_url` (string), `report_path` (string), `sarif_dir` (string), `sarif_path` (string), `scan_dir` (string), `scanner_version` (string), `scope_mode` (string), `scope_notes` (string), `severity_threshold` (string), `workspace_dir` (string)
 - **Path**: `bots/supply-shield-cve/main.bot`
 
 ### Harden — strengthen what exists
@@ -674,7 +678,7 @@ audit ran and the build is green before anything is committed.
   review-pr), and not for proactively opening update PRs (that is
   Renovacy / secured-renovacy).
 - **Tags**: deps, security, ships-code
-- **Vars**: `arm_automerge` (bool), `automerge_method` (string), `automerge_on_unstable` (string), `automerge_settle_s` (int), `base_ref` (string), `carry_max_age_h` (int), `continuity` (bool), `forge_delivery_preflight_url` (string), `forge_publish_token` (string), `forge_publish_url` (string), `gate_context` (string), `gate_enabled` (bool), `max_fix_iterations` (int), `post_to_board` (bool), `pr_author` (string), `pr_url` (string), `respect_human_arming` (bool), `scope_notes` (string), `scratch_dir` (string), `verify_cgroup_root` (string), `verify_cpus` (int), `verify_mem_per_job_mib` (int), `verify_timeout_s` (int), `workspace_dir` (string)
+- **Vars**: `arm_automerge` (bool), `automerge_method` (string), `automerge_on_unstable` (string), `automerge_settle_s` (int), `base_ref` (string), `carry_max_age_h` (int), `continuity` (bool), `forge_delivery_preflight_url` (string), `forge_gate_history_url` (string), `forge_merge_dequeue_url` (string), `forge_merge_disarm_url` (string), `forge_merge_enqueue_url` (string), `forge_merge_now_url` (string), `forge_pr_thread_reply_url` (string), `forge_provider` (string), `forge_publish_token` (string), `forge_publish_url` (string), `gate_context` (string), `gate_enabled` (bool), `max_fix_iterations` (int), `post_to_board` (bool), `pr_author` (string), `pr_url` (string), `respect_human_arming` (bool), `scope_notes` (string), `scratch_dir` (string), `verify_cgroup_root` (string), `verify_cpus` (int), `verify_mem_per_job_mib` (int), `verify_timeout_s` (int), `workspace_dir` (string)
 - **Path**: `bots/dep-update-guard/main.bot`
 
 ### `e2e-coverage` — Endy

@@ -169,12 +169,10 @@ smoke/board_smoke:smoke	capability board.create
 smoke/board_smoke:smoke	capability board.move
 smoke/board_smoke:smoke	no `tools:` list declared on claude_code, the full native toolset
 supply-shield-cve/enumerate_deps	tools: bash
-supply-shield-cve/forge_report	tools: bash
 supply-shield-cve/llm_review	capability board.create
 supply-shield-cve/llm_review	capability board.label
 supply-shield-cve/llm_review	tools: bash, write_file
 supply-shield/enumerate_deps	tools: bash
-supply-shield/forge_report	tools: bash
 supply-shield/llm_review	capability board.create
 supply-shield/llm_review	capability board.label
 supply-shield/llm_review	tools: bash, write_file

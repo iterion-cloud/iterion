@@ -1,14 +1,16 @@
 package bots
 
 import (
-	"encoding/base64"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -137,31 +139,36 @@ func TestDepUpdateGuardGateVerdict(t *testing.T) {
 
 		body := script
 		for ref, val := range map[string]string{
-			"{{input.pr_url}}":             `"https://github.com/acme/widgets/pull/7"`,
-			"{{input.verdict}}":            `"` + verdict + `"`,
-			"{{input.audit_summary}}":      `"audited"`,
-			"{{input.cves}}":               `""`,
-			"{{input.excluded_findings}}":  `""`,
-			"{{input.malware_signals}}":    `""`,
-			"{{input.align_summary}}":      strconv.Quote(align),
-			"{{input.validate_summary}}":   `""`,
-			"{{input.escalation}}":         `""`,
-			"{{input.commit_summary}}":     `""`,
-			"{{input.audited_sha}}":        `"feedfacefeed"`,
-			"{{secrets.forge_token.path}}": `""`,
-			"{{vars.forge_publish_url}}":   `"` + srv.URL + `/api/v1/forge/publish-review"`,
-			"{{run.url}}":                  runURLLit(runPage, runPageLit),
-			"{{run.id}}":                   `"` + runID + `"`,
-			"{{vars.gate_enabled}}":        boolLit(gateEnabled),
-			"{{vars.gate_context}}":        `"` + gateContext + `"`,
-			"{{input.origin_sha}}":         `""`,
-			"{{input.origin_at}}":          `""`,
-			"{{vars.workspace_dir}}":       `""`,
-			"{{vars.base_ref}}":            `"main"`,
-			"{{input.head_sha}}":           `""`,
-			"{{input.head_id}}":            `""`,
-			"{{vars.continuity}}":          "True",
-			"{{vars.carry_max_age_h}}":     "72",
+			"{{input.pr_url}}":                   `"https://github.com/acme/widgets/pull/7"`,
+			"{{input.verdict}}":                  `"` + verdict + `"`,
+			"{{input.audit_summary}}":            `"audited"`,
+			"{{input.cves}}":                     `""`,
+			"{{input.excluded_findings}}":        `""`,
+			"{{input.malware_signals}}":          `""`,
+			"{{input.align_summary}}":            strconv.Quote(align),
+			"{{input.validate_summary}}":         `""`,
+			"{{input.escalation}}":               `""`,
+			"{{input.commit_summary}}":           `""`,
+			"{{input.audited_sha}}":              `"feedfacefeed"`,
+			"{{vars.forge_gate_history_url}}":    `""`,
+			"{{vars.forge_pr_thread_reply_url}}": `""`,
+			"{{vars.forge_merge_disarm_url}}":    `""`,
+			"{{vars.arm_automerge}}":             "False",
+			"{{vars.respect_human_arming}}":      "True",
+			"{{vars.automerge_method}}":          `"squash"`,
+			"{{vars.forge_publish_url}}":         `"` + srv.URL + `/api/v1/forge/publish-review"`,
+			"{{run.url}}":                        runURLLit(runPage, runPageLit),
+			"{{run.id}}":                         `"` + runID + `"`,
+			"{{vars.gate_enabled}}":              boolLit(gateEnabled),
+			"{{vars.gate_context}}":              `"` + gateContext + `"`,
+			"{{input.origin_sha}}":               `""`,
+			"{{input.origin_at}}":                `""`,
+			"{{vars.workspace_dir}}":             `""`,
+			"{{vars.base_ref}}":                  `"main"`,
+			"{{input.head_sha}}":                 `""`,
+			"{{input.head_id}}":                  `""`,
+			"{{vars.continuity}}":                "True",
+			"{{vars.carry_max_age_h}}":           "72",
 		} {
 			if ref == "{{input.audited_sha}}" && len(pinOverride) > 0 {
 				val = strconv.Quote(pinOverride[0])
@@ -569,31 +576,36 @@ func TestDepUpdateGuardGateVerdict(t *testing.T) {
 
 		body := script
 		for ref, val := range map[string]string{
-			"{{input.pr_url}}":             `"https://github.com/acme/widgets/pull/7"`,
-			"{{input.verdict}}":            `"committed"`,
-			"{{input.audit_summary}}":      `"a"`,
-			"{{input.cves}}":               `""`,
-			"{{input.excluded_findings}}":  `""`,
-			"{{input.malware_signals}}":    `""`,
-			"{{input.align_summary}}":      `""`,
-			"{{input.validate_summary}}":   `""`,
-			"{{input.escalation}}":         `""`,
-			"{{input.commit_summary}}":     `""`,
-			"{{input.audited_sha}}":        `"feedfacefeed"`,
-			"{{secrets.forge_token.path}}": `""`,
-			"{{vars.forge_publish_url}}":   `"` + redir.URL + `/api/v1/forge/publish-review"`,
-			"{{run.url}}":                  runURLLit(runPage, runPageLit),
-			"{{run.id}}":                   `"` + runID + `"`,
-			"{{vars.gate_enabled}}":        `True`,
-			"{{vars.gate_context}}":        `"iterion/review"`,
-			"{{input.origin_sha}}":         `""`,
-			"{{input.origin_at}}":          `""`,
-			"{{vars.workspace_dir}}":       `""`,
-			"{{vars.base_ref}}":            `"main"`,
-			"{{input.head_sha}}":           `""`,
-			"{{input.head_id}}":            `""`,
-			"{{vars.continuity}}":          "True",
-			"{{vars.carry_max_age_h}}":     "72",
+			"{{input.pr_url}}":                   `"https://github.com/acme/widgets/pull/7"`,
+			"{{input.verdict}}":                  `"committed"`,
+			"{{input.audit_summary}}":            `"a"`,
+			"{{input.cves}}":                     `""`,
+			"{{input.excluded_findings}}":        `""`,
+			"{{input.malware_signals}}":          `""`,
+			"{{input.align_summary}}":            `""`,
+			"{{input.validate_summary}}":         `""`,
+			"{{input.escalation}}":               `""`,
+			"{{input.commit_summary}}":           `""`,
+			"{{input.audited_sha}}":              `"feedfacefeed"`,
+			"{{vars.forge_gate_history_url}}":    `""`,
+			"{{vars.forge_pr_thread_reply_url}}": `""`,
+			"{{vars.forge_merge_disarm_url}}":    `""`,
+			"{{vars.arm_automerge}}":             "False",
+			"{{vars.respect_human_arming}}":      "True",
+			"{{vars.automerge_method}}":          `"squash"`,
+			"{{vars.forge_publish_url}}":         `"` + redir.URL + `/api/v1/forge/publish-review"`,
+			"{{run.url}}":                        runURLLit(runPage, runPageLit),
+			"{{run.id}}":                         `"` + runID + `"`,
+			"{{vars.gate_enabled}}":              `True`,
+			"{{vars.gate_context}}":              `"iterion/review"`,
+			"{{input.origin_sha}}":               `""`,
+			"{{input.origin_at}}":                `""`,
+			"{{vars.workspace_dir}}":             `""`,
+			"{{vars.base_ref}}":                  `"main"`,
+			"{{input.head_sha}}":                 `""`,
+			"{{input.head_id}}":                  `""`,
+			"{{vars.continuity}}":                "True",
+			"{{vars.carry_max_age_h}}":           "72",
 		} {
 			body = strings.ReplaceAll(body, ref, val)
 		}
@@ -635,37 +647,42 @@ func TestDepUpdateGuardGateVerdict(t *testing.T) {
 		}
 	})
 
-	// No publish grant (a local CLI run) → the verdict still reaches the PR
-	// through the direct forge comment, and the missing gate is REPORTED
-	// rather than silently absent.
-	t.Run("no publish grant falls back and says so", func(t *testing.T) {
+	// No publish grant (a local CLI run): no node holds a forge credential,
+	// so neither the gate nor the comment can reach the pull request — and
+	// both absences are REPORTED rather than silent.
+	t.Run("no publish grant posts nothing and says so", func(t *testing.T) {
 		body := script
 		for ref, val := range map[string]string{
-			"{{input.pr_url}}":             `"https://github.com/acme/widgets/pull/7"`,
-			"{{input.verdict}}":            `"committed"`,
-			"{{input.audit_summary}}":      `"audited"`,
-			"{{input.cves}}":               `""`,
-			"{{input.excluded_findings}}":  `""`,
-			"{{input.malware_signals}}":    `""`,
-			"{{input.align_summary}}":      `""`,
-			"{{input.validate_summary}}":   `""`,
-			"{{input.escalation}}":         `""`,
-			"{{input.commit_summary}}":     `""`,
-			"{{input.audited_sha}}":        `"feedfacefeed"`,
-			"{{secrets.forge_token.path}}": `""`,
-			"{{vars.forge_publish_url}}":   `""`,
-			"{{run.url}}":                  runURLLit(runPage, runPageLit),
-			"{{run.id}}":                   `"` + runID + `"`,
-			"{{vars.gate_enabled}}":        `True`,
-			"{{vars.gate_context}}":        `"iterion/review"`,
-			"{{input.origin_sha}}":         `""`,
-			"{{input.origin_at}}":          `""`,
-			"{{vars.workspace_dir}}":       `""`,
-			"{{vars.base_ref}}":            `"main"`,
-			"{{input.head_sha}}":           `""`,
-			"{{input.head_id}}":            `""`,
-			"{{vars.continuity}}":          "True",
-			"{{vars.carry_max_age_h}}":     "72",
+			"{{input.pr_url}}":                   `"https://github.com/acme/widgets/pull/7"`,
+			"{{input.verdict}}":                  `"committed"`,
+			"{{input.audit_summary}}":            `"audited"`,
+			"{{input.cves}}":                     `""`,
+			"{{input.excluded_findings}}":        `""`,
+			"{{input.malware_signals}}":          `""`,
+			"{{input.align_summary}}":            `""`,
+			"{{input.validate_summary}}":         `""`,
+			"{{input.escalation}}":               `""`,
+			"{{input.commit_summary}}":           `""`,
+			"{{input.audited_sha}}":              `"feedfacefeed"`,
+			"{{vars.forge_gate_history_url}}":    `""`,
+			"{{vars.forge_pr_thread_reply_url}}": `""`,
+			"{{vars.forge_merge_disarm_url}}":    `""`,
+			"{{vars.arm_automerge}}":             "False",
+			"{{vars.respect_human_arming}}":      "True",
+			"{{vars.automerge_method}}":          `"squash"`,
+			"{{vars.forge_publish_url}}":         `""`,
+			"{{run.url}}":                        runURLLit(runPage, runPageLit),
+			"{{run.id}}":                         `"` + runID + `"`,
+			"{{vars.gate_enabled}}":              `True`,
+			"{{vars.gate_context}}":              `"iterion/review"`,
+			"{{input.origin_sha}}":               `""`,
+			"{{input.origin_at}}":                `""`,
+			"{{vars.workspace_dir}}":             `""`,
+			"{{vars.base_ref}}":                  `"main"`,
+			"{{input.head_sha}}":                 `""`,
+			"{{input.head_id}}":                  `""`,
+			"{{vars.continuity}}":                "True",
+			"{{vars.carry_max_age_h}}":           "72",
 		} {
 			body = strings.ReplaceAll(body, ref, val)
 		}
@@ -690,6 +707,9 @@ func TestDepUpdateGuardGateVerdict(t *testing.T) {
 		}
 		if reason, _ := res["gate_skipped_reason"].(string); reason == "" {
 			t.Errorf("a missing gate must say why — a required check that is absent blocks the PR: %v", res)
+		}
+		if res["posted"] != false || !strings.Contains(fmt.Sprint(res["skipped_reason"]), "pull-request reply") {
+			t.Errorf("with no grant the comment cannot land, and the run must say so: %v", res)
 		}
 	})
 }
@@ -749,52 +769,168 @@ func runURLLit(page, override string) string {
 	return `"` + page + `"`
 }
 
-// feedbackForge is the server's publish endpoint plus the GitHub reads
-// post_feedback makes for a repin or a carry: the pull request, its reviews,
-// the statuses on a sha, the viewer and the check rollup (gateReads).
-// gitRoot, when set, is where the script's explicit git URL points instead
-// of https://github.com/.
+// feedbackForge is the server's publish endpoint plus the stub GitHub API
+// the run-grant gateway serves post_feedback's reads from (a repin, a carry,
+// the arming's merge state): the pull request's merge state, its reviews,
+// the statuses on a sha, the viewer and the check rollup (gateReads), and
+// the conversation comment a pull-request reply lands as. gitRoot, when
+// set, is where the script's explicit git URL points instead of
+// https://github.com/; keepGitURL leaves that URL as written.
 type feedbackForge struct {
 	t        *testing.T
 	mu       sync.Mutex
-	head     string // the head GET pulls/7 reports; "" answers 404
+	head     string // the head the merge state reports; "" answers no pull request
 	base     string
 	reviews  []map[string]any
 	statuses map[string][]map[string]any
 	// rollup is the check rollup on the head; nil is CI the base requires,
 	// passing.
-	rollup  []map[string]any
-	gitRoot string
+	rollup     []map[string]any
+	gitRoot    string
+	keepGitURL bool
+	// armedBy is the login of the auto-merge armed on the pull request; ""
+	// when none is.
+	armedBy    string
+	queueEntry bool
+	mergeQueue bool
+	// publishStatus, when set, is the HTTP status the publish endpoint
+	// fails with.
+	publishStatus int
+	// verdictAnswer is the server's answer on the arming the publish asked
+	// for; nil answers merge_armed.
+	verdictAnswer map[string]any
+	// grantRepo / grantNumber are the pull request the run's grant names;
+	// "" / 0 are acme/widgets#7.
+	grantRepo   string
+	grantNumber int
+
+	grant   *grantGateway
 	payload map[string]any
 	reads   []string
+	// events orders what reached the forge or the server: "publish",
+	// "disarm", "reply".
+	events  []string
+	replies []feedbackReply
 }
+
+// feedbackReply is a conversation comment the stub GitHub received.
+type feedbackReply struct{ path, body string }
 
 func (f *feedbackForge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if r.URL.Path == "/api/v1/forge/publish-review" {
+		if got := r.Header.Get("X-Iterion-Run"); got != grantBearer {
+			f.t.Errorf("the publish must authenticate with the run grant, got %q", got)
+		}
 		var p map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 			f.t.Errorf("decode publish payload: %v", err)
 		}
 		f.payload = p
+		f.events = append(f.events, "publish")
+		if f.publishStatus != 0 {
+			w.WriteHeader(f.publishStatus)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "the forge did not answer"})
+			return
+		}
 		gate, _ := p["gate"].(map[string]any)
 		state := "success"
 		if n, _ := gate["blocking_count"].(float64); n > 0 {
 			state = "failure"
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		res := map[string]any{
 			"published": true, "review_url": "https://github.com/acme/widgets/pull/7#pullrequestreview-1",
 			"gate_posted": gate != nil, "gate_state": state, "gate_sha": gate["audited_sha"],
-		})
+		}
+		if _, asked := p["verdict"]; asked {
+			res["verdict"] = f.verdictAnswer
+			if f.verdictAnswer == nil {
+				res["verdict"] = map[string]any{"merge_armed": true, "merge_state": "mwps"}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(res)
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
+		raw, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		if f.serveMerge(w, raw) {
+			f.reads = append(f.reads, "/graphql merge")
+			return
+		}
+	}
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/comments") {
+		var c struct {
+			Body string `json:"body"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+			f.t.Errorf("decode comment: %v", err)
+		}
+		f.replies = append(f.replies, feedbackReply{path: r.URL.Path, body: c.Body})
+		f.events = append(f.events, "reply")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 31, "body": c.Body,
+			"html_url": "https://github.com/acme/widgets/pull/7#issuecomment-31", "user": map[string]any{"login": "acme-vetty[bot]"}})
 		return
 	}
 	f.reads = append(f.reads, r.URL.Path)
 	reads := gateReads{head: f.head, base: f.base, reviews: f.reviews, statuses: f.statuses, rollup: f.rollup}
 	if !reads.serve(f.t, w, r) {
-		f.t.Errorf("post_feedback called %s %s — it only reads the forge API", r.Method, r.URL.Path)
+		f.t.Errorf("post_feedback reached the forge with %s %s — it reads, and takes down its own arming only", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// serveMerge answers the GraphQL the provider's merge-state read and its
+// disarm gesture send (pkg/forge/github/run_merge.go); false when the query
+// is none of them.
+func (f *feedbackForge) serveMerge(w http.ResponseWriter, raw []byte) bool {
+	var q struct {
+		Query string `json:"query"`
+	}
+	if err := json.Unmarshal(raw, &q); err != nil {
+		f.t.Errorf("decode GraphQL body: %v", err)
+		return false
+	}
+	answer := func(data map[string]any) bool {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+		return true
+	}
+	switch {
+	case strings.Contains(q.Query, "mergeCommitAllowed"):
+		if f.head == "" {
+			return answer(map[string]any{"repository": map[string]any{"pullRequest": nil}})
+		}
+		pr := map[string]any{"id": "PR_7", "state": "OPEN", "isDraft": false, "headRefOid": f.head,
+			"baseRefName": f.base, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+			"autoMergeRequest": nil, "mergeQueueEntry": nil}
+		if f.armedBy != "" {
+			pr["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-01T08:00:00Z", "mergeMethod": "SQUASH",
+				"enabledBy": map[string]any{"login": f.armedBy}}
+		}
+		if f.queueEntry {
+			pr["mergeQueueEntry"] = map[string]any{"position": 1, "state": "QUEUED"}
+		}
+		return answer(map[string]any{"repository": map[string]any{"mergeCommitAllowed": true, "squashMergeAllowed": true,
+			"rebaseMergeAllowed": true, "autoMergeAllowed": true, "pullRequest": pr}})
+	case strings.Contains(q.Query, "mergeQueue("):
+		var queue any
+		if f.mergeQueue {
+			queue = map[string]any{"id": "MQ_1"}
+		}
+		return answer(map[string]any{"repository": map[string]any{"mergeQueue": queue}})
+	case strings.Contains(q.Query, "disablePullRequestAutoMerge"):
+		f.events = append(f.events, "disarm")
+		f.armedBy = ""
+		return answer(map[string]any{"disablePullRequestAutoMerge": map[string]any{"clientMutationId": nil}})
+	case strings.Contains(q.Query, "mutation"):
+		f.t.Errorf("post_feedback took a merge gesture other than the takedown of its own arming: %s", q.Query)
+		return answer(map[string]any{})
+	case strings.Contains(q.Query, "pullRequest(number: $number) { id }"):
+		return answer(map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"id": "PR_7"}}})
+	}
+	return false
 }
 
 // runFeedback drives post_feedback against a feedbackForge, and requires it
@@ -814,32 +950,45 @@ func runFeedbackOut(t *testing.T, forge *feedbackForge, over map[string]string, 
 	t.Helper()
 	srv := httptest.NewServer(forge)
 	defer srv.Close()
+	repo, number := forge.grantRepo, forge.grantNumber
+	if repo == "" {
+		repo, number = "acme/widgets", 7
+	}
+	grant := newGrantGateway(t, forge, repo, number)
+	forge.mu.Lock()
+	forge.grant = grant
+	forge.mu.Unlock()
 	subs := map[string]string{
-		"{{input.pr_url}}":             `"https://github.com/acme/widgets/pull/7"`,
-		"{{input.verdict}}":            `"clean"`,
-		"{{input.audit_summary}}":      `"audited"`,
-		"{{input.cves}}":               `""`,
-		"{{input.excluded_findings}}":  `""`,
-		"{{input.malware_signals}}":    `""`,
-		"{{input.align_summary}}":      `""`,
-		"{{input.validate_summary}}":   `""`,
-		"{{input.escalation}}":         `""`,
-		"{{input.commit_summary}}":     `""`,
-		"{{input.audited_sha}}":        `""`,
-		"{{input.origin_sha}}":         `""`,
-		"{{input.origin_at}}":          `""`,
-		"{{secrets.forge_token.path}}": `"ghs_test"`,
-		"{{vars.forge_publish_url}}":   `"` + srv.URL + `/api/v1/forge/publish-review"`,
-		"{{run.url}}":                  `"https://iterion.example/studio/runs/01a0dep"`,
-		"{{run.id}}":                   `"01a0dep"`,
-		"{{vars.gate_enabled}}":        `True`,
-		"{{vars.gate_context}}":        `"vetty/deps"`,
-		"{{vars.workspace_dir}}":       `""`,
-		"{{vars.base_ref}}":            `"main"`,
-		"{{input.head_sha}}":           `""`,
-		"{{input.head_id}}":            `""`,
-		"{{vars.continuity}}":          "True",
-		"{{vars.carry_max_age_h}}":     "72",
+		"{{input.pr_url}}":              `"https://github.com/acme/widgets/pull/7"`,
+		"{{input.verdict}}":             `"clean"`,
+		"{{input.audit_summary}}":       `"audited"`,
+		"{{input.cves}}":                `""`,
+		"{{input.excluded_findings}}":   `""`,
+		"{{input.malware_signals}}":     `""`,
+		"{{input.align_summary}}":       `""`,
+		"{{input.validate_summary}}":    `""`,
+		"{{input.escalation}}":          `""`,
+		"{{input.commit_summary}}":      `""`,
+		"{{input.audited_sha}}":         `""`,
+		"{{input.origin_sha}}":          `""`,
+		"{{input.origin_at}}":           `""`,
+		"{{vars.forge_publish_url}}":    `"` + srv.URL + `/api/v1/forge/publish-review"`,
+		"{{run.url}}":                   `"https://iterion.example/studio/runs/01a0dep"`,
+		"{{vars.gate_enabled}}":         `True`,
+		"{{vars.gate_context}}":         `"vetty/deps"`,
+		"{{vars.workspace_dir}}":        `""`,
+		"{{vars.base_ref}}":             `"main"`,
+		"{{input.head_sha}}":            `""`,
+		"{{input.head_id}}":             `""`,
+		"{{vars.continuity}}":           "True",
+		"{{vars.carry_max_age_h}}":      "72",
+		"{{vars.arm_automerge}}":        "False",
+		"{{vars.respect_human_arming}}": "True",
+		"{{vars.automerge_method}}":     `"squash"`,
+	}
+	// The gateway's endpoints and the run its grant names.
+	for k, v := range grant.Subs() {
+		subs[k] = v
 	}
 	for k, v := range over {
 		subs[k] = v
@@ -848,13 +997,14 @@ func runFeedbackOut(t *testing.T, forge *feedbackForge, over map[string]string, 
 	for ref, val := range subs {
 		body = strings.ReplaceAll(body, ref, val)
 	}
-	for _, url := range []string{`"https://api.github.com"`, `"https://github.com/"`} {
-		if strings.Count(body, url) != 1 {
-			t.Fatalf("post_feedback names %s %d times, want once: the stub stands in for it", url, strings.Count(body, url))
-		}
+	// No forge API is named: every read and the reply go through the grant.
+	if strings.Contains(body, "api.github.com") {
+		t.Fatal("post_feedback names api.github.com: a forge read that bypasses the run grant")
 	}
-	body = strings.ReplaceAll(body, `"https://api.github.com"`, `"`+srv.URL+`"`)
-	if forge.gitRoot != "" {
+	if strings.Count(body, `"https://github.com/"`) != 1 {
+		t.Fatalf("post_feedback names https://github.com/ %d times, want once: the stub stands in for it", strings.Count(body, `"https://github.com/"`))
+	}
+	if forge.gitRoot != "" && !forge.keepGitURL {
 		body = strings.ReplaceAll(body, `"https://github.com/"`, quoted(forge.gitRoot))
 	}
 	if strings.Contains(body, "{{") {
@@ -867,7 +1017,7 @@ func runFeedbackOut(t *testing.T, forge *feedbackForge, over map[string]string, 
 	}
 	cmd := exec.Command("python3", path)
 	cmd.Dir = dir
-	cmd.Env = append(append(gittest.Env(), secretguard.PlaceholderForName(store.ForgePublishTokenVar)+"=run-token"), env...)
+	cmd.Env = append(append(gittest.Env(), grant.Env()), env...)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("post_feedback failed: %v (out %q)", err, raw)
@@ -1352,7 +1502,7 @@ func TestDepUpdateGuardRepinsAGreenOntoAPureRebase(t *testing.T) {
 		})
 	}
 
-	// The agents ran in the workspace with a shell and the forge token: its
+	// The agents ran in the workspace with a shell: its
 	// refs, replace objects and config are theirs. A local base moved onto
 	// an unaudited commit makes a head that stacks the same bump on it read
 	// as the audited change there — and a replace ref makes any head read as
@@ -1400,108 +1550,329 @@ func TestDepUpdateGuardRepinsAGreenOntoAPureRebase(t *testing.T) {
 	})
 }
 
-// TestDepUpdateGuardRepinFetchCarriesTheTokenByEnvironment: the repin's
-// fetch from the forge needs the token, and it reaches git through its
-// ENVIRONMENT — never its argv, never the node's output. The forge's git
-// endpoint is a TLS server that records what git sends; a git shim records
-// every argv.
+// TestDepUpdateGuardRepinFetchAddsNoCredential: the run holds no forge
+// token, so the repin's fetch adds no credential — none on git's argv, none
+// in its environment, no token read — and it keeps the sandbox's
+// GIT_CONFIG_COUNT/KEY/VALUE entries, the rewrite of the forge URL onto the
+// run's git gateway. Here that rewrite points https://github.com/ at a local
+// forge: the only way the fetch can reach the new head, so a repin proves
+// the entries were honoured, and a rewrite onto an empty forge (the control)
+// repins nothing. A git shim records every argv and every credential-shaped
+// variable git starts with.
 //
-// Mutations (main.bot `post_feedback`): pass the header as `-c
-// http.extraHeader=…` on the command line (the argv assertion reddens); drop
-// the header (the server assertion reddens).
-func TestDepUpdateGuardRepinFetchCarriesTheTokenByEnvironment(t *testing.T) {
+// Mutations (main.bot `post_feedback`, forge_identity): add
+// "GIT_CONFIG_COUNT" to the variables the fetch drops (the rewrite case is
+// not repinned); put an `-c http.extraHeader=…` on the fetch (the argv
+// assertion reddens).
+func TestDepUpdateGuardRepinFetchAddsNoCredential(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not on PATH")
 	}
-	const token = "ghs_repinSecretToken1234567890"
-	var mu sync.Mutex
-	var auth []string
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		auth = append(auth, r.Header.Get("Authorization"))
-		mu.Unlock()
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer srv.Close()
-
-	fx := newRepinFixture(t)
-	tokenPath := filepath.Join(t.TempDir(), "forge_token")
-	if err := os.WriteFile(tokenPath, []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if body := toolScript(t, depUpdateGuardBot, "post_feedback"); strings.Contains(body, "forge_token") || strings.Contains(body, "{{secrets.") {
+		t.Fatal("post_feedback still names a forge token: the run holds none")
 	}
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
-	shim, argv := t.TempDir(), filepath.Join(t.TempDir(), "argv.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + argv + "\nexec " + real + " \"$@\"\n"
+	shim, logged := t.TempDir(), filepath.Join(t.TempDir(), "git.log")
+	script := "#!/bin/sh\nprintf 'argv %s\\n' \"$*\" >> '" + logged + "'\n" +
+		"env | grep -i -e extraheader -e authorization | sed 's/^/env /' >> '" + logged + "'\n" +
+		"exec '" + real + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	var env []string
-	for _, kv := range gittest.Env() {
-		name := strings.ToUpper(strings.SplitN(kv, "=", 2)[0])
-		if strings.HasSuffix(name, "_PROXY") || name == "PATH" {
-			continue
-		}
-		env = append(env, kv)
+	path := "PATH=" + shim + string(os.PathListSeparator) + os.Getenv("PATH")
+	rewrite := func(root string) []string {
+		return []string{path, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url." + root + ".insteadOf",
+			"GIT_CONFIG_VALUE_0=https://github.com/"}
 	}
-	env = append(env, "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "GIT_SSL_NO_VERIFY=1")
 
-	f := &feedbackForge{t: t, head: fx.same, base: "main", gitRoot: srv.URL + "/"}
-	srvAPI := httptest.NewServer(f)
-	defer srvAPI.Close()
-	body := toolScript(t, depUpdateGuardBot, "post_feedback")
-	for ref, val := range map[string]string{
-		"{{input.pr_url}}": `"https://github.com/acme/widgets/pull/7"`, "{{input.verdict}}": `"clean"`,
-		"{{input.audit_summary}}": `""`, "{{input.cves}}": `""`, "{{input.excluded_findings}}": `""`, "{{input.malware_signals}}": `""`,
-		"{{input.align_summary}}": `""`, "{{input.validate_summary}}": `""`, "{{input.escalation}}": `""`,
-		"{{input.commit_summary}}": `""`, "{{input.audited_sha}}": quoted(fx.x), "{{input.origin_sha}}": `""`,
-		"{{input.origin_at}}": `""`, "{{secrets.forge_token.path}}": quoted(tokenPath),
-		"{{vars.forge_publish_url}}": quoted(srvAPI.URL + "/api/v1/forge/publish-review"),
-		"{{run.url}}":                `""`, "{{run.id}}": `"01a0dep"`, "{{vars.gate_enabled}}": "True",
-		"{{vars.gate_context}}": `"vetty/deps"`, "{{vars.base_ref}}": `"main"`,
-		"{{input.head_sha}}": quoted(fx.x), "{{input.head_id}}": quoted(fx.id),
-		"{{vars.continuity}}": "True", "{{vars.carry_max_age_h}}": "72",
-	} {
-		body = strings.ReplaceAll(body, ref, val)
+	fx := newRepinFixture(t)
+	p, res := fx.repin(t, &feedbackForge{head: fx.same, keepGitURL: true}, "clean", rewrite(fx.origin.gitRoot())...)
+	if pinOf(p) != fx.same || res["verdict"] != "carried" {
+		t.Errorf("the gateway rewrite in the environment was not honoured: pin %s verdict %v (%v)", pinOf(p), res["verdict"], res["summary"])
 	}
-	body = strings.ReplaceAll(body, `"https://api.github.com"`, quoted(srvAPI.URL))
-	body = strings.ReplaceAll(body, `"https://github.com/"`, quoted(f.gitRoot))
-	if strings.Contains(body, "{{") {
-		t.Fatalf("unsubstituted ref: %s", firstRef(body))
+	empty := newForgeOrigin(t)
+	p, res = fx.repin(t, &feedbackForge{head: fx.same, keepGitURL: true}, "clean", rewrite(empty.gitRoot())...)
+	if pinOf(p) != fx.x || res["verdict"] != "clean" {
+		t.Errorf("control: a rewrite onto a forge that holds nothing still repinned: pin %s verdict %v", pinOf(p), res["verdict"])
 	}
-	path := filepath.Join(t.TempDir(), "feedback.py")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("python3", path)
-	cmd.Env = append(env, secretguard.PlaceholderForName(store.ForgePublishTokenVar)+"=run-token")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("post_feedback failed: %v (out %q)", err, out)
-	}
-	if pinOf(f.payload) != fx.x {
-		t.Errorf("a forge that refused every read let the verdict move: pin %s", pinOf(f.payload))
-	}
-	mu.Lock()
-	seen := slices.Clone(auth)
-	mu.Unlock()
-	encoded := base64.StdEncoding.EncodeToString([]byte("oauth2:" + token))
-	if !slices.Contains(seen, "Basic "+encoded) {
-		t.Errorf("the forge's git endpoint never received the token as an Authorization header (saw %q)", seen)
-	}
-	logged, err := os.ReadFile(argv)
+
+	raw, err := os.ReadFile(logged)
 	if err != nil {
 		t.Fatalf("the git shim recorded nothing: %v", err)
 	}
-	if !strings.Contains(string(logged), "fetch") {
-		t.Fatalf("the shim did not see the repin's fetch:\n%s", logged)
+	if !strings.Contains(string(raw), "fetch") {
+		t.Fatalf("the shim did not see the repin's fetch:\n%s", raw)
 	}
-	if strings.Contains(string(logged), token) || strings.Contains(string(logged), encoded) {
-		t.Errorf("the forge token reached git's argv:\n%s", logged)
+	for _, line := range strings.Split(string(raw), "\n") {
+		low := strings.ToLower(line)
+		if strings.Contains(low, "extraheader") || strings.Contains(low, "authorization") || strings.Contains(low, "credential.helper") {
+			t.Errorf("the repin's git was handed a credential: %s", line)
+		}
 	}
-	if strings.Contains(string(out), token) || strings.Contains(string(out), encoded) {
-		t.Errorf("the forge token reached the node's output: %s", out)
+}
+
+// grantCallsTo is the run-grant calls g served on endpoint, in order.
+func grantCallsTo(g *grantGateway, endpoint string) []grantCall {
+	var out []grantCall
+	for _, c := range g.Calls() {
+		if c.Endpoint == endpoint {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// TestDepUpdateGuardFallbackRepliesThroughTheGrant: when the publish fails,
+// the verdict still reaches the pull request — as a pr-thread-reply through
+// the run's grant (its bearer, its run id, the pull request's repository and
+// number: the gateway refuses anything else), never a forge comment with a
+// token. The repository is the pull request URL's path on every provider: a
+// GitLab merge request in a nested group is g/sub/proj !9, where the old
+// fallback built a Forgejo URL. With no reply endpoint, nothing is sent and
+// the run says why.
+//
+// Mutations (main.bot `post_feedback`): reply with another body than the
+// comment (the body assertion reddens); drop `(?:-/)?` from the reply's
+// pr_url pattern (the GitLab case names g/sub/proj/-, which the grant
+// refuses); test only the grant before replying (the no-endpoint case's
+// reason reddens); send an empty X-Iterion-Run (the reply's status
+// reddens).
+func TestDepUpdateGuardFallbackRepliesThroughTheGrant(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	t.Run("a failed publish replies on the GitHub pull request", func(t *testing.T) {
+		f := &feedbackForge{t: t, publishStatus: http.StatusBadGateway}
+		p, res := runFeedbackOut(t, f, nil)
+		if p == nil {
+			t.Fatal("the publish was never attempted")
+		}
+		summary, _ := p["summary"].(string)
+		calls := grantCallsTo(f.grant, "pr-thread-reply")
+		if len(calls) != 1 {
+			t.Fatalf("want one pull-request reply through the grant, got %d (%v)", len(calls), f.grant.Calls())
+		}
+		c := calls[0]
+		if c.Status != http.StatusOK {
+			t.Errorf("the grant refused the reply: HTTP %d %s — the bearer or the run is not the grant's", c.Status, c.Code)
+		}
+		if c.Body["run_id"] != grantRunID || c.Body["repo"] != "acme/widgets" || fmt.Sprint(c.Body["number"]) != "7" {
+			t.Errorf("the reply names run %v, repository %v, number %v; want %s acme/widgets 7", c.Body["run_id"], c.Body["repo"], c.Body["number"], grantRunID)
+		}
+		if c.Body["body"] != summary || summary == "" {
+			t.Errorf("the reply is not the verdict comment:\n%v", c.Body["body"])
+		}
+		f.mu.Lock()
+		replies, events := slices.Clone(f.replies), slices.Clone(f.events)
+		f.mu.Unlock()
+		if len(replies) != 1 || replies[0].path != "/repos/acme/widgets/issues/7/comments" || replies[0].body != summary {
+			t.Errorf("the forge did not receive the comment on the pull request: %+v", replies)
+		}
+		if !slices.Equal(events, []string{"publish", "reply"}) {
+			t.Errorf("events %v, want the publish then the reply", events)
+		}
+		if res["posted"] != true || res["comment_url"] != "https://github.com/acme/widgets/pull/7#issuecomment-31" {
+			t.Errorf("the reply that landed is not reported: %v", res)
+		}
+		if reason, _ := res["gate_skipped_reason"].(string); !strings.Contains(reason, "HTTP 502") {
+			t.Errorf("the lost gate must name the failed publish, got %q", reason)
+		}
+	})
+
+	t.Run("a GitLab merge request in a nested group is named by its path", func(t *testing.T) {
+		f := &feedbackForge{t: t, publishStatus: http.StatusBadGateway, grantRepo: "g/sub/proj", grantNumber: 9}
+		_, res := runFeedbackOut(t, f, map[string]string{
+			"{{input.pr_url}}": `"https://gitlab.example/g/sub/proj/-/merge_requests/9"`,
+		})
+		calls := grantCallsTo(f.grant, "pr-thread-reply")
+		if len(calls) != 1 {
+			t.Fatalf("want one pull-request reply through the grant, got %d (%v)", len(calls), f.grant.Calls())
+		}
+		if c := calls[0]; c.Body["repo"] != "g/sub/proj" || fmt.Sprint(c.Body["number"]) != "9" || c.Status != http.StatusOK {
+			t.Errorf("the reply names %v !%v (HTTP %d %s), want g/sub/proj !9 accepted", c.Body["repo"], c.Body["number"], c.Status, c.Code)
+		}
+		if res["posted"] != true {
+			t.Errorf("the merge request's reply is not reported as posted: %v", res)
+		}
+	})
+
+	t.Run("no reply endpoint: nothing is sent, and the run says why", func(t *testing.T) {
+		f := &feedbackForge{t: t, publishStatus: http.StatusBadGateway}
+		_, res := runFeedbackOut(t, f, map[string]string{"{{vars.forge_pr_thread_reply_url}}": `""`})
+		if res["posted"] != false {
+			t.Errorf("a reply with no endpoint was reported posted: %v", res)
+		}
+		if reason, _ := res["skipped_reason"].(string); !strings.Contains(reason, "no publish grant with the pull-request reply") {
+			t.Errorf("the run must say no reply endpoint was granted, got %q", reason)
+		}
+		f.mu.Lock()
+		replies := len(f.replies)
+		f.mu.Unlock()
+		if n := len(grantCallsTo(f.grant, "pr-thread-reply")); n != 0 || replies != 0 {
+			t.Errorf("a reply was sent with no endpoint: %d grant calls, %d comments", n, replies)
+		}
+	})
+}
+
+// TestDepUpdateGuardAsksTheServerToArm pins the arming post_feedback asks of
+// the server (ask_arming): on a green verdict with arm_automerge on, the
+// publish carries the pinned verdict block, and the server's answer
+// (verdict.merge_armed / merge_error / refused) is read back into
+// merge_armed / arm_note. Nothing is asked with arm_automerge off, on a
+// hold, with the rebase method, on a moved head, on a queue entry, or over
+// another actor's arming under respect_human_arming; an arming this App
+// placed is taken down (merge-disarm, pinned) BEFORE the publish asks for
+// the pinned one.
+//
+// Mutations (main.bot `post_feedback`): drop the pin from the verdict block
+// (the asked case); drop `bool(arm_on) and` (the arm-off case) or
+// `and blocking == 0` (the hold cases); admit rebase in ask_arming's method
+// check (the rebase case); drop the head check (the moved-head case), the
+// queue check (the queue case) or the respect_human_arming term (the
+// preserved case); drop the merge-disarm call (the owned case); read only
+// `refused` (the merge_error case); take merge_armed as true (the refused
+// cases).
+func TestDepUpdateGuardAsksTheServerToArm(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	pin, other := strings.Repeat("ab", 20), strings.Repeat("cd", 20)
+	arm := func(t *testing.T, f *feedbackForge, over map[string]string) (map[string]any, map[string]any) {
+		t.Helper()
+		f.t, f.base = t, "main"
+		if f.head == "" {
+			f.head = pin
+		}
+		subs := map[string]string{"{{input.audited_sha}}": quoted(pin), "{{input.head_sha}}": quoted(pin),
+			"{{vars.arm_automerge}}": "True"}
+		for k, v := range over {
+			subs[k] = v
+		}
+		return runFeedback(t, f, subs)
+	}
+	asked := func(p map[string]any) map[string]any {
+		v, _ := p["verdict"].(map[string]any)
+		return v
+	}
+	note := func(res map[string]any) string {
+		s, _ := res["arm_note"].(string)
+		return s
+	}
+
+	for _, tc := range []struct{ verdict, method string }{
+		{"clean", "squash"}, {"committed", "squash"}, {"clean", "merge"},
+	} {
+		t.Run("a green verdict asks, pinned/"+tc.verdict+"/"+tc.method, func(t *testing.T) {
+			f := &feedbackForge{}
+			p, res := arm(t, f, map[string]string{"{{input.verdict}}": quoted(tc.verdict), "{{vars.automerge_method}}": quoted(tc.method)})
+			want := map[string]any{"enabled": true, "arm_merge_when_pipeline_succeeds": true,
+				"merge_method": tc.method, "audited_sha": pin, "mode": "enforce"}
+			if got := asked(p); !reflect.DeepEqual(got, want) {
+				t.Errorf("the publish's verdict block = %v, want %v", got, want)
+			}
+			if pinOf(p) != pin {
+				t.Errorf("the gate is pinned to %q, want %s", pinOf(p), pin[:12])
+			}
+			if res["arm_asked"] != true || res["merge_armed"] != true || !strings.Contains(note(res), "pinned to "+pin[:12]) {
+				t.Errorf("the server armed, and the node must say so: asked %v armed %v note %q", res["arm_asked"], res["merge_armed"], note(res))
+			}
+			if g := f.grant.Gestures(); len(g) != 0 {
+				t.Errorf("nothing stood on the pull request, yet a gesture ran: %v", g)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		f        *feedbackForge
+		over     map[string]string
+		says     []string
+		noReads  bool
+		disarmed bool
+	}{
+		{name: "arm_automerge off", f: &feedbackForge{}, over: map[string]string{"{{vars.arm_automerge}}": "False"}, noReads: true},
+		{name: "a hold_security", f: &feedbackForge{}, over: map[string]string{"{{input.verdict}}": `"hold_security"`}, noReads: true},
+		{name: "a hold_unstable", f: &feedbackForge{}, over: map[string]string{"{{input.verdict}}": `"hold_unstable"`}, noReads: true},
+		{name: "the rebase method", f: &feedbackForge{}, over: map[string]string{"{{vars.automerge_method}}": `"rebase"`},
+			says: []string{"automerge_method=rebase", "never replaced"}, noReads: true},
+		{name: "a moved head", f: &feedbackForge{head: other}, says: []string{"the head is " + other[:12], "not the audited " + pin[:12]}},
+		{name: "a queue entry", f: &feedbackForge{queueEntry: true}, says: []string{"already in the merge queue"}},
+		{name: "another actor's arming under respect_human_arming", f: &feedbackForge{armedBy: "octocat"},
+			says: []string{"octocat", "preserved"}},
+	} {
+		t.Run("not asked/"+tc.name, func(t *testing.T) {
+			p, res := arm(t, tc.f, tc.over)
+			if v := asked(p); v != nil {
+				t.Errorf("arming was asked: %v", v)
+			}
+			if res["arm_asked"] != false || res["merge_armed"] != false {
+				t.Errorf("arm_asked %v merge_armed %v, want false false", res["arm_asked"], res["merge_armed"])
+			}
+			for _, want := range tc.says {
+				if !strings.Contains(note(res), want) {
+					t.Errorf("arm_note %q does not say %q", note(res), want)
+				}
+			}
+			if n := len(grantCallsTo(tc.f.grant, "gate-history")); tc.noReads && n != 0 {
+				t.Errorf("nothing was to be asked, yet the node read the pull request %d time(s): %v", n, tc.f.grant.Calls())
+			}
+			if g := tc.f.grant.Gestures(); len(g) != 0 {
+				t.Errorf("a gesture ran on a pull request whose arming was not asked: %v", g)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name, by string
+		over     map[string]string
+	}{
+		{"this App's own arming", "acme-vetty", nil},
+		{"another actor's, with respect_human_arming off", "octocat", map[string]string{"{{vars.respect_human_arming}}": "False"}},
+	} {
+		t.Run("taken down before the publish/"+tc.name, func(t *testing.T) {
+			f := &feedbackForge{armedBy: tc.by}
+			p, res := arm(t, f, tc.over)
+			if g := f.grant.Gestures(); !slices.Equal(g, []string{"merge-disarm@" + pin}) {
+				t.Fatalf("gestures %v, want the arming taken down pinned to %s", g, pin[:12])
+			}
+			c := grantCallsTo(f.grant, "merge-disarm")[0]
+			if c.Body["repo"] != "acme/widgets" || fmt.Sprint(c.Body["number"]) != "7" || c.Body["run_id"] != grantRunID {
+				t.Errorf("the takedown names %v #%v run %v", c.Body["repo"], c.Body["number"], c.Body["run_id"])
+			}
+			f.mu.Lock()
+			events := slices.Clone(f.events)
+			f.mu.Unlock()
+			if d, pub := slices.Index(events, "disarm"), slices.Index(events, "publish"); d < 0 || pub < 0 || d > pub {
+				t.Errorf("events %v: the standing arming must come down before the publish asks for the pinned one", events)
+			}
+			if v := asked(p); v == nil || v["audited_sha"] != pin {
+				t.Errorf("the pinned arming was not asked after the takedown: %v", v)
+			}
+			if !strings.Contains(note(res), "by "+tc.by+" was disarmed") || !strings.Contains(note(res), "arming asked") {
+				t.Errorf("arm_note %q does not say whose arming came down and that the pinned one was asked", note(res))
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		answer map[string]any
+		says   string
+	}{
+		{"merge_error", map[string]any{"merge_armed": false, "merge_error": "the pull request is not mergeable"}, "the pull request is not mergeable"},
+		{"refused", map[string]any{"merge_armed": false, "refused": "the pin is no longer the head"}, "the pin is no longer the head"},
+	} {
+		t.Run("the server's refusal is read back/"+tc.name, func(t *testing.T) {
+			_, res := arm(t, &feedbackForge{verdictAnswer: tc.answer}, nil)
+			if res["arm_asked"] != true || res["merge_armed"] != false {
+				t.Errorf("arm_asked %v merge_armed %v, want true false", res["arm_asked"], res["merge_armed"])
+			}
+			if want := "the server did not arm: " + tc.says; note(res) != want {
+				t.Errorf("arm_note %q, want %q", note(res), want)
+			}
+		})
 	}
 }
