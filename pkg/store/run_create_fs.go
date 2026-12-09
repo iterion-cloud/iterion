@@ -86,8 +86,8 @@ func (s *FilesystemRunStore) SealRunLaunch(ctx context.Context, p *RunLaunchPrei
 // launch says otherwise, and mints the birth against this store's real
 // parent namespace. SealRunLaunch calls it under the store lock. A staged
 // Publish calls it under its per-ID reservation, before it takes the store
-// lock, so a ledger transition between this read and the publication is not
-// excluded (an open window of the birth policy).
+// lock; it re-reads the policy and the parent (LaunchResolution.Verify) under
+// the store lock it publishes in, as a sealed birth's Insert does.
 func (s *FilesystemRunStore) newRunFromSpec(ctx context.Context, p *RunLaunchPreimage) (*Run, *LaunchResolution, error) {
 	if err := sanitizePathComponent("run ID", p.spec.ID); err != nil {
 		return nil, nil, err

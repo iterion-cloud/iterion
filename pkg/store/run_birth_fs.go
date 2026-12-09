@@ -99,7 +99,7 @@ func (b *filesystemRunBirth) Publish(ctx context.Context, spec RunCreateSpec) (*
 	if err != nil {
 		return nil, err
 	}
-	r, _, err := b.store.newRunFromSpec(ctx, p)
+	r, res, err := b.store.newRunFromSpec(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +115,13 @@ func (b *filesystemRunBirth) Publish(ctx context.Context, spec RunCreateSpec) (*
 	}
 	b.store.mu.Lock()
 	defer b.store.mu.Unlock()
+	// The run was minted under the reservation alone: the store lock the
+	// publication holds re-reads the birth policy and the parent, and refuses
+	// a binding or an inherited provenance that moved since, before the
+	// rename makes the staged run visible.
+	if err = res.Verify(ctx, b.store); err != nil {
+		return nil, err
+	}
 	writer, err := b.store.acquireRunWriteLock(b.id)
 	if err != nil {
 		return nil, err
