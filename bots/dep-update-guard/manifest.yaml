@@ -1,7 +1,27 @@
 name: dep-update-guard
 display_name: Vetty
 icon: 💂
-version: 2.16.0
+version: 2.17.0
+## 2.17.0 — a verdict covers only what was audited. prepare already listed the
+## files outside the dependency files, and nothing read the list: the audit
+## read the dependency files' diff while the verdict, the gate and the arming
+## covered the whole head, so a commit pushed onto a dependency pull request's
+## branch rode on a green nobody computed about it. continuity now decides
+## scope first: a head changing such a file is held `hold_scope` — before any
+## audit, carry, carried hold or re-publication of a green — the reason naming
+## the files. The alignment this App pushed is the one exception, attributed by
+## content: an own, unedited `committed` verdict names the commit, which has one
+## parent, changed the file over the base's content (or another such
+## alignment), and the head still holds what it wrote. No gate history (no
+## grant, another forge, a refused read) attributes nothing: held. With no
+## manifest recognised the audit already reads the full diff.
+## A verdict is this bot's only on the server's word: continuity and
+## post_feedback carry or re-publish a green (and attribute an alignment) only
+## when the gate-history commit read's `iterion_publishers` records the status
+## as published by the grant's own bot (`grant_bot`) — an App-written status
+## is any bot's of the installation. A carry, a carried hold and a
+## re-publication send `gate.derived_from: <original audit head>`, so the
+## server can hold a derived green to a same-bot origin.
 ## 2.16.0 — a head already gated re-publishes its verdict: continuity's
 ## `already_gated` routes to post_feedback, which publishes the green verdict
 ## the head carries again — pinned to that head (never repinned), its value

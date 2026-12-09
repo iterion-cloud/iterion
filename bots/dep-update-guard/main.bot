@@ -691,6 +691,11 @@ schema prepare_output:
   bump_summary: string
   ## has_non_dep_changes: the PR also touches non-dependency files.
   has_non_dep_changes: bool
+  ## non_dep_files: those files, each as git lists it. bump_summary carries
+  ## none of them unless no_manifest widened the scope to the full diff, so
+  ## continuity holds a head where any of them is not the alignment this App
+  ## pushed: a green verdict covers the whole head.
+  non_dep_files: string[]
   ## no_manifest: nothing matched a known manifest signature, so the scope
   ## widened to the full diff. The audit is broader and less certain about
   ## WHICH package moved — say so rather than claim a clean read.
@@ -708,10 +713,25 @@ schema continuity_input:
   ## degraded: prepare could not diff against the true base, so no change
   ## identity exists.
   degraded: bool
+  ## The head's files outside the dependency files (prepare's
+  ## has_non_dep_changes and non_dep_files), and no_manifest: with no
+  ## manifest recognised, the audit scope is already the full diff.
+  has_non_dep_changes: bool
+  non_dep_files: string[]
+  no_manifest: bool
 
 ## What the gate history says about this head's change. At most one of
-## carry / already_gated / carry_hold is true; none means the full audit.
+## scope_hold / carry / already_gated / carry_hold is true; none means the
+## full audit.
 schema continuity_output:
+  ## scope_hold: the head changes files outside the dependency files the
+  ## audit reads, and not every one of them is the alignment this App pushed
+  ## (an own, unedited `committed` verdict naming the commit that wrote it,
+  ## the head still holding what that commit wrote). Decided before every
+  ## other answer: no audit, carry or re-publication of a green covers a
+  ## change nobody audited. outside_scope lists the files not accounted for.
+  scope_hold: bool
+  outside_scope: string[]
   ## carry: an eligible green verdict, younger than carry_max_age_h, was
   ## about the identical change on another head, and no verdict about that
   ## change holds, nor any red on this head.
@@ -1185,7 +1205,7 @@ non = [f for f in files if f not in dep]
 head_sha = git(['rev-parse', 'HEAD'])[1].strip()
 print(json.dumps({'is_empty': len(files)==0 and not degraded, 'dep_files': dep,
                   'changed_files': len(files), 'bump_summary': summary,
-                  'has_non_dep_changes': len(non)>0, 'no_manifest': no_manifest,
+                  'has_non_dep_changes': len(non)>0, 'non_dep_files': non, 'no_manifest': no_manifest,
                   'degraded': bool(degraded), 'degraded_reason': degraded,
                   'head_sha': head_sha}))
 "`
@@ -1223,7 +1243,13 @@ print(json.dumps({'is_empty': len(files)==0 and not degraded, 'dep_files': dep,
 ## history read whole, the age bound), and unanimity the other way: every
 ## verdict on the change hold_security, every stamp red.
 ##
-## Its three answers are mutually exclusive. `carry` publishes the verdict
+## Before any of them, `scope_hold`: a head changing files outside the
+## dependency files the audit reads — other than the alignment this App
+## pushed, attributed by content from its own unedited `committed` verdicts —
+## is held, whatever else the history says (the SCOPE block below).
+##
+## Its four answers are mutually exclusive. `scope_hold` publishes
+## hold_scope; `carry` publishes the verdict
 ## `carried` on this head; `carry_hold` publishes the carried hold;
 ## `already_gated` re-publishes the green verdict this head carries, on this
 ## head, so the server holds a verdict of this run to arm behind. No path
@@ -1244,6 +1270,9 @@ tool continuity:
     run_id = {{run.id}}
     head_sha = {{input.head_sha}}
     degraded = {{input.degraded}}
+    has_non_dep_changes = {{input.has_non_dep_changes}}
+    non_dep_files = {{input.non_dep_files}}
+    no_manifest = {{input.no_manifest}}
 
     # >>> vetty-change-identity/v1
     # Byte-identical in `continuity` and `post_feedback`: the id one stamps is
@@ -1344,36 +1373,25 @@ tool continuity:
         return (x or "").strip() if isinstance(x, str) else ("" if x is None else str(x).strip())
 
     def out(reason, carry=False, already=False, origin="", origin_at="", change_id="", gated="", hold=False,
-            gated_url=""):
-        print(json.dumps({"carry": bool(carry), "already_gated": bool(already), "carry_hold": bool(hold),
+            gated_url="", scope=False, outside=()):
+        print(json.dumps({"scope_hold": bool(scope), "outside_scope": list(outside), "carry": bool(carry),
+                          "already_gated": bool(already), "carry_hold": bool(hold),
                           "gated_verdict": gated, "gated_url": gated_url, "origin_sha": origin,
                           "origin_at": origin_at, "change_id": change_id, "reason": reason}))
         raise SystemExit(0)
 
     head = s(head_sha).lower()
-    if not re.fullmatch(r"[0-9a-f]{40}", head):
-        out("prepare read no full head commit id: " + FULL)
-    if bool(degraded):
-        out("prepare could not diff against the true base, so the change has no identity: " + FULL)
+    head_ok = bool(re.fullmatch(r"[0-9a-f]{40}", head))
     # The identity is computed HERE, before any agent has run in the
     # workspace: post_feedback stamps it on a verdict pinned to this head,
-    # whatever path the run takes — the full audit included.
-    pid, why = change_identity(ws, s(base_ref), s(base_ref), head)
-    # The opt-out comes before any forge read: a human gesture buys a full
-    # audit without the forge being asked anything.
-    if not bool(enabled):
-        out("continuity is off for this launch (the /vetty command, or an operator pin): " + FULL, change_id=pid)
-    if not bool(gate_on):
-        out("the merge gate is off, so there is no gate to carry: " + FULL, change_id=pid)
+    # whatever path the run takes — the full audit included. A degraded
+    # prepare has none.
+    pid, why = "", ""
+    if head_ok and not bool(degraded):
+        pid, why = change_identity(ws, s(base_ref), s(base_ref), head)
     gctx = s(gate_context) or "vetty/deps"
     m = re.match(r"https?://([^/]+)/([^/]+)/([^/]+)/(?:pull|pulls)/([0-9]+)(?:[/?#]|$)", s(pr_url))
-    if not m or m.group(1).lower() != "github.com":
-        where = re.match(r"https?://([^/?#]+)", s(pr_url))
-        out("continuity is GitHub-only; " + (where.group(1) if where else "a run with no pull request URL") +
-            " runs the " + FULL, change_id=pid)
-    if not pid:
-        out(why + ": " + FULL)
-    owner, repo, num = m.group(2), m.group(3), m.group(4)
+    on_github = bool(m) and m.group(1).lower() == "github.com"
     # Every forge read and gesture of this node goes through the run's
     # publish grant: the iterion server's run-grant endpoints, the grant in
     # X-Iterion-Run, this run named in the body. The bearer reaches the script
@@ -1439,6 +1457,191 @@ tool continuity:
             return grant_call(history_url, body)
         return read
 
+    # SCOPE — decided before every other answer, the opt-out included. The
+    # audit reads the dependency files' diff (bump_summary) and nothing else,
+    # while a verdict, its gate and its arming cover the WHOLE head: a file
+    # outside the dependency files — a commit anyone allowed to push to the
+    # pull request's branch put there — would ride on a green nobody computed
+    # about it. Such a head is held (`scope_hold`), whatever its gate history
+    # says: no audit, carry, carried hold or re-publication covers it.
+    #
+    # One change outside the dependency files is accounted for: the alignment
+    # this App pushed. A file is its alignment when an own, unedited review of
+    # this App's carries the `committed` marker of a commit S (the alignment
+    # post_feedback pinned the verdict to), S has one parent P (the head that
+    # run read), S changed the file, the head holds exactly what S wrote, and
+    # what S changed was the base's content on P — or what another such
+    # alignment wrote. Read from the commits' trees, so the attribution is a
+    # fact about content, never about a committer name, which any pusher
+    # writes. No gate history (no grant, another forge, a refusal) accounts for
+    # nothing, and the head is held: fail-closed.
+    #
+    # With no manifest recognised, prepare widened the audit to the full diff,
+    # so no file is outside it.
+    def plain(p):
+        # A file name lands in the pull-request comment inside a code span:
+        # backticks and control, format and separator characters replaced.
+        import unicodedata
+        return "".join("?" if c == chr(96) or unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c
+                       for c in p)[:120]
+    def shown(paths):
+        spans = [chr(96) + plain(p) + chr(96) for p in paths[:10]]
+        more = len(paths) - len(spans)
+        return ", ".join(spans) + (" and " + str(more) + " more" if more > 0 else "")
+    outside = []
+    if not bool(no_manifest):
+        listed = non_dep_files if isinstance(non_dep_files, list) else []
+        outside = sorted(set(s(p) for p in listed if isinstance(p, str) and s(p)))
+        if bool(has_non_dep_changes) and not outside:
+            out("prepare reports files outside the dependency files but lists none, so what the audit leaves out "
+                "cannot be named: held rather than audited", scope=True, change_id=pid)
+
+    def alignment_commits(read):
+        # The commits this App's own, unedited reviews name as the alignment
+        # this bot pushed (verdict `committed`), whose current gate status the
+        # server records as published by this bot's grant. A review this App published and
+        # somebody edited since no longer says what was published: it names
+        # nothing.
+        viewer = read("viewer").get("viewer")
+        uid = viewer.get("id") if isinstance(viewer, dict) else None
+        if not isinstance(uid, int) or isinstance(uid, bool):
+            raise GrantRefusal(200, "", "the publish grant's connection speaks as an identity with no user id")
+        reviews = read("reviews").get("reviews")
+        if not isinstance(reviews, list):
+            raise GrantRefusal(200, "", "the review history is unreadable")
+        marker = re.compile(r"<!-- vetty-gate/v1 sha=([0-9a-f]{40}) id=(pid1:[0-9a-f]{24}) verdict=([a-z_]+) "
+                            r"origin=([0-9a-f]{40}) origin_at=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) -->")
+        shas = set()
+        for r in reviews:
+            if not isinstance(r, dict) or "last_edited_at" not in r:
+                raise GrantRefusal(200, "", "the review history is unreadable (a review without its edit record)")
+            author = r.get("author_id")
+            if not isinstance(author, int) or isinstance(author, bool) or author != uid:
+                continue
+            if r.get("last_edited_at") is not None:
+                continue
+            lines = (r.get("body") if isinstance(r.get("body"), str) else "").strip().splitlines()
+            mk = marker.fullmatch(lines[-1].strip()) if lines else None
+            if mk and mk.group(3) == "committed":
+                shas.add(mk.group(1))
+        # The status the context holds current on the commit must be one the
+        # server records as published by THIS bot's grant: the App writes
+        # every bot's status, so a marker in its review is no proof of which
+        # bot pushed the commit.
+        mine = []
+        for sha in sorted(shas):
+            answered = read("commit_status", sha)
+            me = answered.get("grant_bot") if isinstance(answered.get("grant_bot"), str) else ""
+            listed = answered.get("iterion_publishers")
+            if me.strip() and isinstance(listed, list) and any(
+                    isinstance(p, dict) and p.get("context") == gctx and p.get("published_by_bot") is True
+                    and p.get("bot") == me for p in listed):
+                mine.append(sha)
+        return mine
+
+    def unaccounted(paths, shas):
+        # The paths no alignment of this App's accounts for, read from the
+        # workspace's commits with replace refs and grafts switched off.
+        import subprocess
+        drop = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CONFIG",
+                "GIT_CONFIG_PARAMETERS")
+        env = dict((k, v) for k, v in os.environ.items() if k not in drop)
+        env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
+                    "LC_ALL": "C", "GIT_NO_REPLACE_OBJECTS": "1",
+                    "GIT_GRAFT_FILE": os.path.join(os.devnull, "no-grafts")})
+        def git(args):
+            p = subprocess.run(["git", "-C", ws] + args, capture_output=True, timeout=120, env=env)
+            return p.returncode, p.stdout
+        def commit(rev):
+            rc, o = git(["rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}"])
+            return o.decode().strip() if rc == 0 else ""
+        trees = {}
+        def tree(rev):
+            # Every entry of the commit's tree: path -> "mode type oid".
+            if rev not in trees:
+                rc, o = git(["ls-tree", "-r", "-z", "--full-tree", rev])
+                if rc != 0:
+                    raise OSError("git ls-tree " + rev[:12] + " failed")
+                listed = {}
+                for item in o.split(b"\0"):
+                    if b"\t" in item:
+                        meta, path = item.split(b"\t", 1)
+                        listed[path.decode("utf-8", "surrogateescape")] = meta.decode()
+                trees[rev] = listed
+            return trees[rev]
+        aligned = []
+        for sha in shas:
+            full = commit(sha)
+            if not full:
+                continue
+            rc, o = git(["rev-list", "--parents", "-n", "1", full])
+            parents = o.decode().split()[1:] if rc == 0 else []
+            if len(parents) != 1:
+                continue
+            rc, o = git(["merge-base", "--end-of-options", s(base_ref), parents[0]])
+            mb = o.decode().strip() if rc == 0 else ""
+            if mb:
+                aligned.append((full, parents[0], mb))
+        def written(p, entry, seen):
+            # entry is content one of this App's alignments wrote over the
+            # base's content, or over what another of them wrote.
+            for full, parent, mb in aligned:
+                if full in seen or tree(full).get(p) != entry:
+                    continue
+                before = tree(parent).get(p)
+                if before == entry:
+                    continue
+                if before == tree(mb).get(p) or written(p, before, seen | {full}):
+                    return True
+            return False
+        return [p for p in paths if not written(p, tree(head).get(p), frozenset())]
+
+    if outside:
+        what = (str(len(outside)) + " file" + ("s" if len(outside) > 1 else "") +
+                " outside the dependency files, which the supply-chain audit never reads")
+        if not head_ok:
+            out("this head changes " + what + " (" + shown(outside) + "), and prepare read no full head commit id "
+                "to account for them: held", scope=True, outside=outside)
+        if not on_github or not s(history_url) or not grant_token:
+            out("this head changes " + what + ": " + shown(outside) + ". Only the alignment this App pushed may sit "
+                "there, and without the gate history (a GitHub pull request read through the publish grant) "
+                "nothing tells it apart: held", scope=True, outside=outside, change_id=pid)
+        try:
+            foreign = unaccounted(outside, alignment_commits(history_reader(m.group(2) + "/" + m.group(3),
+                                                                            m.group(4))))
+        except GrantRefusal as e:
+            out("this head changes " + what + " (" + shown(outside) + "), and the gate history that would name "
+                "this App's own alignment could not be read (" + str(e)[:200] + "): held",
+                scope=True, outside=outside, change_id=pid)
+        except Exception as e:
+            out("this head changes " + what + " (" + shown(outside) + "), and they could not be checked against "
+                "this App's own alignment (" + type(e).__name__ + "): held", scope=True, outside=outside,
+                change_id=pid)
+        if foreign:
+            out("this head changes " + str(len(foreign)) + " file" + ("s" if len(foreign) > 1 else "") +
+                " outside the dependency files, which the supply-chain audit never reads and no alignment this "
+                "App pushed accounts for: " + shown(foreign) + ". A verdict covers the whole head, so none is "
+                "given on a change nobody audited: held", scope=True, outside=foreign, change_id=pid)
+
+    if not head_ok:
+        out("prepare read no full head commit id: " + FULL)
+    if bool(degraded):
+        out("prepare could not diff against the true base, so the change has no identity: " + FULL)
+    # The opt-out comes before any read about verdict reuse: a human gesture
+    # buys a full audit without the forge being asked anything more.
+    if not bool(enabled):
+        out("continuity is off for this launch (the /vetty command, or an operator pin): " + FULL, change_id=pid)
+    if not bool(gate_on):
+        out("the merge gate is off, so there is no gate to carry: " + FULL, change_id=pid)
+    if not on_github:
+        where = re.match(r"https?://([^/?#]+)", s(pr_url))
+        out("continuity is GitHub-only; " + (where.group(1) if where else "a run with no pull request URL") +
+            " runs the " + FULL, change_id=pid)
+    if not pid:
+        out(why + ": " + FULL)
+    owner, repo, num = m.group(2), m.group(3), m.group(4)
+
     if not s(history_url) or not grant_token:
         out("no publish grant with the gate-history read (forge_gate_history_url and forge_publish_token), "
             "so the gate history cannot be read: " + FULL, change_id=pid)
@@ -1480,7 +1683,10 @@ tool continuity:
     # is not green or not this App's, a red status on the head itself (a carry
     # never paints over one). eligible lists this App's unedited green
     # verdicts on the change whose status — written by this App — the forge
-    # holds green, stamped with the change and linking that review.
+    # holds green, stamped with the change and linking that review, and that
+    # the server records as published by THIS bot's grant
+    # (iterion_publishers naming grant_bot): an App-written status alone is
+    # any bot's of the installation.
     #
     # want="hold" asks the mirror question: may this change's supply-chain
     # hold be carried onto `head`? Same reading, same edit and foreign-stamp
@@ -1488,7 +1694,8 @@ tool continuity:
     # must be hold_security and every status stamped with it red — and
     # eligible lists this App's unedited holds whose status, written by this
     # App, the forge holds red, stamped with the change and linking that
-    # review. A red on the head vetoes nothing here: a hold paints red.
+    # review, recorded as published by this bot's grant. A red on the head
+    # vetoes nothing here: a hold paints red.
     def gate_history(read, pid, gctx, head, want="green"):
         green = ("clean", "committed", "carried")
         carryable = ("hold_security",) if want == "hold" else green
@@ -1540,9 +1747,12 @@ tool continuity:
         if uid is None:
             return "the publish grant's connection speaks as an identity with no user id, so no verdict or status can be told as this App's", []
         stamp = " · " + pid
-        statuses = {}
+        statuses, publishers, grant_bots = {}, {}, set()
         for sha in sorted(set([k["sha"] for k in same] + [head])):
-            combined = read("commit_status", sha).get("combined_status")
+            answered = read("commit_status", sha)
+            publishers[sha] = answered.get("iterion_publishers")
+            grant_bots.add(text(answered.get("grant_bot")))
+            combined = answered.get("combined_status")
             listed = combined.get("statuses") if isinstance(combined, dict) else None
             if not isinstance(listed, list) or (isinstance(combined.get("total_count"), int) and
                                                 combined["total_count"] > len(listed)):
@@ -1584,11 +1794,25 @@ tool continuity:
                     return ("the " + gctx + " status on " + sha[:12] + " carries this change's stamp (" + pid +
                             ") but another identity wrote it (user id " + str(who) + "): only this App's stamp is a "
                             "source, and a foreign one vetoes"), []
+        # Who PUBLISHED the status the context holds current on a sha: the
+        # server's own record (iterion_publishers), matched against the bot
+        # the reading grant was minted for (grant_bot). The App writes the
+        # status of every bot the installation serves, so the forge's creator
+        # says nothing about which bot computed the verdict; only a record
+        # naming this bot, published by its grant, makes it this bot's. An
+        # answer naming no grant bot, or several, attests nothing.
+        def bot_published(sha):
+            bots = sorted(grant_bots)
+            listed = publishers.get(sha)
+            if len(bots) != 1 or not bots[0] or not isinstance(listed, list):
+                return False
+            return any(isinstance(p, dict) and text(p.get("context")) == gctx and p.get("published_by_bot") is True
+                       and text(p.get("bot")) == bots[0] and text(p.get("state")) == settled for p in listed)
         def eligible(k):
             st = statuses.get(k["sha"])
             return (k["own"] and k["verdict"] in carryable and st is not None and bool(k["url"])
                     and text(st.get("state")) == settled and text(st.get("description")).endswith(stamp)
-                    and text(st.get("target_url")) == k["url"])
+                    and text(st.get("target_url")) == k["url"] and bot_published(k["sha"]))
         return "", [k for k in same if eligible(k)]
     # <<< vetty-gate-history/v1
     # >>> vetty-required-checks/v1
@@ -3211,7 +3435,10 @@ tool post_feedback:
     # is not green or not this App's, a red status on the head itself (a carry
     # never paints over one). eligible lists this App's unedited green
     # verdicts on the change whose status — written by this App — the forge
-    # holds green, stamped with the change and linking that review.
+    # holds green, stamped with the change and linking that review, and that
+    # the server records as published by THIS bot's grant
+    # (iterion_publishers naming grant_bot): an App-written status alone is
+    # any bot's of the installation.
     #
     # want="hold" asks the mirror question: may this change's supply-chain
     # hold be carried onto `head`? Same reading, same edit and foreign-stamp
@@ -3219,7 +3446,8 @@ tool post_feedback:
     # must be hold_security and every status stamped with it red — and
     # eligible lists this App's unedited holds whose status, written by this
     # App, the forge holds red, stamped with the change and linking that
-    # review. A red on the head vetoes nothing here: a hold paints red.
+    # review, recorded as published by this bot's grant. A red on the head
+    # vetoes nothing here: a hold paints red.
     def gate_history(read, pid, gctx, head, want="green"):
         green = ("clean", "committed", "carried")
         carryable = ("hold_security",) if want == "hold" else green
@@ -3271,9 +3499,12 @@ tool post_feedback:
         if uid is None:
             return "the publish grant's connection speaks as an identity with no user id, so no verdict or status can be told as this App's", []
         stamp = " · " + pid
-        statuses = {}
+        statuses, publishers, grant_bots = {}, {}, set()
         for sha in sorted(set([k["sha"] for k in same] + [head])):
-            combined = read("commit_status", sha).get("combined_status")
+            answered = read("commit_status", sha)
+            publishers[sha] = answered.get("iterion_publishers")
+            grant_bots.add(text(answered.get("grant_bot")))
+            combined = answered.get("combined_status")
             listed = combined.get("statuses") if isinstance(combined, dict) else None
             if not isinstance(listed, list) or (isinstance(combined.get("total_count"), int) and
                                                 combined["total_count"] > len(listed)):
@@ -3315,11 +3546,25 @@ tool post_feedback:
                     return ("the " + gctx + " status on " + sha[:12] + " carries this change's stamp (" + pid +
                             ") but another identity wrote it (user id " + str(who) + "): only this App's stamp is a "
                             "source, and a foreign one vetoes"), []
+        # Who PUBLISHED the status the context holds current on a sha: the
+        # server's own record (iterion_publishers), matched against the bot
+        # the reading grant was minted for (grant_bot). The App writes the
+        # status of every bot the installation serves, so the forge's creator
+        # says nothing about which bot computed the verdict; only a record
+        # naming this bot, published by its grant, makes it this bot's. An
+        # answer naming no grant bot, or several, attests nothing.
+        def bot_published(sha):
+            bots = sorted(grant_bots)
+            listed = publishers.get(sha)
+            if len(bots) != 1 or not bots[0] or not isinstance(listed, list):
+                return False
+            return any(isinstance(p, dict) and text(p.get("context")) == gctx and p.get("published_by_bot") is True
+                       and text(p.get("bot")) == bots[0] and text(p.get("state")) == settled for p in listed)
         def eligible(k):
             st = statuses.get(k["sha"])
             return (k["own"] and k["verdict"] in carryable and st is not None and bool(k["url"])
                     and text(st.get("state")) == settled and text(st.get("description")).endswith(stamp)
-                    and text(st.get("target_url")) == k["url"])
+                    and text(st.get("target_url")) == k["url"] and bot_published(k["sha"]))
         return "", [k for k in same if eligible(k)]
     # <<< vetty-gate-history/v1
 
@@ -3776,6 +4021,7 @@ tool post_feedback:
         "needs_decision": "\U0001F9ED Needs a human decision (architectural)",
         "hold_unstable":  "⚠️ HOLD — build/tests not green after alignment",
         "hold_lost_alignment": "\U0001F6D1 HOLD — the alignment for this bump is NOT on the branch",
+        "hold_scope":     "\U0001F6D1 HOLD — this pull request changes files outside the dependency files, which Vetty does not audit",
         "hold_delivery_permission": "\U0001F6D1 HOLD — this bump's alignment edits a workflow file, and the delivery permission for it was refused",
         "committed":      "✅ Aligned — code updated on this branch; review & merge",
         "clean":          "✅ Safe bump — nothing left to align",
@@ -3844,6 +4090,11 @@ tool post_feedback:
                                        "and refresh its token, then re-run Vetty on this PR; a classic token "
                                        "short of a scope — reissue it as the refusal names, then re-run "
                                        "Vetty. Either way the alignment can also be applied by hand.",
+           "hold_scope": "Held — nothing was audited, aligned or committed. A dependency update is judged on its "
+                         "dependency files; this head also changes the files named above, outside them, which no "
+                         "alignment of Vetty's accounts for, and a verdict would cover them unread. Drop them from "
+                         "this pull request (or open them as their own pull request for a human review), then "
+                         "Vetty audits the bump.",
            "clean": "Nothing left to align.",
            # A carry asserts the supply-chain audit and the alignment of an
            # IDENTICAL change, never a build of this tree: the build on the
@@ -3918,7 +4169,7 @@ tool post_feedback:
     # worse than no gate.
     GATE_BLOCKING = {"clean": 0, "committed": 0, "carried": 0,
                      "hold_security": 1, "hold_unstable": 1, "needs_decision": 1,
-                     "hold_lost_alignment": 1, "hold_delivery_permission": 1}
+                     "hold_lost_alignment": 1, "hold_delivery_permission": 1, "hold_scope": 1}
     gate_on = bool(gate_enabled)
     blocking = GATE_BLOCKING.get(s(verdict))
     if blocking is None:
@@ -3932,6 +4183,7 @@ tool post_feedback:
         "hold_security": "supply-chain risk: the bump was not applied",
         "hold_unstable": "build/tests not green after alignment",
         "hold_lost_alignment": "the code alignment for this bump is missing from the branch",
+        "hold_scope": "the head changes files outside the dependency files, which no audit read",
         "hold_delivery_permission": "the alignment edits a GitHub workflow file and the delivery credential was refused the workflows permission",
         "needs_decision": "an architectural decision is pending a human",
         "carried": "supply-chain audit carried from " + carried_from + ": identical change; this base is built by the repo's CI",
@@ -4034,6 +4286,14 @@ tool post_feedback:
                 gate_note = (gate_note + " " if gate_note else "") + \
                             "(posted UNPINNED: this run reported " + repr(pin)[:48] + \
                             " as the audited commit, which is not a commit id)"
+            # A verdict this run did not compute on the pinned head — carried,
+            # a carried hold, a re-publication, a green repinned — names the
+            # head of the ORIGINAL audit it derives from. The server holds such
+            # a green only when its own record shows that origin verdict
+            # published by this same bot; without the field a re-publication
+            # (origin == the pin) reads as a fresh audit it cannot recognise.
+            if (republishing or carried_hold or s(verdict) == "carried") and FULL_SHA.fullmatch(origin):
+                payload["gate"]["derived_from"] = origin
             # The fact travels with the gate. The note ends with the change
             # identity of the pinned revision (the server refuses a stale
             # pin, so a status on X is a verdict about X), and the review's
@@ -5183,6 +5443,22 @@ workflow dep_update_guard:
   prepare -> continuity when not is_empty with {
     head_sha: "{{outputs.prepare.head_sha}}",
     degraded: "{{outputs.prepare.degraded}}",
+    has_non_dep_changes: "{{outputs.prepare.has_non_dep_changes}}",
+    non_dep_files: "{{outputs.prepare.non_dep_files}}",
+    no_manifest: "{{outputs.prepare.no_manifest}}",
+  }
+
+  ## The head changes files outside the dependency files that no alignment
+  ## of this App's accounts for: the audit would never read them, and a
+  ## verdict covers the whole head. HOLD, deterministic, with no LLM call;
+  ## the reason names the files.
+  continuity -> post_feedback when scope_hold with {
+    pr_url: "{{vars.pr_url}}",
+    verdict: "hold_scope",
+    audit_summary: "Not audited: {{outputs.continuity.reason}}",
+    audited_sha: "{{outputs.prepare.head_sha}}",
+    head_sha: "{{outputs.prepare.head_sha}}",
+    head_id: "{{outputs.continuity.change_id}}",
   }
 
   ## The identical change carries an eligible green verdict: publish

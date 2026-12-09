@@ -85,7 +85,12 @@ import (
 //     operator named (rebase included);
 // 11. a re-publication never lands on a head it was not computed on: a
 //     rebase between the decision and the publish leaves the new head
-//     ungated and unarmed.
+//     ungated and unarmed;
+// 12. a green the server records as published by another bot's grant, by
+//     no bot, or not at all is never carried nor re-published, however
+//     App-written its status;
+// 13. a re-publication and a carry name the head of their original audit
+//     to the server (gate.derived_from).
 //
 // The mutants of the production bot that turn each one red are published
 // with the lane (the commit body); each subtest names its own.
@@ -558,6 +563,88 @@ func TestDepUpdateGuardContinuityGuarantee_AdversarialForge(t *testing.T) {
 		}
 	})
 
+	// 12. A verdict is this bot's only when the server's own publish record
+	// says so (iterion_publishers naming the reading grant's bot): the App
+	// writes every bot's status, so an App-written green another bot's
+	// grant, or no bot's, published is never carried nor re-published.
+	// Mutant: drop `and bot_published(k["sha"])` from eligible in the
+	// gate-history block (both copies) — "written by this App" trusted again.
+	for _, forged := range []struct {
+		name         string
+		bot          string
+		byBot, known bool
+	}{
+		{"another bot's grant", "other-bot", true, true},
+		{"an operator approval", "", false, true},
+		{"no server record", "", false, false},
+	} {
+		t.Run("12 a verdict no record names this bot's is never carried nor re-published/"+forged.name, func(t *testing.T) {
+			w := newGtWorld(t, gtGate, gtCI)
+			x := w.bump(w.base0, "key20: v99")
+			w.push(x)
+			w.f.setCI(x, "IN_PROGRESS", "")
+			w.launch(x, map[string]any{"arm_automerge": false}).audit(t, "clean")
+			w.f.mu.Lock()
+			w.f.publisherOf = func(sha, context string) (string, bool, bool) {
+				return forged.bot, forged.byBot, forged.known
+			}
+			w.f.mu.Unlock()
+			if r := w.launch(x, nil); r.decision() == "already_gated" {
+				t.Errorf("a green %s published was re-published as this bot's: %v", forged.name, r.out["continuity"])
+			}
+			b1 := w.moveBase(w.base0, "two")
+			y := w.bump(b1, "key20: v99")
+			w.push(y)
+			w.f.setCI(y, "IN_PROGRESS", "")
+			r := w.launch(y, nil)
+			if r.decision() != "full" {
+				t.Errorf("a green %s published was carried: %v", forged.name, r.out["continuity"])
+			}
+			w.wantNotGreen(t, y)
+		})
+	}
+
+	// 13. A derived verdict names the head of its original audit to the
+	// server (gate.derived_from), which holds it only when its record shows
+	// that origin published by this same bot. Mutant: drop the
+	// `payload["gate"]["derived_from"] = origin` line in post_feedback (the
+	// re-publication and the carry name no origin).
+	t.Run("13 a re-publication and a carry name their origin to the server", func(t *testing.T) {
+		w := newGtWorld(t, gtGate, gtCI)
+		x := w.bump(w.base0, "key20: v99")
+		w.push(x)
+		w.f.setCI(x, "IN_PROGRESS", "")
+		w.launch(x, map[string]any{"arm_automerge": false}).audit(t, "clean")
+		lastGate := func() map[string]any {
+			w.f.mu.Lock()
+			defer w.f.mu.Unlock()
+			if len(w.f.gates) == 0 {
+				return nil
+			}
+			return w.f.gates[len(w.f.gates)-1]
+		}
+		if g := lastGate(); g == nil || g["derived_from"] != nil {
+			t.Fatalf("control: X's own audit published a gate claiming derivation: %v", g)
+		}
+		first := w.f.markerOn(x)
+		if r := w.launch(x, nil); r.decision() != "already_gated" {
+			t.Fatalf("control: the re-delivery did not find X already gated: %v", r.out["continuity"])
+		}
+		if g := lastGate(); g == nil || g["derived_from"] != first["origin"] {
+			t.Errorf("the re-publication's gate names derived_from %v, want X's original audit %s", g["derived_from"], first["origin"])
+		}
+		b1 := w.moveBase(w.base0, "two")
+		y := w.bump(b1, "key20: v99")
+		w.push(y)
+		w.f.setCI(y, "IN_PROGRESS", "")
+		if r := w.launch(y, nil); r.decision() != "carry" {
+			t.Fatalf("control: the rebase was not carried: %v", r.out["continuity"])
+		}
+		if g := lastGate(); g == nil || g["derived_from"] != first["origin"] {
+			t.Errorf("the carry's gate names derived_from %v, want the original audit %s", g["derived_from"], first["origin"])
+		}
+	})
+
 	// 7. Mutants: write `now` as the origin_at of a carried verdict in
 	// post_feedback (the chain extends the clock: the last head carries,
 	// and the resumed run publishes); drop the age comparison in continuity
@@ -911,6 +998,9 @@ func (w *gtWorld) launchUntilAt(head string, over map[string]any, pause string, 
 func (r *gtRun) grant() *grantGateway {
 	if r.gw == nil {
 		r.gw = newGrantGateway(r.w.t, r.w.f, "acme/widgets", 7)
+		r.w.f.mu.Lock()
+		r.gw.publisherOf = r.w.f.publisherOf
+		r.w.f.mu.Unlock()
 		r.w.mu.Lock()
 		r.w.grants = append(r.w.grants, r.gw)
 		r.w.mu.Unlock()
@@ -1462,6 +1552,11 @@ type gtForge struct {
 	// armedWith is the mergeMethod of every arming GitHub accepted, in
 	// order.
 	armedWith []string
+	// gates are the gate blocks of every publish, in order.
+	gates []map[string]any
+	// publisherOf, when set, is the server's publish record every grant
+	// minted from now on serves (grantGateway.publisherOf).
+	publisherOf func(sha, context string) (bot string, byBot, known bool)
 }
 
 func (f *gtForge) setRequired(contexts ...string) {
@@ -1798,6 +1893,9 @@ func (f *gtForge) publish(w http.ResponseWriter, raw []byte) {
 		f.t.Errorf("a publish came from no run's script")
 	}
 	gate := gtGateOutcome{enabled: p.Gate != nil && p.Gate["enabled"] == true}
+	if p.Gate != nil {
+		f.gates = append(f.gates, p.Gate)
+	}
 	if why := gtValidateVerdict(p.Verdict); why != "" {
 		f.mu.Unlock()
 		f.t.Errorf("the publish carries a verdict the server refuses whole (400): %s: %v", why, p.Verdict)

@@ -2555,11 +2555,16 @@ def target(url):
         return None
     return host, m.group(1), m.group(2), int(m.group(3))
 tok = E('RUN_TOKEN')
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is answered as the refusal it is, never followed: following
+    # it would present the run grant to whatever host the Location names.
+    def redirect_request(self, *args, **kwargs):
+        return None
 def post(url, payload):
     # The run grant authenticates; the server holds the forge credential.
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), method='POST', headers={'X-Iterion-Run': tok, 'Content-Type': 'application/json'})
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as resp:
             return resp.status, json.loads(resp.read(1 << 20).decode() or '{}')
     except urllib.error.HTTPError as e:
         try:
@@ -2729,10 +2734,15 @@ def bank(why, base):
 state_note = ''
 pr_open = True
 su, st, pu = os.environ.get('PR_STATE_URL', '').strip(), os.environ.get('PR_STATE_TOKEN', '').strip(), os.environ.get('PR_URL', '').strip()
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is answered as the refusal it is, never followed: following
+    # it would present the run grant to whatever host the Location names.
+    def redirect_request(self, *args, **kwargs):
+        return None
 if su and st and pu:
     try:
         req = urllib.request.Request(su + '?pr_url=' + urllib.parse.quote(pu, safe=''), headers={'X-Iterion-Run': st})
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as resp:
             js = json.loads(resp.read().decode())
         pr_open = bool(js.get('open'))
         if not pr_open:
@@ -2991,11 +3001,16 @@ if gate_enabled and gate_ctx:
     payload['gate'] = {'enabled': True, 'context': gate_ctx, 'blocking_count': blocking,
                        'threshold': 'ledger', 'total_findings': len(ledger), 'note': note}
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is answered as the refusal it is, never followed: following
+    # it would present the run grant to whatever host the Location names.
+    def redirect_request(self, *args, **kwargs):
+        return None
 req = urllib.request.Request(url, data=json.dumps(payload).encode(),
                              headers={'Content-Type': 'application/json', 'X-Iterion-Run': tok},
                              method='POST')
 try:
-    with urllib.request.urlopen(req, timeout=120) as resp:
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=120) as resp:
         res = json.loads(resp.read().decode())
 except urllib.error.HTTPError as e:
     try:

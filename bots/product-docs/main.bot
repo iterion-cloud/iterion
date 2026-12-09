@@ -4589,11 +4589,16 @@ def target(url):
         return None
     return host, m.group(1), m.group(2), int(m.group(3))
 tok = E('RUN_TOKEN')
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is answered as the refusal it is, never followed: following
+    # it would present the run grant to whatever host the Location names.
+    def redirect_request(self, *args, **kwargs):
+        return None
 def post(url, payload):
     # The run grant authenticates; the server holds the forge credential.
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), method='POST', headers={'X-Iterion-Run': tok, 'Content-Type': 'application/json'})
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as resp:
             return resp.status, json.loads(resp.read(1 << 20).decode() or '{}')
     except urllib.error.HTTPError as e:
         try:
