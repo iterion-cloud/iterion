@@ -28,6 +28,12 @@ ingress:
   enabled: false  # rely on `kubectl port-forward svc/iterion 4891`
 
 config:
+  # The dev stack provisions no sandbox driver (runner.sandbox.enabled is
+  # false), and a cloud runner refuses every run without a container
+  # sandbox — so it would refuse to start. This hatch lets its runs execute
+  # inside the runner pod, beside the dev credentials. Never in production.
+  extraEnv:
+    ITERION_SANDBOX_CLOUD_REQUIRED: "off"
   log:
     format: human
     level: debug

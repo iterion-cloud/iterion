@@ -99,6 +99,12 @@ func (e *Engine) computeAdmission(ctx context.Context, runID string, run *store.
 			return d, err
 		}
 	}
+	// In cloud mode every run, whatever its trust, executes only inside a
+	// container sandbox: without one it runs in the runner pod's trust
+	// domain (cloud_sandbox.go).
+	if d, err := e.computeCloudAdmission(runID, run); err != nil {
+		return d, err
+	}
 	decision := store.AdmissionDecision{
 		Decision:  "allowed",
 		Phase:     "pre_model",

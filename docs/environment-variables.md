@@ -81,7 +81,12 @@ there with the rest of the kubernetes scheduling family.
 The sandbox on/off default, cloud override, host-state mounts, and the
 default image are `ITERION_SANDBOX_DEFAULT`, `ITERION_SANDBOX_OVERRIDE`,
 `ITERION_SANDBOX_HOST_STATE`, and `ITERION_SANDBOX_DEFAULT_IMAGE` —
-documented in [sandbox.md](sandbox.md).
+documented in [sandbox.md](sandbox.md). `ITERION_SANDBOX_CLOUD_REQUIRED=off`
+(runner pods; inherited environment only) lifts the cloud sandbox
+requirement: by default a cloud runner refuses every run that resolves no
+container sandbox, and refuses to start when its configuration would refuse
+every run (`ITERION_SANDBOX_OVERRIDE=none`, or no usable driver). For
+development stacks with no sandbox driver only.
 
 ## MCP catalog and the launcher
 

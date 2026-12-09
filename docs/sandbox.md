@@ -45,14 +45,13 @@ Either verdict is readable where an operator looks: the event in
 `iterion report` — "Sandbox skipped — the run is NOT isolated: …", or
 "Sandbox refused [SANDBOX_DRIVER_UNAVAILABLE]: …".
 
-(In cloud the chart decides. Under `runner.sandbox.enabled: false` — the
-default in `charts/iterion/values.yaml` — the runner ConfigMap renders
-`ITERION_SANDBOX_OVERRIDE=none`: runs execute in the runner pod, which is
-the isolation boundary, and a bot's `sandbox:` block starts nothing.
-Under `runner.sandbox.enabled: true`, or a `runnerPools[]` entry's own
-`sandbox.enabled`, the runner resolves `auto` by default and a sandboxed
-run gets a sibling pod ([Cloud](#cloud-iterion_modecloud)); anything
-needing a bind-mounted workspace there must declare `sandbox: none`.)
+(In cloud neither verdict executes on the host: see the next paragraph
+but one. Under `runner.sandbox.enabled: true`, or a `runnerPools[]` entry's
+own `sandbox.enabled`, the runner resolves `auto` by default and every run
+gets a sibling pod ([Cloud](#cloud-iterion_modecloud)). Under
+`runner.sandbox.enabled: false` — the default in
+`charts/iterion/values.yaml` — the runner ConfigMap renders
+`ITERION_SANDBOX_OVERRIDE=none`, and the runner refuses to start.)
 
 **The override does not qualify a deployment to run untrusted
 workspaces.** A run whose `trust` is not the trusted default — today the
@@ -68,6 +67,35 @@ it means for trusted runs; a deployment that wants to run the fork lane
 serves it from a runner class whose sandbox resolves active. The durable
 refusal rides the run's `admission` record with code
 `untrusted_without_sandbox`.
+
+**In cloud, every run executes in a container sandbox — or is refused.**
+A cloud run without a sandbox would execute inside the runner pod: its
+agent's bash tool, its tool nodes' `command:` and `script:` recipes, its
+`claude_code` subprocess and its claw loop would share the pod's trust
+domain — the platform's secrets, its service account, every other run's
+workspace on that pod. So in cloud mode (`iterion runner`, and any engine
+the cloud server builds) the engine refuses, typed, any run whose sandbox
+does not resolve to a real container — whatever its trust (the trusted
+default included), whatever its node kinds, and whatever left it without
+one: `ITERION_SANDBOX_OVERRIDE=none`, `ITERION_SANDBOX_DEFAULT=none` with
+no workflow block, a bot's own `sandbox: none`, or a `sandbox: auto` that
+no driver on the runner serves (the noop driver counts as none). The
+refusal is decided at admission, before attachments, workspace setup,
+sandbox start or the first model call, and rides the run's `admission`
+record with code `cloud_without_sandbox`
+(`runtime.ErrCloudRunWithoutSandbox` in the error chain); a resume is
+judged the same way and keeps its resumable status. The sandbox start
+checks again what actually started, so a prediction that disagreed with
+the start still executes nothing on the pod. The runner itself refuses to
+start when its configuration would refuse every run —
+`ITERION_SANDBOX_OVERRIDE=none`, or no container driver usable from the
+pod — and warns under `ITERION_SANDBOX_DEFAULT=none`. The remedy is the
+deployment's: `runner.sandbox.enabled: true` (or the pool's own
+`sandbox.enabled`). The escape hatch, for a development stack with no
+sandbox driver (`docker-compose.cloud.yml`, the chart's
+`values-dev.yaml`), is `ITERION_SANDBOX_CLOUD_REQUIRED=off` on the runner,
+read like every isolation variable from the inherited environment only: a
+project `.env` cannot set it. Local runs are unchanged.
 
 **A fork run whose sandboxed nodes get no credential is refused before the
 container starts.** The sandbox alone is not enough: an operator
@@ -740,8 +768,9 @@ tiers `ITERION_SANDBOX_DEFAULT` and `ITERION_SANDBOX_OVERRIDE`, the image
 code that runs with the host state mounted), the image allow-list
 (`ITERION_SANDBOX_IMAGE_ALLOW` — `*` would admit any repository), the proxy's model-host list
 (`ITERION_SANDBOX_MODEL_HOSTS`, which decides whose request bodies keep their
-placeholders instead of the run's real secrets), and the two hatches
-`ITERION_SANDBOX_HOST_STATE_GUARD` and `ITERION_SANDBOX_FLOOR`. All are read
+placeholders instead of the run's real secrets), and the three hatches
+`ITERION_SANDBOX_HOST_STATE_GUARD`, `ITERION_SANDBOX_FLOOR` and
+`ITERION_SANDBOX_CLOUD_REQUIRED`. All are read
 from the environment iterion INHERITED, never from a project `.env`: the
 nearest `.env` walking up from the working directory is a file in the
 repository under review, which a sandboxed agent of a previous run had as its
@@ -1500,7 +1529,8 @@ guard, none of them on a route or on a credential:
 
 - the **isolation** tier (`ITERION_SANDBOX_DEFAULT`,
   `ITERION_SANDBOX_OVERRIDE`, `ITERION_SANDBOX_FLOOR`,
-  `ITERION_SANDBOX_HOST_STATE_GUARD`, `ITERION_SANDBOX_DEFAULT_IMAGE` —
+  `ITERION_SANDBOX_HOST_STATE_GUARD`, `ITERION_SANDBOX_DEFAULT_IMAGE`,
+  `ITERION_SANDBOX_CLOUD_REQUIRED` —
   `internal/isolationenv`), which decides where the repository's code
   runs and what is mounted under it, which is ARB-121's own subject.
   `ITERION_SANDBOX_MODEL_HOSTS` is the one member of that inventory this
@@ -1620,18 +1650,26 @@ iterion sandbox doctor                 # report driver + capabilities
   which breaks its in-cluster configuration. Unset → 2 min.
 - `ITERION_SANDBOX_OVERRIDE` — CLI-strength mode override (`""`,
   `none`, or `auto`), same precedence tier as `iterion run --sandbox`:
-  `none` beats even a workflow's inline `sandbox:` block. Honoured by
-  the cloud runner (`iterion runner`): set `none` on a runner that is
-  itself the isolation boundary and ships the toolchain (e.g. the
-  `iterion-runner-devbox` image), so a bot's sandbox block — written
-  for local runs — executes directly in the runner pod instead of
-  spawning a sibling sandbox pod. The Helm chart sets this
+  `none` beats even a workflow's inline `sandbox:` block. On a cloud
+  runner (`iterion runner`) `none` would execute every run in the runner
+  pod, so the runner refuses to start under it unless
+  `ITERION_SANDBOX_CLOUD_REQUIRED=off` (below). The Helm chart sets this
   automatically whenever `runner.sandbox.enabled` is false; a
   `runnerPools[]` entry's own `sandbox.enabled` decides it for that
   pool alone (an empty literal lifts it — with `ITERION_SANDBOX_DEFAULT`
   pinned to `auto` there, so a bot declaring no `sandbox:` block is
   sandboxed too — and `none` sets it — see
   [cloud-deployment.md](cloud-deployment.md#sovereign-runner-pools)).
+- `ITERION_SANDBOX_CLOUD_REQUIRED` — `off` (also `none`, `0`, `false`)
+  lifts the cloud sandbox requirement on a runner: a cloud run that
+  resolves no container executes inside the runner pod, with the
+  platform's secrets in reach, and the runner starts under
+  `ITERION_SANDBOX_OVERRIDE=none` or without a usable driver (each start
+  and each such run say so at WARN). A development setting for stacks
+  with no sandbox driver; unset, or any other value, keeps the
+  requirement. Read from the inherited environment only. See the
+  paragraph "In cloud, every run executes in a container sandbox" at the
+  top of this page.
 
 ### Precedence (highest → lowest)
 
@@ -1812,14 +1850,13 @@ The repo's installs in place so relative package references
 `.devbox/.gitignore`, so the generated profile never rides a `git add
 -A` onto a branch.
 
-### Runs without a sandbox (cloud runner pods, plain host runs)
+### Runs without a sandbox (plain host runs, hatched cloud runners)
 
 Provisioning is **not** tied to a sandbox container. When no sandbox is
-active — which is **every cloud run on the chart's default**
-(`runner.sandbox.enabled: false` renders `ITERION_SANDBOX_OVERRIDE=none`:
-the runner pod is the isolation boundary, so a bot's inline `sandbox:`
-block never starts a container)
-and every local `iterion run` without a sandbox declaration — the same
+active — every local `iterion run` without a sandbox declaration, and a
+cloud run only on a development stack that lifted the cloud sandbox
+requirement (`ITERION_SANDBOX_CLOUD_REQUIRED=off`; otherwise a cloud run
+without a sandbox is refused before this point) — the same
 two sources are provisioned **on the executing host**: `devbox install`
 runs at run start (the bot's config staged into a per-run temp dir,
 since a runner image's `/opt/iterion/bots` is read-only for the pod

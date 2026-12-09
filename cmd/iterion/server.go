@@ -58,6 +58,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/pricefeed"
 	"github.com/SocialGouv/iterion/pkg/queue"
 	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
+	"github.com/SocialGouv/iterion/pkg/runtime"
 	"github.com/SocialGouv/iterion/pkg/runview"
 	"github.com/SocialGouv/iterion/pkg/runview/runstream"
 	"github.com/SocialGouv/iterion/pkg/runwatch"
@@ -411,6 +412,10 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	// directly. We bypass cli.RunStudio because it auto-discovers a
 	// filesystem store, which doesn't make sense when persistence
 	// lives in Mongo.
+	// A cloud server executes no run itself — the runners do — but any
+	// engine this process builds runs only inside a container sandbox, as
+	// a runner's does (pkg/runtime/cloud_sandbox.go).
+	runtime.SetCloudExecution(true)
 	// The GC's memory limit tracks the pod's cgroup ceiling (#2693), so the
 	// collector works before the OOM-killer does. The operator's GOMEMLIMIT
 	// wins; ITERION_MEMLIMIT=off removes the derivation. Local mode above is

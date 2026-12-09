@@ -68,6 +68,9 @@ const (
 	// exclusion, therefore decides whether a host receives the run's REAL
 	// secrets substituted into its request body.
 	ModelHosts = "ITERION_SANDBOX_MODEL_HOSTS"
+	// CloudSandboxRequired=off lets a cloud runner execute a run with no
+	// container sandbox, inside the runner pod and its trust domain.
+	CloudSandboxRequired = "ITERION_SANDBOX_CLOUD_REQUIRED"
 )
 
 // Names is the inventory the guard test holds the tree to: every name here is
@@ -80,6 +83,7 @@ var Names = []string{
 	HostStateGuard,
 	ModelHosts,
 	SandboxOverride,
+	CloudSandboxRequired,
 }
 
 // Covers reports whether name is in the inventory.

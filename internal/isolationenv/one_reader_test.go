@@ -41,18 +41,20 @@ var envReadCall = regexp.MustCompile(`(?:os\.Getenv|os\.LookupEnv|Getenv|LookupE
 var envReadByIdentifier = regexp.MustCompile(`(?:os\.Getenv|os\.LookupEnv|envtrust\.Inherited|envtrust\.Planted)\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\)`)
 
 var inventoryAliases = map[string]string{
-	"SandboxFloorEnvVar":               SandboxFloor,
-	"HostStateGuardEnvVar":             HostStateGuard,
-	"EnvSandboxDefaultImage":           SandboxDefaultImage,
-	"isolationenv.SandboxDefault":      SandboxDefault,
-	"isolationenv.SandboxOverride":     SandboxOverride,
-	"isolationenv.SandboxDefaultImage": SandboxDefaultImage,
-	"isolationenv.SandboxFloor":        SandboxFloor,
-	"isolationenv.HostStateGuard":      HostStateGuard,
-	"isolationenv.ModelHosts":          ModelHosts,
-	"isolationenv.SandboxImageAllow":   SandboxImageAllow,
-	"imagepolicy.EnvAllow":             SandboxImageAllow,
-	"EnvAllow":                         SandboxImageAllow,
+	"SandboxFloorEnvVar":                SandboxFloor,
+	"HostStateGuardEnvVar":              HostStateGuard,
+	"EnvSandboxDefaultImage":            SandboxDefaultImage,
+	"isolationenv.SandboxDefault":       SandboxDefault,
+	"isolationenv.SandboxOverride":      SandboxOverride,
+	"isolationenv.SandboxDefaultImage":  SandboxDefaultImage,
+	"isolationenv.SandboxFloor":         SandboxFloor,
+	"isolationenv.HostStateGuard":       HostStateGuard,
+	"isolationenv.ModelHosts":           ModelHosts,
+	"isolationenv.SandboxImageAllow":    SandboxImageAllow,
+	"imagepolicy.EnvAllow":              SandboxImageAllow,
+	"EnvAllow":                          SandboxImageAllow,
+	"CloudSandboxRequiredEnvVar":        CloudSandboxRequired,
+	"isolationenv.CloudSandboxRequired": CloudSandboxRequired,
 }
 
 // The ONE reader, as an executable guard: a name that can lower a run's
@@ -190,6 +192,8 @@ func constNameOf(name string) string {
 		return "ModelHosts"
 	case SandboxImageAllow:
 		return "SandboxImageAllow"
+	case CloudSandboxRequired:
+		return "CloudSandboxRequired"
 	}
 	return name
 }
