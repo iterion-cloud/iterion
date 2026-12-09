@@ -1,0 +1,36 @@
+dsl: 2
+
+## A bundle whose presets move to presets/.
+
+vars:
+  target: string = "default-target"
+  count: int = 0
+  ratio: float = 0.5
+  on: bool = false
+  cfg: json = "{}"
+  tags: string[] = "[]"
+
+presets:
+  staging:
+    target: "staging.example.com"
+    count: 3
+    ratio: 1
+    on: true
+    cfg: "{\"a\":1}"
+    tags: "x,y"
+  quick:
+    count: 1
+
+schema out:
+  target: string
+
+compute echo:
+  output: out
+  expr:
+    target: "vars.target"
+
+workflow presets_bundle:
+  worktree: none
+  sandbox: none
+  entry: echo
+  echo -> done

@@ -1,0 +1,13 @@
+# The bundle of the compat case.
+name: compat-bundle
+schema_version: 1
+
+# Reserved for future minor extensions.
+compat:
+  some-future-key: 1
+  # a note inside the bag
+  nested:
+    deeper: true
+
+# The triggers stay.
+triggers: [review]

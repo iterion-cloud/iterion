@@ -1,0 +1,15 @@
+[
+  {
+    "file": "main.bot",
+    "changed": false,
+    "left": [
+      {
+        "construct": "presets",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#the-presets-block",
+        "line": 6,
+        "why": "the bot is no bundle's main.bot: v8 reads presets from a bundle's presets/ directory, so the bot becomes a bundle first (a directory with its main.bot and a manifest.yaml)",
+        "remedy": "Move each preset to the bundle's `presets/\u003cname\u003e.md`, its values under the frontmatter's `vars:`: `iterion fix --to v8` moves the presets whose values read the same there."
+      }
+    ]
+  }
+]

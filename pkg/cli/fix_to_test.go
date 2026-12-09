@@ -1,0 +1,168 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/iterion-cloud/iterion/internal/clifixture"
+	"github.com/iterion-cloud/iterion/pkg/dsl/fix"
+)
+
+// A v7 bundle: profile 1, an aliased script language, an in-source preset,
+// a tool `permission:` and a manifest `compat:`.
+const v7BundleBot = `## A v7 bundle.
+
+vars:
+  target: string = "default-target"
+
+presets:
+  staging:
+    target: "staging.example.com"
+
+schema out:
+  ok: bool
+
+tool gen:
+  language: node
+  script: "console.log(JSON.stringify({ok: true}))"
+  output: out
+  permission: ask
+
+workflow v7_bundle:
+  worktree: none
+  sandbox: none
+  entry: gen
+  gen -> done
+`
+
+const v7BundleManifest = "name: v7-bundle\nschema_version: 1\ncompat:\n  reserved: true\n"
+
+func writeV7Bundle(t *testing.T) (main, manifest string) {
+	t.Helper()
+	main = clifixture.WriteBot(t, "b/main.bot", v7BundleBot)
+	manifest = clifixture.WriteBot(t, "b/manifest.yaml", v7BundleManifest)
+	return main, manifest
+}
+
+// --to v8 under --check and --dry-run writes nothing and says what it
+// would do; the run itself writes the bot, the preset file and the
+// manifest — compat dropped, requires.iterion raised for profile 2 — and a
+// --check after it finds nothing left to change.
+func TestFixToV8RewritesABundle(t *testing.T) {
+	inTempWorkspace(t)
+	main, manifest := writeV7Bundle(t)
+	preset := filepath.Join("b", "presets", "staging.md")
+
+	p, out := humanPrinter()
+	if _, err := RunFix(t.Context(), FixOptions{Paths: []string{"b"}, To: fix.TargetV8, Check: true, Printer: p}); !errors.Is(err, ErrFixWouldChange) {
+		t.Fatalf("--check before: %v\n%s", err, out.String())
+	}
+	p, out = humanPrinter()
+	res, err := RunFix(t.Context(), FixOptions{Paths: []string{"b"}, To: fix.TargetV8, DryRun: true, Printer: p})
+	if err != nil {
+		t.Fatalf("--dry-run: %v\n%s", err, out.String())
+	}
+	if got, _ := os.ReadFile(main); string(got) != v7BundleBot {
+		t.Fatal("--dry-run wrote the bot")
+	}
+	if got, _ := os.ReadFile(manifest); string(got) != v7BundleManifest {
+		t.Fatal("--dry-run wrote the manifest")
+	}
+	if _, err := os.Stat(preset); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("--dry-run wrote the preset: %v", err)
+	}
+	for _, want := range []string{"would fix b/main.bot for v8", "[language:node] language: node → language: js", "[presets] presets: staging → b/presets/staging.md", "[dsl:1] + dsl: 2", "b/manifest.yaml:3: [compat] - compat:", "left [tool.permission]", "would write b/presets/staging.md [presets]", "would set requires.iterion"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the dry run does not say %q:\n%s", want, out.String())
+		}
+	}
+	if len(res.Targets) != 1 || res.Targets[0].Written {
+		t.Fatalf("dry-run targets: %+v", res.Targets)
+	}
+
+	jp, jout := jsonPrinter()
+	if _, err := RunFix(t.Context(), FixOptions{Paths: []string{"b"}, To: fix.TargetV8, Printer: jp}); err != nil {
+		t.Fatalf("fix --to v8: %v\n%s", err, jout.String())
+	}
+	got, _ := os.ReadFile(main)
+	for _, want := range []string{"dsl: 2\n", "language: js\n", "permission: ask\n"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("the bot lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(string(got), "presets:") {
+		t.Errorf("the presets block stayed:\n%s", got)
+	}
+	if body, err := os.ReadFile(preset); err != nil || !strings.Contains(string(body), `target: "staging.example.com"`) {
+		t.Errorf("the preset file: %v\n%s", err, body)
+	}
+	m, _ := os.ReadFile(manifest)
+	if strings.Contains(string(m), "compat") || !strings.Contains(string(m), "requires:") {
+		t.Errorf("the manifest:\n%s", m)
+	}
+	var decoded struct {
+		Targets []struct {
+			Written bool `json:"written"`
+			Left    []struct {
+				Construct string `json:"construct"`
+				Link      string `json:"link"`
+			} `json:"left"`
+		} `json:"targets"`
+		SideFiles []struct {
+			Path    string `json:"path"`
+			Written bool   `json:"written"`
+		} `json:"side_files"`
+	}
+	if err := json.Unmarshal(jout.Bytes(), &decoded); err != nil || len(decoded.Targets) != 1 || !decoded.Targets[0].Written ||
+		len(decoded.Targets[0].Left) != 1 || decoded.Targets[0].Left[0].Construct != "tool.permission" ||
+		!strings.HasSuffix(decoded.Targets[0].Left[0].Link, "#tool-node-toolpermission") || len(decoded.SideFiles) != 2 {
+		t.Fatalf("the JSON report: %v\n%s", err, jout.String())
+	}
+
+	p, out = humanPrinter()
+	if _, err := RunFix(t.Context(), FixOptions{Paths: []string{"b"}, To: fix.TargetV8, Check: true, Printer: p}); err != nil {
+		t.Fatalf("--check after: %v\n%s", err, out.String())
+	}
+}
+
+// One refused file writes nothing anywhere: the tree is never left
+// half-rewritten.
+func TestFixToV8WritesNothingWhenAFileIsRefused(t *testing.T) {
+	inTempWorkspace(t)
+	main, _ := writeV7Bundle(t)
+	broken := clifixture.WriteBot(t, "b/other.bot", "agent :\n  model\n")
+	p, out := humanPrinter()
+	res, err := RunFix(t.Context(), FixOptions{Paths: []string{main, broken}, To: fix.TargetV8, Printer: p})
+	if !errors.Is(err, ErrFixRefused) || len(res.Refused) != 1 {
+		t.Fatalf("fix --to v8: %v %+v\n%s", err, res, out.String())
+	}
+	if got, _ := os.ReadFile(main); string(got) != v7BundleBot {
+		t.Fatal("a file was written beside a refused one")
+	}
+	if _, err := os.Stat(filepath.Join("b", "presets")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a preset was written beside a refused file: %v", err)
+	}
+}
+
+// Without --to the command is the one it was: the new flags are refused
+// rather than ignored, and a target this build does not know is refused.
+func TestFixWithoutToKeepsItsBehaviour(t *testing.T) {
+	inTempWorkspace(t)
+	path := clifixture.WriteBot(t, "q.bot", quotedRefBot)
+	for _, opts := range []FixOptions{{Check: true}, {StrictPrompts: true}, {ShowPrompts: true}, {Floor: "7.0.0"}} {
+		opts.Paths = []string{path}
+		if _, err := RunFix(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "go with --to v8") {
+			t.Errorf("%+v: %v, want the flag refused without --to", opts, err)
+		}
+	}
+	if _, err := RunFix(t.Context(), FixOptions{Paths: []string{path}, To: "v9"}); !errors.Is(err, fix.ErrUnknownTarget) {
+		t.Errorf("--to v9: %v, want ErrUnknownTarget", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != quotedRefBot {
+		t.Fatal("a refused run wrote the file")
+	}
+}

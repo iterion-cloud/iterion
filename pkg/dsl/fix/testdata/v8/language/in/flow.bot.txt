@@ -1,0 +1,44 @@
+dsl: 2
+
+## Three interpreters, spelled by their aliases.
+
+schema out:
+  ok: bool
+
+tool js_step:
+  language: node   # the alias
+  script: "console.log(JSON.stringify({ok: true}))"
+  output: out
+
+tool py_step:
+  language: python
+  script: "print('{\"ok\": true}')"
+  output: out
+
+tool py3_step:
+  language: python3
+  script: "print('{\"ok\": true}')"
+  output: out
+
+tool sh_step:
+  language: sh
+  script: "echo '{\"ok\": true}'"
+  output: out
+
+group pair:
+  tool inner:
+    language: node
+    script: "console.log(JSON.stringify({ok: true}))"
+    output: out
+
+use pair as one
+
+workflow flow:
+  worktree: none
+  sandbox: none
+  entry: js_step
+  js_step -> py_step
+  py_step -> py3_step
+  py3_step -> sh_step
+  sh_step -> one.inner
+  one.inner -> done

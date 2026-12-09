@@ -1,0 +1,40 @@
+[
+  {
+    "file": "flow.bot",
+    "changed": true,
+    "rewrites": [
+      {
+        "construct": "language:node",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#script-language-languagenode",
+        "line": 9,
+        "node": "js_step",
+        "from": "language: node",
+        "to": "language: js"
+      },
+      {
+        "construct": "language:python",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#script-language-languagepython",
+        "line": 14,
+        "node": "py_step",
+        "from": "language: python",
+        "to": "language: py"
+      },
+      {
+        "construct": "language:python3",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#script-language-languagepython3",
+        "line": 19,
+        "node": "py3_step",
+        "from": "language: python3",
+        "to": "language: py"
+      },
+      {
+        "construct": "language:node",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#script-language-languagenode",
+        "line": 30,
+        "node": "pair.inner",
+        "from": "language: node",
+        "to": "language: js"
+      }
+    ]
+  }
+]

@@ -1,0 +1,32 @@
+[
+  {
+    "file": "flow.bot",
+    "changed": false,
+    "left": [
+      {
+        "construct": "language:node",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#script-language-languagenode",
+        "line": 7,
+        "node": "hello",
+        "why": "the tool policy pattern \"script:node:hello\" names script nodes by their language, and the policy matches `script:node:\u003cnode\u003e` and `script:js:\u003cnode\u003e` apart: the rewrite could allow what was denied, or deny what was allowed",
+        "remedy": "Write `language: js`: the same interpreter, `node`."
+      },
+      {
+        "construct": "language:python",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#script-language-languagepython",
+        "line": 12,
+        "node": "other",
+        "why": "the tool policy pattern \"script:py:other\" names script nodes by their language, and the policy matches `script:python:\u003cnode\u003e` and `script:py:\u003cnode\u003e` apart: the rewrite could allow what was denied, or deny what was allowed",
+        "remedy": "Write `language: py`: the same interpreter, `python3 -I`."
+      },
+      {
+        "construct": "tool_policy",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#the-tool_policy-property",
+        "line": 19,
+        "node": "workflow flow",
+        "why": "what replaces a tool policy — a `tools:` list, permission rules — is a decision about what the node may do, the author's",
+        "remedy": "Restrict what a node may call with its `tools:` list, and gate the calls with the workflow's `permission:`/`allow:`/`ask:`/`deny:` rules."
+      }
+    ]
+  }
+]

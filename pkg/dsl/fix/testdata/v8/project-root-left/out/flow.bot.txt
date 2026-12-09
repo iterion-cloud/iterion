@@ -1,0 +1,24 @@
+## project_root: true alone, in an enabled memory block.
+
+schema out:
+  ok: bool
+
+prompt sys:
+  You keep notes.
+
+agent keeper:
+  model: "anthropic/claude-sonnet-4-5"
+  backend: claw
+  system: sys
+  user: sys
+  output: out
+  memory:
+    enabled: true
+    scope: notes
+    project_root: true
+
+workflow flow:
+  worktree: none
+  sandbox: none
+  entry: keeper
+  keeper -> done

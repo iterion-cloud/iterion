@@ -1,0 +1,14 @@
+dsl: 2
+
+schema out:
+  ok: bool
+
+tool t:
+  command: "echo '{\"ok\": true}'"
+  output: out
+
+workflow other:
+  worktree: none
+  sandbox: none
+  entry: t
+  t -> done

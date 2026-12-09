@@ -1,0 +1,44 @@
+[
+  {
+    "file": "flow.bot",
+    "changed": true,
+    "profile_moved": true,
+    "rewrites": [
+      {
+        "construct": "project_root",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#memory-project_root",
+        "line": 18,
+        "node": "quiet",
+        "from": "project_root: false"
+      },
+      {
+        "construct": "project_root",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#memory-project_root",
+        "line": 29,
+        "node": "said",
+        "from": "project_root: false  # the default, said aloud",
+        "to": "# the default, said aloud"
+      },
+      {
+        "construct": "project_root",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#memory-project_root",
+        "line": 51,
+        "node": "off",
+        "from": "project_root: true"
+      },
+      {
+        "construct": "project_root",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#memory-project_root",
+        "line": 41,
+        "node": "both",
+        "from": "project_root: true"
+      },
+      {
+        "construct": "dsl:1",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#syntax-profile-1-dsl1",
+        "line": 3,
+        "to": "dsl: 2"
+      }
+    ]
+  }
+]

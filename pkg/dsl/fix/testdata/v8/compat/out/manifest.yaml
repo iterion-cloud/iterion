@@ -1,0 +1,8 @@
+# The bundle of the compat case.
+name: compat-bundle
+schema_version: 1
+
+# Reserved for future minor extensions.
+
+# The triggers stay.
+triggers: [review]

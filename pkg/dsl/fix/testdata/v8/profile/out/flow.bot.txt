@@ -1,0 +1,18 @@
+## A headerless file: profile 1.
+
+dsl: 2
+
+prompt brief:
+  Read the diff.
+
+  Then say what breaks.
+
+tool greet:
+  command: "printf 'a\nb'"
+  description: `raw \n stays`
+
+workflow flow:
+  worktree: none
+  sandbox: none
+  entry: greet
+  greet -> done

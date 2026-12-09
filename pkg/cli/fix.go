@@ -18,6 +18,21 @@ type FixOptions struct {
 	Paths []string
 	// DryRun lists every edit and writes nothing.
 	DryRun bool
+	// To names the release whose removed constructs the run rewrites
+	// (fix.TargetV8); empty, the run applies the remedies of compile
+	// diagnostics, as without it.
+	To string
+	// Check writes nothing and fails when a file would change (`--to`
+	// only: a CI gate).
+	Check bool
+	// StrictPrompts leaves profile 1 to the author when a named prompt
+	// keeps paragraph breaks it used to lose (`--to` only).
+	StrictPrompts bool
+	// ShowPrompts lists those prompts in the report (`--to` only).
+	ShowPrompts bool
+	// Floor is the engine version a bundle moved to profile 2 must require
+	// at least (`--to` only; MigrateDSLOptions.Floor).
+	Floor string
 	// Printer receives the report; nil is silent.
 	Printer *Printer
 }
@@ -36,6 +51,12 @@ type FixResult struct {
 	Files []FixedFile `json:"files"`
 	// Refused lists the files the fixer would not rewrite, with why.
 	Refused []string `json:"refused,omitempty"`
+	// Targets, SideFiles and Manifests are the outcome of a run with
+	// FixOptions.To: each file's rewrites and what is left to its author,
+	// the files written beside the bots, the bundle floors raised.
+	Targets   []TargetFile      `json:"targets,omitempty"`
+	SideFiles []SideFileOutcome `json:"side_files,omitempty"`
+	Manifests []ManifestFloor   `json:"manifests,omitempty"`
 }
 
 // ErrFixRefused is RunFix's error when a file was refused; the others were
@@ -46,11 +67,18 @@ var ErrFixRefused = errors.New("fix: a file was refused")
 // `.bot` under opts.Paths (pkg/dsl/fix): each file is rewritten on its own
 // bytes and proven — it parses, and compiles to the same diagnostics minus
 // the fixed — before it is written. What has no mechanical remedy is listed
-// by file, for the author. Under DryRun nothing is written. The context is
-// the command's own (cobra cancels it on SIGINT): it bounds the wait on a
-// file's authoring lock.
+// by file, for the author. Under DryRun nothing is written. With opts.To,
+// it rewrites the constructs that release removes instead (runFixTo). The
+// context is the command's own (cobra cancels it on SIGINT): it bounds the
+// wait on a file's authoring lock.
 func RunFix(ctx context.Context, opts FixOptions) (FixResult, error) {
 	var res FixResult
+	if opts.To != "" {
+		return runFixTo(ctx, opts)
+	}
+	if opts.Check || opts.StrictPrompts || opts.ShowPrompts || opts.Floor != "" {
+		return res, errors.New("fix: --check, --strict-prompts, --show-prompts and --floor go with --to v8")
+	}
 	files, err := collectBotFiles("fix", opts.Paths)
 	if err != nil {
 		return res, err

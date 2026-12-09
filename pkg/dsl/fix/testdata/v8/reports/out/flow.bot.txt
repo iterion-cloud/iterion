@@ -1,0 +1,49 @@
+dsl: 2
+
+## The constructs v8 removes that have no mechanical rewrite.
+
+prompt sys:
+  System.
+
+schema s:
+  ok: bool
+  items: json
+
+agent writer:
+  model: "anthropic/claude-sonnet-4-5"
+  backend: claw
+  system: sys
+  user: sys
+  output: s
+  tool_policy: ["read_file"]
+  deliverables: ["report.md"]
+
+tool gen:
+  command: "echo"
+  output: s
+  permission: ask
+
+tool collect:
+  command: "echo"
+  output: s
+
+tool refine:
+  command: "echo"
+  output: s
+
+router items:
+  mode: fan_out_each
+  over: "{{outputs.gen.items}}"
+  as: item
+
+workflow flow:
+  worktree: none
+  sandbox: none
+  tool_policy: ["*"]
+  entry: gen
+  gen -> items
+  items -> writer
+  writer -> collect
+  collect -> refine
+  refine -> refine as more(3) when ok
+  refine -> done else

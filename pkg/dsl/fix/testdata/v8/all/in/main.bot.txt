@@ -1,0 +1,92 @@
+## ---
+## name: all-constructs
+## description: Every DSL construct v8 removes, in one bundle.
+## ---
+## The fixture of `iterion fix --to v8` (#3570): a profile-1 file.
+
+vars:
+  target: string = "default-target"
+  count: int = 0
+
+presets:
+  staging:
+    target: "staging.example.com"
+    count: 3
+
+prompt sys:
+  Review the change.
+
+  Say what breaks.
+
+schema s:
+  ok: bool
+  items: json
+
+agent writer:
+  model: "anthropic/claude-sonnet-4-5"
+  backend: claw
+  system: sys
+  user: sys
+  output: s
+  tool_policy: ["read_file"]
+  deliverables: ["report.md"]
+  memory:
+    enabled: true
+    scope: notes
+    project_root: false
+
+judge checker:
+  model: "anthropic/claude-sonnet-4-5"
+  backend: claw
+  system: sys
+  user: sys
+  output: s
+  memory:
+    enabled: true
+    scope: shared
+    visibility: project
+    project_root: true
+
+tool gen:
+  language: node
+  script: "console.log(JSON.stringify({ok: true, items: [1]}))"
+  output: s
+  permission: ask
+
+tool shape:
+  language: python
+  script: "print('{\"ok\": true, \"items\": []}')"
+  output: s
+
+tool shape3:
+  language: python3
+  script: "print('{\"ok\": true, \"items\": []}')"
+  output: s
+
+tool collect:
+  command: "printf 'a\nb'"
+  output: s
+
+tool refine:
+  command: "echo"
+  output: s
+
+router items:
+  mode: fan_out_each
+  over: "{{outputs.gen.items}}"
+  as: item
+
+workflow all:
+  worktree: none
+  sandbox: none
+  tool_policy: ["*"]
+  entry: gen
+  gen -> shape
+  shape -> shape3
+  shape3 -> checker
+  checker -> items
+  items -> writer
+  writer -> collect
+  collect -> refine
+  refine -> refine as more(3) when ok
+  refine -> done else

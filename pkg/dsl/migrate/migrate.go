@@ -262,15 +262,42 @@ func headerValueEnd(toks []parser.Token, line int, runeToByte []int) int {
 // profile's canonical form (the paragraph breaks it dropped are the one
 // reading that changes, and are reported apart).
 func sameDocument(before, after *ast.File) string {
-	a, b := *before, *after
-	a.Profile, b.Profile = 0, 0
-	b.Prompts = make([]*ast.PromptDecl, len(after.Prompts))
+	return SameDocument(before, after, AsideProfile)
+}
+
+// Aside sets aside, on the two shallow copies SameDocument compares, a
+// difference a rewrite makes on purpose. The copies share every nested
+// value with the caller's trees, so an aside REPLACES what it changes (a
+// copied slice, a copied declaration) and never writes through a pointer.
+type Aside func(before, after *ast.File)
+
+// AsideProfile sets aside what moving a file from profile 1 to profile 2
+// changes on purpose: the header's profile, and the paragraph breaks a
+// named prompt of the later profile keeps, brought back to the earlier
+// profile's canonical form.
+func AsideProfile(before, after *ast.File) {
+	before.Profile, after.Profile = 0, 0
+	prompts := make([]*ast.PromptDecl, len(after.Prompts))
 	for i, p := range after.Prompts {
 		q := *p
 		if !q.Inline {
 			q.Body = parser.CanonicalPromptBody(q.Body)
 		}
-		b.Prompts[i] = &q
+		prompts[i] = &q
+	}
+	after.Prompts = prompts
+}
+
+// SameDocument reports why two parses are not the same document, or "":
+// their comments say the same things (compared by what they say, the
+// strict-escape directive excepted), and their span-free JSON mirrors are
+// equal once each aside has set aside the difference its rewrite makes on
+// purpose. With no aside, the two parses must read as the same program
+// whole.
+func SameDocument(before, after *ast.File, asides ...Aside) string {
+	a, b := *before, *after
+	for _, aside := range asides {
+		aside(&a, &b)
 	}
 	// The comments are compared apart, by what they SAY. Where a comment
 	// sits is not program, and inserting the `dsl:` header above the first
@@ -312,6 +339,13 @@ func sameCatalogueIdentity(name string, before, after []byte) (bool, error) {
 		return false, err
 	}
 	return reflect.DeepEqual(fb, fa), nil
+}
+
+// SameCatalogueIdentity is sameCatalogueIdentity for a rewrite of a `.bot`
+// other than this package's: whether two texts carry the same `## ---`
+// frontmatter, an error when either is not read.
+func SameCatalogueIdentity(name string, before, after []byte) (bool, error) {
+	return sameCatalogueIdentity(name, before, after)
 }
 
 // firstDifference names the first line at which two JSON documents differ.

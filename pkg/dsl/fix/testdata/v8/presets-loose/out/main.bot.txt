@@ -1,0 +1,22 @@
+dsl: 2
+
+vars:
+  target: string = "default-target"
+
+presets:
+  staging:
+    target: "staging.example.com"
+
+schema out:
+  target: string
+
+compute echo:
+  output: out
+  expr:
+    target: "vars.target"
+
+workflow flow:
+  worktree: none
+  sandbox: none
+  entry: echo
+  echo -> done

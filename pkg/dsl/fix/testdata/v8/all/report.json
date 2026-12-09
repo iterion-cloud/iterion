@@ -1,0 +1,141 @@
+[
+  {
+    "file": "main.bot",
+    "changed": true,
+    "profile_moved": true,
+    "rewrites": [
+      {
+        "construct": "language:node",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#script-language-languagenode",
+        "line": 51,
+        "node": "gen",
+        "from": "language: node",
+        "to": "language: js"
+      },
+      {
+        "construct": "language:python",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#script-language-languagepython",
+        "line": 57,
+        "node": "shape",
+        "from": "language: python",
+        "to": "language: py"
+      },
+      {
+        "construct": "language:python3",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#script-language-languagepython3",
+        "line": 62,
+        "node": "shape3",
+        "from": "language: python3",
+        "to": "language: py"
+      },
+      {
+        "construct": "project_root",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#memory-project_root",
+        "line": 36,
+        "node": "writer",
+        "from": "project_root: false"
+      },
+      {
+        "construct": "project_root",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#memory-project_root",
+        "line": 48,
+        "node": "checker",
+        "from": "project_root: true"
+      },
+      {
+        "construct": "presets",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#the-presets-block",
+        "line": 12,
+        "from": "presets: staging",
+        "writes": "presets/staging.md"
+      },
+      {
+        "construct": "dsl:1",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#syntax-profile-1-dsl1",
+        "line": 7,
+        "to": "dsl: 2"
+      },
+      {
+        "construct": "dsl:1",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#syntax-profile-1-dsl1",
+        "line": 58,
+        "from": "\"print('{\\\"ok\\\": true, \\\"items\\\": []}')\"",
+        "to": "\"print('{\\\\\\\"ok\\\\\\\": true, \\\\\\\"items\\\\\\\": []}')\""
+      },
+      {
+        "construct": "dsl:1",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#syntax-profile-1-dsl1",
+        "line": 63,
+        "from": "\"print('{\\\"ok\\\": true, \\\"items\\\": []}')\"",
+        "to": "\"print('{\\\\\\\"ok\\\\\\\": true, \\\\\\\"items\\\\\\\": []}')\""
+      },
+      {
+        "construct": "dsl:1",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#syntax-profile-1-dsl1",
+        "line": 67,
+        "from": "\"printf 'a\\nb'\"",
+        "to": "\"printf 'a\\\\nb'\""
+      },
+      {
+        "construct": "compat",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#manifest-compat",
+        "line": 3,
+        "from": "compat:",
+        "file": "manifest.yaml"
+      }
+    ],
+    "left": [
+      {
+        "construct": "tool.permission",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#tool-node-toolpermission",
+        "line": 54,
+        "node": "gen",
+        "why": "`permission:` on a tool node is parsed and never enforced: which gate was meant, and on which agent, is the author's to say",
+        "remedy": "Remove `permission:` from the tool node, where it was never enforced (C112): gate the agent nodes instead, and a Verified Action's recovery agent through the workflow's `permission:`/`allow:`/`ask:`/`deny:`."
+      },
+      {
+        "construct": "deliverables",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#node-deliverables",
+        "line": 32,
+        "node": "writer",
+        "why": "the line that hands a file over is printed by the node's own command or script, which only its author writes",
+        "remedy": "Have the node that produces the file print an `[iterion] attachment=\u003cpath\u003e` line: the run collects and serves it the same way."
+      },
+      {
+        "construct": "tool_policy",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#the-tool_policy-property",
+        "line": 31,
+        "node": "writer",
+        "why": "what replaces a tool policy — a `tools:` list, permission rules — is a decision about what the node may do, the author's",
+        "remedy": "Restrict what a node may call with its `tools:` list, and gate the calls with the workflow's `permission:`/`allow:`/`ask:`/`deny:` rules."
+      },
+      {
+        "construct": "tool_policy",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#the-tool_policy-property",
+        "line": 82,
+        "node": "workflow all",
+        "why": "what replaces a tool policy — a `tools:` list, permission rules — is a decision about what the node may do, the author's",
+        "remedy": "Restrict what a node may call with its `tools:` list, and gate the calls with the workflow's `permission:`/`allow:`/`ask:`/`deny:` rules."
+      },
+      {
+        "construct": "C246",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#implicit-collector-c246",
+        "line": 70,
+        "node": "refine",
+        "why": "which node was meant to collect the fan-out is the author's intent: node \"refine\" was previously elected as an implicit fan-out collector because a bounded back-edge counted as a second predecessor; it now executes once per branch (C246). Add await: wait_all/best_effort to the intended collector, or keep the bounded loop branch-local intentionally",
+        "remedy": "Mark the intended collector `await: wait_all` or `await: best_effort`; a node left unmarked keeps executing once per branch, and the C246 warning that says so leaves."
+      }
+    ],
+    "files": [
+      "presets/staging.md",
+      "manifest.yaml"
+    ],
+    "prompts": [
+      {
+        "Name": "sys",
+        "Line": 16,
+        "BlankLines": 1
+      }
+    ]
+  }
+]
