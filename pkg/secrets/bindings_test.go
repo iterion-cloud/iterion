@@ -22,7 +22,10 @@ func TestIntersectHosts(t *testing.T) {
 		{"workflow empty, binding restricts", nil, []string{"gitlab.com"}, []string{"gitlab.com"}},
 		{"binding empty, workflow restricts", []string{"gitlab.com"}, nil, []string{"gitlab.com"}},
 		{"overlap narrows", []string{"gitlab.com", "evil.com"}, []string{"gitlab.com"}, []string{"gitlab.com"}},
-		{"disjoint -> nothing", []string{"a.com"}, []string{"b.com"}, nil},
+		{"disjoint -> deny all, never unrestricted", []string{"a.com"}, []string{"b.com"}, []string{""}},
+		{"another case is one host", []string{"forge.example.org"}, []string{"Forge.Example.org"}, []string{"forge.example.org"}},
+		{"a wildcard keeps the host it covers", []string{"forge.example.org"}, []string{"*.example.org"}, []string{"forge.example.org"}},
+		{"a wildcard covering nothing -> deny all", []string{"forge.example.org"}, []string{"*.other.org"}, []string{""}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -98,7 +101,9 @@ func TestResolveGenericWithBindings_SecretOwnEgressLock(t *testing.T) {
 		t.Fatalf("secret self-lock not enforced through override: %v", r.AllowedHosts)
 	}
 
-	// (b) A binding narrows further (disjoint host → deny-all, empty result).
+	// (b) A binding narrows further: a host disjoint from the lock denies
+	// every host (secrethost.DenyAll). An empty result would read as "any
+	// host" downstream and erase the lock.
 	if err := bindStore.Create(ctx, BotSecretBinding{
 		ID: "b1", TenantID: "team", BotID: "billy", SecretID: id,
 		SecretNameForWorkflow: "forge_token", AllowedHosts: []string{"evil.com"},
@@ -108,8 +113,8 @@ func TestResolveGenericWithBindings_SecretOwnEgressLock(t *testing.T) {
 	}
 	got, _ = ResolveGenericWithBindings(ctx, secStore, bindStore, "team", "", "billy",
 		[]string{"forge_token"}, nil, sealer, &recordingUses{}, nil)
-	if hosts := got["forge_token"].AllowedHosts; len(hosts) != 0 {
-		t.Fatalf("binding must narrow (github.com ∩ evil.com = ∅), got %v", hosts)
+	if hosts := got["forge_token"].AllowedHosts; !reflect.DeepEqual(hosts, []string{""}) {
+		t.Fatalf("binding must narrow to deny-all (github.com ∩ evil.com = ∅), got %q", hosts)
 	}
 }
 

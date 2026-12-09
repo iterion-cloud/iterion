@@ -110,3 +110,65 @@ func TestMatchAnInvalidEntryMatchesNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestIntersectNamesTheHostsBothListsName(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b []string
+		want []string
+	}{
+		{"same host", []string{"forge.example.org"}, []string{"forge.example.org"}, []string{"forge.example.org"}},
+		{"another case, a trailing dot and a port are one host", []string{"forge.example.org"}, []string{"Forge.Example.org.:443"}, []string{"forge.example.org"}},
+		{"disjoint hosts share nothing", []string{"forge.example.org"}, []string{"attacker.example"}, nil},
+		{"a one-label wildcard keeps the host it covers", []string{"forge.example.org"}, []string{"*.example.org"}, []string{"forge.example.org"}},
+		{"a one-label wildcard keeps no host it does not cover", []string{"a.b.example.org", "example.org"}, []string{"*.example.org"}, nil},
+		{"the narrower of two nesting wildcards", []string{"**.example.org"}, []string{"*.api.example.org"}, []string{"*.api.example.org"}},
+		{"a one-label wildcard inside an any-depth one", []string{"*.example.org"}, []string{"**.example.org"}, []string{"*.example.org"}},
+		{"an any-depth wildcard is wider than a one-label one", []string{"**.example.org"}, []string{"*.example.org"}, []string{"*.example.org"}},
+		{"an any-depth wildcard is not inside a one-label one", []string{"**.api.example.org"}, []string{"*.example.org"}, nil},
+		{"a wildcard on the left keeps the host on the right", []string{"*.example.org"}, []string{"x.example.org"}, []string{"x.example.org"}},
+		{"an entry the rule refuses contributes nothing", []string{"**", "api.*.example.org"}, []string{"api.eu.example.org"}, nil},
+		{"an empty list names no host", nil, []string{"forge.example.org"}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := Intersect(c.a, c.b)
+			if len(got) != len(c.want) {
+				t.Fatalf("Intersect(%q, %q) = %q, want %q", c.a, c.b, got, c.want)
+			}
+			for i := range got {
+				if got[i] != c.want[i] {
+					t.Fatalf("Intersect(%q, %q) = %q, want %q", c.a, c.b, got, c.want)
+				}
+			}
+			// The contract, host by host: a destination matches the result
+			// exactly when it matches both lists.
+			for _, h := range []string{"forge.example.org", "x.example.org", "a.b.example.org", "example.org", "x.api.example.org", "api.eu.example.org", "attacker.example"} {
+				if got, want := matchAny(Intersect(c.a, c.b), h), matchAny(c.a, h) && matchAny(c.b, h); got != want {
+					t.Fatalf("host %s: matches the intersection = %v, matches both lists = %v", h, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDenyAllMatchesNoHost(t *testing.T) {
+	deny := DenyAll()
+	if len(deny) == 0 {
+		t.Fatal("DenyAll is empty: an empty host list reads as no restriction")
+	}
+	for _, h := range []string{"forge.example.org", "", "127.0.0.1", "::1"} {
+		if matchAny(deny, h) {
+			t.Fatalf("DenyAll matches %q", h)
+		}
+	}
+}
+
+func matchAny(patterns []string, host string) bool {
+	for _, p := range patterns {
+		if Match(p, host) {
+			return true
+		}
+	}
+	return false
+}

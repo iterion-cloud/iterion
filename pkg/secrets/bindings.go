@@ -196,10 +196,13 @@ func (b BotSecretBinding) Validate() error {
 
 // IntersectHosts returns the stricter of two egress host policies. An
 // empty list means "no restriction"; the result never broadens either
-// input:
+// input and names exactly the hosts both inputs name (secrethost.Intersect:
+// canonical forms, a wildcard keeping the other side's hosts it covers):
 //   - both empty            -> empty (unrestricted)
 //   - one empty, one set    -> the set (the restriction wins)
-//   - both set              -> their intersection
+//   - both set              -> the hosts both name, or secrethost.DenyAll
+//     when they share none — never the empty list, which every reader of
+//     the result takes as "any host"
 func IntersectHosts(a, b []string) []string {
 	if len(a) == 0 {
 		return append([]string(nil), b...)
@@ -207,19 +210,10 @@ func IntersectHosts(a, b []string) []string {
 	if len(b) == 0 {
 		return append([]string(nil), a...)
 	}
-	inB := make(map[string]bool, len(b))
-	for _, h := range b {
-		inB[h] = true
+	if out := secrethost.Intersect(a, b); len(out) > 0 {
+		return out
 	}
-	var out []string
-	seen := make(map[string]bool, len(a))
-	for _, h := range a {
-		if inB[h] && !seen[h] {
-			seen[h] = true
-			out = append(out, h)
-		}
-	}
-	return out
+	return secrethost.DenyAll()
 }
 
 // Bot bindings may only dereference team-scoped generic secrets from the
@@ -463,7 +457,9 @@ func ResolveGenericWithBindingsReport(
 				if r, ok := buildGenericResolution(ctx, b.sec, sealer, uses, userID, logger); ok {
 					// Intersect the binding's egress hosts with the secret's own
 					// lock (buildGenericResolution seeded r.AllowedHosts from the
-					// secret) so a binding narrows, never broadens.
+					// secret): a host passes only when both name it, and a binding
+					// sharing no host with the lock denies every host — it
+					// narrows, never broadens, never erases the lock.
 					r.AllowedHosts = IntersectHosts(r.AllowedHosts, b.hosts)
 					r.BindingHosts = append([]string(nil), b.hosts...)
 					answer(r, "binding")

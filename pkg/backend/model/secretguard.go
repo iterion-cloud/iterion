@@ -274,10 +274,9 @@ func declaredWorkflowSecrets(wf *ir.Workflow, vars map[string]string, generic ma
 			Placeholder: secretguard.PlaceholderForName(name),
 			FilePath:    filePath,
 			Env:         s.Env,
-			// A bot-secret binding may NARROW egress for this secret.
-			// effectiveSecretHosts intersects the workflow's declared hosts
-			// with the binding's allowed hosts; a binding can only restrict,
-			// never broaden.
+			// The credential's hosts (the secret's lock, narrowed by any
+			// binding) may only NARROW the workflow's declared hosts:
+			// effectiveSecretHosts keeps the hosts both name.
 			Hosts: effectiveSecretHosts(s.Hosts, genericHosts[name]),
 			// The declaration's sink grants, carried as declared: the guard
 			// honours the two the compiler cannot see (ADR-146).
@@ -288,28 +287,15 @@ func declaredWorkflowSecrets(wf *ir.Workflow, vars map[string]string, generic ma
 }
 
 // effectiveSecretHosts computes the egress host allowlist for a secret
-// from the workflow's declared hosts and a bot-secret binding's allowed
-// hosts. Empty on either side means "that side imposes no restriction".
-// A binding can only NARROW, never broaden:
-//   - binding empty            -> the workflow's hosts (unchanged)
-//   - workflow empty, binding set -> the binding's hosts (narrows from any)
-//   - both set, overlapping     -> their intersection (narrowest)
-//   - both set, disjoint        -> deny-all ([""], an unmatchable host —
-//     secrethost.Match returns false for the empty pattern, so the
-//     secret is never materialised toward any host; this is distinct from
-//     a nil list, which means allow-any).
+// from the workflow's declared hosts and the hosts the run's credential
+// carries (the stored secret's own lock narrowed by a bot-secret binding's
+// allowed hosts, secrets.IntersectHosts). Empty on either side means "that
+// side imposes no restriction"; a host is admitted only when BOTH sides
+// name it (secrethost.Intersect), and sides that share no host answer
+// secrethost.DenyAll ([""], which matches no host) — never the empty list,
+// which the guard reads as allow-any.
 func effectiveSecretHosts(workflow, binding []string) []string {
-	if len(binding) == 0 {
-		return workflow
-	}
-	if len(workflow) == 0 {
-		return binding
-	}
-	isect := secrets.IntersectHosts(workflow, binding)
-	if len(isect) == 0 {
-		return []string{""}
-	}
-	return isect
+	return secrets.IntersectHosts(workflow, binding)
 }
 
 // ResolveInlineSecretValue resolves a declared secret's inline value

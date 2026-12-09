@@ -160,3 +160,76 @@ func validHostname(name string) error {
 	}
 	return nil
 }
+
+// DenyAll is the host list that admits no destination: its one entry is
+// empty, and Match answers false for an empty pattern. It is distinct from
+// an empty list, which every reader of a host list takes as "no
+// restriction". A narrowing whose result names no host answers DenyAll.
+func DenyAll() []string { return []string{""} }
+
+// Intersect answers the host list naming exactly the hosts both lists name:
+// a destination matches the result if and only if it matches an entry of a
+// AND an entry of b. Entries are compared in their Canonical form, so a
+// difference of case, a trailing dot or a port does not separate two
+// spellings of one host, and a wildcard keeps the hosts of the other list
+// it covers: {forge.example.org} ∩ {*.example.org} is {forge.example.org}.
+// An entry Validate refuses matches nothing and contributes nothing.
+//
+// Both lists are taken as written, an empty one included — it names no
+// host, so the result is empty. The caller that reads an empty list as
+// "no restriction" decides that BEFORE calling, and answers DenyAll for an
+// empty result; Intersect itself never widens either side.
+func Intersect(a, b []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	for _, ra := range a {
+		pa := Canonical(ra)
+		if Validate(pa) != nil {
+			continue
+		}
+		for _, rb := range b {
+			pb := Canonical(rb)
+			if Validate(pb) != nil {
+				continue
+			}
+			switch {
+			case covers(pb, pa):
+				add(pa)
+			case covers(pa, pb):
+				add(pb)
+			}
+		}
+	}
+	return out
+}
+
+// covers reports whether every host pattern p names is also named by q;
+// both are valid Canonical patterns. Two patterns of this grammar either
+// nest or share no host, so the narrower of a nesting pair is their whole
+// intersection.
+func covers(q, p string) bool {
+	if q == p {
+		return true
+	}
+	pName, pWild := splitWildcard(p)
+	if pWild == "" {
+		return Match(q, p)
+	}
+	if _, qWild := splitWildcard(q); qWild == "" {
+		return false // a single host never names every host under a wildcard
+	}
+	// p's hosts are one label under pName (`*.`) or any depth under it
+	// (`**.`): q names them all when it names a one-label and — for `**.` —
+	// a two-label representative. q's grammar cannot single out a label's
+	// spelling, so one representative per depth decides.
+	if !Match(q, "x."+pName) {
+		return false
+	}
+	return pWild == "*" || Match(q, "x.x."+pName)
+}

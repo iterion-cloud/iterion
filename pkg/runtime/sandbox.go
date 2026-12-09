@@ -43,6 +43,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/backend/permission"
 	"github.com/SocialGouv/iterion/pkg/connection"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/SocialGouv/iterion/pkg/dsl/secrethost"
 	gitlib "github.com/SocialGouv/iterion/pkg/git"
 	"github.com/SocialGouv/iterion/pkg/internal/proc"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
@@ -1506,9 +1507,15 @@ func sandboxModelHosts(logger *iterlog.Logger) []string {
 // secretEgressHostCandidates unions the AllowedHosts of every generic
 // secret the run sealed (a bot-secret binding's egress lock — the forge
 // host of the repo's connection among them) into sandbox network rule
-// candidates. An entry that is no host pattern is dropped with a warning
-// naming its secret: the run keeps no egress to it — fail closed — and
-// the operator sees the value to fix.
+// candidates. An entry is judged by the secret host rule
+// (secrethost.Validate) the secret guard matches it with, not by the
+// network grammar: the network admits forms the guard matches nothing for
+// (a bare `**`, a CIDR, a mid-name wildcard), and an entry the guard would
+// never send the secret toward must not open the network either — on the
+// trusted lane nor on the fork lane's floor, which both read this list.
+// Such an entry is dropped with a warning naming its secret: the run keeps
+// no egress to it — fail closed — and the operator sees the value to fix.
+// The empty entry is secrethost.DenyAll's marker, skipped without a word.
 func secretEgressHostCandidates(hosts map[string][]string, logger *iterlog.Logger) []string {
 	if len(hosts) == 0 {
 		return nil
@@ -1517,13 +1524,22 @@ func secretEgressHostCandidates(hosts map[string][]string, logger *iterlog.Logge
 	out := make([]string, 0, len(hosts))
 	for name, list := range hosts {
 		for _, raw := range list {
-			host := strings.TrimSpace(raw)
-			if host == "" || seen[host] {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			if err := secrethost.Validate(raw); err != nil {
+				if logger != nil {
+					logger.Warn("runtime: sandbox: secret %q carries an egress host %q the secret host rule refuses — dropped, the run keeps no egress to it (%v)", name, raw, err)
+				}
+				continue
+			}
+			host := secrethost.Canonical(raw)
+			if seen[host] {
 				continue
 			}
 			if _, err := netproxy.Compile(netproxy.ModeAllowlist, []string{host}); err != nil {
 				if logger != nil {
-					logger.Warn("runtime: sandbox: secret %q carries an egress host %q that is no host pattern — dropped, the run keeps no egress to it (%v)", name, host, err)
+					logger.Warn("runtime: sandbox: secret %q carries an egress host %q that is no network host pattern — dropped, the run keeps no egress to it (%v)", name, raw, err)
 				}
 				continue
 			}
