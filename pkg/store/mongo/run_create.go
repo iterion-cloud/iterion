@@ -180,8 +180,9 @@ func sortedDocument(doc bson.M) bson.D {
 }
 
 // launchRefusal is a refusal of the insert's own reading (Verify, a deleted
-// run, an incumbent, an exact birth's namespace), returned unwrapped by the
-// creator's own transaction.
+// run, an incumbent, an exact birth's namespace, the context's transaction
+// after a write conflict), returned unwrapped by the creator's own
+// transaction.
 type launchRefusal struct{ error }
 
 func (r launchRefusal) Unwrap() error { return r.error }
@@ -191,14 +192,12 @@ func (r launchRefusal) Unwrap() error { return r.error }
 // its own (store.InLaunchTransaction); otherwise, or when ctx holds none, in
 // its own on the primary, which commits on its own. Any other transaction of
 // ctx is a caller's and is not joined, with or without a guard: the caller
-// would hold a receipt for a row that its abort rolls back. A run ID that
-// transaction already holds is refused at once (refuseRunHeldByContext).
+// would hold a receipt for a row that its abort rolls back. An insert that
+// meets a write conflict reads the run ID through that transaction and
+// refuses at once an ID it sees (refuseRunHeldByContext).
 func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution, id string, format store.ValueFormat, raw, arming bson.Raw, join bool) error {
 	if session := mongo.SessionFromContext(ctx); join && store.InLaunchTransaction(ctx) && session != nil && session.TransactionRunning() {
 		return s.insertRunLaunchIn(ctx, res, id, format, raw, arming)
-	}
-	if err := s.refuseRunHeldByContext(ctx, id); err != nil {
-		return err
 	}
 	session, err := s.client.StartSession()
 	if err != nil {
@@ -206,7 +205,13 @@ func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution
 	}
 	defer session.EndSession(ctx)
 	_, err = session.WithTransaction(ctx, func(sc context.Context) (any, error) {
-		return nil, s.insertRunLaunchIn(sc, res, id, format, raw, arming)
+		err := s.insertRunLaunchIn(sc, res, id, format, raw, arming)
+		if isWriteConflict(err) {
+			if held := s.refuseRunHeldByContext(ctx, id); held != nil {
+				return nil, held
+			}
+		}
+		return nil, err
 	}, options.Transaction().SetReadPreference(readpref.Primary()))
 	var refusal launchRefusal
 	switch {
@@ -218,15 +223,31 @@ func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution
 	return fmt.Errorf("store/mongo: insert run: %w", err)
 }
 
-// refuseRunHeldByContext is the own-transaction insert's first read, when ctx
-// carries a running transaction it does not join: it reads run id through
-// that transaction and refuses a run it holds with the insert's own words,
-// "already exists". An uncommitted row of that transaction under the same ID
-// would hold the store's insert until the server kills the transaction
+// isWriteConflict reports a WriteConflict (code 112), which a transaction's
+// insert or insert-only upsert meets on a row another transaction holds
+// uncommitted under the same _id.
+func isWriteConflict(err error) bool {
+	var se mongo.ServerError
+	return errors.As(err, &se) && se.HasErrorCode(112)
+}
+
+// refuseRunHeldByContext runs when the own-transaction insert meets a write
+// conflict and ctx carries a running transaction it does not join: it reads
+// run id through that transaction and refuses a run it sees with the
+// insert's own words, "already exists". An uncommitted row of that
+// transaction under the same ID would otherwise hold the store's insert,
+// retried, until the server kills the transaction
 // (transactionLifetimeLimitSeconds), then let it commit and hand out a
 // receipt while the caller's commit fails. The read keys on _id alone, the
-// unique key the insert's duplicate would meet, whatever the tenant. A
-// context that carries no running transaction reads nothing here.
+// unique key the insert's duplicate meets, whatever the tenant. It returns
+// nil when ctx carries no running transaction or that transaction sees no
+// such run, and the conflict is retried. A failed read is the callback's
+// failure, with its cause: a transaction of another client, or one whose
+// read preference is not primary, refuses the insert. A transaction holds a
+// row only after an operation, which fixed its snapshot; one that has run
+// none takes its snapshot at this read, which only a write conflict brings
+// about. Without a conflict the store never reads through ctx's
+// transaction, so the caller's next read there sees the committed run.
 func (s *Store) refuseRunHeldByContext(ctx context.Context, id string) error {
 	if session := mongo.SessionFromContext(ctx); session == nil || !session.TransactionRunning() {
 		return nil
@@ -234,11 +255,11 @@ func (s *Store) refuseRunHeldByContext(ctx context.Context, id string) error {
 	err := s.runs.FindOne(ctx, bson.M{"_id": id}, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
 	switch {
 	case err == nil:
-		return fmt.Errorf("store/mongo: run %s already exists", id)
+		return launchRefusal{fmt.Errorf("store/mongo: run %s already exists", id)}
 	case errors.Is(err, mongo.ErrNoDocuments):
 		return nil
 	}
-	return fmt.Errorf("store/mongo: insert run: read run %s through the context's transaction: %w", id, err)
+	return launchRefusal{fmt.Errorf("store/mongo: insert run: read run %s through the context's transaction: %w", id, err)}
 }
 
 // insertRunLaunchIn re-reads the birth policy and the parent, then inserts
