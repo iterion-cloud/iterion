@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SocialGouv/iterion/pkg/dsl/secrethost"
 	"github.com/SocialGouv/iterion/pkg/store"
 )
 
@@ -199,6 +200,9 @@ func lockStoreFile(path string) (func(), error) {
 }
 
 func (s *FileGenericSecretStore) Create(_ context.Context, rec GenericSecret) error {
+	if err := secrethost.ValidateAll(rec.AllowedHosts); err != nil {
+		return fmt.Errorf("secrets: %q allowed_hosts: %w", rec.Name, err)
+	}
 	if rec.ScopeTeamID == "" {
 		rec.ScopeTeamID = LocalScopeTeam
 	}
@@ -215,6 +219,9 @@ func (s *FileGenericSecretStore) Create(_ context.Context, rec GenericSecret) er
 // (callers preserve it otherwise, so a value rotation never silently broadens
 // egress). Returns the resulting record and whether it was newly created.
 func (s *FileGenericSecretStore) UpsertByName(sealer Sealer, name, value string, hosts []string, applyHosts bool) (GenericSecret, bool, error) {
+	if err := secrethost.ValidateAll(hosts); err != nil {
+		return GenericSecret{}, false, fmt.Errorf("secrets: %q allowed_hosts: %w", name, err)
+	}
 	var out GenericSecret
 	var created bool
 	err := s.mutate(func() error {
@@ -261,6 +268,9 @@ func (s *FileGenericSecretStore) Get(_ context.Context, id string) (GenericSecre
 }
 
 func (s *FileGenericSecretStore) Update(_ context.Context, rec GenericSecret) error {
+	if err := secrethost.ValidateAll(rec.AllowedHosts); err != nil {
+		return fmt.Errorf("secrets: %q allowed_hosts: %w", rec.Name, err)
+	}
 	if rec.ScopeTeamID == "" {
 		rec.ScopeTeamID = LocalScopeTeam
 	}

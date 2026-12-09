@@ -357,7 +357,8 @@ function UpsertSecretDialog({
             placeholder="github.com, api.github.com"
           />
           <div className="text-xs text-fg-muted mt-1">
-            Restricts where this secret may egress (sandboxed runs). Empty = unrestricted.
+            Restricts where this secret may egress (sandboxed runs). Each host matches exactly;{" "}
+            <code>*.example.org</code> opens one subdomain label. Empty = unrestricted.
           </div>
         </label>
       </div>

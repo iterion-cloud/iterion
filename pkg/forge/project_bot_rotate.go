@@ -137,6 +137,7 @@ func (o *Orchestrator) rotateProjectBot(ctx context.Context, ri RepoIntegration)
 	gs.Last4 = secrets.Last4(cred.Token)
 	gs.Fingerprint = secrets.FingerprintSHA256(cred.Token)
 	gs.ForgeTokenProof = nil
+	gs.AllowedHosts = unionHosts(gs.AllowedHosts, ForgeTokenEgressHosts(&conn))
 	if err := o.Secrets.Update(ctx, gs); err != nil {
 		return false, o.recordProjectBotRotation(ctx, ri, conn, &cred, fmt.Errorf("the forge rotated the token but the secret rewrite failed, so the stored token is dead until the next sweep: %w", err))
 	}

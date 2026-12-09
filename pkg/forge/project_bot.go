@@ -165,7 +165,7 @@ func (o *Orchestrator) mintProjectBot(ctx context.Context, conn Connection, repo
 		Last4:        secrets.Last4(cred.Token),
 		Fingerprint:  secrets.FingerprintSHA256(cred.Token),
 		SealedSecret: sealed,
-		AllowedHosts: forgeTokenEgressHosts(&conn), // egress lock, see forgeTokenEgressHosts
+		AllowedHosts: ForgeTokenEgressHosts(&conn), // egress lock, see ForgeTokenEgressHosts
 		CreatedBy:    actor,
 		CreatedAt:    now,
 	}

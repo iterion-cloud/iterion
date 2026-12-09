@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SocialGouv/iterion/pkg/dsl/secrethost"
 	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
@@ -132,6 +133,10 @@ func (s *Server) handleCreateLocalSecret(w http.ResponseWriter, r *http.Request)
 	if !checkLocalSecretShape(w, req.Kind, name, req.Secret) {
 		return
 	}
+	if err := secrethost.ValidateAll(req.AllowedHosts); err != nil {
+		httpError(w, http.StatusBadRequest, "allowed_hosts: %v", err)
+		return
+	}
 	// Resolve the effective scope: "project" degrades to "global" when no
 	// project layer is active, so the stored record and the response label
 	// match where the secret actually lands (never claim "project" for a
@@ -184,6 +189,10 @@ func (s *Server) handleUpdateLocalSecret(w http.ResponseWriter, r *http.Request)
 		rec.Name = name
 	}
 	if req.AllowedHosts != nil {
+		if err := secrethost.ValidateAll(*req.AllowedHosts); err != nil {
+			httpError(w, http.StatusBadRequest, "allowed_hosts: %v", err)
+			return
+		}
 		rec.AllowedHosts = *req.AllowedHosts
 	}
 	if req.Secret != nil && *req.Secret != "" {

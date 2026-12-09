@@ -885,7 +885,7 @@ func (s *Server) patchForgeConnectionPAT(w http.ResponseWriter, r *http.Request,
 	// stay dead forever — and this handler is idempotent, so a failure here
 	// is repaired by re-sending the same token.
 	if conn.ManagedSecretID != "" {
-		if err := forge.RewriteManagedSecret(ctx, s.genericSecrets, s.sealer, conn.ManagedSecretID, token, nil); err != nil {
+		if err := forge.RewriteManagedSecret(ctx, s.genericSecrets, s.sealer, conn.ManagedSecretID, token, nil, forge.ForgeTokenEgressHosts(&conn)); err != nil {
 			httpError(w, http.StatusInternalServerError, "the token is replaced on the connection but its managed secret could not be rewritten: %v — retry with the same token", err)
 			return
 		}

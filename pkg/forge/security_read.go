@@ -256,7 +256,7 @@ func UpsertSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore,
 				ScopeTeamID: conn.TenantID,
 				Name:        SecurityReadSecretName,
 				// Egress lock: the map only ever needs to reach the forge API.
-				AllowedHosts: forgeTokenEgressHosts(conn),
+				AllowedHosts: ForgeTokenEgressHosts(conn),
 				CreatedBy:    securityReadCreatedBy,
 				CreatedAt:    now,
 			}
@@ -290,10 +290,11 @@ func UpsertSecurityReadToken(ctx context.Context, st secrets.GenericSecretStore,
 			return nil
 		}
 		expected := gs.Fingerprint
-		// The egress lock holds on EVERY write, not only at creation: a
-		// second connection on another forge host adds its own host. Union —
-		// the pins already there are kept, never removed.
-		gs.AllowedHosts = unionHosts(gs.AllowedHosts, forgeTokenEgressHosts(conn))
+		// The egress lock must hold on EVERY write, not only at creation: a
+		// hand-created secret may carry no pin at all, and a second
+		// connection on another forge host must add its own host. Union —
+		// an operator's own pins are kept, never removed.
+		gs.AllowedHosts = unionHosts(gs.AllowedHosts, ForgeTokenEgressHosts(conn))
 		sealed, err := secrets.SealGenericSecret(sealer, gs.ID, encoded)
 		if err != nil {
 			return err

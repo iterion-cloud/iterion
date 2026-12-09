@@ -64,10 +64,10 @@ func TestUpsertSecurityReadToken_CreatesThenMergesAcrossConnections(t *testing.T
 		t.Fatalf("after rotation map = %v", m)
 	}
 
-	// Egress lock: the created secret is pinned to the forge host.
+	// Egress lock: the created secret is pinned to the forge's token hosts.
 	gs, _, _ := findSecurityReadSecret(ctx, st, "t1")
-	if len(gs.AllowedHosts) != 1 || gs.AllowedHosts[0] != "github.com" {
-		t.Fatalf("AllowedHosts = %v, want [github.com]", gs.AllowedHosts)
+	if !sameSet(gs.AllowedHosts, githubDotComTokenHosts) {
+		t.Fatalf("AllowedHosts = %v, want %v", gs.AllowedHosts, githubDotComTokenHosts)
 	}
 	if gs.ScopeUserID != "" || gs.ScopeTeamID != "t1" {
 		t.Fatalf("secret must be team-scoped: %+v", gs)
@@ -287,8 +287,8 @@ func TestUpsertSecurityReadToken_PinsEgressOnAPreexistingSecret(t *testing.T) {
 		t.Fatalf("upsert: %v", err)
 	}
 	gs, _, _ := findSecurityReadSecret(ctx, st, "t1")
-	if len(gs.AllowedHosts) != 1 || gs.AllowedHosts[0] != "github.com" {
-		t.Fatalf("AllowedHosts = %v, want the forge host pinned on update too", gs.AllowedHosts)
+	if !sameSet(gs.AllowedHosts, githubDotComTokenHosts) {
+		t.Fatalf("AllowedHosts = %v, want the forge's token hosts pinned on update too", gs.AllowedHosts)
 	}
 	// A second connection on ANOTHER host adds its own host rather than
 	// being filed under a pin that does not cover it.
@@ -299,8 +299,8 @@ func TestUpsertSecurityReadToken_PinsEgressOnAPreexistingSecret(t *testing.T) {
 		t.Fatalf("upsert ghes: %v", err)
 	}
 	gs, _, _ = findSecurityReadSecret(ctx, st, "t1")
-	if len(gs.AllowedHosts) != 2 || gs.AllowedHosts[0] != "ghe.corp.example" || gs.AllowedHosts[1] != "github.com" {
-		t.Fatalf("AllowedHosts = %v, want both forge hosts", gs.AllowedHosts)
+	if !sameSet(gs.AllowedHosts, append([]string{"ghe.corp.example"}, githubDotComTokenHosts...)) {
+		t.Fatalf("AllowedHosts = %v, want both forges' token hosts", gs.AllowedHosts)
 	}
 }
 

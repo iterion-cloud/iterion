@@ -596,7 +596,8 @@ function BindingDialog({
             <TagInput value={hosts} onChange={setHosts} placeholder="gitlab.example.com" />
             <div className="text-caption text-fg-subtle mt-1">
               If set, these hosts intersect (never broaden) the workflow's declared{" "}
-              <code>hosts:</code>. Leave empty to keep the workflow default.
+              <code>hosts:</code>. Each host matches exactly; <code>*.example.org</code> opens one subdomain
+              label. Leave empty to keep the workflow default.
             </div>
           </label>
         )}

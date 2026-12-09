@@ -66,9 +66,10 @@ func TestBuildSecretGuard_BindingHostsNarrowEgress(t *testing.T) {
 	if g.ExfiltratesTo(val, "gitlab.com") {
 		t.Error("approved binding host gitlab.com must not be flagged")
 	}
-	// api.gitlab.com is a sub-domain of an approved host → allowed.
-	if g.ExfiltratesTo(val, "api.gitlab.com") {
-		t.Error("sub-domain of an approved host must not be flagged")
+	// api.gitlab.com is a sub-domain of the approved host, not the host:
+	// hosts match exactly, so the value toward it is exfiltration.
+	if !g.ExfiltratesTo(val, "api.gitlab.com") {
+		t.Error("a sub-domain of the approved binding host must be flagged")
 	}
 }
 
