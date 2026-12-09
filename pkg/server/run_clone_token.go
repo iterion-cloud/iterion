@@ -326,13 +326,14 @@ func (s *Server) runClonePostRunGrace() time.Duration {
 	return runCloneTokenPostRunGrace
 }
 
-// loadRunForCloneToken reads the run a record serves; nil, nil when the store
-// has none, or only its deletion marker.
+// loadRunForCloneToken reads the run a record serves through the door
+// (store.ObserveRun); nil, nil when the store has none, or only its deletion
+// marker.
 func (s *Server) loadRunForCloneToken(ctx context.Context, runID string) (*store.Run, error) {
 	if s.cfg.Store == nil {
 		return nil, fmt.Errorf("no run store to judge run %s's clone token by", runID)
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), runID)
+	_, run, err := store.ObserveRun(store.WithoutRunDataBinding(store.WithoutTenantFilter(ctx)), s.cfg.Store, runID)
 	if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
 		return nil, nil
 	}

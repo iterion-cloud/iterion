@@ -81,6 +81,11 @@ var operatorInfraPrefixes = []string{
 	// server's repair of a required check, which a bot that lifted it would use
 	// to keep its own PR's check pending.
 	"ITERION_GATE_PAUSE_",
+	// The run's git gateway bounds (pkg/gitgateway, pkg/runner): the largest
+	// push it accepts and how long it waits on the forge's answer — a bound
+	// on what a run's push may cost the runner, which a bot that lifted it
+	// would aim at the runner's own disk and connections.
+	"ITERION_GIT_GATEWAY_",
 	// The org purge's knobs: the run batch paces the nightly sweep of the
 	// process, and the force-sweep list lifts the guard that keeps an org's
 	// Mongo rows while one of its runs could not be deleted.
@@ -397,6 +402,10 @@ var operatorInfraNames = map[string]bool{
 	// The server-wide default routing of the forge lanes (ADR-172): a
 	// process knob that decides which router a forge delivery takes.
 	"ITERION_FORGE_ROUTING_DEFAULT": true,
+	// The lifetime of a minted GitLab project bot token
+	// (pkg/server/forge_project_bot_lifetime.go): how long a leaked token
+	// stays valid, a credential bound that is the operator's, never a bot's.
+	"ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS": true,
 	// Identities presented to forges and providers.
 	"ITERION_FORGE_BRAND_AVATAR": true,
 	"ITERION_GIT_AUTHOR_NAME":    true,

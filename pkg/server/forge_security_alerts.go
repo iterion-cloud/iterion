@@ -248,8 +248,11 @@ func (s *Server) authorizeScheduleGrantCall(r *http.Request, token, runID, repo,
 	if s.cfg.Store == nil {
 		return refuse(http.StatusServiceUnavailable, c.unavailable, "no run store is wired, so the run presenting the grant cannot be verified")
 	}
-	run, err := s.cfg.Store.LoadRun(store.WithoutTenantFilter(r.Context()), runID)
-	if err != nil && !errors.Is(err, store.ErrRunNotFound) {
+	// The run is read through the door (ADR-181 D8): the record judged is
+	// the incarnation whose header was observed, and a run deleted since
+	// holds no grant, like one never written.
+	_, run, err := store.ObserveRun(store.WithoutTenantFilter(r.Context()), s.cfg.Store, runID)
+	if err != nil && !errors.Is(err, store.ErrRunNotFound) && !errors.Is(err, store.ErrRunDeleted) {
 		return refuse(http.StatusServiceUnavailable, c.unavailable, "the run presenting the grant could not be read: "+err.Error())
 	}
 	if err != nil || run == nil || !sameGrantToken(runInputString(run, forgePublishVarToken), token) {

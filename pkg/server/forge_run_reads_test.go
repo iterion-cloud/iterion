@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -727,6 +729,35 @@ func TestRunReads_AnExpiredGrantIs401(t *testing.T) {
 			code, out, raw := w.post(t, c.path, tok, c.body("run-1"))
 			if code != http.StatusUnauthorized || codeOf(out) != runReadRefusedUnknownGrant {
 				t.Fatalf("%s with an expired grant = %d %s, want 401 %s", c.name, code, raw, runReadRefusedUnknownGrant)
+			}
+			w.assertForgeUntouched(t)
+		})
+	}
+}
+
+// A run whose deletion has begun holds no grant: the grant surfaces read the
+// presenting run through the door (store.ObserveRun), which refuses a record
+// lying beside its deletion marker, and the refusal is the run's (403), not
+// an unreadable store (503).
+//
+// Mutation witnessed: authorizeScheduleGrantCall reading the run bare
+// (s.cfg.Store.LoadRun) → red (the read goes ahead); the ErrRunDeleted
+// clause dropped → red (503 forge_read_unavailable).
+func TestRunReads_ARunBeingDeletedHoldsNoGrant(t *testing.T) {
+	for _, c := range readCalls {
+		t.Run(c.name, func(t *testing.T) {
+			w := newReadsWorld(t)
+			tok := w.grant(t, "run-1", prGrant(c.capability))
+			fs, ok := w.runs.(*store.FilesystemRunStore)
+			if !ok {
+				t.Fatalf("the world's run store is %T, not the filesystem store", w.runs)
+			}
+			if err := os.WriteFile(filepath.Join(fs.Root(), "runs", "run-1", ".deleted"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, raw := w.post(t, c.path, tok, c.body("run-1"))
+			if code != http.StatusForbidden || codeOf(out) != runReadRefusedRun {
+				t.Fatalf("%s by a run being deleted = %d %s, want 403 %s", c.name, code, raw, runReadRefusedRun)
 			}
 			w.assertForgeUntouched(t)
 		})

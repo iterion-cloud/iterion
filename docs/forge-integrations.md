@@ -235,6 +235,7 @@ token through its environment. A subbot child pushes through its parent's
 gateway and is refused adoption when its own allowance is wider. The upstream
 waits `ITERION_GIT_GATEWAY_RESPONSE_TIMEOUT` (default `10m`) for the forge's
 answer to one request; `ITERION_GIT_GATEWAY_MAX_PACK` bounds one push (2 GiB).
+Both are the operator's: a stored bot variable may not set them.
 
 **Per-run clone token (GitHub App connections).** When a repo-targeted run's
 clone credential is a GitHub App connection's managed secret, the publisher
@@ -529,7 +530,7 @@ hooks, mint — and gives every enabled repository its **own** identity:
   requires the key refuses a request without one: the **lifetime bound**,
   seven days by default (`forge.ProjectBotLifetime`; the operator moves it
   with `ITERION_FORGE_PROJECT_BOT_LIFETIME_DAYS`, clamped to 7–365 days, a
-  value past the default logged as a widening), then shorter ladder steps
+  value past the default logged as a widening; never a bot variable), then shorter ladder steps
   until the instance or group policy accepts one; the rotation walks the same
   ladder when a policy shrank after the mint), reads the
   bot user's login with the minted token, seals the token as the

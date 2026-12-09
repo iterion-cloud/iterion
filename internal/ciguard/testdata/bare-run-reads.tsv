@@ -251,11 +251,6 @@ pkg/server/forge_gate_reconcile.go	(*Server).reconcileGateForRunID	LoadRun	1	P5e
 pkg/server/forge_gate_relaunch.go	(*Server).gateRunError	LoadRun	1	P5e: an API or background reader
 pkg/server/forge_gate_relaunch.go	(*Server).relaunchStillRunning	LoadRun	1	P5e: an API or background reader
 pkg/server/forge_publish_expiry.go	(*Server).expireForgePublishGrantForRun	LoadRun	1	P5e: an API or background reader
-pkg/server/forge_review_launch.go	(*Server).handleForgeLaunchReview	authorizeScheduleGrantCall	2	P5e: an API or background reader, through (*Server).authorizeScheduleGrantCall (pkg/server/forge_security_alerts.go)
-pkg/server/forge_security_alerts.go	(*Server).authorizeScheduleGrantCall	LoadRun	1	P5e: an API or background reader
-pkg/server/forge_security_alerts.go	(*Server).authorizeSecurityAlertsCall	authorizeScheduleGrantCall	1	P5e: an API or background reader, through (*Server).authorizeScheduleGrantCall (pkg/server/forge_security_alerts.go)
-pkg/server/forge_security_alerts.go	(*Server).handleForgeDismissAlerts	authorizeSecurityAlertsCall	2	P5e: an API or background reader, through (*Server).authorizeSecurityAlertsCall (pkg/server/forge_security_alerts.go)
-pkg/server/forge_security_alerts.go	(*Server).handleForgeSecurityAlerts	authorizeSecurityAlertsCall	2	P5e: an API or background reader, through (*Server).authorizeSecurityAlertsCall (pkg/server/forge_security_alerts.go)
 pkg/server/forge_workflow_dispatch.go	(*Server).handleForgeDispatchWorkflow	LoadRun	1	P5e: an API or background reader
 pkg/server/launch_gate.go	(*Server).gateConcurrency	LoadRun	1	P5e: an API or background reader
 pkg/server/outcome_router.go	(*Server).routeOutcomeOfferBefore	LoadRun	2	P5e: an API or background reader

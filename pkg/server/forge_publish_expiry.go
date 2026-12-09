@@ -178,8 +178,9 @@ const forgeWriteGrantPostRunGrace = 5 * time.Minute
 // reports the grant was settled here.
 //
 // A grant another run still holds alive (a fork, a pinned launch) keeps its
-// writes: that run's own end retires them. A run the store cannot read counts
-// alive — keeping a grant longer is the safe error for a holder, never for a
+// writes: that run's own end retires them. Each holder is read through the
+// door (store.ObserveRun); one missing or deleted holds nothing, and one the
+// store cannot read counts alive — keeping a grant longer is the safe error for a holder, never for a
 // write, and the writes stay refused to an over run at every surface anyway.
 func (s *Server) retireRunWrites(ctx context.Context, token string, run *store.Run) (retired bool, err error) {
 	g, ok := s.forgePublishTokens.lookup(token)
@@ -190,8 +191,8 @@ func (s *Server) retireRunWrites(ctx context.Context, token string, run *store.R
 		if id == run.ID {
 			continue
 		}
-		other, lerr := s.cfg.Store.LoadRun(store.WithoutTenantFilter(ctx), id)
-		if lerr != nil && !errors.Is(lerr, store.ErrRunNotFound) {
+		_, other, lerr := store.ObserveRun(store.WithoutRunDataBinding(store.WithoutTenantFilter(ctx)), s.cfg.Store, id)
+		if lerr != nil && !errors.Is(lerr, store.ErrRunNotFound) && !errors.Is(lerr, store.ErrRunDeleted) {
 			return false, nil
 		}
 		if lerr == nil && other != nil && !runIsOver(other, false) {
