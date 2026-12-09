@@ -156,7 +156,7 @@ func seedPATConnectionWithRepo(t *testing.T, s *Server, baseURL, token string) f
 
 func patchConnection(t *testing.T, s *Server, connID, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	r := forgeReq(superAdminCtx(), "PATCH", "/api/teams/t1/forge/connections/"+connID, body, "t1")
+	r := forgeReq(liveSuperAdminCtx(t, s), "PATCH", "/api/teams/t1/forge/connections/"+connID, body, "t1")
 	r.SetPathValue("conn_id", connID)
 	w := httptest.NewRecorder()
 	s.handlePatchForgeConnection(w, r)

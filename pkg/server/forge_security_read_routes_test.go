@@ -21,7 +21,7 @@ func patchSecurityRead(t *testing.T, s *Server, connID string, enable bool) *htt
 	if enable {
 		body = `{"security_read_enabled":true}`
 	}
-	req := forgeReq(superAdminCtx(), "PATCH", "/api/teams/t1/forge/connections/"+connID, body, "t1")
+	req := forgeReq(liveSuperAdminCtx(t, s), "PATCH", "/api/teams/t1/forge/connections/"+connID, body, "t1")
 	req.SetPathValue("conn_id", connID)
 	w := httptest.NewRecorder()
 	s.handlePatchForgeConnection(w, req)
