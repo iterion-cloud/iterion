@@ -16,8 +16,9 @@ type Mode string
 const (
 	// ModeNone allows no push: the receive-pack service is refused whole.
 	ModeNone Mode = "none"
-	// ModeBranches allows creating and fast-forwarding any branch except the
-	// default branch and the namespaces iterion itself writes.
+	// ModeBranches allows creating any branch except the default branch and
+	// the namespaces iterion itself writes, and fast-forwarding a branch the
+	// run itself created.
 	ModeBranches Mode = "branches"
 	// ModePRHead allows fast-forwarding exactly one existing branch, the
 	// head of the pull request the run serves.
@@ -90,8 +91,11 @@ type forgeView struct {
 }
 
 // judge returns why c is refused under allowance a, or "" when the policy
-// lets it through (an update still owes the fast-forward proof).
-func judge(a Allowance, forge forgeView, c Command) string {
+// lets it through (an update still owes the fast-forward proof). created
+// holds the refs this run created through its gateway, the forge having
+// confirmed each creation: in ModeBranches they are the only existing
+// branches the run may update.
+func judge(a Allowance, forge forgeView, created map[string]bool, c Command) string {
 	if a.Mode == ModeNone {
 		return "this run may not push"
 	}
@@ -120,6 +124,13 @@ func judge(a Allowance, forge forgeView, c Command) string {
 		}
 		if strings.HasPrefix(c.Ref, stateRefPrefix) || strings.HasPrefix(c.Ref, bankRefPrefix) {
 			return fmt.Sprintf("%s is in a namespace iterion reserves (%s*, %s*)", c.Ref, stateRefPrefix, bankRefPrefix)
+		}
+		// An existing branch belongs to someone: another pull request's
+		// head, a deploy branch. The run updates only the branches it
+		// created; a lane that amends an existing pull request holds a
+		// pr_head allowance instead.
+		if !c.IsCreate() && !created[c.Ref] {
+			return fmt.Sprintf("this run may update only a branch it created, and it did not create %s", c.Ref)
 		}
 		return ""
 	case ModePRHead:

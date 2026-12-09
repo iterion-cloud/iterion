@@ -165,7 +165,8 @@ func TestPushWithAStaleOldIsRefused(t *testing.T) {
 // gateway's proof and its forwarding: the forge's own compare-and-swap on
 // old refuses the update, and the client reads the forge's verdict.
 func TestForgeCompareAndSwapRefusalIsRelayed(t *testing.T) {
-	h := newHarness(t, Allowance{Mode: ModeBranches}, "main", nil)
+	// The run created feature on an earlier claim.
+	h := newHarness(t, Allowance{Mode: ModeBranches}, "main", ranFeature)
 	seeded := h.forge.seed("feature")
 	dir := h.clone()
 	gittest.Run(t, dir, "checkout", "--quiet", "feature")
@@ -447,9 +448,15 @@ func TestPushOptionsAreRefused(t *testing.T) {
 	dir := h.clone()
 	gittest.Run(t, dir, "checkout", "--quiet", "-b", "feature")
 	commit(t, dir, "a.txt", "one\n")
+	h.forge.resetLog()
 	out, err := pushTry(dir, "-o", "merge_request.create", "origin", "feature")
-	if err == nil || !strings.Contains(out, "iterion gateway: push options are refused") {
+	// The gateway's advertisement offers no push-options: git refuses the
+	// option itself, before sending anything.
+	if err == nil || !strings.Contains(out, "does not support push options") {
 		t.Fatalf("a push with a push option was not refused (err=%v):\n%s", err, out)
+	}
+	if n := h.forge.receivePackPOSTs(); n != 0 {
+		t.Fatalf("the forge received %d receive-pack POSTs for a push with a push option", n)
 	}
 	if got := h.forge.ref("refs/heads/feature"); got != "" {
 		t.Fatalf("forge feature = %q after a refused push, want none", got)
@@ -653,7 +660,8 @@ func (h *harness) postRaw(t *testing.T, body []byte, header map[string]string) (
 }
 
 func TestABranchMovedOntoANonCommitIsRefused(t *testing.T) {
-	h := newHarness(t, Allowance{Mode: ModeBranches}, "main", nil)
+	// The run created feature on an earlier claim.
+	h := newHarness(t, Allowance{Mode: ModeBranches}, "main", ranFeature)
 	seeded := h.forge.seed("feature")
 	dir := h.clone()
 	tree := gittest.Run(t, dir, "rev-parse", seeded+"^{tree}")
@@ -824,3 +832,7 @@ func TestTheMaxPackBound(t *testing.T) {
 		}
 	}
 }
+
+// ranFeature configures a gateway whose run created refs/heads/feature on an
+// earlier claim.
+func ranFeature(cfg *Config) { cfg.CreatedRefs = []string{"refs/heads/feature"} }

@@ -28,6 +28,22 @@ func TestNoThinPrefixAddsTheCapability(t *testing.T) {
 	}
 }
 
+// TestNoThinPrefixStripsTheCapabilitiesTheGatewayRefuses: push-options and
+// push-cert (with its nonce) never reach the agent's git.
+func TestNoThinPrefixStripsTheCapabilitiesTheGatewayRefuses(t *testing.T) {
+	wire := pkts(t, "# service=git-receive-pack\n", pktFlush,
+		oidA+" refs/heads/main\x00report-status push-cert=1700000000-abc side-band-64k push-options atomic agent=git/2.55.0\n", pktFlush)
+	prefix, err := noThinPrefix(bytes.NewReader(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := pkts(t, "# service=git-receive-pack\n", pktFlush,
+		oidA+" refs/heads/main\x00report-status side-band-64k atomic agent=git/2.55.0 no-thin\n")
+	if !bytes.Equal(prefix, want) {
+		t.Fatalf("rewritten advertisement\n got %q\nwant %q", prefix, want)
+	}
+}
+
 func TestNoThinPrefixKeepsAnExistingNoThin(t *testing.T) {
 	line := zero + " capabilities^{}\x00report-status no-thin\n"
 	r := bytes.NewReader(pkts(t, "# service=git-receive-pack\n", pktFlush, line, pktFlush))

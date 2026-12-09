@@ -195,3 +195,69 @@ func TestAForgeRefusalIsRecordedAsNotPushed(t *testing.T) {
 		})
 	}
 }
+
+// TestABranchesRunUpdatesOnlyTheBranchesItCreated drives real pushes: a
+// branch that existed before the run (another pull request's head, a deploy
+// branch) is refused an update; a branch the run created through this
+// gateway, or through an earlier claim's (CreatedRefs), fast-forwards.
+func TestABranchesRunUpdatesOnlyTheBranchesItCreated(t *testing.T) {
+	for _, foreign := range []string{"gh-pages", "dependabot/npm_and_yarn/lodash-4.17.21", "alice/feature-login"} {
+		t.Run("foreign "+foreign, func(t *testing.T) {
+			h := newHarness(t, Allowance{Mode: ModeBranches}, "main", nil)
+			seeded := h.forge.seed(foreign)
+			dir := h.clone()
+			gittest.Run(t, dir, "checkout", "--quiet", "-b", "work", "origin/"+foreign)
+			commit(t, dir, "a.txt", "one\n")
+			h.forge.resetLog()
+			out, err := pushTry(dir, "origin", "HEAD:refs/heads/"+foreign)
+			if err == nil || !strings.Contains(out, "iterion gateway: this run may update only a branch it created") {
+				t.Fatalf("a fast-forward of %s, which the run did not create, was not refused (err=%v):\n%s", foreign, err, out)
+			}
+			if got := h.forge.ref("refs/heads/" + foreign); got != seeded {
+				t.Fatalf("forge %s = %q, want %s", foreign, got, seeded)
+			}
+			if n := h.forge.receivePackPOSTs(); n != 0 {
+				t.Fatalf("the forge received %d receive-pack POSTs for a refused update", n)
+			}
+		})
+	}
+	t.Run("created on an earlier claim", func(t *testing.T) {
+		h := newHarness(t, Allowance{Mode: ModeBranches}, "main", ranFeature)
+		h.forge.seed("feature")
+		dir := h.clone()
+		gittest.Run(t, dir, "checkout", "--quiet", "feature")
+		next := commit(t, dir, "a.txt", "one\n")
+		if out, err := pushTry(dir, "origin", "feature"); err != nil {
+			t.Fatalf("a fast-forward of the branch the run created on an earlier claim was refused: %v\n%s", err, out)
+		}
+		if got := h.forge.ref("refs/heads/feature"); got != next {
+			t.Fatalf("forge feature = %q, want %s", got, next)
+		}
+	})
+	t.Run("a creation the forge refused grants no update", func(t *testing.T) {
+		h := newHarness(t, Allowance{Mode: ModeBranches}, "main", nil)
+		h.forge.seed()
+		hook := filepath.Join(h.forge.bare, "hooks", "pre-receive")
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dir := h.clone()
+		gittest.Run(t, dir, "checkout", "--quiet", "-b", "feature")
+		commit(t, dir, "a.txt", "one\n")
+		if out, err := pushTry(dir, "origin", "feature"); err == nil {
+			t.Fatalf("the forge's hook did not decline the creation:\n%s", out)
+		}
+		if err := os.Remove(hook); err != nil {
+			t.Fatal(err)
+		}
+		// Someone else creates feature; the run then tries to update it.
+		h.forge.pushOrphan("feature")
+		gittest.Run(t, dir, "fetch", "--quiet", "origin")
+		gittest.Run(t, dir, "reset", "--quiet", "--hard", "origin/feature")
+		commit(t, dir, "b.txt", "two\n")
+		out, err := pushTry(dir, "origin", "feature")
+		if err == nil || !strings.Contains(out, "it did not create refs/heads/feature") {
+			t.Fatalf("an update of a branch whose creation the forge refused was not refused (err=%v):\n%s", err, out)
+		}
+	})
+}

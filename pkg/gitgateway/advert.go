@@ -89,9 +89,15 @@ func readAdvertisement(r io.Reader, service string) (*advertisement, error) {
 	}
 }
 
+// unadvertisedCaps are the forge capabilities the gateway removes from the
+// receive-pack advertisement it relays: it refuses every push that uses them,
+// so the agent's git is never offered them (git's send-pack then refuses
+// `git push -o` and never signs a push itself).
+var unadvertisedCaps = []string{"push-options", "push-cert"}
+
 // noThinPrefix reads a receive-pack info/refs response up to its first ref
 // line and returns those bytes with `no-thin` added to the capabilities that
-// line carries; the rest of the response follows unchanged on r. no-thin makes
+// line carries, and unadvertisedCaps removed from them; the rest of the response follows unchanged on r. no-thin makes
 // the client send every delta base its pack needs, so the gateway can index the
 // pack against its mirror without --fix-thin. A first ref line that carries no
 // capability list is refused: the gateway would forward an advertisement whose
@@ -113,7 +119,13 @@ func noThinPrefix(r io.Reader) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: the first advertised ref carries no capability list", errMalformedPkt)
 	}
-	fields := strings.Fields(caps)
+	var fields []string
+	for _, c := range strings.Fields(caps) {
+		name, _, _ := strings.Cut(c, "=")
+		if !slices.Contains(unadvertisedCaps, name) {
+			fields = append(fields, c)
+		}
+	}
 	if !slices.Contains(fields, "no-thin") {
 		fields = append(fields, "no-thin")
 	}

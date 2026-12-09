@@ -19,9 +19,9 @@ const (
 	// GitPushNone refuses every push. A bundle without an allowance reads as
 	// this mode.
 	GitPushNone GitPushMode = "none"
-	// GitPushBranches lets the run create and fast-forward any branch but
-	// the default one and the engine's own namespaces (iterion/state/*,
-	// iterion/run-*).
+	// GitPushBranches lets the run create any branch but the default one and
+	// the engine's own namespaces (iterion/state/*, iterion/run-*), and
+	// fast-forward the branches it created itself.
 	GitPushBranches GitPushMode = "branches"
 	// GitPushPRHead lets the run fast-forward exactly Ref, the head branch of
 	// the same-repository pull request the forge payload named.

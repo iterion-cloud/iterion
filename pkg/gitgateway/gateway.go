@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -121,6 +122,13 @@ type Config struct {
 	// MaxPack bounds one push in bytes; 0 reads MaxPackEnv, then
 	// DefaultMaxPack.
 	MaxPack int64
+	// CreatedRefs are the branches this run already created through an
+	// earlier gateway (an earlier claim of the same run), read from the
+	// run's durable record of forge-confirmed creations — never from the
+	// forge. In ModeBranches they, and the branches this gateway sees the
+	// forge confirm as created, are the only existing branches the run may
+	// update.
+	CreatedRefs []string
 }
 
 // Gateway is one run's git gateway. It is an http.Handler.
@@ -137,6 +145,9 @@ type Gateway struct {
 
 	defaultsMu sync.Mutex
 	defaults   []string
+
+	createdMu sync.Mutex
+	created   map[string]bool
 
 	mirrorMu sync.Mutex
 
@@ -194,6 +205,13 @@ func New(cfg Config) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
+	created := make(map[string]bool, len(cfg.CreatedRefs))
+	for _, ref := range cfg.CreatedRefs {
+		if err := checkBranchRef(ref); err != nil {
+			return nil, fmt.Errorf("gitgateway: created ref: %w", err)
+		}
+		created[ref] = true
+	}
 	return &Gateway{
 		repoURL:   repoURL,
 		allowance: cfg.Allowance,
@@ -210,6 +228,7 @@ func New(cfg Config) (*Gateway, error) {
 		bearer:   bearer,
 		maxPack:  maxPack,
 		defaults: defaults,
+		created:  created,
 	}, nil
 }
 
@@ -434,6 +453,7 @@ func (g *Gateway) serveReceivePack(w http.ResponseWriter, r *http.Request) {
 		g.upstreamError(w, err)
 		return
 	}
+	created := g.createdRefs()
 	reasons := make([]string, len(req.commands))
 	refused := false
 	for i, c := range req.commands {
@@ -443,7 +463,7 @@ func (g *Gateway) serveReceivePack(w http.ResponseWriter, r *http.Request) {
 		case req.capRefusal != nil:
 			reasons[i] = req.capRefusal.Error()
 		default:
-			reasons[i] = judge(g.allowance, view, c)
+			reasons[i] = judge(g.allowance, view, created, c)
 			if reasons[i] == "" && !req.reportStatus() {
 				reasons[i] = "a push that asks no status report (report-status) is refused: the gateway reads the forge's verdict on it"
 			}
@@ -532,9 +552,25 @@ func (g *Gateway) serveReceivePack(w http.ResponseWriter, r *http.Request) {
 		}
 		if ev.Reason != "" {
 			ev.Kind = EventNotPushed
+		} else if c.IsCreate() {
+			g.markCreated(c.Ref)
 		}
 		g.events(ev)
 	}
+}
+
+// createdRefs returns a snapshot of the branches this run created.
+func (g *Gateway) createdRefs() map[string]bool {
+	g.createdMu.Lock()
+	defer g.createdMu.Unlock()
+	return maps.Clone(g.created)
+}
+
+// markCreated records a creation the forge confirmed.
+func (g *Gateway) markCreated(ref string) {
+	g.createdMu.Lock()
+	defer g.createdMu.Unlock()
+	g.created[ref] = true
 }
 
 // refusePush drains what is left of the request (bounded), records one event
