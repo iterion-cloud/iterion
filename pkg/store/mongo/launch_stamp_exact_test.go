@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/blob"
@@ -161,5 +162,122 @@ func TestMongoExactLaunchContextHoldsThroughItsFirstExecution(t *testing.T) {
 		if d.Launch {
 			t.Errorf("launch field %s moved after the birth: born context %+v, after the first execution %+v", d.Field, born.ExecutionContext, done.ExecutionContext)
 		}
+	}
+}
+
+// exactMongoStore is stampExactMongo's store under the exact-births grant,
+// counted (stampCountingStore), with the ledger applied on both handles the
+// birth policy is read through.
+func exactMongoStore(t *testing.T) (*Store, *stampCountingStore, context.Context) {
+	t.Helper()
+	base, ctx := stampExactMongo(t)
+	storetest.GrantExactBirths(t)
+	s := &stampCountingStore{Store: base}
+	storetest.SetExactBirthsLedger(t, base, store.ExactBirthsApplied)
+	storetest.SetExactBirthsLedger(t, s, store.ExactBirthsApplied)
+	return base, s, ctx
+}
+
+// tokensWorkflow is stampLaunchWorkflow capped at tokens.
+func tokensWorkflow(tokens int) func() *ir.Workflow {
+	return func() *ir.Workflow {
+		wf := stampLaunchWorkflow()
+		wf.Budget.MaxTokens = tokens
+		return wf
+	}
+}
+
+// bornMongoLaunchOf is bornMongoLaunch for the workflow wf builds.
+func bornMongoLaunchOf(t *testing.T, ctx context.Context, s store.RunStore, wf func() *ir.Workflow, opts []runtime.EngineOption, launch store.Run) (context.Context, *store.Run) {
+	t.Helper()
+	p, err := runtime.New(wf(), s, &queuedMongoExecutor{}, opts...).LaunchPreimage(ctx, launch)
+	if err != nil {
+		t.Fatalf("LaunchPreimage: %v", err)
+	}
+	if _, err := store.PersistLaunchBirth(ctx, s, p); err != nil {
+		t.Fatalf("PersistLaunchBirth: %v", err)
+	}
+	bound, born, err := store.ObserveRun(ctx, s, launch.ID)
+	if err != nil {
+		t.Fatalf("ObserveRun: %v", err)
+	}
+	return bound, born
+}
+
+// rawBudgets reads the effective and birth budgets of run id raw, as
+// TestMongoExactStartStampSavesNothing reads a finished Exact run.
+func rawBudgets(t *testing.T, ctx context.Context, base *Store, id string) (status store.RunStatus, budget, birth *store.RunBudget) {
+	t.Helper()
+	var doc struct {
+		Status      store.RunStatus  `bson:"status"`
+		Budget      *store.RunBudget `bson:"budget"`
+		BirthBudget *store.RunBudget `bson:"birth_budget"`
+	}
+	if err := base.runs.FindOne(ctx, bson.M{"_id": id}).Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Status, doc.Budget, doc.BirthBudget
+}
+
+// TestMongoExactRestartWritesItsOwnCapsWithinTheBirth is the Mongo twin of
+// TestExactRestartWritesItsOwnCapsWithinTheBirth: an Exact run born with
+// 900 tokens carries its birth budget in the document. Pod 1's start under a
+// 500-token ceiling writes 500 (its one write, SetRunBudgetSnapshot, stands
+// in for it here). A restart with the born options and no ceiling is
+// started to its end and writes the caps it enforces, 900, through
+// SetRunBudgetSnapshot alone; the birth budget never moves.
+func TestMongoExactRestartWritesItsOwnCapsWithinTheBirth(t *testing.T) {
+	base, s, ctx := exactMongoStore(t)
+	inputs := map[string]any{"target": "main"}
+	bound, born := bornMongoLaunchOf(t, ctx, s, tokensWorkflow(900), stampLaunchOptions(t, "off"), store.Run{ID: "mongo-restart", Inputs: inputs})
+	if born.FormatVersion != int(store.ExactValueFormat) || born.DataProtocol != store.IncarnationRunData {
+		t.Fatalf("fixture: run born format %d × protocol %d, want Exact × Incarnation", born.FormatVersion, born.DataProtocol)
+	}
+	if _, budget, birth := rawBudgets(t, ctx, base, "mongo-restart"); budget == nil || budget.MaxTokens != 900 || birth == nil || *birth != *budget {
+		t.Fatalf("the born document reads budget %+v and birth budget %+v, want both at 900 tokens", budget, birth)
+	}
+	clamped := *born.Budget
+	clamped.MaxTokens = 500
+	if err := base.SetRunBudgetSnapshot(bound, "mongo-restart", &clamped); err != nil {
+		t.Fatal(err)
+	}
+	restart, _, err := store.ObserveRun(ctx, s, "mongo-restart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.New(tokensWorkflow(900)(), s, &queuedMongoExecutor{}, stampLaunchOptions(t, "off")...).Run(restart, "mongo-restart", inputs); err != nil {
+		t.Fatalf("restart with the born options after a clamped start: %v", err)
+	}
+	if got := s.fromStamp(); got["SetRunBudgetSnapshot"] != 1 || len(got) != 1 {
+		t.Fatalf("the restart's stamp wrote %v, want one SetRunBudgetSnapshot and no save", got)
+	}
+	status, budget, birth := rawBudgets(t, ctx, base, "mongo-restart")
+	if status != store.RunStatusFinished || budget == nil || budget.MaxTokens != 900 || birth == nil || *birth != *born.BirthBudget {
+		t.Fatalf("the restarted run reads status %s budget %+v birth budget %+v, want finished at the restart's 900 tokens, the birth budget %+v unchanged", status, budget, birth, born.BirthBudget)
+	}
+}
+
+// TestMongoExactFirstStartLooserThanItsBirthIsRefused is the Mongo twin of
+// TestExactFirstStartLooserThanItsBirthIsRefused: an Exact run born queued
+// with 500 tokens, first started by an engine asking 900, is refused on
+// Budget.MaxTokens (Loosened), and nothing is written.
+func TestMongoExactFirstStartLooserThanItsBirthIsRefused(t *testing.T) {
+	_, s, ctx := exactMongoStore(t)
+	inputs := map[string]any{"target": "main"}
+	bound, born := bornMongoLaunchOf(t, ctx, s, tokensWorkflow(500), stampLaunchOptions(t, "off"), store.Run{ID: "mongo-looser", Status: store.RunStatusQueued, Inputs: inputs})
+	err := runtime.New(tokensWorkflow(900)(), s, &queuedMongoExecutor{}, stampLaunchOptions(t, "off")...).Run(bound, "mongo-looser", inputs)
+	var refusal *runtime.LaunchContradictionError
+	if !errors.As(err, &refusal) || refusal.Field != "Budget.MaxTokens" || !refusal.Loosened {
+		t.Fatalf("first start asking 900 tokens of a birth granting 500 = %v, want the refusal of the loosened Budget.MaxTokens", err)
+	}
+	if got := s.fromStamp(); len(got) != 0 {
+		t.Fatalf("the refused start wrote %v, want nothing", got)
+	}
+	_, kept, err := store.ObserveRun(ctx, s, "mongo-looser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.Status != store.RunStatusQueued || kept.CASVersion != born.CASVersion || kept.Budget == nil || kept.Budget.MaxTokens != 500 {
+		t.Fatalf("the refused start left status %s version %d budget %+v, want queued at version %d with 500 tokens", kept.Status, kept.CASVersion, kept.Budget, born.CASVersion)
 	}
 }

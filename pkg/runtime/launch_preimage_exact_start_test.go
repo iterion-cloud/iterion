@@ -418,3 +418,172 @@ func TestExactStartOfAnUnstartableRunIsRefusedOnItsStatus(t *testing.T) {
 		}
 	}
 }
+
+// clampedTokens is capsOnly under a pod ceiling of 500 tokens.
+func clampedTokens() *ir.Budget {
+	b := capsOnly()
+	b.MaxTokens = 500
+	return b
+}
+
+// exactExecutor is a stub executor, wrapped for the correction protocol's
+// acquisition when correction is set.
+func exactExecutor(correction bool) NodeExecutor {
+	if correction {
+		return preparedAccountingExecutor{newStubExecutor()}
+	}
+	return newStubExecutor()
+}
+
+// TestExactRestartWritesItsOwnCapsWithinTheBirth: an Exact run born with
+// 900 tokens is started by a pod whose ceiling clamps it to 500, which
+// writes 500. A restart with the born options and no ceiling (a redelivery,
+// a takeover) is judged against the birth budget, not against pod 1's
+// snapshot: it is started to its end, and the run reads the caps it
+// enforced, the birth's 900, through SetRunBudgetSnapshot alone; the birth
+// budget never moves. The restarted engine carries no imposed ceiling, so a
+// live raise_budget still raises it.
+func TestExactRestartWritesItsOwnCapsWithinTheBirth(t *testing.T) {
+	for name, correction := range map[string]bool{"plain": false, "correction protocol": true} {
+		t.Run(name, func(t *testing.T) {
+			s := exactCountingStore(t)
+			ctx := context.Background()
+			opts := runnableOptions(t)
+			bound, born := bornLaunch(t, ctx, s, New(stampWorkflow(capsOnly()), s, exactExecutor(correction), opts...), store.Run{ID: "restart", Status: store.RunStatusQueued, Inputs: exactInputs()})
+			requireBornExact(t, born)
+			birth := SnapshotBudgetForPersist(capsOnly())
+			if !reflect.DeepEqual(born.BirthBudget, birth) || !reflect.DeepEqual(born.Budget, birth) {
+				t.Fatalf("the born run reads budget %+v and birth budget %+v, want both %+v", born.Budget, born.BirthBudget, birth)
+			}
+			pod1 := New(stampWorkflow(clampedTokens()), s, exactExecutor(correction), opts...)
+			if _, _, err := pod1.runResolveDoc(pod1.beginCorrectionEntry(bound, nil), "restart", exactInputs()); err != nil {
+				t.Fatalf("start under pod 1's ceiling: %v", err)
+			}
+			restart, clamped, err := store.ObserveRun(store.WithoutRunDataBinding(ctx), s, "restart")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if clamped.Budget == nil || clamped.Budget.MaxTokens != 500 {
+				t.Fatalf("fixture: pod 1 left budget %+v, want its 500 tokens", clamped.Budget)
+			}
+			s.reset()
+			e := New(stampWorkflow(capsOnly()), s, exactExecutor(correction), opts...)
+			if err := e.Run(restart, "restart", exactInputs()); err != nil {
+				t.Fatalf("restart with the born options after a clamped start: %v", err)
+			}
+			if got := s.fromStamp(); got["SetRunBudgetSnapshot"] != 1 || len(got) != 1 {
+				t.Fatalf("the restart's stamp wrote %v, want one SetRunBudgetSnapshot and no save", got)
+			}
+			_, done, err := store.ObserveRun(ctx, s, "restart")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if done.Status != store.RunStatusFinished || !reflect.DeepEqual(done.Budget, birth) || !reflect.DeepEqual(done.BirthBudget, birth) {
+				t.Fatalf("the restarted run reads status %s budget %+v birth budget %+v, want finished with the restart's caps %+v and the birth budget unchanged", done.Status, done.Budget, done.BirthBudget, birth)
+			}
+			if b := e.workflow.Budget; b.CapImposed || b.Ceiling != (ir.BudgetCeiling{}) {
+				t.Fatalf("the restarted engine's budget carries ceiling %+v (imposed %v), want none", b.Ceiling, b.CapImposed)
+			}
+			if raised, ok := newSharedBudget(e.workflow.Budget, iterlog.Nop()).RaiseCaps(ir.BudgetOverrides{MaxTokens: 5000}); !ok || raised.MaxTokens != 5000 {
+				t.Fatalf("a live raise to 5000 tokens on the restarted engine's budget gives %+v (raised %v), want 5000", raised, ok)
+			}
+		})
+	}
+}
+
+// TestExactFirstStartLooserThanItsBirthIsRefused: an Exact run born with
+// 500 tokens, first started by an engine asking 900, is refused on
+// Budget.MaxTokens (Loosened), whatever its current snapshot reads; nothing
+// is written and a queued run stays queued.
+func TestExactFirstStartLooserThanItsBirthIsRefused(t *testing.T) {
+	for name, correction := range map[string]bool{"plain": false, "correction protocol": true} {
+		t.Run(name, func(t *testing.T) {
+			s := exactCountingStore(t)
+			ctx := context.Background()
+			opts := runnableOptions(t)
+			bound, born := bornLaunch(t, ctx, s, New(stampWorkflow(clampedTokens()), s, exactExecutor(correction), opts...), store.Run{ID: "looser", Status: store.RunStatusQueued, Inputs: exactInputs()})
+			requireBornExact(t, born)
+			s.reset()
+			err := New(stampWorkflow(capsOnly()), s, exactExecutor(correction), opts...).Run(bound, "looser", exactInputs())
+			var refusal *LaunchContradictionError
+			if !errors.As(err, &refusal) || refusal.Field != "Budget.MaxTokens" || !refusal.Loosened {
+				t.Fatalf("first start asking 900 tokens of a birth granting 500 = %v, want the refusal of the loosened Budget.MaxTokens", err)
+			}
+			_, stored, err := store.ObserveRun(ctx, s, "looser")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.fromStamp(); len(got) != 0 || stored.Status != store.RunStatusQueued || stored.CASVersion != born.CASVersion || !reflect.DeepEqual(stored.Budget, born.Budget) {
+				t.Fatalf("the refused start wrote %v, the run reads status %s version %d budget %+v, want nothing written: queued at version %d, budget %+v", got, stored.Status, stored.CASVersion, stored.Budget, born.CASVersion, born.Budget)
+			}
+		})
+	}
+}
+
+// TestExactStartOfARecordWithoutABirthBudget: an Exact record that carries
+// no birth budget (born before Run.BirthBudget existed) is read as it is.
+// A start whose caps equal its effective budget has no cap to judge and is
+// started; one whose caps differ is refused (ErrNoBirthBudget), the birth's
+// caps never guessed, and nothing is written.
+func TestExactStartOfARecordWithoutABirthBudget(t *testing.T) {
+	for name, tc := range map[string]struct {
+		start   *ir.Budget
+		refused bool
+	}{
+		"same caps":     {start: capsOnly()},
+		"caps clamped":  {start: clampedTokens(), refused: true},
+		"caps loosened": {start: func() *ir.Budget { b := capsOnly(); b.MaxTokens = 2000; return b }(), refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := exactCountingStore(t)
+			ctx := context.Background()
+			opts := runnableOptions(t)
+			_, born := bornLaunch(t, ctx, s, New(stampWorkflow(capsOnly()), s, newStubExecutor(), opts...), store.Run{ID: "older", Status: store.RunStatusQueued, Inputs: exactInputs()})
+			requireBornExact(t, born)
+			path := filepath.Join(s.Root(), "runs", "older", "run.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := doc["birth_budget"]; !ok {
+				t.Fatalf("fixture: the Exact record %s carries no birth_budget to remove", path)
+			}
+			delete(doc, "birth_budget")
+			if raw, err = json.Marshal(doc); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			bound, older, err := store.ObserveRun(store.WithoutRunDataBinding(ctx), s, "older")
+			if err != nil {
+				t.Fatalf("an Exact record without a birth budget does not read: %v", err)
+			}
+			if older.BirthBudget != nil || !bornExact(older) {
+				t.Fatalf("fixture: the record reads birth budget %+v, binding %d × %d, want none on an Exact record", older.BirthBudget, older.FormatVersion, older.DataProtocol)
+			}
+			s.reset()
+			err = New(stampWorkflow(tc.start), s, newStubExecutor(), opts...).Run(bound, "older", exactInputs())
+			_, stored, observeErr := store.ObserveRun(ctx, s, "older")
+			if observeErr != nil {
+				t.Fatal(observeErr)
+			}
+			if !tc.refused {
+				if err != nil || stored.Status != store.RunStatusFinished {
+					t.Fatalf("start with the record's own caps = %v, status %s, want started to its end", err, stored.Status)
+				}
+				return
+			}
+			if !errors.Is(err, ErrNoBirthBudget) {
+				t.Fatalf("start with other caps = %v, want ErrNoBirthBudget", err)
+			}
+			if got := s.fromStamp(); len(got) != 0 || stored.Status != store.RunStatusQueued || stored.CASVersion != older.CASVersion {
+				t.Fatalf("the refused start wrote %v, the run reads status %s version %d, want nothing written: queued at version %d", got, stored.Status, stored.CASVersion, older.CASVersion)
+			}
+		})
+	}
+}

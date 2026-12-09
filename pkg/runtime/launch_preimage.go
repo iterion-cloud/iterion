@@ -20,8 +20,9 @@ import (
 // A fact launch states and the engine's options state otherwise is refused
 // with a LaunchContradictionError naming it, never overwritten: a field the
 // stamp overwrites, and the execution context the stamp keeps when the run
-// carries one. That context is frozen normalized (normalizeLaunchContext).
-// A run born from the preimage (store.PersistLaunchBirth) and
+// carries one. That context is frozen normalized (normalizeLaunchContext),
+// and the effective budget the stamp writes is frozen as the birth budget
+// (birthBudget). A run born from the preimage (store.PersistLaunchBirth) and
 // started by an engine with the same options, on the same inputs, is found
 // equal by the post-birth stamp, which then saves nothing (stampBornExact).
 // A launch that states no bot origin carries the engine's: its option's, else
@@ -42,6 +43,7 @@ func (e *Engine) LaunchPreimage(ctx context.Context, launch store.Run) (*store.R
 	if err := e.stampRunMetadata(&stamped); err != nil {
 		return nil, fmt.Errorf("runtime: launch preimage of run %s: %w", launch.ID, err)
 	}
+	stamped.BirthBudget = birthBudget(stamped.Budget)
 	if err := refuseOverwrittenLaunch(ctx, &launch, &stamped); err != nil {
 		return nil, err
 	}
@@ -70,6 +72,18 @@ func normalizeLaunchContext(run *store.Run) error {
 	}
 	run.ExecutionContext = frozen
 	return nil
+}
+
+// birthBudget is the birth budget of a launch whose effective budget is b
+// (Run.BirthBudget): a copy, and an empty budget when the birth grants no
+// cap, so that a record born before the field existed (nil) is told apart
+// from a birth with no budget. The store keeps it on an Exact birth only.
+func birthBudget(b *store.RunBudget) *store.RunBudget {
+	var born store.RunBudget
+	if b != nil {
+		born = *b
+	}
+	return &born
 }
 
 // refuseOverwrittenLaunch refuses a stamp that changed a field the launch
@@ -150,8 +164,9 @@ type LaunchContradictionError struct {
 	// states the field and the engine's options state another value.
 	Preimage bool
 	// Loosened marks an effective budget cap (Budget's execution
-	// sub-fields) the engine sets looser than the birth's, or unsets: the
-	// start writes a cap a platform ceiling tightens, never one it raises.
+	// sub-fields) the engine sets looser than the birth's (Run.BirthBudget),
+	// or unsets: a start writes caps a platform ceiling tightens, never one
+	// the birth did not grant.
 	Loosened bool
 }
 
@@ -169,6 +184,12 @@ func (e *LaunchContradictionError) Error() string {
 }
 
 func (e *LaunchContradictionError) Unwrap() error { return ErrLaunchContradiction }
+
+// ErrNoBirthBudget refuses the start of an Exact run whose effective budget
+// caps differ from the engine's while its record carries no birth budget
+// (Run.BirthBudget): a record born before the field existed. The caps its
+// birth granted are never guessed, and nothing is written.
+var ErrNoBirthBudget = errors.New("runtime: the exact run carries no birth budget")
 
 // bornExact reports whether run is bound Exact × Incarnation, the only pair
 // an exact birth policy births (store.ExactBirths). A build without the
@@ -202,7 +223,8 @@ func (e *Engine) startsExact(ctx context.Context, run *store.Run) (bool, error) 
 type bornExactStart struct {
 	// budget is the effective budget the engine's stamp computes.
 	budget *store.RunBudget
-	// writeBudget says its caps differ from the birth's, each tightened.
+	// writeBudget says its caps differ from the run's effective budget,
+	// none looser than the birth's.
 	writeBudget bool
 }
 
@@ -214,13 +236,16 @@ type bornExactStart struct {
 // writes nothing.
 //
 //   - Equal: the run was born from this engine's options (LaunchPreimage).
-//   - The effective budget's caps are tightened (Budget's execution
-//     sub-fields: a pod's platform ceiling clamps them after the launch):
-//     writeBudget, for stampBornExact.
+//   - The engine's budget caps (Budget's execution sub-fields) differ from
+//     the run's effective budget, none looser than the birth's
+//     (Run.BirthBudget, never the effective budget an earlier start or a
+//     pod's ceiling wrote): writeBudget, for stampBornExact, so the run
+//     reads the caps this start enforces.
 //   - Any other difference: a LaunchContradictionError naming the first
 //     field, launch fields first: an execution fact the start has no
-//     granular writer for, or a budget cap the engine loosens
-//     (tightensBudgetCap). The born value is never overwritten.
+//     granular writer for, or a budget cap looser than the birth's
+//     (tightensBudgetCap). The born value is never overwritten. A cap to
+//     judge on a record that carries no birth budget is ErrNoBirthBudget.
 //
 // Inputs compare in their value class (store.RunFieldDifferences): a start
 // re-states the born inputs exactly, or passes none and the born ones stand.
@@ -239,7 +264,7 @@ func (e *Engine) compareBornExact(ctx context.Context, run *store.Run, inputs ma
 		return bornExactStart{}, fmt.Errorf("runtime: compare run %s with its birth: %w", run.ID, err)
 	}
 	start := bornExactStart{budget: want.Budget}
-	var refused *LaunchContradictionError
+	var refused error
 	for _, d := range diffs {
 		switch {
 		case d.Launch:
@@ -247,7 +272,9 @@ func (e *Engine) compareBornExact(ctx context.Context, run *store.Run, inputs ma
 		case refused != nil:
 		case !strings.HasPrefix(d.Field, "Budget."):
 			refused = &LaunchContradictionError{RunID: run.ID, Field: d.Field}
-		case !tightensBudgetCap(d.Field, run.Budget, want.Budget):
+		case run.BirthBudget == nil:
+			refused = fmt.Errorf("%w: run %s: the engine's %s differs from the run's, and its birth budget is unknown: relaunch with these options", ErrNoBirthBudget, run.ID, d.Field)
+		case !tightensBudgetCap(d.Field, run.BirthBudget, want.Budget):
 			refused = &LaunchContradictionError{RunID: run.ID, Field: d.Field, Loosened: true}
 		default:
 			start.writeBudget = true
@@ -260,8 +287,9 @@ func (e *Engine) compareBornExact(ctx context.Context, run *store.Run, inputs ma
 }
 
 // stampBornExact makes the one write of an Exact start compareBornExact
-// admitted: tightened budget caps go through SetRunBudgetSnapshot, the
-// granular writer of the effective budget, never a whole-document save. run
+// admitted: the caps this start enforces go through SetRunBudgetSnapshot,
+// the granular writer of the effective budget, never a whole-document save,
+// as a resume writes its own (stampEffectiveBudget). run
 // then holds the stamp's view: the launch inputs when the start passed any,
 // and the effective budget.
 func (e *Engine) stampBornExact(ctx context.Context, run *store.Run, inputs map[string]any, start bornExactStart) error {

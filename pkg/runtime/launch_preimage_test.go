@@ -296,6 +296,7 @@ var notStampedLaunchFields = map[string]string{
 	"SourceHash":         "the fork launcher's (runview fork): no engine option",
 	"ForkSuppliedInputs": "the fork launcher's (runview fork): no engine option",
 	"RunPolicy":          "the launcher's (cloudpublisher, fork): no engine option",
+	"BirthBudget":        "the builder (LaunchPreimage, birthBudget): the effective budget the stamp writes, frozen; kept on an Exact birth only (store.LaunchResolution.Mint)",
 }
 
 // TestLaunchPreimageCarriesEveryFactTheStampWrites ties the launch preimage
@@ -384,7 +385,9 @@ func TestLaunchPreimageCarriesEveryFactTheStampWrites(t *testing.T) {
 // TestLegacyRunKeepsTheStampAndItsSave: a legacy run (every run of a build
 // without the iterion_exact tag, every run a legacy policy births) is stamped
 // and saved at its start as before, even when born from the engine's own
-// launch preimage: one whole-document save from the stamp.
+// launch preimage: one whole-document save from the stamp. It is born
+// without a birth budget (Run.BirthBudget, an Exact birth's), and its start
+// writes none.
 func TestLegacyRunKeepsTheStampAndItsSave(t *testing.T) {
 	s := newCountingRunStore(t)
 	ctx := context.Background()
@@ -403,6 +406,13 @@ func TestLegacyRunKeepsTheStampAndItsSave(t *testing.T) {
 	}
 	if got := s.fromStamp(); got["SaveRun"] != 1 || len(got) != 1 {
 		t.Fatalf("the legacy stamp wrote %v, want today's one whole-document save", got)
+	}
+	_, started, err := store.ObserveRun(ctx, s, "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if born.BirthBudget != nil || started.BirthBudget != nil {
+		t.Fatalf("the legacy run carries birth budget %+v at its birth and %+v after its start, want none", born.BirthBudget, started.BirthBudget)
 	}
 }
 
