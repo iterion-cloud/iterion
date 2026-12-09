@@ -117,7 +117,7 @@ var Catalog = map[DiagCode]DiagInfo{
 	// Secrets.
 	DiagDuplicateSecret:   {"Duplicate secret", "Rename or merge the duplicate `secrets:` entry."},
 	DiagSecretVarConflict: {"Secret / var name collision", "Rename one of them — secrets and vars share a template namespace."},
-	DiagInvalidSecretHost: {"Invalid secret host", "Use hostnames or domains in `hosts:` (quoted strings)."},
+	DiagInvalidSecretHost: {"Invalid secret host", "Name each host exactly in `hosts:` (quoted strings); its subdomains through `*.example.org` (one label) or `**.example.org` (any depth)."},
 	DiagUnknownSecret:     {"Unknown secret reference", "Declare the secret in the `secrets:` block, or fix the name."},
 	DiagInvalidSecretFile: {"Malformed file secret", "An `as: file` secret takes an optional `value:`/`env:`/`mount_path:`; a bare `as: file` (+ `optional: true`) resolves the stored secret by name."},
 	DiagSecretSubfield:    {"Unsupported secret sub-field", "Use `{{secrets.X}}` or `{{secrets.X.path}}` (file secrets only)."},

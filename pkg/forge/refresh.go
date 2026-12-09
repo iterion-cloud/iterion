@@ -243,7 +243,7 @@ func (w *RefreshWorker) refreshOne(ctx context.Context, conn Connection) error {
 	// fresh token. A failure here leaves the secret stale-but-valid until
 	// the next tick — acceptable (the connection is already updated).
 	if conn.ManagedSecretID != "" {
-		if err := w.rewriteManagedSecret(ctx, conn.ManagedSecretID, out); err != nil {
+		if err := w.rewriteManagedSecret(ctx, conn.ManagedSecretID, out, ForgeTokenEgressHosts(&conn)); err != nil {
 			return err
 		}
 	}
@@ -449,8 +449,8 @@ func (w *RefreshWorker) withdrawSecurityReadEntry(ctx context.Context, conn Conn
 	return nil
 }
 
-func (w *RefreshWorker) rewriteManagedSecret(ctx context.Context, secretID string, out RefreshedToken) error {
-	return RewriteManagedSecret(ctx, w.Secrets, w.Sealer, secretID, out.AccessToken, out.TokenProof)
+func (w *RefreshWorker) rewriteManagedSecret(ctx context.Context, secretID string, out RefreshedToken, hosts []string) error {
+	return RewriteManagedSecret(ctx, w.Secrets, w.Sealer, secretID, out.AccessToken, out.TokenProof, hosts)
 }
 
 // RewriteManagedSecret is the second of the two writes a credential
@@ -459,7 +459,11 @@ func (w *RefreshWorker) rewriteManagedSecret(ctx context.Context, secretID strin
 // the fresh token. The refresh worker, the OAuth re-authorise callback and
 // the PAT replacement all make the same pair; a crash between them leaves a
 // stale-but-valid secret rather than a zero value.
-func RewriteManagedSecret(ctx context.Context, store secrets.GenericSecretStore, sealer secrets.Sealer, secretID, token string, proof *secrets.TokenPermissionProof) error {
+//
+// hosts is the connection's ForgeTokenEgressHosts: every rewrite re-pins the
+// egress lock, so a secret pinned before the forge's API host was listed
+// gains it on its next token write. Union — an operator's own pins are kept.
+func RewriteManagedSecret(ctx context.Context, store secrets.GenericSecretStore, sealer secrets.Sealer, secretID, token string, proof *secrets.TokenPermissionProof, hosts []string) error {
 	gs, err := store.Get(ctx, secretID)
 	if err != nil {
 		return fmt.Errorf("forge: load managed secret for rewrite: %w", err)
@@ -472,6 +476,7 @@ func RewriteManagedSecret(ctx context.Context, store secrets.GenericSecretStore,
 	gs.Last4 = secrets.Last4(token)
 	gs.Fingerprint = secrets.FingerprintSHA256(token)
 	gs.ForgeTokenProof = proof
+	gs.AllowedHosts = unionHosts(gs.AllowedHosts, hosts)
 	return store.Update(ctx, gs)
 }
 

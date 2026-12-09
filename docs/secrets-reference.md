@@ -140,13 +140,17 @@ over [`IntersectHosts`](../pkg/secrets/bindings.go)):
 - both set, disjoint → `[""]`, deny-all (an empty intersection would
   otherwise read as allow-any)
 
-The intersection is literal — byte-identical strings, case and `:port`
-included: a binding host the workflow does not list verbatim — a subdomain
-of one included, and anything carrying a path — drops out of the
-intersection, and a binding left with none is deny-all. A `gitlab_pat`
+Each entry follows the [host rule](secrets.md#the-host-rule): it names
+one host exactly, or a domain's subdomains through an explicit `*.` /
+`**.` wildcard, and a binding write with an entry that is no host pattern
+is refused (400), naming it. The intersection is literal — byte-identical
+strings, case included: a binding host the workflow does not list verbatim
+— a subdomain of one included, a wildcard where the workflow names a host
+(or the reverse) — drops out of the intersection, and a binding left with
+none is deny-all. A `gitlab_pat`
 declared with `hosts: ["gitlab.example.com"]` therefore binds usefully
 with `allowed_hosts: ["gitlab.example.com"]` and not with
-`["gitlab.example.com/api"]`.
+`["*.gitlab.example.com"]`.
 
 REST surface:
 `/api/teams/{id}/bots/{bot_id}/bindings`

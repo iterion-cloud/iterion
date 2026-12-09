@@ -68,7 +68,7 @@ func init() {
 	secretCmd.PersistentFlags().StringVar(&secretOpts.StoreDir, "store-dir", "", "Run store directory override (default: managed store for the working directory)")
 	secretCmd.PersistentFlags().BoolVar(&secretOpts.Project, "project", false, "Target the per-project store (overrides global by name)")
 	secretSetCmd.Flags().StringVar(&secretOpts.FromEnv, "from-env", "", "Read the value from this environment variable instead of prompting")
-	secretSetCmd.Flags().StringSliceVar(&secretOpts.Hosts, "hosts", nil, "Egress host allowlist for the secret (comma-separated); empty = unrestricted")
+	secretSetCmd.Flags().StringSliceVar(&secretOpts.Hosts, "hosts", nil, "Egress host allowlist for the secret (comma-separated): exact hosts, *.example.org for one subdomain label, **.example.org for any depth; empty = unrestricted")
 	secretSetCmd.Flags().StringVar(&secretOpts.Kind, "kind", "", "Shape to validate the value against: token|json|pem|raw (default: inferred from the value; raw skips the check)")
 
 	secretCmd.AddCommand(secretSetCmd, secretListCmd, secretRmCmd)

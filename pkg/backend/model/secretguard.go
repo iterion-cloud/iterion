@@ -279,7 +279,7 @@ func declaredWorkflowSecrets(wf *ir.Workflow, vars map[string]string, generic ma
 //   - workflow empty, binding set -> the binding's hosts (narrows from any)
 //   - both set, overlapping     -> their intersection (narrowest)
 //   - both set, disjoint        -> deny-all ([""], an unmatchable host —
-//     secretguard.hostMatch returns false for the empty pattern, so the
+//     secrethost.Match returns false for the empty pattern, so the
 //     secret is never materialised toward any host; this is distinct from
 //     a nil list, which means allow-any).
 func effectiveSecretHosts(workflow, binding []string) []string {

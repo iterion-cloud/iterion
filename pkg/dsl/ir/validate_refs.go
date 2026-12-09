@@ -2,13 +2,13 @@ package ir
 
 import (
 	"fmt"
-	"net/netip"
 	"path"
 	"slices"
 	"strings"
 
 	"github.com/SocialGouv/iterion/pkg/dsl/ast"
 	"github.com/SocialGouv/iterion/pkg/dsl/expr"
+	"github.com/SocialGouv/iterion/pkg/dsl/secrethost"
 	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
 	"github.com/SocialGouv/iterion/pkg/store"
 )
@@ -554,9 +554,9 @@ func (c *compiler) validateSecrets(w *Workflow) {
 				"secret %q: env %q is not a valid environment variable name", name, s.Env)
 		}
 		for _, h := range s.Hosts {
-			if !validSecretHost(h) {
+			if err := secrethost.Validate(h); err != nil {
 				c.errorf(DiagInvalidSecretHost,
-					"secret %q: hosts entry %q must be a bare hostname, parent domain, or IP without scheme/path", name, h)
+					"secret %q: hosts entry %q is refused: %v — an entry names one host exactly (api.example.org), its subdomains through *.example.org (one label) or **.example.org (any depth), or an IP", name, h, err)
 			}
 		}
 		c.validateSecretSinks(name, s)
@@ -645,42 +645,6 @@ func (c *compiler) validateSecretPlaceholders(w *Workflow) {
 		}
 		owner[ph] = name
 	}
-}
-
-func validSecretHost(h string) bool {
-	h = strings.TrimSpace(h)
-	if h == "" || strings.Contains(h, "://") || strings.ContainsAny(h, "/?#@\\ \t\n\r\x00%") {
-		return false
-	}
-	if _, err := netip.ParseAddr(h); err == nil {
-		return true
-	}
-	if strings.Contains(h, ":") || len(h) > 253 || strings.HasPrefix(h, ".") || strings.HasSuffix(h, ".") {
-		return false
-	}
-	for _, label := range strings.Split(h, ".") {
-		if !validHostnameLabel(label) {
-			return false
-		}
-	}
-	return true
-}
-
-func validHostnameLabel(label string) bool {
-	if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-		return false
-	}
-	for _, r := range label {
-		switch {
-		case r >= 'A' && r <= 'Z':
-		case r >= 'a' && r <= 'z':
-		case r >= '0' && r <= '9':
-		case r == '-':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 func validEnvName(s string) bool {

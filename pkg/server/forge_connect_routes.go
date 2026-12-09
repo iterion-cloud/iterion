@@ -406,7 +406,7 @@ func (s *Server) completeForgeReauthorize(w http.ResponseWriter, r *http.Request
 	// now. A failure leaves the row fixed and the secret stale: the operator
 	// retries the gesture, which is idempotent.
 	if conn.ManagedSecretID != "" {
-		if err := forge.RewriteManagedSecret(ctx, s.genericSecrets, s.sealer, conn.ManagedSecretID, tok.AccessToken, nil); err != nil {
+		if err := forge.RewriteManagedSecret(ctx, s.genericSecrets, s.sealer, conn.ManagedSecretID, tok.AccessToken, nil, forge.ForgeTokenEgressHosts(&conn)); err != nil {
 			httpError(w, http.StatusInternalServerError, "the connection is re-authorised but its managed secret could not be rewritten: %v — retry the re-authorise", err)
 			return
 		}

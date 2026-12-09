@@ -237,6 +237,45 @@ secrets:
     hosts: ["api.github.com", "github.com"] # egress scoping (Layer 2)
 ```
 
+### The host rule
+
+A `hosts:` entry names hosts **exactly**, and every list that scopes a
+secret reads it the same way ([`pkg/dsl/secrethost`](../pkg/dsl/secrethost/secrethost.go)):
+the declaration's `hosts:`, a stored secret's `allowed_hosts`
+(`iterion secret set --hosts`, a forge connection's managed token), a
+bot-secret binding's `allowed_hosts`, and the egress table of a crossing
+LLM credential.
+
+| entry | matches | does not match |
+|---|---|---|
+| `example.org` | `example.org` | `api.example.org`, `example.org.evil` |
+| `*.example.org` | `api.example.org` | `example.org`, `a.b.example.org` |
+| `**.example.org` | `api.example.org`, `a.b.example.org` | `example.org` |
+| `192.0.2.1`, `::1` | that address | any name |
+
+A subdomain is not owned by its parent domain's owner — user pages,
+review apps and tenant subdomains live under domains a credential trusts —
+so the wildcard is the explicit opt-in for the subdomains the vendor does
+control; list the apex beside it when both are wanted. The `*.` and `**.`
+forms mean what they mean in the sandbox network allowlist. Case, a
+trailing dot and the destination's `:port` do not take part in the match.
+
+An entry that is not a host pattern is refused where it is written, naming
+it: the compiler (C092), `iterion secret set --hosts`, the local secrets
+API and a binding's write answer an error for an empty entry, a scheme, a
+path, a port, a bare `*` or `**`, a wildcard that is not a whole leading
+label (`a*.example.org`, `api.*.example.org`), and a wildcard over a single
+label (`*.com`). No public-suffix list ships in this tree, so a two-label
+public suffix (`*.co.uk`) is not detected. An invalid entry that reaches the
+guard anyway — a record written before the rule — matches nothing.
+
+A managed forge token is pinned to its forge's exact hosts: `github.com`,
+`api.github.com`, `codeload.github.com` and `uploads.github.com` for
+github.com, the forge host alone for a self-hosted forge (its API is a path
+of that host). Every rewrite of the token — a refresh, a re-authorise, a PAT
+replacement, a project-bot rotation — re-pins that list into the stored
+lock, keeping the operator's own entries.
+
 Reference as `{{secrets.deploy_key}}` in prompts and tool/shell commands —
 at the sinks the declaration grants ([sinks](#sinks--where-a-declared-secret-may-be-materialised)).
 Materialization happens immediately before exec, keeping the placeholder
@@ -838,8 +877,9 @@ rewrite the plaintext request (Deno-parity secret handling):
   injected into the sandbox so in-container clients trust the leaves.
 - **Substitution** ([`inspect.go`](../pkg/sandbox/netproxy/inspect.go)):
   `MaterializeForHostWithin` swaps placeholder→value, but only toward a
-  secret's approved `hosts:` (a secret that declares none goes toward any
-  host), and within the inspection bound.
+  secret's approved `hosts:`, matched exactly ([the host rule](#the-host-rule);
+  a secret that declares none goes toward any host), and within the
+  inspection bound.
 - **Content DLP**: `ExfiltratesTo` blocks (403) a real secret value bound
   for a host it isn't scoped to — defeats domain-fronting the host
   allowlist can't see.

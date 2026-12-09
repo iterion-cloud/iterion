@@ -1269,22 +1269,35 @@ func (o *Orchestrator) restoreConfig(ctx context.Context, w configWrite) error {
 	return nil
 }
 
-// forgeTokenEgressHosts returns the egress host allowlist a connection's
-// managed forge token is pinned to — the connection's forge host. The
-// secret guard's parent-domain match (host.go: "github.com" also permits
-// "api.github.com"/"codeload.github.com") means this single host covers the
-// API + git + upload subdomains a forge token legitimately needs, while
-// blocking exfiltration to any off-forge host. Without it a prompt-injected
-// bot holding the token could ship it to an arbitrary host. Empty (→ nil,
-// unrestricted) only if the connection resolves no host, which should not
-// happen.
-func forgeTokenEgressHosts(conn *Connection) []string {
+// ForgeTokenEgressHosts returns the egress host allowlist a connection's
+// managed forge token is pinned to. Hosts match exactly (secrethost), so the
+// list names every host the token legitimately serves: the forge host, and
+// for github.com the API and upload hosts it publishes beside it
+// (githubDotComTokenHosts). A self-hosted forge serves its API under its own
+// host (GitHub Enterprise /api/v3, GitLab /api/v4), so its token is pinned
+// to that host alone — a subdomain of a self-hosted forge may serve user
+// content (GitHub Enterprise pages, GitLab review apps). Without the pin a
+// prompt-injected bot holding the token could ship it to an arbitrary host.
+// Empty (→ nil, unrestricted) only if the connection resolves no host,
+// which should not happen.
+func ForgeTokenEgressHosts(conn *Connection) []string {
 	h := conn.Host()
 	if h == "" {
 		return nil
 	}
+	if h == githubDotComHost {
+		return append([]string(nil), githubDotComTokenHosts...)
+	}
 	return []string{h}
 }
+
+const githubDotComHost = "github.com"
+
+// githubDotComTokenHosts are the github.com hosts a forge token is presented
+// to: git over HTTPS, the REST and GraphQL API (forge/github: api.github.com),
+// release asset uploads and repository archives. GitHub serves user content
+// on other domains (github.io, githubusercontent.com), never here.
+var githubDotComTokenHosts = []string{githubDotComHost, "api.github.com", "codeload.github.com", "uploads.github.com"}
 
 // narrowGitHubAppSecret best-effort re-mints a github_app connection's managed
 // forge token scoped to its now-current provisioned repo set + minimal
@@ -1316,6 +1329,7 @@ func (o *Orchestrator) narrowGitHubAppSecret(ctx context.Context, conn *Connecti
 	gs.Last4 = secrets.Last4(token)
 	gs.Fingerprint = secrets.FingerprintSHA256(token)
 	gs.ForgeTokenProof = out.TokenProof
+	gs.AllowedHosts = unionHosts(gs.AllowedHosts, ForgeTokenEgressHosts(conn))
 	_ = o.Secrets.Update(ctx, gs)
 }
 
@@ -1382,7 +1396,7 @@ func (o *Orchestrator) ensureManagedSecret(ctx context.Context, conn *Connection
 		Last4:        secrets.Last4(token),
 		Fingerprint:  secrets.FingerprintSHA256(token),
 		SealedSecret: sealed,
-		AllowedHosts: forgeTokenEgressHosts(conn), // egress lock, see forgeTokenEgressHosts
+		AllowedHosts: ForgeTokenEgressHosts(conn), // egress lock, see ForgeTokenEgressHosts
 		CreatedBy:    actor,
 		CreatedAt:    now,
 	}

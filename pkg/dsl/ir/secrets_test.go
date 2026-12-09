@@ -163,32 +163,6 @@ workflow w:
 	}
 }
 
-func TestValidSecretHost(t *testing.T) {
-	cases := []struct {
-		host string
-		want bool
-	}{
-		{"api.github.com", true},
-		{"github.com", true},
-		{"localhost", true},
-		{"127.0.0.1", true},
-		{"2001:db8::1", true},
-		{"https://api.github.com", false},
-		{"api.github.com/path", false},
-		{"api.github.com:443", false},
-		{"*.github.com", false},
-		{"github.com.", false},
-		{"bad_label.example", false},
-		{"-bad.example", false},
-		{"[2001:db8::1]:443", false},
-	}
-	for _, tc := range cases {
-		if got := validSecretHost(tc.host); got != tc.want {
-			t.Errorf("validSecretHost(%q) = %v, want %v", tc.host, got, tc.want)
-		}
-	}
-}
-
 func TestSecretsUnknownRefDiagnostic(t *testing.T) {
 	src := `
 secrets:

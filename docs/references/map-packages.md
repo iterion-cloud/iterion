@@ -247,6 +247,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/dsl/parser` | — | — |
 | `pkg/dsl/parser/parsertest` | how a test outside pkg/dsl/parser reads a source in one value: the strict reading (parser.Parse). | — |
 | `pkg/dsl/readbudget` | resolves the read budget: how much one bot may ask its readers to record. | — |
+| `pkg/dsl/secrethost` | judges a destination against the host lists that scope a secret's egress. | — |
 | `pkg/dsl/secretsink` | names the materialization sinks a declared secret may be granted to — the `sinks:` vocabulary of a `.bot` secret declaration… | — |
 | `pkg/dsl/spec` | the declarative registry of the `.bot` DSL's property surface: for every declaration kind, node kind and anonymous block, the properties it accepts,… | — |
 | `pkg/dsl/types` | defines shared enum types used by both the AST and IR packages. | — |

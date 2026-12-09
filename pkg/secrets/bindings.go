@@ -13,6 +13,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/SocialGouv/iterion/pkg/dsl/secrethost"
 	"github.com/SocialGouv/iterion/pkg/internal/mongoutil"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
 	"github.com/SocialGouv/iterion/pkg/store"
@@ -165,6 +166,9 @@ func bindingUniqueKey(b BotSecretBinding) [3]string {
 func (b BotSecretBinding) Validate() error {
 	if strings.TrimSpace(b.DeclaredName()) == "" {
 		return fmt.Errorf("secrets: bot binding needs the workflow name it resolves under")
+	}
+	if err := secrethost.ValidateAll(b.AllowedHosts); err != nil {
+		return fmt.Errorf("secrets: bot binding allowed_hosts: %w", err)
 	}
 	switch kind := b.EffectiveKind(); kind {
 	case BindingKindSecret:

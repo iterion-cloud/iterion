@@ -835,7 +835,7 @@ func TestAFileSecretWithoutItsNewlineIsBlockedTowardAnotherHost(t *testing.T) {
 	if !g.ExfiltratesTo(req, "evil.example") {
 		t.Fatal("a host-scoped file secret sent without its final newline passed the egress gate")
 	}
-	if g.ExfiltratesTo(req, "api.github.com") {
+	if g.ExfiltratesTo(req, "github.com") {
 		t.Fatal("control: the secret's own host is blocked")
 	}
 }

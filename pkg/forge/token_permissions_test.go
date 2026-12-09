@@ -22,7 +22,7 @@ func TestRefreshWritesAndClearsTokenProofWithThePlaintext(t *testing.T) {
 	now := time.Now()
 	proof := secrets.NewTokenPermissionProof("first", map[string]string{"workflows": "write"}, now.Add(time.Hour))
 	for _, out := range []RefreshedToken{{AccessToken: "first", TokenProof: proof}, {AccessToken: "second"}} {
-		if err := w.rewriteManagedSecret(ctx, "managed", out); err != nil {
+		if err := w.rewriteManagedSecret(ctx, "managed", out, nil); err != nil {
 			t.Fatal(err)
 		}
 		rec, err := s.Get(ctx, "managed")

@@ -14,7 +14,7 @@ func TestMaterializeForHost_Scoping(t *testing.T) {
 	}, DefaultConfig())
 	ph := "__ITERION_SECRET_gh__"
 
-	// Approved host (and parent-domain): substitute.
+	// Approved host: substitute.
 	if got, _ := g.MaterializeForHostWithin("Bearer "+ph, "api.github.com", math.MaxInt); got != "Bearer "+real {
 		t.Errorf("approved host not materialised: %q", got)
 	}
@@ -103,9 +103,9 @@ func TestExfiltratesTo_Gate(t *testing.T) {
 	if !g.ExfiltratesTo("Authorization: Bearer "+real, "evil.com") {
 		t.Error("real value to unapproved host should be flagged")
 	}
-	// Parent-domain match: api.github.com is permitted by github.com.
-	if g.ExfiltratesTo("Bearer "+real, "api.github.com") {
-		t.Error("approved (parent-domain) host must not be flagged")
+	// The approved host itself is not flagged.
+	if g.ExfiltratesTo("Bearer "+real, "github.com") {
+		t.Error("approved host must not be flagged")
 	}
 	// base64-encoded value to an unapproved host → still caught.
 	enc := base64.StdEncoding.EncodeToString([]byte(real))
@@ -127,5 +127,45 @@ func TestHostScoping_UnrestrictedSecret(t *testing.T) {
 	}
 	if g.ExfiltratesTo(real, "anything.example") {
 		t.Error("unrestricted secret must never be flagged as exfiltration")
+	}
+}
+
+// A secret scoped to a domain reaches that host and none of its subdomains:
+// a subdomain may be served by someone other than the credential's owner
+// (user pages, review apps). The real value toward the subdomain is
+// exfiltration, and its placeholder stays a placeholder there.
+func TestHostScopeIsExactNotTheParentDomain(t *testing.T) {
+	const real = "tok_SCOPED0123456789abcdefABCDEF0123"
+	const ph = "__ITERION_SECRET_tok__"
+	g := New([]Secret{{Name: "tok", Value: real, Placeholder: ph, Hosts: []string{"example.org"}}}, DefaultConfig())
+
+	if got, _ := g.MaterializeForHostWithin("Bearer "+ph, "example.org", math.MaxInt); got != "Bearer "+real {
+		t.Fatalf("the scoped host itself: %q, want the value", got)
+	}
+	if got, _ := g.MaterializeForHostWithin("Bearer "+ph, "api.example.org", math.MaxInt); got != "Bearer "+ph {
+		t.Errorf("a subdomain of the scoped host was handed the value: %q", got)
+	}
+	if !g.ExfiltratesTo("Bearer "+real, "attacker.example.org") {
+		t.Error("the real value toward a subdomain of the scoped host was not flagged as exfiltration")
+	}
+}
+
+// An explicit `*.` entry opens one subdomain label, never the apex, and a
+// host that merely contains the domain is no subdomain of it.
+func TestHostScopeWildcardOpensSubdomainsOnly(t *testing.T) {
+	const real = "tok_WILDCARD0123456789abcdefABCDEF01"
+	const ph = "__ITERION_SECRET_tok__"
+	g := New([]Secret{{Name: "tok", Value: real, Placeholder: ph, Hosts: []string{"*.example.org"}}}, DefaultConfig())
+
+	if got, _ := g.MaterializeForHostWithin(ph, "a.example.org", math.MaxInt); got != real {
+		t.Errorf("a.example.org under *.example.org: %q, want the value", got)
+	}
+	for _, host := range []string{"example.org", "a.example.org.evil", "aexample.org"} {
+		if got, _ := g.MaterializeForHostWithin(ph, host, math.MaxInt); got != ph {
+			t.Errorf("%s under *.example.org was handed the value", host)
+		}
+		if !g.ExfiltratesTo(real, host) {
+			t.Errorf("the real value toward %s under *.example.org was not flagged", host)
+		}
 	}
 }
