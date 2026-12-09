@@ -151,7 +151,7 @@ forge:
   token_scopes:
     pull_requests: write
     repository: read
-  secret: forge_token            # the pin name; the server seals a clone credential only under forge_token, gitlab_token or github_token (main.bot declares no secret for it)
+  secret: forge_token            # the pin name: forge_token, gitlab_token or github_token (any other is refused at load); main.bot declares no secret for it
   webhook:
     launch_vars: { pr_review_mode: summary }
     min_replier_role: developer

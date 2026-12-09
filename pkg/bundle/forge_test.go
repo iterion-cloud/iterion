@@ -103,8 +103,8 @@ func TestForgeRequirements_SecretNameDefault(t *testing.T) {
 	if got := (&ForgeRequirements{Secret: "  "}).SecretName(); got != DefaultForgeSecretName {
 		t.Errorf("blank secret: want %q, got %q", DefaultForgeSecretName, got)
 	}
-	if got := (&ForgeRequirements{Secret: "gl_pat"}).SecretName(); got != "gl_pat" {
-		t.Errorf("explicit secret: want gl_pat, got %q", got)
+	if got := (&ForgeRequirements{Secret: "gitlab_token"}).SecretName(); got != "gitlab_token" {
+		t.Errorf("explicit secret: want gitlab_token, got %q", got)
 	}
 }
 

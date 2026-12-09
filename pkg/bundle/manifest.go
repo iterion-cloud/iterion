@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	gitlib "github.com/SocialGouv/iterion/pkg/git"
 	"github.com/SocialGouv/iterion/pkg/llmroute"
 	"github.com/SocialGouv/iterion/pkg/retrypolicy"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
 // CurrentManifestSchema is the manifest schema version this build understands.
@@ -657,6 +659,12 @@ const (
 // a run's clone credential under.
 const DefaultForgeSecretName = "forge_token"
 
+// ErrForgeSecretNotCloneCredential identifies a manifest whose forge.secret
+// names no clone credential (secrets.CloneCredentialNames): the server
+// resolves a run's clone credential under those names only, so a pin under
+// any other name would be silently ignored.
+var ErrForgeSecretNotCloneCredential = errors.New("forge.secret is not a clone credential name")
+
 // KnownForgeEvents is the closed set of normalized event names a
 // manifest may declare in forge.events. decodeManifest rejects anything
 // else so a typo fails fast at parse time (same bar as attachments:).
@@ -882,10 +890,11 @@ type ForgeRequirements struct {
 
 	// Secret is the name the orchestrator pins the connection's managed
 	// forge token under, as a secret override of the integration's
-	// launches. Empty defaults to DefaultForgeSecretName. The server
-	// resolves a run's clone credential under secrets.CloneCredentialNames
-	// only, so a pin under any other name seals no clone credential. No
-	// workflow declares it: the token is never mounted.
+	// launches. Empty defaults to DefaultForgeSecretName; any other value
+	// must be one of secrets.CloneCredentialNames, the names the server
+	// resolves a run's clone credential under (refused at load otherwise:
+	// ErrForgeSecretNotCloneCredential). No workflow declares it: the token
+	// is never mounted.
 	Secret string `yaml:"secret,omitempty"`
 
 	// Webhook carries the launch-side knobs the orchestrator copies into
@@ -1998,7 +2007,8 @@ func validateRepoRequirement(r *RepoRequirement) error {
 
 // validateForgeRequirements rejects an unknown event name or a malformed
 // token-scope entry in a manifest `forge:` block at parse time, so a typo
-// fails fast (same bar as attachments:).
+// fails fast (same bar as attachments:). forge.secret must be one of
+// secrets.CloneCredentialNames (ErrForgeSecretNotCloneCredential).
 func validateForgeRequirements(f *ForgeRequirements) error {
 	if f == nil {
 		return nil
@@ -2010,6 +2020,10 @@ func validateForgeRequirements(f *ForgeRequirements) error {
 	}
 	if err := validateForgeLabels("forge.labels", f.Labels); err != nil {
 		return err
+	}
+	if name := strings.TrimSpace(f.Secret); name != "" && !slices.Contains(secrets.CloneCredentialNames, name) {
+		return fmt.Errorf("forge.secret %q: %w — the server seals a run's clone credential only under %s, so a pin under %q would reach no run; use forge_token, gitlab_token or github_token (or omit forge.secret: it defaults to %s)",
+			name, ErrForgeSecretNotCloneCredential, strings.Join(secrets.CloneCredentialNames, ", "), name, DefaultForgeSecretName)
 	}
 	for key, level := range f.TokenScopes {
 		if !knownForgeScopeKeys[key] {

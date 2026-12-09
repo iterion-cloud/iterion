@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
 	"github.com/SocialGouv/iterion/pkg/backend/tool"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
 // TestReviewPrAssembledRequestIsByteStableAcrossWorkspaces is review-pr's
@@ -48,9 +48,9 @@ func TestReviewPrAssembledRequestIsByteStableAcrossWorkspaces(t *testing.T) {
 		t.Helper()
 		// The run's clone credential, redaction only: review-pr declares no
 		// secret, so nothing renders a mount path into the request.
-		guard := secretguard.New([]secretguard.Secret{
-			{Name: CloneCredentialGuardName, Value: "prefix-stability-forge-41ba", RedactOnly: true},
-		}, secretguard.DefaultConfig())
+		guard := BuildSecretGuard(secrets.WithCredentials(context.Background(), secrets.Credentials{
+			Clone: &secrets.CloneCredential{Name: "forge_token", Token: "prefix-stability-forge-41ba", Origins: []string{"https://gitlab.example"}},
+		}), wf, nil, nil)
 		tools := tool.NewRegistry()
 		if err := tool.RegisterClawBuiltinsWithEnv(tools, ws, []string{"HOME=" + home, "TMPDIR=" + t.TempDir()}); err != nil {
 			t.Fatal(err)

@@ -12,12 +12,12 @@ import (
 
 	"github.com/SocialGouv/iterion/internal/gittest"
 	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
 	"github.com/SocialGouv/iterion/pkg/backend/tool"
 	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
 	"github.com/SocialGouv/iterion/pkg/dsl/unit"
 	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/SocialGouv/iterion/pkg/secrets"
 )
 
 // The cross-run prefix-cache promise of #3283 S3: the request claw assembles
@@ -67,9 +67,9 @@ func TestConverseAssembledRequestIsByteStableAcrossWorkspaces(t *testing.T) {
 		t.Helper()
 		// The run's clone credential, redaction only: the workflow declares
 		// no secret, so nothing renders a mount path into the prompt.
-		guard := secretguard.New([]secretguard.Secret{{
-			Name: CloneCredentialGuardName, Value: token, RedactOnly: true,
-		}}, secretguard.DefaultConfig())
+		guard := BuildSecretGuard(secrets.WithCredentials(context.Background(), secrets.Credentials{
+			Clone: &secrets.CloneCredential{Name: "forge_token", Token: token, Origins: []string{"https://gitlab.example"}},
+		}), wf, nil, nil)
 		tools := tool.NewRegistry()
 		// The workspace is the tools' cwd at execution; the DEFS (name,
 		// description, schema) are static text. Registered per workspace so

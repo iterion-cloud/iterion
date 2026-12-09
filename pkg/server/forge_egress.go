@@ -744,8 +744,10 @@ func secretOverrideStatus(err error) int {
 type secretOverrideLane struct {
 	// kind names the lane in a refusal ("webhook", "trigger subscription").
 	kind string
-	// forgeNames are the workflow-secret names the lane's bots read their
-	// forge token under: forge_token and each bot's manifest forge.secret.
+	// forgeNames are the names the server resolves the lane's bots' clone
+	// credential under: forge_token and each bot's manifest forge.secret —
+	// always among secrets.CloneCredentialNames, since a manifest naming
+	// another is refused at load (bundle.ErrForgeSecretNotCloneCredential).
 	forgeNames []string
 	// provider is a webhook lane's forge provider; "" on a webhook lane that
 	// talks to no forge (generic, connector) and on a trigger lane.
@@ -759,8 +761,9 @@ type secretOverrideLane struct {
 }
 
 // forgeSecretNamesFor is forge_token plus the manifest forge.secret of each
-// bot, as the team that owns the lane resolves it. A bot whose manifest does
-// not resolve contributes the default name only.
+// bot, as the team that owns the lane resolves it: a subset of
+// secrets.CloneCredentialNames. A bot whose manifest does not resolve
+// contributes the default name only.
 func (s *Server) forgeSecretNamesFor(ctx context.Context, tenantID string, botIDs ...string) []string {
 	seen := map[string]bool{bundle.DefaultForgeSecretName: true}
 	names := []string{bundle.DefaultForgeSecretName}
