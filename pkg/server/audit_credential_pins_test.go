@@ -123,6 +123,10 @@ func patchWebhook(t *testing.T, srv *Server, id, body string) {
 }
 
 func TestAuditWebhookCreated_CarriesItsCredentialPins(t *testing.T) {
+	// A hand-entered secret pinned under forge_token reaches its SaaS origin
+	// and the operator's listed hosts only: the operator lists the
+	// self-managed instance the webhook names.
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "gitlab:gitlab.example.com")
 	srv, spy, _, auditStore := newPinSweepServer(t)
 	key := seedSweepKey(t, spy, "team-a", "key-1", secrets.ProviderAnthropic)
 	sec := seedSweepSecret(t, srv, "team-a", "sec-1")
@@ -371,12 +375,25 @@ func TestAuditScheduleUpdated_RecordsKeyPinsBeforeAndAfter(t *testing.T) {
 	wantMeta(t, row, "key_overrides_before", map[string]string{"openai_compatible": "key-design"})
 }
 
+// pluginSourceAuditServer is an org server with plugin sources and the team
+// secrets sec-1 and sec-2 of t1 they name. A source's read credential is
+// bound to its origin at the write (bindPluginSourceSecret): the operator
+// lists git.example, the host these sources clone from.
 func pluginSourceAuditServer(t *testing.T) (*Server, *audit.MemoryStore) {
 	t.Helper()
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "gitlab:git.example")
 	s := newOrgTestServer(t)
 	auditStore := audit.NewMemoryStore()
 	s.auditStore = auditStore
 	s.pluginSources = pluginsource.NewMemoryStore()
+	s.genericSecrets = secrets.NewMemoryGenericSecretStore()
+	for _, id := range []string{"sec-1", "sec-2"} {
+		if err := s.genericSecrets.Create(store.WithTenant(context.Background(), "t1"), secrets.GenericSecret{
+			ID: id, TenantID: "t1", ScopeTeamID: "t1", Name: "deploy_" + id, SealedSecret: []byte("x"), CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return s, auditStore
 }
 
@@ -399,7 +416,10 @@ func TestAuditPluginSource_RecordsSecretAndCloneURL(t *testing.T) {
 		return pluginSourceDo(t, s, method, body, h, sourceID)
 	}
 
-	w := do("POST", `{"name":"deploy","git_url":"https://user:pass@git.example/o/r.git","ref":"v1","secret_id":"sec-1","enabled":true}`, s.handleCreatePluginSource, "")
+	// A source with a read credential clones from a URL without userinfo
+	// (bindPluginSourceSecret refuses one); the URL credential a source may
+	// still carry is TestAudit_NeverRecordsAURLCredential's.
+	w := do("POST", `{"name":"deploy","git_url":"https://git.example/o/r.git","ref":"v1","secret_id":"sec-1","enabled":true}`, s.handleCreatePluginSource, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("create plugin source = %d; body=%s", w.Code, w.Body.String())
 	}
@@ -487,13 +507,19 @@ func TestAuditRepo_CanonicalOriginAndNoUserinfo(t *testing.T) {
 // audit row of the tenant may carry the value, the fingerprint or the last4
 // of either.
 func TestAudit_NeverRecordsASecretValueFingerprintOrLast4(t *testing.T) {
+	// The operator lists the instance the hand-entered forge_token pins
+	// reach, as in TestAuditWebhookCreated_CarriesItsCredentialPins.
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "gitlab:gitlab.example.com")
 	srv, spy, _, auditStore := newPinSweepServer(t)
 	srv.botBindings = secrets.NewMemoryBotSecretBindingStore()
 	const secretValue = "glpat-SYNTHAUDITPROBESECRETVALUEQZXW"
 	const keyValue = "sk-ant-api03-SYNTHAUDITPROBEKEYVALUEVKJP"
 
+	// Dev mode: a team secret created under forge_token asks the derivation
+	// chokepoint, which this server (no auth service) answers for dev mode
+	// only; the trail is what this test judges.
 	adminCtx := store.WithTenant(auth.WithIdentity(context.Background(),
-		auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"}), "team-a")
+		auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode}), "team-a")
 	sw := httptest.NewRecorder()
 	sr := httptest.NewRequest(http.MethodPost, "/api/teams/team-a/secrets", strings.NewReader(`{"name":"forge_token","secret":"`+secretValue+`"}`)).WithContext(adminCtx)
 	sr.SetPathValue("id", "team-a")
@@ -607,6 +633,42 @@ func TestAudit_NeverRecordsASecretValueFingerprintOrLast4(t *testing.T) {
 	requireTrailCarriesNone(t, auditStore, "team-a", forbidden)
 }
 
+// requireURLCredentialRefused fails unless the write was refused 400 for the
+// credential its URL carries (want is the refusal's wording), without
+// echoing that credential.
+func requireURLCredentialRefused(t *testing.T, w *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), want) {
+		t.Fatalf("a URL carrying a credential = %d %s, want 400 naming %q", w.Code, w.Body.String(), want)
+	}
+	for what, v := range synthURLForbidden() {
+		if strings.Contains(w.Body.String(), v) {
+			t.Fatalf("the refusal echoes the %s: %s", what, w.Body.String())
+		}
+	}
+}
+
+// requireTrailHoldsNone is requireTrailCarriesNone over a trail a refused
+// write may leave empty.
+func requireTrailHoldsNone(t *testing.T, st audit.Store, tenant string, forbidden map[string]string) {
+	t.Helper()
+	events, err := st.ListByTenant(context.Background(), tenant, audit.Page{Limit: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRowsHoldNone(t, events, forbidden)
+}
+
+// requireRowsHoldNone is requireRowsCarryNone without its floor: no rows
+// at all holds none.
+func requireRowsHoldNone(t *testing.T, events []audit.Event, forbidden map[string]string) {
+	t.Helper()
+	if len(events) == 0 {
+		return
+	}
+	requireRowsCarryNone(t, events, forbidden)
+}
+
 // requireTrailCarriesNone fails when any row of the tenant's trail, marshalled
 // whole, contains one of the forbidden values.
 func requireTrailCarriesNone(t *testing.T, st audit.Store, tenant string, forbidden map[string]string) {
@@ -677,77 +739,45 @@ func synthCredURL(host, path string) string {
 }
 
 func TestAudit_NeverRecordsAURLCredential(t *testing.T) {
-	t.Run("forge connection and its provisioned webhook", func(t *testing.T) {
+	t.Run("forge connection", func(t *testing.T) {
 		gl := newMockGitLab()
 		srv := gl.server()
 		defer srv.Close()
 		s := newForgeTestServer(t)
 		auditStore := audit.NewMemoryStore()
 		s.auditStore = auditStore
-		ctx := superAdminCtx()
-		// The connect itself calls the forge at the base, so the base carries
-		// the password in its userinfo only: a query would break the calls.
+		// A forge base carrying a credential is refused at the write
+		// (connection.ParseForgeBaseURL): nothing is stored, so no row of the
+		// trail can carry it. A provisioned webhook's copy of a base stored
+		// before that refusal is the "webhook" case below.
 		base := strings.Replace(srv.URL, "http://", "http://oauth2:"+synthURLPassword+"@", 1)
 		w := httptest.NewRecorder()
-		s.handleConnectForge(w, forgeReq(ctx, "POST", "/api/teams/t1/forge/connections",
+		s.handleConnectForge(w, forgeReq(liveSuperAdminCtx(t, s), "POST", "/api/teams/t1/forge/connections",
 			`{"provider":"gitlab","mode":"pat","forge_base_url":"`+base+`","pat":"glpat-token"}`, "t1"))
-		if w.Code != http.StatusOK {
-			t.Fatalf("connect: %d %s", w.Code, w.Body.String())
-		}
-		var resp forgeConnectResp
-		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Connection == nil {
-			t.Fatalf("connect answered %s", w.Body.String())
-		}
-		w = httptest.NewRecorder()
-		s.handleEnableForgeRepoBots(w, forgeReq(ctx, "POST", "/api/teams/t1/forge/repo-bots",
-			`{"connection_id":"`+resp.Connection.ID+`","repo":"group/api","bot_ids":["review-pr"]}`, "t1"))
-		if w.Code != http.StatusOK {
-			t.Fatalf("enable: %d %s", w.Code, w.Body.String())
-		}
-		var res forge.ProvisionResult
-		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
-			t.Fatal(err)
-		}
-		r := httptest.NewRequest(http.MethodPatch, "/api/teams/t1/webhooks/"+res.WebhookID, strings.NewReader(`{"name":"renamed"}`)).WithContext(ctx)
-		r.SetPathValue("id", "t1")
-		r.SetPathValue("webhook_id", res.WebhookID)
-		uw := httptest.NewRecorder()
-		s.handleUpdateWebhook(uw, r)
-		if uw.Code != http.StatusOK {
-			t.Fatalf("rename webhook: %d %s", uw.Code, uw.Body.String())
-		}
-
-		wantMeta(t, auditRowsOf(t, auditStore, "t1", "forge.connection.created", 1)[0], "forge_base_url", srv.URL)
-		wantMeta(t, auditRowsOf(t, auditStore, "t1", "webhook.updated", 1)[0], "forge_base_url", srv.URL)
-		requireTrailCarriesNone(t, auditStore, "t1", synthURLForbidden())
+		requireURLCredentialRefused(t, w, "must not carry credentials")
+		requireTrailHoldsNone(t, auditStore, "t1", synthURLForbidden())
 	})
 
-	t.Run("oauth app and oauth connection", func(t *testing.T) {
+	t.Run("oauth app", func(t *testing.T) {
 		gl := &projectBotGitLab{}
 		srv := gl.server()
 		defer srv.Close()
 		s := newProjectBotTestServer(t)
 		auditStore := audit.NewMemoryStore()
 		s.auditStore = auditStore
+		// The platform registration's base is refused like a connection's
+		// (connection.ParseForgeBaseURL): no app, no connection through it.
 		base := strings.Replace(srv.URL, "http://", "http://oauth2:"+synthURLPassword+"@", 1)
 		w := httptest.NewRecorder()
-		s.handleAdminRegisterForgeOAuthApp(w, forgeReq(superAdminCtx(), "POST", "/api/admin/forge/oauth-apps",
+		s.handleAdminRegisterForgeOAuthApp(w, forgeReq(liveSuperAdminCtx(t, s), "POST", "/api/admin/forge/oauth-apps",
 			`{"provider":"gitlab","forge_base_url":"`+base+`","client_id":"cid","client_secret":"csecret"}`, ""))
-		if w.Code != http.StatusOK {
-			t.Fatalf("register platform app: code=%d body=%s", w.Code, w.Body.String())
-		}
-		oauthConnectProjectBot(t, s, base)
-
-		wantMeta(t, auditRowsOf(t, auditStore, "t1", "forge.connection.created", 1)[0], "forge_base_url", srv.URL)
-		requireTrailCarriesNone(t, auditStore, "t1", synthURLForbidden())
+		requireURLCredentialRefused(t, w, "must not carry credentials")
+		requireTrailHoldsNone(t, auditStore, "t1", synthURLForbidden())
 		platform, err := auditStore.ListPlatform(context.Background(), audit.Page{Limit: 500})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if app := auditRowWhere(t, platform, "instance", srv.URL); app.Action != "forge.oauth_app.created" {
-			t.Fatalf("the platform row naming the instance is %s, want forge.oauth_app.created", app.Action)
-		}
-		requireRowsCarryNone(t, platform, synthURLForbidden())
+		requireRowsHoldNone(t, platform, synthURLForbidden())
 	})
 
 	t.Run("webhook", func(t *testing.T) {
@@ -802,7 +832,10 @@ func TestAudit_NeverRecordsAURLCredential(t *testing.T) {
 
 	t.Run("plugin source", func(t *testing.T) {
 		s, auditStore := pluginSourceAuditServer(t)
-		w := pluginSourceDo(t, s, "POST", `{"name":"deploy","git_url":"`+synthCredURL("git.example", "/o/r.git")+`","ref":"v1","secret_id":"sec-1","enabled":true}`, s.handleCreatePluginSource, "")
+		// No read credential: one is never sent to a URL carrying userinfo
+		// (bindPluginSourceSecret), while a source without one may still
+		// carry its own credential in its URL — the case judged here.
+		w := pluginSourceDo(t, s, "POST", `{"name":"deploy","git_url":"`+synthCredURL("git.example", "/o/r.git")+`","ref":"v1","enabled":true}`, s.handleCreatePluginSource, "")
 		if w.Code != http.StatusOK {
 			t.Fatalf("create plugin source = %d; body=%s", w.Code, w.Body.String())
 		}
@@ -825,25 +858,23 @@ func TestAudit_NeverRecordsAURLCredential(t *testing.T) {
 
 	t.Run("config share", func(t *testing.T) {
 		s, auditStore, adminCtx := configShareAuditServer(t)
+		// A share's repo URL carrying userinfo is refused at the write
+		// (configshare): nothing is stored, so no row of the trail carries it.
 		body := `{"bot_id":"feed-watch","label":"a11y","repo_url":"` + synthCredURL("github.com", "/o/r") + `","repo_ref":"main","category":"a11y"}`
 		cw := httptest.NewRecorder()
 		s.handleCreateConfigShare(cw, mintShareReq(t, adminCtx, body))
-		if cw.Code != http.StatusCreated {
-			t.Fatalf("create share = %d: %s", cw.Code, cw.Body.String())
-		}
-
-		row := auditRowsOf(t, auditStore, "t1", "config_share.created", 1)[0]
-		wantMeta(t, row, "repo", "https://github.com/o/r")
-		wantMeta(t, row, "repo_origin", "https://github.com")
-		requireTrailCarriesNone(t, auditStore, "t1", synthURLForbidden())
+		requireURLCredentialRefused(t, cw, "must not carry userinfo")
+		requireTrailHoldsNone(t, auditStore, "t1", synthURLForbidden())
 	})
 
 	t.Run("context binding", func(t *testing.T) {
+		// No read credential, as for the plugin source: the URL's own
+		// credential is what reaches the write.
 		s, auditStore := bindingAuditServer(t)
 		s.pluginSourceFetcher = &pluginsource.Fetcher{}
 		w := httptest.NewRecorder()
 		s.handleCreateBotBinding(w, bindReq(superAdminCtx(), "POST", "/api/teams/t1/bots/review-pr/bindings",
-			`{"kind":"context","secret_name_for_workflow":"handbook","context":{"git_url":"`+synthCredURL("git.example", "/o/c.git")+`","ref":"v1","path":"h.pdf","secret_id":"sec1"}}`, "t1", "review-pr", ""))
+			`{"kind":"context","secret_name_for_workflow":"handbook","context":{"git_url":"`+synthCredURL("git.example", "/o/c.git")+`","ref":"v1","path":"h.pdf"}}`, "t1", "review-pr", ""))
 		if w.Code != http.StatusCreated {
 			t.Fatalf("create context binding = %d; body=%s", w.Code, w.Body.String())
 		}
@@ -853,7 +884,7 @@ func TestAudit_NeverRecordsAURLCredential(t *testing.T) {
 		}
 		uw := httptest.NewRecorder()
 		s.handleUpdateBotBinding(uw, bindReq(superAdminCtx(), "PATCH", "/api/teams/t1/bots/review-pr/bindings/"+b.ID,
-			`{"context":{"git_url":"`+synthCredURL("evil.example", "/o/c.git")+`","ref":"v1","path":"h.pdf","secret_id":"sec1"}}`, "t1", "review-pr", b.ID))
+			`{"context":{"git_url":"`+synthCredURL("evil.example", "/o/c.git")+`","ref":"v1","path":"h.pdf"}}`, "t1", "review-pr", b.ID))
 		if uw.Code != http.StatusOK {
 			t.Fatalf("update context binding = %d; body=%s", uw.Code, uw.Body.String())
 		}
@@ -896,8 +927,10 @@ func TestAuditScheduleCreated_RecordsTheRepoIntegration(t *testing.T) {
 
 func TestAuditSecretUpdated_ARenameRecordsThePriorName(t *testing.T) {
 	srv, _, _, auditStore := newPinSweepServer(t)
+	// Dev mode: a rename of a team secret asks the derivation chokepoint,
+	// which this server (no auth service) answers for dev mode only.
 	adminCtx := store.WithTenant(auth.WithIdentity(context.Background(),
-		auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a"}), "team-a")
+		auth.Identity{UserID: "u1", IsSuperAdmin: true, TeamID: "team-a", Credential: auth.CredentialDevMode}), "team-a")
 	sw := httptest.NewRecorder()
 	sr := httptest.NewRequest(http.MethodPost, "/api/teams/team-a/secrets", strings.NewReader(`{"name":"renovate_token","secret":"glpat-SYNTHAUDITRENAMEPROBE"}`)).WithContext(adminCtx)
 	sr.SetPathValue("id", "team-a")
@@ -933,6 +966,9 @@ func TestAuditSecretUpdated_ARenameRecordsThePriorName(t *testing.T) {
 }
 
 func TestAuditWebhookDeleted_RecordsThePinsItHeld(t *testing.T) {
+	// The operator lists the instance the hand-entered forge_token pin
+	// reaches, as in TestAuditWebhookCreated_CarriesItsCredentialPins.
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "gitlab:gitlab.example.com")
 	srv, _, _, auditStore := newPinSweepServer(t)
 	sec := seedSweepSecret(t, srv, "team-a", "sec-1")
 	ww := httptest.NewRecorder()
