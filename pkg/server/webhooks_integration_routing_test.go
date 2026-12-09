@@ -147,8 +147,10 @@ func TestWebhookLane_CarriesIntegrationOverridesToTheRunDoc(t *testing.T) {
 	}
 	cfg.ProjectAllowlist = nil // the probe delivery clones a stand-in URL
 
+	// The stand-in clone URL lives on the pinned forge: a pinned webhook
+	// refuses a clone URL of another origin (webhookPinnedRepoRefusal).
 	w := httptest.NewRecorder()
-	s.handleGenericWebhook(w, genReq(gitlabCtx(cfg), `{"bot":"review-pr","vars":{},"idempotency_key":"evt-routing-1","repo_url":"https://example.com/x.git","repo_ref":"main"}`))
+	s.handleGenericWebhook(w, genReq(gitlabCtx(cfg), `{"bot":"review-pr","vars":{},"idempotency_key":"evt-routing-1","repo_url":"`+srv.URL+`/x.git","repo_ref":"main"}`))
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("the delivery did not launch: code=%d body=%s", w.Code, w.Body.String())
 	}

@@ -83,6 +83,11 @@ type GenericResolution struct {
 	// (model.effectiveSecretHosts) so a binding can only narrow, never
 	// broaden, the policy.
 	AllowedHosts []string
+	// BindingHosts is the bot binding's OWN allowed_hosts, set only on a
+	// binding-tier resolution: the admin-set narrowing alone, without the
+	// secret's own lock AllowedHosts folds in. A caller that binds the
+	// credential from its provenance narrows by it, never widens.
+	BindingHosts []string
 }
 
 func ResolveGeneric(

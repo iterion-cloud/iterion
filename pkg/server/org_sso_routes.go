@@ -290,11 +290,19 @@ func (s *Server) loadTenantOrgSSORow(ctx context.Context, w http.ResponseWriter,
 	return row, true
 }
 
+// githubSSOOrigin is the forge origin GitHub SSO logins authenticate
+// against (pkg/auth/oidc's github.com endpoints): an org of that name on any
+// other GitHub instance is another org.
+var githubSSOOrigin = forgeOrigin{scheme: "https", host: "github.com"}
+
 // teamControlsGitHubOrg reports whether the team has proven control of a GitHub
-// org — an active forge GitHub connection whose token is an org admin. This is
-// the proof gate for GitHub SSO grants (an admin may only allow-list teams of a
-// GitHub org they actually administer, closing H-8). Returns false when forge
-// isn't wired or no connection proves control.
+// org — an active forge GitHub connection to github.com whose token is an org
+// admin. This is the proof gate for GitHub SSO grants (an admin may only
+// allow-list teams of a GitHub org they actually administer, closing H-8). A
+// connection to another GitHub instance proves nothing: a team admin creates
+// connections to any host, and that host answers what it likes about an org
+// of the same name. Returns false when forge isn't wired or no connection
+// proves control.
 func (s *Server) teamControlsGitHubOrg(ctx context.Context, teamID, org string) bool {
 	if s.forgeConnections == nil || s.sealer == nil || org == "" {
 		return false
@@ -307,16 +315,20 @@ func (s *Server) teamControlsGitHubOrg(ctx context.Context, teamID, org string) 
 		if conn.Provider != forge.ProviderGitHub || conn.Status != forge.StatusActive {
 			continue
 		}
+		if o, oerr := canonicalForgeBase(conn.BaseURL()); oerr != nil || o != githubSSOOrigin {
+			continue
+		}
 		token, err := connection.ForgeAdminToken(s.sealer, conn)
 		if err != nil {
 			continue
 		}
-		httpClient := s.forgeHTTPClient()
+		var installation int64
 		if conn.Kind == forge.KindGitHubApp {
 			// A github_app connection's sealed token is its installation's.
-			httpClient = forge.InstallationClient(httpClient, conn.InstallationID)
+			installation = conn.InstallationID
 		}
-		role, active, err := forgegithub.New(httpClient, conn.BaseURL(), token).OrgMembershipRole(ctx, org)
+		cred := forgeCredentialForConnection(conn, token, s.outboundStrict())
+		role, active, err := forgegithub.New(forge.InstallationClient(s.forgeEgressClient(cred), installation), conn.BaseURL(), cred.token).OrgMembershipRole(ctx, org)
 		if err == nil && active && role == "admin" {
 			return true
 		}

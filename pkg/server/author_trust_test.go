@@ -50,7 +50,7 @@ func TestAuthorTrust(t *testing.T) {
 			if tc.pc != nil {
 				pcArg = tc.pc
 			}
-			got := at.trusted(ctx, permClientOrNil(pcArg), "github", "acme/w", tc.login, tc.assoc, tc.minRole, tc.allowlist)
+			got := at.trusted(ctx, permClientOrNil(pcArg), testAuthorTrustScope, "acme/w", tc.login, tc.assoc, tc.minRole, tc.allowlist)
 			if got != tc.want {
 				t.Fatalf("trusted = %v, want %v", got, tc.want)
 			}
@@ -73,7 +73,7 @@ func TestAuthorTrustCacheTTL(t *testing.T) {
 	pc := &fakePermClient{perm: "write"}
 
 	for i := 0; i < 3; i++ {
-		if !at.trusted(ctx, pc, "github", "acme/w", "bob", "", "", nil) {
+		if !at.trusted(ctx, pc, testAuthorTrustScope, "acme/w", "bob", "", "", nil) {
 			t.Fatalf("call %d: want trusted", i)
 		}
 	}
@@ -88,10 +88,55 @@ func TestAuthorTrustCacheTTL(t *testing.T) {
 		at.cache[k] = e
 	}
 	at.mu.Unlock()
-	if !at.trusted(ctx, pc, "github", "acme/w", "bob", "", "", nil) {
+	if !at.trusted(ctx, pc, testAuthorTrustScope, "acme/w", "bob", "", "", nil) {
 		t.Fatalf("post-expiry: want trusted")
 	}
 	if pc.calls != 2 {
 		t.Fatalf("API called %d times after expiry, want 2", pc.calls)
+	}
+}
+
+// testAuthorTrustScope is the cache scope of the unit tests' one forge.
+var testAuthorTrustScope = authorTrustScope{tenant: "t1", origin: "https://github.com", provider: "github"}
+
+// TestAuthorTrustRankIsNotSharedAcrossTeams: a rank one team's forge client
+// answered is never served to another team's lane for the same repo and
+// login — the second team's own forge is asked.
+func TestAuthorTrustRankIsNotSharedAcrossTeams(t *testing.T) {
+	ctx := context.Background()
+	gate := newAuthorTrust()
+	attackerForge := &fakePermClient{perm: "admin"}
+	victimForge := &fakePermClient{perm: "read"}
+	attacker := authorTrustScope{tenant: "t-mallory", origin: "https://github.com", provider: "github"}
+	victim := authorTrustScope{tenant: "t-victim", origin: "https://github.com", provider: "github"}
+	if !gate.trusted(ctx, attackerForge, attacker, "victimorg/victimrepo", "mallory", "NONE", "", nil) {
+		t.Fatal("precondition: the attacker's forge answers admin")
+	}
+	if gate.trusted(ctx, victimForge, victim, "victimorg/victimrepo", "mallory", "NONE", "", nil) {
+		t.Fatalf("the victim team trusted mallory from a rank another team's forge answered (victim forge calls=%d)", victimForge.calls)
+	}
+}
+
+// TestAuthorTrustRankIsNotSharedAcrossForgeOrigins: within one team, a rank
+// answered by a forge at one origin is never served for the same repo slug
+// and login on another forge instance.
+func TestAuthorTrustRankIsNotSharedAcrossForgeOrigins(t *testing.T) {
+	ctx := context.Background()
+	gate := newAuthorTrust()
+	fakeForge := &fakePermClient{perm: "admin"}
+	realForge := &fakePermClient{perm: "read"}
+	fake, err := newAuthorTrustScope("t1", "github", "https://ghe.attacker.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	githubCom, err := newAuthorTrustScope("t1", "github", "https://github.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gate.trusted(ctx, fakeForge, fake, "acme/w", "mallory", "", "", nil) {
+		t.Fatal("precondition: the fake forge answers admin")
+	}
+	if gate.trusted(ctx, realForge, githubCom, "acme/w", "mallory", "", "", nil) {
+		t.Fatalf("github.com trusted mallory from a rank another forge origin answered (github.com calls=%d)", realForge.calls)
 	}
 }

@@ -120,18 +120,35 @@ func (s *Server) forgeHTTPClient() *http.Client {
 	return s.forgeHTTP
 }
 
-// forgeAdminForToken builds an outbound admin client from a raw token
-// (used at connect time before a Connection exists).
+// forgeAdminForToken builds an outbound admin client from a token the
+// caller presents for the base it names: the connect flows (a pasted PAT,
+// a freshly exchanged OAuth token, a pasted admin token) and the
+// orchestrator's AdminForToken, which always names the connection's own
+// base. The client is bound to that base.
 func (s *Server) forgeAdminForToken(provider forge.Provider, baseURL, token string) (forge.Admin, error) {
-	switch provider {
+	base := forge.CanonicalBaseURL(provider, baseURL)
+	return s.forgeAdminForCred(forgeCredentialForCallerToken(provider, base, token, s.outboundStrict()), base)
+}
+
+// forgeAdminForCred builds the provider's admin client presenting cred to
+// baseURL, through cred's egress client. A base cred is not bound to is
+// refused here, before any request; the egress client refuses every other
+// origin, redirects included.
+func (s *Server) forgeAdminForCred(cred boundForgeCredential, baseURL string) (forge.Admin, error) {
+	if err := cred.permits(baseURL, s.outboundStrict()); err != nil {
+		return nil, err
+	}
+	switch cred.provider {
 	case forge.ProviderGitLab:
-		return forgegitlab.New(s.forgeHTTPClient(), baseURL, token), nil
+		// The Gravatar probe of CurrentAvatar is credential-less and public:
+		// it goes through the plain forge client, never the bound one.
+		return forgegitlab.New(s.forgeEgressClient(cred), baseURL, cred.token).WithPublicHTTP(s.forgeHTTPClient()), nil
 	case forge.ProviderGitHub:
-		return forgegithub.New(s.forgeHTTPClient(), baseURL, token), nil
+		return forgegithub.New(s.forgeEgressClient(cred), baseURL, cred.token), nil
 	case forge.ProviderForgejo:
-		return forgeforgejo.New(s.forgeHTTPClient(), baseURL, token), nil
+		return forgeforgejo.New(s.forgeEgressClient(cred), baseURL, cred.token), nil
 	default:
-		return nil, fmt.Errorf("forge: provider %q is not yet supported", provider)
+		return nil, fmt.Errorf("forge: provider %q is not yet supported", cred.provider)
 	}
 }
 
@@ -147,7 +164,7 @@ func (s *Server) forgeAdminFor(ctx context.Context, conn forge.Connection) (forg
 	if err != nil {
 		return nil, err
 	}
-	return s.forgeAdminForToken(conn.Provider, conn.BaseURL(), token)
+	return s.forgeAdminForCred(forgeCredentialForConnection(conn, token, s.outboundStrict()), conn.BaseURL())
 }
 
 // forgeWriterFor is the client every server-mediated forge WRITE on
@@ -193,7 +210,7 @@ func (s *Server) forgeWriterFor(ctx context.Context, conn forge.Connection, repo
 	if err != nil {
 		return nil, fmt.Errorf("forge: open the project bot secret of %s: %w", repo, err)
 	}
-	return s.forgeAdminForToken(conn.Provider, conn.BaseURL(), string(raw))
+	return s.forgeAdminForCred(forgeCredentialForConnection(conn, string(raw), s.outboundStrict()), conn.BaseURL())
 }
 
 // cachedForgeAppClient is one connection's GitHub-App client with the
@@ -235,7 +252,9 @@ func (s *Server) githubAppClientFor(ctx context.Context, conn forge.Connection) 
 		return e.client, nil
 	}
 	client := &forgegithub.AppClient{
-		HTTP: s.forgeHTTPClient(), WebBaseURL: conn.BaseURL(),
+		// The App's key and the tokens it mints reach only the
+		// connection's own forge.
+		HTTP: s.forgeEgressClient(forgeCredentialForConnection(conn, "", s.outboundStrict())), WebBaseURL: conn.BaseURL(),
 		Cfg: cfg, InstallationID: conn.InstallationID,
 		// The recorded grant narrows the management mint to what the
 		// installation approved; the fingerprint above rebuilds the client
@@ -641,19 +660,20 @@ func (s *Server) forgeOAuthRedirectURI() string {
 	return strings.TrimRight(s.cfg.PublicURL, "/") + "/api/forge/oauth/callback"
 }
 
-// forgeOAuthAppProvisioner builds the create-app client for a provider from an
-// admin token. The per-provider AdminClient implements OAuthAppProvisioner
-// where the forge exposes a create-app API (GitLab, Forgejo); GitHub does not
-// (its create path is the interactive App-Manifest flow), so it returns a clear
-// "paste an existing app instead" error here.
-func (s *Server) forgeOAuthAppProvisioner(provider forge.Provider, baseURL, adminToken string) (forge.OAuthAppProvisioner, error) {
-	admin, err := s.forgeAdminForToken(provider, baseURL, adminToken)
+// forgeOAuthAppProvisioner builds the create-app client presenting cred (an
+// admin token) to baseURL — refused when cred is not bound to it. The
+// per-provider AdminClient implements OAuthAppProvisioner where the forge
+// exposes a create-app API (GitLab, Forgejo); GitHub does not (its create
+// path is the interactive App-Manifest flow), so it returns a clear "paste an
+// existing app instead" error here.
+func (s *Server) forgeOAuthAppProvisioner(cred boundForgeCredential, baseURL string) (forge.OAuthAppProvisioner, error) {
+	admin, err := s.forgeAdminForCred(cred, baseURL)
 	if err != nil {
 		return nil, err
 	}
 	prov, ok := admin.(forge.OAuthAppProvisioner)
 	if !ok {
-		return nil, fmt.Errorf("auto-create is not available for %s — paste an existing client_id/client_secret instead", provider)
+		return nil, fmt.Errorf("auto-create is not available for %s — paste an existing client_id/client_secret instead", cred.provider)
 	}
 	return prov, nil
 }
@@ -730,7 +750,7 @@ func (s *Server) forgeAppMinter(ctx context.Context, conn forge.Connection) (for
 		return forge.RefreshedToken{}, fmt.Errorf("forge: cannot determine provisioned repos for least-privilege token: %w", err)
 	}
 	perms := forgegithub.RuntimePermissionsFor(conn.GrantedPermissions)
-	out, err := forgegithub.MintInstallationTokenWithPermissions(ctx, s.forgeHTTPClient(),
+	out, err := forgegithub.MintInstallationTokenWithPermissions(ctx, s.forgeConnectionEgressClient(conn),
 		forgegithub.APIBaseFor(conn.BaseURL()), cfg, conn.InstallationID, time.Now().UTC(),
 		&forgegithub.InstallationTokenOptions{Repositories: repos, Permissions: perms})
 	if err == nil && out.TokenProof != nil {
@@ -785,7 +805,7 @@ func (s *Server) forgeSecurityTokenMinter(ctx context.Context, conn forge.Connec
 		return "", time.Time{}, fmt.Errorf("%w: the installation for %q lacks 'Dependabot alerts: read' (its live grant was re-read) — add the permission on the GitHub App, have an org admin approve the pending request, then retry",
 			forge.ErrPermissionsNotGranted, org)
 	}
-	tok, expiresAt, err := forgegithub.MintInstallationToken(ctx, s.forgeHTTPClient(),
+	tok, expiresAt, err := forgegithub.MintInstallationToken(ctx, s.forgeConnectionEgressClient(conn),
 		forgegithub.APIBaseFor(conn.BaseURL()), cfg, conn.InstallationID, time.Now().UTC(),
 		&forgegithub.InstallationTokenOptions{Permissions: forgegithub.SecurityReadInstallationPermissions()})
 	return tok, expiresAt, err
@@ -952,7 +972,9 @@ func (s *Server) forgeRefresherFor(conn forge.Connection) forge.TokenRefresher {
 			}
 			return nil
 		}
-		return forgegithub.AppRefresher{HTTP: s.forgeHTTPClient(), Cfg: cfg, Repos: s.forgeMintRepoNames}
+		// The refresher signs an App JWT and mints against the connection's
+		// base (forgegithub.APIBaseFor(conn.BaseURL())): bound to it.
+		return forgegithub.AppRefresher{HTTP: s.forgeConnectionEgressClient(conn), Cfg: cfg, Repos: s.forgeMintRepoNames}
 	}
 	if conn.Kind != forge.KindOAuthApp {
 		return nil

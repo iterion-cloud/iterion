@@ -59,10 +59,16 @@ func ImportForgeIssues(ctx context.Context, provider forge.Provider, baseURL, to
 	if !ok {
 		return 0, 0, 0, fmt.Errorf("forge: provider %q client (%T) does not implement forge.IssueClient", provider, admin)
 	}
+	// The import's trust cache is its own (newAuthorTrust), so its scope
+	// only has to be well formed: the caller's process stands for the team.
+	scope, err := newAuthorTrustScope("cli-import", string(provider), baseURL)
+	if err != nil {
+		return 0, 0, 0, err
+	}
 	// connID is empty for a self-hosted import: there is no persisted forge
 	// connection, and the deterministic card ID keys on provider+repo+number.
 	mirrored, created, updated, err = syncForgeIssuesToBoard(ctx, ic, provider, "", repo, board, since,
-		authorTrustFunc(admin, string(provider), repo, minAuthorRole, newAuthorTrust()))
+		authorTrustFunc(admin, scope, repo, minAuthorRole, newAuthorTrust()))
 	var truncated *forgeIssueWindowTruncated
 	if errors.As(err, &truncated) {
 		// The remedy this entry point HAS, and the only caller that has it:
@@ -79,10 +85,10 @@ func ImportForgeIssues(ctx context.Context, provider forge.Provider, baseURL, to
 // client without the capability yields a fn that only ever trusts nobody via
 // the API path (fail-closed) — the assoc fast path doesn't apply on sync
 // (ListIssues carries no author_association).
-func authorTrustFunc(admin forge.Admin, provider, repo, minRole string, gate *authorTrust) func(context.Context, string) bool {
+func authorTrustFunc(admin forge.Admin, scope authorTrustScope, repo, minRole string, gate *authorTrust) func(context.Context, string) bool {
 	pc, _ := admin.(forge.PermissionClient)
 	return func(ctx context.Context, login string) bool {
-		return gate.trusted(ctx, pc, provider, repo, login, "", minRole, nil)
+		return gate.trusted(ctx, pc, scope, repo, login, "", minRole, nil)
 	}
 }
 
@@ -490,9 +496,13 @@ func (s *Server) syncOneIntegration(ctx context.Context, teamID string, ri forge
 	if board == nil {
 		return 0, 0, 0, errors.New("no board for team")
 	}
+	scope, err := newAuthorTrustScope(conn.TenantID, string(conn.Provider), conn.BaseURL())
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("connection %s: %w", conn.ID, err)
+	}
 	startedAt := time.Now().UTC().Add(-forgeIssueSyncMarkOverlap)
 	mirrored, created, updated, err = syncForgeIssuesToBoard(ctx, ic, conn.Provider, ri.ConnectionID, ri.RepoFullName, board, ri.LastSyncedAt,
-		authorTrustFunc(admin, string(conn.Provider), ri.RepoFullName, ri.MinAuthorRole, s.authorTrustGate()))
+		authorTrustFunc(admin, scope, ri.RepoFullName, ri.MinAuthorRole, s.authorTrustGate()))
 	if err != nil {
 		// The mark belongs to this wrapper, so its consequence is this
 		// wrapper's to name: the core serves a self-hosted import that keeps

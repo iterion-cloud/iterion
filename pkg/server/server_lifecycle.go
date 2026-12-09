@@ -68,6 +68,10 @@ func (s *Server) StartEmbedded() error {
 			s.embeddedErr = s.forgeRoutingDefaultErr
 			return
 		}
+		if s.operatorForgeHostsErr != nil {
+			s.embeddedErr = fmt.Errorf("server: %w", s.operatorForgeHostsErr)
+			return
+		}
 		if s.cfg.Mode == "cloud" {
 			s.embeddedErr = fmt.Errorf("server: cloud runtime cannot be embedded in a local workspace host")
 			return
@@ -146,6 +150,10 @@ func (s *Server) ListenAndServe() error {
 		// A refused configuration is a boot failure, before the bind.
 		close(s.addrReady)
 		return s.forgeRoutingDefaultErr
+	}
+	if s.operatorForgeHostsErr != nil {
+		close(s.addrReady)
+		return fmt.Errorf("server: %w", s.operatorForgeHostsErr)
 	}
 	ln, err := net.Listen("tcp", s.server.Addr)
 	if err != nil {

@@ -1284,7 +1284,11 @@ func (s *Server) prepareWebhookTarget(
 	// retry and the board branch of dispatchInvocation cross too — the board
 	// branch before it writes any card, since a Ready card is a launch that
 	// never reaches this line.
-	if reason := webhookProvenanceRefusal(cfg, t.Trust, t.ExpectedSHA); reason != "" {
+	reason := webhookProvenanceRefusal(cfg, t.Trust, t.ExpectedSHA)
+	if reason == "" {
+		reason = webhookPinnedRepoRefusal(cfg, t.RepoURL)
+	}
+	if reason != "" {
 		s.recordTerminalWebhookDelivery(ctx, cfg, meta, webhooks.StatusFiltered, payloadHash, srcIP, reason)
 		if s.logger != nil {
 			s.logger.Warn("webhooks: %s/%s %s refused for %s: %s", cfg.Provider, meta.ProjectPath, meta.SubjectID, botID, reason)
@@ -1714,6 +1718,51 @@ func webhookProvenanceRefusal(cfg webhooks.Config, trust store.RunTrust, expecte
 		return forkLaneNoPoolRefusal
 	}
 	return ""
+}
+
+// webhookPinnedRepoRefusal answers why a launch on a webhook with a pinned
+// forge_base_url must not clone repoURL ("" when it may): the clone URL a
+// payload names is as attacker-written as its PR URL, so on a pinned webhook
+// its exact origin (scheme, host, port) must be the pin's. An unpinned
+// webhook, or a target naming no clone URL, is not this check's concern.
+// Every launch path crosses it next to webhookProvenanceRefusal: the launch
+// tail, the board branch of dispatchInvocation, the lane card writer and the
+// durable retry.
+func webhookPinnedRepoRefusal(cfg webhooks.Config, repoURL string) string {
+	pin := strings.TrimSpace(cfg.ForgeBaseURL)
+	repoURL = strings.TrimSpace(repoURL)
+	if pin == "" || repoURL == "" {
+		return ""
+	}
+	want, err := canonicalForgeBase(pin)
+	if err != nil {
+		return "webhook forge_base_url is malformed"
+	}
+	got, err := canonicalForgeBase(repoURL)
+	if err != nil {
+		return "payload clone URL has no usable forge origin"
+	}
+	if got != want {
+		return fmt.Sprintf("payload clone URL origin %s is not the webhook's pinned forge %s", got, want)
+	}
+	return ""
+}
+
+// webhookPinnedSubjectRefusal answers why a delivery on a webhook with a
+// pinned forge_base_url must be refused at its lane's entry ("" when it may
+// proceed): the payload's own URL of its subject (what) must name the
+// pinned host, the rule every lane resolving a credential applies through
+// pinnedForgeBase. An unpinned webhook is not this check's concern.
+func webhookPinnedSubjectRefusal(cfg webhooks.Config, subjectURL, what string) string {
+	if strings.TrimSpace(cfg.ForgeBaseURL) == "" {
+		return ""
+	}
+	payload, err := canonicalForgeBase(subjectURL)
+	if err != nil {
+		return what + " URL has no usable forge host"
+	}
+	_, refusal := pinnedForgeBase(cfg.ForgeBaseURL, payload, what)
+	return refusal
 }
 
 // forkLanePoolFor is the pool a webhook launch names for its run: the

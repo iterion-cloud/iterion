@@ -220,7 +220,7 @@ func (s *Server) installationGrantsFor(ctx context.Context, conn forge.Connectio
 		// would present stale permissions as the live ones.
 		return nil, err
 	}
-	inst, err := forgegithub.InstallationInfo(ctx, s.forgeHTTPClient(),
+	inst, err := forgegithub.InstallationInfo(ctx, s.forgeConnectionEgressClient(conn),
 		forgegithub.APIBaseFor(conn.BaseURL()), cfg, conn.InstallationID, time.Now().UTC())
 	if err != nil {
 		return nil, err

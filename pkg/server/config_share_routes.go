@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,8 +14,6 @@ import (
 	"github.com/SocialGouv/iterion/pkg/configshare"
 	"github.com/SocialGouv/iterion/pkg/forge"
 	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
 )
 
 const (
@@ -179,32 +176,36 @@ func (s *Server) resolveShareFC(ctx context.Context, sh *configshare.Share) (for
 }
 
 // shareFileClient resolves the team's forge_token (the same PAT the bot pushes
-// with) and builds a FileClient for the share's repo. MVP: GitHub over the team
-// generic secret; a repo-narrowed github-app token is a follow-up hardening.
+// with), bound to its origins, and builds a FileClient for the share's repo.
+// MVP: GitHub over the team generic secret; a repo-narrowed github-app token
+// is a follow-up hardening.
 func (s *Server) shareFileClient(ctx context.Context, sh *configshare.Share) (forge.FileClient, error) {
 	if s.genericSecrets == nil || s.sealer == nil {
 		return nil, fmt.Errorf("forge credentials not configured")
 	}
-	ctx = store.WithTenant(ctx, sh.TenantID)
-	res, err := secrets.ResolveGenericWithBindings(ctx, s.genericSecrets, s.botBindings, sh.TenantID, "", sh.BotID, []string{"forge_token"}, nil, s.sealer, s.logger)
+	cred, ok, err := s.resolveBotForgeCredential(ctx, sh.TenantID, sh.BotID, forge.ProviderGitHub, nil)
 	if err != nil {
 		return nil, err
 	}
-	tok, ok := res["forge_token"]
-	if !ok || len(tok.Plaintext) == 0 {
+	if !ok {
 		return nil, fmt.Errorf("no forge_token bound for team/bot")
 	}
 	base, err := shareRepoBase(sh.RepoURL)
 	if err != nil {
 		return nil, err
 	}
-	return forgegithub.New(s.forgeHTTPClient(), base, string(tok.Plaintext)), nil
+	if err := cred.permits(base, s.outboundStrict()); err != nil {
+		return nil, err
+	}
+	return forgegithub.New(s.forgeEgressClient(cred), base, cred.token), nil
 }
 
+// shareRepoBase is the forge web origin of a share's repository URL, through
+// the egress chokepoint's canonicalisation.
 func shareRepoBase(repoURL string) (string, error) {
-	u, err := url.Parse(repoURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("bad repo url %q", repoURL)
+	o, err := canonicalForgeBase(repoURL)
+	if err != nil {
+		return "", fmt.Errorf("bad repo url %q: %v", repoURL, err)
 	}
-	return u.Scheme + "://" + u.Host, nil
+	return o.String(), nil
 }

@@ -75,7 +75,7 @@ func TestGitHubComment_ReviewApproveDoesNotLaunch(t *testing.T) {
 
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":556,"body":"/revi approve dispute"},"sender":{"login":"alice"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -106,7 +106,7 @@ func TestGitHubComment_ReviewApprove_UsesCommandGate(t *testing.T) {
 	cfg, pt := ghConfig(t, s)
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":556,"body":"/revi approve dispute"},"sender":{"login":"mallory"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -179,7 +179,7 @@ func TestReviewApprove_ThroughConnectionAdmin_NotForgeTokenBinding(t *testing.T)
 
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":556,"body":"/revi approve dispute — false positive","html_url":"https://github.com/acme/widgets/pull/7#issuecomment-556"},"sender":{"login":"maintainer-jane"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("approve must answer 200, got %d body=%s", w.Code, w.Body.String())
@@ -227,7 +227,7 @@ func TestReviewApprove_WriteFailure_RepliesOnPRAnd200(t *testing.T) {
 
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":556,"body":"/revi approve","html_url":"https://github.com/acme/widgets/pull/7#issuecomment-556"},"sender":{"login":"maintainer-jane"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("a write error MUST NOT 502 — forges disable hooks on repeated 5xx, got %d body=%s", w.Code, w.Body.String())
@@ -296,7 +296,7 @@ func TestReviewApprove_AuthorCannotApproveOwnPR(t *testing.T) {
 	// Author = alice; commenter also = alice → self-approve.
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","user":{"login":"alice"},"pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":556,"body":"/revi approve LGTM to my own PR","html_url":"https://github.com/acme/widgets/pull/7#issuecomment-556"},"sender":{"login":"alice"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("self-approve refusal must answer 200, got %d body=%s", w.Code, w.Body.String())
@@ -343,7 +343,7 @@ func TestReviewApprove_DefaultsFloorToMaintainerWhenUnpinned(t *testing.T) {
 	// cfg.MinReplierRole intentionally UNPINNED — the approve default must apply.
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","user":{"login":"alice"},"pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":556,"body":"/revi approve","html_url":"https://github.com/acme/widgets/pull/7#issuecomment-556"},"sender":{"login":"maintainer-jane"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -387,7 +387,7 @@ func TestReviewApprove_PinRaisesTheFloorNeverLowersIt(t *testing.T) {
 			cfg.LaunchVars = map[string]string{gateContextVar: "revi/review"}
 			cfg.MinReplierRole = c.pin
 			w := httptest.NewRecorder()
-			s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+			s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 			if len(gotRoles) != 1 || gotRoles[0] != c.wantRoute {
 				t.Fatalf("pin %q must give the gate route floor %q, got %v", c.pin, c.wantRoute, gotRoles)
 			}
@@ -418,7 +418,7 @@ func TestReviewApprove_GateClientErrorRepliesInsteadOf502(t *testing.T) {
 	cfg.LaunchVars = map[string]string{gateContextVar: "revi/review"}
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","user":{"login":"alice"},"pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":556,"body":"/revi approve","html_url":"https://github.com/acme/widgets/pull/7#issuecomment-556"},"sender":{"login":"maintainer-jane"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("gate client error must NOT 502 (hook auto-disable class), got %d body=%s", w.Code, w.Body.String())
@@ -459,13 +459,13 @@ func TestReviewApprove_IdempotentOnRedelivery(t *testing.T) {
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","user":{"login":"alice"},"pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":556,"body":"/revi approve","html_url":"https://github.com/acme/widgets/pull/7#issuecomment-556"},"sender":{"login":"maintainer-jane"}}`
 	// First delivery: writes the status.
 	w1 := httptest.NewRecorder()
-	s.handleGitHubWebhook(w1, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w1, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 	if gc.setCalls != 1 {
 		t.Fatalf("first delivery must write once, got %d", gc.setCalls)
 	}
 	// Redelivery: MUST NOT write again, MUST NOT re-post a reply.
 	w2 := httptest.NewRecorder()
-	s.handleGitHubWebhook(w2, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w2, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 	if gc.setCalls != 1 {
 		t.Fatalf("redelivery re-wrote status (setCalls=%d) — idempotency key not honoured", gc.setCalls)
 	}
@@ -554,12 +554,12 @@ func approveDeliveries(t *testing.T, s *Server, cfg webhooks.Config) []webhooks.
 func TestReviewApprove_RedeliveryOfLandedApproveIsDuplicate(t *testing.T) {
 	s, gc, _, cfg, pt := approveWorld(t)
 	w1 := httptest.NewRecorder()
-	s.handleGitHubWebhook(w1, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w1, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if gc.setCalls != 1 {
 		t.Fatalf("first delivery must write once, got %d", gc.setCalls)
 	}
 	w2 := httptest.NewRecorder()
-	s.handleGitHubWebhook(w2, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w2, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if gc.setCalls != 1 {
 		t.Fatalf("redelivery re-wrote the status (setCalls=%d)", gc.setCalls)
 	}
@@ -604,7 +604,7 @@ func TestReviewApprove_ConcurrentTwinLosingTheClaimDoesNotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -625,13 +625,13 @@ func TestReviewApprove_FailedWriteIsRetryableOnRedelivery(t *testing.T) {
 	s, gc, _, cfg, pt := approveWorld(t)
 	gc.setErr = errInsufficientScope
 	w1 := httptest.NewRecorder()
-	s.handleGitHubWebhook(w1, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w1, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if rows := approveDeliveries(t, s, cfg); len(rows) != 1 || rows[0].Status != webhooks.StatusLaunchError {
 		t.Fatalf("failed write must leave one launch_error row, got %+v", rows)
 	}
 	gc.setErr = nil // the operator fixed the token scope
 	w2 := httptest.NewRecorder()
-	s.handleGitHubWebhook(w2, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w2, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if gc.setCalls != 2 || gc.last.State != forge.CommitStateSuccess {
 		t.Fatalf("redelivery after a failed write must retry the status (setCalls=%d last=%+v)", gc.setCalls, gc.last)
 	}
@@ -648,13 +648,13 @@ func TestReviewApprove_ConfigRefusalDoesNotPoisonRedelivery(t *testing.T) {
 	s, gc, commenter, cfg, pt := approveWorld(t)
 	cfg.LaunchVars = nil // nothing pinned yet
 	w1 := httptest.NewRecorder()
-	s.handleGitHubWebhook(w1, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w1, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if gc.setCalls != 0 || len(commenter.bodies) != 1 || !approveReplyContains(commenter.bodies[0], "no merge-gate context") {
 		t.Fatalf("unpinned repo must refuse with a reply (setCalls=%d bodies=%v)", gc.setCalls, commenter.bodies)
 	}
 	cfg.LaunchVars = map[string]string{gateContextVar: "revi/review"}
 	w2 := httptest.NewRecorder()
-	s.handleGitHubWebhook(w2, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w2, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if gc.setCalls != 1 {
 		t.Fatalf("redelivery after the operator pinned gate_context must approve (setCalls=%d body=%s)", gc.setCalls, w2.Body.String())
 	}
@@ -891,9 +891,20 @@ func (f *fakeGitHubForge) mintCount() int {
 
 // seedForgeToken stores a sealed team-scoped forge_token the webhook pins
 // through SecretOverrides — the hand-owned setup docs/webhooks.md describes,
-// resolved by the same resolveForgeToken production reads.
+// resolved by the same resolveBotForgeCredential production reads. A
+// hand-entered secret reaches a self-hosted forge only when the operator
+// lists its host in ITERION_WEBHOOK_FORGE_HOSTS for the webhook's provider:
+// the webhook's pinned fake forge is listed, as an operator running that
+// forge would list it.
 func seedForgeToken(t *testing.T, s *Server, cfg *webhooks.Config, plaintext string) {
 	t.Helper()
+	if cfg.ForgeBaseURL != "" {
+		o, err := canonicalForgeBase(cfg.ForgeBaseURL)
+		if err != nil {
+			t.Fatalf("seedForgeToken: the webhook's pinned forge %q: %v", cfg.ForgeBaseURL, err)
+		}
+		t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", string(laneForgeProvider(cfg.Provider))+":"+o.hostPort())
+	}
 	const id = "sec-forge-token"
 	sealed, err := secrets.SealGenericSecret(s.sealer, id, []byte(plaintext))
 	if err != nil {
@@ -937,7 +948,7 @@ func TestReviewApprove_TokenBindingWritesTheStatusWithoutAConnection(t *testing.
 		return gateAuthorized, "authorized", nil
 	}
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -993,7 +1004,7 @@ func TestReviewApprove_RealGateFloor(t *testing.T) {
 			f.perms[c.sender] = c.perm
 			cfg.MinReplierRole = c.cfgFloor
 			w := httptest.NewRecorder()
-			s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom(c.sender), prforge.EventHeaderIssueComment, pt))
+			s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom(c.sender), prforge.EventHeaderIssueComment, pt))
 			if w.Code != http.StatusOK {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 			}
@@ -1037,7 +1048,7 @@ func TestReviewApprove_UnauthorizedCommenterIsRefusedInSilence(t *testing.T) {
 	s.webhookPRForgeCommandGate = nil // the real gate; "outsider" has no role → 404 → none
 	for _, id := range []int{556, 557, 558} {
 		w := httptest.NewRecorder()
-		s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFromID("outsider", id), prforge.EventHeaderIssueComment, pt))
+		s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFromID("outsider", id), prforge.EventHeaderIssueComment, pt))
 		if w.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 		}
@@ -1075,7 +1086,7 @@ func TestReviewApprove_UnevaluableGateRepliesWithoutInternals(t *testing.T) {
 		return gateUnevaluable, internal, nil
 	}
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK || gc.setCalls != 0 {
 		t.Fatalf("status=%d setCalls=%d body=%s", w.Code, gc.setCalls, w.Body.String())
 	}
@@ -1102,7 +1113,7 @@ func TestReviewApprove_DisabledReviewBotIsSilentForAnUnauthorizedCommenter(t *te
 		return gateRefused, "replier not authorized: mallory", nil
 	}
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("mallory"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("mallory"), prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK || gc.setCalls != 0 {
 		t.Fatalf("status=%d setCalls=%d body=%s", w.Code, gc.setCalls, w.Body.String())
 	}
@@ -1126,7 +1137,7 @@ func TestReviewApprove_NoConnectionAndNoTokenIsNamedRefusal(t *testing.T) {
 	cfg, pt := ghConfig(t, s)
 	cfg.LaunchVars = map[string]string{gateContextVar: "revi/review"}
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -1148,7 +1159,7 @@ func TestReviewApprove_AllowlistDoesNotBypassTheRoleFloor(t *testing.T) {
 	cfg.AuthorizedRepliers = []string{"outsider"}
 	// no f.perms entry for outsider → the forge answers 404 → "none"
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("outsider"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("outsider"), prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -1171,7 +1182,7 @@ func TestReviewApprove_BotNotPermittedRepliesWithReason(t *testing.T) {
 	s, gc, commenter, cfg, pt := approveWorld(t)
 	cfg.BotIDs = []string{"feature-dev"}
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK || gc.setCalls != 0 {
 		t.Fatalf("status=%d setCalls=%d body=%s", w.Code, gc.setCalls, w.Body.String())
 	}
@@ -1205,7 +1216,7 @@ func TestReviewApprove_StaleAcceptedClaimIsReused(t *testing.T) {
 	s, gc, _, cfg, pt := approveWorld(t)
 	seedAcceptedApproveClaim(t, s, cfg, "dead-writer", 48*time.Hour)
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	if gc.setCalls != 1 {
 		t.Fatalf("a 48h-old accepted claim must be reused and the status written, got setCalls=%d body=%s", gc.setCalls, w.Body.String())
 	}
@@ -1221,7 +1232,7 @@ func TestReviewApprove_YoungAcceptedClaimIsDuplicate(t *testing.T) {
 	s, gc, _, cfg, pt := approveWorld(t)
 	seedAcceptedApproveClaim(t, s, cfg, "in-flight", time.Minute)
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyByJane, prforge.EventHeaderIssueComment, pt))
 	var resp map[string]string
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 	if gc.setCalls != 0 || resp["status"] != webhooks.StatusDuplicate {
@@ -1258,7 +1269,7 @@ func TestReviewApprove_ConnectionOnlyIntegrationAuthorizesWithoutToken(t *testin
 	cfg.ForgeBaseURL = f.srv.URL
 	cfg.LaunchVars = map[string]string{gateContextVar: "revi/review"}
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
@@ -1310,7 +1321,7 @@ func TestReviewApprove_StaleBindingDoesNotBlockTheConnection(t *testing.T) {
 	t.Run("a maintainer's approve lands through the connection", func(t *testing.T) {
 		s, f, cfg, pt := approveStaleBindingWorld(t)
 		w := httptest.NewRecorder()
-		s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
+		s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
 		if w.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 		}
@@ -1327,7 +1338,7 @@ func TestReviewApprove_StaleBindingDoesNotBlockTheConnection(t *testing.T) {
 	t.Run("the PR author is still refused, off the head the connection read", func(t *testing.T) {
 		s, f, cfg, pt := approveStaleBindingWorld(t)
 		w := httptest.NewRecorder()
-		s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("alice"), prforge.EventHeaderIssueComment, pt))
+		s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("alice"), prforge.EventHeaderIssueComment, pt))
 		if w.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 		}
@@ -1353,7 +1364,7 @@ func TestReviewApprove_BindingOnlyReadFailureIsALaunchError(t *testing.T) {
 		return gateAuthorized, "authorized", nil
 	}
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFrom("maintainer-jane"), prforge.EventHeaderIssueComment, pt))
 	if w.Code != http.StatusOK {
 		t.Fatalf("a forge read failure must not 5xx (hook auto-disable class), got %d body=%s", w.Code, w.Body.String())
 	}
@@ -1383,7 +1394,7 @@ func TestReviewApprove_AuthzForgeErrorIs200LaunchError(t *testing.T) {
 	cfg, pt := ghConfig(t, s)
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/7"}},"comment":{"id":1,"body":"/revi approve flaky finding","html_url":"https://github.com/acme/widgets/pull/7#issuecomment-1","user":{"login":"maintainer"}},"sender":{"login":"maintainer"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("a forge error on the authz read must never be a 5xx (the forge disables the hook), got %d body=%s", w.Code, w.Body.String())

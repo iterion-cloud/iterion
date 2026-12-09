@@ -40,12 +40,12 @@ func TestResolveForgeBaseURL_Pin(t *testing.T) {
 }
 
 func TestResolveForgeBaseURL_GlobalAllowlist(t *testing.T) {
-	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "gitlab.example.com")
-	if _, refusal := resolveForgeBaseURL(webhooks.Config{}, mrURL); refusal != "" {
+	t.Setenv("ITERION_WEBHOOK_FORGE_HOSTS", "gitlab:gitlab.example.com")
+	if _, refusal := resolveForgeBaseURL(webhooks.Config{Provider: webhooks.ProviderGitLab}, mrURL); refusal != "" {
 		t.Errorf("allowlisted host: unexpected refusal %q", refusal)
 	}
 	other := "https://other.example.org/a/b/-/merge_requests/1"
-	if _, refusal := resolveForgeBaseURL(webhooks.Config{}, other); refusal == "" {
+	if _, refusal := resolveForgeBaseURL(webhooks.Config{Provider: webhooks.ProviderGitLab}, other); refusal == "" {
 		t.Error("non-allowlisted host: want refusal")
 	}
 }

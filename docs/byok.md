@@ -927,8 +927,14 @@ it on the webhook create/PATCH API as `secret_overrides`;
 `validateSecretOverrides` rejects a `secret_id` that isn't an org-scoped
 secret of the webhook's tenant. Use it to post under a **different GitLab
 token / bot identity per webhook** (webhook A → bot-1's token, webhook B →
-bot-2's). The override carries no binding-level `allowed_hosts`, so egress
-falls back to the workflow's own `secrets.<name>.hosts` declaration.
+bot-2's). The override carries no binding-level `allowed_hosts`, so a run's
+egress falls back to the workflow's own `secrets.<name>.hosts` declaration.
+Server-side, the overridden `forge_token` is still bound to its origin: a
+secret a forge connection manages reaches that connection's forge only, and
+any other secret the provider's SaaS host or a host the operator lists in
+`ITERION_WEBHOOK_FORGE_HOSTS` for that provider (`gitlab:<host[:port]>`) —
+whatever the webhook's `forge_base_url`
+names (see [forge-integrations.md](forge-integrations.md#security-envelopes)).
 
 ## Plugging many repos into auto-review with one token
 

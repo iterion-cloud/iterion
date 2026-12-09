@@ -411,6 +411,7 @@ func ResolveGenericWithBindingsReport(
 				// lock (buildGenericResolution seeded r.AllowedHosts from the
 				// secret) so a binding narrows, never broadens.
 				r.AllowedHosts = IntersectHosts(r.AllowedHosts, b.hosts)
+				r.BindingHosts = append([]string(nil), b.hosts...)
 				out[name] = r
 				continue
 			}

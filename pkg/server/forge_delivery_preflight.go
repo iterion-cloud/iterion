@@ -62,7 +62,7 @@ func (s *Server) handleForgeDeliveryPreflight(w http.ResponseWriter, r *http.Req
 		httpError(w, http.StatusNotFound, "connection not found")
 		return
 	}
-	if !strings.EqualFold(hostOfURL(conn.BaseURL()), host) {
+	if !connectionOnHost(conn.BaseURL(), host) {
 		httpError(w, http.StatusForbidden, "pr_url host is outside the run grant")
 		return
 	}

@@ -59,7 +59,7 @@ func TestPRForgeCommandGateLoopGuardSeesTheAppSlugItResolves(t *testing.T) {
 	}
 	body := `{"action":"created","repository":{"full_name":"acme/widgets","clone_url":"https://github.com/acme/widgets.git"},"issue":{"number":7,"title":"t","body":"","state":"open","user":{"login":"alice"},"pull_request":{"html_url":"https://github.com/acme/widgets/pull/7"}},"comment":{"id":558,"body":"/billy","html_url":"https://github.com/acme/widgets/pull/7#issuecomment-558"},"sender":{"login":"iterion-forge-x[bot]"}}`
 	w := httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), body, prforge.EventHeaderIssueComment, pt))
 	if launched != 0 {
 		t.Fatalf("the App's own comment launched a run (code=%d body=%s): the loop guard compared against a login that never posts", w.Code, w.Body.String())
 	}
@@ -88,7 +88,7 @@ func TestPRForgeCommandGateLoopGuardSeesTheAppSlugItResolves(t *testing.T) {
 	// and the record now carries it, so a second self comment on the same
 	// connection is refused without another probe.
 	w = httptest.NewRecorder()
-	s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), strings.Replace(body, `"id":558`, `"id":559`, 1), prforge.EventHeaderIssueComment, pt))
+	s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), strings.Replace(body, `"id":558`, `"id":559`, 1), prforge.EventHeaderIssueComment, pt))
 	if launched != 0 {
 		t.Fatalf("the App's second self comment launched a run (code=%d body=%s)", w.Code, w.Body.String())
 	}
@@ -108,7 +108,7 @@ func TestAppConnectionMintsOncePerProfileAcrossDeliveries(t *testing.T) {
 	approve := func(id int) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		s.handleGitHubWebhook(w, ghReq(ghCtx(cfg), approveBodyFromID("maintainer-jane", id), prforge.EventHeaderIssueComment, pt))
+		s.handleGitHubWebhook(w, ghReqFromPinnedForge(ghCtx(cfg), approveBodyFromID("maintainer-jane", id), prforge.EventHeaderIssueComment, pt))
 		var resp map[string]string
 		_ = json.Unmarshal(w.Body.Bytes(), &resp)
 		if w.Code != http.StatusOK || resp["status"] != "revi-approved" {

@@ -187,14 +187,16 @@ func (s *Server) handleRegisterForgeOAuthApp(w http.ResponseWriter, r *http.Requ
 // forge or pastes its secret.
 func (s *Server) autoCreateForgeOAuthApp(w http.ResponseWriter, r *http.Request, teamID, userID string, provider forge.Provider, mode string, req forgeOAuthAppReq) {
 	baseURL := forge.CanonicalBaseURL(provider, req.ForgeBaseURL)
-	var adminToken string
+	var cred boundForgeCredential
 	switch mode {
 	case "auto":
-		adminToken = strings.TrimSpace(req.AdminToken)
+		adminToken := strings.TrimSpace(req.AdminToken)
 		if adminToken == "" {
 			httpError(w, http.StatusBadRequest, "admin_token is required for mode=auto")
 			return
 		}
+		// The caller's own token, for the instance it names.
+		cred = forgeCredentialForCallerToken(provider, baseURL, adminToken, s.outboundStrict())
 	case "auto_from_connection":
 		connID := strings.TrimSpace(req.ConnectionID)
 		if connID == "" {
@@ -205,15 +207,21 @@ func (s *Server) autoCreateForgeOAuthApp(w http.ResponseWriter, r *http.Request,
 		if !ok {
 			return // forgeConnForTenant already wrote the 404
 		}
+		if conn.Provider != provider {
+			httpError(w, http.StatusBadRequest, "connection %s is a %s connection, not %s", conn.ID, conn.Provider, provider)
+			return
+		}
 		tok, err := connection.ForgeAdminToken(s.sealer, conn)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, "open connection token: %v", err)
 			return
 		}
-		adminToken = tok
 		if strings.TrimSpace(req.ForgeBaseURL) == "" {
 			baseURL = conn.BaseURL() // default to the connection's instance
 		}
+		// The connection's token reaches the connection's instance only: a
+		// forge_base_url naming another host is refused below, not served.
+		cred = forgeCredentialForConnection(conn, tok, s.outboundStrict())
 	}
 
 	// The hook base is a fact about the instance, whatever created the app.
@@ -222,7 +230,7 @@ func (s *Server) autoCreateForgeOAuthApp(w http.ResponseWriter, r *http.Request,
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	prov, err := s.forgeOAuthAppProvisioner(provider, baseURL, adminToken)
+	prov, err := s.forgeOAuthAppProvisioner(cred, baseURL)
 	if err != nil {
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return

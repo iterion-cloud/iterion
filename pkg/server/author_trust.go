@@ -2,7 +2,8 @@ package server
 
 import (
 	"context"
-	"net/url"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -26,8 +27,33 @@ import (
 type authorTrust struct {
 	ttl time.Duration
 	mu  sync.Mutex
-	// cache key: provider|repo|login (lowercased) → cached permission rank.
+	// cache key: tenant|forge origin|provider|repo|login → cached permission
+	// rank. A rank is the answer of ONE forge client (one team's connection or
+	// bot token, to one forge instance): another team, or another forge
+	// answering for the same repo slug and login, never reads it.
 	cache map[string]authorTrustEntry
+}
+
+// authorTrustScope names whose forge answered a cached rank: the team and
+// the canonical origin of the forge instance its client reaches.
+type authorTrustScope struct {
+	tenant   string
+	origin   string
+	provider string
+}
+
+// newAuthorTrustScope builds the cache scope of a forge client reaching
+// baseURL for tenantID. A base without a usable origin is an error: the
+// caller then has no client to rank with.
+func newAuthorTrustScope(tenantID, provider, baseURL string) (authorTrustScope, error) {
+	if tenantID == "" {
+		return authorTrustScope{}, errors.New("author-trust scope needs the team")
+	}
+	o, err := canonicalForgeBase(baseURL)
+	if err != nil {
+		return authorTrustScope{}, fmt.Errorf("author-trust scope: %w", err)
+	}
+	return authorTrustScope{tenant: tenantID, origin: o.String(), provider: provider}, nil
 }
 
 type authorTrustEntry struct {
@@ -62,35 +88,33 @@ func (s *Server) issueAuthorTrusted(ctx context.Context, cfg webhooks.Config, pr
 		login = p.SenderLogin // opened: the sender IS the author
 	}
 	var pc forge.PermissionClient
+	var scope authorTrustScope
 	if baseURL, refusal := prforgeIssueBaseURL(cfg, p); refusal != "" {
 		if s.logger != nil {
 			s.logger.Warn("webhook %s: author-trust gate has no forge client (%s); only allowlist/author_association can trust", cfg.ID, refusal)
+		}
+	} else if sc, scErr := newAuthorTrustScope(cfg.TenantID, string(provider), baseURL); scErr != nil {
+		if s.logger != nil {
+			s.logger.Warn("webhook %s: author-trust gate has no forge client (%v); only allowlist/author_association can trust", cfg.ID, scErr)
 		}
 	} else if api, apiRefusal := s.prforgeReplierAPIFor(ctx, cfg, provider, baseURL, p.ProjectPath, botID); apiRefusal != "" {
 		if s.logger != nil {
 			s.logger.Warn("webhook %s: author-trust gate has no forge client (%s); only allowlist/author_association can trust", cfg.ID, apiRefusal)
 		}
 	} else {
-		pc = api
+		pc, scope = api, sc
 	}
-	return s.authorTrustGate().trusted(ctx, pc, string(provider), p.ProjectPath, login, p.AuthorAssociation, cfg.MinAuthorRole, cfg.AuthorAllowlist)
+	return s.authorTrustGate().trusted(ctx, pc, scope, p.ProjectPath, login, p.AuthorAssociation, cfg.MinAuthorRole, cfg.AuthorAllowlist)
 }
 
-// prforgeIssueBaseURL mirrors prforgeBaseURL for the issues path: the
-// operator-pinned ForgeBaseURL wins, else the host derives from the issue's
-// own URL gated by the ITERION_WEBHOOK_FORGE_HOSTS allowlist.
+// prforgeIssueBaseURL is prforgeBaseURL for the issues path: the issue's own
+// URL is the payload host the pin must match, or the host derived and gated
+// when nothing is pinned (prforgeBaseURLForRef).
 func prforgeIssueBaseURL(cfg webhooks.Config, p prforge.ParsedIssue) (baseURL, refusal string) {
-	if cfg.ForgeBaseURL != "" {
-		return cfg.ForgeBaseURL, ""
-	}
-	u, err := url.Parse(p.IssueURL)
-	if err != nil || u.Host == "" || u.User != nil {
+	if _, err := canonicalForgeBase(p.IssueURL); err != nil {
 		return "", "issue URL has no usable forge host"
 	}
-	if !forgeHostAllowed(u.Host) {
-		return "", "forge host not in ITERION_WEBHOOK_FORGE_HOSTS allowlist"
-	}
-	return u.Scheme + "://" + u.Host, ""
+	return prforgeBaseURLForRef(cfg, p.IssueURL)
 }
 
 // trustedAssociations are the GitHub author_association values that prove
@@ -109,10 +133,11 @@ var trustedAssociations = map[string]bool{
 // trusted classifies login for repo. assoc is the webhook payload's
 // author_association ("" when the provider doesn't send one). pc is the
 // provider admin client's optional permission capability (nil = no API
-// fallback available → only the allowlist and assoc fast path can trust).
+// fallback available → only the allowlist and assoc fast path can trust);
+// scope names whose forge pc reaches, and keys the rank it answers.
 // minRole uses the gitlab vocabulary (empty → developer ≡ write), ranked by
 // replierMinRoleRank — the same cross-forge scale as the command gate.
-func (t *authorTrust) trusted(ctx context.Context, pc forge.PermissionClient, provider, repo, login, assoc, minRole string, allowlist []string) bool {
+func (t *authorTrust) trusted(ctx context.Context, pc forge.PermissionClient, scope authorTrustScope, repo, login, assoc, minRole string, allowlist []string) bool {
 	login = strings.TrimSpace(login)
 	if login == "" {
 		return false
@@ -126,37 +151,37 @@ func (t *authorTrust) trusted(ctx context.Context, pc forge.PermissionClient, pr
 	if trustedAssociations[strings.ToUpper(strings.TrimSpace(assoc))] {
 		return true
 	}
-	if pc == nil {
+	if pc == nil || scope.tenant == "" || scope.origin == "" {
 		return false
 	}
-	rank, ok := t.cachedRank(provider, repo, login)
+	rank, ok := t.cachedRank(scope, repo, login)
 	if !ok {
 		perm, err := pc.CollaboratorPermission(ctx, repo, login)
 		if err != nil {
 			return false // unknown ⇒ untrusted (fail-closed)
 		}
 		rank = prforgePermRank(perm)
-		t.storeRank(provider, repo, login, rank)
+		t.storeRank(scope, repo, login, rank)
 	}
 	return rank >= replierMinRoleRank(minRole)
 }
 
-func (t *authorTrust) key(provider, repo, login string) string {
-	return strings.ToLower(provider + "|" + repo + "|" + login)
+func (t *authorTrust) key(scope authorTrustScope, repo, login string) string {
+	return scope.tenant + "|" + scope.origin + "|" + strings.ToLower(scope.provider+"|"+repo+"|"+login)
 }
 
-func (t *authorTrust) cachedRank(provider, repo, login string) (int, bool) {
+func (t *authorTrust) cachedRank(scope authorTrustScope, repo, login string) (int, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	e, ok := t.cache[t.key(provider, repo, login)]
+	e, ok := t.cache[t.key(scope, repo, login)]
 	if !ok || time.Now().After(e.expires) {
 		return 0, false
 	}
 	return e.rank, true
 }
 
-func (t *authorTrust) storeRank(provider, repo, login string, rank int) {
+func (t *authorTrust) storeRank(scope authorTrustScope, repo, login string, rank int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.cache[t.key(provider, repo, login)] = authorTrustEntry{rank: rank, expires: time.Now().Add(t.ttl)}
+	t.cache[t.key(scope, repo, login)] = authorTrustEntry{rank: rank, expires: time.Now().Add(t.ttl)}
 }

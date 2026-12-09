@@ -46,8 +46,20 @@ func ghConfig(t *testing.T, s *Server) (webhooks.Config, string) {
 	return cfg, pt
 }
 
+// ghReqFromPinnedForge is ghReq for a delivery the pinned forge itself
+// writes: the fixture's github.com URLs (PR, comment and clone URLs alike)
+// are rewritten to the ForgeBaseURL the context's config pins. A test of a
+// payload whose URLs disagree with the pin uses ghReq, which sends the body
+// verbatim.
+func ghReqFromPinnedForge(ctx context.Context, body, event, pt string) *http.Request {
+	if cfg, ok := ctx.Value(webhookCtxKey{}).(webhooks.Config); ok && strings.TrimSpace(cfg.ForgeBaseURL) != "" {
+		body = strings.ReplaceAll(body, "https://github.com", strings.TrimRight(cfg.ForgeBaseURL, "/"))
+	}
+	return ghReq(ctx, body, event, pt)
+}
+
 // ghReq builds a request with X-GitHub-Event + X-Hub-Signature-256
-// (sha256= prefix matches GitHub's wire format).
+// (sha256= prefix matches GitHub's wire format), sending body verbatim.
 func ghReq(ctx context.Context, body, event, pt string) *http.Request {
 	r := httptest.NewRequest("POST", "/api/webhooks/github/ghw", strings.NewReader(body)).WithContext(ctx)
 	if event != "" {

@@ -470,6 +470,9 @@ func (s *Server) prepareWebhookRetry(ctx context.Context, d webhooks.Delivery) (
 	if webhookProvenanceRefusal(cfg, d.RetryTarget.Trust, d.RetryTarget.ExpectedSHA) != "" {
 		return s.failWebhookRetry(ctx, d, "webhook_retry_provenance_refused", true), nil
 	}
+	if webhookPinnedRepoRefusal(cfg, d.RetryTarget.RepoURL) != "" {
+		return s.failWebhookRetry(ctx, d, "webhook_retry_repo_off_pin", true), nil
+	}
 	if d.Attempts >= webhookMaxAttempts() {
 		return s.failWebhookRetry(ctx, d, "webhook_retry_exhausted", true), nil
 	}

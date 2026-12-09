@@ -370,6 +370,11 @@ type approveRefusal struct {
 
 // sameRefusal is a refusal whose detail carries nothing internal, so the
 // PR and the audit read the same sentence.
+// approveForgeTokenUnboundReply is the forge-thread voice of an egress
+// refusal on /revi approve: the detail (refused origin, the credential's
+// provenance) stays on the audit row, the thread is told only what to do.
+const approveForgeTokenUnboundReply = "this webhook's forge_token is not bound to this forge — connect the forge as a team integration, or have the operator list its host"
+
 func sameRefusal(msg string) approveRefusal {
 	return approveRefusal{detail: msg, reply: msg}
 }
@@ -420,11 +425,11 @@ func (s *Server) resolveApproveWritePath(ctx context.Context, cfg webhooks.Confi
 			return approveWritePath{gc: gc, conn: conn, connOK: true, via: "connection " + conn.ID}, approveRefusal{}, nil
 		}
 	}
-	token, err := s.resolveForgeToken(ctx, cfg, reviewer)
+	cred, credOK, err := s.resolveForgeCredential(ctx, cfg, laneForgeProvider(provider), reviewer)
 	if err != nil {
 		return approveWritePath{conn: conn, connOK: connOK}, approveRefusal{}, err
 	}
-	if token == "" {
+	if !credOK {
 		if errors.Is(connErr, forge.ErrPermissionsNotGranted) {
 			// A withheld grant is a configuration miss, not a forge outage:
 			// the operator approves the permission on the App installation
@@ -444,7 +449,13 @@ func (s *Server) resolveApproveWritePath(ctx context.Context, cfg webhooks.Confi
 		}
 		return approveWritePath{}, sameRefusal("no team connection covers " + host + "/" + projectPath + " and this webhook has no forge_token binding — connect a forge integration for this repo, or bind forge_token on the webhook"), nil
 	}
-	gc, ok := prforgeReplierClient(provider, s.forgeHTTPClient(), baseURL, token).(forgeGateClient)
+	if refusal := s.forgeCredentialRefusal(cfg, cred, baseURL); refusal != "" {
+		return approveWritePath{}, approveRefusal{
+			detail: "the webhook's forge_token is not presented to " + baseURL + ": " + refusal,
+			reply:  approveForgeTokenUnboundReply,
+		}, nil
+	}
+	gc, ok := s.prforgeReplierClient(provider, cred, baseURL).(forgeGateClient)
 	if !ok {
 		return approveWritePath{}, sameRefusal("provider " + string(provider) + " has no commit-status capability"), nil
 	}
@@ -526,11 +537,11 @@ func (s *Server) postApproveReply(ctx context.Context, cfg webhooks.Config, prov
 	if refusal != "" {
 		return
 	}
-	token, err := s.resolveForgeToken(ctx, cfg, s.roleBots().Reviewer)
-	if err != nil || token == "" {
+	cred, credOK, err := s.resolveForgeCredential(ctx, cfg, laneForgeProvider(provider), s.roleBots().Reviewer)
+	if err != nil || !credOK || s.forgeCredentialRefusal(cfg, cred, baseURL) != "" {
 		return
 	}
-	c, ok := prforgeReplierClient(provider, s.forgeHTTPClient(), baseURL, token).(forgeIssueCommenter)
+	c, ok := s.prforgeReplierClient(provider, cred, baseURL).(forgeIssueCommenter)
 	if !ok {
 		return
 	}

@@ -427,6 +427,10 @@ type Server struct {
 	// the server's start (ListenAndServe, StartEmbedded).
 	forgeRoutingDefault    map[string]string
 	forgeRoutingDefaultErr error
+	// operatorForgeHostsErr is the refusal of a malformed
+	// ITERION_WEBHOOK_FORGE_HOSTS, read in New; it fails ListenAndServe and
+	// StartEmbedded before anything serves.
+	operatorForgeHostsErr error
 	// forgeGatesMemo holds the merge-gate posture of a (tenant, bot) pair for
 	// a short window, for the repo listing every open studio tab polls
 	// (gatesMergesMemo). Zero value ready.
@@ -1073,6 +1077,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		priceFeedTransitions: map[string]string{},
 	}
 	s.forgeRoutingDefault, s.forgeRoutingDefaultErr = parseForgeRoutingDefault(os.Getenv(envForgeRoutingDefault))
+	s.operatorForgeHostsErr = validateOperatorForgeHosts()
 	// The tenant routing-policy levels (ADR-121 delivery 2): per-org and
 	// per-team policy documents in their own collection. No resolver, no
 	// TTL — one bounded point read per launch, and an outage refuses the
