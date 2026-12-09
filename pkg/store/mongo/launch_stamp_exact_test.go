@@ -60,8 +60,9 @@ func stampExactMongo(t *testing.T) (*Store, context.Context) {
 // engine's launch preimage, then started by an engine with the same options
 // on the same inputs, runs to its end, and its start stamp writes nothing:
 // neither a whole-document save nor a granular write. An engine that
-// re-states a launch override at the start is refused, naming it, with
-// nothing written either.
+// re-states a launch override at the start of a queued birth is refused,
+// naming it, with nothing written either: the run stays queued at its born
+// version.
 func TestMongoExactStartStampSavesNothing(t *testing.T) {
 	base, ctx := stampExactMongo(t)
 	storetest.GrantExactBirths(t)
@@ -98,7 +99,10 @@ func TestMongoExactStartStampSavesNothing(t *testing.T) {
 		t.Fatalf("run status %s birth %q, want finished under birth %q", done.Status, done.BirthID, born.BirthID)
 	}
 
-	restated, _ := bornMongoLaunch(t, ctx, s, stampLaunchOptions(t, "off"), store.Run{ID: "mongo-restated", Inputs: inputs()})
+	restated, queued := bornMongoLaunch(t, ctx, s, stampLaunchOptions(t, "off"), store.Run{ID: "mongo-restated", Status: store.RunStatusQueued, Inputs: inputs()})
+	if queued.Status != store.RunStatusQueued {
+		t.Fatalf("fixture: run born %s, want queued", queued.Status)
+	}
 	err := runtime.New(stampLaunchWorkflow(), s, &queuedMongoExecutor{}, stampLaunchOptions(t, "on")...).Run(restated, "mongo-restated", inputs())
 	var refusal *runtime.LaunchContradictionError
 	if !errors.As(err, &refusal) || refusal.Field != "CodemodeOverride" || !refusal.Launch {
@@ -111,7 +115,7 @@ func TestMongoExactStartStampSavesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kept.CodemodeOverride != "off" {
-		t.Fatalf("the refused stamp left codemode %q, want the born override", kept.CodemodeOverride)
+	if kept.CodemodeOverride != "off" || kept.Status != store.RunStatusQueued || kept.CASVersion != queued.CASVersion {
+		t.Fatalf("the refused start left codemode %q status %s version %d, want the born override, queued at version %d", kept.CodemodeOverride, kept.Status, kept.CASVersion, queued.CASVersion)
 	}
 }

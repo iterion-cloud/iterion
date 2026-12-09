@@ -136,16 +136,26 @@ minted, or split; `ExecutionContext` and `Budget` are split by sub-field.
 one builder P6, P7 and P8 birth through: the launcher's own facts (run ID,
 inputs, bot, repository) stamped with `stampRunMetadata`, the list of every
 fact the engine writes, then frozen; a fact both state differently is
-refused. `runResolveDoc` starts a run bound Exact × Incarnation on a store
-whose policy births Exact (`startsExact`) without a save: `stampBornExact`
-applies the stamp to a copy and compares it with the born run
-(`store.RunFieldDifferences`, exact encoding, a split field by sub-field). Equal, nothing is written; clamped budget caps go through
-`SetRunBudgetSnapshot`; any other difference is a `LaunchContradictionError`
-naming the first field, launch fields first. A legacy run, and an explicit
-Exact binding on a legacy-policy store (no preimage), keep the stamp and save. Resume never reaches this stamp, so a re-stated override runs and the
-born one stands. Witnesses: `TestLaunchPreimageCarriesEveryFactTheStampWrites`
-(source census against the launch fields), `TestExactStartStamp*` and
-`TestMongoExactStartStampSavesNothing` (tagged), `TestLegacyRunKeepsTheStampAndItsSave`.
+refused, the execution context the stamp keeps included. `runResolveDoc`
+starts a run bound Exact × Incarnation on a store whose policy births Exact
+(`startsExact`) without a save: before the pickup transition,
+`compareBornExact` applies the stamp to a copy and compares it with the born
+run (`store.RunFieldDifferences`, exact encoding, a split field by
+sub-field), so a refusal writes nothing and a queued run stays queued.
+Equal, nothing is written; budget caps the engine tightens (a pod ceiling)
+go through `SetRunBudgetSnapshot`; any other difference, a loosened cap
+included, is a `LaunchContradictionError` naming the first field, launch
+fields first. An Exact start infers no bot origin: one stated by option compares,
+the one the starting engine's checkout would show does not. Inputs compare
+in their value class: decoded from JSON without the exact codec (the
+queue's vars) they are refused, so such a consumer passes none and the born
+ones stand. A legacy run, and an explicit Exact binding
+on a legacy-policy store (no preimage), keep the stamp and save. Resume
+never reaches this stamp, so a re-stated override runs and the born one
+stands. Witnesses: `TestLaunchPreimage*` (among them
+`...CarriesEveryFactTheStampWrites`, a source census against the launch
+fields), `TestLegacyRunKeepsTheStampAndItsSave`, and, tagged,
+`TestExactStart*` and `TestMongoExactStartStampSavesNothing`.
 
 **Witnesses.** `TestScheduleGuardReplaysASealedLaunchBirth` and
 `TestScheduleGuardAbortLeavesNoBirthAndNoReceipt` (`pkg/cloudsched`) drive
