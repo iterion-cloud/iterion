@@ -267,6 +267,11 @@ func preferenceOrder(h HostKind) []string {
 	return []string{"noop"}
 }
 
+// DetectHost is the host kind a factory built without an explicit Host
+// resolves to: the one reading of "is this a cloud process" the driver
+// selection and the sandbox image policy (pkg/sandbox/imagepolicy) share.
+func DetectHost() HostKind { return detectHost() }
+
 // detectHost picks a [HostKind] from the environment without any
 // caller-side input. ITERION_MODE wins over heuristics so explicit
 // configuration is always honoured.

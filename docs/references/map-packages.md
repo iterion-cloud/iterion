@@ -326,6 +326,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/sandbox/execenv` | owns the dedicated host relay, separate from the guest leaf. | — |
 | `pkg/sandbox/execenv/protocol` | owns the leaf wire contract shared by the host relay and the Linux guest. | — |
 | `pkg/sandbox/imageclass` | holds the operator-controlled vocabulary of stock sandbox image classes: the bare names a workflow's `sandbox: { image: … }` may declare instead of… | — |
+| `pkg/sandbox/imagepolicy` | decides which container images a run's sandbox may start from when the image was chosen by a WRITABLE source: the platform setting… | — |
 | `pkg/sandbox/kubernetes` | implements iterion's sandbox driver for cloud (in-cluster) deployments. | — |
 | `pkg/sandbox/netproxy` | implements iterion's HTTP CONNECT proxy that enforces the workflow's sandbox network policy. | `SecretRewriter` |
 | `pkg/sandbox/noop` | provides the always-available passthrough sandbox driver. | — |

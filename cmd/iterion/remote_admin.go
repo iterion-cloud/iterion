@@ -870,7 +870,10 @@ var remoteAdminSandboxCmd = &cobra.Command{
 	Long: `Platform sandbox settings — the runtime-settings form of
 ITERION_SANDBOX_DEFAULT_IMAGE. The effective image is resolved at PUBLISH
 time and pinned on each queued run, so a redelivery reruns in the same
-environment. Prefer an @sha256 digest ref in cloud.
+environment. In cloud the value must be pinned by digest (repo@sha256:<64 hex>)
+and its repository must be listed in the deployment's
+ITERION_SANDBOX_IMAGE_ALLOW: the server refuses anything else with 400, and the
+runner refuses a run pinned to a value stored before that rule.
 
   iterion remote admin sandbox
   iterion remote admin sandbox set --default-image ghcr.io/…/iterion-sandbox-slim@sha256:…

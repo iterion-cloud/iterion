@@ -26,7 +26,10 @@ image:
   # there (the shared runner, or a pool without its own). Out of its reach: the helm test pod (busybox), the
   # devStack images (dev-only), and the platform setting `sandbox.default_image`
   # (`iterion remote admin sandbox set --default-image`), which overrides the
-  # env at publish time from the DB — keep it unset or a digest reference. Helm
+  # env at publish time from the DB — the server and the runner hold it to the
+  # sandbox image policy themselves: a digest from a repository listed in
+  # config.extraEnv.ITERION_SANDBOX_IMAGE_ALLOW (unset in cloud refuses every
+  # custom sandbox image; `*` admits any repository by digest). Helm
   # has no warning channel, so the guard is a refusal, and opt-in is the escape
   # hatch: false changes nothing. Set it true in the GitOps values that already
   # pin by digest, so a hurried hotfix cannot slide an install back to a moving

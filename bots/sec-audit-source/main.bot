@@ -6190,15 +6190,17 @@ workflow sec_audit_source:
   ## findings (a façade). iterion-sandbox-sec layers the toolchain onto
   ## the full image; build it from sandbox/sec/Dockerfile. Network
   ## defaults to `open`, so semgrep/trivy/govulncheck fetch their
-  ## rulesets + DBs. (Until CI publishes the ref to ghcr, build locally
-  ## and `docker tag` it to the ref below so the docker driver's
-  ## image-inspect fast path resolves it without a pull.)
+  ## rulesets + DBs. The stock class `sec` resolves to
+  ## ghcr.io/socialgouv/iterion-sandbox-sec pinned to the running
+  ## binary's release tag (`:edge` for a dev build); a locally built
+  ## image `docker tag`ged to that reference is found by the docker
+  ## driver's image-inspect fast path without a pull.
   ## Image pin survives ADR-082 Phase 2: the scanner toolchain (semgrep,
   ## gosec, trivy, gitleaks, …) genuinely needs the baked sec image —
   ## devbox-installing it per run costs minutes of Nix. Everything else
   ## (isolation, claude CLI, host-state mounts) is the platform default.
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-sec:edge"
+    image: "sec"
     ## codex at a version deepsec can actually drive. The image ships one
     ## bundled with deepsec itself, and it trails: measured 2026-09-10,
     ## codex-cli 0.145.0 in the image against a model gated at >= 0.153,

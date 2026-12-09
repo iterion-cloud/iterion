@@ -90,6 +90,9 @@ func runRunner(cmd *cobra.Command, _ []string) error {
 	for _, name := range cfg.Sandbox.PlantedIgnored {
 		logger.Warn("runner: %s", isolationenv.PlantedWarning(name))
 	}
+	if err := bootSandboxImagePolicy(logger, "runner", true); err != nil {
+		return err
+	}
 	// Same derivation as the server (#2693): the runner compiles every
 	// workflow it executes, and its pod's ceiling is the chart's 4Gi —
 	// the GC works before the OOM-killer. GOMEMLIMIT wins; ITERION_MEMLIMIT=off disables.

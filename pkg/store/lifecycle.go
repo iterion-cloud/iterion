@@ -191,6 +191,15 @@ const (
 	// proxy env nothing enforces: one ignored variable away from full egress.
 	FailureSandboxNetworkRefused FailureCode = "SANDBOX_NETWORK_REFUSED"
 
+	// FailureSandboxImageRefused: the image a writable source chose for the
+	// run's sandbox (the platform setting sandbox.default_image, a workflow's
+	// sandbox.image or build, the repository's devcontainer, a launch-time
+	// override) is not admitted by the operator's image policy
+	// (pkg/sandbox/imagepolicy): not pinned by digest, outside
+	// ITERION_SANDBOX_IMAGE_ALLOW, an unset allow-list in cloud mode, or an
+	// image built at run start. Refused before anything is pulled.
+	FailureSandboxImageRefused FailureCode = "SANDBOX_IMAGE_REFUSED"
+
 	// FailureAttachmentsUndeliverable: the run carries attachments and the
 	// selected sandbox driver can neither bind-mount their directory into
 	// the container nor copy it in, so no node could have opened them.
@@ -356,6 +365,7 @@ var ReservedFailureCodes = []FailureCode{
 	FailureCredentialSubscriptionForbidden,
 	FailureSandboxCrossingRefused,
 	FailureSandboxNetworkRefused,
+	FailureSandboxImageRefused,
 	FailureAttachmentsUndeliverable,
 	FailureAttachmentPathUnavailable,
 	FailureAttachmentsUnfetchable,

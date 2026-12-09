@@ -4808,7 +4808,7 @@ workflow secured_renovacy:
   ## bot's "any ecosystem" promise true out of the box; upgrade agents
   ## still bootstrap anything missing via devbox/Nix at runtime.
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-full:edge"
+    image: "full"
     ## post_create: activate corepack so yarn/pnpm/bun shims resolve
     ## from the project's `packageManager` field without each
     ## downstream agent re-discovering the right invocation (corepack

@@ -41,12 +41,17 @@ devbox run -- iterion run bots/supply-shield/main.bot \
 
 ## Sandbox image
 
-Pins `ghcr.io/socialgouv/iterion-sandbox-sec:edge`, which ships the
-scanner toolchain (js-x-ray + osv-scanner + trivy + npm/pip/go SCA). On a
-bare host the scanners are absent → `coverage_gate` fails the run rather
-than reporting a 0-finding façade. Build it from
-[`sandbox/sec/Dockerfile`](../../sandbox/sec/Dockerfile) and
-`docker tag` it to the ref above until CI publishes it. The image pin is
+Names the stock class `image: sec`, which the binary resolves to
+`ghcr.io/socialgouv/iterion-sandbox-sec` at its own release tag (`:edge`
+for a dev build) — the image ships the scanner toolchain (js-x-ray +
+osv-scanner + trivy + npm/pip/go SCA). On a bare host the scanners are
+absent → `coverage_gate` fails the run rather than reporting a 0-finding
+façade. A locally built image (from
+[`sandbox/sec/Dockerfile`](../../sandbox/sec/Dockerfile)) is
+`docker tag`ged to that reference. A stock class is the deployment's own
+image, so the sandbox image policy (`ITERION_SANDBOX_IMAGE_ALLOW`,
+[docs/sandbox.md](../../docs/sandbox.md)) admits it in cloud without a
+digest. The image pin is
 the only sandbox setting the bot carries (ADR-082): isolation, the
 claude CLI and host-state mounts are platform defaults; the forge-token
 env passthrough remains until Phase 3 delivers tokens as file secrets.

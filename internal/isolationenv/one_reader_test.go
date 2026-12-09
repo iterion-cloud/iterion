@@ -50,6 +50,9 @@ var inventoryAliases = map[string]string{
 	"isolationenv.SandboxFloor":        SandboxFloor,
 	"isolationenv.HostStateGuard":      HostStateGuard,
 	"isolationenv.ModelHosts":          ModelHosts,
+	"isolationenv.SandboxImageAllow":   SandboxImageAllow,
+	"imagepolicy.EnvAllow":             SandboxImageAllow,
+	"EnvAllow":                         SandboxImageAllow,
 }
 
 // The ONE reader, as an executable guard: a name that can lower a run's
@@ -185,6 +188,8 @@ func constNameOf(name string) string {
 		return "HostStateGuard"
 	case ModelHosts:
 		return "ModelHosts"
+	case SandboxImageAllow:
+		return "SandboxImageAllow"
 	}
 	return name
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/SocialGouv/iterion/pkg/budgetfloor"
 	"github.com/SocialGouv/iterion/pkg/llmroute"
 	"github.com/SocialGouv/iterion/pkg/platformcfg"
+	"github.com/SocialGouv/iterion/pkg/sandbox/imagepolicy"
 	"github.com/SocialGouv/iterion/pkg/store"
 	"github.com/SocialGouv/iterion/pkg/usagecap"
 )
@@ -501,12 +502,40 @@ func (s *Server) handleAdminGetSandboxSettings(w http.ResponseWriter, r *http.Re
 	if rec != nil && rec.DefaultImage != nil {
 		origin = "db"
 	}
+	warning := rec.DigestWarning()
+	if refusal := s.sandboxDefaultImageRefusal(rec); refusal != nil {
+		// A value stored before the policy existed, or one the allow-list
+		// has since narrowed past: the runner refuses every run it pins.
+		warning = refusal.Error() + " — every `sandbox: auto` run this value reaches is refused at start until it is replaced or cleared"
+	}
 	s.writeJSONFor(w, r, sandboxSettingsView{
 		Stored:                rec,
 		EffectiveDefaultImage: s.effectiveSandboxImageSetting(r.Context()),
 		Origin:                origin,
-		Warning:               rec.DigestWarning(),
+		Warning:               warning,
 	})
+}
+
+// sandboxImagePolicy is the operator's sandbox image policy as this server
+// reads it (pkg/sandbox/imagepolicy): armed in cloud mode, and in local mode
+// once ITERION_SANDBOX_IMAGE_ALLOW is set.
+func (s *Server) sandboxImagePolicy() (imagepolicy.Policy, error) {
+	return imagepolicy.Load(strings.EqualFold(s.cfg.Mode, "cloud"))
+}
+
+// sandboxDefaultImageRefusal is the policy's answer for the stored platform
+// default image, nil when it is unset or admitted. A policy that cannot be
+// read answers as a refusal: the runner refuses on it too.
+func (s *Server) sandboxDefaultImageRefusal(rec *platformcfg.Sandbox) error {
+	ref := rec.EffectiveImage()
+	if ref == "" {
+		return nil
+	}
+	policy, err := s.sandboxImagePolicy()
+	if err != nil {
+		return err
+	}
+	return policy.Check("default_image", ref)
 }
 
 func (s *Server) handleAdminPutSandboxSettings(w http.ResponseWriter, r *http.Request) {
@@ -541,6 +570,14 @@ func (s *Server) handleAdminPutSandboxSettings(w http.ResponseWriter, r *http.Re
 	}
 	if err := rec.Validate(); err != nil {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "%v", err)
+		return
+	}
+	// The image every `sandbox: auto` run of the platform starts from: the
+	// operator's image policy decides, at the write as at the run start
+	// (pkg/runtime's admitSandboxImagePolicy), so a session holding the
+	// super-admin role cannot point the fleet at an image it built.
+	if err := s.sandboxDefaultImageRefusal(rec); err != nil {
+		s.httpErrorCode(w, r, http.StatusBadRequest, "sandbox_image_refused", "%v", err)
 		return
 	}
 	rec.UpdatedBy = s.requestUserID(r)
