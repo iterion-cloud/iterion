@@ -45,15 +45,16 @@ type createPATReq struct {
 	Name string `json:"name"`
 	// TeamID optionally pins the token to one of the user's teams.
 	TeamID string `json:"team_id,omitempty"`
-	// ExpiresInDays sets an expiry relative to now. 0 = no expiry
-	// (unless the platform enforces ITERION_PAT_MAX_TTL).
+	// ExpiresInDays sets an expiry relative to now. 0 = no expiry of its
+	// own: the platform ceiling (ITERION_PAT_MAX_TTL) then bounds it.
 	ExpiresInDays int `json:"expires_in_days,omitempty"`
 }
 
 // handleListPATs lists the caller's tokens. By default it lists the ones
 // that can still be used again: live and disabled tokens. A revoked or
 // expired token authenticates nothing ever again, so it is listed only with
-// ?include_revoked=1 — where a revoked row is purged.
+// ?include_revoked=1 — where a revoked row is purged. Each row shows its
+// effective expiry (patView).
 func (s *Server) handleListPATs(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	includeRevoked := false
@@ -73,8 +74,8 @@ func (s *Server) handleListPATs(w http.ResponseWriter, r *http.Request) {
 	out := make([]pat.Token, 0, len(toks))
 	now := time.Now().UTC()
 	for _, t := range toks {
-		if includeRevoked || !patIsDead(t, now) {
-			out = append(out, t)
+		if includeRevoked || !s.patIsDead(t, now) {
+			out = append(out, s.patView(t))
 		}
 	}
 	writeJSON(w, struct {
@@ -83,21 +84,27 @@ func (s *Server) handleListPATs(w http.ResponseWriter, r *http.Request) {
 }
 
 // patIsDead reports whether t will never authenticate again: revoked, or past
-// its expiry. A disabled token is not dead — an enable restores it.
-func patIsDead(t pat.Token, now time.Time) bool {
-	return t.RevokedAt != nil || patExpired(t, now)
+// its effective expiry. A disabled token is not dead — an enable restores it.
+func (s *Server) patIsDead(t pat.Token, now time.Time) bool {
+	return t.RevokedAt != nil || t.Expired(now, s.cfg.PATMaxTTL)
 }
 
-// patExpired reads the expiry the way pat.Token.Usable does.
-func patExpired(t pat.Token, now time.Time) bool {
-	return t.ExpiresAt != nil && now.After(*t.ExpiresAt)
+// patView is the token as the API shows it: expires_at is its effective
+// expiry, the earlier of its own and created_at + ITERION_PAT_MAX_TTL, the
+// instant every reader refuses it from (pat.Token.Usable).
+func (s *Server) patView(t pat.Token) pat.Token {
+	t.ExpiresAt = t.EffectiveExpiry(s.cfg.PATMaxTTL)
+	return t
 }
 
-// clampPATExpiry applies the platform ceiling: when ITERION_PAT_MAX_TTL is
-// configured, a missing or longer expiry is clamped to now + that TTL.
+// clampPATExpiry applies the platform ceiling at mint: when a ceiling is in
+// force (pat.Ceiling: ITERION_PAT_MAX_TTL, 90 days unless set), a missing or
+// longer expiry is clamped to now + that TTL. Every use reads the same ceiling again
+// against created_at (pat.Token.Usable), so a row minted before a ceiling
+// was set or lowered is bound by it as well.
 func (s *Server) clampPATExpiry(now time.Time, expiresAt *time.Time) *time.Time {
-	if max := s.cfg.PATMaxTTL; max > 0 {
-		ceiling := now.Add(max)
+	if ttl, capped := pat.Ceiling(s.cfg.PATMaxTTL); capped {
+		ceiling := now.Add(ttl)
 		if expiresAt == nil || expiresAt.After(ceiling) {
 			return &ceiling
 		}
@@ -251,7 +258,7 @@ func (s *Server) handleCreatePAT(w http.ResponseWriter, r *http.Request) {
 		PAT   pat.Token `json:"pat"`
 		Token string    `json:"token"`
 		OrgID string    `json:"org_id,omitempty"`
-	}{PAT: t, Token: plaintext, OrgID: orgID})
+	}{PAT: s.patView(t), Token: plaintext, OrgID: orgID})
 }
 
 func (s *Server) handleRevokePAT(w http.ResponseWriter, r *http.Request) {
@@ -385,8 +392,15 @@ func (s *Server) handleRegeneratePAT(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorCode(w, r, http.StatusConflict, "pat_revoked", "token %s is revoked: create a new token instead", tokenID)
 		return
 	}
-	if patExpired(old, now) {
-		s.httpErrorCode(w, r, http.StatusConflict, "pat_expired", "token %s expired at %s: its replacement would keep that expiry, so create a new token instead", tokenID, old.ExpiresAt.Format(time.RFC3339))
+	// The replacement keeps the replaced token's effective expiry: a
+	// regenerate never extends the life the ceiling gave the token.
+	oldExpiry := old.EffectiveExpiry(s.cfg.PATMaxTTL)
+	if old.Expired(now, s.cfg.PATMaxTTL) {
+		when := "its creation instant is missing or beyond the tolerated clock skew in the future, so the lifetime ceiling cannot be read"
+		if _, capped := pat.Ceiling(s.cfg.PATMaxTTL); !capped || old.CreationReadable(now) {
+			when = "at " + oldExpiry.UTC().Format(time.RFC3339)
+		}
+		s.httpErrorCode(w, r, http.StatusConflict, "pat_expired", "token %s expired (%s): its replacement would keep that expiry, so create a new token instead", tokenID, when)
 		return
 	}
 	// The pin is what the replacement keeps, so it is judged as the mint
@@ -416,12 +430,7 @@ func (s *Server) handleRegeneratePAT(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var expiresAt *time.Time
-	if old.ExpiresAt != nil {
-		e := *old.ExpiresAt
-		expiresAt = &e
-	}
-	expiresAt = s.clampPATExpiry(now, expiresAt)
+	expiresAt := s.clampPATExpiry(now, oldExpiry)
 	plaintext, t, ok := s.mintPATRow(w, r, id, pat.Token{
 		Name:      old.Name,
 		TeamID:    old.TeamID,
@@ -432,7 +441,7 @@ func (s *Server) handleRegeneratePAT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditTenant(r, id.TeamID, "pat.created", "token", t.ID, map[string]any{"name": t.Name, "team_pin": t.TeamID, "expires_at": expiresAt, "regenerated_from": old.ID})
-	view := patRegeneratedView{PAT: t, Token: plaintext, OrgID: s.pinnedOrgOf(r, t), Replaced: old.ID, InvitationsRevoked: []revokedInvitationView{}}
+	view := patRegeneratedView{PAT: s.patView(t), Token: plaintext, OrgID: s.pinnedOrgOf(r, t), Replaced: old.ID, InvitationsRevoked: []revokedInvitationView{}}
 	// The replacement exists and its plaintext is only in this response: the
 	// revoke runs even when the client has gone. It is a compare-and-set:
 	// only the call that retires the token hands a replacement over, so two
@@ -623,7 +632,7 @@ func (s *Server) answerPATRow(w http.ResponseWriter, r *http.Request, tokenID st
 		s.patStateError(w, r, tokenID, err)
 		return
 	}
-	writeJSON(w, t)
+	writeJSON(w, s.patView(t))
 }
 
 // patRevokedView answers a revoke that ended invitations: the pending ones
@@ -696,7 +705,8 @@ func patReadFailure(what string, err error, refusal string) error {
 }
 
 // identityFromPAT resolves an `iap_` bearer into an authenticated
-// Identity: hash lookup → usable (not revoked/disabled/expired) → owning user
+// Identity: hash lookup → usable (not revoked/disabled/expired, the
+// ITERION_PAT_MAX_TTL ceiling read against created_at) → owning user
 // must be active → team resolution (pin or default team) with the
 // membership re-checked at every use so a removed member's PAT dies
 // with the membership. Inherits the user's role + super-admin flag —
@@ -724,7 +734,7 @@ func (s *Server) identityFromPAT(ctx context.Context, presented string) (auth.Id
 		return auth.Identity{}, errors.New("token invalid")
 	}
 	now := time.Now().UTC()
-	if !t.Usable(now) {
+	if !t.Usable(now, s.cfg.PATMaxTTL) {
 		return auth.Identity{}, errors.New("token revoked, disabled or expired")
 	}
 	st := s.authStore()
@@ -780,9 +790,11 @@ func (s *Server) identityFromPAT(ctx context.Context, presented string) (auth.Id
 		defer cancel()
 		_ = pats.MarkUsed(bg, tokenID, now)
 	})
+	// The identity carries the effective expiry, so what it derives — a WS
+	// ticket, an emailed invitation — expires no later than the token.
 	var expires time.Time
-	if t.ExpiresAt != nil {
-		expires = t.ExpiresAt.UTC()
+	if e := t.EffectiveExpiry(s.cfg.PATMaxTTL); e != nil {
+		expires = e.UTC()
 	}
 	// The pin is a property of the TOKEN: an explicit team on the row bounds
 	// every team- and org-addressed route this bearer reaches
@@ -838,7 +850,7 @@ func (s *Server) wirePATState() {
 		if err != nil {
 			return false, err
 		}
-		return t.Usable(now), nil
+		return t.Usable(now, s.cfg.PATMaxTTL), nil
 	})
 }
 

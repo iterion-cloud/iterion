@@ -226,9 +226,13 @@ and its scope are [ADR-156](adr/156-bearer-token-hashing-doctrine.md).
 The reset and PAT TTLs are platform-level: reset is hard-pinned at
 60 minutes
 ([pkg/auth/password_reset.go:ResetTokenTTL](../pkg/auth/password_reset.go));
-PATs cap at `ITERION_PAT_MAX_TTL` (unset = no cap) and clamp every
-mint to the ceiling
-([pkg/server/pat_routes.go:handleCreatePAT](../pkg/server/pat_routes.go)).
+PATs cap at `ITERION_PAT_MAX_TTL` (unset = `2160h`, 90 days; `none` = no
+ceiling; an invalid or non-positive value refuses to start the server): every
+mint is clamped to the ceiling
+([pkg/server/pat_routes.go:clampPATExpiry](../pkg/server/pat_routes.go)), and
+every use refuses a token older than the ceiling from its `created_at`, those
+minted before the ceiling was set included
+([pkg/pat/pat.go:Token.Usable](../pkg/pat/pat.go)).
 
 ## The sealing model
 

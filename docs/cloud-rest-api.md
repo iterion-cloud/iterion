@@ -1253,8 +1253,12 @@ Response (plaintext shown once):
 }
 ```
 
-`expires_in_days` is clamped down to `ITERION_PAT_MAX_TTL` when the
-platform sets one. `org_id` is the pinned team's parent org, omitted for example when the
+`expires_in_days` is clamped down to the platform ceiling
+`ITERION_PAT_MAX_TTL` (90 days unless the operator sets another, or `none`);
+`0` asks for no expiry of its own, which the ceiling then bounds. The ceiling
+is read again at every use against the token's `created_at`, so a token
+minted before it was set or lowered stops authenticating once older than it;
+`expires_at` in every token view is that effective expiry. `org_id` is the pinned team's parent org, omitted for example when the
 token carries no team or the org could not be resolved. `team_id` is optional
 in form only: without it the mint pins the caller's ACTIVE team, and answers
 `400` when the caller has none — an unpinned token could never authenticate.
@@ -1300,8 +1304,8 @@ instant stands); a revoked token is neither disabled nor enabled again
 (**409** `pat_revoked`): a revocation is final. The owner or a super-admin
 disables, as they revoke; only the owner enables, from a session — it re-arms
 a credential, which a PAT may not do. **Regenerate** mints a replacement with
-the same name, team pin and expiry INSTANT (clamped to `ITERION_PAT_MAX_TTL`
-from now): re-applying the original duration from now would let a regenerate
+the same name, team pin and effective expiry INSTANT (clamped to
+`ITERION_PAT_MAX_TTL` from now): re-applying the original duration from now would let a regenerate
 renew a token indefinitely, a life its owner never chose — so an expired token
 answers **409** `pat_expired`, as do a revoked one (`pat_revoked`), an
 unpinned one for an account that is not a super-admin (`pat_unpinned`) and

@@ -789,14 +789,29 @@ curl -X DELETE https://iterion.example.com/api/me/tokens/<token_id>
 
 UI path: `/account` → Personal access tokens.
 
-The platform operator can cap every PAT's lifetime via
-`ITERION_PAT_MAX_TTL` (Go duration, e.g. `2160h` = 90 days). A
-missing or longer expiry is clamped to the ceiling at mint time
-([pkg/server/pat_routes.go:handleCreatePAT](../pkg/server/pat_routes.go)).
+Every PAT's lifetime is capped by `ITERION_PAT_MAX_TTL` (a Go
+duration; **`2160h` = 90 days when unset**). `none` sets no ceiling, and
+says so in the startup log; any other value that does not parse as a
+duration, or is not positive, refuses to start the server. The ceiling
+binds twice:
+
+- **at mint** — a missing or longer expiry is clamped to now + the
+  ceiling ([pkg/server/pat_routes.go:clampPATExpiry](../pkg/server/pat_routes.go));
+- **at every use** — a token stops authenticating at its *effective*
+  expiry, the earlier of its own `expires_at` and `created_at` + the
+  ceiling ([pkg/pat/pat.go:Token.Usable](../pkg/pat/pat.go)). This binds
+  tokens minted before the ceiling was set or lowered: lowering it
+  retires every token older than the new value at once. A row with no
+  `created_at`, or one more than a minute in the future (the clock skew
+  tolerated between replicas, `pat.MaxClockSkew`), is refused while a
+  ceiling is in force. The bearer resolution, the derivation chokepoint, the WS
+  tickets a token mints and the `GET /api/me/tokens` view (whose
+  `expires_at` is the effective expiry) all read this one predicate.
 
 Mitigations against the unscoped-bearer risk: the optional team pin
 (scoped membership re-checked on every use), the optional expiry, the
-platform `ITERION_PAT_MAX_TTL`, instant revocation, and audit rows on
+platform `ITERION_PAT_MAX_TTL` ceiling (90 days by default, read at every
+use), instant revocation, and audit rows on
 create / revoke. Member removal kills the PAT immediately — the
 membership re-check at every use returns "token team unavailable".
 
