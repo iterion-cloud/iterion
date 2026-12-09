@@ -78,12 +78,13 @@ type GenericResolution struct {
 	Plaintext   []byte
 	SealedBlob  []byte
 	SourceScope string // "user" | "binding" | "team"
-	// AllowedHosts is the egress host allowlist a bot-secret binding
-	// imposes on this secret (empty = no extra restriction). The publisher
-	// threads it onto RunBundle.GenericSecretHosts; the runner's secret
-	// guard intersects it with the workflow's declared hosts
-	// (model.effectiveSecretHosts) so a binding can only narrow, never
-	// broaden, the policy.
+	// AllowedHosts is the egress host allowlist of this resolution: the
+	// secret's own lock, narrowed by a bot-secret binding's allowed hosts
+	// (IntersectHosts; secrethost.DenyAll when they share no host). Empty =
+	// no restriction. The publisher threads it onto
+	// RunBundle.GenericSecretHosts; the runner's secret guard intersects it
+	// with the workflow's declared hosts (model.effectiveSecretHosts) so no
+	// layer can broaden another.
 	AllowedHosts []string
 }
 
