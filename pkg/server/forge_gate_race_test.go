@@ -88,7 +88,7 @@ func TestGateReconcile_AnchorIsTheTerminalInstantNotBookkeeping(t *testing.T) {
 	}
 	gate := replica2.postGateStatus(context.Background(), conn, "o/r", 42, &publishReviewGate{
 		Enabled: true, Context: "iterion/review", BlockingCount: 0, AuditedSHA: "deadbeef",
-	}, "https://iterion.test/review/1", newGateDecision(died.Add(30*time.Minute)))
+	}, "https://iterion.test/review/1", newGateDecision(died.Add(30*time.Minute)), gatePublisher{})
 	if !gate.posted {
 		t.Fatalf("the fresher verdict did not land: %s", gate.errText)
 	}
@@ -152,7 +152,7 @@ func TestGateReconcile_NeverOverwritesAFresherVerdict(t *testing.T) {
 	}
 	gate := replica2.postGateStatus(context.Background(), conn, "o/r", 42, &publishReviewGate{
 		Enabled: true, Context: "iterion/review", BlockingCount: 0, AuditedSHA: "deadbeef",
-	}, "https://iterion.test/review/1", newGateDecision(time.Now()))
+	}, "https://iterion.test/review/1", newGateDecision(time.Now()), gatePublisher{})
 	if !gate.posted {
 		t.Fatalf("the fresher verdict did not land: %s", gate.errText)
 	}

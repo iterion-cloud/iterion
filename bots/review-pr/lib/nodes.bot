@@ -1338,11 +1338,16 @@ if evaluation_mode:
         # without its note it reads as one.
         held = held + '; the merge gate ' + gate_ctx + ' would read ' + ('failure' if gate['blocking_count'] else 'success') + ' (' + str(gate['blocking_count']) + ' blocking at ' + gate['threshold'] + (', note: ' + gate['note'] if gate.get('note') else '') + ') and was not posted'
     emit(False, skipped=held, summary=held + '.', gate_skipped_reason='evaluation mode (publish_mode=off)', evaluation=True)
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is answered as the refusal it is, never followed: following
+    # it would present the run grant to whatever host the Location names.
+    def redirect_request(self, *args, **kwargs):
+        return None
 req = urllib.request.Request(url, data=json.dumps(payload).encode(),
                              headers={'Content-Type': 'application/json', 'X-Iterion-Run': tok},
                              method='POST')
 try:
-    with urllib.request.urlopen(req, timeout=120) as resp:
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=120) as resp:
         res = json.loads(resp.read().decode())
 except urllib.error.HTTPError as e:
     try:

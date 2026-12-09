@@ -28,8 +28,12 @@ yourself.
 
 You hold no forge credential and need none. The run's git reaches
 `origin` through the runner's git gateway on a cloud run, and through the
-host's own git configuration on a local one; the gateway lets this run
-push branches of its own and nothing else. So:
+host's own git configuration on a local one. The gateway lets this run
+create new branches and update the branches this same run created, and
+nothing else: an existing branch the run did not create is refused, the
+default branch included. A run launched ON a pull request whose head the
+server verified is granted that pull request's head branch instead
+(`pr_head`): it may update that one branch, and no other. So:
 
 - never look for a token, never read a mounted secret file, never export
   a forge CLI's token variable;
@@ -97,7 +101,11 @@ with `skipped_reason="no origin remote to push to"`.
 ## 1. Choose the branch and push
 
 Pick the branch name: use the `mr_branch` input if non-empty, else derive
-a stable one — `iterion/improve/<run-id-or-short-sha>`. It is never the
+a stable one. An `mr_branch` that already exists on origin is accepted only
+when it is the head of the pull request this run was launched on; any other
+existing branch is refused by the gateway (this run did not create it), so
+report that refusal rather than pick another name to get around it. The
+derived name is `iterion/improve/<run-id-or-short-sha>`. It is never the
 default branch and never in the engine's own namespaces (`iterion/state/*`,
 `iterion/run-*`): the gateway refuses those, and so does the server when
 the pull request is opened. Push the run's HEAD to it on origin:
@@ -192,8 +200,10 @@ the workflow posts your comment on it.
    `skipped_reason="amend: could not determine the PR head branch"`, stop.
 2. Push the run's HEAD onto that branch with plain git — a fast-forward,
    **never force-push**: `git push origin HEAD:<branch>`. Pushing by branch
-   name works whether or not HEAD is on the branch. The alignment commits
-   now appear in the PR.
+   name works whether or not HEAD is on the branch. On this lane the server
+   grants the run that pull request's head (`pr_head`), so the gateway
+   accepts this push to the PR head branch and refuses a push to any other
+   existing branch. The alignment commits now appear in the PR.
 3. Write the comment into `body` (no `title` is needed): which docs were
    aligned to this change (concise), plus a "Remaining drift" line when
    `drift_remaining` is non-empty, then the run footer.

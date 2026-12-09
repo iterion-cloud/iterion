@@ -18,14 +18,15 @@ import (
 	"github.com/SocialGouv/iterion/pkg/audit"
 	"github.com/SocialGouv/iterion/pkg/auth"
 	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
+	"github.com/SocialGouv/iterion/pkg/forge"
 )
 
 // The board lane on a connection that posts as project bots: a card pushed
-// to an issue, a pull request opened from a card, reach the forge under the
-// repository's MINTED bot token — the writer the review lane uses — never
-// under the grant of the person who connected. Reads keep the grant, and so
-// does a merge from a card: it is the operator's gesture, and the bot,
-// minted at Developer, cannot merge into a protected target branch.
+// to an issue, a pull request opened from a card, merged from a card, reach
+// the forge under the repository's MINTED bot token — the writer the review
+// lane uses — never under the grant of the person who connected. Reads keep
+// the grant. A merge never escalates to that grant: a bot minted at
+// Developer refuses it, naming the remedy, and one minted Maintainer merges.
 // A repository with no minted bot is refused, not posted as the person
 // (#2681). Recorded on the bearer of every call the real GitLab client makes.
 func TestBoardForge_ProjectBotConnectionWritesAsTheBot(t *testing.T) {
@@ -57,7 +58,7 @@ func TestBoardForge_ProjectBotConnectionWritesAsTheBot(t *testing.T) {
 		case r.Method == http.MethodGet && strings.HasSuffix(p, "/merge_requests"):
 			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodGet && strings.Contains(p, "/merge_requests/"):
-			_, _ = w.Write([]byte(`{"iid":5,"state":"opened","web_url":"https://gl/group/api/-/merge_requests/5","sha":"cafe1234cafe1234cafe1234cafe1234cafe1234","source_branch":"f","target_branch":"main","diff_refs":{"base_sha":"a","head_sha":"cafe1234cafe1234cafe1234cafe1234cafe1234","start_sha":"c"}}`))
+			_, _ = w.Write([]byte(`{"iid":5,"state":"opened","description":"Closes #3","web_url":"https://gl/group/api/-/merge_requests/5","sha":"cafe1234cafe1234cafe1234cafe1234cafe1234","source_branch":"f","target_branch":"main","diff_refs":{"base_sha":"a","head_sha":"cafe1234cafe1234cafe1234cafe1234cafe1234","start_sha":"c"}}`))
 		case r.Method == http.MethodPut && strings.HasSuffix(p, "/merge"):
 			_, _ = w.Write([]byte(`{"iid":5,"state":"merged","web_url":"https://gl/group/api/-/merge_requests/5","sha":"cafe1234cafe1234cafe1234cafe1234cafe1234","source_branch":"f","target_branch":"main"}`))
 		case r.Method == http.MethodPost && strings.HasSuffix(p, "/merge_requests"):
@@ -204,45 +205,86 @@ func TestBoardForge_ProjectBotConnectionWritesAsTheBot(t *testing.T) {
 	if strings.Count(sent.Description, boardOpenedPullMarker) != 1 {
 		t.Errorf("a body already carrying the marker was sent with it %d times: %q", strings.Count(sent.Description, boardOpenedPullMarker), sent.Description)
 	}
-	w = drive("merge pull", s.handleMergeIssuePull, "POST", "/api/board/issues/"+linked.ID+"/pulls/5/merge", `{"method":"merge"}`, map[string]string{"id": linked.ID, "number": "5"})
+	const head = "cafe1234cafe1234cafe1234cafe1234cafe1234"
+	merges := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, c := range calls {
+			if strings.HasPrefix(c, "PUT ") && strings.Contains(c, "/merge bearer=") {
+				n++
+			}
+		}
+		return n
+	}
+	// The repository's bot is minted at Developer (review-pr declares no
+	// merge scope): the merge is refused with the remedy, and never sent
+	// under the person's grant.
+	w = drive("merge pull, Developer bot", s.handleMergeIssuePull, "POST", "/api/board/issues/"+linked.ID+"/pulls/5/merge", `{"method":"merge","sha":"`+head+`"}`, map[string]string{"id": linked.ID, "number": "5"})
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "merge: write") || merges() != 0 {
+		t.Fatalf("a merge whose project bot is a Developer answered %d %s with %d merge call(s), want 403 naming merge: write and no merge", w.Code, w.Body.String(), merges())
+	}
+	ri, err := s.forgeIntegrations.GetByConnRepo(context.Background(), "t1", conn.ID, "group/api")
+	if err != nil || ri.ProjectBot == nil {
+		t.Fatalf("the enabled repository's integration: %+v, %v", ri, err)
+	}
+	ri.ProjectBot.AccessLevel = forge.ProjectBotMergeAccessLevel
+	if err := s.forgeIntegrations.Update(context.Background(), ri); err != nil {
+		t.Fatal(err)
+	}
+	w = drive("merge pull", s.handleMergeIssuePull, "POST", "/api/board/issues/"+linked.ID+"/pulls/5/merge", `{"method":"merge","sha":"`+head+`"}`, map[string]string{"id": linked.ID, "number": "5"})
 	if w.Code != http.StatusOK {
 		t.Fatalf("merge pull answered %d: %s", w.Code, w.Body.String())
 	}
-	if c := lastCall(); !strings.HasPrefix(c, "PUT ") || !strings.HasSuffix(c, "/merge bearer="+pbGrant) {
-		t.Errorf("the pull request merged from a card reached the forge as %q, want a PUT .../merge with the connection's grant %q, not the project bot %q", c, pbGrant, pbMinted)
+	if c := lastCall(); !strings.HasPrefix(c, "PUT ") || !strings.HasSuffix(c, "/merge bearer="+pbMinted) {
+		t.Errorf("the pull request merged from a card reached the forge as %q, want a PUT .../merge with the Maintainer project bot %q, never the grant %q", c, pbMinted, pbGrant)
+	}
+	// The merge is the card's own pull request, at the head the caller saw.
+	otherCard, err := board.Create(native.Issue{Title: "other", Body: "body", External: &native.ExternalRef{Provider: "gitlab", ConnectionID: conn.ID, Repo: "group/api", Number: 4}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, card, body, want string }{
+		{"a moved head", linked.ID, `{"sha":"0000000000000000000000000000000000000000"}`, "moved"},
+		{"no sha", linked.ID, `{}`, "sha is the head commit"},
+		{"another card's pull request", otherCard.ID, `{"sha":"` + head + `"}`, "not linked to this card's issue #4"},
+	} {
+		before := merges()
+		w = drive("merge pull, "+tc.name, s.handleMergeIssuePull, "POST", "/api/board/issues/"+tc.card+"/pulls/5/merge", tc.body, map[string]string{"id": tc.card, "number": "5"})
+		if w.Code == http.StatusOK || !strings.Contains(w.Body.String(), tc.want) || merges() != before {
+			t.Errorf("merge pull with %s answered %d (%s) and merged %d time(s), want refused saying %q before the merge", tc.name, w.Code, w.Body.String(), merges()-before, tc.want)
+		}
 	}
 	// The method is named on the wire, and only a method the forge honours
 	// is sent: an absent one is the route's default, merge (GitLab: squash
 	// sent false); rebase, which GitLab's merge endpoint cannot do, is a
 	// 422; a method that is none of the three is a 400. Neither refusal
-	// reaches the forge.
+	// merges.
 	// Mutation witnessed: boardMergeMethod passing an unknown method through
 	// (→ the gitlab client refuses it typed: 422, not 400).
-	w = drive("merge pull, no method", s.handleMergeIssuePull, "POST", "/api/board/issues/"+linked.ID+"/pulls/5/merge", ``, map[string]string{"id": linked.ID, "number": "5"})
+	w = drive("merge pull, no method", s.handleMergeIssuePull, "POST", "/api/board/issues/"+linked.ID+"/pulls/5/merge", `{"sha":"`+head+`"}`, map[string]string{"id": linked.ID, "number": "5"})
 	if w.Code != http.StatusOK {
 		t.Fatalf("merge pull with no method answered %d: %s", w.Code, w.Body.String())
 	}
 	mu.Lock()
 	merged := bodies[len(bodies)-1]
-	sentCalls := len(calls)
 	mu.Unlock()
+	sentMerges := merges()
 	if !strings.Contains(merged, `"squash":false`) {
 		t.Errorf("a merge with no method was sent as %s, want squash false: the route's default is merge", merged)
 	}
 	for _, tc := range []struct {
 		body string
 		code int
-	}{{`{"method":"rebase"}`, http.StatusUnprocessableEntity}, {`{"method":"fast-forward"}`, http.StatusBadRequest}} {
+	}{{`{"method":"rebase","sha":"` + head + `"}`, http.StatusUnprocessableEntity}, {`{"method":"fast-forward","sha":"` + head + `"}`, http.StatusBadRequest}} {
 		w = drive("merge pull "+tc.body, s.handleMergeIssuePull, "POST", "/api/board/issues/"+linked.ID+"/pulls/5/merge", tc.body, map[string]string{"id": linked.ID, "number": "5"})
 		if w.Code != tc.code {
 			t.Errorf("merge pull %s answered %d (%s), want %d", tc.body, w.Code, w.Body.String(), tc.code)
 		}
 	}
-	mu.Lock()
-	if len(calls) != sentCalls {
-		t.Errorf("a refused merge method reached the forge: %v", calls[sentCalls:])
+	if merges() != sentMerges {
+		t.Errorf("a refused merge method reached the forge's merge")
 	}
-	mu.Unlock()
 
 	// Reads keep the grant: listing the card's pull requests and reading one
 	// are the person's.
@@ -277,7 +319,7 @@ func TestBoardForge_ProjectBotConnectionWritesAsTheBot(t *testing.T) {
 	})
 	seen := map[string]bool{}
 	wantNumber := map[string]string{"forge.board.issue_pushed": "7", "forge.board.issue_updated": "3", "forge.board.pull_opened": "5", "forge.board.pull_merged": "5"}
-	wantPostedAs := map[string]string{"forge.board.issue_pushed": "project_bot", "forge.board.issue_updated": "project_bot", "forge.board.pull_opened": "project_bot", "forge.board.pull_merged": "connection"}
+	wantPostedAs := map[string]string{"forge.board.issue_pushed": "project_bot", "forge.board.issue_updated": "project_bot", "forge.board.pull_opened": "project_bot", "forge.board.pull_merged": "project_bot"}
 	for _, e := range events {
 		if !strings.HasPrefix(e.Action, "forge.board.") {
 			continue

@@ -51,7 +51,7 @@ func TestModelReachCredentialNamesCarryTheSecurityReadSecret(t *testing.T) {
 // non-forge name, a GitLab token pasted as forge_token, a JSON map of
 // tokens, and an App connection's managed token bound under another name
 // than a clone credential's are each refused, typed, without echoing the
-// token. An unprefixed tracker or registry secret of a tool-only workflow
+// token (the last by its provenance). An unprefixed tracker or registry secret of a tool-only workflow
 // is served.
 func TestRunForgeSecretsVetterRefusesAForgeIssuedTokenItDidNotProvide(t *testing.T) {
 	s := newEgressServer(t)
@@ -69,8 +69,6 @@ func TestRunForgeSecretsVetterRefusesAForgeIssuedTokenItDidNotProvide(t *testing
 			cloudpublisher.RunForgeSecret{Name: "tracker_token", SecretID: "sec-hand", Value: `{"acme":"ghs_inmap"}`, Scope: "team"}},
 		{"a GitLab registry token", "", "GitLab", "glpat-registry",
 			cloudpublisher.RunForgeSecret{Name: "registry_token", SecretID: "sec-hand", Value: "glpat-registry", Scope: "binding"}},
-		{"an App connection's managed token under another name", "github", "GitHub", "ghs_installationtoken",
-			cloudpublisher.RunForgeSecret{Name: "registry_token", SecretID: "sec-app", Value: "ghs_installationtoken", Scope: "binding"}},
 	} {
 		_, err := vetSecret(t, s, false, tc.lane, tc.sec)
 		if !errors.Is(err, cloudpublisher.ErrRunForgeCredentialRefused) || !strings.Contains(err.Error(), "carrying a "+tc.issuer+"-issued token") ||
@@ -80,6 +78,12 @@ func TestRunForgeSecretsVetterRefusesAForgeIssuedTokenItDidNotProvide(t *testing
 		if strings.Contains(err.Error(), tc.token) {
 			t.Fatalf("%s: the refusal echoes the token: %v", tc.name, err)
 		}
+	}
+	// A managed token under a free name is refused by its provenance, before
+	// its value is scanned (TestRunForgeSecretsVetterRefusesAManagedTokenUnderAFreeName).
+	_, err := vetSecret(t, s, false, "github", cloudpublisher.RunForgeSecret{Name: "registry_token", SecretID: "sec-app", Value: "ghs_installationtoken", Scope: "binding"})
+	if !errors.Is(err, cloudpublisher.ErrRunForgeCredentialRefused) || !strings.Contains(err.Error(), "the token forge connection c-app manages") || strings.Contains(err.Error(), "ghs_installationtoken") {
+		t.Fatalf("an App connection's managed token under another name: err = %v, want the typed refusal naming its connection, without the token", err)
 	}
 	for _, name := range []string{"tracker_token", "registry_token"} {
 		if warnings, err := vetSecret(t, s, false, "", cloudpublisher.RunForgeSecret{Name: name, SecretID: "sec-hand", Value: "unprefixed-secret", Scope: "team"}); err != nil || len(warnings) != 0 {

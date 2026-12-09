@@ -989,6 +989,10 @@ type mergePullReq struct {
 	CommitTitle   string `json:"commit_title,omitempty"`
 	CommitMessage string `json:"commit_message,omitempty"`
 	DeleteBranch  bool   `json:"delete_branch,omitempty"`
+	// SHA is the head commit the caller saw and asks to merge (the card's
+	// PR panel lists it as head_sha). Required: the merge is refused when
+	// the head moved since, and the forge merges that commit only.
+	SHA string `json:"sha"`
 }
 
 // boardMergeMethod is the method a board merge asks for: absent is the
@@ -1005,13 +1009,16 @@ func boardMergeMethod(m string) (forge.MergeMethod, error) {
 	return method, nil
 }
 
-// handleMergeIssuePull merges the PR/MR linked to a card via its forge
-// connection. The card must be forge-linked (so the connection+repo are known).
+// handleMergeIssuePull merges a pull request linked to a card via its forge
+// connection. The card must be forge-linked (so the connection+repo are
+// known), the pull request one of the card's own (it names the card's issue,
+// as the card's PR panel lists it), and its head the commit the caller saw
+// (sha): a moved head is refused, and the forge merges that commit only.
 //
-// The merge is the operator's gesture, so it goes out under the connection's
-// admin grant (connAdminFor, bound to the connection's base through its
-// egress client) — never a repository's project bot, which is minted at
-// Developer and cannot merge into a protected target branch.
+// A member asks for the merge, so it goes out under the narrowest credential
+// that may merge (mergeWriterFor): the repository's project bot on a
+// connection that posts as one, refused with the remedy when its role may
+// not merge — never the connection's admin grant.
 func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	board, ok := s.activeTeamBoard(w, id)
@@ -1022,7 +1029,7 @@ func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, connID, repo, _ := forgeLinkOf(card)
+	_, connID, repo, issueNumber := forgeLinkOf(card)
 	if repo == "" || connID == "" {
 		httpError(w, http.StatusBadRequest, "card is not linked to a forge")
 		return
@@ -1039,8 +1046,43 @@ func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	pc, conn, ok := s.pullClientForConn(w, r.Context(), id.TeamID, connID)
+	sha := strings.ToLower(strings.TrimSpace(req.SHA))
+	if !isCommitID(sha) {
+		httpError(w, http.StatusBadRequest, "sha is the head commit of the pull request you are merging (its head_sha), and it is required")
+		return
+	}
+	reader, conn, ok := s.pullClientForConn(w, r.Context(), id.TeamID, connID)
 	if !ok {
+		return
+	}
+	pr, err := reader.GetPullRequest(r.Context(), repo, number)
+	if err != nil {
+		writeForgePullError(w, "get pull request", err)
+		return
+	}
+	if issueNumber <= 0 || !slices.Contains(pr.LinkedIssues, issueNumber) {
+		httpError(w, http.StatusForbidden, "pull request %s#%d is not linked to this card's issue #%d — a card merges its own pull requests only", repo, number, issueNumber)
+		return
+	}
+	if !equalSHA(strings.TrimSpace(pr.HeadSHA), sha) {
+		httpError(w, http.StatusConflict, "the head of %s#%d moved: it is %s now, not the %s you saw — review the new head, then merge it", repo, number, pr.HeadSHA, sha)
+		return
+	}
+	writer, err := s.mergeWriterFor(r.Context(), conn, repo)
+	switch {
+	case errors.Is(err, errMergeCredentialRefused):
+		httpError(w, http.StatusForbidden, "%v", err)
+		return
+	case errors.Is(err, forge.ErrRepoNotEnabled):
+		httpError(w, http.StatusConflict, "%v — enable the repository's bots on this connection first", err)
+		return
+	case err != nil:
+		httpError(w, http.StatusInternalServerError, "merge client: %v", err)
+		return
+	}
+	pc, ok := writer.(forge.PullClient)
+	if !ok {
+		httpError(w, http.StatusNotImplemented, "%v", forgeCapabilityErr(conn, writer, "PullClient"))
 		return
 	}
 	ref, err := pc.MergePull(r.Context(), repo, number, forge.MergeOptions{
@@ -1048,6 +1090,7 @@ func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 		CommitTitle:   req.CommitTitle,
 		CommitMessage: req.CommitMessage,
 		DeleteBranch:  req.DeleteBranch,
+		SHA:           strings.TrimSpace(pr.HeadSHA),
 	})
 	if errors.Is(err, forge.ErrUnsupportedMergeMethod) {
 		httpError(w, http.StatusUnprocessableEntity, "merge pull request: %v", err)
@@ -1057,9 +1100,7 @@ func (s *Server) handleMergeIssuePull(w http.ResponseWriter, r *http.Request) {
 		writeForgePullError(w, "merge pull request", err)
 		return
 	}
-	meta := boardForgeAuditMeta(conn, repo, number)
-	meta["posted_as"] = boardPostedAsGrant
-	s.auditTenant(r, id.TeamID, "forge.board.pull_merged", "board_card", card.ID, meta)
+	s.auditTenant(r, id.TeamID, "forge.board.pull_merged", "board_card", card.ID, boardForgeAuditMeta(conn, repo, number))
 	writeJSON(w, ref)
 }
 

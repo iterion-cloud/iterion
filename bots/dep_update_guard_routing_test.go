@@ -183,10 +183,24 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 	// they observed: the carry edge publishes `carried`, pinned to the head
 	// prepare read, with the original audit travelling alongside; the else
 	// edge is the full audit.
-	var sawCarry, sawAudit, sawHold, sawRepublish bool
+	var sawCarry, sawAudit, sawHold, sawRepublish, sawScope bool
 	for _, e := range cr.Workflow.Edges {
 		if e.From == "prepare" && e.To == "security_audit" {
 			t.Errorf("prepare reaches security_audit directly: continuity is skipped and every rebase buys a full audit")
+		}
+		// What lies outside the audit's diff reaches the decision: prepare's
+		// own flag and list, and the no_manifest widening that empties it.
+		// Mutation: drop non_dep_files from the mapping (nothing is held).
+		if e.From == "prepare" && e.To == "continuity" {
+			mapped := map[string]string{}
+			for _, m := range e.With {
+				mapped[m.Key] = strings.Trim(m.Raw, `"`)
+			}
+			for _, key := range []string{"head_sha", "degraded", "has_non_dep_changes", "non_dep_files", "no_manifest"} {
+				if want := "{{outputs.prepare." + key + "}}"; mapped[key] != want {
+					t.Errorf("prepare -> continuity maps %s = %q, want %q", key, mapped[key], want)
+				}
+			}
 		}
 		if e.From != "continuity" {
 			continue
@@ -196,6 +210,24 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 			mapped[m.Key] = strings.Trim(m.Raw, `"`)
 		}
 		switch {
+		case e.Condition == "scope_hold" && !e.Negated:
+			// A head changing files the audit never reads is held, pinned to
+			// the head prepare read, stamped with its change. Mutation: stamp
+			// a green verdict on it.
+			sawScope = true
+			for key, want := range map[string]string{
+				"verdict":     "hold_scope",
+				"audited_sha": "{{outputs.prepare.head_sha}}",
+				"head_sha":    "{{outputs.prepare.head_sha}}",
+				"head_id":     "{{outputs.continuity.change_id}}",
+			} {
+				if e.To != "post_feedback" || mapped[key] != want {
+					t.Errorf("continuity -> %s when scope_hold maps %s = %q, want post_feedback with %q", e.To, key, mapped[key], want)
+				}
+			}
+			if !strings.Contains(mapped["audit_summary"], "{{outputs.continuity.reason}}") {
+				t.Errorf("the scope hold does not publish continuity's reason, which names the files: %q", mapped["audit_summary"])
+			}
 		case e.Condition == "carry" && !e.Negated:
 			sawCarry = true
 			for key, want := range map[string]string{
@@ -251,11 +283,11 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 			sawAudit = e.To == "security_audit"
 		}
 	}
-	if !sawCarry || !sawAudit || !sawHold || !sawRepublish {
-		t.Errorf("continuity must carry to post_feedback (%v), carry a hold there (%v), re-publish an already gated head there (%v) and fall through to security_audit (%v)", sawCarry, sawHold, sawRepublish, sawAudit)
+	if !sawCarry || !sawAudit || !sawHold || !sawRepublish || !sawScope {
+		t.Errorf("continuity must hold a head out of scope at post_feedback (%v), carry to post_feedback (%v), carry a hold there (%v), re-publish an already gated head there (%v) and fall through to security_audit (%v)", sawScope, sawCarry, sawHold, sawRepublish, sawAudit)
 	}
-	// Exactly four ways out: carry, carry_hold, already_gated, and the full
-	// audit.
+	// Exactly five ways out: scope_hold, carry, carry_hold, already_gated,
+	// and the full audit.
 	// A fourth — ending the run on a head that moved since prepare — leaves
 	// that head with no check and no diagnosis wherever nothing else
 	// launches on it (review_on_sync off). Mutation: route `continuity ->
@@ -267,7 +299,7 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 		}
 	}
 	slices.Sort(outs)
-	if want := []string{"else -> security_audit", "when already_gated -> post_feedback", "when carry -> post_feedback", "when carry_hold -> post_feedback"}; !slices.Equal(outs, want) {
+	if want := []string{"else -> security_audit", "when already_gated -> post_feedback", "when carry -> post_feedback", "when carry_hold -> post_feedback", "when scope_hold -> post_feedback"}; !slices.Equal(outs, want) {
 		t.Errorf("continuity's edges are %q, want exactly %q", outs, want)
 	}
 	// The commit agent's nothing-to-commit summary is published on the clean

@@ -47,6 +47,7 @@ func TestDepUpdateGuardPrepareClassifies(t *testing.T) {
 		t.Helper()
 		cmd := strings.ReplaceAll(command, "{{vars.workspace_dir}}", ws)
 		cmd = strings.ReplaceAll(cmd, "{{vars.base_ref}}", base)
+		cmd = strings.ReplaceAll(cmd, "{{vars.audit_diff_max_chars}}", "18000")
 		out, err := exec.Command("sh", "-c", cmd).Output()
 		if err != nil {
 			t.Fatalf("prepare failed to execute: %v (out %q)", err, out)

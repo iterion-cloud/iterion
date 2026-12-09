@@ -151,7 +151,7 @@ func addGatingRun(t *testing.T, w pWorld, runID, token, head string) {
 	if _, err := w.s.cfg.Store.CreateRun(context.Background(), runID, "review_pr", in); err != nil {
 		t.Fatal(err)
 	}
-	registerPublishToken(t, w.s, token, ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", Bot: "review-pr"})
+	registerPublishToken(t, w.s, token, ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", Bot: "review-pr", GateContext: pCtx})
 }
 
 // A deferral replayed after a NEWER verdict landed on its head stands down:

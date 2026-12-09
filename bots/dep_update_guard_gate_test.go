@@ -487,6 +487,7 @@ func TestDepUpdateGuardGateVerdict(t *testing.T) {
 		{"needs_decision", true},
 		{"hold_lost_alignment", true},
 		{"hold_delivery_permission", true},
+		{"hold_scope", true},
 		// Not a verdict the graph can produce today. If one ever appears, the
 		// gate must refuse it rather than wave it through.
 		{"probably_fine", true},
@@ -1134,7 +1135,7 @@ func TestDepUpdateGuardGateCarriesItsChangeIdentity(t *testing.T) {
 	}
 
 	for _, verdict := range []string{"clean", "committed", "carried", "hold_security", "hold_unstable",
-		"needs_decision", "hold_lost_alignment", "hold_delivery_permission", "probably_fine"} {
+		"needs_decision", "hold_lost_alignment", "hold_delivery_permission", "hold_scope", "probably_fine"} {
 		t.Run("stamp and marker/"+verdict, func(t *testing.T) {
 			over := map[string]string{"{{input.verdict}}": quoted(verdict)}
 			wantOrigin, wantAt := x, ""

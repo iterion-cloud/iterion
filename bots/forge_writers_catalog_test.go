@@ -4,9 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/SocialGouv/iterion/internal/catalogtest"
 	"github.com/SocialGouv/iterion/pkg/boardcaps"
 	"github.com/SocialGouv/iterion/pkg/bundle"
 	"github.com/SocialGouv/iterion/pkg/dsl/ir"
@@ -212,10 +214,100 @@ func TestForgeWritersHoldBoardCommentOnTheActionNodeAlone(t *testing.T) {
 // TestForgeWritersBackLinkPostsOnlyTheServerURL pins what the back-link
 // posts: on the card open_pull resolved from the launch's source, the body
 // `Opened PR: <url>` with the URL the server answered open_pull — no branch
-// name, no other output, no text a model or a repository wrote. Both halves
-// are pinned: the node's params read only its two inputs, and the one edge
-// into it maps those inputs from open_pull's board_ref and url alone.
+// name, no other output, no text a model or a repository wrote. All three
+// links are pinned: the node's params read only its two inputs, the one edge
+// into it maps those inputs from open_pull's board_ref and url alone, and
+// every edge into open_pull maps source_issue_ref — the card board_ref is
+// resolved from — from the launch's var, never from a model's output.
+// Mutation (TestForgeWritersBackLinkGuardRefusesAModelCard): map one writer's
+// source_issue_ref from an agent's output.
 func TestForgeWritersBackLinkPostsOnlyTheServerURL(t *testing.T) {
+	forgeWritersBackLinkGuard(t, botsDir(t))
+}
+
+// TestForgeWritersBackLinkGuardRefusesAModelCard runs the guard on a copy of
+// the writers where app-dev's edge into open_pull maps source_issue_ref from
+// finalize_mr, an agent: the guard must refuse it.
+func TestForgeWritersBackLinkGuardRefusesAModelCard(t *testing.T) {
+	tmp := t.TempDir()
+	for _, bot := range forgeWriterBots {
+		if err := os.CopyFS(filepath.Join(tmp, bot), os.DirFS(filepath.Join(botsDir(t), bot))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := filepath.Join(tmp, "app-dev", "main.bot")
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := "    source_issue_ref: \"{{vars.source_issue_ref}}\",\n"
+	if n := strings.Count(string(raw), old); n != 1 {
+		t.Fatalf("mutation anchor found %d times in app-dev/main.bot, want 1", n)
+	}
+	mut := strings.Replace(string(raw), old, "    source_issue_ref: \"{{outputs.finalize_mr.title}}\",\n", 1)
+	if err := os.WriteFile(p, []byte(mut), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if wf := compileBotAt(t, tmp, "app-dev"); wf == nil {
+		t.Fatal("the mutated app-dev does not compile: the guard would be judged on nothing")
+	} else if _, ok := wf.Nodes["finalize_mr"].(*ir.AgentNode); !ok {
+		t.Fatal("finalize_mr is not an agent node: the mutation reads no model output")
+	}
+	if errs := backLinkMappingErrors(t, tmp, "app-dev"); len(errs) == 0 {
+		t.Error("the back-link guard accepts an edge into open_pull mapping source_issue_ref from a model output")
+	}
+}
+
+// compileBotAt compiles dir/name/main.bot, as compileBot does for the
+// catalog.
+func compileBotAt(t *testing.T, dir, name string) *ir.Workflow {
+	t.Helper()
+	pr := catalogtest.ParseBotUnit(filepath.Join(dir, name, "main.bot"))
+	if pr.File == nil {
+		t.Errorf("%s: main.bot does not parse", name)
+		return nil
+	}
+	cr := ir.Compile(pr.File)
+	if cr.Workflow == nil {
+		t.Errorf("%s: main.bot does not compile", name)
+		return nil
+	}
+	return cr.Workflow
+}
+
+// backLinkMappingErrors lists how bot's edges into open_pull map
+// source_issue_ref from anything but the launch's var.
+func backLinkMappingErrors(t *testing.T, dir, bot string) []string {
+	t.Helper()
+	wf := compileBotAt(t, dir, bot)
+	if wf == nil {
+		return []string{bot + " does not compile"}
+	}
+	var errs []string
+	into := 0
+	for _, e := range wf.Edges {
+		if e.To != "open_pull" {
+			continue
+		}
+		into++
+		got, mapped := "", false
+		for _, m := range e.With {
+			if m.Key == "source_issue_ref" {
+				got, mapped = m.Raw, true
+			}
+		}
+		if !mapped || got != "{{vars.source_issue_ref}}" {
+			errs = append(errs, e.From+" -> open_pull maps source_issue_ref = "+strconv.Quote(got)+
+				", want exactly {{vars.source_issue_ref}}: the card the back-link posts on is the launch's, never a model's choice")
+		}
+	}
+	if into == 0 {
+		errs = append(errs, "no edge reaches open_pull")
+	}
+	return errs
+}
+
+func forgeWritersBackLinkGuard(t *testing.T, dir string) {
 	wantParams := map[string]string{
 		"id":   "{{input.board_ref}}",
 		"body": "Opened PR: {{input.url}}",
@@ -237,9 +329,12 @@ func TestForgeWritersBackLinkPostsOnlyTheServerURL(t *testing.T) {
 	}
 	for _, bot := range forgeWriterBots {
 		t.Run(bot, func(t *testing.T) {
-			wf := compileBot(t, bot)
+			wf := compileBotAt(t, dir, bot)
 			if wf == nil {
 				t.Fatalf("%s does not compile", bot)
+			}
+			for _, msg := range backLinkMappingErrors(t, dir, bot) {
+				t.Errorf("%s: %s", bot, msg)
 			}
 			tn, ok := wf.Nodes[boardBacklinkNode].(*ir.ToolNode)
 			if !ok {

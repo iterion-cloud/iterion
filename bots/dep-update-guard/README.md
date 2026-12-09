@@ -30,7 +30,11 @@ PRs (use Revi / `review-pr`), and **not** for proactively opening update PRs
 prepare        (tool, deterministic)  diff base_ref..HEAD, classify the changed
                                       dependency manifests/lockfiles; nothing
                                       changed → done
-continuity     (tool, deterministic)  is this head's change one a green verdict
+continuity     (tool, deterministic)  first, scope: a file outside the dependency
+                                      files that no alignment of this App's
+                                      accounts for → post_feedback (hold_scope,
+                                      the files named); then: is this head's
+                                      change one a green verdict
                                       already covers? carry → post_feedback
                                       (`carried`); already gated →
                                       post_feedback (the head's own verdict,
@@ -124,10 +128,37 @@ still a race the forge API cannot close here.
 
 Code is committed **only** when the audit verdict is `safe` **and** the
 deterministic verify gate is green; a not-safe bump or a red build
-short-circuits to a hold comment. The eight verdicts are `hold_security`,
-`needs_decision`, `hold_unstable`, `hold_lost_alignment`,
+short-circuits to a hold comment. The nine verdicts are `hold_scope`,
+`hold_security`, `needs_decision`, `hold_unstable`, `hold_lost_alignment`,
 `hold_delivery_permission`, `committed`, `clean`, `carried` — the last three
-green. The last hold is also typed on
+green.
+
+**Scope — a verdict covers only what was audited.** The audit reads the
+dependency files' diff, while a verdict, its gate and its arming cover the
+whole head. So a head that also changes files outside the dependency files —
+a commit anyone allowed to push to the pull request's branch put there — is
+held `hold_scope` before any audit, carry, carried hold or re-publication, the
+reason naming the files. The one exception is the alignment this App pushed:
+a file counts as it when an own, unedited review of this App's carries the
+`committed` marker of a commit with one parent that changed that file over the
+base's content (or over another such alignment), and the head still holds
+exactly what that commit wrote — read from the commits' trees, never from a
+committer name. Without the gate history (no publish grant, a forge other than
+GitHub, a refused read) nothing is attributed and the head is held. With no
+manifest recognised (`no_manifest`), the audit already reads the full diff, so
+nothing is outside it.
+
+The audit is also handed the whole change or nothing: a dependency diff longer
+than `audit_diff_max_chars` (default 18000 characters) would reach it cut, and
+a prepare that could not read the base (`degraded`) listed only the last
+commit — both are held `hold_scope`, the reason naming which, before any audit
+or reuse. Raise `audit_diff_max_chars` for a repository whose lockfile bumps
+are larger.
+
+A path git lists quoted — a non-ASCII file name, under git's default
+`core.quotePath` — matches no dependency signature and no alignment by name,
+so it counts as outside the dependency files and the head is held: such a
+path fails closed, by design. The last hold is also typed on
 the run (`FORGE_PERMISSION_DENIED`, the named `delivery_permission_denied` fail
 node) once the comment, the gate and `arm_automerge` have run. It needs an
 ANSWERED refusal — the preflight's verdict, or the forge API's scope list — and
@@ -421,6 +452,7 @@ overridable via `VETTY_MODEL_*` / `VETTY_EFFORT_*` env vars.
 | `verify_cpus` | int | `0` | CPU budget `verify.sh` is held to: a script forcing `GOMAXPROCS`, `go -p`, `GOFLAGS -p` or a test `-parallel` above it is sent back (OVERSIZED PARALLELISM), and it is exported as the script's `GOMAXPROCS`. `0` reads it from the sandbox (cgroup v2 `cpu.max`, v1 `cpu.cfs_quota_us`, `nproc`); set it when the sandbox pod has a CPU request but no limit, where `nproc` is the node's CPU count |
 | `verify_cgroup_root` | string | `"/sys/fs/cgroup"` | Where `verify_run` reads the cgroup CPU quota from |
 | `verify_mem_per_job_mib` | int | `2048` | Memory one parallel verify job is allowed, in MiB: the CPU budget is also capped at the cgroup memory limit (v2 `memory.max`, v1 `memory.limit_in_bytes`) divided by it, so a sandbox with no CPU limit and 8 Gi holds a forced `GOMAXPROCS=16` to 4; `0` turns the cap off, and `verify_cpus` wins over both |
+| `audit_diff_max_chars` | int | `18000` | Size of the dependency diff the audit is handed; a longer diff is held `hold_scope`, never audited in part |
 
 The studio launch form renders `pr_url` as the primary input and keeps
 `pr_author` hidden (still settable via `--var` / bot_args).

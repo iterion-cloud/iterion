@@ -225,22 +225,20 @@ func (s *Server) forgeTokenForRun(ctx context.Context, r *store.Run) (string, er
 		return "", fmt.Errorf("run %s targets %s but its pinned forge connection authenticates to %s — refusing to open the token", r.ID, r.RepoURL, conn.BaseURL())
 	}
 	if projectBot {
-		// The merge is the operator's gesture: it pushes into the target
-		// branch under the connection's admin grant, the operator's
-		// authority, never the repository's project bot — minted at
-		// Developer, it cannot push to a protected target. The grant is
-		// bound to the same base the bot's secret was (the owning
-		// connection's), checked above against RepoURL.
-		tok, err := connection.ForgeAdminToken(tctx, s.credentialUses(), s.sealer, owner)
+		// A member's merge goes out under the repository's project bot —
+		// the narrowest credential that may merge — never escalated to the
+		// connection's admin grant (a group token, a person's OAuth): a bot
+		// whose role may not merge refuses the merge, naming the remedy
+		// (forge_merge_credential.go).
+		ri, err := s.integrationManagingSecret(tctx, r.TenantID, secID)
 		if err != nil {
-			return "", fmt.Errorf("run %s: open the admin grant of connection %s for the merge: %w", r.ID, owner.ID, err)
+			return "", fmt.Errorf("run %s: %w", r.ID, err)
 		}
-		if tok == "" {
-			return "", fmt.Errorf("run %s: connection %s holds no admin grant to merge with", r.ID, owner.ID)
+		if err := projectBotMergeRefusal(ri); err != nil {
+			return "", fmt.Errorf("run %s: %w", r.ID, err)
 		}
-		return tok, nil
 	}
-	if conn != nil {
+	if conn != nil && !projectBot {
 		// Best-effort: a mint failure keeps the stored token,
 		// which may still be live within its hour.
 		_, _ = o.EnsureManagedSecret(tctx, conn, "merge")
@@ -271,6 +269,24 @@ func (s *Server) forgeTokenForRun(ctx context.Context, r *store.Run) (string, er
 	}
 	pending.Commit(tctx)
 	return string(raw), nil
+}
+
+// integrationManagingSecret is the repository integration whose minted
+// project bot secret is secretID.
+func (s *Server) integrationManagingSecret(ctx context.Context, tenantID, secretID string) (forge.RepoIntegration, error) {
+	if s.forgeIntegrations == nil {
+		return forge.RepoIntegration{}, errors.New("no integration store is wired")
+	}
+	ints, err := s.forgeIntegrations.ListByTenant(ctx, tenantID)
+	if err != nil {
+		return forge.RepoIntegration{}, fmt.Errorf("list the forge integrations of team %s: %w", tenantID, err)
+	}
+	for _, ri := range ints {
+		if ri.ManagedSecretID == secretID {
+			return ri, nil
+		}
+	}
+	return forge.RepoIntegration{}, fmt.Errorf("no repository integration manages secret %s", secretID)
 }
 
 // maybeTransitionMergedIssue fires the dispatcher's MergedState

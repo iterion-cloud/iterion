@@ -3,6 +3,8 @@ package server
 import (
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -123,6 +125,29 @@ func (s *Server) judgeContextBindingSecret(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
+// judgeManagedSecretBinding refuses a secret binding that exposes a forge
+// connection's managed token under a name that is no clone credential name
+// (secrets.CloneCredentialNames): a connection's token reaches a run only as
+// the run's forge credential, and the run vetter refuses it under any other
+// name (vetRunForgeSecrets) — refusing it here names the cause at the write.
+// It writes the error and reports false.
+func (s *Server) judgeManagedSecretBinding(w http.ResponseWriter, r *http.Request, teamID string, b secrets.BotSecretBinding) bool {
+	if b.EffectiveKind() != secrets.BindingKindSecret || b.SecretID == "" || slices.Contains(secrets.CloneCredentialNames, b.SecretNameForWorkflow) {
+		return true
+	}
+	owner, managed, err := s.forgeSecretOwner(r.Context(), teamID, b.SecretID)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "secret_id: check whether a forge connection manages secret %s: %s", b.SecretID, err.Error())
+		return false
+	}
+	if managed {
+		httpError(w, http.StatusBadRequest, "secret_id: secret %s is the token forge connection %s manages, bindable only under a clone credential name (%s), not %q — a connection's token reaches a run only as its forge credential",
+			b.SecretID, owner.ID, strings.Join(secrets.CloneCredentialNames, ", "), b.SecretNameForWorkflow)
+		return false
+	}
+	return true
+}
+
 func (s *Server) bindingForTenantBot(w http.ResponseWriter, r *http.Request, teamID, botID, bindingID string) (secrets.BotSecretBinding, bool) {
 	b, err := s.botBindings.Get(teamTenantCtx(r.Context(), teamID), bindingID)
 	if err != nil || b.TenantID != teamID || b.BotID != botID {
@@ -192,6 +217,9 @@ func (s *Server) handleCreateBotBinding(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !s.judgeContextBindingSecret(w, r, teamID, b) {
+		return
+	}
+	if !s.judgeManagedSecretBinding(w, r, teamID, b) {
 		return
 	}
 	// The context kind is stored and served, and this server materialises it
@@ -266,6 +294,9 @@ func (s *Server) handleUpdateBotBinding(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if req.Context != nil && !s.judgeContextBindingSecret(w, r, teamID, b) {
+		return
+	}
+	if !s.judgeManagedSecretBinding(w, r, teamID, b) {
 		return
 	}
 	b.UpdatedAt = time.Now().UTC()

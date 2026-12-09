@@ -130,7 +130,7 @@ func TestForgePublishReview_WithdrawsArmedReviewRequests(t *testing.T) {
 // review_url and the merge gate keeps its status.
 func TestForgePublishReview_WithdrawalRefusalNeverDegradesThePublish(t *testing.T) {
 	s, _ := newForgePublishTestServer(t)
-	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r"})
+	registerPublishToken(t, s, "tok1", ForgePublishGrant{TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", GateContext: "revi/review"})
 	armReviewRequestLogins(t, s, []string{"iterion-bot"})
 	gc := &fakeGateClient{headSHA: "abc"}
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) { return gc, nil }

@@ -51,7 +51,23 @@ type grantGateway struct {
 	// sha. Nil: the grant posted none.
 	verdict *[2]string
 	calls   []grantCall
+	// bot is the bot the grant was minted for: the gate-history answer's
+	// grant_bot. Empty: the answer names none — the field is left out, or
+	// sent empty when sendEmptyBot is set.
+	bot          string
+	sendEmptyBot bool
+	// publisherOf overrides the server's publish record of the status a
+	// context holds current on sha: the bot whose grant published it, and
+	// whether a bot did (false: an operator approval or a reconciler
+	// verdict); known false leaves the check without a record. Nil: every
+	// status this App wrote is recorded as published by this grant's bot,
+	// and no other status is.
+	publisherOf func(sha, context string) (bot string, byBot, known bool)
 }
+
+// gtDefaultBot is the bot id a grant is minted for unless a test names
+// another.
+const gtDefaultBot = "dep-update-guard"
 
 type grantCall struct {
 	Endpoint string
@@ -66,7 +82,7 @@ var grantFullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // stub GitHub API gh (REST at /repos/..., GraphQL at /graphql).
 func newGrantGateway(t *testing.T, gh http.Handler, repo string, number int) *grantGateway {
 	t.Helper()
-	g := &grantGateway{t: t, repo: repo, number: number}
+	g := &grantGateway{t: t, repo: repo, number: number, bot: gtDefaultBot}
 	g.api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The provider speaks to a GitHub Enterprise layout (REST under
 		// /api/v3, GraphQL at /api/graphql); the stub serves github.com's.
@@ -256,6 +272,9 @@ func (g *grantGateway) gateHistory(ctx context.Context, body map[string]any, sha
 		answer(http.StatusBadRequest, "forge_read_bad_request", "unknown kind "+kind, nil)
 		return
 	}
+	if err == nil && (kind == "commit_status" || kind == "commit_statuses") {
+		out["iterion_publishers"], err = g.publishers(ctx, sha)
+	}
 	if err != nil {
 		if errors.Is(err, forge.ErrIncompleteRead) {
 			answer(http.StatusBadGateway, "forge_read_incomplete", err.Error(), nil)
@@ -264,7 +283,49 @@ func (g *grantGateway) gateHistory(ctx context.Context, body map[string]any, sha
 		answer(http.StatusBadGateway, "forge_read_forge_error", err.Error(), nil)
 		return
 	}
+	if g.bot != "" || g.sendEmptyBot {
+		out["grant_bot"] = g.bot
+	}
 	answer(http.StatusOK, "", "", out)
+}
+
+// publishers is the server's publish record of the statuses current on sha
+// (the commit kinds' iterion_publishers): one entry per check the server
+// has a record of — context, bot, run_id, state, published_by_bot.
+func (g *grantGateway) publishers(ctx context.Context, sha string) ([]map[string]any, error) {
+	viewer, err := g.client.GateViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	history, err := g.client.CommitStatusHistory(ctx, g.repo, sha, 10)
+	if err != nil {
+		return nil, err
+	}
+	out := []map[string]any{}
+	seen := map[string]bool{}
+	for _, st := range history {
+		// The history is newest first: the first status of a context is
+		// the one the forge holds current.
+		if seen[st.Context] {
+			continue
+		}
+		seen[st.Context] = true
+		bot, byBot, known := "", false, false
+		if g.publisherOf != nil {
+			bot, byBot, known = g.publisherOf(sha, st.Context)
+		} else if st.CreatorID != nil && viewer.ID != nil && *st.CreatorID == *viewer.ID {
+			bot, byBot, known = g.bot, true, true
+		}
+		if !known {
+			continue
+		}
+		e := map[string]any{"context": st.Context, "state": st.State, "published_by_bot": byBot}
+		if bot != "" {
+			e["bot"], e["run_id"] = bot, grantRunID
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 // merge mirrors serveMergeGesture and the four gestures of

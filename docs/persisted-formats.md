@@ -488,6 +488,24 @@ for the length of every rolling deploy.
 | Browser/preview | `preview_url_available`, `browser_screenshot`, `browser_session_started`, `browser_session_ended` |
 | Operator messages | `user_message_queued`, `user_message_delivered`, `user_message_consumed`, `user_message_cancelled` |
 | Worktree | `worktree_branch_failed` |
+| Git gateway | `git_gateway_refused`, `git_gateway_pushed`, `git_gateway_not_pushed` |
+
+The git gateway events are the per-run git gateway's record of every push
+(`pkg/gitgateway`). Their
+`data` carries `ref`, `old` and `new` (the push command; empty on a refusal of
+the whole push service), plus:
+
+- `git_gateway_refused` — `reason`: why the gateway refused the command; the
+  forge received nothing of the push.
+- `git_gateway_pushed` — `status`: the forge's HTTP status. Written only when
+  the forge's status report confirmed the ref (`ok <ref>`). An event whose
+  `old` is the all-zero object id is a forge-confirmed **creation**: a fresh
+  gateway of the same run (redelivery, resume) reads these to know which
+  branches the run created, the only existing branches a `branches` run may
+  update.
+- `git_gateway_not_pushed` — `status` and `reason`: the gateway forwarded the
+  ref and the forge did not confirm it — its own `ng` reason, a failed unpack,
+  another HTTP status, or a status report the gateway could not read.
 
 `alert` is deliberately not persisted: it is an ephemeral broker event.
 `run_health` is its persisted, replayable counterpart. A single torn JSONL

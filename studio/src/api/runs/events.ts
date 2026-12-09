@@ -520,6 +520,12 @@ export type PassthroughEventType =
   | "sandbox_build_finished"
   | "sandbox_build_failed"
   | "worktree_branch_failed"
+  // The run's git gateway (pkg/gitgateway): a push it refused before the
+  // forge saw it, a ref the forge confirmed, a forwarded ref the forge did
+  // not confirm. data: {ref, old, new, reason?, status?}.
+  | "git_gateway_refused"
+  | "git_gateway_pushed"
+  | "git_gateway_not_pushed"
   // Observational: the assistant started or stopped standing by on a board
   // card or on another run's outcome. The dock uses them as a doorbell to
   // re-read the authoritative state (see useRunVeille).

@@ -42,8 +42,14 @@ func gateReconcileFixture(t *testing.T, inputs map[string]any, gc forgeGateClien
 	if _, err := st.CreateRun(context.Background(), runID, "review_pr", inputs); err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
+	// The context the mint stamps: the run's own gate_context, else the
+	// bot's declared default — gatingInputs' iterion/review.
+	gateCtx, _ := inputs["gate_context"].(string)
+	if gateCtx == "" {
+		gateCtx = "iterion/review"
+	}
 	registerPublishToken(t, s, "tok-gate", ForgePublishGrant{
-		TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", Bot: "review-pr",
+		TeamID: "team1", ConnectionID: "conn1", Repo: "o/r", Bot: "review-pr", GateContext: gateCtx,
 	})
 	s.forgeGateClientFor = func(context.Context, forge.Connection) (forgeGateClient, error) {
 		return gc, nil

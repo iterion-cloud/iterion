@@ -207,6 +207,11 @@ func (r *Runner) startRunGitGateway(ctx context.Context, msg *queue.RunMessage, 
 		}
 	})
 
+	created, err := r.gitGatewayCreatedRefs(ctx, msg.RunID)
+	if err != nil {
+		closeAll()
+		return nil, fmt.Errorf("runner: git gateway: %w", err)
+	}
 	gw, err := gitgateway.New(gitgateway.Config{
 		RepoURL:       msg.RepoURL,
 		DefaultBranch: sealed.DefaultBranch,
@@ -216,6 +221,7 @@ func (r *Runner) startRunGitGateway(ctx context.Context, msg *queue.RunMessage, 
 		GitEnv:        gitEnv,
 		ScratchDir:    scratch,
 		Events:        r.gitGatewayEvents(ctx, msg.RunID, logger),
+		CreatedRefs:   created,
 	})
 	if err != nil {
 		closeAll()
@@ -229,6 +235,35 @@ func (r *Runner) startRunGitGateway(ctx context.Context, msg *queue.RunMessage, 
 		sandbox: &runtime.SandboxGitGateway{Handler: gw, Bearer: gw.Bearer(), RepoURL: msg.RepoURL},
 		close:   closeAll,
 	}, nil
+}
+
+// gitGatewayCreatedRefs returns the branches the run created through its git
+// gateway on an earlier claim: the refs of its own git_gateway_pushed events
+// whose old value is the zero object id. Those events are the gateway's
+// record of creations the forge confirmed (`ok <ref>`), on the run's
+// append-only timeline, which survives a redelivery or a resume; the forge's
+// own word is never asked. A timeline that cannot be read is an error: the
+// set it would leave empty refuses updates, and the run's agent would read a
+// refusal with no cause.
+func (r *Runner) gitGatewayCreatedRefs(ctx context.Context, runID string) ([]string, error) {
+	var refs []string
+	seen := map[string]bool{}
+	err := r.cfg.Store.ScanEvents(ctx, runID, func(e *store.Event) bool {
+		if e.Type != store.EventGitGatewayPushed {
+			return true
+		}
+		ref, _ := e.Data["ref"].(string)
+		old, _ := e.Data["old"].(string)
+		if ref != "" && old != "" && strings.Trim(old, "0") == "" && !seen[ref] {
+			seen[ref] = true
+			refs = append(refs, ref)
+		}
+		return true
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the branches the run created from its timeline: %w", err)
+	}
+	return refs, nil
 }
 
 // gitGatewayEvents records every gateway decision on the run's timeline and
@@ -245,6 +280,9 @@ func (r *Runner) gitGatewayEvents(ctx context.Context, runID string, logger *ite
 		case gitgateway.EventPushed:
 			typ = store.EventGitGatewayPushed
 			logger.Info("runner: run %s: git gateway forwarded a push of %s (%s..%s), forge status %d", runID, e.Ref, e.Old, e.New, e.Status)
+		case gitgateway.EventNotPushed:
+			typ = store.EventGitGatewayNotPushed
+			logger.Warn("runner: run %s: git gateway forwarded a push of %s (%s..%s) the forge did not confirm, forge status %d: %s", runID, e.Ref, e.Old, e.New, e.Status, e.Reason)
 		default:
 			logger.Warn("runner: run %s: git gateway event of unknown kind %q not recorded", runID, e.Kind)
 			return

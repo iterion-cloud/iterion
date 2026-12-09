@@ -1068,7 +1068,10 @@ tool publish_review:
     (async () => {
       let res;
       try {
-        const resp = await fetch(PUB_URL, { method: "POST", headers: { "Content-Type": "application/json", "X-Iterion-Run": PUB_TOKEN }, body: JSON.stringify(payload), signal: AbortSignal.timeout(120000) });
+        // redirect "manual": a redirect is answered as the refusal it is,
+        // never followed — following it would present the run grant to
+        // whatever host the Location names.
+        const resp = await fetch(PUB_URL, { method: "POST", redirect: "manual", headers: { "Content-Type": "application/json", "X-Iterion-Run": PUB_TOKEN }, body: JSON.stringify(payload), signal: AbortSignal.timeout(120000) });
         const body = await resp.text();
         if (!resp.ok) {
           // The 502 of a review that did not land still says what became of

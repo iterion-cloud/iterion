@@ -16,6 +16,8 @@ func TestJudge(t *testing.T) {
 	create := func(ref string) Command { return Command{Old: zero, New: oidA, Ref: ref} }
 	update := func(ref string) Command { return Command{Old: oidA, New: oidB, Ref: ref} }
 	del := func(ref string) Command { return Command{Old: oidA, New: zero, Ref: ref} }
+	// ran holds the branches the run created; feature is one.
+	ran := map[string]bool{"refs/heads/feature": true}
 
 	for _, tc := range []struct {
 		name  string
@@ -29,10 +31,18 @@ func TestJudge(t *testing.T) {
 		// none
 		{"none refuses a creation", none, known, create("refs/heads/feature"), false, "may not push"},
 		{"none refuses an update", none, known, update("refs/heads/feature"), false, "may not push"},
+		{"none refuses when the default is unknown", none, unknown, create("refs/heads/feature"), false, "may not push"},
 
 		// branches
 		{"branches creates a branch", branches, known, create("refs/heads/feature"), true, ""},
 		{"branches updates a branch", branches, known, update("refs/heads/feature"), true, ""},
+		{"branches refuses updating a deploy branch it did not create", branches, known, update("refs/heads/gh-pages"), false, "did not create"},
+		{"branches refuses updating a release branch it did not create", branches, known, update("refs/heads/production"), false, "did not create"},
+		{"branches refuses updating a dependabot head", branches, known, update("refs/heads/dependabot/npm_and_yarn/lodash-4.17.21"), false, "did not create"},
+		{"branches refuses updating another contributor's head", branches, known, update("refs/heads/alice/feature-login"), false, "did not create"},
+		{"branches refuses updating a renovate head", branches, known, update("refs/heads/renovate/all-minor-patch"), false, "did not create"},
+		{"branches refuses updating a child of a branch it created", branches, known, update("refs/heads/feature/x"), false, "did not create"},
+		{"branches creates a branch it did not create before", branches, known, create("refs/heads/gh-pages"), true, ""},
 		{"branches refuses a delete", branches, known, del("refs/heads/feature"), false, "deleting"},
 		{"branches refuses updating the default", branches, known, update("refs/heads/main"), false, "default branch"},
 		{"branches refuses creating the default", branches, known, create("refs/heads/main"), false, "default branch"},
@@ -67,7 +77,8 @@ func TestJudge(t *testing.T) {
 		{"pr_head refuses the default", prHead, known, update("refs/heads/main"), false, "only update"},
 		{"pr_head refuses its ref when it is the default", prHead, forgeView{defaults: []string{"refs/heads/feature"}}, update("refs/heads/feature"), false, "default branch"},
 		{"pr_head refuses a tag of its name", prHead, known, update("refs/tags/feature"), false, "only branches"},
-		{"pr_head updates with the default unknown", prHead, unknown, update("refs/heads/feature"), true, ""},
+		{"pr_head refuses everything when the default is unknown", prHead, unknown, update("refs/heads/feature"), false, "unknown"},
+		{"pr_head refuses the forge's head ref when the default is unknown", prHead, unknown, update("refs/heads/main"), false, "unknown"},
 
 		// state_ref
 		{"state_ref creates its ref", stateRef, known, create("refs/heads/iterion/state/feed-watch"), true, ""},
@@ -77,9 +88,11 @@ func TestJudge(t *testing.T) {
 		{"state_ref refuses a prefix sibling", stateRef, known, create("refs/heads/iterion/state/feed-watch2"), false, "only push"},
 		{"state_ref refuses the default", stateRef, known, update("refs/heads/main"), false, "only push"},
 		{"state_ref refuses a feature branch", stateRef, known, create("refs/heads/feature"), false, "only push"},
+		{"state_ref refuses everything when the default is unknown", stateRef, unknown, create("refs/heads/iterion/state/feed-watch"), false, "unknown"},
+		{"state_ref refuses updating its ref when the default is unknown", stateRef, unknown, update("refs/heads/iterion/state/feed-watch"), false, "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reason := judge(tc.a, tc.view, tc.cmd)
+			reason := judge(tc.a, tc.view, ran, tc.cmd)
 			if tc.allow {
 				if reason != "" {
 					t.Fatalf("refused (%s), want allowed", reason)

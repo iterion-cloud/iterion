@@ -902,8 +902,9 @@ prompt deploy_user:
        (`git push origin HEAD:refs/heads/<branch>`) — this is what
        triggers the build. You hold no forge credential and need none to
        push: the run's git reaches the forge through its gateway, which
-       lets this run push its own branches (never the default one, once
-       the repository has one). Never look for a token.
+       lets this run create new branches and update the branches this same
+       run created — never an existing branch it did not create, the
+       default one included. Never look for a token.
     3. WAIT for that CI run to publish the image, then read back the
        exact published reference. You cannot read the forge's CI runs
        (no forge API is yours): watch the REGISTRY instead —
@@ -2173,11 +2174,16 @@ def target(url):
         return None
     return host, m.group(1), m.group(2), int(m.group(3))
 tok = E('RUN_TOKEN')
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is answered as the refusal it is, never followed: following
+    # it would present the run grant to whatever host the Location names.
+    def redirect_request(self, *args, **kwargs):
+        return None
 def post(url, payload):
     # The run grant authenticates; the server holds the forge credential.
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), method='POST', headers={'X-Iterion-Run': tok, 'Content-Type': 'application/json'})
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as resp:
             return resp.status, json.loads(resp.read(1 << 20).decode() or '{}')
     except urllib.error.HTTPError as e:
         try:

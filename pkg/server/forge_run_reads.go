@@ -195,7 +195,15 @@ func (s *Server) injectRepoGrant(ctx context.Context, teamID, preferredConnID, b
 	if s == nil || s.forgePublishTokens == nil || s.forgeConnections == nil {
 		return vars, "", nil
 	}
-	if strings.TrimSpace(vars[forgePublishVarToken]) != "" {
+	if pinned := strings.TrimSpace(vars[forgePublishVarToken]); pinned != "" {
+		// The launch pins a grant it did not mint: never another team's —
+		// the same door injectForgePublishVars keeps on the pull-request
+		// lane.
+		if grant, ok := s.forgePublishTokens.lookup(pinned); ok &&
+			!strings.EqualFold(strings.TrimSpace(grant.TeamID), strings.TrimSpace(teamID)) {
+			return vars, "", fmt.Errorf("%w: the launch pins a forge publish grant minted for team %q, but this launch belongs to team %q",
+				errForgePublishGrantTenant, grant.TeamID, teamID)
+		}
 		return vars, "", nil
 	}
 	host, repo = strings.TrimSpace(host), strings.TrimSpace(repo)
@@ -222,7 +230,7 @@ func (s *Server) injectRepoGrant(ctx context.Context, teamID, preferredConnID, b
 		s.logWarn("forge run read: no public base URL (set PublicURL) — bot %q on %s launches without its read grant %v", botID, repo, caps)
 		return vars, "", nil
 	}
-	return s.registerRunGrant(ForgePublishGrant{
+	return s.registerRunGrant(ctx, ForgePublishGrant{
 		TeamID: teamID, Bot: strings.TrimSpace(botID), ConnectionID: conn.ID, Repo: repo,
 		Capabilities: caps, NoPullRequest: true,
 	}, host, conn.Provider, vars, base)
@@ -662,6 +670,17 @@ type runReadGateHistoryResponse struct {
 	CheckRollup    *forge.CheckRollup    `json:"check_rollup,omitempty"`
 	MergeState     *forge.PullMergeState `json:"merge_state,omitempty"`
 	Count          *int                  `json:"count,omitempty"`
+	// Publishers, on the commit kinds, is this server's own record of which
+	// bot and run published the newest verdict it posted in each check the
+	// statuses name (gatePublishersFor). The forge shows every grant's status
+	// under one identity: a reader decides whose verdict a status is from
+	// this record, never from the status's author.
+	Publishers *[]gatePublisherView `json:"iterion_publishers,omitempty"`
+	// GrantBot is the bot the grant presenting the read was minted for: the
+	// server's own word for the reader, which a bot compares a publisher
+	// record against (a team's fork of a bot serves under another slug).
+	// Present on every answer given after the grant was authorised.
+	GrantBot string `json:"grant_bot,omitempty"`
 }
 
 // handleForgeGateHistory is POST /api/v1/forge/gate-history. Every kind is
@@ -720,7 +739,7 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		status, code, reason := runReadMintFailure(err)
 		s.auditRunRead(call, "gate_history:"+req.Kind, 0, code)
-		runReadAnswer(w, status, code, reason, runReadGateHistoryResponse{Code: code, Reason: reason, Repo: repo, Number: req.Number, Kind: req.Kind})
+		runReadAnswer(w, status, code, reason, runReadGateHistoryResponse{Code: code, Reason: reason, Repo: repo, Number: req.Number, Kind: req.Kind, GrantBot: call.grant.Bot})
 		return
 	}
 	if req.Kind == gateHistoryMergeState {
@@ -734,7 +753,7 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 		runReadAnswer(w, http.StatusNotImplemented, runReadUnsupported, reason, nil)
 		return
 	}
-	out := runReadGateHistoryResponse{Repo: repo, Number: req.Number, Kind: req.Kind}
+	out := runReadGateHistoryResponse{Repo: repo, Number: req.Number, Kind: req.Kind, GrantBot: call.grant.Bot}
 	ctx := r.Context()
 	switch req.Kind {
 	case gateHistoryViewer:
@@ -754,6 +773,7 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 		var cs forge.CombinedStatus
 		if cs, err = gh.CombinedCommitStatus(ctx, repo, req.SHA); err == nil {
 			out.CombinedStatus, out.Count = &cs, intPtr(len(cs.Statuses))
+			out.Publishers, err = s.gateHistoryPublishers(ctx, call.conn, repo, req.SHA, cs.Statuses)
 		}
 	case gateHistoryCommitStatuses:
 		var st []forge.GateStatus
@@ -762,6 +782,7 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 				st = []forge.GateStatus{}
 			}
 			out.Statuses, out.Count = &st, intPtr(len(st))
+			out.Publishers, err = s.gateHistoryPublishers(ctx, call.conn, repo, req.SHA, st)
 		}
 	case gateHistoryCheckRollup:
 		var cr forge.CheckRollup
@@ -772,7 +793,7 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		status, code, reason := runReadFailure(err)
 		s.auditRunRead(call, "gate_history:"+req.Kind, 0, code)
-		runReadAnswer(w, status, code, reason, runReadGateHistoryResponse{Code: code, Reason: reason, Repo: repo, Number: req.Number, Kind: req.Kind})
+		runReadAnswer(w, status, code, reason, runReadGateHistoryResponse{Code: code, Reason: reason, Repo: repo, Number: req.Number, Kind: req.Kind, GrantBot: call.grant.Bot})
 		return
 	}
 	raw, err := json.Marshal(out)
@@ -790,6 +811,20 @@ func (s *Server) handleForgeGateHistory(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+// gateHistoryPublishers is the publisher record of every check statuses name
+// on sha (gatePublishersFor).
+func (s *Server) gateHistoryPublishers(ctx context.Context, conn forge.Connection, repo, sha string, statuses []forge.GateStatus) (*[]gatePublisherView, error) {
+	contexts := make([]string, 0, len(statuses))
+	for _, st := range statuses {
+		contexts = append(contexts, st.Context)
+	}
+	pubs, err := s.gatePublishersFor(ctx, conn, repo, sha, contexts)
+	if err != nil {
+		return nil, fmt.Errorf("read this server's verdict publishers on %s: %w", shortSHA(sha), err)
+	}
+	return &pubs, nil
 }
 
 // issueGetter is the one issue method the issue read needs.

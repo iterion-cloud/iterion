@@ -388,6 +388,12 @@ tool publish_verdict:
   command: `PR_URL={{input.pr_url}} PUB_URL={{vars.forge_publish_url}} PUB_TOKEN={{vars.forge_publish_token}} PR_STATE_URL={{vars.forge_pr_state_url}} MODE={{vars.mode}} GATE_ENABLED={{vars.gate_enabled}} GATE_CONTEXT={{vars.gate_context}} REVIEWERS={{vars.reviewers}} PEER_CONTEXTS={{vars.peer_gate_contexts}} PEER_WAIT={{vars.peer_gate_wait_seconds}} PEER_POLL={{vars.peer_gate_poll_seconds}} RUN_MAX={{run.max_duration_seconds}} RUN_ELAPSED={{run.elapsed_seconds}} MERGE_METHOD={{vars.merge_method}} REMOVE_BRANCH={{vars.remove_source_branch}} RUN_ID={{run.id}} REVIEWED_SHA={{input.reviewed_sha}} BASE_SHA={{input.base_sha}} DECLARED_HEAD={{input.declared_head_sha}} ROUTE={{input.route}} SENTINEL_REASON={{input.sentinel_reason}} CHANGED_FILES={{input.changed_files}} FILES={{input.files}} DIFF_TOO_LARGE={{input.diff_too_large}} UNPARSEABLE={{input.unparseable}} RENDERED={{input.rendered}} WORKSPACE_ANOMALY={{input.workspace_anomaly}} STALE_LAUNCH={{input.stale_launch}} POLICY_SOURCE={{input.policy_source}} POLICY_SHA={{input.policy_sha}} VERDICT={{input.verdict}} CLASSIFIED_FILES={{input.classified_files}} PLATFORM_FINDINGS={{input.platform_findings}} DOUBTS={{input.doubts}} JUDGE_SUMMARY={{input.summary}} FALLBACK_USED={{input.fallback_used}} python3 -I -c "
 import os, json, urllib.request, urllib.error, urllib.parse
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # A redirect is answered as the refusal it is, never followed: following
+    # it would present the run grant to whatever host the Location names.
+    def redirect_request(self, *args, **kwargs):
+        return None
+
 def emit(d):
     print(json.dumps(d)); raise SystemExit(0)
 
@@ -575,7 +581,7 @@ if clean and mode == 'enforce':
             retry = False
             try:
                 req = urllib.request.Request(state_url + '?pr_url=' + urllib.parse.quote(pr, safe=''), headers={'X-Iterion-Run': tok})
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as resp:
                     data = json.loads(resp.read().decode('utf-8', 'replace'))
                 if not isinstance(data, dict):
                     peer_problem = 'la lecture des statuts des pairs a renvoyé une réponse illisible'
@@ -816,7 +822,7 @@ body = json.dumps(payload).encode('utf-8')
 req = urllib.request.Request(url, data=body, method='POST',
                              headers={'Content-Type': 'application/json', 'X-Iterion-Run': tok})
 try:
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=60) as resp:
         res = json.loads(resp.read().decode('utf-8', 'replace'))
 except urllib.error.HTTPError as e:
     raw = ''

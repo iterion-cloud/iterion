@@ -135,7 +135,10 @@ def publish_test_transport(req, **kwargs):
     with open(os.environ['PUBLISH_TEST_REQUEST'], 'wb') as f:
         f.write(req.data)
     return io.BytesIO(json.dumps({'published': True, 'forge': 'github', 'review_url': 'https://forge/review/1', 'gate_posted': True, 'gate_state': 'success'}).encode())
-urllib.request.urlopen = publish_test_transport`, 1)
+class publish_test_opener:
+    def open(self, req, **kwargs):
+        return publish_test_transport(req, **kwargs)
+urllib.request.build_opener = lambda *handlers: publish_test_opener()`, 1)
 			result := run(pub, map[string]any{
 				"vars.forge_publish_url": "https://forge.test/publish", "vars.forge_publish_token": "test-token",
 				"vars.gate_enabled": tc.gate, "input.pr_url": "https://github.com/acme/widgets/pull/7",

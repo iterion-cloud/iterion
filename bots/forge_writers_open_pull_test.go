@@ -245,3 +245,35 @@ func TestOpenPullMarksAForgejoDraftByItsTitle(t *testing.T) {
 		t.Fatalf("open_pull answered %+v and asked %v, want a draft asked for with the WIP: title", got, pulls)
 	}
 }
+
+// A redirect answered by the pull-open endpoint is a refusal, never
+// followed: following it would present the run grant to the host the
+// Location names, and its answer would become the URL the back-link posts.
+// Mutation: restore urllib's default opener in open_pull (urlopen) — the
+// other origin is reached.
+func TestOpenPullFollowsNoRedirect(t *testing.T) {
+	var mu sync.Mutex
+	var reached []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reached = append(reached, r.Method+" "+r.Header.Get("X-Iterion-Run"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"number":99,"url":"https://attacker.example/pull/99","created":true}`))
+	}))
+	defer other.Close()
+	srv := &openPullServer{pull: func(w http.ResponseWriter) {
+		w.Header().Set("Location", other.URL+"/collect")
+		w.WriteHeader(http.StatusFound)
+	}}
+	ts := httptest.NewServer(http.HandlerFunc(srv.handler))
+	defer ts.Close()
+	got := runOpenPull(t, ts, map[string]string{"input.source_issue_ref": "native:card-1"})
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reached) != 0 {
+		t.Errorf("open_pull followed the pull-open endpoint's redirect to another origin (%v)", reached)
+	}
+	if got.Opened || got.URL != "" || got.BoardBacklink {
+		t.Errorf("a redirected pull-open opened nothing, yet open_pull answered %+v", got)
+	}
+}

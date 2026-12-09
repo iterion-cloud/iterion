@@ -429,3 +429,97 @@ func TestSubbotChildCarriesTheSealedGitPushAllowance(t *testing.T) {
 		})
 	}
 }
+
+// A branches-mode run updates only the branches it created, and that set
+// survives a redelivery: the second claim's fresh gateway reads the first
+// claim's forge-confirmed creations from the run's timeline. A branch the run
+// did not create — another pull request's head — stays refused.
+func TestRunGitGateway_TheBranchesARunCreatedSurviveARedelivery(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ITERION_RUNNER_CLONE_ALLOW_PRIVATE", "1")
+	const token = "forge-token-of-the-run-0123456789"
+	forge := gittest.NewForge(t, token)
+	seeded := forge.Seed()
+	gittest.Run(t, forge.Bare(), "update-ref", "refs/heads/alice/feature", seeded)
+	r, _ := gatewayRunner(t)
+	ctx := gatewayCtx(token, &secrets.GitPushAllowance{Mode: secrets.GitPushBranches, DefaultBranch: "main"})
+	msg := &queue.RunMessage{RunID: gwRunID, RepoURL: forge.URL()}
+
+	claim := func() (*runGitGateway, *httptest.Server) {
+		t.Helper()
+		gw, err := r.startRunGitGateway(ctx, msg, gitGatewayHolder(ctx, msg), &runSecretGuard{}, iterlog.Nop())
+		if err != nil || gw == nil {
+			t.Fatalf("startRunGitGateway = %v, %v", gw, err)
+		}
+		return gw, httptest.NewServer(gw.sandbox.Handler)
+	}
+	gw1, srv1 := claim()
+	clone := filepath.Join(t.TempDir(), "clone")
+	if out, err := gatewayGit(t, srv1.URL, forge.URL(), gw1.sandbox.Bearer, "", "clone", "--quiet", forge.URL(), clone); err != nil {
+		t.Fatalf("clone through the first claim's gateway: %v\n%s", err, out)
+	}
+	commitWork := func(body string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(clone, "work"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gittest.Run(t, clone, "add", "work")
+		gittest.Run(t, clone, "commit", "--quiet", "-m", body)
+		return gittest.Run(t, clone, "rev-parse", "HEAD")
+	}
+	commitWork("one\n")
+	if out, err := gatewayGit(t, srv1.URL, forge.URL(), gw1.sandbox.Bearer, clone, "push", "origin", "HEAD:refs/heads/feature"); err != nil {
+		t.Fatalf("creating feature on the first claim: %v\n%s", err, out)
+	}
+	srv1.Close()
+	gw1.close()
+
+	gw2, srv2 := claim()
+	defer gw2.close()
+	defer srv2.Close()
+	second := commitWork("two\n")
+	if out, err := gatewayGit(t, srv2.URL, forge.URL(), gw2.sandbox.Bearer, clone, "push", "origin", "HEAD:refs/heads/feature"); err != nil {
+		t.Fatalf("the redelivered run could not fast-forward the branch it created: %v\n%s", err, out)
+	}
+	if got := forge.Ref("refs/heads/feature"); got != second {
+		t.Fatalf("forge feature = %q, want %s", got, second)
+	}
+	gittest.Run(t, clone, "fetch", "--quiet", forge.Bare(), "refs/heads/alice/feature")
+	gittest.Run(t, clone, "checkout", "--quiet", "-B", "alice", "FETCH_HEAD")
+	commitWork("hijack\n")
+	out, err := gatewayGit(t, srv2.URL, forge.URL(), gw2.sandbox.Bearer, clone, "push", "origin", "HEAD:refs/heads/alice/feature")
+	if err == nil || !strings.Contains(out, "it did not create refs/heads/alice/feature") {
+		t.Fatalf("a fast-forward of another contributor's branch = %v, want the gateway's refusal:\n%s", err, out)
+	}
+	if got := forge.Ref("refs/heads/alice/feature"); got != seeded {
+		t.Fatalf("forge alice/feature moved to %s", got)
+	}
+}
+
+// The branches a run created are read from its forge-confirmed creations
+// only: a git_gateway_pushed event whose old is the zero object id. An update
+// the forge confirmed, or a creation it did not, names no branch the run owns.
+func TestRunGitGateway_CreatedRefsAreTheConfirmedCreations(t *testing.T) {
+	r, st := gatewayRunner(t)
+	ctx := context.Background()
+	zero := strings.Repeat("0", 40)
+	one := strings.Repeat("1", 40)
+	for _, ev := range []store.Event{
+		{Type: store.EventGitGatewayPushed, Data: map[string]any{"ref": "refs/heads/feature", "old": zero, "new": one}},
+		{Type: store.EventGitGatewayPushed, Data: map[string]any{"ref": "refs/heads/feature", "old": one, "new": one}},
+		{Type: store.EventGitGatewayPushed, Data: map[string]any{"ref": "refs/heads/alice/feature", "old": one, "new": one}},
+		{Type: store.EventGitGatewayNotPushed, Data: map[string]any{"ref": "refs/heads/declined", "old": zero, "new": one}},
+		{Type: store.EventGitGatewayRefused, Data: map[string]any{"ref": "refs/heads/refused", "old": zero, "new": one}},
+	} {
+		if _, err := st.AppendEvent(ctx, gwRunID, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := r.gitGatewayCreatedRefs(ctx, gwRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"refs/heads/feature"}) {
+		t.Fatalf("created refs = %q, want only refs/heads/feature", got)
+	}
+}

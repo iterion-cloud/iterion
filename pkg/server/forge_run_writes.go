@@ -216,6 +216,43 @@ func runWriteText(name, v string, max int, required bool) error {
 	return nil
 }
 
+// runWriteBody checks a write's body as runWriteText does and returns the
+// text the forge receives: inert to every iterion slash command
+// (inertSlashCommand). It is the one place every comment-writing run write —
+// issue_comment, pr_thread_reply, issue_upsert, pull_open — reads its body
+// through: the forge shows the text under the identity iterion's command
+// lanes answer, and a prompt-injected run would otherwise launch a bot by
+// writing its command. GitLab quick actions are made inert by the GitLab
+// client itself (forge.InertGitLabQuickActions), whatever the caller.
+func runWriteBody(v string, max int, required bool) (string, error) {
+	if err := runWriteText("body", v, max, required); err != nil {
+		return "", err
+	}
+	return inertSlashCommand(v), nil
+}
+
+// inertSlashCommand returns text with the line webhooks.ParseSlashCommand
+// reads a command from — the first line neither blank nor a quote — made
+// inert when it opens with a slash: a backslash before the slash, which
+// markdown renders as the slash alone and the command grammar no longer
+// reads. Any other text is returned as given.
+func inertSlashCommand(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, ">") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "/") {
+			at := strings.Index(line, "/")
+			lines[i] = line[:at] + "\\" + line[at:]
+			return strings.Join(lines, "\n")
+		}
+		return text
+	}
+	return text
+}
+
 // runWriteHandler holds what every run write shares: the refusal and the
 // audit.
 type runWriteHandler struct {
@@ -313,14 +350,17 @@ func (s *Server) handleForgeIssueComment(w http.ResponseWriter, r *http.Request)
 		h.refuse(http.StatusBadRequest, runWriteRefusedBadRequest, "number is the issue or pull request to comment on")
 		return
 	}
-	if err := runWriteText("body", req.Body, maxRunWriteBodyBytes, true); err != nil {
+	body, err := runWriteBody(req.Body, maxRunWriteBodyBytes, true)
+	if err != nil {
 		h.refuse(http.StatusBadRequest, runWriteRefusedBadRequest, err.Error())
 		return
 	}
-	// A grant bound to a pull request (pullRequestGrant) comments on that
-	// pull request only; one bound to none, on any issue or pull request of
-	// its repository.
-	if g, bound, _ := s.pullRequestGrant(call.token); bound {
+	req.Body = body
+	// A grant bound to a pull request comments on that pull request only;
+	// one bound to none, on any issue or pull request of its repository. The
+	// binding is the one the authorization read (call.grant), never a second
+	// read of the registry, whose miss would read as "bound to none".
+	if g := call.grant; pullRequestBinding(g) == nil {
 		if g.PullNumber <= 0 || req.Number != g.PullNumber {
 			h.refuse(http.StatusForbidden, runWriteRefusedPull,
 				fmt.Sprintf("the run token is scoped to pull request %s#%d, not #%d", g.Repo, g.PullNumber, req.Number))
@@ -391,10 +431,12 @@ func (s *Server) handleForgePRThreadReply(w http.ResponseWriter, r *http.Request
 		return
 	}
 	req.DiscussionID = strings.TrimSpace(req.DiscussionID)
-	if err := runWriteText("body", req.Body, maxRunWriteBodyBytes, true); err != nil {
+	body, err := runWriteBody(req.Body, maxRunWriteBodyBytes, true)
+	if err != nil {
 		h.refuse(http.StatusBadRequest, runWriteRefusedBadRequest, err.Error())
 		return
 	}
+	req.Body = body
 	if err := runWriteText("discussion_id", req.DiscussionID, 128, false); err != nil {
 		h.refuse(http.StatusBadRequest, runWriteRefusedBadRequest, err.Error())
 		return
@@ -494,10 +536,12 @@ func (s *Server) handleForgeIssueUpsert(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	marker := upsertMarker(strings.TrimSpace(call.grant.Bot), req.Key)
-	if err := runWriteText("body", req.Body, maxRunWriteBodyBytes-len(marker)-2, false); err != nil {
+	body, err := runWriteBody(req.Body, maxRunWriteBodyBytes-len(marker)-3, false)
+	if err != nil {
 		bad(err.Error())
 		return
 	}
+	req.Body = body
 	if strings.TrimSpace(call.grant.Bot) == "" || !upsertKey.MatchString(strings.TrimSpace(call.grant.Bot)) {
 		h.refuse(http.StatusForbidden, runWriteRefusedNoBot, fmt.Sprintf("the grant names bot %q: an upserted issue is a bot's own, found by its slug", call.grant.Bot))
 		return
@@ -514,13 +558,18 @@ func (s *Server) handleForgeIssueUpsert(w http.ResponseWriter, r *http.Request) 
 		h.fail(call, http.StatusNotImplemented, runWriteUnsupported, fmt.Sprintf("provider %s writes no issue", call.conn.Provider))
 		return
 	}
-	mine, err := findOwnIssues(r.Context(), ic, repo, req.Labels[0], marker)
+	author, err := s.grantWriterLogin(r.Context(), call.conn, repo)
+	if err != nil {
+		h.fail(call, http.StatusServiceUnavailable, runWriteUnavailable, "the identity the upserted issue is written under cannot be told, so the bot's own issue cannot be found: "+err.Error())
+		return
+	}
+	mine, err := findOwnIssues(r.Context(), ic, repo, req.Labels[0], marker, author)
 	if err != nil {
 		status, code, reason := runWriteFailure(err)
 		h.fail(call, status, code, reason)
 		return
 	}
-	body := req.Body + "\n\n" + marker
+	body = req.Body + "\n\n" + marker
 	out := runIssueUpsertResponse{Repo: repo}
 	var is forge.IssueRef
 	if len(mine) > 0 {
@@ -542,10 +591,13 @@ func (s *Server) handleForgeIssueUpsert(w http.ResponseWriter, r *http.Request) 
 }
 
 // findOwnIssues lists the open issues of repo labelled label and returns,
-// sorted, the numbers of those whose body carries marker. A search that does
-// not end within its bound is forge.ErrIncompleteRead: the caller would
-// otherwise create a duplicate of an issue it did not reach.
-func findOwnIssues(ctx context.Context, ic forge.IssueClient, repo, label, marker string) ([]int, error) {
+// sorted, the numbers of those whose body carries marker and that author
+// opened — the identity the grant writes under (grantWriterLogin). The
+// marker is text any author can write: an outsider's issue carrying it is
+// never the bot's own, and is never rewritten. A search that does not end
+// within its bound is forge.ErrIncompleteRead: the caller would otherwise
+// create a duplicate of an issue it did not reach.
+func findOwnIssues(ctx context.Context, ic forge.IssueClient, repo, label, marker, author string) ([]int, error) {
 	var mine []int
 	for page := 1; page <= maxUpsertPages; page++ {
 		list, err := ic.ListIssues(ctx, repo, forge.IssueListOptions{State: "open", Labels: []string{label}, Page: page, PerPage: upsertPerPage})
@@ -553,7 +605,7 @@ func findOwnIssues(ctx context.Context, ic forge.IssueClient, repo, label, marke
 			return nil, err
 		}
 		for _, is := range list {
-			if !is.IsPullRequest && strings.Contains(is.Body, marker) {
+			if !is.IsPullRequest && strings.Contains(is.Body, marker) && strings.EqualFold(strings.TrimSpace(is.Author), author) {
 				mine = append(mine, is.Number)
 			}
 		}
@@ -563,6 +615,31 @@ func findOwnIssues(ctx context.Context, ic forge.IssueClient, repo, label, marke
 		}
 	}
 	return nil, fmt.Errorf("%w: more than %d open issues labelled %q: the bot's own issue cannot be told absent", forge.ErrIncompleteRead, maxUpsertPages*upsertPerPage, label)
+}
+
+// grantWriterLogin is the forge login a run write on (conn, repo) is
+// authored under (forgeWriterFor): the repository's minted project bot on a
+// connection that posts as one, else the connection's own account — on a
+// GitHub App connection the App's bot ("<slug>[bot]"). An identity that
+// cannot be told is an error: no issue is then the bot's own.
+func (s *Server) grantWriterLogin(ctx context.Context, conn forge.Connection, repo string) (string, error) {
+	if conn.MintsProjectBots() {
+		if s.forgeIntegrations == nil {
+			return "", fmt.Errorf("connection %s posts as per-repository bots but no integration store is wired", conn.ID)
+		}
+		ri, err := s.forgeIntegrations.GetByConnRepo(store.WithTenant(ctx, conn.TenantID), conn.TenantID, conn.ID, repo)
+		if err != nil {
+			return "", fmt.Errorf("resolve the project bot of %s on connection %s: %w", repo, conn.ID, err)
+		}
+		if ri.ProjectBot == nil || strings.TrimSpace(ri.ProjectBot.Login) == "" {
+			return "", fmt.Errorf("%s on connection %s carries no minted bot login", repo, conn.ID)
+		}
+		return strings.TrimSpace(ri.ProjectBot.Login), nil
+	}
+	if login := strings.TrimSpace(conn.AccountLogin); login != "" {
+		return login, nil
+	}
+	return "", fmt.Errorf("connection %s records no account login", conn.ID)
 }
 
 // ---------------------------------------------------------------------------
@@ -645,10 +722,12 @@ func (s *Server) handleForgePullOpen(w http.ResponseWriter, r *http.Request) {
 		h.refuse(http.StatusBadRequest, runWriteRefusedBadRequest, err.Error())
 		return
 	}
-	if err := runWriteText("body", req.Body, maxRunWriteBodyBytes, false); err != nil {
+	body, err := runWriteBody(req.Body, maxRunWriteBodyBytes, false)
+	if err != nil {
 		h.refuse(http.StatusBadRequest, runWriteRefusedBadRequest, err.Error())
 		return
 	}
+	req.Body = body
 	if req.Head == "" {
 		h.refuse(http.StatusBadRequest, runWriteRefusedBadRequest, "head is the branch to open the pull request from")
 		return

@@ -2,19 +2,23 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/SocialGouv/iterion/pkg/forge"
 	"github.com/SocialGouv/iterion/pkg/store"
 )
 
-// The operator's merge of a run whose pinned forge secret is a repository's
-// project bot pushes into the target branch under the connection's admin
-// grant: the bot is minted at Developer and cannot push to a protected
-// target. The grant is opened for the connection's own origin only.
-func TestForgeTokenForRun_AProjectBotRunMergesWithTheConnectionsGrant(t *testing.T) {
+// A member's merge of a run whose pinned forge secret is a repository's
+// project bot pushes under that project bot, never escalated to the
+// connection's admin grant (a person's OAuth here): a bot minted at
+// Developer refuses the merge, naming the remedy (merge: write); one minted
+// Maintainer merges with its own token. The token is opened for the
+// connection's own origin only.
+func TestForgeTokenForRun_AProjectBotRunMergesWithTheProjectBotOnly(t *testing.T) {
 	gl := &projectBotGitLab{}
 	srv := gl.server()
 	defer srv.Close()
@@ -45,11 +49,21 @@ func TestForgeTokenForRun_AProjectBotRunMergesWithTheConnectionsGrant(t *testing
 	tok, err := s.forgeTokenForRun(context.Background(), &store.Run{
 		ID: "run-pb", TenantID: "t1", RepoURL: srv.URL + "/group/api.git", SecretOverrides: pinned,
 	})
+	if tok != "" || !errors.Is(err, errMergeCredentialRefused) || !strings.Contains(err.Error(), "merge: write") {
+		t.Fatalf("a Developer project bot's merge: tok=%q err=%v, want refused naming merge: write, and no token", tok, err)
+	}
+	ri.ProjectBot.AccessLevel = forge.ProjectBotMergeAccessLevel
+	if err := s.forgeIntegrations.Update(store.WithTenant(context.Background(), "t1"), ri); err != nil {
+		t.Fatal(err)
+	}
+	tok, err = s.forgeTokenForRun(context.Background(), &store.Run{
+		ID: "run-pb", TenantID: "t1", RepoURL: srv.URL + "/group/api.git", SecretOverrides: pinned,
+	})
 	if err != nil {
 		t.Fatalf("forgeTokenForRun: %v", err)
 	}
-	if tok != pbGrant {
-		t.Fatalf("the merge token is %q, want the connection's grant %q (the project bot is %q)", tok, pbGrant, pbMinted)
+	if tok != pbMinted {
+		t.Fatalf("the merge token is %q, want the Maintainer project bot %q, never the connection's grant %q", tok, pbMinted, pbGrant)
 	}
 
 	// Another origin than the connection's: nothing is opened.
