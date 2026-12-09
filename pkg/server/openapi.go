@@ -370,19 +370,19 @@ var gatedRouteChokepointCodes = map[string][]int{
 	// the bundle's credential facts (botCredentialWriteAdmitted): a create,
 	// an update, a file put or delete, a fork, an import, the assistant's
 	// commit, and a delete that hands the lanes to the tier below.
-	"PUT /api/teams/{id}/bot-sources/{slug}":                   {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/teams/{id}/bot-sources/{slug}":                    {http.StatusUnauthorized, http.StatusForbidden},
 	"PUT /api/teams/{id}/bot-sources/{slug}/files/{path...}":    {http.StatusUnauthorized, http.StatusForbidden},
 	"DELETE /api/teams/{id}/bot-sources/{slug}/files/{path...}": {http.StatusUnauthorized, http.StatusForbidden},
-	"DELETE /api/teams/{id}/bot-sources/{slug}":                {http.StatusUnauthorized, http.StatusForbidden},
-	"POST /api/teams/{id}/bot-sources/{slug}/fork":             {http.StatusUnauthorized, http.StatusForbidden},
-	"POST /api/teams/{id}/bot-sources/{slug}/import":           {http.StatusUnauthorized, http.StatusForbidden},
-	"PUT /api/admin/bots/{slug}":                               {http.StatusUnauthorized, http.StatusForbidden},
-	"DELETE /api/admin/bots/{slug}":                            {http.StatusUnauthorized, http.StatusForbidden},
-	"PUT /api/admin/bots/{slug}/files/{path...}":               {http.StatusUnauthorized, http.StatusForbidden},
-	"DELETE /api/admin/bots/{slug}/files/{path...}":            {http.StatusUnauthorized, http.StatusForbidden},
-	"POST /api/admin/bots/{slug}/fork":                         {http.StatusUnauthorized, http.StatusForbidden},
-	"POST /api/v1/bots":                                        {http.StatusUnauthorized, http.StatusForbidden},
-	"POST /api/v1/assistant/authoring/commit":                  {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/teams/{id}/bot-sources/{slug}":                 {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/bot-sources/{slug}/fork":              {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/teams/{id}/bot-sources/{slug}/import":            {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/admin/bots/{slug}":                                {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/admin/bots/{slug}":                             {http.StatusUnauthorized, http.StatusForbidden},
+	"PUT /api/admin/bots/{slug}/files/{path...}":                {http.StatusUnauthorized, http.StatusForbidden},
+	"DELETE /api/admin/bots/{slug}/files/{path...}":             {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/admin/bots/{slug}/fork":                          {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/v1/bots":                                         {http.StatusUnauthorized, http.StatusForbidden},
+	"POST /api/v1/assistant/authoring/commit":                   {http.StatusUnauthorized, http.StatusForbidden},
 }
 
 // chokepointResponses answers the refusal response objects a route carries:

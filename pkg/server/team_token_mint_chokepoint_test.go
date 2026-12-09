@@ -239,19 +239,19 @@ func TestTheChokepointTableMatchesTheRegistrations(t *testing.T) {
 		"DELETE /api/admin/llm/api-keys/{key_id}":  "MintTeamToken",
 		// botCredentialWriteAdmitted, asked on a bot-source write that
 		// changes the bundle's credential facts.
-		"PUT /api/teams/{id}/bot-sources/{slug}":                   "MintTeamToken",
+		"PUT /api/teams/{id}/bot-sources/{slug}":                    "MintTeamToken",
 		"PUT /api/teams/{id}/bot-sources/{slug}/files/{path...}":    "MintTeamToken",
 		"DELETE /api/teams/{id}/bot-sources/{slug}/files/{path...}": "MintTeamToken",
-		"DELETE /api/teams/{id}/bot-sources/{slug}":                "MintTeamToken",
-		"POST /api/teams/{id}/bot-sources/{slug}/fork":             "MintTeamToken",
-		"POST /api/teams/{id}/bot-sources/{slug}/import":           "MintTeamToken",
-		"PUT /api/admin/bots/{slug}":                               "MintTeamToken",
-		"DELETE /api/admin/bots/{slug}":                            "MintTeamToken",
-		"PUT /api/admin/bots/{slug}/files/{path...}":               "MintTeamToken",
-		"DELETE /api/admin/bots/{slug}/files/{path...}":            "MintTeamToken",
-		"POST /api/admin/bots/{slug}/fork":                         "MintTeamToken",
-		"POST /api/v1/bots":                                        "MintTeamToken",
-		"POST /api/v1/assistant/authoring/commit":                  "MintTeamToken",
+		"DELETE /api/teams/{id}/bot-sources/{slug}":                 "MintTeamToken",
+		"POST /api/teams/{id}/bot-sources/{slug}/fork":              "MintTeamToken",
+		"POST /api/teams/{id}/bot-sources/{slug}/import":            "MintTeamToken",
+		"PUT /api/admin/bots/{slug}":                                "MintTeamToken",
+		"DELETE /api/admin/bots/{slug}":                             "MintTeamToken",
+		"PUT /api/admin/bots/{slug}/files/{path...}":                "MintTeamToken",
+		"DELETE /api/admin/bots/{slug}/files/{path...}":             "MintTeamToken",
+		"POST /api/admin/bots/{slug}/fork":                          "MintTeamToken",
+		"POST /api/v1/bots":                                         "MintTeamToken",
+		"POST /api/v1/assistant/authoring/commit":                   "MintTeamToken",
 	}
 	byMiddleware := map[string]bool{}
 	for _, reg := range parsedRouteRegistrations(t) {
