@@ -75,7 +75,7 @@ func TestABindingNeverErasesTheSecretOwnEgressLock(t *testing.T) {
 			p := &Publisher{genericSecrets: genericStore, botBindings: bindingStore, runSecrets: runSecrets, sealer: sealer}
 			wf := &ir.Workflow{Secrets: map[string]*ir.Secret{"deploy_key": {}}}
 			ctx := store.WithTenant(context.Background(), "team")
-			creds, err := p.resolveAndSealCredentials(ctx, "run-1", "", "team", "", "bot", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived)
+			creds, err := p.resolveAndSealCredentials(ctx, "run-1", "", "team", "", "bot", "", wf, nil, nil, model.RouteView{Workflow: wf}, nil, store.RunTrustDefault, nil, nil, nil, boundaryDerived, cloneTarget{})
 			if err != nil {
 				t.Fatalf("resolveAndSealCredentials: %v", err)
 			}
