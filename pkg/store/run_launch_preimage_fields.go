@@ -76,6 +76,8 @@ var runFieldPhases = map[string]runFieldPhase{
 	"Trust":                  launchField,
 	"RepoSHAExpected":        launchField,
 	"ForkAuthorSubject":      launchField,
+	"GitPush":                launchField,
+	"CloneForgeProvider":     launchField,
 	"ProjectPath":            launchField,
 	"BotID":                  launchField,
 	"BotSourceTenant":        launchField,
