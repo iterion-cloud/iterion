@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The run a delivery picked up (ADR-181 D8, Exact P5c). The pickup observes

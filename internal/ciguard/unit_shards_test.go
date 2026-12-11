@@ -111,7 +111,7 @@ esac
 					t.Fatalf("selection %v does not match matrix %v", selection, indices)
 				}
 				skip, err := regexp.Compile(flagValue(selection, "-skip"))
-				if err != nil || !skip.MatchString("github.com/SocialGouv/iterion/e2e") || slices.ContainsFunc([]string{"pkg/e2ehelpers", "pkg/x/e2e", "studio/e2e"}, func(other string) bool { return skip.MatchString("github.com/SocialGouv/iterion/" + other) }) {
+				if err != nil || !skip.MatchString("github.com/iterion-cloud/iterion/e2e") || slices.ContainsFunc([]string{"pkg/e2ehelpers", "pkg/x/e2e", "studio/e2e"}, func(other string) bool { return skip.MatchString("github.com/iterion-cloud/iterion/" + other) }) {
 					t.Fatalf("the partition does not exclude exactly the e2e package, which test-e2e owns: %v", selection)
 				}
 				// native_exec_runner_test.go holds the Bubblewrap-driven

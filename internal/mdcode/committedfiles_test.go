@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/corpusreading"
+	"github.com/iterion-cloud/iterion/internal/corpusreading"
 )
 
 // The four first-party readers of this package — the catalogue generator

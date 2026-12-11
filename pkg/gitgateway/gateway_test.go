@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // pushTry pushes through the gateway and returns git's output and error.

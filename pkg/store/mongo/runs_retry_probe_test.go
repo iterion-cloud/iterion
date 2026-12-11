@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The probe half of the retry, against a real replica set for the reason the

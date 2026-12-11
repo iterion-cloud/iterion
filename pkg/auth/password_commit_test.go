@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // The password flows mint a session after a commit — the new password, a

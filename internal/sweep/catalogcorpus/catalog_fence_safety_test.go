@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/catalogtest"
-	"github.com/SocialGouv/iterion/internal/mdcode"
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/internal/mdcode"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // The markers pkg/botregistry/catalog.go splices between. Spelled here

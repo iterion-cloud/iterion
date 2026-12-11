@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 )
 
 // A source answering a price no wire can carry fails its refresh, naming

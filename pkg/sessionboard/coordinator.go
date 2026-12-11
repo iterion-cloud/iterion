@@ -5,9 +5,9 @@ import (
 	"errors"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/supervise"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/supervise"
 )
 
 // turnDebounce coalesces a burst of turn-boundary events into one

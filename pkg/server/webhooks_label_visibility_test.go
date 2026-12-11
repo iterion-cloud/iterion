@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/webhooks"
-	"github.com/SocialGouv/iterion/pkg/webhooks/gitlab"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/webhooks/gitlab"
 )
 
 // The label door's visibility gate (#2676): a label starts a bot the

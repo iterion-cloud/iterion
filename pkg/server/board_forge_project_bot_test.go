@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // The board lane on a connection that posts as project bots: a card pushed

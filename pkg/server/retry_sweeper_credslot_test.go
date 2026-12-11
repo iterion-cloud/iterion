@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/server/cloudpublisher"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 )
 
 // A run parked on a credential's hard concurrency cap asks for a slot again

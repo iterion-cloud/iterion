@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	dockersandbox "github.com/SocialGouv/iterion/pkg/sandbox/docker"
-	k8ssandbox "github.com/SocialGouv/iterion/pkg/sandbox/kubernetes"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	dockersandbox "github.com/iterion-cloud/iterion/pkg/sandbox/docker"
+	k8ssandbox "github.com/iterion-cloud/iterion/pkg/sandbox/kubernetes"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // reconcileSandboxContainers force-removes managed docker/podman

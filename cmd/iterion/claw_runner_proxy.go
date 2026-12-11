@@ -12,11 +12,11 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/SocialGouv/iterion/internal/safepath"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/safepath"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // proxyDispatcher is the runner-side counterpart to the launcher-side

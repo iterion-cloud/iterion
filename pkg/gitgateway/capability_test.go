@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // recordHookRuns installs a pre-receive hook in the forge's repository that

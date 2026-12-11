@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // pinnedOrgFixture is the invitation fixture plus a sibling team tb in o1:

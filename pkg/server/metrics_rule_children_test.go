@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	cloudmetrics "github.com/SocialGouv/iterion/pkg/cloud/metrics"
+	cloudmetrics "github.com/iterion-cloud/iterion/pkg/cloud/metrics"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 )

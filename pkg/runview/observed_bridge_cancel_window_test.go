@@ -2,8 +2,8 @@ package runview
 
 import (
 	"context"
-	"github.com/SocialGouv/iterion/pkg/runview/runstream"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runview/runstream"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"sync"
 	"sync/atomic"
 	"testing"

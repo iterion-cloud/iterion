@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/catalogtest"
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // The campaign contract's clean-tree clause tells the agent to end every

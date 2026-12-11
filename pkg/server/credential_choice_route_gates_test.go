@@ -8,16 +8,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/configshare"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/configshare"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // The writes that choose which stored credential, key or pool a lane spends

@@ -3,9 +3,9 @@ package bundlelint_test
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/bundlelint"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/bundlelint"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // Every clone credential name a workflow declares is an ERROR, whatever the

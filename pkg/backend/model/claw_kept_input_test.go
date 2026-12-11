@@ -13,13 +13,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native/boardops"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native/boardops"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // Claw's tools that quote their input back — a trigger its URL, a message,

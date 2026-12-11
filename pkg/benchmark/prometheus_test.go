@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func scrape(t *testing.T, exp *PrometheusExporter) string {

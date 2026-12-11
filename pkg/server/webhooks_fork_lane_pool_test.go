@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/orgusage"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // The fork lane's pool, server side (ADR-162 Q3 and decision 10): the

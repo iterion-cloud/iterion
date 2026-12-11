@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A warm pause (ADR-183) keeps a run paused at a human gate on its runner:

@@ -66,7 +66,7 @@ release-images.yml   runner + sandbox @ :vX.Y.Z   push tags v*  (await image.yml
 - **Sandbox finalizes** re-run nightly (main's `:edge` binary onto the
   unchanged tool bases) and on `sandbox/**` pushes (fresh tools). Never on
   the deploy path. An `:edge` sandbox can lag the `:edge` server by up to a
-  day ([#3742](https://github.com/SocialGouv/iterion/issues/3742)): only an
+  day ([#3742](https://github.com/iterion-cloud/iterion/issues/3742)): only an
   `:edge` server pulls it — a released server pulls the `:vX.Y.Z` sandbox
   `release-images.yml` builds on its tag — and the server ↔ runner relay
   drops an envelope it does not know, so the lag delays a claw change in

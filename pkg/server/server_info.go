@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/sessionboard"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/sessionboard"
 )
 
 // serverInfoResponse describes the running server to the SPA. Used by

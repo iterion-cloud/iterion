@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/testinventory"
+	"github.com/iterion-cloud/iterion/pkg/testinventory"
 )
 
 // runTests divides a package without dividing a top-level test's subtests.

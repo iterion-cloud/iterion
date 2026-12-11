@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The fork lane's container env (ADR-162 decision 7): an untrusted run's

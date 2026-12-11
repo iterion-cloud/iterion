@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/rendergate"
-	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/internal/rendergate"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 	"gopkg.in/yaml.v3"

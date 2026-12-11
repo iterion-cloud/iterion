@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
 )
 
 func TestBashOutputRetainsOnlyBoundedPrefix(t *testing.T) {

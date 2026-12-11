@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // writeDocsTree writes a git repository holding the given docs pages and
@@ -510,13 +510,13 @@ func TestARecordLinkAfterTheTargetsIsRefusedInEverySpelling(t *testing.T) {
 		"[ADR-009](/docs/adr/009-gone.md)",
 		"[ADR-009](009-gone.md?plain=1)",
 		"[ADR-009]( 009-gone.md )",
-		"[ADR-009](https://github.com/SocialGouv/iterion/blob/main/docs/adr/009-gone.md)",
+		"[ADR-009](https://github.com/iterion-cloud/iterion/blob/main/docs/adr/009-gone.md)",
 		`<a href="009-gone.md">ADR-009</a>`,
 		`<a href=../adr/009-gone.md>ADR-009</a>`,
 		"\\`[ADR-009](009-gone.md)\\`",
-		"<https://github.com/SocialGouv/iterion/blob/main/docs/adr/009-gone.md>",
-		"https://github.com/SocialGouv/iterion/blob/main/docs/adr/009-gone.md",
-		"www.github.com/SocialGouv/iterion/blob/main/docs/adr/009-gone.md",
+		"<https://github.com/iterion-cloud/iterion/blob/main/docs/adr/009-gone.md>",
+		"https://github.com/iterion-cloud/iterion/blob/main/docs/adr/009-gone.md",
+		"www.github.com/iterion-cloud/iterion/blob/main/docs/adr/009-gone.md",
 		"[ADR-009](https://github.com/SocialGouv/./iterion/blob/main/docs/adr/009-gone.md)",
 		"[ADR-009](https://github.com/acme/../SocialGouv/iterion/blob/main/docs/adr/009-gone.md)",
 	} {
@@ -564,7 +564,7 @@ func TestHeaderProseThatIsNotAFieldReads(t *testing.T) {
 		{"another repository's record linked in a relation note", amends + " — after [MADR 0042](https://github.com/acme/handbook/blob/main/docs/adr/0042-use-madr.md)\n"},
 		{"another repository's record as a bare URL in a relation note", amends + " — after https://github.com/acme/handbook/blob/main/docs/adr/0042-use-madr.md\n"},
 		{"an amendment date field", "- **Status**: Accepted\n- **Amended**: 2026-11-14, by the intake lot of #3271\n"},
-		{"an emphasised status note naming an issue, not a record", "- **Status**: Accepted\n  **Superseded in part on 2026-12-01 by [#3757](https://github.com/SocialGouv/iterion/issues/3757):** the queue is gone.\n"},
+		{"an emphasised status note naming an issue, not a record", "- **Status**: Accepted\n  **Superseded in part on 2026-12-01 by [#3757](https://github.com/iterion-cloud/iterion/issues/3757):** the queue is gone.\n"},
 		{"an emphasised relation verb in prose on a status note", "- **Status**: Accepted → implemented (2026-07-01); **amended by ADR-169** (2026-11-18).\n"},
 		{"an emphasised amendment key followed by a word", "- **Status**: Accepted\n  **Amended** 2026-11-14 by the intake lot\n"},
 		{"prose opening with an emphasised relation verb on a line of its own", "- **Status**: Accepted\n\n**Amends** the flow of the earlier design.\n"},

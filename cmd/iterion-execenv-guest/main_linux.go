@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox/execenv/protocol"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/execenv/protocol"
 )
 
 // Both values are immutable image-build inputs, overridable only by the linker

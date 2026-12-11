@@ -5,7 +5,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 func TestStashCommandNoGit(t *testing.T) {

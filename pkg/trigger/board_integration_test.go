@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
 )
 
 type countingNudger struct{ n atomic.Int64 }

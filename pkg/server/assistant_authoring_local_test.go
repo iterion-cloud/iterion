@@ -19,12 +19,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/internal/hometest"
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/hometest"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func authoringLocalFixture(t *testing.T, operation string) (*authoringLocalTransaction, string) {

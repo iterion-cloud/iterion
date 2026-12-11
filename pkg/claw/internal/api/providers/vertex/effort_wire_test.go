@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // The vertex body has no effort field, and the client says so

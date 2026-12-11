@@ -1,6 +1,6 @@
 # ADR-176 — A launch past capacity waits as a run: every surface creates it, a scheduler admits it through the slot ledger, and no event is refused, lost or replayed for lack of room
 
-- **Status**: Proposed. The principle is the operator's decision of 2026-11-27 (on [#3845](https://github.com/SocialGouv/iterion/issues/3845)): "a launch past capacity waits as a run; the event that asked for it is never refused for lack of capacity, never lost, never replayed". There is one named exception: the abuse bound `MaxWaitingRuns` (decision Q5), past which a launch is refused with 429 `capacity_queue_full` (§2). The mechanism below is not decided, and nothing in it is built. A cross-family review of the plan (GLM-5.4, 25 findings) is folded in; its [disposition](#adversarial-review-disposition-glm-54-via-claude-code-max--25-findings) closes this record. The operator answered its ten questions on 2026-11-27: see [Decisions taken](#decisions-taken-operator-2026-11-27). The record stays Proposed until it is accepted as a whole.
+- **Status**: Proposed. The principle is the operator's decision of 2026-11-27 (on [#3845](https://github.com/iterion-cloud/iterion/issues/3845)): "a launch past capacity waits as a run; the event that asked for it is never refused for lack of capacity, never lost, never replayed". There is one named exception: the abuse bound `MaxWaitingRuns` (decision Q5), past which a launch is refused with 429 `capacity_queue_full` (§2). The mechanism below is not decided, and nothing in it is built. A cross-family review of the plan (GLM-5.4, 25 findings) is folded in; its [disposition](#adversarial-review-disposition-glm-54-via-claude-code-max--25-findings) closes this record. The operator answered its ten questions on 2026-11-27: see [Decisions taken](#decisions-taken-operator-2026-11-27). The record stays Proposed until it is accepted as a whole.
 - **Amends**: [ADR-167](167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md)
 - **Date**: 2026-11-27
 - **Deciders**: jo (the principle); Claude (this draft, the inventory of the readers and surfaces, and the reading of the #3845 review)
@@ -12,7 +12,7 @@
   - [ADR-076 (pipeline hard blockers)](076-pipeline-hard-blockers-and-waiting-deps.md) and the local pipeline scheduler: the in-process precedent.
   - [ADR-168](168-an-event-source-is-a-connector-package.md): the connector intake already postpones for capacity, for free.
   - [ADR-170](170-an-issue-trigger-is-a-re-armable-lane.md): issue claims.
-- **Serves**: [#3845](https://github.com/SocialGouv/iterion/issues/3845). Coordinated with [#3748](https://github.com/SocialGouv/iterion/issues/3748) (ADR-175) and [#3254](https://github.com/SocialGouv/iterion/issues/3254) (ADR-167).
+- **Serves**: [#3845](https://github.com/iterion-cloud/iterion/issues/3845). Coordinated with [#3748](https://github.com/iterion-cloud/iterion/issues/3748) (ADR-175) and [#3254](https://github.com/iterion-cloud/iterion/issues/3254) (ADR-167).
 
 ## Context
 
@@ -540,11 +540,11 @@ The operator answered the ten questions of the reviewed draft. Each entry below 
 
 These go to the owning sessions through the PR and the tickets, and this record does not decide them.
 
-- **[#3254](https://github.com/SocialGouv/iterion/issues/3254) (ADR-167, T4a): Q1(b) widens S2.** The fast path reserves keys in the same all-or-nothing loop. From S2, a key refusal therefore makes a launch or a resume wait, and no `CRED_SLOT_WAIT` is written: work this draft had put in S5.
+- **[#3254](https://github.com/iterion-cloud/iterion/issues/3254) (ADR-167, T4a): Q1(b) widens S2.** The fast path reserves keys in the same all-or-nothing loop. From S2, a key refusal therefore makes a launch or a resume wait, and no `CRED_SLOT_WAIT` is written: work this draft had put in S5.
   - T4a's arbitrations of 2026-11-26 (frozen-IR re-admission, and C2 parks charged as attempts) are built on the retry sweeper's parks.
   - **ADR-176 needs from #3254:** T4a's frozen-IR re-admission should also accept a run admitted from `waiting_capacity`. The removal of the sweeper's capacity code (`deferCredSlotRetry`, S5) should be sequenced after T4a's own use of it.
   - **#3254 needs from ADR-176:** C2 keeps "free retry armed" until S5, and the runner writes no `waiting_capacity` before then.
-- **#3254 (ADR-167) and [#3748](https://github.com/SocialGouv/iterion/issues/3748) (ADR-175): Q3 against ADR-167 C2.** A ledger error waits on `ledger_error`. That amends now ADR-175 D4's ledger-error arm ("A ledger error refuses the launch") and its Consequences (the D4 cost bullet and "Resumes also become fail-closed"), and ADR-167 §7 Failures' launch-side clause ("A ledger error: the launch is refused"). ADR-167 §4 C2's runner-side "a ledger error → a deferred nak" is amended only at S5, because the runner does not write the wait before then.
+- **#3254 (ADR-167) and [#3748](https://github.com/iterion-cloud/iterion/issues/3748) (ADR-175): Q3 against ADR-167 C2.** A ledger error waits on `ledger_error`. That amends now ADR-175 D4's ledger-error arm ("A ledger error refuses the launch") and its Consequences (the D4 cost bullet and "Resumes also become fail-closed"), and ADR-167 §7 Failures' launch-side clause ("A ledger error: the launch is refused"). ADR-167 §4 C2's runner-side "a ledger error → a deferred nak" is amended only at S5, because the runner does not write the wait before then.
   - **ADR-176 needs from #3748:** acceptance that D4's fail-closed refusal becomes a fail-closed wait.
   - **ADR-176 needs from #3254:** the same for §7, and C2 left as written until S5.
   - Both records carry only an "Amended by" pointer from this session.

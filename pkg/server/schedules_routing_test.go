@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
 )
 
 // The schedule's binding-level routing block: validated on create, and on

@@ -8,11 +8,11 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/knowledge"
-	"github.com/SocialGouv/iterion/pkg/orgusage"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/knowledge"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // registerAdminOrgRoutes wires the super-admin Organization console.

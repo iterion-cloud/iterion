@@ -1,6 +1,6 @@
 import { Activity, ArrowRight, ArrowUpRight, BookOpen, Check, Code2, FlaskConical, GitBranch, GitPullRequest, Layers3, MessagesSquare, PackageCheck, Radio, RefreshCw, ShieldCheck, Zap, type LucideIcon } from "lucide-react";
 
-const GITHUB = "https://github.com/SocialGouv/iterion/tree/main/bots/";
+const GITHUB = "https://github.com/iterion-cloud/iterion/tree/main/bots/";
 const DOCS = "https://socialgouv.github.io/iterion/";
 
 type Mission = {

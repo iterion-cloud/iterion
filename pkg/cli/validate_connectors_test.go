@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/clitest"
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 )
 
 // threeActionNodes is the program the connector half of `validate` is asked

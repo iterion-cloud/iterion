@@ -15,16 +15,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/plugin"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // Backend name constants used for registration and dispatch.

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 )
 
 // A bundle known by its skills/ alone — no manifest — written in profile 2

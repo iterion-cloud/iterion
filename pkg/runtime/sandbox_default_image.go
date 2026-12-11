@@ -3,8 +3,8 @@ package runtime
 import (
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/isolationenv"
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/internal/isolationenv"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
 )
 
 // plantedSandboxDefaultImage reports the warning a caller with a logger owes

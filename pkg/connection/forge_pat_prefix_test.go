@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // ForgeAdminToken is the opener of a connection's token for use: a pat

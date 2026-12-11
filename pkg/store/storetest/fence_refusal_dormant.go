@@ -2,7 +2,7 @@
 
 package storetest
 
-import "github.com/SocialGouv/iterion/pkg/store"
+import "github.com/iterion-cloud/iterion/pkg/store"
 
 // ProtocolOneStorage is false in a build without the iterion_exact tag, which
 // is every release build: protocol 1 is no storage there. The build tag of

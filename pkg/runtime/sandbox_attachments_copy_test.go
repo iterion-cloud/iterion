@@ -6,9 +6,9 @@ import (
 	"reflect"
 	"testing"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // #2086. A driver with no host filesystem but a copy (kubernetes) receives

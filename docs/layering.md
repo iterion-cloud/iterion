@@ -113,10 +113,10 @@ rule.
 The first reading of this page claimed "verified 2026-10-23 over 903
 internal import pairs: zero violations". It was not a verdict: the guard
 compared `go list`'s full import path
-(`github.com/SocialGouv/iterion/pkg/dsl/ir`) to the bare prefixes above
+(`github.com/iterion-cloud/iterion/pkg/dsl/ir`) to the bare prefixes above
 (`pkg/dsl/ir`), so no rule ever bound a package, nothing was checked, and
 the test passed over a tree that held twelve violations
-([#2829](https://github.com/SocialGouv/iterion/issues/2829)). The module
+([#2829](https://github.com/iterion-cloud/iterion/issues/2829)). The module
 prefix is now trimmed at one seam, `parseListing`, so no full path reaches
 a comparison, and six tests keep the guard honest about itself: every
 clause of every rule must bind a package of the tree — the banned side too,

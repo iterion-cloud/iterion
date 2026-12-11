@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 )
 
 // Every text of the document read from a block scalar — not only a prompt

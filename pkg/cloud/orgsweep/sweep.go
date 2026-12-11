@@ -34,8 +34,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	"github.com/SocialGouv/iterion/pkg/runpolicy"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	"github.com/iterion-cloud/iterion/pkg/runpolicy"
 	"os"
 	"regexp"
 	"strconv"
@@ -45,13 +45,13 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
-	"github.com/SocialGouv/iterion/pkg/lease"
-	"github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // teamScopedCollections are partitioned by team (tenant_id or team_id == the

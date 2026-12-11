@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // EventHeaderReviewComment is the X-GitHub-Event value for a comment in a

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // palettedStorm is a valid 16×16 paletted PNG whose IHDR is followed by n

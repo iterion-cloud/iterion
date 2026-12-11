@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // WithTerminationWriteTimeout controls bookkeeping in the context-stop handler

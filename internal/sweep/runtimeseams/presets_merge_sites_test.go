@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/astexpr"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/astexpr"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // mergeSite is what one site that folds a bundle's presets does with what the

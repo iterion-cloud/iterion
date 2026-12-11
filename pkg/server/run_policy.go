@@ -6,9 +6,9 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/runpolicy"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/runpolicy"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // RunPolicyStoreFor builds the store of one run-policy level document

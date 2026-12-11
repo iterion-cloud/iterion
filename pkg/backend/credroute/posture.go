@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
 
 // Posture is the pod environment a call is judged against: the whole

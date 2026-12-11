@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // #1571: `git status` cannot tell the mirror's rewrite of a TRACKED file

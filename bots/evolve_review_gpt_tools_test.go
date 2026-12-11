@@ -3,9 +3,9 @@ package bots
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/catalogtest"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // bots/evolve's alternate reviewer must hold NO tools: its model sits near a

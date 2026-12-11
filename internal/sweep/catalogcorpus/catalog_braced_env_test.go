@@ -7,10 +7,10 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit/unittest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit/unittest"
 )
 
 // The catalogue floor for the C188 class (ADR-130): no shipped workflow holds

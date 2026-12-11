@@ -3,7 +3,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/SocialGouv/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/queue"
 )
 
 // The fleet registry, read back: every live server and runner record, and

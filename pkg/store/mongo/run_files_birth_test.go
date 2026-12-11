@@ -3,9 +3,9 @@ package mongo
 import (
 	"context"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/blob"
-	"github.com/SocialGouv/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 	"io"
 	"os"
 	"path/filepath"

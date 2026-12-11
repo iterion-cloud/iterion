@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/clitest"
-	cli "github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	cli "github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestResume_RunWithSubbot is the regression for the resume path missing the

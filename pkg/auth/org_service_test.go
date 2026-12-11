@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // TestRegisterCreatesPersonalOrg asserts a password signup provisions a

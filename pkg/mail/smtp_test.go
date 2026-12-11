@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // relayScript is how a loopback relay answers the end of DATA and QUIT.

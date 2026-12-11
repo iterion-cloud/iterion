@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/runview/runstream"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runview/runstream"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // startEventSource spawns a goroutine that tails the run's events.jsonl

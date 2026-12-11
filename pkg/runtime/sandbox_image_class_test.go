@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestAClassNamedSandboxImageResolvesToTheStockVariant is decision (a) of

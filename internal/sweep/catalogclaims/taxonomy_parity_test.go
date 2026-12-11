@@ -6,8 +6,8 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // TestBotTaxonomyVocabularyParity holds the studio's TS mirror of the

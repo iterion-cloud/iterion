@@ -16,11 +16,11 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/detecttest"
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/internal/hometest"
-	"github.com/SocialGouv/iterion/internal/proctest"
-	"github.com/SocialGouv/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/internal/detecttest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/hometest"
+	"github.com/iterion-cloud/iterion/internal/proctest"
+	"github.com/iterion-cloud/iterion/pkg/cli"
 )
 
 // RunIsolated runs m under the isolation a test binary linking the CLI

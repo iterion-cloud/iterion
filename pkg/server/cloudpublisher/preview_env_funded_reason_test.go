@@ -9,9 +9,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 func TestPreviewReason_EnvFundedPreviewDoesNotClaimCredentialsPresent(t *testing.T) {

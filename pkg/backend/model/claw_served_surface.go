@@ -1,8 +1,8 @@
 package model
 
 import (
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 )
 
 // clawServesToolDefs reports whether the task's ToolDefs — the node's

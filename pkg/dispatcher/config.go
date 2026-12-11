@@ -11,8 +11,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/SocialGouv/iterion/pkg/botregistry"
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/botregistry"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // Config is the parsed dispatcher configuration. Sources:

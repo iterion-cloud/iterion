@@ -14,10 +14,10 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
-	"github.com/SocialGouv/iterion/pkg/migrate"
-	"github.com/SocialGouv/iterion/pkg/migrate/epoch"
-	"github.com/SocialGouv/iterion/pkg/migrate/migratetest"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
+	"github.com/iterion-cloud/iterion/pkg/migrate/migratetest"
 )
 
 // migrationBackend provisions one throwaway database per test for the

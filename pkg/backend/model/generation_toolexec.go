@@ -10,19 +10,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/hooks"
-	clawrt "github.com/SocialGouv/iterion/pkg/claw/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/hooks"
+	clawrt "github.com/iterion-cloud/iterion/pkg/claw/pkg/runtime"
 
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	"github.com/SocialGouv/iterion/pkg/backend/secretguard"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/internal/strutil"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
 )
 
 // ---------------------------------------------------------------------------

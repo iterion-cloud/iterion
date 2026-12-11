@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/boardcaps"
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/boardcaps"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
 )
 
 // brandColorRe is the one shape a package's accent may take: a six-digit

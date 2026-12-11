@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/modelcatalog"
+	"github.com/iterion-cloud/iterion/pkg/modelcatalog"
 )
 
 // ModelsOptions configures the `iterion models` command.

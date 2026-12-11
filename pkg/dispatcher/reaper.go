@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The claim reaper: the PERIODIC, cross-host watchdog the boot-time

@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
 )
 
 // routeReasoningEffort honors the route's accepted efforts

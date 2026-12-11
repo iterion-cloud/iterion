@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/backend/cost"
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 // The gateway catalog (ADR-118): what a `openai_compatible/<id>` model

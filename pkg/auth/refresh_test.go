@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // flakyRevokeStore wraps the in-memory store but can force the

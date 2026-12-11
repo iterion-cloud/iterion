@@ -36,7 +36,7 @@ import (
 	"strings"
 	"sync"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // RepoPath is the path of the one repository a gateway serves. The sandbox's

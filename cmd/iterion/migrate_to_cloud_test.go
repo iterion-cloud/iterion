@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	iterconfig "github.com/SocialGouv/iterion/pkg/config"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // `iterion migrate to-cloud` is a one-way door: after it runs, the cloud

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // Two properties of the writes a registration runs AFTER its account exists

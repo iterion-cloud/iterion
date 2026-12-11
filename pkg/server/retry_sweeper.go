@@ -8,15 +8,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/notify"
-	"github.com/SocialGouv/iterion/pkg/retrycoord"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/server/cloudpublisher"
-	"github.com/SocialGouv/iterion/pkg/store"
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/notify"
+	"github.com/iterion-cloud/iterion/pkg/retrycoord"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/server/cloudpublisher"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // Retry sweeper: the half of the usage-window retry that outlives the pod.

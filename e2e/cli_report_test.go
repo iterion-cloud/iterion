@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // `iterion report` is the durable, human-readable record of a run — the

@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	"github.com/SocialGouv/iterion/pkg/internal/shellquote"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/internal/shellquote"
 )
 
 // hookDrainSubcommand is the hidden iterion subcommand a raw Claude Code

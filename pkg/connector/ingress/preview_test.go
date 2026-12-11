@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/connector/spec"
+	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 )
 
 // A preview reads a payload as the lane reads a delivery: the outputs

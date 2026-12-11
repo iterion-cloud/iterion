@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/testinventory"
+	"github.com/iterion-cloud/iterion/pkg/testinventory"
 )
 
 func inventory(names ...string) string {

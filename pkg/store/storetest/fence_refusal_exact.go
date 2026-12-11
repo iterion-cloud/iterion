@@ -2,7 +2,7 @@
 
 package storetest
 
-import "github.com/SocialGouv/iterion/pkg/store"
+import "github.com/iterion-cloud/iterion/pkg/store"
 
 // ProtocolOneStorage is true in the iterion_exact build the qualification
 // lane compiles: protocol 1 is storage there. The build tag of this file, not

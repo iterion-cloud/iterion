@@ -64,7 +64,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // The exit contract. Every caller branches on these and nothing else.

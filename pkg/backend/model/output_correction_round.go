@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // schemaCorrectionRound distinguishes a received answer from a failed call.

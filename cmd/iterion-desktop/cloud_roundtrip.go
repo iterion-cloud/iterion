@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	iserver "github.com/SocialGouv/iterion/pkg/server"
+	iserver "github.com/iterion-cloud/iterion/pkg/server"
 )
 
 // sessionRenewalUnavailable is the body of the answer the tunnel gives a

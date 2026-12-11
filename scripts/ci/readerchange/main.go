@@ -32,8 +32,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/corpusreading"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/internal/corpusreading"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // probeSource is the probe, written into the base's tree so that the base's

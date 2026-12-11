@@ -10,7 +10,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 )
 
 // An intake and its pairs leave together at their expiry, on the twins that

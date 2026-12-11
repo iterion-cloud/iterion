@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // The declared bounds, from installCodemode to the thing that enforces them.

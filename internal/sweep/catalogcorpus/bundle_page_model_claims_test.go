@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // envDefaultValue reads the literal a `${VAR:-literal}` value falls back to —

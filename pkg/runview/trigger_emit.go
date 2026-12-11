@@ -3,8 +3,8 @@ package runview
 import (
 	"context"
 
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // emitRunOutcome publishes a run-outcome trigger.Event when a run leaves the

@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/plugins"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/plugins"
 )
 
 type fakePluginProvider struct {

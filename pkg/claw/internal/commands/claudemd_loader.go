@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	clawctx "github.com/SocialGouv/iterion/pkg/claw/internal/context"
+	clawctx "github.com/iterion-cloud/iterion/pkg/claw/internal/context"
 )
 
 // LoadClaudeMdCommands walks from startDir up to the filesystem root,

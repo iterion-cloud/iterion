@@ -8,12 +8,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/deeplink"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/trigger"
-	"github.com/SocialGouv/iterion/pkg/usernotify"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/usernotify"
 )
 
 // OpsDispatcher is the CLOUD twin of the in-process Manager for run-outcome

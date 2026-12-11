@@ -13,7 +13,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // setWatchCheckInterval pins how often the watcher loop asks fsnotify

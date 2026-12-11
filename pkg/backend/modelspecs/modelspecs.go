@@ -41,8 +41,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Source is models.dev, picked over LiteLLM's

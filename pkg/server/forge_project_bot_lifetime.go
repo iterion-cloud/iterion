@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // projectBotLifetimeEnv is the operator's lever over the lifetime bound of a

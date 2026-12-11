@@ -2,7 +2,7 @@
 package anthropic
 
 import (
-	internal "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/anthropic"
+	internal "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/anthropic"
 )
 
 // Provider implements api.Provider for the Anthropic direct API.

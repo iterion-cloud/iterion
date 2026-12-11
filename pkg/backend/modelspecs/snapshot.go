@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // The embedded snapshot is the offline fallback for deployments that never

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth/oidc"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth/oidc"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // A credential change — a password change, a reset confirm, the forced

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func objectScope(t *testing.T, birth string, format store.ValueFormat) store.IncarnationDataScope {

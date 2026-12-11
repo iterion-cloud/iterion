@@ -17,20 +17,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"
-	"github.com/SocialGouv/iterion/pkg/backend/effortlevel"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/apikit"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/effortlevel"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/apikit"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // claudeCodeModelID strips the provider prefix a model spec carries when

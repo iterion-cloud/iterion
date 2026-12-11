@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
 
 // ErrNoChecker says an interpreter has no syntax checker here: the text is

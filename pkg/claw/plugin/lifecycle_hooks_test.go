@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	hooks "github.com/SocialGouv/iterion/pkg/claw/internal/hooks"
+	hooks "github.com/iterion-cloud/iterion/pkg/claw/internal/hooks"
 )
 
 func writeValidPluginSource(t *testing.T, dir, name, version string) string {

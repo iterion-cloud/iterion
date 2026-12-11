@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/workspacetrack"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/workspacetrack"
 )
 
 // reviewScopeResponse is what a human gate shows the operator: every file

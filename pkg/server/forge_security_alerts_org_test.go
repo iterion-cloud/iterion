@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
 )
 
 // orgAlertsManifest declares the organization alert read, as the

@@ -3,7 +3,7 @@ package reviewtopology
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/detect"
+	"github.com/iterion-cloud/iterion/pkg/backend/detect"
 )
 
 // The folded family set is derived from the credential facts and nothing

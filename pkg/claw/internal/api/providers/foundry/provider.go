@@ -31,9 +31,9 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/httputil"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/openaiwire"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/httputil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/openaiwire"
 )
 
 const (

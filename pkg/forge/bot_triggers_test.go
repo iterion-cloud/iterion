@@ -3,7 +3,7 @@ package forge
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // The error policy of a refused projection, and the server's refusal to

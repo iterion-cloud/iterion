@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // The bounds from `.bot` TEXT, through the whole chain. Every test here

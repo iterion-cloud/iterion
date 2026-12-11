@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // Compile-time interface checks.

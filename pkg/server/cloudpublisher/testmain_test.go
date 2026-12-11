@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/hometest"
-	"github.com/SocialGouv/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/hometest"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
 )
 
 // TestMain isolates ITERION_HOME across the whole cloudpublisher test suite.

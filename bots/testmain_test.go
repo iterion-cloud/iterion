@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/pricingtest"
-	"github.com/SocialGouv/iterion/internal/testparallel"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/testparallel"
 )
 
 // botsParallelCap bounds how many of this package's tests may run at once.

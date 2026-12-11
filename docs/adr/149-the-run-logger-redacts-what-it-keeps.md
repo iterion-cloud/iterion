@@ -1,10 +1,10 @@
 # ADR-149: The run logger redacts every record it keeps — one chokepoint, not N sink passes
 
-- **Status**: Accepted — the operator picked this option on [#2458](https://github.com/SocialGouv/iterion/issues/2458) on 2026-10-22 ("option A — an ADR first, then redaction at the run logger"); this record is the ADR, and the change that carries it is the implementation.
+- **Status**: Accepted — the operator picked this option on [#2458](https://github.com/iterion-cloud/iterion/issues/2458) on 2026-10-22 ("option A — an ADR first, then redaction at the run logger"); this record is the ADR, and the change that carries it is the implementation.
 - **Date**: 2026-10-29
 - **Authors**: devthejo (session with Kimi), for #2458
 - **Landed by this change**: `iterlog.Logger.WithRedactor` ([`pkg/log/log.go`](../../pkg/log/log.go)), the wiring of the run's secret guard onto the run's logger at its one construction site (`runview.BuildExecutor`), and the removal of the log-only per-site passes (`h.red` on formatted lines, `farSideForLog`). Witnesses: `pkg/log/redactor_test.go`, `pkg/backend/model/hooks_runlog_chokepoint_test.go`, and the rewired `claw_*_redaction_test.go` / `claw_relay_hook_lazy_pass_test.go`.
-- **Relates to**: [secrets.md](../secrets.md) (Layer 0, the guard this composes with) · [ADR-088](088-error-tracking-via-sentry-dsn-protocol.md) (the hook the redaction precedes) · [#2385](https://github.com/SocialGouv/iterion/issues/2385) (the crossing redaction whose adversarial rounds counted the remaining class) · [ADR-146](146-secret-boundary-v2-grants-and-sinks.md) (secret boundary v2 — this record changes no boundary, only where the sink pass runs)
+- **Relates to**: [secrets.md](../secrets.md) (Layer 0, the guard this composes with) · [ADR-088](088-error-tracking-via-sentry-dsn-protocol.md) (the hook the redaction precedes) · [#2385](https://github.com/iterion-cloud/iterion/issues/2385) (the crossing redaction whose adversarial rounds counted the remaining class) · [ADR-146](146-secret-boundary-v2-grants-and-sinks.md) (secret boundary v2 — this record changes no boundary, only where the sink pass runs)
 
 ## Context
 

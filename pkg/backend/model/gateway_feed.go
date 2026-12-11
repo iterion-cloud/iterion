@@ -3,8 +3,8 @@ package model
 import (
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // RouteGatewayModelIDs collects the gateway wire ids a workflow's nodes

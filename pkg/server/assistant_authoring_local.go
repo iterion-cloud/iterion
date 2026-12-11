@@ -17,8 +17,8 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/google/uuid"
 
-	"github.com/SocialGouv/iterion/pkg/authoringlock"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/authoringlock"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // A lock serializes the server's participating writers across processes and

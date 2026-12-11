@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
-	"github.com/SocialGouv/iterion/pkg/scripthost/toolindex"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/scripthost/toolindex"
 )
 
 // codemodeDescription is the constant preamble of what the model reads about

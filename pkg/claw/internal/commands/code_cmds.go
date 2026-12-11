@@ -6,8 +6,8 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // promptInjector is the loop interface for commands that inject a prompt

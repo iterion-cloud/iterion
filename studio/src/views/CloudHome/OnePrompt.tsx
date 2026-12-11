@@ -11,7 +11,7 @@ const DOCS = "https://socialgouv.github.io/iterion/";
 export const SETUP_PROMPT = `Set up Iterion Cloud (https://iterion.cloud) so I can run AI agents on my repositories:
 
 1. Install the CLI: \`curl -fsSL https://socialgouv.github.io/iterion/install.sh | sh\`
-2. Add the .bot authoring skill: \`npx skills add https://github.com/SocialGouv/iterion --skill iterion-dsl\`
+2. Add the .bot authoring skill: \`npx skills add https://github.com/iterion-cloud/iterion --skill iterion-dsl\`
 3. Log in: \`iterion remote login https://iterion.cloud\` — I approve it in my browser.
 4. Register the MCP server: \`claude mcp add iterion -- iterion mcp\` (or the same stdio server in your own MCP config).
 5. Check it works: \`iterion remote status\` and \`iterion remote bots list\`.

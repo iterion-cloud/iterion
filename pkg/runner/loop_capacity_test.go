@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	"github.com/SocialGouv/iterion/pkg/credpool"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/credpool"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The runner's capacity guard, routed on the filesystem store: the transit

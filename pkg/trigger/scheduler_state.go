@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
 	"github.com/gofrs/flock"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 type scheduleState struct {

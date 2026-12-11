@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Version2 certifies disjoint, invocation-scoped raw components at the boundary.

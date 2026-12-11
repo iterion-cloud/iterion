@@ -3,16 +3,16 @@ package api_test
 import (
 	"context"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/testutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/testutil"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/hooks"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/httputil"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/openaiwire"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/sseutil"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/hooks"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/httputil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/openaiwire"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/sseutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
 )
 
 // BenchmarkSseutilAccumulator_HandleDelta measures the per-fragment overhead

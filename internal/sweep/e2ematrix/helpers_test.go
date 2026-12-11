@@ -4,9 +4,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/catalogtest"
-	"github.com/SocialGouv/iterion/internal/pricingtest"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // The contract slice runs read-only git in the checkout. The operator's

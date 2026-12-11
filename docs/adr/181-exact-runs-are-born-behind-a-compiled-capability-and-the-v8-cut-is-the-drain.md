@@ -4,7 +4,7 @@
 - **Date**: 2026-12-01
 - **Deciders**: jo (the arbitrations), Claude (the design, the measurements)
 - **Relates to**: [ADR-153](153-ports-are-a-semantics-the-engine-runs-not-a-declaration.md) (its decision (a) files #2939–#2944; #3013 is their durable-values dependency) · the v8 pruning plan (#3533, §8.4 and §9; this record amends its decision L6-D9)
-- **Serves**: [#3013](https://github.com/SocialGouv/iterion/issues/3013) · epic [#3527](https://github.com/SocialGouv/iterion/issues/3527) · couples with [#3573](https://github.com/SocialGouv/iterion/issues/3573) (migration runner, L6-01), [#3574](https://github.com/SocialGouv/iterion/issues/3574) (census, L6-02), [#3866](https://github.com/SocialGouv/iterion/pull/3866) (engine floor over the live fleet) and plan L8-03 (Windows CI)
+- **Serves**: [#3013](https://github.com/iterion-cloud/iterion/issues/3013) · epic [#3527](https://github.com/iterion-cloud/iterion/issues/3527) · couples with [#3573](https://github.com/iterion-cloud/iterion/issues/3573) (migration runner, L6-01), [#3574](https://github.com/iterion-cloud/iterion/issues/3574) (census, L6-02), [#3866](https://github.com/iterion-cloud/iterion/pull/3866) (engine floor over the live fleet) and plan L8-03 (Windows CI)
 
 ## Context
 

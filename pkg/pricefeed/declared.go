@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 )
 
 // StaticSource is a source whose answer is its params: nothing to fetch,

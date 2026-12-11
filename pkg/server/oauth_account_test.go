@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 type accountProfileTransport func(*http.Request) (*http.Response, error)

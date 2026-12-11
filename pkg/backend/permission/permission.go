@@ -33,7 +33,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 )
 
 // Mode is the top-level permission posture, mirroring Claude Code's

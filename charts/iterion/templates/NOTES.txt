@@ -45,5 +45,5 @@ UI. Set config.smtp.* + secrets.smtp to enable transactional email.
    namespaces.
 {{- end }}
 
-Docs: https://github.com/SocialGouv/iterion/blob/main/docs/cloud-deployment.md
+Docs: https://github.com/iterion-cloud/iterion/blob/main/docs/cloud-deployment.md
 {{- end }}

@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/testfs"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/dryrun"
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/testfs"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/dryrun"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // The rgaa-audit bot's tool nodes are JavaScript scripts that drive the

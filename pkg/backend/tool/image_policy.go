@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
 )
 
 // ImagePolicy is what the receiver of a tool's images accepts: the model

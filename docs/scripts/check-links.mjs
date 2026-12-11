@@ -20,8 +20,8 @@ const docsRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = join(docsRoot, '..')
 const distDir = join(docsRoot, '.vitepress', 'dist')
 
-export const BLOB = 'https://github.com/SocialGouv/iterion/blob/main/'
-export const TREE = 'https://github.com/SocialGouv/iterion/tree/main/'
+export const BLOB = 'https://github.com/iterion-cloud/iterion/blob/main/'
+export const TREE = 'https://github.com/iterion-cloud/iterion/tree/main/'
 export const BASE = '/iterion/'
 
 // An href that names no location in this site: a URL carrying a scheme

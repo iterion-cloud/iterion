@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // The launch form's codemode bounds (CM-5f, #3346) are built from this

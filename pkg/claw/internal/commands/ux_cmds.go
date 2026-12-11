@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/apikit"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
 )
 
 // toggleLoop is the interface for commands that toggle boolean settings.

@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/alert"
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
-	"github.com/SocialGouv/iterion/pkg/usernotify"
+	"github.com/iterion-cloud/iterion/pkg/alert"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/usernotify"
 )
 
 // watchReplica builds one server replica running the schedule-outcome

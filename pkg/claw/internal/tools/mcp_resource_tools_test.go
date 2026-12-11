@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/mcp"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/mcp"
 )
 
 // mockTransport is a test-only MCP Transport that returns canned responses.

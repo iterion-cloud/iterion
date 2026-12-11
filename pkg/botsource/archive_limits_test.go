@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // docs/cloud-rest-api.md: a store-bound tar.gz stops once it inflates more

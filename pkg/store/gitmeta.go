@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // RunGitMeta is the persisted snapshot of a run's git activity — the

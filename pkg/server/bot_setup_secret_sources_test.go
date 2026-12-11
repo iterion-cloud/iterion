@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/botsetup"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/botsetup"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 func TestBotSetupSecretSourcesPreserveFallbackAndEveryScopedOverride(t *testing.T) {

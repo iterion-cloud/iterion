@@ -13,9 +13,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/catalogtest"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // The two shield bots publish their report through the server's run grant:

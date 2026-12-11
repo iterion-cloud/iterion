@@ -33,7 +33,7 @@ resume driven by an existing run's own machinery (`/answer-human`,
 watch coordinators) re-enters the engine on a run that already exists,
 and is not metered. Both families are authorized by the run-by-id ladder
 (ADR-103) — a member of the run's team; the unmetered resumes are a
-known follow-up ([#2401](https://github.com/SocialGouv/iterion/issues/2401),
+known follow-up ([#2401](https://github.com/iterion-cloud/iterion/issues/2401),
 item 31), not a property of the gate. That holds for a TRUSTED
 run only: an untrusted (fork review lane) run is never resumed by a
 surface that crossed no gate — see the fork lane paragraph under
@@ -216,7 +216,7 @@ prevent (#1725, `runview.RunMayHaveStarted`):
 | Trigger spine direct launches (`serviceLauncher`: `mode: direct` board triggers, run-completion chains, the emit fan-out, the local schedule source) | `trigger-spine` on the subscription's team | yes | yes — refunded when the refusal proves nothing started; kept on a landed-but-failed publish |
 | `cloudsched` scheduled launches (`launchScheduledBot`) | `cloud-scheduler` on the schedule's team | yes | yes, rolled back on a refused launch |
 | `POST /api/runs/{id}/fork` and `/rewind` (a run prepared from an existing one, parked until a `/resume`) | the caller's | **no** at preparation — authorized by the run-by-id ladder (ADR-103); the fork crosses the maintenance fence, the rewind nothing; the `/resume` that executes either is gated (the `POST /api/runs/{id}/resume` row) | **no** at preparation; the executing `/resume` is |
-| The resumes an existing run's own machinery drives (`/answer-human`, `/interactions/{iid}/answer`, `/host-event`, the assistant mission and watch coordinators) | the caller's, or the run's own | **no** — authorized by the run-by-id ladder (ADR-103), which takes a member of the run's team; on an untrusted run they are refused instead (`resume_not_admitted`) | **no** — known follow-up ([#2401](https://github.com/SocialGouv/iterion/issues/2401), item 31) |
+| The resumes an existing run's own machinery drives (`/answer-human`, `/interactions/{iid}/answer`, `/host-event`, the assistant mission and watch coordinators) | the caller's, or the run's own | **no** — authorized by the run-by-id ladder (ADR-103), which takes a member of the run's team; on an untrusted run they are refused instead (`resume_not_admitted`) | **no** — known follow-up ([#2401](https://github.com/iterion-cloud/iterion/issues/2401), item 31) |
 | Local mode (`iterion studio` / `iterion dispatch` with no identity store, the pipelines admission) | — | no gate exists | — |
 
 On the board dispatcher a denial is a **launch refusal** of the
@@ -263,7 +263,7 @@ override fields read one convention: **0 inherits** the platform default,
 **-1 is explicitly unbounded** at that field's layer (it lifts the platform
 default; the org routes and the team ceilings store any negative as -1,
 while no route writes -1 on a team's executor caps today —
-[#3753](https://github.com/SocialGouv/iterion/issues/3753)), a **positive**
+[#3753](https://github.com/iterion-cloud/iterion/issues/3753)), a **positive**
 value is the limit. The env var keeps its own: a positive value is the limit,
 anything else is none. With no override and no env value, there is no limit
 — the safe default for existing deployments — except on the fork review
@@ -409,7 +409,7 @@ the team past the platform default — a value above it is refused, and so is
 limit; -1 for a ceiling is always allowed. The resolver holds the team's own
 executor caps under the platform default whenever that default was set: a
 value an org admin wrote while no default existed is held at the default
-once one is set ([#4008](https://github.com/SocialGouv/iterion/issues/4008)).
+once one is set ([#4008](https://github.com/iterion-cloud/iterion/issues/4008)).
 
 Lifting a team past the platform default is the platform's override, set by
 a super-admin alone through `PUT /api/admin/teams/{id}/caps-override`
@@ -417,7 +417,7 @@ a super-admin alone through `PUT /api/admin/teams/{id}/caps-override`
 it, `-1` is explicitly unbounded, a positive value is the cap). An override
 wins over the team's own value and over the default, and every write is
 audited as `team.caps_override_set` on the team and its org
-([#3753](https://github.com/SocialGouv/iterion/issues/3753)). The team views
+([#3753](https://github.com/iterion-cloud/iterion/issues/3753)). The team views
 carry both values, so the org admin sees the override that applies.
 
 A limit this table does NOT carry: **whose credential funds the run**. That
@@ -731,16 +731,16 @@ gates already enforce.
 > **not built**. Its design is
 > [ADR-155](adr/155-reserved-capacity-is-a-durable-allocation.md), amended by
 > the operator's decision of 2026-11-24
-> ([on #2968](https://github.com/SocialGouv/iterion/issues/2968)): no separate
+> ([on #2968](https://github.com/iterion-cloud/iterion/issues/2968)): no separate
 > capacity ledger — the slot axes become subjects of the existing
 > `store.CredSlotStore`. Its tracking epic
-> [#950](https://github.com/SocialGouv/iterion/issues/950) is closed; the
+> [#950](https://github.com/iterion-cloud/iterion/issues/950) is closed; the
 > units still open are
-> [#2971](https://github.com/SocialGouv/iterion/issues/2971),
-> [#2973](https://github.com/SocialGouv/iterion/issues/2973),
-> [#2974](https://github.com/SocialGouv/iterion/issues/2974),
-> [#2975](https://github.com/SocialGouv/iterion/issues/2975) and
-> [#2980](https://github.com/SocialGouv/iterion/issues/2980). What this
+> [#2971](https://github.com/iterion-cloud/iterion/issues/2971),
+> [#2973](https://github.com/iterion-cloud/iterion/issues/2973),
+> [#2974](https://github.com/iterion-cloud/iterion/issues/2974),
+> [#2975](https://github.com/iterion-cloud/iterion/issues/2975) and
+> [#2980](https://github.com/iterion-cloud/iterion/issues/2980). What this
 > deployment enforces is what is documented above, not what that record
 > decides.
 
@@ -1061,7 +1061,7 @@ The counter the write path enforces is keyed per **team**, so each team
 of the org carries the whole ceiling rather than a share of one — the
 teams that exist when the override is written; a team added later meets
 the 1 GiB default until it is written again
-([#3754](https://github.com/SocialGouv/iterion/issues/3754)).
+([#3754](https://github.com/iterion-cloud/iterion/issues/3754)).
 The launch gate does **not** evaluate it — memory writes go through a
 separate CAS check inside the memory store. See
 [memory-and-knowledge.md](memory-and-knowledge.md) for the full

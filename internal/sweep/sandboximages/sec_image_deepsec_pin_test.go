@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // #2350 — the published sec image (sandbox/sec/Dockerfile) installed

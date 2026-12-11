@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/enginefixture"
-	"github.com/SocialGouv/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/enginefixture"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
 )
 
 // This package imports pkg/runtime, whose engines run real tool nodes: shells

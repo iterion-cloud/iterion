@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/server"
+	"github.com/iterion-cloud/iterion/pkg/server"
 )
 
 // RemoteServerBuild IS the build block of the server's GET /api/server/info

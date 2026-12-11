@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/hooks"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/hooks"
 )
 
 // NewDefaultLifecycleHooks returns a Runner pre-configured with the

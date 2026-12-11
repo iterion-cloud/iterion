@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
 )
 
 // TestExecuteBashKillsOrphanGrandchild guards against the hang where a

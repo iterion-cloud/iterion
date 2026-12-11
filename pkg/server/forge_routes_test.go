@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/cloudsched"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/cloudsched"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // mockGitLab is a minimal GitLab API the real forge/gitlab client runs
@@ -515,7 +515,7 @@ func TestScheduleRepoCandidates(t *testing.T) {
 	sched := []cloudsched.ScheduledBot{
 		{RepoURL: "https://github.com/SocialGouv/iterion-veille"}, // on host, new → candidate
 		{RepoURL: "https://github.com/SocialGouv/iterion-veille"}, // dup → collapsed
-		{RepoURL: "https://github.com/SocialGouv/iterion.git"},    // on host but in base → skip
+		{RepoURL: "https://github.com/iterion-cloud/iterion.git"}, // on host but in base → skip
 		{RepoURL: "https://gitlab.com/acme/other"},                // different host → skip
 		{RepoURL: ""}, // empty → skip
 	}
@@ -533,7 +533,7 @@ func TestShortRepoName(t *testing.T) {
 	cases := map[string]string{
 		"SocialGouv/iterion-veille":                    "iterion-veille",
 		"https://github.com/SocialGouv/iterion-veille": "iterion-veille",
-		"https://github.com/SocialGouv/iterion.git":    "iterion",
+		"https://github.com/iterion-cloud/iterion.git": "iterion",
 		"iterion": "iterion",
 		"":        "",
 	}

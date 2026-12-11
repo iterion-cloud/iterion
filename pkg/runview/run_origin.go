@@ -3,7 +3,7 @@ package runview
 import (
 	"context"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // runDataHeader is the identity a loaded run's readers bind to.

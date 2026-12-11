@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/config"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/config"
 )
 
 func boolPtr(b bool) *bool { return &b }

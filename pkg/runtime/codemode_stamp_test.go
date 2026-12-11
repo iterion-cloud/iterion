@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // The run-doc stamp of the launch-time overrides (CM-5e, #3345; tour 2

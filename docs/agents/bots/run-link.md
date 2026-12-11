@@ -100,7 +100,7 @@ the body into what is left:
 The chat-lane guard (`bots/chat_run_link_test.go`) pins the class the way the
 forge one does, so a chat-facing bot that joins must carry the link and cannot
 drop out quietly. Both halves of
-[#2430](https://github.com/SocialGouv/iterion/issues/2430) are covered.
+[#2430](https://github.com/iterion-cloud/iterion/issues/2430) are covered.
 ## The guard
 
 `bots/forge_run_link_test.go` discovers the class from the bundles — a `.bot`

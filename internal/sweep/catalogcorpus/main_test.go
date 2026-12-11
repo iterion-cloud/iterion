@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/pricingtest"
-	"github.com/SocialGouv/iterion/internal/testparallel"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/testparallel"
 )
 
 // catalogcorpusParallelCap bounds how many of this package's tests run at

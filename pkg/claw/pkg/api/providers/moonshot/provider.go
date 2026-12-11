@@ -2,7 +2,7 @@
 package moonshot
 
 import (
-	internal "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/moonshot"
+	internal "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/moonshot"
 )
 
 // Provider implements api.Provider for Moonshot.

@@ -3,7 +3,7 @@ package runview
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // deriveSourceKind is the contract the studio mirrors (RunSourceKind in

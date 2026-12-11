@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/hometest"
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/internal/hometest"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 )
 
 // fixtureTestOutput propagates a shorter testing deadline to a re-executed

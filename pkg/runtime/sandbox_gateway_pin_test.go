@@ -17,13 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/hometest"
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/sandbox/netproxy"
-	"github.com/SocialGouv/iterion/pkg/sandbox/noop"
-	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/hometest"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/noop"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // gatewayPinChildEnv switches the test binary into the child that runs the

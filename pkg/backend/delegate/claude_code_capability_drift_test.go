@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
 )
 
 // The disclosure's anti-drift pin (iterion#2815): it must account for EVERY

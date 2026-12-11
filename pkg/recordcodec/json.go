@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/valuecodec"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 func (p *Plan) EncodeJSON(ctx context.Context, src any) ([]byte, error) {

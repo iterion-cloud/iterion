@@ -1,6 +1,6 @@
 package parser
 
-import "github.com/SocialGouv/iterion/pkg/dsl/ast"
+import "github.com/iterion-cloud/iterion/pkg/dsl/ast"
 
 // business_stores stays an identifier so an existing node with this name
 // retains its grammar. An entry's quoted ID can name an external identity.

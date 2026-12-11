@@ -3,8 +3,8 @@ package bots
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/catalogtest"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // TestVerifyProbeLoopIterationWiring guards the cost-saving verify_probe

@@ -10,7 +10,7 @@ Iterion ships **two Agent Skills**, compatible with Claude Code, Codex, Cursor, 
 ## `iterion-dsl` — author workflows
 
 ```bash
-npx skills add https://github.com/SocialGouv/iterion --skill iterion-dsl
+npx skills add https://github.com/iterion-cloud/iterion --skill iterion-dsl
 ```
 
 The skill teaches an agent to *author* workflows; its operating
@@ -39,7 +39,7 @@ The agent will use the skill reference to produce valid `.bot` files that pass `
 ## `adversarial-review-loop` — ship a change through a loop
 
 ```bash
-npx skills add https://github.com/SocialGouv/iterion --skill adversarial-review-loop --full-depth
+npx skills add https://github.com/iterion-cloud/iterion --skill adversarial-review-loop --full-depth
 ```
 
 **`--full-depth` is required here**, and it is not optional politeness: the `skills` CLI stops at a repository's root `SKILL.md` when it finds one, and iterion has one (that is `iterion-dsl`). Without the flag the CLI reports "Found 1 skill" and this one is invisible. Verify either way with `--list`.
@@ -55,7 +55,7 @@ How **iterion itself** applies it — where the round is required, the ceiling b
 `iterion skill import` installs a public skill pack as an enable/disable-able plugin, with no `npx` involved:
 
 ```bash
-iterion skill import https://github.com/SocialGouv/iterion
+iterion skill import https://github.com/iterion-cloud/iterion
 iterion plugin enable iterion               # packs install disabled by default
 iterion --json plugin info iterion          # lists what it contributes
 ```

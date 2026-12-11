@@ -66,17 +66,17 @@ func TestShardByHashPartitionsTotalityAndDisjointness(t *testing.T) {
 // with these package paths — do not recompute by hand.
 func TestShardByHashGolden(t *testing.T) {
 	pkgs := []string{
-		"github.com/SocialGouv/iterion/bots",
-		"github.com/SocialGouv/iterion/cmd/iterion",
-		"github.com/SocialGouv/iterion/e2e",
-		"github.com/SocialGouv/iterion/pkg/server",
-		"github.com/SocialGouv/iterion/pkg/store",
+		"github.com/iterion-cloud/iterion/bots",
+		"github.com/iterion-cloud/iterion/cmd/iterion",
+		"github.com/iterion-cloud/iterion/e2e",
+		"github.com/iterion-cloud/iterion/pkg/server",
+		"github.com/iterion-cloud/iterion/pkg/store",
 	}
 	got := shardByHash(pkgs, 3)
 	want := [][]string{
-		{"github.com/SocialGouv/iterion/pkg/store"},
-		{"github.com/SocialGouv/iterion/cmd/iterion", "github.com/SocialGouv/iterion/pkg/server"},
-		{"github.com/SocialGouv/iterion/bots", "github.com/SocialGouv/iterion/e2e"},
+		{"github.com/iterion-cloud/iterion/pkg/store"},
+		{"github.com/iterion-cloud/iterion/cmd/iterion", "github.com/iterion-cloud/iterion/pkg/server"},
+		{"github.com/iterion-cloud/iterion/bots", "github.com/iterion-cloud/iterion/e2e"},
 	}
 	for i := range want {
 		if strings.Join(got[i], ",") != strings.Join(want[i], ",") {

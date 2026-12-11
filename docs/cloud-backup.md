@@ -16,7 +16,7 @@ refresh-token hashes, and the desktop SSO ticket store
 (`desktop_sso_tickets`) rests no credential at all — a ticket's payload is
 the deferred login (account, lineage, landing team) keyed by the ticket's
 SHA-256, and the session is minted at redemption
-([#2635](https://github.com/SocialGouv/iterion/issues/2635);
+([#2635](https://github.com/iterion-cloud/iterion/issues/2635);
 [cloud-admin.md](cloud-admin.md) §2). The sealed BYOK/OAuth rows a dump does
 hold stay unreadable without `ITERION_SECRETS_KEY`. Store, restrict and
 destroy the archives accordingly.

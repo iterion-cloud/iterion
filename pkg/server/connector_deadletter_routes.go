@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connector/binding"
-	"github.com/SocialGouv/iterion/pkg/connector/intake"
-	"github.com/SocialGouv/iterion/pkg/dispatcher"
-	"github.com/SocialGouv/iterion/pkg/trigger"
+	"github.com/iterion-cloud/iterion/pkg/connector/binding"
+	"github.com/iterion-cloud/iterion/pkg/connector/intake"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher"
+	"github.com/iterion-cloud/iterion/pkg/trigger"
 )
 
 // registerConnectorDeadLetterRoutes wires the connector intake's dead-letter

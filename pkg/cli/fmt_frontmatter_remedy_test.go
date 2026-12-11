@@ -2,7 +2,7 @@ package cli
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/internal/clifixture"
+	"github.com/iterion-cloud/iterion/internal/clifixture"
 	"slices"
 	"strings"
 	"testing"

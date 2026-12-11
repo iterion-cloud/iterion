@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/testparallel"
+	"github.com/iterion-cloud/iterion/internal/testparallel"
 )
 
 // The guards of pkg/backend/model and of the bots modernize family both rest

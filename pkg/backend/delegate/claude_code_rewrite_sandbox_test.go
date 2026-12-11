@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"
-	"github.com/SocialGouv/iterion/pkg/backend/rewrite"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
 )
 
 // rewriteCapableTask is a task whose compression is on and whose rewriter

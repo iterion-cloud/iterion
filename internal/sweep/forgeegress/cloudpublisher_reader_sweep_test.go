@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/modtypes"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/modtypes"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 const (
@@ -150,7 +150,7 @@ func TestTheCloudPublisherReaderSweepCountsEveryReadShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const prelude = "package cloudpublisher\n\nimport sx \"github.com/SocialGouv/iterion/pkg/secrets\"\n\nvar _ sx.RunBundle\n\ntype other struct{ GenericSecrets map[string]string }\n\n"
+	const prelude = "package cloudpublisher\n\nimport sx \"github.com/iterion-cloud/iterion/pkg/secrets\"\n\nvar _ sx.RunBundle\n\ntype other struct{ GenericSecrets map[string]string }\n\n"
 	check := func(t *testing.T, body string) map[string][]string {
 		t.Helper()
 		p, err := m.CheckSource(cloudPublisherPkg, "pkg/server/cloudpublisher/probe.go", prelude+body+"\n")

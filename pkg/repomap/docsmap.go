@@ -14,9 +14,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/mdcode"
-	"github.com/SocialGouv/iterion/internal/treeskip"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/internal/mdcode"
+	"github.com/iterion-cloud/iterion/internal/treeskip"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // docsPages maps docs/ — 300-odd pages and 100-odd ADRs whose only index

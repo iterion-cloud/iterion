@@ -217,7 +217,7 @@ func TestAnOpaqueURLThatClimbsIsReadByNoPattern(t *testing.T) {
 			t.Errorf("allow %s: WebFetch(%q) = %v (rule %q), want Deny", tree, u, got, rule)
 		}
 	}
-	if got, _ := p.Evaluate("WebFetch", map[string]any{"url": "https:github.com/SocialGouv/iterion"}); got != Allow {
+	if got, _ := p.Evaluate("WebFetch", map[string]any{"url": "https:github.com/iterion-cloud/iterion"}); got != Allow {
 		t.Errorf("allow %s: an opaque URL inside the tree = %v, want Allow", tree, got)
 	}
 }

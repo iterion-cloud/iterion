@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 func seedUser(t *testing.T, s *Server, u identity.User) identity.User {

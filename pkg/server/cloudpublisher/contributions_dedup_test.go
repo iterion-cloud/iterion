@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/pluginsource"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/pluginsource"
 )
 
 // twoSourceStore is the minimum Store the resolver needs to return two

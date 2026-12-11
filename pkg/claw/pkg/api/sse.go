@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // SseParser is a byte-buffer state machine for parsing Server-Sent Events.

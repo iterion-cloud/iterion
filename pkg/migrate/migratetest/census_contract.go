@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
 )
 
 // RecordsItem is the fixture census item: it counts the v1 fixture

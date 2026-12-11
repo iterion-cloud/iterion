@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/plugins"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/plugins"
 )
 
 // PluginManagerProvider is the seam between the slash-command surface

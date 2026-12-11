@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/secrethost"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secrethost"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // registerLocalSecretRoutes wires the local (non-cloud) secret management

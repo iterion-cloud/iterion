@@ -1,10 +1,10 @@
 # ADR-177 — Security posture is a dedicated bot that consumes the forge's alerts; Vetty keeps the per-PR lane
 
-- **Status**: Accepted — the operator chose the direction on 2026-11-26 and accepted the record on 2026-12-01, settling its first version: remediation pull requests from day one. Its server surface shipped in v7.46.0 and v7.47.0, and the bot's posture half in `security-posture` 0.1.0; remediation pull requests follow ([#3770](https://github.com/SocialGouv/iterion/issues/3770), see As built).
+- **Status**: Accepted — the operator chose the direction on 2026-11-26 and accepted the record on 2026-12-01, settling its first version: remediation pull requests from day one. Its server surface shipped in v7.46.0 and v7.47.0, and the bot's posture half in `security-posture` 0.1.0; remediation pull requests follow ([#3770](https://github.com/iterion-cloud/iterion/issues/3770), see As built).
 - **Date**: 2026-11-26
 - **Deciders**: jo (the decision), Claude (the measurements and the study)
 - **Relates to**: [ADR-124](124-gating-bot-merge-gestures.md) (gating bots and their merge gestures) · [ADR-169](169-a-run-reads-no-environment-and-the-catalogue-names-roles-not-vendors.md) (routing is a database override, never an environment variable)
-- **Serves**: [#3770](https://github.com/SocialGouv/iterion/issues/3770) · epic [#3526](https://github.com/SocialGouv/iterion/issues/3526) · follows [#3602](https://github.com/SocialGouv/iterion/issues/3602), [#3730](https://github.com/SocialGouv/iterion/issues/3730) · siblings [#3767](https://github.com/SocialGouv/iterion/issues/3767), [#3768](https://github.com/SocialGouv/iterion/issues/3768), [#3769](https://github.com/SocialGouv/iterion/issues/3769), [#3771](https://github.com/SocialGouv/iterion/issues/3771)
+- **Serves**: [#3770](https://github.com/iterion-cloud/iterion/issues/3770) · epic [#3526](https://github.com/iterion-cloud/iterion/issues/3526) · follows [#3602](https://github.com/iterion-cloud/iterion/issues/3602), [#3730](https://github.com/iterion-cloud/iterion/issues/3730) · siblings [#3767](https://github.com/iterion-cloud/iterion/issues/3767), [#3768](https://github.com/iterion-cloud/iterion/issues/3768), [#3769](https://github.com/iterion-cloud/iterion/issues/3769), [#3771](https://github.com/iterion-cloud/iterion/issues/3771)
 
 ## Context
 
@@ -18,8 +18,8 @@ The causes it found were structural, not incidents:
 1. **Detection without a consumer.** CI already ran govulncheck and Trivy. The govulncheck SARIF upload had been refused since it was added, and `continue-on-error` hid the refusal. Nobody read the results.
 2. **Pins nobody moved.**
    - The golang builder digest was frozen at 1.27.0, so the production image shipped stdlib CVEs fixed months earlier. The cause showed up later. Renovate's "docker base images" group has been listed as *PR Edited (Blocked)* on the dependency dashboard since 2026-08-24: its PR merged on a head that was no longer Renovate's, and the repository does not delete merged branches. So Renovate opened no base-image PR for three months.
-   - Tool versions in Dockerfile `ARG`s carried no Renovate annotation, and the scanner image's Dockerfile was not even in Renovate's file list ([#3771](https://github.com/SocialGouv/iterion/issues/3771)).
-3. **Dependency PRs nobody judged.** Vetty was bound to this repository, but its agents fell back to an expired credential: 25 runs since 2026-10-12, 0 verdicts. Each paused run held the required check PENDING ([#3767](https://github.com/SocialGouv/iterion/issues/3767), [#3768](https://github.com/SocialGouv/iterion/issues/3768)).
+   - Tool versions in Dockerfile `ARG`s carried no Renovate annotation, and the scanner image's Dockerfile was not even in Renovate's file list ([#3771](https://github.com/iterion-cloud/iterion/issues/3771)).
+3. **Dependency PRs nobody judged.** Vetty was bound to this repository, but its agents fell back to an expired credential: 25 runs since 2026-10-12, 0 verdicts. Each paused run held the required check PENDING ([#3767](https://github.com/iterion-cloud/iterion/issues/3767), [#3768](https://github.com/iterion-cloud/iterion/issues/3768)).
 4. **Noise, and decisions only a person makes.** Most of the alert volume came from one unmaintained tool, from deprecated backends and from fixtures. Clearing it took product decisions: drop k9s, do not migrate the deprecated pi backend, decline vitepress v8.
 
 The catalogue already holds seven security bots. Measured on iterion.cloud on 2026-11-26, none of them consumes a repository's own alert backlog:
@@ -79,8 +79,8 @@ The bot runs from the server's schedules, with a bounded per-run budget, and its
 ## Consequences
 
 - The security catalogue grows to eight bots, while four of them have no recent cloud use. Consolidating Depsy, Shieldy, Vulny and Renovacy is out of scope here and belongs to the catalogue pruning.
-- Vetty must be healthy on every repository the posture bot hands PRs to. [#3767](https://github.com/SocialGouv/iterion/issues/3767) and [#3768](https://github.com/SocialGouv/iterion/issues/3768) come first.
-- Renovate stays the source of routine bump PRs ([#3771](https://github.com/SocialGouv/iterion/issues/3771): OSV security PRs, family grouping, a lint against unmanaged pins). The posture bot covers only what Renovate does not.
+- Vetty must be healthy on every repository the posture bot hands PRs to. [#3767](https://github.com/iterion-cloud/iterion/issues/3767) and [#3768](https://github.com/iterion-cloud/iterion/issues/3768) come first.
+- Renovate stays the source of routine bump PRs ([#3771](https://github.com/iterion-cloud/iterion/issues/3771): OSV security PRs, family grouping, a lint against unmanaged pins). The posture bot covers only what Renovate does not.
 - A false-positive dismissal hides an alert. That is why dismissal starts as a proposal, and why every dismissal carries its reason.
 
 ## Settled for the first version

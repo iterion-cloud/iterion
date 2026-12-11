@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/jsonl"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/internal/jsonl"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // gateFixture wires a manifest + store + runRunFn stub for RunScheduleRun

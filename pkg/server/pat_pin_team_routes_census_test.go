@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // routeParam matches a path parameter of a Go 1.22 ServeMux pattern.

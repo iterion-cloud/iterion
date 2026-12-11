@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
-	"github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
 // The default is ONE constant, and the two pages an operator reads state its

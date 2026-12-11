@@ -8,7 +8,7 @@ The desktop app embeds the same studio SPA, so the interface is identical to the
 
 ## Install
 
-Pick the artefact that matches your OS from [the latest GitHub Release](https://github.com/SocialGouv/iterion/releases/latest) (filenames start with `iterion-desktop-`). Each tag publishes:
+Pick the artefact that matches your OS from [the latest GitHub Release](https://github.com/iterion-cloud/iterion/releases/latest) (filenames start with `iterion-desktop-`). Each tag publishes:
 
 | Platform | File | Size | Notes |
 |---|---|---|---|
@@ -51,7 +51,7 @@ chmod +x iterion-desktop
 
 The simplest path is Homebrew:
 ```bash
-brew tap socialgouv/iterion https://github.com/SocialGouv/iterion
+brew tap socialgouv/iterion https://github.com/iterion-cloud/iterion
 brew install --cask iterion-desktop
 open -a Iterion
 ```

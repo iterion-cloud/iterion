@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // Capabilities expose les caractéristiques optionnelles d'un backend

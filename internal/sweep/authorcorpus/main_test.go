@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/clitest"
-	"github.com/SocialGouv/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
 )
 
 // TestMain installs the isolation pkg/cli's own TestMain installs: this test

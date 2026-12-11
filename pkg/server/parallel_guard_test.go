@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/testparallel"
+	"github.com/iterion-cloud/iterion/internal/testparallel"
 )
 
 // This package runs mostly serially under -race: a top-level test that calls

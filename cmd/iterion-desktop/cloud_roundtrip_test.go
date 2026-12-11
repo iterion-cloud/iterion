@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth"
 )
 
 // expiredAccessCloud answers every API request 401 (the access token

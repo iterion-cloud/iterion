@@ -5,17 +5,17 @@ import (
 	"strings"
 	"testing"
 
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native"
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native/boardops"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/runops"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native/boardops"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/runops"
+	"github.com/iterion-cloud/iterion/pkg/store"
 
-	"github.com/SocialGouv/iterion/pkg/backend/tool/privacy"
-	"github.com/SocialGouv/iterion/pkg/backend/tool/privacy/detector"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool/privacy/detector"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 )
 
 // TestClawCatalogMatchesRegistry is the anti-drift guard behind C135.

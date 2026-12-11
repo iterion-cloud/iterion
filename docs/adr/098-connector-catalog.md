@@ -1,9 +1,9 @@
 # ADR-098 — The connector catalog: MCP for agents, deterministic nodes for workflows
 
 - **Status**: Accepted (2026-09-10; lot P0 shipped in #1119, `pkg/connector` and `connectors/`)
-- Serves: epic [#1072](https://github.com/SocialGouv/iterion/issues/1072) — an
+- Serves: epic [#1072](https://github.com/iterion-cloud/iterion/issues/1072) — an
   autonomous, redistributable connector catalog; lot P0 is
-  [#1073](https://github.com/SocialGouv/iterion/issues/1073)
+  [#1073](https://github.com/iterion-cloud/iterion/issues/1073)
 - Relates to: ADR-046 (trigger spine), ADR-069 (mid-run secret refresh),
   ADR-079/080 (cloud-portable plugin sources), ADR-090 (DB-backed runtime
   settings), ADR-094 (durable effect outbox),
@@ -157,7 +157,7 @@ contracts prerequisites rather than details, and each is a P1 deliverable:
   ([mcp_board_handler.go:204](../../pkg/server/mcp_board_handler.go)), and
   the forge connection store's `Get` filtered by `_id` alone until the
   contract phase closed it
-  ([#2760](https://github.com/SocialGouv/iterion/issues/2760): the store is
+  ([#2760](https://github.com/iterion-cloud/iterion/issues/2760): the store is
   [pkg/connection's ForgeStore](../../pkg/connection/forge_store.go), the
   tenant in its filter). Copying
   the board grant would let any valid run token resolve any tenant's
@@ -1094,7 +1094,7 @@ treated the site the report named.
 | Effective package at runtime | **Shipped** (F2) — generated + overlay, one loader for validation and execution |
 | Fenced refresh claim / revision CAS | Not implemented (F8) |
 | A cloud (Mongo) `connection.Store` | Not implemented — connectors remain LOCAL-ONLY |
-| Forge connections under this contract | **Shipped** ([#2760](https://github.com/SocialGouv/iterion/issues/2760)) — the record, the tenant-scoped `ForgeStore` (memory + Mongo twins) and the credential sealer live in pkg/connection; ids, the `forge_conn:` AAD, the `forge_connections` collection and the OAuth callback URLs are preserved, so no data migration exists to run. The refresh worker and orchestrator stay in pkg/forge (moving them would import the forge clients back into pkg/connection — a cycle) and read the contract like every other caller |
+| Forge connections under this contract | **Shipped** ([#2760](https://github.com/iterion-cloud/iterion/issues/2760)) — the record, the tenant-scoped `ForgeStore` (memory + Mongo twins) and the credential sealer live in pkg/connection; ids, the `forge_conn:` AAD, the `forge_connections` collection and the OAuth callback URLs are preserved, so no data migration exists to run. The refresh worker and orchestrator stay in pkg/forge (moving them would import the forge clients back into pkg/connection — a cycle) and read the contract like every other caller |
 
 **The single most dangerous thing**, in the reviewer's framing and accepted
 here: nothing yet binds a run to the connections it may use. The tenant check

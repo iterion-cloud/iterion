@@ -1,7 +1,7 @@
 # ADR-071 — Board as a projection of a pipeline (additive)
 
 - **Status**: Accepted (2026-07-12; the first increment shipped as the global pipeline board, #193). Records the target direction from
-[issue #125](https://github.com/SocialGouv/iterion/issues/125) and the
+[issue #125](https://github.com/iterion-cloud/iterion/issues/125) and the
 decisions taken on its load-bearing forks. Frames the shift **additively**:
 the pipeline view is a projection layered over the existing shared board, not
 a replacement of it. The first concrete increment (a short-term slice on

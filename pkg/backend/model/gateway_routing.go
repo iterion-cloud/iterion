@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	httpdial "github.com/SocialGouv/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	httpdial "github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 
-	"github.com/SocialGouv/iterion/pkg/backend/compatgw"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/compatgw"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
 )
 
 // GatewayCrossingRefusal is the parity rule for OpenAI-compatible gateway

@@ -4,8 +4,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/connection"
 	"github.com/spf13/cobra"
 )
 

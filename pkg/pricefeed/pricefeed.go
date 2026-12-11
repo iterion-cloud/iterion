@@ -31,7 +31,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 )
 
 // Source type names — the adapters behind the Source seam (ADR-163 §4).

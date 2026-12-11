@@ -1,7 +1,7 @@
 <template>
   <div class="github-star-invite">
     <span>Like what we’re building?</span>
-    <a href="https://github.com/SocialGouv/iterion" target="_blank" rel="noreferrer" class="github-star-link">
+    <a href="https://github.com/iterion-cloud/iterion" target="_blank" rel="noreferrer" class="github-star-link">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z" />
       </svg>

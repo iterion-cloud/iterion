@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost/toolindex"
+	"github.com/iterion-cloud/iterion/pkg/scripthost/toolindex"
 )
 
 func discoveryCatalog() []toolindex.Tool {

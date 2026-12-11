@@ -14,8 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/clifixture"
-	"github.com/SocialGouv/iterion/pkg/authoringlock"
+	"github.com/iterion-cloud/iterion/internal/clifixture"
+	"github.com/iterion-cloud/iterion/pkg/authoringlock"
 )
 
 // TestABotFileIsReplacedOnlyOverTheBytesItsWriterRead is the contract the

@@ -4,7 +4,7 @@ The script host runs model-authored JavaScript in a child process that holds no
 credential ([the leaf](codemode.md),
 [ADR-165](../../adr/165-codemode-runs-the-models-code-in-a-child-process-behind-the-tool-door.md)).
 Nothing of a node reaches it yet, on purpose: the whole content of its first
-slice ([#3175](https://github.com/SocialGouv/iterion/issues/3175)) is the
+slice ([#3175](https://github.com/iterion-cloud/iterion/issues/3175)) is the
 confinement, so it can be reviewed as confinement.
 
 Code: [pkg/scripthost](../../../pkg/scripthost). Every bound carries an

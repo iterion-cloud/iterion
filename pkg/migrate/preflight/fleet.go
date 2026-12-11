@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
 )
 
 // fleetRegistry names the fleet registry: the servers and runners

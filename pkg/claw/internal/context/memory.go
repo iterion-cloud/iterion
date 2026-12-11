@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/config"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/config"
 )
 
 const (

@@ -1,7 +1,7 @@
 package api
 
 import (
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // ProviderConfig holds the credentials and settings needed to create a provider client.

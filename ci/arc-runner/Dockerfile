@@ -74,7 +74,7 @@ RUN set -eu \
 
 USER runner
 
-LABEL org.opencontainers.image.source="https://github.com/SocialGouv/iterion" \
+LABEL org.opencontainers.image.source="https://github.com/iterion-cloud/iterion" \
       org.opencontainers.image.description="ARC Actions runner with a C compiler, Go and Node for iterion's CI"
 
 # No Go binary this image ships carries the Exact build tag (ADR-181 D1).

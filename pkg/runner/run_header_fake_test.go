@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/internal/retryprobetest"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/retryprobetest"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // heldRunHeader is the header a store observes for the run a test fake holds

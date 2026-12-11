@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // OutputCorrectionSessionCost is a producer-declared session high-water, not

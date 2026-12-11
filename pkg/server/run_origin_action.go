@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/SocialGouv/iterion/pkg/runview"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // actionOrigin is what a handler acting on one run by ID knows of the origin

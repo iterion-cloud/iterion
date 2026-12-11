@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"time"
 
-	mongostore "github.com/SocialGouv/iterion/pkg/store/mongo"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	natsq "github.com/SocialGouv/iterion/pkg/queue/nats"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	natsq "github.com/iterion-cloud/iterion/pkg/queue/nats"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Orphan sweeper: a run is QUEUED in Mongo until a runner's first

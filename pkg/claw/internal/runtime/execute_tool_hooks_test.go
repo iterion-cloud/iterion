@@ -2,9 +2,9 @@ package runtime
 
 import (
 	"context"
-	"github.com/SocialGouv/iterion/pkg/claw/hooks"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/apikit"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/testutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/hooks"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/testutil"
 	"strings"
 	"testing"
 )

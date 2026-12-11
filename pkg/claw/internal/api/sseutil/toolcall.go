@@ -7,7 +7,7 @@
 // place instead of three.
 package sseutil
 
-import "github.com/SocialGouv/iterion/pkg/claw/internal/api"
+import "github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 
 // ToolCallAccumulator tracks the streaming state for a single tool_use block
 // being assembled across many SSE deltas.

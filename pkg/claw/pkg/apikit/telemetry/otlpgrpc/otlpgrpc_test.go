@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/apikit"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/apikit/telemetry/otlpgrpc"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/apikit"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/apikit/telemetry/otlpgrpc"
 )
 
 // TestFromEnv_MissingEndpointTypedError verifies the public façade

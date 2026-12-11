@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
 
 func TestAssessScheduleStall(t *testing.T) {

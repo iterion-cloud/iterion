@@ -24,7 +24,7 @@ const SIZE_WARN = 450 * 1024
 // is unambiguous.
 const SECTION = /(?=^## \[)/m
 
-const RELEASES_URL = 'https://github.com/SocialGouv/iterion/releases'
+const RELEASES_URL = 'https://github.com/iterion-cloud/iterion/releases'
 
 async function generate(opts) {
   const gen = new ConventionalChangelog(ROOT)

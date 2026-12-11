@@ -9,8 +9,8 @@ import (
 	"path"
 	"strconv"
 
-	"github.com/SocialGouv/iterion/pkg/migrate"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // gzipMagic opens every gzip stream (RFC 1952).

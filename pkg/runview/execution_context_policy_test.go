@@ -3,8 +3,8 @@ package runview
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/reliability"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/reliability"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestExecutionContextPolicyFromEnvDelegatesToReliability pins the property

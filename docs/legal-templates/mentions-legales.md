@@ -21,7 +21,7 @@ Pour toute question relative au service : <adresse de contact,
 p. ex. contact@iterion.cloud> (boîte lue par <équipe / personne>).
 
 Le code source du service est publié sous licence MIT :
-<https://github.com/SocialGouv/iterion>.
+<https://github.com/iterion-cloud/iterion>.
 
 # Propriété intellectuelle
 

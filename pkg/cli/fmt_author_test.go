@@ -3,20 +3,20 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"os"
 	"sort"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/clifixture"
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/dsl/author"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit"
-	"github.com/SocialGouv/iterion/pkg/dsl/unit/unittest"
-	"github.com/SocialGouv/iterion/pkg/dsl/unparse"
+	"github.com/iterion-cloud/iterion/internal/clifixture"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/author"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unit/unittest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/unparse"
 )
 
 // authorHelloDoc is the smallest author document that describes a program.

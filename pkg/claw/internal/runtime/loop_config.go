@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
 )
 
 // --- ConfigSwitcher interface (config_cmds.go) ---

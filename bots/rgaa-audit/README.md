@@ -218,7 +218,7 @@ jobs:
           curl -fsSL https://socialgouv.github.io/iterion/install.sh | INSTALL_DIR="$HOME/.local/bin" sh -s -- "$ITERION_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           npm install -g @anthropic-ai/claude-code
-      - run: iterion bots install https://github.com/SocialGouv/iterion --path bots/rgaa-audit --ref "$ITERION_VERSION"
+      - run: iterion bots install https://github.com/iterion-cloud/iterion --path bots/rgaa-audit --ref "$ITERION_VERSION"
       - run: |
           iterion run .botz/rgaa-audit --sandbox none --no-interactive \
             --max-cost-usd 60 \
@@ -246,7 +246,7 @@ rgaa-audit:
     - git config --global --add safe.directory "$CI_PROJECT_DIR"
     - curl -fsSL https://socialgouv.github.io/iterion/install.sh | sh -s -- "$ITERION_VERSION"
     - npm install -g @anthropic-ai/claude-code
-    - iterion bots install https://github.com/SocialGouv/iterion --path bots/rgaa-audit --ref "$ITERION_VERSION"
+    - iterion bots install https://github.com/iterion-cloud/iterion --path bots/rgaa-audit --ref "$ITERION_VERSION"
     - >-
       iterion run .botz/rgaa-audit --sandbox none --no-interactive
       --max-cost-usd 60

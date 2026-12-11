@@ -6,8 +6,8 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 func (e *Engine) resolveLoopMaxChecked(loop *ir.Loop, rs *runState) (int, error) {

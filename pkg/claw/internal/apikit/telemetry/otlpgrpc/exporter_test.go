@@ -18,7 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/apikit"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
 )
 
 // fakeCollector is an in-memory gRPC server implementing the OTLP logs

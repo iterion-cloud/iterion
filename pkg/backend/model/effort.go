@@ -1,8 +1,8 @@
 package model
 
 import (
-	"github.com/SocialGouv/iterion/pkg/backend/effortlevel"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/apikit"
+	"github.com/iterion-cloud/iterion/pkg/backend/effortlevel"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/apikit"
 )
 
 // effortRank returns a comparable ordinal for reasoning_effort levels

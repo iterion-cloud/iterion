@@ -1,6 +1,6 @@
 # Vigie — fil éditorial et vues satellites
 
-Premier lot UX de [#4107](https://github.com/SocialGouv/iterion/issues/4107), après
+Premier lot UX de [#4107](https://github.com/iterion-cloud/iterion/issues/4107), après
 le [pilote de configuration JSON](config-json-pilot.md). Le parcours connecté
 `/config-editor?bot=feed-watch` ouvre **Améliorer avec Vigie** ; **Configuration
 manuelle** conserve l'éditeur existant. `surface=json` reste le comparateur

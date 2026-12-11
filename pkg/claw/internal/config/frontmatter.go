@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/strutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/strutil"
 )
 
 // FrontmatterConfig holds config overrides parsed from CLAUDE.md YAML frontmatter.

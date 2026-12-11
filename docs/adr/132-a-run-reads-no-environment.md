@@ -17,8 +17,8 @@
   (env = deployment default, DB = runtime override), [ADR-130](130-env-expansion-opt-out-for-tool-bodies.md)
   (a tool body the engine leaves verbatim), [ADR-131](131-tenant-gateway-credential.md) (a team's
   own OpenAI-compatible gateway credential)
-- **Serves**: [#2699](https://github.com/SocialGouv/iterion/issues/2699), epic
-  [#2000](https://github.com/SocialGouv/iterion/issues/2000)'s tenancy line; co-owned with the
+- **Serves**: [#2699](https://github.com/iterion-cloud/iterion/issues/2699), epic
+  [#2000](https://github.com/iterion-cloud/iterion/issues/2000)'s tenancy line; co-owned with the
   debt plan's `env-doctrine-engine-half` stream (#2018 #2025 #2244 — its wave 1 converts the
   `ITERION_` reads to the chokepoint byte-identically and waits for this record's §3 and §4)
 

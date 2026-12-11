@@ -6,9 +6,9 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/readbudget"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/readbudget"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 )
 
 // Safety limits to prevent DoS from malicious .bot files.

@@ -25,10 +25,10 @@ import (
 	"os"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/httputil"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/openaiwire"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/sseutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/httputil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/openaiwire"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/sseutil"
 )
 
 // ----- Wire types: request --------------------------------------------------

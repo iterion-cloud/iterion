@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // DerivedIDPrefix marks the id of a subscription derived from a bot's

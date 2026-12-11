@@ -15,7 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // gitRunner runs git with no repository hook and no inherited redirection

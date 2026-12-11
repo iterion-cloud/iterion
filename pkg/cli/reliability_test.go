@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/reliability"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/reliability"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // seedReliabilityStore builds a store with one finished and one

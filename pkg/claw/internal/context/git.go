@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // GitCommitEntry represents a single git commit.

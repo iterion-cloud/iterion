@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // longAuthRenders are claude CLI auth-failure renders whose provider body,

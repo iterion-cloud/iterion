@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/SocialGouv/iterion/pkg/numeric"
+	"github.com/iterion-cloud/iterion/pkg/numeric"
 )
 
 // exactNativeInt admits an integer without truncating or rounding a decimal.

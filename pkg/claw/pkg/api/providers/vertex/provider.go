@@ -2,7 +2,7 @@
 package vertex
 
 import (
-	internal "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/vertex"
+	internal "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/vertex"
 )
 
 // Provider implements api.Provider for Google Cloud Vertex AI (stub).

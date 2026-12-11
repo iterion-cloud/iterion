@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	clawapi "github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	clawapi "github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // withLivePricing pins claw's tier to a fixture keyed by bare model id for the

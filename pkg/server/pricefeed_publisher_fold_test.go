@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 // The fold the server binary hands the publisher

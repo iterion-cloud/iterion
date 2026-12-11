@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // piTree lays out pi's precedence cases: an agent dir, a directory above the

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/tracker"
 	"github.com/google/uuid"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
 )
 
 // ClaimLeaseDuration bounds how long a claim protects its holder without

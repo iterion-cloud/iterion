@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secure/hostfold"
+	"github.com/iterion-cloud/iterion/pkg/secure/hostfold"
 )
 
 // CredSlotStore is the optional capability behind a credential's HARD

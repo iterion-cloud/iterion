@@ -66,7 +66,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/git"
 )
 
 func main() {

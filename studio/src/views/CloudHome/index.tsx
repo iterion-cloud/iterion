@@ -12,7 +12,7 @@ import OnePrompt from "./OnePrompt";
 import { LegalLinkItems } from "@/views/Legal/LegalLinks";
 import "./cloud-home.css";
 
-const GITHUB = "https://github.com/SocialGouv/iterion";
+const GITHUB = "https://github.com/iterion-cloud/iterion";
 const DOCS = "https://socialgouv.github.io/iterion/";
 
 function Brand() {

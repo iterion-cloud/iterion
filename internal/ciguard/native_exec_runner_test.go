@@ -247,12 +247,12 @@ func TestNativeExecRunnersPreserveTrustBoundaryAndProveMounts(t *testing.T) {
 		}
 		skip := splitterSkip(t, id, partition)
 		for _, pkg := range pkgs {
-			if !skip.MatchString("github.com/SocialGouv/iterion/" + pkg) {
+			if !skip.MatchString("github.com/iterion-cloud/iterion/" + pkg) {
 				t.Errorf("%s partitions %s onto the scale set, whose pods refuse its Bubblewrap mount; its -skip %q must exclude it", id, pkg, skip)
 			}
 		}
 		for _, other := range []string{"pkg/sandbox", "pkg/sandbox/kubernetesx", "pkg/sandbox/kubernetes/sub"} {
-			if skip.MatchString("github.com/SocialGouv/iterion/" + other) {
+			if skip.MatchString("github.com/iterion-cloud/iterion/" + other) {
 				t.Errorf("%s's -skip %q also drops %s, which no other leg runs", id, skip, other)
 			}
 		}

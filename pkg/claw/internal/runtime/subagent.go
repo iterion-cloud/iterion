@@ -8,9 +8,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/runtime/task"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/task"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
 )
 
 // Runtime-defined subagents: the model (or an embedder) can define a named

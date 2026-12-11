@@ -9,8 +9,8 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // A URI whose read preference is not primary is named; the default and an

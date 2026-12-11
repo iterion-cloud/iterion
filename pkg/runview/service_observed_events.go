@@ -3,7 +3,7 @@ package runview
 import (
 	"context"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ObservedEventFeed is a lossy, original-observation fan-out feed, not a replay

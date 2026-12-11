@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
 
 // Verdict is one candidate subscription's answer to an intake.

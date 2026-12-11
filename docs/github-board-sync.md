@@ -71,7 +71,7 @@ bug until you know it is a decision:
    (a card this board has never synchronized, so nothing has *changed*) both
    stay refused, and every machine writer — `SetState`, the CAS, the owned
    family, a bot's `board.move` — still meets the sink with no exemption.
-   Decision: [#839](https://github.com/SocialGouv/iterion/issues/839).
+   Decision: [#839](https://github.com/iterion-cloud/iterion/issues/839).
 3. **Unmapped states are inert.** A card in `review` or `waiting_deps` leaves
    the board showing the last true thing it was told, rather than being
    collapsed onto *In progress* — which the next pass would read back and undo.

@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/recordcodec"
+	"github.com/iterion-cloud/iterion/pkg/recordcodec"
 )
 
 var exactRunMessageCodec = sync.OnceValues(func() (*recordcodec.Plan, error) {

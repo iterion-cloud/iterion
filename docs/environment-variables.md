@@ -523,7 +523,7 @@ trusted range is a proxy you vouch for, so a workload that can dial the server
 port from there names any client it likes: a forged audit IP, and a victim's
 rate-limit bucket drained by naming the victim. `networkPolicy.enabled` is what
 keeps that reach to the controller namespaces and the release's own pods
-([#2804](https://github.com/SocialGouv/iterion/issues/2804)); `values-prod.yaml`
+([#2804](https://github.com/iterion-cloud/iterion/issues/2804)); `values-prod.yaml`
 ships it on.
 
 **The ranges only make the identity unforgeable for a header the proxy

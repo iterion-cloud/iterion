@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawcmds "github.com/SocialGouv/iterion/pkg/claw/pkg/api/commands"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawcmds "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/commands"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // DefaultWorkspaceCommandMaxBytes is the built-in ceiling on a workspace

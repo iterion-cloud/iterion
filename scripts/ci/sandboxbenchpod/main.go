@@ -47,8 +47,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox"
-	"github.com/SocialGouv/iterion/pkg/sandbox/kubernetes"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/kubernetes"
 )
 
 // Input is everything the bench decides about a pod. Image, User, Namespace

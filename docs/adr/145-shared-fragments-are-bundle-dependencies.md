@@ -3,7 +3,7 @@
 - **Status**: Accepted (2026-10-29) — on the clauses below, each backed by a record or a measurement already in the tree. What is named under *What is not promised* is **not** decided here: each axis is owed its own decision, taken when the slice that needs it starts. Arbitrated as ARB-75 of the debt-leap lane, on the shape [ADR-143](143-sandbox-read-back-contract.md) set and [ADR-144](144-shared-skills-are-bundle-dependencies.md) just applied: decide what the tree backs, name what it does not.
 - **Date**: 2026-10-29
 - **Authors**: devthejo (session with Claude Opus 5)
-- **Landed by this change**: this record, and the one sentence of the authoring surface that owed it ([dsl.md](../dsl.md), the `import` section). **No code changes with it.** Owed by the slices behind it, in this order, each with its own witness: the manifest key with its per-index refusals and its release floor ([#1418](https://github.com/SocialGouv/iterion/issues/1418) lot 2 slice 1), the install-time materialization with its typed miss (slice 2), the `group goal(condition, cap)` exemplar (lot 3).
+- **Landed by this change**: this record, and the one sentence of the authoring surface that owed it ([dsl.md](../dsl.md), the `import` section). **No code changes with it.** Owed by the slices behind it, in this order, each with its own witness: the manifest key with its per-index refusals and its release floor ([#1418](https://github.com/iterion-cloud/iterion/issues/1418) lot 2 slice 1), the install-time materialization with its typed miss (slice 2), the `group goal(condition, cap)` exemplar (lot 3).
 - **Relates to**: [ADR-094](094-shared-subbot-bundles-bot-uri.md) (shared subbot bundles — the two-sided key and the pin this record reuses) · [ADR-144](144-shared-skills-are-bundle-dependencies.md) (the same decision for skills; this one is its mirror for the other artefact kind) · [ADR-098](098-dsl-versioning-and-authoring-surface.md) §3 (the compilation unit an `import` defines) · [dsl.md](../dsl.md) (the authoring surface)
 
 ## Context
@@ -123,7 +123,7 @@ property a bundle has to express — which three more facts constrain:
    thing in the repository and another after an install, which is the drift
    this record exists to end.
 
-   *Amended 2026-11-03 ([#2865](https://github.com/SocialGouv/iterion/issues/2865)),
+   *Amended 2026-11-03 ([#2865](https://github.com/iterion-cloud/iterion/issues/2865)),
    with the discipline clause 4 states:* "every surface that reads the unit
    … keeps reading what it reads now" holds for every surface that reads a
    bundle **from a working tree an install has run in**, and for no surface
@@ -168,7 +168,7 @@ property a bundle has to express — which three more facts constrain:
    about sharing.
 
    *Amended 2026-10-29, when a cloud launch of a consumer was measured
-   ([#2853](https://github.com/SocialGouv/iterion/issues/2853), ARB-120 of the
+   ([#2853](https://github.com/iterion-cloud/iterion/issues/2853), ARB-120 of the
    debt-leap lane):* "no cloud twin is owed" is true of the DURABLE record and
    was read as true of the CAPABILITY, which it is not. Neither carrier that
    brings a bundle to the server plane carries what an install materialized —

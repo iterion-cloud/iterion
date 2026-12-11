@@ -14,17 +14,17 @@ import (
 	"testing"
 	"time"
 
-	clawlsp "github.com/SocialGouv/iterion/pkg/claw/pkg/api/lsp"
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
+	clawlsp "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/lsp"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/mcp"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	"github.com/SocialGouv/iterion/pkg/liveledger"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/mcp"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/liveledger"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestLive_ClawToolCoverage exercises iterion's claw backend against a

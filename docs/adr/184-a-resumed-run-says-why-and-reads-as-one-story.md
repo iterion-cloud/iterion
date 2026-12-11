@@ -4,7 +4,7 @@
 - **Date**: 2026-12-02
 - **Deciders**: jo (the direction), Claude (the design)
 - **Relates to**: [ADR-183](183-a-paused-run-stays-warm-for-an-idle-window-before-it-is-parked.md) (a paused run stays warm) · [ADR-106](106-resume-restores-the-scratch-banked-at-teardown.md) (a resume restores the scratch banked at teardown)
-- **Serves**: [#4034](https://github.com/SocialGouv/iterion/issues/4034) · epic [#1412](https://github.com/SocialGouv/iterion/issues/1412)
+- **Serves**: [#4034](https://github.com/iterion-cloud/iterion/issues/4034) · epic [#1412](https://github.com/iterion-cloud/iterion/issues/1412)
 
 ## Context
 

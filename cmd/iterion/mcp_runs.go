@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/runops"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runops"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/spf13/cobra"
 )
 

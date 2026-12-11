@@ -27,7 +27,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/SocialGouv/iterion/internal/clawfold"
+	"github.com/iterion-cloud/iterion/internal/clawfold"
 )
 
 func main() {

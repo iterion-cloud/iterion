@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/safepath"
+	"github.com/iterion-cloud/iterion/internal/safepath"
 )
 
 // extractExport writes the pod's archive under hostDst and returns the

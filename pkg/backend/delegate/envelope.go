@@ -8,8 +8,8 @@ import (
 	"io"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // EnvelopeType discriminates the payload carried over the multiplexed

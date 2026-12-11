@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	iterruntime "github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	iterruntime "github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
 // depHeuristicOut mirrors the heuristic_output schema: {packages, errors}.

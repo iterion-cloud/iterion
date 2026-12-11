@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/modtypes"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/modtypes"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // This inventory names every reference to a sandbox command factory or SDK
@@ -98,7 +98,7 @@ func isCommandEnvFactory(t types.Type) bool {
 	// A method expression adds a receiver before the same parameters. Named
 	// function types and aliases retain the same underlying signature.
 	for _, params := range [][]string{
-		{"context.Context", "[]string", "github.com/SocialGouv/iterion/pkg/sandbox.ExecOpts"},
+		{"context.Context", "[]string", "github.com/iterion-cloud/iterion/pkg/sandbox.ExecOpts"},
 		{"context.Context", "string", "[]string", "string", "map[string]string", "bool"},
 	} {
 		n := sig.Params().Len()
@@ -248,14 +248,14 @@ func TestCommandEnvironmentInventoryResolvesTypes(t *testing.T) {
 		{"nested capture", "", `f := func() { _ = r.Command(ctx, nil, sb.ExecOpts{}) }; f()`, 1},
 		{"two arrivals", "", `_ = r.Command(ctx,nil,sb.ExecOpts{}); _ = r.Command(ctx,nil,sb.ExecOpts{})`, 2},
 		{"type alias", "", `type R = sb.Run; var other R = r; _ = other.Command(ctx,nil,sb.ExecOpts{})`, 1},
-		{"callback handed onward", `sdk "github.com/SocialGouv/iterion/pkg/backend/delegate/claudesdk"`, `var f sdk.CommandBuilder; _ = sdk.WithCommandBuilder(f)`, 1},
+		{"callback handed onward", `sdk "github.com/iterion-cloud/iterion/pkg/backend/delegate/claudesdk"`, `var f sdk.CommandBuilder; _ = sdk.WithCommandBuilder(f)`, 1},
 		{"data named Command", "", `v := struct{Command string}{"workload"}; _ = v.Command; _ = ctx; _ = r`, 0},
 		{"valid env alias", `os "os"; ex "os/exec"`, `var c *ex.Cmd = r.Command(ctx,nil,sb.ExecOpts{}); seed := c.Environ(); c.Env = append(seed, os.Environ()...)`, 1},
 		{"valid branches", `"os"`, `c := r.Command(ctx,nil,sb.ExecOpts{}); var seed []string; switch {case ctx.Err()==nil: seed=c.Environ(); default: seed=c.Environ()}; c.Env=append(seed,os.Environ()...)`, 1},
 		{"valid terminal branch", `"os"`, `c := r.Command(ctx,nil,sb.ExecOpts{}); if ctx.Err()!=nil{return}; c.Env=append(c.Environ(),os.Environ()...)`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			src := fmt.Sprintf("package probe\nimport (\"context\"; sb \"github.com/SocialGouv/iterion/pkg/sandbox\"; %s)\nfunc caller(ctx context.Context,r sb.Run){%s}", tc.imports, tc.body)
+			src := fmt.Sprintf("package probe\nimport (\"context\"; sb \"github.com/iterion-cloud/iterion/pkg/sandbox\"; %s)\nfunc caller(ctx context.Context,r sb.Run){%s}", tc.imports, tc.body)
 			pkg, err := module.CheckSource("inventory/probe", "new_file.go", src)
 			if err != nil {
 				t.Fatal(err)

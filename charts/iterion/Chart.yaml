@@ -12,9 +12,9 @@ type: application
 # `helm install ... --version <semver>`.
 version: 7.55.0
 appVersion: "7.55.0"
-home: https://github.com/SocialGouv/iterion
+home: https://github.com/iterion-cloud/iterion
 sources:
-  - https://github.com/SocialGouv/iterion
+  - https://github.com/iterion-cloud/iterion
 maintainers:
   - name: SocialGouv
 keywords:

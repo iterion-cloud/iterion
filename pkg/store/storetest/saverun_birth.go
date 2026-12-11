@@ -3,7 +3,7 @@ package storetest
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // testSaveRunBirth pins what a run BORN through SaveRun keeps: an

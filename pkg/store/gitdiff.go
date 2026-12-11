@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // RunFileDiff is the persisted before/after content for one file, mirroring

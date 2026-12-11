@@ -11,7 +11,7 @@ import (
 
 	"github.com/dop251/goja"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost/toolindex"
+	"github.com/iterion-cloud/iterion/pkg/scripthost/toolindex"
 )
 
 const (

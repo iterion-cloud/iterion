@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/clitest"
-	"github.com/SocialGouv/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	"github.com/iterion-cloud/iterion/pkg/cli"
 )
 
 // The twin of a sibling entry is validated as its .bot is — in the bundle:

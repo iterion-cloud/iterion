@@ -87,9 +87,9 @@ reads now. What that costs is written down rather than hidden:
   bundle, the fragment and every directory looked in. No new parse-time
   diagnostic: at parse time the file is simply there or absent.
 - **The cloud authoring surface RESOLVES a declared fragment, it does not
-  merely tolerate the miss** ([#2865](https://github.com/SocialGouv/iterion/issues/2865),
+  merely tolerate the miss** ([#2865](https://github.com/iterion-cloud/iterion/issues/2865),
   the authoring half of
-  [#2853](https://github.com/SocialGouv/iterion/issues/2853)). A bundle
+  [#2853](https://github.com/iterion-cloud/iterion/issues/2853)). A bundle
   edited in the studio never carries what an install materialized, so the
   cloud editor's open, its per-file apply, its write-back, the bot-source
   write gate and the studio assistant's own gate resolve declared

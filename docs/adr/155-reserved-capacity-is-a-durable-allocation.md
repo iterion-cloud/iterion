@@ -6,7 +6,7 @@ Issue: SocialGouv/iterion#950
 - **Amended by**: [ADR-161](161-one-resolver-decides-the-credential-a-call-spends.md)
 
 > **Status note — 2026-11-26.** On 2026-11-24 the operator amended this record
-> ([decision on #2968](https://github.com/SocialGouv/iterion/issues/2968#issuecomment-7130591147)):
+> ([decision on #2968](https://github.com/iterion-cloud/iterion/issues/2968#issuecomment-7130591147)):
 > there is no `pkg/capacityledger`. The slot axes — the team cap, the per-bot
 > reserve and a future pool pledge — become subjects of `store.CredSlotStore`,
 > the run-admission ledger the per-key cap ships on (#2643) and

@@ -4,8 +4,8 @@
 - **Amends**: [ADR-099](099-public-contracts.md) — § 2: where both sides declare a schema the reader can read, C255 compares by identity
 - **Date**: 2026-11-03
 - **Authors**: devthejo (session with Claude Opus 5), on the design shape ADR-143/144 set: decide what the tree backs, name what it does not.
-- **Decides for**: [#1165](https://github.com/SocialGouv/iterion/issues/1165) ("design: contrats publics composables et exécution par ports"), under the epic [#1402](https://github.com/SocialGouv/iterion/issues/1402). PR [#1216](https://github.com/SocialGouv/iterion/pull/1216) proposed the whole of it and was closed unmerged — not by its review, but because the DSL programme had shipped the property registry, `dsl: 2` and `import` underneath it; the concept was harvested as lot 4bis of #1010, whose record is [099-public-contracts.md](099-public-contracts.md).
-- **Relates to**: [099-public-contracts.md](099-public-contracts.md) (the surface this record starts from and does not re-propose) · [098-dsl-versioning-and-authoring-surface.md](098-dsl-versioning-and-authoring-surface.md) § 16 (the reserved `runtime_semantics` axis — cited by file, 098 being a number used twice) · [#1006](https://github.com/SocialGouv/iterion/issues/1006) (reliability: the boundary sentence is in *Consequences*) · [dsl.md](../dsl.md) and [routers.md](../routers.md) (the fan-out's documented behaviour) · [diagnostics.md](../references/diagnostics.md) (C246, C300-C304, C310)
+- **Decides for**: [#1165](https://github.com/iterion-cloud/iterion/issues/1165) ("design: contrats publics composables et exécution par ports"), under the epic [#1402](https://github.com/iterion-cloud/iterion/issues/1402). PR [#1216](https://github.com/iterion-cloud/iterion/pull/1216) proposed the whole of it and was closed unmerged — not by its review, but because the DSL programme had shipped the property registry, `dsl: 2` and `import` underneath it; the concept was harvested as lot 4bis of #1010, whose record is [099-public-contracts.md](099-public-contracts.md).
+- **Relates to**: [099-public-contracts.md](099-public-contracts.md) (the surface this record starts from and does not re-propose) · [098-dsl-versioning-and-authoring-surface.md](098-dsl-versioning-and-authoring-surface.md) § 16 (the reserved `runtime_semantics` axis — cited by file, 098 being a number used twice) · [#1006](https://github.com/iterion-cloud/iterion/issues/1006) (reliability: the boundary sentence is in *Consequences*) · [dsl.md](../dsl.md) and [routers.md](../routers.md) (the fan-out's documented behaviour) · [diagnostics.md](../references/diagnostics.md) (C246, C300-C304, C310)
 
 ## Context
 
@@ -179,7 +179,7 @@ than none"** ([099-public-contracts.md](099-public-contracts.md) lines 24-26)
    kind — not ADR-099, are what change with this record. The verdict on the
    class is the operator's, decided on 2026-11-03: a positioned warning on
    each unverified clause plus a sweep pinning the evaluator's absence
-   ([#2941](https://github.com/SocialGouv/iterion/issues/2941)), not enforcement at the executor seam (see
+   ([#2941](https://github.com/iterion-cloud/iterion/issues/2941)), not enforcement at the executor seam (see
    *Consequences*).
 
 5. **Per-element identity is POSITIONAL, and main refuses rather than isolates
@@ -327,7 +327,7 @@ than none"** ([099-public-contracts.md](099-public-contracts.md) lines 24-26)
   owner package. Every witness is built in **both** completion orders where a
   fact depends on one, and each must be seen red on its own assertion with the
   defect put back:
-  1. **The schema-identity chokepoint** ([#2939](https://github.com/SocialGouv/iterion/issues/2939)) — `pkg/dsl/ir` (the digest),
+  1. **The schema-identity chokepoint** ([#2939](https://github.com/iterion-cloud/iterion/issues/2939)) — `pkg/dsl/ir` (the digest),
      `pkg/bundlelint` (the comparison). Witness: a parent and a child each
      declaring `schema Dossier` with different fields draw C255's warning,
      while a child the caller could not read still draws nothing. M. Two
@@ -337,14 +337,14 @@ than none"** ([099-public-contracts.md](099-public-contracts.md) lines 24-26)
      `contracts` by `reflect.DeepEqual`
      ([equiv.go:104-105](../../pkg/dsl/ir/equiv.go)), so contract equivalence
      starts depending on a schema's field set.
-  2. **The deterministic capture** ([#2940](https://github.com/SocialGouv/iterion/issues/2940)) — `pkg/runtime`. Witness: twelve branches
+  2. **The deterministic capture** ([#2940](https://github.com/iterion-cloud/iterion/issues/2940)) — `pkg/runtime`. Witness: twelve branches
      fed reversed then forward, the surviving `rs.outputs` and the
      `_failed_branches` sequence identical, once under `-race` with a mutex in
      the observer. S. The four texts that describe the old capture — C310's
      row, its catalogue entry, its code comment and its `warnf` — move with
      it, and the slice names that re-sorting changes which error
      `quotedBranchError` / `rootCauseBranchErr` quote for n ≥ 10.
-  3. **The unenforced clause families** ([#2941](https://github.com/SocialGouv/iterion/issues/2941)) — `pkg/dsl/ir`,
+  3. **The unenforced clause families** ([#2941](https://github.com/iterion-cloud/iterion/issues/2941)) — `pkg/dsl/ir`,
      the warning the operator decided on 2026-11-03, not enforcement in
      `pkg/runtime`. Witness: a registered criterion, a `min_items` and a
      `file.min_bytes` each draw a positioned warning that names that clause
@@ -361,19 +361,19 @@ than none"** ([099-public-contracts.md](099-public-contracts.md) lines 24-26)
      family only: enforcing `min_items` / `max_items` or `file:` needs no
      criterion symbol, so their warnings have no absence pin, and the slice
      that enforces either family removes its warning with it. S.
-  4. **The expansion ceiling `max_expansion:`** ([#2942](https://github.com/SocialGouv/iterion/issues/2942)) — `pkg/dsl/spec`, `pkg/dsl/ir`,
+  4. **The expansion ceiling `max_expansion:`** ([#2942](https://github.com/iterion-cloud/iterion/issues/2942)) — `pkg/dsl/spec`, `pkg/dsl/ir`,
      `pkg/runtime`. Witness: an over-long array draws the typed refusal AND a
      counting `NodeExecutor` records **zero** branch starts — the effect, not
      the message; a second case with no property behaves exactly as main does
      today. M.
-  5. **The empty-collection warning** ([#2943](https://github.com/SocialGouv/iterion/issues/2943)) — `pkg/dsl/ir`. Witness: a
+  5. **The empty-collection warning** ([#2943](https://github.com/iterion-cloud/iterion/issues/2943)) — `pkg/dsl/ir`. Witness: a
      `fan_out_each` whose template reaches no convergence point draws a
      positioned warning naming the single-run behaviour, one with a
      convergence node draws nothing, and `TestFanOutEach_EmptyArray` and
      `TestFanOutEach_EmptyArrayClearsRestoredParallelCheckpoint` stay green —
      they pin the run-time behaviour this slice must not move. S.
   6. **The input-ordered complete collection, and the element identity it
-     keys on** ([#2944](https://github.com/SocialGouv/iterion/issues/2944)) — `pkg/runtime`, with `pkg/store` for the persisted identity.
+     keys on** ([#2944](https://github.com/iterion-cloud/iterion/issues/2944)) — `pkg/runtime`, with `pkg/store` for the persisted identity.
      Witness: twelve elements whose executors finish in reversed order arrive
      input-ordered and complete; `wait_all` refuses an incomplete collection
      and nothing partial reaches the collector; under `await: best_effort` the

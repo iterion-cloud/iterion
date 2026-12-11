@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // A catalog bot ships to a PUBLIC repository and is read by anyone. Nothing in
@@ -417,7 +417,7 @@ func TestCatalogForeignIdentityGuardBites(t *testing.T) {
 		"a-chart.yaml": "  repository: ssh://deploy@registry.private-customer-four.fr/charts\n",
 		// And the one place a scan of file BODIES never looks.
 		"forge.private-customer-five.fr.json": "nothing in the body at all\n",
-		"innocent.md":                         "See https://github.com/SocialGouv/iterion and mail t@example.invalid.\n",
+		"innocent.md":                         "See https://github.com/iterion-cloud/iterion and mail t@example.invalid.\n",
 	}
 	for name, body := range fixtures {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {

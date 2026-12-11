@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/testfs"
+	"github.com/iterion-cloud/iterion/internal/testfs"
 )
 
 func writeErasureNote(t *testing.T, path, author string) {

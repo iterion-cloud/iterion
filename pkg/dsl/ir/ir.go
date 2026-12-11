@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
-	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
-	"github.com/SocialGouv/iterion/pkg/dsl/types"
-	"github.com/SocialGouv/iterion/pkg/dsl/workflowfile"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secretsink"
+	"github.com/iterion-cloud/iterion/pkg/dsl/types"
+	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 )
 
 // ---------------------------------------------------------------------------

@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/identity"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	iserver "github.com/SocialGouv/iterion/pkg/server"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/identity"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	iserver "github.com/iterion-cloud/iterion/pkg/server"
 )
 
 // newCloudWithReuseGrace is newRealCloud with the server's refresh-reuse

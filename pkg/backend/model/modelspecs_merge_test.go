@@ -5,9 +5,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/pricingtest"
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // TestMain isolates this package's tests from the host's live model prices

@@ -3,7 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/apikit"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
 	"net/http"
 	"net/http/httptest"
 	"strings"

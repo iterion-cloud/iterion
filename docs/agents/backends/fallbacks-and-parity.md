@@ -92,7 +92,7 @@ Code:
   at both of its hosts, in process and in the container, and the child
   is bounded by the NODE — its effective tools, its policy, its step
   budget, its spend
-  ([#1940](https://github.com/SocialGouv/iterion/issues/1940),
+  ([#1940](https://github.com/iterion-cloud/iterion/issues/1940),
   [backends.md](../../backends.md#claw)). An embedding that wires none
   earns the typed refusal, never claw's `{"status": "running"}` stub:
   the rule ADR-178 keeps, a capability served or typed-refused, never

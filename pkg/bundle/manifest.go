@@ -15,12 +15,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/yamlx"
+	"github.com/iterion-cloud/iterion/internal/yamlx"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/llmroute"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/llmroute"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // CurrentManifestSchema is the manifest schema version this build understands.

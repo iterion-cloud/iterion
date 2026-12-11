@@ -116,7 +116,7 @@ describe("assistant action request boundary", () => {
         changed_files: ["bots/shared/main.bot"],
         commit_sha: "a".repeat(40),
         branch: "fix/shared-bot",
-        pr_url: "https://github.com/SocialGouv/iterion/pull/1125",
+        pr_url: "https://github.com/iterion-cloud/iterion/pull/1125",
         next_step: "Resume the source task",
         handoff_id: "model-handoff",
         destination_run_id: "model-run",

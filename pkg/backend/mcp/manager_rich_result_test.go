@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 )
 
 // The CM-7 wiring at the MCP seam: the registration closure's observation

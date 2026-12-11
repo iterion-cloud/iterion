@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/auth/wsticket"
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/auth/wsticket"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // wsTicketTTL bounds how long a minted WS ticket is redeemable. A client mints

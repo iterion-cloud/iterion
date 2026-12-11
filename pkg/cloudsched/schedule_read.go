@@ -1,6 +1,6 @@
 package cloudsched
 
-import "github.com/SocialGouv/iterion/pkg/store"
+import "github.com/iterion-cloud/iterion/pkg/store"
 
 // ScheduleForRead is sb as a read surface hands it out: LastRunError, a copy
 // of the last run's Error, read through store.WithoutCredentialIdentities. A

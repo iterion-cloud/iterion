@@ -4,7 +4,7 @@
 - **Date**: 2026-10-23
 - **Deciders**: jo (the new-approach arbitration), Claude (the machine's design, its implementation, the rounds that forced it)
 - **Extends**: [ADR-134](134-identity-tree-read-separately-credentials-derive-at-the-chokepoint.md) — the session lineage the machine binds to, and `/api/auth/me`'s `expires_at` it holds
-- **Serves**: [#1668](https://github.com/SocialGouv/iterion/issues/1668); every future client surface (CLI, desktop, a new pane)
+- **Serves**: [#1668](https://github.com/iterion-cloud/iterion/issues/1668); every future client surface (CLI, desktop, a new pane)
 
 ## Context
 

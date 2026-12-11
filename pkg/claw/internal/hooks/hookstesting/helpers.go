@@ -4,7 +4,7 @@
 // within the module can import it, and its test-only intent is clear.
 package hookstesting
 
-import "github.com/SocialGouv/iterion/pkg/claw/hooks"
+import "github.com/iterion-cloud/iterion/pkg/claw/hooks"
 
 // NewHookRunnerWithOverride creates a HookRunner for testing that will return
 // the given permission override on the first PreToolUse call. This is used

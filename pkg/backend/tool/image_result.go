@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 )
 
 // reducibleImageProducers are the tools whose image the tool loop may decode

@@ -20,7 +20,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/SocialGouv/iterion/internal/corpusreading"
+	"github.com/iterion-cloud/iterion/internal/corpusreading"
 )
 
 func main() {

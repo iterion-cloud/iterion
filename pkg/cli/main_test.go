@@ -4,9 +4,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/clitest"
-	"github.com/SocialGouv/iterion/internal/detecttest"
-	"github.com/SocialGouv/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	"github.com/iterion-cloud/iterion/internal/detecttest"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
 )
 
 // `iterion run` takes its workspace from the process cwd. Under `go test`

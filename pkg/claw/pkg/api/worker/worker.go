@@ -3,7 +3,7 @@
 package worker
 
 import (
-	workerpkg "github.com/SocialGouv/iterion/pkg/claw/internal/runtime/worker"
+	workerpkg "github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/worker"
 )
 
 type WorkerRegistry = workerpkg.WorkerRegistry

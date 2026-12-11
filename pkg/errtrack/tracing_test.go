@@ -9,7 +9,7 @@ import (
 
 	sentry "github.com/getsentry/sentry-go"
 
-	"github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/log"
 )
 
 func rate(v float64) *float64 { return &v }

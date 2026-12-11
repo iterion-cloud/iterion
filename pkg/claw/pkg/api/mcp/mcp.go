@@ -6,7 +6,7 @@ package mcp
 import (
 	"context"
 
-	mcppkg "github.com/SocialGouv/iterion/pkg/claw/internal/mcp"
+	mcppkg "github.com/iterion-cloud/iterion/pkg/claw/internal/mcp"
 )
 
 type Registry = mcppkg.Registry

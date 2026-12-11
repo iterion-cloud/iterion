@@ -15,7 +15,7 @@ import (
 	goruntime "runtime"
 	"strings"
 
-	cli "github.com/SocialGouv/iterion/pkg/cli"
+	cli "github.com/iterion-cloud/iterion/pkg/cli"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -181,8 +181,8 @@ func (a *App) GetAppInfo() AppInfo {
 		OS:            goruntime.GOOS,
 		Arch:          goruntime.GOARCH,
 		License:       "MIT",
-		Homepage:      "https://github.com/SocialGouv/iterion",
-		IssueTracker:  "https://github.com/SocialGouv/iterion/issues",
+		Homepage:      "https://github.com/iterion-cloud/iterion",
+		IssueTracker:  "https://github.com/iterion-cloud/iterion/issues",
 		Documentation: "https://socialgouv.github.io/iterion/",
 	}
 }

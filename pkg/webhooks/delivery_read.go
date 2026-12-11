@@ -1,6 +1,6 @@
 package webhooks
 
-import "github.com/SocialGouv/iterion/pkg/store"
+import "github.com/iterion-cloud/iterion/pkg/store"
 
 // DeliveryForRead is d as a read surface hands it out: LastRunError, a copy
 // of the launched run's Error, read through store.WithoutCredentialIdentities.

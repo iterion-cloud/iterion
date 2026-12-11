@@ -87,7 +87,7 @@ meets on its own (the per-team aggregate above), so an org of several teams
 can read above the quota with no team over budget. The override reaches the
 counters of the teams that exist when it is written; a team added later
 meets the 1 GiB default until the override is written again
-([#3754](https://github.com/SocialGouv/iterion/issues/3754)). The per-space write CAS
+([#3754](https://github.com/iterion-cloud/iterion/issues/3754)). The per-space write CAS
 is what actually blocks an over-budget write.
 
 ## REST surface

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // The sandbox browser image is the one place a cloud rgaa-audit run can find a

@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/clitest"
-	"github.com/SocialGouv/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/internal/clitest"
+	"github.com/iterion-cloud/iterion/pkg/cli"
 )
 
 // A finding with no position is usually the CONSEQUENCE of a positioned one:

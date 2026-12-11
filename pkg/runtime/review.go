@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
-	"github.com/SocialGouv/iterion/pkg/internal/strutil"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/internal/strutil"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // review.go — the guided review-&-merge gate (interaction: review).

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/stdiotest"
+	"github.com/iterion-cloud/iterion/internal/stdiotest"
 )
 
 // A full pipe must not stop the operation being observed. The subprocess is

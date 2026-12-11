@@ -9,7 +9,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // correctionAccounts serializes receipt reconciliation and checkpoint capture.

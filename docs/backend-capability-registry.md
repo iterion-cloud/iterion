@@ -72,7 +72,7 @@ from the same measurement and folded, not declared twice, so the cell and its
 scopes cannot disagree.
 
 The axes reference the still-open work in
-[epic #1404](https://github.com/SocialGouv/iterion/issues/1404): permission,
+[epic #1404](https://github.com/iterion-cloud/iterion/issues/1404): permission,
 resume, fork, session, MCP, subagents, workspace commands, allowed tools,
 bundle skills, image/presence, proxy/SSRF, metering, interaction and provider
 routing. **None of its 19 sub-issues is implemented or closed by this seed.**

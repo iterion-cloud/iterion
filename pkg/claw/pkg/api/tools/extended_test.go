@@ -4,12 +4,12 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/lsp"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/mcp"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/task"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/team"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/worker"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/lsp"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/mcp"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/task"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/team"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/worker"
 )
 
 // TestExtendedToolFactories verifies that every newly-exposed tool

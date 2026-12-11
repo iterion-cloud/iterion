@@ -1,6 +1,6 @@
 # Portail P0 — banc comparatif
 
-Prototype expérimental pour [#4103](https://github.com/SocialGouv/iterion/issues/4103).
+Prototype expérimental pour [#4103](https://github.com/iterion-cloud/iterion/issues/4103).
 Le [lot riche](../../../docs/agents/orientation/portal-rich-surfaces.md) ajoute
 une configuration de bot et un tableau d’équipe à `/?suite=rich&variant=json`
 (ou `variant=native`). Le sélecteur conserve les données entre les renderers.

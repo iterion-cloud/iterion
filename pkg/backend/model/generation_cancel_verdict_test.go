@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 )
 
 // unobservedCancel is a context whose cancellation no select can observe:

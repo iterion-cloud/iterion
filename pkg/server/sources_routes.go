@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/auth"
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/polling"
-	"github.com/SocialGouv/iterion/pkg/dispatcher"
+	"github.com/iterion-cloud/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/polling"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher"
 )
 
 // sourceEntry is one catalog card.

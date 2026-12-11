@@ -8,7 +8,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/numeric"
+	"github.com/iterion-cloud/iterion/pkg/numeric"
 )
 
 // NumericMode selects a whole evaluation's numeric contract. It is independent

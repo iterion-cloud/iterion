@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 )
 
 // ---------------------------------------------------------------------------

@@ -9,8 +9,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // oauthRefreshHTTPTimeout bounds a single token-refresh round-trip. The loop

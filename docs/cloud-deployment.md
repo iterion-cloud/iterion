@@ -20,7 +20,7 @@ helm install iterion oci://ghcr.io/socialgouv/charts/iterion \
   -f values.yaml
 ```
 
-Pick `<semver>` from the [iterion releases](https://github.com/SocialGouv/iterion/releases);
+Pick `<semver>` from the [iterion releases](https://github.com/iterion-cloud/iterion/releases);
 the chart `version` is kept in lock-step with the binary `appVersion`,
 so `helm install --version 0.5.3` deploys the iterion 0.5.3 image.
 
@@ -785,7 +785,7 @@ gh api /orgs/SocialGouv/packages/container/iterion/versions \
 # own, case-sensitive spelling (`SocialGouv`)
 cosign verify ghcr.io/socialgouv/iterion@sha256:… \
   --certificate-identity-regexp \
-    '^https://github\.com/SocialGouv/iterion/\.github/workflows/_build-image\.yml@refs/tags/v[0-9]' \
+    '^https://github\.com/iterion-cloud/iterion/\.github/workflows/_build-image\.yml@refs/tags/v[0-9]' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

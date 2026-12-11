@@ -12,10 +12,10 @@ import (
 	"sort"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ForkSpec describes a fork request — a "create-an-alternative-future"

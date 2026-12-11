@@ -133,7 +133,7 @@ the parse-stage `E0xx` codes are in
 ## The skill
 
 - One skill, `iterion-dsl` (`SKILL.md` at the repository root, installed with
-  `npx skills add https://github.com/SocialGouv/iterion --skill iterion-dsl`),
+  `npx skills add https://github.com/iterion-cloud/iterion --skill iterion-dsl`),
   mirrored in the whats-next quickref the runs carry. Its reference section is
   generated from the registry; its "Rules the grammar does not show" are the
   rules the authoring probes had to guess; its loop is written down — write,

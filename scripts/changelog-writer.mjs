@@ -16,7 +16,7 @@ import createPreset from 'conventional-changelog-conventionalcommits'
 export const HEADER = `# Changelog
 
 Generated from Conventional Commits at each release. Older majors are archived
-under [docs/changelog/](https://github.com/SocialGouv/iterion/tree/main/docs/changelog).`
+under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).`
 
 // Longest "why" excerpt kept under a release entry, in characters.
 const MAX_PROSE = 500

@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/apikit/telemetry/otlpgrpc"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/apikit/telemetry/otlpgrpc"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestNewOTLPGRPCExporter_RejectsEmptyEndpoint(t *testing.T) {

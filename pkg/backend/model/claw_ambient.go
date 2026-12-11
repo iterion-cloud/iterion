@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	clawrt "github.com/SocialGouv/iterion/pkg/claw/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	clawrt "github.com/iterion-cloud/iterion/pkg/claw/pkg/runtime"
 )
 
 // clawAmbientMaxBytes lifts claw-code-go's 48 KiB memory cap: the cap

@@ -14,7 +14,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // fitJPEGQuality is the quality an oversized image is re-encoded at: a

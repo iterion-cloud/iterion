@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/sessionpack"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawrt "github.com/SocialGouv/iterion/pkg/claw/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/sessionpack"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawrt "github.com/iterion-cloud/iterion/pkg/claw/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 const (

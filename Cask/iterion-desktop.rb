@@ -2,10 +2,10 @@ cask "iterion-desktop" do
   version "4.6.0"
   sha256 "15ee197ccb9497f12ff53a8a0d6623cd2a6d354d51e3a9de1712ba1a01a0165b"
 
-  url "https://github.com/SocialGouv/iterion/releases/download/v#{version}/iterion-desktop-darwin-universal.zip"
+  url "https://github.com/iterion-cloud/iterion/releases/download/v#{version}/iterion-desktop-darwin-universal.zip"
   name "Iterion Desktop"
   desc "Build, run and orchestrate agentic AI workflows — desktop app"
-  homepage "https://github.com/SocialGouv/iterion"
+  homepage "https://github.com/iterion-cloud/iterion"
 
   livecheck do
     url :url

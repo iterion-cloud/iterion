@@ -3,9 +3,9 @@ package tools
 import (
 	"context"
 
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/tools"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api/lsp"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api/lsp"
 )
 
 func LspTool() api.Tool { return intl.LspTool() }

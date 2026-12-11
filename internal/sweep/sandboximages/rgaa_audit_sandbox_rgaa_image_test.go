@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // The rgaa sandbox image class (#2632, decision (a)) is the one place a

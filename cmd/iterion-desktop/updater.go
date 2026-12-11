@@ -32,7 +32,7 @@ const updaterPublicKeyHex = "f267b9edc0346eddb50478be1cf5f33c5edd67d5c7bac8860a0
 //
 // Override at runtime with ITERION_UPDATE_MANIFEST_URL for local testing
 // (lets you serve a custom manifest with `python -m http.server`).
-const updateManifestURL = "https://github.com/SocialGouv/iterion/releases/latest/download/iterion-desktop-manifest.json"
+const updateManifestURL = "https://github.com/iterion-cloud/iterion/releases/latest/download/iterion-desktop-manifest.json"
 
 // Release describes a single available update.
 type Release struct {

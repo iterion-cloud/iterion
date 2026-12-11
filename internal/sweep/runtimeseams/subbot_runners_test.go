@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // TestEverySubbotRunnerHandsTheChildItsWorktreeFacts: the in-place rule reads

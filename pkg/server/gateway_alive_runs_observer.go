@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	cloudmetrics "github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	"github.com/SocialGouv/iterion/pkg/store"
+	cloudmetrics "github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // gatewayAliveRunsObserveInterval is how often the per-gateway gauge is

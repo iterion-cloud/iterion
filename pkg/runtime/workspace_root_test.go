@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A handle that stands for a MISSING one grants nothing: the zero value of

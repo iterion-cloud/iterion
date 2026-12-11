@@ -16,7 +16,7 @@ set -euo pipefail
 
 DIR="${1:?usage: generate-manifest.sh <dir>}"
 VERSION="${VERSION:?VERSION env var required}"
-RELEASE_BASE_URL="https://github.com/SocialGouv/iterion/releases/download/${VERSION}"
+RELEASE_BASE_URL="https://github.com/iterion-cloud/iterion/releases/download/${VERSION}"
 MANIFEST="$DIR/iterion-desktop-manifest.json"
 
 # Map each artefact to its (GOOS/GOARCH) key in the manifest.
@@ -96,7 +96,7 @@ released_at=$(date -u +%FT%TZ)
     first=0
   done
   printf '},'
-  printf '"release_notes_url":"https://github.com/SocialGouv/iterion/releases/tag/%s"' "$VERSION"
+  printf '"release_notes_url":"https://github.com/iterion-cloud/iterion/releases/tag/%s"' "$VERSION"
   printf '}'
 } > "$MANIFEST"
 

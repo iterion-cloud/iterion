@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
 )
 
 // The package witness judges subscriptions through pkg/connector/binding,

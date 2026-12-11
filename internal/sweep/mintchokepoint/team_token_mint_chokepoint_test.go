@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/astexpr"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/astexpr"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // The class the derivation chokepoint closes is no longer defined by a shape
@@ -132,7 +132,7 @@ var mintVerdictUses = map[string]string{
 
 // modulePath is the module's own import path, which an alias must resolve a
 // verdict stamper's package by.
-const modulePath = "github.com/SocialGouv/iterion"
+const modulePath = "github.com/iterion-cloud/iterion"
 
 // mintVerb is one primitive that fabricates a team token, in the two
 // spellings source can reach it by.
@@ -153,8 +153,8 @@ type mintVerb struct {
 }
 
 var teamTokenMintVerbs = []mintVerb{
-	{call: "webhooks.MintToken", home: "pkg/webhooks", bare: "MintToken", pkgPath: "github.com/SocialGouv/iterion/pkg/webhooks"},
-	{call: "configshare.MintToken", home: "pkg/configshare", bare: "MintToken", pkgPath: "github.com/SocialGouv/iterion/pkg/configshare"},
+	{call: "webhooks.MintToken", home: "pkg/webhooks", bare: "MintToken", pkgPath: "github.com/iterion-cloud/iterion/pkg/webhooks"},
+	{call: "configshare.MintToken", home: "pkg/configshare", bare: "MintToken", pkgPath: "github.com/iterion-cloud/iterion/pkg/configshare"},
 	{call: "CreateInvitation"},
 }
 

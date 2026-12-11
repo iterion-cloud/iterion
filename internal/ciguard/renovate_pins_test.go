@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/treeskip"
+	"github.com/iterion-cloud/iterion/internal/treeskip"
 )
 
 // versionPin matches a Dockerfile line that pins a tool version through a

@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
 	"github.com/spf13/cobra"
 )
 

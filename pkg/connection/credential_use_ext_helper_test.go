@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // extUses is a UseRecorder that keeps every use it is handed.

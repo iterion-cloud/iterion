@@ -2,10 +2,10 @@ package runtime
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/internal/detecttest"
-	"github.com/SocialGouv/iterion/internal/hometest"
-	"github.com/SocialGouv/iterion/internal/pricingtest"
-	"github.com/SocialGouv/iterion/internal/proctest"
+	"github.com/iterion-cloud/iterion/internal/detecttest"
+	"github.com/iterion-cloud/iterion/internal/hometest"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/proctest"
 	"io"
 	"os"
 	"sync"

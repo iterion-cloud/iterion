@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Review-tier tests (native:685 / SocialGouv/iterion#685): prove the

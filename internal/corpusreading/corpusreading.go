@@ -25,8 +25,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/mdcode"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/internal/mdcode"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // Golden is the pinned reading, relative to the repository root.

@@ -16,9 +16,9 @@ import (
 
 	webpushgo "github.com/SherClockHolmes/webpush-go"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/usernotify"
-	"github.com/SocialGouv/iterion/pkg/usernotify/webpush"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/usernotify"
+	"github.com/iterion-cloud/iterion/pkg/usernotify/webpush"
 )
 
 const pushKeys = `"keys":{"p256dh":"p","auth":"a"}`

@@ -4,9 +4,9 @@ import (
 	"context"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/secrethost"
-	"github.com/SocialGouv/iterion/pkg/sandbox/netproxy"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secrethost"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // sandbox_credential_crossing.go is the proxy's half of ADR-162 decision 7:

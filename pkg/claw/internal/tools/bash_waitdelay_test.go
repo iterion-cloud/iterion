@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/permissions"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
 )
 
 // TestExecuteBashWaitDelayOverrideNamesTheKnob is the witness for

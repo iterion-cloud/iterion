@@ -5,8 +5,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/alert"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/alert"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // The alert registry: alert-only topics keyed by registration, one epoch

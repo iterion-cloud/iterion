@@ -3,7 +3,7 @@ package reviewtopology
 import (
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/detect"
+	"github.com/iterion-cloud/iterion/pkg/backend/detect"
 )
 
 // The family inventory: the credential-level fact a bot cannot probe —

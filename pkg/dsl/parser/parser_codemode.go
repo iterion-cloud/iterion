@@ -3,7 +3,7 @@ package parser
 import (
 	"strconv"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
 )
 
 // Codemode sub-grammar — the `codemode:` declaration in both of its forms

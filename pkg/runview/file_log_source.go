@@ -1,7 +1,7 @@
 package runview
 
 import (
-	"github.com/SocialGouv/iterion/pkg/runview/runstream"
+	"github.com/iterion-cloud/iterion/pkg/runview/runstream"
 )
 
 // startLogSource spawns a goroutine that tails the run's run.log (via

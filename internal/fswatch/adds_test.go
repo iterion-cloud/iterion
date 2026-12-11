@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/proctest"
+	"github.com/iterion-cloud/iterion/internal/proctest"
 )
 
 // The constructor inventory beside this test reads syntax trees, and its own

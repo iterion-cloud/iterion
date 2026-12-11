@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/repograph"
+	"github.com/iterion-cloud/iterion/pkg/repograph"
 )
 
 // localMapTools exposes the repository graph (pkg/repograph) to an agent

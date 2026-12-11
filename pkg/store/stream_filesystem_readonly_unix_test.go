@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/testfs"
+	"github.com/iterion-cloud/iterion/internal/testfs"
 )
 
 func TestFilesystemStreamReadonlyMissingLock(t *testing.T) {

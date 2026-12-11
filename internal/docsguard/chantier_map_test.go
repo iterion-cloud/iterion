@@ -11,7 +11,7 @@ import (
 
 var (
 	chantierMapCount = regexp.MustCompile(`The (\d+) open epics`)
-	chantierMapIssue = regexp.MustCompile(`https://github\.com/SocialGouv/iterion/issues/(\d+)`)
+	chantierMapIssue = regexp.MustCompile(`https://github\.com/iterion-cloud/iterion/issues/(\d+)`)
 )
 
 // TestTheChantierMapCountsItsOwnRows holds the chantier map of

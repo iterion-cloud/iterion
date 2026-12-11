@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // Service orchestrates a read/write through forge.FileClient over the pinned

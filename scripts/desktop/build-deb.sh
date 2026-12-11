@@ -106,7 +106,7 @@ fi
 
 cat > "$stage/usr/share/doc/iterion-desktop/copyright" <<'EOF'
 Iterion Desktop
-Upstream: https://github.com/SocialGouv/iterion
+Upstream: https://github.com/iterion-cloud/iterion
 License: Apache-2.0
 EOF
 
@@ -121,7 +121,7 @@ Architecture: ${ARCH}
 Depends: libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0, libsoup-3.0-0
 Recommends: gtk-update-icon-cache
 Maintainer: SocialGouv <opensource@social.gouv.fr>
-Homepage: https://github.com/SocialGouv/iterion
+Homepage: https://github.com/iterion-cloud/iterion
 Installed-Size: ${installed_size}
 Description: Iterion Desktop — build, run and orchestrate agentic AI workflows
  Native desktop wrapper around the iterion studio and runtime,

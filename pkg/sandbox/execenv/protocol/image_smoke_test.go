@@ -67,7 +67,7 @@ func TestGuestDependencyClosure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("guest dependency closure: %v: %s", err, stderr)
 	}
-	allowed := map[string]bool{"github.com/SocialGouv/iterion/cmd/iterion-execenv-guest": true, "github.com/SocialGouv/iterion/pkg/sandbox/execenv/protocol": true}
+	allowed := map[string]bool{"github.com/iterion-cloud/iterion/cmd/iterion-execenv-guest": true, "github.com/iterion-cloud/iterion/pkg/sandbox/execenv/protocol": true}
 	for _, dependency := range strings.Fields(string(output)) {
 		if !allowed[dependency] {
 			t.Errorf("guest imports non-leaf dependency %s", dependency)

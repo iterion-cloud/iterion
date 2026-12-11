@@ -6,7 +6,7 @@ import (
 
 	"context"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A bot that ended DECLINED did not fail: it read its task, concluded the

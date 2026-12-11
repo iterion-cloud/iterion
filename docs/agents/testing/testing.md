@@ -61,7 +61,7 @@ The spend is real, so it is arbitrated, not assumed:
 - **Prefer one target to a sweep.** Bounded and repeatable beats exhaustive
   and unaffordable.
 - **Record the result** — the last-green ledger
-  ([#1422](https://github.com/SocialGouv/iterion/issues/1422)) exists so the
+  ([#1422](https://github.com/iterion-cloud/iterion/issues/1422)) exists so the
   next session can answer "does this still pass?" for free. Until it lands,
   say it in the PR.
 - **If the budget says no, say no in writing.** "Not re-proven, would cost
@@ -79,7 +79,7 @@ has cost money and bought nothing.
 
 Full reference for the live layer (harness, judge panel, env knobs, authoring
 a new target): [`docs/live-e2e-coverage.md`](../../live-e2e-coverage.md).
-Chantier and current state: [epic #1410](https://github.com/SocialGouv/iterion/issues/1410).
+Chantier and current state: [epic #1410](https://github.com/iterion-cloud/iterion/issues/1410).
 
 ## Testing Patterns
 

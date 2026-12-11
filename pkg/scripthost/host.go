@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/proc"
-	"github.com/SocialGouv/iterion/pkg/scripthost/toolindex"
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/scripthost/toolindex"
 )
 
 // MaxStderrBytes caps what the parent keeps of a dead child's stderr. A Go

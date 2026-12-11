@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/migrate"
-	"github.com/SocialGouv/iterion/pkg/migrate/epoch"
-	"github.com/SocialGouv/iterion/pkg/migrate/migratetest"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
+	"github.com/iterion-cloud/iterion/pkg/migrate/migratetest"
 )
 
 func record(t *testing.T, l migrate.Ledger, e migrate.Entry) {

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/piext"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate/pisdk"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/piext"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate/pisdk"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 )
 
 // The control channel between the iterion pi extension and this process.

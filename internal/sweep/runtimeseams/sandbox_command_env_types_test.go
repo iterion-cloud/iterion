@@ -5,8 +5,8 @@ import (
 	"go/types"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/modtypes"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/modtypes"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 func TestCommandEnvironmentInventoryComposedTypes(t *testing.T) {
@@ -29,7 +29,7 @@ func TestCommandEnvironmentInventoryComposedTypes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			src := fmt.Sprintf("package probe\nimport(\"context\"; ex \"os/exec\"; sb \"github.com/SocialGouv/iterion/pkg/sandbox\")\n%s\n%s", tc.decl, tc.body)
+			src := fmt.Sprintf("package probe\nimport(\"context\"; ex \"os/exec\"; sb \"github.com/iterion-cloud/iterion/pkg/sandbox\")\n%s\n%s", tc.decl, tc.body)
 			p, e := m.CheckSource("review/probe", "probe.go", src)
 			if e != nil {
 				t.Fatal(e)
@@ -51,14 +51,14 @@ func TestCommandEnvironmentInventoryOppositeValues(t *testing.T) {
 		name, src string
 		want      map[string]int
 	}{
-		{"dot imports", `package probe; import("context"; . "github.com/SocialGouv/iterion/pkg/sandbox");func caller(ctx context.Context,r Run){_=r.Command(ctx,nil,ExecOpts{})}`, map[string]int{"probe.go:caller": 1}},
-		{"package variable", `package probe; import("context"; sb "github.com/SocialGouv/iterion/pkg/sandbox");var entry=sb.Run.Command;func caller(ctx context.Context,r sb.Run){_=entry(r,ctx,nil,sb.ExecOpts{})}`, map[string]int{"probe.go:<package>": 1, "probe.go:caller": 1}},
-		{"pointer callback", `package probe; import("context"; ex "os/exec"; sb "github.com/SocialGouv/iterion/pkg/sandbox");func caller(ctx context.Context,p *func(context.Context,[]string,sb.ExecOpts)*ex.Cmd){_=(*p)(ctx,nil,sb.ExecOpts{})}`, map[string]int{"probe.go:caller": 1}},
-		{"asserted callback", `package probe; import("context"; ex "os/exec"; sb "github.com/SocialGouv/iterion/pkg/sandbox");func caller(ctx context.Context,p any){_=p.(func(context.Context,[]string,sb.ExecOpts)*ex.Cmd)(ctx,nil,sb.ExecOpts{})}`, map[string]int{"probe.go:caller": 1}},
-		{"factory definitions are not references", `package probe; import("context"; ex "os/exec"; sb "github.com/SocialGouv/iterion/pkg/sandbox");type F func(context.Context,[]string,sb.ExecOpts)*ex.Cmd;type Data struct{ Command F }; var _ F`, map[string]int{}},
-		{"different named options", `package probe; import("context"; ex "os/exec"; sb "github.com/SocialGouv/iterion/pkg/sandbox");type Different sb.ExecOpts;func caller(ctx context.Context,f func(context.Context,[]string,Different)*ex.Cmd){_=f(ctx,nil,Different{})}`, map[string]int{}},
+		{"dot imports", `package probe; import("context"; . "github.com/iterion-cloud/iterion/pkg/sandbox");func caller(ctx context.Context,r Run){_=r.Command(ctx,nil,ExecOpts{})}`, map[string]int{"probe.go:caller": 1}},
+		{"package variable", `package probe; import("context"; sb "github.com/iterion-cloud/iterion/pkg/sandbox");var entry=sb.Run.Command;func caller(ctx context.Context,r sb.Run){_=entry(r,ctx,nil,sb.ExecOpts{})}`, map[string]int{"probe.go:<package>": 1, "probe.go:caller": 1}},
+		{"pointer callback", `package probe; import("context"; ex "os/exec"; sb "github.com/iterion-cloud/iterion/pkg/sandbox");func caller(ctx context.Context,p *func(context.Context,[]string,sb.ExecOpts)*ex.Cmd){_=(*p)(ctx,nil,sb.ExecOpts{})}`, map[string]int{"probe.go:caller": 1}},
+		{"asserted callback", `package probe; import("context"; ex "os/exec"; sb "github.com/iterion-cloud/iterion/pkg/sandbox");func caller(ctx context.Context,p any){_=p.(func(context.Context,[]string,sb.ExecOpts)*ex.Cmd)(ctx,nil,sb.ExecOpts{})}`, map[string]int{"probe.go:caller": 1}},
+		{"factory definitions are not references", `package probe; import("context"; ex "os/exec"; sb "github.com/iterion-cloud/iterion/pkg/sandbox");type F func(context.Context,[]string,sb.ExecOpts)*ex.Cmd;type Data struct{ Command F }; var _ F`, map[string]int{}},
+		{"different named options", `package probe; import("context"; ex "os/exec"; sb "github.com/iterion-cloud/iterion/pkg/sandbox");type Different sb.ExecOpts;func caller(ctx context.Context,f func(context.Context,[]string,Different)*ex.Cmd){_=f(ctx,nil,Different{})}`, map[string]int{}},
 		{"SDK aliases recursive", `package probe; import("context"; ex "os/exec");type S=string;type B=bool;type C=ex.Cmd;func caller(ctx context.Context,f func(context.Context,S,[]S,S,map[S]S,B)*C){_=f(ctx,"",nil,"",nil,false)}`, map[string]int{"probe.go:caller": 1}},
-		{"distinct named command", `package probe; import("context"; ex "os/exec"; sb "github.com/SocialGouv/iterion/pkg/sandbox");type C ex.Cmd;func caller(ctx context.Context,f func(context.Context,[]string,sb.ExecOpts)*C){_=f(ctx,nil,sb.ExecOpts{})}`, map[string]int{}},
+		{"distinct named command", `package probe; import("context"; ex "os/exec"; sb "github.com/iterion-cloud/iterion/pkg/sandbox");type C ex.Cmd;func caller(ctx context.Context,f func(context.Context,[]string,sb.ExecOpts)*C){_=f(ctx,nil,sb.ExecOpts{})}`, map[string]int{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, e := m.CheckSource("review/opposite", "probe.go", tc.src)
@@ -82,7 +82,7 @@ func TestCommandEnvironmentInventoryNamedScope(t *testing.T) {
 		name, path, source string
 		want               int
 	}{
-		{"local unrelated ExecOpts", "github.com/SocialGouv/iterion/pkg/sandbox", `package sandbox
+		{"local unrelated ExecOpts", "github.com/iterion-cloud/iterion/pkg/sandbox", `package sandbox
 import("context";"os/exec")
 type ExecOpts struct{ Public bool }
 func unrelated(ctx context.Context){
@@ -91,13 +91,13 @@ func unrelated(ctx context.Context){
  _=f(ctx,nil,ExecOpts{command:"true"})
 }`, 0},
 		{"local alias real ExecOpts", "review/aliases", `package probe
-import("context";"os/exec";sb "github.com/SocialGouv/iterion/pkg/sandbox")
+import("context";"os/exec";sb "github.com/iterion-cloud/iterion/pkg/sandbox")
 func unrelated(ctx context.Context,f func(context.Context,[]string,sb.ExecOpts)*exec.Cmd){
  type ExecOpts = sb.ExecOpts
  _=f(ctx,nil,ExecOpts{})
 }`, 1},
 		{"ordinary real factory", "review/ordinary", `package probe
-import("context";sb "github.com/SocialGouv/iterion/pkg/sandbox")
+import("context";sb "github.com/iterion-cloud/iterion/pkg/sandbox")
 func unrelated(ctx context.Context,r sb.Run){_=r.Command(ctx,nil,sb.ExecOpts{})}`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,12 +119,12 @@ func TestCommandEnvironmentInventoryExportScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg := m.Package("github.com/SocialGouv/iterion/pkg/sandbox")
+	pkg := m.Package("github.com/iterion-cloud/iterion/pkg/sandbox")
 	source := pkg.Types.Scope().Lookup("ExecOpts")
 	if source == nil {
 		t.Fatal("missing source ExecOpts")
 	}
-	p, err := m.CheckSource("review/imports", "scope.go", `package probe;import sb "github.com/SocialGouv/iterion/pkg/sandbox";func caller(opts sb.ExecOpts){type Alias=sb.ExecOpts;var local Alias;_=local;_=opts}`)
+	p, err := m.CheckSource("review/imports", "scope.go", `package probe;import sb "github.com/iterion-cloud/iterion/pkg/sandbox";func caller(opts sb.ExecOpts){type Alias=sb.ExecOpts;var local Alias;_=local;_=opts}`)
 	if err != nil {
 		t.Fatal(err)
 	}

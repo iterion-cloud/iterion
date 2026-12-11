@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"maps"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // digestFormat versions the canonical document ManifestDigest hashes. A

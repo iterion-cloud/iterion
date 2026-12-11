@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/permissions"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/permissions"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // CM-8: a bash call made from inside a codemode program re-caps its output to

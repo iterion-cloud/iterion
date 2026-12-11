@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/astexpr"
-	"github.com/SocialGouv/iterion/pkg/auth"
+	"github.com/iterion-cloud/iterion/internal/astexpr"
+	"github.com/iterion-cloud/iterion/pkg/auth"
 )
 
 // The derivation chokepoint's module-wide guards — the primitives' demand,

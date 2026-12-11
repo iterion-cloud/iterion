@@ -14,7 +14,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/SocialGouv/iterion/internal/safepath"
+	"github.com/iterion-cloud/iterion/internal/safepath"
 )
 
 // AnswerBindSourceCheck re-asks one recorded check: is the source still the

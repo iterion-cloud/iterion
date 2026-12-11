@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 
 import { publicSitePath } from './public-links.mjs'
 
-export const REPO = 'https://github.com/SocialGouv/iterion'
+export const REPO = 'https://github.com/iterion-cloud/iterion'
 const BLOB = `${REPO}/blob/main`
 
 // Extensions that are source artifacts, not site pages: even when referenced

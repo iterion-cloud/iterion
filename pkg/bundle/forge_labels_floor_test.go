@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/floortest"
+	"github.com/iterion-cloud/iterion/internal/floortest"
 )
 
 // Each label key owes the release floor its pin names, through the one

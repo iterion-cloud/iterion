@@ -13,8 +13,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/address"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
-	"github.com/SocialGouv/iterion/internal/testfs"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/testfs"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func TestMongoContextIdentityKeepsUnixSymlinkDotDotDestinations(t *testing.T) {

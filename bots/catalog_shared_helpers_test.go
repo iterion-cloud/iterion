@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
 )
 
 // stripSkillsDeclarations removes everything the MODEL never reads, so that

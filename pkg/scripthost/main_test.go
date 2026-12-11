@@ -18,7 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/SocialGouv/iterion/internal/proctest"
+	"github.com/iterion-cloud/iterion/internal/proctest"
 )
 
 // TestMain makes this test binary able to BE the escape helper's child, and

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // refutedReuseClaims are claims about the reuse pre-check that measurement

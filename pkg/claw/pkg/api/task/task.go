@@ -3,7 +3,7 @@
 package task
 
 import (
-	taskpkg "github.com/SocialGouv/iterion/pkg/claw/internal/runtime/task"
+	taskpkg "github.com/iterion-cloud/iterion/pkg/claw/internal/runtime/task"
 )
 
 type Registry = taskpkg.Registry

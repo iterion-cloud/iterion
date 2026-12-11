@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/testparallel"
+	"github.com/iterion-cloud/iterion/internal/testparallel"
 )
 
 // processWideCalls are the calls whose effect or reading spans the whole test

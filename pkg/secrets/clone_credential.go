@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/secure/hostfold"
+	"github.com/iterion-cloud/iterion/pkg/secure/hostfold"
 )
 
 // CloneCredentialNames is the precedence a repo-targeted run's forge token is

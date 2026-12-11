@@ -2,7 +2,7 @@
 package foundry
 
 import (
-	internal "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/foundry"
+	internal "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/foundry"
 )
 
 // Provider implements api.Provider for Azure AI Foundry (stub).

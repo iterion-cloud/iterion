@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-const mod = "github.com/SocialGouv/iterion"
+const mod = "github.com/iterion-cloud/iterion"
 
 // fixture writes an allowlist, a baseline and a saved analyser report under a
 // test-owned directory and returns options pointing at them.

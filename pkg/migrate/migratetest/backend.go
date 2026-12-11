@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
 )
 
 // Env is one store under test: its ledger, its handles, its fixture

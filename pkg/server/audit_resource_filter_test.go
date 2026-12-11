@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/audit"
+	"github.com/iterion-cloud/iterion/pkg/audit"
 )
 
 func TestTeamAuditResourceFilter(t *testing.T) {

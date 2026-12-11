@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 const producerSkillBody = "---\nname: shared-playbook\ndescription: The gate the consumers used to each carry a copy of.\n---\n\nRun the gate.\n"

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // A cloud runner once wrote the run's forge token, in plaintext, to

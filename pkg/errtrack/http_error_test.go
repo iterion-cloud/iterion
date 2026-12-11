@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/log"
 	sentry "github.com/getsentry/sentry-go"
+	"github.com/iterion-cloud/iterion/pkg/log"
 )
 
 func TestHTTPFailureCorrelatesWithTheRequestTraceAndLog(t *testing.T) {

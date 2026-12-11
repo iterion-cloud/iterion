@@ -7,10 +7,10 @@ import (
 	"strings"
 	"sync"
 
-	clawcmds "github.com/SocialGouv/iterion/pkg/claw/pkg/api/commands"
+	clawcmds "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/commands"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // SlashCommandsEnv turns the workspace slash-command expansion off for

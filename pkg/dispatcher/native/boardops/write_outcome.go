@@ -1,6 +1,6 @@
 package boardops
 
-import "github.com/SocialGouv/iterion/pkg/dispatcher/native"
+import "github.com/iterion-cloud/iterion/pkg/dispatcher/native"
 
 // write_outcome.go — what a board write's failure says about its effect.
 //

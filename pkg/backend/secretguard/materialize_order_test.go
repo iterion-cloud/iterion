@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secretsink"
 )
 
 // A placeholder can extend another — `a__b`'s begins with `a`'s — and a

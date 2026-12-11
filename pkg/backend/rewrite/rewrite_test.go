@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
 )
 
 func TestParseModeAndResolve(t *testing.T) {

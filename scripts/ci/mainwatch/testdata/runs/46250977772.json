@@ -7,7 +7,7 @@
         "full_name": "SocialGouv/iterion"
     },
     "head_sha": "4943ea18b0cf8b45d0ddb0d5e338ba520bac31b4",
-    "html_url": "https://github.com/SocialGouv/iterion/actions/runs/46250977772",
+    "html_url": "https://github.com/iterion-cloud/iterion/actions/runs/46250977772",
     "id": 46250977772,
     "path": ".github/workflows/tests.yml",
     "run_attempt": 1,

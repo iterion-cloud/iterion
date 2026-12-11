@@ -1,6 +1,6 @@
 # Spike — the permission seam on the `grok` and `kimi` CLI backends
 
-**Issue:** [#476](https://github.com/SocialGouv/iterion/issues/476) — *backends: give
+**Issue:** [#476](https://github.com/iterion-cloud/iterion/issues/476) — *backends: give
 grok and kimi the permission seam pi already has (C176 locks CLI forfaits out of
 every gated bot)*.
 

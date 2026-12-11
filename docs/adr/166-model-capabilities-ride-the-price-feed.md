@@ -5,7 +5,7 @@
 - **Deciders**: jo (architecture, the four arbitrations), Claude (three designs, two judges, the implementation)
 - **Extends**: [ADR-163](163-the-gateway-price-feed-syncs-into-the-database-and-rides-the-ipc.md) — the feed, its fold and its channel are the seat this record reuses; nothing of ADR-163 is reversed.
 - **Relates to**: [ADR-122](122-gateway-models-resolved-exactly.md) (the gateway catalog, whole-entry precedence, exact ids) · [ADR-121](121-adaptive-routing-policy.md) (the routing cells, where the requested effort lives) · [ADR-131](131-tenant-gateway-credential.md) (the team's gateway key, which seals the bundle the feed rides) · [ADR-164](164-configurable-key-pools-attach-per-scope-with-a-fallback-strategy.md) (a `platform` document beside the tenants' in one collection)
-- **Serves**: [#2906](https://github.com/SocialGouv/iterion/issues/2906) (provider/model configuration lives in the database); the retirement of the dedicated runner pools (honorabilite, egapro, vao)
+- **Serves**: [#2906](https://github.com/iterion-cloud/iterion/issues/2906) (provider/model configuration lives in the database); the retirement of the dedicated runner pools (honorabilite, egapro, vao)
 
 ## Context
 

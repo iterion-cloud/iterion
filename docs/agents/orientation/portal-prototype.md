@@ -1,7 +1,7 @@
 # Portail natif P0 — comparaison des composants
 
-Étude exécutée le 4 décembre 2026 pour [#4103](https://github.com/SocialGouv/iterion/issues/4103),
-suite à la [proposition d’epic](https://github.com/SocialGouv/iterion/issues/3135#issuecomment-7409558043).
+Étude exécutée le 4 décembre 2026 pour [#4103](https://github.com/iterion-cloud/iterion/issues/4103),
+suite à la [proposition d’epic](https://github.com/iterion-cloud/iterion/issues/3135#issuecomment-7409558043).
 Le [banc et ses commandes](../../../studio/prototypes/portal/README.md) sont
 isolés du point d’entrée de production.
 

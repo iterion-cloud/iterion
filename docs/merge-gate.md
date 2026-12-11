@@ -147,7 +147,7 @@ Webhook config ([`pkg/webhooks/types.go`](../pkg/webhooks/types.go)):
 ## <a name="review-tiers"></a>Review tiers — glance / guard / audit
 
 A repo's criticality or budget policy can pick ONE preset (`review_tier`)
-instead of tuning five separate vars ([SocialGouv/iterion#685](https://github.com/SocialGouv/iterion/issues/685)):
+instead of tuning five separate vars ([SocialGouv/iterion#685](https://github.com/iterion-cloud/iterion/issues/685)):
 
 | Tier | severity_threshold | max_findings | post_to_board | review_mode | Reviewer model |
 |------|---------------------|--------------|----------------|-------------|-----------------|
@@ -832,7 +832,7 @@ The close collaboration between the reviewer (Revi), the fixer
 `dep-update-guard`) on a **shared gate** is a design point, not an
 accident — but until it is written down in one place, the next agent
 re-derives it from three scattered sections. This is that place
-([SocialGouv/iterion#650](https://github.com/SocialGouv/iterion/issues/650)).
+([SocialGouv/iterion#650](https://github.com/iterion-cloud/iterion/issues/650)).
 
 **What IS wired today:**
 
@@ -871,7 +871,7 @@ re-derives it from three scattered sections. This is that place
   a new push restarts it sooner"), the fixer's ("don't push to this branch
   meanwhile — the run re-clones the head when it resumes"), and a neutral
   one for any other role — never a bot-id branch in the engine
-  ([SocialGouv/iterion#683](https://github.com/SocialGouv/iterion/pull/683); before it, a
+  ([SocialGouv/iterion#683](https://github.com/iterion-cloud/iterion/pull/683); before it, a
   parked Billy read as a parked Revi, observed live on PR #646).
 
 <a name="what-is-not-wired"></a>

@@ -4,8 +4,8 @@ import (
 	"math"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/secrethost"
-	"github.com/SocialGouv/iterion/pkg/dsl/secretsink"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secrethost"
+	"github.com/iterion-cloud/iterion/pkg/dsl/secretsink"
 )
 
 // MaterializeForHost is MaterializeForHostWithin unbounded: the

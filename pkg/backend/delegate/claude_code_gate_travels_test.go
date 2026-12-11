@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 )
 
 // The gate is a PreToolUse hook, so it does not travel on argv — it travels

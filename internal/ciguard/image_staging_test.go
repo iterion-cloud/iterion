@@ -9,7 +9,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/SocialGouv/iterion/internal/testfs"
+	"github.com/iterion-cloud/iterion/internal/testfs"
 )
 
 type stagingStep struct {

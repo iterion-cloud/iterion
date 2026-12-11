@@ -6,7 +6,7 @@ test happen before the assertion, without increasing a wall-clock allowance.
 
 ## Run-log display work
 
-[#3412](https://github.com/SocialGouv/iterion/issues/3412) ejected an unrelated
+[#3412](https://github.com/iterion-cloud/iterion/issues/3412) ejected an unrelated
 connector PR from the merge queue: logging a 4 MiB tool result took 3.059 s
 against a 3 s wall-clock ceiling on a loaded race runner. The contract is the
 amount of text handed to the redactor, not the machine's throughput.
@@ -23,7 +23,7 @@ claim to benchmark the secret guard's internal complexity.
 
 ## Formatter authoring lock
 
-[#3338](https://github.com/SocialGouv/iterion/issues/3338) reported two refused
+[#3338](https://github.com/iterion-cloud/iterion/issues/3338) reported two refused
 files where only one was locked: filesystem and formatting work consumed the
 300 ms caller budget before the free file could take its lock.
 
@@ -45,7 +45,7 @@ deadline does not create this ordering ambiguity and is unchanged.
 
 ## Mongo replay and watch
 
-In [PR #3050's run](https://github.com/SocialGouv/iterion/actions/runs/41897913872),
+In [PR #3050's run](https://github.com/iterion-cloud/iterion/actions/runs/41897913872),
 `TestMongoSource_EventsNoBoundaryGap` reported 29/40 events. Its producer was
 not joined before the 30-second deadline. A local counterexample pauses that
 producer after 29 committed appends: the old assertion fails with 29 delivered
@@ -71,7 +71,7 @@ contract, not a throughput benchmark or a proof of every reconnect path.
 
 ## Lease handover
 
-In [PR #3052's run](https://github.com/SocialGouv/iterion/actions/runs/41897991723),
+In [PR #3052's run](https://github.com/iterion-cloud/iterion/actions/runs/41897991723),
 `TestGateSweep_aSickHolderHandsOverToAPeerThatReachesTheForge` observed a healthy
 peer but no voluntary handover: the original holder stepped down because it
 could not prove renewal within 125 ms. That is a different transition from the
@@ -97,7 +97,7 @@ individual health verdicts and term cancellation do not schedule campaigns and
 retain their existing synchronous witnesses.
 
 Virtual time does not order goroutines. The idle-passes scenario went red once
-on CI ([#3400](https://github.com/SocialGouv/iterion/issues/3400)): at the
+on CI ([#3400](https://github.com/iterion-cloud/iterion/issues/3400)): at the
 shared `cancel()`, a peer whose acquire was in flight was granted the lease the
 holder had just released, served a term on its cancelled context, and its first
 pass counted as a peer's. `Run` and `TryRun` now serve no term once their
@@ -135,7 +135,7 @@ the test's comment names what the count does not cover.
 
 ## React title publication
 
-[PR #3067's merge group](https://github.com/SocialGouv/iterion/actions/runs/41923523178/job/126901843479)
+[PR #3067's merge group](https://github.com/iterion-cloud/iterion/actions/runs/41923523178/job/126901843479)
 rendered the configured legal heading while the tab still had its loading
 title. The heading commit does not establish that the passive effect publishing
 `document.title` has run. All three ready-title assertions in `Legal.test.tsx`
@@ -150,7 +150,7 @@ assertion. No production code, timeout or expected title changes.
 
 ## Delegate pricing isolation
 
-[PR #3067's unit job](https://github.com/SocialGouv/iterion/actions/runs/41931266477/job/126928459573)
+[PR #3067's unit job](https://github.com/iterion-cloud/iterion/actions/runs/41931266477/job/126928459573)
 passed the OpenCode dialect assertions, then failed a child test's TempDir
 cleanup with `directory not empty`. Its zero-cost fake reaches the cost
 estimator, whose claw registry can refresh asynchronously and recreate a cache
@@ -179,7 +179,7 @@ Moved from the flake register without changing its evidence or disposition:
 
 | Test / check | Machine class | Evidence (log / SHA) | Disposition | Re-check |
 |---|---|---|---|---|
-| `signOutMachineTransitions` (studio) — "holds the start while the named session is held" | **Any machine**, loaded or idle | [#3160](https://github.com/SocialGouv/iterion/issues/3160), two occurrences ([T43](https://github.com/SocialGouv/iterion/actions/runs/41243004752), [42842340310](https://github.com/SocialGouv/iterion/actions/runs/42842340310) on a diff of one comment and one markdown file). Reproduced on an **idle 32-core box** with one 2500 ms stall between the sample and the click, giving CI's message verbatim | **Corrected 2026-11-12.** Not load: `findByRole` with no explicit `timeout` is allowed 3000 ms by `studio/src/test/setup.ts` while the machine's declared re-presentation ladder sends at 2000 ms (`LOOP_RETRY_DELAYS_MS`), so the config tolerates a gap longer than the interval in which the machine is obliged to send, and an overshot count is permanent. The ladder has its own witness in the same file, so it is parked for the measured window only, by TIMER ORDER (a 50 ms parker is always due before a 2 s tick) rather than by a margin — never by relaxing the count. The oracle was also **toothless**: deleting the SSO start's `retrySignOut` left this arm green on 4182 tests, because the ladder supplied the send; with the parker the same mutant reddens here AND on `signOutBoundToItsSession` | 2026-11-19, and on the ladder's cadence |
+| `signOutMachineTransitions` (studio) — "holds the start while the named session is held" | **Any machine**, loaded or idle | [#3160](https://github.com/iterion-cloud/iterion/issues/3160), two occurrences ([T43](https://github.com/iterion-cloud/iterion/actions/runs/41243004752), [42842340310](https://github.com/iterion-cloud/iterion/actions/runs/42842340310) on a diff of one comment and one markdown file). Reproduced on an **idle 32-core box** with one 2500 ms stall between the sample and the click, giving CI's message verbatim | **Corrected 2026-11-12.** Not load: `findByRole` with no explicit `timeout` is allowed 3000 ms by `studio/src/test/setup.ts` while the machine's declared re-presentation ladder sends at 2000 ms (`LOOP_RETRY_DELAYS_MS`), so the config tolerates a gap longer than the interval in which the machine is obliged to send, and an overshot count is permanent. The ladder has its own witness in the same file, so it is parked for the measured window only, by TIMER ORDER (a 50 ms parker is always due before a 2 s tick) rather than by a margin — never by relaxing the count. The oracle was also **toothless**: deleting the SSO start's `retrySignOut` left this arm green on 4182 tests, because the ladder supplied the send; with the parker the same mutant reddens here AND on `signOutBoundToItsSession` | 2026-11-19, and on the ladder's cadence |
 
 ## Menu target readiness (#3267)
 

@@ -10,9 +10,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
-	forgeforgejo "github.com/SocialGouv/iterion/pkg/forge/forgejo"
-	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	forgeforgejo "github.com/iterion-cloud/iterion/pkg/forge/forgejo"
+	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
 )
 
 // Summary mode folds the request's comments into the review body in the

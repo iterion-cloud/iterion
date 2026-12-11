@@ -145,7 +145,7 @@ the cap:
   [ADR-167](adr/167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md)
   — and every run that seals a gateway key is stamped with its subject
   (below), but nothing reserves one yet
-  ([#3254](https://github.com/SocialGouv/iterion/issues/3254)), so today
+  ([#3254](https://github.com/iterion-cloud/iterion/issues/3254)), so today
   every row is a key's fingerprint. The reservation is one conditional
   write — add the run while the row has room — so of N concurrent
   admissions on a key with K free slots exactly K succeed, whatever replica

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 )
 
 // The in-container runner rebuilds its registry from the env that crossed,
@@ -220,11 +220,11 @@ func TestASandboxedFoundryNodeCarriesTheLaunchersAzureRouting(t *testing.T) {
 
 // clawImportPrefix is the import path of the claw runtime, folded under
 // pkg/claw.
-const clawImportPrefix = "github.com/SocialGouv/iterion/pkg/claw/"
+const clawImportPrefix = "github.com/iterion-cloud/iterion/pkg/claw/"
 
 // clawSourceDir is the directory of this module that holds importPath.
 func clawSourceDir(root, importPath string) string {
-	return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(importPath, "github.com/SocialGouv/iterion/")))
+	return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(importPath, "github.com/iterion-cloud/iterion/")))
 }
 
 // vendoredProviderDirs derives, from the imports of registry.go, the claw

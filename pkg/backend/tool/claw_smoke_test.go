@@ -8,13 +8,13 @@ import (
 	"sort"
 	"testing"
 
-	clawmcp "github.com/SocialGouv/iterion/pkg/claw/pkg/api/mcp"
-	clawtask "github.com/SocialGouv/iterion/pkg/claw/pkg/api/task"
-	clawteam "github.com/SocialGouv/iterion/pkg/claw/pkg/api/team"
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
-	clawworker "github.com/SocialGouv/iterion/pkg/claw/pkg/api/worker"
+	clawmcp "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/mcp"
+	clawtask "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/task"
+	clawteam "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/team"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
+	clawworker "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/worker"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 )
 
 // TestRegisterClawAll_EveryRegisteredToolDispatches is the empirical

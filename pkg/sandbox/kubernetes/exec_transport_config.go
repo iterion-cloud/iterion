@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/sandbox/execenv/protocol"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/execenv/protocol"
 )
 
 const execTransportPrefix = "ITERION_SANDBOX_K8S_EXEC_"

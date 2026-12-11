@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
-	"github.com/SocialGouv/iterion/pkg/dsl/docfences"
-	"github.com/SocialGouv/iterion/pkg/dsl/migrate"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/pkg/dsl/docfences"
+	"github.com/iterion-cloud/iterion/pkg/dsl/migrate"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // wantProfile is the syntax profile the repository's own DSL is written in.

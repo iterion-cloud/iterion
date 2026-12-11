@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/modtypes"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/modtypes"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // The author document's reading — the YAML decode of pkg/dsl/author
@@ -30,10 +30,10 @@ import (
 func TestNoServerCodeReadsAnAuthorDocument(t *testing.T) {
 	t.Parallel()
 	const (
-		authorPkg     = "github.com/SocialGouv/iterion/pkg/dsl/author."
+		authorPkg     = "github.com/iterion-cloud/iterion/pkg/dsl/author."
 		readFirst     = authorPkg + "readFirst"
 		decode        = authorPkg + "decode"
-		canonDocument = "github.com/SocialGouv/iterion/pkg/dsl/canon.Document"
+		canonDocument = "github.com/iterion-cloud/iterion/pkg/dsl/canon.Document"
 	)
 	direct := map[string]string{
 		"pkg/dsl/canon/document.go":                  "canon.Document: the CLI's `iterion fmt` of a document",

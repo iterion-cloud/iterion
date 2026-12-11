@@ -93,7 +93,7 @@ const PagePath = "docs/migrations/v8.md"
 
 // PageURL is where a refusal sends its reader: the migration page as GitHub
 // serves it, whose heading anchors are the ones Anchor names.
-const PageURL = "https://github.com/SocialGouv/iterion/blob/main/" + PagePath
+const PageURL = "https://github.com/iterion-cloud/iterion/blob/main/" + PagePath
 
 // SummaryAnchor is the section of the migration page the 8.0.0 release body
 // carries.

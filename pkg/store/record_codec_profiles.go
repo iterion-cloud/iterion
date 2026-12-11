@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/recordcodec"
+	"github.com/iterion-cloud/iterion/pkg/recordcodec"
 )
 
 type eventRecordCodec struct{ *recordcodec.Plan }

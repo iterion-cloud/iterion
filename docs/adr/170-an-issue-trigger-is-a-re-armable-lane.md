@@ -5,7 +5,7 @@
 - **Date**: 2026-11-18
 - **Deciders**: jo (the decision), Claude (the design and the implementation), codex gpt-6-sol (three adversarial review rounds)
 - **Relates to**: [ADR-034](034-webhook-dual-mode-auth-token-header-vs-body-hmac.md) (webhook authentication) · [ADR-138](138-forge-provisioning-immutable-identities.md) (provisioned hook identities) · [ADR-168](168-an-event-source-is-a-connector-package.md) (its dedup identity for connector deliveries is the signed body; this record states the forge-issue counterpart)
-- **Serves**: [#3373](https://github.com/SocialGouv/iterion/issues/3373) · follow-ups [#3386](https://github.com/SocialGouv/iterion/issues/3386) and [#3387](https://github.com/SocialGouv/iterion/issues/3387)
+- **Serves**: [#3373](https://github.com/iterion-cloud/iterion/issues/3373) · follow-ups [#3386](https://github.com/iterion-cloud/iterion/issues/3386) and [#3387](https://github.com/iterion-cloud/iterion/issues/3387)
 
 ## Context
 
@@ -61,8 +61,8 @@ If the delivery store, the run store or the board cannot be read, the delivery a
 
 ## Not decided here
 
-- [#3386](https://github.com/SocialGouv/iterion/issues/3386) — the loser of a takeover race whose read-back fails is answered 200 duplicate and recorded nowhere; the fix (a 5xx) touches the shared launch tail.
-- [#3387](https://github.com/SocialGouv/iterion/issues/3387) — Forgejo has no issue-label trigger; when it gets one, it joins this lane.
+- [#3386](https://github.com/iterion-cloud/iterion/issues/3386) — the loser of a takeover race whose read-back fails is answered 200 duplicate and recorded nowhere; the fix (a 5xx) touches the shared launch tail.
+- [#3387](https://github.com/iterion-cloud/iterion/issues/3387) — Forgejo has no issue-label trigger; when it gets one, it joins this lane.
 - `overlap: supersede` on the board lane.
 
 ## Witnesses this record owes

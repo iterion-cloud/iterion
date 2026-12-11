@@ -3,7 +3,7 @@ package hooks
 import (
 	"context"
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/testutil"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/testutil"
 	"runtime"
 	"testing"
 	"time"

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/pat"
+	"github.com/iterion-cloud/iterion/pkg/pat"
 )
 
 // markUsedSignal is a PAT store that reports each MarkUsed it receives.

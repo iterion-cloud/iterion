@@ -33,7 +33,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // skillChannelDirName is the directory under <workDir>/.claude/ the run's

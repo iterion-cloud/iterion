@@ -13,25 +13,25 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // The two live pricing tiers. A test binary linking either reads the host's
 // cache and refreshes it from the network unless its TestMain isolates it.
 const (
 	costIsolationWitness = "TestTheTestBinaryRunsOnStubbedPricingTiers"
-	costPackage          = "github.com/SocialGouv/iterion/pkg/backend/cost"
-	clawRegistry         = "github.com/SocialGouv/iterion/pkg/claw/internal/apikit"
-	aggregator           = "github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	thisPackage          = "github.com/SocialGouv/iterion/internal/pricingtest"
+	costPackage          = "github.com/iterion-cloud/iterion/pkg/backend/cost"
+	clawRegistry         = "github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
+	aggregator           = "github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	thisPackage          = "github.com/iterion-cloud/iterion/internal/pricingtest"
 )
 
 // belowPricingtest are the packages pricingtest itself imports: their tests
 // cannot import it, so each isolates in its own way, named here.
 var belowPricingtest = map[string]string{
 	thisPackage: "its tests drive Isolate itself",
-	"github.com/SocialGouv/iterion/pkg/backend/cost":       "its TestMain stubs both tiers' seams (specLookup, livePricing) and switches claw's registry off on a cache directory it owns, and seeds the process registry (checked below: testMainSetsBeforeRunning and the run-time witness costIsolationWitness); a test that exercises a tier pins a fixture on its seam or on the seeded registry",
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs": "it IS the aggregator: its tests build their own registries, the fetch pointed at an httptest server or switched off — 0 connections over 500 runs behind a logging proxy, 2026-11-14",
+	"github.com/iterion-cloud/iterion/pkg/backend/cost":       "its TestMain stubs both tiers' seams (specLookup, livePricing) and switches claw's registry off on a cache directory it owns, and seeds the process registry (checked below: testMainSetsBeforeRunning and the run-time witness costIsolationWitness); a test that exercises a tier pins a fixture on its seam or on the seeded registry",
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs": "it IS the aggregator: its tests build their own registries, the fetch pointed at an httptest server or switched off — 0 connections over 500 runs behind a logging proxy, 2026-11-14",
 }
 
 // TestEveryTestBinaryLinkingALivePricingTierIsIsolated reads the dependency
@@ -54,7 +54,7 @@ func TestEveryTestBinaryLinkingALivePricingTierIsIsolated(t *testing.T) {
 			t.Fatalf("go list line %q: want import path|deps", line)
 		}
 		pkg, isTestMain := strings.CutSuffix(importPath, ".test")
-		if !isTestMain || strings.HasPrefix(pkg, "github.com/SocialGouv/iterion/pkg/claw/") {
+		if !isTestMain || strings.HasPrefix(pkg, "github.com/iterion-cloud/iterion/pkg/claw/") {
 			continue
 		}
 		fields := strings.Fields(deps)
@@ -461,7 +461,7 @@ func TestTestMainIsolatesReadsTheOrder(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t\"github.com/SocialGouv/iterion/internal/pricingtest\"\n)\n\nfunc TestMain(m *testing.M) {\n\t" + c.body + "\n}\n"
+			src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t\"github.com/iterion-cloud/iterion/internal/pricingtest\"\n)\n\nfunc TestMain(m *testing.M) {\n\t" + c.body + "\n}\n"
 			path := filepath.Join(t.TempDir(), "main_test.go")
 			if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
 				t.Fatal(err)

@@ -6,7 +6,7 @@
 - **Date**: 2026-10-21
 - **Deciders**: jo (direction, six arbitrations of 2026-10-21), Claude (analysis, design); plan reviewed cross-family by codex gpt-6-astra (16 findings, all confirmed and folded in)
 - **Extends**: [ADR-121](121-adaptive-routing-policy.md) (the pair vocabulary gains `claw+openai_compatible_key`; §1 "env-funded selects nothing" narrowed to keyless runs), [ADR-122](122-gateway-models-resolved-exactly.md) (§6 "the gateway is env-funded … never to a bundle credential" superseded for a run that holds a gateway key), [ADR-129](129-per-integration-typed-routing-overrides.md) (§4/§7: the acceptance run is team-funded and seals exactly its key; override cells reach supervisors)
-- **Serves**: [#2005](https://github.com/SocialGouv/iterion/issues/2005), epic [#2000](https://github.com/SocialGouv/iterion/issues/2000); the operator's decision of 2026-10-21 that the Revi bots move to the PLIAGE LiteLLM gateway (Scaleway models) one key per team, a key per repository riding the webhook pin
+- **Serves**: [#2005](https://github.com/iterion-cloud/iterion/issues/2005), epic [#2000](https://github.com/iterion-cloud/iterion/issues/2000); the operator's decision of 2026-10-21 that the Revi bots move to the PLIAGE LiteLLM gateway (Scaleway models) one key per team, a key per repository riding the webhook pin
 
 ## Context
 

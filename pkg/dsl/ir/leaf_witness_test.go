@@ -23,10 +23,10 @@ import (
 // pkg/store is NOT named: the IR imports pkg/knowledge and pkg/runops
 // directly, and both legitimately reach it.
 var theLeafClosureNeverLinks = []string{
-	"github.com/SocialGouv/iterion/pkg/dispatcher",
-	"github.com/SocialGouv/iterion/pkg/forge",
-	"github.com/SocialGouv/iterion/pkg/mail",
-	"github.com/SocialGouv/iterion/pkg/claw",
+	"github.com/iterion-cloud/iterion/pkg/dispatcher",
+	"github.com/iterion-cloud/iterion/pkg/forge",
+	"github.com/iterion-cloud/iterion/pkg/mail",
+	"github.com/iterion-cloud/iterion/pkg/claw",
 }
 
 func TestTheLeafClosureLinksNoDispatcherForgeMailerOrClawRuntime(t *testing.T) {

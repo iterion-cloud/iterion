@@ -1,6 +1,6 @@
 package runtime
 
-import "github.com/SocialGouv/iterion/pkg/store"
+import "github.com/iterion-cloud/iterion/pkg/store"
 
 // A format refusal is not a failed execution of the row now at this ID.
 // Callers stop without attributing a failure or cleanup to its successor.

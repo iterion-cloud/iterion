@@ -9,7 +9,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // ManifestOriginPrefix marks the rows a reconciliation created from a bot's

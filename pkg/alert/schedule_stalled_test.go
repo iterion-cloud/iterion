@@ -8,8 +8,8 @@ import (
 
 	sentry "github.com/getsentry/sentry-go"
 
-	"github.com/SocialGouv/iterion/pkg/errtrack"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // A stalled schedule names the schedule in its headline, not a generic

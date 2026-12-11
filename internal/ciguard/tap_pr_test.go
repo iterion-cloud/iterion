@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // scripts/brew-tap-pr.sh against a real remote, through brew_tap_test.go's
@@ -178,7 +178,7 @@ func TestTapPROpensWhatMainDoesNotCarry(t *testing.T) {
 	writeFiles(t, clone, map[string]string{"Cask/iterion-desktop.rb": tapVersions{"1.1.0", "1.1.0"}.files()["Cask/iterion-desktop.rb"]})
 	r := brewTapPR(t, clone, nil, "publish", "v1.1.0")
 	mustSucceed(t, "publish", r)
-	if !strings.Contains(r.calls, "pr create") || !strings.Contains(r.calls, "pr merge https://github.com/SocialGouv/iterion/pull/4242 --auto --squash") {
+	if !strings.Contains(r.calls, "pr create") || !strings.Contains(r.calls, "pr merge https://github.com/iterion-cloud/iterion/pull/4242 --auto --squash") {
 		t.Fatalf("publish did not open and arm the pull request for the cask:\n%s\n%s", r.calls, r.out)
 	}
 	if got := remoteTap(t, origin); got != (tapVersions{"1.1.0", "1.1.0"}) {

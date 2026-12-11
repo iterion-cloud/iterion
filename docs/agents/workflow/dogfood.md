@@ -121,7 +121,7 @@ builds its task WITHOUT their tools and the run record carries one
 those tools is quietly weaker than the same bot on the operator's host.
 
 The fix is on claw, the only harness: starting those servers inside the
-container is [#3491](https://github.com/SocialGouv/iterion/issues/3491). Until
+container is [#3491](https://github.com/iterion-cloud/iterion/issues/3491). Until
 it lands, run that bot with `--sandbox none` and say so in the bilan. Routing
 the node to a CLI bridge that starts the servers in the container
 (`claude_code`, frozen; pi, deprecated) — directly or through `fallbacks:` —

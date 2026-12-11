@@ -33,7 +33,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/SocialGouv/iterion/internal/isolationenv"
+	"github.com/iterion-cloud/iterion/internal/isolationenv"
 )
 
 // EnvAllow is the operator's allow-list: comma- or space-separated repository

@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/modtypes"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/modtypes"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 const (
-	modulePath = "github.com/SocialGouv/iterion"
+	modulePath = "github.com/iterion-cloud/iterion"
 	serverPkg  = modulePath + "/pkg/server"
 	// egressFile is the chokepoint's own file in pkg/server: the only one
 	// that builds or edits a boundForgeCredential.
@@ -671,13 +671,13 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/forge/forgejo"
-	"github.com/SocialGouv/iterion/pkg/forge/github"
-	"github.com/SocialGouv/iterion/pkg/forge/gitlab"
-	fgh "github.com/SocialGouv/iterion/pkg/forge/github"
-	sx "github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge/forgejo"
+	"github.com/iterion-cloud/iterion/pkg/forge/github"
+	"github.com/iterion-cloud/iterion/pkg/forge/gitlab"
+	fgh "github.com/iterion-cloud/iterion/pkg/forge/github"
+	sx "github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 type Server struct{}

@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
-	forgeforgejo "github.com/SocialGouv/iterion/pkg/forge/forgejo"
-	forgegithub "github.com/SocialGouv/iterion/pkg/forge/github"
-	forgegitlab "github.com/SocialGouv/iterion/pkg/forge/gitlab"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	forgeforgejo "github.com/iterion-cloud/iterion/pkg/forge/forgejo"
+	forgegithub "github.com/iterion-cloud/iterion/pkg/forge/github"
+	forgegitlab "github.com/iterion-cloud/iterion/pkg/forge/gitlab"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 // ReviewRequestWithdrawer is the MIRROR of ReviewerAssigner's pin: github-only

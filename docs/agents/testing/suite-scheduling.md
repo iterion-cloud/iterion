@@ -4,7 +4,7 @@ A package-wide timeout names the cases active at the cut, not its cause.
 Use `go test -json` and inspect `run`, `pause`, `cont`, `pass` and `Elapsed`
 metadata before blaming the last case. Keep raw test output out of reports.
 
-In [#4138](https://github.com/SocialGouv/iterion/pull/4138), two 1200s cuts
+In [#4138](https://github.com/iterion-cloud/iterion/pull/4138), two 1200s cuts
 showed active children only 0–7s old and many tests waiting on `t.Parallel`.
 The 49 sequential prod-watch edge/mode cases consumed 166s before releasing
 the parallel backlog. Three unchanged cases measured 22.79s serial versus

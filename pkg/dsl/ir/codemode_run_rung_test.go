@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/backendcaps"
+	"github.com/iterion-cloud/iterion/pkg/backend/backendcaps"
 )
 
 // The run rung (CM-5e, #3345): the launch request's explicit choice is the

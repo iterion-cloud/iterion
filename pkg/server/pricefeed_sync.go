@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/lease"
-	"github.com/SocialGouv/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/pricefeed"
 )
 
 // The price feed's elected reconciler (ADR-163 §2/§7): one replica

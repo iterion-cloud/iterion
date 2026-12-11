@@ -1,6 +1,6 @@
 package mongo
 
-import "github.com/SocialGouv/iterion/pkg/store/blob"
+import "github.com/iterion-cloud/iterion/pkg/store/blob"
 
 // Separate backing maps model the closed namespaces; the production S3
 // key layout is exercised independently through real HTTP in blob's tests.

@@ -262,7 +262,7 @@ generally don't work. Each target must be built on a matching host:
 ## CI flow (`.github/workflows/desktop-release.yml`)
 
 The workflow runs on `workflow_dispatch` only until its builds publish again
-([#3740](https://github.com/SocialGouv/iterion/issues/3740)): dispatch it on
+([#3740](https://github.com/iterion-cloud/iterion/issues/3740)): dispatch it on
 the release tag with `gh workflow run desktop-release.yml --ref v<X.Y.Z>`.
 
 1. `actions/setup-go` + `actions/setup-node`.

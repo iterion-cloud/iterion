@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
 
 // The alert sink's guard is never strict — its URL is operator-pinned

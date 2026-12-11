@@ -5,7 +5,7 @@
 - **Deciders**: jo (the direction and the three arbitrations below), Claude (the design)
 - **Amends**: [ADR-159](159-identity-data-lifecycle-erasure-by-anonymization.md) — the erasure reaches every address the account held, not only its current one
 - **Relates to**: [ADR-037](037-sso-auto-link-requires-domain-dns-txt-not-idp-email-verified.md) (SSO auto-link gated on a DNS-verified domain) · [ADR-157](157-authentication-events-join-the-audit-log.md) (the audit's peppered subject)
-- **Serves**: [#4053](https://github.com/SocialGouv/iterion/issues/4053) · epic [#1407](https://github.com/SocialGouv/iterion/issues/1407)
+- **Serves**: [#4053](https://github.com/iterion-cloud/iterion/issues/4053) · epic [#1407](https://github.com/iterion-cloud/iterion/issues/1407)
 
 ## Context
 

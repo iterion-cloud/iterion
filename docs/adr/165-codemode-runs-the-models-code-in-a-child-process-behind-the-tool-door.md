@@ -5,7 +5,7 @@
 - **Deciders**: jo (the mandate and its four arbitrations), Claude (exploration, design, the five corrected facts)
 - **Extends**: [ADR-029](029-sandboxed-claw-via-hidden-claw-runner-ndjson-ipc.md) — a hidden subcommand reached over NDJSON IPC is already how this tree runs a contained child; codemode adds a second such child with a narrower capability than claw's runner.
 - **Relates to**: [ADR-098 (connector catalog)](098-connector-catalog.md) F19 (goja bounds no heap — the finding this record answers) · [ADR-132](132-a-run-reads-no-environment.md) (the switch reads no environment) · [ADR-146](146-secret-boundary-v2-grants-and-sinks.md) (what a script may never hold) · [ADR-151](151-board-actions-behind-the-action-seam.md) (`capabilities:` is the one grant surface) · [ADR-162](162-the-fork-review-lane-is-a-gesture-on-floors-that-land-first.md) (the fork lane is the one pool where a sandbox exists by default)
-- **Serves**: [#3153](https://github.com/SocialGouv/iterion/issues/3153) (epic), [#3155](https://github.com/SocialGouv/iterion/issues/3155) (the in-pod gating bench)
+- **Serves**: [#3153](https://github.com/iterion-cloud/iterion/issues/3153) (epic), [#3155](https://github.com/iterion-cloud/iterion/issues/3155) (the in-pod gating bench)
 
 ## Context
 
@@ -423,7 +423,7 @@ spread it refuses to conclude under, decided before its own measurement runs.
 - **A second product defect, from measurement**: the tool description never
   said `call()` is synchronous, so the model wrote `await call(...)` and lost a
   program to a `SyntaxError`. Its own ticket
-  ([#3311](https://github.com/SocialGouv/iterion/issues/3311)); the sentence is
+  ([#3311](https://github.com/iterion-cloud/iterion/issues/3311)); the sentence is
   fixed in this slice because the description was already being touched.
 
 

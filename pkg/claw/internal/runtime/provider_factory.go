@@ -3,14 +3,14 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	anthropicprovider "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/anthropic"
-	bedrockprovider "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/bedrock"
-	foundryprovider "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/foundry"
-	moonshotprovider "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/moonshot"
-	openaiprovider "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/openai"
-	vertexprovider "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/vertex"
-	zaiprovider "github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/zai"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	anthropicprovider "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/anthropic"
+	bedrockprovider "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/bedrock"
+	foundryprovider "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/foundry"
+	moonshotprovider "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/moonshot"
+	openaiprovider "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/openai"
+	vertexprovider "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/vertex"
+	zaiprovider "github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/zai"
 )
 
 // SelectProvider returns the Provider for the given name.

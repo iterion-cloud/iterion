@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/internal/shellquote"
+	"github.com/iterion-cloud/iterion/pkg/internal/shellquote"
 )
 
 const completionDriverEnvKey = "ITERION_TEST_SWEEP_DRIVER_ENV"

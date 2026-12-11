@@ -50,7 +50,7 @@ unchanged under `pkg/claw/internal/`.
 ## The rewrite and its proofs
 
 Only **import specs** are rewritten, at the bytes of the literal:
-`github.com/SocialGouv/claw-code-go[/…]` → `github.com/SocialGouv/iterion/pkg/claw[/…]`
+`github.com/SocialGouv/claw-code-go[/…]` → `github.com/iterion-cloud/iterion/pkg/claw[/…]`
 (a sibling such as `claw-code-gopher` is not under the prefix). A comment or a
 string that spells the path stays as it is and is **listed as a residual** —
 `internal/api/identity.go:27` `clawModulePath` reads the build info for the

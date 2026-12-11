@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // streamEnd is how a subscription ended within a deadline: whether it ended,

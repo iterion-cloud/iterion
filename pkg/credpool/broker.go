@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/uuid"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // ErrNoDonor is returned by Acquire when no pledge could serve the request.

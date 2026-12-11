@@ -2,7 +2,7 @@
 
 - **Status**: Accepted (2026-07-14, revised same day; shipped in #193, the needs-attention lane in #344). Refines ADR-071 and
 implements the core product direction described in
-[issue #125](https://github.com/SocialGouv/iterion/issues/125) without replacing
+[issue #125](https://github.com/iterion-cloud/iterion/issues/125) without replacing
 the native backlog board.
 - **Amends**: [ADR-071](071-board-as-pipeline-projection.md) — its D1–D2
 

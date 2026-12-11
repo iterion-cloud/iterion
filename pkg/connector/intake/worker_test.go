@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
 
 // fakeClock is the worker's clock, moved by the test.

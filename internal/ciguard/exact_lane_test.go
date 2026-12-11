@@ -25,7 +25,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/SocialGouv/iterion/internal/treeskip"
+	"github.com/iterion-cloud/iterion/internal/treeskip"
 )
 
 // The iterion_exact qualification lane (ADR-181 D9,
@@ -53,7 +53,7 @@ const (
 	// exactLaneAloneVar lists the packages the lane runs in a second
 	// invocation, alone on the services (the Mongo store harness).
 	exactLaneAloneVar = "EXACT_ALONE_PACKAGES"
-	exactLaneModule   = "github.com/SocialGouv/iterion"
+	exactLaneModule   = "github.com/iterion-cloud/iterion"
 )
 
 var (

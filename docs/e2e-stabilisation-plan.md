@@ -65,7 +65,7 @@ matrix — and the one row whose family read `studio` now reads `studio-ui` (a
 label typo; the row itself did not change).
 
 `reliability` is the newest surface: the invariants of
-[#1006](https://github.com/SocialGouv/iterion/issues/1006), inventoried here
+[#1006](https://github.com/iterion-cloud/iterion/issues/1006), inventoried here
 rather than only in that design's own ledger. Its four `uncovered` rows are
 the criteria the tree does not back — the scenario matrix, the
 unchanged-fingerprint stop, the store-identity comparison and the pilot

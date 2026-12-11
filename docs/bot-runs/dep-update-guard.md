@@ -610,9 +610,9 @@ manifest list — neither of which this repo's arches care about.
 
 - **A flaky non-required check is worse than a failing one.** `cloud-e2e` is
   green on `main` and failed on
-  [#399](https://github.com/SocialGouv/iterion/actions/runs/31629807903/job/94225394077)
+  [#399](https://github.com/iterion-cloud/iterion/actions/runs/31629807903/job/94225394077)
   and on
-  [#417](https://github.com/SocialGouv/iterion/actions/runs/31638317750/job/94254159369)
+  [#417](https://github.com/iterion-cloud/iterion/actions/runs/31638317750/job/94254159369)
   — the latter a **documentation-only PR that cannot break it**. Both links are
   the failing jobs themselves, because a re-run replaces the check rollup and
   the evidence for a flake disappears exactly when someone comes to check it.
@@ -1479,7 +1479,7 @@ asserts on what we sent rather than on what a real peer would accept.
 ## 2026-07-14 — cloud run on a real Dependabot go-minor-patch PR (#182); excellent audit/align/verify, wired via `/vetty` command (run 019f60cf)
 
 - Status: **VALIDATED (cloud, real forge PR)** — Vetty ran end-to-end on a live
-  Dependabot PR ([#182](https://github.com/SocialGouv/iterion/pull/182),
+  Dependabot PR ([#182](https://github.com/iterion-cloud/iterion/pull/182),
   go-minor-patch, 10 modules incl. x/crypto, mongo-driver, aws-sdk, go-selfupdate)
   and produced a correct verdict. The `post_feedback` comment step failed the first
   time on the Anthropic forfait's **session rate-limit** (`failed_resumable`); a
@@ -1532,7 +1532,7 @@ asserts on what we sent rather than on what a real peer would accept.
 ## 2026-07-10 — first CLOUD runs on a real Dependabot PR: HOLD verdict with a real CVE finding, then safe re-verdict (runs 019f4ba8 / 019f4bcb / 019f4d3b)
 - Status: **VALIDATED (cloud, real forge PR)** — the two paths the 07-07 bilan
   asked for both ran live: a real Dependabot PR
-  ([#80](https://github.com/SocialGouv/iterion/pull/80), go-minor-patch, 22
+  ([#80](https://github.com/iterion-cloud/iterion/pull/80), go-minor-patch, 22
   modules) and the real `post_feedback` forge POST, verdict comments posted
   under the App identity `iterion-forge-83fde406[bot]` with re-fetch verify.
 - Versions: bot v2.0.0 · iterion `499957c31`→`6dd452c2a` (fixes landed mid-session).

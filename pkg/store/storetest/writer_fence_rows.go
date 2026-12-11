@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // WriterFenceRow calls one run-data mutator on the run named FenceRun through

@@ -294,7 +294,7 @@ Then the couplings no layer rule forbids but the style still names:
   and the capability tables — and the concrete sandbox drivers. The engine
   is a hub over the backends, not a core they plug into. The edges stay;
   the concrete type assertions on them become optional interfaces under
-  [#3476](https://github.com/SocialGouv/iterion/issues/3476).
+  [#3476](https://github.com/iterion-cloud/iterion/issues/3476).
 - `pkg/dsl/ir` imports `pkg/store`: the compiler reads the failure-code and
   server-minted-secret vocabulary where it is defined.
 - `pkg/server` stays one package, the hub the layer map forbids `pkg/` to
@@ -333,7 +333,7 @@ frozen until v9, and codex, pi, kimi, grok and opencode retire in v8
 state that doctrine, and `internal/docsguard` holds the teaching pages to it.
 What has not landed yet is the code: `backendcaps`' detection order still
 prefers `claude_code` until an unset backend resolves to claw in the v9 train
-([#3461](https://github.com/SocialGouv/iterion/issues/3461)), the Tier A
-unregistration is [#3455](https://github.com/SocialGouv/iterion/issues/3455),
+([#3461](https://github.com/iterion-cloud/iterion/issues/3461)), the Tier A
+unregistration is [#3455](https://github.com/iterion-cloud/iterion/issues/3455),
 and the rules after the fold are
-[#3466](https://github.com/SocialGouv/iterion/issues/3466).
+[#3466](https://github.com/iterion-cloud/iterion/issues/3466).

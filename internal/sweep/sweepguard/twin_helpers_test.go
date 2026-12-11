@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/astexpr"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/astexpr"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // twinRoots are the trees whose test files the twin guard reads: the sweep

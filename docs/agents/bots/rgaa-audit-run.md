@@ -137,7 +137,7 @@ fallback stays as the honest answer on every other image.
 
 A cloud run executes inside the run's sandbox pod, not in the runner
 image. Both decisions of
-[#2632](https://github.com/SocialGouv/iterion/issues/2632) are
+[#2632](https://github.com/iterion-cloud/iterion/issues/2632) are
 delivered: (a) the `rgaa` image class, above, and (b) the sandboxed
 board write path, below. What remains is the honest interim state of
 the image until the bot declares the class.

@@ -178,4 +178,4 @@ Fix:
 If a symptom isn't covered above and `/readyz` looks healthy:
 1. Capture the full event stream: `iterion report --run-id <id> --output report.md`.
 2. Capture server + runner logs: `kubectl logs ... > /tmp/iterion-logs.txt`.
-3. Open an issue at <https://github.com/SocialGouv/iterion/issues> with both attached. Redact API keys before posting (the privacy_filter / privacy_unfilter tools can help — see [privacy_filter.md](privacy_filter.md)).
+3. Open an issue at <https://github.com/iterion-cloud/iterion/issues> with both attached. Redact API keys before posting (the privacy_filter / privacy_unfilter tools can help — see [privacy_filter.md](privacy_filter.md)).

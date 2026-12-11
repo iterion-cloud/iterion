@@ -4,7 +4,7 @@
 - **Date**: 2026-11-20
 - **Deciders**: jo (the decision), Claude (the design and the implementation), Claude Opus 5.5 (two adversarial review rounds)
 - **Relates to**: [ADR-044](044-adaptive-recovery-for-deterministic-action-nodes.md) (the Verified Action ladder, whose nodes rule A leaves alone) · [ADR-098](098-connector-catalog.md) (the `action:` recipe, outside rule A and a body of rule B) · [ADR-132](132-a-run-reads-no-environment.md) (the engine process's own knobs stay in the environment: the two dials below are such knobs)
-- **Serves**: [#3421](https://github.com/SocialGouv/iterion/issues/3421) · neighbours [#3047](https://github.com/SocialGouv/iterion/issues/3047) and [#3057](https://github.com/SocialGouv/iterion/issues/3057) · residues [#3481](https://github.com/SocialGouv/iterion/issues/3481)
+- **Serves**: [#3421](https://github.com/iterion-cloud/iterion/issues/3421) · neighbours [#3047](https://github.com/iterion-cloud/iterion/issues/3047) and [#3057](https://github.com/iterion-cloud/iterion/issues/3057) · residues [#3481](https://github.com/iterion-cloud/iterion/issues/3481)
 
 ## Context
 
@@ -76,7 +76,7 @@ Both are settings of the engine's process, the operator's: `internal/envtrust/op
 
 ## Not decided here
 
-- [#3481](https://github.com/SocialGouv/iterion/issues/3481) — the residues above that a later change may move: a `best_effort` Verified Action as a producer that does not owe, the directive read-out on a recipe with a postcondition and on one line with the JSON, the join ordered by item index.
+- [#3481](https://github.com/iterion-cloud/iterion/issues/3481) — the residues above that a later change may move: a `best_effort` Verified Action as a producer that does not owe, the directive read-out on a recipe with a postcondition and on one line with the JSON, the join ordered by item index.
 - A names-only event for the holes rule 2 does not refuse (#3421 lists it beside the narrow rule).
 - The wide hardening. It needs the catalogue clean of partial mismatches (#3047), a strict failure that names a field without quoting its value (#3057), a census of what shipped bots read from the other namespaces, and a way for a human gate and a compute node to declare the field they may leave out.
 

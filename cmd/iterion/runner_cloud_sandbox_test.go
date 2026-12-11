@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	iterconfig "github.com/SocialGouv/iterion/pkg/config"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/runtime"
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	iterconfig "github.com/iterion-cloud/iterion/pkg/config"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 	"github.com/spf13/cobra"
 )
 

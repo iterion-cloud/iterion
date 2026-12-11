@@ -8,7 +8,7 @@ as proof that the bench could see a confinement failure.
 
 The bench itself, and what it measures:
 [when the deployment decides the guarantee](deployment-posture-bench.md)
-([#3155](https://github.com/SocialGouv/iterion/issues/3155), ADR-165).
+([#3155](https://github.com/iterion-cloud/iterion/issues/3155), ADR-165).
 
 A green never seen red is worth nothing, so the bench carries its own mutants
 and **the member fails if a mutant passes**. Only `3` credits one, because

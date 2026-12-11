@@ -2,11 +2,11 @@ package cli
 
 import (
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/retrypolicy"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
 func TestResolveAutoResume(t *testing.T) {

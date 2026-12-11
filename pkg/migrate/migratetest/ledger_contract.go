@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
 )
 
 // LedgerContract is the contract every ledger twin passes. newLedger

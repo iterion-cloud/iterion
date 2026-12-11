@@ -514,7 +514,7 @@ no-fork guarantees hold regardless.
 ### <a name="fork-review-lane"></a>The fork review lane — what ships today
 
 A fork pull request is still refused on every ordinary lane, unconditionally,
-and no setting lifts that. The lane [#874](https://github.com/SocialGouv/iterion/issues/874)
+and no setting lifts that. The lane [#874](https://github.com/iterion-cloud/iterion/issues/874)
 specifies has LANDED (ADR-162): the enforcement half — the controls that make
 serving a fork survivable — plus the **admission half**: a maintainer's
 `/command` gesture on the fork pull request opts one commit of one PUBLIC

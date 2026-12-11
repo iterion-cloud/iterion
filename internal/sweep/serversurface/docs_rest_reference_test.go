@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/routescan"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/routescan"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // docs/cloud-rest-api.md is a CURATED reference — its own header says so,

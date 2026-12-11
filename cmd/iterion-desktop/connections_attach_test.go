@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	iserver "github.com/SocialGouv/iterion/pkg/server"
-	"github.com/SocialGouv/iterion/pkg/server/projects"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	iserver "github.com/iterion-cloud/iterion/pkg/server"
+	"github.com/iterion-cloud/iterion/pkg/server/projects"
 )
 
 // serveStudio starts a real local studio server on dir, the server the

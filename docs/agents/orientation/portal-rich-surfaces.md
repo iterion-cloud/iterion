@@ -1,7 +1,7 @@
 # Portail P0 approfondi — configuration et équipe permanente
 
-Comparaison exécutée le 4 décembre 2026 pour [#4103](https://github.com/SocialGouv/iterion/issues/4103),
-dans la [PR #4104](https://github.com/SocialGouv/iterion/pull/4104).
+Comparaison exécutée le 4 décembre 2026 pour [#4103](https://github.com/iterion-cloud/iterion/issues/4103),
+dans la [PR #4104](https://github.com/iterion-cloud/iterion/pull/4104).
 Le [banc](../../../studio/prototypes/portal/README.md) conserve le premier
 parcours et ajoute `/?suite=rich&variant=native` ou `variant=json`.
 

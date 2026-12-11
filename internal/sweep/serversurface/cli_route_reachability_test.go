@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/routescan"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/routescan"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // Item 24 of #2401: `iterion __scan-shards --mode=cloud` POSTed every shard to

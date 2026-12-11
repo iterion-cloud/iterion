@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
-	"github.com/SocialGouv/iterion/internal/testfs"
+	"github.com/iterion-cloud/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/testfs"
 )
 
 func TestChartRenderDiffKeepsScratchOutsideTheCheckoutAndCleansIt(t *testing.T) {

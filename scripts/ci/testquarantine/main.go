@@ -38,7 +38,7 @@ import (
 
 // modulePath is the import-path prefix every row must carry: the gating jobs
 // test this module and nothing else.
-const modulePath = "github.com/SocialGouv/iterion"
+const modulePath = "github.com/iterion-cloud/iterion"
 
 func main() {
 	list := flag.String("list", "", "the quarantine TSV (import-path TAB test TAB #ticket)")

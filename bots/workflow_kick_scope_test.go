@@ -4,7 +4,7 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // workflow-kick asks for exactly what its one gesture needs: the actions

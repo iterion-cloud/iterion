@@ -22,4 +22,4 @@
 # internal/sweep/catalogcorpus/catalog_parse_compile_test.go, inside the required `test` job, which
 # parses and compiles every catalogue bot.
 #
-# https://github.com/SocialGouv/iterion/issues/1612
+# https://github.com/iterion-cloud/iterion/issues/1612

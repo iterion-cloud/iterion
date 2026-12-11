@@ -10,7 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // releaseWorkflowPath is the workflow that cuts every release: its commit and
@@ -396,7 +396,7 @@ func TestTheHeavyProofAsksTheHeavyGate(t *testing.T) {
 			docs, bin := writeJudgeDocs(t, tc.run, tc.garble)
 			r := runReleaseStep(t, heavyStepID, root, map[string]string{
 				"DOCS": docs, "RUN_ID": "7", "RUN_ATTEMPT": "2",
-				"RUN_URL":    "https://github.com/SocialGouv/iterion/actions/runs/7",
+				"RUN_URL":    "https://github.com/iterion-cloud/iterion/actions/runs/7",
 				"PROVEN_SHA": "0123456789abcdef0123456789abcdef01234567",
 			}, bin)
 			if r.code != tc.wantCode {

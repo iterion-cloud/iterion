@@ -3,8 +3,8 @@ package runtime
 import (
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/internal/appinfo"
-	"github.com/SocialGouv/iterion/pkg/sandbox/imageclass"
+	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/imageclass"
 )
 
 // resolveSandboxImageClass resolves a workflow-declared `sandbox: { image: … }`

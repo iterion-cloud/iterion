@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
 )
 
 // MermaidView controls the level of detail in the generated diagram.

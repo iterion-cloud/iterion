@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/platformcfg"
-	"github.com/SocialGouv/iterion/pkg/runpolicy"
+	"github.com/iterion-cloud/iterion/pkg/platformcfg"
+	"github.com/iterion-cloud/iterion/pkg/runpolicy"
 )
 
 func runPolicyStores() (RunPolicyStoreFor, map[string]*platformcfg.MemoryStore[platformcfg.RunPolicyRecord]) {

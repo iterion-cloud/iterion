@@ -15,8 +15,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/migrate"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
 )
 
 // appliedByANewerBinary records, in l, a step applied by a binary that

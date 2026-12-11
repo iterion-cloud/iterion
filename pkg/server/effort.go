@@ -7,11 +7,11 @@ import (
 	"sync"
 	"time"
 
-	apikit "github.com/SocialGouv/iterion/pkg/claw/pkg/apikit"
 	codexsdk "github.com/ethpandaops/codex-agent-sdk-go"
+	apikit "github.com/iterion-cloud/iterion/pkg/claw/pkg/apikit"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // effortCapabilitiesResponse is the JSON shape returned by

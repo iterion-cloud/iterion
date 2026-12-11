@@ -5,7 +5,7 @@
 - **Date**: 2026-11-23
 - **Deciders**: jo (the decision), Claude (the synthesis of three designs and three adversarial verdicts)
 - **Relates to**: [ADR-046](046-event-driven-runs-trigger-spine.md) (its staged forge cutover, lines ~150-157, and the stale cloud-evaluator line ~142) · [ADR-049](049-forge-as-interchangeable-substrate.md) (GitHub/GitLab parity) · [ADR-094](094-trigger-effect-outbox.md) (the outbox forge does not use, §1) · [ADR-138](138-forge-provisioning-immutable-identities.md) (one hook per integration) · [ADR-162](162-the-fork-review-lane-is-a-gesture-on-floors-that-land-first.md) (provenance floors the tail keeps) · [ADR-168](168-an-event-source-is-a-connector-package.md) (bound subscriptions, matched outside the bus) · [ADR-170](170-an-issue-trigger-is-a-re-armable-lane.md) (amended: a lane carries its bot)
-- **Serves**: [#3530](https://github.com/SocialGouv/iterion/issues/3530) · [#3516](https://github.com/SocialGouv/iterion/issues/3516)
+- **Serves**: [#3530](https://github.com/iterion-cloud/iterion/issues/3530) · [#3516](https://github.com/iterion-cloud/iterion/issues/3516)
 
 ## Context
 

@@ -3,7 +3,7 @@ package server
 import (
 	"math"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // The one limit resolver (ADR-175 D0). Every tenant limit the gate

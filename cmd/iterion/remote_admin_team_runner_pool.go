@@ -2,8 +2,8 @@ package main
 
 import (
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/cli"
-	"github.com/SocialGouv/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/queue"
 	"github.com/spf13/cobra"
 	"net/url"
 )

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // Mode is what a run may push through its gateway. The server decides it from

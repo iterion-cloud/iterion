@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/recordcodec"
+	"github.com/iterion-cloud/iterion/pkg/recordcodec"
 )
 
 // ExactRecordKind names an explicitly owned record registry. Merely obtaining

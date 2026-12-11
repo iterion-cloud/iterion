@@ -3,8 +3,8 @@ package ir
 import (
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // compileCodemode turns one `codemode:` declaration into the two things the

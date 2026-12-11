@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	lifehooks "github.com/SocialGouv/iterion/pkg/claw/internal/hooks"
+	lifehooks "github.com/iterion-cloud/iterion/pkg/claw/internal/hooks"
 )
 
 // TestConversation_PreToolUseBlock_SkipsTool verifies that a PreToolUse hook

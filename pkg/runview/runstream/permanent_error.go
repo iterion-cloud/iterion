@@ -2,7 +2,7 @@ package runstream
 
 import (
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // ErrSourceClosed ends a subscription because its source was closed, not

@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/orgusage"
+	"github.com/iterion-cloud/iterion/pkg/orgusage"
 )
 
 // PurgeOrg deletes org_usage rows by an _id regex, and that collection

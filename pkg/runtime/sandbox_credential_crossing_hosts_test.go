@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // A crossing credential is substituted toward the exact host its egress

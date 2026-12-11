@@ -1,9 +1,9 @@
 package runtime
 
 import (
-	"github.com/SocialGouv/iterion/pkg/claw/internal/apikit"
-	internalrt "github.com/SocialGouv/iterion/pkg/claw/internal/runtime"
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
+	internalrt "github.com/iterion-cloud/iterion/pkg/claw/internal/runtime"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // CompactionConfig is re-exported from internal/runtime so external

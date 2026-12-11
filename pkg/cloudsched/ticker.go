@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/schedgate"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
 
 // LaunchFunc fires one scheduled bot run. The cloud bootstrap wires it to the

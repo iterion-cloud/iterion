@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/internal/envtrust"
-	"github.com/SocialGouv/iterion/pkg/memory"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/memory"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A workspace can pile up gigabytes of ${PROJECT_SCRATCH_DIR} while never

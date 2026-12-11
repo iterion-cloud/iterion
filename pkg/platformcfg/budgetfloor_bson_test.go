@@ -6,7 +6,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/SocialGouv/iterion/pkg/budgetfloor"
+	"github.com/iterion-cloud/iterion/pkg/budgetfloor"
 )
 
 // The budget floor is the only family whose type lives outside this package,

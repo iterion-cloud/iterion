@@ -1,6 +1,6 @@
 package native
 
-import "github.com/SocialGouv/iterion/pkg/store"
+import "github.com/iterion-cloud/iterion/pkg/store"
 
 // ReservedLaunchArgs are the reserved `__iterion_*` bot-arg card launch-context
 // keys: the repo to clone and its ref, the forge slug the run is metered and

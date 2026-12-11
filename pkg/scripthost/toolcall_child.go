@@ -9,7 +9,7 @@ import (
 
 	"github.com/dop251/goja"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost/toolindex"
+	"github.com/iterion-cloud/iterion/pkg/scripthost/toolindex"
 )
 
 // Tool-channel descriptor numbers in the CHILD. The parent hands them over at

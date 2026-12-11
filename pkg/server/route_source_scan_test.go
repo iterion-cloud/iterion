@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/routescan"
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/routescan"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // serverSourceRoutes derives every route pkg/server registers as a literal

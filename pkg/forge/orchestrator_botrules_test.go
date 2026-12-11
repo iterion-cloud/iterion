@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/bundle"
-	"github.com/SocialGouv/iterion/pkg/webhooks"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/webhooks"
 )
 
 func ruleFor(t *testing.T, rules []webhooks.BotRule, botID string) webhooks.BotRule {

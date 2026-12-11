@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // A fetch must leave NOTHING running. Since git 2.48 every command that writes

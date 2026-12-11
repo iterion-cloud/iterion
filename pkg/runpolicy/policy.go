@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // DefaultHumanPauseWarm is the warm window of a pause at a human gate when no

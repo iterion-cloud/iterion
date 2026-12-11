@@ -11,7 +11,7 @@ cloud modes.
 |---|---|---|
 | 🖥️ [**CLI**](#cli) | Scripted runs, CI/CD pipelines, quick iteration | `curl -fsSL https://socialgouv.github.io/iterion/install.sh \| sh` |
 | 🌐 [**Web editor**](visual-editor.md) | Visual workflow design on your dev machine | Bundled with the CLI: `iterion studio` |
-| 🪟 [**Desktop app**](desktop.md) | Native window with multi-project, OS keychain, auto-update | Download `iterion-desktop` from [Releases](https://github.com/SocialGouv/iterion/releases/latest) |
+| 🪟 [**Desktop app**](desktop.md) | Native window with multi-project, OS keychain, auto-update | Download `iterion-desktop` from [Releases](https://github.com/iterion-cloud/iterion/releases/latest) |
 | 🐳 [**Docker**](#docker) | Zero-install runs, reproducible CI, isolated environments | `docker run --rm ghcr.io/socialgouv/iterion:latest` |
 | ☁️ [**Cloud / server**](cloud.md) | Multi-tenant deployment, shared run store, REST/WS API | `helm install iterion oci://ghcr.io/socialgouv/charts/iterion` |
 | 🎼 [**Dispatcher**](dispatcher.md) | Autonomous loop — poll a tracker, dispatch a workflow per issue | Bundled with the CLI: `iterion dispatch iterion.dispatcher.yaml` |
@@ -37,7 +37,7 @@ curl -fsSL https://socialgouv.github.io/iterion/install.sh | INSTALL_DIR=. sh
 ### Homebrew (macOS, Linux)
 
 ```bash
-brew tap socialgouv/iterion https://github.com/SocialGouv/iterion
+brew tap socialgouv/iterion https://github.com/iterion-cloud/iterion
 brew install iterion
 # Desktop app (macOS only):
 brew install --cask iterion-desktop
@@ -48,12 +48,12 @@ Updates: `brew upgrade iterion` (and/or `brew upgrade --cask iterion-desktop`).
 ### Windows (PowerShell)
 
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/socialgouv/iterion/releases/latest/download/iterion-windows-amd64.exe" -OutFile iterion.exe
+Invoke-WebRequest -Uri "https://github.com/iterion-cloud/iterion/releases/latest/download/iterion-windows-amd64.exe" -OutFile iterion.exe
 ```
 
 ### Manual download
 
-You can also download binaries from the [latest release](https://github.com/socialgouv/iterion/releases/latest). Builds are available for Linux, macOS (Intel + Apple Silicon), and Windows.
+You can also download binaries from the [latest release](https://github.com/iterion-cloud/iterion/releases/latest). Builds are available for Linux, macOS (Intel + Apple Silicon), and Windows.
 
 > **Want a native window instead of a CLI + browser?** See [Desktop App](desktop.md) — it ships an installable `.AppImage` / `.app` / `.exe` with the studio pre-wired, OS-keychain credentials and auto-update.
 
@@ -90,7 +90,7 @@ helm upgrade --install iterion \
   -f values.yaml
 ```
 
-Pick a `--version` from the [iterion releases](https://github.com/SocialGouv/iterion/releases). The chart bundles server + runner Deployments, KEDA-based runner autoscaling on queue depth, and optional sandbox RBAC for per-run pods.
+Pick a `--version` from the [iterion releases](https://github.com/iterion-cloud/iterion/releases). The chart bundles server + runner Deployments, KEDA-based runner autoscaling on queue depth, and optional sandbox RBAC for per-run pods.
 
 For the full operator runbook (secrets, NetworkPolicy, observability, resume, migration), see [cloud-deployment.md](cloud-deployment.md). For a quick architectural overview, see [cloud.md](cloud.md).
 

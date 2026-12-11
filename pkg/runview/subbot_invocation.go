@@ -3,8 +3,8 @@ package runview
 import (
 	"context"
 
-	"github.com/SocialGouv/iterion/pkg/backend/model"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // PrepareSubbotInvocation is the explicit child birth seam, after recording

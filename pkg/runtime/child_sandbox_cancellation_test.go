@@ -1,7 +1,7 @@
 package runtime
 
 import (
-	"github.com/SocialGouv/iterion/pkg/sandbox"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 	"testing"
 )
 

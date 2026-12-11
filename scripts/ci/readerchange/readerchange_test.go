@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/corpusreading"
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/corpusreading"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // fakeReader is a minimal internal/mdcode: the three calls the probe makes.
@@ -55,7 +55,7 @@ func fixture(t *testing.T) (string, string) {
 	goLine := strings.Join(strings.SplitN(strings.TrimPrefix(runtime.Version(), "go"), ".", 3)[:2], ".")
 	write(t, dir, map[string]string{
 		"go.sum":                         "",
-		"go.mod":                         "module github.com/SocialGouv/iterion\n\ngo " + goLine + "\n",
+		"go.mod":                         "module github.com/iterion-cloud/iterion\n\ngo " + goLine + "\n",
 		"internal/mdcode/mdcode.go":      fakeReader(maskSame),
 		probeDir + "/main.go":            string(probeSource),
 		"docs/with-code-span.md":         "# a\n\nrun `task check`\n",

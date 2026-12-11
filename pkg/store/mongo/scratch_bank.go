@@ -7,8 +7,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/blob"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
 )
 
 var _ store.ScratchBankStore = (*Store)(nil)

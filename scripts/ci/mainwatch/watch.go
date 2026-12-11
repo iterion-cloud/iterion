@@ -657,7 +657,7 @@ var flakeMarker = regexp.MustCompile(`<!-- main-watch:flake (\S+) (\S+) -->`)
 
 // modulePath prefixes every package of this repository; a ticket title
 // names a package by the rest of its path.
-const modulePath = "github.com/SocialGouv/iterion/"
+const modulePath = "github.com/iterion-cloud/iterion/"
 
 // titleNames says whether a maintainer's `flaky:` title names a failure's
 // package and top-level test, each as a whole token (backquotes and

@@ -1,13 +1,13 @@
 package runner
 
 import (
-	"github.com/SocialGouv/iterion/internal/detecttest"
+	"github.com/iterion-cloud/iterion/internal/detecttest"
 	"os"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/pricingtest"
-	"github.com/SocialGouv/iterion/internal/proctest"
-	"github.com/SocialGouv/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/internal/pricingtest"
+	"github.com/iterion-cloud/iterion/internal/proctest"
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
 )
 
 // The fake shared sandbox here runs subbot children as real host commands.

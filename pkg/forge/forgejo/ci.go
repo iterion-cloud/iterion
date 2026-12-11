@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // PullClient: Forgejo/Gitea pull-request + CI capability surfacing linked PRs

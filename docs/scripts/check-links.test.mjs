@@ -268,7 +268,7 @@ test('the public/ rule is decided before the extension rule', () => {
 test('the other arms of rewriteHref still answer as they did', () => {
   // Escapes docs/ → github blob.
   assert.deepEqual(rewriteHref('../pkg/repomap/repomap.go', 'dsl.md'), {
-    href: 'https://github.com/SocialGouv/iterion/blob/main/pkg/repomap/repomap.go',
+    href: 'https://github.com/iterion-cloud/iterion/blob/main/pkg/repomap/repomap.go',
     external: true,
   })
   // A raw source artifact inside docs/ → github blob.

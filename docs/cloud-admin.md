@@ -307,7 +307,7 @@ did before.
 presented token under a key derived from `ITERION_JWT_SECRET`, so rotating
 that secret also ends the window for the tokens rotated just before. The
 desktop SSO ticket store (`desktop_sso_tickets`) rests no credential either
-([#2635](https://github.com/SocialGouv/iterion/issues/2635)): the IdP
+([#2635](https://github.com/iterion-cloud/iterion/issues/2635)): the IdP
 callback DEFERS a desktop login — the ticket stores the account, the lineage
 the session will be born under and the landing team, keyed by the ticket's
 SHA-256, never the ticket — and the session, its refresh token included, is

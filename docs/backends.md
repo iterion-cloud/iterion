@@ -16,7 +16,7 @@ particular backend. A node that names no backend is resolved from the
 credentials the host has signed in, and today's default preference order is
 still `claude_code` then `claw` (an unset backend resolves to claw only in the
 v9 train, with the consent of
-[#3461](https://github.com/SocialGouv/iterion/issues/3461)); write
+[#3461](https://github.com/iterion-cloud/iterion/issues/3461)); write
 `backend: claw` to choose the harness. This page documents the resolution
 chain, credentials, support boundaries, and overrides.
 
@@ -819,7 +819,7 @@ harness and `claude_code` a frozen bridge
 ([ADR-178](adr/178-claw-is-the-only-harness.md)), and the order keeps
 preferring the bridge only until an unset backend resolves to claw — in the
 v9 train, with the consent of
-[#3461](https://github.com/SocialGouv/iterion/issues/3461), because the move
+[#3461](https://github.com/iterion-cloud/iterion/issues/3461), because the move
 changes what a subscription run costs. Write `backend: claw` (or
 `ITERION_BACKEND_PREFERENCE=claw`) to choose the harness now.
 
@@ -3102,7 +3102,7 @@ wires a subagent runner into its registry, and iterion wires one at both of
 its hosts — in process and in the sandbox container, where the placement of
 `agent` puts it — so a delegation returns the child's answer rather than
 claw's own `{"status": "running"}` stub
-([#1940](https://github.com/SocialGouv/iterion/issues/1940)). The child is
+([#1940](https://github.com/iterion-cloud/iterion/issues/1940)). The child is
 bounded by the NODE: its effective `tools:` (never the process registry),
 its permission policy, its step budget, and its spend, debited to the node
 so the run's budget counts it. `agent` itself and the node-scoped MCP tools
@@ -4327,9 +4327,9 @@ request with an explicit parse error rather than being silently dropped.
 line named `Authorization`, `x-api-key` or `api-key` replaces the credential
 the engine resolved for the node — at whichever vendor's gateway that node was
 routed to. On the claude_code delegate a funded facade route therefore clears
-the variable outright ([#1476](https://github.com/SocialGouv/iterion/issues/1476)),
+the variable outright ([#1476](https://github.com/iterion-cloud/iterion/issues/1476)),
 and the claw **sandbox crossing** refuses those lines by name
-([#2244](https://github.com/SocialGouv/iterion/issues/2244)): the in-container
+([#2244](https://github.com/iterion-cloud/iterion/issues/2244)): the in-container
 runner receives the block without them, with every other line intact, and the
 launcher logs which line it would not carry (never its value). Put such a
 credential in the route's own variable — `ANTHROPIC_AUTH_TOKEN` for a bearer,
@@ -4347,7 +4347,7 @@ An in-process (non-sandboxed) claw node no longer reads the variable at all:
 the engine resolves the identity itself and builds every client with claw's
 `NoAmbientHeaders`, so an ambient block — the operator's shell, or a planted
 `.env` — cannot authenticate or re-identify a request the engine routed
-([#2244](https://github.com/SocialGouv/iterion/issues/2244)). The sandboxed
+([#2244](https://github.com/iterion-cloud/iterion/issues/2244)). The sandboxed
 `__claw-runner` is the channel's one reader: its environment is the crossing's
 own forwarded env, already filtered. That crossing is also the only channel an
 engine-routed node has for an arbitrary identity header (`x-tenant` and

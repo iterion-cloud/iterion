@@ -3,7 +3,7 @@ package api
 import (
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/apikit"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/apikit"
 )
 
 // ModelPricing is the per-million-token cost for a model in USD.

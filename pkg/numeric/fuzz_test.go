@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/numeric"
+	"github.com/iterion-cloud/iterion/pkg/numeric"
 )
 
 func FuzzNumberNeverLosesIntegerClassification(f *testing.F) {

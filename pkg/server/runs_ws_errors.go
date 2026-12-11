@@ -1,6 +1,6 @@
 package server
 
-import "github.com/SocialGouv/iterion/pkg/runview/runstream"
+import "github.com/iterion-cloud/iterion/pkg/runview/runstream"
 
 func retainRunStreamFatal(first, next error) error {
 	if first == nil && runstream.IsPermanentError(next) {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	cloudmetrics "github.com/SocialGouv/iterion/pkg/cloud/metrics"
+	cloudmetrics "github.com/iterion-cloud/iterion/pkg/cloud/metrics"
 )
 
 // stringConsts reads this package's string constants whose name starts with

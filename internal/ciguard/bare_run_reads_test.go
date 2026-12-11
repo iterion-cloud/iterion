@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
 )
 
 // The read door (ADR-181 D8, Exact P5b, #3949). store.ObserveRun is the one
@@ -73,7 +73,7 @@ var bareRunReads = map[string]string{
 }
 
 const (
-	bareRunReadStoreImport = "github.com/SocialGouv/iterion/pkg/store"
+	bareRunReadStoreImport = "github.com/iterion-cloud/iterion/pkg/store"
 	bareRunReadDoorFile    = "pkg/store/observe_run.go"
 )
 
@@ -787,7 +787,7 @@ func Open(s *FilesystemRunStore) (Reader, error) { s.LoadRun(); return s, nil }
 func ObserveRun(s *FilesystemRunStore) (*Run, error) { return s.LoadRun() }
 `)},
 		{"pkg/runview/runs.go", []byte(`package runview
-import "github.com/SocialGouv/iterion/pkg/store"
+import "github.com/iterion-cloud/iterion/pkg/store"
 type Service struct{ rs *store.FilesystemRunStore }
 type Resolver func(*store.Run) error
 func (s *Service) LoadRunCtx() (*store.Run, error) { return s.rs.LoadRun() }
@@ -799,13 +799,13 @@ func (s *Service) Each(fn func(string, *store.Run)) { s.rs.LoadRun() }
 func (s *Service) Named(fn func(string) bool) { s.rs.LoadRun() }
 `)},
 		{"pkg/runner/outcome.go", []byte(`package runner
-import "github.com/SocialGouv/iterion/pkg/store"
+import "github.com/iterion-cloud/iterion/pkg/store"
 type outcome struct{ prepared store.Prepared }
 func (r *Runner) settle(s *store.FilesystemRunStore) outcome { store.Prepare(s); return outcome{} }
 func (r *Runner) loop(s *store.FilesystemRunStore) { r.settle(s); store.Find(s); store.Open(s) }
 `)},
 		{"pkg/server/h.go", []byte(`package server
-import st "github.com/SocialGouv/iterion/pkg/store"
+import st "github.com/iterion-cloud/iterion/pkg/store"
 type Server struct{ runs interface{ LoadRunCtx() (*st.Run, error); Listed() map[string][]*st.Run }; runFor func() (*st.Run, error); store *st.FilesystemRunStore }
 type call struct{ run *st.Run }
 func (s *Server) get() (*st.Run, error) { return s.runs.LoadRunCtx() }
@@ -818,8 +818,8 @@ func (s *Server) handle() { s.authorize(); s.store.PeekRun(); s.runs.Resolve(nil
 `)},
 		{"pkg/cli/shapes.go", []byte(`package cli
 import (
-	. "github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/runview"
+	. "github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 )
 type Result[T any] struct{ v T }
 type rs interface{ LoadRun() (*Run, error) }

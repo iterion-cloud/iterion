@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // isolateGit points every git the test runs at a config of its own: an

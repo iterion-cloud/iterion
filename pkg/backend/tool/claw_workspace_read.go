@@ -10,10 +10,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // Keep a read result below the 256 KiB transport/sink boundary used by a few

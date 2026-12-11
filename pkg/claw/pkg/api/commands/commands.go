@@ -9,7 +9,7 @@
 package commands
 
 import (
-	intl "github.com/SocialGouv/iterion/pkg/claw/internal/commands"
+	intl "github.com/iterion-cloud/iterion/pkg/claw/internal/commands"
 )
 
 // WorkspaceCommand is one markdown slash command read from a workspace's

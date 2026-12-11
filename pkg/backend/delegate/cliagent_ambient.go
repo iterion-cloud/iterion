@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/backend/ambient"
+	"github.com/iterion-cloud/iterion/pkg/backend/ambient"
 )
 
 // ambientHostNotices remembers, per backend and file, that the default policy

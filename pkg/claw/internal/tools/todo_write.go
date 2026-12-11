@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	clawctx "github.com/SocialGouv/iterion/pkg/claw/internal/context"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	clawctx "github.com/iterion-cloud/iterion/pkg/claw/internal/context"
 )
 
 // The todo list is SESSION state, not project state, so it lives OUT of the

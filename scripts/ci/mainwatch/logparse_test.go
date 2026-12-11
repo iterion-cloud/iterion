@@ -14,11 +14,11 @@ func TestFailuresAreReadFromRecordedJobLogs(t *testing.T) {
 	}{
 		// A race shard: a subtest failed, so did its parent; only the leaf
 		// is named, under the package of the verdict line ~1000 lines on.
-		{"138931970338", []Failure{{"github.com/SocialGouv/iterion/pkg/server", "TestAssistantWatchSweep_K3HandoverThroughRetryDeliveries/every_resume_unreachable"}}},
-		{"139171191168", []Failure{{"github.com/SocialGouv/iterion/pkg/backend/model", "TestSandboxRelay_ABulkyStepStillDeliversItsTokenCounts"}}},
-		{"139171191636", []Failure{{"github.com/SocialGouv/iterion/e2e", "TestProdWatch_SentryAnOversizedPageFloodsNoChannel"}}},
+		{"138931970338", []Failure{{"github.com/iterion-cloud/iterion/pkg/server", "TestAssistantWatchSweep_K3HandoverThroughRetryDeliveries/every_resume_unreachable"}}},
+		{"139171191168", []Failure{{"github.com/iterion-cloud/iterion/pkg/backend/model", "TestSandboxRelay_ABulkyStepStillDeliversItsTokenCounts"}}},
+		{"139171191636", []Failure{{"github.com/iterion-cloud/iterion/e2e", "TestProdWatch_SentryAnOversizedPageFloodsNoChannel"}}},
 		// A -timeout panic names the tests still running.
-		{"139080857550", []Failure{{"github.com/SocialGouv/iterion/pkg/store/mongo", "TestRunMetadataPublicWireGuard/acquisition/malformed"}}},
+		{"139080857550", []Failure{{"github.com/iterion-cloud/iterion/pkg/store/mongo", "TestRunMetadataPublicWireGuard/acquisition/malformed"}}},
 		// A job that died with no FAIL line, and an aggregator: nothing.
 		{"139080857708", nil},
 		{"139092614667", nil},

@@ -3,15 +3,15 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser/parsertest"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
 	"os"
 	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/clifixture"
-	"github.com/SocialGouv/iterion/pkg/dsl/author"
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/internal/clifixture"
+	"github.com/iterion-cloud/iterion/pkg/dsl/author"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 )
 
 // allocatedWhile is the number of bytes the heap handed out while f ran.

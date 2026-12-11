@@ -8,11 +8,11 @@ afterEach(cleanup);
 
 describe("LinkifiedText", () => {
   it("links a bare URL", () => {
-    render(<LinkifiedText text="https://github.com/SocialGouv/iterion/pull/257" />);
+    render(<LinkifiedText text="https://github.com/iterion-cloud/iterion/pull/257" />);
     const a = screen.getByRole("link");
     expect(a).toHaveProperty(
       "href",
-      "https://github.com/SocialGouv/iterion/pull/257",
+      "https://github.com/iterion-cloud/iterion/pull/257",
     );
     expect(a.getAttribute("target")).toBe("_blank");
     expect(a.getAttribute("rel")).toBe("noopener noreferrer");

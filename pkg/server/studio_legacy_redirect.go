@@ -5,7 +5,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
 )
 
 // legacyStudioSegments are the first path segments the studio answered on

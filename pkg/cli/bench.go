@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/benchmark/asymptote"
-	"github.com/SocialGouv/iterion/pkg/benchmark/discovery"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/benchmark/asymptote"
+	"github.com/iterion-cloud/iterion/pkg/benchmark/discovery"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // BenchAsymptoteOptions configures the `iterion bench asymptote` command.

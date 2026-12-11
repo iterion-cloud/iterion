@@ -1,6 +1,6 @@
 # Configuration JSON — pilote Vigie sur les API existantes
 
-Pilote du 4 décembre 2026, [#4105](https://github.com/SocialGouv/iterion/issues/4105),
+Pilote du 4 décembre 2026, [#4105](https://github.com/iterion-cloud/iterion/issues/4105),
 suite au [banc de surfaces riches](portal-rich-surfaces.md).
 
 ## Essayer sur un serveur iterion

@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/sandbox/execenv/protocol"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/execenv/protocol"
 )
 
 func TestReadinessStripsOnlyPreambleAndForwardsSameWrite(t *testing.T) {

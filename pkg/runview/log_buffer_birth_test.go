@@ -3,7 +3,7 @@ package runview
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A live log buffer records the birth of the run it is created for — the

@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/lease"
 )
 
 // orgPurgeLeasePace is how often a replica that does not hold the org purge

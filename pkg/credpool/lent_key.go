@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // lentKeyRow reads the API key row a pledge lends, by the scope the pledge

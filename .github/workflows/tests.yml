@@ -636,7 +636,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/SocialGouv/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-unit-weights.tsv)
+          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-unit-weights.tsv)
           quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
           echo "shard ${{ matrix.shard }} runs $(echo "$pkgs" | wc -w) packages"
           go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" $pkgs
@@ -1075,7 +1075,7 @@ jobs:
         # (scripts/ci/test-quarantine.tsv) are skipped here and run nightly.
         run: |
           set -euo pipefail
-          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/SocialGouv/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-weights.tsv)
+          pkgs=$(go run -mod=vendor ./scripts/ci/testshards -n 3 -i ${{ matrix.shard }} -skip '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights scripts/ci/test-shards-weights.tsv)
           quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
           echo "shard ${{ matrix.shard }} runs $(echo "$pkgs" | wc -w) packages"
           go test -race -mod=vendor -count=1 -timeout 2400s -skip "$quarantine" $pkgs
@@ -1409,7 +1409,7 @@ jobs:
     # `needs: test` was purely defensive and cost 3-4 min of
     # wall-clock per push.
     # ARC kind + kubectl proven usable on 2026-11-03 (#981):
-    # https://github.com/SocialGouv/iterion/actions/runs/41671007928
+    # https://github.com/iterion-cloud/iterion/actions/runs/41671007928
     # Keep the same fork/bot isolation and operator escape hatch as every
     # other job using the scale set.
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_HEAVY_RUNNER || 'arc-runners' }}

@@ -88,7 +88,7 @@ mid-conversation system messages). The runtime remaps `ultracode` to
 ([model.wireEffort](../../../pkg/backend/model/effort.go)), grants the `agent`
 subagent tool (on claw it is granted and **served**: iterion wires the subagent
 runner at both hosts, and the child runs within the node's own tools, policy
-and budget — [#1940](https://github.com/SocialGouv/iterion/issues/1940)), and emits
+and budget — [#1940](https://github.com/iterion-cloud/iterion/issues/1940)), and emits
 diagnostic **C089** (warning) when
 the node's model is neither — degrading to plain `xhigh`. Adaptive
 thinking rides the claw backend. The studio effort picker offers

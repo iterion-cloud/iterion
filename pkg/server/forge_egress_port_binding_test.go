@@ -3,7 +3,7 @@ package server
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // A forge served on a custom port is narrowed by its host: the exact host

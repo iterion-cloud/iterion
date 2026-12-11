@@ -2,8 +2,8 @@ package mongo
 
 import (
 	"context"
-	"github.com/SocialGouv/iterion/pkg/store"
-	"github.com/SocialGouv/iterion/pkg/store/blob"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/blob"
 )
 
 func (s *Store) putValueArtifact(ctx context.Context, f store.ValueFormat, r, n string, v int, p []byte) error {

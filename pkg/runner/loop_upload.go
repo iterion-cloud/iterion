@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // uploadRunFilesBudget bounds the artifact upload end to end. It runs after

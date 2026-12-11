@@ -5,7 +5,7 @@
 - **Deciders**: jo (the decision), Claude (the record and its guards)
 - **Amends**: [ADR-065](065-dedicated-cli-agent-backend.md) and [ADR-085](085-pi-as-execution-backend.md) — their backends are retired by the v8 pruning release; both stay in force until that release ships
 - **Relates to**: [ADR-161](161-one-resolver-decides-the-credential-a-call-spends.md) (the credential resolver; no `claude_code` arm is built) · [ADR-087](087-cross-backend-model-fallback-chain.md) (cross-backend fallback, the route off a retired harness) · [philosophy.md](../philosophy.md#backend-parity--claw--claude_code-pre-arbitrated) (the doctrine addendum this record re-states)
-- **Serves**: [#3454](https://github.com/SocialGouv/iterion/issues/3454) · epics [#3153](https://github.com/SocialGouv/iterion/issues/3153) and [#3527](https://github.com/SocialGouv/iterion/issues/3527) (v8 pruning, unit L0-01) · coordinates [#3455](https://github.com/SocialGouv/iterion/issues/3455) (unregister Tier A), [#3464](https://github.com/SocialGouv/iterion/issues/3464) (claude_code migration waves), [#3466](https://github.com/SocialGouv/iterion/issues/3466) (the fold, ADR-179)
+- **Serves**: [#3454](https://github.com/iterion-cloud/iterion/issues/3454) · epics [#3153](https://github.com/iterion-cloud/iterion/issues/3153) and [#3527](https://github.com/iterion-cloud/iterion/issues/3527) (v8 pruning, unit L0-01) · coordinates [#3455](https://github.com/iterion-cloud/iterion/issues/3455) (unregister Tier A), [#3464](https://github.com/iterion-cloud/iterion/issues/3464) (claude_code migration waves), [#3466](https://github.com/iterion-cloud/iterion/issues/3466) (the fold, ADR-179)
 
 ## Context
 
@@ -141,7 +141,7 @@ never a retired one, so an old log, report or remedy page can never be read
 against a different meaning. The same holds for the retired backend names:
 they keep a tombstone that refuses them, typed and with a remedy, and are
 never re-bound to another implementation. The registry of refusals (L0-11,
-[#3553](https://github.com/SocialGouv/iterion/issues/3553)) lists both.
+[#3553](https://github.com/iterion-cloud/iterion/issues/3553)) lists both.
 
 ## Decided and executed
 
@@ -150,9 +150,9 @@ As of the record's date (main `667daba07`):
 
 | Item | Decided | Executed on main |
 |---|---|---|
-| Doctrine: claw is the only harness | This record. | In force: `AGENTS.md` and `docs/philosophy.md` state it (this change); every other teaching page says it since unit L0-03 ([#4066](https://github.com/SocialGouv/iterion/pull/4066)), and a docs tripwire refuses the retired doctrine's phrases (see *Guards*). |
+| Doctrine: claw is the only harness | This record. | In force: `AGENTS.md` and `docs/philosophy.md` state it (this change); every other teaching page says it since unit L0-03 ([#4066](https://github.com/iterion-cloud/iterion/pull/4066)), and a docs tripwire refuses the retired doctrine's phrases (see *Guards*). |
 | Freeze of `claude_code` | This record. | In force: guards pin the row's 25 cells (a new one only as `typed-refused`) and the 20-name `ITERION_CLAUDE_CODE_*` family (see *Guards*). |
-| Tier A unregistered, typed refusal everywhere | v8 pruning release, L3-04 ([#3455](https://github.com/SocialGouv/iterion/issues/3455)). | **Not executed.** The five rows are in `registry.json`; `backend: codex` (or `pi`, `kimi`, `grok`, `opencode`) compiles and runs. |
+| Tier A unregistered, typed refusal everywhere | v8 pruning release, L3-04 ([#3455](https://github.com/iterion-cloud/iterion/issues/3455)). | **Not executed.** The five rows are in `registry.json`; `backend: codex` (or `pi`, `kimi`, `grok`, `opencode`) compiles and runs. |
 | Stored records naming Tier A cleaned | v8, L3-03. | Not executed. |
 | Tier A code, SDK fork, CLI-agent seam, CLIs in the images | v8, L3-06 to L3-10. | Not executed. |
 | ADR-065 and ADR-085 superseded | When their code is deleted (L3-06, L3-08). | Not executed: both are Accepted and amended by this record. |

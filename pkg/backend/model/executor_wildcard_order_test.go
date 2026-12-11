@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/dispatcher/native/boardops"
-	"github.com/SocialGouv/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/dispatcher/native/boardops"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
 
 // wildcardOrderToolCount is high enough that map order agreeing with sorted

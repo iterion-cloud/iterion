@@ -15,11 +15,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/testfs"
+	"github.com/iterion-cloud/iterion/internal/testfs"
 )
 
 const (
-	clawModulePrefix = "github.com/SocialGouv/iterion/pkg/claw/"
+	clawModulePrefix = "github.com/iterion-cloud/iterion/pkg/claw/"
 	apikitPackage    = clawModulePrefix + "internal/apikit"
 )
 
@@ -75,7 +75,7 @@ func testMainIsolates(t *testing.T, files []string) bool {
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
-		testutilName := importName(f, "github.com/SocialGouv/iterion/pkg/claw/internal/testutil")
+		testutilName := importName(f, "github.com/iterion-cloud/iterion/pkg/claw/internal/testutil")
 		osName := importName(f, "os")
 		if testutilName == "" || osName == "" {
 			continue

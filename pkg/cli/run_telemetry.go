@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/apikit/telemetry/otlpgrpc"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/apikit/telemetry/otlpgrpc"
 
-	"github.com/SocialGouv/iterion/pkg/benchmark"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/benchmark"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // runTelemetry bundles the optional Prometheus + OTLP exporters started

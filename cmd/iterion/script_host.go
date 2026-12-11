@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 	"github.com/spf13/cobra"
 )
 

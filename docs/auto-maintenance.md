@@ -122,7 +122,7 @@ agreement 4, and the preflight derives it rather than checking a fixed list:
 best-effort trigger, and on buildkit-operator it was a poor one: 41 of ~813
 expected hourly passes fired between 27/10 and 10/11/2026 (≈ 5 %, median gap
 6.2 h), so a security advisory waited 4 h 51 for the pass that opened its PR
-([#3130](https://github.com/SocialGouv/iterion/issues/3130)). The external
+([#3130](https://github.com/iterion-cloud/iterion/issues/3130)). The external
 trigger is an iterion schedule of the
 [`workflow-kick`](../bots/workflow-kick/README.md) bot, which dispatches the
 workflow (`workflow_dispatch`, which the recipe above already declares) every
@@ -504,7 +504,7 @@ can bound: an agent writes code across the whole tree and opens the pull
 request itself, so there is no pull request for the preflight to be asked
 about yet, and no narrow owned set to declare. Each is named with that reason
 in `unprovenForgePushers`, pointed at epic
-[#1409](https://github.com/SocialGouv/iterion/issues/1409) — the preflight
+[#1409](https://github.com/iterion-cloud/iterion/issues/1409) — the preflight
 widened to a (repo, credential) pair — and the guard refuses a stale entry as
 firmly as a missing one: the day one of them answers, the list has to lose it.
 

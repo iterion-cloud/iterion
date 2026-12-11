@@ -1,6 +1,6 @@
 package ir
 
-import "github.com/SocialGouv/iterion/pkg/dsl/ast"
+import "github.com/iterion-cloud/iterion/pkg/dsl/ast"
 
 func compileBusinessStores(declarations []*ast.BusinessStoreDecl) []BusinessStore {
 	if declarations == nil {

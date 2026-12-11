@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/forge"
 )
 
 // dispatchAPI is GitHub's dispatch surface as strict as the real one: the

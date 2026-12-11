@@ -40,11 +40,11 @@ import (
 	"sort"
 	"strings"
 
-	clawapi "github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	clawapi "github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	"github.com/SocialGouv/iterion/pkg/backend/modelroute"
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelroute"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
 )
 
 // pricePerMillion is the per-million-token price (USD) for a small set of

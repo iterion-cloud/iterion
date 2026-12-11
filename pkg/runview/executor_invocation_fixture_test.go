@@ -3,7 +3,7 @@ package runview
 import (
 	"context"
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"testing"
 )
 

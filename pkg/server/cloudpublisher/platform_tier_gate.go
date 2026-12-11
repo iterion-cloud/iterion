@@ -3,7 +3,7 @@ package cloudpublisher
 import (
 	"context"
 
-	"github.com/SocialGouv/iterion/pkg/identity"
+	"github.com/iterion-cloud/iterion/pkg/identity"
 )
 
 // blocksSharedTiers is the ONE expression for the two team postures that

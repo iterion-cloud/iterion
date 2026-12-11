@@ -137,7 +137,7 @@ trusted past them.
   `map impact` on a method name reports that the id does not exist —
   which it now says, rather than answering "nothing reaches it".
 - **Doc links only connect pages that exist.** A broken link produces no
-  edge; counting them is [#1233](https://github.com/SocialGouv/iterion/issues/1233)'s
+  edge; counting them is [#1233](https://github.com/iterion-cloud/iterion/issues/1233)'s
   job, and inventing nodes for missing files would corrupt every "is
   there a path" answer.
 - **`vendor/`, `.works/`, `.repos/`, `testdata/` and the run scratch are
@@ -157,5 +157,5 @@ trusted past them.
   reporting "current" for a tree that has changed.
 - **It is not yet proven to pay for itself.** Whether it reduces what a
   run spends on orientation is measured by `iterion bench discovery`, and
-  it is [#1482](https://github.com/SocialGouv/iterion/issues/1482) that
+  it is [#1482](https://github.com/iterion-cloud/iterion/issues/1482) that
   decides. If it does not, it is deleted, not kept.

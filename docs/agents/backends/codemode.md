@@ -56,7 +56,7 @@ either. C338 is retired.
 and `call.search` in the program — [codemode-discovery](codemode-discovery.md).
 #3155's bench holds; what it still owes is named in
 [posture bench](../testing/deployment-posture-bench.md). Epic
-[#3153](https://github.com/SocialGouv/iterion/issues/3153) (slices #3175,
+[#3153](https://github.com/iterion-cloud/iterion/issues/3153) (slices #3175,
 #3182, #3195).
 
 ### Four decisions the binding owes its reviewers
@@ -177,7 +177,7 @@ deployment choice rather than a per-bot one.
   before they run.
 - **Hold a credential.** Its environment and its `/proc` carry none.
 - **Survive a restart.** Journal-and-replay depends on mid-node resume
-  ([#1403](https://github.com/SocialGouv/iterion/issues/1403)) and is out of
+  ([#1403](https://github.com/iterion-cloud/iterion/issues/1403)) and is out of
   v1: a script is re-run, never resumed.
 
 ## Bounds

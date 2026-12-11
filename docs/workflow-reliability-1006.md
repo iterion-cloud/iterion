@@ -191,7 +191,7 @@ variable at `report` or `enforce`, read what each roll changes:
 
 The promotion step is `enforce` **by level**: a run-affecting setting belongs
 to a database level above the bot, not to a process variable (ADR-132,
-[#2699](https://github.com/SocialGouv/iterion/issues/2699)). That resolver
+[#2699](https://github.com/iterion-cloud/iterion/issues/2699)). That resolver
 does not exist yet, so what ships here is the half that can be true today —
 the resolution is TIERED, and the process environment is its documented
 FLOOR:

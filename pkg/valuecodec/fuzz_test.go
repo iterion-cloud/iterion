@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/valuecodec"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 func FuzzExactFrameDecoder(f *testing.F) {

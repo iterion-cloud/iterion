@@ -6,8 +6,8 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/catalogtest"
-	"github.com/SocialGouv/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // A shipped catalog bot cannot declare workspace-relative authoring files:

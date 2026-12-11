@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/schedgate"
+	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
 
 // TestTicker_ASlotLaunchesTheRowsCurrentKeyPins: a slot intent snapshots the

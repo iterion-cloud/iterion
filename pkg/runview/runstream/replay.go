@@ -6,7 +6,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // This file holds the small building blocks every backend shares:

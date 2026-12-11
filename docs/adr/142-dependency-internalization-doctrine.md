@@ -32,7 +32,7 @@ test suite — the fixture-gentler-than-the-attacker trap. Battle-tested code
 has had its bugs found; freshly written protocol code has its bugs ahead of
 it.
 
-A 9-agent adversarial audit (ticket [#2742](https://github.com/SocialGouv/iterion/issues/2742),
+A 9-agent adversarial audit (ticket [#2742](https://github.com/iterion-cloud/iterion/issues/2742),
 2026-10-27) then priced each candidate per dependency. Its verdicts are the
 evidence for this record.
 

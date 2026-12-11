@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"reflect"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/plugin"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/plugin"
 )
 
 // pluginHooksSidecar records the exact hooks blob iterion last injected into

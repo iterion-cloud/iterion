@@ -6,7 +6,7 @@
 - **Deciders**: jo (#107–#112), Claude (analysis, design)
 - **Extends**: [ADR-131](131-tenant-gateway-credential.md) §7 (the stamp's typed refusal is decided once, by the resolver)
 - **Relates to**: [ADR-085](085-pi-as-execution-backend.md) · [ADR-129](129-per-integration-typed-routing-overrides.md) §5 (the allowlist is an input) · [ADR-132](132-a-run-reads-no-environment.md) · [ADR-155](155-reserved-capacity-is-a-durable-allocation.md) (units 4 and 6 wait on U2, amended) · #2288 (`CredentialPlan`, amended by 8)
-- **Serves**: [#2022](https://github.com/SocialGouv/iterion/issues/2022); witness bench `leap/usagecap-ambient-key` at `6e2389644`, based on v5.3.1, 337 commits behind main at `e3b7a7e3c`
+- **Serves**: [#2022](https://github.com/iterion-cloud/iterion/issues/2022); witness bench `leap/usagecap-ambient-key` at `6e2389644`, based on v5.3.1, 337 commits behind main at `e3b7a7e3c`
 
 ## Context
 

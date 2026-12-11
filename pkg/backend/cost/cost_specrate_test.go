@@ -8,8 +8,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	clawapi "github.com/SocialGouv/iterion/pkg/claw/pkg/api"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	clawapi "github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
 )
 
 // TestMain pins both live tiers OFF for the whole package (this package sits

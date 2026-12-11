@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/SocialGouv/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/cli"
 )
 
 // attachDaemonEnabled was the Phase 1 env gate for GUI-side daemon

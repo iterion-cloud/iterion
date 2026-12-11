@@ -13,8 +13,8 @@ package epoch
 import (
 	"fmt"
 
-	"github.com/SocialGouv/iterion/pkg/migrate"
-	"github.com/SocialGouv/iterion/pkg/migrate/preflight"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate/preflight"
 )
 
 // steps returns the epoch's steps in apply order. A step joins by being

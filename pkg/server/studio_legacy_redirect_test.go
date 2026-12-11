@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/deeplink"
+	"github.com/iterion-cloud/iterion/pkg/deeplink"
 )
 
 // newLegacyRedirectMux wires ONLY what the redirect needs, so a failure names

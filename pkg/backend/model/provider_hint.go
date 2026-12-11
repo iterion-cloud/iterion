@@ -6,12 +6,12 @@ import (
 	"os"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	anthropicprovider "github.com/SocialGouv/iterion/pkg/claw/pkg/api/providers/anthropic"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	anthropicprovider "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/providers/anthropic"
 
-	"github.com/SocialGouv/iterion/pkg/backend/credroute"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/backend/credroute"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // providerHintCtxKey carries the node's credential-routing hint (the DSL

@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/secure/hostfold"
+	"github.com/iterion-cloud/iterion/pkg/secure/hostfold"
 )
 
 // ---------------------------------------------------------------------------

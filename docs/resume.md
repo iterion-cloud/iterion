@@ -117,7 +117,7 @@ it another. The cut is read from the TYPE the site that froze the deadline
 names, never from the words the backend came back with — a sandboxed
 crossing reports a killed runner, and the bare context error the in-node
 retry loop hands up reads exactly like the network needle that would have
-retried it six times ([#2456](https://github.com/SocialGouv/iterion/issues/2456)).
+retried it six times ([#2456](https://github.com/iterion-cloud/iterion/issues/2456)).
 A request-level timeout INSIDE the node is a different thing — the upstream
 client's own bound — and stays the transient fault the longer backoff
 absorbs.
@@ -249,7 +249,7 @@ may outlast: the recovery dispatcher re-runs the node once, and in cloud the
 runner hands the run back to the queue. A command that fails *identically*
 again is not that — nothing between two executions of an unchanged command
 says the next will differ. Measured on run `01a1f47f`
-(2026-11-19, [#3420](https://github.com/SocialGouv/iterion/issues/3420)): a
+(2026-11-19, [#3420](https://github.com/iterion-cloud/iterion/issues/3420)): a
 `curl` exiting 3 on an unresolved template was resumed on its node by every
 redelivery, a sandbox pod rebuilt each time, until an operator cancelled it;
 left alone it ran to the stream's delivery bound, where `DLQ_PARKED`

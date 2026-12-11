@@ -859,7 +859,7 @@ tool poll_advisories:
                 raise ValueError('URL has no host')
             _validate_host(parts.hostname)
         req = urllib.request.Request(url, headers={
-            'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/SocialGouv/iterion)',
+            'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/iterion-cloud/iterion)',
             'Accept': 'application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*',
             'Accept-Encoding': 'gzip, identity'})
         last = None
@@ -1090,7 +1090,7 @@ tool poll_exploit:
         if parts.scheme in ('http', 'https'):
             _validate_host(parts.hostname or '')
         req = urllib.request.Request(kev_url, headers={
-            'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/SocialGouv/iterion)',
+            'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/iterion-cloud/iterion)',
             'Accept': 'application/json', 'Accept-Encoding': 'gzip, identity'})
         last = None
         for attempt in (0, 1):
@@ -1384,7 +1384,7 @@ tool match_policy:
             for i in range(0, len(cand), 100):
                 q = epss_url + ('&' if '?' in epss_url else '?') + 'cve=' + quote(','.join(cand[i:i + 100]))
                 req = urllib.request.Request(q, headers={
-                    'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/SocialGouv/iterion)',
+                    'User-Agent': 'vuln-watch/0.1 (iterion; +https://github.com/iterion-cloud/iterion)',
                     'Accept': 'application/json'})
                 with _epss_opener.open(req, timeout=timeout) as r:
                     for row in (json.loads(r.read(8 * 1024 * 1024).decode('utf-8')).get('data') or []):

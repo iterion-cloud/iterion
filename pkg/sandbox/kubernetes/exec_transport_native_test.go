@@ -3,7 +3,7 @@ package kubernetes
 import (
 	"debug/elf"
 	"fmt"
-	"github.com/SocialGouv/iterion/internal/hometest"
+	"github.com/iterion-cloud/iterion/internal/hometest"
 	"os"
 	"os/exec"
 	"path/filepath"

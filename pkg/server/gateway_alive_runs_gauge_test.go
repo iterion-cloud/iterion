@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	cloudmetrics "github.com/SocialGouv/iterion/pkg/cloud/metrics"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/store"
+	cloudmetrics "github.com/iterion-cloud/iterion/pkg/cloud/metrics"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // fakeCapacityLister answers the alive listing from fixed runs, or an error.

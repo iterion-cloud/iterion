@@ -171,13 +171,13 @@ func TestE2ERunsUnderRaceOnceOnTheScaleSet(t *testing.T) {
 		}
 	}
 	skip := splitterSkip(t, "race-shard", partition)
-	if !skip.MatchString("github.com/SocialGouv/iterion/e2e") {
+	if !skip.MatchString("github.com/iterion-cloud/iterion/e2e") {
 		t.Errorf("race-shard still partitions e2e (-skip %q): the package would run under -race twice", skip)
 	}
 	// test-e2e runs ./e2e alone: another package whose last element is e2e
 	// must stay in the race partition, or it runs under -race nowhere.
 	for _, other := range []string{"pkg/e2ehelpers", "pkg/x/e2e", "studio/e2e"} {
-		if skip.MatchString("github.com/SocialGouv/iterion/" + other) {
+		if skip.MatchString("github.com/iterion-cloud/iterion/" + other) {
 			t.Errorf("race-shard's -skip %q drops %s, which test-e2e does not run", skip, other)
 		}
 	}

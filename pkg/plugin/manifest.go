@@ -26,7 +26,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/SocialGouv/iterion/internal/yamlx"
+	"github.com/iterion-cloud/iterion/internal/yamlx"
 )
 
 // SchemaVersion is the current plugin.yaml schema. Unknown future versions are

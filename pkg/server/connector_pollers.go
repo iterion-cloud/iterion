@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connection"
-	"github.com/SocialGouv/iterion/pkg/connector/polling"
-	"github.com/SocialGouv/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/connection"
+	"github.com/iterion-cloud/iterion/pkg/connector/polling"
+	"github.com/iterion-cloud/iterion/pkg/lease"
 )
 
 // connectorPollersStart is the pollers' start condition (ADR-168 §7): the

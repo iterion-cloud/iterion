@@ -6,9 +6,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/parser"
-	"github.com/SocialGouv/iterion/pkg/sandbox/imageclass"
-	"github.com/SocialGouv/iterion/pkg/sandbox/imagepolicy"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/imageclass"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/imagepolicy"
 )
 
 // refuseBundleSandboxImages holds a bot bundle's workflow-level

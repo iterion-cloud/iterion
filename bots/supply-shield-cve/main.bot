@@ -1182,7 +1182,7 @@ for v in verdicts:
             res['locations'][0]['physicalLocation']['region'] = {'startLine': line}
         results.append(res)
 sarif = {'version':'2.1.0','\$schema':'https://json.schemastore.org/sarif-2.1.0.json',
-         'runs':[{'tool':{'driver':{'name':'supply-shield','informationUri':'https://github.com/SocialGouv/iterion','version':'0.1.0','rules':rules}},'results':results}]}
+         'runs':[{'tool':{'driver':{'name':'supply-shield','informationUri':'https://github.com/iterion-cloud/iterion','version':'0.1.0','rules':rules}},'results':results}]}
 _d = os.path.dirname(out_path)
 if _d: os.makedirs(_d, exist_ok=True)
 with open(out_path,'w',encoding='utf-8') as f:

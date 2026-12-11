@@ -3,7 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
-	"github.com/SocialGouv/iterion/internal/clifixture"
+	"github.com/iterion-cloud/iterion/internal/clifixture"
 	"os"
 	"path/filepath"
 	"regexp"

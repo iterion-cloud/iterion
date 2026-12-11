@@ -2,9 +2,9 @@ package providers_test
 
 import (
 	"errors"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/moonshot"
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api/providers/zai"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/moonshot"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api/providers/zai"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"

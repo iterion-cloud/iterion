@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // effortStandInCLI records, per spawn, the CLAUDE_CODE_EFFORT_LEVEL it was

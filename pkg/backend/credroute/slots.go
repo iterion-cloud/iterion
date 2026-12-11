@@ -1,6 +1,6 @@
 package credroute
 
-import "github.com/SocialGouv/iterion/pkg/secrets"
+import "github.com/iterion-cloud/iterion/pkg/secrets"
 
 // KeySpend is the spend of the run key filling provider's slot: the run's
 // own default key (run key) or, absent one, a key a shared tier sealed for

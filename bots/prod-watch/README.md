@@ -14,7 +14,7 @@ it.
 The whole design (analysis agent reading the code at the deployed ref,
 leak policy with a circuit-breaker, Telegram, forge issues, daily digest,
 session mode for the active usage windows) lives in the epic
-[#1695](https://github.com/SocialGouv/iterion/issues/1695); each slice is a
+[#1695](https://github.com/iterion-cloud/iterion/issues/1695); each slice is a
 sub-issue.
 
 ## Shape

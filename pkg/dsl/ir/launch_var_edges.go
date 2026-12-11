@@ -3,7 +3,7 @@ package ir
 import (
 	"path/filepath"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/expr"
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
 )
 
 // varsNamespace is the one expression namespace a launch answers for. Every

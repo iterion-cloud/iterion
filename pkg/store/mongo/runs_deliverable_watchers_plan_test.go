@@ -9,8 +9,8 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/SocialGouv/iterion/pkg/internal/mongotest"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // watchersTestStore opens a throwaway database on the real replica set, or
@@ -200,7 +200,7 @@ func TestListRunsForPR_PlanReadsThePRsRunsAlone(t *testing.T) {
 	s := watchersTestStore(t)
 	t1 := store.WithIdentity(context.Background(), "tenant-one", "owner-one")
 	t2 := store.WithIdentity(context.Background(), "tenant-two", "owner-two")
-	const target = "https://github.com/SocialGouv/iterion/pull/2636"
+	const target = "https://github.com/iterion-cloud/iterion/pull/2636"
 	n := 0
 	create := func(ctx context.Context, inputs map[string]any) string {
 		t.Helper()
@@ -212,7 +212,7 @@ func TestListRunsForPR_PlanReadsThePRsRunsAlone(t *testing.T) {
 		return id
 	}
 	for i := range 1200 {
-		create(t1, map[string]any{"pr_url": fmt.Sprintf("https://github.com/SocialGouv/iterion/pull/%d", i%300), "base_ref": "main"})
+		create(t1, map[string]any{"pr_url": fmt.Sprintf("https://github.com/iterion-cloud/iterion/pull/%d", i%300), "base_ref": "main"})
 	}
 	for range 800 {
 		create(t1, map[string]any{"base_ref": "main"})

@@ -6,8 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	pkgrt "github.com/SocialGouv/iterion/pkg/claw/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	pkgrt "github.com/iterion-cloud/iterion/pkg/claw/pkg/runtime"
 )
 
 func TestSelectProviderAllNames(t *testing.T) {

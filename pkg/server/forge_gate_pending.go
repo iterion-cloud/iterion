@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/forge"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/forge"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // A required check has three states an operator can act on — green, red, and

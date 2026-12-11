@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/usagecap"
+	"github.com/iterion-cloud/iterion/pkg/usagecap"
 )
 
 // apiErrorResultStatusRe extracts the HTTP-ish status code the claude CLI

@@ -3,7 +3,7 @@
 - **Status**: Accepted (2026-10-23; landed with the #1668 PR, #2715, and was reviewed there. The operator arbitrated the doctrine across the loop: the identity tree read separately (round 1), the 30 s reuse grace (round 1), lineage revocation (round 2), everything in one PR behind one chokepoint (round 2), the chokepoint extended route by route rather than a revoking middleware (round 6), the super-admin flag re-derived at the identity boundary rather than per route (round 7))
 - **Date**: 2026-10-23
 - **Deciders**: jo (six arbitrations of 2026-10-20/22), Claude (design, the 9-round adversarial loop)
-- **Serves**: [#1668](https://github.com/SocialGouv/iterion/issues/1668); the follow-on tickets #2687 (the remaining mints), #2655 (the read-KO class), #2674 (teams switch by browser approval)
+- **Serves**: [#1668](https://github.com/iterion-cloud/iterion/issues/1668); the follow-on tickets #2687 (the remaining mints), #2655 (the read-KO class), #2674 (teams switch by browser approval)
 - **Companion**: [ADR-135](135-a-clients-sign-out-is-a-machine-not-a-flag.md) — the client contract this design assumes
 
 ## Context

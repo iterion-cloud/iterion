@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/detect"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/backend/detect"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 // TestBackendsDetectRouteShape verifies the route returns a well-formed

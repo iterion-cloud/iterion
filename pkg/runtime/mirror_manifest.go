@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/treenoise"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/treenoise"
 )
 
 // mirrorManifestName is the bookkeeping file the `.claude` mirror maintains

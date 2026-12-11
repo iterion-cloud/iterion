@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/subbottest"
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/internal/subbottest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 )
 
 func TestServiceSubbotBundleResourceScope(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/valuecodec"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // ResolveVarTextExact reads a var through the native expansion and coercion

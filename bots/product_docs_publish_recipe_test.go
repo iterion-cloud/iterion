@@ -1,7 +1,7 @@
 package bots
 
 import (
-	"github.com/SocialGouv/iterion/internal/catalogtest"
+	"github.com/iterion-cloud/iterion/internal/catalogtest"
 	"os"
 	"os/exec"
 	"regexp"

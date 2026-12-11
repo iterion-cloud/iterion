@@ -15,7 +15,7 @@ This page follows the shape of
 what the outside work validates, what iterion imports, what it deliberately
 does differently, and what it does not pursue — with the date and the
 condition that would reopen the question. The work it opens is tracked under
-the epic [#3133, standing crews](https://github.com/SocialGouv/iterion/issues/3133).
+the epic [#3133, standing crews](https://github.com/iterion-cloud/iterion/issues/3133).
 
 ---
 
@@ -213,7 +213,7 @@ whether anything must stay warm.
 
 ## What iterion imports
 
-The gap, as the work under [#3133](https://github.com/SocialGouv/iterion/issues/3133):
+The gap, as the work under [#3133](https://github.com/iterion-cloud/iterion/issues/3133):
 
 - **A third trigger effect: deliver the event to the bot that is parked.** The
   spine's event reaches the chat node's host door instead of launching a run;

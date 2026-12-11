@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/backend/modelspecs"
-	"github.com/SocialGouv/iterion/pkg/secrets"
-	httpdial "github.com/SocialGouv/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/backend/modelspecs"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
+	httpdial "github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
 
 // Source is one source type's adapter: it reads the operator's tariffs

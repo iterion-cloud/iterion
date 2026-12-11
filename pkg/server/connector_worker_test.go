@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/connector/intake"
+	"github.com/iterion-cloud/iterion/pkg/connector/intake"
 )
 
 // The worker reads its policies and its tick from the dials; a dial that

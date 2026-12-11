@@ -3,7 +3,7 @@ package parser
 import (
 	"strconv"
 
-	"github.com/SocialGouv/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
 )
 
 // Sandbox sub-grammar — `sandbox:` declaration + its `build:` /

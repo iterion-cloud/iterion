@@ -4,7 +4,7 @@
 - **Date**: 2026-11-26
 - **Deciders**: jo (the decision), Claude (the mint and its guards)
 - **Relates to**: [ADR-048](048-org-team-hierarchy.md) (an invitation names its org role, same change) · [ADR-156](156-bearer-token-hashing-doctrine.md) (the invitation token is stored hashed)
-- **Serves**: [#3744](https://github.com/SocialGouv/iterion/issues/3744)
+- **Serves**: [#3744](https://github.com/iterion-cloud/iterion/issues/3744)
 
 ## Context
 

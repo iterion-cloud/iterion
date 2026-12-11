@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/sandbox/imagepolicy"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/sandbox/imagepolicy"
 )
 
 // bootSandboxImagePolicy reads the sandbox image policy once at boot: a

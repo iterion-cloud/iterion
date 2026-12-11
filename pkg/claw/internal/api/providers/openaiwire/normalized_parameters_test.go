@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	api "github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	api "github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // NormalizedParameters is the single normaliser both OpenAI tool converters

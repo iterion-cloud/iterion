@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SocialGouv/iterion/pkg/numeric"
+	"github.com/iterion-cloud/iterion/pkg/numeric"
 )
 
 var exactNumericBuiltins = map[string]func(*evalState, []any) (any, error){

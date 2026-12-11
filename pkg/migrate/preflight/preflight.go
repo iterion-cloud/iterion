@@ -16,8 +16,8 @@
 package preflight
 
 import (
-	"github.com/SocialGouv/iterion/pkg/migrate"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // Items returns the v8 cut's census items in report order. An item's id

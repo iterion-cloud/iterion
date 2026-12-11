@@ -4,7 +4,7 @@
 - **Date**: 2026-12-01
 - **Deciders**: jo (the direction), Claude (the design and the measurements)
 - **Relates to**: [ADR-018](018-bot-secret-binding-egress-enforcement.md) (bot-secret bindings) · [ADR-147](147-operator-bound-bot-context-is-a-pinned-source.md) (a bound context is a pinned source) · [ADR-161](161-one-resolver-decides-the-credential-a-call-spends.md) (one resolver decides the credential a call spends) · [ADR-172](172-a-forge-delivery-is-routed-by-the-subscriptions-its-integration-projects.md) (forge integrations project subscriptions)
-- **Serves**: [#3973](https://github.com/SocialGouv/iterion/issues/3973) · epic [#1412](https://github.com/SocialGouv/iterion/issues/1412)
+- **Serves**: [#3973](https://github.com/iterion-cloud/iterion/issues/3973) · epic [#1412](https://github.com/iterion-cloud/iterion/issues/1412)
 
 ## Context
 
@@ -72,4 +72,4 @@ No store answers "the state of this bot". Building that answer in the client cos
 ## Open questions
 
 - An index from a bot to its integrations, webhooks and schedules (`(tenant_id, bot_ids)`), if team sizes make the per-team scan visible.
-- `GET /api/runs?bot=` loads a team's whole run history because the bot filter is evaluated in Go ([#3974](https://github.com/SocialGouv/iterion/issues/3974)). The read model bounds itself with a 30-day window meanwhile.
+- `GET /api/runs?bot=` loads a team's whole run history because the bot filter is evaluated in Go ([#3974](https://github.com/iterion-cloud/iterion/issues/3974)). The read model bounds itself with a 30-day window meanwhile.

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // DefaultLLMClassifierCacheSize is the FIFO eviction cap used by

@@ -3,7 +3,7 @@ package platformcfg
 import (
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/runpolicy"
+	"github.com/iterion-cloud/iterion/pkg/runpolicy"
 )
 
 // ColRunPolicies holds the run policy (pkg/runpolicy) of every level: one

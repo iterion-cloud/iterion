@@ -6,8 +6,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/SocialGouv/iterion/pkg/operatormcp"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/operatormcp"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/spf13/cobra"
 )
 

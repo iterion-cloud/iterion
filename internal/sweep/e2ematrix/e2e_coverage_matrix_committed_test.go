@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/sweepwalk"
-	gitlib "github.com/SocialGouv/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/internal/sweepwalk"
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // The e2e-coverage bot's verify_run gate owns the matrix contract (marker,

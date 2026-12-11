@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	iterlog "github.com/SocialGouv/iterion/pkg/log"
-	"github.com/SocialGouv/iterion/pkg/queue"
-	"github.com/SocialGouv/iterion/pkg/store"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // TestRecordWorkspaceReset pins the timeline marker for the one state a
@@ -32,7 +32,7 @@ func TestRecordWorkspaceReset(t *testing.T) {
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
 	msg := &queue.RunMessage{
 		RunID:   "019fecf3-bdd4-70ef-8445-9bfba275f6c4",
-		RepoURL: "https://github.com/SocialGouv/iterion",
+		RepoURL: "https://github.com/iterion-cloud/iterion",
 		RepoSHA: "ec2ff4b9e54e61f28f2cd43cd8281e18a5e0af0a",
 	}
 

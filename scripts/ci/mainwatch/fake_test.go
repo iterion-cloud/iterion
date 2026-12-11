@@ -331,7 +331,7 @@ func (f *fixtureGitHub) CreateIssue(_ context.Context, title, body string, label
 	f.mu.Lock()
 	n := f.next
 	f.next++
-	is := Issue{ID: int64(n) * 10, Number: n, Title: title, Body: body, HTMLURL: fmt.Sprintf("https://github.com/SocialGouv/iterion/issues/%d", n), User: own}
+	is := Issue{ID: int64(n) * 10, Number: n, Title: title, Body: body, HTMLURL: fmt.Sprintf("https://github.com/iterion-cloud/iterion/issues/%d", n), User: own}
 	f.issues = append(f.issues, is)
 	f.mu.Unlock()
 	f.record("issue #%d %s [%s]\n%s", n, title, strings.Join(labels, ","), body)
@@ -401,7 +401,7 @@ func (f *fixtureGitHub) CreatePullRequest(_ context.Context, head, title, body s
 	if err := f.fail("pr"); err != nil {
 		return PullRequest{}, err
 	}
-	pr := PullRequest{Number: 8001, NodeID: "PR_node", Title: title, State: "open", HTMLURL: "https://github.com/SocialGouv/iterion/pull/8001"}
+	pr := PullRequest{Number: 8001, NodeID: "PR_node", Title: title, State: "open", HTMLURL: "https://github.com/iterion-cloud/iterion/pull/8001"}
 	pr.Head.Ref = head
 	pr.Head.Repo = &RepoRef{FullName: "SocialGouv/iterion"}
 	f.pulls[pr.Number] = pr

@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/SocialGouv/iterion/internal/floorsalign"
+	"github.com/iterion-cloud/iterion/internal/floorsalign"
 )
 
 func main() {

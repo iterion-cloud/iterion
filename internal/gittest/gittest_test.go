@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/testfs"
+	"github.com/iterion-cloud/iterion/internal/testfs"
 )
 
 // The oracle is git's OWN configuration resolution, not the argv the helper

@@ -7,15 +7,15 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SocialGouv/iterion/pkg/claw/pkg/api"
-	clawhooks "github.com/SocialGouv/iterion/pkg/claw/pkg/api/hooks"
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
+	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
+	clawhooks "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/hooks"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 
-	"github.com/SocialGouv/iterion/pkg/backend/cost"
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/permission"
-	"github.com/SocialGouv/iterion/pkg/backend/tool"
-	"github.com/SocialGouv/iterion/pkg/scripthost"
+	"github.com/iterion-cloud/iterion/pkg/backend/cost"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/permission"
+	"github.com/iterion-cloud/iterion/pkg/backend/tool"
+	"github.com/iterion-cloud/iterion/pkg/scripthost"
 )
 
 // parentPermissionCtxKey carries the parent loop's tool-permission policy to

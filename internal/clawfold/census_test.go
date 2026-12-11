@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/internal/gittest"
+	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
 // clawFixture is a miniature claw-code-go: one file or package per rule of
@@ -322,7 +322,7 @@ func TestComputeRefusesAVendoredSetThatIsNotThePin(t *testing.T) {
 func TestComputeRefusesAMemberAlreadyImportingUnderTheDestination(t *testing.T) {
 	t.Parallel()
 	src, pin := newSourceWith(t, map[string]string{
-		"internal/core/clash_test.go": "package core_test\n\nimport _ \"github.com/SocialGouv/iterion/pkg/claw/internal/core\"\n",
+		"internal/core/clash_test.go": "package core_test\n\nimport _ \"github.com/iterion-cloud/iterion/pkg/claw/internal/core\"\n",
 	})
 	tree, err := ReadTree(src, pin)
 	if err != nil {

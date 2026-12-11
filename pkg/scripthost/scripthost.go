@@ -6,7 +6,7 @@
 // purpose — nothing a node declares is reachable from a script, so the whole
 // content of this package is what a compromised script CANNOT do. The binding
 // that makes it useful arrives behind
-// [github.com/SocialGouv/iterion/pkg/backend/model] tool dispatcher, in its
+// [github.com/iterion-cloud/iterion/pkg/backend/model] tool dispatcher, in its
 // own change.
 //
 // Three measurements shape the design, and each contradicts something the
@@ -38,7 +38,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/SocialGouv/iterion/pkg/scripthost/toolindex"
+	"github.com/iterion-cloud/iterion/pkg/scripthost/toolindex"
 )
 
 // Subcommand is the hidden iterion sub-command that IS the child. It follows

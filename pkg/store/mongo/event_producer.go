@@ -2,7 +2,7 @@ package mongo
 
 import (
 	"context"
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 func (s *Store) CheckEventObservationProducer(actual store.EventAppender) error {

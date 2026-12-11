@@ -4,7 +4,7 @@ Original assets retrieved on September 11, 2026, stored locally without graphica
 
 | Product | File | Official source |
 |---|---|---|
-| Iterion | `iterion.png` | [Source](https://github.com/SocialGouv/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/studio/public/favicon-32x32.png) |
+| Iterion | `iterion.png` | [Source](https://github.com/iterion-cloud/iterion/blob/bbc1ddc7844b81582b6dfc4d0b7f381680bb284b/studio/public/favicon-32x32.png) |
 | n8n | `n8n.ico` | [Source](https://n8n.io/favicon.ico) |
 | Make | `make.ico` | [Source](https://www.make.com/favicon.ico) |
 | Zapier | `zapier.ico` | [Source](https://zapier.com/favicon.ico) |

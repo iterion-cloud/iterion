@@ -13,7 +13,7 @@
 package moonshot
 
 import (
-	"github.com/SocialGouv/iterion/pkg/claw/internal/api"
+	"github.com/iterion-cloud/iterion/pkg/claw/internal/api"
 )
 
 // DefaultBaseURL is Moonshot's Anthropic-compatible endpoint. The api.moonshot.cn

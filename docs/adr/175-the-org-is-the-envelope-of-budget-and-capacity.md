@@ -6,22 +6,22 @@
   - the webhook counter resets at its re-key;
   - #3254 is brought forward.
 
-  See [Operator decisions](#operator-decisions-2026-11-26). Built so far: D5 ([#3752](https://github.com/SocialGouv/iterion/issues/3752)); D2 with D0's resolver, without the plan layer ([#3774](https://github.com/SocialGouv/iterion/issues/3774)). The operator amended D2's runner charge on 2026-12-02: the runner derives the team subject, with no wire bump.
+  See [Operator decisions](#operator-decisions-2026-11-26). Built so far: D5 ([#3752](https://github.com/iterion-cloud/iterion/issues/3752)); D2 with D0's resolver, without the plan layer ([#3774](https://github.com/iterion-cloud/iterion/issues/3774)). The operator amended D2's runner charge on 2026-12-02: the runner derives the team subject, with no wire bump.
 - **Date**: 2026-11-26
 - **Deciders**: jo (the decision and its four arbitrations); Claude (the inventory, verified against the code; this draft; two adversarial review passes, one on facts and one on design)
 - **Amends**: [ADR-048](048-org-team-hierarchy.md). ADR-048 decision 2 said "Teams can optionally carry a sub-cap", and its P3 listed "per-team sub-caps". Its as-built section kept `MaxConcurrentRuns` and `LaunchRatePerMin` on `Team`, and no sub-cap was ever built.
 - **Relates to**:
   - [ADR-032](032-quota-optimistic-inc-with-detached-context-rollback.md) — the atomic monthly counter.
   - [ADR-033](033-launch-gate-fails-open-on-metering-error.md) — the gate fails open on a store error.
-  - [ADR-155](155-reserved-capacity-is-a-durable-allocation.md) — reserved capacity. ADR-155's own text has not been amended; the operator's arbitration of 2026-11-24, in [a comment on #2968](https://github.com/SocialGouv/iterion/issues/2968), drops its `capacityledger` and turns its slot axes (team cap, per-bot reserve) into `store.CredSlotStore` subjects.
+  - [ADR-155](155-reserved-capacity-is-a-durable-allocation.md) — reserved capacity. ADR-155's own text has not been amended; the operator's arbitration of 2026-11-24, in [a comment on #2968](https://github.com/iterion-cloud/iterion/issues/2968), drops its `capacityledger` and turns its slot axes (team cap, per-bot reserve) into `store.CredSlotStore` subjects.
   - [ADR-162](162-the-fork-review-lane-is-a-gesture-on-floors-that-land-first.md) — the fork-author bound, which fails closed in the launch gate.
-  - [ADR-167](167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md) — `gw:<host>`, the first non-key subject of `CredSlotStore`. It is designed, with only the store slice merged; [#3254](https://github.com/SocialGouv/iterion/issues/3254) is open.
+  - [ADR-167](167-a-shared-gateway-bounds-its-alive-runs-through-the-run-admission-ledger.md) — `gw:<host>`, the first non-key subject of `CredSlotStore`. It is designed, with only the store slice merged; [#3254](https://github.com/iterion-cloud/iterion/issues/3254) is open.
 - **Amended by**: [ADR-176](176-a-launch-past-capacity-waits-as-a-run.md) (Proposed) — D4's mechanism extends to every concurrency axis, a launch past capacity waits as a run instead of a 429 or a park, and a ledger error makes the run wait on `ledger_error` instead of refusing it (D4's ledger-error arm and its Consequences).
-- **Serves**: [#3748](https://github.com/SocialGouv/iterion/issues/3748)
+- **Serves**: [#3748](https://github.com/iterion-cloud/iterion/issues/3748)
 
 ## Context
 
-ADR-048 put "plan + quotas/cost-cap" on the org, and built the monthly half of it: `Org.MonthlyRunQuota` and `Org.MonthlyCostCapUSD` are charged on the `orgusage.OrgSubject` counter, summed across the org's teams. The inventory of 2026-11-26 ([#3748](https://github.com/SocialGouv/iterion/issues/3748), every point traced to `file:line`) found that everything else that bounds a tenant is keyed on the **team**:
+ADR-048 put "plan + quotas/cost-cap" on the org, and built the monthly half of it: `Org.MonthlyRunQuota` and `Org.MonthlyCostCapUSD` are charged on the `orgusage.OrgSubject` counter, summed across the org's teams. The inventory of 2026-11-26 ([#3748](https://github.com/iterion-cloud/iterion/issues/3748), every point traced to `file:line`) found that everything else that bounds a tenant is keyed on the **team**:
 
 - **Capacity.** `Team.MaxConcurrentRuns` and `Team.LaunchRatePerMin` ([pkg/identity/types.go](../../pkg/identity/types.go)) are enforced in [`gateLaunch`](../../pkg/server/launch_gate.go), and the org has no such field.
 - **Webhook calls.** The monthly counter's key is `org|<TenantID>`, and the webhook config's `TenantID` is the team id ([pkg/server/webhooks_routes.go](../../pkg/server/webhooks_routes.go)), so every team gets its own 10 000 calls a month. That 10 000 is a constant, with no field and no env override.
@@ -51,7 +51,7 @@ The operator's posture bounds this record in two ways. First, nothing is built w
   - the effective values the usage views show.
 
   `orValue` and every direct read of `orgDefaults` go through it; a `grep` proves it.
-- **Who may raise a value.** The super-admin may raise any value. That includes a team cap above the platform default, which the org-admin route refuses today for every caller, super-admin included ([#3753](https://github.com/SocialGouv/iterion/issues/3753)).
+- **Who may raise a value.** The super-admin may raise any value. That includes a team cap above the platform default, which the org-admin route refuses today for every caller, super-admin included ([#3753](https://github.com/iterion-cloud/iterion/issues/3753)).
 
 ### D1 — The org is the envelope of every countable limit, capacity included
 
@@ -108,30 +108,30 @@ ADR-033's fail-open on a store error stays, but every arm that admits on an erro
 | `plan_read` | the plan is unreadable, or never read since the replica started | the resolver falls through to the env; counted, with D3 |
 | `rate_limiter` | the Valkey limiter errors | it swallowed the error inside `allow()`, with no log (a code comment in `valkey_stores.go`, not a decision of ADR-033). `authRateLimiterBackend.allow` returns the error — an interface change — so that the arm is logged and counted. |
 
-The 429s the auth limiter answers get their own counter, `iterion_ratelimit_denied_total{bucket}`. A limiter error admits on every limited route, not only the launch rate, so it is also counted by bucket, on `iterion_ratelimit_fail_open_total{bucket}`, and the starter pack alerts on it: with the chart's launch rate at 0, an outage of Valkey would otherwise show only in the log. Tracked on [#3752](https://github.com/SocialGouv/iterion/issues/3752).
+The 429s the auth limiter answers get their own counter, `iterion_ratelimit_denied_total{bucket}`. A limiter error admits on every limited route, not only the launch rate, so it is also counted by bucket, on `iterion_ratelimit_fail_open_total{bucket}`, and the starter pack alerts on it: with the chart's launch rate at 0, an outage of Valkey would otherwise show only in the log. Tracked on [#3752](https://github.com/iterion-cloud/iterion/issues/3752).
 
 ### D6 — Authenticated requests are rate-limited per principal, then per team
 
 - **One middleware** on the authenticated API, reusing the Valkey-backed `authLimiter`. It keys a bucket on the principal (user id, or PAT id), then one on the team. Machine principals (daemons, webhook-kind identities) get their **own** team bucket, so a team's bots never throttle its humans.
 - **Shapes.** They come from D0's resolver, with plan and env layers. A new denial token, `api_rate_limited`, answers 429 with `Retry-After`.
 - **WebSocket.** The number of concurrent connections per user is capped.
-- **Side-effecting routes.** Invitations (which send email), WebSocket tickets and `/push/test` (see [#3750](https://github.com/SocialGouv/iterion/issues/3750)) get `limitRoute` buckets.
+- **Side-effecting routes.** Invitations (which send email), WebSocket tickets and `/push/test` (see [#3750](https://github.com/iterion-cloud/iterion/issues/3750)) get `limitRoute` buckets.
 - **Without Valkey.** The in-process twin is per pod, so N replicas allow N times the shape. The server warns at boot when D6 is enabled on a cloud store without Valkey, as it already warns for the publish grant.
 
 ## Triggers — what builds when
 
 | Piece | Built | Trigger |
 |---|---|---|
-| D5 — fail-open counted | **now** ([#3752](https://github.com/SocialGouv/iterion/issues/3752)) | Operator priority (2026-11-26). Every other guard is observable only through it. The cost is an interface change on the limiter and a surfaced `orgForTeam` error. |
-| D0 — the hatch on team caps | **now** ([#3753](https://github.com/SocialGouv/iterion/issues/3753)) | A bound with no override is a defect (philosophy #1). |
-| D2 — the team ceiling of the monthly budget | **now** | Operator priority (2026-11-26): one team must not be able to spend its org's month. The cost: the gate charge and the release helper, the runner's third charge, an `orgsweep` row. Built in [#3774](https://github.com/SocialGouv/iterion/issues/3774), with no wire bump (see D2's runner charge). It bounds new launches, not a run in flight. |
+| D5 — fail-open counted | **now** ([#3752](https://github.com/iterion-cloud/iterion/issues/3752)) | Operator priority (2026-11-26). Every other guard is observable only through it. The cost is an interface change on the limiter and a surfaced `orgForTeam` error. |
+| D0 — the hatch on team caps | **now** ([#3753](https://github.com/iterion-cloud/iterion/issues/3753)) | A bound with no override is a defect (philosophy #1). |
+| D2 — the team ceiling of the monthly budget | **now** | Operator priority (2026-11-26): one team must not be able to spend its org's month. The cost: the gate charge and the release helper, the runner's third charge, an `orgsweep` row. Built in [#3774](https://github.com/iterion-cloud/iterion/issues/3774), with no wire bump (see D2's runner charge). It bounds new launches, not a run in flight. |
 | #3254 T2 and T4a — the stamp, the gauge, the transit guard | **now** | Operator decision (2026-11-26): a reliability gain on its own — T4a closes the redelivery hole through which a key at `max_concurrent_runs: 1` runs two — and the prerequisite of D4. |
 | D4 — the publisher enforces the concurrency cap | after #3254 T2 and T4a, on trigger | The first team or org with a concurrency cap above 0 in production. Until then the chart ships 0, and the gate's count is the cap. |
 | D1 — org capacity, `MaxTeams`, org-keyed webhook and memory counters | on trigger | An org whose teams compete for one runner fleet, or any tenant the operator does not control. |
 | D3 — plans and the full resolver | on trigger | A second class of tenant that needs other defaults than the deployment's. D0's resolver lands with D2, without the plan layer. |
 | D6 — API rate limiting | on trigger, at the latest before `ITERION_SIGNUP_MODE=open` | A tenant the operator does not control, or a public exposure. |
 
-The work items are tracked under [#3748](https://github.com/SocialGouv/iterion/issues/3748), each with its trigger in its body.
+The work items are tracked under [#3748](https://github.com/iterion-cloud/iterion/issues/3748), each with its trigger in its body.
 
 ## Consequences
 

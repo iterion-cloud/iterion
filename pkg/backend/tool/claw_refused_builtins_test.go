@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
-	"github.com/SocialGouv/iterion/pkg/backend/toolcatalog"
-	clawlsp "github.com/SocialGouv/iterion/pkg/claw/pkg/api/lsp"
-	clawteam "github.com/SocialGouv/iterion/pkg/claw/pkg/api/team"
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
+	clawlsp "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/lsp"
+	clawteam "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/team"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 )
 
 // clawNamesNothingConsumes are the claw built-ins whose executors answer

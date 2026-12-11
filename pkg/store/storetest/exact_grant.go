@@ -5,7 +5,7 @@ package storetest
 import (
 	"testing"
 
-	"github.com/SocialGouv/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
 // GrantExactBirths grants this test the exact-births/1 token BirthPolicyOf

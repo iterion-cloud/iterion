@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	clawtools "github.com/SocialGouv/iterion/pkg/claw/pkg/api/tools"
+	clawtools "github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools"
 
-	"github.com/SocialGouv/iterion/pkg/backend/delegate"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 )
 
 // agentCall is a well-formed `agent` tool input: claw's own executor accepts
