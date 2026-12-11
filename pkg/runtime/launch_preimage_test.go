@@ -282,6 +282,8 @@ var notStampedLaunchFields = map[string]string{
 	"RepoURL":            "the launcher's (cloudpublisher, trigger, fork): no engine option",
 	"RepoSHA":            "the launcher's (cloudpublisher, fork): no engine option",
 	"ForkAuthorSubject":  "the launcher's (runview launch, gate admission); a child inherits it at the birth (store.ChildTrustFromParent)",
+	"GitPush":            "the launcher's (the server launch decides it, decideGitPush; cloudpublisher, fork): no engine option; a child inherits it at the birth (store.ChildTrustFromParent)",
+	"CloneForgeProvider": "the launcher's (forge webhooks, board dispatch, server launch, trigger; cloudpublisher, fork): no engine option; a child inherits it at the birth (store.ChildTrustFromParent)",
 	"ProjectPath":        "the launcher's (forge webhooks, fork): no engine option",
 	"BotID":              "the launcher's (runview launch): no engine option",
 	"BotSourceTenant":    "the launcher's (cloudpublisher, fork): no engine option",
