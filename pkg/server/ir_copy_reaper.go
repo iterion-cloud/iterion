@@ -129,23 +129,36 @@ func (s *Server) runElectedIRCopyReaper(ctx context.Context, ledger store.IRCopy
 func (s *Server) reapIRCopies(ctx context.Context, ledger store.IRCopyLedger, objects store.IRCopyObjects, now time.Time, retention time.Duration) lease.PassVerdict {
 	var pass lease.Pass
 	dueBefore, staleBefore := now.Add(-retention), now.Add(-irCopyStaleClaim)
+	start := time.Now()
 	for ctx.Err() == nil {
-		claimed, err := ledger.ClaimDueIRCopies(ctx, dueBefore, staleBefore, now, irCopyReapBatch)
+		// Each batch's claims carry the time they are made, so a long pass
+		// never hands out a claim another reaper already reads as stale.
+		stamp := now.Add(time.Since(start)).Truncate(time.Millisecond)
+		claimed, err := ledger.ClaimDueIRCopies(ctx, dueBefore, staleBefore, stamp, irCopyReapBatch)
 		if err != nil {
 			s.countIRCopyReap("error")
 			s.warnf("IR copy reaper: claim due copies: %v", err)
 			pass.Failed(err)
 			break
 		}
+		reaped := 0
 		for _, c := range claimed {
+			if ctx.Err() != nil {
+				// The term ended: the claims left go stale and a later
+				// pass takes them, uncounted.
+				break
+			}
 			if err := s.reapIRCopy(ctx, ledger, objects, c); err != nil {
 				s.warnf("IR copy reaper: %v", err)
 				pass.Failed(err)
 				continue
 			}
+			reaped++
 			pass.Succeeded()
 		}
-		if len(claimed) < irCopyReapBatch {
+		// A batch that reclaimed nothing (the bucket or the database failing)
+		// ends the pass: the next one retries once its claims are stale.
+		if len(claimed) < irCopyReapBatch || reaped == 0 {
 			break
 		}
 	}
@@ -213,21 +226,23 @@ func (s *Server) referenceIRCopy(ctx context.Context, ledger store.IRCopyLedger,
 	if blobs == nil {
 		return "unknown", errIRCopyReclaimed
 	}
-	if _, err := blobs.GetIRBlob(store.WithoutTenantFilter(ctx), storageKey); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "unknown", errIRCopyReclaimed
-		}
-		s.warnf("dlq replay: IR copy %s unreadable: %v", storageKey, err)
-		return "error", errors.New("its IR copy is unrecorded and could not be read")
-	}
+	// The record comes first, young, so no reaper pass can take the copy
+	// between the read that proves the object and the record that keeps it.
 	runID, _ := store.IRContentRunID(id)
 	adopted, err := ledger.AdoptIRCopy(ctx, store.IRCopy{ID: id, RunID: runID, StorageKey: storageKey, ReferencedAt: now})
 	if err != nil {
 		return "error", fmt.Errorf("adopt its IR copy: %w", err)
 	}
 	if !adopted {
-		// Recorded meanwhile: reference the record that won.
+		// Recorded meanwhile (an adoption page): reference the record that won.
 		return s.referenceIRCopy(ctx, ledger, id, storageKey, now)
+	}
+	if _, err := blobs.GetIRBlob(store.WithoutTenantFilter(ctx), storageKey); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "unknown", errIRCopyReclaimed
+		}
+		s.warnf("dlq replay: IR copy %s unreadable: %v", storageKey, err)
+		return "error", errors.New("its IR copy is unrecorded and could not be read")
 	}
 	return "adopted", nil
 }
@@ -238,20 +253,31 @@ func (s *Server) countIRCopyReference(outcome string) {
 	}
 }
 
-// handleIRCopiesAdopt records, once, the IR copies written before the
-// ledger existed (ADR-186), so the reaper reclaims them like the others.
-// Idempotent: a second call adopts nothing new.
+// irCopyAdoptPage bounds the objects one adoption call lists, so a call
+// answers well inside a client's timeout whatever the bucket holds.
+const irCopyAdoptPage = 5000
+
+// handleIRCopiesAdopt records the IR copies written before the ledger existed
+// (ADR-186), so the reaper reclaims them like the others: one page of the IR
+// key space per call, after the key ?after names; the answer's next is the
+// key to call again with, "" once the key space is exhausted. Idempotent: a
+// page adopted twice adopts nothing new. Audited, a failed page included.
 func (s *Server) handleIRCopiesAdopt(w http.ResponseWriter, r *http.Request) {
 	adopter := store.AsIRCopyAdopter(s.cfg.Store)
 	if adopter == nil {
 		httpError(w, http.StatusNotImplemented, "ir copies adopt: this store keeps no IR copy ledger")
 		return
 	}
-	got, err := adopter.AdoptIRCopies(r.Context())
+	after := r.URL.Query().Get("after")
+	got, err := adopter.AdoptIRCopies(r.Context(), after, irCopyAdoptPage)
+	meta := map[string]any{"after": after, "seen": got.Seen, "adopted": got.Adopted, "next": got.Next}
 	if err != nil {
-		httpError(w, http.StatusBadGateway, "ir copies adopt: %v (adopted %d of %d seen before the failure; a second call resumes)", err, got.Adopted, got.Seen)
+		meta["error"] = err.Error()
+		s.auditPlatform(r, "", "ir_copies.adopt_failed", "ir_copies", "", meta)
+		s.warnf("ir copies adopt: %v (adopted %d of %d seen; resume with after=%q)", err, got.Adopted, got.Seen, got.Next)
+		httpError(w, http.StatusBadGateway, "ir copies adopt: %v (adopted %d of %d seen; call again with after=%q)", err, got.Adopted, got.Seen, got.Next)
 		return
 	}
-	s.auditPlatform(r, "", "ir_copies.adopted", "ir_copies", "", map[string]any{"seen": got.Seen, "adopted": got.Adopted})
+	s.auditPlatform(r, "", "ir_copies.adopted", "ir_copies", "", meta)
 	writeJSON(w, got)
 }

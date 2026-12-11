@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -143,6 +144,9 @@ func bsonNonce(t *testing.T) string {
 // node, version) layout, not S3 semantics.
 type inMemoryBlob struct {
 	data map[string][]byte
+	// mod holds the modification time ListIRBlobs reports for a key; a key
+	// absent from it reports none, as an S3 gateway can.
+	mod map[string]time.Time
 }
 
 func newInMemoryBlob() *inMemoryBlob {
@@ -431,6 +435,25 @@ func (b *inMemoryBlob) GetIRBlob(_ context.Context, storageKey string) ([]byte, 
 		return nil, blob.ErrArtifactNotFound
 	}
 	return append([]byte{}, body...), nil
+}
+
+func (b *inMemoryBlob) ListIRBlobs(_ context.Context, startAfter string, fn func(key string, lastModified time.Time) error) error {
+	keys := make([]string, 0, len(b.data))
+	for k := range b.data {
+		if strings.HasPrefix(k, "ir/") && k > startAfter {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := fn(k, b.mod[k]); err != nil {
+			if errors.Is(err, blob.ErrStopListing) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *inMemoryBlob) DeleteIRBlobKey(_ context.Context, storageKey string) error {

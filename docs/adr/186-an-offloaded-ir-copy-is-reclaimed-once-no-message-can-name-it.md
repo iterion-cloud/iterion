@@ -67,9 +67,14 @@ to find old copies remain, weighed under *Options considered*.
    - A record without an object costs the reaper one delete that finds
      nothing. That happens when the PUT failed after the record, or when the
      run was deleted.
-3. **Re-referenced when a message starts a new life.**
+3. **Re-referenced when a message starts a new life, and while it is held.**
    - The runner's DLQ park and the operator's DLQ replay set `referenced_at`
      to now on the copy their message names.
+   - A runner holding a delivery re-references its copy every 12 hours for
+     as long as it holds it: a long run or a warm hold (ADR-183, up to the
+     operator's window) can outlast the retention, and a later park still
+     reads the copy — the capacity and usage-window parks freeze the program
+     from it.
    - The replay is refused (409, "resume the run instead, then discard the
      message") when the copy is reclaimed or claimed. The replay handler
      already answers with this kind of refusal for a message a runner would
@@ -91,7 +96,11 @@ to find old copies remain, weighed under *Options considered*.
    4. it deletes the record.
 
    A failure leaves the claim, which a later pass takes again once the claim
-   is stale. The two conditional writes close the race with a replay: the
+   is stale. Each batch's claims carry the time they are made; a batch that
+   reclaims nothing (the bucket or the database failing) ends the pass, and
+   a pass whose term ends stops at the next copy. The claim reads the index
+   `(referenced_at, _id)`, which serves its filter and its order, and the
+   ledger's writes are acknowledged by a majority, like the other ledgers'. The two conditional writes close the race with a replay: the
    re-reference requires no claim, and the claim requires the record to be
    still due.
 5. **Retention.**
@@ -105,12 +114,16 @@ to find old copies remain, weighed under *Options considered*.
 6. **The copies written before the ledger** are adopted once, by a
    super-admin call made after the deployment that ships the ledger:
    `POST /api/admin/ir-copies/adopt`.
-   - It lists `ir/` once, and records each content id with `referenced_at` set
-     to its object's `LastModified`. It is idempotent and audited
-     (`ir_copies.adopted`).
+   - It lists `ir/` a page at a time (5,000 objects, resumed with
+     `?after=<next>`, so a call answers within a client's timeout), and
+     records each content id with `referenced_at` set to its object's
+     `LastModified` — now, for an object listed without one, never "due at
+     once". It is idempotent and audited, a failed page included
+     (`ir_copies.adopted`, `ir_copies.adopt_failed`).
    - Until it runs, those copies stay, as they do today.
    - A replay of a message whose copy has no record adopts the copy when its
-     object exists.
+     object exists: it records the copy first, then reads the object, so no
+     reaper pass can take it between the two.
    - A registered data migration (`pkg/migrate`) was the first idea. The
      migration runner ships dormant in v7 (its step list is empty), and its
      seam reaches the database only, not the bucket: the first step would
@@ -159,18 +172,17 @@ delete serve both.
   before its PUT. The small-IR path is unchanged.
 - **A message that outlives its copy** fails explicitly (`IR_UNLOADABLE`, a
   resumable failure), and a resume publishes a fresh copy. This happens only
-  when all three hold:
-  - a runner held the delivery past the run stream's age;
-  - it then parked the message in the DLQ without managing to re-reference the
-    copy;
-  - the reaper passed in between.
+  when the re-references that should have kept the copy all failed — logged
+  and counted (`iterion_ir_copy_reference_total{outcome="error"}`) — for a
+  whole retention, or when the operator sets a retention shorter than the
+  queue windows (warned at startup).
 - **A new elected loop.** The reaper's lease (`ir-copy-reaper`) joins the
   server's lease registry. Two counters show whether it keeps up:
   - `iterion_ir_copy_reap_total{outcome}`: `reaped`, `refused` (a record
     naming a key that is not its copy's own object, left in place) or
     `error` (retried once the claim is stale);
   - `iterion_ir_copy_reference_total{site, outcome}`: the re-references at a
-    park and at a replay — `referenced`, `adopted`, `claimed`, `unknown` or
+    park, during a hold and at a replay — `referenced`, `adopted`, `claimed`, `unknown` or
     `error`.
 - **Deleting a run** deletes its objects (`DeleteRunIR`) and leaves its
   records, which the reaper forgets once due: its delete finds no object.

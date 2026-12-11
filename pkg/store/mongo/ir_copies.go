@@ -10,6 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/blob"
@@ -53,9 +54,11 @@ func irCopyDocOf(c store.IRCopy) irCopyDoc {
 	return irCopyDoc{ID: c.ID, RunID: c.RunID, StorageKey: c.StorageKey, ReferencedAt: c.ReferencedAt.UTC()}
 }
 
-// irCopies is the ledger collection, read on the primary.
+// irCopies is the ledger collection, read on the primary and written with a
+// majority acknowledgement, like the other ledgers: a claim a failover rolls
+// back would let a replay re-reference a copy the reaper then deletes.
 func (s *Store) irCopies() *mongo.Collection {
-	return s.db.Collection(colIRCopies, options.Collection().SetReadPreference(readpref.Primary()))
+	return s.db.Collection(colIRCopies, options.Collection().SetReadPreference(readpref.Primary()).SetWriteConcern(writeconcern.Majority()))
 }
 
 // RecordIRCopy implements store.IRCopyLedger.
@@ -141,31 +144,50 @@ func (s *Store) ForgetIRCopy(ctx context.Context, id string, claimedAt time.Time
 	return nil
 }
 
-// AdoptIRCopies implements store.IRCopyAdopter: it lists the IR key space
-// once and records every IR copy the ledger does not hold, referenced at its
-// object's LastModified — the copies written before the ledger existed.
-func (s *Store) AdoptIRCopies(ctx context.Context) (store.IRCopyAdoption, error) {
+// AdoptIRCopies implements store.IRCopyAdopter: it lists one page of the IR
+// key space and records every IR copy the ledger does not hold, referenced
+// at its object's LastModified — the copies written before the ledger
+// existed. An object listed without a modification time is referenced now:
+// a missing date never makes a copy due at once.
+func (s *Store) AdoptIRCopies(ctx context.Context, after string, limit int) (store.IRCopyAdoption, error) {
 	var out store.IRCopyAdoption
 	lister, ok := s.blob.(blob.IRBlobLister)
 	if !ok {
 		return out, fmt.Errorf("store/mongo: the blob backend cannot list the IR key space")
 	}
-	err := lister.ListIRBlobs(ctx, func(key string, lastModified time.Time) error {
+	// last is the last key fully handled: the page resumes after it, and a
+	// failure resumes on the key that failed.
+	listed, last := 0, after
+	err := lister.ListIRBlobs(ctx, after, func(key string, lastModified time.Time) error {
+		if limit > 0 && listed >= limit {
+			out.Next = last
+			return blob.ErrStopListing
+		}
+		listed++
 		id, ok := store.IRCopyIDOfKey(key)
 		if !ok || key != "ir/"+id+".json" {
+			last = key
 			return nil
 		}
 		out.Seen++
+		at := lastModified.UTC().Truncate(time.Millisecond)
+		if lastModified.IsZero() {
+			at = time.Now().UTC().Truncate(time.Millisecond)
+		}
 		runID, _ := store.IRContentRunID(id)
-		adopted, err := s.AdoptIRCopy(ctx, store.IRCopy{ID: id, RunID: runID, StorageKey: key, ReferencedAt: lastModified.UTC().Truncate(time.Millisecond)})
+		adopted, err := s.AdoptIRCopy(ctx, store.IRCopy{ID: id, RunID: runID, StorageKey: key, ReferencedAt: at})
 		if err != nil {
 			return err
 		}
 		if adopted {
 			out.Adopted++
 		}
+		last = key
 		return nil
 	})
+	if err != nil {
+		out.Next = last
+	}
 	return out, err
 }
 

@@ -222,7 +222,8 @@ type Registry struct {
 	IRCopyReapTotal *prometheus.CounterVec // outcome
 	// IRCopyReferenceTotal counts the re-references of an IR copy when a
 	// message that names it starts a new life (ADR-186), by site (park: a
-	// runner parks it on the DLQ; replay: an operator replays it) and
+	// runner parks it on the DLQ; hold: a runner still holds its delivery;
+	// replay: an operator replays it) and
 	// outcome (referenced, adopted, claimed, unknown, error).
 	IRCopyReferenceTotal *prometheus.CounterVec // site, outcome
 }
@@ -561,7 +562,7 @@ func New() *Registry {
 	}, []string{"outcome"})
 	r.IRCopyReferenceTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "iterion_ir_copy_reference_total",
-		Help: "Re-references of an offloaded IR copy when a message that names it starts a new life (ADR-186), by site (park: a runner parks it on the DLQ; replay: an operator replays it) and outcome (referenced; adopted: a copy written before the ledger; claimed: the reaper took it, so a replay is refused; unknown: no record, the copy is gone; error: the ledger did not answer — a park proceeds, and its replay re-checks).",
+		Help: "Re-references of an offloaded IR copy when a message that names it starts a new life (ADR-186), by site (park: a runner parks it on the DLQ; hold: a runner still holds its delivery; replay: an operator replays it) and outcome (referenced; adopted: a copy written before the ledger; claimed: the reaper took it, so a replay is refused; unknown: no record, the copy is gone; error: the ledger did not answer — a park proceeds, and its replay re-checks).",
 	}, []string{"site", "outcome"})
 	r.DLQDepthByPool = newGaugeSnapshot(prometheus.GaugeOpts{
 		Name: "iterion_dlq_depth_by_pool",
@@ -625,7 +626,7 @@ func (r *Registry) createRuleChildren() {
 	for _, outcome := range []string{"refused", "error"} {
 		r.IRCopyReapTotal.WithLabelValues(outcome)
 	}
-	for _, site := range []string{"park", "replay"} {
+	for _, site := range []string{"park", "hold", "replay"} {
 		r.IRCopyReferenceTotal.WithLabelValues(site, "error")
 	}
 }

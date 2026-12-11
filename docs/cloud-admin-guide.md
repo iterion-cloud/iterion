@@ -228,7 +228,7 @@ call sites for the full list):
 > · `plugin_source.created` · `plugin_source.updated` · `plugin_source.deleted`
 > · `config_share.created` · `config_share.rotated` · `config_share.deleted`
 > · `pat.created` · `pat.revoked` · `pat.disabled` · `pat.enabled` · `pat.purged`
-> · `dlq.replayed` · `dlq.discarded` · `ir_copies.adopted`
+> · `dlq.replayed` · `dlq.discarded` · `ir_copies.adopted` · `ir_copies.adopt_failed`
 > · `auth.login.succeeded` · `auth.login.failed`
 > · `run.launched` · `run.forked` · `run.deleted` · `run.retry.*`
 
@@ -460,12 +460,17 @@ ships the ledger:
 
 ```bash
 iterion remote api POST /api/admin/ir-copies/adopt
-# {"seen": <copies found under ir/>, "adopted": <newly recorded>}
+# {"seen": <copies in this page>, "adopted": <newly recorded>, "next": "<key>"}
+iterion remote api POST '/api/admin/ir-copies/adopt?after=<next>'   # until next is ""
 ```
 
-The call is idempotent — a second one adopts nothing — and is audited
-(`ir_copies.adopted`). A replay of a message whose copy was never adopted
-adopts it on the way, when its object still exists.
+Each call lists one page of `ir/` (5,000 objects), so it answers well inside
+the client's timeout; call again with `after=<next>` until `next` comes back
+empty. The calls are idempotent — a page adopted twice adopts nothing — and
+audited, a failed page included (`ir_copies.adopted`,
+`ir_copies.adopt_failed`, whose `next` names where to resume). A replay of a
+message whose copy was never adopted adopts it on the way, when its object
+still exists.
 
 Behind the scenes
 ([pkg/queue/nats/dlq.go](../pkg/queue/nats/dlq.go)): each DLQ message

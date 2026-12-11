@@ -103,6 +103,7 @@ func (r *Runner) executeHoldingLease(runCtx context.Context, runCancel context.C
 	}
 	runCtx = store.WithLeaseIdentity(runCtx, msg.TenantID, msg.RunnerPool)
 	hold := r.startLeaseHeartbeat(runCtx, runCancel, msg.RunID, lock, delivery)
+	r.holdIRCopy(runCtx, msg, r.cfg.Logger)
 	// nil cause: the run has already returned here, so this is teardown — the
 	// engine never reads the cause. Also the panic net.
 	defer func() {

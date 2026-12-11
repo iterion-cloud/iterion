@@ -51,3 +51,44 @@ func TestDLQPark_ReReferencesTheIRCopyItsMessageNames(t *testing.T) {
 		t.Fatalf("the parked message's IR copy keeps its publication reference %s (record %+v, %v)", published, got, ok)
 	}
 }
+
+// A runner that holds a delivery keeps the IR copy its message names
+// referenced, so a hold longer than the copy's retention — a long run, a
+// warm hold — does not lose it to the reaper before a later park reads it.
+// The re-references stop with the hold. Red when nothing re-references the
+// copy while the delivery is held.
+func TestDeliveryHold_KeepsTheIRCopyReferenced(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := store.NewMemIRCopyLedger()
+	published := time.Now().UTC().Add(-8 * 24 * time.Hour).Truncate(time.Millisecond)
+	c := storetest.IRCopyFixture("held-run", 1, published)
+	if err := ledger.RecordIRCopy(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{cfg: Config{Store: ledgerLockHeldStore{lockHeldStore{st}, ledger}, Logger: iterlog.Nop()}, irCopyHoldEvery: 10 * time.Millisecond}
+	msg := &queue.RunMessage{RunID: "held-run", IRRef: &queue.IRRef{StorageKey: c.StorageKey, Backend: queue.IRBackendS3}}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.holdIRCopy(ctx, msg, iterlog.Nop())
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, _ := ledger.Copy(c.ID)
+		if got.ReferencedAt.After(published) {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("the held delivery's IR copy keeps its publication reference %s", published)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	time.Sleep(30 * time.Millisecond)
+	stopped, _ := ledger.Copy(c.ID)
+	time.Sleep(50 * time.Millisecond)
+	if after, _ := ledger.Copy(c.ID); !after.ReferencedAt.Equal(stopped.ReferencedAt) {
+		t.Fatalf("the re-references go on after the hold ended: %s then %s", stopped.ReferencedAt, after.ReferencedAt)
+	}
+}

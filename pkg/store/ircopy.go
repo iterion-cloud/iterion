@@ -82,18 +82,21 @@ type IRCopyObjects interface {
 	DeleteIRCopyObject(ctx context.Context, c IRCopy) error
 }
 
-// IRCopyAdoption is what one adoption pass found: the IR copies it saw in
-// the IR key space, and how many of them the ledger did not hold yet.
+// IRCopyAdoption is what one page of the adoption found: the IR copies it
+// saw in the IR key space, how many of them the ledger did not hold yet, and
+// the key to resume after ("" once the key space is exhausted).
 type IRCopyAdoption struct {
-	Seen    int `json:"seen"`
-	Adopted int `json:"adopted"`
+	Seen    int    `json:"seen"`
+	Adopted int    `json:"adopted"`
+	Next    string `json:"next"`
 }
 
 // IRCopyAdopter is the capability that records, once, the IR copies written
-// before the ledger existed (ADR-186). Idempotent: a copy already recorded is
-// left as it is.
+// before the ledger existed (ADR-186), a page at a time: the objects listed
+// after the key after, at most limit of them. Idempotent: a copy already
+// recorded is left as it is.
 type IRCopyAdopter interface {
-	AdoptIRCopies(ctx context.Context) (IRCopyAdoption, error)
+	AdoptIRCopies(ctx context.Context, after string, limit int) (IRCopyAdoption, error)
 }
 
 // AsIRCopyAdopter returns s as IRCopyAdopter, or nil.

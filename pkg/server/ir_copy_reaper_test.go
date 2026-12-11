@@ -26,6 +26,14 @@ type irCopyStore struct {
 	mu        sync.Mutex
 	objects   map[string][]byte
 	deleteErr error
+	deletes   int
+	onDelete  func()
+	onRead    func(key string)
+	adopt     func(after string, limit int) (store.IRCopyAdoption, error)
+}
+
+func (s *irCopyStore) AdoptIRCopies(_ context.Context, after string, limit int) (store.IRCopyAdoption, error) {
+	return s.adopt(after, limit)
 }
 
 func newIRCopyStore(rs store.RunStore) *irCopyStore {
@@ -43,6 +51,9 @@ func (s *irCopyStore) PutIRBlob(_ context.Context, logicalID string, body []byte
 }
 
 func (s *irCopyStore) GetIRBlob(_ context.Context, storageKey string) ([]byte, error) {
+	if s.onRead != nil {
+		s.onRead(storageKey)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	body, ok := s.objects[storageKey]
@@ -55,8 +66,12 @@ func (s *irCopyStore) GetIRBlob(_ context.Context, storageKey string) ([]byte, e
 func (s *irCopyStore) IRBlobBackend() string { return "s3" }
 
 func (s *irCopyStore) DeleteIRCopyObject(_ context.Context, c store.IRCopy) error {
+	if s.onDelete != nil {
+		s.onDelete()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.deletes++
 	if s.deleteErr != nil {
 		return s.deleteErr
 	}
@@ -237,5 +252,101 @@ func TestDLQReplay_ReReferencesTheIRCopyAndRefusesAReclaimedOne(t *testing.T) {
 	republished, _, _ := w.q.snapshot()
 	if fmt.Sprint(republished) != fmt.Sprint([]string{"run-live", "run-before"}) {
 		t.Fatalf("republished %v, want only the two replays whose copy stands", republished)
+	}
+}
+
+// A pass whose deletes all fail stops after its first batch, and a pass
+// whose term ends stops at the next copy: neither claims and attempts every
+// due record. Red when a failing pass drains the whole ledger, or a
+// cancelled one keeps deleting.
+func TestReapIRCopies_AFailingOrCancelledPassStops(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	due := func(st *irCopyStore, n int) {
+		for i := 0; i < n; i++ {
+			st.seed(t, storetest.IRCopyFixture(fmt.Sprintf("run-%03d", i), byte(i), now.Add(-10*24*time.Hour)))
+		}
+	}
+	failing := newIRCopyStore(nil)
+	due(failing, 2*irCopyReapBatch+50)
+	failing.deleteErr = errors.New("bucket unreachable")
+	(&Server{}).reapIRCopies(context.Background(), failing.MemIRCopyLedger, failing, now, 9*24*time.Hour)
+	if failing.deletes > irCopyReapBatch {
+		t.Fatalf("a pass whose deletes all fail attempted %d copies, more than one batch of %d", failing.deletes, irCopyReapBatch)
+	}
+
+	cancelled := newIRCopyStore(nil)
+	due(cancelled, 50)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancelled.onDelete = cancel
+	(&Server{}).reapIRCopies(ctx, cancelled.MemIRCopyLedger, cancelled, now, 9*24*time.Hour)
+	if cancelled.deletes != 1 {
+		t.Fatalf("a pass whose term ended after its first delete attempted %d", cancelled.deletes)
+	}
+}
+
+// A replay of a copy the ledger does not know records it before it reads the
+// object, so no reaper pass can take the copy between the read that proves
+// it and the record that keeps it. Red when the object is read first.
+func TestDLQReplay_RecordsAnUnknownCopyBeforeReadingIt(t *testing.T) {
+	var st *irCopyStore
+	w := newDLQAdminServerWith(t, func(rs store.RunStore) store.RunStore {
+		st = newIRCopyStore(rs)
+		return st
+	})
+	c := storetest.IRCopyFixture("run-unrecorded", 5, time.Now().Add(-8*24*time.Hour))
+	st.mu.Lock()
+	st.objects[c.StorageKey] = []byte(`{}`)
+	st.mu.Unlock()
+	recordedAtRead := false
+	st.onRead = func(string) { _, recordedAtRead = st.Copy(c.ID) }
+	w.park(t, 31, "run-unrecorded", "max deliver exhausted")
+	w.q.mu.Lock()
+	m := w.q.parked[31]
+	m.payload = json.RawMessage(fmt.Sprintf(`{"run_id":"run-unrecorded","schema_version":6,"ir_ref":{"storage_key":%q,"backend":"s3"}}`, c.StorageKey))
+	w.q.parked[31] = m
+	w.q.mu.Unlock()
+	if code, body := dlqDo(t, w.hs, "POST", "/api/admin/dlq/31/replay", w.admin); code != http.StatusOK {
+		t.Fatalf("replay: status=%d body=%s", code, body)
+	}
+	if !recordedAtRead {
+		t.Fatal("the replay read the object before recording the copy: a reaper pass in between takes it")
+	}
+}
+
+// The adoption route answers one page and the key to resume after, to the
+// super-admin alone, and audits a failed page as well as a completed one.
+// Red when a member reaches it, the cursor is dropped, or a failure leaves
+// no audit row.
+func TestIRCopiesAdopt_PagesForTheSuperAdminAndAuditsAFailure(t *testing.T) {
+	var st *irCopyStore
+	w := newDLQAdminServerWith(t, func(rs store.RunStore) store.RunStore {
+		st = newIRCopyStore(rs)
+		return st
+	})
+	var gotAfter string
+	st.adopt = func(after string, limit int) (store.IRCopyAdoption, error) {
+		gotAfter = after
+		if limit <= 0 || limit > irCopyAdoptPage {
+			t.Errorf("page limit %d, want 1..%d", limit, irCopyAdoptPage)
+		}
+		if after == "ir/broken" {
+			return store.IRCopyAdoption{Seen: 3, Adopted: 2, Next: "ir/half"}, errors.New("mongo: connection reset")
+		}
+		return store.IRCopyAdoption{Seen: 4, Adopted: 4, Next: "ir/page-2"}, nil
+	}
+	if code, _ := dlqDo(t, w.hs, "POST", "/api/admin/ir-copies/adopt", w.user); code != http.StatusForbidden {
+		t.Fatalf("a member reached the adoption: status %d", code)
+	}
+	code, body := dlqDo(t, w.hs, "POST", "/api/admin/ir-copies/adopt?after=ir%2Fpage-1", w.admin)
+	var page store.IRCopyAdoption
+	if code != http.StatusOK || json.Unmarshal(body, &page) != nil || page.Next != "ir/page-2" || gotAfter != "ir/page-1" {
+		t.Fatalf("adopt: status=%d body=%s after=%q; want the page and its next key", code, body, gotAfter)
+	}
+	waitForAudit(t, w.audit, "ir_copies.adopted")
+	if code, body := dlqDo(t, w.hs, "POST", "/api/admin/ir-copies/adopt?after=ir%2Fbroken", w.admin); code != http.StatusBadGateway {
+		t.Fatalf("a failed page: status=%d body=%s, want 502", code, body)
+	}
+	if ev := waitForAudit(t, w.audit, "ir_copies.adopt_failed"); fmt.Sprint(ev.Meta["next"]) != "ir/half" {
+		t.Fatalf("the failed page's audit row %+v does not name where to resume", ev.Meta)
 	}
 }

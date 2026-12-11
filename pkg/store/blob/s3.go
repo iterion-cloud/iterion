@@ -592,20 +592,30 @@ func (c *S3Client) GetIRBlob(ctx context.Context, storageKey string) ([]byte, er
 // adoption of the IR copies written before the ledger (ADR-186). Optional:
 // the S3 client implements it.
 type IRBlobLister interface {
-	ListIRBlobs(ctx context.Context, fn func(key string, lastModified time.Time) error) error
+	ListIRBlobs(ctx context.Context, startAfter string, fn func(key string, lastModified time.Time) error) error
 }
+
+// ErrStopListing, returned by a listing's callback, ends the listing early
+// without an error.
+var ErrStopListing = errors.New("blob: stop listing")
 
 var _ IRBlobLister = (*S3Client)(nil)
 
-// ListIRBlobs calls fn for every object under ir/, with the guarded
-// pagination of the other listings (listingStuck, a key outside the prefix
-// refused). An error from fn stops the listing and is returned.
-func (c *S3Client) ListIRBlobs(ctx context.Context, fn func(key string, lastModified time.Time) error) error {
+// ListIRBlobs calls fn for every object under ir/ whose key sorts after
+// startAfter ("" for all), in key order, with the guarded pagination of the
+// other listings (listingStuck, a key outside the prefix refused). fn
+// returning ErrStopListing ends the listing; any other error stops it and is
+// returned.
+func (c *S3Client) ListIRBlobs(ctx context.Context, startAfter string, fn func(key string, lastModified time.Time) error) error {
 	const prefix = "ir/"
-	pager := s3.NewListObjectsV2Paginator(c.client, &s3.ListObjectsV2Input{
+	in := &s3.ListObjectsV2Input{
 		Bucket: aws.String(c.bucket),
 		Prefix: aws.String(prefix),
-	})
+	}
+	if startAfter != "" {
+		in.StartAfter = aws.String(startAfter)
+	}
+	pager := s3.NewListObjectsV2Paginator(c.client, in)
 	prevToken := ""
 	for pager.HasMorePages() {
 		page, err := pager.NextPage(ctx)
@@ -624,6 +634,9 @@ func (c *S3Client) ListIRBlobs(ctx context.Context, fn func(key string, lastModi
 				return fmt.Errorf("%w: listing %s returned a key outside it", ErrListingOutsidePrefix, prefix)
 			}
 			if err := fn(*obj.Key, aws.ToTime(obj.LastModified)); err != nil {
+				if errors.Is(err, ErrStopListing) {
+					return nil
+				}
 				return err
 			}
 		}
