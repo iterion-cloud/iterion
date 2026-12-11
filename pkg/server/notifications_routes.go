@@ -19,6 +19,11 @@ import (
 // pushSendTimeout bounds one delivery to a push service.
 const pushSendTimeout = 30 * time.Second
 
+// pushSubscribeSettleTimeout bounds a registration's write and what follows
+// it — the re-count, the take-back, the standing check — which run on a
+// context the client cannot cancel.
+const pushSubscribeSettleTimeout = 30 * time.Second
+
 // The bounds keep one subscription small: every notification sends to it,
 // and every registration reads the account's subscriptions back.
 const (
@@ -167,42 +172,49 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	wasMine, err := s.cfg.PushSubscriptions.Upsert(r.Context(), sub)
-	if err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", err)
-		return
-	}
+	// From the write on, the steps run on a context the client cannot
+	// cancel: a client that hangs up once its row may have landed must not
+	// skip the re-count and the take-back below, and an Upsert error does
+	// not prove nothing was written (a lost reply, a write concern error).
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), pushSubscribeSettleTimeout)
+	defer cancel()
+	wasMine, werr := s.cfg.PushSubscriptions.Upsert(wctx, sub)
 	// The count above and the write are two steps, so concurrent
 	// registrations (or two replicas) can all pass it. Whether the write
 	// added a row to this account is the write's own answer, not the
 	// count's: a refresh the count saw can find its endpoint unsubscribed,
 	// pruned or taken over meanwhile, and insert it again. Every write that
-	// did not refresh this account's own row is counted again and taken
-	// back if the account is over the bound, so no interleaving lands an
-	// account past it (racing ones may all be refused, even with room left).
-	if limit := s.cfg.WebPushMaxSubscriptions; limit > 0 && !wasMine {
-		subs, err := s.cfg.PushSubscriptions.ListForUsers(r.Context(), []string{id.UserID})
+	// did not refresh this account's own row — a failed one included, since
+	// it may have landed — is counted again and taken back if the account is
+	// over the bound, so no interleaving lands an account past it (racing
+	// ones may all be refused, even with room left).
+	if limit := s.cfg.WebPushMaxSubscriptions; limit > 0 && (werr != nil || !wasMine) {
+		subs, err := s.cfg.PushSubscriptions.ListForUsers(wctx, []string{id.UserID})
 		if over := len(subs) > limit; err != nil || over {
-			if derr := s.cfg.PushSubscriptions.DeleteByEndpoint(r.Context(), id.UserID, sub.Endpoint); derr != nil {
+			if derr := s.cfg.PushSubscriptions.DeleteByEndpoint(wctx, id.UserID, sub.Endpoint); derr != nil {
 				err = errors.Join(err, fmt.Errorf("take back the subscription just written: %w", derr))
 			}
-			if err != nil {
-				s.httpErrorFor(w, r, http.StatusInternalServerError, "re-count the account's push subscriptions after the write: %v", err)
+			if werr != nil || err != nil {
+				s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", errors.Join(werr, err))
 				return
 			}
 			s.httpErrorFor(w, r, http.StatusConflict, "this account already has %d push subscriptions, the limit (ITERION_WEBPUSH_MAX_SUBSCRIPTIONS): turn notifications off in another browser first", limit)
 			return
 		}
 	}
-	if refused, err := s.accountRefusesSignIn(r.Context(), id.UserID); err != nil || refused {
-		if derr := s.cfg.PushSubscriptions.DeleteByEndpoint(r.Context(), id.UserID, sub.Endpoint); derr != nil {
+	if refused, err := s.accountRefusesSignIn(wctx, id.UserID); err != nil || refused {
+		if derr := s.cfg.PushSubscriptions.DeleteByEndpoint(wctx, id.UserID, sub.Endpoint); derr != nil {
 			err = errors.Join(err, fmt.Errorf("take back the subscription just written: %w", derr))
 		}
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "re-read the account's standing after the write: %v", err)
+		if werr != nil || err != nil {
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "re-read the account's standing after the write: %v", errors.Join(werr, err))
 			return
 		}
 		s.httpErrorFor(w, r, http.StatusForbidden, "this account is deactivated or erased")
+		return
+	}
+	if werr != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", werr)
 		return
 	}
 	s.writeJSONFor(w, r, map[string]any{"ok": true})

@@ -1,0 +1,129 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/usernotify/webpush"
+)
+
+type pushHangUpKey struct{}
+
+// settleStore wraps the memory twin the way the Mongo driver behaves: every
+// call made on a done context fails. Its first two counts wait for each
+// other, so two registrations both pass the count before either writes.
+// hangUp makes the client hang up right after its write lands; failAfter
+// makes the write land and then answer an error (a lost reply) with an
+// untrustworthy "already the account's".
+type settleStore struct {
+	webpush.SubscriptionStore
+	counted   sync.WaitGroup
+	counts    atomic.Int32
+	hangUp    bool
+	failAfter bool
+}
+
+func (s *settleStore) ListForUsers(ctx context.Context, users []string) ([]*webpush.Subscription, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	subs, err := s.SubscriptionStore.ListForUsers(ctx, users)
+	if s.counts.Add(1) <= 2 {
+		s.counted.Done()
+		s.counted.Wait()
+	}
+	return subs, err
+}
+
+func (s *settleStore) Upsert(ctx context.Context, sub *webpush.Subscription) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	mine, err := s.SubscriptionStore.Upsert(ctx, sub)
+	if s.hangUp {
+		ctx.Value(pushHangUpKey{}).(context.CancelFunc)()
+	}
+	if s.failAfter && err == nil {
+		// A failed write's answer is not to be trusted: this one even
+		// claims the row was already the account's.
+		return true, errors.New("write concern error: the reply was lost")
+	}
+	return mine, err
+}
+
+func (s *settleStore) DeleteByEndpoint(ctx context.Context, userID, endpoint string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.SubscriptionStore.DeleteByEndpoint(ctx, userID, endpoint)
+}
+
+// raceTwoRegistrations has u1, holding one subscription under a bound of 2,
+// register two new endpoints at once through st, and returns the codes and
+// the account's subscriptions afterwards.
+func raceTwoRegistrations(t *testing.T, st *settleStore) ([]int, int) {
+	t.Helper()
+	s := newNotifTestServer(t)
+	inner := s.cfg.PushSubscriptions
+	const prefix = "https://fcm.googleapis.com/fcm/send/"
+	base := notifCtx("u1", "t1")
+	if _, err := inner.Upsert(base, &webpush.Subscription{UserID: "u1", Endpoint: prefix + "held", P256dh: "p", Auth: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	st.SubscriptionStore = inner
+	st.counted.Add(2)
+	s.cfg.PushSubscriptions = st
+	s.cfg.WebPushMaxSubscriptions = 2
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	for i, e := range []string{"c", "d"} {
+		wg.Add(1)
+		go func(i int, e string) {
+			defer wg.Done()
+			ctx, cancel := context.WithCancel(base)
+			defer cancel()
+			ctx = context.WithValue(ctx, pushHangUpKey{}, context.CancelFunc(cancel))
+			w := httptest.NewRecorder()
+			s.handlePushSubscribe(w, notifReq(ctx, "POST", "/api/v1/notifications/push/subscriptions", `{"endpoint":"`+prefix+e+`",`+pushKeys+`}`))
+			codes[i] = w.Code
+		}(i, e)
+	}
+	wg.Wait()
+	subs, err := inner.ListForUsers(base, []string{"u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return codes, len(subs)
+}
+
+// A client that hangs up once its registration is written does not skip the
+// re-count and the take-back: they run on a context the client cannot
+// cancel. Red when they run on the request's context — the account ends
+// past the bound, each client answered 500.
+func TestPushSubscribeTakesBackAWriteWhoseClientHungUp(t *testing.T) {
+	codes, held := raceTwoRegistrations(t, &settleStore{hangUp: true})
+	if held > 2 {
+		t.Fatalf("the account holds %d subscriptions past the bound of 2 after its clients hung up (codes %v)", held, codes)
+	}
+}
+
+// A write that lands and then answers an error is counted again and taken
+// back like any write that did not refresh the account's own row: an error
+// does not prove nothing was written. Red when the failed write skips the
+// re-count — the account ends past the bound.
+func TestPushSubscribeCountsAgainAWriteThatFailedAfterLanding(t *testing.T) {
+	codes, held := raceTwoRegistrations(t, &settleStore{failAfter: true})
+	if held > 2 {
+		t.Fatalf("the account holds %d subscriptions past the bound of 2 after two writes that landed and failed (codes %v)", held, codes)
+	}
+	for _, code := range codes {
+		if code != http.StatusInternalServerError {
+			t.Fatalf("codes %v, want every failed write answered 500", codes)
+		}
+	}
+}
