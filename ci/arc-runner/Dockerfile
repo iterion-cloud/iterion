@@ -18,8 +18,8 @@ RUN apt-get update \
 # `test` job warns about it, reading what was baked from
 # $RUNNER_TOOL_CACHE/iterion-ci-runner.env.
 ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache
-ARG GO_VERSION=1.26.11
-ARG GO_SHA256=9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec
+ARG GO_VERSION=1.26.12
+ARG GO_SHA256=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
 # renovate: datasource=node-version depName=node versioning=node
 ARG NODE_VERSION=24.22.1
 ARG NODE_SHA256=eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c
@@ -84,7 +84,7 @@ LABEL org.opencontainers.image.source="https://github.com/iterion-cloud/iterion"
 # once the probe passed, with the probe's report. internal/ciguard's
 # exact_release_* tests pin this block in every Dockerfile an image workflow
 # builds and run its command over fixture trees.
-FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS exact-tag-probe
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS exact-tag-probe
 WORKDIR /exact-tag-probe
 RUN --mount=type=bind,from=runner,target=/image \
     GOTOOLCHAIN=local go version -m /image > go-binaries && \

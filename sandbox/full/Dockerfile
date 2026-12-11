@@ -66,9 +66,19 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # their step budget (the placeholder cause, run 019ec9d5). Newer/older repos
 # still auto-fetch their own pinned toolchain via the default GOTOOLCHAIN=auto.
 # ---------------------------------------------------------------------
-ARG GO_VERSION=1.26.11
+# The tarball is checked against its go.dev sha256: bump both hashes with
+# GO_VERSION (https://go.dev/dl/?mode=json lists them).
+ARG GO_VERSION=1.26.12
+ARG GO_SHA256_AMD64=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
+ARG GO_SHA256_ARM64=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
 RUN ARCH=$(dpkg --print-architecture) \
+ && case "$ARCH" in \
+      amd64) GO_SHA256="$GO_SHA256_AMD64" ;; \
+      arm64) GO_SHA256="$GO_SHA256_ARM64" ;; \
+      *) echo "sandbox/full: no Go sha256 pinned for architecture $ARCH" >&2; exit 1 ;; \
+    esac \
  && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o /tmp/go.tgz \
+ && echo "$GO_SHA256  /tmp/go.tgz" | sha256sum -c - \
  && rm -rf /usr/local/go \
  && tar -C /usr/local -xzf /tmp/go.tgz \
  && rm /tmp/go.tgz
@@ -190,7 +200,7 @@ RUN gh --version \
 # once the probe passed, with the probe's report. internal/ciguard's
 # exact_release_* tests pin this block in every Dockerfile an image workflow
 # builds and run its command over fixture trees.
-FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS exact-tag-probe
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS exact-tag-probe
 WORKDIR /exact-tag-probe
 RUN --mount=type=bind,from=sandbox,target=/image \
     GOTOOLCHAIN=local go version -m /image > go-binaries && \
