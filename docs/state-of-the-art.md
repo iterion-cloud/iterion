@@ -13,7 +13,7 @@ exercised against anything but its own unit test. Those two states look
 identical in a feature table, and telling them apart is what this page is for.
 
 It is the repo-side twin of the **[GitHub board's
-epics](https://github.com/orgs/SocialGouv/projects/203)**: one epic per
+epics](https://github.com/orgs/iterion-cloud/projects/1)**: one epic per
 chantier, each carrying its own state of play and its open sub-issues. This
 page links out to them; they link back here. Keep both ends when you add a
 row — a one-way link rots in one direction without anyone noticing.

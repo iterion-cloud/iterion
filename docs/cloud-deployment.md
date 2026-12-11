@@ -880,7 +880,7 @@ kubectl -n iterion get deploy iterion iterion-runner \
   digest bump reached them.
 
 A scheduled sync-liveness probe (config-repo HEAD vs the app's
-`status.sync.revision` age) is tracked in SocialGouv/iterion#733.
+`status.sync.revision` age) is tracked in iterion-cloud/iterion#733.
 
 ### Bumping the chart dependency (a template change reaches a deployment)
 

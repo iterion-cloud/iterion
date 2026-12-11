@@ -22,7 +22,7 @@ keywords:
   - orchestration
   - llm
   - iterion
-icon: https://raw.githubusercontent.com/SocialGouv/iterion/main/build/appicon.png
+icon: https://raw.githubusercontent.com/iterion-cloud/iterion/main/build/appicon.png
 
 # The one sub-chart left, the official NATS chart: values-dev.yaml turns it
 # on so `task chart:kind` is self-contained, values-prod.yaml leaves it off

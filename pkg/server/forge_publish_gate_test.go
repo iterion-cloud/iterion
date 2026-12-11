@@ -479,7 +479,7 @@ func (f *fakeReviewerAssigner) AddSelfAsPullReviewer(_ context.Context, repo str
 // the call is detached, so a slow/failing/absent assigner never delays the
 // publish response nor the merge-gate status.
 //
-// This also closes the SECOND open item from SocialGouv/iterion#621 (the
+// This also closes the SECOND open item from iterion-cloud/iterion#621 (the
 // re-request affordance re-arming after a NOTE-triggered `/revi` review, not
 // only after the reviewer-request button): handleForgePublishReview has no
 // notion of which webhook lane produced the review it is publishing — the

@@ -186,7 +186,7 @@ Same engine, eight delivery modes — pick the one that fits your workflow:
 
 | Mode | Best for | Install | Docs |
 |---|---|---|---|
-| 🖥️ **CLI** | Scripted runs, CI/CD pipelines | `curl -fsSL https://socialgouv.github.io/iterion/install.sh \| sh` | [install.md](docs/install.md) |
+| 🖥️ **CLI** | Scripted runs, CI/CD pipelines | `curl -fsSL https://iterion-cloud.github.io/iterion/install.sh \| sh` | [install.md](docs/install.md) |
 | 🌐 **Studio (web app)** | Visual workflow design (browser-based) | Bundled with the CLI: `iterion studio` | [visual-editor.md](docs/visual-editor.md) |
 | 🪟 **Desktop app** | Native window, multi-project, OS keychain, auto-update | Download `iterion-desktop` from [Releases](https://github.com/iterion-cloud/iterion/releases/latest) | [desktop.md](docs/desktop.md) |
 | 🐳 **Docker** | Zero-install runs, reproducible CI | `docker run --rm ghcr.io/socialgouv/iterion:latest` | [install.md#docker](docs/install.md#docker) |

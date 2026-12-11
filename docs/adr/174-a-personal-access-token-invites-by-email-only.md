@@ -1,6 +1,6 @@
 # ADR-174 — A personal access token invites by email only
 
-- **Status**: Accepted — the operator decided it on 2026-11-26 (SocialGouv/iterion#3744)
+- **Status**: Accepted — the operator decided it on 2026-11-26 (iterion-cloud/iterion#3744)
 - **Date**: 2026-11-26
 - **Deciders**: jo (the decision), Claude (the mint and its guards)
 - **Relates to**: [ADR-048](048-org-team-hierarchy.md) (an invitation names its org role, same change) · [ADR-156](156-bearer-token-hashing-doctrine.md) (the invitation token is stored hashed)

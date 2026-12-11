@@ -127,7 +127,7 @@ routing in its own env block — gateway model ids, the `openai_compatible`
 hint, the claw backend — and the record, written for the shared fleet's
 vendor, reached those pods too: the record's vendor id under the pool's
 gateway hint, refused at build on every route, a pool that ran nothing
-(SocialGouv/iterion#2697).
+(iterion-cloud/iterion#2697).
 
 `ITERION_BOT_VARS_ENV_PINS` names, comma-separated, the `ITERION_*` names
 the process environment answers ahead of the record. The chart renders it

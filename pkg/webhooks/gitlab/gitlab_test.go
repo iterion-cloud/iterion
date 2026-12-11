@@ -120,7 +120,7 @@ func TestParseMergeRequest_ReviewerChanges(t *testing.T) {
 // a future refactor that only checked re_requested on newly-added entries
 // would still pass TestParseMergeRequest_ReviewerChanges (whose bot id is
 // ALSO newly added) while silently breaking the real button on an
-// already-assigned reviewer (SocialGouv/iterion#621).
+// already-assigned reviewer (iterion-cloud/iterion#621).
 func TestParseMergeRequest_PureReRequestClick(t *testing.T) {
 	payload := `{
 	  "object_kind": "merge_request",

@@ -331,8 +331,8 @@ export default withMermaid(
             'Build, run and orchestrate agentic AI workflows. Define them as readable .bot files and operate every run — locally, in CI, or across a multi-tenant cloud.',
         },
       ],
-      ['meta', { property: 'og:image', content: 'https://socialgouv.github.io/iterion/og.png' }],
-      ['meta', { property: 'og:url', content: 'https://socialgouv.github.io/iterion/' }],
+      ['meta', { property: 'og:image', content: 'https://iterion-cloud.github.io/iterion/og.png' }],
+      ['meta', { property: 'og:url', content: 'https://iterion-cloud.github.io/iterion/' }],
       ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
       ['meta', { name: 'twitter:title', content: 'Iterion — build, run and orchestrate agentic AI workflows' }],
       [
@@ -343,7 +343,7 @@ export default withMermaid(
             'Build, run and orchestrate agentic AI workflows. Define them as readable .bot files and operate every run — locally, in CI, or across a multi-tenant cloud.',
         },
       ],
-      ['meta', { name: 'twitter:image', content: 'https://socialgouv.github.io/iterion/og.png' }],
+      ['meta', { name: 'twitter:image', content: 'https://iterion-cloud.github.io/iterion/og.png' }],
     ],
     markdown: {
       // Heading anchors follow GitHub's rule (github-slug.mjs), so a

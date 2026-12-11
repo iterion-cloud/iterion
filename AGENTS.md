@@ -84,7 +84,7 @@ typed-refused ([ADR-178](docs/adr/178-claw-is-the-only-harness.md)).
 
 ## Work tracking — interactive sessions
 
-The [project board](https://github.com/orgs/SocialGouv/projects/203) is the
+The [project board](https://github.com/orgs/iterion-cloud/projects/1) is the
 truth for ongoing work: every non-trivial task is an issue under an `epic:`,
 as a sub-issue **and** through the `Epic` field ([mechanics](docs/board-epics.md)).
 

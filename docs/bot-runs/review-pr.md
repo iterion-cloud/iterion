@@ -820,7 +820,7 @@ disabled and diff the two finding sets.
   nodes in the run's checkpoint outputs). That check is what turned this
   window's apparent version straddle into a homogeneous dataset.
 
-## 2026-09-05 — review tiers shipped (0.8.0, SocialGouv/iterion#685) — design note, live measurement pending
+## 2026-09-05 — review tiers shipped (0.8.0, iterion-cloud/iterion#685) — design note, live measurement pending
 - Status: implemented + covered by DSL-level tests (stub executor + expr-level
   unit tests); **not yet dogfooded live** — no LLM credentials in this
   session, so the cost/quality claims below are the design's PREDICTION,
@@ -828,7 +828,7 @@ disabled and diff the two finding sets.
   a real glance-tier run on a small PR is measured against the guard-tier
   baseline documented in the 2026-09-03/04 entry below.
 - Versions: bot 0.7.0 → 0.8.0 · iterion `c6f8bac0f` (v3.102.1) at write time
-- Landed: SocialGouv/iterion#742 (merged 2026-09-05 11:54Z, in v3.102.6);
+- Landed: iterion-cloud/iterion#742 (merged 2026-09-05 11:54Z, in v3.102.6);
   prod runners carry the ENGINE since 12:25Z (`edd5b9dcf`).
 - **Correction (2026-09-06 16:50Z): the tiers did not serve a single
   production review for the first 29 hours.** Carrying the engine is not

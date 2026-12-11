@@ -324,7 +324,7 @@ function RepoDetail({ repo, teamID }: { repo: ForgeTeamRepo; teamID: string }) {
     [integration, teamID, reload],
   );
 
-  // Review tier (SocialGouv/iterion#685): a three-position preset for
+  // Review tier (iterion-cloud/iterion#685): a three-position preset for
   // review-pr's cost/thoroughness posture, pinned per repo through the
   // integration's launch_vars (durable across re-provisioning — the same
   // generic mechanism gate_context/post_to_board already use). Only shown

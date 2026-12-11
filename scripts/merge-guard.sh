@@ -23,7 +23,7 @@ PR="${1:?usage: merge-guard.sh <pr-number> [--no-merge]}"
 NO_MERGE=0
 [ "${2:-}" = "--no-merge" ] && NO_MERGE=1
 
-REPO="${MERGE_GUARD_REPO:-SocialGouv/iterion}"
+REPO="${MERGE_GUARD_REPO:-iterion-cloud/iterion}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WT="$(mktemp -d)/merge-guard-$PR"
 

@@ -79,7 +79,7 @@ func (r ProjectRef) Validate() error {
 }
 
 // ParseProjectRef parses the "owner/number" form an operator types
-// (`--project SocialGouv/203`). The owner kind is not encoded in that form and
+// (`--project iterion-cloud/1`). The owner kind is not encoded in that form and
 // stays at its zero value for the caller to set.
 func ParseProjectRef(s string) (ProjectRef, error) {
 	owner, num, ok := strings.Cut(strings.TrimSpace(s), "/")

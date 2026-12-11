@@ -15,7 +15,7 @@ import (
 // RemoteBoardBindOptions carries the bind flags.
 type RemoteBoardBindOptions struct {
 	Team string
-	// Project is the board as "<owner>/<number>" (e.g. SocialGouv/203).
+	// Project is the board as "<owner>/<number>" (e.g. iterion-cloud/1).
 	Project string
 	// OwnerKind is "org" (default) or "user".
 	OwnerKind string
@@ -92,7 +92,7 @@ func RemoteBoardBind(ctx context.Context, c *RemoteClient, p *Printer, opts Remo
 	}
 	ref, err := forge.ParseProjectRef(opts.Project)
 	if err != nil {
-		return fmt.Errorf("--project must be <owner>/<number> (e.g. SocialGouv/203): %w", err)
+		return fmt.Errorf("--project must be <owner>/<number> (e.g. iterion-cloud/1): %w", err)
 	}
 	if strings.TrimSpace(opts.Connection) == "" {
 		return fmt.Errorf("--connection is required (the forge connection whose credential reads the board; `iterion remote forge connections` lists them)")

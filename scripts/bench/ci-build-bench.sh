@@ -87,7 +87,7 @@ baseline() { # $1=label $2=extra flags ; one build, echoes seconds
 operator() { # $1=label $2=untrusted $3=routing-name ; one build, echoes seconds
   log="$OUT/$1.log"; bs="$OUT/build.sh"
   t0="$(now)"
-  BUILD_ARGS="$BUILD_ARGS" REPO="${GITHUB_REPOSITORY:-socialgouv/iterion}" NAME="$3" ARCH=amd64 \
+  BUILD_ARGS="$BUILD_ARGS" REPO="${GITHUB_REPOSITORY:-iterion-cloud/iterion}" NAME="$3" ARCH=amd64 \
   BUILD_CONTEXT="$CTX" DOCKERFILE="$FILE" TAGS="iterion-bench:$1" PUSH=false UNTRUSTED="$2" \
   BUILDKIT_OPERATOR_GATEWAY_HOST="$GATEWAY_HOST" \
     sh "$bs" >"$log" 2>&1 || { echo "FAIL"; return 1; }

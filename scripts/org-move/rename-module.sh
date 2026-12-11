@@ -15,8 +15,9 @@
 #   always writes iterion-cloud/iterion.
 # - A line that names the old path on purpose carries the marker rename-module:keep (in Markdown,
 #   <!-- rename-module:keep -->) and is left as it is.
-# - Bare slugs (SocialGouv/iterion), raw.githubusercontent.com, ghcr.io/socialgouv and
-#   socialgouv.github.io are out of scope: they are handled separately.
+# - Bare slugs (SocialGouv/iterion), raw.githubusercontent.com and ghcr.io/socialgouv are out of
+#   scope: they are handled separately. So is the former GitHub Pages host: the change that points
+#   the repository's references at iterion-cloud moves it to iterion-cloud.github.io.
 #
 # After the rewrite, an independent check scans the bytes of every tracked regular file in scope,
 # binaries included, with its own wider pattern: github, com, socialgouv and iterion separated by

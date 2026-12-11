@@ -46,7 +46,7 @@ func gitRepo(t *testing.T) string {
 // `TestLogAllowsTabsInUserControlledFields` — which sets a tab-bearing author
 // locally and expects to read it back — instead saw the run's own bot identity
 // and failed. Vetty held four dependency PRs on that failure alone
-// (SocialGouv/iterion #392/#395/#397/#399), reporting a red build for a bump
+// (iterion-cloud/iterion #392/#395/#397/#399), reporting a red build for a bump
 // that had broken nothing.
 //
 // Every GIT_* variable is dropped rather than a chosen few. A denylist here is

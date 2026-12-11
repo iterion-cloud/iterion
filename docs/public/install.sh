@@ -1,9 +1,9 @@
 #!/bin/sh
 # Iterion installer
-# Usage: curl -fsSL https://socialgouv.github.io/iterion/install.sh | sh
+# Usage: curl -fsSL https://iterion-cloud.github.io/iterion/install.sh | sh
 set -eu
 
-REPO="SocialGouv/iterion"
+REPO="iterion-cloud/iterion"
 BINARY_NAME="iterion"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 

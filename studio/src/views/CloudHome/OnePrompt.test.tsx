@@ -73,7 +73,7 @@ describe("the one-prompt onboarding section of the product home", () => {
     render(<OnePrompt />);
     const link = screen.getByRole("link", { name: /full walkthrough/i });
     expect(link.getAttribute("href")).toBe(
-      "https://socialgouv.github.io/iterion/getting-started.html",
+      "https://iterion-cloud.github.io/iterion/getting-started.html",
     );
   });
 });

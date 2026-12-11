@@ -2,7 +2,7 @@
 
 - **Status**: Accepted (2026-09-05)
 - Serves: epic [#613](https://github.com/iterion-cloud/iterion/issues/613) — plug a
-  cloud team onto the [Iterion project board](https://github.com/orgs/SocialGouv/projects/203)
+  cloud team onto the [Iterion project board](https://github.com/orgs/iterion-cloud/projects/1)
 - Relates to: [AGENTS.md](../../AGENTS.md) (the GitHub board is the roadmap
   truth, the native board is the bots' operational surface), ADR-046 (trigger
   spine), ADR-094 (durable effect outbox), ADR-096 (board claim lease),
@@ -334,7 +334,7 @@ rewrite the card every tick — bumping `UpdatedAt` and emitting the
 The existing deterministic card id stays the only key:
 `forgeCardID(provider, repo, number)` = `native:` + UUIDv5 over
 `"<provider>:<repo>#<number>"`. A project item whose content is
-`SocialGouv/iterion#613` therefore addresses exactly the card the issue import
+`iterion-cloud/iterion#613` therefore addresses exactly the card the issue import
 already created or will create — the two importers converge on the same row
 with no shared bookkeeping.
 

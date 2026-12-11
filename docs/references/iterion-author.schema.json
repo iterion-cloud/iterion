@@ -5793,7 +5793,7 @@
       "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/SocialGouv/iterion/main/docs/references/iterion-author.schema.json",
+  "$id": "https://raw.githubusercontent.com/iterion-cloud/iterion/main/docs/references/iterion-author.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The YAML twin of a .bot: a draft an author writes and `iterion fmt --to bot` converts; never the committed truth. `dsl:` is required and selects the syntax profile the document is read in.",
   "oneOf": [

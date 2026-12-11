@@ -20,7 +20,7 @@ The same prompt sits on the [iterion.cloud](https://iterion.cloud) home, with a 
 ```text
 Set up Iterion Cloud (https://iterion.cloud) so I can run AI agents on my repositories:
 
-1. Install the CLI: `curl -fsSL https://socialgouv.github.io/iterion/install.sh | sh`
+1. Install the CLI: `curl -fsSL https://iterion-cloud.github.io/iterion/install.sh | sh`
 2. Add the .bot authoring skill: `npx skills add https://github.com/iterion-cloud/iterion --skill iterion-dsl`
 3. Log in: `iterion remote login https://iterion.cloud` — I approve it in my browser.
 4. Register the MCP server: `claude mcp add iterion -- iterion mcp` (or the same stdio server in your own MCP config).
@@ -28,14 +28,14 @@ Set up Iterion Cloud (https://iterion.cloud) so I can run AI agents on my reposi
 
 An LLM key is optional — the shared pool or my org may already fund runs. If I want my own, ask me which env var holds it, then run `iterion remote api-keys create --provider <provider> --name default --from-env <VAR>`.
 
-Once it works, propose a next step — such as the `review-pr` bot on one of my repositories (https://socialgouv.github.io/iterion/getting-started.html#deploy-your-first-agent-on-a-repo) — and, once I agree, carry it through with me.
+Once it works, propose a next step — such as the `review-pr` bot on one of my repositories (https://iterion-cloud.github.io/iterion/getting-started.html#deploy-your-first-agent-on-a-repo) — and, once I agree, carry it through with me.
 ```
 
 ## What the agent does
 
 | Step | Command | Details |
 |---|---|---|
-| Install the CLI | `curl -fsSL https://socialgouv.github.io/iterion/install.sh \| sh` | Downloads a release binary and verifies its sha256. Homebrew, Windows and manual downloads: [install.md](install.md#cli). |
+| Install the CLI | `curl -fsSL https://iterion-cloud.github.io/iterion/install.sh \| sh` | Downloads a release binary and verifies its sha256. Homebrew, Windows and manual downloads: [install.md](install.md#cli). |
 | Install the agent skill | `npx skills add https://github.com/iterion-cloud/iterion --skill iterion-dsl` | Teaches the agent to author and debug `.bot` workflows. The skill authors, the MCP server operates — [skill.md](skill.md#iterion-dsl--author-workflows). |
 | Connect to iterion.cloud | `iterion remote login https://iterion.cloud` | Browser approval at `/cli-auth`; a personal access token (`iap_…`) is stored in `~/.iterion/cli-auth.json`. Headless alternatives: [cloud-cli.md](cloud-cli.md#setup). |
 | Register the MCP server | `claude mcp add iterion -- iterion mcp` | Any MCP client can spawn the same stdio server (`command: iterion`, `args: ["mcp"]`): [mcp-server.md](mcp-server.md#setup). |

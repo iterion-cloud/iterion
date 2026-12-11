@@ -90,7 +90,7 @@ export default function PlatformFeatures() {
             <p className="ch-highlight-label"><Icon size={21} strokeWidth={1.5} aria-hidden="true" />{label}</p>
             <h3>{title}</h3>
             <p>{description}</p>
-            <a href={`https://socialgouv.github.io/iterion/${href}`} target="_blank" rel="noreferrer">{link} <ArrowUpRight size={13} /></a>
+            <a href={`https://iterion-cloud.github.io/iterion/${href}`} target="_blank" rel="noreferrer">{link} <ArrowUpRight size={13} /></a>
           </article>
         ))}
       </div>
@@ -106,7 +106,7 @@ export default function PlatformFeatures() {
           <h3>Settings your whole team can use.</h3>
           <p>Bots can expose custom configuration fields in a dedicated editor. Choose exactly what users can see and change, so non-technical teammates get only the settings relevant to their work.</p>
           <p className="ch-experience-example">For Vigie: choose feed sources and adjust the editorial brief.</p>
-          <a href="https://socialgouv.github.io/iterion/config-share.html" target="_blank" rel="noreferrer">Explore scoped configuration <ArrowUpRight size={13} /></a>
+          <a href="https://iterion-cloud.github.io/iterion/config-share.html" target="_blank" rel="noreferrer">Explore scoped configuration <ArrowUpRight size={13} /></a>
         </article>
       </div>
       <div className="ch-capability-grid">
@@ -126,7 +126,7 @@ export default function PlatformFeatures() {
           </article>
         ))}
       </div>
-      <a className="ch-capability-docs" href="https://socialgouv.github.io/iterion/current-state.html" target="_blank" rel="noreferrer">
+      <a className="ch-capability-docs" href="https://iterion-cloud.github.io/iterion/current-state.html" target="_blank" rel="noreferrer">
         Explore the platform documentation <ArrowUpRight size={14} />
       </a>
     </section>

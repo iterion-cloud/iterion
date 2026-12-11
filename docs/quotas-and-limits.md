@@ -668,10 +668,10 @@ repository is eating the shared subscription" a question with an answer.
 
 ```sh
 # What this team spent on one repository this month
-iterion remote usage --by-credential --repo SocialGouv/iterion
+iterion remote usage --by-credential --repo iterion-cloud/iterion
 
 # The same repository across every tenant and credential (super-admin)
-iterion remote api GET "/api/admin/credentials/usage?repo=SocialGouv/iterion"
+iterion remote api GET "/api/admin/credentials/usage?repo=iterion-cloud/iterion"
 # ?fingerprint= and ?repo= are REFUSED together (400): one credential across
 # repositories and one repository across credentials are different questions,
 # and answering whichever the code checked first returns a figure nobody

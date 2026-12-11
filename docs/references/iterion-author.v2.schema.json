@@ -2739,7 +2739,7 @@
       "type": "object"
     }
   },
-  "$id": "https://raw.githubusercontent.com/SocialGouv/iterion/main/docs/references/iterion-author.v2.schema.json",
+  "$id": "https://raw.githubusercontent.com/iterion-cloud/iterion/main/docs/references/iterion-author.v2.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The YAML twin of a .bot file: the same declarations, in the .bot's order, with YAML's native values. A draft `iterion fmt --to bot` converts; never the committed truth.",

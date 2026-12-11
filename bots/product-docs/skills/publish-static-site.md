@@ -22,7 +22,7 @@ called out — they are the ones that silently cost a pass when ignored.
 - `IMAGE` — the image repository, no tag (e.g. `ghcr.io/<org>/prody-<product>`).
 - `SLUG` — the deploy slug the deploy-target skill derives its scope and host
   from; empty means `prody-<product id>`. You only pass it on (§3).
-- `TOOLS_REF` — the SocialGouv/iterion ref the converter is fetched from.
+- `TOOLS_REF` — the iterion-cloud/iterion ref the converter is fetched from.
 
 ## Credentials — none for the registry
 
@@ -42,7 +42,7 @@ here, and never cat, echo, print or interpolate it.
 ```sh
 set -e
 SCRATCH=/tmp/iterion-scratch/publish; rm -rf "$SCRATCH"; mkdir -p "$SCRATCH"
-curl -fsSL "https://raw.githubusercontent.com/SocialGouv/iterion/${TOOLS_REF}/bots/product-docs/deploy/gitbook_to_mkdocs.py" -o "$SCRATCH/gitbook_to_mkdocs.py"
+curl -fsSL "https://raw.githubusercontent.com/iterion-cloud/iterion/${TOOLS_REF}/bots/product-docs/deploy/gitbook_to_mkdocs.py" -o "$SCRATCH/gitbook_to_mkdocs.py"
 python3 -m venv "$SCRATCH/venv" && "$SCRATCH/venv/bin/pip" -q install 'mkdocs-material' 'mkdocs>=1.6,<2'
 "$SCRATCH/venv/bin/python" "$SCRATCH/gitbook_to_mkdocs.py" --src "$PRODUCT_DIR" --out "$SCRATCH/mk" --site-name "<title from the docs README, fallback: the product id>" --site-url "${BASE_URL}/"
 ( cd "$SCRATCH/mk" && "$SCRATCH/venv/bin/mkdocs" build --strict )

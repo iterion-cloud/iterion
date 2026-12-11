@@ -8,7 +8,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
-// review-pr's paired path (SocialGouv/iterion#741): `fan` fans out to
+// review-pr's paired path (iterion-cloud/iterion#741): `fan` fans out to
 // `reviewer` / `reviewer_alternate`, the first of which the `topology`
 // router ALSO reaches directly on the single path. The branches reconverge at
 // `merge_reviews` (`await: best_effort`), and the chain

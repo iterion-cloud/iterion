@@ -77,7 +77,7 @@ export default function AboutTab({ desktopFeatures }: Props) {
             ["GitHub", info?.homepage ?? "https://github.com/iterion-cloud/iterion"],
             [
               "Documentation",
-              info?.documentation ?? "https://socialgouv.github.io/iterion/",
+              info?.documentation ?? "https://iterion-cloud.github.io/iterion/",
             ],
             [
               "Report an issue",

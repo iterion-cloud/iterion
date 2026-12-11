@@ -9,7 +9,7 @@ cloud modes.
 
 | Mode | Best for | Install |
 |---|---|---|
-| 🖥️ [**CLI**](#cli) | Scripted runs, CI/CD pipelines, quick iteration | `curl -fsSL https://socialgouv.github.io/iterion/install.sh \| sh` |
+| 🖥️ [**CLI**](#cli) | Scripted runs, CI/CD pipelines, quick iteration | `curl -fsSL https://iterion-cloud.github.io/iterion/install.sh \| sh` |
 | 🌐 [**Web editor**](visual-editor.md) | Visual workflow design on your dev machine | Bundled with the CLI: `iterion studio` |
 | 🪟 [**Desktop app**](desktop.md) | Native window with multi-project, OS keychain, auto-update | Download `iterion-desktop` from [Releases](https://github.com/iterion-cloud/iterion/releases/latest) |
 | 🐳 [**Docker**](#docker) | Zero-install runs, reproducible CI, isolated environments | `docker run --rm ghcr.io/socialgouv/iterion:latest` |
@@ -25,19 +25,19 @@ All eight use the same Go core. Pick CLI for automation, the web editor for dail
 ## CLI
 
 ```bash
-curl -fsSL https://socialgouv.github.io/iterion/install.sh | sh
+curl -fsSL https://iterion-cloud.github.io/iterion/install.sh | sh
 ```
 
 Or install to a custom directory (no sudo needed):
 
 ```bash
-curl -fsSL https://socialgouv.github.io/iterion/install.sh | INSTALL_DIR=. sh
+curl -fsSL https://iterion-cloud.github.io/iterion/install.sh | INSTALL_DIR=. sh
 ```
 
 ### Homebrew (macOS, Linux)
 
 ```bash
-brew tap socialgouv/iterion https://github.com/iterion-cloud/iterion
+brew tap iterion-cloud/iterion https://github.com/iterion-cloud/iterion
 brew install iterion
 # Desktop app (macOS only):
 brew install --cask iterion-desktop

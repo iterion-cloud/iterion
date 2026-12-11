@@ -85,7 +85,7 @@ export default function ProjectBoardTab({
     const [owner, num] = project.split("/");
     const number = Number(num);
     if (!owner?.trim() || !Number.isInteger(number) || number <= 0) {
-      setErr("The board is <owner>/<number> — e.g. SocialGouv/203.");
+      setErr("The board is <owner>/<number> — e.g. iterion-cloud/1.");
       return;
     }
     const { map, error } = parseStatusMap(statusMap);
@@ -177,7 +177,7 @@ export default function ProjectBoardTab({
                     size="md"
                     value={project}
                     onChange={(e) => setField("project")(e.target.value)}
-                    placeholder="SocialGouv/203"
+                    placeholder="iterion-cloud/1"
                     required
                   />
                 </label>

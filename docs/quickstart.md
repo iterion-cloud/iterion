@@ -10,7 +10,7 @@ cloud path for you, then offers a first bot on your repository.
 ## 1. Install
 
 ```bash
-curl -fsSL https://socialgouv.github.io/iterion/install.sh | sh
+curl -fsSL https://iterion-cloud.github.io/iterion/install.sh | sh
 iterion version
 ```
 

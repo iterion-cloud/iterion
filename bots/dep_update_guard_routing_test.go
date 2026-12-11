@@ -329,7 +329,7 @@ func TestDepUpdateGuardVerdictRouting(t *testing.T) {
 // substrings. Grepping the expression proves the fields are mentioned; only
 // running it proves they combine into the right answer.
 //
-// SocialGouv/iterion#400 as it actually happened: `align` wrote the otel
+// iterion-cloud/iterion#400 as it actually happened: `align` wrote the otel
 // WithEndpointURL fix, the run died on a provider usage window before
 // `commit`, the retry re-cloned the repo, and the alignment was gone. The
 // checkpoint still replayed applied=true, the shas still showed an unmoved

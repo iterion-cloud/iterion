@@ -13,7 +13,7 @@ import (
 // list, so every deployment that dials them onto claw (every sovereign pool)
 // dispatched them with tool_count 0: the model could not run one git command
 // and filled the output schema with a stub whose summary said "placeholder"
-// while the publish step greened the gate (SocialGouv/iterion#2705, probed
+// while the publish step greened the gate (iterion-cloud/iterion#2705, probed
 // live on the vao pool). The gpt slots always carried the list; this floor
 // holds all four reviewer slots to it, so a future edit cannot silently
 // empty a claw-bound reviewer again.

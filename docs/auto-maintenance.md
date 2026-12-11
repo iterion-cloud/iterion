@@ -189,7 +189,7 @@ two, so the report names the **actor** and never claims the role. The read
 needs admin on the repository; without it the agreement is a BLIND SPOT, never
 "no bypass".
 
-Measured on `SocialGouv/iterion` itself (2026-10-29): 8 of the last 10 pushes
+Measured on `iterion-cloud/iterion` itself (2026-10-29): 8 of the last 10 pushes
 to `main` were `bypass` — the landing trains, by a repository admin, under
 `RepositoryRole 5`. Both legitimate and worth saying out loud, which is the
 whole point of the agreement.

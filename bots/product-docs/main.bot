@@ -380,7 +380,7 @@ vars:
   ## DNS-safe slug the deploy target derives the app's namespace and
   ## host from; empty = prody-<product id>.
   publish_slug: string = ""
-  ## Ref of SocialGouv/iterion the publish agent fetches the
+  ## Ref of iterion-cloud/iterion the publish agent fetches the
   ## GitBook→MkDocs converter from (raw URL). Defaults to main (where
   ## the converter lives once this bundle is merged); pin a tag/SHA for
   ## reproducible deployments.
@@ -1050,7 +1050,7 @@ prompt publish_user:
   Step 1 — BUILD the static site in a scratch dir OUTSIDE the docs
   tree (e.g. /tmp/iterion-scratch/publish):
   - Fetch the converter (pinned ref {{input.tools_ref}}):
-    https://raw.githubusercontent.com/SocialGouv/iterion/{{input.tools_ref}}/bots/product-docs/deploy/gitbook_to_mkdocs.py
+    https://raw.githubusercontent.com/iterion-cloud/iterion/{{input.tools_ref}}/bots/product-docs/deploy/gitbook_to_mkdocs.py
   - python3 -m venv + pip install 'mkdocs-material' 'mkdocs>=1.6,<2'
   - Run the converter: --src {{input.product_dir}} --out <scratch>
     --site-name from the docs README title (fallback: the product

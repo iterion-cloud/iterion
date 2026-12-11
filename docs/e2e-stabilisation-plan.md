@@ -4,7 +4,7 @@
 recorded below with the decision that settles each; the order is fixed and
 the per-surface work is filed, one ticket per surface under its own epic.
 What is NOT decided here is which surface a given session picks up — that is
-the board's job ([project 203](https://github.com/orgs/SocialGouv/projects/203)).
+the board's job ([the project board](https://github.com/orgs/iterion-cloud/projects/1)).
 
 Read [docs/e2e-coverage-matrix.md](e2e-coverage-matrix.md) and
 [docs/live-e2e-coverage.md](live-e2e-coverage.md) first — the counts below are

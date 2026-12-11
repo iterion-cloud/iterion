@@ -952,7 +952,7 @@ themselves triggered decided.
   --slug branch-improve-loop`) so the runners used it without an image
   rollout · iterion runners `8727674c` (v3.102.6).
 - Method: `plan_budget_ratio=0.001` forces the guard (2h30 × 0.001 ≈ 9 s of
-  plan phase, so any real plan trips it); target SocialGouv/iterion#749;
+  plan phase, so any real plan trips it); target iterion-cloud/iterion#749;
   `post_to_board=false`, auto-merge off. Two launches: `iterion remote runs
   launch --bot branch-improve-loop --var pr_url=…` — which attaches NO
   repository, so the plan node authored a plan against an empty
@@ -1000,7 +1000,7 @@ themselves triggered decided.
   session should dogfood" below.
 - Versions: bot `branch-improve-loop` 1.3.0 (this change) · the three cited
   runs were on 1.2.1.
-- Method (the failures being fixed): `/billy` on SocialGouv/iterion#683
+- Method (the failures being fixed): `/billy` on iterion-cloud/iterion#683
   (+3870/-273 across 55 files, 30 commits), `review_mode` auto, budget
   `max_duration 2h30m` / `max_cost_usd 75` (the shipped default).
 - Result (the three cited runs, unchanged bot):
@@ -1079,7 +1079,7 @@ themselves triggered decided.
 - Status: **failed** on the two fixer runs; the third produced a correct
   diagnosis and had to be cancelled to protect the merge it was about to break.
 - Versions: bot `branch-improve-loop` 1.2.1 · iterion cloud prod (server
-  v3.101.x) · PRs SocialGouv/iterion#682 and #683.
+  v3.101.x) · PRs iterion-cloud/iterion#682 and #683.
 - Method: the zero-touch `auto_fix_on_gate_failure` lane and the merge-queue
   auto-heal lane, both firing by themselves. Bot budget `max_duration 2h30m`
   / `max_cost_usd 75`, `plan_review on`, `post_to_board false`.
@@ -1150,7 +1150,7 @@ was already there, the contract had no way to express it.
 ## 2026-09-03 — `/billy` on the watchdog PR: three deaths, the banked chain delivered by hand (run 01a06728)
 
 - Status: **partial.** The fixer's work landed (17 commits on
-  SocialGouv/iterion#646, the ADR-096 claim-lease + watchdog PR) but never
+  iterion-cloud/iterion#646, the ADR-096 claim-lease + watchdog PR) but never
   through his own delivery tail: the run died three times before
   `push_back`, and the operator fast-forwarded the banked chain onto the PR
   branch. The PR merged the same evening (`e194aebe0`, v3.99.0, deployed).
@@ -1224,7 +1224,7 @@ was already there, the contract had no way to express it.
 
 ## 2026-08-30 — three launches, zero delivery: the duration cap and the weekly cap (runs 01a0517a, 01a051dd, 01a05216)
 
-- Status: **failed.** `/billy` on SocialGouv/iterion#579 (the CHANGELOG
+- Status: **failed.** `/billy` on iterion-cloud/iterion#579 (the CHANGELOG
   feature) produced no commit and no push across three launches. Nothing was
   wrong with the hand-off — `prior_review` seeded, campaign working, tool
   calls flowing — the run simply ran out of wall-clock, and the retries hit a
@@ -1275,7 +1275,7 @@ was already there, the contract had no way to express it.
   defects found, two fixed in this change, one filed
   (native:54412d84). This bilan inaugurates [docs/revi-billy-loop.md](../revi-billy-loop.md).
 - Versions: iterion cloud prod (edge ~v3.65) · bot `branch-improve-loop` 1.2.0
-- Method: the documented habit — Revi reviewed SocialGouv/iterion#541
+- Method: the documented habit — Revi reviewed iterion-cloud/iterion#541
   (1 high: "OAuth meter key follows the access token"), then `/billy`
   comments (maintainer). Weekly usage cap was at 95% → rotated the team +
   platform claude_code OAuth credential (fresh token), temporarily raised
@@ -1551,7 +1551,7 @@ The iterion-bot guard skips a PR our own loop produced, keyed on the SENDER. On 
   36fb786b5→56a5680f1 · runner image `iterion-runner-devbox:edge` ·
   webhook `d291059c` (bots review-pr + branch-improve-loop + feature-dev,
   block_fork_prs, author allowlist Viczei+devthejo).
-- Method: PR-open/reopen events on SocialGouv/iterion#84 (a real fix: the
+- Method: PR-open/reopen events on iterion-cloud/iterion#84 (a real fix: the
   vv0.32.0/vmain version-injection bug). Re-triggers need a NEW head sha +
   close/reopen — the delivery idem key is (PR#, head sha) and launch-success
   rows are terminal; `/billy` comments from the connection identity are

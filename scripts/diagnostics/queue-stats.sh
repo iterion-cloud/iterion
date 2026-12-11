@@ -19,7 +19,7 @@ set -euo pipefail
 
 since=""
 until=""
-repo="SocialGouv/iterion"
+repo="iterion-cloud/iterion"
 logs=1
 while [ $# -gt 0 ]; do
   case "$1" in

@@ -350,7 +350,7 @@ function GitHubTrackerFields({
   return (
     <>
       <Field label="Repo" hint="owner/repo">
-        <Input size="sm" value={cfg.repo} onChange={(e) => set({ ...cfg, repo: e.target.value })} placeholder="SocialGouv/iterion" />
+        <Input size="sm" value={cfg.repo} onChange={(e) => set({ ...cfg, repo: e.target.value })} placeholder="iterion-cloud/iterion" />
       </Field>
       <Field label="Token" hint="Env var name (e.g. $GITHUB_TOKEN) or literal. Leave blank to use `gh auth token`.">
         <Input size="sm" value={cfg.token ?? ""} onChange={(e) => set({ ...cfg, token: e.target.value })} placeholder="$GITHUB_TOKEN" />

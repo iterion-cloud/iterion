@@ -42,9 +42,9 @@
 
 set -euo pipefail
 
-ORG=SocialGouv
+ORG=iterion-cloud
 REPO=iterion
-PROJECT_NUMBER=203
+PROJECT_NUMBER=1
 
 APPLY=0
 [[ "${1:-}" == "--apply" ]] && APPLY=1

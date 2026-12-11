@@ -1,6 +1,6 @@
 # ARC CI runner with a C compiler, Go and Node
 
-SocialGouv/iterion#981 distinguishes two failures: the race detector really
+iterion-cloud/iterion#981 distinguishes two failures: the race detector really
 needs a C compiler, while early Mongo service initialization raced dind startup.
 This image solves the compiler part. It preserves the upstream runner user,
 groups, entrypoint and command; Docker access is covered by the separate dind
@@ -35,7 +35,7 @@ them before it reaches the network. An ephemeral runner starts with an empty
 `_actions`, so every job downloads every action again from
 codeload.github.com — which answers `429` under load: on 2026-10-15
 `test-unit`, `vendor-check` and `fmt-check` failed before any step ran and the
-merge queue ejected the pull request, the fourth time (SocialGouv/iterion#2435),
+merge queue ejected the pull request, the fourth time (iterion-cloud/iterion#2435),
 and a third party measured the same throttling with no ARC involved. Baking
 hardens against a service nobody here controls; a mirror or a shared mutable
 cache would not.
