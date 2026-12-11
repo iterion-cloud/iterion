@@ -3223,6 +3223,10 @@
           "pending_node_id": {
             "type": "string"
           },
+          "pending_paused_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "router_node_id": {
             "type": "string"
           }

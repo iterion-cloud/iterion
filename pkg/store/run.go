@@ -2796,6 +2796,11 @@ type ParallelCheckpoint struct {
 	PendingNodeID               string         `json:"pending_node_id,omitempty" bson:"pending_node_id,omitempty"`
 	PendingInteractionID        string         `json:"pending_interaction_id,omitempty" bson:"pending_interaction_id,omitempty"`
 	PendingInteractionQuestions map[string]any `json:"pending_interaction_questions,omitempty" bson:"pending_interaction_questions,omitempty"`
+	// PendingPausedAt is when the pending interaction paused the run (whole
+	// milliseconds): every checkpoint a sibling branch writes carries it to
+	// Checkpoint.PausedAt with the pointer, so the resume's cause reads the
+	// pause it closes (ADR-184).
+	PendingPausedAt *time.Time `json:"pending_paused_at,omitempty" bson:"pending_paused_at,omitempty"`
 	// Artifact allocations make a branch execution key idempotent across a
 	// restart. NextArtifactVersion is the allocator cursor per publishing node.
 	ArtifactAllocations map[string]int `json:"artifact_allocations,omitempty" bson:"artifact_allocations,omitempty"`

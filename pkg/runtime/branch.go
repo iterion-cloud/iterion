@@ -560,10 +560,7 @@ func (e *Engine) checkpointBranchState(parent, branchRS *runState, result *branc
 	}
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
-	if ps.PendingInteractionID != "" {
-		cp.InteractionID = ps.PendingInteractionID
-		cp.InteractionQuestions = deepCopyAnyMap(ps.PendingInteractionQuestions)
-	}
+	applyPendingPause(cp, ps)
 	if err := e.store.SaveCheckpoint(parent.ctx, parent.runID, cp); err != nil {
 		// The clear belongs to a write that LANDED, not to one that was
 		// merely logged: hanging it off `err != nil && e.logger != nil`
@@ -621,7 +618,9 @@ func (e *Engine) pauseBranchAtHuman(parent, branchRS *runState, branchID, nodeID
 	executionCounters := branchIterationCounters(branchRS)
 	scopeID := base64.RawURLEncoding.EncodeToString([]byte(branchID + ";" + branchCounterPath(executionCounters)))
 	interactionID := e.interactionIDForPause(parent.runID, nodeID, executionCounters) + "_branch_" + scopeID
-	parallel.setPendingInteraction(interactionID, questions)
+	// Whole milliseconds, as every pause: the resume's cause reads it back.
+	pausedAt := time.Now().UTC().Truncate(time.Millisecond)
+	parallel.setPendingInteraction(interactionID, questions, pausedAt)
 	interaction := &store.Interaction{
 		ID:          interactionID,
 		RunID:       parent.runID,
@@ -644,8 +643,6 @@ func (e *Engine) pauseBranchAtHuman(parent, branchRS *runState, branchID, nodeID
 	cp.Parallel = ps
 	cp.InteractionID = interactionID
 	cp.InteractionQuestions = questions
-	// Whole milliseconds, as every pause: the resume's cause reads it back.
-	pausedAt := time.Now().UTC().Truncate(time.Millisecond)
 	cp.PausedAt = &pausedAt
 	if err := e.store.PauseRun(parent.ctx, parent.runID, cp); err != nil {
 		return fmt.Errorf("runtime: pause branch: %w", err)
@@ -666,10 +663,7 @@ func (e *Engine) persistParallelCheckpointLocked(parent *runState, parallel *par
 	}
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
-	if ps.PendingInteractionID != "" {
-		cp.InteractionID = ps.PendingInteractionID
-		cp.InteractionQuestions = deepCopyAnyMap(ps.PendingInteractionQuestions)
-	}
+	applyPendingPause(cp, ps)
 	if err := e.store.SaveCheckpoint(parent.ctx, parent.runID, cp); err != nil {
 		if e.logger != nil {
 			e.logger.Error("failed to save deferred branch checkpoint %s at %q: %v", branchID, nodeID, err)
@@ -1127,14 +1121,11 @@ func (e *Engine) persistBranchSpend(parent *runState, parallel *parallelExecutio
 	}
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
-	if ps.PendingInteractionID != "" {
-		// A sibling parked on a human gate owns this run's pause pointer, and
-		// resume reads it from cp.InteractionID. An accounting write that
-		// omitted it would answer "no interaction pending" for a run that has
-		// one — checkpointBranchState carries it for the same reason.
-		cp.InteractionID = ps.PendingInteractionID
-		cp.InteractionQuestions = deepCopyAnyMap(ps.PendingInteractionQuestions)
-	}
+	// A sibling parked on a human gate owns this run's pause pointer and
+	// time, and resume reads them from cp. An accounting write that omitted
+	// them would answer "no interaction pending" for a run that has one —
+	// checkpointBranchState carries them for the same reason.
+	applyPendingPause(cp, ps)
 	// Detached for the reason the booking was: the branch's context is the
 	// one that just died, and this is the last frame that can write.
 	writeCtx, cancel := detachedBookingCtx(parent.ctx)

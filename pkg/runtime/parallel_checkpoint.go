@@ -341,10 +341,7 @@ func (e *Engine) persistParallelSnapshotLocked(parent *runState, parallel *paral
 	}
 	cp := buildCheckpointWithoutParallel(parent, ps.RouterNodeID)
 	cp.Parallel = ps
-	if ps.PendingInteractionID != "" {
-		cp.InteractionID = ps.PendingInteractionID
-		cp.InteractionQuestions = deepCopyAnyMap(ps.PendingInteractionQuestions)
-	}
+	applyPendingPause(cp, ps)
 	if err := e.store.SaveCheckpoint(parent.ctx, parent.runID, cp); err != nil {
 		if e.logger != nil {
 			e.logger.Error("failed to save coalesced parallel checkpoint: %v", err)
@@ -653,6 +650,7 @@ func (p *parallelExecutionState) abandonResume(branch *store.BranchCheckpoint) b
 	p.cp.PendingNodeID = ""
 	p.cp.PendingInteractionID = ""
 	p.cp.PendingInteractionQuestions = nil
+	p.cp.PendingPausedAt = nil
 	return true
 }
 
@@ -678,6 +676,7 @@ func (p *parallelExecutionState) updateResumedBranch(branch *store.BranchCheckpo
 	p.cp.PendingNodeID = ""
 	p.cp.PendingInteractionID = ""
 	p.cp.PendingInteractionQuestions = nil
+	p.cp.PendingPausedAt = nil
 	barrier := p.resumeBarrier
 	p.resumeBarrier = nil
 	p.resumePending = ""
@@ -751,13 +750,31 @@ func (p *parallelExecutionState) abortPause(branchID, nodeID string) {
 	p.cp.PendingNodeID = ""
 	p.cp.PendingInteractionID = ""
 	p.cp.PendingInteractionQuestions = nil
+	p.cp.PendingPausedAt = nil
 }
 
-func (p *parallelExecutionState) setPendingInteraction(id string, questions map[string]any) {
+func (p *parallelExecutionState) setPendingInteraction(id string, questions map[string]any, pausedAt time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.cp.PendingInteractionID = id
 	p.cp.PendingInteractionQuestions = deepCopyAnyMap(questions)
+	p.cp.PendingPausedAt = &pausedAt
+}
+
+// applyPendingPause puts the parallel snapshot's pending pause on cp: the
+// pointer a resume reads (cp.InteractionID), its questions and its time
+// (cp.PausedAt). Every checkpoint a fan-out writes while a gate is pending
+// goes through it, or a sibling's write erases what the run waits on.
+func applyPendingPause(cp *store.Checkpoint, ps *store.ParallelCheckpoint) {
+	if ps == nil || ps.PendingInteractionID == "" {
+		return
+	}
+	cp.InteractionID = ps.PendingInteractionID
+	cp.InteractionQuestions = deepCopyAnyMap(ps.PendingInteractionQuestions)
+	if ps.PendingPausedAt != nil {
+		t := *ps.PendingPausedAt
+		cp.PausedAt = &t
+	}
 }
 
 func (p *parallelExecutionState) setResumeAnswers(branchID string, answers map[string]any) error {
@@ -828,6 +845,10 @@ func cloneParallelCheckpoint(src *store.ParallelCheckpoint) *store.ParallelCheck
 		Branches:                    make(map[string]*store.BranchCheckpoint, len(src.Branches)),
 		ArtifactAllocations:         cloneMap(src.ArtifactAllocations),
 		NextArtifactVersion:         cloneMap(src.NextArtifactVersion),
+	}
+	if src.PendingPausedAt != nil {
+		t := *src.PendingPausedAt
+		dst.PendingPausedAt = &t
 	}
 	for id, branch := range src.Branches {
 		dst.Branches[id] = cloneBranchCheckpoint(branch)

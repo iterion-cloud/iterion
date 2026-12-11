@@ -410,6 +410,9 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 	if _, err := s.CreateRun(ctx, runID, "demo", nil); err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
+	// The pending gate's pause time, whole milliseconds in a zone of its own:
+	// the resume's cause reads it back (ADR-184).
+	pendingPausedAt := time.Date(2026, 12, 3, 18, 40, 7, 21_000_000, time.FixedZone("CET", 3600))
 	cp := &store.Checkpoint{
 		NodeID:        "dispatch",
 		InteractionID: "interaction-1",
@@ -445,6 +448,7 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 			PendingNodeID:               "gate",
 			PendingInteractionID:        "interaction-1",
 			PendingInteractionQuestions: map[string]any{"approved": "bool"},
+			PendingPausedAt:             &pendingPausedAt,
 			ArtifactAllocations:         map[string]int{"branch/gate/outer=2": 3},
 			NextArtifactVersion:         map[string]int{"gate": 4},
 			Branches: map[string]*store.BranchCheckpoint{
@@ -514,6 +518,9 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 	branch := got.Branches["branch_dispatch_0"]
 	if got.InvocationKey != "dispatch@outer=2" || got.PendingNodeID != "gate" || got.NextArtifactVersion["gate"] != 4 {
 		t.Fatalf("parallel metadata after round-trip = %+v", got)
+	}
+	if got.PendingPausedAt == nil || !got.PendingPausedAt.Equal(pendingPausedAt) {
+		t.Fatalf("pending gate's pause time after round-trip = %v, want %v", got.PendingPausedAt, pendingPausedAt)
 	}
 	if branch == nil || branch.CurrentNodeID != "gate" || branch.Outputs["work"]["result"] != "ok" || branch.LoopCounters["retry"] != 1 {
 		t.Fatalf("branch checkpoint after round-trip = %+v", branch)

@@ -8797,6 +8797,8 @@ export interface components {
                 [key: string]: unknown;
             };
             pending_node_id?: string;
+            /** Format: date-time */
+            pending_paused_at?: string;
             router_node_id: string;
         };
         PipelineBoardAttempt: {

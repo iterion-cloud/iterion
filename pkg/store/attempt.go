@@ -48,6 +48,26 @@ const (
 	AttemptRecovered AttemptCauseKind = "recovered"
 )
 
+// ParkCause is why an automatic re-drive of a run parked on code resumes it
+// (ADR-184), and only what the code proves: a capacity park (a usage window,
+// a credential slot, a rate limit, sandbox capacity) is a capacity retry; a
+// runner the run's owner lost (interrupted, orphaned) is a recovery. Any
+// other park names nothing: the claim path does, which sees whether the
+// resume replays an answered gate. Every re-driver reads it — a cloud
+// redelivery, the CLI's --auto-resume, the board dispatcher's retry — so the
+// same park gets the same cause wherever it is re-driven.
+func ParkCause(code FailureCode) AttemptCauseKind {
+	switch code {
+	case FailureUsageLimitBlocked, FailureCredSlotWait, FailureRateLimited, FailureSandboxCapacity:
+		return AttemptCapacityRetry
+	case FailureInterrupted, FailureProcessOrphaned:
+		// A liveness probe found the run's owner dead, or a stop of the
+		// runner itself parked the run.
+		return AttemptRecovered
+	}
+	return ""
+}
+
 // AttemptCause is why an attempt was opened, and the gap it closed. A warm
 // continuation (ADR-183) opens no attempt: its gap is on its run_resumed
 // event, which carries the same cause with Warm set.

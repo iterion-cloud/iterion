@@ -231,6 +231,7 @@ type Engine struct {
 	expectedResumeStatus     store.RunStatus                      // optional exact CAS source status for a durable host action
 	resumeReceiptID          string                               // durable host action correlation stamped on run_resumed
 	resumeCause              store.AttemptCauseKind               // the trigger's cause for this resume (WithResumeCause); "" = the claim path's own
+	parkResume               bool                                 // this resume re-drives the run's park (ResumePark): its code names the cause
 	pendingAttemptCause      *store.AttemptCause                  // the cause of the attempt the event being emitted opens (markResumed), before any scrubbing
 	onResumeClaimed          func()                               // called once when a resume claims the run (WithOnResumeClaimed)
 	onResumeAdmitted         func()                               // called once when a resume is past its refusals (WithOnResumeAdmitted)
