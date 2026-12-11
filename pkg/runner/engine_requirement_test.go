@@ -441,25 +441,21 @@ func floorRefusedResumeDelivery(t *testing.T, build string, from store.RunStatus
 	t.Setenv("ITERION_SANDBOX_DEFAULT", "none")
 	ctx := store.WithIdentity(context.Background(), "team-1", "u1")
 	st, msg := queuedResume(t, from, from)
-	mem := botsource.NewMemoryStore()
-	created, err := mem.Create(store.WithTenant(ctx, botsource.PlatformTenantID), botsource.BotSource{
-		TenantID: botsource.PlatformTenantID,
-		Slug:     "needy",
-		Files: map[string]string{
-			botsource.MainBotFile: "workflow main:\n  entry: done\n",
-			"manifest.yaml":       "name: needy\nversion: 1.6.0\nrequires:\n  iterion: \">= 3.112.14\"\n",
-		},
-	})
+	snap := &bundle.Snapshot{Root: "needy", Files: map[string]bundle.SnapshotFile{
+		"needy/" + botsource.MainBotFile: {Content: []byte("workflow main:\n  entry: done\n")},
+		"needy/manifest.yaml":            {Content: []byte("name: needy\nversion: 1.6.0\nrequires:\n  iterion: \">= 3.112.14\"\n")},
+	}}
+	snapBody, snapDigest, err := snap.Encode()
 	if err != nil {
-		t.Fatalf("seed: %v", err)
+		t.Fatalf("encode snapshot: %v", err)
 	}
 	body, err := ast.MarshalFile(parsertest.Parse("main.bot", "workflow main:\n  entry: done\n").File)
 	if err != nil {
 		t.Fatalf("marshal AST: %v", err)
 	}
-	r := &Runner{cfg: Config{Store: st, BotSources: mem, WorkDir: t.TempDir(), Logger: iterlog.Nop()}}
+	r := &Runner{cfg: Config{Store: st, WorkDir: t.TempDir(), Logger: iterlog.Nop()}}
 	msg.WorkflowName, msg.BotID, msg.IRCompiled = "main", "needy", body
-	msg.BotBundle = &queue.BotBundleRef{TenantID: botsource.PlatformTenantID, Slug: "needy", Version: created.Version}
+	msg.BotBundle = &queue.BotBundleRef{TenantID: botsource.PlatformTenantID, Slug: "needy", Version: 1, Snapshot: snapBody, SnapshotDigest: snapDigest}
 	return st, msg, r, r.executeRun(ctx, msg, nil, nil)
 }
 
