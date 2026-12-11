@@ -561,7 +561,9 @@ func (r *EngineRunner) Dispatch(ctx context.Context, spec DispatchSpec) (retErr 
 			}
 		}
 		engineHandoff = true
-		return eng.Resume(ctx, spec.ResumeFromRunID, nil)
+		// The dispatcher's retry re-drives the prior run's park: its code
+		// names the attempt's cause, as a cloud redelivery's does (ADR-184).
+		return eng.ResumePark(ctx, spec.ResumeFromRunID)
 	}
 
 	if superviseHub != nil {

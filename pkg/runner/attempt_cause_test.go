@@ -31,6 +31,10 @@ func TestDeliveryResumeCause(t *testing.T) {
 		// gate — #1435 — which is a resume after the answer).
 		{"from a failure", &queue.ResumeSpec{PriorStatus: store.RunStatusFailedResumable}, ""},
 		{"an answer", &queue.ResumeSpec{PriorStatus: store.RunStatusPausedWaitingHuman}, ""},
+		// A redelivery: the run named the cause, the trigger's is the earlier
+		// attempt's — even an empty one leaves the claim to decide.
+		{"a cause the run named", &queue.ResumeSpec{Cause: store.AttemptRecovered, CauseFromRun: true, PriorStatus: store.RunStatusPausedOperator}, store.AttemptRecovered},
+		{"nothing the run named", &queue.ResumeSpec{CauseFromRun: true, PriorStatus: store.RunStatusPausedOperator}, ""},
 	} {
 		if got := deliveryResumeCause(c.spec); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
@@ -38,12 +42,12 @@ func TestDeliveryResumeCause(t *testing.T) {
 	}
 }
 
-// A launch redelivered to a run with resumable state resumes it as a
-// capacity retry when a capacity park left it waiting, as a recovery only
-// when the run's code says its runner was lost, and names nothing otherwise:
-// a transient failure's redelivery is a resume after a failure, not a lost
-// runner (Revi, Rc29f0d). Mutation: fall back to "recovered" for any park.
-func TestRedeliveredLaunchCause(t *testing.T) {
+// A delivery redelivered to a run parked since resumes it as a capacity retry
+// when a capacity park left it waiting, as a recovery only when the run's
+// code says its runner was lost, and names nothing otherwise: a transient
+// failure's redelivery is a resume after a failure, not a lost runner (Revi,
+// Rc29f0d). Mutation: fall back to "recovered" for any park.
+func TestRedeliveryCause(t *testing.T) {
 	for code, want := range map[store.FailureCode]store.AttemptCauseKind{
 		store.FailureUsageLimitBlocked: store.AttemptCapacityRetry,
 		store.FailureCredSlotWait:      store.AttemptCapacityRetry,
@@ -61,12 +65,17 @@ func TestRedeliveredLaunchCause(t *testing.T) {
 		store.FailureDLQParked:           "",
 		"":                               "",
 	} {
-		if got := redeliveredLaunchCause(&store.Run{Status: store.RunStatusFailedResumable, FailureCode: code}); got != want {
+		if got := redeliveryCause(&store.Run{Status: store.RunStatusFailedResumable, FailureCode: code}); got != want {
 			t.Errorf("failure %q: %q, want %q", code, got, want)
 		}
 	}
-	if got := redeliveredLaunchCause(nil); got != "" {
+	if got := redeliveryCause(nil); got != "" {
 		t.Errorf("no run read: %q, want nothing named", got)
+	}
+	// A launch delivered again to a run its operator paused: the runner that
+	// ran it was lost before it acknowledged the pause. Nobody resumed it.
+	if got := redeliveryCause(&store.Run{Status: store.RunStatusPausedOperator}); got != store.AttemptRecovered {
+		t.Errorf("a launch redelivered to an operator's pause: %q, want %q", got, store.AttemptRecovered)
 	}
 }
 
@@ -175,7 +184,7 @@ func TestDeliveryResumeOptions_aTransientFailureRedeliveryIsNoLostRunner(t *test
 		// anyone moves the run. (A queued run carries no failure code.)
 		parked := *r
 		parked.FailureCode = c.code
-		spec := &queue.ResumeSpec{Cause: redeliveredLaunchCause(&parked)}
+		spec := &queue.ResumeSpec{Cause: redeliveryCause(&parked), CauseFromRun: true}
 		opts := deliveryResumeOptions(spec, func() {})
 		queued := parked
 		queued.Status = store.RunStatusQueued

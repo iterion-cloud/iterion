@@ -861,6 +861,12 @@ type ResumeSpec struct {
 	// scheduled, or — set by the runner — a recovery after the runner that
 	// executed the run was lost. Empty: PriorStatus and the claim decide.
 	Cause store.AttemptCauseKind `json:"cause,omitempty"`
+	// CauseFromRun is set by the runner when the run's own state named
+	// Cause, not the trigger: a delivery that reads its run parked again
+	// since its publication (a redelivery). PriorStatus then no longer
+	// names anything — it is the earlier attempt's — and an empty Cause
+	// leaves the claim to decide.
+	CauseFromRun bool `json:"-"`
 	// AcceptScratchLoss is the operator's consent to resume although the
 	// run's scratch does not travel — Force never gives it. It is spent by
 	// the claim of this publication: a runner applies it only while the run

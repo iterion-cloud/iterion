@@ -505,7 +505,7 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 		}
 	}
 	if admission.AsResume {
-		msg.Resume = &queue.ResumeSpec{Cause: redeliveredLaunchCause(run)}
+		msg.Resume = &queue.ResumeSpec{Cause: redeliveryCause(run), CauseFromRun: true}
 		if run.Status.IsQueued() {
 			// Evidence, when identity is unavailable (a publication with no
 			// usable published_at) or the message is the current attempt's:
@@ -527,6 +527,14 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 			logFmt:  "runner: run %s redelivered in status %s — resuming",
 			logArgs: []any{msg.RunID, run.Status},
 		}
+	}
+	if msg.Resume != nil && run.Status == store.RunStatusFailedResumable {
+		// Every cloud resume moves its run to queued before it publishes, so
+		// a resume delivery that reads it parked was parked since by one of
+		// its own earlier deliveries: the attempt that delivery opened
+		// carries the trigger's cause, and this one's is what the park's
+		// code says happened since (ADR-184).
+		msg.Resume = redeliveredResume(msg.Resume, redeliveryCause(run))
 	}
 	// running (a live owner, or an orphan — told apart under the lock), a
 	// queued first attempt, and any status the rule does not know:
@@ -931,9 +939,9 @@ func (r *Runner) adoptRunningUnderLock(ctx context.Context, msg *queue.RunMessag
 		}
 		return dispositionForStatus(msg, moved)
 	}
-	if msg.Resume == nil {
-		msg.Resume = &queue.ResumeSpec{Cause: store.AttemptRecovered}
-	}
+	// The runner that executed the run was lost: a recovery, whatever the
+	// message's trigger was — that trigger's attempt is the one it lost.
+	msg.Resume = redeliveredResume(msg.Resume, store.AttemptRecovered)
 	return preconditionOutcome{
 		proceed: true,
 		preRun:  run,
@@ -4462,7 +4470,7 @@ func deliveryResumeCause(spec *queue.ResumeSpec) store.AttemptCauseKind {
 	if spec == nil {
 		return ""
 	}
-	if spec.Cause != "" {
+	if spec.Cause != "" || spec.CauseFromRun {
 		return spec.Cause
 	}
 	if spec.PriorStatus.IsOperatorStopped() {
@@ -4471,29 +4479,32 @@ func deliveryResumeCause(spec *queue.ResumeSpec) store.AttemptCauseKind {
 	return ""
 }
 
-// redeliveredLaunchCause is why a launch delivery that reached a run with
-// resumable state resumes it (ADR-184), and only what the run's code proves:
-// a capacity park (a usage window, a credential slot, a rate limit, sandbox
-// capacity) is a capacity retry; a runner the run's owner lost (interrupted,
-// orphaned) is a recovery. Any other park names nothing — the claim path
-// does, since the redelivery resumes a run that failed.
-func redeliveredLaunchCause(run *store.Run) store.AttemptCauseKind {
+// redeliveryCause is why a delivery that reached its run parked since its
+// publication resumes it (ADR-184): what the park's code proves
+// (store.ParkCause — a capacity park is a capacity retry, a lost runner a
+// recovery; any other park names nothing, and the claim path decides). A
+// launch delivered again to a run its operator paused was redelivered
+// because the runner that ran it was lost before it acknowledged the pause:
+// a recovery, not an operator's resume.
+func redeliveryCause(run *store.Run) store.AttemptCauseKind {
 	if run == nil {
 		return ""
 	}
-	switch run.FailureCode {
-	case store.FailureUsageLimitBlocked, store.FailureCredSlotWait, store.FailureRateLimited, store.FailureSandboxCapacity:
-		return store.AttemptCapacityRetry
-	case store.FailureInterrupted, store.FailureProcessOrphaned:
-		// The two codes that say the runner executing the run was lost: a
-		// liveness probe found its owner dead, or a stop of the runner
-		// itself parked the run.
+	if run.Status == store.RunStatusPausedOperator {
 		return store.AttemptRecovered
 	}
-	// Any other park — a node that failed, a network blip, a timeout — says
-	// nothing about a runner: the redelivery resumes a run that failed, and
-	// the claim path names why.
-	return ""
+	return store.ParkCause(run.FailureCode)
+}
+
+// redeliveredResume is spec for a delivery whose cause its run named: a copy
+// (the message is the queue's), its trigger's cause replaced.
+func redeliveredResume(spec *queue.ResumeSpec, cause store.AttemptCauseKind) *queue.ResumeSpec {
+	out := queue.ResumeSpec{}
+	if spec != nil {
+		out = *spec
+	}
+	out.Cause, out.CauseFromRun = cause, true
+	return &out
 }
 
 // recordRunnerBuildOnResume is the delivery's claim callback: the runner's

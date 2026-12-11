@@ -52,6 +52,11 @@ type ResumeOptions struct {
 	// spawned by the studio server. The CLI writes a .pid file so the
 	// server can detect liveness across its own restart.
 	Background bool
+	// Automatic marks a resume the platform scheduled once capacity came
+	// back (the studio server's detached runner, runview.ResumeSpec's
+	// Automatic): the attempt it opens is a capacity retry (ADR-184), as
+	// the in-process and cloud paths name it.
+	Automatic bool
 	// Budget carries CLI overrides for the workflow's budget: block,
 	// mirroring `iterion run`. The documented "budget exceeded → raise the
 	// budget + resume" recovery relies on this. Non-zero wins; zero
@@ -362,6 +367,9 @@ func RunResumeWithFile(ctx context.Context, iterFile string, opts ResumeOptions,
 	}
 	if raw := runview.RunBudgetOverrides(&opts.Budget); raw != nil {
 		resumeOpts = append(resumeOpts, runtime.WithBudgetOverrides(raw))
+	}
+	if opts.Automatic {
+		resumeOpts = append(resumeOpts, runtime.WithResumeCause(store.AttemptCapacityRetry))
 	}
 	var superviseHub *supervise.EventHub
 	var hookObservers []func(store.Event)
