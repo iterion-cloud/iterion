@@ -99,7 +99,7 @@ func raceTwoRegistrations(t *testing.T, st *settleStore) ([]int, int) {
 			defer wg.Done()
 			ctx, cancel := context.WithCancel(base)
 			defer cancel()
-			ctx = context.WithValue(ctx, pushHangUpKey{}, context.CancelFunc(cancel))
+			ctx = context.WithValue(ctx, pushHangUpKey{}, cancel)
 			w := httptest.NewRecorder()
 			s.handlePushSubscribe(w, notifReq(ctx, "POST", "/api/v1/notifications/push/subscriptions", `{"endpoint":"`+prefix+e+`",`+pushKeys+`}`))
 			codes[i] = w.Code
