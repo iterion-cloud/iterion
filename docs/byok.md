@@ -327,10 +327,19 @@ operator pause) asks the ledger whether anyone holds a place on that subject
   `iterion_capacity_reassert_total{stage="delivery",outcome="unheld_out_of_transit"}`
   — the next admission adopts a run alive on the key.
 
+A delivery whose message holds nothing and whose park the store refused
+ends the transit it began before it is re-offered, so the next delivery asks
+the ledger again instead of reading the run as holding its places. A warm
+continuation (ADR-183) asks the same question at its claim: the pause held
+no place, and a holder that took one meanwhile refuses the continuation,
+which the server then resumes cold through an admission.
+
 The ledger keeps no cap: whether a key is capped is the server's to know,
 which is why the runner hands the run back to an admission instead of
 reserving a place itself. A row left by a cap removed while earlier runs
-still spend the key parks a redelivery once more, until they end.
+spent the key keeps counting them, even once they end, until an admission's
+reconcile evicts their entries: until then it parks a redelivery that holds
+no place on the key, and the retry sweeper's admission resumes it.
 And the hold can lapse on the way: two re-offers come before the guard and
 refresh nothing — the nak of a delivery whose lease another pod still holds
 (by its rank, past the default hold from the fifth delivery on) and a schema

@@ -580,11 +580,34 @@ func (g *capacityGuard) claimGuard(ctx context.Context, run *store.Run) error {
 // warmClaimGuard is the claim guard of a warm continuation (ADR-183). The run
 // waits paused inside this delivery, so no transit applies; but a pause holds
 // none of its places, and another admission may have taken one while it
-// waited. Every hold is re-asserted, as a redelivery's claim does: one lost
-// refuses the continuation before any write, and the server resumes the run
-// cold through its own admission.
+// waited. Every hold is re-asserted, as a redelivery's claim does, and a
+// subject the run stamps without a hold is checked as at the pickup
+// (warmUnheldClaimGuard): either refuses the continuation before any write,
+// and the server resumes the run cold through its own admission.
 func (g *capacityGuard) warmClaimGuard(ctx context.Context, run *store.Run) error {
-	return g.reassertForClaim(ctx, run)
+	if err := g.reassertForClaim(ctx, run); err != nil {
+		return err
+	}
+	return g.r.warmUnheldClaimGuard(g.msg)(ctx, run)
+}
+
+// warmUnheldClaimGuard refuses the warm continuation of a run whose stamp
+// names a subject msg holds no place for while the ledger counts a holder
+// there (ADR-167 T4b): the pause held no place, so another run may have taken
+// it while the run waited. A delivery whose message holds nothing has no
+// capacity guard, and this is its whole claim guard.
+func (r *Runner) warmUnheldClaimGuard(msg *queue.RunMessage) func(context.Context, *store.Run) error {
+	return func(ctx context.Context, run *store.Run) error {
+		subject, err := r.unheldHeldSubject(ctx, msg, unheldSubjects(msg, run))
+		switch {
+		case err != nil:
+			return err
+		case subject != "":
+			r.countCapacity(metrics.CapacityStageClaim, metrics.CapacityMissing, subject)
+			return &capacityPlaceLost{runID: run.ID, subject: subject, stage: metrics.CapacityStageClaim}
+		}
+		return nil
+	}
 }
 
 // reassertForClaim re-asserts every hold of the delivery's admission on the
@@ -1163,7 +1186,12 @@ func (g *capacityGuard) emitCapacityRetryScheduled(ctx context.Context, at time.
 // alone with its places; so is anything else that moved it.
 func (g *capacityGuard) endUnlessRedelivered(redelivered bool) {
 	owned, restore, held := g.ownedTransit()
-	if redelivered || owned.IsZero() {
+	// A redelivery re-asserts the message's holds inside the transit this
+	// delivery keeps for it. A guard whose message holds nothing has nothing
+	// to re-assert: the transit it began to park the run would only make
+	// the next delivery read the run as holding its places and resume it,
+	// unchecked, so it ends whether or not the queue redelivers.
+	if (redelivered && len(g.holds) > 0) || owned.IsZero() {
 		return
 	}
 	transit, ledger, err := g.stores()

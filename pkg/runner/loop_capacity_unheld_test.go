@@ -310,3 +310,125 @@ func TestCapacityPickup_AnUnheldSubjectOnAStoreWithNoLedgerResumes(t *testing.T)
 		t.Fatalf("unheld_out_of_transit %v, want 1", got)
 	}
 }
+
+// failOncePark fails the first capacity park with a store error.
+type failOncePark struct {
+	*parkingStore
+	failed bool
+}
+
+func (s *failOncePark) Unwrap() store.RunStore { return s.parkingStore }
+
+func (s *failOncePark) ParkRunOnCapacity(ctx context.Context, runID string, p store.CapacityPark) (bool, int, error) {
+	if !s.failed {
+		s.failed = true
+		return false, 0, errors.New("mongo: connection reset")
+	}
+	return s.parkingStore.ParkRunOnCapacity(ctx, runID, p)
+}
+
+// A delivery whose message holds nothing, whose park the store refused, is
+// re-offered, and the transit it began to park the run ends with it: the
+// next delivery checks the unheld subject again and parks the run. Red when
+// the re-offered delivery keeps its transit — the next one reads the run as
+// holding its places and resumes it past the cap.
+func TestCapacityPickup_AnUnheldParkTheStoreRefusedIsCheckedAgain(t *testing.T) {
+	const capped = "fp-capped-after-the-admission"
+	for _, legacy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "empty admission", true: "legacy message"}[legacy], func(t *testing.T) {
+			f := newGuardFixture(t, "cap-unheld-refused-park", store.FailureInterrupted, "")
+			ctx := idCtx()
+			ledger := store.AsCredSlotStore(f.fs)
+			if err := ledger.ReleaseCredSlot(ctx, capFP, f.msg.RunID, f.token); err != nil {
+				t.Fatal(err)
+			}
+			if adm, err := ledger.ReserveCredSlot(ctx, capped, "another-run", 1); err != nil || !adm.Granted {
+				t.Fatalf("the other run's admission: %+v %v", adm, err)
+			}
+			if err := f.fs.SetRunCredStamp(ctx, f.msg.RunID, store.RunCredStamp{Fingerprints: []string{capFP, capped}, CapacityStamped: true}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.fs.UpdateRunOutcome(ctx, f.msg.RunID, store.RunStatusFailedResumable, "",
+				store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: time.Now().Add(-time.Second)},
+				[]store.RunStatus{store.RunStatusFailedResumable}); err != nil {
+				t.Fatal(err)
+			}
+			if legacy {
+				f.msg.Capacity = nil
+			} else {
+				f.msg.Capacity = &queue.CapacityAdmission{}
+			}
+			f.r.cfg.Store = &failOncePark{parkingStore: f.park}
+
+			g, out, proceed := f.r.capacityAtPickup(context.Background(), f.msg, f.load(t), 2, iterlog.Nop())
+			if proceed || out.op != "nak-capacity-park-store-error" {
+				t.Fatalf("delivery 2: proceed %v, %+v; want the refused park re-offered", proceed, out)
+			}
+			// loop.go: a delivery the queue redelivers.
+			g.endUnlessRedelivered(true)
+
+			_, out, proceed = f.r.capacityAtPickup(context.Background(), f.msg, f.load(t), 3, iterlog.Nop())
+			if proceed {
+				t.Fatalf("delivery 3 resumes the run in place while the ledger counts a holder on %s, which its message holds no place for", capped)
+			}
+			if out.finalStatus != "capacity_parked" || len(f.park.recordedParks()) != 1 {
+				t.Fatalf("delivery 3: %+v, parks %d; want the run parked", out, len(f.park.recordedParks()))
+			}
+		})
+	}
+}
+
+// A warm continuation (ADR-183) resumes the run in place: a subject the run
+// stamps and its message holds no place for, on which another run took the
+// place while the run waited paused, refuses it — for a delivery whose
+// message holds some places and for one whose message holds none. Red when
+// the continuation's claim guard checks the message's holds alone, or a
+// delivery without holds has no claim guard.
+func TestWarmContinuation_AnUnheldSubjectTakenMeanwhileRefusesIt(t *testing.T) {
+	const capped = "fp-capped-after-the-admission"
+	for _, bare := range []bool{false, true} {
+		t.Run(map[bool]string{false: "partial holds", true: "no holds"}[bare], func(t *testing.T) {
+			f := newGuardFixture(t, "cap-unheld-warm", store.FailureInterrupted, "")
+			ctx := idCtx()
+			if err := f.fs.SetRunCredStamp(ctx, f.msg.RunID, store.RunCredStamp{Fingerprints: []string{capFP, capped}, CapacityStamped: true}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.fs.UpdateRunOutcome(ctx, f.msg.RunID, store.RunStatusFailedResumable, "",
+				store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: time.Now().Add(-time.Second)},
+				[]store.RunStatus{store.RunStatusFailedResumable}); err != nil {
+				t.Fatal(err)
+			}
+			if bare {
+				// The message holds nothing: the fixture's own place is given back.
+				if err := store.AsCredSlotStore(f.fs).ReleaseCredSlot(ctx, capFP, f.msg.RunID, f.token); err != nil {
+					t.Fatal(err)
+				}
+				f.msg.Capacity = &queue.CapacityAdmission{}
+			}
+			// The delivery proceeds: nobody holds the subject it holds no place for.
+			g, out, proceed := f.r.capacityAtPickup(context.Background(), f.msg, f.load(t), 2, iterlog.Nop())
+			if !proceed || (g == nil) != bare {
+				t.Fatalf("pickup: guard %v, proceed %v, %+v; want the delivery to proceed", g != nil, proceed, out)
+			}
+			guard := f.r.warmUnheldClaimGuard(f.msg)
+			if g != nil {
+				guard = g.warmClaimGuard
+			}
+			// It pauses waiting for a human, held warm.
+			run := f.load(t)
+			run.Status, run.ContinuationState, run.ContinuationUntil = store.RunStatusPausedWaitingHuman, "", nil
+			if err := f.fs.SaveRun(ctx, run); err != nil {
+				t.Fatal(err)
+			}
+			if err := guard(context.Background(), f.load(t)); err != nil {
+				t.Fatalf("nobody holds %s: the continuation was refused: %v", capped, err)
+			}
+			if adm, err := store.AsCredSlotStore(f.fs).ReserveCredSlot(ctx, capped, "another-run", 1); err != nil || !adm.Granted {
+				t.Fatalf("the other run's admission while the run waits: %+v %v", adm, err)
+			}
+			if err := guard(context.Background(), f.load(t)); !errors.Is(err, store.ErrCapacityPlaceLost) {
+				t.Fatalf("the continuation's claim guard = %v, want ErrCapacityPlaceLost: another run holds the place on %s the run stamps without a hold", err, capped)
+			}
+		})
+	}
+}

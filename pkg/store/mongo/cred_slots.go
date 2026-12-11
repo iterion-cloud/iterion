@@ -100,7 +100,7 @@ func (s *Store) HasCredSlotHolders(ctx context.Context, fingerprint string) (boo
 	if fingerprint == "" {
 		return false, fmt.Errorf("store/mongo: cred slot holders: fingerprint is required")
 	}
-	err := s.credSlots.FindOne(ctx, bson.M{"_id": fingerprint, "holders.0": bson.M{"$exists": true}},
+	err := s.primaryCredSlots().FindOne(ctx, bson.M{"_id": fingerprint, "holders.0": bson.M{"$exists": true}},
 		options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return false, nil
