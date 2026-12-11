@@ -20,7 +20,7 @@ const prCIHealPath = "../../.github/workflows/pr-ci-heal.yml"
 // prCIHealCondition is the job's `if:`, byte for byte: this repository only,
 // and for a workflow_run event only a failed pull request run whose code is
 // THIS repository's. A fork's run is never refused, so it never needs a heal.
-const prCIHealCondition = "github.repository == 'SocialGouv/iterion' && ( github.event_name == 'workflow_dispatch' || ( github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_repository.full_name == github.repository))"
+const prCIHealCondition = "github.repository == 'iterion-cloud/iterion' && ( github.event_name == 'workflow_dispatch' || ( github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_repository.full_name == github.repository))"
 
 type prCIHealWorkflow struct {
 	On          map[string]yaml.Node `yaml:"on"`

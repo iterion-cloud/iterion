@@ -21,7 +21,7 @@ const mainWatchPath = "../../.github/workflows/main-watch.yml"
 // only, and for a workflow_run event only a push or schedule run of main from
 // THIS repository. `branches: [main]` alone also matches a fork's pull
 // request from a branch named main.
-const mainWatchCondition = "github.repository == 'SocialGouv/iterion' && ( github.event_name != 'workflow_run' || ( github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')))"
+const mainWatchCondition = "github.repository == 'iterion-cloud/iterion' && ( github.event_name != 'workflow_run' || ( github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')))"
 
 type mainWatchWorkflow struct {
 	On          map[string]yaml.Node `yaml:"on"`

@@ -79,7 +79,7 @@ concurrency:
 jobs:
   watch:
     if: >-
-      github.repository == 'SocialGouv/iterion' && (
+      github.repository == 'iterion-cloud/iterion' && (
       github.event_name != 'workflow_run' || (
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
