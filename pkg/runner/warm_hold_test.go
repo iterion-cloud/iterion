@@ -606,6 +606,54 @@ func TestWarmHold_aContinuationReassertsTheDeliverysPlaces(t *testing.T) {
 	}
 }
 
+// A delivery whose message holds no place gets the unheld-subject check as
+// the claim guard of its warm continuation (ADR-167 T4b): a subject the run
+// stamps, on which another run took a place while it waited, refuses the
+// continuation; nobody there, it continues. Red when such a delivery's
+// continuation has no claim guard.
+func TestWarmHold_aContinuationWithoutHoldsChecksItsStampedSubjects(t *testing.T) {
+	for _, taken := range []bool{false, true} {
+		name := "free"
+		if taken {
+			name = "taken"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := newWarmRig(t, "run-warm-unheld-"+name, "15m")
+			bg := context.Background()
+			g.msg.Capacity = &queue.CapacityAdmission{}
+			done := g.start(bg)
+			g.awaitHeld()
+			if err := g.st.SetRunCredStamp(bg, g.msg.RunID, store.RunCredStamp{Fingerprints: []string{"fp-stamped"}, CapacityStamped: true}); err != nil {
+				t.Fatal(err)
+			}
+			if taken {
+				if other, err := store.AsCredSlotStore(g.st).ReserveCredSlot(bg, "fp-stamped", "other-run", 1); err != nil || !other.Granted {
+					t.Fatalf("other admission: %+v %v", other, err)
+				}
+			}
+			reply, err := g.answer(g.run().CASVersion)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !taken {
+				if reply.Outcome != queue.WarmContinued {
+					t.Fatalf("nobody on the stamped subject: %+v, want continued", reply)
+				}
+				if err := g.wait(done); err != nil {
+					t.Fatalf("delivery: %v", err)
+				}
+				return
+			}
+			if reply.Outcome != queue.WarmRefused {
+				t.Fatalf("another run took the place on the stamped subject while the run waited: %+v, want refused", reply)
+			}
+			if err := g.wait(done); !errors.Is(err, runtime.ErrRunPaused) {
+				t.Fatalf("delivery: %v, want parked", err)
+			}
+		})
+	}
+}
+
 // A request the transport delivers as the hold ends — its handler called
 // after the subject closed and the leftovers were refused — is answered at
 // once: never left in a queue nobody reads, where its caller would wait out

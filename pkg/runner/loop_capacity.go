@@ -598,9 +598,11 @@ func (g *capacityGuard) warmClaimGuard(ctx context.Context, run *store.Run) erro
 // capacity guard, and this is its whole claim guard.
 func (r *Runner) warmUnheldClaimGuard(msg *queue.RunMessage) func(context.Context, *store.Run) error {
 	return func(ctx context.Context, run *store.Run) error {
-		subject, err := r.unheldHeldSubject(ctx, msg, unheldSubjects(msg, run))
+		subjects := unheldSubjects(msg, run)
+		subject, err := r.unheldHeldSubject(ctx, msg, subjects)
 		switch {
 		case err != nil:
+			r.countCapacity(metrics.CapacityStageClaim, metrics.CapacityError, subjects...)
 			return err
 		case subject != "":
 			r.countCapacity(metrics.CapacityStageClaim, metrics.CapacityMissing, subject)
@@ -875,7 +877,9 @@ func (g *capacityGuard) parkUnheldSubject(ctx context.Context, subject string) (
 	switch {
 	case err != nil:
 		g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityError, subject)
-		return g.ledgerUnavailable(ctx, err), false
+		// The begin may have landed although it answered an error: the
+		// re-offer waits it out (bareReofferDelay).
+		return g.bareReofferDelay(g.ledgerUnavailable(ctx, err), until), false
 	case !entry.Started:
 		return g.notInTransit(ctx)
 	}
@@ -912,7 +916,8 @@ func (g *capacityGuard) parkedOutcome(ctx context.Context, subject, what, senten
 	status, reoffer := g.parkUnprovenPlace(ctx, subject, what)
 	if reoffer {
 		// The redelivery reuses the delivery's pool lease: left open.
-		return preconditionOutcome{
+		owned, _, _ := g.ownedTransit()
+		return g.bareReofferDelay(preconditionOutcome{
 			finalStatus: status,
 			op:          "nak-capacity-park-store-error",
 			action:      actionNakDelayed,
@@ -920,7 +925,7 @@ func (g *capacityGuard) parkedOutcome(ctx context.Context, subject, what, senten
 			level:       logWarn,
 			logFmt:      "runner: run %s " + sentence + ", and the store did not take its park (%s) — re-offering in %s, NOT resumed",
 			logArgs:     []any{g.msg.RunID, subject, status, capacityReassertNakDelay},
-		}
+		}, owned)
 	}
 	g.closeUnexecutedPoolLease()
 	return preconditionOutcome{
@@ -931,6 +936,29 @@ func (g *capacityGuard) parkedOutcome(ctx context.Context, subject, what, senten
 		logFmt:      "runner: run %s " + sentence + " — parked on CRED_SLOT_WAIT for the retry sweeper (%s), NOT resumed",
 		logArgs:     []any{g.msg.RunID, subject, status},
 	}
+}
+
+// bareReofferDelay delays the re-offer out of a delivery whose message holds
+// nothing until the transit it began (until) has lapsed. Such a delivery
+// proves no place: a transit still live when its redelivery comes would
+// read as the run holding its places (unheldHeldSubjectOf), and the run
+// would resume past the cap. The transit's end (endUnlessRedelivered) is a
+// second write that can fail like the park did; the delay does not depend
+// on it. A delivery holding places, or one that began no transit, keeps
+// out's delay.
+func (g *capacityGuard) bareReofferDelay(out preconditionOutcome, until time.Time) preconditionOutcome {
+	if len(g.holds) > 0 || until.IsZero() || out.action != actionNakDelayed {
+		return out
+	}
+	if wait := time.Until(until) + g.r.claimMargin(); wait > out.delay {
+		for i, a := range out.logArgs {
+			if d, ok := a.(time.Duration); ok && d == out.delay {
+				out.logArgs[i] = wait
+			}
+		}
+		out.delay = wait
+	}
+	return out
 }
 
 // parkUnprovenPlace is parkLostPlace's body for a cause said in what.
@@ -1056,14 +1084,16 @@ func (g *capacityGuard) leaveToSuccessorOrReoffer(ctx context.Context, owned tim
 }
 
 // parkStoreFailed is the park's answer to a store error, cause said: while the
-// queue redelivers, the delivery is re-offered with its transit kept (the
-// write that failed may still have landed, and the next delivery reads which);
+// queue redelivers, the delivery is re-offered — with its transit kept when
+// its message holds places (the write that failed may still have landed, and
+// the next delivery reads which), its transit ended and waited out when it
+// holds none (bareReofferDelay);
 // on the last delivery, the transit ends as final — or, when that end finds
 // the run moved (the failed write landed, another writer moved it), the run
 // is left to whoever moved it.
 func (g *capacityGuard) parkStoreFailed(ctx context.Context, owned time.Time, status, cause string) (string, bool) {
 	if !g.lastDelivery() {
-		g.logger.Warn("runner: run %s: %s — its capacity transit kept, re-offered so the next delivery parks it", g.msg.RunID, cause)
+		g.logger.Warn("runner: run %s: %s — re-offered so the next delivery parks it", g.msg.RunID, cause)
 		return status, true
 	}
 	if !g.endFinal(ctx, owned, fmt.Sprintf("%s on its last delivery — resume it by hand", cause)) {
@@ -1188,11 +1218,16 @@ func (g *capacityGuard) endUnlessRedelivered(redelivered bool) {
 	owned, restore, held := g.ownedTransit()
 	// A redelivery re-asserts the message's holds inside the transit this
 	// delivery keeps for it. A guard whose message holds nothing has nothing
-	// to re-assert: the transit it began to park the run would only make
-	// the next delivery read the run as holding its places and resume it,
-	// unchecked, so it ends whether or not the queue redelivers.
+	// to re-assert: the transit it began to park the run ends whether or
+	// not the queue redelivers (and its re-offer waits the transit out
+	// anyway, bareReofferDelay, in case this end fails).
 	if (redelivered && len(g.holds) > 0) || owned.IsZero() {
 		return
+	}
+	if redelivered {
+		// The queue still owns the run: redelivery_pending with no instant
+		// holds nothing, and says so to every reader of the continuation.
+		restore = store.ContinuationRedeliveryPending
 	}
 	transit, ledger, err := g.stores()
 	if err != nil {

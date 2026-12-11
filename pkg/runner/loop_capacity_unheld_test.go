@@ -379,9 +379,11 @@ func TestCapacityPickup_AnUnheldParkTheStoreRefusedIsCheckedAgain(t *testing.T) 
 }
 
 // A warm continuation (ADR-183) resumes the run in place: a subject the run
-// stamps and its message holds no place for, on which another run took the
-// place while the run waited paused, refuses it — for a delivery whose
-// message holds some places and for one whose message holds none. Red when
+// stamps and its message holds no place for, on which the ledger counts a
+// holder — here another run that took the place while the run waited paused;
+// the run's own entry counts too, no token re-asserting it — refuses it, for
+// a delivery whose message holds some places and for one whose message holds
+// none. Red when
 // the continuation's claim guard checks the message's holds alone, or a
 // delivery without holds has no claim guard.
 func TestWarmContinuation_AnUnheldSubjectTakenMeanwhileRefusesIt(t *testing.T) {
@@ -430,5 +432,157 @@ func TestWarmContinuation_AnUnheldSubjectTakenMeanwhileRefusesIt(t *testing.T) {
 				t.Fatalf("the continuation's claim guard = %v, want ErrCapacityPlaceLost: another run holds the place on %s the run stamps without a hold", err, capped)
 			}
 		})
+	}
+}
+
+// transitFaults fails the park and the transit's end, or lands the transit's
+// begin and then reports an error — a store outage seen from the runner.
+type transitFaults struct {
+	*parkingStore
+	parkFails  int
+	endFails   int
+	beginLands int
+}
+
+func (s *transitFaults) Unwrap() store.RunStore { return s.parkingStore }
+
+func (s *transitFaults) ParkRunOnCapacity(ctx context.Context, runID string, p store.CapacityPark) (bool, int, error) {
+	if s.parkFails > 0 {
+		s.parkFails--
+		return false, 0, errors.New("mongo: server selection timeout")
+	}
+	return s.parkingStore.ParkRunOnCapacity(ctx, runID, p)
+}
+
+func (s *transitFaults) BeginCapacityTransit(ctx context.Context, runID string, t store.CapacityTransit) (store.CapacityTransitStart, error) {
+	start, err := store.AsCapacityTransitStore(s.parkingStore).BeginCapacityTransit(ctx, runID, t)
+	if err == nil && s.beginLands > 0 {
+		s.beginLands--
+		return store.CapacityTransitStart{}, errors.New("mongo: context deadline exceeded (write applied)")
+	}
+	return start, err
+}
+
+func (s *transitFaults) EndCapacityTransit(ctx context.Context, runID string, until time.Time, restore store.ContinuationState) (bool, error) {
+	if s.endFails > 0 {
+		s.endFails--
+		return false, errors.New("mongo: server selection timeout")
+	}
+	return store.AsCapacityTransitStore(s.parkingStore).EndCapacityTransit(ctx, runID, until, restore)
+}
+
+// A delivery whose message holds nothing proves no place, so its re-offer
+// never comes back while the transit it began is live — even when the store
+// refused the transit's end too, or the begin landed and answered an error —
+// and the delivery that comes after the transit lapsed parks the run. Red when
+// the re-offer comes back inside the transit: that delivery reads the run as
+// holding its places and resumes it past the cap.
+func TestCapacityPickup_AnUnheldReofferWaitsOutItsTransit(t *testing.T) {
+	const capped = "fp-capped-after-the-admission"
+	for _, tc := range []struct {
+		name   string
+		faults func(*parkingStore) *transitFaults
+	}{
+		{"the park and the transit's end refused", func(p *parkingStore) *transitFaults {
+			return &transitFaults{parkingStore: p, parkFails: 1, endFails: 1}
+		}},
+		{"the transit's begin landed and answered an error", func(p *parkingStore) *transitFaults { return &transitFaults{parkingStore: p, beginLands: 1} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGuardFixture(t, "cap-unheld-reoffer-wait", store.FailureInterrupted, "")
+			ctx := idCtx()
+			ledger := store.AsCredSlotStore(f.fs)
+			if err := ledger.ReleaseCredSlot(ctx, capFP, f.msg.RunID, f.token); err != nil {
+				t.Fatal(err)
+			}
+			if adm, err := ledger.ReserveCredSlot(ctx, capped, "another-run", 1); err != nil || !adm.Granted {
+				t.Fatalf("the other run's admission: %+v %v", adm, err)
+			}
+			if err := f.fs.SetRunCredStamp(ctx, f.msg.RunID, store.RunCredStamp{Fingerprints: []string{capFP, capped}, CapacityStamped: true}); err != nil {
+				t.Fatal(err)
+			}
+			lapsed := store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: time.Now().Add(-time.Second)}
+			if _, err := f.fs.UpdateRunOutcome(ctx, f.msg.RunID, store.RunStatusFailedResumable, "", lapsed, []store.RunStatus{store.RunStatusFailedResumable}); err != nil {
+				t.Fatal(err)
+			}
+			f.msg.Capacity = &queue.CapacityAdmission{}
+			f.r.cfg.Store = tc.faults(f.park)
+
+			g, out, proceed := f.r.capacityAtPickup(context.Background(), f.msg, f.load(t), 2, iterlog.Nop())
+			if proceed || out.action != actionNakDelayed {
+				t.Fatalf("delivery 2: proceed %v, %+v; want a re-offer", proceed, out)
+			}
+			if g != nil {
+				g.endUnlessRedelivered(true)
+			}
+			run := f.load(t)
+			if run.HoldsCapacity(time.Now()) {
+				left := time.Until(*run.ContinuationUntil)
+				if out.delay <= left {
+					t.Fatalf("the re-offer comes back in %s, inside the transit the delivery began (%s left): that delivery would resume the run past the cap", out.delay, left)
+				}
+			}
+			// The redelivery comes once the transit lapsed.
+			if _, err := f.fs.UpdateRunOutcome(ctx, f.msg.RunID, store.RunStatusFailedResumable, "", lapsed, []store.RunStatus{store.RunStatusFailedResumable}); err != nil {
+				t.Fatal(err)
+			}
+			_, out, proceed = f.r.capacityAtPickup(context.Background(), f.msg, f.load(t), 3, iterlog.Nop())
+			if proceed || out.finalStatus != "capacity_parked" {
+				t.Fatalf("delivery 3: proceed %v, %+v; want the run parked", proceed, out)
+			}
+		})
+	}
+}
+
+// The transit a re-offered delivery without holds ends gives the run back to
+// the queue as redelivery_pending, which every reader of the continuation
+// (the board's watchdog, the outcome router, the clone token) takes for a run
+// still owned. Red when the end restores no continuation: the run reads as
+// settled while its message is queued.
+func TestCapacityPickup_AnUnheldReofferLeavesTheRunToTheQueue(t *testing.T) {
+	const capped = "fp-capped-after-the-admission"
+	f := newGuardFixture(t, "cap-unheld-reoffer-owner", store.FailureInterrupted, "")
+	ctx := idCtx()
+	ledger := store.AsCredSlotStore(f.fs)
+	if err := ledger.ReleaseCredSlot(ctx, capFP, f.msg.RunID, f.token); err != nil {
+		t.Fatal(err)
+	}
+	if adm, err := ledger.ReserveCredSlot(ctx, capped, "another-run", 1); err != nil || !adm.Granted {
+		t.Fatalf("the other run's admission: %+v %v", adm, err)
+	}
+	if err := f.fs.SetRunCredStamp(ctx, f.msg.RunID, store.RunCredStamp{Fingerprints: []string{capFP, capped}, CapacityStamped: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.fs.UpdateRunOutcome(ctx, f.msg.RunID, store.RunStatusFailedResumable, "",
+		store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: time.Now().Add(-time.Second)},
+		[]store.RunStatus{store.RunStatusFailedResumable}); err != nil {
+		t.Fatal(err)
+	}
+	f.msg.Capacity = &queue.CapacityAdmission{}
+	f.r.cfg.Store = &transitFaults{parkingStore: f.park, parkFails: 1}
+	g, _, _ := f.r.capacityAtPickup(context.Background(), f.msg, f.load(t), 2, iterlog.Nop())
+	g.endUnlessRedelivered(true)
+	run := f.load(t)
+	if run.ContinuationState != store.ContinuationRedeliveryPending || run.HoldsCapacity(time.Now()) {
+		t.Fatalf("after the re-offer the run reads %s, continuation %q until %v; want redelivery_pending holding nothing", run.Status, run.ContinuationState, run.ContinuationUntil)
+	}
+}
+
+// A warm continuation's claim guard whose ledger cannot say whether a
+// subject is held refuses the continuation, and counts the error per subject
+// like the pickup does. Red when the error goes uncounted.
+func TestWarmContinuation_ALedgerThatCannotAnswerRefusesAndCounts(t *testing.T) {
+	const capped = "fp-capped-after-the-admission"
+	f := newGuardFixture(t, "cap-unheld-warm-ledger", store.FailureInterrupted, "")
+	if err := f.fs.SetRunCredStamp(idCtx(), f.msg.RunID, store.RunCredStamp{Fingerprints: []string{capFP, capped}, CapacityStamped: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.msg.Capacity = &queue.CapacityAdmission{}
+	f.r.cfg.Store = &failingHolders{f.park}
+	if err := f.r.warmUnheldClaimGuard(f.msg)(context.Background(), f.load(t)); !errors.Is(err, store.ErrCapacityLedgerUnavailable) {
+		t.Fatalf("claim guard = %v, want ErrCapacityLedgerUnavailable", err)
+	}
+	if got := counterValue(t, f.reg.CapacityReassertTotal.WithLabelValues(metrics.CapacityStageClaim, metrics.CapacityError, metrics.CapacityKindKey)); got != 2 {
+		t.Fatalf("claim errors counted %v, want one per unheld subject (2)", got)
 	}
 }
