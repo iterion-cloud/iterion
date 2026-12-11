@@ -79,6 +79,7 @@ var (
 		"a11y-advisory.yml":       "audit JSON reports",
 		"studio-e2e-advisory.yml": "the Playwright report",
 		"tests.yml":               "test-capability reports",
+		"trivy.yml":               "scan SARIF reports, kept while the repository is private",
 	}
 )
 
