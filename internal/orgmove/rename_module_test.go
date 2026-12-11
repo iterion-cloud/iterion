@@ -117,7 +117,13 @@ type result struct {
 // overrides.
 func run(t *testing.T, dir string, env ...string) result {
 	t.Helper()
-	cmd := exec.Command("bash", script(t)) // #nosec G204 -- the script under test
+	return runScript(t, script(t), dir, env...)
+}
+
+// runScript is run for the copy of the script at path.
+func runScript(t *testing.T, path, dir string, env ...string) result {
+	t.Helper()
+	cmd := exec.Command("bash", path) // #nosec G204 -- the script under test
 	cmd.Dir = dir
 	cmd.Env = append(gittest.Env(), "PATH="+toolPath(t), "LC_ALL=C.UTF-8", "LANG=C.UTF-8")
 	cmd.Env = append(cmd.Env, env...)
@@ -459,4 +465,107 @@ func TestAGoFileGofmtCannotParseExits3(t *testing.T) {
 	if !strings.Contains(res.stderr, "gofmt could not format") {
 		t.Errorf("stderr %q does not name the gofmt failure", res.stderr)
 	}
+}
+
+// withoutGofmt returns a PATH entry holding every tool the script runs, gofmt
+// excepted: an operator whose Go toolchain is not on PATH.
+func withoutGofmt(t *testing.T) string {
+	t.Helper()
+	toolPath(t)
+	bin := t.TempDir()
+	for _, tool := range []string{"awk", "git", "grep", "mktemp", "perl", "rm", "rmdir", "sed", "xargs"} {
+		target, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatalf("%s is needed to model a PATH without gofmt: %v", tool, err)
+		}
+		if err := os.Symlink(target, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return "PATH=" + bin
+}
+
+// unsortedImports names the old path first; once renamed, gofmt sorts it last.
+var unsortedImports = "package main\n\nimport (\n\t\"" + oldPath + "/pkg/a\"\n\t\"github.com/example/b\"\n)\n\nvar _, _ = a.X, b.Y\n"
+
+func TestAnImportBlockARunLeftUnsortedExits3(t *testing.T) {
+	t.Parallel()
+	sorted := "package main\n\nimport (\n\t\"github.com/example/b\"\n\t\"" + newPath + "/pkg/a\"\n)\n\nvar _, _ = a.X, b.Y\n"
+	dir := newRepo(t, map[string]string{"main.go": unsortedImports})
+
+	stopped := run(t, dir, withoutGofmt(t))
+	stopped.expect(t, 2)
+	if got := read(t, dir, "main.go"); got != strings.ReplaceAll(unsortedImports, oldPath, newPath) {
+		t.Fatalf("the run without gofmt left main.go as %q, want the path renamed and the imports unsorted", got)
+	}
+
+	// The rewrite is in the tree: only the gofmt check can see the unsorted
+	// block, and it cannot run without gofmt either.
+	blind := run(t, dir, withoutGofmt(t))
+	blind.expect(t, 2)
+	if !strings.Contains(blind.stderr, "gofmt did not run") {
+		t.Errorf("stderr %q does not say gofmt did not run", blind.stderr)
+	}
+	again := run(t, dir)
+	again.expect(t, 3)
+	if !strings.Contains(again.stderr, "not gofmt-clean") || !strings.Contains(again.stderr, "  main.go\n") {
+		t.Errorf("stderr %q does not list main.go as not gofmt-clean", again.stderr)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(sorted), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixed := run(t, dir)
+	fixed.expect(t, 0)
+	if !strings.Contains(fixed.stdout, "nothing to rename") {
+		t.Errorf("stdout %q, want \"nothing to rename\"", fixed.stdout)
+	}
+}
+
+func TestAGoFileNamingTheNewPathThatGofmtCannotParseExits3(t *testing.T) {
+	t.Parallel()
+	dir := newRepo(t, map[string]string{
+		"broken.go": "package main\n\nimport \"" + oldPath + "/pkg/a\"\n\nfunc {\n",
+	})
+	run(t, dir).expect(t, 3)
+	// The second run finds nothing to rename: gofmt -l still cannot parse the file.
+	again := run(t, dir)
+	again.expect(t, 3)
+	if !strings.Contains(again.stderr, "not gofmt-clean") {
+		t.Errorf("stderr %q does not name the gofmt check", again.stderr)
+	}
+}
+
+func TestANULPastTheFirst8000BytesMakesAFileBinary(t *testing.T) {
+	t.Parallel()
+	// git grep -I looks for a NUL in the first 8000 bytes only.
+	body := oldPath + "\n" + strings.Repeat("x", 9000) + "\n\x00\n"
+	dir := newRepo(t, map[string]string{"late.bin": body})
+	res := run(t, dir)
+	res.expect(t, 1)
+	if !strings.Contains(res.stderr, "  late.bin (binary)\n") {
+		t.Errorf("stderr %q does not list late.bin as binary", res.stderr)
+	}
+	expectFiles(t, dir, map[string]string{"late.bin": body})
+}
+
+func TestOutsideAGitWorkTreeExits2(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	res := run(t, dir, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
+	res.expect(t, 2)
+	if !strings.Contains(res.stderr, "not inside a git work tree") {
+		t.Errorf("stderr %q does not say the directory is outside a git work tree", res.stderr)
+	}
+}
+
+func TestAFailingMktempExits2(t *testing.T) {
+	t.Parallel()
+	dir := newRepo(t, map[string]string{"a.md": oldPath + "\n"})
+	res := run(t, dir, "TMPDIR="+filepath.Join(t.TempDir(), "missing"))
+	res.expect(t, 2)
+	if !strings.Contains(res.stderr, "mktemp could not create") {
+		t.Errorf("stderr %q does not name the failing mktemp", res.stderr)
+	}
+	expectFiles(t, dir, map[string]string{"a.md": oldPath + "\n"})
 }

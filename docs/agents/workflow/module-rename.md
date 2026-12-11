@@ -30,6 +30,7 @@ test "$(git rev-parse "$R2^")" = "$R1" && git merge-base --is-ancestor "$R2" ori
   the release) and the two files that name the old path on purpose:
   `scripts/org-move/rename-module.sh` itself and this page,
   `docs/agents/workflow/module-rename.md`. It then re-sorts the Go import blocks with `gofmt`.
+  A file with a NUL byte anywhere in it is binary: the script never rewrites it.
 - **The path must stand alone.** It is replaced only when no name character follows it, so a
   companion repository such as `github.com/SocialGouv/iterion-veille` keeps its own name.
 - **Other spellings are covered too.** The host, the organisation and the repository match in any
@@ -44,13 +45,19 @@ test "$(git rev-parse "$R2^")" = "$R1" && git merge-base --is-ancestor "$R2" ori
   regular file in its scope, binary files included, with its own wider pattern: `github`, `com`,
   `socialgouv` and `iterion` separated by one to four non-word characters, in any case, on a line
   without the keep marker. It catches what the rewrite cannot, such as `github.com\/SocialGouv\/iterion`
-  in JSON, and names a binary file as `path (binary)`.
+  in JSON, and names a binary file as `path (binary)`. It then runs `gofmt -l` over every tracked
+  Go file in its scope that names the new path. A run that stopped before `gofmt` leaves the
+  rewrite in the tree, and the next run finds nothing to rename: this check still sees the import
+  blocks left unsorted.
 - **Running it twice is safe.** On a renamed tree it prints `nothing to rename`.
 - **Its exit code says what happened.**
-  - `0`: no line in scope names the old path any more.
-  - `1`: some still does; the files are listed.
-  - `2`: a tool failed (git or perl), so the result is unknown.
-  - `3`: `gofmt` could not format a rewritten Go file, usually a syntax error in the branch.
+  - `0`: no line in scope names the old path any more, and every Go file naming the new path is
+    `gofmt`-clean.
+  - `1`: some line still names the old path; the files are listed.
+  - `2`: a tool failed (git, perl, `gofmt` or `mktemp`), or the directory is not in a git work
+    tree, so the result is unknown.
+  - `3`: a Go file is not `gofmt`-clean, or `gofmt` cannot parse it, usually a syntax error in the
+    branch. Fix it, run `gofmt -w` on it and run the script again.
 
 ## Rebasing a branch that predates the rename
 
@@ -76,7 +83,7 @@ Otherwise, rebase in three steps.
 
    ```sh
    git rebase -X theirs --empty=drop --onto "$R1" "$R1^" \
-     --exec 'LC_ALL=C scripts/org-move/rename-module.sh && git commit -a --amend --no-edit --allow-empty'
+     --exec 'LC_ALL=C scripts/org-move/rename-module.sh && { git diff --quiet || git commit -a --amend --no-edit --allow-empty; }'
    ```
 
    `-X theirs` is safe here, and only here. Between `R1^` and `R1`, `main` changes the script's
@@ -84,8 +91,20 @@ Otherwise, rebase in three steps.
    of those two files, and no branch carries them. Where both sides touched the same lines, the
    branch's version wins, and the `--exec` step renames it again.
 
-   The script that runs here is `R1`'s copy, the one in the tree at that point. `LC_ALL=C` makes it
-   read lines that are not valid UTF-8; the current script on `main` runs in the check below.
+   The `--exec` line amends only when the script changed a file. `--empty=drop` drops a commit
+   whose change `R1` already holds, and the `--exec` line after it still runs, on the commit before.
+   When the dropped commit is the branch's first, that commit is `R1` itself: an unconditional
+   amend would rewrite it, and the branch would no longer sit on `main`'s `R1`.
+
+   The script that runs here is `R1`'s copy, the one in the tree at that point, not `main`'s.
+   `LC_ALL=C` makes it read lines that are not valid UTF-8. Its exit codes are not `main`'s:
+
+   - it stops the rebase only when `gofmt` fails (exit `123` for a Go file it cannot parse, `127`
+     when `gofmt` is not on `PATH`) or when git fails (exit `2`);
+   - a binary file and an escaped spelling (`github.com\/…` in JSON, a repository name in
+     another case) do not stop it: it warns about the binary file and leaves both as they are.
+     They surface when `main`'s copy runs after the rebase onto `main`: it rewrites the other case
+     and its final check lists the rest (see [Checking the result](#checking-the-result)).
 
 3. Rebase onto `R2` the usual way, without `-X`:
 
@@ -109,13 +128,22 @@ A conflict in step 1 or 3, or a modify/delete conflict in step 2:
 In step 2 the `--exec` line re-runs the script after the commit.
 
 An `--exec` failure in step 2 stops the rebase after the commit, with the script's rewrite left
-uncommitted in the working tree. Its exit code names the cause: add a keep marker, rename a spelling
-by hand, fix the Go syntax error, or regenerate the binary file. Run the script again until it
-exits `0`, then:
+uncommitted in the working tree. `R1`'s exit code names the cause: `123`, fix the Go syntax error;
+`127`, put Go's `bin` directory on `PATH`; `2`, see what git reported. Run the script again until it
+exits `0`.
+
+A run after a `gofmt` failure finds the rewrite already in the tree and prints `nothing to rename`:
+its `0` does not mean the import blocks are sorted, and `R1`'s copy has no check of its own for
+that. Format the commit's Go files, then amend:
 
 ```sh
-git commit -a --amend --no-edit && git rebase --continue
+git diff -z --name-only --diff-filter=d HEAD^ -- '*.go' ':!vendor/**' | xargs -0r gofmt -w --
+git diff --quiet || git commit -a --amend --no-edit
+git rebase --continue
 ```
+
+`git diff HEAD^` compares the commit's parent with the working tree, so the list holds the
+commit's own Go files and the script's uncommitted rewrite.
 
 `git rebase --continue` does not re-run `--exec` for that commit, unless
 `rebase.rescheduleFailedExec` is set; then it re-runs it, which is harmless.
@@ -138,10 +166,17 @@ scripts/org-move/rename-module.sh   # must print "nothing to rename" and exit 0
 go vet -tags live,integration,clilive,iterion_exact ./...
 ```
 
-If the script rewrites something that `R1`'s copy missed, commit its output on its own. `go vet`
-compiles the tests too, and the tags bring in the build-tagged files: a merge can bring back a
-dropped import there, and a plain `go vet ./...` does not read them. The real gate is still
-`task check`, owed before the push.
+If the script rewrites something that `R1`'s copy missed, commit its output on its own; if it exits
+`1` or `3`, fix what it lists and commit that.
+
+The `go vet` line is a quick look, not the gate. It compiles the tests and the files behind those
+four tags, for your own `GOOS`: a merge can bring back a dropped import there, and a plain
+`go vet ./...` does not read them. It does not read the files behind the other tags (`desktop`,
+`dev`, `dockerlive`, `forgelive`, `goldens_record`), nor the files built only for another `GOOS`
+(`windows`, `darwin`). If the branch touches one of those, vet it with its tag or its `GOOS`, for
+example `GOOS=windows CGO_ENABLED=0 go vet -tags desktop ./cmd/iterion-desktop/`. The gate is
+`task check`, owed before the push; it does not compile those files either, and CI's `desktop-vet`
+jobs compile the desktop ones for Linux, Windows and macOS.
 
 Commits are re-signed by your usual git configuration (`commit.gpgsign`). Push the branch with
 `git push --force-with-lease --force-if-includes`.
