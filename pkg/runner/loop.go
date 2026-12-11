@@ -1839,7 +1839,7 @@ type Runner struct {
 	// write too, and the regression would then fail WITH the fix applied —
 	// proving the opposite of what it exists to prove.
 	publishTimeout time.Duration
-	// irCopyHoldEvery overrides irCopyHoldReferenceEvery, how often a held
+	// irCopyHoldEvery overrides store.IRCopyHoldReferenceEvery, how often a held
 	// delivery re-references its IR copy (test seam). Zero → the default.
 	irCopyHoldEvery time.Duration
 }

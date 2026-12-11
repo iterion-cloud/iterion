@@ -111,27 +111,29 @@ func (s *Store) ReferenceIRCopy(ctx context.Context, id string, at time.Time) (s
 // FindOneAndUpdate per claim, oldest first.
 func (s *Store) ClaimDueIRCopies(ctx context.Context, dueBefore, staleClaimBefore, now time.Time, limit int) ([]store.IRCopy, error) {
 	coll := s.irCopies()
-	filter := bson.M{
-		"referenced_at": bson.M{"$lt": dueBefore.UTC()},
-		"$or": bson.A{
-			bson.M{"reaping_at": bson.M{"$exists": false}},
-			bson.M{"reaping_at": bson.M{"$lt": staleClaimBefore.UTC()}},
-		},
+	// The unclaimed first, then the stale claims: records that fail on every
+	// pass (their claims go stale and come back) never sit in front of the
+	// ones that can be reclaimed.
+	filters := []bson.M{
+		{"referenced_at": bson.M{"$lt": dueBefore.UTC()}, "reaping_at": bson.M{"$exists": false}},
+		{"referenced_at": bson.M{"$lt": dueBefore.UTC()}, "reaping_at": bson.M{"$lt": staleClaimBefore.UTC()}},
 	}
 	opts := options.FindOneAndUpdate().
 		SetSort(bson.D{{Key: "referenced_at", Value: 1}, {Key: "_id", Value: 1}}).
 		SetReturnDocument(options.After)
 	var out []store.IRCopy
-	for limit <= 0 || len(out) < limit {
-		var doc irCopyDoc
-		err := coll.FindOneAndUpdate(ctx, filter, bson.M{"$set": bson.M{"reaping_at": now.UTC()}}, opts).Decode(&doc)
-		if errors.Is(err, mongo.ErrNoDocuments) {
-			break
+	for _, filter := range filters {
+		for limit <= 0 || len(out) < limit {
+			var doc irCopyDoc
+			err := coll.FindOneAndUpdate(ctx, filter, bson.M{"$set": bson.M{"reaping_at": now.UTC()}}, opts).Decode(&doc)
+			if errors.Is(err, mongo.ErrNoDocuments) {
+				break
+			}
+			if err != nil {
+				return out, fmt.Errorf("store/mongo: claim due IR copies: %w", err)
+			}
+			out = append(out, doc.copy())
 		}
-		if err != nil {
-			return out, fmt.Errorf("store/mongo: claim due IR copies: %w", err)
-		}
-		out = append(out, doc.copy())
 	}
 	return out, nil
 }

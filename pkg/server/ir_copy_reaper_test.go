@@ -180,6 +180,11 @@ func TestIRCopyReapSettingsFromEnv(t *testing.T) {
 		t.Fatalf("a short override = %+v, warnings %q; want it kept with one warning", got, warned)
 	}
 	warned = nil
+	got = irCopyReapSettingsFromEnv(window, env(map[string]string{"ITERION_IR_COPY_RETENTION": (window + time.Hour).String()}), warnf)
+	if len(warned) != 1 || !strings.Contains(warned[0], "re-references") {
+		t.Fatalf("a retention under the hold's re-reference cadence = %+v, warnings %q; want one warning", got, warned)
+	}
+	warned = nil
 	got = irCopyReapSettingsFromEnv(window, env(map[string]string{"ITERION_IR_COPY_RETENTION": "soon"}), warnf)
 	if got.retention != window+24*time.Hour || len(warned) != 1 {
 		t.Fatalf("an unreadable override = %+v, warnings %q; want the default and a warning", got, warned)
@@ -348,5 +353,61 @@ func TestIRCopiesAdopt_PagesForTheSuperAdminAndAuditsAFailure(t *testing.T) {
 	}
 	if ev := waitForAudit(t, w.audit, "ir_copies.adopt_failed"); fmt.Sprint(ev.Meta["next"]) != "ir/half" {
 		t.Fatalf("the failed page's audit row %+v does not name where to resume", ev.Meta)
+	}
+}
+
+// A replay reads the copy's object whatever the ledger answers: a record left
+// by an earlier replay refused on a missing object, or one whose object went
+// with its run, does not let a second replay through. Red when a referenced
+// record is taken for proof of its object.
+func TestDLQReplay_ASecondReplayOfAMissingCopyIsRefusedToo(t *testing.T) {
+	var st *irCopyStore
+	w := newDLQAdminServerWith(t, func(rs store.RunStore) store.RunStore {
+		st = newIRCopyStore(rs)
+		return st
+	})
+	c := storetest.IRCopyFixture("run-twice", 6, time.Now().Add(-8*24*time.Hour))
+	for seq := uint64(41); seq <= 42; seq++ {
+		w.park(t, seq, fmt.Sprintf("run-twice-%d", seq), "max deliver exhausted")
+		w.q.mu.Lock()
+		m := w.q.parked[seq]
+		m.payload = json.RawMessage(fmt.Sprintf(`{"run_id":"run-twice-%d","schema_version":6,"ir_ref":{"storage_key":%q,"backend":"s3"}}`, seq, c.StorageKey))
+		w.q.parked[seq] = m
+		w.q.mu.Unlock()
+		if code, body := dlqDo(t, w.hs, "POST", fmt.Sprintf("/api/admin/dlq/%d/replay", seq), w.admin); code != http.StatusConflict {
+			t.Fatalf("replay %d of a copy whose object is gone: status=%d body=%s, want 409", seq, code, body)
+		}
+	}
+	if republished, _, _ := w.q.snapshot(); len(republished) != 0 {
+		t.Fatalf("republished %v, want nothing: the object is gone", republished)
+	}
+}
+
+// Records that fail on every pass (a key the delete refuses) do not hold the
+// due copies behind them forever: the unclaimed ones come first, so a later
+// pass reclaims them. Red when a full batch of failing records ends every
+// pass before the copies it could reclaim.
+func TestReapIRCopies_FailingRecordsDoNotBlockTheRest(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	st := newIRCopyStore(nil)
+	for i := 0; i < irCopyReapBatch; i++ {
+		c := storetest.IRCopyFixture(fmt.Sprintf("run-bad-%03d", i), byte(i), now.Add(-20*24*time.Hour))
+		c.StorageKey = "ir/elsewhere.json"
+		st.seed(t, c)
+	}
+	var good []store.IRCopy
+	for i := 0; i < 5; i++ {
+		c := storetest.IRCopyFixture(fmt.Sprintf("run-good-%d", i), byte(i), now.Add(-10*24*time.Hour))
+		st.seed(t, c)
+		good = append(good, c)
+	}
+	s := &Server{}
+	for pass := 0; pass < 3; pass++ {
+		s.reapIRCopies(context.Background(), st.MemIRCopyLedger, st, now.Add(time.Duration(pass)*time.Hour), 9*24*time.Hour)
+	}
+	for _, c := range good {
+		if st.has(c.StorageKey) {
+			t.Fatalf("a due copy behind %d failing records is never reclaimed: %s", irCopyReapBatch, c.ID)
+		}
 	}
 }

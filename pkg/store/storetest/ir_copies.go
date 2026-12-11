@@ -81,6 +81,25 @@ func RunIRCopyLedgerConformance(t *testing.T, newLedger func(t *testing.T) store
 		}
 	})
 
+	t.Run("unclaimed due records come before stale claims", func(t *testing.T) {
+		l := newLedger(t)
+		stuck, fresh := IRCopyFixture("run-g", 1, at(0)), IRCopyFixture("run-h", 2, at(3))
+		for _, c := range []store.IRCopy{stuck, fresh} {
+			if err := l.RecordIRCopy(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if first, err := l.ClaimDueIRCopies(ctx, at(1), at(1), at(2), 1); err != nil || len(first) != 1 || first[0].ID != stuck.ID {
+			t.Fatalf("first claim: %v, %v", ids(first), err)
+		}
+		// stuck's claim is stale now, and it is the oldest due record; the
+		// never-claimed fresh one comes first all the same.
+		got, err := l.ClaimDueIRCopies(ctx, at(5), at(4), at(6), 1)
+		if err != nil || len(got) != 1 || got[0].ID != fresh.ID {
+			t.Fatalf("claim after a stale one: %v, %v; want the unclaimed %s before the stale %s", ids(got), err, fresh.ID, stuck.ID)
+		}
+	})
+
 	t.Run("a reference moves a copy forward, never back, and never past a claim", func(t *testing.T) {
 		l := newLedger(t)
 		c := IRCopyFixture("run-d", 1, at(0))

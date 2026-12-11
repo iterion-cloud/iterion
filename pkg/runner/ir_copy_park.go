@@ -10,12 +10,6 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
-// irCopyHoldReferenceEvery is how often a runner holding a delivery
-// re-references the IR copy its message names: well inside the copy's
-// retention (the run stream's and the DLQ's ages plus a day, nine days by
-// default), so no hold outlives it.
-const irCopyHoldReferenceEvery = 12 * time.Hour
-
 // referenceParkedIRCopy re-references the IR copy msg names before the
 // runner parks msg on the DLQ (ADR-186): the park starts the message's
 // second life, and the copy must outlive it for a replay to load its
@@ -30,7 +24,7 @@ func (r *Runner) referenceParkedIRCopy(msg *queue.RunMessage, logger *iterlog.Lo
 // past the copy's retention, and a later park still reads the copy (the
 // capacity and usage-window parks freeze the program from it) or parks the
 // message for a replay. It re-references the copy every
-// irCopyHoldReferenceEvery until ctx ends, with the delivery's hold.
+// store.IRCopyHoldReferenceEvery until ctx ends, with the delivery's hold.
 func (r *Runner) holdIRCopy(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) {
 	if msg == nil || msg.IRRef == nil || store.AsIRCopyLedger(r.cfg.Store) == nil {
 		return
@@ -38,7 +32,7 @@ func (r *Runner) holdIRCopy(ctx context.Context, msg *queue.RunMessage, logger *
 	if _, ok := store.IRCopyIDOfKey(msg.IRRef.StorageKey); !ok {
 		return
 	}
-	every := irCopyHoldReferenceEvery
+	every := store.IRCopyHoldReferenceEvery
 	if r.irCopyHoldEvery > 0 {
 		every = r.irCopyHoldEvery
 	}

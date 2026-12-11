@@ -24,8 +24,8 @@ func TestCheckIRCopyKey_RefusesAKeyThatIsNotItsOwnObject(t *testing.T) {
 	}
 	scoped := c
 	scoped.StorageKey = "run-data-v1/t1/run-x/inc-1/ir/" + c.ID + ".json"
-	if err := store.CheckIRCopyKey(scoped); err != nil {
-		t.Fatalf("a copy's own key under a run-data scope refused: %v", err)
+	if err := store.CheckIRCopyKey(scoped); err == nil {
+		t.Fatal("a scoped key passed the check although the blob delete refuses it: such a record would fail on every pass")
 	}
 	other := storetest.IRCopyFixture("run-y", 2, time.Now())
 	for name, bad := range map[string]store.IRCopy{

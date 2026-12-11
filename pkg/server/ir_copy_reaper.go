@@ -63,8 +63,11 @@ func irCopyReapSettingsFromEnv(window time.Duration, getenv func(string) string,
 		case err != nil || d <= 0:
 			warnf("IR copy reaper: ITERION_IR_COPY_RETENTION=%q is not a positive duration — keeping the default %s", raw, out.retention)
 		default:
-			if d < window {
+			switch {
+			case d < window:
 				warnf("IR copy reaper: ITERION_IR_COPY_RETENTION=%s is shorter than the queue window %s (run stream + DLQ retention) — a message still deliverable may find its IR copy reclaimed and fail IR_UNLOADABLE", d, window)
+			case d < window+store.IRCopyHoldReferenceEvery:
+				warnf("IR copy reaper: ITERION_IR_COPY_RETENTION=%s leaves less than the %s a runner holding a delivery waits between two re-references of its copy — a long hold may find its IR copy reclaimed", d, store.IRCopyHoldReferenceEvery)
 			}
 			out.retention = d
 		}
@@ -138,7 +141,7 @@ func (s *Server) reapIRCopies(ctx context.Context, ledger store.IRCopyLedger, ob
 		if err != nil {
 			s.countIRCopyReap("error")
 			s.warnf("IR copy reaper: claim due copies: %v", err)
-			pass.Failed(err)
+			pass.FailedUnlessDone(ctx, err)
 			break
 		}
 		reaped := 0
@@ -150,11 +153,11 @@ func (s *Server) reapIRCopies(ctx context.Context, ledger store.IRCopyLedger, ob
 			}
 			if err := s.reapIRCopy(ctx, ledger, objects, c); err != nil {
 				s.warnf("IR copy reaper: %v", err)
-				pass.Failed(err)
+				pass.FailedUnlessDone(ctx, err)
 				continue
 			}
 			reaped++
-			pass.Succeeded()
+			pass.SucceededUnlessDone(ctx)
 		}
 		// A batch that reclaimed nothing (the bucket or the database failing)
 		// ends the pass: the next one retries once its claims are stale.
@@ -213,38 +216,43 @@ func (s *Server) referenceReplayedIRCopy(ctx context.Context, storageKey string,
 }
 
 func (s *Server) referenceIRCopy(ctx context.Context, ledger store.IRCopyLedger, id, storageKey string, now time.Time) (string, error) {
-	got, err := ledger.ReferenceIRCopy(ctx, id, now)
-	switch {
-	case err != nil:
-		return "error", fmt.Errorf("re-reference its IR copy: %w", err)
-	case got == store.IRCopyReferenced:
-		return "referenced", nil
-	case got == store.IRCopyClaimed:
-		return "claimed", errIRCopyReclaimed
-	}
 	blobs := store.AsIRBlobStore(s.cfg.Store)
 	if blobs == nil {
 		return "unknown", errIRCopyReclaimed
 	}
-	// The record comes first, young, so no reaper pass can take the copy
-	// between the read that proves the object and the record that keeps it.
-	runID, _ := store.IRContentRunID(id)
-	adopted, err := ledger.AdoptIRCopy(ctx, store.IRCopy{ID: id, RunID: runID, StorageKey: storageKey, ReferencedAt: now})
-	if err != nil {
-		return "error", fmt.Errorf("adopt its IR copy: %w", err)
+	got, err := ledger.ReferenceIRCopy(ctx, id, now)
+	outcome := "referenced"
+	switch {
+	case err != nil:
+		return "error", fmt.Errorf("re-reference its IR copy: %w", err)
+	case got == store.IRCopyClaimed:
+		return "claimed", errIRCopyReclaimed
+	case got == store.IRCopyUnknown:
+		// The record comes first, young, so no reaper pass can take the copy
+		// between the read below that proves the object and the record that
+		// keeps it.
+		runID, _ := store.IRContentRunID(id)
+		adopted, err := ledger.AdoptIRCopy(ctx, store.IRCopy{ID: id, RunID: runID, StorageKey: storageKey, ReferencedAt: now})
+		if err != nil {
+			return "error", fmt.Errorf("adopt its IR copy: %w", err)
+		}
+		if !adopted {
+			// Recorded meanwhile (an adoption page): reference the record that won.
+			return s.referenceIRCopy(ctx, ledger, id, storageKey, now)
+		}
+		outcome = "adopted"
 	}
-	if !adopted {
-		// Recorded meanwhile (an adoption page): reference the record that won.
-		return s.referenceIRCopy(ctx, ledger, id, storageKey, now)
-	}
+	// A record does not prove its object: an earlier replay refused on a
+	// missing object leaves one, and a run's deletion removes the objects
+	// and leaves the records. The replay reads the object every time.
 	if _, err := blobs.GetIRBlob(store.WithoutTenantFilter(ctx), storageKey); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "unknown", errIRCopyReclaimed
 		}
 		s.warnf("dlq replay: IR copy %s unreadable: %v", storageKey, err)
-		return "error", errors.New("its IR copy is unrecorded and could not be read")
+		return "error", errors.New("its IR copy could not be read")
 	}
-	return "adopted", nil
+	return outcome, nil
 }
 
 func (s *Server) countIRCopyReference(outcome string) {

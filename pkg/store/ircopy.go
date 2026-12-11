@@ -29,6 +29,11 @@ type IRCopy struct {
 	ReapingAt time.Time
 }
 
+// IRCopyHoldReferenceEvery is how often a runner holding a delivery
+// re-references the IR copy its message names (ADR-186): well inside the
+// default retention, so no hold outlives its copy.
+const IRCopyHoldReferenceEvery = 12 * time.Hour
+
 // IRCopyReference is what ReferenceIRCopy found.
 type IRCopyReference int
 
@@ -66,9 +71,11 @@ type IRCopyLedger interface {
 	// is: the reaper may already have deleted its object.
 	ReferenceIRCopy(ctx context.Context, id string, at time.Time) (IRCopyReference, error)
 	// ClaimDueIRCopies claims up to limit records referenced before
-	// dueBefore, oldest first, that carry no claim or a claim made before
-	// staleClaimBefore, stamping each with now. Each claim is one
-	// conditional write, so two reapers never hold the same claim.
+	// dueBefore that carry no claim or a claim made before staleClaimBefore,
+	// stamping each with now: the unclaimed first, oldest first, then the
+	// stale claims — records that fail on every pass never sit in front of
+	// ones that can be reclaimed. Each claim is one conditional write, so two
+	// reapers never hold the same claim.
 	ClaimDueIRCopies(ctx context.Context, dueBefore, staleClaimBefore, now time.Time, limit int) ([]IRCopy, error)
 	// ForgetIRCopy deletes the record of id when it still carries the claim
 	// made at claimedAt, and does nothing otherwise: a reaper whose claim was
@@ -147,8 +154,7 @@ func IRCopyIDOfKey(storageKey string) (string, bool) {
 }
 
 // CheckIRCopyKey refuses a record whose storage key does not name its own
-// content id's object: "ir/<id>.json", alone or under a run-data scope
-// prefix. The reaper checks it before deleting anything, so a record that
+// content id's object, "ir/<id>.json". The reaper checks it before deleting anything, so a record that
 // names another object can never make it delete one.
 func CheckIRCopyKey(c IRCopy) error {
 	runID, ok := IRContentRunID(c.ID)
@@ -158,9 +164,9 @@ func CheckIRCopyKey(c IRCopy) error {
 	if runID != c.RunID {
 		return fmt.Errorf("store: IR copy %q belongs to run %q, not %q", c.ID, runID, c.RunID)
 	}
-	suffix := "ir/" + c.ID + ".json"
-	own := c.StorageKey == suffix || (strings.HasPrefix(c.StorageKey, "run-data-v1/") && strings.HasSuffix(c.StorageKey, "/"+suffix))
-	if !own {
+	// The canonical ir/<id>.json alone: the only layout written, and the
+	// only one the blob delete accepts. A scoped layout joins both together.
+	if c.StorageKey != "ir/"+c.ID+".json" {
 		return fmt.Errorf("store: IR copy %q names the key %q, not its own object", c.ID, c.StorageKey)
 	}
 	return nil
@@ -233,6 +239,9 @@ func (m *MemIRCopyLedger) ClaimDueIRCopies(_ context.Context, dueBefore, staleCl
 		}
 	}
 	sort.Slice(due, func(i, j int) bool {
+		if ui, uj := due[i].ReapingAt.IsZero(), due[j].ReapingAt.IsZero(); ui != uj {
+			return ui
+		}
 		if !due[i].ReferencedAt.Equal(due[j].ReferencedAt) {
 			return due[i].ReferencedAt.Before(due[j].ReferencedAt)
 		}
