@@ -101,6 +101,9 @@ packages:
   internal/mdcode:
     reads: ["**/*.md", "**/*.yaml", "**/*.yml", "**/.gitattributes"]
     why: "TestCommittedReading pins every tracked .md/.yaml/.yml through corpusreading.Read, minus what git check-attr marks linguist-generated"
+  internal/orgmove:
+    reads: ["scripts/org-move/rename-module.sh"]
+    why: "runs the module-rename script, read from its path relative to the repository root, against scratch repositories"
   internal/pricingtest:
     reads: ["**/*.go"]
     module: true

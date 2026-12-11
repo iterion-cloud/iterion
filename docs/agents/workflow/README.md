@@ -10,7 +10,7 @@
 | [release.md](release.md) | Symbolic `next` floors, C168, mirrors, refused cuts, the changelog pipeline. |
 | [release-line.md](release-line.md) | Shipping a hotfix while main is held for a major: the `release/vN` line, its creation, the double-landing rule. |
 | [dogfood.md](dogfood.md) | Launching a catalog bot against this repo for real. |
-| [module-rename.md](module-rename.md) | Rebasing a branch cut before the module moved to `github.com/iterion-cloud/iterion`: the script and the two-step recipe. |
+| [module-rename.md](module-rename.md) | Rebasing a branch cut before the module moved to `github.com/iterion-cloud/iterion`: the script and the three-step recipe. |
 | [debt-balance.md](debt-balance.md) | A finding outside the PR, a follow-up ticket, closing a chantier: triage at discovery, `debt:caused` / `debt:revealed`, the closure balance. |
 
 Board mechanics live in [../../board-epics.md](../../board-epics.md); the
