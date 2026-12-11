@@ -387,6 +387,26 @@ ignores one that is not there).
 
 Desktop, chart, image, and cross-platform packaging tasks are listed by `task --list-all`; use their dedicated runbooks before releasing: [desktop build](desktop-build.md), [desktop release](desktop-release-checklist.md), and [cloud deployment](cloud-deployment.md).
 
+## npm release age
+
+**What is enforced, and where.**
+- **pnpm.** `pnpm-workspace.yaml` sets `minimumReleaseAge: 4320`. When pnpm resolves a version, it refuses any npm release less than three days old, transitive ones included.
+- **Renovate.** `renovate.json` extends `security:minimumReleaseAgeNpm`, which waits the same three days before it raises an npm update.
+
+**What is not covered: the npm CLI.** npm does not read `pnpm-workspace.yaml`, so these paths resolve without the age:
+- the `llm-clis` stage of `Dockerfile`, which runs `npm install` with no lockfile, so every transitive dependency resolves at build time;
+- the global installs in `Dockerfile.runner-devbox` and `.devcontainer/devcontainer.json`;
+- `task docker:pin-llm-clis`, which pins the latest published versions;
+- the relock of `scripts/ultra11y-engine/package-lock.json`.
+
+**Security updates.** Renovate raises them at once, but pnpm still applies its own age when Renovate rewrites the lock. Two cases follow for a fix younger than three days:
+- **The fix changes `package.json`** (a pinned version, or a version outside the range): its pull request fails with an artifact error, where it can be seen.
+- **The fix fits the existing range:** only the lock would change. Renovate opens no pull request and only logs a warning in its run, until the version is past the window.
+
+**Taking a version sooner.** Add it as `name@version` under `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`, in the change that needs it. Drop the entry once the version is past the window.
+
+**Locked versions.** On pnpm 10, the age applies only when pnpm resolves a version: a version the lockfile already pins installs as it is. pnpm 11 re-checks the lockfile on a frozen install. A bump to pnpm 11 therefore needs `trustLockfile` (pnpm 11.3 and later), or an exclude entry for each locked version still inside the window.
+
 ## Repository structure
 
 ```text

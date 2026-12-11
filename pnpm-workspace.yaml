@@ -6,3 +6,9 @@ packages:
 
 # Suppress peer dependency errors from transitive deps (e.g. @monaco-editor/react, @xyflow/react)
 strictPeerDependencies: false
+
+# Security: resolve no npm version published less than three days ago
+# (4320 minutes), transitive ones included. Malicious releases are mostly
+# caught and unpublished within that window. A version needed sooner goes to
+# minimumReleaseAgeExclude as name@version (docs/development.md).
+minimumReleaseAge: 4320
