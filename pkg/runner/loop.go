@@ -528,7 +528,7 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 			logArgs: []any{msg.RunID, run.Status},
 		}
 	}
-	if msg.Resume != nil && (run.Status == store.RunStatusFailedResumable || run.Status == store.RunStatusPausedOperator) && attemptSincePublication(msg, run) {
+	if msg.Resume != nil && run.Status.IsStoppedWithState() && attemptSincePublication(msg, run) {
 		// Every cloud resume moves its run to queued before it publishes, so
 		// a resume delivery that reads it parked or paused was stopped since
 		// by one of its own earlier deliveries: the attempt that delivery

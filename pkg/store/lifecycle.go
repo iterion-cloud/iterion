@@ -469,6 +469,15 @@ func (s RunStatus) IsOperatorStopped() bool {
 	return s == RunStatusPausedOperator || s == RunStatusCancelled
 }
 
+// IsStoppedWithState reports a run stopped with its state kept for a
+// resume, without being terminal: parked by a failure, or paused by its
+// operator (or a policy acting for it). A resume delivery that reads its run
+// so was stopped since its publication — the publisher moves a resumed run
+// to queued first — and its run names its cause (ADR-184).
+func (s RunStatus) IsStoppedWithState() bool {
+	return s == RunStatusFailedResumable || s == RunStatusPausedOperator
+}
+
 // IsFinalFailure: the run failed with no automatic path forward — only
 // an explicit operator action (rewind, fresh launch) touches it again.
 func (s RunStatus) IsFinalFailure() bool { return s == RunStatusFailed }
