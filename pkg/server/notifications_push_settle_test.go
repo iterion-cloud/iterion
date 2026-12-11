@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/usernotify/webpush"
 )
@@ -26,6 +27,10 @@ type settleStore struct {
 	counts    atomic.Int32
 	hangUp    bool
 	failAfter bool
+	// stall makes the write land and answer only at its context's deadline.
+	stall bool
+	// failBefore makes the write fail without writing anything.
+	failBefore bool
 }
 
 func (s *settleStore) ListForUsers(ctx context.Context, users []string) ([]*webpush.Subscription, error) {
@@ -44,7 +49,14 @@ func (s *settleStore) Upsert(ctx context.Context, sub *webpush.Subscription) (bo
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	if s.failBefore {
+		return false, errors.New("server selection timeout")
+	}
 	mine, err := s.SubscriptionStore.Upsert(ctx, sub)
+	if s.stall {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
 	if s.hangUp {
 		ctx.Value(pushHangUpKey{}).(context.CancelFunc)()
 	}
@@ -125,5 +137,50 @@ func TestPushSubscribeCountsAgainAWriteThatFailedAfterLanding(t *testing.T) {
 		if code != http.StatusInternalServerError {
 			t.Fatalf("codes %v, want every failed write answered 500", codes)
 		}
+	}
+}
+
+// A write that lands and answers only at its deadline leaves the re-count
+// and the take-back a budget of their own. Red when they share the write's
+// deadline: both fail at once and the account ends past the bound.
+func TestPushSubscribeTakesBackAWriteThatAnsweredAtItsDeadline(t *testing.T) {
+	saved := pushSubscribeSettleTimeout
+	pushSubscribeSettleTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushSubscribeSettleTimeout = saved })
+	codes, held := raceTwoRegistrations(t, &settleStore{stall: true})
+	if held > 2 {
+		t.Fatalf("the account holds %d subscriptions past the bound of 2 after two writes that answered at their deadline (codes %v)", held, codes)
+	}
+}
+
+// A refresh whose write fails without writing, on an account already over
+// the bound (a bound lowered since), keeps the account's own row: it added
+// none, as a successful refresh would not. Red when the failed refresh is
+// taken back like a write that may have added a row.
+func TestPushSubscribeKeepsTheOwnRowOfAFailedRefreshOverTheBound(t *testing.T) {
+	s := newNotifTestServer(t)
+	inner := s.cfg.PushSubscriptions
+	const prefix = "https://fcm.googleapis.com/fcm/send/"
+	base := notifCtx("u1", "t1")
+	for _, e := range []string{"a", "b", "c"} {
+		if _, err := inner.Upsert(base, &webpush.Subscription{UserID: "u1", Endpoint: prefix + e, P256dh: "p", Auth: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := &settleStore{SubscriptionStore: inner, failBefore: true}
+	st.counts.Store(2) // no rendezvous: one request
+	s.cfg.PushSubscriptions = st
+	s.cfg.WebPushMaxSubscriptions = 2
+	w := httptest.NewRecorder()
+	s.handlePushSubscribe(w, notifReq(base, "POST", "/api/v1/notifications/push/subscriptions", `{"endpoint":"`+prefix+`c",`+pushKeys+`}`))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("a failed refresh answered %d, want 500", w.Code)
+	}
+	subs, err := inner.ListForUsers(base, []string{"u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subs) != 3 {
+		t.Fatalf("the account holds %d subscriptions after a failed refresh, want its 3 rows kept", len(subs))
 	}
 }
