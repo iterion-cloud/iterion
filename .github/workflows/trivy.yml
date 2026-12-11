@@ -5,11 +5,13 @@ name: 🛡️ Trivy
 # published to the GitHub Security tab (Code scanning) via SARIF instead of
 # failing the run.
 #
-# What DOES fail a job here: the scan not running, and its results not
-# reaching Code scanning. Both are deliberately loud — a security scan whose
-# findings stop being published is the one failure nobody would notice
-# otherwise. Only the rendered table is advisory; it is decoration, and its
-# absence says so rather than showing an empty block.
+# What DOES fail a job here: the scan not running, and, while the repository
+# is public, its results not reaching Code scanning. Both are deliberately
+# loud — a security scan whose findings stop being published is the one
+# failure nobody would notice otherwise. While the repository is private
+# (Free plan: no code scanning), the SARIF is kept as a run artifact and the
+# run summary states the findings, from the table or else from the SARIF.
+# The rendered table stays advisory.
 #
 # Triggers:
 #   - pull_request / push on main → fs-scan only (fast, source tree).
@@ -51,6 +53,17 @@ jobs:
     if: github.event_name != 'workflow_run'
     runs-on: ubuntu-latest
     steps:
+      - name: Read the repository's visibility
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private)"
+          case "$private" in
+            true|false) echo "private=${private}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::cannot read whether ${GITHUB_REPOSITORY} is private (got '${private}')"; exit 1 ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Trivy filesystem scan (SARIF)
@@ -71,12 +84,23 @@ jobs:
           # named, never by a broader e2e/fixtures glob.
           skip-dirs: vendor,studio/node_modules,node_modules,e2e/fixtures/renovacy-multi-stack,e2e/fixtures/protestware-node-ipc
 
+      # Code scanning on a private repository needs a paid plan: while the
+      # repository is private, the SARIF is kept as a run artifact and the
+      # summary table below is where a reader sees the findings.
       - name: Upload SARIF
         uses: github/codeql-action/upload-sarif@dd903d2e4f5405488e5ef1422510ee31c8b32357 # v3.36.2
-        if: always()
+        if: always() && steps.visibility.outputs.private == 'false'
         with:
           sarif_file: trivy-fs.sarif
           category: trivy-fs
+
+      - name: Keep the SARIF (private repository, no code scanning)
+        if: always() && steps.visibility.outputs.private == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trivy-fs-sarif
+          path: trivy-fs.sarif
+          retention-days: 30
 
       - name: Trivy filesystem scan (summary)
         # A second trivy download and DB restore whose only product is a table
@@ -108,6 +132,13 @@ jobs:
               echo '```'
               cat trivy-fs.txt
               echo '```'
+            elif [ -s trivy-fs.sarif ]; then
+              # No table, but the SARIF exists: while the repository is
+              # private it reaches no Security tab, so its findings are
+              # stated here rather than left in an artifact.
+              jq -r '[.runs[].results[]] | "\(length) finding(s) in the SARIF: \(map(.ruleId) | unique | join(", "))"' trivy-fs.sarif
+              echo ""
+              echo "_No table: the summary pass produced none. The SARIF is the trivy-fs-sarif artifact while the repository is private._"
             else
               # An empty code fence under a security heading reads as "nothing
               # found". Say which one it is.
@@ -131,6 +162,17 @@ jobs:
           - iterion-sandbox-slim
           - iterion-sandbox-full
     steps:
+      - name: Read the repository's visibility
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private)"
+          case "$private" in
+            true|false) echo "private=${private}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::cannot read whether ${GITHUB_REPOSITORY} is private (got '${private}')"; exit 1 ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Resolve image ref
@@ -149,7 +191,50 @@ jobs:
           fi
           echo "ref=${ref}" >> "$GITHUB_OUTPUT"
 
+      # While CI runs without publication, no image exists under the
+      # organisation: a scheduled or manual scan then has nothing to scan and
+      # says so. Right after image.yml built it, a missing image is an error.
+      # An explicit image_ref is always scanned.
+      - name: Is the image published?
+        id: present
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ matrix.image }}
+          OVERRIDE: ${{ inputs.image_ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ -n "${OVERRIDE:-}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          owner_lc="$(printf '%s' "${OWNER}" | tr '[:upper:]' '[:lower:]')"
+          err="$(mktemp)"
+          if tags="$(gh api --paginate "orgs/${owner_lc}/packages/container/${IMAGE}/versions?per_page=100" \
+              --jq '.[].metadata.container.tags[]' 2>"$err")"; then
+            :
+          elif grep -q 'HTTP 404' "$err"; then
+            tags=""
+          else
+            echo "::error::cannot list the versions of ${owner_lc}/${IMAGE}: $(cat "$err")"
+            exit 1
+          fi
+          if printf '%s\n' "${tags}" | grep -qx edge; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # image.yml builds the iterion image only: the sandbox images come
+          # from sandbox-images.yml, so only iterion's absence contradicts the
+          # run that triggered this one.
+          if [ "${EVENT}" = workflow_run ] && [ "${IMAGE}" = iterion ]; then
+            echo "::error::${owner_lc}/${IMAGE}:edge is missing right after image.yml built it"
+            exit 1
+          fi
+          echo "::warning::${owner_lc}/${IMAGE}:edge is absent or not visible to this repository's token; nothing to scan"
+          echo "present=false" >> "$GITHUB_OUTPUT"
+
       - name: Trivy image scan (SARIF)
+        if: steps.present.outputs.present == 'true'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.ref.outputs.ref }}
@@ -167,15 +252,23 @@ jobs:
 
       - name: Upload SARIF
         uses: github/codeql-action/upload-sarif@dd903d2e4f5405488e5ef1422510ee31c8b32357 # v3.36.2
-        if: always()
+        if: always() && steps.present.outputs.present == 'true' && steps.visibility.outputs.private == 'false'
         with:
           sarif_file: trivy-${{ matrix.image }}.sarif
           category: ${{ matrix.image }}
 
+      - name: Keep the SARIF (private repository, no code scanning)
+        if: always() && steps.present.outputs.present == 'true' && steps.visibility.outputs.private == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trivy-${{ matrix.image }}-sarif
+          path: trivy-${{ matrix.image }}.sarif
+          retention-days: 30
+
       - name: Trivy image scan (summary)
         # Cosmetic, like its filesystem sibling: see the comment there.
         continue-on-error: true
-        if: always()
+        if: always() && steps.present.outputs.present == 'true'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.ref.outputs.ref }}
@@ -188,7 +281,7 @@ jobs:
           output: trivy-${{ matrix.image }}.txt
 
       - name: Append summary
-        if: always()
+        if: always() && steps.present.outputs.present == 'true'
         shell: bash
         env:
           IMAGE: ${{ matrix.image }}
@@ -203,6 +296,10 @@ jobs:
               echo '```'
               cat "trivy-${IMAGE}.txt"
               echo '```'
+            elif [ -s "trivy-${IMAGE}.sarif" ]; then
+              jq -r '[.runs[].results[]] | "\(length) finding(s) in the SARIF: \(map(.ruleId) | unique | join(", "))"' "trivy-${IMAGE}.sarif"
+              echo ""
+              echo "_No table: the summary pass produced none. The SARIF is the trivy-${IMAGE}-sarif artifact while the repository is private._"
             else
               echo "_No table: the summary pass produced none. The SARIF scan above is this job's verdict._"
             fi
