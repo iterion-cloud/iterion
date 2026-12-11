@@ -4,7 +4,8 @@
     "config:recommended",
     "helpers:pinGitHubActionDigests",
     "docker:pinDigests",
-    ":pinDevDependencies"
+    ":pinDevDependencies",
+    "security:minimumReleaseAgeNpm"
   ],
   "pinDigests": true,
   "osvVulnerabilityAlerts": true,
