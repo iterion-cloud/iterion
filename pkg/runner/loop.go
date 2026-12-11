@@ -528,7 +528,7 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 			logArgs: []any{msg.RunID, run.Status},
 		}
 	}
-	if msg.Resume != nil && (run.Status == store.RunStatusFailedResumable || run.Status == store.RunStatusPausedOperator) {
+	if msg.Resume != nil && (run.Status == store.RunStatusFailedResumable || run.Status == store.RunStatusPausedOperator) && attemptSincePublication(msg, run) {
 		// Every cloud resume moves its run to queued before it publishes, so
 		// a resume delivery that reads it parked or paused was stopped since
 		// by one of its own earlier deliveries: the attempt that delivery
@@ -4495,6 +4495,27 @@ func redeliveryCause(run *store.Run) store.AttemptCauseKind {
 		return store.AttemptRecovered
 	}
 	return store.ParkCause(run.FailureCode)
+}
+
+// attemptSincePublication reports whether the run opened an attempt since
+// msg was published — a delivery of msg did. A run put back where it was
+// before the publication without one (the publisher's revert of its queued
+// flip after a publish that landed anyway, a refused resume released) meets
+// the message's first delivery, whose cause is its trigger's. The two times
+// come from two clocks: an attempt opened within their skew of the
+// publication can be misjudged. A publication time that does not parse
+// keeps the run's naming.
+func attemptSincePublication(msg *queue.RunMessage, run *store.Run) bool {
+	published, err := time.Parse(time.RFC3339Nano, msg.PublishedAtRFC)
+	if err != nil || published.IsZero() {
+		return true
+	}
+	for _, a := range run.Attempts {
+		if !a.StartedAt.Before(published) {
+			return true
+		}
+	}
+	return false
 }
 
 // redeliveredResume is spec for a delivery whose cause its run named: a copy

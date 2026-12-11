@@ -782,3 +782,21 @@ func TestAttemptCause_aClaimConsumesAFanOutsPendingPauseTime(t *testing.T) {
 		}
 	}
 }
+
+// A fan-out's snapshot keeps each branch's sized_by samples (#2677): every
+// clone — the claim's, the resumed state's — carries LoopBudgetSizes, or a
+// resumed branch loop prices unscaled. Mutation: drop the field from the
+// branch clone.
+func TestCloneBranchCheckpointKeepsTheLoopBudgetSizes(t *testing.T) {
+	src := &store.ParallelCheckpoint{Branches: map[string]*store.BranchCheckpoint{
+		"b": {BranchID: "b", LoopBudgetSizes: map[string]float64{"retry": 7}},
+	}}
+	got := newParallelExecutionState(src).snapshot().Branches["b"].LoopBudgetSizes
+	if got["retry"] != 7 {
+		t.Fatalf("the branch's loop budget sizes after a clone = %v, want retry: 7", got)
+	}
+	got["retry"] = 9
+	if src.Branches["b"].LoopBudgetSizes["retry"] != 7 {
+		t.Fatal("the clone shares its sizes with the snapshot it copied")
+	}
+}

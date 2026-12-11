@@ -873,6 +873,7 @@ func cloneBranchCheckpoint(src *store.BranchCheckpoint) *store.BranchCheckpoint 
 		LoopPreviousOutput: copyOutputs(src.LoopPreviousOutput),
 		LoopCurrentOutput:  copyOutputs(src.LoopCurrentOutput),
 		LoopBudgetMarks:    cloneNestedFloatMap(src.LoopBudgetMarks),
+		LoopBudgetSizes:    cloneMap(src.LoopBudgetSizes),
 		SelectedIncoming:   cloneIncoming(src.SelectedIncoming),
 		SettledIncoming:    cloneIncoming(src.SettledIncoming),
 		JoinNodeID:         src.JoinNodeID,

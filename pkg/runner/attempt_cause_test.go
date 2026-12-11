@@ -431,3 +431,36 @@ func TestDispositionForStatus_aResumeRedeliveredToAnOperatorsPauseIsARecovery(t 
 		}
 	}
 }
+
+// A run put back where it was before a resume's publication without an
+// attempt — the publisher reverted its queued flip after a publish that
+// landed anyway, or a refused resume was released — meets the message's
+// first delivery: its cause is the trigger's, not a recovery nobody needed.
+// A delivery after an attempt the run opened since the publication is a
+// redelivery, named by the run (bounded round 2, F1). Mutation: name every
+// delivery that reads its run stopped from the run.
+func TestDispositionForStatus_aFirstDeliveryKeepsItsTriggersCause(t *testing.T) {
+	published := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	for _, status := range []store.RunStatus{store.RunStatusPausedOperator, store.RunStatusFailedResumable} {
+		for _, c := range []struct {
+			name    string
+			started time.Time
+			want    store.AttemptCauseKind
+		}{
+			{"no attempt since the publication: the first delivery", published.Add(-time.Hour), store.AttemptOperatorResume},
+			{"an attempt since the publication: a redelivery", published.Add(time.Minute), store.AttemptRecovered},
+		} {
+			run := &store.Run{ID: "run-first-delivery", Status: status, FailureCode: store.FailureInterrupted,
+				Checkpoint: &store.Checkpoint{NodeID: "step1"},
+				Attempts:   []store.RunAttempt{{ID: "a1", StartedAt: c.started}}}
+			msg := &queue.RunMessage{RunID: run.ID, PublishedAtRFC: published.Format(time.RFC3339Nano),
+				Resume: &queue.ResumeSpec{PriorStatus: store.RunStatusPausedOperator}}
+			if out := dispositionForStatus(msg, run); !out.proceed {
+				t.Fatalf("%s / %s: not admitted: %+v", status, c.name, out)
+			}
+			if got := deliveryResumeCause(msg.Resume); got != c.want {
+				t.Errorf("%s / %s: the delivery names %q, want %q", status, c.name, got, c.want)
+			}
+		}
+	}
+}
