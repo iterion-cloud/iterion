@@ -184,3 +184,59 @@ func TestPushSubscribeKeepsTheOwnRowOfAFailedRefreshOverTheBound(t *testing.T) {
 		t.Fatalf("the account holds %d subscriptions after a failed refresh, want its 3 rows kept", len(subs))
 	}
 }
+
+// takeoverStore lands a refresh of failEndpoint and answers an error, having
+// run during() first: another user takes the endpoint over and the account
+// registers a new one, all within the refresh's round trip.
+type takeoverStore struct {
+	webpush.SubscriptionStore
+	failEndpoint string
+	once         sync.Once
+	during       func()
+}
+
+func (s *takeoverStore) Upsert(ctx context.Context, sub *webpush.Subscription) (bool, error) {
+	if sub.UserID == "u1" && sub.Endpoint == s.failEndpoint {
+		s.once.Do(s.during)
+		if _, err := s.SubscriptionStore.Upsert(ctx, sub); err != nil {
+			return false, err
+		}
+		return false, errors.New("write concern error: the reply was lost")
+	}
+	return s.SubscriptionStore.Upsert(ctx, sub)
+}
+
+// A failed refresh whose write took the endpoint back from another user grew
+// the account, although its row keeps the created_at the count saw (a
+// takeover keeps it): it is taken back. Red when a failed refresh is exempted
+// on its created_at alone — the account ends past the bound.
+func TestPushSubscribeTakesBackAFailedRefreshThatTookItsEndpointBack(t *testing.T) {
+	s := newNotifTestServer(t)
+	inner := s.cfg.PushSubscriptions
+	const prefix = "https://fcm.googleapis.com/fcm/send/"
+	u1, u2 := notifCtx("u1", "t1"), notifCtx("u2", "t1")
+	for _, e := range []string{"e", "x"} {
+		if _, err := inner.Upsert(u1, &webpush.Subscription{UserID: "u1", Endpoint: prefix + e, P256dh: "p", Auth: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := &takeoverStore{SubscriptionStore: inner, failEndpoint: prefix + "e"}
+	st.during = func() {
+		if _, err := inner.Upsert(u2, &webpush.Subscription{UserID: "u2", Endpoint: prefix + "e", P256dh: "p", Auth: "a"}); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		s.handlePushSubscribe(w, notifReq(u1, "POST", "/api/v1/notifications/push/subscriptions", `{"endpoint":"`+prefix+`f",`+pushKeys+`}`))
+	}
+	s.cfg.PushSubscriptions = st
+	s.cfg.WebPushMaxSubscriptions = 2
+	w := httptest.NewRecorder()
+	s.handlePushSubscribe(w, notifReq(u1, "POST", "/api/v1/notifications/push/subscriptions", `{"endpoint":"`+prefix+`e",`+pushKeys+`}`))
+	subs, err := inner.ListForUsers(u1, []string{"u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subs) > 2 {
+		t.Fatalf("the account holds %d subscriptions past the bound of 2 after a failed refresh took its endpoint back (answered %d)", len(subs), w.Code)
+	}
+}
