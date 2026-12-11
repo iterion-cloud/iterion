@@ -345,6 +345,7 @@ func (r *Runner) parkOnDLQOnFinalDelivery(err error, delivery *natsq.Delivery, m
 	}
 	logger.Error("runner: run %s failed on final delivery %d/%d — parking on DLQ: %v",
 		msg.RunID, delivery.NumDelivered(), r.cfg.NATS.MaxDeliver(), err)
+	r.referenceParkedIRCopy(msg, logger)
 	bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if perr := r.cfg.NATS.PublishDLQ(bg, delivery, err.Error()); perr != nil {

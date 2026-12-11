@@ -343,7 +343,8 @@ func (wsOriginBlob) PutIRBlob(context.Context, string, []byte) error { return ni
 func (wsOriginBlob) GetIRBlob(context.Context, string) ([]byte, error) {
 	return nil, blob.ErrArtifactNotFound
 }
-func (wsOriginBlob) DeleteRunIR(context.Context, string) error { return nil }
+func (wsOriginBlob) DeleteRunIR(context.Context, string) error     { return nil }
+func (wsOriginBlob) DeleteIRBlobKey(context.Context, string) error { return nil }
 func (wsOriginBlob) PutBackendSession(context.Context, string, string, []byte) error {
 	return nil
 }

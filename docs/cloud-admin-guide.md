@@ -228,7 +228,7 @@ call sites for the full list):
 > · `plugin_source.created` · `plugin_source.updated` · `plugin_source.deleted`
 > · `config_share.created` · `config_share.rotated` · `config_share.deleted`
 > · `pat.created` · `pat.revoked` · `pat.disabled` · `pat.enabled` · `pat.purged`
-> · `dlq.replayed` · `dlq.discarded`
+> · `dlq.replayed` · `dlq.discarded` · `ir_copies.adopted`
 > · `auth.login.succeeded` · `auth.login.failed`
 > · `run.launched` · `run.forked` · `run.deleted` · `run.retry.*`
 
@@ -445,6 +445,27 @@ operator-paused run (the pause released them) and on a run whose retry is armed
 by **resuming** it (`POST /api/runs/{id}/resume`, `iterion remote runs
 resume`), which re-queues it as a new attempt at the current schema version;
 discard the parked copy afterwards. The refusal names the way out.
+
+A message whose compiled IR was offloaded (its payload carries an `ir_ref`)
+names an IR copy in the bucket. The replay re-references that copy, so it
+outlives the message's new life; once the reaper has reclaimed it — past
+`ITERION_IR_COPY_RETENTION`, 9 days after the last message that named it by
+default — the replay is refused (409) with the same way out: resume the run,
+which publishes a fresh copy, then discard the message (ADR-186).
+
+**IR copies written before the ledger.** The reaper reclaims the copies the
+ledger records, and a server records each copy before writing it. The copies
+written by an earlier release are recorded once, after the deployment that
+ships the ledger:
+
+```bash
+iterion remote api POST /api/admin/ir-copies/adopt
+# {"seen": <copies found under ir/>, "adopted": <newly recorded>}
+```
+
+The call is idempotent — a second one adopts nothing — and is audited
+(`ir_copies.adopted`). A replay of a message whose copy was never adopted
+adopts it on the way, when its object still exists.
 
 Behind the scenes
 ([pkg/queue/nats/dlq.go](../pkg/queue/nats/dlq.go)): each DLQ message

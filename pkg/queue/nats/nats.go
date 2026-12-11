@@ -1240,6 +1240,15 @@ func (d *Delivery) PropagateTraceTo(ctx context.Context) context.Context {
 	return extractTrace(ctx, d.Headers())
 }
 
+// QueueWindow is how long a run message can still be delivered after it
+// starts a life: the run stream's MaxAge, then the DLQ's MaxAge once a
+// runner parks it there, effective values. The IR copy reaper keeps a copy
+// at least this long after the last message that names it (ADR-186).
+func (c Config) QueueWindow() time.Duration {
+	d := applyDefaults(c)
+	return d.MaxAge + d.DLQMaxAge
+}
+
 func applyDefaults(c Config) Config {
 	if c.StreamName == "" {
 		c.StreamName = StreamRuns

@@ -214,6 +214,17 @@ type Registry struct {
 	// freeze is counted when it fails, a park the store then refused
 	// included.
 	CapacityFrozenProgramTotal *prometheus.CounterVec // source, outcome
+	// IRCopyReapTotal counts what the IR copy reaper did with each copy it
+	// claimed (ADR-186): reaped (object deleted, record forgotten), refused
+	// (the record names a key that is not its copy's own object: left in
+	// place) or error (a claim, a delete or a forget failed: retried once
+	// the claim is stale).
+	IRCopyReapTotal *prometheus.CounterVec // outcome
+	// IRCopyReferenceTotal counts the re-references of an IR copy when a
+	// message that names it starts a new life (ADR-186), by site (park: a
+	// runner parks it on the DLQ; replay: an operator replays it) and
+	// outcome (referenced, adopted, claimed, unknown, error).
+	IRCopyReferenceTotal *prometheus.CounterVec // site, outcome
 }
 
 // Outcomes and stages of CapacityReassertTotal and its siblings.
@@ -544,6 +555,14 @@ func New() *Registry {
 		Name: "iterion_capacity_frozen_program_total",
 		Help: "What a runner's park did with the program of the delivery it parked (ADR-167 T4a), by source (capacity: a lost capacity place; usage_window: a provider usage window) and outcome: written (a started run's program frozen for its re-admission), not_started (nothing ran, the re-admission resumes the current bot), freeze_failed or hash_mismatch (a started run parked without its program — its re-admission resumes the current program, refused if it changed). written and not_started count a park once it lands; a failed freeze is counted when it fails, a park the store then refused included.",
 	}, []string{"source", "outcome"})
+	r.IRCopyReapTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_ir_copy_reap_total",
+		Help: "What the IR copy reaper did with each offloaded IR copy it claimed past its retention (ADR-186): reaped (object deleted, ledger record forgotten), refused (the record names a key that is not its copy's own object, left in place) or error (a claim, a delete or a forget failed; a later pass retries once the claim is stale). Only the replica holding the ir-copy-reaper lease counts.",
+	}, []string{"outcome"})
+	r.IRCopyReferenceTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "iterion_ir_copy_reference_total",
+		Help: "Re-references of an offloaded IR copy when a message that names it starts a new life (ADR-186), by site (park: a runner parks it on the DLQ; replay: an operator replays it) and outcome (referenced; adopted: a copy written before the ledger; claimed: the reaper took it, so a replay is refused; unknown: no record, the copy is gone; error: the ledger did not answer — a park proceeds, and its replay re-checks).",
+	}, []string{"site", "outcome"})
 	r.DLQDepthByPool = newGaugeSnapshot(prometheus.GaugeOpts{
 		Name: "iterion_dlq_depth_by_pool",
 		Help: "Messages parked on each registry-known, non-disabled runner pool DLQ.",
@@ -564,7 +583,7 @@ func New() *Registry {
 		r.RunsUsageWindowBlocked, r.RunsRetryScheduled,
 		r.RunsRetryResumed, r.RunsRetryPending, r.RunsRetrySweeps, r.RunsRetryProbes,
 		r.CapacityReassertTotal, r.CapacityTransitEndTotal, r.CapacityLaunchReassertTotal,
-		r.CapacityFrozenProgramTotal,
+		r.CapacityFrozenProgramTotal, r.IRCopyReapTotal, r.IRCopyReferenceTotal,
 	)
 	r.createRuleChildren()
 	return r
@@ -602,6 +621,12 @@ func (r *Registry) createRuleChildren() {
 		for _, outcome := range []string{FrozenProgramFreezeFailed, FrozenProgramHashMismatch} {
 			r.CapacityFrozenProgramTotal.WithLabelValues(source, outcome)
 		}
+	}
+	for _, outcome := range []string{"refused", "error"} {
+		r.IRCopyReapTotal.WithLabelValues(outcome)
+	}
+	for _, site := range []string{"park", "replay"} {
+		r.IRCopyReferenceTotal.WithLabelValues(site, "error")
 	}
 }
 

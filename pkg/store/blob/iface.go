@@ -150,6 +150,12 @@ type Client interface {
 	// returns nil.
 	DeleteRunIR(ctx context.Context, runID string) error
 
+	// DeleteIRBlobKey removes the one IR object at storageKey, validated
+	// against the canonical `ir/<logical_id>.json` shape like GetIRBlob: the
+	// reaper of IR copies (ADR-186) deletes one copy at a time. Idempotent:
+	// deleting a non-existent key returns nil.
+	DeleteIRBlobKey(ctx context.Context, storageKey string) error
+
 	// PutBackendSession stores a packed CLI session (ADR-089) under
 	// sessions/<runID>/<ref>. Idempotent.
 	PutBackendSession(ctx context.Context, runID, ref string, body []byte) error

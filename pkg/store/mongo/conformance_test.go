@@ -433,6 +433,14 @@ func (b *inMemoryBlob) GetIRBlob(_ context.Context, storageKey string) ([]byte, 
 	return append([]byte{}, body...), nil
 }
 
+func (b *inMemoryBlob) DeleteIRBlobKey(_ context.Context, storageKey string) error {
+	if _, err := blob.IRBlobKeyRunID(storageKey); err != nil {
+		return err
+	}
+	delete(b.data, storageKey)
+	return nil
+}
+
 func (b *inMemoryBlob) DeleteRunIR(_ context.Context, runID string) error {
 	key, err := blob.IRBlobKey(runID)
 	if err != nil {

@@ -305,7 +305,7 @@ func (r *Runner) archiveLockFailure(msg *queue.RunMessage, delivery jsDelivery, 
 	if held {
 		reason = fmt.Sprintf("run lock held by another runner after %d deliveries: %v; run state unchanged — inspect the owner before replaying this delivery", delivery.NumDelivered(), lockErr)
 	}
-	err := r.publishDeliveryArchive(delivery, reason)
+	err := r.publishDeliveryArchive(delivery, msg, logger, reason)
 	data := map[string]any{"reason": reason, "delivered": delivery.NumDelivered(), "parked": err == nil}
 	if err != nil {
 		data["error"] = err.Error()
@@ -348,10 +348,12 @@ func (r *Runner) archiveLockFailure(msg *queue.RunMessage, delivery jsDelivery, 
 }
 
 // publishDeliveryArchive copies delivery onto the DLQ with reason, on its
-// own deadline (archiveWriteTimeout, or the test's publishTimeout). The DLQ
+// own deadline (archiveWriteTimeout, or the test's publishTimeout), after
+// re-referencing the IR copy msg names (referenceParkedIRCopy). The DLQ
 // publish waits for the JetStream PubAck: an error leaves the copy
 // unconfirmed, not proven absent.
-func (r *Runner) publishDeliveryArchive(delivery jsDelivery, reason string) error {
+func (r *Runner) publishDeliveryArchive(delivery jsDelivery, msg *queue.RunMessage, logger *iterlog.Logger, reason string) error {
+	r.referenceParkedIRCopy(msg, logger)
 	publishTimeout := archiveWriteTimeout
 	if r.publishTimeout > 0 {
 		publishTimeout = r.publishTimeout

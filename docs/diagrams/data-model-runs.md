@@ -257,6 +257,13 @@ erDiagram
         string sha256
         datetime created_at "the staging sweep reaps after an hour"
     }
+    ir_copies {
+        string _id PK "the content id, <run>-bundle-ir-<digest>-<nonce>"
+        string run_id FK "runs._id"
+        string storage_key "the object's exact key, ir/<_id>.json"
+        datetime referenced_at "the last publication, DLQ park or replay that named the copy"
+        datetime reaping_at "set when the reaper claims the copy"
+    }
     run_gitmeta {
         ObjectId _id PK "the identity is the unique run_id"
         string run_id FK, UK "runs._id"
@@ -370,6 +377,8 @@ erDiagram
     assistant_missions }o--|| assistant_run_watches : "watch_id"
     runs ||..o{ "S3: artifacts and backend sessions" : "key - the run id sits in its second path segment"
     staged_uploads ||..o| "S3: artifacts and backend sessions" : "key - uploads/<_id>/<original_filename>, before any run exists"
+    ir_copies }o..o| runs : "run_id"
+    ir_copies ||..o| "S3: artifacts and backend sessions" : "storage_key - ir/<_id>.json, recorded before the object is written"
     runs ||--o| "NATS KV: run locks" : "key - the run id; the claiming runner holds one lease per run"
 ```
 
@@ -385,7 +394,7 @@ Outside Mongo, a cloud run writes into six S3 key spaces of one bucket — besid
 | S3, bucket `iterion-artifacts` (the default name) | `artifacts/<run>/<node>/<version>.json` | one object per artifact revision of a node |
 | S3 | `attachments/<run>/<name>/<file>` | the attachment bodies `runs.attachments` indexes — plus the reserved name `__gitdiff`, where a per-file diff too large to inline is offloaded and deliberately left OUT of that index |
 | S3 | `tools/<run>/<toolUseID>/input` · `/output` | one object per tool call and direction |
-| S3 | `ir/<run>-bundle-ir-<digest>-<nonce>.json` · `ir/<run>-bundle-<digest>.json` · `ir/<run>.json` | the compiled IR when it rides out of band, under the SHA-256 of its bytes (the digest `ir_ref.digest` carries and the runner checks) and a nonce drawn for each publication; the immutable bundle snapshot when it exceeds the queue payload; and the legacy per-run IR key, read, not written — all deleted by `DeleteRunIR` |
+| S3 | `ir/<run>-bundle-ir-<digest>-<nonce>.json` · `ir/<run>-bundle-<digest>.json` · `ir/<run>.json` | the compiled IR when it rides out of band, under the SHA-256 of its bytes (the digest `ir_ref.digest` carries and the runner checks) and a nonce drawn for each publication; the immutable bundle snapshot when it exceeds the queue payload; and the legacy per-run IR key, read, not written — all deleted by `DeleteRunIR`. Each compiled-IR copy is also recorded in `ir_copies` before it is written, and reclaimed alone once no queue message can name it (ADR-186) |
 | S3 | `sessions/<run>/<ref>` | the backend conversation a resume reattaches to |
 | S3 | `runfiles/<run>/<rel path>` | tool-produced files |
 | S3 | `uploads/<upload>/<file>` | an upload a launch form staged and no run claimed yet — reached only through its `staged_uploads` record, read under the tenant filter, never presigned, swept after an hour (bytes, then record) |
@@ -467,6 +476,7 @@ stateDiagram-v2
 | `run_turns` | `pkg/store/mongo` | `runTurnDoc` for `store.TurnCheckpoint` | `tenant_id` — team id | unique `(run_id, node_id, loop_iter, turn_index)`; TTL `ts` | `file turns/<node>/<iter>/<turn>.json` |
 | `run_tags` | `pkg/store/mongo` | `runTagsDoc` | `tenant_id` — team id | unique `run_id`; no TTL | `file tags.json` |
 | `staged_uploads` | `pkg/store/mongo` | `store.StagedUpload` | `tenant_id` — team id | `_id` is the upload id; index `created_at`; no TTL index — the staging sweep reaps after an hour, bytes then record | `file uploads/<id>/meta.json` |
+| `ir_copies` | `pkg/store/mongo` | `irCopyDoc` for `store.IRCopy` | none — platform-wide, a content id names its run | `_id` is the content id; index `referenced_at`; no TTL index — the elected reaper deletes the object past its retention, then the record (ADR-186); `DeleteRun` leaves the records, which the reaper forgets | in-memory twin `store.MemIRCopyLedger` (a filesystem store hosts no IR blobs) |
 | `run_gitmeta` | `pkg/store/mongo` | `runGitMetaDoc` | `tenant_id` — team id | unique `run_id`; no TTL | `file gitmeta.json` |
 | `run_route_decisions` | `pkg/store/mongo` | `store.RouteDecision` | `tenant_id` — team id; the watermark sentinel is untenanted | unique `(run_id, outcome_seq)`; no TTL | `file route_decisions.json` |
 | `retry_circuits` | `pkg/store/mongo` | `store.RetryCircuitState` | `tenant_id` — team id | unique `(tenant_id, key)`; TTL `updated_at` after 30 days | `none (cloud-only)` |

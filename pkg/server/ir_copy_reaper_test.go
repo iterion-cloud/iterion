@@ -1,0 +1,241 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/lease"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
+)
+
+// irCopyStore is a run store that records IR copies (an in-memory ledger)
+// and holds their objects in a map — the shape of the cloud store for the
+// reaper and the DLQ replay.
+type irCopyStore struct {
+	store.RunStore
+	*store.MemIRCopyLedger
+	mu        sync.Mutex
+	objects   map[string][]byte
+	deleteErr error
+}
+
+func newIRCopyStore(rs store.RunStore) *irCopyStore {
+	return &irCopyStore{RunStore: rs, MemIRCopyLedger: store.NewMemIRCopyLedger(), objects: map[string][]byte{}}
+}
+
+func (s *irCopyStore) Unwrap() store.RunStore { return s.RunStore }
+
+func (s *irCopyStore) PutIRBlob(_ context.Context, logicalID string, body []byte) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := "ir/" + logicalID + ".json"
+	s.objects[key] = body
+	return key, nil
+}
+
+func (s *irCopyStore) GetIRBlob(_ context.Context, storageKey string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	body, ok := s.objects[storageKey]
+	if !ok {
+		return nil, fmt.Errorf("IR blob %s: %w", storageKey, os.ErrNotExist)
+	}
+	return body, nil
+}
+
+func (s *irCopyStore) IRBlobBackend() string { return "s3" }
+
+func (s *irCopyStore) DeleteIRCopyObject(_ context.Context, c store.IRCopy) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deleteErr != nil {
+		return s.deleteErr
+	}
+	delete(s.objects, c.StorageKey)
+	return nil
+}
+
+func (s *irCopyStore) has(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.objects[key]
+	return ok
+}
+
+// seed writes c's object and records it in the ledger.
+func (s *irCopyStore) seed(t *testing.T, c store.IRCopy) {
+	t.Helper()
+	if err := s.RecordIRCopy(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.objects[c.StorageKey] = []byte(`{}`)
+	s.mu.Unlock()
+}
+
+// A pass reclaims the copies past the retention and only them: their
+// objects deleted and their records forgotten. A record whose key is not its
+// copy's own object is left in place, and a copy whose delete fails keeps
+// its claim for a later pass. Red when a pass deletes a copy inside the
+// retention, deletes the object a forged record names, or forgets a record
+// whose object it could not delete.
+func TestReapIRCopies_ReclaimsOnlyTheCopiesPastTheirRetention(t *testing.T) {
+	st := newIRCopyStore(nil)
+	s := &Server{}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	retention := 9 * 24 * time.Hour
+	due := storetest.IRCopyFixture("run-a", 1, now.Add(-10*24*time.Hour))
+	young := storetest.IRCopyFixture("run-b", 2, now.Add(-8*24*time.Hour))
+	program := "run-c-bundle-program-" + strings.Repeat("f", 64)
+	forged := storetest.IRCopyFixture("run-c", 3, now.Add(-20*24*time.Hour))
+	forged.StorageKey = "ir/" + program + ".json"
+	for _, c := range []store.IRCopy{due, young, forged} {
+		st.seed(t, c)
+	}
+
+	verdict := s.reapIRCopies(context.Background(), st.MemIRCopyLedger, st, now, retention)
+	if verdict == lease.VerdictIdle {
+		t.Fatalf("a pass that reclaimed a copy reads %v", verdict)
+	}
+	if st.has(due.StorageKey) {
+		t.Error("the copy past its retention is still there")
+	}
+	if _, ok := st.Copy(due.ID); ok {
+		t.Error("the reclaimed copy's record was not forgotten")
+	}
+	if !st.has(young.StorageKey) {
+		t.Error("a copy inside its retention was deleted")
+	}
+	if c, ok := st.Copy(young.ID); !ok || !c.ReapingAt.IsZero() {
+		t.Errorf("a copy inside its retention was claimed: %+v, %v", c, ok)
+	}
+	if !st.has(forged.StorageKey) {
+		t.Error("a record naming the frozen program's key deleted it")
+	}
+	if c, ok := st.Copy(forged.ID); !ok || c.ReapingAt.IsZero() {
+		t.Errorf("the forged record was forgotten or released: %+v, %v", c, ok)
+	}
+
+	failing := storetest.IRCopyFixture("run-d", 4, now.Add(-10*24*time.Hour))
+	st.seed(t, failing)
+	st.deleteErr = errors.New("bucket unreachable")
+	s.reapIRCopies(context.Background(), st.MemIRCopyLedger, st, now, retention)
+	if c, ok := st.Copy(failing.ID); !ok || c.ReapingAt.IsZero() {
+		t.Fatalf("a copy whose delete failed lost its record or its claim: %+v, %v", c, ok)
+	}
+	st.deleteErr = nil
+	s.reapIRCopies(context.Background(), st.MemIRCopyLedger, st, now.Add(time.Minute), retention)
+	if !st.has(failing.StorageKey) {
+		t.Fatal("a live claim was taken over before it went stale")
+	}
+	s.reapIRCopies(context.Background(), st.MemIRCopyLedger, st, now.Add(irCopyStaleClaim+time.Minute), retention)
+	if st.has(failing.StorageKey) {
+		t.Fatal("a stale claim was never taken over: the copy stays")
+	}
+}
+
+// The retention defaults to the queue window plus a day; the operator's
+// override is kept even below the window, with a warning; off stops the
+// reaper. Red when the default ignores the window, or an override shorter
+// than the window passes silently.
+func TestIRCopyReapSettingsFromEnv(t *testing.T) {
+	window := 8 * 24 * time.Hour
+	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+	var warned []string
+	warnf := func(f string, a ...any) { warned = append(warned, fmt.Sprintf(f, a...)) }
+
+	if got := irCopyReapSettingsFromEnv(window, env(nil), warnf); got.off || got.retention != window+24*time.Hour {
+		t.Fatalf("default = %+v, want on with retention %s", got, window+24*time.Hour)
+	}
+	if got := irCopyReapSettingsFromEnv(window, env(map[string]string{"ITERION_IR_COPY_REAPER": "off"}), warnf); !got.off {
+		t.Fatal("ITERION_IR_COPY_REAPER=off left the reaper on")
+	}
+	warned = nil
+	got := irCopyReapSettingsFromEnv(window, env(map[string]string{"ITERION_IR_COPY_RETENTION": "48h"}), warnf)
+	if got.retention != 48*time.Hour || len(warned) != 1 || !strings.Contains(warned[0], "shorter than the queue window") {
+		t.Fatalf("a short override = %+v, warnings %q; want it kept with one warning", got, warned)
+	}
+	warned = nil
+	got = irCopyReapSettingsFromEnv(window, env(map[string]string{"ITERION_IR_COPY_RETENTION": "soon"}), warnf)
+	if got.retention != window+24*time.Hour || len(warned) != 1 {
+		t.Fatalf("an unreadable override = %+v, warnings %q; want the default and a warning", got, warned)
+	}
+}
+
+// A replay re-references the IR copy its message names, so the copy
+// outlives the message's new life; a copy the reaper took is refused before
+// anything is re-published; a copy written before the ledger is adopted
+// when its object exists. Red when a replay of a reclaimed copy is
+// re-published (a runner would fail IR_UNLOADABLE), or a replayed copy keeps
+// its old reference time.
+func TestDLQReplay_ReReferencesTheIRCopyAndRefusesAReclaimedOne(t *testing.T) {
+	var st *irCopyStore
+	w := newDLQAdminServerWith(t, func(rs store.RunStore) store.RunStore {
+		st = newIRCopyStore(rs)
+		return st
+	})
+	old := time.Now().UTC().Add(-8 * 24 * time.Hour).Truncate(time.Millisecond)
+	parkWithIR := func(seq uint64, runID string, c store.IRCopy) {
+		t.Helper()
+		w.park(t, seq, runID, "max deliver exhausted")
+		w.q.mu.Lock()
+		m := w.q.parked[seq]
+		ref, _ := json.Marshal(map[string]any{"storage_key": c.StorageKey, "backend": "s3", "digest": strings.Repeat("1", 64)})
+		m.payload = json.RawMessage(fmt.Sprintf(`{"run_id":%q,"schema_version":6,"ir_ref":%s}`, runID, ref))
+		w.q.parked[seq] = m
+		w.q.mu.Unlock()
+	}
+
+	live := storetest.IRCopyFixture("run-live", 1, old)
+	st.seed(t, live)
+	parkWithIR(21, "run-live", live)
+	if code, body := dlqDo(t, w.hs, "POST", "/api/admin/dlq/21/replay", w.admin); code != http.StatusOK {
+		t.Fatalf("replay of a live copy: status=%d body=%s", code, body)
+	}
+	if c, _ := st.Copy(live.ID); !c.ReferencedAt.After(old) {
+		t.Fatalf("the replayed copy keeps its old reference %s", c.ReferencedAt)
+	}
+
+	claimed := storetest.IRCopyFixture("run-claimed", 2, old)
+	st.seed(t, claimed)
+	if _, err := st.ClaimDueIRCopies(context.Background(), time.Now(), time.Now(), time.Now(), 10); err != nil {
+		t.Fatal(err)
+	}
+	parkWithIR(22, "run-claimed", claimed)
+	code, body := dlqDo(t, w.hs, "POST", "/api/admin/dlq/22/replay", w.admin)
+	if code != http.StatusConflict || !strings.Contains(string(body), "resume the run instead") {
+		t.Fatalf("replay of a claimed copy: status=%d body=%s, want 409 naming the resume", code, body)
+	}
+
+	gone := storetest.IRCopyFixture("run-gone", 3, old)
+	parkWithIR(23, "run-gone", gone)
+	if code, body := dlqDo(t, w.hs, "POST", "/api/admin/dlq/23/replay", w.admin); code != http.StatusConflict {
+		t.Fatalf("replay of a copy with no record and no object: status=%d body=%s, want 409", code, body)
+	}
+
+	before := storetest.IRCopyFixture("run-before", 4, old)
+	st.mu.Lock()
+	st.objects[before.StorageKey] = []byte(`{}`)
+	st.mu.Unlock()
+	parkWithIR(24, "run-before", before)
+	if code, body := dlqDo(t, w.hs, "POST", "/api/admin/dlq/24/replay", w.admin); code != http.StatusOK {
+		t.Fatalf("replay of a copy written before the ledger: status=%d body=%s", code, body)
+	}
+	if c, ok := st.Copy(before.ID); !ok || !c.ReferencedAt.After(old) {
+		t.Fatalf("the copy written before the ledger was not adopted: %+v, %v", c, ok)
+	}
+
+	republished, _, _ := w.q.snapshot()
+	if fmt.Sprint(republished) != fmt.Sprint([]string{"run-live", "run-before"}) {
+		t.Fatalf("republished %v, want only the two replays whose copy stands", republished)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/lease"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
+	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/trigger"
 	"github.com/iterion-cloud/iterion/pkg/usernotify"
 	"github.com/iterion-cloud/iterion/pkg/usernotify/webpush"
@@ -478,6 +479,15 @@ func (s *Server) ListenAndServe() error {
 	// purge is idempotent, its S3 cost is not.
 	if s.orgPurgeStarts() {
 		s.goUntilShutdown("server.orgPurgeSweeper", s.runElectedOrgPurge)
+	}
+	// IR copy reaper: reclaims the offloaded IR copies no queue message can
+	// name any more (ADR-186), on the ONE replica holding its lease.
+	if ledger, objects, ok := s.irCopyReaperStart(); ok {
+		s.goUntilShutdown("server.irCopyReaper", func(ctx context.Context) {
+			s.runElectedIRCopyReaper(ctx, ledger, objects)
+		})
+	} else if s.cfg.IRCopyQueueWindow > 0 && !s.irCopyReap.off && store.AsIRBlobStore(s.cfg.Store) != nil {
+		s.warnf("IR copy reaper NOT started: the store hosts IR blobs but cannot record or delete IR copies — offloaded IR copies accumulate until their run is deleted")
 	}
 	// Cloud board dispatcher: claim + run eligible cards across all tenants.
 	// Multi-replica-safe via the per-card Claim CAS (no leader election).

@@ -55,6 +55,10 @@ var nonPerRunCollections = map[string]bool{
 	// that key with its own UpdateMany (runs.go), so the run_id sweep is not
 	// its path.
 	"cred_slots": true,
+	// ir_copies is the IR copy ledger keyed by content id (ADR-186): DeleteRun
+	// deletes the run's objects (DeleteRunIR) and leaves the records, which
+	// the reaper forgets once due — its delete finds no object.
+	"ir_copies": true,
 	// schema_migrations is the migration ledger (schema_migrations.go): one
 	// document per migration step, platform-wide; no run owns a row of it.
 	"schema_migrations": true,

@@ -3,6 +3,7 @@
 - **Status**: Accepted
 - Date: 2026-07-16
 - Deciders: jo (direction), Claude (analysis + implementation)
+- **Amended by**: [ADR-186](186-an-offloaded-ir-copy-is-reclaimed-once-no-message-can-name-it.md) — the per-publication copies are recorded and reclaimed once no message can name them
 
 > Amended (2026-11-27, #3835): each publication offloads its IR under its
 > own key, `ir/<run_id>-bundle-ir-<sha256>-<nonce>.json` — the nonce being

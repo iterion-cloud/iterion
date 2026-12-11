@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -443,6 +444,7 @@ func (s *Server) registerQueueAdminRoutes() {
 	s.mux.Handle("GET /api/admin/dlq/{seq}", s.requireSuperAdmin(http.HandlerFunc(s.handleDLQPeek)))
 	s.mux.Handle("POST /api/admin/dlq/{seq}/replay", s.requireSuperAdmin(http.HandlerFunc(s.handleDLQReplay)))
 	s.mux.Handle("DELETE /api/admin/dlq/{seq}", s.requireSuperAdmin(http.HandlerFunc(s.handleDLQDiscard)))
+	s.mux.Handle("POST /api/admin/ir-copies/adopt", s.requireSuperAdmin(http.HandlerFunc(s.handleIRCopiesAdopt)))
 }
 
 func dlqSeq(r *http.Request) (uint64, bool) {
@@ -580,6 +582,19 @@ func (s *Server) handleDLQReplay(w http.ResponseWriter, r *http.Request) {
 	if admission := queue.Admit(&msg, run); !admission.Proceeds() {
 		httpError(w, http.StatusConflict, "dlq replay: %s", dlqReplayRefusal(admission.Drop, run, &msg, seq))
 		return
+	}
+	// A replayed message starts a new life: the IR copy it names must outlive
+	// it (ADR-186), and one the reaper took is refused here, at the moment
+	// the operator acts, rather than by the runner that cannot load it.
+	if msg.IRRef != nil {
+		if err := s.referenceReplayedIRCopy(r.Context(), msg.IRRef.StorageKey, time.Now().UTC().Truncate(time.Millisecond)); err != nil {
+			if errors.Is(err, errIRCopyReclaimed) {
+				httpError(w, http.StatusConflict, "dlq replay: run %s: the program this message names is gone (%v past its retention, ADR-186) — a runner could not load it; resume the run instead, which publishes a fresh copy, then discard the message (DELETE /api/admin/dlq/%d)", view.RunID, err, seq)
+				return
+			}
+			httpError(w, http.StatusBadGateway, "dlq replay: run %s: %v — replay refused, the copy stays", view.RunID, err)
+			return
+		}
 	}
 	// The replay publishes onto the payload's derived subject (the frozen
 	// stamp decides) and discards from the SAME stream the message was

@@ -323,7 +323,7 @@ func (r *Runner) dispatchPickup(msg *queue.RunMessage, delivery jsDelivery, out 
 // not claimed handled, and the log says the copy is unconfirmed.
 func (r *Runner) archiveUnservedDelivery(msg *queue.RunMessage, delivery jsDelivery, logger *iterlog.Logger, cause error) {
 	reason := fmt.Sprintf("run data this runner cannot serve after %d deliveries: %v; run state unchanged — replay this delivery once a runner that serves it runs (an iterion_exact build for a protocol-1 run)", delivery.NumDelivered(), cause)
-	if err := r.publishDeliveryArchive(delivery, reason); err != nil {
+	if err := r.publishDeliveryArchive(delivery, msg, logger, reason); err != nil {
 		logger.Error("runner: run %s: the DLQ did not confirm the archive of a delivery this runner cannot serve: %v — a DLQ copy may or may not exist and the queue re-offers nothing past this last delivery: inspect the DLQ, then replay the copy or resume the run on a runner that serves it", msg.RunID, err)
 		nakTerminal(logger, delivery, "nak-run-data-unserved-archive-unconfirmed", msg.RunID)
 		return

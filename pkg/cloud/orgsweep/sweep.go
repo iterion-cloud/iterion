@@ -182,6 +182,7 @@ var notPurged = map[string]string{
 	"leases":             "deployment-wide coordination leases keyed by resource name, expiry-reaped",
 	"usage_windows":      "per-credential provider readings keyed by the credential, not the tenant; the credential itself is purged",
 	"cred_slots":         "the hard run-admission ledger, one row per credential fingerprint or shared capacity subject (gw:<host>, ADR-167), shared across tenants; a deleted org's runs leave its holders as the reconcile pulls a holder whose run document is gone",
+	"ir_copies":          "the platform-wide IR copy ledger keyed by content id (ADR-186), carries no tenant; a deleted org's runs lose their IR objects with the run (DeleteRunIR), and the reaper forgets their records once due",
 	"platform_settings":  "the deployment's own settings record",
 	"sent_notifications": "idempotency claims keyed by notification key, TTL-reaped, carry no tenant",
 	"schema_migrations":  "the platform-wide data-migration ledger, one row per migration step (pkg/migrate), carries no tenant",
