@@ -19,15 +19,22 @@
 #   scope: they are handled separately. So is the former GitHub Pages host: the change that points
 #   the repository's references at iterion-cloud moves it to iterion-cloud.github.io.
 #
+# A file holding a NUL byte anywhere is binary: it is never rewritten, only reported.
+#
 # After the rewrite, an independent check scans the bytes of every tracked regular file in scope,
 # binaries included, with its own wider pattern: github, com, socialgouv and iterion separated by
-# one to four non-word characters, in any case, on a line without the keep marker.
+# one to four non-word characters, in any case, on a line without the keep marker. It then runs
+# gofmt -l over every tracked Go file in scope that names the new path, so an import block left
+# unsorted by an earlier run that stopped before gofmt still fails the check.
 #
 # Exit status:
-#   0  no line in scope names the old path afterwards;
-#   1  some still does (an unrenamable spelling, a binary file): the files are listed;
-#   2  a tool failed (git, perl): the search or the rewrite did not run, so the result is unknown;
-#   3  gofmt could not format a rewritten Go file (a syntax error in the branch): fix it and re-run.
+#   0  no line in scope names the old path afterwards, and every Go file naming the new path is
+#      gofmt-clean;
+#   1  some line still does (an unrenamable spelling, a binary file): the files are listed;
+#   2  a tool failed (git, perl, gofmt, mktemp) or the directory is not in a git work tree: the
+#      result is unknown;
+#   3  gofmt could not format a rewritten Go file (a syntax error in the branch), or a Go file naming
+#      the new path is not gofmt-clean: fix it, run gofmt -w on it and re-run.
 set -euo pipefail
 
 # PCRE in a UTF-8 locale skips a line that holds a byte that is not valid UTF-8.
@@ -47,11 +54,17 @@ self_script='scripts/org-move/rename-module.sh'
 self_page='docs/agents/workflow/module-rename.md'
 exclude=(':!vendor/**' ':!CHANGELOG.md' ":!${self_script}" ":!${self_page}")
 
-root=$(git rev-parse --show-toplevel)
+if ! root=$(git rev-parse --show-toplevel); then
+	echo "rename-module: not inside a git work tree (git rev-parse failed)" >&2
+	exit 2
+fi
 cd "$root"
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/rename-module.XXXXXX")
-trap 'rm -f -- "$work/listing" "$work/tracked"; rmdir -- "$work"' EXIT
+if ! work=$(mktemp -d "${TMPDIR:-/tmp}/rename-module.XXXXXX"); then
+	echo "rename-module: mktemp could not create a scratch directory under ${TMPDIR:-/tmp}" >&2
+	exit 2
+fi
+trap 'rm -f -- "$work/listing" "$work/text" "$work/tracked" "$work/newgo" "$work/unformatted"; rmdir -- "$work"' EXIT
 
 # List the text files with an unmarked line naming the old path. git grep reads the regular files of
 # the index only, never a symlink, which a rewrite in place would turn into a plain file. It exits 1
@@ -64,7 +77,25 @@ if [ "$rc" -gt 1 ]; then
 	exit 2
 fi
 
-mapfile -d '' files < "$work/listing"
+# git grep -I looks for a NUL in the first 8000 bytes only: a file with a NUL further in is binary
+# too, and stays out of the rewrite.
+if ! perl -e '
+	use strict;
+	use warnings;
+	local $/ = "\0";
+	while (my $path = <STDIN>) {
+		chomp $path;
+		open(my $fh, "<:raw", $path) or die "rename-module: cannot read $path: $!\n";
+		my $body = do { local $/; <$fh> };
+		close $fh;
+		print "$path\0" unless defined $body && index($body, "\0") >= 0;
+	}
+' < "$work/listing" > "$work/text"; then
+	echo "rename-module: perl could not sort the binary files out of the listing" >&2
+	exit 2
+fi
+
+mapfile -d '' files < "$work/text"
 
 gofiles=()
 if [ "${#files[@]}" -gt 0 ]; then
@@ -111,7 +142,7 @@ perl -e '
 		my $body = do { local $/; <$fh> };
 		close $fh;
 		$body = "" unless defined $body;
-		my $binary = index(substr($body, 0, 8000), "\0") >= 0;
+		my $binary = index($body, "\0") >= 0;
 		for my $line (split /\n/, $body) {
 			next if index($line, $keep) >= 0;
 			if ($line =~ /github\W{1,4}com\W{1,4}socialgouv\W{1,4}iterion(?![A-Za-z0-9_-])/i) {
@@ -131,6 +162,26 @@ if [ "$rc" -eq 1 ]; then
 elif [ "$rc" -ne 0 ]; then
 	echo "rename-module: the final check failed (perl exit $rc)" >&2
 	exit 2
+fi
+
+# A run that stopped before gofmt (gofmt missing from PATH, a syntax error) leaves the rewrite in
+# place: the next run finds nothing to rename, so it judges the Go files by what they name now.
+rc=0
+git --no-pager grep --no-color -z -l -I -F 'iterion-cloud/iterion' -- '*.go' "${exclude[@]}" > "$work/newgo" || rc=$?
+if [ "$rc" -gt 1 ]; then
+	echo "rename-module: git grep failed (exit $rc, gofmt check)" >&2
+	exit 2
+fi
+rc=0
+xargs -0r gofmt -l -- < "$work/newgo" > "$work/unformatted" || rc=$?
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 123 ]; then
+	echo "rename-module: gofmt did not run (xargs exit $rc, gofmt check)" >&2
+	exit 2
+fi
+if [ "$rc" -eq 123 ] || [ -s "$work/unformatted" ]; then
+	echo "rename-module: Go files naming the new path are not gofmt-clean; fix them, run gofmt -w on them and re-run:" >&2
+	sed 's/^/  /' "$work/unformatted" >&2
+	exit 3
 fi
 
 if [ "${#files[@]}" -eq 0 ]; then

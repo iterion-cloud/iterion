@@ -4,5 +4,7 @@
 //
 // The tests run the real script against scratch git repositories, so each
 // guard of the script is judged by what it does to a tree, not by a Go
-// re-reading of its regular expressions.
+// re-reading of its regular expressions. The recipe tests run step 2 of the
+// page as it is written, with R1's copy of the script (testdata, checked
+// against R1's object id), the copy that step runs.
 package orgmove
