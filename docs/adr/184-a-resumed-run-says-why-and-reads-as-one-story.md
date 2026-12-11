@@ -88,16 +88,34 @@ How the decision landed, where it had to choose:
   that holds the attempt's provenance, and so in its digest; the run's attempt
   index copies it. A pause records its time on the checkpoint
   (`Checkpoint.PausedAt`, whole milliseconds), and the resume that closes the
-  gap reads it from there.
+  gap reads it from there. The claim that opens the attempt consumes that
+  time, as it consumes the pause's pointer: a stop that writes no checkpoint
+  of its own before the next node does cannot hand a closed pause to the next
+  attempt. A fan-out's pending gate carries its time with its pointer
+  (`ParallelCheckpoint.PendingPausedAt`), so a sibling's checkpoint keeps it.
 - **The engine writes the cause where the attempt opens** (`markResumed`): an
   answer names its gate; a claim from an operator's pause or cancel is an
-  operator resume; a recovery pause or a failure is a resume after failure. A
+  operator resume, the answered gate's replay of an operator-stopped run
+  included; a recovery pause or a failure is a resume after failure. Only an
+  answer, an operator resume and a recovery pause carry a pause's time. A
   trigger that knows more names it (`WithResumeCause`, carried on the queue
   message as `ResumeSpec.Cause`): the platform's scheduled retry is a capacity
-  retry; a launch delivery that reaches a run with resumable state is a
-  capacity retry when a capacity park left it waiting, a recovery otherwise.
-  The cause travels on `run_resumed` and into the attempt; no reader rebuilds
-  it.
+  retry.
+- **An automatic re-drive names the cause the park's code proves**
+  (`store.ParkCause`): a capacity park is a capacity retry, a lost runner
+  (`INTERRUPTED`, `PROCESS_ORPHANED`) a recovery, any other park nothing — the
+  claim path decides, which sees whether it replays an answered gate. Every
+  re-driver reads the same rule: a cloud delivery that reaches its run parked
+  since its publication — a launch, or a resume cut short by a drain, a lost
+  lease or a sandbox it could not place — and an adopted orphan, a recovery
+  whatever its message; the CLI's `--auto-resume` and the board dispatcher's
+  retry (`Engine.ResumePark`); the studio server's detached runner passes an
+  automatic resume as `iterion resume --automatic`. The cause travels on
+  `run_resumed` and into the attempt; no reader rebuilds it.
+- **What stays as it is**: an operator's resume of a run cancelled by a
+  status-only write carries no pause time (the cancel records none); a board
+  dispatcher's in-process retry of a run its operator paused reads as an
+  operator resume.
 - **A warm continuation (ADR-183) opens no attempt**: its gap is on its
   `run_resumed` (`in_place`, `paused_at`, `waited_ms`), whose cause says warm.
 - **The run view opens on the whole run**: its duration is the engine's

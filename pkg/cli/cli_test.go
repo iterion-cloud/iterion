@@ -1664,3 +1664,46 @@ func TestParseAnswersFile(t *testing.T) {
 // Ensure runtime.NodeExecutor is satisfied by our test executors.
 var _ runtime.NodeExecutor = (*approveExecutor)(nil)
 var _ runtime.NodeExecutor = (*rejectExecutor)(nil)
+
+// `iterion resume --automatic` is the studio server's detached runner
+// resuming a run the platform scheduled once capacity came back: the attempt
+// it opens records a capacity retry (ADR-184; review round 3, F2c). Without
+// the flag, the same resume of the same park is a resume after a failure.
+// Mutation: drop the option the flag sets.
+func TestResumeAutomaticRecordsACapacityRetry(t *testing.T) {
+	hermeticSandbox(t)
+	ctx := context.Background()
+	for _, c := range []struct {
+		automatic bool
+		want      store.AttemptCauseKind
+	}{
+		{true, store.AttemptCapacityRetry},
+		{false, store.AttemptResumedAfterFailure},
+	} {
+		dir := t.TempDir()
+		botPath := writeFixture(t, dir, "automatic.bot", "workflow automatic:\n  worktree: none\n  repo_devbox: off\n  entry: done\n")
+		storeDir := filepath.Join(dir, "store")
+		st, err := store.New(storeDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const id = "cli-resume-automatic"
+		if _, err := st.CreateRun(ctx, id, "automatic", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.FailRunResumable(ctx, id, &store.Checkpoint{NodeID: "done"}, "a usage window", store.FailureUsageLimitBlocked); err != nil {
+			t.Fatal(err)
+		}
+		p, _ := clitest.NewTestPrinter(cli.OutputHuman)
+		if err := cli.RunResumeWithFile(ctx, botPath, cli.ResumeOptions{RunID: id, StoreDir: storeDir, Automatic: c.automatic}, p); err != nil {
+			t.Fatalf("automatic=%v: resume: %v", c.automatic, err)
+		}
+		r, err := st.LoadRun(ctx, id)
+		if err != nil || len(r.Attempts) == 0 {
+			t.Fatalf("automatic=%v: run %v with %d attempt(s)", c.automatic, err, len(r.Attempts))
+		}
+		if got := r.Attempts[len(r.Attempts)-1].Cause; got == nil || got.Kind != c.want {
+			t.Fatalf("automatic=%v: the resume opened with %+v, want %s", c.automatic, got, c.want)
+		}
+	}
+}

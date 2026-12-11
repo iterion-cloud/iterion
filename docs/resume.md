@@ -1248,8 +1248,11 @@ being parked at once:
 written by the producer that opened it: `started`, `resumed_after_answer` (with
 the gate, its interaction and when the run paused there),
 `resumed_after_failure`, `operator_resume`, `capacity_retry` or `recovered` (a
-runner was lost). The same cause rides on `run_resumed`, with `warm` set for a
-continuation in place, which opens no attempt. The studio opens a run on its
+runner was lost). An automatic re-drive — a cloud redelivery, `--auto-resume`,
+the board dispatcher's retry — names the cause its park's code proves: a
+capacity park is a capacity retry, a lost runner a recovery. The same cause
+rides on `run_resumed`, with `warm` set for a continuation in place, which
+opens no attempt. The studio opens a run on its
 whole story (totals over every attempt) and labels each attempt by its cause.
 
 Only a pause the run reached at a `human` node stays warm, a review gate's

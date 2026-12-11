@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 
@@ -209,4 +210,201 @@ type execFunc func(context.Context, ir.Node, map[string]any) (map[string]any, er
 
 func (f execFunc) Execute(ctx context.Context, node ir.Node, in map[string]any) (map[string]any, error) {
 	return f(ctx, node, in)
+}
+
+// A RESUME delivery cut short after its claim — a drain, a lost lease, a
+// sandbox it could not place — is redelivered with the same message. The
+// attempt that delivery opened carries the trigger's cause; the next one's
+// is what the run's park code says happened since, through the real
+// disposition: a lost runner is a recovery, a capacity park a capacity
+// retry, any other park left to the claim path — whatever the trigger was
+// (review round 3, F1). Mutation: keep the message's cause at the
+// disposition.
+func TestDispositionForStatus_aRedeliveredResumeIsNamedByItsRun(t *testing.T) {
+	t.Setenv("ITERION_MODE", "local")
+	wf := &ir.Workflow{
+		Name:  "cause_redelivered_resume",
+		Entry: "step1",
+		Nodes: map[string]ir.Node{
+			"step1": &ir.AgentNode{BaseNode: ir.BaseNode{ID: "step1"}},
+			"done":  &ir.DoneNode{BaseNode: ir.BaseNode{ID: "done"}},
+		},
+		Edges: []*ir.Edge{{From: "step1", To: "done"}},
+	}
+	triggers := []struct {
+		name  string
+		spec  queue.ResumeSpec
+		prior store.RunStatus // where the operator, the sweeper or the failure left the run
+	}{
+		{"an operator's resume of a pause", queue.ResumeSpec{PriorStatus: store.RunStatusPausedOperator}, store.RunStatusPausedOperator},
+		{"an operator's resume of a cancel", queue.ResumeSpec{PriorStatus: store.RunStatusCancelled}, store.RunStatusCancelled},
+		{"the sweeper's capacity retry", queue.ResumeSpec{PriorStatus: store.RunStatusFailedResumable, Cause: store.AttemptCapacityRetry}, store.RunStatusFailedResumable},
+		{"a resume of a failure", queue.ResumeSpec{PriorStatus: store.RunStatusFailedResumable}, store.RunStatusFailedResumable},
+	}
+	parks := []struct {
+		code store.FailureCode
+		want store.AttemptCauseKind
+	}{
+		{store.FailureInterrupted, store.AttemptRecovered},
+		{store.FailureSandboxCapacity, store.AttemptCapacityRetry},
+		// A park that proves nothing: the claim path names it.
+		{store.FailureExecutionFailed, store.AttemptResumedAfterFailure},
+	}
+	n := 0
+	for _, trig := range triggers {
+		for _, park := range parks {
+			n++
+			base, err := store.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			runID := "run-cause-redelivered-resume-" + strconv.Itoa(n)
+			work := t.TempDir()
+			x := execFunc(func(context.Context, ir.Node, map[string]any) (map[string]any, error) {
+				return nil, errors.New("the node failed")
+			})
+			mk := func(opts ...runtime.EngineOption) *runtime.Engine {
+				return runtime.New(wf, base, x, append([]runtime.EngineOption{runtime.WithLogger(iterlog.Nop()), runtime.WithWorkDir(work), runtime.WithSandboxOverride("none")}, opts...)...)
+			}
+			// The launch fails; the trigger leaves the run in its prior status,
+			// and the publisher moves it to queued before it publishes.
+			if err := mk().Run(context.Background(), runID, nil); err == nil {
+				t.Fatalf("%s: the launch did not fail", trig.name)
+			}
+			if trig.prior != store.RunStatusFailedResumable {
+				if err := base.UpdateRunStatus(context.Background(), runID, trig.prior, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := base.UpdateRunStatus(context.Background(), runID, store.RunStatusQueued, ""); err != nil {
+				t.Fatal(err)
+			}
+			// The first delivery claims the run and opens the trigger's attempt,
+			// then is cut short: the run parks with the park's code.
+			first := trig.spec
+			if err := mk(deliveryResumeOptions(&first, func() {})...).Resume(context.Background(), runID, nil); err == nil {
+				t.Fatalf("%s: the first delivery's node did not fail", trig.name)
+			}
+			parked, err := base.LoadRun(context.Background(), runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := base.FailRunResumable(context.Background(), runID, parked.Checkpoint, "cut short", park.code); err != nil {
+				t.Fatal(err)
+			}
+			parked, err = base.LoadRun(context.Background(), runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(parked.Attempts)
+			// The queue redelivers the same message.
+			again := trig.spec
+			msg := &queue.RunMessage{RunID: runID, Resume: &again}
+			if out := dispositionForStatus(msg, parked); !out.proceed {
+				t.Fatalf("%s / %s: the redelivery was not admitted: %+v", trig.name, park.code, out)
+			}
+			if again.Cause != trig.spec.Cause || again.CauseFromRun {
+				t.Fatalf("%s / %s: the disposition wrote on the queue's message", trig.name, park.code)
+			}
+			x = execFunc(func(context.Context, ir.Node, map[string]any) (map[string]any, error) { return map[string]any{}, nil })
+			if err := mk(deliveryResumeOptions(msg.Resume, func() {})...).Resume(context.Background(), runID, nil); err != nil {
+				t.Fatalf("%s / %s: the redelivery's resume: %v", trig.name, park.code, err)
+			}
+			after, err := base.LoadRun(context.Background(), runID)
+			if err != nil || len(after.Attempts) != before+1 {
+				t.Fatalf("%s / %s: %v, %d attempt(s), want %d", trig.name, park.code, err, len(after.Attempts), before+1)
+			}
+			if got := after.Attempts[len(after.Attempts)-1].Cause; got == nil || got.Kind != park.want {
+				t.Errorf("%s / %s: the redelivery's attempt opened with %+v, want %s", trig.name, park.code, got, park.want)
+			}
+		}
+	}
+}
+
+// An orphan the runner adopts lost the runner that executed it: a recovery,
+// whatever the message's trigger was — that trigger's attempt is the one the
+// lost runner opened. The message's other terms stay. Mutation: name the
+// recovery for a launch only.
+func TestAdoptRunningUnderLock_aResumeMessagesOrphanIsARecovery(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	const id = "run-orphan-resume"
+	doc := seedRunningRun(t, st, id)
+	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}, lockLivenessOverride: true}
+	spec := &queue.ResumeSpec{PriorStatus: store.RunStatusPausedOperator, Cause: store.AttemptCapacityRetry, Force: true}
+	msg := &queue.RunMessage{RunID: id, TenantID: "team-1", OwnerID: "u1", Resume: spec}
+
+	out := r.adoptRunningUnderLock(context.Background(), msg, doc, &fakeDelivery{delivered: 2}, doc.UpdatedAt.Add(10*time.Minute))
+	if !out.proceed {
+		t.Fatalf("an orphan older than the floor was not adopted: %+v", out)
+	}
+	if got := deliveryResumeCause(msg.Resume); got != store.AttemptRecovered {
+		t.Fatalf("the adopted resume message names %q, want %q", got, store.AttemptRecovered)
+	}
+	if !msg.Resume.Force {
+		t.Fatal("the adoption dropped the message's own terms")
+	}
+	if spec.Cause != store.AttemptCapacityRetry {
+		t.Fatal("the adoption wrote on the queue's message")
+	}
+}
+
+// The delivery's other options survive the refactor that added its cause
+// (review round 3, F5): its --force reaches the engine's hash guard — a
+// workflow edited since the launch resumes with it, is refused without it —
+// and the claim callback fires once, and only for a delivery that carries a
+// codemode quota. Mutations: drop the force, drop the callback.
+func TestDeliveryResumeOptions_keepTheForceAndTheClaimCallback(t *testing.T) {
+	t.Setenv("ITERION_MODE", "local")
+	wf := &ir.Workflow{
+		Name:  "delivery_options",
+		Entry: "step1",
+		Nodes: map[string]ir.Node{
+			"step1": &ir.AgentNode{BaseNode: ir.BaseNode{ID: "step1"}},
+			"done":  &ir.DoneNode{BaseNode: ir.BaseNode{ID: "done"}},
+		},
+		Edges: []*ir.Edge{{From: "step1", To: "done"}},
+	}
+	for _, c := range []struct {
+		name    string
+		spec    queue.ResumeSpec
+		refused bool
+		claimed int
+	}{
+		{"no force", queue.ResumeSpec{}, true, 0},
+		{"force", queue.ResumeSpec{Force: true}, false, 0},
+		{"force and a codemode quota", queue.ResumeSpec{Force: true, CodemodeQuota: &queue.CodemodeQuotaPatch{Entries: 3}}, false, 1},
+	} {
+		base, err := store.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		const runID = "run-delivery-options"
+		work := t.TempDir()
+		failing := true
+		x := execFunc(func(context.Context, ir.Node, map[string]any) (map[string]any, error) {
+			if failing {
+				return nil, errors.New("the node failed")
+			}
+			return map[string]any{}, nil
+		})
+		mk := func(hash string, opts ...runtime.EngineOption) *runtime.Engine {
+			return runtime.New(wf, base, x, append([]runtime.EngineOption{runtime.WithLogger(iterlog.Nop()), runtime.WithWorkDir(work), runtime.WithSandboxOverride("none"), runtime.WithWorkflowHash(hash)}, opts...)...)
+		}
+		if err := mk("hash-at-launch").Run(context.Background(), runID, nil); err == nil {
+			t.Fatalf("%s: the launch did not fail", c.name)
+		}
+		failing = false
+		claimed := 0
+		spec := c.spec
+		err = mk("hash-edited", deliveryResumeOptions(&spec, func() { claimed++ })...).Resume(context.Background(), runID, nil)
+		if (err != nil) != c.refused {
+			t.Fatalf("%s: resume of an edited workflow: %v, want refused = %v", c.name, err, c.refused)
+		}
+		if claimed != c.claimed {
+			t.Fatalf("%s: the claim callback fired %d time(s), want %d", c.name, claimed, c.claimed)
+		}
+	}
 }

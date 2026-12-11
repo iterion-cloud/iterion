@@ -23,3 +23,24 @@ func TestBuildRunnerCmdCarriesUnlimitedWorkflowOnRunAndResume(t *testing.T) {
 		}
 	}
 }
+
+// The studio server's detached runner passes an automatic resume on to the
+// subprocess: its attempt records a capacity retry, as the in-process
+// resume's does (ADR-184; review round 3, F2c). Only a resume carries it.
+// Mutation: drop the flag from the argv.
+func TestBuildRunnerCmdCarriesAnAutomaticResume(t *testing.T) {
+	cmd, err := buildRunnerCmd(context.Background(), "/bin/true", detachedSpec{Command: runnerCommandResume, RunID: "run-1", FilePath: "wf.bot", Automatic: true})
+	if err != nil {
+		t.Fatalf("buildRunnerCmd: %v", err)
+	}
+	if joined := strings.Join(cmd.Args, " "); !strings.Contains(joined, " --automatic") {
+		t.Fatalf("an automatic resume's args = %q, want --automatic", joined)
+	}
+	cmd, err = buildRunnerCmd(context.Background(), "/bin/true", detachedSpec{Command: runnerCommandResume, RunID: "run-1", FilePath: "wf.bot"})
+	if err != nil {
+		t.Fatalf("buildRunnerCmd: %v", err)
+	}
+	if joined := strings.Join(cmd.Args, " "); strings.Contains(joined, "--automatic") {
+		t.Fatalf("an operator's resume's args = %q, want no --automatic", joined)
+	}
+}
