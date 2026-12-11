@@ -378,6 +378,14 @@ func (g *capacityGuard) enter(ctx context.Context, expect time.Time) (store.Capa
 	sctx, cancel := g.storeCtx(ctx)
 	defer cancel()
 	until := g.r.transitUntil(time.Now())
+	if len(g.holds) == 0 {
+		// A delivery holding nothing begins a transit only to fence its park
+		// write (matched by equality on the instant, never by its liveness):
+		// it lasts the park road's budget, so it lapses before any redelivery
+		// the queue makes without this delivery's nak — after a pod that died
+		// mid-park, at AckWait.
+		until = store.TransitInstant(time.Now().Add(min(g.r.redeliveryHoldTTL(), bareTransitHold)))
+	}
 	entry, err := store.EnterCapacityTransit(sctx, transit, ledger, g.msg.RunID, g.holds, store.CapacityTransit{
 		Until: until, ExpectUntil: expect, ExactQueuedAt: codemodeQuotaQueuedAt(g.msg),
 	})
@@ -1107,6 +1115,11 @@ func (g *capacityGuard) parkStoreFailed(ctx context.Context, owned time.Time, st
 // writes. Its own budget, detached from the park's store writes, so a slow
 // freeze never leaves the park an expired context.
 const programFreezeTimeout = 30 * time.Second
+
+// bareTransitHold bounds the transit of a delivery whose message holds
+// nothing: the park road's budget (the program's freeze, then the run's read,
+// the park and a re-read).
+var bareTransitHold = programFreezeTimeout + 3*capacityStoreTimeout
 
 // freezeProgram freezes the program msg carried for the park of run, a run
 // that started, on behalf of the park source names (runview.FreezeProgram),

@@ -341,7 +341,8 @@ The ledger keeps no cap: whether a key is capped is the server's to know,
 which is why the runner hands the run back to an admission instead of
 reserving a place itself. A row left by a cap removed while earlier runs
 spent the key keeps counting them, even once they end: an entry is evicted
-only by the reconcile of an admission refused on a full row, and a key whose
+only by the reconcile of an admission refused on a full row, or by the run's
+deletion, and a key whose
 cap is removed is not reserved on again. Such a row parks every redelivery
 that holds no place on the key, and the retry sweeper's admission resumes
 it.

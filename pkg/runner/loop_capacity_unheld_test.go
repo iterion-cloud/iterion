@@ -586,3 +586,46 @@ func TestWarmContinuation_ALedgerThatCannotAnswerRefusesAndCounts(t *testing.T) 
 		t.Fatalf("claim errors counted %v, want one per unheld subject (2)", got)
 	}
 }
+
+// A delivery whose message holds nothing begins a transit that lasts its park
+// road's budget, not the redelivery hold: when its pod dies before the nak, the
+// queue redelivers at AckWait, and that delivery finds the transit lapsed,
+// checks the unheld subject and parks the run. Red when the bare transit lasts
+// the full hold — the redelivery reads the run as holding its places and
+// resumes it past the cap.
+func TestCapacityPickup_AnUnheldTransitLapsesBeforeAnUnackedRedelivery(t *testing.T) {
+	saved := bareTransitHold
+	bareTransitHold = 300 * time.Millisecond
+	t.Cleanup(func() { bareTransitHold = saved })
+	const capped = "fp-capped-after-the-admission"
+	f := newGuardFixture(t, "cap-unheld-pod-died", store.FailureInterrupted, "")
+	ctx := idCtx()
+	ledger := store.AsCredSlotStore(f.fs)
+	if err := ledger.ReleaseCredSlot(ctx, capFP, f.msg.RunID, f.token); err != nil {
+		t.Fatal(err)
+	}
+	if adm, err := ledger.ReserveCredSlot(ctx, capped, "another-run", 1); err != nil || !adm.Granted {
+		t.Fatalf("the other run's admission: %+v %v", adm, err)
+	}
+	if err := f.fs.SetRunCredStamp(ctx, f.msg.RunID, store.RunCredStamp{Fingerprints: []string{capFP, capped}, CapacityStamped: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.fs.UpdateRunOutcome(ctx, f.msg.RunID, store.RunStatusFailedResumable, "",
+		store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: time.Now().Add(-time.Second)},
+		[]store.RunStatus{store.RunStatusFailedResumable}); err != nil {
+		t.Fatal(err)
+	}
+	f.msg.Capacity = &queue.CapacityAdmission{}
+	f.r.cfg.RedeliveryHoldTTL = 3 * time.Second
+	f.r.cfg.Store = &transitFaults{parkingStore: f.park, parkFails: 1}
+	// Delivery 2: the park is refused, and the pod dies — no end, no nak.
+	if _, out, proceed := f.r.capacityAtPickup(context.Background(), f.msg, f.load(t), 2, iterlog.Nop()); proceed {
+		t.Fatalf("delivery 2 proceeded: %+v", out)
+	}
+	// The queue redelivers at AckWait (scaled: 1 s, inside the 3 s hold).
+	time.Sleep(time.Second)
+	_, out, proceed := f.r.capacityAtPickup(context.Background(), f.msg, f.load(t), 3, iterlog.Nop())
+	if proceed {
+		t.Fatalf("the redelivery after a pod died mid-park resumes the run in place while the ledger counts a holder on %s: %+v", capped, out)
+	}
+}
