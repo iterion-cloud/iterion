@@ -113,6 +113,10 @@ func (e *Engine) ResumePark(ctx context.Context, runID string) error {
 // persisted as human answers or artifacts; callers must be able to derive
 // them again from the durable run record on every resume.
 func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers, hostInputs map[string]any) (resultErr error) {
+	// A trigger's cause (WithResumeCause) is this resume's, as the scratch's
+	// consent is: an engine resumed again — the auto-resume loop's next
+	// re-drive — was not triggered by it (ADR-184).
+	defer func() { e.resumeCause = "" }()
 	// A resume is a new entry and cannot inherit a prepared birth acquisition.
 	ctx = e.withPreparedQueuedStart(ctx, nil)
 	ctx, r, err := store.LoadRunWithValueFormat(ctx, e.store, runID)
@@ -2216,11 +2220,10 @@ func pauseKind(kind store.AttemptCauseKind) bool {
 // pause to the next attempt's cause, durably. The caller's cp loses it too,
 // so a park that writes cp back cannot restore it.
 func (e *Engine) consumePauseTime(ctx context.Context, r *store.Run, cp *store.Checkpoint) {
-	if cp == nil || cp.PausedAt == nil {
+	if !carriesPauseTime(cp) {
 		return
 	}
-	consumed := *cp
-	consumed.PausedAt = nil
+	consumed := withoutPauseTime(*cp)
 	err := e.store.SaveCheckpoint(ctx, r.ID, &consumed)
 	if err != nil {
 		err = e.store.SaveCheckpoint(ctx, r.ID, &consumed)
@@ -2229,7 +2232,27 @@ func (e *Engine) consumePauseTime(ctx context.Context, r *store.Run, cp *store.C
 		e.logger.Error("resume %s: could not clear the consumed pause time — a later park may hand it to the next attempt's cause: %v", r.ID, err)
 	}
 	r.Checkpoint = &consumed
+	*cp = withoutPauseTime(*cp)
+}
+
+// carriesPauseTime reports whether cp holds the time of a pause: its own,
+// or a fan-out's pending gate's.
+func carriesPauseTime(cp *store.Checkpoint) bool {
+	return cp != nil && (cp.PausedAt != nil || (cp.Parallel != nil && cp.Parallel.PendingPausedAt != nil))
+}
+
+// withoutPauseTime is cp without the time of the pause a claim closes: its
+// own, and a fan-out's pending gate's — which every sibling's checkpoint
+// write copies back (applyPendingPause) until the gate pauses again. The
+// parallel snapshot is copied, never written in place.
+func withoutPauseTime(cp store.Checkpoint) store.Checkpoint {
 	cp.PausedAt = nil
+	if cp.Parallel != nil && cp.Parallel.PendingPausedAt != nil {
+		p := cloneParallelCheckpoint(cp.Parallel)
+		p.PendingPausedAt = nil
+		cp.Parallel = p
+	}
+	return cp
 }
 
 // consumePausePointer clears the interaction evidence off the persisted
@@ -2244,10 +2267,15 @@ func (e *Engine) consumePauseTime(ctx context.Context, r *store.Run, cp *store.C
 // gate re-pauses and re-asks, answers intact. The pause's time goes with
 // its pointer (consumePauseTime says why).
 func (e *Engine) consumePausePointer(ctx context.Context, r *store.Run, cp *store.Checkpoint) {
-	if cp == nil || (cp.InteractionID == "" && len(cp.InteractionQuestions) == 0 && cp.PausedAt == nil) {
+	if cp == nil || (cp.InteractionID == "" && len(cp.InteractionQuestions) == 0 && !carriesPauseTime(cp)) {
 		return
 	}
 	e.saveClaimedCheckpoint(ctx, r, cp, fmt.Sprintf("could not clear the consumed pause pointer — a later park may replay interaction %q over the operator's answers", cp.InteractionID))
+	// The resumed fan-out's state is rebuilt from cp: its pending gate's time
+	// goes, or the siblings' writes put it back.
+	if cp.Parallel != nil && cp.Parallel.PendingPausedAt != nil {
+		*cp = withoutPauseTime(*cp)
+	}
 }
 
 // saveClaimedCheckpoint persists cp on a run this engine has claimed, its
@@ -2257,12 +2285,11 @@ func (e *Engine) consumePausePointer(ctx context.Context, r *store.Run, cp *stor
 // InteractionID in memory. One retry, then said with what the failure leaves
 // (failure): aborting here would wedge a run already claimed running.
 func (e *Engine) saveClaimedCheckpoint(ctx context.Context, r *store.Run, cp *store.Checkpoint, failure string) {
-	consumed := *cp
+	consumed := withoutPauseTime(*cp)
 	consumed.InteractionID = ""
 	consumed.InteractionQuestions = nil
 	consumed.RecoveryPause = false
 	consumed.RecoveryCode = ""
-	consumed.PausedAt = nil
 	err := e.store.SaveCheckpoint(ctx, r.ID, &consumed)
 	if err != nil {
 		err = e.store.SaveCheckpoint(ctx, r.ID, &consumed)

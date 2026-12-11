@@ -528,12 +528,13 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 			logArgs: []any{msg.RunID, run.Status},
 		}
 	}
-	if msg.Resume != nil && run.Status == store.RunStatusFailedResumable {
+	if msg.Resume != nil && (run.Status == store.RunStatusFailedResumable || run.Status == store.RunStatusPausedOperator) {
 		// Every cloud resume moves its run to queued before it publishes, so
-		// a resume delivery that reads it parked was parked since by one of
-		// its own earlier deliveries: the attempt that delivery opened
-		// carries the trigger's cause, and this one's is what the park's
-		// code says happened since (ADR-184).
+		// a resume delivery that reads it parked or paused was stopped since
+		// by one of its own earlier deliveries: the attempt that delivery
+		// opened carries the trigger's cause, and this one's is what the run
+		// says happened since — a park's code, or an operator's pause whose
+		// ack its lost runner never sent (ADR-184).
 		msg.Resume = redeliveredResume(msg.Resume, redeliveryCause(run))
 	}
 	// running (a live owner, or an orphan — told apart under the lock), a

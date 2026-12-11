@@ -408,3 +408,26 @@ func TestDeliveryResumeOptions_keepTheForceAndTheClaimCallback(t *testing.T) {
 		}
 	}
 }
+
+// A resume message redelivered to a run its operator paused since — the
+// operator paused the resumed run, and its runner was lost before the ack:
+// the next attempt is a recovery, not the trigger's cause again nor an
+// operator's resume nobody made (review round 3, bounded round F3).
+// Mutation: name the cause from the run only when it reads failed.
+func TestDispositionForStatus_aResumeRedeliveredToAnOperatorsPauseIsARecovery(t *testing.T) {
+	for _, spec := range []queue.ResumeSpec{
+		{PriorStatus: store.RunStatusFailedResumable},
+		{PriorStatus: store.RunStatusFailedResumable, Cause: store.AttemptCapacityRetry},
+		{PriorStatus: store.RunStatusPausedOperator},
+	} {
+		run := &store.Run{ID: "run-operator-paused", Status: store.RunStatusPausedOperator, Checkpoint: &store.Checkpoint{NodeID: "step1"}}
+		again := spec
+		msg := &queue.RunMessage{RunID: run.ID, Resume: &again}
+		if out := dispositionForStatus(msg, run); !out.proceed {
+			t.Fatalf("%+v: the redelivery was not admitted: %+v", spec, out)
+		}
+		if got := deliveryResumeCause(msg.Resume); got != store.AttemptRecovered {
+			t.Errorf("%+v: the redelivery names %q, want %q", spec, got, store.AttemptRecovered)
+		}
+	}
+}

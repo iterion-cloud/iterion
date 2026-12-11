@@ -687,3 +687,98 @@ func TestAttemptCause_aFailureResumeParkedAtItsSandboxKeepsNoClosedPause(t *test
 		t.Fatalf("the operator's next resume records %+v, want operator_resume with no closed pause", c)
 	}
 }
+
+// A trigger's cause is one resume's (WithResumeCause), as the scratch's
+// consent is: an engine resumed again — the auto-resume loop re-drives the
+// one engine `iterion resume --automatic` built — opens its next attempt on
+// its own path. Mutation: keep the cause across resumes.
+func TestAttemptCause_aTriggersCauseLastsOneResume(t *testing.T) {
+	t.Setenv("ITERION_MODE", "local")
+	wf := twoStepWorkflow("cause_one_resume")
+	fails := 2
+	x := newStubExecutor()
+	x.on("step1", func(map[string]any) (map[string]any, error) { return map[string]any{"ok": true}, nil })
+	x.on("step2", func(map[string]any) (map[string]any, error) {
+		if fails > 0 {
+			fails--
+			return nil, errors.New("step2 broke")
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	s := tmpStore(t)
+	const runID = "run-cause-one-resume"
+	if err := New(wf, s, x).Run(context.Background(), runID, nil); err == nil {
+		t.Fatal("Run: want step2's failure")
+	}
+	eng := New(wf, s, x, WithResumeCause(store.AttemptCapacityRetry))
+	if err := eng.Resume(context.Background(), runID, nil); err == nil {
+		t.Fatal("the triggered resume: want step2's second failure")
+	}
+	if c := lastAttemptCause(t, s, runID); c == nil || c.Kind != store.AttemptCapacityRetry {
+		t.Fatalf("the triggered resume opened with %+v, want capacity_retry", c)
+	}
+	if err := eng.Resume(context.Background(), runID, nil); err != nil {
+		t.Fatalf("the engine's next resume: %v", err)
+	}
+	if c := lastAttemptCause(t, s, runID); c == nil || c.Kind != store.AttemptResumedAfterFailure {
+		t.Fatalf("the engine's next resume opened with %+v, want resumed_after_failure — the trigger's cause was the previous resume's", c)
+	}
+}
+
+// A claim consumes a fan-out's pending gate's time with the pause's own: on
+// the persisted checkpoint and on the caller's, from which the resumed
+// fan-out is rebuilt — every sibling's checkpoint write copies the pending
+// time back (applyPendingPause) until the gate pauses again. The snapshot
+// is copied, never written in place. Mutations: keep the pending time on
+// the persisted copy, on the caller's checkpoint, or clear it in place.
+func TestAttemptCause_aClaimConsumesAFanOutsPendingPauseTime(t *testing.T) {
+	s := tmpStore(t)
+	e := &Engine{store: s, logger: iterlog.Nop()}
+	ctx := context.Background()
+	t0 := time.Now().UTC().Truncate(time.Millisecond)
+	pending := func() *store.Checkpoint {
+		at := t0
+		return &store.Checkpoint{
+			NodeID:        "dispatch",
+			InteractionID: "interaction-a",
+			PausedAt:      &at,
+			Parallel: &store.ParallelCheckpoint{
+				RouterNodeID: "dispatch", InvocationKey: "dispatch",
+				PendingBranchID: "branch_a", PendingNodeID: "gate", PendingInteractionID: "interaction-a",
+				PendingPausedAt: &at,
+				Branches:        map[string]*store.BranchCheckpoint{"branch_a": {BranchID: "branch_a", CurrentNodeID: "gate"}},
+			},
+		}
+	}
+	for _, claim := range []struct {
+		name    string
+		consume func(r *store.Run, cp *store.Checkpoint)
+	}{
+		{"the failure claim", func(r *store.Run, cp *store.Checkpoint) { e.consumePauseTime(ctx, r, cp) }},
+		{"the pause claim", func(r *store.Run, cp *store.Checkpoint) { e.consumePausePointer(ctx, r, cp) }},
+	} {
+		runID := "run-cause-fanout-" + strings.ReplaceAll(claim.name, " ", "-")
+		seedRunningResume(t, s, runID)
+		cp := pending()
+		original := cp.Parallel
+		r := mustLoadRun(t, s, runID)
+		claim.consume(r, cp)
+		persisted := mustLoadRun(t, s, runID).Checkpoint
+		if persisted.PausedAt != nil || persisted.Parallel == nil || persisted.Parallel.PendingPausedAt != nil {
+			t.Fatalf("%s: the persisted checkpoint keeps a closed pause's time: %v / %+v", claim.name, persisted.PausedAt, persisted.Parallel)
+		}
+		if cp.Parallel == nil || cp.Parallel.PendingPausedAt != nil {
+			t.Fatalf("%s: the caller's checkpoint keeps the pending gate's time: %+v", claim.name, cp.Parallel)
+		}
+		if original.PendingPausedAt == nil || !original.PendingPausedAt.Equal(t0) {
+			t.Fatalf("%s: the claim wrote on the parallel snapshot it was handed", claim.name)
+		}
+		// The resumed fan-out is rebuilt from the caller's checkpoint; a
+		// sibling's write then puts no closed pause back.
+		written := &store.Checkpoint{}
+		applyPendingPause(written, newParallelExecutionState(cp.Parallel).snapshot())
+		if written.PausedAt != nil {
+			t.Fatalf("%s: a sibling's write after the claim carries the closed pause %v", claim.name, written.PausedAt)
+		}
+	}
+}
