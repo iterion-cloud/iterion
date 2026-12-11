@@ -1,6 +1,6 @@
 module github.com/iterion-cloud/iterion
 
-go 1.26.11
+go 1.26.12
 
 // Local fork: raises the app-server/CLI stdout scanner cap (1 MB → 64 MB) and
 // surfaces scanner failures instead of dying silently. Codex image-generation
@@ -146,8 +146,8 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0
 	go.opentelemetry.io/proto/otlp v1.11.0
 	go.yaml.in/yaml/v2 v2.4.4
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.62.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.48.0
 	golang.org/x/text v0.44.0
