@@ -1304,7 +1304,7 @@ func TestRunAdviceRunsFromACheckoutWhosePathHoldsASpace(t *testing.T) {
 	bin := t.TempDir()
 	// A gh that knows one pull request, whose head the remote cannot fetch:
 	// the run fails after it owns its worktree, and gives its advice.
-	gh := "#!/bin/sh\ncase \"$2\" in\n*/files*) echo '[]';;\n*) echo '{\"number\":1,\"state\":\"open\",\"draft\":false,\"base\":{\"ref\":\"main\"},\"head\":{\"ref\":\"x\",\"sha\":\"" + sha + "\",\"repo\":{\"full_name\":\"SocialGouv/iterion\"}},\"user\":{\"login\":\"u\"}}';;\nesac\n"
+	gh := "#!/bin/sh\ncase \"$2\" in\n*/files*) echo '[]';;\n*) echo '{\"number\":1,\"state\":\"open\",\"draft\":false,\"base\":{\"ref\":\"main\"},\"head\":{\"ref\":\"x\",\"sha\":\"" + sha + "\",\"repo\":{\"full_name\":\"o/r\"}},\"user\":{\"login\":\"u\"}}';;\nesac\n"
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1316,7 +1316,7 @@ func TestRunAdviceRunsFromACheckoutWhosePathHoldsASpace(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
 	var stdout, stderr strings.Builder
-	err := cmdRun(context.Background(), []string{"-id", "r(1)", "-setup", "", "1"}, &stdout, &stderr)
+	err := cmdRun(context.Background(), []string{"-repo", "o/r", "-id", "r(1)", "-setup", "", "1"}, &stdout, &stderr)
 	if err == nil {
 		t.Fatal("cmdRun: no error — want a failure after the worktree is made")
 	}
