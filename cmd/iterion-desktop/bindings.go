@@ -183,7 +183,7 @@ func (a *App) GetAppInfo() AppInfo {
 		License:       "MIT",
 		Homepage:      "https://github.com/iterion-cloud/iterion",
 		IssueTracker:  "https://github.com/iterion-cloud/iterion/issues",
-		Documentation: "https://socialgouv.github.io/iterion/",
+		Documentation: "https://iterion-cloud.github.io/iterion/",
 	}
 }
 

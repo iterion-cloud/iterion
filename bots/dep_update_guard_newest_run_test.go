@@ -22,7 +22,7 @@ import (
 )
 
 // The slot and order fields of a check run, in the shape the live rollup
-// carries. Read on SocialGouv/iterion: PR #3803 (head 238088c55) holds two
+// carries. Read on iterion-cloud/iterion: PR #3803 (head 238088c55) holds two
 // 🛡️ Trivy suites created in the same second (124125695425, its fs-scan
 // cancelled as run 140112051708, and 124125697108, green as run
 // 140112060286) and a govulncheck run from two apps (GitHub Actions 15368,

@@ -2418,7 +2418,7 @@ func operatorGateDisabled(vars map[string]string) bool {
 // A required check lives on ONE head SHA: if the bot does not re-run when the
 // author pushes a fix, the status is simply absent from the new head —
 // indistinguishable from "never reviewed" — and the PR is blocked with no way
-// forward but an admin bypass (observed live on SocialGouv/iterion#300). So
+// forward but an admin bypass (observed live on iterion-cloud/iterion#300). So
 // re-review on sync is not an operator preference on such a repo, it is what
 // makes the gate survivable. Derived from the DECLARED capability, never from
 // a bot id.

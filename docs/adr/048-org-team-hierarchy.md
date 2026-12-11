@@ -178,7 +178,7 @@ one team therefore made them admin of its whole org — every team in it, its
 roster, its sign-in and its usage — and the org invitation, which reuses the
 team invitation, could not say the two apart.
 
-The operator decided (SocialGouv/iterion#3744) that the team role and the org
+The operator decided (iterion-cloud/iterion#3744) that the team role and the org
 role are two decisions:
 
 - **A team grant mirrors an org member**, whatever its rank, owner included

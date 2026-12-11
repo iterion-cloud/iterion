@@ -3,8 +3,9 @@
 The repository lives at `github.com/iterion-cloud/iterion`. The Go module and every
 `github.com/SocialGouv/iterion` reference follow it. Other spellings of the old location are handled
 separately and the script leaves them alone: bare slugs (`SocialGouv/iterion`, as in issue
-references), `raw.githubusercontent.com/SocialGouv/iterion`, `ghcr.io/socialgouv/iterion` and
-`socialgouv.github.io`.
+references), `raw.githubusercontent.com/SocialGouv/iterion` and `ghcr.io/socialgouv/iterion`. It
+leaves the former GitHub Pages host alone too: the change that points the repository's references at
+iterion-cloud moves the documentation and installer to `iterion-cloud.github.io`.
 
 ## The two commits
 

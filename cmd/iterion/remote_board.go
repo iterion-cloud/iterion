@@ -291,7 +291,7 @@ differently binds with --status-map; the map must be injective (two columns on
 one state is refused, naming the collision).
 
 Examples:
-  iterion remote board bind --project SocialGouv/203 --connection conn_123
+  iterion remote board bind --project iterion-cloud/1 --connection conn_123
   iterion remote board bind --project acme/7 --connection conn_123 \
     --status-map "Todo=ready,Doing=in_progress,Shipped=done" --sync-every 5m`,
 	Args: cobra.NoArgs,
@@ -367,7 +367,7 @@ func init() {
 	remoteLabelsCmd.AddCommand(remoteLabelsListCmd, remoteLabelsRenameCmd, remoteLabelsMergeCmd, remoteLabelsDeleteCmd)
 	remoteBoardCmd.AddCommand(remoteBoardGetCmd, remoteBoardSetCmd,
 		remoteBoardBindCmd, remoteBoardShowCmd, remoteBoardUnbindCmd)
-	remoteBoardBindCmd.Flags().StringVar(&remoteBoardBindOpts.Project, "project", "", "The project board as <owner>/<number> (e.g. SocialGouv/203) (required)")
+	remoteBoardBindCmd.Flags().StringVar(&remoteBoardBindOpts.Project, "project", "", "The project board as <owner>/<number> (e.g. iterion-cloud/1) (required)")
 	remoteBoardBindCmd.Flags().StringVar(&remoteBoardBindOpts.OwnerKind, "owner-kind", "", "Namespace the board lives under: org (default) or user")
 	remoteBoardBindCmd.Flags().StringVar(&remoteBoardBindOpts.Connection, "connection", "", "Forge connection id whose credential reads the board (required)")
 	remoteBoardBindCmd.Flags().StringVar(&remoteBoardBindOpts.StatusMap, "status-map", "", `Override the column vocabulary: "Todo=ready,Doing=in_progress,Shipped=done"`)

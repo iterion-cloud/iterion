@@ -82,9 +82,9 @@ code is in the session's context, then by what a lot unblocks.
 gh issue list --label debt:caused --state open
 gh issue list --label debt:revealed --state all --search 'Refs #<anchor>'
 gh api -X GET search/issues --jq .total_count \
-  -f q='repo:SocialGouv/iterion is:issue created:<from>..<to>'
+  -f q='repo:iterion-cloud/iterion is:issue created:<from>..<to>'
 gh api -X GET search/issues --jq .total_count \
-  -f q='repo:SocialGouv/iterion is:issue closed:<from>..<to> reason:completed'
+  -f q='repo:iterion-cloud/iterion is:issue closed:<from>..<to> reason:completed'
 ```
 
 The trend to watch is opened against closed per week; a chantier's balance is

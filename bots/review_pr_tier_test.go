@@ -9,7 +9,7 @@ import (
 )
 
 // TestReviewPRTierExpand pins the review-tier resolution (native:685 /
-// SocialGouv/iterion#685) at the expression level: guard (the default)
+// iterion-cloud/iterion#685) at the expression level: guard (the default)
 // must reproduce the bot's pre-#685 hardcoded literals byte-for-byte, each
 // tier must supply its documented preset, and an explicit (non-sentinel)
 // value on any of the underlying vars must win over the tier — the tier is

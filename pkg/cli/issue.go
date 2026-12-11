@@ -599,7 +599,7 @@ func resolveImportProjectRef(provider forge.Provider, opts IssueImportOptions) (
 	}
 	ref, err := forge.ParseProjectRef(raw)
 	if err != nil {
-		return forge.ProjectRef{}, false, fmt.Errorf("issue import: --project must be <owner>/<number> (e.g. SocialGouv/203): %w", err)
+		return forge.ProjectRef{}, false, fmt.Errorf("issue import: --project must be <owner>/<number> (e.g. iterion-cloud/1): %w", err)
 	}
 	switch kind := strings.TrimSpace(opts.ProjectOwnerKind); kind {
 	case "":

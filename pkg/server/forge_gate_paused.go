@@ -14,7 +14,7 @@ import (
 // launch, and that claim reads "review in progress" for as long as the pause
 // lasts: a required check pending for days, a pull request nobody can merge,
 // and nothing anywhere saying a person is expected to act. Measured on
-// SocialGouv/iterion from 2026-10-12 to 2026-11-26: 25 Vetty runs paused (23
+// iterion-cloud/iterion from 2026-10-12 to 2026-11-26: 25 Vetty runs paused (23
 // on a node recovery pause after AUTH_FAILED, 2 at a human node), each left
 // the required check pending until its pull request closed, and the operator
 // read the silence as "the reviewer does not review" (#3768).

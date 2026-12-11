@@ -791,7 +791,7 @@ default; set `tracker.github.token: $GITHUB_TOKEN` for headless / CI.
 tracker:
   kind: github
   github:
-    repo: SocialGouv/iterion
+    repo: iterion-cloud/iterion
     token: $GITHUB_TOKEN                # optional
     include_labels: [dispatcher-eligible]
     exclude_labels: [blocked, on-hold]
@@ -836,12 +836,12 @@ convention to maintain.
 tracker:
   kind: github
   github:
-    repo: SocialGouv/iterion
+    repo: iterion-cloud/iterion
     token: $GITHUB_TOKEN                # REQUIRED in board mode
     claimed_label: iterion-claimed      # the claim is still a label
     project:
-      owner: SocialGouv
-      number: 203
+      owner: iterion-cloud
+      number: 1
       # owner_kind: org                 # or "user"; default org
       # candidate_statuses: [Planned]   # the columns eligible for dispatch
       # status_map:                     # override the shipped vocabulary

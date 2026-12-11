@@ -2,7 +2,7 @@
 
 - **Status**: Accepted (ARB-111, session-vagues46, 2026-10-29)
 Date: 2026-10-29
-Issue: SocialGouv/iterion#2086
+Issue: iterion-cloud/iterion#2086
 
 ## Context
 

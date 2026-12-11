@@ -147,7 +147,7 @@ Webhook config ([`pkg/webhooks/types.go`](../pkg/webhooks/types.go)):
 ## <a name="review-tiers"></a>Review tiers — glance / guard / audit
 
 A repo's criticality or budget policy can pick ONE preset (`review_tier`)
-instead of tuning five separate vars ([SocialGouv/iterion#685](https://github.com/iterion-cloud/iterion/issues/685)):
+instead of tuning five separate vars ([iterion-cloud/iterion#685](https://github.com/iterion-cloud/iterion/issues/685)):
 
 | Tier | severity_threshold | max_findings | post_to_board | review_mode | Reviewer model |
 |------|---------------------|--------------|----------------|-------------|-----------------|
@@ -308,7 +308,7 @@ The notice is posted for **every run that owes the gate a verdict** —
 which includes a fixer that gates the head it pushes — but its wording is
 the review's ("the verdict lands here … a new push restarts it sooner"), so
 a parked fixer reads as a parked review, and the advice is the one thing not
-to do while a fixer works. Known gap, tracked as SocialGouv/iterion#650: the
+to do while a fixer works. Known gap, tracked as iterion-cloud/iterion#650: the
 notice should name the parked run's role.
 
 ### A run paused for a human answers its check within a bound
@@ -359,7 +359,7 @@ Symmetrically, a pull request that **closes or merges** ends every run bound
 to it and **disarms** their retries: an in-flight review would keep spending
 quota on a diff nobody will merge, and a parked one would wake hours later
 to comment on a dead PR. See [webhooks.md](webhooks.md). Known gap
-(SocialGouv/iterion#663): a redelivery already in flight at the close can
+(iterion-cloud/iterion#663): a redelivery already in flight at the close can
 re-claim the run seconds after it was stopped — check `iterion remote runs
 list` after a merge and cancel a reviver by hand.
 
@@ -832,7 +832,7 @@ The close collaboration between the reviewer (Revi), the fixer
 `dep-update-guard`) on a **shared gate** is a design point, not an
 accident — but until it is written down in one place, the next agent
 re-derives it from three scattered sections. This is that place
-([SocialGouv/iterion#650](https://github.com/iterion-cloud/iterion/issues/650)).
+([iterion-cloud/iterion#650](https://github.com/iterion-cloud/iterion/issues/650)).
 
 **What IS wired today:**
 
@@ -871,7 +871,7 @@ re-derives it from three scattered sections. This is that place
   a new push restarts it sooner"), the fixer's ("don't push to this branch
   meanwhile — the run re-clones the head when it resumes"), and a neutral
   one for any other role — never a bot-id branch in the engine
-  ([SocialGouv/iterion#683](https://github.com/iterion-cloud/iterion/pull/683); before it, a
+  ([iterion-cloud/iterion#683](https://github.com/iterion-cloud/iterion/pull/683); before it, a
   parked Billy read as a parked Revi, observed live on PR #646).
 
 <a name="what-is-not-wired"></a>
@@ -895,7 +895,7 @@ re-derives it from three scattered sections. This is that place
   `pending` link does not cover the heal lane**, so it can never stand in
   for the run list. See
   [revi-billy-loop.md's "What to expect on the PR"](revi-billy-loop.md#what-to-expect-on-the-pr)
-  and (SocialGouv/iterion#664) for the tracking card on the two lanes that
+  and (iterion-cloud/iterion#664) for the tracking card on the two lanes that
   still have no pre-push signal.
 
 **Operator rules, one line each:**

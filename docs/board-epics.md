@@ -3,7 +3,7 @@
 <!-- The "Two axes" heading below carries no emoji on purpose: it is linked by
      anchor, and a leading emoji slugs differently on GitHub than in VitePress. -->
 
-**Read it when** you add a ticket to the [board](https://github.com/orgs/SocialGouv/projects/203),
+**Read it when** you add a ticket to the [board](https://github.com/orgs/iterion-cloud/projects/1),
 create or retire an epic, wonder why a card is in the wrong column, or need to
 know which view answers your question.
 
@@ -246,7 +246,7 @@ there is no third grouped view — the same read is one `filterQuery` away on
 Verify by reading it back rather than trusting the UI:
 
 ```bash
-gh api graphql -f query='query{organization(login:"SocialGouv"){projectV2(number:203){
+gh api graphql -f query='query{organization(login:"iterion-cloud"){projectV2(number:1){
   views(first:20){nodes{number name layout
     groupByFields(first:3){nodes{... on ProjectV2FieldCommon{name}}}
     verticalGroupByFields(first:3){nodes{... on ProjectV2FieldCommon{name}}}}}}}}'

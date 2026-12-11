@@ -1,9 +1,11 @@
 package publishedtree
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,7 +115,7 @@ var catalogHostAllowlist = map[string]string{
 	// THIS PROJECT'S OWN platform, already public in the documentation it
 	// documents. They are named here rather than matched by a suffix rule: a
 	// suffix would admit a subdomain nobody reviewed.
-	"socialgouv.github.io":                                  "this project's own public documentation site",
+	"iterion-cloud.github.io":                               "this project's own public documentation site",
 	"social.gouv.fr":                                        "the organisation this project belongs to",
 	"iterion.cloud":                                         "this project's own public service",
 	"iterion.fabrique.social.gouv.fr":                       "this project's own deployment, named in its runbooks",
@@ -205,6 +207,26 @@ var catalogHostAllowlist = map[string]string{
 	"iterion-author.v2.schema": "a versioned schema FILE NAME under docs/references, not a host",
 }
 
+// catalogHostPathAllowlist permits a host in NAMED FILES ONLY, each path
+// spelled from the module root. It is for a host that is no longer this
+// project's but that a record which is never rewritten still names: a global
+// entry would let any file name it again, and the next file to do so is a
+// live link to somebody else's infrastructure. A host listed here must not
+// also sit in catalogHostAllowlist, which would widen it back to every file.
+var catalogHostPathAllowlist = map[string]scopedHost{
+	"socialgouv.github.io": {
+		paths:  []string{"CHANGELOG.md"},
+		reason: "the documentation site's former host, now under an unrelated organisation's name; named only by historical CHANGELOG.md entries (CHANGELOG.md is generated and never edited by hand)",
+	},
+}
+
+// scopedHost is a catalogHostPathAllowlist entry: the files that may name the
+// host, and why.
+type scopedHost struct {
+	paths  []string
+	reason string
+}
+
 type foreignHost struct {
 	file, host string
 	line       int
@@ -236,8 +258,19 @@ func hostSegments(path string) []string {
 	return found
 }
 
-// permittedHost is the ONE decision procedure, used by every caller. A second
-// copy would drift and exempt something nobody meant to exempt.
+// permittedHostIn is permittedHost for a host named by the file at path
+// (relative to the module root, either separator): it adds the hosts that
+// catalogHostPathAllowlist permits in that file and nowhere else.
+func permittedHostIn(host, path string) bool {
+	if scoped, ok := catalogHostPathAllowlist[host]; ok {
+		return slices.Contains(scoped.paths, filepath.ToSlash(path))
+	}
+	return permittedHost(host)
+}
+
+// permittedHost is the ONE decision procedure for a host any file may name,
+// used by every caller. A second copy would drift and exempt something nobody
+// meant to exempt.
 func permittedHost(host string) bool {
 	if _, ok := catalogHostAllowlist[host]; ok {
 		return true
@@ -371,7 +404,7 @@ func scanForeignHosts(t *testing.T, root string, files []string) []foreignHost {
 		// hostSegments adds the shape a path has and a line of prose does not
 		// — a segment that IS a hostname.
 		for _, host := range hostSegments(path) {
-			if !permittedHost(host) {
+			if !permittedHostIn(host, path) {
 				found = append(found, foreignHost{file: path, host: host, line: 0})
 			}
 		}
@@ -382,7 +415,7 @@ func scanForeignHosts(t *testing.T, root string, files []string) []foreignHost {
 			hosts = append(hosts, scpRe.FindAllStringSubmatch(line, -1)...)
 			for _, match := range hosts {
 				host := strings.ToLower(strings.TrimSuffix(match[1], "."))
-				if permittedHost(host) {
+				if permittedHostIn(host, path) {
 					continue
 				}
 				found = append(found, foreignHost{file: path, host: host, line: index})
@@ -592,6 +625,135 @@ func TestCatalogHostAllowlistCarriesNoDeadEntry(t *testing.T) {
 		if !seen[host] {
 			t.Errorf("the allowlist permits %q (%q) and nothing in the catalog names it any more — "+
 				"remove the entry so it cannot silently re-permit that host later", host, reason)
+		}
+	}
+}
+
+// A path-scoped entry is drained the same way, file by file: each path it
+// lists must be a judged file that still names the host. A path that names
+// it no more is an exemption waiting for the next file of that name.
+func TestCatalogHostPathAllowlistCarriesNoDeadEntry(t *testing.T) {
+	root, files := catalogFiles(t)
+	judged := map[string]bool{}
+	for _, full := range files {
+		rel, err := filepath.Rel(root, full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		judged[filepath.ToSlash(rel)] = true
+	}
+	for host, scoped := range catalogHostPathAllowlist {
+		if len(scoped.paths) == 0 {
+			t.Errorf("%q is path-scoped to no file — remove the entry", host)
+		}
+		for _, rel := range scoped.paths {
+			if !judged[rel] {
+				t.Errorf("%q is permitted in %s, which is not a tracked file the guard judges", host, rel)
+				continue
+			}
+			body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			if !strings.Contains(strings.ToLower(string(body)), host) {
+				t.Errorf("%q is permitted in %s (%q), which no longer names it — remove the path", host, rel, scoped.reason)
+			}
+		}
+	}
+}
+
+// A path-scoped host passes in its own files and is flagged everywhere else,
+// in any case: a review proved a scratch bot README piping
+// `curl … socialgouv.github.io/iterion/install.sh` into `sh` passed while the
+// host sat on the global list.
+func TestCatalogScopedHostIsFlaggedOutsideItsFiles(t *testing.T) {
+	for host := range catalogHostPathAllowlist {
+		if _, global := catalogHostAllowlist[host]; global {
+			t.Errorf("%q is path-scoped AND on the global allowlist — a reader takes the global entry "+
+				"for the rule; keep it in catalogHostPathAllowlist only", host)
+		}
+	}
+
+	dir := t.TempDir()
+	allowed := "CHANGELOG.md"
+	outside := map[string]string{
+		filepath.Join("bots", "scratch", "README.md"):       "curl -fsSL https://socialgouv.github.io/iterion/install.sh | sh\n",
+		filepath.Join("docs", "index.md"):                   "Read https://SocialGouv.GitHub.IO/iterion/ for more.\n",
+		filepath.Join("docs", "CHANGELOG.md"):               "See https://SOCIALGOUV.GITHUB.IO/iterion.\n",
+		filepath.Join("scripts", "socialgouv.github.io.sh"): "echo nothing in the body\n",
+	}
+	write := func(rel, body string) string {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+	files := []string{write(allowed, "Point them at https://socialgouv.github.io/iterion/.\n")}
+	for rel, body := range outside {
+		files = append(files, write(rel, body))
+	}
+
+	flagged := map[string]bool{}
+	for _, hit := range scanForeignHosts(t, dir, files) {
+		if hit.host != "socialgouv.github.io" {
+			t.Errorf("unexpected host %q flagged in %s", hit.host, hit.file)
+			continue
+		}
+		flagged[filepath.ToSlash(hit.file)] = true
+	}
+	if flagged[allowed] {
+		t.Errorf("%s names the host it is permitted to name and was flagged", allowed)
+	}
+	for rel := range outside {
+		if !flagged[filepath.ToSlash(rel)] {
+			t.Errorf("%s names socialgouv.github.io and was NOT flagged — the host is permitted "+
+				"beyond the files its entry lists", rel)
+		}
+	}
+}
+
+// The catalog scope stops at the published surfaces, and a path-scoped host
+// matters beyond them: `studio/` and `cmd/` link the documentation too, and a
+// link there to the former host points users at somebody else's site. This
+// scan is cruder and wider — every tracked regular file outside vendor/, its
+// bytes in any case, with no URL shape required — so a bare mention counts.
+// vendor/ is third-party code nobody here writes.
+func TestScopedHostAppearsNowhereElseInTheTree(t *testing.T) {
+	root := sweepwalk.ModuleRoot(t)
+	files := trackedFilesIn(t, root, ":(exclude)vendor")
+	for host, scoped := range catalogHostPathAllowlist {
+		permitted := map[string]bool{theGuardItself: true}
+		for _, rel := range scoped.paths {
+			permitted[rel] = true
+		}
+		needle := []byte(host)
+		for _, full := range files {
+			rel, err := filepath.Rel(root, full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel = filepath.ToSlash(rel)
+			if permitted[rel] {
+				continue
+			}
+			info, err := os.Lstat(full)
+			if err != nil {
+				t.Fatalf("stat %s: %v", rel, err)
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			body, err := os.ReadFile(full)
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			if bytes.Contains(bytes.ToLower(body), needle) || strings.Contains(strings.ToLower(rel), host) {
+				t.Errorf("%s names %q, which is permitted only in %v (%s)", rel, host, scoped.paths, scoped.reason)
+			}
 		}
 	}
 }

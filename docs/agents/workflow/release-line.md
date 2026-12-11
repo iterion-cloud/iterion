@@ -117,7 +117,7 @@ A fix that must ship before the major lands **twice**:
 Then release it:
 
 ```bash
-gh workflow run version.yml --repo SocialGouv/iterion --ref main \
+gh workflow run version.yml --repo iterion-cloud/iterion --ref main \
   -f ref=release/v7 -f version=patch
 ```
 

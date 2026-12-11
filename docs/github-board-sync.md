@@ -103,8 +103,8 @@ address is right, the scope is what is missing.
 
 ```bash
 GH_TOKEN=… iterion issue import \
-  --forge github --repo SocialGouv/iterion \
-  --project SocialGouv/203 --token-env GH_TOKEN
+  --forge github --repo iterion-cloud/iterion \
+  --project iterion-cloud/1 --token-env GH_TOKEN
 ```
 
 Two passes in one command: the repo's issues become cards, then the board
@@ -123,7 +123,7 @@ iterion schedule add board-sync --cron "*/5 * * * *" \
 
 ```bash
 iterion remote forge connections            # find the connection id
-iterion remote board bind --project SocialGouv/203 --connection conn_123
+iterion remote board bind --project iterion-cloud/1 --connection conn_123
 iterion remote board show                   # the effective map + coverage
 ```
 
@@ -399,7 +399,7 @@ permanent divergence.
 - **Logs**: one line per pass.
 
 ```
-board sync: team=t_123 board=SocialGouv/203 items=214 moved=2 reopened_terminal=0 \
+board sync: team=t_123 board=iterion-cloud/1 items=214 moved=2 reopened_terminal=0 \
   reflected=1 labelled=3 conflicts=0 refused_terminal=0 reflect_failed=0 \
   reflect_no_column=0 reflect_machine=0 skipped_no_card=4 skipped_archived=3 \
   skipped=11 took=812ms

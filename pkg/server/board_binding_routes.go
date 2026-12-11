@@ -176,7 +176,7 @@ func (s *Server) bindTeamBoard(ctx context.Context, teamID string, req boardBind
 // the operator's own typo: GitHub answers a project the token cannot see with
 // NOT_FOUND, which `GetProject` maps to forge.ErrProjectNotFound, so without
 // this probe the most likely first-run failure of the whole feature reads as
-// "project not found: SocialGouv/203" and sends the operator to re-check a
+// "project not found: iterion-cloud/1" and sends the operator to re-check a
 // board number that was right all along. The grant is org-scoped: only an org
 // owner can approve it, so the message has to say WHICH one.
 //

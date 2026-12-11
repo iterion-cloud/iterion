@@ -340,7 +340,7 @@ and their output schema still carry the rest. The declared list does bound
 the roster on `claude_code` too: a non-empty list installs
 `--disallowedTools`, taking `Task`/`WebFetch`/`Skill` off the node on every
 run — and it is required anyway, because on `claw` an empty list is no
-tools at all (SocialGouv/iterion#2705: a listless reviewer reviewed
+tools at all (iterion-cloud/iterion#2705: a listless reviewer reviewed
 nothing and greened the gate). The one downstream merge
 step — `converge` — writes only the report file and creates board issues
 over MCP. It declares three file tools (`read_file` for the iterion-board
@@ -437,7 +437,7 @@ and both are restored. Items that are not findings count nowhere: not under
 the cap, not in the header, not in the gate total; neither does a finding the
 anomaly strip reclassifies, so a drifted file cannot eat the restoration
 budget. This was observed on
-`deepseek-v4.1-flash` (SocialGouv/iterion#3091): three medium findings went
+`deepseek-v4.1-flash` (iterion-cloud/iterion#3091): three medium findings went
 in, `[]` came out, and the PR was told nothing was found. The summary
 (« Fusion incomplète ») and the gate note both name the restoration, counted
 after the workspace-anomaly strip so a reclassified finding is not claimed.

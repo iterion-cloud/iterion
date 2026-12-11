@@ -42,7 +42,7 @@ on the integrated tree.
   waited `check_response_timeout_minutes` (60) for a required check before
   ejecting its entry; the dormant files still carry that number.
 - **A stalled runner pool stalls merges.** Measured 2026-10-15
-  (SocialGouv/iterion#2377): a required job sat **70 minutes** `queued` on
+  (iterion-cloud/iterion#2377): a required job sat **70 minutes** `queued` on
   `arc-runners` with no runner while its siblings ran. The pool had capacity —
   the Actions service was holding the job on a phantom runner, the ghost class
   `.github/workflows/arc-canary.yml` exists to detect. Without a queue nothing
@@ -215,7 +215,7 @@ on the integrated tree.
   > goes back to GitHub-hosted runners on the next run. A variable rather than
   > an edit to `tests.yml`, deliberately: repairing by merging does not work
   > when merging is what is broken. Unset means on. Alerting on the scale set
-  > itself is still missing — SocialGouv/iterion#983. Since the mega-job split,
+  > itself is still missing — iterion-cloud/iterion#983. Since the mega-job split,
   > one heavy run holds ~12 concurrent GitHub-hosted jobs on this lane (the
   > gated legs plus the race-shard matrix): the escape hatch still works, but
   > it now spends 12 of the org's 20 shared slots per run — one fork PR from
@@ -795,7 +795,7 @@ again, which can be hours later. Nothing retries on its own.
 A **`workflow_dispatch`** is the operator's explicit request, for a fix that
 cannot wait: it releases `main`'s tip as it finds it, without the heavy-run
 proof or the daily cap. The major hold still answers it. To release now:
-`gh workflow run version.yml --repo SocialGouv/iterion --ref main` (the
+`gh workflow run version.yml --repo iterion-cloud/iterion --ref main` (the
 `version` input defaults to `minor`; pass `-f version=patch` or an explicit
 `X.Y.Z`). A dispatch tags a commit no heavy run may have judged — dispatch
 only when waiting costs more than that.
@@ -964,7 +964,7 @@ before enabling the queue in 2026-07.
 Restoring the merge queue is a `PUT` of ruleset 18857412 with its
 `merge_queue` rule back, in the complete representation
 ([above](#how-it-works)); the dormant machinery answers it until #3757 step 9
-removes it. `gh api -X DELETE repos/SocialGouv/iterion/rulesets/18857412`
+removes it. `gh api -X DELETE repos/iterion-cloud/iterion/rulesets/18857412`
 drops the whole ruleset.
 
 

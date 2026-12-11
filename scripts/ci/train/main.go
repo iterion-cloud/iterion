@@ -195,7 +195,7 @@ func validID(id string) error {
 
 func cmdPlan(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
-	repo := fs.String("repo", "SocialGouv/iterion", "owner/name")
+	repo := fs.String("repo", "iterion-cloud/iterion", "owner/name")
 	allowFork := fs.Bool("allow-fork", false, "let a pull request from a fork ride the lot (its code runs as you)")
 	if err := fs.Parse(args); err != nil {
 		return exitError{2, err}
@@ -242,7 +242,7 @@ func cmdPlan(ctx context.Context, args []string, stdout io.Writer) error {
 
 func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	repo := fs.String("repo", "SocialGouv/iterion", "owner/name")
+	repo := fs.String("repo", "iterion-cloud/iterion", "owner/name")
 	remote := fs.String("remote", "origin", "the git remote of -repo")
 	id := fs.String("id", "t"+time.Now().UTC().Format("20060102T150405Z"), "the train's id: its directory under $XDG_STATE_HOME/iterion/ci-train/")
 	allowFork := fs.Bool("allow-fork", false, "let a pull request from a fork ride the lot (its code runs as you)")
@@ -390,7 +390,7 @@ func printSummary(w io.Writer, rep *Report) {
 
 func cmdLand(ctx context.Context, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("land", flag.ContinueOnError)
-	repo := fs.String("repo", "SocialGouv/iterion", "owner/name")
+	repo := fs.String("repo", "iterion-cloud/iterion", "owner/name")
 	remote := fs.String("remote", "origin", "the git remote of -repo")
 	id := fs.String("id", "", "the train to land")
 	dry := fs.Bool("dry-run", false, "check everything and simulate the landing locally; push nothing, merge nothing")

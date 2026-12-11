@@ -712,8 +712,8 @@ caller cannot point a team at a board it has no rights on:
 
 ```jsonc
 {
-  "owner": "SocialGouv",
-  "number": 203,
+  "owner": "iterion-cloud",
+  "number": 1,
   "owner_kind": "org",              // or "user"; default "org"
   "connection_id": "conn_123",
   "status_map": {                   // optional; default = the shipped five

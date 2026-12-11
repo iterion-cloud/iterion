@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/SocialGouv/iterion/main/docs/references/iterion-author.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/iterion-cloud/iterion/main/docs/references/iterion-author.schema.json
 # Every declaration kind, every node kind, every block, every header and
 # entry shape the author schema knows, in one profile-2 document. A
 # fixture of the schema, not a program: nothing here compiles.

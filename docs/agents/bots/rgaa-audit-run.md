@@ -64,7 +64,7 @@ edits to `studio/src` are part of what gets judged.
 - Post findings to the run's native board instead of stopping at the
   report: add `--var post_to_board=true` to the `iterion run` line (the
   board lives in the `--store-dir` store, `.rgaa-demo/store` — the
-  GitHub 203 bridge is a separate, operator-owned push).
+  GitHub project-board bridge is a separate, operator-owned push).
 - Audit a DIFFERENT repo: copy the task's `iterion run` line, point
   `scope_globs` at the target, set `rendered=off` if it has no page
   server, and write your own `scope_notes`. The committed ledger only

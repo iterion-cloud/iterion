@@ -125,11 +125,11 @@ The list view hides it, because a run queued weeks ago is far down the page.
 Ask the API for what is actually stuck, not what ran recently:
 
 ```sh
-gh api "repos/SocialGouv/iterion/actions/runs?status=queued&per_page=20" \
+gh api "repos/iterion-cloud/iterion/actions/runs?status=queued&per_page=20" \
   --jq '.workflow_runs[] | "\(.id) \(.name) \(.created_at)"'
 gh run cancel <id>   # its Pages deploy already happened; the leftover job is a zombie
 ```
 
 A quicker tell, when you only want to know whether the site is current:
-`gh api repos/SocialGouv/iterion/deployments --jq '[.[]|select(.environment=="github-pages")][0].created_at'`
+`gh api repos/iterion-cloud/iterion/deployments --jq '[.[]|select(.environment=="github-pages")][0].created_at'`
 — if that date is not recent, the group is stuck.

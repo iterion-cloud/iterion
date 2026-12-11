@@ -2,7 +2,7 @@
 
 - **Status**: Accepted (ARB-105 = A découpée, 2026-10-29; authorization rule ARB #78=A, operator answer 2026-11-02)
 - Date: 2026-11-02
-- Issue: SocialGouv/iterion#2834 (part one), epic #2343
+- Issue: iterion-cloud/iterion#2834 (part one), epic #2343
 - Relates to: [098-connector-catalog](098-connector-catalog.md) (the recipe
   this is the second use of), ADR-044 (the ladder an action refuses), #1801
   (the declared-list grant semantics), #2465 (which board), #2632 (the

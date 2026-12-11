@@ -224,7 +224,7 @@ Makes a Projects v2 board and the native board the same tickets: the board's
 
 ```sh
 iterion remote forge connections                 # find the connection id
-iterion remote board bind --project SocialGouv/203 --connection conn_123
+iterion remote board bind --project iterion-cloud/1 --connection conn_123
 iterion remote board show                        # the EFFECTIVE map + coverage
 ```
 

@@ -174,7 +174,7 @@ version: 0.14.0
 ## (`bash`, `read_file`, `glob`, `grep`): on claw an empty list is no tools
 ## at all, so a pool deployment dispatched them with tool_count 0 and the
 ## model filled the output schema with a stub — a placeholder review that
-## greened the gate (SocialGouv/iterion#2705). On claude_code the same list
+## greened the gate (iterion-cloud/iterion#2705). On claude_code the same list
 ## narrows the roster to those four; the merge twins are unchanged.
 ## 0.9.16 — `mono_family` is the family of the WHOLE review, not only of the
 ## reviewer that judges (#2467). A mono-GPT run is resolved from the run's
@@ -376,7 +376,7 @@ requires:
 ## the wall). max_duration 90m → 120m: the same 90% wall applies to the
 ## duration axis, and a review funded to ~$43 runs 45-60 min.
 ## --max-cost-usd / --max-duration still re-budget one run.
-## 0.8.0 — REVIEW TIERS (SocialGouv/iterion#685): a repo's criticality or
+## 0.8.0 — REVIEW TIERS (iterion-cloud/iterion#685): a repo's criticality or
 ## budget policy picks ONE preset (`review_tier`: glance | guard | audit)
 ## instead of five separate vars. guard is the DEFAULT and is
 ## byte-identical to 0.7.0's behaviour. glance is frugal — a cheaper

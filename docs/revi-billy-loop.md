@@ -122,7 +122,7 @@ The webhook tail resolves everything from the PR and the repo integration:
    when he parks on a quota, the platform's pause notice. That notice is
    written for a review and currently mislabels a parked fixer ("Review
    paused … a new push restarts it sooner" — a push is exactly what NOT to
-   do while he works; SocialGouv/iterion#650). Nothing is wrong: wait for
+   do while he works; iterion-cloud/iterion#650). Nothing is wrong: wait for
    his push, or for the `pending` claim that follows it.
 
 ## Session discipline (the gotchas)
@@ -145,7 +145,7 @@ The webhook tail resolves everything from the PR and the repo integration:
   `iterion/run-<run-id>` (`final_branch` / `final_commit` on the run doc;
   the richer chain of successive attempts wins). But a **resume re-clones
   the branch head and restarts the campaign from scratch**, redoing the
-  banked work (SocialGouv/iterion#652). If the retry cannot finish in the
+  banked work (iterion-cloud/iterion#652). If the retry cannot finish in the
   budget left, deliver the banked chain by hand: fast-forward it onto the
   PR branch AFTER the full validation (`task check`, `-race`, conformance —
   a chain committed in stride is not gate-verified and can be red), say so

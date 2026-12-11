@@ -106,7 +106,7 @@ func TestProvision_BotRulesSingleBotNoSelfDeny(t *testing.T) {
 // check lives on ONE head SHA: if the bot does not re-run when the author
 // pushes a fix, the status is absent from the new head — indistinguishable
 // from "never reviewed" — and the PR is blocked with no way out but an admin
-// bypass. That is SocialGouv/iterion#300. Provisioning must therefore turn
+// bypass. That is iterion-cloud/iterion#300. Provisioning must therefore turn
 // re-review-on-sync on from the declared capability.
 func TestProvision_StatusesScopeEnablesReviewOnSync(t *testing.T) {
 	o, _, sealer := newTestOrch(t)

@@ -1441,7 +1441,7 @@ looked and found nothing".
   provisioning, so it could only ever be false in production. Since a commit
   status lives on one SHA, that made every merge gate self-defeating: the
   status went absent from the head after any push. Observed live on
-  SocialGouv/iterion#300 (20 checks green, PR blocked). Now derived from the
+  iterion-cloud/iterion#300 (20 checks green, PR blocked). Now derived from the
   declared `statuses` scope.
 - A PR event could only launch **one** bot, via a hardcoded fallback, and the
   shared author allowlist was nil'd as soon as one co-enabled bot was open —

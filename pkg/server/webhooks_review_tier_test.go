@@ -8,7 +8,7 @@ import (
 )
 
 // TestReviewPRVars_LaunchVarsCarryReviewTier pins the per-repo pin half of
-// SocialGouv/iterion#685: `review_tier` is an ORDINARY launch var, so a
+// iterion-cloud/iterion#685: `review_tier` is an ORDINARY launch var, so a
 // repo's integration pinning `launch_vars: {"review_tier": "glance"}`
 // (durable across re-provisioning — forge.RepoIntegration.LaunchVars) must
 // reach the launched run's vars through the SAME generic pass-through every

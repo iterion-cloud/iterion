@@ -587,7 +587,7 @@ func TestClawBackend_TheCatalogRecordRidesTheResult(t *testing.T) {
 		t.Errorf("_gateway_spec = %s, want the operator provenance and window", raw)
 	}
 	// The record must carry the cache rate the pricer used: this stamp is
-	// the operator's answer to "WHICH table priced this run" (SocialGouv/
+	// the operator's answer to "WHICH table priced this run" (iterion-cloud/
 	// iterion#3103 — a record without the rate contradicted the price).
 	if !strings.Contains(string(raw), `"cache_read_usd_per_mtok":0.25`) {
 		t.Errorf("_gateway_spec = %s, want the cache read rate the pricing used", raw)

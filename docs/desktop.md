@@ -51,7 +51,7 @@ chmod +x iterion-desktop
 
 The simplest path is Homebrew:
 ```bash
-brew tap socialgouv/iterion https://github.com/iterion-cloud/iterion
+brew tap iterion-cloud/iterion https://github.com/iterion-cloud/iterion
 brew install --cask iterion-desktop
 open -a Iterion
 ```

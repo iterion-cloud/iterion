@@ -5,7 +5,7 @@ Evidence file for the `image.yml` migration to
 on the in-house buildkit-operator warm daemon, arm64 on a native GitHub arm runner,
 merged into one multi-arch index. Goal: prove or disprove, with real numbers, the
 speed gain vs the previous `docker buildx` + QEMU multi-arch path. All numbers below
-are measured from real GitHub Actions runs on `SocialGouv/iterion`.
+are measured from real GitHub Actions runs on `iterion-cloud/iterion`.
 
 ## What changed
 
