@@ -517,8 +517,8 @@ func TestARecordLinkAfterTheTargetsIsRefusedInEverySpelling(t *testing.T) {
 		"<https://github.com/iterion-cloud/iterion/blob/main/docs/adr/009-gone.md>",
 		"https://github.com/iterion-cloud/iterion/blob/main/docs/adr/009-gone.md",
 		"www.github.com/iterion-cloud/iterion/blob/main/docs/adr/009-gone.md",
-		"[ADR-009](https://github.com/SocialGouv/./iterion/blob/main/docs/adr/009-gone.md)",
-		"[ADR-009](https://github.com/acme/../SocialGouv/iterion/blob/main/docs/adr/009-gone.md)",
+		"[ADR-009](https://github.com/iterion-cloud/./iterion/blob/main/docs/adr/009-gone.md)",
+		"[ADR-009](https://github.com/acme/../iterion-cloud/iterion/blob/main/docs/adr/009-gone.md)",
 	} {
 		t.Run(link, func(t *testing.T) {
 			_, err := docsPages{}.Extract(writeDocsTree(t, map[string]string{

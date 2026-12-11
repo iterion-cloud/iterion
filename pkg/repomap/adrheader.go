@@ -164,7 +164,7 @@ const (
 	// it by owner and name (github.com, raw.githubusercontent.com), with a
 	// scheme or as a `www.` autolink, dot segments read as the browser
 	// resolves them (`/./`, `/x/../`).
-	adrRepoURLRe = `(?i:(?:https?://[^/\s)>"']+|www\.[^/\s)>"']+)/` + adrDotSegmentsRe + `socialgouv/` + adrDotSegmentsRe + `iterion/)`
+	adrRepoURLRe = `(?i:(?:https?://[^/\s)>"']+|www\.[^/\s)>"']+)/` + adrDotSegmentsRe + `iterion-cloud/` + adrDotSegmentsRe + `iterion/)`
 
 	// adrDotSegmentsRe is a run of path segments that resolve to nothing:
 	// `./`, `../` and a segment followed by `../`.

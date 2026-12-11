@@ -204,14 +204,14 @@ func TestAnAllowReadsTheHostAFetcherReaches(t *testing.T) {
 // (`https:host/…`) is a fetch of that host, so its path is read — decoded —
 // for the climb a full-URL pattern must not read past.
 func TestAnOpaqueURLThatClimbsIsReadByNoPattern(t *testing.T) {
-	const tree = "WebFetch(*github.com/SocialGouv/**)"
+	const tree = "WebFetch(*github.com/iterion-cloud/**)"
 	p := mustPolicy(t, ModeDeny, []string{tree}, nil, nil)
 	for _, u := range []string{
-		"https:github.com/SocialGouv/../other/secret",
-		"https:github.com/SocialGouv/%2e%2e/other/secret",
-		"https:github.com/SocialGouv/.%2E/other/secret",
-		"https:/github.com/SocialGouv/../other/secret",
-		`https:github.com/SocialGouv/..\other\secret`,
+		"https:github.com/iterion-cloud/../other/secret",
+		"https:github.com/iterion-cloud/%2e%2e/other/secret",
+		"https:github.com/iterion-cloud/.%2E/other/secret",
+		"https:/github.com/iterion-cloud/../other/secret",
+		`https:github.com/iterion-cloud/..\other\secret`,
 	} {
 		if got, rule := p.Evaluate("WebFetch", map[string]any{"url": u}); got != Deny {
 			t.Errorf("allow %s: WebFetch(%q) = %v (rule %q), want Deny", tree, u, got, rule)

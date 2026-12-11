@@ -74,9 +74,9 @@ func TestShardByHashGolden(t *testing.T) {
 	}
 	got := shardByHash(pkgs, 3)
 	want := [][]string{
-		{"github.com/iterion-cloud/iterion/pkg/store"},
-		{"github.com/iterion-cloud/iterion/cmd/iterion", "github.com/iterion-cloud/iterion/pkg/server"},
-		{"github.com/iterion-cloud/iterion/bots", "github.com/iterion-cloud/iterion/e2e"},
+		{"github.com/iterion-cloud/iterion/pkg/server"},
+		{"github.com/iterion-cloud/iterion/e2e"},
+		{"github.com/iterion-cloud/iterion/bots", "github.com/iterion-cloud/iterion/cmd/iterion", "github.com/iterion-cloud/iterion/pkg/store"},
 	}
 	for i := range want {
 		if strings.Join(got[i], ",") != strings.Join(want[i], ",") {
