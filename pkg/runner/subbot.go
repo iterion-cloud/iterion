@@ -291,23 +291,6 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, r.cfg.Store.Root()); err != nil {
 			return nil, refuseChild(fmt.Sprintf("subbot %q", req.Source), err)
 		}
-		// The child's business-store declarations merge over the ones the
-		// parent's frozen execution context carries — the merge
-		// runview.ResolveExecutionContext makes below, on the same inputs.
-		// A declaration it refuses (a store without an id or a kind, a
-		// duplicate, a conflict with the parent's) is refused here, before
-		// the transient reads below can mask it.
-		var inheritedStores []store.ContextRef
-		if msg.ExecutionContext != nil {
-			inheritedStores = msg.ExecutionContext.BusinessStores
-		}
-		declaredStores := make([]store.ContextRef, 0, len(childWf.BusinessStores))
-		for _, ref := range childWf.BusinessStores {
-			declaredStores = append(declaredStores, store.ContextRef{ID: ref.ID, Kind: ref.Kind, Namespace: ref.Namespace, Required: ref.Required})
-		}
-		if _, err := store.MergeBusinessStores(inheritedStores, declaredStores); err != nil {
-			return nil, refuseChild(fmt.Sprintf("subbot %q: invalid business-store declaration", req.Source), err)
-		}
 		// The deployment's multitenant ceiling (ITERION_CLOUD_MAX_*) clamps
 		// the child exactly as executeRun clamps the parent: a tenant bot
 		// could otherwise declare its spend in a child and leave the cap
@@ -352,6 +335,25 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 				Message: fmt.Sprintf("the child bot %q is refused by this runner", childBotID),
 				Cause:   errors.New(refusal.Error()),
 			}
+		}
+		// The child's business-store declarations merge over the ones the
+		// parent's frozen execution context carries — the merge
+		// runview.ResolveExecutionContext makes below, on the same inputs.
+		// A declaration it refuses (a store without an id or a kind, a
+		// duplicate, a conflict with the parent's) is refused here, before
+		// the transient reads below can mask it, and after the child's engine
+		// floor: a floored child is refused on its floor, the remedy a
+		// redelivery needs first, whatever its store declarations say.
+		var inheritedStores []store.ContextRef
+		if msg.ExecutionContext != nil {
+			inheritedStores = msg.ExecutionContext.BusinessStores
+		}
+		declaredStores := make([]store.ContextRef, 0, len(childWf.BusinessStores))
+		for _, ref := range childWf.BusinessStores {
+			declaredStores = append(declaredStores, store.ContextRef{ID: ref.ID, Kind: ref.Kind, Namespace: ref.Namespace, Required: ref.Required})
+		}
+		if _, err := store.MergeBusinessStores(inheritedStores, declaredStores); err != nil {
+			return nil, refuseChild(fmt.Sprintf("subbot %q: invalid business-store declaration", req.Source), err)
 		}
 		root := tree
 		if root == nil {

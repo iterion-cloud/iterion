@@ -166,20 +166,37 @@ func TestSubbotRunner_GuardsTheChildsOwnBundle(t *testing.T) {
 // line naming the hatch, and run_retry_skipped saying that no attempt follows.
 // No terminal verdict is written under the engine: one written there is
 // overwritten by this settlement. With the hatch set, the parent reaches done
-// through its child.
+// through its child. A floored child whose business-store declaration is also
+// refused — a store without a kind, or one conflicting with the parent's
+// frozen execution context — is refused on its floor first: the remedy the
+// floor names (the hatch, a build that meets it) is the one a redelivery
+// would need before the store declaration is ever judged.
 func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
+	kindlessStoreChild := strings.Replace(subbotTestChild, "  entry: work", "  business_stores:\n    crm:\n      namespace: \"a\"\n  entry: work", 1)
+	optionalStoreChild := strings.Replace(subbotTestChild, "  entry: work", "  business_stores:\n    crm:\n      kind: db\n      namespace: \"a\"\n  entry: work", 1)
+	if kindlessStoreChild == subbotTestChild || optionalStoreChild == subbotTestChild {
+		t.Fatal("precondition: the business-store children were not given their declaration")
+	}
 	for _, tc := range []struct {
 		name, hatch string
+		child       string             // the floored child's main.bot; "" keeps subbotTestChild
+		stores      []store.ContextRef // the business stores the parent's frozen execution context carries
 		refused     bool
 	}{
-		{"a floored child on a dev build fails its parent, acked", "", true},
-		{"the escape hatch lets the parent reach done through its child", "1", false},
+		{name: "a floored child on a dev build fails its parent, acked", refused: true},
+		{name: "the escape hatch lets the parent reach done through its child", hatch: "1"},
+		{name: "a floored child declaring a store without a kind is refused on its floor", child: kindlessStoreChild, refused: true},
+		{name: "a floored child whose store conflicts with the parent's is refused on its floor", child: optionalStoreChild,
+			stores: []store.ContextRef{{ID: "crm", Kind: "db", Namespace: "a", Required: true}}, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pinEngineBuild(t, "dev")
 			t.Setenv(AllowUnorderedBuildEnv, tc.hatch)
 			r, st := subbotTestRunner(t)
 			dir, parentDir := flooredSubbotFixture(t, ">= 3.112.14")
+			if tc.child != "" {
+				writeSubbotFixture(t, filepath.Join(dir, "floored-child"), "main.bot", tc.child)
+			}
 			parentPath := filepath.Join(parentDir, "main.bot")
 			wf, hash, err := runview.CompileWorkflowWithHash(parentPath, "", store.RunTrustDefault)
 			if err != nil {
@@ -187,6 +204,9 @@ func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
 			}
 			ctx := store.WithIdentity(context.Background(), "t1", "u1")
 			msg := &queue.RunMessage{RunID: "run-parent", TenantID: "t1", OwnerID: "u1", BotID: "parent", WorkflowHash: hash}
+			if tc.stores != nil {
+				msg.ExecutionContext = &store.ExecutionContext{BusinessStores: tc.stores}
+			}
 			exec, usage, err := r.buildExecutor(preparedRunnerFixture(t, ctx, r, msg.RunID), msg, wf, dir, iterlog.Nop(), nil, nil)
 			if err != nil {
 				t.Fatalf("buildExecutor: %v", err)
@@ -213,7 +233,7 @@ func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
 				return
 			}
 			if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureBotRequiresNewerEngine {
-				t.Fatalf("parent = %s/%s, want failed_resumable/BOT_REQUIRES_NEWER_ENGINE", run.Status, run.FailureCode)
+				t.Fatalf("parent = %s/%s (%q), want failed_resumable/BOT_REQUIRES_NEWER_ENGINE", run.Status, run.FailureCode, run.Error)
 			}
 			for _, want := range []string{"floored-child", ">= 3.112.14", AllowUnorderedBuildEnv} {
 				if !strings.Contains(run.Error, want) {
