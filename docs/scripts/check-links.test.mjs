@@ -8,13 +8,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-import { BASE, BLOB, TREE, brokenLinks, collectDistFiles, repoResolver, trackedPaths } from './check-links.mjs'
+import { BASE, BLOB, CHANGELOG_BODY_OPEN, TREE, brokenLinks, collectDistFiles, repoResolver, trackedPaths, withoutChangelogBody } from './check-links.mjs'
 import { PUBLIC_ROOT, publicSitePath } from '../.vitepress/public-links.mjs'
-import { rewriteHref } from '../.vitepress/rewrite-href.mjs'
+import { offSiteHref, rewriteHref } from '../.vitepress/rewrite-href.mjs'
 
 // A built site carrying exactly the pages the cases below link to. The files
 // are real and the checker walks them: nothing here stands in for dist/.
@@ -298,4 +299,51 @@ test('a link into the changelog archive, kept off the site, goes to GitHub', () 
   // sibling whose name only starts like the archive directory.
   assert.equal(rewriteHref('./changelog/v0.md', 'index.md'), null)
   assert.equal(rewriteHref('./changelog/archive-x/v0.md', 'index.md'), null)
+})
+
+// A changelog page: its body is release history whose links to renamed files
+// are not the site's to keep alive; the page's own links are.
+test('a link inside the changelog body is not audited; the page around it is', () => {
+  const dist = mkdtempSync(join(tmpdir(), 'check-links-changelog-'))
+  const gone = `${BLOB}docs/renamed-since.md`
+  const goneOutside = `${BLOB}docs/also-gone.md`
+  writeFileSync(join(dist, 'index.html'), '<html><body>root</body></html>')
+  writeFileSync(join(dist, 'changelog.html'), `<html><body><nav><a href="${goneOutside}">x</a></nav>` +
+    `<div class="content-container">${CHANGELOG_BODY_OPEN}<h2 id="x"><a href="${gone}" rel="noopener noreferrer nofollow">1.0.0</a></h2>` +
+    `<ul>\n<li><a href="${BASE}no-such-page">y</a></li>\n</ul></div><a href="${BASE}missing-after">z</a></div></body></html>`)
+  const broken = brokenLinks({ dist, distFiles: collectDistFiles(dist), repoHas: () => false })
+  assert.deepEqual([...broken.keys()].sort(), [`${BASE}missing-after`, goneOutside].sort())
+})
+
+test('a changelog body that never closes is an error', () => {
+  assert.throws(() => withoutChangelogBody(`<p>${CHANGELOG_BODY_OPEN}<a href="x">`, 'changelog.html'), /never closes/)
+})
+
+test('the changelog body container is the one the theme mounts', () => {
+  const theme = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.vitepress', 'theme', 'index.ts'), 'utf8')
+  assert.ok(theme.includes(`class: 'vp-doc changelog-inert'`), 'the theme no longer mounts the changelog body in the container check-links skips')
+  assert.equal(CHANGELOG_BODY_OPEN, '<div class="vp-doc changelog-inert">')
+})
+
+test('a link into the changelog archive is a blob for a file and a tree for a directory, by what the path is', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'check-links-offsite-'))
+  const archive = join(repo, 'docs', 'changelog', 'archive')
+  mkdirSync(join(archive, 'img.d'), { recursive: true })
+  mkdirSync(join(archive, 'notes.md.d'), { recursive: true })
+  for (const f of ['notes.json', 'img.png', 'v0.md']) writeFileSync(join(archive, f), 'x')
+  const REPO_URL = 'https://github.com/iterion-cloud/iterion'
+  const cases = [
+    ['docs/changelog/archive/notes.json', `${REPO_URL}/blob/main/docs/changelog/archive/notes.json`],
+    ['docs/changelog/archive/img.png', `${REPO_URL}/blob/main/docs/changelog/archive/img.png`],
+    ['docs/changelog/archive/v0.md', `${REPO_URL}/blob/main/docs/changelog/archive/v0.md`],
+    ['docs/changelog/archive/img.d', `${REPO_URL}/tree/main/docs/changelog/archive/img.d`],
+    ['docs/changelog/archive/notes.md.d', `${REPO_URL}/tree/main/docs/changelog/archive/notes.md.d`],
+    ['docs/changelog/archive', `${REPO_URL}/tree/main/docs/changelog/archive`],
+    // Absent from the tree: a .md name is a blob, anything else a tree.
+    ['docs/changelog/archive/gone.md', `${REPO_URL}/blob/main/docs/changelog/archive/gone.md`],
+    ['docs/changelog/archive/gone', `${REPO_URL}/tree/main/docs/changelog/archive/gone`],
+  ]
+  for (const [target, want] of cases) assert.equal(offSiteHref(target, '', repo), want, target)
+  // rewriteHref routes through it against this repository.
+  assert.equal(rewriteHref('./archive/v0.md#x', 'changelog/v1.md').href, `${REPO_URL}/blob/main/docs/changelog/archive/v0.md#x`)
 })

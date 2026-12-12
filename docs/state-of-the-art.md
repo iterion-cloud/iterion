@@ -130,7 +130,7 @@ which, treat them as unmeasured, not solved.
 
 `revi/review` is required on two repos. It **produces** on iterion (25/25) and
 **does not produce** on `buildkit-operator`: the single open PR there,
-[#17](https://github.com/SocialGouv/buildkit-operator/pull/17), comes from a
+[#17](https://github.com/SocialGouv-historique/buildkit-operator/pull/17), comes from a
 **fork**, and Revi refuses forks by design. The check is required, absent, and
 unsatisfiable — so that PR can only land through an admin bypass.
 

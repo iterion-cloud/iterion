@@ -30,8 +30,20 @@ const DOCS_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 // OFF_SITE is the part of docs/ config.ts keeps off the site (srcExclude):
 // the archived changelogs' sources, which the site renders as changelog/vN.
-// A link into it goes to GitHub, a file to its blob, the directory to its tree.
+// A link into it goes to GitHub (offSiteHref).
 const OFF_SITE = /^docs\/changelog\/archive(\/|$)/
+
+const REPO_ROOT = join(DOCS_ROOT, '..')
+
+// offSiteHref is the GitHub URL of a repository path: a file's blob, a
+// directory's tree, by what the path is in the working tree. A path that
+// does not exist there gets a blob when it names a .md file and a tree
+// otherwise; the link checker reports it dead either way.
+export function offSiteHref(target, suffix = '', repoRoot = REPO_ROOT) {
+  const stat = statSync(join(repoRoot, target), { throwIfNoEntry: false })
+  const dir = stat ? stat.isDirectory() : !/\.md$/.test(target)
+  return `${dir ? `${REPO}/tree/main` : BLOB}/${target}${suffix}`
+}
 
 // What a link to an in-docs directory can point at. VitePress builds index.md
 // as the directory's own page; a nested README.md it builds as
@@ -98,9 +110,7 @@ export function rewriteHref(href, relativePath) {
   }
 
   if (OFF_SITE.test(resolved)) {
-    const target = resolved.replace(/\/$/, '')
-    const base = /\.md$/.test(target) ? BLOB : `${REPO}/tree/main`
-    return { href: `${base}/${target}${suffix}`, external: true }
+    return { href: offSiteHref(resolved.replace(/\/$/, ''), suffix), external: true }
   }
 
   const escapesDocs = !resolved.startsWith('docs/') && resolved !== 'docs'

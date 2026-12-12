@@ -5,7 +5,7 @@ import { withMermaid } from 'vitepress-plugin-mermaid'
 import type MarkdownIt from 'markdown-it'
 import { githubSlug } from './github-slug.mjs'
 import { REPO, rewriteHref } from './rewrite-href.mjs'
-import { isChangelogPage, readChangelogSource, refuseChangelogSources, renderChangelog, renderChangelogSearch } from './changelog-inert.mjs'
+import { isChangelogPage, leanChangelogChunks, readChangelogSource, refuseChangelogSources, renderChangelog, renderChangelogSearch } from './changelog-inert.mjs'
 import { ATTRS, escapeAngles, escapeBraces } from './escape.mjs'
 
 // Docs are authored to be read on github.com: hundreds of links escape /docs
@@ -314,10 +314,21 @@ export default withMermaid(
     // (`__VITE_ASSET__…__`, `__VITE_PRELOAD__`, `!~{001}~`, the lean chunk's
     // `__VP_STATIC_START__`) and the SFC parser ends a script at `</script`:
     // the HTML travels base64-encoded, an alphabet that spells none of them.
+    // The changelog body stays out of the lean chunk a first visit hydrates
+    // with (leanChangelogChunks): the server-rendered page already holds it.
+    vite: { plugins: [leanChangelogChunks(DOCS_DIR)] },
     transformPageData(pageData, { siteConfig }) {
       if (!isChangelogPage(pageData.relativePath)) return
       const html = renderChangelog(readChangelogSource(siteConfig.srcDir, pageData.relativePath))
-      return { changelogHtmlBase64: Buffer.from(html, 'utf8').toString('base64') }
+      return {
+        changelogHtmlBase64: Buffer.from(html, 'utf8').toString('base64'),
+        // VitePress names a lean chunk after its full chunk's hash, which
+        // leanChangelogChunks edits after hashing: a change of what the lean
+        // chunk carries must change the full chunk too, or a browser holding
+        // the previous HTML fetches the new lean chunk under the old name.
+        // Bump this value with every such change.
+        changelogLeanContract: 'body-null-read-from-the-server-render',
+      }
     },
     themeConfig: {
       logo: '/iterion-logo.png',
