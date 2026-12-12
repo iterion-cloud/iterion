@@ -19,6 +19,11 @@ import (
 // pushSendTimeout bounds one delivery to a push service.
 const pushSendTimeout = 30 * time.Second
 
+// pushSubscribeSettleTimeout bounds a registration's write, then what follows
+// it — the re-count, the take-back, the standing check — each on a context
+// the client cannot cancel. A variable for the tests that wait it out.
+var pushSubscribeSettleTimeout = 30 * time.Second
+
 // The bounds keep one subscription small: every notification sends to it,
 // and every registration reads the account's subscriptions back.
 const (
@@ -150,15 +155,22 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	known := false
+	// knownSince is the creation time of the account's own row for this
+	// endpoint, and countBefore the account's rows, as the count saw them: a
+	// failed write that finds that same row afterwards, the account no
+	// larger, added none.
+	var knownSince time.Time
+	countBefore := 0
 	if limit := s.cfg.WebPushMaxSubscriptions; limit > 0 {
 		subs, err := s.cfg.PushSubscriptions.ListForUsers(r.Context(), []string{id.UserID})
 		if err != nil {
 			s.httpErrorFor(w, r, http.StatusInternalServerError, "count the account's push subscriptions: %v", err)
 			return
 		}
+		countBefore = len(subs)
 		for _, existing := range subs {
 			if existing.Endpoint == sub.Endpoint {
-				known = true
+				known, knownSince = true, existing.CreatedAt
 				break
 			}
 		}
@@ -167,42 +179,76 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.cfg.PushSubscriptions.Upsert(r.Context(), sub); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", err)
-		return
-	}
+	// From the write on, the steps run on a context the client cannot
+	// cancel: a client that hangs up once its row may have landed must not
+	// skip the re-count and the take-back below, and an Upsert error does
+	// not prove nothing was written (a lost reply, a write concern error).
+	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(r.Context()), pushSubscribeSettleTimeout)
+	wasMine, werr := s.cfg.PushSubscriptions.Upsert(writeCtx, sub)
+	cancelWrite()
+	// The steps after the write get a budget of their own: a write that
+	// answers at its deadline (a reply held, a majority wait) must still
+	// leave them the time to count again and take back.
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), pushSubscribeSettleTimeout)
+	defer cancel()
 	// The count above and the write are two steps, so concurrent
-	// registrations (or two replicas) can all pass it. A NEW endpoint is
-	// counted again after its write and taken back if the account is over
-	// the bound, so concurrent new registrations cannot all land past it
-	// (racing ones may all be refused, even with room left). A known
-	// endpoint is a refresh and never taken back: a refresh that races an
-	// unsubscribe or a prune of the same endpoint inserts it again uncounted,
-	// so an account can end past the bound by at most its burst of
-	// registrations (#3977).
-	if limit := s.cfg.WebPushMaxSubscriptions; limit > 0 && !known {
-		subs, err := s.cfg.PushSubscriptions.ListForUsers(r.Context(), []string{id.UserID})
-		if over := len(subs) > limit; err != nil || over {
-			if derr := s.cfg.PushSubscriptions.DeleteByEndpoint(r.Context(), id.UserID, sub.Endpoint); derr != nil {
-				err = errors.Join(err, fmt.Errorf("take back the subscription just written: %w", derr))
+	// registrations (or two replicas) can all pass it. Whether the write
+	// added a row to this account is the write's own answer, not the
+	// count's: a refresh the count saw can find its endpoint unsubscribed,
+	// pruned or taken over meanwhile, and insert it again. Every write that
+	// did not refresh this account's own row — a failed one included, since
+	// it may have landed — is counted again and taken back if the account is
+	// over the bound, so no interleaving lands an account past it (racing
+	// ones may all be refused, even with room left).
+	if limit := s.cfg.WebPushMaxSubscriptions; limit > 0 && (werr != nil || !wasMine) {
+		subs, err := s.cfg.PushSubscriptions.ListForUsers(wctx, []string{id.UserID})
+		// A failed refresh that finds the account's own row as the count saw
+		// it, the account no larger, added no row: an account already over the
+		// bound (a bound lowered since) keeps it, as a successful refresh
+		// would. created_at alone is not the row's identity — a takeover keeps
+		// it — so a write that took the endpoint back grows the account and is
+		// taken back.
+		unchanged := false
+		if werr != nil && known && err == nil && len(subs) <= countBefore {
+			for _, existing := range subs {
+				if existing.Endpoint == sub.Endpoint && existing.CreatedAt.Equal(knownSince) {
+					unchanged = true
+				}
 			}
-			if err != nil {
-				s.httpErrorFor(w, r, http.StatusInternalServerError, "re-count the account's push subscriptions after the write: %v", err)
+		}
+		if over := len(subs) > limit; !unchanged && (err != nil || over) {
+			derr := s.cfg.PushSubscriptions.DeleteByEndpoint(wctx, id.UserID, sub.Endpoint)
+			if derr != nil {
+				derr = fmt.Errorf("take back the subscription just written: %w", derr)
+			}
+			switch {
+			case werr != nil:
+				s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", errors.Join(werr, err, derr))
+				return
+			case err != nil:
+				s.httpErrorFor(w, r, http.StatusInternalServerError, "re-count the account's push subscriptions after the write: %v", errors.Join(err, derr))
+				return
+			case derr != nil:
+				s.httpErrorFor(w, r, http.StatusInternalServerError, "%v", derr)
 				return
 			}
 			s.httpErrorFor(w, r, http.StatusConflict, "this account already has %d push subscriptions, the limit (ITERION_WEBPUSH_MAX_SUBSCRIPTIONS): turn notifications off in another browser first", limit)
 			return
 		}
 	}
-	if refused, err := s.accountRefusesSignIn(r.Context(), id.UserID); err != nil || refused {
-		if derr := s.cfg.PushSubscriptions.DeleteByEndpoint(r.Context(), id.UserID, sub.Endpoint); derr != nil {
+	if refused, err := s.accountRefusesSignIn(wctx, id.UserID); err != nil || refused {
+		if derr := s.cfg.PushSubscriptions.DeleteByEndpoint(wctx, id.UserID, sub.Endpoint); derr != nil {
 			err = errors.Join(err, fmt.Errorf("take back the subscription just written: %w", derr))
 		}
-		if err != nil {
-			s.httpErrorFor(w, r, http.StatusInternalServerError, "re-read the account's standing after the write: %v", err)
+		if werr != nil || err != nil {
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "re-read the account's standing after the write: %v", errors.Join(werr, err))
 			return
 		}
 		s.httpErrorFor(w, r, http.StatusForbidden, "this account is deactivated or erased")
+		return
+	}
+	if werr != nil {
+		s.httpErrorFor(w, r, http.StatusInternalServerError, "store subscription: %v", werr)
 		return
 	}
 	s.writeJSONFor(w, r, map[string]any{"ok": true})

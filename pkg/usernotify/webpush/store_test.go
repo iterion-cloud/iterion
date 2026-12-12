@@ -23,7 +23,7 @@ func runDeleteByUserSuite(t *testing.T, s SubscriptionStore) {
 		{TenantID: "tb", UserID: "erased", Endpoint: "https://push.example/b", P256dh: "k", Auth: "a"},
 		{TenantID: "ta", UserID: "neighbour", Endpoint: "https://push.example/c", P256dh: "k", Auth: "a"},
 	} {
-		if err := s.Upsert(ctx, sub); err != nil {
+		if _, err := s.Upsert(ctx, sub); err != nil {
 			t.Fatalf("seed %s: %v", sub.Endpoint, err)
 		}
 	}
@@ -45,13 +45,67 @@ func runDeleteByUserSuite(t *testing.T, s SubscriptionStore) {
 	}
 }
 
+// runUpsertOwnerSuite pins Upsert's answer on both twins: whether the
+// endpoint was already this user's row, read from the write itself — false
+// for a new endpoint, for one another user held, and for one written again
+// after its deletion. The bound on a user's subscriptions re-counts on that
+// answer (#3977). Red when a twin answers from anything but the row it
+// replaced.
+func runUpsertOwnerSuite(t *testing.T, s SubscriptionStore) {
+	ctx := context.Background()
+	const endpoint = "https://push.example/x"
+	sub := func(user string) *Subscription {
+		return &Subscription{TenantID: "ta", UserID: user, Endpoint: endpoint, P256dh: "k", Auth: "a"}
+	}
+	for _, step := range []struct {
+		name, user string
+		want       bool
+	}{
+		{"a new endpoint", "u1", false},
+		{"its owner's refresh", "u1", true},
+		{"another user taking it over", "u2", false},
+		{"the new owner's refresh", "u2", true},
+	} {
+		got, err := s.Upsert(ctx, sub(step.user))
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got != step.want {
+			t.Fatalf("%s: wasMine = %v, want %v", step.name, got, step.want)
+		}
+	}
+	if err := s.DeleteByEndpoint(ctx, "u2", endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Upsert(ctx, sub("u2")); err != nil || got {
+		t.Fatalf("an endpoint written again after its deletion: wasMine = %v (%v), want false", got, err)
+	}
+}
+
 func TestMemSubscriptionStore_DeleteByUser(t *testing.T) {
 	runDeleteByUserSuite(t, NewMemSubscriptionStore())
+}
+
+func TestMemSubscriptionStore_UpsertAnswersTheOwner(t *testing.T) {
+	runUpsertOwnerSuite(t, NewMemSubscriptionStore())
 }
 
 // TestMongoSubscriptionStore_DeleteByUser runs the suite against a real
 // Mongo, gated on ITERION_TEST_MONGO_URI like the sibling store suites.
 func TestMongoSubscriptionStore_DeleteByUser(t *testing.T) {
+	runDeleteByUserSuite(t, newTestMongoSubscriptionStore(t))
+}
+
+// TestMongoSubscriptionStore_UpsertAnswersTheOwner runs the owner suite
+// against a real Mongo, gated on ITERION_TEST_MONGO_URI.
+func TestMongoSubscriptionStore_UpsertAnswersTheOwner(t *testing.T) {
+	runUpsertOwnerSuite(t, newTestMongoSubscriptionStore(t))
+}
+
+// newTestMongoSubscriptionStore is a schema'd store on a fresh database of
+// the Mongo ITERION_TEST_MONGO_URI names, dropped at the end of the test.
+func newTestMongoSubscriptionStore(t *testing.T) *MongoSubscriptionStore {
+	t.Helper()
 	uri := os.Getenv("ITERION_TEST_MONGO_URI")
 	if uri == "" {
 		t.Skip("ITERION_TEST_MONGO_URI not set; skipping Mongo push subscription suite")
@@ -75,5 +129,5 @@ func TestMongoSubscriptionStore_DeleteByUser(t *testing.T) {
 	if err := st.EnsureSchema(ctx); err != nil {
 		t.Fatalf("EnsureSchema: %v", err)
 	}
-	runDeleteByUserSuite(t, st)
+	return st
 }
