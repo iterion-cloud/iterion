@@ -229,8 +229,10 @@ func (s *Store) insertRunLaunchIn(sc context.Context, res *store.LaunchResolutio
 		}
 	} else {
 		// The equality seeds the upsert's _id; the contradictory existence
-		// clause makes it insert-only. An incumbent yields DuplicateKey.
-		filter := notDeleted(withTenantFilter(sc, bson.M{"_id": id, "$and": bson.A{bson.M{"_id": bson.M{"$exists": false}}}}))
+		// clause makes it insert-only, so it carries no deletion clause (the
+		// server refuses an $expr in an upsert's query). An incumbent, a
+		// deleted run included, yields DuplicateKey.
+		filter := withTenantFilter(sc, bson.M{"_id": id, "$and": bson.A{bson.M{"_id": bson.M{"$exists": false}}}})
 		pipeline := bson.A{bson.D{{Key: "$replaceWith", Value: bson.D{{Key: "$literal", Value: raw}}}}, arming}
 		if _, err := s.runs.UpdateOne(sc, filter, pipeline, options.UpdateOne().SetUpsert(true)); err != nil {
 			return err
