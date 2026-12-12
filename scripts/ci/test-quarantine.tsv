@@ -29,4 +29,3 @@ github.com/iterion-cloud/iterion/pkg/runtime	TestARaiseIsDrainedWhenAnUndecidedE
 github.com/iterion-cloud/iterion/pkg/dispatcher	TestShutdown_DrainIsBoundedByOneCardsBudgets	#3907
 github.com/iterion-cloud/iterion/pkg/backend/model	TestVerifiedToolNodeStopsOnAnAmbiguousPostcondition	#4061
 github.com/iterion-cloud/iterion/scripts/ci/train	TestLandDisarmsAutoMergeOnTheLot	#4062
-github.com/iterion-cloud/iterion/pkg/runner	TestWarmHold_theWindowsEndParksAndTheAnswerResumesCold	#4143
