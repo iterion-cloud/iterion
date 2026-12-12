@@ -10,6 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+	"io/fs"
 	"maps"
 	"slices"
 	"time"
@@ -178,8 +179,9 @@ func sortedDocument(doc bson.M) bson.D {
 	return out
 }
 
-// launchRefusal is a refusal of the insert's own reading (Verify, an exact
-// birth's namespace), returned unwrapped by the creator's own transaction.
+// launchRefusal is a refusal of the insert's own reading (Verify, a deleted
+// run, an incumbent, an exact birth's namespace), returned unwrapped by the
+// creator's own transaction.
 type launchRefusal struct{ error }
 
 func (r launchRefusal) Unwrap() error { return r.error }
@@ -209,8 +211,6 @@ func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution
 		return nil
 	case errors.As(err, &refusal):
 		return refusal.error
-	case mongo.IsDuplicateKeyError(err):
-		return fmt.Errorf("store/mongo: run %s already exists", id)
 	}
 	return fmt.Errorf("store/mongo: insert run: %w", err)
 }
@@ -219,24 +219,39 @@ func (s *Store) insertRunLaunch(ctx context.Context, res *store.LaunchResolution
 // the sealed document: one insert, or for a parked launch one insert-only
 // upsert that arms the park's retry. An exact birth refuses a namespace a
 // legacy payload already holds.
+//
+// A birth over an incumbent is refused the same way whether the insert joins
+// a guard's transaction or runs in the store's own, as the filesystem's
+// exclusive create refuses it (writeRunNewContext): a run deleted under id is
+// store.ErrRunDeleted, read before the write in the insert's transaction,
+// since the server aborts a transaction at its first failed write and no
+// read can follow it there; any other incumbent is the write's DuplicateKey,
+// "already exists" wrapping fs.ErrExist.
 func (s *Store) insertRunLaunchIn(sc context.Context, res *store.LaunchResolution, id string, format store.ValueFormat, raw, arming bson.Raw) error {
 	if err := res.Verify(sc, s); err != nil {
 		return launchRefusal{err}
 	}
+	if err := s.guardNotDeleted(sc, id); err != nil {
+		return launchRefusal{err}
+	}
+	var err error
 	if arming == nil {
-		if _, err := s.runs.InsertOne(sc, raw); err != nil {
-			return err
-		}
+		_, err = s.runs.InsertOne(sc, raw)
 	} else {
 		// The equality seeds the upsert's _id; the contradictory existence
 		// clause makes it insert-only, so it carries no deletion clause (the
 		// server refuses an $expr in an upsert's query). An incumbent, a
-		// deleted run included, yields DuplicateKey.
+		// deleted run the read above does not see included (another
+		// tenant's), yields DuplicateKey.
 		filter := withTenantFilter(sc, bson.M{"_id": id, "$and": bson.A{bson.M{"_id": bson.M{"$exists": false}}}})
 		pipeline := bson.A{bson.D{{Key: "$replaceWith", Value: bson.D{{Key: "$literal", Value: raw}}}}, arming}
-		if _, err := s.runs.UpdateOne(sc, filter, pipeline, options.UpdateOne().SetUpsert(true)); err != nil {
-			return err
-		}
+		_, err = s.runs.UpdateOne(sc, filter, pipeline, options.UpdateOne().SetUpsert(true))
+	}
+	if mongo.IsDuplicateKeyError(err) {
+		return launchRefusal{fmt.Errorf("store/mongo: run %s already exists: %w", id, fs.ErrExist)}
+	}
+	if err != nil {
+		return err
 	}
 	if format == store.ExactValueFormat {
 		for _, collection := range []*mongo.Collection{s.events, s.interactions} {
