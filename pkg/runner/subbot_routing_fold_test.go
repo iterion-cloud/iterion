@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -255,6 +256,12 @@ func TestSubbotChildFoldMeetsTheLaunchScreens(t *testing.T) {
 	err := runSubbotFoldFixture(t, "child", agentChildBot(""), nil, pol, nil, true)
 	if !strings.Contains(err.Error(), "the routing policy's override cell") || !strings.Contains(err.Error(), `"child"`) {
 		t.Fatalf("child error = %v, want the composed-pair refusal naming the policy cells and the child bot", err)
+	}
+	// The fold reads only frozen inputs, so its refusal is the deterministic
+	// pre-birth death a redelivery would meet again.
+	var rerr *runtime.RuntimeError
+	if !errors.As(err, &rerr) || rerr.Code != store.FailureIRUnloadable {
+		t.Fatalf("child error = %v, want it typed IR_UNLOADABLE: an untyped fold refusal is naked and redelivered until the run is DLQ_PARKED", err)
 	}
 }
 

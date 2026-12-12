@@ -35,9 +35,11 @@ type subbotDepthKey struct{}
 // refuseChild types a refusal of a subbot child decided before its birth that
 // no redelivery can change: the child's program does not load as a child on
 // this runner — its source is absent or unreadable, it does not compile, it
-// nests past maxSubbotDepth, or it declares what a child may not run with. A
-// redelivery meets the same pod image, the same source, the same depth and
-// the same declarations, so the refusal wears IR_UNLOADABLE, a code
+// nests past maxSubbotDepth, it declares what a child may not run with, or
+// the routing the root run froze folds for it into rows the launch screens
+// refuse. A redelivery meets the same pod image, the same source, the same
+// depth, the same declarations and the same frozen routing, so the refusal
+// wears IR_UNLOADABLE, a code
 // pkg/retrypolicy classifies deterministic: the engine records the parent's
 // node failure under it, and the parent's delivery is acked, banked and
 // announced by run_retry_skipped instead of being naked until the deliveries
@@ -289,6 +291,23 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, r.cfg.Store.Root()); err != nil {
 			return nil, refuseChild(fmt.Sprintf("subbot %q", req.Source), err)
 		}
+		// The child's business-store declarations merge over the ones the
+		// parent's frozen execution context carries — the merge
+		// runview.ResolveExecutionContext makes below, on the same inputs.
+		// A declaration it refuses (a store without an id or a kind, a
+		// duplicate, a conflict with the parent's) is refused here, before
+		// the transient reads below can mask it.
+		var inheritedStores []store.ContextRef
+		if msg.ExecutionContext != nil {
+			inheritedStores = msg.ExecutionContext.BusinessStores
+		}
+		declaredStores := make([]store.ContextRef, 0, len(childWf.BusinessStores))
+		for _, ref := range childWf.BusinessStores {
+			declaredStores = append(declaredStores, store.ContextRef{ID: ref.ID, Kind: ref.Kind, Namespace: ref.Namespace, Required: ref.Required})
+		}
+		if _, err := store.MergeBusinessStores(inheritedStores, declaredStores); err != nil {
+			return nil, refuseChild(fmt.Sprintf("subbot %q: invalid business-store declaration", req.Source), err)
+		}
 		// The deployment's multitenant ceiling (ITERION_CLOUD_MAX_*) clamps
 		// the child exactly as executeRun clamps the parent: a tenant bot
 		// could otherwise declare its spend in a child and leave the cap
@@ -344,7 +363,10 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		}
 		childRows, err := runview.FoldForSubbotChild(childWf, root.policy, root.launchRows, childBot, msg.Permission, runLogger)
 		if err != nil {
-			return nil, fmt.Errorf("subbot %q (bot %q): %w", req.Source, childBotID, err)
+			// The fold reads the root's frozen policy and launch rows, the
+			// child's program and the message's permission: a redelivery folds
+			// the same rows and meets the same screen.
+			return nil, refuseChild(fmt.Sprintf("subbot %q (bot %q)", req.Source, childBotID), err)
 		}
 		// The launch's credential walk reads no subbot child's site (a subbot
 		// node is unattributed to it), so a fold that puts a child's site on

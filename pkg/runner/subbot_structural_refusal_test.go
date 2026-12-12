@@ -66,12 +66,19 @@ func TestPodEngine_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T)
 	if cloneCredentialChild == subbotTestChild {
 		t.Fatal("precondition: the clone-credential child was not given its declaration")
 	}
+	kindlessStoreChild := strings.Replace(subbotTestChild, "  entry: work", "  business_stores:\n    crm:\n      namespace: \"a\"\n  entry: work", 1)
+	optionalStoreChild := strings.Replace(subbotTestChild, "  entry: work", "  business_stores:\n    crm:\n      kind: db\n      namespace: \"a\"\n  entry: work", 1)
+	if kindlessStoreChild == subbotTestChild || optionalStoreChild == subbotTestChild {
+		t.Fatal("precondition: the business-store children were not given their declaration")
+	}
+	requiredCRM := []store.ContextRef{{ID: "crm", Kind: "db", Namespace: "a", Required: true}}
 	for _, tc := range []struct {
 		name     string
 		source   string
 		extra    string
-		child    string // written as the source's file beside the parent; "" writes none
-		depth    int    // the subbot depth the parent's engine already runs at
+		child    string             // written as the source's file beside the parent; "" writes none
+		depth    int                // the subbot depth the parent's engine already runs at
+		stores   []store.ContextRef // the business stores the parent's frozen execution context carries
 		words    []string
 		sentinel error // a cause the refusal keeps in its chain
 		refused  bool
@@ -86,7 +93,13 @@ func TestPodEngine_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T)
 			words: []string{`subbot "child.bot"`, "gitlab_token"}, sentinel: secrets.ErrCloneCredentialDeclared},
 		{name: "landing intent a worktree:none child cannot act on", source: "child.bot", extra: structuralLandingIntent, child: structuralWorktreeNoneChild, refused: true,
 			words: []string{`subbot "child.bot"`, "worktree: none"}},
+		{name: "child declares a business store without a kind", source: "child.bot", child: kindlessStoreChild, refused: true,
+			words: []string{`subbot "child.bot"`, "invalid business-store declaration", "business_stores[0].kind is required"}},
+		{name: "child's business store conflicts with the parent's", source: "child.bot", child: optionalStoreChild, stores: requiredCRM, refused: true,
+			words: []string{`subbot "child.bot"`, "invalid business-store declaration", `conflicting execution context business store "crm"`}},
 		{name: "control: the child finishes", source: "child.bot", child: subbotTestChild},
+		{name: "control: the child's business store matches the parent's", source: "child.bot", child: optionalStoreChild,
+			stores: []store.ContextRef{{ID: "crm", Kind: "db", Namespace: "a"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, st := subbotTestRunner(t)
@@ -102,6 +115,9 @@ func TestPodEngine_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T)
 			}
 			ctx := store.WithIdentity(context.Background(), "t1", "u1")
 			msg := &queue.RunMessage{RunID: "run-parent", TenantID: "t1", OwnerID: "u1", BotID: "parent", WorkflowHash: hash}
+			if tc.stores != nil {
+				msg.ExecutionContext = &store.ExecutionContext{BusinessStores: tc.stores}
+			}
 			exec, usage, err := r.buildExecutor(preparedRunnerFixture(t, ctx, r, msg.RunID), msg, wf, dir, iterlog.Nop(), nil, nil)
 			if err != nil {
 				t.Fatalf("buildExecutor: %v", err)
