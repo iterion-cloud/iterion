@@ -129,14 +129,12 @@ func TestAdoptIRCopies_RecordsOnlyCopiesAPageAtATime(t *testing.T) {
 	ctx := context.Background()
 	old := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Millisecond)
 	b.mod = map[string]time.Time{}
-	var copies []store.IRCopy
 	for i := byte(0); i < 5; i++ {
 		c := storetest.IRCopyFixture(fmt.Sprintf("run-adopt-%d", i), i, old)
 		b.data[c.StorageKey] = []byte(`{}`)
 		if i != 2 {
 			b.mod[c.StorageKey] = old
 		}
-		copies = append(copies, c)
 	}
 	others := []string{"ir/run-adopt-0.json", "ir/run-adopt-0-bundle-" + strings.Repeat("a", 64) + ".json", "ir/run-adopt-0-bundle-program-" + strings.Repeat("b", 64) + ".json"}
 	for _, k := range others {
