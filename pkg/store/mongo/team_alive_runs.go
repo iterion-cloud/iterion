@@ -33,8 +33,8 @@ func (s *Store) ListAliveRunsForTeam(ctx context.Context, teamID string) ([]stri
 		bson.M{"$in": bson.A{"$status", store.TeamCutoverInactiveStatuses()}},
 	}}}}}
 	ctx = store.WithTenant(ctx, teamID)
-	cur, err := s.runs.Find(ctx, notDeleted(withTenantFilter(ctx, filter)),
-		options.Find().SetProjection(bson.M{"_id": 1, "status": 1, "tenant_id": 1}))
+	cur, err := s.runs.Find(ctx, notDeletedCandidates(withTenantFilter(ctx, filter)),
+		options.Find().SetProjection(withRunMarks(bson.M{"_id": 1, "status": 1, "tenant_id": 1})))
 	if err != nil {
 		return nil, fmt.Errorf("store/mongo: list alive team runs: %w", err)
 	}
@@ -54,6 +54,11 @@ func (s *Store) ListAliveRunsForTeam(ctx context.Context, teamID string) ([]stri
 		}
 		if row.Tenant != teamID {
 			return nil, fmt.Errorf("store/mongo: run tenant identity differs from target team")
+		}
+		if served, err := servedRunMarks(ctx, s.runs, row.ID, cur.Current); err != nil {
+			return nil, fmt.Errorf("store/mongo: alive run %s: %w", row.ID, err)
+		} else if !served {
+			continue
 		}
 		alive, err := store.TeamCutoverStatusAlive(row.Status)
 		if err != nil {

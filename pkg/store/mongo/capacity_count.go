@@ -41,7 +41,7 @@ type capacityListingRow struct {
 // status arm, capacity_transit the transit arm. A record that does not decode
 // is an error, never a holder left out.
 func (s *Store) ListAliveRunsForCapacity(ctx context.Context) ([]store.Run, error) {
-	filter := rootedHolderFilter([]bson.M{{}}, time.Now(), notDeleted(bson.M{}))
+	filter := rootedHolderFilter([]bson.M{{}}, time.Now(), notDeletedCandidates(bson.M{}))
 	projection := bson.M{
 		"_id": 1, "tenant_id": 1, "bot_id": 1, "status": 1,
 		"continuation_state": 1, "continuation_until": 1,
@@ -49,7 +49,7 @@ func (s *Store) ListAliveRunsForCapacity(ctx context.Context) ([]store.Run, erro
 		"cred_fingerprints": 1, "capacity_subjects": 1, "capacity_stamped_for": 1,
 		"content_boundary.key_id": 1,
 	}
-	cur, err := s.runs.Find(ctx, filter, options.Find().SetProjection(projection).SetSort(bson.D{{Key: "_id", Value: 1}}))
+	cur, err := s.runs.Find(ctx, filter, options.Find().SetProjection(withRunMarks(projection)).SetSort(bson.D{{Key: "_id", Value: 1}}))
 	if err != nil {
 		return nil, fmt.Errorf("store/mongo: list alive runs for capacity: %w", err)
 	}
@@ -62,6 +62,11 @@ func (s *Store) ListAliveRunsForCapacity(ctx context.Context) ([]store.Run, erro
 		}
 		if row.ID == "" {
 			return nil, fmt.Errorf("store/mongo: alive run for capacity has no identity")
+		}
+		if served, err := servedRunMarks(ctx, s.runs, row.ID, cur.Current); err != nil {
+			return nil, fmt.Errorf("store/mongo: alive run %s for capacity: %w", row.ID, err)
+		} else if !served {
+			continue
 		}
 		run := store.Run{
 			ID: row.ID, TenantID: row.TenantID, BotID: row.BotID, Status: row.Status,

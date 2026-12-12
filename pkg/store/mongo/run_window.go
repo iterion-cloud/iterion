@@ -46,7 +46,10 @@ type windowBound struct {
 }
 
 // ObserveRunWindow answers a listing window with one indexed Find
-// (store.RunWindowObservingStore). Each document is read as one listed record
+// (store.RunWindowObservingStore). A run LoadRun reads as deleted is no member
+// of a window: the Find leaves it out where the server reads its deletion mark
+// as LoadRun does (notDeletedCandidates), and the decode drops it otherwise
+// (runRecordMarkServed). Each document is read as one listed record
 // (observeWindowRecord): the header it holds is bound before its data is
 // decoded, by decodeRunValueRecord — the very decode LoadRun runs — under that
 // binding, and listingRecord applies LoadRun's refusals. A protocol-1 run is
@@ -138,6 +141,9 @@ func (s *Store) readRunWindow(ctx context.Context, filter bson.M, opts *options.
 			// Nothing sorts below a missing created_at in descending order and
 			// no bound can name it: the read that returned it reached the end.
 			last = nil
+		}
+		if !runRecordMarkServed(ctx, raw) {
+			continue
 		}
 		id, ok := idValue.StringValueOK()
 		if !ok {
@@ -273,5 +279,5 @@ func runWindowQuery(ctx context.Context, w store.RunWindow, bound *windowBound, 
 	if limit > 0 {
 		opts.SetLimit(int64(limit))
 	}
-	return notDeleted(withTenantFilter(ctx, filter)), opts
+	return notDeletedCandidates(withTenantFilter(ctx, filter)), opts
 }

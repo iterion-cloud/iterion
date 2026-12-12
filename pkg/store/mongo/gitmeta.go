@@ -74,15 +74,25 @@ func (s *Store) SaveRunGitMeta(ctx context.Context, runID string, meta *store.Ru
 }
 
 // LoadRunGitMeta implements store.RunGitMetaStore: the snapshot for the
-// run, or (nil, nil) when none was ever recorded.
+// run, or (nil, nil) when none was ever recorded. Under a run data binding the
+// read compares the run's durable header first (readRunScoped).
 func (s *Store) LoadRunGitMeta(ctx context.Context, runID string) (*store.RunGitMeta, error) {
-	filter := withTenantFilter(ctx, bson.M{"run_id": runID})
 	var doc runGitMetaDoc
-	if err := s.runGitMeta.FindOne(ctx, filter).Decode(&doc); err != nil {
+	found := false
+	err := s.readRunScoped(ctx, runID, func(rc context.Context) error {
+		doc, found = runGitMetaDoc{}, false
+		err := s.runGitMeta.FindOne(rc, withTenantFilter(rc, bson.M{"run_id": runID})).Decode(&doc)
 		if err == mongo.ErrNoDocuments {
-			return nil, nil
+			return nil
 		}
+		found = err == nil
+		return err
+	})
+	if err != nil {
 		return nil, fmt.Errorf("store/mongo: load git meta %s: %w", runID, err)
+	}
+	if !found {
+		return nil, nil
 	}
 	return &store.RunGitMeta{
 		BaseCommit:      doc.BaseCommit,

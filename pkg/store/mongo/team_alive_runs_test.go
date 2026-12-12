@@ -75,7 +75,14 @@ func TestTeamAliveRunsMongoProjectionAndIndex(t *testing.T) {
 	if err := bson.Unmarshal(command.Lookup("projection").Document(), &projection); err != nil {
 		t.Fatal(err)
 	}
-	if len(projection) != 3 || projection["tenant_id"] != int32(1) || projection["_id"] != int32(1) || projection["status"] != int32(1) {
+	// Beside the three fields, only the record's schema version, deletion
+	// mark and format header entries (withRunMarks), computed from the
+	// header keys, never a payload field.
+	computed := func(key string) bool {
+		_, ok := command.Lookup("projection", key, "$filter").DocumentOK()
+		return ok
+	}
+	if len(projection) != 5 || projection["tenant_id"] != int32(1) || projection["_id"] != int32(1) || projection["status"] != int32(1) || !computed(runMarksField) || !computed("value_format_headers") {
 		t.Fatalf("query loads payload: %v", projection)
 	}
 	// Explain the actual emitted filter and projection, with no hint. The

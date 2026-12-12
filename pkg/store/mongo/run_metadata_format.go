@@ -30,6 +30,13 @@ func valueFormatHeaderEntries() bson.M {
 // canonicalValueFormatPredicate is evaluated by the mutating command, not only
 // by a preflight read. Neither arrays nor duplicate BSON headers can match.
 func canonicalValueFormatPredicate(format store.ValueFormat) bson.M {
+	return bson.M{"$expr": valueFormatExpr(format)}
+}
+
+// valueFormatExpr is canonicalValueFormatPredicate's expression: true on a
+// record of format whose format header is absent (a legacy format) or one
+// canonical 32- or 64-bit integer.
+func valueFormatExpr(format store.ValueFormat) any {
 	var accepted bson.A
 	switch format {
 	case store.LegacyValueFormat:
@@ -37,7 +44,7 @@ func canonicalValueFormatPredicate(format store.ValueFormat) bson.M {
 	case store.ExactValueFormat:
 		accepted = bson.A{2}
 	default:
-		return bson.M{"$expr": false}
+		return false
 	}
 	singleton := bson.M{"$let": bson.M{
 		"vars": bson.M{"value": bson.M{"$getField": bson.M{"field": "v", "input": bson.M{"$arrayElemAt": bson.A{"$$headers", 0}}}}},
@@ -47,7 +54,7 @@ func canonicalValueFormatPredicate(format store.ValueFormat) bson.M {
 			bson.M{"$in": bson.A{"$$value", accepted}},
 		}},
 	}}
-	return bson.M{"$expr": bson.M{"$let": bson.M{
+	return bson.M{"$let": bson.M{
 		"vars": bson.M{"headers": valueFormatHeaderEntries()},
 		"in": bson.M{"$switch": bson.M{
 			"branches": bson.A{
@@ -55,19 +62,86 @@ func canonicalValueFormatPredicate(format store.ValueFormat) bson.M {
 				bson.M{"case": bson.M{"$eq": bson.A{bson.M{"$size": "$$headers"}, 1}}, "then": singleton},
 			}, "default": false,
 		}},
-	}}}
+	}}
 }
 
 // runFormatMetadataProjection preserves duplicate header cardinality before
-// projecting ordinary metadata. Deletion uses the same parser as live writers.
+// projecting ordinary metadata. The schema version and the deletion mark are
+// read from data_headers, every spelling of their keys, as LoadRun's decode
+// reads them (decodeRunFormatRecord).
 func runFormatMetadataProjection() bson.M {
-	return bson.M{"_id": 1, "version": 1, "deleted_at": 1, "status": 1, "tenant_id": 1,
+	return bson.M{"_id": 1, "version": 1, "status": 1, "tenant_id": 1,
 		valueCleanupPendingField: 1, "value_format_headers": valueFormatHeaderEntries(),
 		"data_headers": runDataHeaderProjection()["data_headers"]}
 }
 
-func decodeRunFormatMetadata(ctx context.Context, raw bson.Raw) (*store.Run, error) {
-	return decodeRunFormatObservation(ctx, raw, false)
+// decodeRunFormatRecord decodes a runFormatMetadataProjection read of the
+// record id from runs (decodeRunFormatObservation) and reads its deletion
+// mark, and its schema version when schema, as LoadRun reads them
+// (runRecordMetadata.decode): every spelling of their keys, the last entry
+// winning, the entries a repeated key stores read from the record itself
+// (readStoredRunRecordMetadata). A mark the decode refuses refuses the read
+// as LoadRun refuses the record. shown is the entries as the projection
+// showed them (runDeletionClause).
+func decodeRunFormatRecord(ctx context.Context, runs *mongo.Collection, raw bson.Raw, capture, schema bool) (parent *store.Run, shown runRecordMetadata, err error) {
+	parent, err = decodeRunFormatObservation(ctx, raw, capture)
+	if err != nil || parent == nil {
+		return parent, nil, err
+	}
+	shown, err = runRecordMetadataEntries(raw.Lookup("data_headers"))
+	if err != nil {
+		return nil, nil, err
+	}
+	stored := shown
+	if shown.repeated() {
+		if stored, err = readStoredRunRecordMetadata(ctx, runs, parent.ID, shown); err != nil {
+			return nil, nil, err
+		}
+	}
+	format := store.ValueFormat(parent.FormatVersion)
+	if parent.DeletedAt, err = stored.deletedAt(ctx, format); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", errRunRecordMarkUndecodable, store.RunMetadataUndecodable(parent.ID, err))
+	}
+	if schema {
+		if parent.SchemaVersion, err = stored.schemaVersion(ctx, format); err != nil {
+			return nil, nil, store.RunMetadataUndecodable(parent.ID, err)
+		}
+	}
+	return parent, shown, nil
+}
+
+// errRunRecordMarkUndecodable marks a read refused because LoadRun's decode
+// refuses the record's deletion mark (decodeRunFormatRecord).
+var errRunRecordMarkUndecodable = errors.New("store/mongo: run deletion mark undecodable")
+
+// projectedValueFormat is the value format of a record as its
+// value_format_headers projection (valueFormatHeaderEntries) shows it.
+func projectedValueFormat(ctx context.Context, raw bson.Raw) (store.ValueFormat, error) {
+	values, ok := raw.Lookup("value_format_headers").ArrayOK()
+	if !ok {
+		return 0, store.ErrInvalidValueFormat
+	}
+	entries, err := values.Values()
+	if err != nil {
+		return 0, err
+	}
+	headers := make(bson.D, 0, len(entries))
+	for _, entry := range entries {
+		document, ok := entry.DocumentOK()
+		if !ok {
+			return 0, store.ErrInvalidValueFormat
+		}
+		key, ok := document.Lookup("k").StringValueOK()
+		if !ok {
+			return 0, store.ErrInvalidValueFormat
+		}
+		headers = append(headers, bson.E{Key: key, Value: document.Lookup("v")})
+	}
+	encoded, err := bson.Marshal(headers)
+	if err != nil {
+		return 0, err
+	}
+	return store.RunValueFormatFromBSON(ctx, encoded)
 }
 
 // capture is reserved for initial subscription observation after tenant-scoped
@@ -170,10 +244,13 @@ func (s *Store) readRunFormatObservation(ctx context.Context, id string, capture
 // the header comparison too, so a successor answers ErrRunDataIdentityChanged
 // whatever tenant shape it carries — the answer LoadRun gives.
 func (s *Store) readRunFormatObservationPolicy(ctx context.Context, id string, capture, retained bool) (*store.Run, bson.Raw, error) {
-	return readRunMetadataProjection(ctx, s.runs, id, capture, retained, runFormatMetadataProjection())
+	return readRunMetadataProjection(ctx, s.runs, id, capture, retained, false, runFormatMetadataProjection())
 }
 
-func readRunMetadataProjection(ctx context.Context, runs *mongo.Collection, id string, capture, retained bool, projection bson.M) (*store.Run, bson.Raw, error) {
+// readRunMetadataProjection reads the record id through projection, a
+// runFormatMetadataProjection, and decodes it (decodeRunFormatRecord): its
+// deletion mark, and its schema version when schema, as LoadRun reads them.
+func readRunMetadataProjection(ctx context.Context, runs *mongo.Collection, id string, capture, retained, schema bool, projection bson.M) (*store.Run, bson.Raw, error) {
 	if ctx == nil {
 		return nil, nil, store.ErrInvalidValueFormat
 	}
@@ -213,7 +290,7 @@ func readRunMetadataProjection(ctx context.Context, runs *mongo.Collection, id s
 			return nil, raw, tenantErr
 		}
 	}
-	parent, err := decodeRunFormatObservation(ctx, raw, capture)
+	parent, _, err := decodeRunFormatRecord(ctx, runs, raw, capture, schema)
 	if err != nil {
 		return parent, raw, err
 	}
@@ -232,14 +309,35 @@ func readRunMetadataProjection(ctx context.Context, runs *mongo.Collection, id s
 }
 
 func (s *Store) readRunFormatParent(ctx context.Context, id string) (*store.Run, error) {
-	parent, _, err := s.readRunFormatMetadata(ctx, id)
+	parent, _, err := s.readRunFormatParentShown(ctx, id)
+	return parent, err
+}
+
+// readRunFormatParentShown is readRunFormatParent with the deletion clause of
+// a write decided on this read (runDeletionClause): nil for an absent run.
+func (s *Store) readRunFormatParentShown(ctx context.Context, id string) (*store.Run, bson.M, error) {
+	parent, raw, err := s.readRunFormatMetadata(ctx, id)
 	if err != nil || parent == nil {
-		return parent, err
+		return parent, nil, err
 	}
 	if parent.DeletedAt != nil {
-		return nil, fmt.Errorf("store/mongo: run %s: %w", id, store.ErrRunDeleted)
+		return nil, nil, fmt.Errorf("store/mongo: run %s: %w", id, store.ErrRunDeleted)
 	}
-	return parent, nil
+	clause, err := runDeletionClauseOf(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return parent, clause, nil
+}
+
+// runDeletionClauseOf is runDeletionClause for the record a
+// runFormatMetadataProjection read returned as raw.
+func runDeletionClauseOf(raw bson.Raw) (bson.M, error) {
+	shown, err := runRecordMetadataEntries(raw.Lookup("data_headers"))
+	if err != nil {
+		return nil, err
+	}
+	return runDeletionClause(shown), nil
 }
 
 // runMetadataFormat holds an operation's original format and, when its context
@@ -252,6 +350,9 @@ type runMetadataFormat struct {
 	// bound tells it from an unbound write, which carries no birth predicate.
 	birth string
 	bound bool
+	// deletion is the deletion clause the guard's read decided
+	// (runDeletionClause); nil when it read no run (notDeleted's own).
+	deletion bson.M
 }
 
 func (s *Store) prepareRunMetadataFormat(ctx context.Context, id string) (runMetadataFormat, error) {
@@ -266,7 +367,7 @@ func (s *Store) prepareRunMetadataFormat(ctx context.Context, id string) (runMet
 }
 
 func (s *Store) prepareRunMetadataValueFormat(ctx context.Context, id string) (runMetadataFormat, error) {
-	parent, err := s.valueParent(ctx, id)
+	parent, deletion, err := s.readRunFormatParentShown(ctx, id)
 	if err != nil {
 		return runMetadataFormat{}, err
 	}
@@ -280,22 +381,24 @@ func (s *Store) prepareRunMetadataValueFormat(ctx context.Context, id string) (r
 		return runMetadataFormat{}, err
 	}
 	original, err := store.CaptureRunValueFormat(parent)
-	return runMetadataFormat{original: original}, err
+	return runMetadataFormat{original: original, deletion: deletion}, err
 }
 
 // filter evaluates the original format, and under a binding the bound birth,
 // inside the mutating command: a successor recreated under the same ID after
 // the guard's read matches nothing. An unbound write keeps the format
-// predicate alone and lands on whatever run holds the ID.
+// predicate alone and lands on whatever run holds the ID. The deletion clause
+// is the one the guard's read decided (runDeletionClause), in place of the
+// one a caller's filter carries from notDeleted.
 func (g runMetadataFormat) filter(ctx context.Context, caller bson.M) bson.M {
-	clauses := bson.A{caller, canonicalValueFormatPredicate(g.original.Format)}
+	clauses := bson.A{withoutRunDeletionExpr(caller), canonicalValueFormatPredicate(g.original.Format)}
 	if g.bound {
 		clauses = append(clauses, canonicalBirthPredicate(g.birth))
 	}
-	return notDeleted(withTenantFilter(ctx, bson.M{
+	return withRunDeletionClause(withTenantFilter(ctx, bson.M{
 		"_id":  g.original.RunID,
 		"$and": clauses,
-	}))
+	}), g.deletion)
 }
 
 // checkMiss classifies the format boundary, and under a binding the identity:
