@@ -32,6 +32,23 @@ const maxSubbotDepth = 8
 
 type subbotDepthKey struct{}
 
+// refuseChild types a refusal of a subbot child decided before its birth that
+// no redelivery can change: the child's program does not load as a child on
+// this runner — its source is absent or unreadable, it does not compile, it
+// nests past maxSubbotDepth, or it declares what a child may not run with. A
+// redelivery meets the same pod image, the same source, the same depth and
+// the same declarations, so the refusal wears IR_UNLOADABLE, a code
+// pkg/retrypolicy classifies deterministic: the engine records the parent's
+// node failure under it, and the parent's delivery is acked, banked and
+// announced by run_retry_skipped instead of being naked until the deliveries
+// are spent and the run is DLQ_PARKED.
+//
+// The text is the refusal's own words, the message followed by its cause, as
+// the untyped error read; the cause stays in the chain for errors.Is.
+func refuseChild(message string, cause error) error {
+	return &runtime.RuntimeError{Code: store.FailureIRUnloadable, Message: message, Cause: cause}
+}
+
 // realOrClean is a path's absolute symlink-resolved form, or its lexically
 // cleaned form when it does not resolve — a catalogue root absent from this
 // pod is legitimate, and a path that does not resolve holds nothing anyway.
@@ -74,7 +91,7 @@ func childPath(parentDir, source string) string {
 // bundle, not a file on the pod.
 func resolveSubbotSource(source, parentDir string, botsPaths []string) (string, error) {
 	if filepath.IsAbs(source) {
-		return "", fmt.Errorf("subbot source %q: an absolute path is not served on a pod — name the child relative to its parent bundle", source)
+		return "", errors.New("an absolute path is not served on a pod — name the child relative to its parent bundle")
 	}
 	roots := make([]string, 0, 1+len(botsPaths))
 	if parentDir != "" {
@@ -130,7 +147,7 @@ func resolveSubbotSource(source, parentDir string, botsPaths []string) (string, 
 		beside = childPath(parentDir, source)
 		if _, err := os.Stat(beside); err == nil {
 			if !contained(beside) {
-				return "", fmt.Errorf("subbot source %q: resolves to %s, outside the parent's bundle collection and every catalogue root %v — a child is named relative to its parent bundle, not by a path across the pod", source, beside, botsPaths)
+				return "", fmt.Errorf("resolves to %s, outside the parent's bundle collection and every catalogue root %v — a child is named relative to its parent bundle, not by a path across the pod", beside, botsPaths)
 			}
 			return beside, nil
 		}
@@ -160,7 +177,7 @@ func resolveSubbotSource(source, parentDir string, botsPaths []string) (string, 
 			}
 		}
 	}
-	return "", fmt.Errorf("subbot source %q: not found beside the parent (%s) nor in the baked catalogue %v — a child bot must ship with its parent or in the catalogue the pod carries", source, beside, botsPaths)
+	return "", fmt.Errorf("not found beside the parent (%s) nor in the baked catalogue %v — a child bot must ship with its parent or in the catalogue the pod carries", beside, botsPaths)
 }
 
 // subbotRunnerFor builds the runtime.SubbotRunner a pod's engine invokes for
@@ -201,7 +218,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 	return func(ctx context.Context, req runtime.SubbotRequest) (_ map[string]any, retErr error) {
 		depth, _ := ctx.Value(subbotDepthKey{}).(int)
 		if depth >= maxSubbotDepth {
-			return nil, fmt.Errorf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source)
+			return nil, refuseChild(fmt.Sprintf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source), nil)
 		}
 		// A child keeps the parent's original intention; a reload is not its source.
 		if err := store.RequireRunValueFormat(ctx, req.ParentRunID); err != nil {
@@ -236,7 +253,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 			childPath, err = resolveSubbotSource(req.Source, parentDir, r.cfg.BotsPaths)
 		}
 		if err != nil {
-			return nil, err
+			return nil, refuseChild(fmt.Sprintf("subbot source %q", req.Source), err)
 		}
 		// The child works in the parent's effective workdir when the parent
 		// passed one, else the parent's own. Resolved BEFORE the compile so
@@ -254,13 +271,13 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		// (child := *msg below) and the child engine is launched with.
 		childWf, hash, childBundle, err := runview.CompileWorkflowPath(childPath, childWorkDir, msg.Trust)
 		if err != nil {
-			return nil, fmt.Errorf("compile child %q: %w", req.Source, err)
+			return nil, refuseChild(fmt.Sprintf("compile child %q", req.Source), err)
 		}
 		// A child declaring a clone credential name is refused as its
 		// parent's launch would be: the forge token reaches a run as its
 		// clone credential only, never as a declared secret.
 		if err := secrets.RefuseDeclaredCloneCredentials(childWf.Secrets); err != nil {
-			return nil, fmt.Errorf("subbot %q: %w", req.Source, err)
+			return nil, refuseChild(fmt.Sprintf("subbot %q", req.Source), err)
 		}
 		// A landing intent the child cannot act on never fires — its own
 		// `worktree: none` declaration, a parent sandbox it would adopt (the
@@ -270,7 +287,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		// branch): refused here, before any child run is recorded — the
 		// class C329 closes at the parent's compile, one level down.
 		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, r.cfg.Store.Root()); err != nil {
-			return nil, err
+			return nil, refuseChild(fmt.Sprintf("subbot %q", req.Source), err)
 		}
 		// The deployment's multitenant ceiling (ITERION_CLOUD_MAX_*) clamps
 		// the child exactly as executeRun clamps the parent: a tenant bot

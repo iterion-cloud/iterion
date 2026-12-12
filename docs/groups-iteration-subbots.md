@@ -130,6 +130,20 @@ workflow w:
   child the worktree its own `worktree: auto` gives it; a child declared
   without it works in the parent's tree.
 - A depth guard bounds nested subbot recursion. Diagnostic **C119** (no `source`).
+- On the cloud runner, a child refused before any child run is recorded for
+  a reason no redelivery changes — recursion past the depth guard (`subbot
+  recursion too deep`), a source found neither beside the parent nor in the
+  baked catalogue (`subbot source "…": not found beside the parent …`), a
+  child that does not compile (`compile child "…"`), a declared clone
+  credential, a landing intent the child cannot act on — fails the subbot
+  node with `IR_UNLOADABLE`, the refusal's words in the error. That code is
+  deterministic in [`pkg/retrypolicy`](../pkg/retrypolicy/classify.go): the
+  parent ends `failed_resumable`, its delivery is acked rather than
+  redelivered until the run is `DLQ_PARKED`, the attempt's commits are
+  banked, and `run_retry_skipped` says no attempt follows. Fix the bot or
+  ship the child in the runner image, then resume. A child's own engine
+  floor is refused the same way, under `BOT_REQUIRES_NEWER_ENGINE`
+  ([bundles](bundles.md)).
 - Stopping the **parent** stops the child through the context it runs under,
   and the parent's own verdict wins: an operator cancel ends the child and
   the parent `cancelled` (never auto-resumed), a drain ends them
