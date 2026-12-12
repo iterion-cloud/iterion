@@ -22,9 +22,10 @@ var ErrRunLaunchPreimage = errors.New("store: invalid run launch preimage")
 // RunLaunchPreimage is one launch's birth, frozen (ADR-181 D3). A birth runs
 // in four phases:
 //
-//   - phase 0, FreezeRunLaunch: the caller's launch values are copied and
-//     validated with the exact codec. It is the only refusal that may claim
-//     "before any effect";
+//   - phase 0, FreezeRunLaunch: the caller's launch values are copied,
+//     stamped with what phase 0 records of the launcher (stampLaunchFacts)
+//     and validated with the exact codec. It is the only refusal that may
+//     claim "before any effect";
 //   - phase 1, Admit: the admission outputs join the preimage: the stamps
 //     the credentials derive, the pinned providers, the injected inputs, the
 //     resolved execution context and, for a parked launch, the park. Each
@@ -55,7 +56,9 @@ type RunLaunchPreimage struct {
 }
 
 // FreezeRunLaunch is phase 0: it copies launch, validated by the exact
-// record codec, into a new preimage. The store mints the binding (ADR-181
+// record codec, into a new preimage, stamped with what phase 0 records of
+// its launcher (stampLaunchFacts) as FreezeRunCreateSpec stamps it; the
+// caller's launch is left untouched. The store mints the binding (ADR-181
 // D2, D4): a child shares its parent's, which ctx carries as it carries a
 // NewRunInvocation child's; a root's ctx carries none. launch must leave
 // every field the store mints at its zero value (runFieldPhases), carry no
@@ -81,7 +84,9 @@ func FreezeRunLaunch(ctx context.Context, launch *Run) (*RunLaunchPreimage, erro
 	if spec, err = spec.Normalize(WithoutRunDataBinding(ctx)); err != nil {
 		return nil, err
 	}
-	frozen, err := copyLaunchExact(ctx, launch)
+	stamped := *launch
+	stampLaunchFacts(ctx, &stamped)
+	frozen, err := copyLaunchExact(ctx, &stamped)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +99,7 @@ func FreezeRunLaunch(ctx context.Context, launch *Run) (*RunLaunchPreimage, erro
 // each creator builds from the spec, its launch map carried unchanged. The
 // inputs are not copied: the seal encodes them before the creator returns, and
 // the receipt shares them with the caller, as the creators always have. The
-// run records this process's version and launch environment.
+// launch is stamped as FreezeRunLaunch stamps its own (stampLaunchFacts).
 func FreezeRunCreateSpec(ctx context.Context, spec RunCreateSpec, launch Run) (*RunLaunchPreimage, error) {
 	spec, err := spec.Normalize(ctx)
 	if err != nil {
@@ -103,8 +108,25 @@ func FreezeRunCreateSpec(ctx context.Context, spec RunCreateSpec, launch Run) (*
 	if launch.ID != spec.ID || launch.WorkflowName != spec.WorkflowName || launch.ParentRunID != spec.ParentRunID || launch.FilePath != spec.FilePath || launch.BotID != spec.BotID {
 		return nil, fmt.Errorf("%w: run %s: the launch is not the run its creation spec names", ErrRunLaunchPreimage, spec.ID)
 	}
-	launch.LaunchEnv, launch.IterionVersion = CaptureLaunchEnv(), appinfo.FullVersion()
+	stampLaunchFacts(ctx, &launch)
 	return &RunLaunchPreimage{spec: spec, launch: launch}, nil
+}
+
+// stampLaunchFacts records on launch what phase 0 knows of its launcher, the
+// same in both constructors: this process's version and launch environment
+// and, for a launch that names no tenant, the principal of ctx, its owner
+// only where the launch names none. A launch that names its tenant names its
+// principal, as the Mongo store's tenant stamp reads a run it persists. A run
+// born on an authenticated server carries the tenant and owner that own it,
+// on every store; with no identity (the ordinary CLI), both stay empty.
+func stampLaunchFacts(ctx context.Context, launch *Run) {
+	launch.LaunchEnv, launch.IterionVersion = CaptureLaunchEnv(), appinfo.FullVersion()
+	if launch.TenantID == "" {
+		launch.TenantID, _ = TenantFromContext(ctx)
+		if launch.OwnerID == "" {
+			launch.OwnerID, _ = OwnerFromContext(ctx)
+		}
+	}
 }
 
 // storeBindingSpec makes spec a birth whose binding the store mints. A child

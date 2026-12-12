@@ -33,10 +33,12 @@ mints. `store.ResolveLaunchBirth` (`pkg/store/birth_policy.go`) calls it for a
 launch preimage: FS `newRunFromSpec`, under the store lock, and under the
 per-ID reservation in a reserved `Publish`; Mongo `resolveLaunch`, in a
 transaction on the primary, which `CreateRunWithValueFormat`,
-`SealRunLaunch` and `runBirth.Publish` share. The insert re-reads both
-(`LaunchResolution.Verify`) inside its own lock or transaction and refuses a
-binding, or an inherited provenance, that moved between the seal and the
-insert. A whole-document birth
+`SealRunLaunch` and `runBirth.Publish` share. Each of these births re-reads
+both (`LaunchResolution.Verify`) inside the lock or transaction its write
+holds and refuses a binding, or an inherited provenance, that moved since its
+read: on FS a sealed birth's `Insert` and a reserved `Publish`, under the
+store lock, before the exclusive create or the rename; on Mongo
+`insertRunLaunchIn`, in the insert's transaction. A whole-document birth
 (the `SaveRun` create branch, `SaveParkedLaunchRun`) calls
 `store.RequireLegacyBirth`; a stale save of a missing run is a conflict, not a
 birth. `TestEveryBirthPathConsultsThePolicy` parses the module, every build
@@ -50,11 +52,10 @@ path held in a variable, an upsert option or insert model built in another
 declaration, and a write through a helper it does not name escape it.
 
 **Open windows.** D2 reads the policy inside the birth's lock or
-transaction. Two births read it outside the lock their write holds: a
-reserved FS `Publish`, before it takes the store lock, and Mongo `saveRun`,
-before its insert-only upsert, in no transaction. The FS store lock is
-in-process. A ledger transition between the read and the write is therefore
-not excluded. Outside a tagged test every store reads the ledger absent
+transaction. Mongo `saveRun` reads it outside its write, before its
+insert-only upsert, in no transaction. The FS store lock is in-process: a
+ledger transition another process makes between the re-read and the write
+is not excluded. Outside a tagged test every store reads the ledger absent
 before P15, so neither window opens; they are P15a's to close, the unit that
 gives the ledger its states.
 
@@ -75,7 +76,7 @@ frozen `store.RunLaunchPreimage`:
 
 | Phase | Call | What it may do |
 |---|---|---|
-| 0 | `FreezeRunLaunch` | copy the launch through the exact run codec; refuse a field the store mints, a checkpoint, a projection. The only refusal before any effect |
+| 0 | `FreezeRunLaunch` | copy the launch through the exact run codec, stamped as a creation spec is (`FreezeRunCreateSpec`): this process's version and launch environment and, for a launch naming no tenant, the context's principal; refuse a field the store mints, a checkpoint, a projection. The only refusal before any effect |
 | 1 | `Admit` | join the admission outputs once each: injected inputs, pinned providers, credential stamp, content boundary, execution context, park. An output already set is refused, never overwritten |
 | 2 | `SealRunLaunch` | the store reads its policy and the parent, mints birth ID, epoch, timestamps, format and protocol, and encodes the document once. It writes nothing |
 | 3 | granular writers | post-birth fields only, never a second save of the preimage |
@@ -95,12 +96,31 @@ context that carries a running transaction, it commits independently and
 returns a committed run (`TestMongoCreatorCommitsInItsOwnTransaction`). With
 no guard, `PersistLaunchBirth` commits the same way
 (`TestPersistLaunchBirthWithoutAGuardCommitsInItsOwnTransaction`): its insert
-joins a transaction of the context only under a guard. The join knows the
-guard, not who started the transaction, so a guard that runs its write in no
-transaction (`MemoryStore.WithSchedule`) is handed no context that carries a
-running one (`LaunchPersistenceGuard`). On a plain context it births in a
-transaction of the store's own
-(`TestMemoryScheduleGuardBirthCommitsTheRunItsReceiptNames`).
+joins a transaction of the context only when the guard marked it as its own
+(`store.WithLaunchTransaction`), as `MongoStore.WithSchedule` marks the one it
+runs its write in. Under a guard that runs no transaction
+(`MemoryStore.WithSchedule`), a transaction of the context is the caller's,
+and the birth commits in a transaction of the store's own
+(`TestMemoryScheduleGuardBirthJoinsNoCallerTransaction`,
+`TestMemoryScheduleGuardBirthCommitsTheRunItsReceiptNames`). When the insert
+of a birth or a creator meets a write conflict in its own transaction, it
+reads the run ID through the context's and refuses at once an ID that
+transaction sees (`run <id> already exists`): the insert would otherwise retry
+on that uncommitted row until the server kills the caller's transaction
+(`TestOwnTransactionRefusesARunIDTheCallersTransactionHolds`). A read that
+fails there (another client's transaction, a read preference other than
+primary) refuses with its cause
+(`TestOwnTransactionRefusesAConflictItCannotReadThrough`); a failure the
+driver labels transient (a context transaction the server already aborted)
+keeps its label, and the insert is retried until the holder leaves, the
+context ends or the driver's 120 s budget runs out. The read cannot tell the
+caller's uncommitted row from a committed run its older snapshot still sees:
+an ID deleted after that snapshot is refused as `already exists` while
+another transaction holds it. Without a conflict
+it reads nothing through the context's transaction: a read there would fix
+the snapshot of a caller's transaction that has run no operation yet, before
+the store's commit, and hide the run from the caller's next read
+(`TestOwnTransactionReadsNoCallerTransactionWithoutAConflict`).
 
 A reserved birth is refused under a guard, the reservation unspent
 (`store.ErrReservedBirthUnderGuard`): `Publish` consumes it on entry and a
@@ -115,12 +135,18 @@ minted, or split; `ExecutionContext` and `Budget` are split by sub-field.
 `TestScheduleGuardAbortLeavesNoBirthAndNoReceipt` (`pkg/cloudsched`) drive
 the real schedule guard on Mongo. Their Exact twin is
 `TestMongoExactLaunchReplaysTheSealedBirthThroughTheScheduleGuard`
-(`pkg/store/mongo`, tagged). The seal-to-insert window is held on both
-stores by `TestLaunchBirthInsertRefusesAParentMovedSinceTheSeal` and
+(`pkg/store/mongo`, tagged). The guard's transaction reads on the primary,
+whatever the URI prefers: a read in a transaction under another preference
+fails (`TestScheduleGuardBirthsOnAStoreThatPrefersASecondary`, a child; its
+tagged Exact twin, a root, plain and parked). The seal-to-insert window is
+held on both stores by `TestLaunchBirthInsertRefusesAParentMovedSinceTheSeal` and
 `TestMongoLaunchBirthInsertRefusesAParentMovedSinceTheSeal`, and, tagged, by
 `TestLaunchBirthInsertRefusesAPolicyMovedSinceTheSeal` and
 `TestMongoLaunchBirthInsertRefusesAPolicyMovedSinceTheSeal`: the insert
-re-reads the policy and the parent, and writes nothing once either moved.
+re-reads the policy and the parent, and writes nothing once either moved. A
+reserved FS `Publish` is held the same way between its read and its rename
+(`TestReservedPublishRefusesAParentMovedSinceItsRead`; tagged,
+`TestReservedPublishRefusesAPolicyMovedSinceItsRead`).
 
 **The D7 layout appendix.** `pkg/store/testdata/exact-layout-d7.tsv` freezes
 the protocol-1 storage layout #3507 shipped, one row per domain. Its cells

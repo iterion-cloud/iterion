@@ -128,3 +128,28 @@ func TestPersistLaunchRunLeavesTheRunUntouchedWhenRefused(t *testing.T) {
 		t.Errorf("refused launch left the run at version %d failure_code=%q, want its initial 0/%q", r.CASVersion, r.FailureCode, "stale-code")
 	}
 }
+
+// TestALaunchTransactionIsTheGuardsMarkNotItsPresence: a context carries a
+// guard's own transaction only once the guard marked it
+// (WithLaunchTransaction). A guard's presence alone marks nothing: a guard
+// that runs its write in no transaction hands its write an unmarked context,
+// and a birth's insert joins no transaction of it.
+func TestALaunchTransactionIsTheGuardsMarkNotItsPresence(t *testing.T) {
+	t.Parallel()
+	plain := context.Background()
+	passThrough := WithLaunchPersistenceGuard(plain, func(ctx context.Context, write func(context.Context) error) error { return write(ctx) })
+	var handed context.Context
+	if err := PersistLaunch(passThrough, func(ctx context.Context) error { handed = ctx; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for name, ctx := range map[string]context.Context{"nil": nil, "plain": plain, "guarded": passThrough, "handed by a guard that runs no transaction": handed} {
+		if InLaunchTransaction(ctx) {
+			t.Errorf("%s context: InLaunchTransaction = true, want false: no guard marked it", name)
+		}
+	}
+	for name, ctx := range map[string]context.Context{"marked": WithLaunchTransaction(plain), "marked under a guard": WithLaunchTransaction(passThrough)} {
+		if !InLaunchTransaction(ctx) {
+			t.Errorf("%s context: InLaunchTransaction = false, want true", name)
+		}
+	}
+}

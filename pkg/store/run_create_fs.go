@@ -38,13 +38,10 @@ func (s *FilesystemRunStore) CreateRunWithValueFormat(ctx context.Context, spec 
 }
 
 // freezeFilesystemSpec is phase 0 of a creation spec on this store: the run
-// the spec names, its launch map carried unchanged (FreezeRunCreateSpec).
+// the spec names, its launch map carried unchanged, stamped with the
+// principal of ctx (FreezeRunCreateSpec).
 func freezeFilesystemSpec(ctx context.Context, spec RunCreateSpec) (*RunLaunchPreimage, error) {
-	// Match the cloud birth: an authenticated local server still needs the
-	// principal that owns a run. With no identity (ordinary CLI), both stay empty.
-	tenant, _ := TenantFromContext(ctx)
-	owner, _ := OwnerFromContext(ctx)
-	return FreezeRunCreateSpec(ctx, spec, Run{ID: spec.ID, WorkflowName: spec.WorkflowName, ParentRunID: spec.ParentRunID, FilePath: spec.FilePath, BotID: spec.BotID, Inputs: spec.Inputs, TenantID: tenant, OwnerID: owner})
+	return FreezeRunCreateSpec(ctx, spec, Run{ID: spec.ID, WorkflowName: spec.WorkflowName, ParentRunID: spec.ParentRunID, FilePath: spec.FilePath, BotID: spec.BotID, Inputs: spec.Inputs})
 }
 
 // SealRunLaunch is the filesystem's phase 2 (ADR-181 D3): under the store
@@ -86,8 +83,8 @@ func (s *FilesystemRunStore) SealRunLaunch(ctx context.Context, p *RunLaunchPrei
 // launch says otherwise, and mints the birth against this store's real
 // parent namespace. SealRunLaunch calls it under the store lock. A staged
 // Publish calls it under its per-ID reservation, before it takes the store
-// lock, so a ledger transition between this read and the publication is not
-// excluded (an open window of the birth policy).
+// lock; it re-reads the policy and the parent (LaunchResolution.Verify) under
+// the store lock it publishes in, as a sealed birth's Insert does.
 func (s *FilesystemRunStore) newRunFromSpec(ctx context.Context, p *RunLaunchPreimage) (*Run, *LaunchResolution, error) {
 	if err := sanitizePathComponent("run ID", p.spec.ID); err != nil {
 		return nil, nil, err
