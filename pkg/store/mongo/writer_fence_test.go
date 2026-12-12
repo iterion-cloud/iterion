@@ -24,11 +24,11 @@ import (
 )
 
 // mongoWriterFenceRefusals are rows whose call names an occupied run ID to
-// create a historical run: the aborted insert answers, unchanged. The create
-// path reports the duplicate key as text without wrapping a sentinel.
+// create a historical run: the aborted insert answers, unchanged, with the
+// filesystem's refusal of an occupied ID (fsWriterFenceRefusals).
 var mongoWriterFenceRefusals = map[string]func(error) bool{
 	"CreateRun": func(err error) bool {
-		return err != nil && strings.HasSuffix(err.Error(), "run "+storetest.FenceRun+" already exists")
+		return errors.Is(err, fs.ErrExist) && strings.Contains(err.Error(), "run "+storetest.FenceRun+" already exists")
 	},
 }
 

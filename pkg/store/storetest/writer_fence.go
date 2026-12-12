@@ -92,6 +92,7 @@ var WriterFenceNotRunScoped = map[string]string{
 	"ReattributeRunNotes":   "the erasure rewrites the matching author in the notes of every run, whatever its data protocol, so it rewrites a protocol-1 run's notes on both stores",
 	"RecordRetrySuccess":    "resets the retry circuit keyed by its circuit key",
 	"RetryCircuitOpen":      "reads the retry circuit keyed by its circuit key; writes nothing",
+	"SealRunLaunch":         "reads the birth policy and the parent and encodes one birth (ADR-181 D3, phase 2); writes nothing: the sealed birth's Insert creates the run, under the creation boundary",
 	"Root":                  "answers the store root path; writes nothing",
 	"SetSpendOverride":      "writes the daily spend ledger keyed by date",
 	"StageUpload":           "writes one pre-launch staged upload by upload ID; the record names no run",

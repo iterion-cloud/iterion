@@ -2075,12 +2075,7 @@ func testDeleteRun(t *testing.T, s store.RunStore) {
 		t.Errorf("SaveRun after delete: err = %v, want ErrRunDeleted", err)
 	}
 	if _, err := s.CreateRun(ctx, "run_del", "zombie", nil); !errors.Is(err, store.ErrRunDeleted) {
-		// Mongo CreateRun may not exist as a distinct guard (SaveRun
-		// covers the upsert path); only enforce when the impl surfaced
-		// a typed error at all.
-		if err == nil {
-			t.Errorf("CreateRun after delete resurrected the run")
-		}
+		t.Errorf("CreateRun after delete: err = %v, want ErrRunDeleted", err)
 	}
 	if err := s.AppendQueuedMessage(ctx, "run_del", store.QueuedUserMessage{ID: "late-msg", Text: "late"}); !errors.Is(err, store.ErrRunDeleted) {
 		t.Errorf("AppendQueuedMessage after delete: err = %v, want ErrRunDeleted", err)

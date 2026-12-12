@@ -84,6 +84,9 @@ func (b *filesystemRunBirth) Publish(ctx context.Context, spec RunCreateSpec) (*
 	if b.released || b.used {
 		return nil, ErrRunBirthState
 	}
+	if err := RequireUnguardedReservedBirth(ctx, b.id); err != nil {
+		return nil, err
+	}
 	b.used = true
 	spec, err := spec.Normalize(ctx)
 	if err != nil {
@@ -92,13 +95,14 @@ func (b *filesystemRunBirth) Publish(ctx context.Context, spec RunCreateSpec) (*
 	if spec.ID != b.id || spec.Format != b.format {
 		return nil, ErrValueFormatChanged
 	}
-	r, err := b.store.newRunFromSpec(ctx, spec)
+	p, err := freezeFilesystemSpec(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
-	r.BirthID = NewRunBirthID()
-	r.ExecutionEpoch = NewExecutionEpoch()
-	r.CASVersion = 1
+	r, _, err := b.store.newRunFromSpec(ctx, p)
+	if err != nil {
+		return nil, err
+	}
 	data, err := marshalRunValueJSON(ctx, r)
 	if err != nil {
 		return nil, err

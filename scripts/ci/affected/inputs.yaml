@@ -70,8 +70,8 @@ packages:
     reads: ["docs/auto-maintenance.md", "scripts/auto-maintenance-check.sh"]
     why: "tests read paths named literally in preflight_test.go"
   internal/ciguard:
-    reads: [".github/**", "scripts/**", "ci/**", "Taskfile.yml", "AGENTS.md", "docs/merge-policy.md", "docs/agents/workflow/review-and-merge.md", "docs/agents/workflow/push-to-main.md", "renovate.json", "Formula/**", "Cask/**", ".release-it.mjs", "**/*_test.go", "CHANGELOG.md", "charts/iterion/Chart.yaml", "internal/mdcode/testdata/committed-reading.txt", "package.json", "docker/**", "openapi.json", "pkg/sandbox/**", "studio/e2e/**", "studio/src/api/schema.ts", "**/Dockerfile", "**/Dockerfile.*", "**/Containerfile", "**/*.go", "docs/development.md", "cmd/iterion-desktop/wails.json"]
-    why: "parses the workflows, the gate map, the Taskfile, AGENTS.md, the merge-policy pages, ci/arc-runner and Formula/Cask, runs workflow run steps and scripts, walks every _test.go (native_exec_runner) and stats the paths-ignore files; plus paths named literally in e2e_shards_test.go, gate_map_test.go, light_pr_lanes_test.go, native_exec_runner_test.go, openapi_check_test.go, renovate_pins_test.go; TestEveryDockerfileVersionPinIsManagedByRenovate walks the tree from the repository root and reads every Dockerfile, Dockerfile.* and Containerfile outside renovate.json's ignorePaths, against renovate.json and go.mod; windows_lane_test walks every .go file of the main module for its file name and `//go:build` line (the Windows lane must test every file Windows compiles differently) and reads the lane's section of docs/development.md; exact_lane_test walks every .go file for its `//go:build` line and the iterion_exact lane helpers it calls (pkg/store, pkg/store/storetest), against the test:exact tasks of Taskfile.yml and scripts/ci/mongo-conformance.sh"
+    reads: [".github/**", "scripts/**", "ci/**", "Taskfile.yml", "AGENTS.md", "docs/merge-policy.md", "docs/agents/workflow/review-and-merge.md", "docs/agents/workflow/push-to-main.md", "renovate.json", "Formula/**", "Cask/**", ".release-it.mjs", "**/*_test.go", "CHANGELOG.md", "charts/iterion/Chart.yaml", "internal/mdcode/testdata/committed-reading.txt", "package.json", "docker/**", "openapi.json", "pkg/sandbox/**", "studio/e2e/**", "studio/src/api/schema.ts", "**/Dockerfile", "**/Dockerfile.*", "**/Containerfile", "**/*.go", "docs/development.md", "cmd/iterion-desktop/wails.json", "pkg/store/testdata/exact-layout-d7.tsv"]
+    why: "parses the workflows, the gate map, the Taskfile, AGENTS.md, the merge-policy pages, ci/arc-runner and Formula/Cask, runs workflow run steps and scripts, walks every _test.go (native_exec_runner) and stats the paths-ignore files; plus paths named literally in e2e_shards_test.go, gate_map_test.go, light_pr_lanes_test.go, native_exec_runner_test.go, openapi_check_test.go, renovate_pins_test.go; TestEveryDockerfileVersionPinIsManagedByRenovate walks the tree from the repository root and reads every Dockerfile, Dockerfile.* and Containerfile outside renovate.json's ignorePaths, against renovate.json and go.mod; windows_lane_test walks every .go file of the main module for its file name and `//go:build` line (the Windows lane must test every file Windows compiles differently) and reads the lane's section of docs/development.md; exact_lane_test walks every .go file for its `//go:build` line and the iterion_exact lane helpers it calls (pkg/store, pkg/store/storetest), against the test:exact tasks of Taskfile.yml and scripts/ci/mongo-conformance.sh; bare_run_reads_test anchors pkg/store/, which holds ADR-181 D7's layout appendix (pkg/store/testdata/exact-layout-d7.tsv) beside its .go files"
   internal/corpusreading:
     reads: [".release-it.mjs"]
     why: "tests read paths named literally in corpusreading_test.go"
@@ -95,9 +95,9 @@ packages:
     reads: ["**/*.go"]
     why: "the isolation-variable tests read every tracked .go file from git ls-files"
   internal/layerguard:
-    reads: ["**/*.go", "docs/layering.md", "pkg/backend/**", "pkg/backend/tool/privacy/detector/**", "pkg/cli/**", "pkg/dsl/**", "pkg/runner/**", "pkg/runtime/**", "pkg/server/**", "pkg/server/cloudpublisher/**"]
+    reads: ["**/*.go", "docs/layering.md", "pkg/backend/**", "pkg/backend/tool/privacy/detector/**", "pkg/cli/**", "pkg/dsl/**", "pkg/runner/**", "pkg/runtime/**", "pkg/server/**", "pkg/server/cloudpublisher/**", "pkg/store/testdata/exact-layout-d7.tsv"]
     module: true
-    why: "layering_test runs go list ./... in several GOOS and tag contexts plus go list -deps, walks pkg/ and internal/ sources and reads docs/layering.md; plus paths named literally in layering_test.go"
+    why: "layering_test runs go list ./... in several GOOS and tag contexts plus go list -deps, walks pkg/ and internal/ sources and reads docs/layering.md; plus paths named literally in layering_test.go, whose pkg/store/ anchor holds ADR-181 D7's layout appendix (pkg/store/testdata/exact-layout-d7.tsv) beside its .go files"
   internal/mdcode:
     reads: ["**/*.md", "**/*.yaml", "**/*.yml", "**/.gitattributes"]
     why: "TestCommittedReading pins every tracked .md/.yaml/.yml through corpusreading.Read, minus what git check-attr marks linguist-generated"
@@ -365,6 +365,9 @@ packages:
   pkg/store:
     reads: ["**/*.go", ".gitignore", "README.md", "docs/**", "docs/quotas-and-limits.md", "docs/scheduling.md", "docs/usage-caps.md", "pkg/cli/**", "pkg/runner/**", "pkg/runtime/**", "pkg/server/cloudpublisher/**"]
     why: "TestNoHandRolledTerminalSets and TestListRunsCallersAreOnTheLedger walk non-test .go files of the repo; plus paths named literally in lifecycle_negative_space_test.go, rename_noreplace_test.go, run_probe_marker_chokepoint_test.go, store_test.go"
+  pkg/store/blob:
+    reads: ["pkg/store/testdata/exact-layout-d7.tsv"]
+    why: "TestExactLayoutAppendixS3 holds the S3 cells of ADR-181 D7's layout appendix, which lives in pkg/store/testdata"
   pkg/store/mongo:
     reads: ["pkg/**/*_test.go", ".github/workflows/tests.yml", "pkg/**"]
     why: "TestMongoGatedPackagesAreInTheCIJob walks every pkg/ _test.go and checks it against tests.yml; plus paths named literally in ci_mongo_gate_test.go"
