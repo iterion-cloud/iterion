@@ -162,6 +162,14 @@ func TestCapacityPickup_AnUnheldSubjectWithAHolderIsNotResumed(t *testing.T) {
 			if len(parks) != 1 || parks[0].From != store.RunStatusFailedResumable || parks[0].TransitUntil.IsZero() {
 				t.Fatalf("parks %+v, want one park from the delivery's transit", parks)
 			}
+			// A parked run holds no place: the one its message held, which the
+			// delivery re-asserted before reading the unheld subject, is given
+			// back. Red when the guarded park keeps it.
+			if !tc.empty && !tc.legacy {
+				if re, err := ledger.ReassertCredSlot(ctx, capFP, f.msg.RunID, f.token); err != nil || re.Held {
+					t.Fatalf("the run still holds its place on %s after its park (%+v, %v), want it given back", capFP, re, err)
+				}
+			}
 			// The subject is a credential fingerprint: the run's error, which
 			// every member of the team reads, never names it; the timeline
 			// carries it under the key the read side shows its administrators.
@@ -242,6 +250,46 @@ func TestCapacityPickup_AnUnheldSubjectTheLedgerCannotAnswerIsNotResumed(t *test
 			}
 			if got := unheldCounter(t, f); got != 0 {
 				t.Fatalf("unheld_out_of_transit %v, want 0: nothing resumed", got)
+			}
+		})
+	}
+}
+
+// A delivery that re-asserted the places its message holds, then could not
+// read the holders of a subject its message holds none on, gives those
+// places back when its last delivery parks the run, and keeps them when it
+// is re-offered, for the next delivery to re-assert. Red when the last
+// delivery's park keeps them, or when a re-offer gives them back.
+func TestCapacityPickup_AnUnreadableHolderOnTheLastDeliveryGivesItsPlacesBack(t *testing.T) {
+	lapsed := time.Now().Add(-time.Second)
+	for _, tc := range []struct {
+		name      string
+		delivered int
+		kept      bool
+	}{
+		{"re-offered: the places are kept", 2, true},
+		{"the last delivery parks: the places are given back", 8, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGuardFixture(t, "cap-unheld-unreadable-held", store.FailureInterrupted, "")
+			ctx := idCtx()
+			if err := f.fs.SetRunCredStamp(ctx, f.msg.RunID, store.RunCredStamp{Fingerprints: []string{capFP, "fp-never-capped"}, CapacityStamped: true}); err != nil {
+				t.Fatalf("SetRunCredStamp: %v", err)
+			}
+			if _, err := f.fs.UpdateRunOutcome(ctx, f.msg.RunID, store.RunStatusFailedResumable, "",
+				store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending, ContinuationUntil: lapsed},
+				[]store.RunStatus{store.RunStatusFailedResumable}); err != nil {
+				t.Fatalf("park the run: %v", err)
+			}
+			f.r.cfg.Store = &failingHolders{parkingStore: f.park}
+			pre := f.load(t)
+			_, out, proceed := f.r.capacityAtPickup(context.Background(), f.msg, pre, tc.delivered, iterlog.Nop())
+			if proceed {
+				t.Fatalf("pickup: %+v, want the delivery NOT to resume", out)
+			}
+			re, err := store.AsCredSlotStore(f.fs).ReassertCredSlot(ctx, capFP, f.msg.RunID, f.token)
+			if err != nil || re.Held != tc.kept {
+				t.Fatalf("after %q: the place on %s held %v (%v), want %v", out.op, capFP, re.Held, err, tc.kept)
 			}
 		})
 	}

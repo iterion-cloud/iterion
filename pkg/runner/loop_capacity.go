@@ -419,9 +419,15 @@ func (g *capacityGuard) deliveryStage(ctx context.Context) (preconditionOutcome,
 	switch {
 	case uerr != nil:
 		g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityError, g.unheldSubjects()...)
+		if g.lastDelivery() {
+			// The last delivery parks the run (ledgerUnavailable); a re-offer
+			// keeps the places for the next delivery to re-assert.
+			g.giveBackHeld(ctx, entry.Held)
+		}
 		return g.ledgerUnavailable(ctx, uerr), false
 	case subject != "":
 		g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityMissing, subject)
+		g.giveBackHeld(ctx, entry.Held)
 		return g.parkedOutcome(ctx, subject, unheldSubjectWhat(), unheldSubjectSentence), false
 	}
 	g.setHeld(entry.Held)
@@ -910,6 +916,28 @@ func (g *capacityGuard) leftUnresumed(status store.RunStatus, subject string) pr
 		level:       logWarn,
 		logFmt:      "runner: run %s " + unheldSubjectSentence + " — left %s, NOT resumed: an explicit resume admits it again",
 		logArgs:     []any{g.msg.RunID, subject, status},
+	}
+}
+
+// giveBackHeld releases the places this delivery just re-asserted (held)
+// when it does not resume the run on them: a run parked on an unheld subject
+// holds no place while it waits, as on the lost-place road, where the
+// re-assertion itself gives them back (store.ReassertCapacityHolds). A
+// redelivery after a refused park re-asserts nothing then, and parks on the
+// lost place. A failed release is left to the ledger's reconcile.
+func (g *capacityGuard) giveBackHeld(ctx context.Context, held []store.ReassertedHold) {
+	if len(held) == 0 {
+		return
+	}
+	_, ledger, err := g.stores()
+	if err != nil {
+		g.logger.Warn("runner: run %s: give back the capacity places of a delivery parked on an unheld subject: %v — the ledger's reconcile evicts them", g.msg.RunID, err)
+		return
+	}
+	sctx, cancel := g.storeCtx(ctx)
+	defer cancel()
+	if err := store.ReleaseReassertedHolds(sctx, ledger, g.msg.RunID, held); err != nil {
+		g.logger.Warn("runner: run %s: give back the capacity places of a delivery parked on an unheld subject: %v — the ledger's reconcile evicts them", g.msg.RunID, err)
 	}
 }
 
