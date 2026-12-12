@@ -124,7 +124,33 @@ jobs:
       - name: Append summary
         if: always()
         shell: bash
+        env:
+          PRIVATE: ${{ steps.visibility.outputs.private }}
         run: |
+          # The SARIF holds every severity: trivy maps HIGH and CRITICAL to
+          # level `error` (on the result, else on its rule), MEDIUM and LOW to
+          # `warning` and `note`. Only `error` is counted, as the table would.
+          sarif_line=""
+          if [ ! -s "trivy-fs.txt" ] && [ -s "trivy-fs.sarif" ]; then
+            if ! sarif_line="$(jq -r '[.runs[]
+              | (reduce (.tool.driver.rules // [])[] as $r ({}; .[$r.id] = ($r.defaultConfiguration.level // ""))) as $lv
+              | (.results // [])[]
+              | select((.level // $lv[.ruleId]) == "error")]
+            | if length == 0 then "No HIGH or CRITICAL result in the SARIF."
+              else "\(length) HIGH or CRITICAL finding(s) in the SARIF: \(map(.ruleId) | unique | join(", "))" end' "trivy-fs.sarif")"; then
+              echo "::warning::trivy-fs.sarif is not readable SARIF: the summary states no count"
+              sarif_line="The SARIF could not be read."
+            fi
+            if [ -z "${sarif_line}" ]; then
+              echo "::warning::trivy-fs.sarif holds no SARIF document: the summary states no count"
+              sarif_line="The SARIF could not be read."
+            fi
+          fi
+          if [ "${PRIVATE}" = true ]; then
+            sarif_home="the trivy-fs-sarif artifact (private repository, no code scanning)"
+          else
+            sarif_home="in the Security tab"
+          fi
           {
             echo "## Trivy filesystem scan"
             echo ""
@@ -133,12 +159,11 @@ jobs:
               cat trivy-fs.txt
               echo '```'
             elif [ -s trivy-fs.sarif ]; then
-              # No table, but the SARIF exists: while the repository is
-              # private it reaches no Security tab, so its findings are
-              # stated here rather than left in an artifact.
-              jq -r '[.runs[].results[]] | "\(length) finding(s) in the SARIF: \(map(.ruleId) | unique | join(", "))"' trivy-fs.sarif
+              # No table, but the SARIF exists: its HIGH and CRITICAL findings
+              # are stated here, where the run page shows them.
+              echo "${sarif_line}"
               echo ""
-              echo "_No table: the summary pass produced none. The SARIF is the trivy-fs-sarif artifact while the repository is private._"
+              echo "_No table: the summary pass produced none. The SARIF is ${sarif_home}._"
             else
               # An empty code fence under a security heading reads as "nothing
               # found". Say which one it is.
@@ -219,7 +244,7 @@ jobs:
             echo "::error::cannot list the versions of ${owner_lc}/${IMAGE}: $(cat "$err")"
             exit 1
           fi
-          if printf '%s\n' "${tags}" | grep -qx edge; then
+          if grep -qx edge <<<"${tags}"; then
             echo "present=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -235,6 +260,16 @@ jobs:
 
       - name: Trivy image scan (SARIF)
         if: steps.present.outputs.present == 'true'
+        # A package of a private repository is private: trivy pulls it with
+        # the job token. GITHUB_TOKEN reaches trivy's GitHub keychain, which
+        # answers for ghcr.io only; TRIVY_USERNAME/TRIVY_PASSWORD would go to
+        # every registry the scan meets, an image_ref elsewhere included.
+        # The layer analysis (package names, versions, file paths) stays in
+        # memory: the fs scan cache sits in the cache-dir trivy-action saves
+        # with actions/cache, which pull_request runs restore.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIVY_CACHE_BACKEND: memory
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.ref.outputs.ref }}
@@ -269,6 +304,10 @@ jobs:
         # Cosmetic, like its filesystem sibling: see the comment there.
         continue-on-error: true
         if: always() && steps.present.outputs.present == 'true'
+        # Same registry credentials and scan cache as the SARIF step above.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIVY_CACHE_BACKEND: memory
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.ref.outputs.ref }}
@@ -286,7 +325,32 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
           REF: ${{ steps.ref.outputs.ref }}
+          PRIVATE: ${{ steps.visibility.outputs.private }}
         run: |
+          # The SARIF holds every severity: trivy maps HIGH and CRITICAL to
+          # level `error` (on the result, else on its rule), MEDIUM and LOW to
+          # `warning` and `note`. Only `error` is counted, as the table would.
+          sarif_line=""
+          if [ ! -s "trivy-${IMAGE}.txt" ] && [ -s "trivy-${IMAGE}.sarif" ]; then
+            if ! sarif_line="$(jq -r '[.runs[]
+              | (reduce (.tool.driver.rules // [])[] as $r ({}; .[$r.id] = ($r.defaultConfiguration.level // ""))) as $lv
+              | (.results // [])[]
+              | select((.level // $lv[.ruleId]) == "error")]
+            | if length == 0 then "No HIGH or CRITICAL result in the SARIF."
+              else "\(length) HIGH or CRITICAL finding(s) in the SARIF: \(map(.ruleId) | unique | join(", "))" end' "trivy-${IMAGE}.sarif")"; then
+              echo "::warning::trivy-${IMAGE}.sarif is not readable SARIF: the summary states no count"
+              sarif_line="The SARIF could not be read."
+            fi
+            if [ -z "${sarif_line}" ]; then
+              echo "::warning::trivy-${IMAGE}.sarif holds no SARIF document: the summary states no count"
+              sarif_line="The SARIF could not be read."
+            fi
+          fi
+          if [ "${PRIVATE}" = true ]; then
+            sarif_home="the trivy-${IMAGE}-sarif artifact (private repository, no code scanning)"
+          else
+            sarif_home="in the Security tab"
+          fi
           {
             echo "## Trivy image scan — ${IMAGE}"
             echo ""
@@ -297,9 +361,9 @@ jobs:
               cat "trivy-${IMAGE}.txt"
               echo '```'
             elif [ -s "trivy-${IMAGE}.sarif" ]; then
-              jq -r '[.runs[].results[]] | "\(length) finding(s) in the SARIF: \(map(.ruleId) | unique | join(", "))"' "trivy-${IMAGE}.sarif"
+              echo "${sarif_line}"
               echo ""
-              echo "_No table: the summary pass produced none. The SARIF is the trivy-${IMAGE}-sarif artifact while the repository is private._"
+              echo "_No table: the summary pass produced none. The SARIF is ${sarif_home}._"
             else
               echo "_No table: the summary pass produced none. The SARIF scan above is this job's verdict._"
             fi
