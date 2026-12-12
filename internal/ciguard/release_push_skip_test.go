@@ -34,10 +34,16 @@ const (
 // TestTheReleaseCommitCreatesNoTestsRun holds the fix of #3161 against the two
 // ways it dies in silence.
 //
+// The release commit is written by the job token, whose push starts no run;
+// version.yml dispatches 🧪 Tests when the release writes beyond this
+// filter's paths, reading it over the committed diff (scripts/ci/releaseflow,
+// ADR-187, whose tests cover both answers) — a heavy run, as every dispatch
+// is. So the filter still decides whether a release costs a Tests run.
+//
 // It cannot catch a release that grows a FIFTH written path — `cmd/release-floors
 // --apply` realigns syntax-floor pins and did touch a bot manifest once in the
 // last twenty releases. That direction is safe by construction: the release then
-// creates its run exactly as it did before the fix, so the cost is "no
+// gets its run exactly as it did before the fix, so the cost is "no
 // improvement", never a new defect, and no guard is owed for it.
 //
 // The dangerous direction is a path that stops existing — renamed, moved,

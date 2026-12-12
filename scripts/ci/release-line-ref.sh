@@ -5,9 +5,10 @@
 # branch.
 #
 # Why it is a file: the `ref` dispatch input is operator text that ends up in
-# git commands of a job holding the App token and `id-token: write`. Its
-# validation decides which branch receives a release commit and a tag, and
-# as inline workflow bash nothing in the tree could redden on it.
+# the release helper's git and API calls, in jobs holding the job token's
+# `contents: write`. Its validation decides which branch receives a release
+# commit and a tag, and as inline workflow bash nothing in the tree could
+# redden on it.
 # internal/ciguard/release_line_test.go runs THIS script over crafted inputs.
 #
 # The rule:

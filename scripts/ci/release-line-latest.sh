@@ -5,11 +5,13 @@
 # the images' `:latest` tag: both would send every reader of "latest" back to
 # an older build.
 #
-# Callers, one predicate — main's copy for all three, never a tag's own:
-#   - .github/workflows/version.yml, before release-it creates the GitHub
-#     release (`--github.makeLatest`);
-#   - .github/workflows/release.yml, before softprops edits that release
-#     (`make_latest` — an edit that omits it takes GitHub's default);
+# Callers, one predicate — main's copy for all of them, never a tag's own:
+#   - scripts/ci/releaseflow, run by .github/workflows/version.yml, on every
+#     create and every edit of the GitHub Release (`make_latest`), in the
+#     publish and the reconcile jobs;
+#   - .github/workflows/release.yml and desktop-release.yml, before their
+#     softprops edits of that release (`make_latest` — an edit that omits it
+#     takes GitHub's default);
 #   - .github/workflows/_build-image.yml, before docker/metadata-action
 #     computes a tag build's image tags (`flavor: latest=`).
 # internal/ciguard/release_line_test.go runs THIS script over crafted tags.
@@ -29,8 +31,11 @@
 #            published and the answer is false — never a guess at true.
 #   stdin    the repository's tags, one per line: bare names (`v7.43.1`),
 #            `refs/tags/…` names, or `git ls-remote --tags` lines
-#            (`<sha><TAB>refs/tags/…`). Lines that are not a stable vX.Y.Z
-#            tag (prereleases, peeled `^{}` lines, other tags) are ignored.
+#            (`<sha><TAB>refs/tags/…`). Lines that are not a release tag
+#            vX.Y.Z — no prerelease, no leading zero — are ignored:
+#            prereleases, peeled `^{}` lines, `v07.0.0`, `vscode-ext`, the
+#            release flow's flat `releaseflow-pending-…`, `releaseflow-done-…`
+#            and `releaseflow-retracted-…` markers.
 #
 # Output on stdout, exactly one line, for the caller to append to
 # $GITHUB_OUTPUT:
@@ -103,7 +108,7 @@ higher=""
 while IFS= read -r line || [ -n "$line" ]; do
   name="${line##*[[:space:]]}"
   name="${name#refs/tags/}"
-  if [[ "$name" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+  if [[ "$name" =~ ^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
     tag="${BASH_REMATCH[1]}"
     if [ "$(semver_cmp "$tag" "$core")" = 1 ]; then
       if [ -z "$higher" ] || [ "$(semver_cmp "$tag" "${higher#v}")" = 1 ]; then

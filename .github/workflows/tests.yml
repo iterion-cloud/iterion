@@ -25,7 +25,12 @@ name: 🧪 Tests
 # a time (ADR-173), not one heavy run per merge.
 #
 # `paths-ignore` keeps a release from costing a heavy run: no run is CREATED
-# for a release commit. It is scoped to `push` alone — a pull request or a
+# for a release commit. The release commit is written by the job token, whose
+# push starts no run at all; version.yml reads this filter over the committed
+# diff and dispatches 🧪 Tests when the release writes beyond these paths
+# (scripts/ci/releaseflow, ADR-187). That dispatched run is a heavy one, as
+# every dispatch is: a release that realigns floors costs a heavy run, where
+# its push cost a debounced one. It is scoped to `push` alone — a pull request or a
 # queue build touching these files
 # still runs the full suite, and the nine other workflows that fire on push
 # (images, release, docs) are untouched, which `[skip ci]` in the release
@@ -42,7 +47,7 @@ name: 🧪 Tests
 # `cmd/release-floors --apply` realigning syntax-floor pins: three of the last
 # 100 releases, eight of the 920 ever (counted 2026-12-02).
 #
-# A release touching anything outside the list simply creates its own run: the
+# A release touching anything outside the list simply gets its own run: the
 # failure mode of this filter is one extra run, never a new defect. What WOULD break it silently is renaming one of these paths, so
 # internal/ciguard pins them against the tree — and pins the one direction that
 # breaks a MERGE rather than a convenience: a path filter must never reach
@@ -547,6 +552,13 @@ jobs:
           echo "ULTRA11Y_BIN=$ULTRA11Y_BIN" >> "$GITHUB_ENV"
           node "$ULTRA11Y_BIN" --version
 
+      - name: Install the release toolchain (release-it)
+        # scripts/ci/releaseflow's release-it harness and internal/floorsalign's
+        # hook probe run the REAL release-it this lockfile pins; under CI
+        # (CI=true) both fail without node_modules rather than skip.
+        # --ignore-scripts: no package's install script runs.
+        run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts --prefer-offline
+
       - name: gofmt (check)
         if: matrix.shard == 2
         shell: bash
@@ -1046,6 +1058,13 @@ jobs:
           ULTRA11Y_BIN="$(scripts/ultra11y-engine.sh)"
           echo "ULTRA11Y_BIN=$ULTRA11Y_BIN" >> "$GITHUB_ENV"
           node "$ULTRA11Y_BIN" --version
+
+      - name: Install the release toolchain (release-it)
+        # scripts/ci/releaseflow's release-it harness and internal/floorsalign's
+        # hook probe run the REAL release-it this lockfile pins; under CI
+        # (CI=true) both fail without node_modules rather than skip.
+        # --ignore-scripts: no package's install script runs.
+        run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts --prefer-offline
 
       # The modernize bot-level tests execute the bot's real plan_read /
       # lot_verify / mark_done scripts, which read the programme contract

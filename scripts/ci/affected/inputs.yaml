@@ -377,6 +377,9 @@ packages:
   scripts/ci/readerchange:
     reads: ["**/*.md", "**/*.yaml", "**/*.yml", "**/.gitattributes", "internal/mdcode/**", "go.mod", "go.sum"]
     why: "TestTheProbeReadsAsTheGolden reads the corpus through corpusreading.Read from the repository root and runs the probe there (go run builds internal/mdcode); the other tests name internal/mdcode paths and docs of a scratch repository they create, not of this one"
+  scripts/ci/releaseflow:
+    reads: [".github/workflows/**", "scripts/ci/release-line-latest.sh", "scripts/ci/release-major-hold.sh", ".release-it.mjs", "scripts/changelog-writer.mjs", "package.json", "pnpm-lock.yaml", "CHANGELOG.md", "charts/iterion/Chart.yaml", "bots/review-pr/manifest.yaml", "internal/mdcode/testdata/committed-reading.txt", "pkg/parser/floors.go"]
+    why: "the fake GitHub seeds its origin with every real workflow and runs the real latest predicate; the release-it harness runs the installed release-it (pnpm-lock.yaml pins it) with the real .release-it.mjs and changelog writer through version.yml's files step; the other paths are named literally as files of the scratch repositories the tests create"
   scripts/ci/testcaps:
     reads: ["**/*.go", ".github/workflows/tests.yml", "Taskfile.yml"]
     why: "TestRepositorySkipsCarryReasons scans every .go file from git ls-files; the census test reads tests.yml and the Taskfile"
@@ -400,12 +403,12 @@ legs:
     why: "push only: scripts/ci/heavy-gate.sh reads main's run history and decides whether the push runs the heavy layer; it tests no package, and its one input sits under scripts/ci/ (global)"
   test-unit:
     packages: ["..."]
-    paths: ["**/*.go", scripts/ultra11y-engine.sh, "scripts/ultra11y-engine/**", scripts/ultra11y-pin.sh, bots/rgaa-audit/ultra11y.pin, scripts/chart-check-deps.sh]
-    why: unit tests over the selected packages (minus e2e and pkg/sandbox/kubernetes), plus the one-time gofmt, go vet, live-tag compile and generated-artefact freshness steps any Go change reaches; the ultra11y engine install (scripts/ultra11y-engine.sh, its lockfile directory, ultra11y-pin.sh and the pin it reads) and the chart dependency check run before the tests
+    paths: ["**/*.go", scripts/ultra11y-engine.sh, "scripts/ultra11y-engine/**", scripts/ultra11y-pin.sh, bots/rgaa-audit/ultra11y.pin, scripts/chart-check-deps.sh, package.json, pnpm-lock.yaml, pnpm-workspace.yaml]
+    why: unit tests over the selected packages (minus e2e and pkg/sandbox/kubernetes), plus the one-time gofmt, go vet, live-tag compile and generated-artefact freshness steps any Go change reaches; the ultra11y engine install (scripts/ultra11y-engine.sh, its lockfile directory, ultra11y-pin.sh and the pin it reads), the release toolchain install (the root pnpm lockfile, for the release-it harness and hook probe) and the chart dependency check run before the tests
   race-shard:
     packages: ["..."]
-    paths: [scripts/ultra11y-engine.sh, "scripts/ultra11y-engine/**", scripts/ultra11y-pin.sh, bots/rgaa-audit/ultra11y.pin, scripts/chart-check-deps.sh]
-    why: the selected packages under -race (minus e2e and pkg/sandbox/kubernetes), after the same ultra11y engine install and chart dependency check as test-unit
+    paths: [scripts/ultra11y-engine.sh, "scripts/ultra11y-engine/**", scripts/ultra11y-pin.sh, bots/rgaa-audit/ultra11y.pin, scripts/chart-check-deps.sh, package.json, pnpm-lock.yaml, pnpm-workspace.yaml]
+    why: the selected packages under -race (minus e2e and pkg/sandbox/kubernetes), after the same ultra11y engine install, release toolchain install and chart dependency check as test-unit
   test-e2e:
     packages: [e2e]
     paths: ["studio/**", package.json, pnpm-lock.yaml, pnpm-workspace.yaml]

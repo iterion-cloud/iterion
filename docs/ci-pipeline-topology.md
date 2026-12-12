@@ -44,14 +44,25 @@ alongside the runner's.
 ## Workflows
 
 ```
-image.yml            server `iterion`             push main (amd64 :edge) · tags (multi-arch :vX.Y.Z, signed) · PR
+image.yml            server `iterion`             push main (amd64 :edge) · tags (multi-arch :vX.Y.Z, signed) · PR · dispatch (a release: at its tag, and on main with source_sha)
    └─ completion = SERVER redeploy signal
         │ workflow_run (main, success)
         └─▶ runner-image.yml   runner `iterion-runner-devbox:edge`  (amd64)   └─ completion = RUNNER redeploy signal
 
 sandbox-images.yml   bases + finalizes            push sandbox/** (bases→finalize) · schedule 03:37 UTC (finalize: refold :edge with main's binary) · PR
-release-images.yml   runner + sandbox @ :vX.Y.Z   push tags v*  (await image.yml's server, then multi-arch + signed)
+release-images.yml   runner + sandbox @ :vX.Y.Z   push tags v* · dispatch at the tag  (await image.yml's server, then multi-arch + signed)
 ```
+
+A release's commit and tag are written by `version.yml` under the job's own
+`GITHUB_TOKEN`, whose pushes start no workflow
+([ADR-187](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md)):
+`version.yml` dispatches `release.yml`, `release-images.yml` and `image.yml`
+at the tag; `docs.yml` and `image.yml` on `main` with the release commit as
+`source_sha`; and 🧪 Tests and `windows.yml` on `main`, which take no
+`source_sha`, when the release writes into their push filters
+([how a release is written](merge-policy.md#how-a-release-is-written)).
+A dispatched `image.yml` completion fires `runner-image.yml` like a push one;
+`trivy.yml` is not dispatched, its image scan follows `image.yml`.
 
 ### Why the splits
 
@@ -72,8 +83,9 @@ release-images.yml   runner + sandbox @ :vX.Y.Z   push tags v*  (await image.yml
   drops an envelope it does not know, so the lag delays a claw change in
   sandboxed `:edge` runs without breaking them.
 - **release-images.yml** builds the `:vX.Y.Z` runner + sandbox tags that
-  `image.yml` no longer builds on a tag. It is tag-push-triggered (so
-  `github.ref` is the tag → correct checkout + semver tag naming), and its
+  `image.yml` no longer builds on a tag. It runs on the tag — a tag push, or
+  version.yml's dispatch at the tag — so `github.ref` is the tag → correct
+  checkout + semver tag naming, and its
   `await-server` job polls until `image.yml` has published `iterion:vX.Y.Z`
   before it `COPY`s the binary — so the two workflows never race to publish
   the server tag.

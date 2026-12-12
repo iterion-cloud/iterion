@@ -24,16 +24,57 @@ const MAX_PROSE = 500
 // Trailer lines the parser leaves in the body (it routes most of them to
 // `footer`, but a squashed PR can carry them mid-body).
 const TRAILER =
-  /^(co-authored-by|signed-off-by|generated with|updated-dependencies|release-as|refs|closes|fixes)\b/i
+  /^(co-authored-by|signed-off-by|generated with|updated-dependencies|release-as|refs|closes|fixes|adversarial-rounds|adversarial-model)\b/i
 
 // A paragraph that is a bullet list: the per-commit summary GitHub writes into
 // a squashed PR body (32% of v3 entries). It restates the subjects we already
 // render, so skip past it to the first real prose paragraph.
 const BULLETS = /^\s*[-*]\s+\S/
 
+// Markup a "why" excerpt never carries: the excerpt is wrapped in the one
+// fold the release flow accepts (scripts/ci/releaseflow refuses any other
+// details or summary line, and any HTML comment — VitePress reads
+// `<!--@include: …-->` as a directive that inlines a file).
+const FOLD_MARKUP = /<\/?(?:details|summary)\b|<!--|-->/i
+
+// neutralize keeps in commit text, as text, what the release flow refuses
+// as markup or the docs build reads as a directive:
+//   - an HTML comment opener, everywhere — VitePress's `<!--@include: …-->`
+//     inlines a file and its pattern ignores code spans;
+//   - a details or summary tag outside a code span — only the writer's own
+//     why fold is markup; quoted in backticks it is already text and stays
+//     as written;
+//   - a line opening with `<<<` (VitePress's snippet import), `>` (a
+//     blockquote), a fence or a container, and an image `![` or a `[[toc]]`
+//     anywhere.
+// Each escape renders the same characters on GitHub and in the docs, and
+// opens nothing.
+const CODE_SPAN = /(``(?:[^`]|`[^`])+``|`[^`]+`)/
+
+export function neutralize(text) {
+  return text
+    .replaceAll('<!--', '&lt;!--')
+    .split(CODE_SPAN)
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(/<(\/?)(details|summary)\b/gi, '&lt;$1$2')))
+    .join('')
+    .replace(/^([ \t]*)<<</gm, '$1&lt;<<')
+    .replace(/^([ \t]*(?:(?:[*+-]|\d+[.)])[ \t]+)*)(>|```|~~~|:::)/gm, '$1\\$2')
+    .replaceAll('![', '!\\[')
+    .replaceAll('[[toc]]', '[\\[toc]]')
+}
+
+// oneLine collapses a note to one line, as firstProse does a why: a note's
+// line breaks would open blocks — a fence, a quote — under its list item.
+function oneLine(text) {
+  return text.split('\n').map(l => l.trim()).filter(Boolean).join(' ')
+}
+
 function isProse(paragraph) {
   const lines = paragraph.split('\n').map(l => l.trim()).filter(Boolean)
   if (!lines.length) return false
+  // A paragraph carrying fold or comment markup is dropped, not rendered:
+  // inside the fold it would open, close or hide it.
+  if (FOLD_MARKUP.test(paragraph)) return false
   if (BULLETS.test(lines[0])) return false
   // The `---------` rule GitHub appends under a squashed PR's bullet list:
   // a paragraph carrying no letters or digits says nothing.
@@ -114,12 +155,26 @@ const basePartial = preset.writer.commitPartial
 // and append the collapsed excerpt. The blank line and 2-space indent keep the
 // <details> inside the list item the writer wraps this in.
 function commitPartial(context, commit) {
-  const entry = basePartial(context, commit)
-  const why = firstProse(commit)
+  const entry = neutralize(basePartial(context, commit))
+  const why = neutralize(firstProse(commit))
   if (!why) return entry
 
   return `${entry}\n\n  <details><summary>why</summary>\n\n  ${why}\n\n  </details>\n`
 }
 
+// transform is the preset's, with the notes (a BREAKING CHANGE text)
+// neutralized as the entries are: they render under their own heading,
+// outside commitPartial. finalizeContext is left to the writer, whose
+// default computes the version heading's compare link.
+const baseTransform = preset.writer.transform
+
+function transform(commit, context) {
+  const out = baseTransform(commit, context)
+  if (out && Array.isArray(out.notes)) {
+    out.notes = out.notes.map(note => (typeof note.text === 'string' ? { ...note, text: neutralize(oneLine(note.text)) } : note))
+  }
+  return out
+}
+
 /** writerOpts enabling the "why" excerpts. Omit for plain one-line entries. */
-export const writerOpts = { commitPartial }
+export const writerOpts = { commitPartial, transform }

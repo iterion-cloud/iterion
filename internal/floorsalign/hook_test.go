@@ -11,10 +11,9 @@ import (
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
-// releaseItBin is the installed release-it, or "" when node_modules is not
-// there. The `test` CI job installs the node dependencies (it builds the
-// studio frontend) before it runs the Go tests, so this skip is a local
-// convenience and not a hole in the gate.
+// releaseItBin is the installed release-it. tests.yml's test-unit and
+// race-shard jobs install the node dependencies before the Go tests, and
+// under CI a missing release-it fails this test; locally it skips.
 func releaseItBin(t *testing.T) string {
 	t.Helper()
 	bin, err := filepath.Abs(filepath.Join("..", "..", "node_modules", ".bin", "release-it"))
@@ -22,13 +21,16 @@ func releaseItBin(t *testing.T) string {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(bin); err != nil {
-		t.Skipf("release-it is not installed (%v): run `corepack pnpm install` — the CI `test` job does", err)
+		if os.Getenv("CI") != "" {
+			t.Fatalf("release-it is not installed (%v): this probe of the release cut must run in CI", err)
+		}
+		t.Skipf("release-it is not installed (%v): run `corepack pnpm install`", err)
 	}
 	return bin
 }
 
 // The hook slot the wiring names is one release-it actually fires, and what
-// it writes lands INSIDE the release commit. Both are claims .release-it.mjs
+// it writes is in the working tree the release commit is made of. Both are claims .release-it.mjs
 // makes in prose, and neither is falsifiable by reading it: a hook key
 // release-it does not know is not an error, it is a no-op — the release is
 // cut, the pins keep their pending number, and the release test stays green
@@ -36,9 +38,12 @@ func releaseItBin(t *testing.T) string {
 // The rot would surface one cut later, as a release that cannot be made.
 //
 // So the slot is exercised against the real release-it, on a repository
-// small enough to cut in a test: a tracked file the hook rewrites must come
-// back out of `git show HEAD:` rewritten.
-func TestTheHookSlotFiresAndItsWriteLandsInTheReleaseCommit(t *testing.T) {
+// small enough to cut in a test, in the mode version.yml runs it — files
+// only: no commit, no tag, no push (ADR-187; scripts/ci/releaseflow commits
+// the working tree through the API, and its harness covers that commit). A
+// tracked file the hook rewrites must come back rewritten, with nothing
+// committed.
+func TestTheHookSlotFiresAndItsWriteLandsInTheReleasedTree(t *testing.T) {
 	bin := releaseItBin(t)
 	root := t.TempDir()
 	write := func(name, content string) {
@@ -50,7 +55,7 @@ func TestTheHookSlotFiresAndItsWriteLandsInTheReleaseCommit(t *testing.T) {
 	write("package.json", `{"name":"hook-probe","private":true,"version":"1.0.0"}`)
 	write("pin.txt", "pending\n")
 	write(".release-it.json", `{
-  "git": {"requireUpstream": false, "push": false, "tag": false, "commitMessage": "chore: release v${version}"},
+  "git": {"requireUpstream": false, "commit": false, "push": false, "tag": false},
   "npm": {"publish": false},
   "github": {"release": false},
   "hooks": {"before:git:beforeRelease": "node -e \"require('fs').writeFileSync('pin.txt','cut\\n')\""}
@@ -69,6 +74,7 @@ func TestTheHookSlotFiresAndItsWriteLandsInTheReleaseCommit(t *testing.T) {
 	gittest.Run(t, root, "config", "gc.auto", "0")
 	gittest.Run(t, root, "add", ".")
 	gittest.Run(t, root, "commit", "-q", "-m", "chore: seed the probe")
+	seeded := lastLine(gittest.Run(t, root, "rev-parse", "HEAD"))
 
 	cmd := exec.Command(bin, "patch", "--ci")
 	cmd.Dir = root
@@ -84,13 +90,18 @@ func TestTheHookSlotFiresAndItsWriteLandsInTheReleaseCommit(t *testing.T) {
 		t.Fatalf("release-it refused the probe cut: %v\n%s", err, out)
 	}
 
-	subject := lastLine(gittest.Run(t, root, "log", "-1", "--format=%s"))
-	if subject != "chore: release v1.0.1" {
-		t.Fatalf("HEAD is %q, want the release commit — the probe did not cut", subject)
+	if head := lastLine(gittest.Run(t, root, "rev-parse", "HEAD")); head != seeded {
+		t.Fatalf("release-it committed (HEAD %s, seeded %s): version.yml runs it files-only", head, seeded)
 	}
-	committed := lastLine(gittest.Run(t, root, "show", "HEAD:pin.txt"))
-	if committed != "cut" {
-		t.Fatalf("pin.txt in the release commit is %q, want %q: release-it 21 no longer fires `before:git:beforeRelease` before the git plugin stages, so cmd/release-floors would realign nothing and no gate would say so\n%s", committed, "cut\n", out)
+	if version, err := os.ReadFile(filepath.Join(root, "package.json")); err != nil || !strings.Contains(string(version), `"version":"1.0.1"`) {
+		t.Fatalf("package.json is %s (%v), want the 1.0.1 bump — the probe did not cut", version, err)
+	}
+	written, err := os.ReadFile(filepath.Join(root, "pin.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != "cut\n" {
+		t.Fatalf("pin.txt in the working tree is %q, want %q: release-it 21 no longer fires `before:git:beforeRelease` when it does not commit, so cmd/release-floors would realign nothing and no gate would say so\n%s", written, "cut\n", out)
 	}
 }
 

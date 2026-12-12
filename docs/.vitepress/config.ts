@@ -6,6 +6,7 @@ import type MarkdownIt from 'markdown-it'
 import { githubSlug } from './github-slug.mjs'
 import { REPO, rewriteHref } from './rewrite-href.mjs'
 import { literalChangelogProse } from './changelog-prose.mjs'
+import { ATTRS, escapeAngles, escapeBraces, noChangelogSnippets } from './escape.mjs'
 
 // Docs are authored to be read on github.com: hundreds of links escape /docs
 // (../pkg/*.go, ../README.md, ...) or point at raw in-repo source artifacts.
@@ -33,65 +34,6 @@ function githubLinks(md: MarkdownIt) {
     }
     return defaultRender(tokens, idx, options, env, self)
   }
-}
-
-// The docs are authored for github.com and use angle-bracket placeholder
-// notation everywhere (`<path>`, `<port>`, `<provider>`, `<path|git-url>`).
-// markdown-it emits some of these as raw inline HTML, and VitePress's Vue
-// compiler then chokes on them (invalid/duplicate attributes, unknown tags).
-// Escape any raw HTML token whose tag is NOT a genuine HTML element, so
-// placeholders render as literal text while real markup (<br/>, <details>,
-// <img>, ...) is preserved.
-const REAL_HTML_TAG =
-  /^<\/?(a|abbr|b|blockquote|br|caption|code|col|colgroup|dd|details|div|dl|dt|em|figcaption|figure|h[1-6]|hr|i|img|kbd|li|mark|ol|p|picture|pre|q|s|samp|section|small|source|span|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|tr|u|ul|var|wbr)(\s|\/|>|$)/i
-
-function escapeAngles(md: MarkdownIt) {
-  const escape = (raw: string) => raw.replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  // Tag-by-tag, not token-by-token: an html_block that opens with a real tag
-  // (<details>...) swallows following lines up to the next blank line, so a
-  // whole prose block rides inside one token and any tag-looking fragment in
-  // it (<run>, <tbody>, <Route ...>) would reach the Vue compiler raw. The
-  // changelog page is prose only — its sole real markup is the details
-  // wrapper release-it emits, and a blank line in a body splits the block
-  // into sibling tokens, so the rule keys on the page, not on the token.
-  // Elsewhere, a details block gets the same prose treatment and the
-  // REAL_HTML_TAG contract holds for every other token.
-  for (const rule of ['html_inline', 'html_block'] as const) {
-    md.renderer.rules[rule] = (tokens, idx, _options, env) => {
-      const content = tokens[idx].content
-      const prose =
-        env?.relativePath === 'changelog.md' || /^<details[\s>]/i.test(content.trim())
-      return content.replace(/<\/?[a-zA-Z][^<>]*>/g, (m) => {
-        if (prose) return /^<\/?(details|summary)[\s/>]/i.test(m) ? m : escape(m)
-        return REAL_HTML_TAG.test(m) ? m : escape(m)
-      })
-    }
-  }
-}
-
-// DSL template syntax (`{{input.field}}`, `{{vars.name}}`) fills these docs, in
-// prose and in inline code. VitePress compiles page markdown as a Vue template,
-// so a contiguous `{{ ... }}` is evaluated as an expression (breaking the build,
-// or rendering empty). Neutralize the delimiters to HTML entities in prose text
-// and inline-code tokens — the browser shows literal `{{ }}`. Fenced blocks are
-// left alone: Shiki splits `{{` across separate spans, so Vue never sees a
-// contiguous mustache there. This is scoped to markdown content and never
-// touches the theme (unlike a global `vue.compilerOptions.delimiters`, which
-// breaks VPHero/VPButton/nav).
-function escapeBraces(md: MarkdownIt) {
-  const neutralize = (html: string) =>
-    html.replace(/\{\{/g, '&#123;&#123;').replace(/\}\}/g, '&#125;&#125;')
-  const wrap = (rule: 'text' | 'code_inline', fallback: (t: any, i: number) => string) => {
-    const prev = md.renderer.rules[rule] || fallback
-    md.renderer.rules[rule] = (tokens, idx, options, env, self) =>
-      neutralize(prev(tokens, idx, options, env, self))
-  }
-  wrap('text', (t, i) => md.utils.escapeHtml(t[i].content))
-  wrap('code_inline', (t, i) => `<code>${md.utils.escapeHtml(t[i].content)}</code>`)
-  // html_inline/html_block carry `{{ }}` too once escapeAngles passes a real
-  // tag's block through raw; the use chain wraps escapeAngles' renderers.
-  wrap('html_inline', (t, i) => t[i].content)
-  wrap('html_block', (t, i) => t[i].content)
 }
 
 // Build a collapsed sidebar group listing every .md in a docs subdir.
@@ -350,11 +292,13 @@ export default withMermaid(
       // `#fragment` written for github.com resolves here too; `task
       // docs:links` checks every link against that one rule.
       anchor: { slugify: githubSlug },
+      // markdown-it-attrs off everywhere (escape.mjs).
+      attrs: ATTRS,
       // The .bot DSL uses ```iter fences (YAML-like, indentation-based) — alias
       // to the bundled yaml grammar. (```ebnf isn't bundled either but has no
       // close bundled match; it falls back to plain text on its own.)
       languageAlias: { iter: 'yaml' },
-      config: (md) => md.use(literalChangelogProse).use(escapeAngles).use(escapeBraces).use(githubLinks),
+      config: (md) => md.use(literalChangelogProse).use(noChangelogSnippets).use(escapeAngles).use(escapeBraces).use(githubLinks),
     },
     themeConfig: {
       logo: '/iterion-logo.png',

@@ -1,0 +1,22 @@
+runs-on: ubuntu-latest
+permissions:
+    contents: read
+    actions: read
+outputs:
+    version: ${{ steps.ref.outputs.version }}
+steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: main
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+      with:
+        go-version-file: go.mod
+        cache: false
+    - name: Publish only a release the release flow recorded
+      id: ref
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REF: ${{ github.ref }}
+      run: go run -mod=vendor ./scripts/ci/releaseflow verify-tag -ref "$REF" -sha "$GITHUB_SHA" -hold-script scripts/ci/release-major-hold.sh >> "$GITHUB_OUTPUT"

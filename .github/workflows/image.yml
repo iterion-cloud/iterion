@@ -32,6 +32,11 @@ on:
       - "go.mod"
       - "go.sum"
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: "The release commit version.yml dispatched this run for (ADR-187); the run fails when the branch is no longer at it. Empty for a manual run."
+        required: false
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -59,6 +64,23 @@ jobs:
       base_tag: ${{ steps.vars.outputs.base_tag }}
       app_version: ${{ steps.vars.outputs.app_version }}
     steps:
+      - name: Build only the commit a release dispatched
+        # version.yml dispatches this workflow on main for the release commit
+        # it wrote, since a push of the job token starts no run (ADR-187).
+        # A dispatch runs the branch's tip, which is another commit once a
+        # merge landed in between: that merge's own push run builds main, and
+        # this one fails rather than build a tree it was not dispatched for.
+        if: github.event_name == 'workflow_dispatch' && inputs.source_sha != ''
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_SHA" != "$SOURCE_SHA" ]; then
+            echo "::error::dispatched for the release commit ${SOURCE_SHA}, but ${GITHUB_REF_NAME} is at ${GITHUB_SHA}: its own push run builds it"
+            exit 1
+          fi
+          echo "building the release commit ${SOURCE_SHA}"
+
       - id: vars
         run: |
           echo "owner_lc=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"

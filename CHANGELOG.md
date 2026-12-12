@@ -1,7 +1,7 @@
 # Changelog
 
 Generated from Conventional Commits at each release. Older majors are archived
-under [docs/changelog/](https://github.com/SocialGouv/iterion/tree/main/docs/changelog).
+under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
 ## [7.55.0](https://github.com/SocialGouv/iterion/compare/v7.54.1...v7.55.0) (2026-12-07)
 

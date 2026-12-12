@@ -19,6 +19,11 @@ on:
       - "pnpm-workspace.yaml"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: "The release commit version.yml dispatched this run for (ADR-187); the run fails when the branch is no longer at it. Empty for a manual run."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -42,6 +47,23 @@ jobs:
     outputs:
       private: ${{ steps.visibility.outputs.private }}
     steps:
+      - name: Build only the commit a release dispatched
+        # version.yml dispatches this workflow on main for the release commit
+        # it wrote, since a push of the job token starts no run (ADR-187).
+        # A dispatch runs the branch's tip, which is another commit once a
+        # merge landed in between: that merge's own push run builds main, and
+        # this one fails rather than build a tree it was not dispatched for.
+        if: github.event_name == 'workflow_dispatch' && inputs.source_sha != ''
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_SHA" != "$SOURCE_SHA" ]; then
+            echo "::error::dispatched for the release commit ${SOURCE_SHA}, but ${GITHUB_REF_NAME} is at ${GITHUB_SHA}: its own push run builds it"
+            exit 1
+          fi
+          echo "building the release commit ${SOURCE_SHA}"
+
       - name: Read the repository's visibility
         id: visibility
         env:
@@ -105,8 +127,10 @@ jobs:
     needs: [build, deploy]
     # `failure()` covers a skipped deploy too: when build fails, deploy never
     # runs, and the workflow is still a failed publish.
-    # Push only — a manual dispatch already has someone watching it.
-    if: failure() && github.event_name == 'push'
+    # A push, or the dispatch a release makes in place of its push
+    # (version.yml passes source_sha, ADR-187) — nobody watches either. A
+    # manual dispatch, without source_sha, already has someone watching it.
+    if: failure() && (github.event_name == 'push' || inputs.source_sha != '')
     runs-on: ubuntu-latest
     permissions:
       # Narrowed here rather than at the workflow level: `build` and `deploy`
@@ -158,8 +182,10 @@ jobs:
   resolve:
     needs: [build, deploy]
     # deploy is skipped while the repository is private, and a skipped need
-    # makes success() false: read the build's own result instead.
-    if: ${{ !cancelled() && !failure() && github.event_name == 'push' && needs.build.result == 'success' }}
+    # makes success() false: read the build's own result instead. The runs
+    # are the alert's: a push, or the release's dispatch; a manual dispatch
+    # closes nothing.
+    if: ${{ !cancelled() && !failure() && needs.build.result == 'success' && (github.event_name == 'push' || inputs.source_sha != '') }}
     runs-on: ubuntu-latest
     permissions:
       issues: write

@@ -188,6 +188,7 @@ func TestTheLatestReleaseIsTheNewestMajorsStableRelease(t *testing.T) {
 		{name: "numbers past the integer range compare whole", version: "99999999999999999998.9.9", tags: "v99999999999999999999.0.0\n", wantLatest: "false"},
 		{name: "a prerelease is never the latest", version: "8.0.0-rc.1", tags: "v7.43.1\n", wantLatest: "false", wantLog: "prerelease"},
 		{name: "peeled lines are ignored", version: "7.43.2", tags: "abc\trefs/tags/v7.43.1^{}\n", wantLatest: "true"},
+		{name: "a tag that is no release tag is ignored", version: "7.43.2", tags: "v7.43.1\nv08.0.0\nvscode-ext\nrefs/tags/releaseflow/done/v9.0.0\n", wantLatest: "true"},
 		{name: "no tag at all: the first release is the latest", version: "1.0.0", tags: "", wantLatest: "true"},
 		{name: "no version: nothing is published, nothing is latest", version: "", tags: lsRemote, wantLatest: "false", wantLog: "no version to release"},
 		{name: "a version that is not one is unusable", version: "minor", tags: lsRemote, wantCode: 2, wantLog: "release-line-latest: VERSION is minor"},
@@ -293,12 +294,11 @@ func TestEachReleaseCaseEndsWhereTheLineSays(t *testing.T) {
 }
 
 // TestTheVersionWorkflowReleasesTheValidatedBranch pins version.yml's side
-// of the line: the `ref` input (default main), the validation step that runs
-// the shipped script from main's tree before the tip step, which alone moves
-// to the released branch, and release-it's makeLatest read from the latest
-// step. A ref that reached git unvalidated, or a release-it that defaults
-// makeLatest, is a green-looking run that tags the wrong branch or promotes
-// an old major.
+// of the line that its pinned jobs (TestTheTrustedJobsArePinnedExactly) do
+// not: the `ref` input defaults to main, and no step but the line step reads
+// it raw — the line step validates it with main's
+// scripts/ci/release-line-ref.sh, and every later job reads the validated
+// branch from the reconcile job's output.
 func TestTheVersionWorkflowReleasesTheValidatedBranch(t *testing.T) {
 	var dispatch struct {
 		On struct {
@@ -313,52 +313,20 @@ func TestTheVersionWorkflowReleasesTheValidatedBranch(t *testing.T) {
 		t.Fatalf("parse %s: %v", releaseWorkflowPath, err)
 	}
 	if in, ok := dispatch.On.WorkflowDispatch.Inputs["ref"]; !ok || in.Default != "main" {
-		t.Errorf("version.yml's dispatch has no `ref` input defaulting to main (%+v) — a dispatch without it must release main as before", dispatch.On.WorkflowDispatch.Inputs)
+		t.Errorf("version.yml's dispatch has no `ref` input defaulting to main (%+v)", dispatch.On.WorkflowDispatch.Inputs)
 	}
-
 	steps, at := releaseSteps(t)
-	checkout := -1
 	for i, st := range steps {
-		if strings.HasPrefix(st.Uses, "actions/checkout@") {
-			checkout = i
-			break
+		if i == at[lineStepID] {
+			continue
 		}
-	}
-	if checkout < 0 || steps[checkout].With["ref"] != "main" {
-		t.Errorf("the version job does not check out main first (ref %v) — the ref validation must run main's script, before anything reads the requested branch", steps[checkout].With["ref"])
-	}
-	line := steps[at[lineStepID]]
-	if at[lineStepID] < checkout {
-		t.Errorf("the line step runs at %d, before the checkout at %d: its script is not on disk yet", at[lineStepID], checkout)
-	}
-	if line.If != "" {
-		t.Errorf("the line step runs under `if: %s` — every run needs its branch", line.If)
-	}
-	if !strings.Contains(line.Run, "bash scripts/ci/release-line-ref.sh") || !strings.Contains(line.Run, `>> "$GITHUB_OUTPUT"`) {
-		t.Errorf("the line step does not append scripts/ci/release-line-ref.sh's answer to $GITHUB_OUTPUT:\n%s", line.Run)
-	}
-	if !strings.Contains(line.Run, `cp scripts/ci/release-major-hold.sh scripts/ci/release-line-latest.sh "${RUNNER_TEMP}/release-guards/"`) {
-		t.Errorf("the line step does not copy main's release guards before the tip step leaves main:\n%s", line.Run)
-	}
-	for envVar, expression := range map[string]string{
-		"EVENT":        "${{ github.event_name }}",
-		"WORKFLOW_REF": "${{ github.ref }}",
-		"INPUT_REF":    "${{ github.event.inputs.ref }}",
-	} {
-		if line.Env[envVar] != expression {
-			t.Errorf("the line step receives %s as %q, want %q", envVar, line.Env[envVar], expression)
-		}
-	}
-	// Only the tip step names the branch, and only through the validated
-	// output: no other step reads the raw input.
-	for i, st := range steps {
 		for k, v := range st.Env {
-			if strings.Contains(v, "inputs.ref") && i != at[lineStepID] {
+			if strings.Contains(v, "inputs.ref") {
 				t.Errorf("step %d (%s%s) reads the raw ref input through %s — only the line step validates it", i, st.Name, st.ID, k)
 			}
 		}
 		if strings.Contains(st.Run, "inputs.ref") {
-			t.Errorf("step %d (%s%s) embeds the ref input in its run", i, st.Name, st.ID)
+			t.Errorf("step %d (%s%s) embeds the ref input", i, st.Name, st.ID)
 		}
 		for k, v := range st.With {
 			if s, ok := v.(string); ok && strings.Contains(s, "inputs.ref") {
@@ -366,156 +334,6 @@ func TestTheVersionWorkflowReleasesTheValidatedBranch(t *testing.T) {
 			}
 		}
 	}
-
-	latest := steps[at[latestStepID]]
-	for _, want := range []string{"--release-version --ci", "git ls-remote --tags --refs origin 'v*'", `bash "${RUNNER_TEMP}/release-guards/release-line-latest.sh"`, `>> "$GITHUB_OUTPUT"`} {
-		if !strings.Contains(latest.Run, want) {
-			t.Errorf("the latest step does not run %q:\n%s", want, latest.Run)
-		}
-	}
-	if latest.Env["RELEASE_VERSION"] != "${{ github.event.inputs.version }}" {
-		t.Errorf("the latest step computes the version from %q, not the dispatch input release-it receives", latest.Env["RELEASE_VERSION"])
-	}
-	release := steps[at[releaseItName]]
-	if release.Env["MAKE_LATEST"] != "${{ steps.latest.outputs.latest }}" {
-		t.Errorf("release-it receives MAKE_LATEST as %q, want the latest step's output", release.Env["MAKE_LATEST"])
-	}
-	if !strings.Contains(release.Run, `--github.makeLatest="$MAKE_LATEST"`) {
-		t.Errorf("release-it does not pass --github.makeLatest: it would create every release as the latest, a v7 hotfix after v8 included:\n%s", release.Run)
-	}
-}
-
-// TestTheTipStepMovesToTheReleasedBranch runs the tip step's own text over a
-// clone whose origin carries main and release/v7: it lands on the line's
-// tip under the line's own name, tracking origin — the branch release-it
-// commits on and pushes — and refuses a line origin does not have.
-//
-// Mutation seen red: the tip step fetching and checking out main whatever
-// BRANCH says (`git checkout -B main origin/main`): "a dispatch of release/v7"
-// releases main's tip.
-func TestTheTipStepMovesToTheReleasedBranch(t *testing.T) {
-	origin := gittest.SourceRepo(t)
-	gittest.Run(t, origin, "checkout", "-q", "-b", "release/v7")
-	lineTip := commit(t, origin, "fix: a hotfix on the line", map[string]string{"fix.go": "package main\n"})
-	gittest.Run(t, origin, "checkout", "-q", "-")
-	mainTip := commit(t, origin, "feat!: the breaking change main holds", map[string]string{"main.go": "package main\n"})
-
-	work := filepath.Join(t.TempDir(), "work")
-	gittest.Run(t, filepath.Dir(work), "clone", "-q", origin, work)
-	for _, tc := range []struct {
-		name, branch, wantTip string
-		wantCode              int
-		wantLog               string
-	}{
-		{name: "a dispatch of release/v7", branch: "release/v7", wantTip: lineTip},
-		{name: "a dispatch of main", branch: "main", wantTip: mainTip},
-		{name: "a line origin does not have", branch: "release/v9", wantCode: 1, wantLog: "cannot fetch release/v9 from origin"},
-		{name: "no branch at all", branch: "", wantCode: 2, wantLog: "no branch to release"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			gittest.Run(t, work, "checkout", "-q", "main")
-			r := runReleaseStep(t, tipStepID, work, map[string]string{"EVENT": "workflow_dispatch", "BRANCH": tc.branch})
-			if r.code != tc.wantCode {
-				t.Fatalf("exit %d, want %d\nlog: %s", r.code, tc.wantCode, r.log)
-			}
-			if tc.wantLog != "" && !strings.Contains(r.log, tc.wantLog) {
-				t.Errorf("the log does not say %q:\n%s", tc.wantLog, r.log)
-			}
-			if tc.wantCode != 0 {
-				return
-			}
-			if got := gittest.Run(t, work, "rev-parse", "HEAD"); got != tc.wantTip {
-				t.Errorf("HEAD is %s, want %s's tip %s", got, tc.branch, tc.wantTip)
-			}
-			if got := gittest.Run(t, work, "rev-parse", "--abbrev-ref", "HEAD"); got != tc.branch {
-				t.Errorf("checked out %q, want %q — release-it pushes the current branch, and the hold reads its name", got, tc.branch)
-			}
-			if got := gittest.Run(t, work, "rev-parse", "--abbrev-ref", "@{upstream}"); got != "origin/"+tc.branch {
-				t.Errorf("%s tracks %q, want origin/%s — release-it pushes to the upstream", tc.branch, got, tc.branch)
-			}
-		})
-	}
-}
-
-// TestTheLineIsJudgedByMainsGuards runs version.yml's own line, tip, major
-// and latest step texts in order over a clone whose origin carries a
-// release/v7 line that edited both guards: its hold always answers release,
-// its latest predicate always answers true. The line step copies the guards
-// while the checkout is main, so the major and latest steps judge the line
-// with main's definitions — a breaking commit on the line is refused, and a
-// hotfix below v8 is not the latest — whatever the line's tree says.
-//
-// Mutations seen red (one line of .github/workflows/version.yml each):
-//   - the major step running the tree's `bash scripts/ci/release-major-hold.sh`:
-//     "the line's breaking commit is refused" releases;
-//   - the latest step running the tree's `bash scripts/ci/release-line-latest.sh`:
-//     "a hotfix below v8 is not the latest" answers true.
-func TestTheLineIsJudgedByMainsGuards(t *testing.T) {
-	origin := gittest.SourceRepo(t)
-	commit(t, origin, "chore: the release machinery", map[string]string{
-		"scripts/ci/release-line-ref.sh":    string(mustRead(t, releaseLineRefScript)),
-		"scripts/ci/release-major-hold.sh":  string(mustRead(t, majorHoldScript)),
-		"scripts/ci/release-line-latest.sh": string(mustRead(t, releaseLineLatestScript)),
-	})
-	gittest.Run(t, origin, "tag", "v7.43.1")
-	gittest.Run(t, origin, "checkout", "-q", "-b", "release/v7")
-	commit(t, origin, "chore: the line edits its guards", map[string]string{
-		"scripts/ci/release-major-hold.sh":  "#!/usr/bin/env bash\necho LINE TREE HOLD >&2\necho verdict=release\n",
-		"scripts/ci/release-line-latest.sh": "#!/usr/bin/env bash\ncat >/dev/null\necho LINE TREE LATEST >&2\necho latest=true\n",
-	})
-	commit(t, origin, "feat!: a breaking change on the line", map[string]string{"api.go": "package main\n"})
-	gittest.Run(t, origin, "checkout", "-q", "main")
-	commit(t, origin, "feat!: the major", map[string]string{"major.go": "package main\n"})
-	gittest.Run(t, origin, "tag", "v8.0.0")
-
-	work := filepath.Join(t.TempDir(), "work")
-	gittest.Run(t, filepath.Dir(work), "clone", "-q", origin, work)
-	runnerTemp := t.TempDir()
-	// pnpm stands in for `pnpm release-it … --release-version --ci`: it
-	// prints the version the test names, the way release-it prints the one
-	// it computes.
-	stubs := t.TempDir()
-	writeFiles(t, stubs, map[string]string{"pnpm": "#!/usr/bin/env bash\nprintf '%s\\n' \"$STUB_VERSION\"\n"})
-	if err := os.Chmod(filepath.Join(stubs, "pnpm"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	line := runReleaseStep(t, lineStepID, work, map[string]string{
-		"EVENT": "workflow_dispatch", "WORKFLOW_REF": "refs/heads/main", "INPUT_REF": "release/v7", "RUNNER_TEMP": runnerTemp,
-	})
-	if line.code != 0 || line.output["branch"] != "release/v7" {
-		t.Fatalf("the line step exited %d with branch %q\nlog: %s", line.code, line.output["branch"], line.log)
-	}
-	tip := runReleaseStep(t, tipStepID, work, map[string]string{"EVENT": "workflow_dispatch", "BRANCH": "release/v7"})
-	if tip.code != 0 {
-		t.Fatalf("the tip step exited %d\nlog: %s", tip.code, tip.log)
-	}
-	if got := gittest.Run(t, work, "rev-parse", "--abbrev-ref", "HEAD"); got != "release/v7" {
-		t.Fatalf("the tip step left HEAD on %q, want release/v7 — the guards below must face the line's tree", got)
-	}
-
-	t.Run("the line's breaking commit is refused", func(t *testing.T) {
-		r := runReleaseStep(t, majorStepID, work, map[string]string{
-			"EVENT": "workflow_dispatch", "INPUT": "patch", "RUNNER_TEMP": runnerTemp, "STUB_VERSION": "8.0.0",
-		}, stubs)
-		if r.code != 1 || r.output["verdict"] != "" {
-			t.Fatalf("the major step exited %d with verdict %q, want main's hold refusing the line's breaking commit\nlog: %s", r.code, r.output["verdict"], r.log)
-		}
-		if !strings.Contains(r.log, "release/v7 carries a breaking change") || strings.Contains(r.log, "LINE TREE HOLD") {
-			t.Errorf("the verdict is not main's hold's:\n%s", r.log)
-		}
-	})
-	t.Run("a hotfix below v8 is not the latest", func(t *testing.T) {
-		r := runReleaseStep(t, latestStepID, work, map[string]string{
-			"RELEASE_VERSION": "patch", "RUNNER_TEMP": runnerTemp, "STUB_VERSION": "7.43.2",
-		}, stubs)
-		if r.code != 0 {
-			t.Fatalf("the latest step exited %d\nlog: %s", r.code, r.log)
-		}
-		if got := r.output["latest"]; got != "false" || strings.Contains(r.log, "LINE TREE LATEST") {
-			t.Errorf("latest=%q from the line's predicate, want main's false\nlog: %s", got, r.log)
-		}
-	})
 }
 
 // workflowStep is a step of release.yml or _build-image.yml as these guards
@@ -650,9 +468,11 @@ func stepCheckout(t *testing.T, steps []workflowStep, before int, path string) w
 // own latest step over the tree its checkout picks, in an origin carrying
 // v8.0.0 and a tag whose own tree edited the predicate to answer true, and
 // pins softprops to its output: the edit says make_latest explicitly — an
-// edit that omits it takes GitHub's default — and appends GitHub's generated
-// notes only to the latest release. The answer is main's predicate's, the
-// copy version.yml asked when it created the release.
+// edit that omits it takes GitHub's default. softprops leaves the body as
+// version.yml wrote it: it generates no notes and passes no body, so a
+// replay of the same tag appends nothing (F14), and it uploads with the
+// job's own token (ADR-187). The answer is main's predicate's, the copy
+// version.yml asked when it created the release.
 //
 // Mutations seen red:
 //   - make_latest dropped from the softprops step: "softprops reads the
@@ -679,12 +499,20 @@ func TestTheTagReleaseEditsTheReleaseWithTheLatestDecision(t *testing.T) {
 		if with["make_latest"] != "${{ steps.line.outputs.latest }}" {
 			t.Errorf("softprops' make_latest is %q, want the line step's output — an edit without it takes GitHub's default and can promote a maintenance release", with["make_latest"])
 		}
-		if with["generate_release_notes"] != "${{ steps.line.outputs.latest == 'true' }}" {
-			t.Errorf("softprops' generate_release_notes is %q — a maintenance release must not get notes GitHub computes against the newest major", with["generate_release_notes"])
+		for _, key := range []string{"generate_release_notes", "body", "body_path", "append_body"} {
+			if v, ok := with[key]; ok {
+				t.Errorf("softprops sets %s: %q — version.yml owns the Release's body; an edit here would append to it on every replay of the tag", key, v)
+			}
+		}
+		if with["token"] != "${{ github.token }}" {
+			t.Errorf("softprops' token is %q, want ${{ github.token }} — the job's own token, under contents: write (ADR-187)", with["token"])
+		}
+		if with["overwrite_files"] != "false" {
+			t.Errorf("softprops' overwrite_files is %q, want false: a replay of the tag replaces no published asset", with["overwrite_files"])
 		}
 	})
-	if steps[lineAt].Env["TAG"] != "${{ github.ref_name }}" || strings.Contains(steps[lineAt].Run, "${{") {
-		t.Errorf("the latest step must read the tag through env TAG=${{ github.ref_name }}, with no expression in its run")
+	if steps[lineAt].Env["TAG"] != "v${{ needs.ref.outputs.version }}" || strings.Contains(steps[lineAt].Run, "${{") {
+		t.Errorf("the latest step must read the version the ref job proved through env TAG=v${{ needs.ref.outputs.version }}, with no expression in its run")
 	}
 	checkout := stepCheckout(t, steps, lineAt, tagReleaseWorkflowPath)
 	for _, tc := range []struct {
