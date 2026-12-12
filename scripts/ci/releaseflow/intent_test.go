@@ -4,9 +4,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +40,7 @@ func TestAReleaseIsAdoptedOnlyAsItsRunsIntent(t *testing.T) {
 	}{
 		{"no intent recorded", func(t *testing.T, w *world, _ releaseCommit) {
 			w.gh.artifacts[fakeRunID] = nil
-		}, "carries 0 release-intent artifacts"},
+		}, "carries no release-intent artifact"},
 		{"a second intent", func(t *testing.T, w *world, _ releaseCommit) {
 			w.gh.artifacts[fakeRunID] = append(w.gh.artifacts[fakeRunID], w.gh.artifacts[fakeRunID][0])
 		}, "carries 2 release-intent artifacts"},
@@ -59,6 +65,17 @@ func TestAReleaseIsAdoptedOnlyAsItsRunsIntent(t *testing.T) {
 				}
 			}
 		}, "not after its prepare job completed"},
+		{"an intent listed whose content is gone", func(t *testing.T, w *world, _ releaseCommit) {
+			delete(w.gh.blobs, w.gh.artifacts[fakeRunID][0].ID)
+		}, "listed but its content is gone"},
+		{"a job listed with no attempt", func(t *testing.T, w *world, _ releaseCommit) {
+			jobs := w.gh.actionsJobs[fakeRunID]
+			for i := range jobs {
+				if jobs[i].Name == "gate" {
+					jobs[i].RunAttempt = 0
+				}
+			}
+		}, "lists its gate job with run_attempt 0"},
 		{"a run with no completed prepare job", func(t *testing.T, w *world, _ releaseCommit) {
 			w.gh.actionsJobs[fakeRunID] = []actionsJob{gateJobFixture(), publishJobFixture()}
 		}, "has 0 prepare jobs"},
@@ -131,7 +148,7 @@ func TestAReleaseIsAdoptedOnlyAsItsRunsIntent(t *testing.T) {
 			w.gh.actionsJobs[fakeRunID] = []actionsJob{gateJobFixture(), prepareJobFixture(), j}
 		}, "has no publish job running"},
 		{"a queued job never started", func(t *testing.T, w *world, _ releaseCommit) {
-			w.gh.actionsJobs[fakeRunID] = []actionsJob{gateJobFixture(), prepareJobFixture(), {Name: publishJob, Status: "queued"}}
+			w.gh.actionsJobs[fakeRunID] = []actionsJob{gateJobFixture(), prepareJobFixture(), {Name: publishJob, RunAttempt: 1, Status: "queued"}}
 		}, "has no publish job running"},
 		{"a release commit on another line names the run", func(t *testing.T, w *world, _ releaseCommit) {
 			other := t.TempDir() + "/line"
@@ -413,4 +430,613 @@ func TestAReRunDoesNotStrandAnHonestRelease(t *testing.T) {
 			t.Errorf("reconcile = %v\n%s", err, log)
 		}
 	})
+}
+
+// attemptJobs is one attempt of a release run: its prepare job, completed
+// at prepared, and its publish job, started at started and completed at
+// done with conclusion, or still running when done is nil.
+func attemptJobs(attempt int, prepared, started time.Time, done *time.Time, conclusion string) []actionsJob {
+	prepStart := prepared.Add(-10 * time.Second)
+	publish := actionsJob{Name: publishJob, RunAttempt: attempt, Status: "in_progress", StartedAt: &started}
+	if done != nil {
+		publish.Status, publish.Conclusion, publish.CompletedAt = "completed", conclusion, done
+	}
+	return []actionsJob{
+		{Name: prepareJob, RunAttempt: attempt, Status: "completed", Conclusion: "success", StartedAt: &prepStart, CompletedAt: &prepared},
+		publish,
+	}
+}
+
+// listingOrders are jobs as listed and reversed: the API's order is no
+// fact, so a judgement must hold in both.
+func listingOrders(jobs []actionsJob) map[string][]actionsJob {
+	reversed := slices.Clone(jobs)
+	slices.Reverse(reversed)
+	return map[string][]actionsJob{"as listed": jobs, "reversed": reversed}
+}
+
+// TestTheIntentIsJudgedOnTheAttemptThatRecordedIt: when several attempts'
+// publish jobs ran around the release commit, the intent is judged on the
+// publish job whose window holds its creation — whichever attempt that is,
+// in either listing order — and an intent created between two attempts is
+// refused.
+//
+// Mutations seen red: the recorder taken as the earliest started publish
+// job (the selection before), and as the latest one.
+func TestTheIntentIsJudgedOnTheAttemptThatRecordedIt(t *testing.T) {
+	now := time.Now()
+	early := func(d time.Duration) *time.Time { v := now.Add(d); return &v }
+	failedFirst := append(attemptJobs(1, now.Add(-4*time.Minute), now.Add(-230*time.Second), early(-30*time.Second), "failure"),
+		attemptJobs(2, now.Add(-22*time.Second), now.Add(-20*time.Second), nil, "")...)
+	failedFirst = append([]actionsJob{gateJobFixture()}, failedFirst...)
+	for order, jobs := range listingOrders(failedFirst) {
+		t.Run("attempt 1 failed, attempt 2 records and publishes, "+order, func(t *testing.T) {
+			w := newWorld(t)
+			f, log := mustFlow(t, w)
+			w.gh.actionsJobs[fakeRunID] = jobs
+			w.prepare("1.1.0", punctuated, nil)
+			if err := publishMain(w, f, collectCut(t, w, f)); err != nil {
+				t.Fatalf("publish in attempt 2: %v\n%s", err, log)
+			}
+			if err := f.verifyTag(context.Background(), "refs/tags/v1.1.0", w.originRef("refs/tags/v1.1.0^{commit}"), &bytes.Buffer{}); err != nil {
+				t.Errorf("verify-tag of attempt 2's release: %v", err)
+			}
+		})
+	}
+	// rerunAfter is the live run once its attempt 1 recorded the intent and
+	// wrote the commit at at, then failed; attempt 2 re-ran it.
+	rerunAfter := func(w *world, at time.Time, rerunDone *time.Time) []actionsJob {
+		jobs := slices.Clone(w.gh.actionsJobs[fakeRunID])
+		failed := at.Add(10 * time.Second)
+		for i := range jobs {
+			if jobs[i].Name == publishJob {
+				jobs[i].Status, jobs[i].Conclusion, jobs[i].CompletedAt = "completed", "failure", &failed
+			}
+		}
+		conclusion := ""
+		if rerunDone != nil {
+			conclusion = "failure"
+		}
+		return append(jobs, attemptJobs(2, at.Add(25*time.Second), at.Add(30*time.Second), rerunDone, conclusion)...)
+	}
+	for _, order := range []string{"as listed", "reversed"} {
+		t.Run("attempt 1 records and commits, attempt 2 re-runs, "+order, func(t *testing.T) {
+			w := newWorld(t)
+			f, log := mustFlow(t, w)
+			rc := stopAfterCommit(t, w, f)
+			at, err := f.committedAt(rc.SHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rerunDone := at.Add(40 * time.Second)
+			w.gh.actionsJobs[fakeRunID] = listingOrders(rerunAfter(w, at, &rerunDone))[order]
+			if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+				t.Fatalf("reconcile of attempt 1's release = %v\n%s", err, log)
+			}
+			if err := f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &bytes.Buffer{}); err != nil {
+				t.Errorf("verify-tag of attempt 1's release: %v", err)
+			}
+		})
+		t.Run("an intent created between two attempts, "+order, func(t *testing.T) {
+			w := newWorld(t)
+			f, log := mustFlow(t, w)
+			rc := stopAfterCommit(t, w, f)
+			at, err := f.committedAt(rc.SHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.gh.actionsJobs[fakeRunID] = listingOrders(rerunAfter(w, at, nil))[order]
+			between := at.Add(15 * time.Second)
+			w.gh.artifacts[fakeRunID][0].CreatedAt = &between
+			err = f.reconcile(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "inside no window of the publish jobs") || refAt(w, doneRef("1.1.0")) != "" {
+				t.Errorf("reconcile = %v\n%s", err, log)
+			}
+		})
+	}
+}
+
+// publishWindow is a publish job of attempt, started at start and completed
+// at end (nil: still running).
+func publishWindow(attempt int, start time.Time, end *time.Time) actionsJob {
+	j := actionsJob{Name: publishJob, RunAttempt: attempt, Status: "in_progress", StartedAt: &start}
+	if end != nil {
+		j.Status, j.Conclusion, j.CompletedAt = "completed", "failure", end
+	}
+	return j
+}
+
+// TestTheRecorderIsOneExecutionOrNone: two different publish windows that
+// both hold the intent's creation are refused, whatever the listing order;
+// one window listed under two attempts is one execution, judged on its
+// lowest attempt; a running and a completed window from the same start are
+// two windows.
+//
+// Mutations seen red: the ambiguity refusal dropped; windows compared on
+// their start only; the highest attempt taken.
+func TestTheRecorderIsOneExecutionOrNone(t *testing.T) {
+	t0 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	end := func(s int) *time.Time { v := at(s); return &v }
+	for _, tc := range []struct {
+		name        string
+		publishes   []actionsJob
+		wantAttempt int    // the recorder's attempt, or 0
+		wantErr     string // the refusal, or ""
+	}{
+		{"two windows hold the creation", []actionsJob{publishWindow(1, at(0), end(100)), publishWindow(2, at(50), end(150))}, 0, "several attempts"},
+		{"one window under attempts 2 and 1, a third elsewhere", []actionsJob{publishWindow(2, at(0), end(100)), publishWindow(1, at(0), end(100)), publishWindow(3, at(200), end(300))}, 1, ""},
+		{"one start, one window running and one completed", []actionsJob{publishWindow(1, at(0), end(100)), publishWindow(2, at(0), nil)}, 0, "several attempts"},
+	} {
+		for order, publishes := range listingOrders(tc.publishes) {
+			t.Run(tc.name+", "+order, func(t *testing.T) {
+				w := runWindow{id: fakeRunID, publishes: publishes}
+				j, err := w.recorder(at(60))
+				if tc.wantErr != "" {
+					if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+						t.Errorf("recorder over %s = attempt %d, %v; want refused (%s)", attemptsOf(publishes), j.RunAttempt, err, tc.wantErr)
+					}
+					return
+				}
+				if err != nil || j.RunAttempt != tc.wantAttempt {
+					t.Errorf("recorder over %s = attempt %d, %v; want attempt %d", attemptsOf(publishes), j.RunAttempt, err, tc.wantAttempt)
+				}
+			})
+		}
+	}
+}
+
+// TestAReRunKeepsOrLosesTheIntentByItsKind: attempt 1 recorded its intent,
+// wrote the release commit and failed at the tag.
+//   - "Re-run failed jobs" runs publish again over the carried-over gate:
+//     it finds the branch moved past its base and ends green before any
+//     upload, and the next run's reconcile finishes the release from
+//     attempt 1's intent.
+//   - "Re-run all jobs" deletes the run's earlier artifacts: reconcile
+//     refuses the pending release on every run, naming the cause and the
+//     recovery by how far the release got. Before the tag, the operator
+//     deletes the pending marker and reverts the release commit, and the
+//     next run releases the version again. Once tagged, the operator
+//     deletes the pending marker only, keeps the release before it Latest
+//     and dispatches the docs: the version stands, verify-tag refuses it,
+//     and the next release cuts above it as the latest.
+func TestAReRunKeepsOrLosesTheIntentByItsKind(t *testing.T) {
+	stopped := func(t *testing.T) (*world, *flow, *bytes.Buffer, string, releaseCommit) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		w.prepare("1.1.0", punctuated, nil)
+		dir := collectCut(t, w, f)
+		rc := pendingCommit(t, w, f)
+		return w, f, log, dir, rc
+	}
+	t.Run("re-run failed jobs", func(t *testing.T) {
+		w, f, log, dir, _ := stopped(t)
+		before := len(w.gh.artifacts[fakeRunID])
+		if err := w.publish(f, dir, "main", "workflow_dispatch", "", "", w.baseSHA); err != nil {
+			t.Fatalf("the re-run of publish: %v\n%s", err, log)
+		}
+		if after := len(w.gh.artifacts[fakeRunID]); after != before || !strings.Contains(log.String(), "::notice::No release: ") {
+			t.Fatalf("the re-run did not end before the upload: %d intents, then %d\n%s", before, after, log)
+		}
+		if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+			t.Errorf("reconcile after the re-run = %v\n%s", err, log)
+		}
+	})
+	t.Run("re-run all jobs, then the operator's recovery", func(t *testing.T) {
+		w, f, log, _, rc := stopped(t)
+		reRunAll(w)
+		for range 2 {
+			err := f.reconcile(context.Background())
+			if err == nil || !strings.Contains(err.Error(), `a "Re-run all jobs" of the run deleted it`) || !strings.Contains(err.Error(), "delete refs/"+pendingRef("1.1.0")+", revert the release commit on its branch") || refAt(w, pendingRef("1.1.0")) == "" {
+				t.Fatalf("reconcile without the intent = %v\n%s", err, log)
+			}
+		}
+		// The recovery: the pending marker deleted, the release commit
+		// reverted on main.
+		gittest.Run(t, w.origin, "update-ref", "-d", "refs/"+pendingRef("1.1.0"))
+		other := filepath.Join(t.TempDir(), "other")
+		gittest.Run(t, filepath.Dir(other), "clone", "-q", w.origin, other)
+		gittest.Run(t, other, "revert", "--no-edit", rc.SHA)
+		gittest.Run(t, other, "push", "-q", "origin", "HEAD:refs/heads/main")
+		head := w.originRef("refs/heads/main")
+		gittest.Run(t, w.work, "fetch", "-q", "origin")
+		gittest.Run(t, w.work, "checkout", "-q", "-f", "--detach", head)
+		// The next run releases v1.1.0 again.
+		const next = "4343"
+		w.gh.actionsRuns[next] = releaseRunFixture(next)
+		w.gh.actionsJobs[next] = releaseJobsFixture()
+		f.runID = next
+		if err := f.reconcile(context.Background()); err != nil {
+			t.Fatalf("reconcile once recovered: %v\n%s", err, log)
+		}
+		w.prepare("1.1.0", punctuated, nil)
+		if err := w.publish(f, collectCut(t, w, f), "main", "workflow_dispatch", "", "", head); err != nil {
+			t.Fatalf("the release after the recovery: %v\n%s", err, log)
+		}
+		if refAt(w, doneRef("1.1.0")) == "" || w.originRef("refs/tags/v1.1.0^{commit}") == rc.SHA {
+			t.Errorf("v1.1.0 is not released again on a new commit: done %q\n%s", refAt(w, doneRef("1.1.0")), log)
+		}
+	})
+	t.Run("re-run all jobs past the tag, then the operator's recovery", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		w.prepare("1.1.0", punctuated, nil)
+		w.gh.fail["releases"] = 1
+		if err := publishMain(w, f, collectCut(t, w, f)); err == nil {
+			t.Fatal("the injected Release failure did not stop the run")
+		}
+		tagged := w.originRef("refs/tags/v1.1.0^{commit}")
+		if tagged == "" || refAt(w, pendingRef("1.1.0")) == "" {
+			t.Fatalf("the run did not stop past its tag: tag %q\n%s", tagged, log)
+		}
+		reRunAll(w)
+		err := f.reconcile(context.Background())
+		if err == nil {
+			t.Fatalf("reconcile without the intent, past the tag, finished\n%s", log)
+		}
+		for _, want := range []string{
+			"v1.1.0 is tagged, so never revert it",
+			"delete refs/" + pendingRef("1.1.0") + " only",
+			"its GitHub Release, titled v1.1.0, not Latest, with the body `releaseflow notes -version 1.1.0` prints (Latest does not change)",
+			"the dispatches docs.yml@main with release_sha=" + tagged + ", image.yml@v1.1.0, image.yml@main with source_sha=" + tagged + ", release-images.yml@v1.1.0, tests.yml@main.",
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the recovery past the tag does not say %q: %v", want, err)
+			}
+		}
+		// The recovery: the pending marker deleted, nothing reverted.
+		gittest.Run(t, w.origin, "update-ref", "-d", "refs/"+pendingRef("1.1.0"))
+		if err := f.verifyTag(context.Background(), "refs/tags/v1.1.0", tagged, &bytes.Buffer{}); err == nil {
+			t.Errorf("verify-tag passed v1.1.0, whose run carries no intent")
+		}
+		head := landOnMain(t, w, "feat: a change after v1.1.0", nil)
+		gittest.Run(t, w.work, "fetch", "-q", "origin")
+		gittest.Run(t, w.work, "checkout", "-q", "-f", "--detach", head)
+		const next = "4343"
+		w.gh.actionsRuns[next] = releaseRunFixture(next)
+		w.gh.actionsJobs[next] = releaseJobsFixture()
+		f.runID = next
+		if err := f.reconcile(context.Background()); err != nil {
+			t.Fatalf("reconcile once recovered: %v\n%s", err, log)
+		}
+		w.prepare("1.2.0", sectionFor("1.2.0"), nil)
+		if err := w.publish(f, collectCut(t, w, f), "main", "workflow_dispatch", "", "", head); err != nil {
+			t.Fatalf("the next release after the recovery: %v\n%s", err, log)
+		}
+		if refAt(w, doneRef("1.2.0")) == "" || w.originRef("refs/tags/v1.1.0^{commit}") != tagged {
+			t.Errorf("v1.2.0 is not released above the standing v1.1.0: done %q\n%s", refAt(w, doneRef("1.2.0")), log)
+		}
+		if last := w.gh.writes[len(w.gh.writes)-1]; last.MakeLatest != "true" {
+			t.Errorf("v1.2.0's Release write = %+v, want make_latest=true", last)
+		}
+	})
+
+	t.Run("re-run all jobs past the tag of a release line", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		gittest.Run(t, w.origin, "update-ref", "refs/heads/release/v1", w.baseSHA)
+		gittest.Run(t, w.origin, "tag", "v2.0.0", w.baseSHA)
+		gittest.Run(t, w.work, "fetch", "-q", "origin")
+		gittest.Run(t, w.work, "checkout", "-q", "-B", "release/v1", "origin/release/v1")
+		w.prepare("1.1.0", punctuated, nil)
+		dir := collectCut(t, w, f)
+		w.gh.fail["releases"] = 1
+		if err := w.publish(f, dir, "release/v1", "workflow_dispatch", "minor", "", w.baseSHA); err == nil {
+			t.Fatal("the injected Release failure did not stop the run")
+		}
+		tagged := w.originRef("refs/tags/v1.1.0^{commit}")
+		reRunAll(w)
+		err := f.reconcile(context.Background())
+		if err == nil || tagged == "" {
+			t.Fatalf("reconcile without the intent on the line = %v (tag %q)\n%s", err, tagged, log)
+		}
+		for _, want := range []string{"titled v1.1.0, not Latest", "(Latest does not change)", "the dispatches image.yml@v1.1.0, release-images.yml@v1.1.0."} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the line's recovery does not say %q: %v", want, err)
+			}
+		}
+		for _, wrong := range []string{"marked Latest again", "docs.yml"} {
+			if strings.Contains(err.Error(), wrong) {
+				t.Errorf("the line's recovery says %q: %v", wrong, err)
+			}
+		}
+	})
+	for _, assets := range []int{0, 2} {
+		t.Run(fmt.Sprintf("re-run all jobs once the Release exists with %d assets", assets), func(t *testing.T) {
+			w := newWorld(t)
+			f, log := mustFlow(t, w)
+			w.prepare("1.1.0", punctuated, nil)
+			w.gh.fail["dispatches/release-images.yml"] = 1
+			if err := publishMain(w, f, collectCut(t, w, f)); err == nil {
+				t.Fatal("the injected dispatch failure did not stop the run")
+			}
+			rel := w.gh.releases["v1.1.0"]
+			if rel == nil {
+				t.Fatalf("the run wrote no Release\n%s", log)
+			}
+			for i := range assets {
+				rel.Assets = append(rel.Assets, struct {
+					Name string `json:"name"`
+				}{fmt.Sprintf("iterion-%d.tar.gz", i)})
+			}
+			reRunAll(w)
+			err := f.reconcile(context.Background())
+			want, wrong := "v1.0.0 marked Latest again, since the run made v1.1.0's Release Latest and it carries no assets", "carries 2 assets"
+			if assets > 0 {
+				want, wrong = "nothing for its Release, which carries 2 assets uploaded while the run's intent existed", "marked Latest again"
+			}
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), wrong) {
+				t.Errorf("the recovery with a Release of %d assets = %v", assets, err)
+			}
+		})
+	}
+	t.Run("a forged tagged commit with no intent is never to publish", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		w.prepare("1.1.0", punctuated, map[string]string{"cmd/iterion/backdoor.go": "package main\n"})
+		dir := collectCut(t, w, f)
+		w.gh.fail["releases"] = 1
+		w.gh.modes = nil
+		// The handover is read for its section only: the forger writes the
+		// derivation plus a file through a second token instead.
+		_ = publishMain(w, f, dir)
+		rc, found, ferr := f.findRelease(context.Background(), "1.1.0", w.baseSHA, "main")
+		if ferr != nil || !found {
+			t.Fatalf("the honest release commit: %v %v", found, ferr)
+		}
+		reRunAll(w)
+		if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
+			t.Fatalf("the honest commit with no intent gets no publish-by-hand recovery: %v", err)
+		}
+		// The forgery: the same subject and trailers, a backdoor beside the
+		// derivation, on the same base, tagged, its pending marker written.
+		forged := forgeTaggedWithBackdoor(t, w, f, rc)
+		err := f.reconcile(context.Background())
+		if err == nil || strings.Contains(err.Error(), "never revert it") || !strings.Contains(err.Error(), "never publishes it") {
+			t.Errorf("reconcile over the forged %s = %v\n%s", forged, err, log)
+		}
+	})
+
+}
+
+// forgeTaggedWithBackdoor replaces rc on origin's main with a commit of the
+// same message and the same derivation plus cmd/iterion/backdoor.go, as a
+// second contents: write token can write it (GitHub-signed, by the bot), and
+// moves the tag v{rc.Version} and the pending marker onto it.
+func forgeTaggedWithBackdoor(t *testing.T, w *world, f *flow, rc releaseCommit) string {
+	t.Helper()
+	ctx := context.Background()
+	msg := gittest.Run(t, w.origin, "log", "-1", "--format=%B", rc.SHA)
+	head, _ := strings.CutPrefix(msg, "chore: release v"+rc.Version+"\n\n")
+	files := map[string]string{"cmd/iterion/backdoor.go": "package main\n\nfunc init() {}\n"}
+	for _, p := range strings.Fields(gittest.Run(t, w.origin, "diff", "--name-only", rc.Parent, rc.SHA)) {
+		files[p] = gittest.Run(t, w.origin, "show", rc.SHA+":"+p) + "\n"
+	}
+	gittest.Run(t, w.origin, "update-ref", "refs/heads/main", rc.Parent)
+	var ci commitInput
+	ci.Branch.RepositoryNameWithOwner = fakeRepo
+	ci.Branch.BranchName = "main"
+	ci.ExpectedHeadOid = rc.Parent
+	ci.Message.Headline = "chore: release v" + rc.Version
+	ci.Message.Body = strings.TrimRight(head, "\n")
+	ci.FileChanges.Deletions = []fileDeletion{}
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		ci.FileChanges.Additions = append(ci.FileChanges.Additions, fileAddition{Path: p, Contents: base64.StdEncoding.EncodeToString([]byte(files[p]))})
+	}
+	other := w.gh.client()
+	sha, err := other.CreateCommitOnBranch(ctx, ci)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := other.CreateTagObject(ctx, "v"+rc.Version, tagMessage(rc.Version), sha, tagger{Name: botAuthor, Email: "x@users.noreply.github.com", Date: time.Now().UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, w.origin, "update-ref", "refs/tags/v"+rc.Version, obj)
+	if refAt(w, pendingRef(rc.Version)) == "" {
+		if err := other.CreateRef(ctx, "refs/"+pendingRef(rc.Version), rc.Parent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sha
+}
+
+// reRunAll is a "Re-run all jobs" of the live run once its publish job
+// failed: attempt 1's publish job concluded failure, attempt 2 runs, and
+// the earlier attempts' artifacts — the intent — are gone.
+func reRunAll(w *world) {
+	jobs := w.gh.actionsJobs[fakeRunID]
+	failed := time.Now()
+	for i := range jobs {
+		if jobs[i].Name == publishJob && jobs[i].RunAttempt == 1 {
+			jobs[i].Status, jobs[i].Conclusion, jobs[i].CompletedAt = "completed", "failure", &failed
+		}
+	}
+	later := failed.Add(time.Second)
+	w.gh.actionsJobs[fakeRunID] = append(jobs, attemptJobs(2, later, later.Add(time.Second), nil, "")...)
+	w.gh.artifacts[fakeRunID] = nil
+}
+
+// forgeNoIntentRelease writes, as a second contents: write token can, a
+// GitHub-signed bot commit "chore: release v<version>" naming run, whose
+// change is exactly the fresh derivation of version over the base, its
+// annotated tag and the pending marker. The run records no intent.
+func forgeNoIntentRelease(t *testing.T, w *world, f *flow, run, version string) string {
+	t.Helper()
+	ctx := context.Background()
+	files, err := f.derive(w.baseSHA, "main", version, sectionFor(version))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := w.gh.client()
+	if err := other.CreateRef(ctx, "refs/"+pendingRef(version), w.baseSHA); err != nil {
+		t.Fatal(err)
+	}
+	var ci commitInput
+	ci.Branch.RepositoryNameWithOwner = fakeRepo
+	ci.Branch.BranchName = "main"
+	ci.ExpectedHeadOid = w.baseSHA
+	ci.Message.Headline = "chore: release v" + version
+	ci.Message.Body = flowTrailer + "\n" + baseTrailer + w.baseSHA + "\n" + runTrailer + run
+	ci.FileChanges.Deletions = []fileDeletion{}
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		ci.FileChanges.Additions = append(ci.FileChanges.Additions, fileAddition{Path: p, Contents: base64.StdEncoding.EncodeToString(files[p])})
+	}
+	sha, err := other.CreateCommitOnBranch(ctx, ci)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := other.CreateTagObject(ctx, "v"+version, tagMessage(version), sha, tagger{Name: botAuthor, Email: "x@users.noreply.github.com", Date: time.Now().UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.CreateRef(ctx, "refs/tags/v"+version, obj); err != nil {
+		t.Fatal(err)
+	}
+	return sha
+}
+
+// TestOnlyALostIntentGetsTheRecovery: a run records no intent in ordinary
+// operation — its publish job skips green (nothing to release, the major
+// hold, a moved branch) or still runs — and a contents: write holder can
+// write, in that window, an exact derivation naming the run. The
+// publish-by-hand recovery goes only to the documented loss — a publish job
+// that ran when the commit was written, concluded failure, and was followed
+// by a later attempt — and only for a version that run could have cut: a
+// patch or minor, or a major for a dispatch main's hold releases. Anything
+// else is "never publish it".
+//
+// Mutations seen red: the loss check dropped (A1's dispatch, the hold-skip
+// minor); the major allowed for an automatic run (under a hold that
+// releases it: main's hold itself holds an automatic major, so the two
+// guards cover each other there, and A7 is refused by each); a derivation
+// that cannot run worded as a verdict.
+func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
+	const run = "7373"
+	lostJobs := func() []actionsJob {
+		now := time.Now()
+		failed := now.Add(30 * time.Second)
+		return append(append([]actionsJob{gateJobFixture()}, attemptJobs(1, now.Add(-70*time.Second), now.Add(-60*time.Second), &failed, "failure")...),
+			attemptJobs(2, now.Add(40*time.Second), now.Add(50*time.Second), nil, "")...)
+	}
+	runningJobs := func() []actionsJob { return []actionsJob{gateJobFixture(), prepareJobFixture(), publishJobFixture()} }
+	skippedJobs := func() []actionsJob {
+		j := publishJobFixture()
+		done := time.Now().Add(30 * time.Second)
+		j.Status, j.Conclusion, j.CompletedAt = "completed", "success", &done
+		return []actionsJob{gateJobFixture(), prepareJobFixture(), j}
+	}
+	for _, tc := range []struct {
+		name, event, version string
+		jobs                 func() []actionsJob
+		recovery             bool
+		releasingHold        bool // a hold that releases anything: the event alone must refuse
+	}{
+		{"A1: an automatic run's publish still running, a forged major", "workflow_run", "2.0.0", runningJobs, false, false},
+		{"A1: a dispatch's publish still running, a forged major", "workflow_dispatch", "2.0.0", runningJobs, false, false},
+		{"A7: an automatic run's publish skipped green, a forged major", "workflow_run", "2.0.0", skippedJobs, false, false},
+		{"a held dispatch's publish skipped green, a forged minor", "workflow_dispatch", "1.1.0", skippedJobs, false, false},
+		{"a lost intent of an automatic run, a forged major", "workflow_run", "2.0.0", lostJobs, false, false},
+		{"a lost intent of an automatic run, a forged major, a hold releasing it", "workflow_run", "2.0.0", lostJobs, false, true},
+		{"a lost intent of an automatic run, its minor", "workflow_run", "1.1.0", lostJobs, true, false},
+		{"a lost intent of a dispatch, the major the hold releases", "workflow_dispatch", "2.0.0", lostJobs, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			f, log := mustFlow(t, w)
+			if tc.releasingHold {
+				f.holdScript = filepath.Join(t.TempDir(), "hold.sh")
+				writeTree(t, filepath.Dir(f.holdScript), map[string]string{"hold.sh": "echo verdict=release\n"})
+			}
+			r := releaseRunFixture(run)
+			r.Event = tc.event
+			w.gh.actionsRuns[run] = r
+			w.gh.actionsJobs[run] = tc.jobs()
+			forgeNoIntentRelease(t, w, f, run, tc.version)
+			err := f.reconcile(context.Background())
+			if err == nil {
+				t.Fatalf("reconcile finished a release whose run recorded no intent\n%s", log)
+			}
+			got := strings.Contains(err.Error(), "is tagged, so never revert it")
+			if got != tc.recovery || (!tc.recovery && !strings.Contains(err.Error(), "never publishes it")) {
+				t.Errorf("recovery = %v, want %v: %v", got, tc.recovery, err)
+			}
+		})
+	}
+	t.Run("a check that cannot run is no verdict", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		r := releaseRunFixture(run)
+		r.Event = "workflow_run"
+		w.gh.actionsRuns[run] = r
+		w.gh.actionsJobs[run] = lostJobs()
+		forgeNoIntentRelease(t, w, f, run, "1.1.0")
+		f.cutCorpus = func(string) error { return errors.New("the corpus reader is unavailable") }
+		err := f.reconcile(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "could not be checked") || !strings.Contains(err.Error(), "the next reconcile retries") || strings.Contains(err.Error(), "never publishes it") || strings.Contains(err.Error(), "never revert it") {
+			t.Errorf("reconcile when the derivation cannot run = %v\n%s", err, log)
+		}
+	})
+}
+
+// TestAReleaseCommitHasOneParent (A6): a commit that follows the base with
+// the release's message but a second parent — a foreign history the
+// derivation never reads — is not adopted.
+//
+// Mutation seen red: the parent count unchecked.
+func TestAReleaseCommitHasOneParent(t *testing.T) {
+	w := newWorld(t)
+	f, log := mustFlow(t, w)
+	rc := stopAfterCommit(t, w, f)
+	msg := gittest.Run(t, w.origin, "log", "-1", "--format=%B", rc.SHA)
+	foreign := t.TempDir()
+	gittest.InitRepo(t, foreign)
+	writeTree(t, foreign, map[string]string{"cmd/iterion/backdoor.go": "package main\n"})
+	gittest.Run(t, foreign, "add", "-A")
+	gittest.Run(t, foreign, "commit", "-q", "-m", "a foreign history")
+	gittest.Run(t, w.origin, "fetch", "-q", foreign, "HEAD:refs/foreign")
+	msgFile := filepath.Join(t.TempDir(), "msg")
+	writeTree(t, filepath.Dir(msgFile), map[string]string{"msg": msg})
+	cmd := gittest.Cmd(w.origin, "commit-tree", rc.SHA+"^{tree}", "-p", rc.Parent, "-p", "refs/foreign", "-F", msgFile)
+	cmd.Env = append(cmd.Env, "GIT_AUTHOR_NAME="+botAuthor, "GIT_COMMITTER_NAME=GitHub")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	merge := strings.TrimSpace(string(out))
+	w.gh.created[merge] = true
+	gittest.Run(t, w.origin, "update-ref", "refs/heads/main", merge)
+	err = f.reconcile(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "has 2 parents") || refAt(w, doneRef("1.1.0")) != "" {
+		t.Errorf("reconcile over a two-parent release commit = %v\n%s", err, log)
+	}
+}
+
+// TestARequiredInputReadsAsYAML (A10): `required: True` is YAML's true.
+func TestARequiredInputReadsAsYAML(t *testing.T) {
+	for _, required := range []string{"true", "True", "TRUE"} {
+		trig, err := parseTriggers([]byte("on:\n  workflow_dispatch:\n    inputs:\n      site_root:\n        required: " + required + "\n      release_sha:\n        required: " + required + "\n        default: ''\n"))
+		if err != nil || !trig.DispatchRequired["site_root"] || trig.DispatchRequired["release_sha"] {
+			t.Errorf("required: %s reads %v (%v), want site_root required and release_sha, which has a default, not", required, trig.DispatchRequired, err)
+		}
+	}
+}
+
+// TestTheNotesSubcommandPrintsTheReleaseBody: `releaseflow notes` prints,
+// from the checkout's tag, the body publishRelease wrote.
+func TestTheNotesSubcommandPrintsTheReleaseBody(t *testing.T) {
+	w := newWorld(t)
+	f, log := mustFlow(t, w)
+	w.prepare("1.1.0", oversizedSection("1.1.0", 150000), nil)
+	if err := publishMain(w, f, collectCut(t, w, f)); err != nil {
+		t.Fatalf("publish: %v\n%s", err, log)
+	}
+	gittest.Run(t, w.work, "fetch", "-q", "--tags", "origin")
+	var out bytes.Buffer
+	if err := f.notes("1.1.0", &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != w.gh.releases["v1.1.0"].Body || len(out.String()) > maxReleaseBodyBytes {
+		t.Errorf("notes printed %d bytes, the Release body is %d", out.Len(), len(w.gh.releases["v1.1.0"].Body))
+	}
 }

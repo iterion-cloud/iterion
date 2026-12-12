@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -32,8 +33,9 @@ func TestTheSectionIsWhatThePluginWrites(t *testing.T) {
 }
 
 // TestASectionStaysWithinItsBounds (round 5): control characters, a second
-// release heading, details or summary markup other than the bare fold, and
-// a body GitHub would refuse are all refused before anything is written.
+// release heading, and details or summary markup other than the bare fold
+// are all refused before anything is written. Size is no bound
+// (TestAnOversizedSectionIsCutForItsReleaseBody).
 func TestASectionStaysWithinItsBounds(t *testing.T) {
 	ok := sectionFor("1.1.0")
 	if err := checkSection(strings.TrimSpace(ok), "1.1.0"); err != nil {
@@ -67,8 +69,6 @@ func TestASectionStaysWithinItsBounds(t *testing.T) {
 		{"an image", ok + "\n* **x:** ![a](https://example.invalid/a.png)\n", "embeds an image"},
 		{"a table of contents", ok + "\n[[toc]]\n", "asks for a table of contents"},
 		{"a setext heading", ok + "\nRelease 9.9.9\n=============\n", "underlines the line above"},
-		{"oversized", ok + strings.Repeat("* an entry long enough to matter\n", 4000), "over 100000"},
-		{"oversized in UTF-16 units", ok + strings.Repeat("\U0001F600", 50001), "over 100000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkSection(strings.TrimSpace(tc.section), "1.1.0")
@@ -131,10 +131,10 @@ func TestAReleaseCommitNamesAProvenRun(t *testing.T) {
 		}, want: "not .github/workflows/version.yml on main"},
 		{name: "a publish job that ended before the commit", bend: func(w *world, _ releaseCommit) {
 			ended := longAgo.Add(time.Hour)
-			w.gh.actionsJobs[fakeRunID] = []actionsJob{{Name: publishJob, StartedAt: &longAgo, CompletedAt: &ended}}
+			w.gh.actionsJobs[fakeRunID] = []actionsJob{{Name: publishJob, RunAttempt: 1, StartedAt: &longAgo, CompletedAt: &ended}}
 		}, want: "has no publish job running"},
 		{name: "no publish job", bend: func(w *world, _ releaseCommit) {
-			w.gh.actionsJobs[fakeRunID] = []actionsJob{{Name: "gate", StartedAt: &longAgo}}
+			w.gh.actionsJobs[fakeRunID] = []actionsJob{{Name: "gate", RunAttempt: 1, StartedAt: &longAgo}}
 		}, want: "has no publish job running"},
 		{name: "another commit names the run", bend: func(w *world, rc releaseCommit) {
 			landOnMain(w.t, w, "chore: release v1.0.9\n\n"+runTrailer+fakeRunID, nil)
@@ -268,5 +268,108 @@ func TestVerifyTagProvesAPendingReleasesProvenance(t *testing.T) {
 	w.gh.unsigned[rc.SHA] = true
 	if err := f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "signature valid=false") {
 		t.Errorf("verify-tag of an unsigned pending release = %v", err)
+	}
+}
+
+// oversizedSection is a section of version past maxReleaseBodyBytes: groups
+// of entries, every other one with a why fold, astral characters included,
+// about units bytes long.
+func oversizedSection(version string, units int) string {
+	var b strings.Builder
+	b.WriteString("## [" + version + "](https://example.invalid/compare/v1.0.0...v" + version + ") (2026-12-12)\n\n### Features\n\n* **parser:** a contract block " + strings.Repeat("x", units%997) + "\n")
+	for g := 0; len(b.String()) < units; g++ {
+		fmt.Fprintf(&b, "\n### Group %d\n\n", g)
+		for i := range 40 {
+			fmt.Fprintf(&b, "* **cli:** entry %d.%d \U0001F600 %s ([abc1234](https://example.invalid/c))\n", g, i, strings.Repeat("words ", 40))
+			if i%2 == 0 {
+				fmt.Fprintf(&b, "\n    <details><summary>why</summary>\n\n    the why of %d.%d %s\n\n    </details>\n", g, i, strings.Repeat("why ", 30))
+			}
+		}
+	}
+	return strings.TrimRight(b.String(), "\n") + "\n"
+}
+
+// TestAnOversizedSectionIsCutForItsReleaseBody: a section past the Release
+// body's bound is no refusal. Its Release body is its longest prefix of
+// whole entries within the bound — every fold closed, no trailing group
+// heading, a section checkSection accepts — then the pointer to
+// CHANGELOG.md; a section within the bound is the body whole.
+//
+// Mutations seen red: the section returned whole; the cut at any line.
+func TestAnOversizedSectionIsCutForItsReleaseBody(t *testing.T) {
+	small := sectionFor("1.1.0")
+	if got := releaseBody(small, "v1.1.0", fakeRepo); got != small {
+		t.Errorf("a section within the bound is not the body whole:\n%s", got)
+	}
+	for _, units := range []int{103851, 104000, 104300, 104700, 105100, 150000, 300000} {
+		section := oversizedSection("1.1.0", units)
+		body := releaseBody(section, "v1.1.0", fakeRepo)
+		pointer := "\n*The rest of v1.1.0's notes is in [CHANGELOG.md](https://github.com/" + fakeRepo + "/raw/v1.1.0/CHANGELOG.md).*\n"
+		kept, ok := strings.CutSuffix(body, pointer)
+		kept = strings.TrimSuffix(kept, "\n")
+		switch {
+		case len(body) > maxReleaseBodyBytes:
+			t.Errorf("%d units: the body is %d bytes, over %d", units, len(body), maxReleaseBodyBytes)
+		case !ok:
+			t.Errorf("%d units: the body does not end with the pointer:\n%.300s", units, body[max(0, len(body)-300):])
+		case !strings.HasPrefix(section, kept) || !strings.HasPrefix(section[len(kept):], "\n* ") && !strings.HasPrefix(section[len(kept):], "\n\n### "):
+			t.Errorf("%d units: the body is not the section cut before an entry: it resumes %.80q", units, section[len(kept):])
+		case strings.HasPrefix(kept[strings.LastIndex(kept[:len(kept)-1], "\n")+1:], "#"):
+			t.Errorf("%d units: the body ends on a group heading", units)
+		case len(kept) < maxReleaseBodyBytes*9/10:
+			t.Errorf("%d units: the body keeps %d units, far under the bound", units, len(kept))
+		}
+		if err := checkSection(strings.TrimSpace(body), "1.1.0"); err != nil {
+			t.Errorf("%d units: the body is not a well-formed section: %v", units, err)
+		}
+		if again := releaseBody(section, "v1.1.0", fakeRepo); again != body {
+			t.Errorf("%d units: the cut is not deterministic", units)
+		}
+	}
+	pointer := "\n*The rest of v1.1.0's notes is in [CHANGELOG.md](https://github.com/" + fakeRepo + "/raw/v1.1.0/CHANGELOG.md).*\n"
+	// A heading line past the bound on its own: the bare release heading.
+	giant := "## [1.1.0](https://example.invalid/" + strings.Repeat("x", 200000) + ") (2026-12-12)\n\n* **parser:** a contract block\n"
+	if err := checkSection(strings.TrimSpace(giant), "1.1.0"); err != nil {
+		t.Fatalf("the giant heading's section is refused: %v", err)
+	}
+	if body := releaseBody(giant, "v1.1.0", fakeRepo); body != "## 1.1.0\n"+pointer || checkSection(strings.TrimSpace(body), "1.1.0") != nil {
+		t.Errorf("the body of a giant heading is %d bytes: %.120q", len(body), body)
+	}
+	// 90000 UTF-16 units of three-byte characters are 270000 bytes: the
+	// bound is in bytes, which no reading of GitHub's count exceeds.
+	var euros strings.Builder
+	euros.WriteString("## [1.1.0](https://example.invalid) (2026-12-12)\n\n### Features\n\n")
+	for euros.Len() < 270000 {
+		euros.WriteString("* **cli:** " + strings.Repeat("€", 100) + "\n")
+	}
+	if body := releaseBody(euros.String(), "v1.1.0", fakeRepo); len(body) > maxReleaseBodyBytes || !strings.HasSuffix(body, pointer) {
+		t.Errorf("a section of three-byte characters gives a body of %d bytes", len(body))
+	}
+}
+
+// TestAnOversizedReleaseIsPublished: a release whose section is 300000
+// units is cut, tagged and published: CHANGELOG.md at the tag carries the
+// whole section, and the Release body is the section cut within the bound,
+// ending with the pointer.
+//
+// Mutation seen red: the size refusal back in checkSection.
+func TestAnOversizedReleaseIsPublished(t *testing.T) {
+	w := newWorld(t)
+	f, log := mustFlow(t, w)
+	section := oversizedSection("1.1.0", 300000)
+	w.prepare("1.1.0", section, nil)
+	if err := publishMain(w, f, collectCut(t, w, f)); err != nil {
+		t.Fatalf("publish: %v\n%s", err, log)
+	}
+	if refAt(w, doneRef("1.1.0")) == "" {
+		t.Fatalf("v1.1.0 is not done\n%s", log)
+	}
+	changelog := gittest.Run(t, w.origin, "show", "refs/tags/v1.1.0:CHANGELOG.md")
+	if !strings.Contains(changelog, strings.TrimSpace(section)) {
+		t.Errorf("CHANGELOG.md at the tag does not carry the whole section")
+	}
+	body := w.gh.releases["v1.1.0"].Body
+	if len(body) > maxReleaseBodyBytes || !strings.HasSuffix(body, "/raw/v1.1.0/CHANGELOG.md).*\n") || !strings.HasPrefix(section, strings.TrimSuffix(body[:strings.LastIndex(body, "\n*The rest")], "\n")) {
+		t.Errorf("the Release body is %d units and ends %q", len(body), body[max(0, len(body)-120):])
 	}
 }

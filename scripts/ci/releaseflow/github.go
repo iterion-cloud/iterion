@@ -322,6 +322,9 @@ type release struct {
 	Draft      bool   `json:"draft"`
 	Prerelease bool   `json:"prerelease"`
 	HTMLURL    string `json:"html_url"`
+	Assets     []struct {
+		Name string `json:"name"`
+	} `json:"assets"`
 }
 
 // releaseWrite is every field a create or an edit sends: make_latest is
@@ -377,11 +380,36 @@ func (c *client) UpdateRelease(ctx context.Context, id int64, e releaseEdit) (re
 
 // workflowRun is one workflow run, as the listing reports it.
 type workflowRun struct {
-	ID         int64  `json:"id"`
-	Event      string `json:"event"`
-	HeadBranch string `json:"head_branch"`
-	HeadSHA    string `json:"head_sha"`
-	HTMLURL    string `json:"html_url"`
+	ID         int64      `json:"id"`
+	Event      string     `json:"event"`
+	HeadBranch string     `json:"head_branch"`
+	HeadSHA    string     `json:"head_sha"`
+	HTMLURL    string     `json:"html_url"`
+	CreatedAt  *time.Time `json:"created_at"`
+	Status     string     `json:"status"`
+	Conclusion string     `json:"conclusion"`
+}
+
+// BranchDispatchedRuns lists the newest workflow_dispatch runs of one
+// workflow on one branch, created at since or later: the first page, 100
+// runs, of a listing GitHub gives newest first. A page that may not reach
+// back to since is no refusal: its caller dispatches when no run it holds
+// is the one it looks for, and a duplicate run is harmless.
+func (c *client) BranchDispatchedRuns(ctx context.Context, workflow, branch string, since time.Time) ([]workflowRun, error) {
+	var v struct {
+		Runs []workflowRun `json:"workflow_runs"`
+	}
+	path := c.repoPath("/actions/workflows/%s/runs?event=workflow_dispatch&branch=%s&per_page=100", url.PathEscape(workflow), url.QueryEscape(branch))
+	if err := c.do(ctx, http.MethodGet, path, nil, &v); err != nil {
+		return nil, err
+	}
+	var out []workflowRun
+	for _, r := range v.Runs {
+		if r.CreatedAt != nil && !r.CreatedAt.Before(since) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 // DispatchedRuns lists the workflow_dispatch runs of one workflow on one

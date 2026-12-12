@@ -9,11 +9,14 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -600,6 +603,122 @@ func TestTheWriterKeepsHonestCommitsWithinBounds(t *testing.T) {
 	}
 }
 
+// TestTheWriterTurnsControlCharactersIntoSpaces: the real release-it and
+// the real changelog writer over commits carrying every control character
+// git keeps in a message but newline and tab — in a subject, in a header
+// the parser leaves unparsed (a bare carriage return: the preset renders
+// the raw header), in a BREAKING CHANGE footer, in a revert, in a scope
+// that prefixes a breaking note, and in a why — write a section the flow
+// accepts, each character a space. A scope carrying a comment opener stays
+// text in the note it prefixes.
+func TestTheWriterTurnsControlCharactersIntoSpaces(t *testing.T) {
+	js := releaseItJS(t)
+	var controls []rune
+	for c := rune(1); c < 0x20; c++ {
+		if c != '\n' && c != '\t' {
+			controls = append(controls, c)
+		}
+	}
+	controls = append(controls, 0x7f)
+	var msgs []string
+	for _, c := range controls {
+		msgs = append(msgs, fmt.Sprintf("fix(ctl): subject%02x%cend", c, c))
+	}
+	msgs = append(msgs,
+		"feat(api)!: drop\r v1\n\nBREAKING CHANGE: the old\rflag goes",
+		"Revert \"fix: undo\rthis\"\n\nThis reverts commit deadbeefdeadbeefdeadbeefdeadbeefdeadbeef.",
+		"feat(sc\x1bope)!: a scoped break",
+		"feat(<!--x)!: a commented scope",
+		"fix(why): a why with a bell\n\nThe why rings\x07the bell\rand returns.",
+	)
+	r := newReleaseItRepo(t, "main", msgs...)
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", prepareStepRun(t, "files"))
+	cmd.Dir, cmd.Env = r.work, append(releaseItEnv(pnpmStub(t, js)), "INCREMENT=2.0.0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("version.yml's files step failed: %v\n%s", err, out)
+	}
+	written, err := os.ReadFile(filepath.Join(r.work, "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(written)
+	for _, c := range controls {
+		if strings.ContainsRune(text, c) {
+			t.Errorf("the writer kept the control character %U", c)
+		}
+		// A carriage return leaves the header unparsed: with no type and no
+		// note, the preset drops the commit, and the breaking header below
+		// carries the case instead.
+		if want := fmt.Sprintf("subject%02x end", c); c != '\r' && !strings.Contains(text, want) {
+			t.Errorf("the entry of %U is not %q:\n%q", c, want, text)
+		}
+	}
+	for _, want := range []string{
+		"* feat(api)!: drop  v1",      // the unparsed breaking header, rendered raw
+		"* the old\n",                 // its BREAKING CHANGE note
+		"* Revert \"fix: undo this\"", // the unparsed revert header
+		"**sc ope:** a scoped break",
+		"**&lt;!--x:** a commented scope",
+		"The why rings the bell and returns.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the section lacks %q:\n%q", want, text)
+		}
+	}
+	base := gittest.Run(t, r.origin, "show", r.base+":CHANGELOG.md") + "\n"
+	if _, err := sectionFrom(written, []byte(base), realHeader(t), "2.0.0"); err != nil {
+		t.Errorf("the flow refuses the section the writer rendered: %v", err)
+	}
+}
+
+// TestAHostileReleaseIsCutNotRefused: the real release-it and the real
+// writer over one merged PR whose body carries 50 issue references of a
+// thousand characters each (a 103851-unit section before the writer drops
+// them) and fourteen whose three BREAKING CHANGE notes each run to 2000
+// characters of comment openers: the section is past the Release body's
+// bound, and the release still proceeds — the flow accepts the section
+// whole for CHANGELOG.md, and the Release body is that section cut within
+// the bound, well formed, ending with the pointer.
+//
+// Mutation seen red: the size refusal back in checkSection.
+func TestAHostileReleaseIsCutNotRefused(t *testing.T) {
+	js := releaseItJS(t)
+	var refs []string
+	for i := range 50 {
+		refs = append(refs, fmt.Sprintf("#%c%s%d", 'a'+i%26, strings.Repeat("a", 1000), i))
+	}
+	msgs := []string{"fix(api): a harmless title (#4321)\n\n" + strings.Join(refs, "\n")}
+	note := strings.TrimSpace(strings.Repeat("<!--x ", 330))
+	for i := range 14 {
+		msgs = append(msgs, fmt.Sprintf("feat(api)!: hostile %d\n\nBREAKING CHANGE: %s\nBREAKING CHANGE: %s\nBREAKING CHANGE: %s", i, note, note, note))
+	}
+	r := newReleaseItRepo(t, "main", msgs...)
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", prepareStepRun(t, "files"))
+	cmd.Dir, cmd.Env = r.work, append(releaseItEnv(pnpmStub(t, js)), "INCREMENT=2.0.0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("version.yml's files step failed: %v\n%s", err, out)
+	}
+	written, err := os.ReadFile(filepath.Join(r.work, "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := gittest.Run(t, r.origin, "show", r.base+":CHANGELOG.md") + "\n"
+	section, err := sectionFrom(written, []byte(base), realHeader(t), "2.0.0")
+	if err != nil {
+		t.Fatalf("the flow refuses the hostile section: %v", err)
+	}
+	if len(section) <= maxReleaseBodyBytes {
+		t.Fatalf("the hostile section is %d units, within the Release body's bound: it proves no cut", len(section))
+	}
+	body := releaseBody(section+"\n", "v2.0.0", fakeRepo)
+	if len(body) > maxReleaseBodyBytes || !strings.HasSuffix(body, "/raw/v2.0.0/CHANGELOG.md).*\n") {
+		t.Errorf("the Release body is %d units and ends %q", len(body), body[max(0, len(body)-120):])
+	}
+	if err := checkSection(strings.TrimSpace(body), "2.0.0"); err != nil {
+		t.Errorf("the Release body is not well formed: %v", err)
+	}
+}
+
 // TestTheRealHistoryIsWithinTheStructuralBounds: no line of the sections
 // the writer rendered over the real history — CHANGELOG.md and the
 // archived majors — opens a fence, a container or a blockquote, embeds an
@@ -635,4 +754,321 @@ func TestTheRealHistoryIsWithinTheStructuralBounds(t *testing.T) {
 		t.Errorf("read %d sections: the history is not where this test looks", sections)
 	}
 	t.Logf("%d sections of the real history within the structural bounds", sections)
+}
+
+// writerFuzzSeed and writerFuzzReleases fix the generated history: a
+// failure names its seed, release and commits, and the same seed replays
+// them. RELEASEFLOW_WRITER_FUZZ_SEED and RELEASEFLOW_WRITER_FUZZ_RELEASES
+// explore other histories.
+const (
+	writerFuzzSeed     = 20261212
+	writerFuzzReleases = 200
+	writerFuzzPerRel   = 10
+)
+
+// hostileTokens is the alphabet of the generated commit messages: every
+// piece of text the release flow's section bounds, the docs renderer or a
+// line-oriented reader treats as structure — tags of any case and suffix,
+// heading and release-heading shapes, fences, containers, quotes, code
+// spans, link and image brackets, VitePress directives — and every control
+// and separator character but NUL, which a git commit cannot carry.
+var hostileTokens = func() []string {
+	tokens := []string{
+		"<", ">", "<details", "<details>", "</details>", "<DeTaIlS open>", "<summary>", "</summary>",
+		"<summaryX", "<SummaryCard>", "</SummaryStrip>", "<DetailsPanel>", "<details><summary>why</summary>",
+		"#", "##", "###", "####", "## [1.2.3](https://x.invalid) x", "# [link](https://x.invalid)", "### 9.9.9 the next",
+		"## What", "#4067 taught", "[", "]", "(", ")", "[[toc]]", "![", "![img](https://x.invalid/i.png)",
+		"`", "``", "```", "`<details>`", "``<summary>``", "~~~", ":::", ":", "*", "-", "+", "1.", "2)", "!", "{{", "}}", "{", "}", "|",
+		"<!--", "-->", "<<<", "<<< /etc/hostname", "===", "---", "1.2.3", "9.9.9", "word", "x", "fix:", "BREAKING CHANGE:",
+		"<deta\u0130ls>", "<DETA\u0130LS open>", "<\u017fummary>", "<details\u212a", "\u0130", "\u212a", "\u017f", "\u0131", "\u1e9e",
+		strings.Repeat("w", 200), "#" + strings.Repeat("r", 120) + "7", "owner/repo#" + strings.Repeat("9", 60),
+		" ", "\u00a0", "\t", "\r", "\u200e", "\u200f", "\u061c", "\u0085", "\u2028", "\u2029", "\u202a", "\u202e", "\u2066", "\u2069", "\u200b", "\ufeff", "\u3000",
+	}
+	for c := rune(1); c < 0x20; c++ {
+		if c != '\n' {
+			tokens = append(tokens, string(c))
+		}
+	}
+	for c := rune(0x7f); c <= 0x9f; c++ {
+		tokens = append(tokens, string(c))
+	}
+	return tokens
+}()
+
+// blankTokens are what may stand before a line's first visible character:
+// the preset and the writer trim some of them, and the release flow's
+// bounds read past others.
+var blankTokens = []string{" ", "\t", "\u00a0", "\u3000", "\ufeff", "\u0085", "\u2028", "\x01", "\x1b", "\x7f", "\u009b", "\u202e"}
+
+// hostileText is n tokens, with line breaks when lines is true; a third of
+// the texts and lines open with a run of blanks.
+func hostileText(r *rand.Rand, n int, lines bool) string {
+	var b strings.Builder
+	blanks := func() {
+		if r.Intn(3) == 0 {
+			for range 1 + r.Intn(3) {
+				b.WriteString(blankTokens[r.Intn(len(blankTokens))])
+			}
+		}
+	}
+	blanks()
+	for range n {
+		if lines && r.Intn(6) == 0 {
+			b.WriteString("\n")
+			blanks()
+		}
+		b.WriteString(hostileTokens[r.Intn(len(hostileTokens))])
+	}
+	return b.String()
+}
+
+// hostileMessage is one commit message: a conventional header (a hostile
+// scope, a breaking `!`), a revert of one, or a raw hostile header; then
+// paragraphs of hostile prose, and maybe a BREAKING CHANGE footer.
+func hostileMessage(r *rand.Rand) string {
+	conventional := func() string {
+		typ := []string{"feat", "fix", "fix", "perf", "revert", "Feat", "docs", strings.Repeat("t", 120)}[r.Intn(8)]
+		scope := ""
+		if r.Intn(2) == 0 {
+			scope = strings.NewReplacer("(", "", ")", "").Replace(hostileText(r, 1+r.Intn(3), false))
+			if r.Intn(3) == 0 {
+				scope += "`"
+			}
+			scope = "(" + scope + ")"
+		}
+		bang := ""
+		if r.Intn(4) == 0 {
+			bang = "!"
+		}
+		return typ + scope + bang + ": " + hostileText(r, 1+r.Intn(6), false)
+	}
+	var header string
+	switch r.Intn(5) {
+	case 0:
+		header = `Revert "` + conventional() + `"`
+	case 1:
+		header = hostileText(r, 1+r.Intn(6), false)
+	default:
+		header = conventional()
+	}
+	if strings.TrimSpace(header) == "" {
+		header = "fix: " + header + "x"
+	}
+	msg := header
+	for range r.Intn(4) {
+		msg += "\n\n" + hostileText(r, 2+r.Intn(12), true)
+	}
+	if strings.HasPrefix(header, "Revert ") {
+		msg += "\n\nThis reverts commit " + strings.Repeat("d", 40) + "."
+	}
+	if r.Intn(3) == 0 {
+		msg += "\n\nBREAKING CHANGE: " + hostileText(r, 1+r.Intn(10), true)
+	}
+	return msg + "\n"
+}
+
+// writerFuzzDriver runs the real changelog writer over the repository it
+// runs in, the way scripts/changelog-gen.mjs does, and renders each release
+// section through the docs' inert renderer. It prints, per release, the
+// section, how many sections changelog-gen.mjs's split finds in it, and the
+// renderer's error.
+const writerFuzzDriver = `import { ConventionalChangelog } from 'conventional-changelog'
+const { HEADER, writerOpts } = await import(process.argv[2])
+const { renderChangelog } = await import(process.argv[3])
+const gen = new ConventionalChangelog(process.cwd())
+gen.loadPreset('conventionalcommits')
+gen.readRepository()
+gen.options({ releaseCount: 0 })
+gen.writer(writerOpts)
+const out = []
+for await (const chunk of gen.write()) {
+  const section = chunk.trim()
+  let renderError = ''
+  try {
+    renderChangelog(HEADER + '\n\n' + section + '\n')
+  } catch (e) {
+    renderError = String(e?.stack ?? e)
+  }
+  out.push({ section, split: chunk.split(/(?=^## \[)/m).filter(s => s.trim()).length, renderError })
+}
+process.stdout.write(JSON.stringify(out))
+`
+
+// TestTheWriterOutputAlwaysPassesTheSectionBounds is the writer's guarantee
+// test: a seeded history of hostile commits — subjects, scopes, whys,
+// BREAKING CHANGE notes and revert headers over an alphabet of every
+// structural token and control character — goes through git, the real
+// conventional-changelog parser and preset, and the real changelog writer,
+// one release per ten commits. Every section must be one the release flow
+// accepts (checkSection) and whose Release body (releaseBody) is within
+// GitHub's bound and well formed; one that carries no C1 control, line or
+// paragraph separator or bidirectional control (a Release body shows them,
+// a line reader splits on them); one changelog-gen.mjs splits as one
+// release; and one the docs' inert renderer renders.
+//
+// Mutations seen red, one at a time: the `\b` back after the details and
+// summary escape; the heading escape dropped; the control class narrowed
+// back to C0 and DEL, or without U+2028 and U+2029, or without the
+// bidirectional marks; the scope's backticks kept; a line's leading blanks
+// read as space and tab only;
+// checkSection folding case with strings.ToLower.
+func TestTheWriterOutputAlwaysPassesTheSectionBounds(t *testing.T) {
+	releaseItJS(t) // the node dependencies, installed as CI installs them
+	seed, releases := int64(writerFuzzSeed), writerFuzzReleases
+	if v := os.Getenv("RELEASEFLOW_WRITER_FUZZ_SEED"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			t.Fatalf("RELEASEFLOW_WRITER_FUZZ_SEED=%q: %v", v, err)
+		}
+		seed = n
+	}
+	if v := os.Getenv("RELEASEFLOW_WRITER_FUZZ_RELEASES"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			t.Fatalf("RELEASEFLOW_WRITER_FUZZ_RELEASES=%q: want a positive count", v)
+		}
+		releases = n
+	}
+	r := rand.New(rand.NewSource(seed))
+
+	repo := t.TempDir()
+	gittest.Run(t, repo, "init", "-q", "-b", "main")
+	var stream bytes.Buffer
+	messages := map[string][]string{} // version → its commits' messages
+	mark := 0
+	commit := func(msg string) {
+		mark++
+		fmt.Fprintf(&stream, "commit refs/heads/main\nmark :%d\ncommitter probe <probe@example.invalid> %d +0000\ndata %d\n%s\n", mark, 1767225600+mark, len(msg), msg)
+		if mark > 1 {
+			fmt.Fprintf(&stream, "from :%d\n", mark-1)
+		}
+		fmt.Fprintf(&stream, "M 644 inline f\ndata %d\n%d\n\n", len(strconv.Itoa(mark))+1, mark)
+	}
+	tag := func(version string) {
+		fmt.Fprintf(&stream, "reset refs/tags/v%s\nfrom :%d\n\n", version, mark)
+	}
+	commit("chore: seed\n")
+	tag("1.0.0")
+	for rel := 1; rel <= releases; rel++ {
+		version := fmt.Sprintf("1.0.%d", rel)
+		for range writerFuzzPerRel {
+			msg := hostileMessage(r)
+			// The first release's commits each carry a BREAKING CHANGE note
+			// of 12000 characters: ten of them pass the section bound. (A
+			// long subject or scope is as long a header line, which the
+			// parser reads in quadratic time: the writer's unit test holds
+			// their cut.)
+			if rel == 1 {
+				msg = "feat(api)!: drop v1\n\nBREAKING CHANGE: " + strings.Repeat("migrate the config ", 640) + "\n"
+			}
+			// The second release's first commit is a squash body of 105
+			// BREAKING CHANGE lines, each of a hundred issue references the
+			// preset links: 105 notes of 2000 characters.
+			if rel == 2 && len(messages[version]) == 0 {
+				var refs []string
+				for n := range 100 {
+					refs = append(refs, fmt.Sprintf("#%d", 1000+n))
+				}
+				msg = "feat(api)!: drop v2\n"
+				for range 105 {
+					msg += "\nBREAKING CHANGE: " + strings.Join(refs, " ")
+				}
+				msg += "\n"
+			}
+			messages[version] = append(messages[version], msg)
+			commit(msg)
+		}
+		tag(version)
+	}
+	imp := gittest.Cmd(repo, "fast-import", "--quiet")
+	imp.Stdin = &stream
+	if out, err := imp.CombinedOutput(); err != nil {
+		t.Fatalf("git fast-import: %v\n%s", err, out)
+	}
+	gittest.Run(t, repo, "reset", "-q", "--hard", "main")
+	// readRepository reads the compare links' host from origin.
+	gittest.Run(t, repo, "remote", "add", "origin", "https://github.com/iterion-cloud/iterion.git")
+
+	abs := func(p string) string {
+		a, err := filepath.Abs(filepath.Join(repoRoot, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	if err := os.Symlink(abs("node_modules"), filepath.Join(repo, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	driver := filepath.Join(repo, "driver.mjs")
+	writeTree(t, repo, map[string]string{"driver.mjs": writerFuzzDriver})
+	node := exec.Command("node", driver, "file://"+abs("scripts/changelog-writer.mjs"), "file://"+abs("docs/.vitepress/changelog-inert.mjs"))
+	node.Dir, node.Env = repo, gittest.Env()
+	var stderr bytes.Buffer
+	node.Stderr = &stderr
+	raw, err := node.Output()
+	if err != nil {
+		t.Fatalf("the writer driver failed: %v\n%s", err, stderr.String())
+	}
+	var sections []struct {
+		Section     string `json:"section"`
+		Split       int    `json:"split"`
+		RenderError string `json:"renderError"`
+	}
+	if err := json.Unmarshal(raw, &sections); err != nil {
+		t.Fatalf("the writer driver's output: %v\n%.2000s", err, raw)
+	}
+	seen := map[string]bool{}
+	for _, s := range sections {
+		first, _, _ := strings.Cut(s.Section, "\n")
+		if strings.HasPrefix(first, "## [undefined]") {
+			continue // the phantom past the newest tag, as changelog-gen.mjs drops it
+		}
+		m := versionHeading.FindStringSubmatch(first)
+		if m == nil {
+			t.Errorf("seed %d: a section opens with %q, no release heading", seed, first)
+			continue
+		}
+		version := m[1]
+		if version == "1.0.0" {
+			continue // the seed commit
+		}
+		seen[version] = true
+		failures := []string{}
+		if err := checkSection(s.Section, version); err != nil {
+			failures = append(failures, "the release flow refuses it: "+err.Error())
+		}
+		body := releaseBody(s.Section+"\n", "v"+version, fakeRepo)
+		if len(body) > maxReleaseBodyBytes {
+			failures = append(failures, fmt.Sprintf("its Release body is %d units", len(body)))
+		} else if err := checkSection(strings.TrimSpace(body), version); err != nil {
+			failures = append(failures, "its Release body is not well formed: "+err.Error())
+		}
+		if i := strings.IndexFunc(s.Section, func(r rune) bool {
+			return (r >= 0x80 && r <= 0x9f) || r == 0x061c || r == 0x200e || r == 0x200f || r == 0x2028 || r == 0x2029 || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
+		}); i >= 0 {
+			failures = append(failures, fmt.Sprintf("it carries %U, a C1 control, a line or paragraph separator or a bidirectional control", []rune(s.Section[i:])[0]))
+		}
+		if s.Split != 1 {
+			failures = append(failures, fmt.Sprintf("changelog-gen.mjs splits it into %d releases", s.Split))
+		}
+		if s.RenderError != "" {
+			failures = append(failures, "the docs renderer throws: "+s.RenderError)
+		}
+		if len(failures) > 0 {
+			t.Errorf("seed %d, v%s: %s\ncommits:\n%q\nsection:\n%q", seed, version, strings.Join(failures, "; "), messages[version], s.Section)
+		}
+	}
+	// The alphabet reaches every place commit text enters a section.
+	all := ""
+	for _, s := range sections {
+		all += s.Section
+	}
+	for _, want := range []string{"<details><summary>why</summary>", "### ⚠ BREAKING CHANGES", "### Reverts", "&lt;details", "\\#"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("seed %d: no section carries %q: the generated history does not reach it", seed, want)
+		}
+	}
+	if len(seen) != releases {
+		t.Errorf("seed %d: %d release sections judged, want %d: the history is not what the writer read", seed, len(seen), releases)
+	}
 }

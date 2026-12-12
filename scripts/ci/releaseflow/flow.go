@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -193,11 +194,12 @@ func (f *flow) committedAt(sha string) (time.Time, error) {
 	return at, nil
 }
 
-// publishJobAt is the publish job of a run that was running at at: started,
-// not skipped or cancelled, a window of positive length or still in
-// progress, at inside it. Several attempts may match; the earliest started
-// is taken, a stable choice.
-func publishJobAt(jobs []actionsJob, at time.Time) (actionsJob, bool) {
+// publishJobsAt are the publish jobs of a run that were running at at:
+// started, not skipped or cancelled, a window of positive length or still
+// in progress, at inside it. Every attempt that matches is kept, sorted by
+// start then attempt: which one recorded the intent is the intent's
+// creation date to say (runWindow.recorder), never the listing's order.
+func publishJobsAt(jobs []actionsJob, at time.Time) []actionsJob {
 	var found []actionsJob
 	for _, j := range jobs {
 		switch {
@@ -211,27 +213,89 @@ func publishJobAt(jobs []actionsJob, at time.Time) (actionsJob, bool) {
 			found = append(found, j)
 		}
 	}
-	if len(found) == 0 {
-		return actionsJob{}, false
-	}
-	slices.SortFunc(found, func(a, b actionsJob) int { return a.StartedAt.Compare(*b.StartedAt) })
-	return found[0], true
+	slices.SortFunc(found, func(a, b actionsJob) int {
+		return cmp.Or(a.StartedAt.Compare(*b.StartedAt), cmp.Compare(a.RunAttempt, b.RunAttempt))
+	})
+	return found
 }
 
 // runWindow is what a release run's jobs say about its intent: the publish
-// job that was running, and when the untrusted prepare job — the last job
-// before it holding a runtime token that could upload — completed.
+// jobs that were running when the release was written — one per attempt
+// whose window holds that time — and every job of the run, every attempt,
+// from which an attempt's prepare job is read.
 type runWindow struct {
-	publish     actionsJob
-	prepareDone time.Time
+	id        string
+	publishes []actionsJob
+	jobs      []actionsJob
 }
 
-// releaseRun reads run id and its publish job running at at: a run of
+// recorder is the publish job that wrote an intent created at created: the
+// one job of publishes whose window holds it — started strictly before,
+// completed at or after it, or still running. Windows of a job's attempts
+// are disjoint, since an attempt starts once the previous one ended; the
+// same window listed under several attempts is one execution, judged on its
+// lowest attempt. A single publish job is the recorder whatever the date:
+// recordedIntent's bounds then refuse an intent outside its window, naming
+// the bound.
+func (w runWindow) recorder(created time.Time) (actionsJob, error) {
+	if len(w.publishes) == 1 {
+		return w.publishes[0], nil
+	}
+	var holding []actionsJob
+	for _, j := range w.publishes {
+		if created.After(*j.StartedAt) && (j.CompletedAt == nil || !created.After(*j.CompletedAt)) {
+			holding = append(holding, j)
+		}
+	}
+	if len(holding) == 0 {
+		return actionsJob{}, fmt.Errorf("run %s's %s artifact was created at %v, inside no window of the publish jobs running then (attempts %s): no publish step wrote it", w.id, intentArtifact, created, attemptsOf(w.publishes))
+	}
+	slices.SortFunc(holding, func(a, b actionsJob) int { return cmp.Compare(a.RunAttempt, b.RunAttempt) })
+	for _, j := range holding[1:] {
+		if !j.StartedAt.Equal(*holding[0].StartedAt) || (j.CompletedAt == nil) != (holding[0].CompletedAt == nil) || (j.CompletedAt != nil && !j.CompletedAt.Equal(*holding[0].CompletedAt)) {
+			return actionsJob{}, fmt.Errorf("run %s's %s artifact was created at %v, inside the windows of publish jobs of several attempts (%s): refusing to pick one", w.id, intentArtifact, created, attemptsOf(holding))
+		}
+	}
+	return holding[0], nil
+}
+
+// attemptsOf names jobs by attempt and window, for an error.
+func attemptsOf(jobs []actionsJob) string {
+	var names []string
+	for _, j := range jobs {
+		end := "running"
+		if j.CompletedAt != nil {
+			end = j.CompletedAt.Format(time.RFC3339)
+		}
+		names = append(names, fmt.Sprintf("%d [%s, %s]", j.RunAttempt, j.StartedAt.Format(time.RFC3339), end))
+	}
+	return strings.Join(names, ", ")
+}
+
+// prepareDone is when the prepare job of publish's own attempt completed:
+// a later attempt — a re-run, its prepare skipped or still queued — says
+// nothing about the intent this attempt recorded.
+func (w runWindow) prepareDone(publish actionsJob) (time.Time, error) {
+	var prepares []actionsJob
+	for _, j := range w.jobs {
+		if j.Name == prepareJob && j.RunAttempt == publish.RunAttempt {
+			prepares = append(prepares, j)
+		}
+	}
+	if len(prepares) != 1 {
+		return time.Time{}, fmt.Errorf("run %s's attempt %d has %d prepare jobs, want exactly one", w.id, publish.RunAttempt, len(prepares))
+	}
+	if prepares[0].CompletedAt == nil || prepares[0].Conclusion != "success" {
+		return time.Time{}, fmt.Errorf("run %s's attempt %d has no completed prepare job (status %s, conclusion %q)", w.id, publish.RunAttempt, prepares[0].Status, prepares[0].Conclusion)
+	}
+	return *prepares[0].CompletedAt, nil
+}
+
+// releaseRun reads run id and its publish jobs running at at: a run of
 // main's version.yml on this repository, by a workflow_run or a dispatch,
-// whose head is on main, and whose prepare job completed. Whatever the API
-// cannot prove is a refusal.
+// whose head is on main. Whatever the API cannot prove is a refusal.
 func (f *flow) releaseRun(ctx context.Context, id string, at time.Time) (actionsRun, runWindow, error) {
-	var win runWindow
+	win := runWindow{id: id}
 	run, err := f.gh.Run(ctx, id)
 	if err != nil {
 		return run, win, fmt.Errorf("read run %s: %w", id, err)
@@ -258,27 +322,18 @@ func (f *flow) releaseRun(ctx context.Context, id string, at time.Time) (actions
 	if err != nil {
 		return run, win, fmt.Errorf("read run %s's jobs: %w", id, err)
 	}
-	job, ok := publishJobAt(jobs, at)
-	if !ok {
-		return run, win, fmt.Errorf("run %s has no publish job running at %s", id, at.Format(time.RFC3339))
-	}
-	win.publish = job
-	// The prepare job of the publish job's own attempt: a later attempt —
-	// a re-run, its prepare skipped or still queued — says nothing about
-	// the intent this attempt recorded.
-	var prepares []actionsJob
+	// Every judgement below reads a job's attempt: a job the API lists
+	// with none (a missing run_attempt decodes as 0) proves nothing.
 	for _, j := range jobs {
-		if j.Name == prepareJob && j.RunAttempt == job.RunAttempt {
-			prepares = append(prepares, j)
+		if j.RunAttempt < 1 {
+			return run, win, fmt.Errorf("run %s lists its %s job with run_attempt %d: a job's attempt is what the intent is judged on, and the API gives none", id, j.Name, j.RunAttempt)
 		}
 	}
-	if len(prepares) != 1 {
-		return run, win, fmt.Errorf("run %s's attempt %d has %d prepare jobs, want exactly one", id, job.RunAttempt, len(prepares))
+	win.jobs = jobs
+	win.publishes = publishJobsAt(jobs, at)
+	if len(win.publishes) == 0 {
+		return run, win, fmt.Errorf("run %s has no publish job running at %s", id, at.Format(time.RFC3339))
 	}
-	if prepares[0].CompletedAt == nil || prepares[0].Conclusion != "success" {
-		return run, win, fmt.Errorf("run %s's attempt %d has no completed prepare job (status %s, conclusion %q)", id, job.RunAttempt, prepares[0].Status, prepares[0].Conclusion)
-	}
-	win.prepareDone = *prepares[0].CompletedAt
 	return run, win, nil
 }
 
@@ -399,6 +454,13 @@ func (f *flow) findRelease(ctx context.Context, version, base, branch string) (r
 	if parent != base || !releaseMessage(strings.TrimRight(msg, "\n"), version, base) {
 		return rc, false, nil
 	}
+	parents, err := f.git.line("rev-list", "--parents", "-n", "1", child)
+	if err != nil {
+		return rc, false, err
+	}
+	if n := len(strings.Fields(parents)) - 1; n != 1 {
+		return rc, false, fmt.Errorf("%s follows %s on %s with v%s's release message but has %d parents: a release commit has exactly one, and another parent carries a history no derivation checks: not adopted — an operator inspects it", child, base, branch, version, n)
+	}
 	rc = releaseCommit{SHA: child, Parent: base, Version: version, Branch: branch}
 	author, err := f.git.line("log", "-1", "--format=%an", child)
 	if err != nil {
@@ -419,6 +481,16 @@ func (f *flow) findRelease(ctx context.Context, version, base, branch string) (r
 	}
 	run, in, err := f.provenRun(ctx, rc, msg)
 	if err != nil {
+		// A run with no intent proves nothing: the recovery reconcile names
+		// for it is only for a commit that is, byte for byte, the fresh
+		// derivation of a successor of its base's release.
+		if errors.Is(err, errNoIntent) {
+			if derr := f.derivedWithoutIntent(ctx, rc, msg); errors.Is(derr, errDiffers) {
+				return rc, false, fmt.Errorf("%s says it is the release commit of v%s, but %v, and the commit is not the release that run could have written (%v): not adopted — an operator inspects it and never publishes it", child, version, err, derr)
+			} else if derr != nil {
+				return rc, false, fmt.Errorf("%s says it is the release commit of v%s, but %v; whether it is the release that run could have written could not be checked (%v): the next reconcile retries", child, version, err, derr)
+			}
+		}
 		return rc, false, fmt.Errorf("%s says it is the release commit of v%s, but its run is not proven: not adopted: %w", child, version, err)
 	}
 	// Any writer with contents: write can create a marker and a signed bot
@@ -454,6 +526,87 @@ func (f *flow) findRelease(ctx context.Context, version, base, branch string) (r
 		return rc, false, fmt.Errorf("not adopted: %w", err)
 	}
 	return rc, true, nil
+}
+
+// errDiffers marks a commit checked and found not to be the release its
+// run, which recorded no intent, could have written.
+var errDiffers = errors.New("not the release its run could have written")
+
+// derivedWithoutIntent checks a release commit whose run recorded no
+// intent against everything that needs none. The run must show the loss
+// the recovery is for — a publish job running when the commit was written
+// that concluded failure, then a later attempt of the run (a "Re-run all
+// jobs" deletes the earlier attempts' artifacts): a publish job that
+// skipped green, or still runs, records no intent by design. The version
+// must be the base's release's patch or minor successor, or its major only
+// for a dispatch main's major hold releases; the base must carry commits
+// since that release; the section must be the plugin's, and the commit's
+// change the fresh derivation. A refusal wraps errDiffers; any other error
+// is a check that could not run.
+func (f *flow) derivedWithoutIntent(ctx context.Context, rc releaseCommit, msg string) error {
+	id, err := releaseRunOf(msg)
+	if err != nil {
+		return err
+	}
+	at, err := f.committedAt(rc.SHA)
+	if err != nil {
+		return err
+	}
+	run, win, err := f.releaseRun(ctx, id, at)
+	if err != nil {
+		return err
+	}
+	lost := slices.ContainsFunc(win.publishes, func(p actionsJob) bool {
+		return p.Status == "completed" && p.Conclusion == "failure" &&
+			slices.ContainsFunc(win.jobs, func(j actionsJob) bool { return j.RunAttempt > p.RunAttempt })
+	})
+	if !lost {
+		return fmt.Errorf("%w: run %s shows no lost intent — no publish job running when the commit was written failed and was followed by a later attempt", errDiffers, id)
+	}
+	if err := f.fetchTags(); err != nil {
+		return err
+	}
+	current, carrier, err := f.releasedAt(rc.Parent, true)
+	if err != nil {
+		return err
+	}
+	switch rc.Version {
+	case bump(current, "patch"), bump(current, "minor"):
+	case bump(current, "major"):
+		if run.Event != "workflow_dispatch" {
+			return fmt.Errorf("%w: v%s is a major, which a %s run never cuts", errDiffers, rc.Version, run.Event)
+		}
+		if v, err := f.hold(run.Event, rc.Branch, rc.Version, current, ""); err != nil || v != "release" {
+			return fmt.Errorf("%w: main's major hold does not release v%s as a dispatch (%q, %v)", errDiffers, rc.Version, v, err)
+		}
+	default:
+		return fmt.Errorf("%w: v%s succeeds no level of v%s", errDiffers, rc.Version, current)
+	}
+	if since, err := f.git.line("rev-list", "--count", carrier+"^{commit}.."+rc.Parent); err != nil {
+		return err
+	} else if since == "0" {
+		return fmt.Errorf("%w: %s carries nothing since v%s", errDiffers, rc.Parent, current)
+	}
+	newer, err := f.git.show(rc.SHA, "CHANGELOG.md")
+	if err != nil {
+		return err
+	}
+	older, err := f.git.show(rc.Parent, "CHANGELOG.md")
+	if err != nil {
+		return err
+	}
+	section, err := sectionFrom(newer, older, f.header, rc.Version)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errDiffers, err)
+	}
+	derived, err := f.derive(rc.Parent, rc.Branch, rc.Version, section)
+	if err != nil {
+		return err
+	}
+	if err := f.sameChange(rc.Parent, rc.SHA, derived); err != nil {
+		return fmt.Errorf("%w: %v", errDiffers, err)
+	}
+	return nil
 }
 
 // bumped checks the release commit moves package.json from another version
@@ -777,25 +930,19 @@ func (f *flow) latest(ctx context.Context, version string) (string, error) {
 
 // publishRelease creates rc's GitHub Release, or edits the one that exists
 // (a draft included): the body is the section the release commit added to
-// CHANGELOG.md, written on the create or into a Release that has none, and
-// make_latest is the predicate's answer on every create and every edit.
+// CHANGELOG.md cut to the Release body's bound (releaseBodyAt, which
+// `releaseflow notes` prints too), written on the create or into a Release
+// that has none, and make_latest is the predicate's answer on every create
+// and every edit.
 func (f *flow) publishRelease(ctx context.Context, rc releaseCommit) error {
 	if ok, err := f.ownTag(ctx, rc); err != nil {
 		return err
 	} else if !ok {
 		return fmt.Errorf("%s does not exist: the Release is published on the tag, after it", rc.tag())
 	}
-	newer, err := f.git.show(rc.SHA, "CHANGELOG.md")
+	notes, err := f.releaseBodyAt(rc.SHA, rc.Parent, rc.Version)
 	if err != nil {
 		return err
-	}
-	older, err := f.git.show(rc.Parent, "CHANGELOG.md")
-	if err != nil {
-		return err
-	}
-	notes, err := releaseNotes(newer, older, rc.Version)
-	if err != nil {
-		return fmt.Errorf("CHANGELOG.md at %s: %w", rc.SHA, err)
 	}
 	makeLatest, err := f.latest(ctx, rc.Version)
 	if err != nil {
@@ -834,6 +981,49 @@ func (f *flow) publishRelease(ctx context.Context, rc releaseCommit) error {
 	}
 	f.say("the Release of %s is published (make_latest=%s, body written: %v, was a draft: %v)", rc.tag(), makeLatest, edit.Body != nil, rel.Draft)
 	return nil
+}
+
+// releaseBodyAt is the Release body of version, released by sha over
+// parent: the section sha added to CHANGELOG.md (releaseNotes), cut to the
+// Release body's bound (releaseBody). publishRelease writes it, and
+// `releaseflow notes` prints it for an operator's hand-made Release.
+func (f *flow) releaseBodyAt(sha, parent, version string) (string, error) {
+	newer, err := f.git.show(sha, "CHANGELOG.md")
+	if err != nil {
+		return "", err
+	}
+	older, err := f.git.show(parent, "CHANGELOG.md")
+	if err != nil {
+		return "", err
+	}
+	section, err := releaseNotes(newer, older, version)
+	if err != nil {
+		return "", fmt.Errorf("CHANGELOG.md at %s: %w", sha, err)
+	}
+	return releaseBody(section, "v"+version, f.repo), nil
+}
+
+// notes prints the Release body of the tag vX.Y.Z from the checkout, for an
+// operator who creates its Release by hand: the same body publishRelease
+// writes.
+func (f *flow) notes(version string, stdout io.Writer) error {
+	if !releaseVersion.MatchString(version) {
+		return fmt.Errorf("notes: %q is no release version X.Y.Z", version)
+	}
+	sha, err := f.git.line("rev-parse", "--verify", "refs/tags/v"+version+"^{commit}")
+	if err != nil {
+		return fmt.Errorf("notes: the checkout has no tag v%s: %w", version, err)
+	}
+	parent, err := f.git.line("rev-parse", "--verify", sha+"^1")
+	if err != nil {
+		return err
+	}
+	body, err := f.releaseBodyAt(sha, parent, version)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(stdout, body)
+	return err
 }
 
 // target is one workflow dispatch a release owes.
@@ -877,9 +1067,11 @@ func (f *flow) workflowsAt(rev string) (map[string]triggers, map[string]string, 
 
 // targets is every dispatch a release owes: each workflow at the release
 // commit that the tag's push would start, at the tag, and each that the
-// release commit's push onto branch would start, on branch with the commit
-// as source_sha when the workflow takes one — trivy aside. changed nil means
-// unknown: every workflow the branch's pushes start counts (compat).
+// release commit's push onto branch would start, on branch — trivy aside.
+// A branch dispatch carries the commit as each input the workflow declares:
+// source_sha, which the run builds exactly, and release_sha, which the
+// run's tip must contain. changed nil means unknown: every workflow the
+// branch's pushes start counts (compat).
 func targets(trig map[string]triggers, tag, branch string, sha string, changed []string) ([]target, error) {
 	var out []target
 	for _, name := range slices.Sorted(maps.Keys(trig)) {
@@ -909,8 +1101,13 @@ func targets(trig map[string]triggers, tag, branch string, sha string, changed [
 		}
 		if forBranch {
 			tg := target{Workflow: name, Ref: branch, Branch: true}
-			if t.DispatchInputs["source_sha"] {
-				tg.DispatchInputs = map[string]string{"source_sha": sha}
+			for _, in := range []string{exactInput, containedInput} {
+				if t.DispatchInputs[in] {
+					if tg.DispatchInputs == nil {
+						tg.DispatchInputs = map[string]string{}
+					}
+					tg.DispatchInputs[in] = sha
+				}
 			}
 			out = append(out, tg)
 		}
@@ -939,13 +1136,25 @@ func dispatchable(ts []target, trig map[string]triggers, texts map[string]string
 	return nil
 }
 
+// The branch dispatch inputs a workflow declares to say what it builds.
+const (
+	// exactInput is the release commit the run builds, and nothing else.
+	exactInput = "source_sha"
+	// containedInput is the release commit the run's tip must contain: the
+	// run builds the branch's tip, which carries the release however far the
+	// branch moved.
+	containedInput = "release_sha"
+)
+
 // dispatch starts every workflow rc's pushes used to start. It runs while
-// the release is pending only, so the run listing it reads to skip a target
-// already dispatched on the commit is never consulted once the release is
-// done. A branch target is skipped once the branch moved past the commit:
-// its own push starts those workflows, and a dispatch would run another
-// commit. Every target is tried; the error lists those that failed, which
-// the next run's reconcile dispatches.
+// the release is pending only, so the run listings it reads to skip a target
+// already dispatched are never consulted once the release is done. A branch
+// target is a signal about the release commit — it builds it (exactInput)
+// or tests it (no input) — and is skipped once the branch moved past it,
+// since a dispatch would run another commit; only a target that declares
+// containedInput builds the tip however far the branch moved
+// (dispatchContained). Every target is tried; the error lists those that
+// failed, which the next run's reconcile dispatches.
 func (f *flow) dispatch(ctx context.Context, rc releaseCommit) error {
 	if ok, err := f.ownTag(ctx, rc); err != nil {
 		return fmt.Errorf("refusing to dispatch for %s: %w", rc.tag(), err)
@@ -970,6 +1179,12 @@ func (f *flow) dispatch(ctx context.Context, rc releaseCommit) error {
 	var failed []string
 	var branchHead string
 	for _, t := range ts {
+		if t.Branch && t.DispatchInputs[containedInput] != "" {
+			if err := f.dispatchContained(ctx, rc, t); err != nil {
+				failed = append(failed, fmt.Sprintf("%s (%v)", t, err))
+			}
+			continue
+		}
 		runs, err := f.gh.DispatchedRuns(ctx, t.Workflow, rc.SHA)
 		if err != nil {
 			failed = append(failed, fmt.Sprintf("%s (listing its runs: %v)", t, err))
@@ -989,7 +1204,7 @@ func (f *flow) dispatch(ctx context.Context, rc releaseCommit) error {
 				branchHead = obj.SHA
 			}
 			if branchHead != rc.SHA {
-				f.say("::notice::%s not dispatched: %s moved to %s past the release commit %s, and that push starts its own runs", t, rc.Branch, branchHead, rc.SHA)
+				f.say("::notice::%s not dispatched: it runs on the release commit %s, and %s moved to %s past it", t, rc.SHA, rc.Branch, branchHead)
 				continue
 			}
 		}
@@ -1003,6 +1218,182 @@ func (f *flow) dispatch(ctx context.Context, rc releaseCommit) error {
 		return fmt.Errorf("%d of %d dispatches for %s failed, the next release run retries them: %s", len(failed), len(ts), rc.tag(), strings.Join(failed, "; "))
 	}
 	return nil
+}
+
+// dispatchContained dispatches t, a branch target that builds the branch's
+// tip, which must contain rc (containedInput), unless a dispatched run of it
+// already holds the release: a workflow_dispatch run on rc's branch, created
+// no earlier than rc (clock skew allowed), whose head is rc or descends from
+// it, and queued, in progress or concluded success. Matching on the head
+// commit alone would miss every run on a tip past rc, and each reconcile
+// would dispatch again. A dispatch runs the tip's definition, so the inputs
+// sent are those the tip's workflow declares; a tip whose workflow takes no
+// dispatch is skipped with a notice, and a tip that does not contain rc is
+// an error.
+func (f *flow) dispatchContained(ctx context.Context, rc releaseCommit, t target) error {
+	at, err := f.committedAt(rc.SHA)
+	if err != nil {
+		return err
+	}
+	since := at.Add(-runClockSkew)
+	runs, err := f.gh.BranchDispatchedRuns(ctx, t.Workflow, rc.Branch, since)
+	if err != nil {
+		return fmt.Errorf("listing its runs: %w", err)
+	}
+	for _, r := range runs {
+		// A cancelled or failed run built nothing: only a run queued, in
+		// progress or concluded success holds the release.
+		if r.HeadBranch != rc.Branch || r.CreatedAt == nil || r.CreatedAt.Before(since) || !fullSHA.MatchString(r.HeadSHA) || (r.Status == "completed" && r.Conclusion != "success") {
+			continue
+		}
+		// A head this checkout cannot fetch (a branch rewritten since) holds
+		// nothing it can prove: the run is passed over.
+		if err := f.git.ensureCommit(r.HeadSHA); err != nil {
+			f.say("::notice::%s: run %s's head %s cannot be fetched (%v): passed over", t, r.HTMLURL, r.HeadSHA, err)
+			continue
+		}
+		if holds, err := f.git.isAncestor(rc.SHA, r.HeadSHA); err != nil {
+			return err
+		} else if holds {
+			f.say("%s is already dispatched on %s, which holds %s: %s", t, r.HeadSHA, rc.SHA, r.HTMLURL)
+			return nil
+		}
+	}
+	obj, found, err := f.gh.Ref(ctx, "heads/"+rc.Branch)
+	if err != nil || !found {
+		return fmt.Errorf("reading %s's head: found=%v, %v", rc.Branch, found, err)
+	}
+	head := obj.SHA
+	if err := f.git.ensureCommit(head); err != nil {
+		return fmt.Errorf("%s's head: %w", rc.Branch, err)
+	}
+	// A tip without the release commit is a rewritten branch: an error, so
+	// the release stays pending and the next reconcile judges it again,
+	// rather than finish with a site that never shows it.
+	if holds, err := f.git.isAncestor(rc.SHA, head); err != nil {
+		return err
+	} else if !holds {
+		return fmt.Errorf("%s is at %s, which does not contain the release commit %s", rc.Branch, head, rc.SHA)
+	}
+	inputs := t.DispatchInputs
+	if head != rc.SHA {
+		trig, _, err := f.workflowsAt(head)
+		if err != nil {
+			return err
+		}
+		tip, ok := trig[t.Workflow]
+		if !ok || !tip.Dispatch {
+			f.say("::notice::%s not dispatched: at %s's tip %s it takes no workflow_dispatch", t, rc.Branch, head)
+			return nil
+		}
+		for _, in := range slices.Sorted(maps.Keys(tip.DispatchRequired)) {
+			if _, sent := t.DispatchInputs[in]; !sent {
+				f.say("::notice::%s not dispatched: at %s's tip %s it requires the input %s, which the release does not know", t, rc.Branch, head, in)
+				return nil
+			}
+		}
+		inputs = map[string]string{}
+		for k, v := range t.DispatchInputs {
+			if tip.DispatchInputs[k] {
+				inputs[k] = v
+			}
+		}
+	}
+	if err := f.gh.Dispatch(ctx, t.Workflow, t.Ref, inputs); err != nil {
+		return err
+	}
+	f.say("dispatched %s at %s, which holds %s", t, head, rc.SHA)
+	return nil
+}
+
+// noIntentRecovery is the refusal of a pending release whose run carries no
+// intent but whose commit is the fresh derivation (derivedWithoutIntent),
+// naming the operator's recovery by how far the release got. Before its
+// tag, the release commit is undone: delete the pending marker, revert the
+// release commit, and release the version again by a dispatch naming it.
+// Once tagged, the version stands — reverting would leave a tag no release
+// can pass and cut the next release below it: delete the pending marker
+// only, and finish by hand what the run did not write. Without the intent
+// no workflow that runs verify-tag publishes the version, so it ships no
+// binaries: when main's predicate would make it Latest, the release before
+// it stays Latest (install.sh, the Windows one-liner and the desktop updater
+// download Latest's binaries); otherwise Latest does not change. The
+// dispatches named are those the release owes (targets) but the ones that
+// run verify-tag, which refuse it.
+func (f *flow) noIntentRecovery(ctx context.Context, rc releaseCommit, cause error) error {
+	version := rc.Version
+	_, tagged, err := f.gh.Ref(ctx, "tags/v"+version)
+	if err != nil {
+		return fmt.Errorf("reconcile v%s: %w (and reading its tag: %v)", version, cause, err)
+	}
+	if !tagged {
+		return fmt.Errorf("reconcile v%s: %w — recovery (ADR-187): delete refs/%s, revert the release commit on its branch, then release v%s again by a dispatch naming it", version, cause, pendingRef(version), version)
+	}
+	latest, err := f.latest(ctx, version)
+	if err != nil {
+		return fmt.Errorf("reconcile v%s: %w (and asking main's predicate whether it is Latest: %v)", version, cause, err)
+	}
+	owed, err := f.owedByHand(rc)
+	if err != nil {
+		return fmt.Errorf("reconcile v%s: %w (and listing the dispatches it owes: %v)", version, cause, err)
+	}
+	rel, found, err := f.gh.ReleaseByTag(ctx, rc.tag())
+	if err != nil {
+		return fmt.Errorf("reconcile v%s: %w (and reading its Release: %v)", version, cause, err)
+	}
+	var release string
+	switch {
+	case !found:
+		release = fmt.Sprintf("its GitHub Release, titled v%s, not Latest, with the body `releaseflow notes -version %s` prints (Latest does not change)", version, version)
+	case len(rel.Assets) > 0:
+		release = fmt.Sprintf("nothing for its Release, which carries %d assets uploaded while the run's intent existed (Latest stays as main's predicate set it)", len(rel.Assets))
+	case latest == "true":
+		previous, err := f.currentRelease(rc.Parent)
+		if err != nil {
+			return fmt.Errorf("reconcile v%s: %w (and reading the release before it at %s: %v)", version, cause, rc.Parent, err)
+		}
+		release = fmt.Sprintf("v%s marked Latest again, since the run made v%s's Release Latest and it carries no assets", previous, version)
+	default:
+		release = "nothing for its Release, which carries no assets and is not Latest (Latest does not change)"
+	}
+	return fmt.Errorf("reconcile v%s: %w — v%s is tagged, so never revert it; recovery (ADR-187): delete refs/%s only, and create by hand what the run did not write: %s; the dispatches %s. The commands are in ADR-187, under 'A re-run keeps or loses the intent by its kind'", version, cause, version, pendingRef(version), release, strings.Join(owed, ", "))
+}
+
+// owedByHand are the dispatches rc's release owes (targets) that an
+// operator can make by hand: not those of a workflow that runs verify-tag,
+// which refuses a release whose run recorded no intent, and, on a branch
+// that moved past rc, only the one that builds the tip (containedInput).
+func (f *flow) owedByHand(rc releaseCommit) ([]string, error) {
+	trig, texts, err := f.workflowsAt(rc.SHA)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := f.git.changedPaths(rc.Parent, rc.SHA)
+	if err != nil {
+		return nil, err
+	}
+	ts, err := targets(trig, rc.tag(), rc.Branch, rc.SHA, changed)
+	if err != nil {
+		return nil, err
+	}
+	head, err := f.git.line("rev-parse", "--verify", "refs/remotes/origin/"+rc.Branch+"^{commit}")
+	if err != nil {
+		return nil, err
+	}
+	var owed []string
+	for _, t := range ts {
+		switch {
+		case strings.Contains(texts[t.Workflow], "releaseflow verify-tag"):
+		case t.Branch && head != rc.SHA && t.DispatchInputs[containedInput] == "":
+		default:
+			d := t.String()
+			for _, k := range slices.Sorted(maps.Keys(t.DispatchInputs)) {
+				d += fmt.Sprintf(" with %s=%s", k, t.DispatchInputs[k])
+			}
+			owed = append(owed, d)
+		}
+	}
+	return owed, nil
 }
 
 // releaseLines are the branches a release of version can land on: main
@@ -1079,6 +1470,9 @@ func (f *flow) reconcileOne(ctx context.Context, marker namedRef) error {
 	found := false
 	for _, b := range lines {
 		if rc, found, err = f.findRelease(ctx, version, base, b); err != nil {
+			if errors.Is(err, errNoIntent) {
+				return f.noIntentRecovery(ctx, rc, err)
+			}
 			return fmt.Errorf("reconcile v%s: %w", version, err)
 		} else if found {
 			break

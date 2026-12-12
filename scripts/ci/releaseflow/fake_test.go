@@ -213,8 +213,13 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if blob, ok := strings.CutPrefix(r.URL.Path, "/blob/"); ok {
 		var id int64
 		fmt.Sscan(blob, &id)
+		content, kept := f.blobs[id]
+		if !kept {
+			writeJSON(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
 		w.Header().Set("Content-Type", "application/zip")
-		_, _ = w.Write(f.blobs[id])
+		_, _ = w.Write(content)
 		return
 	}
 	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"+fakeRepo+"/")
@@ -263,13 +268,25 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("event") != "workflow_dispatch" {
 			f.t.Errorf("fake GitHub: runs listed for event %q", r.URL.Query().Get("event"))
 		}
+		q := r.URL.Query()
 		var runs []workflowRun
 		for _, run := range f.runs[file] {
-			if f.runsUnfiltered || run.HeadSHA == r.URL.Query().Get("head_sha") {
-				runs = append(runs, run)
+			switch {
+			case f.runsUnfiltered:
+			case q.Has("head_sha") && run.HeadSHA != q.Get("head_sha"):
+				continue
+			case q.Has("branch") && run.HeadBranch != q.Get("branch"):
+				continue
 			}
+			runs = append(runs, run)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs})
+		// GitHub lists runs newest first, one page of per_page at most.
+		slices.Reverse(runs)
+		total := len(runs)
+		if len(runs) > 100 {
+			runs = runs[:100]
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"total_count": total, "workflow_runs": runs})
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "actions/runs/") && strings.HasSuffix(rest, "/artifacts"):
 		name := r.URL.Query().Get("name")
 		list := []actionsArtifact{}
@@ -643,7 +660,8 @@ func (f *fakeGitHub) postDispatch(w http.ResponseWriter, file string, body []byt
 		entry += fmt.Sprintf(" %v", in.Inputs)
 	}
 	f.dispatched = append(f.dispatched, entry)
-	f.runs[file] = append(f.runs[file], workflowRun{ID: int64(len(f.dispatched)), Event: "workflow_dispatch", HeadBranch: in.Ref, HeadSHA: head, HTMLURL: "https://github.com/" + fakeRepo + "/actions/runs/" + fmt.Sprint(len(f.dispatched))})
+	created := time.Now()
+	f.runs[file] = append(f.runs[file], workflowRun{ID: int64(len(f.dispatched)), Event: "workflow_dispatch", HeadBranch: in.Ref, HeadSHA: head, HTMLURL: "https://github.com/" + fakeRepo + "/actions/runs/" + fmt.Sprint(len(f.dispatched)), CreatedAt: &created})
 	if f.take(f.lose, "dispatches/"+file) {
 		f.lost(w)
 		return

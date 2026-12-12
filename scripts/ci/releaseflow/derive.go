@@ -135,12 +135,6 @@ func writeChangelog(base []byte, header, section string) []byte {
 	return []byte(out + "\n")
 }
 
-// maxSectionUnits bounds a section in UTF-16 code units, GitHub's count: a
-// Release body is refused past 125000 characters, and a release whose body
-// cannot be written would stay pending forever. The margin leaves room for
-// nothing else — the body is the section.
-const maxSectionUnits = 100000
-
 // The section's structural bounds: a release-it section is list items,
 // headings and the why fold; none of its honest lines opens a fence, a
 // container or a blockquote, embeds an image or asks for a table of
@@ -183,23 +177,17 @@ var detailsLines = map[string]bool{"<details><summary>why</summary>": true, "</d
 // checkSection holds a section to what changelog-writer.mjs renders: one
 // version heading, its first line, naming version; no control character but
 // newline and tab; no second release heading; the details fold as the only
-// details or summary markup; and a size GitHub accepts as a Release body.
+// details or summary markup. Its size is no bound: merged commits cannot be
+// shortened, so a section too long for a Release body is cut there
+// (releaseBody), and CHANGELOG.md keeps it whole.
 func checkSection(section, version string) error {
 	if !utf8.ValidString(section) {
 		return fmt.Errorf("the section is not valid UTF-8")
 	}
-	units := 0
 	for _, r := range section {
-		units++
-		if r > 0xFFFF {
-			units++
-		}
 		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
 			return fmt.Errorf("the section carries the control character %U: only newline and tab are text", r)
 		}
-	}
-	if units > maxSectionUnits {
-		return fmt.Errorf("the section is %d characters, over %d: GitHub refuses a Release body past 125000, and the release could never finish — cut a release with fewer commits, or shorten their bodies", units, maxSectionUnits)
 	}
 	if strings.Contains(section, "<!--") {
 		return fmt.Errorf("the section carries an HTML comment: VitePress reads <!--@include: …--> as a directive that inlines a file, so a comment is never text here")
@@ -241,7 +229,7 @@ func checkSection(section, version string) error {
 			return fmt.Errorf("the section's line %d %q is a release heading: a section carries one", i+2, l)
 		}
 		// A code span is text: `<details>` quoted in a subject is no fold.
-		lower := strings.ToLower(codeSpan.ReplaceAllString(t, ""))
+		lower := asciiLower(codeSpan.ReplaceAllString(t, ""))
 		if strings.Contains(lower, "<details") || strings.Contains(lower, "</details") || strings.Contains(lower, "<summary") || strings.Contains(lower, "</summary") {
 			if !detailsLines[strings.TrimRight(t, " \t")] {
 				return fmt.Errorf("the section's line %d %q carries details or summary markup other than the why fold", i+2, l)
@@ -249,6 +237,20 @@ func checkSection(section, version string) error {
 		}
 	}
 	return nil
+}
+
+// asciiLower folds A-Z only, as HTML folds a tag name and as the writer's
+// non-unicode /i expressions match: strings.ToLower would also fold U+0130
+// to i and U+212A to k, reading a tag no renderer opens, and refuse a
+// section the writer left as written.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // sectionFrom takes the new section out of the CHANGELOG.md the prepare job

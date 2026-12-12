@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,11 +137,16 @@ func (f *flow) writeIntent(ctx context.Context, dir, branch, event, input, prove
 	return nil
 }
 
+// errNoIntent is a run that carries no intent: reconcile names the
+// operator's recovery, which depends on how far the release got.
+var errNoIntent = errors.New("no intent recorded")
+
 // recordedIntent reads the intent run id recorded: its one release-intent
-// artifact, created after the run's prepare job completed and after its
-// publish job started — strictly, with no clock skew: a few seconds' grace
-// there is a window for prepare's runtime token — no later than that publish
-// job completed, and no later than at,
+// artifact, judged on the publish job whose window holds its creation
+// (runWindow.recorder) — created after that job's attempt's prepare job
+// completed and after that publish job started — strictly, with no clock
+// skew: a few seconds' grace there is a window for prepare's runtime token —
+// no later than that publish job completed, and no later than at,
 // when the release commit was written (skew allowed: the commit date is
 // git's clock, not Actions').
 func (f *flow) recordedIntent(ctx context.Context, id string, win runWindow, at time.Time) (intent, error) {
@@ -154,6 +161,9 @@ func (f *flow) recordedIntent(ctx context.Context, id string, win runWindow, at 
 			named = append(named, a)
 		}
 	}
+	if len(named) == 0 {
+		return in, fmt.Errorf("run %s carries no %s artifact, want the one its publish job uploads: either no publish job of it got that far, or a \"Re-run all jobs\" of the run deleted it with every earlier artifact, and the release it wrote can no longer be proven: %w", id, intentArtifact, errNoIntent)
+	}
 	if len(named) != 1 {
 		return in, fmt.Errorf("run %s carries %d %s artifacts, want exactly the one its publish job uploads", id, len(named), intentArtifact)
 	}
@@ -161,19 +171,32 @@ func (f *flow) recordedIntent(ctx context.Context, id string, win runWindow, at 
 	if a.Expired {
 		return in, fmt.Errorf("run %s's %s artifact expired: the release can no longer be proven — an operator deletes its pending marker and releases again", id, intentArtifact)
 	}
-	switch {
-	case a.CreatedAt == nil:
+	if a.CreatedAt == nil {
 		return in, fmt.Errorf("run %s's %s artifact has no creation date", id, intentArtifact)
-	case !a.CreatedAt.After(win.prepareDone):
-		return in, fmt.Errorf("run %s's %s artifact was created at %v, not after its prepare job completed at %v: the untrusted job could have written it", id, intentArtifact, a.CreatedAt, win.prepareDone)
-	case !a.CreatedAt.After(*win.publish.StartedAt):
-		return in, fmt.Errorf("run %s's %s artifact was created at %v, not after its publish job started at %v: no publish step wrote it", id, intentArtifact, a.CreatedAt, win.publish.StartedAt)
-	case win.publish.CompletedAt != nil && a.CreatedAt.After(*win.publish.CompletedAt):
-		return in, fmt.Errorf("run %s's %s artifact was created at %v, after its publish job completed at %v: no publish step wrote it", id, intentArtifact, a.CreatedAt, win.publish.CompletedAt)
+	}
+	publish, err := win.recorder(*a.CreatedAt)
+	if err != nil {
+		return in, err
+	}
+	prepareDone, err := win.prepareDone(publish)
+	if err != nil {
+		return in, err
+	}
+	switch {
+	case !a.CreatedAt.After(prepareDone):
+		return in, fmt.Errorf("run %s's %s artifact was created at %v, not after its prepare job completed at %v: the untrusted job could have written it", id, intentArtifact, a.CreatedAt, prepareDone)
+	case !a.CreatedAt.After(*publish.StartedAt):
+		return in, fmt.Errorf("run %s's %s artifact was created at %v, not after its publish job started at %v: no publish step wrote it", id, intentArtifact, a.CreatedAt, publish.StartedAt)
+	case publish.CompletedAt != nil && a.CreatedAt.After(*publish.CompletedAt):
+		return in, fmt.Errorf("run %s's %s artifact was created at %v, after its publish job completed at %v: no publish step wrote it", id, intentArtifact, a.CreatedAt, publish.CompletedAt)
 	case a.CreatedAt.After(at.Add(runClockSkew)):
 		return in, fmt.Errorf("run %s's %s artifact was created at %v, after the commit %v: the intent must precede what it records", id, intentArtifact, a.CreatedAt, at)
 	}
 	raw, err := f.gh.ArtifactZip(ctx, a.ID)
+	if statusIs(err, http.StatusNotFound) || statusIs(err, http.StatusGone) {
+		// A re-run of all jobs may leave the listing and delete the blob.
+		return in, fmt.Errorf("run %s's %s artifact is listed but its content is gone (%v): %w", id, intentArtifact, err, errNoIntent)
+	}
 	if err != nil {
 		return in, fmt.Errorf("download run %s's intent: %w", id, err)
 	}

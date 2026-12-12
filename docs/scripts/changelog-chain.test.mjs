@@ -68,6 +68,45 @@ test('a written entry carrying directives renders them as text', () => {
   assert.equal(li.querySelector('details p').textContent, '<<< /etc/hostname')
 })
 
+test('a written entry, note and scope carry no control character but newline and tab', () => {
+  const controls = [...Array(0x20).keys(), 0x7f].filter((c) => c !== 0x0a && c !== 0x09).map((c) => String.fromCharCode(c))
+  const control = /[\x00-\x08\x0b-\x1f\x7f]/
+  for (const c of controls) {
+    const code = c.charCodeAt(0).toString(16)
+    const parsed = { ...commit(`a${c}b`, `The why${c}rings.`), scope: `s${c}c`, header: `fix(s${c}c): a${c}b` }
+    const entry = writerOpts.commitPartial(context, parsed)
+    assert.ok(!control.test(entry), `0x${code}: ${JSON.stringify(entry)}`)
+    assert.ok(entry.includes('**s c:** a b') && entry.includes('The why rings.'), `0x${code}: ${JSON.stringify(entry)}`)
+    // An unparsed header: no subject, and the preset renders the header.
+    const raw = writerOpts.commitPartial(context, { ...parsed, scope: null, subject: null, header: `fix: a${c}b` })
+    assert.ok(raw.includes('fix: a b'), `0x${code}: ${JSON.stringify(raw)}`)
+    const out = writerOpts.transform({ ...parsed, notes: [{ title: 'BREAKING CHANGE', text: `x${c}y` }] }, context)
+    assert.equal(out.scope, 's c', `0x${code}`)
+    assert.deepEqual(out.notes.map((n) => n.text), ['x y'], `0x${code}`)
+  }
+})
+
+test('a written subject, header, scope, note, note list and reference list are bounded', () => {
+  const long = 'migrate the config '.repeat(640)
+  const references = Array.from({ length: 300 }, (_, i) => ({ action: 'closes', issue: String(i + 1), prefix: '#', raw: `#${i + 1}` }))
+  const out = writerOpts.transform({ ...commit(long, ''), scope: long, header: `fix: ${long}`, references, notes: [{ title: 'BREAKING CHANGE', text: long }] }, context)
+  for (const [name, text] of [['subject', out.subject], ['header', out.header], ['scope', out.scope], ['note', out.notes[0].text]]) {
+    assert.ok(text.length <= (name === 'scope' ? 101 : 2001) && text.endsWith('…'), `${name}: ${text.length} characters`)
+  }
+  assert.equal(out.references.length, 50)
+  const many = writerOpts.transform({ ...commit('x', ''), notes: Array.from({ length: 105 }, () => ({ title: 'BREAKING CHANGE', text: long })) }, context)
+  assert.equal(many.notes.length, 3)
+  assert.ok(many.notes[2].text.endsWith(` (+102 more in [fffffff](${context.repoUrl}/commit/${'f'.repeat(40)}))`), many.notes[2].text.slice(-120))
+  const word = 'r'.repeat(1000)
+  const odd = writerOpts.transform({ ...commit('x', ''), type: 't'.repeat(300), references: [{ action: null, issue: `${word}1`, prefix: '#', raw: `#${word}1` }, { action: null, issue: '42', prefix: '#', raw: '#42' }], notes: [{ title: 'BREAKING CHANGE', text: 'x' }] }, context)
+  assert.deepEqual(odd.references.map((r) => r.issue), ['42'])
+  assert.ok(odd.type.length <= 41, `type: ${odd.type.length} characters`)
+  // A cut that would split a surrogate pair keeps the pair whole or drops it.
+  const astral = writerOpts.transform({ ...commit(`${'a'.repeat(1999)}\u{1F600}${'b'.repeat(10)}`, ''), notes: [] }, context)
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(astral.subject), JSON.stringify(astral.subject.slice(-4)))
+  assert.ok(writerOpts.commitPartial(context, out).length < 2 * 2000 + 50 * 120, 'the entry is bounded')
+})
+
 // The site's own markdown renderer, built from the real config.ts the way
 // VitePress builds it. Its own file: VitePress keeps one markdown renderer
 // per process.

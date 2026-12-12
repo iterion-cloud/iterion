@@ -21,8 +21,8 @@ on:
       - ".github/workflows/docs.yml"
   workflow_dispatch:
     inputs:
-      source_sha:
-        description: "The release commit version.yml dispatched this run for (ADR-187); the run fails when the branch is no longer at it. Empty for a manual run."
+      release_sha:
+        description: "The release commit version.yml dispatched this run for (ADR-187); the run builds the branch's tip, which must contain it. Empty for a manual run."
         required: false
         default: ""
 
@@ -54,22 +54,39 @@ jobs:
     outputs:
       private: ${{ steps.visibility.outputs.private }}
     steps:
-      - name: Build only the commit a release dispatched
+      - name: Build only a tip that contains the release dispatched
         # version.yml dispatches this workflow on main for the release commit
-        # it wrote, since a push of the job token starts no run (ADR-187).
-        # A dispatch runs the branch's tip, which is another commit once a
-        # merge landed in between: that merge's own push run builds main, and
-        # this one fails rather than build a tree it was not dispatched for.
-        if: github.event_name == 'workflow_dispatch' && inputs.source_sha != ''
+        # it wrote, since a push of the job token starts no run (ADR-187). The
+        # site is the branch's latest state, and a dispatch runs the branch's
+        # tip: the release commit itself, or a later one once a merge landed
+        # in between. That merge's own push may start no docs run (the push
+        # filter reads its paths, not the release's), so this run builds the
+        # tip when the tip contains the release commit, with a notice, and
+        # fails when it does not (a rewritten branch). GitHub's compare API
+        # answers the ancestry under the job's contents: read, with no
+        # history to fetch.
+        if: github.event_name == 'workflow_dispatch' && inputs.release_sha != ''
         env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          # The sha check's [0-9a-f] is a byte range only in the C locale.
+          LC_ALL: C
         run: |
           set -euo pipefail
-          if [ "$GITHUB_SHA" != "$SOURCE_SHA" ]; then
-            echo "::error::dispatched for the release commit ${SOURCE_SHA}, but ${GITHUB_REF_NAME} is at ${GITHUB_SHA}: its own push run builds it"
+          if ! [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::release_sha '${RELEASE_SHA}' is not a full commit sha"
             exit 1
           fi
-          echo "building the release commit ${SOURCE_SHA}"
+          if [ "$GITHUB_SHA" = "$RELEASE_SHA" ]; then
+            echo "building the release commit ${RELEASE_SHA}"
+            exit 0
+          fi
+          status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${RELEASE_SHA}...${GITHUB_SHA}" --jq .status)"
+          if [ "$status" != ahead ]; then
+            echo "::error::dispatched for the release commit ${RELEASE_SHA}, but ${GITHUB_REF_NAME} is at ${GITHUB_SHA}, which does not contain it (compare: '${status}')"
+            exit 1
+          fi
+          echo "::notice::dispatched for the release commit ${RELEASE_SHA}; ${GITHUB_REF_NAME} moved on to ${GITHUB_SHA}, which contains it: building the tip"
 
       - name: Read the repository's visibility
         id: visibility
@@ -138,9 +155,9 @@ jobs:
     # `failure()` covers a skipped deploy too: when build fails, deploy never
     # runs, and the workflow is still a failed publish.
     # A push, or the dispatch a release makes in place of its push
-    # (version.yml passes source_sha, ADR-187) — nobody watches either. A
-    # manual dispatch, without source_sha, already has someone watching it.
-    if: failure() && (github.event_name == 'push' || inputs.source_sha != '')
+    # (version.yml passes release_sha, ADR-187) — nobody watches either. A
+    # manual dispatch, without release_sha, already has someone watching it.
+    if: failure() && (github.event_name == 'push' || inputs.release_sha != '')
     runs-on: ubuntu-latest
     permissions:
       # Narrowed here rather than at the workflow level: `build` and `deploy`
@@ -196,7 +213,7 @@ jobs:
     # need makes success() false, so each need's result is read; a cancelled
     # deploy closes nothing. The runs are the alert's: a push, or the
     # release's dispatch; a manual dispatch closes nothing.
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.deploy.result == 'success' || (needs.deploy.result == 'skipped' && needs.build.outputs.private == 'true')) && (github.event_name == 'push' || inputs.source_sha != '') }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.deploy.result == 'success' || (needs.deploy.result == 'skipped' && needs.build.outputs.private == 'true')) && (github.event_name == 'push' || inputs.release_sha != '') }}
     runs-on: ubuntu-latest
     permissions:
       issues: write

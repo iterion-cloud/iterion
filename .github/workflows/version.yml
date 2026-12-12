@@ -77,6 +77,22 @@ name: 🏷️ Version
 #     done marker.
 # The writing jobs and the gate are pinned step for step by
 # internal/ciguard; no checkout persists a credential.
+#
+# Re-running a run: "Re-run failed jobs" keeps the run's artifacts, the
+# release-intent its publish job recorded included. NEVER "Re-run all jobs"
+# on a run that wrote a release commit: it deletes those artifacts, and no
+# later run can prove the pending release. Recovery (ADR-187), which
+# reconcile's refusal names: before the tag vX.Y.Z, delete
+# refs/tags/releaseflow-pending-vX.Y.Z, revert the release commit on its
+# branch, and release the version again by a dispatch naming it; once
+# tagged — and only after a documented loss (a failed publish job, then a
+# later attempt) of a commit that is the fresh derivation — never revert:
+# delete the pending marker only, and create by hand what the refusal lists
+# (the Release from `releaseflow notes -version X.Y.Z -repo OWNER/NAME`
+# with gh release create vX.Y.Z --title vX.Y.Z --latest=false --notes-file;
+# gh release edit v<previous> --latest only for a Latest Release with no
+# assets) and the dispatches it names. Any other commit with no intent is
+# never published.
 on:
   workflow_dispatch:
     inputs:
@@ -460,12 +476,14 @@ jobs:
         # file and as this run's release-intent artifact, byte for byte —
         # and writes the pending marker, the commit (createCommitOnBranch,
         # expectedHeadOid = the base, a Release-Run trailer naming this
-        # run), the tag, the Release (the section as its body, make_latest
-        # from main's predicate on every create and edit), the dispatches
+        # run), the tag, the Release (the section as its body, cut to the
+        # body's bound as `releaseflow notes` prints it; make_latest from
+        # main's predicate on every create and edit), the dispatches
         # (at the tag: release.yml, release-images.yml, image.yml; on the
-        # branch with source_sha: docs.yml, image.yml; on the branch without
-        # it: 🧪 Tests and windows.yml when the release writes into their
-        # push filters — a heavy run, as every dispatch is), then the done
+        # branch: docs.yml with release_sha, and — unless the branch moved
+        # past the commit — image.yml with source_sha and 🧪 Tests and
+        # windows.yml when the release writes into their push filters, a
+        # heavy run, as every dispatch is), then the done
         # marker on the tag object. Whatever stage fails, the release stays
         # pending and the next run's reconcile finishes it.
         id: publish
