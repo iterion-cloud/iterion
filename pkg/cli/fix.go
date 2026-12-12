@@ -18,6 +18,21 @@ type FixOptions struct {
 	Paths []string
 	// DryRun lists every edit and writes nothing.
 	DryRun bool
+	// To names the release whose removed constructs the run rewrites
+	// (fix.TargetV8); empty, the run applies the remedies of compile
+	// diagnostics, as without it.
+	To string
+	// Check writes nothing and fails when a file would change (`--to`
+	// only: a CI gate).
+	Check bool
+	// StrictPrompts leaves profile 1 to the author when a named prompt
+	// keeps paragraph breaks it used to lose (`--to` only).
+	StrictPrompts bool
+	// ShowPrompts lists those prompts in the report (`--to` only).
+	ShowPrompts bool
+	// Floor is the engine version a bundle moved to profile 2 must require
+	// at least (`--to` only; MigrateDSLOptions.Floor).
+	Floor string
 	// Printer receives the report; nil is silent.
 	Printer *Printer
 }
@@ -36,6 +51,12 @@ type FixResult struct {
 	Files []FixedFile `json:"files"`
 	// Refused lists the files the fixer would not rewrite, with why.
 	Refused []string `json:"refused,omitempty"`
+	// Targets, SideFiles and Manifests are the outcome of a run with
+	// FixOptions.To: each file's rewrites and what is left to its author,
+	// the files written beside the bots, the bundle floors raised.
+	Targets   []TargetFile      `json:"targets,omitempty"`
+	SideFiles []SideFileOutcome `json:"side_files,omitempty"`
+	Manifests []ManifestFloor   `json:"manifests,omitempty"`
 }
 
 // ErrFixRefused is RunFix's error when a file was refused; the others were
@@ -46,11 +67,18 @@ var ErrFixRefused = errors.New("fix: a file was refused")
 // `.bot` under opts.Paths (pkg/dsl/fix): each file is rewritten on its own
 // bytes and proven — it parses, and compiles to the same diagnostics minus
 // the fixed — before it is written. What has no mechanical remedy is listed
-// by file, for the author. Under DryRun nothing is written. The context is
-// the command's own (cobra cancels it on SIGINT): it bounds the wait on a
-// file's authoring lock.
+// by file, for the author. Under DryRun nothing is written. With opts.To,
+// it rewrites the constructs that release removes instead (runFixTo). The
+// context is the command's own (cobra cancels it on SIGINT): it bounds the
+// wait on a file's authoring lock.
 func RunFix(ctx context.Context, opts FixOptions) (FixResult, error) {
 	var res FixResult
+	if opts.To != "" {
+		return runFixTo(ctx, opts)
+	}
+	if opts.Check || opts.StrictPrompts || opts.ShowPrompts || opts.Floor != "" {
+		return res, errors.New("fix: --check, --strict-prompts, --show-prompts and --floor go with --to v8")
+	}
 	files, err := collectBotFiles("fix", opts.Paths)
 	if err != nil {
 		return res, err
@@ -94,16 +122,27 @@ func RunFix(ctx context.Context, opts FixOptions) (FixResult, error) {
 }
 
 // unitFiles adds to files the fragments of every main among them: fixing a
-// bot fixes its unit, each file on its own bytes. A fragment already listed
-// (a walked bundle) is not listed twice.
+// bot fixes its unit, each file on its own bytes. A file already listed —
+// a fragment of a walked bundle, a file named twice under two spellings,
+// one of them through a symlinked directory — is not listed twice: `fix
+// --to` plans every file before it writes one, and the second write of a
+// file planned twice would find the first's bytes and refuse.
 func unitFiles(files []string) []string {
 	seen := map[string]bool{}
+	var out []string
 	for _, f := range files {
-		if abs, err := filepath.Abs(f); err == nil {
-			seen[abs] = true
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			out = append(out, f)
+			continue
+		}
+		if key := fileKey(abs); !seen[key] {
+			seen[key] = true
+			out = append(out, f)
 		}
 	}
-	out := append([]string(nil), files...)
+	files = out
+	out = append([]string(nil), files...)
 	for _, f := range files {
 		// The membership off the files' import lines (unit.MembersDir), which
 		// no read budget moves: a bot past the budget lists every fragment
@@ -119,10 +158,11 @@ func unitFiles(files []string) []string {
 		}
 		for _, rel := range rels[1:] {
 			name := filepath.Join(filepath.Dir(abs), filepath.FromSlash(rel))
-			if seen[name] {
+			key := fileKey(name)
+			if seen[key] {
 				continue
 			}
-			seen[name] = true
+			seen[key] = true
 			p := name
 			if cwd, err := os.Getwd(); err == nil {
 				if r, err := filepath.Rel(cwd, name); err == nil && !strings.HasPrefix(r, "..") {
@@ -133,6 +173,20 @@ func unitFiles(files []string) []string {
 		}
 	}
 	return out
+}
+
+// fileKey is the identity of the file at the absolute path abs for
+// unitFiles: its directory with the symlinks resolved, joined with its own
+// name, unresolved. A file named through a symlinked directory is the file
+// itself, while a symlinked main.bot stays its own bundle's: two bundles
+// that read one main.bot are two units, each with its own presets/ and
+// manifest; abs itself when the directory does not resolve.
+func fileKey(abs string) string {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return abs
+	}
+	return filepath.Join(dir, filepath.Base(abs))
 }
 
 func reportFix(opts FixOptions, res FixResult) {

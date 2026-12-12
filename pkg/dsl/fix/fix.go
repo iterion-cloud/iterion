@@ -12,6 +12,12 @@
 // literal, and one edit at it remedies the diagnostic of every use. Quotes
 // that hold more than the reference (`'v={{vars.x}}'`) are not mechanical:
 // the diagnostic is left to the author, and said so.
+//
+// Toward a target (ToV8, `iterion fix --to v8`) the package rewrites
+// instead the DSL constructs a release removes, keyed on the removal
+// registry (pkg/removed): one Remedy per construct family, each plan proven
+// the same way before it is kept, the cases whose rewrite would not read
+// the same left to the author with the registry's remedy (v8.go).
 package fix
 
 import (

@@ -1,0 +1,22 @@
+dsl: 2
+
+schema out:
+  ok: bool
+
+tool hello:
+  language: node
+  script: "console.log(JSON.stringify({ok: true}))"
+  output: out
+
+tool other:
+  language: python
+  script: "print('{\"ok\": true}')"
+  output: out
+
+workflow flow:
+  worktree: none
+  sandbox: none
+  tool_policy: ["script:node:hello", "script:py:other"]
+  entry: hello
+  hello -> other
+  other -> done

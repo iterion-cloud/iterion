@@ -1,0 +1,22 @@
+[
+  {
+    "file": "flow.bot",
+    "changed": false,
+    "left": [
+      {
+        "construct": "project_root",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#memory-project_root",
+        "line": 18,
+        "node": "keeper",
+        "why": "`project_root: true` alone has no rewrite that reads the same everywhere: `visibility: project` reads the same tree on a local run, but in iterion.cloud the legacy form is refused for want of a tenant while `visibility: project` resolves the team's project space",
+        "remedy": "Drop `project_root:` from the memory block: `false` is the default and `true` beside `visibility:` adds nothing. Where `project_root: true` stands alone, write `visibility: project`, knowing it reads the same tree locally and resolves the team's project space in iterion.cloud, where the legacy form is refused."
+      },
+      {
+        "construct": "dsl:1",
+        "link": "https://github.com/iterion-cloud/iterion/blob/main/docs/migrations/v8.md#syntax-profile-1-dsl1",
+        "why": "migration refused: <tree>/flow.bot:18 uses `project_root:`, which profile 2 removed and has no mechanical replacement (`visibility:` is a different axis, C171): keep the file in profile 1, or redesign the memory scope first",
+        "remedy": "Declare `dsl: 2` as the file's first significant line: `iterion fix --to v8` writes it, re-spells every quoted literal holding a backslash so its value does not change, removes the strict-escape directive, and names the prompts whose blank lines now reach the model."
+      }
+    ]
+  }
+]
