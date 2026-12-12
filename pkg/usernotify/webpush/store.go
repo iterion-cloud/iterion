@@ -183,17 +183,23 @@ func (s *MongoSubscriptionStore) Upsert(ctx context.Context, sub *Subscription) 
 	var prev struct {
 		UserID string `bson:"user_id"`
 	}
+	// The filter is the row's _id, which every writer of this collection
+	// has set to the endpoint: two concurrent upserts of one new endpoint
+	// then collide on the key the query names, and the server retries the
+	// loser as an update. Filtered on the endpoint field instead, the loser
+	// failed on _id with a duplicate-key error the server does not retry.
 	err := s.coll.FindOneAndUpdate(ctx,
-		bson.M{"endpoint": sub.Endpoint},
+		bson.M{"_id": sub.Endpoint},
 		bson.M{
 			"$set": bson.M{
+				"endpoint":   sub.Endpoint,
 				"tenant_id":  sub.TenantID,
 				"user_id":    sub.UserID,
 				"p256dh":     sub.P256dh,
 				"auth":       sub.Auth,
 				"user_agent": sub.UserAgent,
 			},
-			"$setOnInsert": bson.M{"_id": sub.Endpoint, "created_at": now},
+			"$setOnInsert": bson.M{"created_at": now},
 		},
 		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.Before).SetProjection(bson.M{"user_id": 1}),
 	).Decode(&prev)
