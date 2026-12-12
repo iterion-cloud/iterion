@@ -145,9 +145,12 @@ workflow w:
   redelivered until the run is `DLQ_PARKED`, the attempt's commits are
   banked, and `run_retry_skipped` says no attempt follows. Fix the bot or
   ship the child in the runner image, then resume. A routing-fold refusal
-  reads the root run's frozen policy and launch rows, which a resume
-  replays: change the child bot, or relaunch under a corrected policy or
-  rows. A child's own engine
+  reads the root run's frozen policy and launch rows, the run's permission,
+  and, when neither the run nor the child's node or workflow sets a
+  permission, the runner's `ITERION_PERMISSION`. A resume replays the frozen
+  parts, the run's permission included: change the child bot, relaunch under
+  a corrected policy, rows or run-level permission, or, for a permission no
+  level sets, change the runner's `ITERION_PERMISSION`. A child's own engine
   floor is refused the same way, under `BOT_REQUIRES_NEWER_ENGINE`
   ([bundles](bundles.md)). Both codes are deterministic, so an operator
   cancel or a drain that lands while the refusal is decided leaves the

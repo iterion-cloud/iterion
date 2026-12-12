@@ -369,8 +369,11 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		childRows, err := runview.FoldForSubbotChild(childWf, root.policy, root.launchRows, childBot, msg.Permission, runLogger)
 		if err != nil {
 			// The fold reads the root's frozen policy and launch rows, the
-			// child's program and the message's permission: a redelivery folds
-			// the same rows and meets the same screen.
+			// child's program, the message's permission (the root run's, which
+			// a resume replays) and, when neither the message nor the child's
+			// node or workflow sets one, this runner's ITERION_PERMISSION: a
+			// redelivery to a runner under the same environment folds the same
+			// rows and meets the same screen.
 			return nil, refuseChild(fmt.Sprintf("subbot %q (bot %q)", req.Source, childBotID), err)
 		}
 		// The launch's credential walk reads no subbot child's site (a subbot
