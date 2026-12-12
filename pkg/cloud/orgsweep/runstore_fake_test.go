@@ -9,25 +9,45 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
-// fakeRunStore stands in for the cloud run store on the three methods the
-// purge calls, under the same terms: a call without a tenant in the context
-// is refused (the real listing refuses, the real store panics elsewhere), a
-// listing sees only the tenant's live runs, a load answers ErrRunNotFound for
-// a run that is gone or another tenant's, and a delete takes the run's blobs
-// with it — the contract pkg/store/mongo's DeleteRun proves against its own
-// blob fake.
+// fakeRunStore stands in for the cloud run store on the methods the purge
+// calls, under the same terms: a call without a tenant in the context is
+// refused (the real listing refuses, the real store panics elsewhere), a
+// listing sees only the tenant's live runs, the header observation and the
+// load answer ErrRunNotFound for a run that is gone or another tenant's, and
+// a delete takes the run's blobs with it — the contract pkg/store/mongo's
+// DeleteRun proves against its own blob fake. The purge reads each run
+// through the read door, so the fake observes headers as the store does: the
+// header of the run the tenant owns, protocol 0.
+//
+// It records how each load reached the store: bound, under the binding of
+// the header observed before it (the door's load), or bare. A delete made
+// under a binding that names another birth than the run's is refused, as the
+// store's bound delete is.
 type fakeRunStore struct {
-	mu       sync.Mutex
-	tenants  map[string]string          // run id → tenant
-	statuses map[string]store.RunStatus // run id → lifecycle status
-	blobs    map[string]int             // run id → objects in the bucket
-	failing  map[string]error           // run id → the error its delete returns
-	listed   []string                   // the tenants a listing ran under, in order
-	deleted  []string                   // run ids deleted, in order
-	attempts []string                   // run ids a DeleteRun was called on, in order
+	store.RunStore
+	// births is the birth identity a run's record carries; a test rewrites
+	// it to stand for a successor born under the same ID.
+	births map[string]string
+	// bareLoads counts the loads that carried no observed binding.
+	bareLoads int
+	// deleteBindings is the birth each delete's binding named, "" for a bare
+	// delete, in call order.
+	deleteBindings []string
+	mu             sync.Mutex
+	tenants        map[string]string          // run id → tenant
+	statuses       map[string]store.RunStatus // run id → lifecycle status
+	blobs          map[string]int             // run id → objects in the bucket
+	failing        map[string]error           // run id → the error its delete returns
+	listed         []string                   // the tenants a listing ran under, in order
+	deleted        []string                   // run ids deleted, in order
+	attempts       []string                   // run ids a DeleteRun was called on, in order
 	// onDelete, when set, runs after each successful delete, outside the
 	// lock: the hook a test uses to change the world mid-purge.
 	onDelete func(id string)
+	// afterLoad, when set, runs after each load the store answers with the
+	// run, outside the lock: the hook a test uses to change the run between
+	// the purge's judgment of it and its delete.
+	afterLoad func(id string)
 }
 
 func newFakeRunStore() *fakeRunStore {
@@ -36,6 +56,7 @@ func newFakeRunStore() *fakeRunStore {
 		statuses: map[string]store.RunStatus{},
 		blobs:    map[string]int{},
 		failing:  map[string]error{},
+		births:   map[string]string{},
 	}
 }
 
@@ -51,6 +72,27 @@ func (f *fakeRunStore) addRunWithStatus(id, tenant string, n int, status store.R
 	f.tenants[id] = tenant
 	f.statuses[id] = status
 	f.blobs[id] = n
+	f.births[id] = "birth-" + id
+}
+
+// header is the data header of a run the caller's tenant owns.
+func (f *fakeRunStore) header(ctx context.Context, id string) (store.RunDataHeader, error) {
+	tenant, ok := store.TenantFromContext(ctx)
+	if !ok {
+		return store.RunDataHeader{}, fmt.Errorf("fakeRunStore: no tenant in ctx")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if owner, exists := f.tenants[id]; !exists || owner != tenant {
+		return store.RunDataHeader{}, fmt.Errorf("fakeRunStore: run %s: %w", id, store.ErrRunNotFound)
+	}
+	return store.RunDataHeader{RunID: id, Format: store.LegacyValueFormat, Protocol: store.HistoricalRunData, BirthID: f.births[id]}, nil
+}
+
+// ObserveRunDataHeader is the store's header observation, as the read door
+// (store.ObserveRunFrom) asks it.
+func (f *fakeRunStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return f.header(ctx, id)
 }
 
 func (f *fakeRunStore) ListRunIDsForPurge(ctx context.Context) ([]string, error) {
@@ -81,7 +123,20 @@ func (f *fakeRunStore) LoadRun(ctx context.Context, id string) (*store.Run, erro
 	if owner, exists := f.tenants[id]; !exists || owner != tenant {
 		return nil, fmt.Errorf("fakeRunStore: run %s: %w", id, store.ErrRunNotFound)
 	}
-	return &store.Run{ID: id, Status: f.statuses[id]}, nil
+	binding, bound := store.RunDataBindingFrom(ctx)
+	if !bound {
+		f.bareLoads++
+	} else if binding.Header().BirthID != f.births[id] {
+		// The store's load compares the durable header with the observed one.
+		return nil, fmt.Errorf("fakeRunStore: run %s: %w", id, store.ErrRunDataIdentityChanged)
+	}
+	r := &store.Run{ID: id, Status: f.statuses[id], BirthID: f.births[id], FormatVersion: int(store.LegacyValueFormat)}
+	f.mu.Unlock()
+	if f.afterLoad != nil {
+		f.afterLoad(id)
+	}
+	f.mu.Lock()
+	return r, nil
 }
 
 func (f *fakeRunStore) DeleteRun(ctx context.Context, id string) error {
@@ -91,6 +146,15 @@ func (f *fakeRunStore) DeleteRun(ctx context.Context, id string) error {
 	}
 	f.mu.Lock()
 	f.attempts = append(f.attempts, id)
+	if binding, bound := store.RunDataBindingFrom(ctx); bound {
+		f.deleteBindings = append(f.deleteBindings, binding.Header().BirthID)
+		if binding.Header().BirthID != f.births[id] {
+			f.mu.Unlock()
+			return fmt.Errorf("fakeRunStore: run %s: %w", id, store.ErrRunDataIdentityChanged)
+		}
+	} else {
+		f.deleteBindings = append(f.deleteBindings, "")
+	}
 	if err := f.failing[id]; err != nil {
 		f.mu.Unlock()
 		return err

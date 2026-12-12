@@ -169,7 +169,25 @@ const maxAncestorWalk = 16
 // an ancestor the caller cannot read (deleted, another tenant) must degrade
 // the diagnosis to "no lineage known", never fail the whole run_get — the
 // status and failing node are still worth returning. The consequence is that
-// Orphaned is only ever set on a chain that was fully readable.
+// Orphaned is only ever set on a chain that was fully readable. Each
+// ancestor is a fresh read of its own.
+//
+// The run tools read a run through the read door (store.ObserveRunFrom): the
+// header is observed, bound, and the record loaded under that binding. The
+// tools are called from inside a run too, under the context of the run they
+// run in, which carries that run's format intent and, where the caller bound
+// it, its data binding. The door is entered from the caller's context:
+//   - a request naming another run drops what the context carries for that
+//     other run: the read is answered, and the caller's context stays bound
+//     to its own run;
+//   - a request naming the run its context addresses keeps what the context
+//     carries for it: through a data binding, a successor born under the run's
+//     ID is refused, never diagnosed or streamed as the run.
+//
+// The context the door returns is bound to the run that was read: the tool's
+// next reads of that run (its events) are made under it. The tools write
+// nothing to a run, so each header is observed without the run's write lock
+// (store.LockFreeObservation): the bare reads took none.
 func resolveLineage(ctx context.Context, rs store.RunStore, run *store.Run) ([]runAncestor, bool, string) {
 	if run.ParentRunID == "" {
 		return nil, false, ""
@@ -184,7 +202,7 @@ func resolveLineage(ctx context.Context, rs store.RunStore, run *store.Run) ([]r
 	)
 	for i := 0; i < maxAncestorWalk && cur != "" && !seen[cur]; i++ {
 		seen[cur] = true
-		parent, err := rs.LoadRun(ctx, cur)
+		_, parent, err := store.ObserveRunFrom(ctx, rs, cur, store.LockFreeObservation())
 		if err != nil || parent == nil {
 			fullyRead = false
 			break
@@ -212,7 +230,7 @@ func callRunGet(ctx context.Context, rs store.RunStore, raw json.RawMessage) (js
 	if strings.TrimSpace(args.RunID) == "" {
 		return nil, errors.New("run_id is required")
 	}
-	run, err := rs.LoadRun(ctx, args.RunID)
+	bound, run, err := store.ObserveRunFrom(ctx, rs, args.RunID, store.LockFreeObservation())
 	if err != nil {
 		return nil, publicStoreError("run", err)
 	}
@@ -230,7 +248,7 @@ func callRunGet(ctx context.Context, rs store.RunStore, raw json.RawMessage) (js
 	}
 	out.ParentRunID = run.ParentRunID
 	out.Ancestors, out.Orphaned, out.RootID = resolveLineage(ctx, rs, run)
-	if err := rs.ScanEvents(ctx, run.ID, func(evt *store.Event) bool {
+	if err := rs.ScanEvents(bound, run.ID, func(evt *store.Event) bool {
 		if evt == nil || evt.Type != store.EventRunFailed {
 			return true
 		}
@@ -269,7 +287,20 @@ func callRunEvents(ctx context.Context, rs store.RunStore, raw json.RawMessage) 
 	if limit > 250 {
 		limit = 250
 	}
-	events, err := rs.LoadEventsRange(ctx, args.RunID, args.Since, 0, limit)
+	// The run is read through the door first: the stream is then read under
+	// the binding of the header it observed, so it is the run's, never a
+	// successor's. A run the store never held keeps the answer its events
+	// read gave: an empty stream on the filesystem store, not found on Mongo.
+	bound, _, err := store.ObserveRunFrom(ctx, rs, args.RunID, store.LockFreeObservation())
+	readCtx := ctx
+	if err != nil {
+		if !errors.Is(err, store.ErrRunNotFound) {
+			return nil, publicStoreError("run events", err)
+		}
+	} else {
+		readCtx = bound
+	}
+	events, err := rs.LoadEventsRange(readCtx, args.RunID, args.Since, 0, limit)
 	if err != nil {
 		return nil, publicStoreError("run events", err)
 	}

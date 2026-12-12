@@ -560,7 +560,12 @@ func runPass(ctx context.Context, wf *ir.Workflow, opts Options, shell ShellChec
 		}
 	}
 	x.fixtureKeys()
-	if run, err := st.LoadRun(ctx, runID); err == nil && run != nil {
+	// The pass's run is read through the read door (store.ObserveRunFrom),
+	// under the caller's context: rctx may have expired with the pass. A
+	// child pass is simulated under its parent's invocation context, which
+	// addresses the parent's run in the parent's store; that binding does
+	// not refuse the read of the child's own run.
+	if _, run, err := store.ObserveRunFrom(ctx, st, runID); err == nil && run != nil {
 		pass.Status = string(run.Status)
 		pass.Ceiling = ceilingOf(run.FailureCode, declineOf(runErr))
 	} else if runErr != nil {

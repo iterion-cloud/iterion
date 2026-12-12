@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -187,13 +188,16 @@ type RunProfile struct {
 
 // ParseRun reads one run's event stream and turn checkpoints and returns
 // its profile. Runs with no tool activity yield a profile with no nodes,
-// not an error: "this run never used a tool" is a measurement.
+// not an error: "this run never used a tool" is a measurement. The run is
+// read through the read door (store.ObserveRunFrom), without the run's write
+// lock (store.LockFreeObservation): the reader writes nothing to the run. Its
+// events and turn checkpoints are read under the binding that read observed.
 func ParseRun(ctx context.Context, s store.RunStore, runID string) (*RunProfile, error) {
-	run, err := s.LoadRun(ctx, runID)
+	bound, run, err := store.ObserveRunFrom(ctx, s, runID, store.LockFreeObservation())
 	if err != nil {
 		return nil, fmt.Errorf("discovery.ParseRun(%s): load run: %w", runID, err)
 	}
-	events, err := s.LoadEvents(ctx, runID)
+	events, err := s.LoadEvents(bound, runID)
 	if err != nil {
 		return nil, fmt.Errorf("discovery.ParseRun(%s): load events: %w", runID, err)
 	}
@@ -374,7 +378,10 @@ func ParseRun(ctx context.Context, s store.RunStore, runID string) (*RunProfile,
 	for _, id := range nodeOrder {
 		n := perNode[id]
 		if turns != nil {
-			u := nodeTokens(ctx, turns, runID, id, iters[id])
+			u, err := nodeTokens(bound, turns, runID, id, iters[id])
+			if err != nil {
+				return nil, fmt.Errorf("discovery.ParseRun(%s): read the turn checkpoints of %s: %w", runID, id, err)
+			}
 			n.Tokens, n.TokensBeforeMutation, n.TokensAfterMutation = u.total, u.before, u.after
 			n.TokensSplitKnown = u.known
 			n.TokensKnown = u.known
@@ -467,8 +474,12 @@ func (n *NodeProfile) record(c ToolCall) {
 // that mutated once works for the rest of its life — and turn-granular:
 // a turn mixing reads and a write counts whole to work. Returns
 // known=false when no checkpoint carried any usage at all, so the caller
-// can tell "no spend recorded" from "spent nothing".
-func nodeTokens(ctx context.Context, ts store.TurnStore, runID, nodeID string, iterations map[int]bool) turnTokens {
+// can tell "no spend recorded" from "spent nothing". A turn read refused
+// because the run was born again since its record was read is returned
+// (ErrRunDataIdentityChanged): the checkpoints are not this run's. The
+// filesystem store answers that refusal; the Mongo turn store compares no
+// run data binding and answers none.
+func nodeTokens(ctx context.Context, ts store.TurnStore, runID, nodeID string, iterations map[int]bool) (turnTokens, error) {
 	if len(iterations) == 0 {
 		iterations = map[int]bool{0: true}
 	}
@@ -477,6 +488,9 @@ func nodeTokens(ctx context.Context, ts store.TurnStore, runID, nodeID string, i
 	for iter := range iterations {
 		list, err := ts.ListTurns(ctx, runID, nodeID, iter)
 		if err != nil {
+			if errors.Is(err, store.ErrRunDataIdentityChanged) {
+				return turnTokens{}, err
+			}
 			continue // a node with no checkpoints is normal, not an error
 		}
 		for _, t := range list {
@@ -508,7 +522,7 @@ func nodeTokens(ctx context.Context, ts store.TurnStore, runID, nodeID string, i
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // turnTokens is what one node's checkpoints recorded: the split the

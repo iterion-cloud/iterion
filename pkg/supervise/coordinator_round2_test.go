@@ -146,12 +146,20 @@ func TestStoreInjectorRefusesTerminalRun(t *testing.T) {
 	}
 }
 
-// fakeRunStore implements just the two methods StoreInjector touches;
-// anything else panics via the embedded nil interface.
+// fakeRunStore implements just the methods StoreInjector touches, the
+// header observation the read door (store.ObserveRunFrom) reads through
+// included; anything else panics via the embedded nil interface.
 type fakeRunStore struct {
 	store.RunStore
 	run      *store.Run
 	appended bool
+}
+
+func (f *fakeRunStore) ObserveRunDataHeader(_ context.Context, id string) (store.RunDataHeader, error) {
+	if f.run == nil || f.run.ID != id {
+		return store.RunDataHeader{}, store.ErrRunNotFound
+	}
+	return store.RunDataHeader{RunID: f.run.ID, Format: store.LegacyValueFormat, Protocol: store.HistoricalRunData, BirthID: f.run.BirthID}, nil
 }
 
 func (f *fakeRunStore) LoadRun(_ context.Context, _ string) (*store.Run, error) {

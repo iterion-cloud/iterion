@@ -10,6 +10,7 @@ import (
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 type cursorContextStore struct {
@@ -31,6 +32,10 @@ type cursorWriteStore struct {
 	failAt map[int]bool
 }
 
+// Unwrap is the store the cursor write decorator wraps, so the read door
+// (store.ObserveRunFrom) observes headers through it.
+func (s *cursorWriteStore) Unwrap() store.RunStore { return s.RunStore }
+
 type cursorLoadFailureStore struct {
 	*store.FilesystemRunStore
 	failLoads int
@@ -45,8 +50,15 @@ type cursorMissingRunStore struct {
 	at []time.Time
 }
 
-func (s *cursorMissingRunStore) LoadRun(context.Context, string) (*store.Run, error) {
+// ObserveRunDataHeader answers the read door as a store without the run
+// does: the coordinator polls through it (store.ObserveRunFrom), and a run the
+// observation reports absent is never loaded.
+func (s *cursorMissingRunStore) ObserveRunDataHeader(context.Context, string) (store.RunDataHeader, error) {
 	s.at = append(s.at, time.Now())
+	return store.RunDataHeader{}, store.ErrRunNotFound
+}
+
+func (s *cursorMissingRunStore) LoadRun(context.Context, string) (*store.Run, error) {
 	return nil, store.ErrRunNotFound
 }
 
@@ -502,5 +514,30 @@ func TestCoordinatorPersistsCursorAfterParentCancellation(t *testing.T) {
 	c.persistCursor()
 	if st.seenContextErr != nil {
 		t.Fatalf("cursor save inherited cancelled context: %v", st.seenContextErr)
+	}
+}
+
+// TestRestoreCursorPlantsNoLockFile: each poll of the cursor restore reads
+// the run with store.LockFreeObservation. On a store that does not hold the
+// run yet, the polls leave no run write lock file behind, where the door's
+// default observation leaves one under the run's ID, and observe no header
+// through the lock.
+func TestRestoreCursorPlantsNoLockFile(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := storetest.NewLockCountingStore(st)
+	c := New(NewEventHub(), &StoreInjector{Store: w}, "never-created", Spec{Name: "watch"}, &stubEval{}, nil)
+	waitCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	c.ctx = waitCtx
+	if c.restoreCursor() {
+		t.Fatal("cursor restoration succeeded for a run the store does not hold")
+	}
+	storetest.RequireNoRunWriteLocks(t, dir)
+	if w.Locked != 0 {
+		t.Fatalf("the polls observed %d header(s) through the run's write lock, want none", w.Locked)
 	}
 }

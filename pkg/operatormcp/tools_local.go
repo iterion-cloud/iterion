@@ -3,6 +3,7 @@ package operatormcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -389,7 +390,7 @@ func handleLocalRunGet(ctx context.Context, s *Server, raw json.RawMessage) (str
 	if err != nil {
 		return "", false, err
 	}
-	r, err := st.LoadRun(ctx, args.RunID)
+	_, r, err := store.ObserveRunFrom(ctx, st, args.RunID, store.LockFreeObservation())
 	if err != nil {
 		return "", false, err
 	}
@@ -480,7 +481,11 @@ func handleLocalRunEvents(ctx context.Context, s *Server, raw json.RawMessage) (
 	if err != nil {
 		return "", false, err
 	}
-	events, err := st.LoadEventsRange(ctx, args.RunID, args.Since, 0, limit)
+	readCtx, err := doorReadContext(ctx, st, args.RunID)
+	if err != nil {
+		return "", false, err
+	}
+	events, err := st.LoadEventsRange(readCtx, args.RunID, args.Since, 0, limit)
 	if err != nil {
 		return "", false, err
 	}
@@ -489,6 +494,24 @@ func handleLocalRunEvents(ctx context.Context, s *Server, raw json.RawMessage) (
 		return "", false, err
 	}
 	return out, false, nil
+}
+
+// doorReadContext reads the run a local tool is asked about through the read
+// door, for a tool that then reads the run's stream or log: that read is made
+// under the context returned, bound to the run that was read. The tool writes
+// nothing to the run, so the header is observed without the run's write lock
+// (store.LockFreeObservation). A run the store never held keeps the answer
+// its bare read gave (an empty stream, no log yet): the bare context is
+// returned for it. Every other refusal of the door is the tool's own.
+func doorReadContext(ctx context.Context, st store.RunStore, runID string) (context.Context, error) {
+	bound, _, err := store.ObserveRunFrom(ctx, st, runID, store.LockFreeObservation())
+	if err != nil {
+		if errors.Is(err, store.ErrRunNotFound) {
+			return ctx, nil //nolint:nilerr // a run the store never held keeps its bare read's answer
+		}
+		return nil, err
+	}
+	return bound, nil
 }
 
 // localRunLogCap bounds the bytes a single local_run_log call returns so
@@ -518,7 +541,11 @@ func handleLocalRunLog(ctx context.Context, s *Server, raw json.RawMessage) (str
 	if logs == nil {
 		return "", false, fmt.Errorf("run store %s does not persist run logs", s.StoreDir)
 	}
-	size, err := logs.RunLogSize(ctx, args.RunID)
+	readCtx, err := doorReadContext(ctx, st, args.RunID)
+	if err != nil {
+		return "", false, err
+	}
+	size, err := logs.RunLogSize(readCtx, args.RunID)
 	if err != nil {
 		return "", false, err
 	}
@@ -531,7 +558,7 @@ func handleLocalRunLog(ctx context.Context, s *Server, raw json.RawMessage) (str
 	if size > localRunLogCap {
 		from = size - localRunLogCap
 	}
-	data, err := logs.ReadRunLogRange(ctx, args.RunID, from, 0)
+	data, err := logs.ReadRunLogRange(readCtx, args.RunID, from, 0)
 	if err != nil {
 		return "", false, err
 	}
@@ -758,7 +785,10 @@ func handleLocalResume(ctx context.Context, s *Server, raw json.RawMessage) (str
 	if err != nil {
 		return "", false, err
 	}
-	r, err := st.LoadRun(ctx, args.RunID)
+	// The run is read through the read door (store.ObserveRunFrom), without
+	// the run's write lock (store.LockFreeObservation): the resume that
+	// follows is a runner of its own, no write under the binding it observed.
+	_, r, err := store.ObserveRunFrom(ctx, st, args.RunID, store.LockFreeObservation())
 	if err != nil {
 		return "", false, err
 	}
@@ -832,7 +862,9 @@ func handleLocalRunCancel(ctx context.Context, s *Server, raw json.RawMessage) (
 	if err != nil {
 		return "", false, err
 	}
-	r, err := st.LoadRun(ctx, args.RunID)
+	// The run is read through the read door (store.ObserveRunFrom): the
+	// repair below writes the run under the binding that read observed.
+	bound, r, err := store.ObserveRunFrom(ctx, st, args.RunID)
 	if err != nil {
 		return "", false, err
 	}
@@ -884,7 +916,7 @@ func handleLocalRunCancel(ctx context.Context, s *Server, raw json.RawMessage) (
 			}
 		}
 		msg := fmt.Sprintf("runner process (pid %d) died without reaching a terminal status; marked failed_resumable by local_run_cancel", pid)
-		if uerr := st.UpdateRunStatus(ctx, r.ID, store.RunStatusFailedResumable, msg); uerr != nil {
+		if uerr := st.UpdateRunStatus(bound, r.ID, store.RunStatusFailedResumable, msg); uerr != nil {
 			return "", false, fmt.Errorf("mark run %s failed_resumable: %w", r.ID, uerr)
 		}
 		out, err := marshalText(map[string]any{
