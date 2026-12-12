@@ -7,6 +7,7 @@
 //	releaseflow intent  -dir D -base C -branch B -event E -input I -proven S -hold-script H -out F  # decide, record the intent
 //	releaseflow publish -dir D -base C -branch B -event E -input I -proven S -latest-script P -hold-script H -intent F
 //	releaseflow retract -version X.Y.Z  # an operator's retraction
+//	releaseflow notes -version X.Y.Z -repo OWNER/NAME  # print the Release body of tag vX.Y.Z (no token)
 //
 // The untrusted prepare job runs `releaseflow collect -out D -recommended R`
 // (from the tree it releases) to hand over release-it's CHANGELOG.md, the
@@ -53,6 +54,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -87,6 +89,9 @@ var newGitHub = func() (*client, repo, error) {
 	return gh, repo{dir: ".", authURL: env["GITHUB_SERVER_URL"], auth: auth}, nil
 }
 
+// ownerRepo is a repository's OWNER/NAME.
+var ownerRepo = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+
 // floorsRegistry and corpusCut are the derivation's registry and corpus
 // re-pin; nil is main's (bundle.SyntaxFloors, corpusreading's cut). Tests
 // replace them with their fixture's.
@@ -97,7 +102,7 @@ var (
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: releaseflow reconcile|plan|collect|intent|publish|verify-tag|retract [flags]")
+		return errors.New("usage: releaseflow reconcile|plan|collect|intent|publish|verify-tag|retract|notes [flags]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("releaseflow "+sub, flag.ContinueOnError)
@@ -112,6 +117,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		"publish":    {"dir", "base", "branch", "event", "input", "proven", "latest-script", "hold-script", "intent"},
 		"verify-tag": {"ref", "sha", "hold-script"},
 		"retract":    {"version"},
+		"notes":      {"version", "repo"},
 	}
 	optional := map[string]bool{"input": true, "proven": true, "recommended": true}
 	names, ok := flags[sub]
@@ -150,6 +156,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	f := &flow{git: repo{dir: "."}, floors: floorsRegistry, cutCorpus: corpusCut, log: stderr, now: time.Now,
 		latestScript: get("latest-script"), holdScript: get("hold-script")}
+	if sub == "notes" {
+		if !ownerRepo.MatchString(get("repo")) {
+			return fmt.Errorf("notes: -repo %q is no OWNER/NAME", get("repo"))
+		}
+		f.repo = get("repo")
+		return f.notes(get("version"), stdout)
+	}
 	if sub != "collect" {
 		gh, r, err := newGitHub()
 		if err != nil {

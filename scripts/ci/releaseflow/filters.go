@@ -28,6 +28,9 @@ type triggers struct {
 	// DispatchInputs are the workflow_dispatch inputs it declares — a
 	// GitHub workflow's, never an iterion run's launch inputs.
 	DispatchInputs map[string]bool
+	// DispatchRequired are the declared inputs a dispatch must send:
+	// required, with no default.
+	DispatchRequired map[string]bool
 }
 
 // parseTriggers reads `on:` in each of its three shapes: a string, a list or
@@ -82,9 +85,24 @@ func parseTriggers(src []byte) (triggers, error) {
 					return triggers{}, fmt.Errorf("on.workflow_dispatch: %w", err)
 				}
 			}
-			t.DispatchInputs = map[string]bool{}
-			for name := range d.Declared {
+			t.DispatchInputs, t.DispatchRequired = map[string]bool{}, map[string]bool{}
+			for name, n := range d.Declared {
 				t.DispatchInputs[name] = true
+				var fields map[string]yaml.Node
+				if n.Kind == yaml.MappingNode {
+					if err := n.Decode(&fields); err != nil {
+						return triggers{}, fmt.Errorf("on.workflow_dispatch.inputs.%s: %w", name, err)
+					}
+				}
+				var required bool
+				if n, ok := fields["required"]; ok {
+					if err := n.Decode(&required); err != nil {
+						return triggers{}, fmt.Errorf("on.workflow_dispatch.inputs.%s.required: %w", name, err)
+					}
+				}
+				if _, hasDefault := fields["default"]; required && !hasDefault {
+					t.DispatchRequired[name] = true
+				}
 			}
 		}
 	}

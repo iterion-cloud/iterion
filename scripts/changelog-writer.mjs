@@ -21,6 +21,24 @@ under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/
 // Longest "why" excerpt kept under a release entry, in characters.
 const MAX_PROSE = 500
 
+// Hygiene, not a guarantee: a section has no size bound — merged commits
+// cannot be shortened, so scripts/ci/releaseflow cuts a section too long
+// for a Release body there and CHANGELOG.md keeps it whole. These keep one
+// commit's share of a section in proportion to what it says: a subject,
+// header or note is cut at MAX_LINE (after the preset linked its
+// references), a scope at MAX_SCOPE, a type heading at MAX_TYPE, a why at
+// MAX_PROSE; a reference whose owner, repository and issue run past
+// MAX_REFERENCE is no issue reference (the released history's longest is
+// a misparsed doc anchor), and an entry lists MAX_REFERENCES of them; a
+// commit lists MAX_NOTES notes and links the rest. None of these cuts
+// anything of the released history.
+const MAX_LINE = 2000
+const MAX_SCOPE = 100
+const MAX_TYPE = 40
+const MAX_REFERENCE = 40
+const MAX_REFERENCES = 50
+const MAX_NOTES = 3
+
 // Trailer lines the parser leaves in the body (it routes most of them to
 // `footer`, but a squashed PR can carry them mid-body).
 const TRAILER =
@@ -41,24 +59,41 @@ const FOLD_MARKUP = /<\/?(?:details|summary)\b|<!--|-->/i
 // as markup or the docs build reads as a directive:
 //   - an HTML comment opener, everywhere — VitePress's `<!--@include: …-->`
 //     inlines a file and its pattern ignores code spans;
-//   - a details or summary tag outside a code span — only the writer's own
-//     why fold is markup; quoted in backticks it is already text and stays
-//     as written;
+//   - `<details` or `<summary` outside a code span, a longer tag name such
+//     as `<SummaryCard>` included — only the writer's own why fold is
+//     markup; quoted in backticks it is already text and stays as written;
 //   - a line opening with `<<<` (VitePress's snippet import), `>` (a
-//     blockquote), a fence or a container, and an image `![` or a `[[toc]]`
-//     anywhere.
+//     blockquote), a fence or a container, or a heading (a section carries
+//     one, its release heading, and the why fold renders none), and an image
+//     `![` or a `[[toc]]` anywhere. "Opening" allows any leading whitespace,
+//     a no-break space included: the preset trims each piece of an entry,
+//     which exposes what follows;
+//   - a C0 or C1 control character other than newline and tab, the line and
+//     paragraph separators U+2028 and U+2029, and the bidirectional marks,
+//     embeddings, overrides and isolates, each of which becomes a space
+//     first. The release flow refuses a section with a control character,
+//     so one commit message would block every release; a carriage return or
+//     a separator ends a line for a reader that no escape below sees (the
+//     docs renderer, changelog-gen.mjs's release split); a bidirectional
+//     control reorders what a Release body shows. The parser leaves a header
+//     with a carriage return unparsed, and the preset renders that raw
+//     header.
 // Each escape renders the same characters on GitHub and in the docs, and
 // opens nothing.
 const CODE_SPAN = /(``(?:[^`]|`[^`])+``|`[^`]+`)/
 
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
+
 export function neutralize(text) {
   return text
+    .replace(CONTROL, ' ')
     .replaceAll('<!--', '&lt;!--')
     .split(CODE_SPAN)
-    .map((part, i) => (i % 2 === 1 ? part : part.replace(/<(\/?)(details|summary)\b/gi, '&lt;$1$2')))
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(/<(\/?)(details|summary)/gi, '&lt;$1$2')))
     .join('')
-    .replace(/^([ \t]*)<<</gm, '$1&lt;<<')
-    .replace(/^([ \t]*(?:(?:[*+-]|\d+[.)])[ \t]+)*)(>|```|~~~|:::)/gm, '$1\\$2')
+    .replace(/^([^\S\n]*)<<</gm, '$1&lt;<<')
+    .replace(/^([^\S\n]*(?:(?:[*+-]|\d+[.)])[^\S\n]+)*)(>|```|~~~|:::)/gm, '$1\\$2')
+    .replace(/^([^\S\n]*)(#{1,6})(?=[^\S\n]|$)/gm, '$1\\$2')
     .replaceAll('![', '!\\[')
     .replaceAll('[[toc]]', '[\\[toc]]')
 }
@@ -82,11 +117,13 @@ function isProse(paragraph) {
   return lines.some(l => !TRAILER.test(l))
 }
 
-function truncate(text) {
-  if (text.length <= MAX_PROSE) return text
-  const cut = text.slice(0, MAX_PROSE)
+function truncate(text, max = MAX_PROSE) {
+  if (text.length <= max) return text
+  // A cut between the two halves of a surrogate pair would leave a lone
+  // high surrogate, which no encoder writes as the character.
+  const cut = /[\uD800-\uDBFF]$/.test(text.slice(0, max)) ? text.slice(0, max - 1) : text.slice(0, max)
   const boundary = cut.lastIndexOf(' ')
-  return `${(boundary > MAX_PROSE * 0.6 ? cut.slice(0, boundary) : cut).trimEnd()}…`
+  return `${(boundary > max * 0.6 ? cut.slice(0, boundary) : cut).trimEnd()}…`
 }
 
 // `commit.body` is NOT the commit's body: conventional-commits-parser cuts
@@ -162,16 +199,55 @@ function commitPartial(context, commit) {
   return `${entry}\n\n  <details><summary>why</summary>\n\n  ${why}\n\n  </details>\n`
 }
 
-// transform is the preset's, with the notes (a BREAKING CHANGE text)
-// neutralized as the entries are: they render under their own heading,
-// outside commitPartial. finalizeContext is left to the writer, whose
-// default computes the version heading's compare link.
+// transform is the preset's, with the notes (a BREAKING CHANGE text) and
+// the scope neutralized as the entries are: a note renders under its own
+// heading, outside commitPartial, prefixed with its commit's scope. The
+// subject, the header (the entry when the header does not parse) and each
+// note are cut at MAX_LINE, the scope at MAX_SCOPE, the references at
+// MAX_REFERENCES and the notes at MAX_NOTES.
+// finalizeContext is left to the writer, whose default computes the version
+// heading's compare link.
 const baseTransform = preset.writer.transform
+
+// commitLink names a commit as the preset's entries do: its short hash,
+// linked to the commit when the repository is known.
+function commitLink(context, commit) {
+  const hash = typeof commit.hash === 'string' ? commit.hash : ''
+  const short = hash.slice(0, 7)
+  return context?.repoUrl && hash ? `[${short}](${context.repoUrl}/commit/${hash})` : short || 'its commit'
+}
 
 function transform(commit, context) {
   const out = baseTransform(commit, context)
-  if (out && Array.isArray(out.notes)) {
-    out.notes = out.notes.map(note => (typeof note.text === 'string' ? { ...note, text: neutralize(oneLine(note.text)) } : note))
+  // A backtick in the scope becomes a quote: the scope and the note it
+  // prefixes are neutralized apart, so a code span must not pair across
+  // the join, which the release flow reads as one line.
+  if (!out) return out
+  if (typeof out.scope === 'string') {
+    out.scope = neutralize(truncate(out.scope.replaceAll('`', "'"), MAX_SCOPE))
+  }
+  if (typeof out.subject === 'string') {
+    out.subject = truncate(out.subject, MAX_LINE)
+  }
+  if (typeof commit.header === 'string') {
+    out.header = truncate(commit.header, MAX_LINE)
+  }
+  // An unknown type that carries a note groups the entry under its own word.
+  if (typeof out.type === 'string') {
+    out.type = truncate(out.type, MAX_TYPE)
+  }
+  if (Array.isArray(out.references)) {
+    out.references = out.references
+      .filter(r => `${r.owner ?? ''}${r.repository ?? ''}${r.issue ?? ''}`.length <= MAX_REFERENCE)
+      .slice(0, MAX_REFERENCES)
+  }
+  if (Array.isArray(out.notes)) {
+    const dropped = out.notes.length - MAX_NOTES
+    out.notes = out.notes.slice(0, MAX_NOTES).map(note => (typeof note.text === 'string' ? { ...note, text: neutralize(truncate(oneLine(note.text), MAX_LINE)) } : note))
+    const last = out.notes[out.notes.length - 1]
+    if (dropped > 0 && typeof last?.text === 'string') {
+      last.text += ` (+${dropped} more in ${commitLink(context, commit)})`
+    }
   }
   return out
 }

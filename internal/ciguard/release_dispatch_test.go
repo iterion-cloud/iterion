@@ -3,6 +3,7 @@ package ciguard
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -17,7 +18,8 @@ import (
 
 // The workflows version.yml dispatches (ADR-187): a push of the job token
 // starts no run, so release.yml runs on a dispatch at the tag, and docs.yml
-// and image.yml on a dispatch on main with the release commit as source_sha.
+// and image.yml on a dispatch on main with the release commit as an input
+// (release_sha and source_sha).
 const (
 	desktopReleaseWorkflow    = "../../.github/workflows/desktop-release.yml"
 	imageWorkflowPath         = "../../.github/workflows/image.yml"
@@ -298,23 +300,42 @@ func TestTheDesktopReleaseSaysWhetherItIsTheLatest(t *testing.T) {
 	}
 }
 
-// sourceCheckName is the step a workflow version.yml dispatches on a branch
-// runs first: the release commit it was dispatched for must be the commit it
-// builds.
-const sourceCheckName = "Build only the commit a release dispatched"
+// The checks a workflow version.yml dispatches on a branch runs first:
+// image.yml builds the release commit or nothing (source_sha); docs.yml
+// builds the branch's tip, which must contain it (release_sha).
+const (
+	sourceCheckName  = "Build only the commit a release dispatched"
+	releaseCheckName = "Build only a tip that contains the release dispatched"
+)
 
-// TestABranchDispatchBuildsTheReleaseCommitOrNothing: version.yml dispatches
-// docs.yml and image.yml on main with the release commit as source_sha, and
-// a dispatch runs the branch's tip — another commit once a merge landed
-// between the release and the dispatch (F13). Every workflow declaring the
-// input checks it first, in every job's path, and fails rather than build
-// another tree; a workflow without the input is dispatched without it.
+// branchDispatched is a workflow version.yml dispatches on a branch: the
+// input it declares, and the step that checks it.
+type branchDispatched struct {
+	path, input, step, env string
+}
+
+var branchDispatchedWorkflows = []branchDispatched{
+	{imageWorkflowPath, "source_sha", sourceCheckName, "SOURCE_SHA"},
+	{docsWorkflowPath, "release_sha", releaseCheckName, "RELEASE_SHA"},
+}
+
+// TestABranchDispatchBuildsTheReleaseOrNothing: version.yml dispatches
+// docs.yml and image.yml on main with the release commit as an input, and a
+// dispatch runs the branch's tip — another commit once a merge landed
+// between the release and the dispatch (F13). image.yml builds exactly the
+// release commit (source_sha) and fails on another; docs.yml builds the tip
+// when it contains the release commit (release_sha) and fails otherwise.
+// Each workflow checks its input first, in every job's path, and fails
+// rather than build a tree it was not dispatched for.
 //
-// Mutation seen red: the comparison turned into `!=` of SOURCE_SHA with
-// itself ("main moved since the release" passed).
-func TestABranchDispatchBuildsTheReleaseCommitOrNothing(t *testing.T) {
-	var texts []string
-	for _, path := range []string{imageWorkflowPath, docsWorkflowPath} {
+// Mutations seen red: image.yml's comparison turned into `!=` of
+// SOURCE_SHA with itself ("main moved since the release" passed); docs.yml
+// building whatever the compare answers; docs.yml's sha check dropped, or
+// read line by line.
+func TestABranchDispatchBuildsTheReleaseOrNothing(t *testing.T) {
+	texts := map[string]string{}
+	for _, wd := range branchDispatchedWorkflows {
+		path := wd.path
 		wf := readDispatched(t, path)
 		var dispatch struct {
 			Inputs map[string]struct {
@@ -325,31 +346,34 @@ func TestABranchDispatchBuildsTheReleaseCommitOrNothing(t *testing.T) {
 		if err := node.Decode(&dispatch); err != nil {
 			t.Fatalf("%s: workflow_dispatch: %v", path, err)
 		}
-		if in, ok := dispatch.Inputs["source_sha"]; !ok || in.Required {
-			t.Errorf("%s declares no optional source_sha dispatch input (%+v)", path, dispatch.Inputs)
+		if in, ok := dispatch.Inputs[wd.input]; !ok || in.Required || len(dispatch.Inputs) != 1 {
+			t.Errorf("%s declares %+v, want one optional %s dispatch input", path, dispatch.Inputs, wd.input)
 			continue
 		}
 		checked := map[string]bool{}
 		for name, job := range wf.Jobs {
 			for i, st := range job.Steps {
-				if st.Name != sourceCheckName {
+				if st.Name != wd.step {
 					continue
 				}
 				if i != 0 {
-					t.Errorf("%s job %s checks the source at step %d, not first", path, name, i)
+					t.Errorf("%s job %s checks the release at step %d, not first", path, name, i)
 				}
 				if st.ContinueOnError != "" || job.ContinueOnError != "" {
-					t.Errorf("%s job %s's source check can pass on a refusal (continue-on-error)", path, name)
+					t.Errorf("%s job %s's release check can pass on a refusal (continue-on-error)", path, name)
 				}
-				if st.If != "github.event_name == 'workflow_dispatch' && inputs.source_sha != ''" || st.Env["SOURCE_SHA"] != "${{ inputs.source_sha }}" {
-					t.Errorf("%s job %s's source check runs `if: %s` over %q", path, name, st.If, st.Env["SOURCE_SHA"])
+				if st.If != "github.event_name == 'workflow_dispatch' && inputs."+wd.input+" != ''" || st.Env[wd.env] != "${{ inputs."+wd.input+" }}" {
+					t.Errorf("%s job %s's release check runs `if: %s` over %q", path, name, st.If, st.Env[wd.env])
 				}
-				texts = append(texts, st.Run)
+				if path == docsWorkflowPath && st.Env["LC_ALL"] != "C" {
+					t.Errorf("%s job %s's release check runs under LC_ALL=%q: its [0-9a-f] matches non-ASCII digits outside the C locale", path, name, st.Env["LC_ALL"])
+				}
+				texts[path] = st.Run
 				checked[name] = true
 			}
 		}
 		if len(checked) == 0 {
-			t.Errorf("%s declares source_sha and checks it nowhere", path)
+			t.Errorf("%s declares %s and checks it nowhere", path, wd.input)
 			continue
 		}
 		var covered func(job string, seen map[string]bool) bool
@@ -372,36 +396,72 @@ func TestABranchDispatchBuildsTheReleaseCommitOrNothing(t *testing.T) {
 				continue // a push-only job never runs on a dispatch
 			}
 			if !covered(name, map[string]bool{}) {
-				t.Errorf("%s job %s neither checks source_sha nor needs a job that does: a dispatch for an older release commit would build main's newer tip there", path, name)
+				t.Errorf("%s job %s neither checks %s nor needs a job that does: a dispatch for an older release commit would build a tree it was not dispatched for there", path, name, wd.input)
 			}
 			if releaseStatusFunction.MatchString(job.If) && !strings.Contains(job.If, "github.event_name == 'push'") {
-				t.Errorf("%s job %s runs under `if: %s`: past a failed source check", path, name, job.If)
+				t.Errorf("%s job %s runs under `if: %s`: past a failed release check", path, name, job.If)
 			}
 		}
 	}
-	if len(texts) < 2 {
-		t.Fatalf("found %d source checks, want one in image.yml and one in docs.yml", len(texts))
+	if len(texts) != len(branchDispatchedWorkflows) {
+		t.Fatalf("found release checks in %d workflows, want %d", len(texts), len(branchDispatchedWorkflows))
 	}
-	for _, other := range texts[1:] {
-		if other != texts[0] {
-			t.Errorf("the source checks differ:\n%s\n---\n%s", texts[0], other)
-		}
-	}
-	sha := strings.Repeat("a", 40)
+	sha, tip := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	for _, tc := range []struct {
 		name, githubSHA string
 		wantCode        int
 	}{
 		{name: "main is the release commit", githubSHA: sha},
-		{name: "main moved since the release", githubSHA: strings.Repeat("b", 40), wantCode: 1},
+		{name: "main moved since the release", githubSHA: tip, wantCode: 1},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := runStepText(t, texts[0], t.TempDir(), map[string]string{"SOURCE_SHA": sha, "GITHUB_SHA": tc.githubSHA, "GITHUB_REF_NAME": "main"})
+		t.Run("image.yml, "+tc.name, func(t *testing.T) {
+			r := runStepText(t, texts[imageWorkflowPath], t.TempDir(), map[string]string{"SOURCE_SHA": sha, "GITHUB_SHA": tc.githubSHA, "GITHUB_REF_NAME": "main"})
 			if r.code != tc.wantCode {
 				t.Fatalf("exit %d, want %d\nlog: %s", r.code, tc.wantCode, r.log)
 			}
 			if tc.wantCode == 1 && !strings.Contains(r.log, "::error::") {
 				t.Errorf("a refusal without an ::error:: annotation:\n%s", r.log)
+			}
+		})
+	}
+	// docs.yml asks GitHub's compare API whether the tip contains the
+	// release commit: a stand-in gh answers for it, and fails on any other
+	// request.
+	for _, tc := range []struct {
+		name, release, githubSHA, compare string
+		wantCode                          int
+		wantNotice                        bool
+	}{
+		{name: "main is the release commit", release: sha, githubSHA: sha},
+		{name: "main moved on, containing the release", release: sha, githubSHA: tip, compare: "ahead", wantNotice: true},
+		{name: "main was rewritten past the release", release: sha, githubSHA: tip, compare: "diverged", wantCode: 1},
+		{name: "main is behind the release", release: sha, githubSHA: tip, compare: "behind", wantCode: 1},
+		{name: "the compare fails", release: sha, githubSHA: tip, compare: "FAIL", wantCode: 1},
+		{name: "a release_sha that is no sha", release: "main", githubSHA: tip, compare: "ahead", wantCode: 1},
+		{name: "a release_sha with a second line", release: sha + "\nx", githubSHA: tip, compare: "ahead", wantCode: 1},
+	} {
+		t.Run("docs.yml, "+tc.name, func(t *testing.T) {
+			stubs := t.TempDir()
+			gh := fmt.Sprintf(`#!/bin/sh
+[ "$1 $2 $3 $4" = "api repos/iterion-cloud/iterion/compare/%s...%s --jq .status" ] || { echo "gh stub: $*" >&2; exit 64; }
+[ %q = FAIL ] && { echo "gh: HTTP 404" >&2; exit 1; }
+echo %q
+`, tc.release, tc.githubSHA, tc.compare, tc.compare)
+			if err := os.WriteFile(filepath.Join(stubs, "gh"), []byte(gh), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			r := runStepText(t, texts[docsWorkflowPath], t.TempDir(), map[string]string{
+				"RELEASE_SHA": tc.release, "GITHUB_SHA": tc.githubSHA, "GITHUB_REF_NAME": "main", "GITHUB_REPOSITORY": "iterion-cloud/iterion",
+				"GH_TOKEN": "t", "PATH": stubs + string(os.PathListSeparator) + os.Getenv("PATH"),
+			})
+			if r.code != tc.wantCode {
+				t.Fatalf("exit %d, want %d\nlog: %s", r.code, tc.wantCode, r.log)
+			}
+			if tc.wantCode == 1 && !strings.Contains(r.log, "::error::") && tc.compare != "FAIL" {
+				t.Errorf("a refusal without an ::error:: annotation:\n%s", r.log)
+			}
+			if strings.Contains(r.log, "::notice::") != tc.wantNotice {
+				t.Errorf("notice = %v, want %v:\n%s", !tc.wantNotice, tc.wantNotice, r.log)
 			}
 		})
 	}
@@ -425,19 +485,19 @@ func TestNoReleaseWorkflowHoldsAnAppToken(t *testing.T) {
 }
 
 // TestTheDocsAlertWatchesTheReleaseDispatch (F16): a release dispatches
-// docs.yml in place of its push, with source_sha, and nobody watches that
+// docs.yml in place of its push, with release_sha, and nobody watches that
 // run either: the alert opens on its failure and the resolve closes on its
-// success, like a push's. A manual dispatch, without source_sha, stays out.
+// success, like a push's. A manual dispatch, without release_sha, stays out.
 //
 // Mutation seen red: the alert back to `github.event_name == 'push'` alone.
 func TestTheDocsAlertWatchesTheReleaseDispatch(t *testing.T) {
 	wf := readDispatched(t, docsWorkflowPath)
 	for job, want := range map[string]string{
-		"alert": "failure() && (github.event_name == 'push' || inputs.source_sha != '')",
+		"alert": "failure() && (github.event_name == 'push' || inputs.release_sha != '')",
 		// deploy is skipped while the repository is private (#4213), so resolve
 		// reads each need's result rather than success(): a whole publish
 		// closes the issue, a cancelled deploy does not.
-		"resolve": "${{ !cancelled() && needs.build.result == 'success' && (needs.deploy.result == 'success' || (needs.deploy.result == 'skipped' && needs.build.outputs.private == 'true')) && (github.event_name == 'push' || inputs.source_sha != '') }}",
+		"resolve": "${{ !cancelled() && needs.build.result == 'success' && (needs.deploy.result == 'success' || (needs.deploy.result == 'skipped' && needs.build.outputs.private == 'true')) && (github.event_name == 'push' || inputs.release_sha != '') }}",
 	} {
 		if got := wf.Jobs[job].If; got != want {
 			t.Errorf("docs.yml's %s job runs under `if: %s`, want `if: %s`", job, got, want)

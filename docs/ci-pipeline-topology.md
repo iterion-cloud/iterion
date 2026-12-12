@@ -57,9 +57,11 @@ A release's commit and tag are written by `version.yml` under the job's own
 `GITHUB_TOKEN`, whose pushes start no workflow
 ([ADR-187](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md)):
 `version.yml` dispatches `release.yml`, `release-images.yml` and `image.yml`
-at the tag; `docs.yml` and `image.yml` on `main` with the release commit as
-`source_sha`; and 🧪 Tests and `windows.yml` on `main`, which take no
-`source_sha`, when the release writes into their push filters
+at the tag; `image.yml` on `main` with the release commit as `source_sha`
+and `docs.yml` with it as `release_sha`; and 🧪 Tests and `windows.yml` on
+`main`, which take no input, when the release writes into their push filters;
+the dispatches on `main` other than `docs.yml`'s only while `main` is still
+at the release commit
 ([how a release is written](merge-policy.md#how-a-release-is-written)).
 A dispatched `image.yml` completion fires `runner-image.yml` like a push one;
 `trivy.yml` is not dispatched, its image scan follows `image.yml`.

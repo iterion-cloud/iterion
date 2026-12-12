@@ -849,7 +849,8 @@ release; the job that runs release-it is untrusted by design. Four jobs:
   `Release-Run` trailer names the run) with `expectedHeadOid` the base, so a
   `main` that moved refuses it and nothing is written; the annotated tag
   (its tagger date is what the daily cap reads); the GitHub Release (the
-  section as its body, `make_latest` from the
+  section as its body, cut to the body's bound with a pointer to the raw
+  CHANGELOG.md — `releaseflow notes` prints it — `make_latest` from the
   [latest predicate](agents/workflow/release-line.md) on every create and
   edit — `release.yml` and `desktop-release.yml` attach assets, replace
   none, and leave the body as is); the dispatches; and the done marker
@@ -859,12 +860,15 @@ release; the job that runs release-it is untrusted by design. Four jobs:
 helper dispatches every workflow the tag's push and the commit's push
 would have started, computed from the release commit's own workflow
 definitions and diff. At the tag: `release.yml`, `release-images.yml` and
-`image.yml`. On the branch: `docs.yml` and `image.yml` with `source_sha`,
-which they check, so a `main` that moved in between fails that run rather
-than build another tree; 🧪 Tests and `windows.yml`, which take no
-`source_sha`, when the release writes into their push filters — a heavy
-run, as every dispatch is; and any other workflow whose push filter
-matches the diff. `trivy.yml` is not dispatched: its image scan follows
+`image.yml`. On the branch: `image.yml` with `source_sha`, and 🧪 Tests and
+`windows.yml`, which take no input, when the release writes into their push
+filters — a heavy run, as every dispatch is — and any other workflow whose
+push filter matches the diff, none of them once the branch moved past the
+release commit (a run on another tip is no signal about it); and
+`docs.yml` with `release_sha` however far the branch moved, since it
+builds the tip when the tip contains the release commit and fails
+otherwise.
+`trivy.yml` is not dispatched: its image scan follows
 `image.yml`'s completion.
 
 **What is trusted.** No commit message, committer, author, handover or

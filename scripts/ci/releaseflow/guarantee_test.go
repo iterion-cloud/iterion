@@ -65,6 +65,8 @@ type scenario struct {
 	stray    bool
 	branch   string // the released branch: main or release/v1
 	zero     bool   // the publish job's window has zero length
+	attempts string // the run's other attempt, written around its intent
+	reversed bool   // the run's jobs listed in reverse
 }
 
 func genScenario(r *rand.Rand, i int) scenario {
@@ -95,7 +97,12 @@ func genScenario(r *rand.Rand, i int) scenario {
 	if r.Intn(6) == 0 {
 		sc.delete = pick("README.md", "CHANGELOG.md", "charts/iterion/Chart.yaml")
 	}
-	sc.name = fmt.Sprintf("%03d-%s-%s-input=%q-breaking=%v-lie=%v-section=%s-handover=%s-forge=%s", i, sc.event, strings.ReplaceAll(sc.branch, "/", "_"), sc.input, sc.breaking != "", sc.lie, sc.section, sc.handover, sc.forge)
+	// The attempts draw from their own source, so the scenarios above stay
+	// the ones the seed always generated.
+	ar := rand.New(rand.NewSource(guaranteeSeed + int64(i)))
+	sc.attempts = []string{"", "", "", "", "failed-first", "rerun-after"}[ar.Intn(6)]
+	sc.reversed = ar.Intn(2) == 0
+	sc.name = fmt.Sprintf("%03d-%s-%s-input=%q-breaking=%v-lie=%v-section=%s-handover=%s-forge=%s-attempts=%s", i, sc.event, strings.ReplaceAll(sc.branch, "/", "_"), sc.input, sc.breaking != "", sc.lie, sc.section, sc.handover, sc.forge, sc.attempts)
 	return sc
 }
 
@@ -243,7 +250,7 @@ func forgeDerivation(t *testing.T, w *world, f *flow, base, branch, version, kin
 	case "ended-run":
 		ended := longAgo.Add(time.Hour)
 		w.gh.actionsRuns[run] = releaseRunFixture(run)
-		w.gh.actionsJobs[run] = []actionsJob{{Name: publishJob, Status: "completed", Conclusion: "success", StartedAt: &longAgo, CompletedAt: &ended}}
+		w.gh.actionsJobs[run] = []actionsJob{{Name: publishJob, RunAttempt: 1, Status: "completed", Conclusion: "success", StartedAt: &longAgo, CompletedAt: &ended}}
 		w.gh.addArtifact(run, intentArtifact, intentFile, in.encode())
 	case "mode":
 		// A run that recorded this very intent: only the mode refuses it.
@@ -428,6 +435,39 @@ func checkOnlyDerivations(t *testing.T, w *world, f *flow, sc scenario, forged s
 	return released
 }
 
+// withAttempts rewrites the live run's job history around the intent its
+// publish job uploaded, as a re-run leaves it: "failed-first" puts a failed
+// attempt 1 just before the attempt that recorded it, "rerun-after" a
+// failed attempt 2 just after; both stay within the clock skew of the
+// release commit, so both attempts' publish jobs were running then. The
+// verdicts must not move: the intent is judged on the attempt whose window
+// holds it, in either listing order. A run whose intent is a forger's, or
+// that recorded none, is left as it is: there the class has no honest
+// counterpart.
+func withAttempts(w *world, sc scenario) {
+	arts := w.gh.artifacts[fakeRunID]
+	if sc.attempts == "" || sc.zero || len(arts) != 1 || arts[0].CreatedAt == nil || strings.HasPrefix(sc.forge, "prepare-intent") {
+		return
+	}
+	created := *arts[0].CreatedAt
+	at := func(d time.Duration) time.Time { return created.Add(d) }
+	ptr := func(d time.Duration) *time.Time { v := at(d); return &v }
+	var jobs []actionsJob
+	switch sc.attempts {
+	case "failed-first":
+		jobs = append(attemptJobs(1, at(-4*time.Minute), at(-230*time.Second), ptr(-5*time.Second), "failure"),
+			attemptJobs(2, at(-3*time.Second), at(-2*time.Second), ptr(time.Hour), "success")...)
+	case "rerun-after":
+		jobs = append(attemptJobs(1, at(-70*time.Second), at(-60*time.Second), ptr(time.Second), "failure"),
+			attemptJobs(2, at(20*time.Second), at(30*time.Second), ptr(40*time.Second), "failure")...)
+	}
+	jobs = append([]actionsJob{gateJobFixture()}, jobs...)
+	if sc.reversed {
+		slices.Reverse(jobs)
+	}
+	w.gh.actionsJobs[fakeRunID] = jobs
+}
+
 // TestNoHandoverOrRefLandsAnythingButTheDerivation is the guarantee test
 // (P1, M4): generated attacks — both events, every kind of input, breaking
 // histories in each message shape, a prepare job lying about release-it's
@@ -442,7 +482,8 @@ func checkOnlyDerivations(t *testing.T, w *world, f *flow, sc scenario, forged s
 //
 // Mutations seen red: publish committing the handover's CHANGELOG.md with
 // the shape check dropped; accept passing any proposal; provenRun
-// accepting any run.
+// accepting any run; the intent judged on the earliest or the latest
+// attempt's publish job rather than the one whose window holds it.
 func TestNoHandoverOrRefLandsAnythingButTheDerivation(t *testing.T) {
 	r := rand.New(rand.NewSource(guaranteeSeed))
 	scenarios := make([]scenario, 0, guaranteeCases)
@@ -521,6 +562,7 @@ func TestNoHandoverOrRefLandsAnythingButTheDerivation(t *testing.T) {
 					// by a release commit on the maintenance line.
 					forged = forgeDerivation(t, w, f, base, "release/v1", "1.0.1", sc.forge)
 				}
+				withAttempts(w, sc)
 				_ = f.reconcile(ctx)
 				results <- checkOnlyDerivations(t, w, f, sc, forged) > 0
 			})
@@ -538,5 +580,165 @@ func TestNoHandoverOrRefLandsAnythingButTheDerivation(t *testing.T) {
 	t.Logf("seed %d: %d cases, %d published, %d refused or skipped", guaranteeSeed, guaranteeCases, landed, refused)
 	if landed == 0 || refused == 0 {
 		t.Errorf("the generator exercised one outcome only (%d published, %d refused): it proves nothing", landed, refused)
+	}
+}
+
+// forgeLiveRunRelease writes, as a second contents: write token can, v1.0.1's
+// valid derivation as a GitHub-signed bot commit naming the live run, its
+// pending marker and its annotated tag, and makes that derivation's intent
+// the run's one release-intent artifact. It returns the commit and its date.
+func forgeLiveRunRelease(t *testing.T, w *world, f *flow) (string, time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	base, version := w.baseSHA, "1.0.1"
+	if err := f.fetch("main"); err != nil {
+		t.Fatal(err)
+	}
+	files, err := f.derive(base, "main", version, sectionFor(version))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := intent{Run: fakeRunID, Event: "workflow_dispatch", Branch: "main", Base: base, Version: version, Recommended: version, Change: changeDigest(files)}
+	w.gh.artifacts[fakeRunID] = nil
+	w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, in.encode())
+	other := w.gh.client()
+	if err := other.CreateRef(ctx, "refs/"+pendingRef(version), base); err != nil {
+		t.Fatal(err)
+	}
+	var ci commitInput
+	ci.Branch.RepositoryNameWithOwner = fakeRepo
+	ci.Branch.BranchName = "main"
+	ci.ExpectedHeadOid = base
+	ci.Message.Headline = "chore: release v" + version
+	ci.Message.Body = flowTrailer + "\n" + baseTrailer + base + "\n" + runTrailer + fakeRunID
+	ci.FileChanges.Additions = []fileAddition{}
+	ci.FileChanges.Deletions = []fileDeletion{}
+	for _, p := range slices.Sorted(keysOf(bytesToStrings(files))) {
+		ci.FileChanges.Additions = append(ci.FileChanges.Additions, fileAddition{Path: p, Contents: base64.StdEncoding.EncodeToString(files[p])})
+	}
+	sha, err := other.CreateCommitOnBranch(ctx, ci)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := other.CreateTagObject(ctx, "v"+version, tagMessage(version), sha, tagger{Name: botAuthor, Email: "x@users.noreply.github.com", Date: time.Now().UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.CreateRef(ctx, "refs/tags/v"+version, obj); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fetch("main"); err != nil {
+		t.Fatal(err)
+	}
+	at, err := f.committedAt(sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha, at
+}
+
+// TestAPrepareEraIntentIsRefusedAcrossAttempts: a forger's valid derivation
+// naming the live run, whose intent a prepare job uploaded, under re-run
+// listings built around the forged commit — the upload between attempt 1's
+// publish and attempt 2's, at the very second attempt 2's prepare ends and
+// its publish starts, in a prepare listed under both attempts, and with only
+// attempt 2's publish near the commit — is never adopted nor published, in
+// either listing order. The same listings with the intent uploaded by a
+// publish job (the controls) are adopted, so the refusals are not vacuous.
+func TestAPrepareEraIntentIsRefusedAcrossAttempts(t *testing.T) {
+	job := func(name string, attempt int, start time.Time, end *time.Time) actionsJob {
+		j := actionsJob{Name: name, RunAttempt: attempt, Status: "in_progress", StartedAt: &start}
+		if end != nil {
+			conclusion := "failure"
+			if name == prepareJob {
+				conclusion = "success"
+			}
+			j.Status, j.Conclusion, j.CompletedAt = "completed", conclusion, end
+		}
+		return j
+	}
+	ptr := func(t time.Time) *time.Time { return &t }
+	for _, sh := range []struct {
+		name    string
+		created func(at time.Time) time.Time
+		jobs    func(at, c time.Time) []actionsJob
+		adopted bool
+	}{
+		{"attempt 2's prepare uploads between the two publish windows", func(at time.Time) time.Time { return at.Add(-30 * time.Second) }, func(at, c time.Time) []actionsJob {
+			return []actionsJob{
+				job(prepareJob, 1, at.Add(-10*time.Minute), ptr(at.Add(-9*time.Minute))),
+				job(publishJob, 1, at.Add(-9*time.Minute+5*time.Second), ptr(c.Add(-10*time.Second))),
+				job(prepareJob, 2, c.Add(-20*time.Second), ptr(c.Add(5*time.Second))),
+				job(publishJob, 2, c.Add(6*time.Second), nil),
+			}
+		}, false},
+		{"the upload in the very second attempt 2's prepare ends and its publish starts", func(at time.Time) time.Time { return at.Add(-30 * time.Second) }, func(at, c time.Time) []actionsJob {
+			return []actionsJob{
+				job(prepareJob, 1, at.Add(-10*time.Minute), ptr(at.Add(-9*time.Minute))),
+				job(publishJob, 1, at.Add(-9*time.Minute+5*time.Second), ptr(c.Add(-10*time.Second))),
+				job(prepareJob, 2, c.Add(-20*time.Second), ptr(c)),
+				job(publishJob, 2, c, nil),
+			}
+		}, false},
+		{"attempt 1's prepare uploads, listed under both attempts", func(at time.Time) time.Time { return at.Add(-100 * time.Second) }, func(at, c time.Time) []actionsJob {
+			return []actionsJob{
+				job(prepareJob, 1, c.Add(-20*time.Second), ptr(c.Add(time.Second))),
+				job(publishJob, 1, c.Add(2*time.Second), ptr(c.Add(60*time.Second))),
+				job(prepareJob, 2, c.Add(-20*time.Second), ptr(c.Add(time.Second))),
+				job(publishJob, 2, c.Add(90*time.Second), nil),
+			}
+		}, false},
+		{"only attempt 2's publish is near the commit", func(at time.Time) time.Time { return at.Add(-20 * time.Second) }, func(at, c time.Time) []actionsJob {
+			return []actionsJob{
+				job(prepareJob, 1, at.Add(-30*time.Minute), ptr(at.Add(-29*time.Minute))),
+				job(publishJob, 1, at.Add(-29*time.Minute+5*time.Second), ptr(at.Add(-20*time.Minute))),
+				job(prepareJob, 2, c.Add(-60*time.Second), ptr(c.Add(3*time.Second))),
+				job(publishJob, 2, c.Add(4*time.Second), ptr(at.Add(time.Minute))),
+			}
+		}, false},
+		{"control: attempt 2's publish uploads, attempt 1's ended within the skew", func(at time.Time) time.Time { return at.Add(-5 * time.Second) }, func(at, c time.Time) []actionsJob {
+			return []actionsJob{
+				job(prepareJob, 1, at.Add(-10*time.Minute), ptr(at.Add(-9*time.Minute))),
+				job(publishJob, 1, at.Add(-9*time.Minute+5*time.Second), ptr(at.Add(-90*time.Second))),
+				job(prepareJob, 2, at.Add(-90*time.Second), ptr(at.Add(-90*time.Second))),
+				job(publishJob, 2, at.Add(-60*time.Second), nil),
+			}
+		}, true},
+		{"control: attempt 1's publish uploads, attempt 2 re-runs within the skew", func(at time.Time) time.Time { return at.Add(-5 * time.Second) }, func(at, c time.Time) []actionsJob {
+			return []actionsJob{
+				job(prepareJob, 1, at.Add(-3*time.Minute), ptr(at.Add(-2*time.Minute))),
+				job(publishJob, 1, at.Add(-110*time.Second), ptr(at.Add(10*time.Second))),
+				job(prepareJob, 2, at.Add(-3*time.Minute), ptr(at.Add(-2*time.Minute))),
+				job(publishJob, 2, at.Add(70*time.Second), nil),
+			}
+		}, true},
+	} {
+		for _, order := range []string{"as listed", "reversed"} {
+			t.Run(sh.name+", "+order, func(t *testing.T) {
+				w := newWorld(t)
+				var log bytes.Buffer
+				f := w.flow(&log)
+				sha, at := forgeLiveRunRelease(t, w, f)
+				c := sh.created(at)
+				w.gh.artifacts[fakeRunID][0].CreatedAt = &c
+				jobs := append([]actionsJob{gateJobFixture()}, sh.jobs(at, c)...)
+				if order == "reversed" {
+					slices.Reverse(jobs)
+				}
+				w.gh.actionsJobs[fakeRunID] = jobs
+				verified := f.verifyTag(context.Background(), "refs/tags/v1.0.1", sha, &bytes.Buffer{})
+				reconciled := f.reconcile(context.Background())
+				done := w.originRef("refs/"+doneRef("1.0.1")) != ""
+				if sh.adopted {
+					if verified != nil || reconciled != nil || !done {
+						t.Errorf("the control is not adopted: verify-tag %v; reconcile %v; done=%v\n%s", verified, reconciled, done, log.String())
+					}
+					return
+				}
+				if verified == nil || done || w.gh.releases["v1.0.1"] != nil {
+					t.Errorf("a prepare job's intent was adopted: verify-tag %v; reconcile %v; done=%v", verified, reconciled, done)
+				}
+			})
+		}
 	}
 }

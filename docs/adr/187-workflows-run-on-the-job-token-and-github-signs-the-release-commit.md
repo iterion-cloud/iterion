@@ -148,21 +148,49 @@ in their own changes and keep token-bureau until then.
   release commit's own workflow definitions and dispatches each one its
   tag's push would start (at the tag) and each one its push onto the
   released branch would start, path filters applied to the committed diff
-  (on the branch, with `source_sha` when the workflow declares it). For a
-  release of `main` this is `release.yml`, `release-images.yml` and
-  `image.yml` at the tag; `docs.yml` and `image.yml` on `main` with
-  `source_sha`; and, without it (neither declares the input), 🧪 Tests on
-  `main` when the release writes beyond the four paths `tests.yml` ignores
-  and 🪟 `windows.yml` when it writes into its path filter (both on a
-  `cmd/release-floors` realignment of `pkg/` pins) — a heavy run, as every
-  dispatched Tests run is.
+  (on the branch, with the release commit as each input the workflow
+  declares: `source_sha` or `release_sha`). For a release of `main` this
+  is `release.yml`, `release-images.yml` and `image.yml` at the tag;
+  `image.yml` on `main` with `source_sha` and `docs.yml` with
+  `release_sha`; and, with no input, 🧪 Tests on `main` when the release
+  writes beyond the four paths `tests.yml` ignores and 🪟 `windows.yml`
+  when it writes into its path filter (both on a `cmd/release-floors`
+  realignment of `pkg/` pins) — a heavy run, as every dispatched Tests run
+  is.
 - **`trivy.yml` leaves the list.** Its image scan already follows
   `image.yml`'s completion through `workflow_run`, which a dispatched run
   fires too; a filesystem scan of a release commit, which changes no
   lockfile, adds nothing to the pull-request and weekly scans.
-- **A dispatch on a branch builds the release commit or nothing.**
-  `docs.yml` and `image.yml` take a `source_sha` input and fail when the
-  branch moved past it: that later push starts its own runs.
+- **A branch dispatch is a signal about the release commit, except the
+  site's.** A merge can land between the release commit and its
+  dispatches, and a dispatch runs the branch's tip.
+  - `image.yml` (`source_sha`, the commit it builds, failing on another),
+    🧪 Tests and `windows.yml` (no input: they test the release commit)
+    are not dispatched once the branch moved past the release commit, with
+    a notice: a run on another tip is not that signal. `image.yml`'s
+    `:edge` comes from the next push to `main` (its push trigger has no
+    path filter); the merge's own push tests the tip when its paths ask.
+  - `docs.yml` (`release_sha`) builds the tip when the tip contains the
+    release commit (GitHub's compare API answers `ahead`, with a notice),
+    and fails otherwise: the site is the branch's latest state, and the
+    merge's own push may start no docs run. It is dispatched however far
+    the branch moved, with the inputs the tip's `docs.yml` declares (a
+    dispatch runs the tip's definition); a tip whose `docs.yml` takes no
+    dispatch gets a notice.
+    A reconcile retry dispatches it once: a dispatched run of it on the
+    branch, created after the release commit, whose head is the release
+    commit or descends from it, and queued, in progress or concluded
+    success, already holds the release — read on the first page of 100
+    runs, newest first; when none there holds it, the flow dispatches (a
+    duplicate docs build is harmless), and a run whose head cannot be
+    fetched is passed over. A tip that does not contain the release commit
+    is an error, which the next reconcile retries; once a force-push leaves
+    the branch without the release commit at all, that reconcile finds no
+    release on it and deletes the pending marker ("never landed"), and the
+    tag and the Release stay. A tip whose `docs.yml` requires an input the
+    release does not know gets a notice. No dispatched
+    run can start `version.yml` again on a moved branch, since 🧪 Tests,
+    whose completion does, is not dispatched there.
 - **The version is release-it's, within bounds; the release commit is
   derived, never taken.** The job that runs release-it, its plugins, hooks
   and pnpm (`prepare`) is untrusted by design: it reads only, holds no
@@ -183,8 +211,8 @@ in their own changes and keep token-bureau until then.
   `HEADER` (`writeChangelog`, JavaScript's `trim` included), and unless
   the section is within bounds: one release heading, no control character
   but newline and tab, the bare `<details><summary>why</summary>` fold as
-  its only details or summary markup, at most 100000 UTF-16 units (GitHub
-  refuses a Release body past 125000) — and derives the tree in a worktree
+  its only details or summary markup; its size is no bound (see the
+  Release body below) — and derives the tree in a worktree
   of the base: the version in `package.json` (that value, no other byte)
   and `Chart.yaml`, the section, main's floors aligner, main's corpus
   re-pin. No deletion, no other path, no mode but 100644. A release line
@@ -209,12 +237,75 @@ in their own changes and keep token-bureau until then.
     strictly after the publish job started and after the run's prepare job
     completed (no clock skew on that bound; the skew is kept only against
     the commit's date), and no later than the publish job completed. The
-    bounds come from the publish job's own attempt: a later attempt of the
-    run (a re-run, its prepare skipped or still queued) neither moves them
-    nor strands the release. A re-run of a publish job that already
-    uploaded its intent fails on the duplicate artifact name (409); the
-    release stays pending and the next run's reconcile finishes it from the
-    first attempt's intent.
+    bounds come from the attempt that recorded the intent: among the
+    publish jobs of every attempt running when the release was written,
+    the one whose window holds the intent's creation, and the prepare job
+    of that same attempt. A later attempt never moves them.
+  - **A re-run keeps or loses the intent by its kind.**
+    - "Re-run failed jobs" (or one job) keeps the run's artifacts. A
+      publish that failed after its release commit re-decides over the
+      carried-over gate, finds the branch moved past its base, and ends
+      green with a notice before any upload; the next run's reconcile
+      finishes the release from the first attempt's intent. A publish
+      that failed before its commit uploads its intent again and fails on
+      the duplicate artifact name (409, the upload action's refusal);
+      nothing is pending past that run's own marker, which the next
+      reconcile deletes, and the next run releases.
+    - "Re-run all jobs" deletes the run's earlier artifacts
+      (actions/upload-artifact#585). **Never re-run all jobs of a
+      `version.yml` run that wrote a release commit**: its intent is gone,
+      and every later run's reconcile refuses the pending release ("run N
+      carries no release-intent artifact"), naming the recovery by how far
+      the release got:
+      - no tag `vX.Y.Z` yet: delete the pending marker
+        (`refs/tags/releaseflow-pending-vX.Y.Z`), revert the release
+        commit on its branch, then release the version again by a dispatch
+        naming it;
+      - tagged, the run shows the loss — a publish job running when the
+        commit was written concluded failure and a later attempt followed
+        (a publish job that skipped green or still runs records no intent
+        by design) — and the commit is byte for byte the fresh derivation
+        of a version that run could cut (the base release's patch or minor;
+        its major only for a dispatch main's hold releases): never revert
+        (a reverted tagged release leaves a tag no release passes, and the
+        next release is cut below it). Delete the pending marker only. The
+        workflows that run `verify-tag` (`release.yml`,
+        `desktop-release.yml`) refuse the unproven tag from now on. The
+        refusal reads the Release:
+        - none: create it not Latest, `releaseflow notes -version X.Y.Z
+          -repo OWNER/NAME > notes.md` then `gh release create vX.Y.Z
+          --title vX.Y.Z --latest=false --notes-file notes.md` (`notes`
+          prints the body `publishRelease` writes, cut to its bound);
+        - one with assets (uploaded while the intent existed): nothing;
+        - one with no assets that main's predicate made Latest: `gh release
+          edit v<previous> --latest`, since install.sh, the Windows one-liner
+          and the desktop updater fetch Latest's binaries (on a release
+          line the predicate keeps Latest where it is, and nothing is
+          edited);
+        and the dispatches the release owes but those of the `verify-tag`
+        workflows, which the refusal lists (on a moved branch, only
+        `docs.yml`'s). The next release cuts above it;
+      - any other commit with no intent is not adopted: an operator
+        inspects it and never publishes it. A check that could not run (a
+        fetch, the derivation) says so, and the next reconcile retries.
+  - **What a re-run's job listing carries.** `releaseflow` lists a run's
+    jobs with `filter=all` (one page of 100, or a refusal): every attempt's
+    jobs, each with its `run_attempt`, where `filter=latest` (GitHub's
+    default) returns the latest attempt's only. Re-running failed jobs, or
+    one job, re-runs it and the jobs that need it; the others keep their
+    outputs from the earlier attempt. In `version.yml`, a re-run of a
+    failed `publish` re-runs `publish` alone (nothing needs it), and
+    `reconcile`, `gate` and `prepare` carry over. The flow reads the
+    listing by window, never by order: the publish jobs running at the
+    commit's date (2 minutes of skew), then the one whose window holds the
+    intent's `created_at` — the same window listed under several attempts
+    is one execution, judged on its lowest attempt, and two windows that
+    both hold it are refused. The prepare job is read under that publish
+    job's own `run_attempt`, exactly one, completed with success: a
+    carried-over prepare listed under its earlier attempt only leaves the
+    re-run's publish with none, and that publish writes nothing (the next
+    run releases). A job the listing gives no `run_attempt` (it decodes as
+    0) is refused.
   - Every `version.yml` run, before any guard can turn it away, finishes
     each pending release — on `main` or its major's `release/vN` line,
     wherever its commit landed. Any holder of a `contents: write` token can
@@ -294,6 +385,18 @@ in their own changes and keep token-bureau until then.
   job restoring that cache would read: no trusted job of the release flow
   restores a cache (`cache: false`), and workflows that do read it on the
   same ref are the residual.
+- **The commit parser's time.** `conventional-commits-parser` 7.1.2 reads
+  issue references with a pattern (`getReferencePartsRegex`) whose lazy
+  prefix makes a long unbroken word cubic and a long header line
+  quadratic: a 3200-character word takes 19 s, one of about 12000 several
+  minutes, in both the recommendation and the changelog of the prepare
+  job, whose timeout then blocks every release while the commit is in
+  range. No option bounds it before the parser — the plugin's
+  `parserOpts` replace the issue prefixes, not that prefix, and its
+  `gitRawCommitsOpts.format` is git's pretty format, which bounds no word.
+  The fix is a reviewed patch of that one pattern (pnpm
+  `patchedDependencies`) and its upstream report; until then such a commit
+  is the residual.
 - **What the bounds leave to release-it.** The prepare job is untrusted,
   and the version is its proposal: a compromised prepare job can hand over
   a patch or minor recommendation for a history that breaks, and the cut
@@ -343,26 +446,72 @@ in their own changes and keep token-bureau until then.
   markdown renderer refuses the changelog sources, which `vitepress dev`
   would otherwise compile. `docs/scripts/changelog-inert.build.test.mjs`
   holds the guarantee on a real `vitepress build` of a hostile changelog,
-  and the docs build runs it. The release flow still refuses a section with a
-  comment or a `<<<` line, the writer still writes them as text, and attrs
-  stay off on every page. The `docs.yml` build job holds a read-only token;
-  only its deploy job writes to Pages.
-- **`docs.yml` and `source_sha`.** A dispatched docs build whose branch
-  moved past the release commit fails rather than build the tip: that
-  later push starts its own docs build, which contains the release.
+  and the docs build runs it. The release flow still refuses a section
+  with an HTML comment, a `<<<` line, a C0 control character other than
+  newline and tab or DEL, a second release heading (`# [`, `## [`, or one
+  to three `#` before a version), and details or summary markup other than
+  the why fold — case folded on ASCII only, as HTML folds a tag name and
+  the writer's expressions match. The writer keeps commit text within
+  those bounds: it
+  escapes a comment opener (`&lt;!--`), a line-opening `<<<` (`&lt;<<`), a
+  line-opening heading, blockquote, fence or container (a backslash), a
+  `<details` or `<summary` prefix outside a code span (`&lt;`), `![` and
+  `[[toc]]`, and turns a C0 or C1 control character other than
+  newline and tab, DEL, U+2028, U+2029 and the bidirectional marks,
+  embeddings, overrides and isolates into a space. It cuts a subject, a
+  header and a note at 2000 characters, a scope at 100 and a why at 500,
+  keeps at most 50 references per entry — none whose owner, repository
+  and issue run past 40 characters — and 3 notes per commit, linking the
+  rest, and cuts an unknown type's heading at 40. That is hygiene: a
+  section has no size bound, since merged commits cannot be shortened.
+  The GitHub Release body has a hard limit: the API refuses one past
+  125000 characters, in a unit GitHub does not document. `releaseBody`
+  bounds it in UTF-8 bytes, at least as many as UTF-16 units or code
+  points: the section whole within 100000 bytes, and otherwise its longest
+  prefix of whole entries within them — every why fold closed, no group
+  heading left without its entries; the bare release heading when the
+  heading line alone is past the bound — then a line pointing to the raw
+  CHANGELOG.md at the tag, which keeps the whole section (the raw file,
+  since CHANGELOG.md is past the size GitHub renders, and the docs site
+  is not deployed while the repository is private). The docs site renders
+  the section whole. The API commit carries CHANGELOG.md whole; its
+  mutation's size limit is measured only up to 2.1 MB of JSON.
+  `TestTheWriterOutputAlwaysPassesTheSectionBounds` holds it on
+  2000 seeded hostile commits through the real parser and writer. Attrs
+  stay off on every page. The section bounds stop there: a code span, an
+  HTML-block opener, a list-nested fence, container or `<<<`, and an
+  `<img` get no bound of their own — the inert renderer and GitHub's
+  sanitiser keep them inert, and every new bound risks refusing a
+  legitimate section, which blocks every release. The `docs.yml` build job
+  holds a read-only token; only its deploy job writes to Pages.
+- **`docs.yml` and `release_sha`.** The site is the branch's latest
+  state. A dispatched docs build whose branch moved past the release
+  commit builds the tip when the tip contains it, and fails (and alerts)
+  when it does not; the release commit itself builds as before.
 - **Not verified live.** The Actions API calls `releaseflow` makes — a
   run, its jobs (`filter=all`), its artifacts by name and an artifact's zip
   (a redirect to blob storage) — and GitHub's answers about job windows
   against a commit's committer date (2 minutes of skew allowed) are
-  exercised against a fake. So is `GET
-  /orgs/{org}/packages/container/charts%2Fiterion` under the job token:
+  exercised against a fake, and so is the `run_attempt` under which a
+  re-run lists a job it carried over, and the order of the workflow-runs
+  listing that finds a `docs.yml` run on a moved branch: newest first,
+  which GitHub does not document (a review observed it live on cli/cli
+  and nodejs/node).
+  So is `GET /orgs/{org}/packages/container/charts%2Fiterion` under the
+  job token:
   the package must be linked to the repository (package settings →
   Manage Actions access) for `GITHUB_TOKEN` to read it, which is checked
   before the first release. So is the repository's artifact retention
   (`GET /repos/{owner}/{repo}/actions/permissions/artifact-and-log-retention`,
   at least the intent's 90 days), and whether a finished job's runtime
   token can still upload or delete artifacts of its run — the intent's
-  lower bound assumes the prepare job's cannot once it completed.
+  lower bound assumes the prepare job's cannot once it completed. Two more
+  premises rest on third-party reports only: that a run's attempts never
+  overlap (GitHub offers no re-run while the run is in progress), which
+  the window selection's disjointness rests on; and that "Re-run all
+  jobs" deletes the run's earlier artifacts while "Re-run failed jobs"
+  keeps them (actions/upload-artifact#585, GitHub community discussion
+  #17854).
 
 ### Empirical checks (probes of 2026-12-11, under the owner's token; the refs were deleted)
 

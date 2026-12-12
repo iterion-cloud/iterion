@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
 )
@@ -171,7 +172,7 @@ func TestTheReleaseWritesEachStageThroughTheAPI(t *testing.T) {
 	})
 	t.Run("dispatch", func(t *testing.T) {
 		want := []string{
-			"docs.yml@main map[source_sha:" + sha + "]",
+			"docs.yml@main map[release_sha:" + sha + "]",
 			"image.yml@main map[source_sha:" + sha + "]",
 			"image.yml@v1.1.0",
 			"release-images.yml@v1.1.0",
@@ -659,8 +660,16 @@ func TestAnEarlierReleasesRunIsNotThisOnes(t *testing.T) {
 	}
 }
 
-// TestABranchDispatchIsMootOnceTheBranchMoved (F13).
-func TestABranchDispatchIsMootOnceTheBranchMoved(t *testing.T) {
+// TestOnlyTheDocsDispatchOutlivesAMovedBranch (F13): once a merge landed
+// after the release commit, a branch dispatch runs the tip. A target that
+// is a signal about the release commit — image.yml builds it (source_sha),
+// 🧪 Tests tests it — is not dispatched, with a notice; docs.yml, which
+// builds the tip when it holds the release (release_sha), is, with the
+// inputs the tip's definition declares.
+//
+// Mutations seen red: docs.yml skipped once the branch moved; 🧪 Tests
+// dispatched once it moved; release_sha not sent.
+func TestOnlyTheDocsDispatchOutlivesAMovedBranch(t *testing.T) {
 	w := newWorld(t)
 	f, log := mustFlow(t, w)
 	w.prepare("1.1.0", punctuated, nil)
@@ -674,12 +683,201 @@ func TestABranchDispatchIsMootOnceTheBranchMoved(t *testing.T) {
 	if err := f.dispatch(context.Background(), rc); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"image.yml@v1.1.0", "release-images.yml@v1.1.0", "release.yml@v1.1.0"}
+	want := []string{"docs.yml@main map[release_sha:" + rc.SHA + "]", "image.yml@v1.1.0", "release-images.yml@v1.1.0", "release.yml@v1.1.0"}
 	if got := slices.Sorted(slices.Values(w.gh.dispatched)); !slices.Equal(got, want) {
-		t.Errorf("dispatched %v, want only the tag's %v", got, want)
+		t.Errorf("dispatched %v, want %v", got, want)
 	}
-	if !strings.Contains(log.String(), "::notice::docs.yml@main not dispatched: main moved to") {
-		t.Errorf("no notice for the moot branch dispatch:\n%s", log)
+	for _, target := range []string{"image.yml@main", "tests.yml@main"} {
+		if !strings.Contains(log.String(), "::notice::"+target+" not dispatched: it runs on the release commit "+rc.SHA+", and main moved to") {
+			t.Errorf("no notice for the moot %s:\n%s", target, log)
+		}
+	}
+}
+
+// TestAPendingReleaseDispatchesEachTargetOnce (P1): while a release stays
+// pending (one tag dispatch keeps failing), every reconcile retries the
+// dispatches, and each branch target is dispatched at most once — on an
+// unmoved branch and on one a merge moved past the release. A dispatched
+// 🧪 Tests run, whose completion starts version.yml again, is never
+// dispatched twice.
+//
+// Mutation seen red: the contained target's run lookup matched on the
+// release commit's head alone.
+func TestAPendingReleaseDispatchesEachTargetOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		moved bool
+		want  map[string]int
+	}{
+		{"main not moved", false, map[string]int{"docs.yml@main": 1, "image.yml@main": 1, "tests.yml@main": 1}},
+		{"main moved", true, map[string]int{"docs.yml@main": 1, "image.yml@main": 0, "tests.yml@main": 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			f, log := mustFlow(t, w)
+			w.prepare("1.1.0", punctuated, nil)
+			pendingCommit(t, w, f)
+			if tc.moved {
+				landOnMain(t, w, "fix: merged after the release", nil)
+			}
+			w.gh.fail["dispatches/release-images.yml"] = 1000
+			for range 3 {
+				if err := f.reconcile(context.Background()); err == nil {
+					t.Fatalf("reconcile finished a release whose dispatch keeps failing\n%s", log)
+				}
+			}
+			for target, want := range tc.want {
+				n := 0
+				for _, d := range w.gh.dispatched {
+					if d == target || strings.HasPrefix(d, target+" ") {
+						n++
+					}
+				}
+				if n != want {
+					t.Errorf("%s dispatched %d times over three reconciles, want %d: %v", target, n, want, w.gh.dispatched)
+				}
+			}
+		})
+	}
+}
+
+// TestOnlyALiveDocsRunHoldsTheRelease: on a moved branch, a docs.yml run
+// already dispatched after the release commit on a tip that holds it
+// stands in for the release's own only while it is queued, in progress or
+// concluded success; a cancelled manual run does not, and the flow
+// dispatches. A first page of 100 runs all newer than the release commit is
+// scanned for one that holds the release, and the flow dispatches when none
+// does; a run whose head cannot be fetched is passed over. A branch
+// rewritten without the release commit is an error: the dispatch is retried.
+//
+// Mutations seen red: the run's state ignored; a full page refused; an
+// unfetchable head fatal; the rewritten branch a notice.
+func TestOnlyALiveDocsRunHoldsTheRelease(t *testing.T) {
+	setup := func(t *testing.T) (*world, *flow, *bytes.Buffer, releaseCommit, string) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		w.prepare("1.1.0", punctuated, nil)
+		rc := pendingCommit(t, w, f)
+		for _, stage := range []func(context.Context, releaseCommit) error{f.tagRelease, f.publishRelease} {
+			if err := stage(context.Background(), rc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w, f, log, rc, landOnMain(t, w, "fix: merged after the release", nil)
+	}
+	docsDispatches := func(w *world) int {
+		n := 0
+		for _, d := range w.gh.dispatched {
+			if strings.HasPrefix(d, "docs.yml@main") {
+				n++
+			}
+		}
+		return n
+	}
+	for _, tc := range []struct {
+		status, conclusion string
+		want               int
+	}{
+		{"completed", "cancelled", 1},
+		{"completed", "failure", 1},
+		{"in_progress", "", 0},
+		{"completed", "success", 0},
+	} {
+		t.Run("a manual run "+tc.status+" "+tc.conclusion, func(t *testing.T) {
+			w, f, log, rc, tip := setup(t)
+			created := time.Now()
+			w.gh.runs["docs.yml"] = append(w.gh.runs["docs.yml"], workflowRun{ID: 900, Event: "workflow_dispatch", HeadBranch: "main", HeadSHA: tip, CreatedAt: &created, Status: tc.status, Conclusion: tc.conclusion})
+			if err := f.dispatch(context.Background(), rc); err != nil {
+				t.Fatalf("dispatch: %v\n%s", err, log)
+			}
+			if got := docsDispatches(w); got != tc.want {
+				t.Errorf("docs.yml dispatched %d times beside a %s/%s manual run, want %d: %v", got, tc.status, tc.conclusion, tc.want, w.gh.dispatched)
+			}
+		})
+	}
+	t.Run("a branch rewritten without the release commit", func(t *testing.T) {
+		w, f, log, rc, _ := setup(t)
+		gittest.Run(t, w.origin, "update-ref", "refs/heads/main", rc.Parent)
+		err := f.dispatch(context.Background(), rc)
+		if err == nil || !strings.Contains(err.Error(), "which does not contain the release commit "+rc.SHA) || docsDispatches(w) != 0 {
+			t.Errorf("dispatch on a rewritten branch = %v, docs dispatched %d times\n%s", err, docsDispatches(w), log)
+		}
+	})
+	for _, holder := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a first page of runs all newer than the release commit, the newest holding it: %v", holder), func(t *testing.T) {
+			w, f, log, rc, tip := setup(t)
+			for i := range 101 {
+				created := time.Now()
+				head := rc.Parent
+				if holder && i == 100 {
+					head = tip
+				}
+				w.gh.runs["docs.yml"] = append(w.gh.runs["docs.yml"], workflowRun{ID: int64(1000 + i), Event: "workflow_dispatch", HeadBranch: "main", HeadSHA: head, CreatedAt: &created, Status: "completed", Conclusion: "success"})
+			}
+			want := 1
+			if holder {
+				want = 0
+			}
+			if err := f.dispatch(context.Background(), rc); err != nil || docsDispatches(w) != want {
+				t.Errorf("dispatch over 101 newer runs = %v, docs dispatched %d times, want %d\n%s", err, docsDispatches(w), want, log)
+			}
+		})
+	}
+	t.Run("a run whose head cannot be fetched", func(t *testing.T) {
+		w, f, log, rc, _ := setup(t)
+		created := time.Now()
+		w.gh.runs["docs.yml"] = append(w.gh.runs["docs.yml"], workflowRun{ID: 900, Event: "workflow_dispatch", HeadBranch: "main", HeadSHA: strings.Repeat("e", 40), CreatedAt: &created, Status: "completed", Conclusion: "success"})
+		if err := f.dispatch(context.Background(), rc); err != nil || docsDispatches(w) != 1 {
+			t.Errorf("dispatch beside an unfetchable run = %v, docs dispatched %d times, want 1\n%s", err, docsDispatches(w), log)
+		}
+	})
+}
+
+// TestADocsDispatchRunsTheTipsDefinition (P2): a dispatch on a moved branch
+// runs the tip's docs.yml, which a later merge may have changed. The inputs
+// sent are those the tip declares — a renamed input is not sent, and the
+// release finishes rather than fail with a 422 on every reconcile — and a
+// tip whose docs.yml takes no dispatch is skipped with a notice.
+//
+// Mutation seen red: the release commit's inputs sent as they are.
+func TestADocsDispatchRunsTheTipsDefinition(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(repoRoot, ".github/workflows/docs.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, from, to, want, notice string
+	}{
+		{"the input renamed", "      release_sha:\n", "      release_commit:\n", "docs.yml@main", ""},
+		{"no dispatch trigger", "  workflow_dispatch:\n", "  repository_dispatch:\n", "", "takes no workflow_dispatch"},
+		{"a required input with no default", "      release_sha:\n", "      site_root:\n        required: true\n      release_sha:\n", "", "requires the input site_root"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			f, log := mustFlow(t, w)
+			w.prepare("1.1.0", punctuated, nil)
+			pendingCommit(t, w, f)
+			edited := strings.Replace(string(src), tc.from, tc.to, 1)
+			if edited == string(src) {
+				t.Fatalf("docs.yml has no %q", tc.from)
+			}
+			landOnMain(t, w, "ci(docs): edit the dispatch", map[string]string{".github/workflows/docs.yml": edited})
+			if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+				t.Fatalf("reconcile = %v\n%s", err, log)
+			}
+			var docs []string
+			for _, d := range w.gh.dispatched {
+				if strings.HasPrefix(d, "docs.yml@") {
+					docs = append(docs, d)
+				}
+			}
+			if want := []string{tc.want}; (tc.want == "" && len(docs) != 0) || (tc.want != "" && !slices.Equal(docs, want)) {
+				t.Errorf("docs dispatches %v, want %q", docs, tc.want)
+			}
+			if tc.notice != "" && !strings.Contains(log.String(), tc.notice) {
+				t.Errorf("no notice %q:\n%s", tc.notice, log)
+			}
+		})
 	}
 }
 
@@ -696,7 +894,7 @@ func TestReconcileFinishesAPendingRelease(t *testing.T) {
 		wantDispatch []string
 	}{
 		{name: "commit written, tag object refused", wantDispatch: complete},
-		{name: "commit written, then buried by a merge", buried: true, wantDispatch: []string{"image.yml@v1.1.0", "release-images.yml@v1.1.0", "release.yml@v1.1.0"}},
+		{name: "commit written, then buried by a merge", buried: true, wantDispatch: []string{"docs.yml@main", "image.yml@v1.1.0", "release-images.yml@v1.1.0", "release.yml@v1.1.0"}},
 		{name: "tagged, no Release", stop: func(t *testing.T, w *world, f *flow, rc releaseCommit) {
 			if err := f.tagRelease(context.Background(), rc); err != nil {
 				t.Fatal(err)
