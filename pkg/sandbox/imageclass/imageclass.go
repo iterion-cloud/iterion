@@ -2,7 +2,7 @@
 // sandbox image classes: the bare names a workflow's `sandbox: { image: … }`
 // may declare instead of a full image reference (`image: rgaa`). Each class
 // names one `sandbox/<class>/Dockerfile` of this tree, published as
-// ghcr.io/socialgouv/iterion-sandbox-<class> (docs/sandbox.md); pkg/runtime
+// ghcr.io/iterion-cloud/iterion-sandbox-<class> (docs/sandbox.md); pkg/runtime
 // resolves the name to that reference, pinned to the running binary.
 //
 // The vocabulary is a closed list on purpose (#2632): the image is the code

@@ -3027,7 +3027,7 @@ agent a:
 workflow test:
   entry: a
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-slim:1.0.0"
+    image: "ghcr.io/iterion-cloud/iterion-sandbox-slim:1.0.0"
   a -> done
 `
 	r := compileFile(t, src)
@@ -3061,7 +3061,7 @@ agent a:
 workflow test:
   entry: a
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-browser:1.0.0"
+    image: "ghcr.io/iterion-cloud/iterion-sandbox-browser:1.0.0"
   a -> done
 `
 	r := compileFile(t, src)
@@ -3127,7 +3127,7 @@ agent a:
 workflow test:
   entry: a
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-slim:1.0.0"
+    image: "ghcr.io/iterion-cloud/iterion-sandbox-slim:1.0.0"
   a -> done
 `
 	r := compileFile(t, src)

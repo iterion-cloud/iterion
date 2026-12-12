@@ -1844,6 +1844,6 @@ tasks:
       - scripts/board-epics-sync.sh {{if eq .APPLY "1"}}--apply{{end}}
 
   docker:build:
-    desc: Build the iterion container image locally (tagged ghcr.io/socialgouv/iterion:dev)
+    desc: Build the iterion container image locally (tagged ghcr.io/iterion-cloud/iterion:dev)
     cmds:
-      - docker build --build-arg VERSION={{.VERSION}} --build-arg COMMIT={{.COMMIT}} -t ghcr.io/socialgouv/iterion:dev .
+      - docker build --build-arg VERSION={{.VERSION}} --build-arg COMMIT={{.COMMIT}} -t ghcr.io/iterion-cloud/iterion:dev .

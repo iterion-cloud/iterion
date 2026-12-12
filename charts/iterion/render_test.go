@@ -1867,8 +1867,8 @@ func TestChartRenderForfaitSecret(t *testing.T) {
 // nothing changes for an install that never opted in.
 func TestChartRenderImagePinning(t *testing.T) {
 	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	const runnerRef = "ghcr.io/socialgouv/iterion-runner-devbox@" + digest
-	const sandboxRef = "ghcr.io/socialgouv/iterion-sandbox-full@" + digest
+	const runnerRef = "ghcr.io/iterion-cloud/iterion-runner-devbox@" + digest
+	const sandboxRef = "ghcr.io/iterion-cloud/iterion-sandbox-full@" + digest
 	prod := []string{"-f", "values-prod.yaml"}
 	pool := []string{
 		"--set", "runnerPools[0].name=alpha",
@@ -1903,7 +1903,7 @@ func TestChartRenderImagePinning(t *testing.T) {
 		docs := manifests(t, mustRender(t, prod...))
 		for _, name := range []string{"iterion", "iterion-runner"} {
 			for _, img := range containerImages(t, docs, name) {
-				if !strings.HasPrefix(img, "ghcr.io/socialgouv/iterion:") || strings.Contains(img, "@") {
+				if !strings.HasPrefix(img, "ghcr.io/iterion-cloud/iterion:") || strings.Contains(img, "@") {
 					t.Fatalf("%s image = %q, want the shared repository with a tag", name, img)
 				}
 			}
@@ -1916,7 +1916,7 @@ func TestChartRenderImagePinning(t *testing.T) {
 		docs := manifests(t, mustRender(t, append(append(prod, pool...),
 			"--set", "image.digest="+digest,
 			"--set", "runner.cache.enabled=true")...))
-		want := "ghcr.io/socialgouv/iterion@" + digest
+		want := "ghcr.io/iterion-cloud/iterion@" + digest
 		for _, name := range []string{"iterion", "iterion-runner", "iterion-runner-pool-alpha"} {
 			assertAll(t, containerImages(t, docs, name), want)
 		}
@@ -1928,15 +1928,15 @@ func TestChartRenderImagePinning(t *testing.T) {
 	t.Run("runner.image and runnerPools[].image are consumed verbatim", func(t *testing.T) {
 		docs := manifests(t, mustRender(t, append(append(prod, pool...),
 			"--set", "image.digest="+digest,
-			"--set", "runner.image=ghcr.io/socialgouv/iterion-runner-devbox:edge",
-			"--set", "runnerPools[0].image=ghcr.io/socialgouv/iterion-runner-devbox:v3.246.0")...))
-		assertAll(t, containerImages(t, docs, "iterion"), "ghcr.io/socialgouv/iterion@"+digest)
-		assertAll(t, containerImages(t, docs, "iterion-runner"), "ghcr.io/socialgouv/iterion-runner-devbox:edge")
-		assertAll(t, containerImages(t, docs, "iterion-runner-pool-alpha"), "ghcr.io/socialgouv/iterion-runner-devbox:v3.246.0")
+			"--set", "runner.image=ghcr.io/iterion-cloud/iterion-runner-devbox:edge",
+			"--set", "runnerPools[0].image=ghcr.io/iterion-cloud/iterion-runner-devbox:v3.246.0")...))
+		assertAll(t, containerImages(t, docs, "iterion"), "ghcr.io/iterion-cloud/iterion@"+digest)
+		assertAll(t, containerImages(t, docs, "iterion-runner"), "ghcr.io/iterion-cloud/iterion-runner-devbox:edge")
+		assertAll(t, containerImages(t, docs, "iterion-runner-pool-alpha"), "ghcr.io/iterion-cloud/iterion-runner-devbox:v3.246.0")
 	})
 
 	t.Run("image.digest refuses every shape but sha256:<64 hex>", func(t *testing.T) {
-		for _, bad := range []string{"sha256:abc", "v4.7.1", "ghcr.io/socialgouv/iterion@" + digest, "@" + digest} {
+		for _, bad := range []string{"sha256:abc", "v4.7.1", "ghcr.io/iterion-cloud/iterion@" + digest, "@" + digest} {
 			mustRefuse(t, "image.digest must be", append(prod, "--set", "image.digest="+bad)...)
 		}
 	})
@@ -1945,16 +1945,16 @@ func TestChartRenderImagePinning(t *testing.T) {
 		on := slices.Clip(append(prod, "--set", "image.requireDigest=true"))
 		mustRefuse(t, "image (the server image)", on...)
 		mustRefuse(t, "image.requireDigest=true", on...)
-		mustRefuse(t, "runner.image resolves to \"ghcr.io/socialgouv/iterion-runner-devbox:edge\"", append(on,
+		mustRefuse(t, "runner.image resolves to \"ghcr.io/iterion-cloud/iterion-runner-devbox:edge\"", append(on,
 			"--set", "image.digest="+digest,
-			"--set", "runner.image=ghcr.io/socialgouv/iterion-runner-devbox:edge")...)
+			"--set", "runner.image=ghcr.io/iterion-cloud/iterion-runner-devbox:edge")...)
 		mustRefuse(t, "runnerPools[alpha].image resolves to", append(append(on, pool...),
 			"--set", "image.digest="+digest,
-			"--set", "runnerPools[0].image=ghcr.io/socialgouv/iterion-runner-devbox:v3.246.0")...)
+			"--set", "runnerPools[0].image=ghcr.io/iterion-cloud/iterion-runner-devbox:v3.246.0")...)
 		// A digest in the wrong field is still a tag reference.
 		mustRefuse(t, "runner.image resolves to", append(on,
 			"--set", "image.digest="+digest,
-			"--set", "runner.image=ghcr.io/socialgouv/iterion-runner-devbox:"+digest)...)
+			"--set", "runner.image=ghcr.io/iterion-cloud/iterion-runner-devbox:"+digest)...)
 		// A bare digest without a repository is the InvalidImageName shape
 		// only kubelet would reject: the guard is anchored at both ends.
 		mustRefuse(t, "runner.image resolves to \"@"+digest+"\"", append(on,
@@ -1969,13 +1969,13 @@ func TestChartRenderImagePinning(t *testing.T) {
 		enabled := slices.Clip(append(on, "--set", "runner.sandbox.enabled=true"))
 		mustRefuse(t, "config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE", enabled...)
 		mustRefuse(t, "config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE", append(enabled,
-			"--set", "config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/socialgouv/iterion-sandbox-full:edge")...)
+			"--set", "config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/iterion-cloud/iterion-sandbox-full:edge")...)
 		pinned := slices.Clip(append(enabled, "--set", "config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE="+sandboxRef))
 		mustRender(t, pinned...)
 		// A pool's own env block overrides the ConfigMap's value: guarded too.
 		mustRefuse(t, "runnerPools[alpha].env.ITERION_SANDBOX_DEFAULT_IMAGE", append(append(pinned, pool...),
 			"--set", "runnerPools[0].image="+runnerRef,
-			"--set", "runnerPools[0].env.ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/socialgouv/iterion-sandbox-full:edge")...)
+			"--set", "runnerPools[0].env.ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/iterion-cloud/iterion-sandbox-full:edge")...)
 	})
 
 	t.Run("requireDigest asks for the shared sandbox: auto image only when a pod reads it", func(t *testing.T) {
@@ -2014,7 +2014,7 @@ func TestChartRenderImagePinning(t *testing.T) {
 			"--set", "runnerPools[0].image="+runnerRef,
 			"--set", "runnerPools[0].env.ITERION_SANDBOX_DEFAULT_IMAGE="+sandboxRef)
 		docs := manifests(t, mustRender(t, args...))
-		assertAll(t, containerImages(t, docs, "iterion"), "ghcr.io/socialgouv/iterion@"+digest)
+		assertAll(t, containerImages(t, docs, "iterion"), "ghcr.io/iterion-cloud/iterion@"+digest)
 		assertAll(t, containerImages(t, docs, "iterion-runner"), runnerRef)
 		if got := len(containerImages(t, docs, "iterion-runner")); got != 2 {
 			t.Fatalf("iterion-runner renders %d container images, want 2 (init-runner-cache + iterion-runner)", got)

@@ -8,7 +8,7 @@
   // implicit default. Drop the file and `sandbox: auto` will fall back
   // to the iterion-sandbox-slim default for the iterion version in use.
   "name": "iterion sandbox + devbox.json",
-  "image": "ghcr.io/socialgouv/iterion-sandbox-slim:edge",
+  "image": "ghcr.io/iterion-cloud/iterion-sandbox-slim:edge",
 
   // The bind-mount target — keep aligned with iterion's docker driver
   // DefaultWorkspace. Override only when the workflow explicitly needs

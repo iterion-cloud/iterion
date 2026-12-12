@@ -45,10 +45,14 @@ jobs:
           docker image inspect iterion-execenv-qualification:app --format '{{.Id}} {{.Architecture}} {{.Config.User}}'
       - name: Qualify every finalized sandbox under its final user
         shell: bash
+        env:
+          # The images publish under the repository's owner; a GHCR reference is lowercase.
+          OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
+          owner_lc="${OWNER,,}"
           for variant in slim full sec browser rgaa; do
-            base="ghcr.io/socialgouv/iterion-sandbox-${variant}-base:edge"
+            base="ghcr.io/${owner_lc}/iterion-sandbox-${variant}-base:edge"
             docker pull --platform linux/${{ matrix.arch }} "$base"
             # Resolve mutable base tag once and retain the actual digest in logs.
             digest=$(docker image inspect "$base" --format '{{index .RepoDigests 0}}')

@@ -230,7 +230,7 @@ jobs:
 ```
 
 GitLab CI — a Node image, because `prepare` installs the engine with `npm`.
-The published `ghcr.io/socialgouv/iterion` image carries the `node` binary
+The published `ghcr.io/iterion-cloud/iterion` image carries the `node` binary
 but no `npm`, so the engine resolves nowhere there and the run stops at
 `ENGINE_UNRESOLVED`:
 

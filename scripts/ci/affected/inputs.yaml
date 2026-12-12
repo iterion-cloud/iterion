@@ -102,8 +102,8 @@ packages:
     reads: ["**/*.md", "**/*.yaml", "**/*.yml", "**/.gitattributes"]
     why: "TestCommittedReading pins every tracked .md/.yaml/.yml through corpusreading.Read, minus what git check-attr marks linguist-generated"
   internal/orgmove:
-    reads: ["scripts/org-move/rename-module.sh", "docs/agents/workflow/module-rename.md", "**/*.go"]
-    why: "runs the module-rename script, read from its path relative to the repository root, against scratch repositories; runs step 2 of the recipe page module-rename.md and checks its go vet section names every build tag found in the `//go:build` line of each tracked .go file"
+    reads: ["scripts/org-move/**", "docs/agents/workflow/module-rename.md", "**/*.go"]
+    why: "runs the module-rename and repoint-ghcr scripts, read from their paths relative to the repository root, against scratch repositories; runs step 2 of the recipe page module-rename.md and checks its go vet section names every build tag found in the `//go:build` line of each tracked .go file"
   internal/pricingtest:
     reads: ["**/*.go"]
     module: true
@@ -147,8 +147,8 @@ packages:
     reads: ["**/*.go"]
     why: "the global-lookup restore sweep walks every .go file from sweepwalk.ModuleRoot; the launch-vars and codemode-cell sweeps walk the pkg/, cmd/ and internal/ trees and name cmd/iterion/runner.go, pkg/backend/model/claw_backend.go, pkg/dryrun/executor.go and pkg/runtime/resume.go"
   internal/sweep/publishedtree:
-    reads: ["bots/**", "examples/**", "docs/**", "skills/**", "scripts/**", "charts/**", "ci/**", "internal/sweep/**", "*.md", "**/.gitignore"]
-    why: "TestCatalogNamesNoForeignInfrastructure lists the tracked files of catalogScope (bots, examples, docs, skills, scripts, charts, ci, internal/sweep and the root *.md) from sweepwalk.ModuleRoot, its own file excepted, and TestTheGuardExemptsItsOwnPathOnly reads that file back; the gitignore guard asks check-ignore, which reads every .gitignore on the path"
+    reads: ["**"]
+    why: "TestNoTrackedFileNamesTheFormerImageNamespace reads every tracked file outside scripts/org-move/repoint-ghcr.exclude; TestCatalogNamesNoForeignInfrastructure lists the tracked files of catalogScope (bots, examples, docs, skills, scripts, charts, ci, internal/sweep and the root *.md) from sweepwalk.ModuleRoot, its own file excepted, and TestTheGuardExemptsItsOwnPathOnly reads that file back; the gitignore guard asks check-ignore, which reads every .gitignore on the path"
   internal/sweep/runtimecatalog:
     reads: ["bots/**"]
     why: "the catalogue guards compile and run real bots/*/main.bot nodes, walk every bundle under bots/ for owned-skill parsing and binary resolution, and merge bots/whole-improve-loop/presets"

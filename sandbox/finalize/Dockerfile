@@ -13,7 +13,7 @@
 #                   pinned llm-clis get baked in.
 
 ARG BASE
-ARG ITERION_IMAGE=ghcr.io/socialgouv/iterion:edge@sha256:cee7a0f6e71d55dd1249cd16db1844f4e49a3888ec4a7248efe3deb6142b1614
+ARG ITERION_IMAGE=ghcr.io/iterion-cloud/iterion:edge@sha256:cee7a0f6e71d55dd1249cd16db1844f4e49a3888ec4a7248efe3deb6142b1614
 FROM ${ITERION_IMAGE} AS iterion-bin
 
 FROM ${BASE} AS sandbox

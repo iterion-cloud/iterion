@@ -22,7 +22,7 @@ func TestLive_Feat_Sandbox_Network(t *testing.T) {
 		t.Skip("skipping live test in short mode")
 	}
 	loadDotEnv(t)
-	requireDockerImage(t, "ghcr.io/socialgouv/iterion-sandbox-full:edge")
+	requireDockerImage(t, "ghcr.io/iterion-cloud/iterion-sandbox-full:edge")
 
 	workspaceDir, err := os.MkdirTemp("", "iterion-feat-sandbox-net-*")
 	if err != nil {

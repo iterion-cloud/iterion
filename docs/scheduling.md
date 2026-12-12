@@ -149,7 +149,7 @@ The audit bots label their findings `source:sec-audit-self` on the
 native board (see [the security self-audit page](agents/ops/security-selfaudit.md)). They
 pin the `iterion-sandbox-sec` image via `sandbox.image`, so the host
 needs that image present (CI publishes it; for a local loop, `docker
-tag` your build to `ghcr.io/socialgouv/iterion-sandbox-sec:edge`).
+tag` your build to `ghcr.io/iterion-cloud/iterion-sandbox-sec:edge`).
 
 > Note: `sec-audit-source` (SAST) is production-ready. `sec-audit-deps`
 > (SCA) now has a real CVE floor — `run_generic_heuristics` runs `trivy

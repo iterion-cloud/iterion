@@ -3,7 +3,7 @@
 # referencing the README. values-dev.yaml / values-prod.yaml override.
 
 image:
-  repository: ghcr.io/socialgouv/iterion
+  repository: ghcr.io/iterion-cloud/iterion
   tag: ""              # defaults to .Chart.AppVersion when empty
   # Wins over `tag` when set (`sha256:…`). Prefer it whenever `tag` is a
   # MOVING tag (edge/main/latest): a tag is resolved per pod at that pod's own
@@ -168,7 +168,7 @@ runner:
   args: ["runner"]
   # image (optional, full "repo:tag" or "repo@sha256:…") overrides the shared
   # iterion.image for the RUNNER pods only — e.g.
-  # ghcr.io/socialgouv/iterion-runner-devbox:edge, the devbox-first-class runner
+  # ghcr.io/iterion-cloud/iterion-runner-devbox:edge, the devbox-first-class runner
   # where bots `devbox run` the target repo's toolchain (cross-language/version).
   # Empty = the shared iterion.image (server + runner identical). Consumed
   # verbatim: `image.digest` does not reach it, so a production install pins
@@ -385,7 +385,7 @@ runner:
 runnerPools: []
 #  - name: honorabilite
 #    replicas: 1
-#    # image: "ghcr.io/socialgouv/iterion-runner-devbox:v3.246.0"
+#    # image: "ghcr.io/iterion-cloud/iterion-runner-devbox:v3.246.0"
 #    # (a digest reference, "…@sha256:…", under image.requireDigest)
 #    gateway:
 #      baseUrl: "https://<regional-gateway>"

@@ -22,7 +22,7 @@
 # sandbox-images.yml) with the freshly-built browser-base; the default is
 # the published one for local rebuilds.
 
-ARG BASE=ghcr.io/socialgouv/iterion-sandbox-browser-base:edge@sha256:587df0492e268fd78fd250f004074704be02731b597f1336c656ecc4880967c6
+ARG BASE=ghcr.io/iterion-cloud/iterion-sandbox-browser-base:edge@sha256:587df0492e268fd78fd250f004074704be02731b597f1336c656ecc4880967c6
 FROM ${BASE} AS sandbox
 
 USER root

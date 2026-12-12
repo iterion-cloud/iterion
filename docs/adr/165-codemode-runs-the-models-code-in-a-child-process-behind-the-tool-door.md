@@ -242,7 +242,7 @@ bench adds.
 mandates rests on `landlock_create_ruleset`, and a container's seccomp profile
 can refuse a syscall it does not list — `Confine` names that shape in its own
 comment, and collapsing it with absence once produced a child with a full
-filesystem and no error. Measured on `ghcr.io/socialgouv/iterion@sha256:0eeb55…`
+filesystem and no error. Measured on `ghcr.io/socialgouv/iterion@sha256:0eeb55…` <!-- repoint-ghcr:keep -->
 (v6.0.0) under `runAsUser` 10001, capabilities dropped,
 `allowPrivilegeEscalation: false` and the daemon's default seccomp profile
 (`Seccomp: 2` with a filter loaded, read back from the child's own

@@ -12,8 +12,8 @@
 //     pull time;
 //   - its repository belongs to the operator's allow-list,
 //     ITERION_SANDBOX_IMAGE_ALLOW, matched on a path boundary: the entry
-//     `ghcr.io/socialgouv` admits `ghcr.io/socialgouv/x`, never
-//     `ghcr.io/socialgouv-evil/x`.
+//     `ghcr.io/iterion-cloud` admits `ghcr.io/iterion-cloud/x`, never
+//     `ghcr.io/iterion-cloud-evil/x`.
 //
 // When the policy is armed: always in cloud mode, and in local mode as soon
 // as the allow-list is set. In cloud mode an UNSET allow-list refuses every
@@ -37,7 +37,7 @@ import (
 )
 
 // EnvAllow is the operator's allow-list: comma- or space-separated repository
-// prefixes (`ghcr.io/socialgouv, registry.example.com/team/sandbox`), or `*`
+// prefixes (`ghcr.io/iterion-cloud, registry.example.com/team/sandbox`), or `*`
 // alone to admit every repository. Read INHERITED (isolationenv): a project
 // `.env` that plants `*` is ignored.
 const EnvAllow = isolationenv.SandboxImageAllow
@@ -138,7 +138,7 @@ func (p Policy) Check(field, ref string) error {
 			Field:  field,
 			Image:  ref,
 			Reason: "this cloud deployment sets no " + EnvAllow + ", and an unset allow-list admits no custom sandbox image",
-			Remedy: "the operator lists the trusted repositories in " + EnvAllow + " (e.g. `ghcr.io/socialgouv`), or sets it to `*` on purpose to admit every repository by digest",
+			Remedy: "the operator lists the trusted repositories in " + EnvAllow + " (e.g. `ghcr.io/iterion-cloud`), or sets it to `*` on purpose to admit every repository by digest",
 		}
 	}
 	for _, prefix := range p.prefixes {
@@ -206,16 +206,16 @@ func parseAllowList(raw string) (prefixes []string, anyRepo bool, err error) {
 		entry := strings.TrimRight(f, "/")
 		switch {
 		case entry == "":
-			return nil, false, fmt.Errorf("%s entry %q is empty once its trailing / is dropped (want a repository prefix like ghcr.io/socialgouv, or %s alone)", EnvAllow, f, AnyRepository)
+			return nil, false, fmt.Errorf("%s entry %q is empty once its trailing / is dropped (want a repository prefix like ghcr.io/iterion-cloud, or %s alone)", EnvAllow, f, AnyRepository)
 		case strings.ContainsAny(entry, "@*"):
-			return nil, false, fmt.Errorf("%s entry %q is not a repository prefix: no digest, no wildcard inside an entry (want e.g. ghcr.io/socialgouv, or %s alone)", EnvAllow, f, AnyRepository)
+			return nil, false, fmt.Errorf("%s entry %q is not a repository prefix: no digest, no wildcard inside an entry (want e.g. ghcr.io/iterion-cloud, or %s alone)", EnvAllow, f, AnyRepository)
 		case strings.Contains(entry, "/") && strings.LastIndex(entry, ":") > strings.LastIndex(entry, "/"):
 			return nil, false, fmt.Errorf("%s entry %q carries a tag: entries are repositories, the digest rule pins the version", EnvAllow, f)
 		case !strings.Contains(entry, "/") && !strings.ContainsAny(entry, ".:") && entry != "localhost":
 			// A bare word is no registry host: `ubuntu` would match nothing
 			// (Docker Hub names are compared normalised), so it is refused
 			// rather than kept as a guard that never admits.
-			return nil, false, fmt.Errorf("%s entry %q is neither a registry host nor a repository path: write the registry and namespace (ghcr.io/socialgouv, docker.io/library) — Docker Hub names are matched normalised", EnvAllow, f)
+			return nil, false, fmt.Errorf("%s entry %q is neither a registry host nor a repository path: write the registry and namespace (ghcr.io/iterion-cloud, docker.io/library) — Docker Hub names are matched normalised", EnvAllow, f)
 		}
 		prefixes = append(prefixes, entry)
 	}

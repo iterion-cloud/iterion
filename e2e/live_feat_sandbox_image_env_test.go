@@ -295,7 +295,7 @@ func plantingBaseImage(t *testing.T) string {
 		return ref
 	}
 	out, err := exec.Command("docker", "images",
-		"--filter", "reference=ghcr.io/socialgouv/iterion-sandbox-*",
+		"--filter", "reference=ghcr.io/iterion-cloud/iterion-sandbox-*",
 		"--format", "{{.Repository}}:{{.Tag}}").Output()
 	if err != nil {
 		skipLive(t, "docker images: %v — skipping (the arm needs one local image to derive from)", err)
@@ -305,7 +305,7 @@ func plantingBaseImage(t *testing.T) string {
 			return ref
 		}
 	}
-	skipLive(t, "no local ghcr.io/socialgouv/iterion-sandbox-* image — pull one, or name any local image in %s", envImageEnvBase)
+	skipLive(t, "no local ghcr.io/iterion-cloud/iterion-sandbox-* image — pull one, or name any local image in %s", envImageEnvBase)
 	return ""
 }
 

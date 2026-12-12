@@ -4,7 +4,7 @@
 # with common language toolchains AND operator/ops tooling pre-installed
 # at the system level. Users select it via:
 #
-#   --sandbox-default-image ghcr.io/socialgouv/iterion-sandbox-full:<tag>
+#   --sandbox-default-image ghcr.io/iterion-cloud/iterion-sandbox-full:<tag>
 #
 # (or the equivalent ITERION_SANDBOX_DEFAULT_IMAGE env var). The slim
 # variant remains the implicit default to keep first-pull cheap.
@@ -22,7 +22,7 @@
 # users who need them should publish their own image, or declare the
 # extras in a workspace-local devbox.json.
 
-ARG BASE=ghcr.io/socialgouv/iterion-sandbox-slim-base:edge@sha256:62ea54154be995c81a18397db922fbbb8886de7e8c322c2972d8f6eceea7528e
+ARG BASE=ghcr.io/iterion-cloud/iterion-sandbox-slim-base:edge@sha256:62ea54154be995c81a18397db922fbbb8886de7e8c322c2972d8f6eceea7528e
 FROM ${BASE} AS sandbox
 
 USER root

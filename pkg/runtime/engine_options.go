@@ -155,7 +155,7 @@ func WithRepoDevbox(mode string) EngineOption {
 // WithSandboxDefaultImage sets the image ref used as fallback when
 // `sandbox: auto` is active but no .devcontainer/devcontainer.json is
 // found. Empty string lets the runtime pick the built-in default
-// (`ghcr.io/socialgouv/iterion-sandbox-slim:<iterion-version>`).
+// (`ghcr.io/iterion-cloud/iterion-sandbox-slim:<iterion-version>`).
 func WithSandboxDefaultImage(ref string) EngineOption {
 	return func(e *Engine) { e.sandboxDefaultImage = ref }
 }

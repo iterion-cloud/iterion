@@ -43,7 +43,7 @@ devbox run -- iterion run bots/supply-shield/main.bot \
 ## Sandbox image
 
 Names the stock class `image: sec`, which the binary resolves to
-`ghcr.io/socialgouv/iterion-sandbox-sec` at its own release tag (`:edge`
+`ghcr.io/iterion-cloud/iterion-sandbox-sec` at its own release tag (`:edge`
 for a dev build) — the image ships the scanner toolchain (js-x-ray +
 osv-scanner + trivy + npm/pip/go SCA). On a bare host the scanners are
 absent → `coverage_gate` fails the run rather than reporting a 0-finding

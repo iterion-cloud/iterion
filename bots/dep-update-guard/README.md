@@ -421,7 +421,7 @@ through the carry and re-publication paths at no LLM cost.
 
 Workflow block: `entry: prepare`; budget `max_parallel_branches: 1`,
 `max_duration: "4h"`, `max_cost_usd: 25`; `sandbox.image: sec`
-(the stock class, resolved to `ghcr.io/socialgouv/iterion-sandbox-sec` at the
+(the stock class, resolved to `ghcr.io/iterion-cloud/iterion-sandbox-sec` at the
 binary's release tag: the scanners + build toolchain).
 The bundle ships its own `devbox.json` pinning `go-containerregistry@0.21.6`
 (crane), since the sandbox image has no registry client for container-digest

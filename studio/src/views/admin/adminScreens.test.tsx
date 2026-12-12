@@ -107,7 +107,7 @@ function seedViews(): void {
     origin: "default",
   });
   getSandboxSettings.mockResolvedValue({
-    effective_default_image: "ghcr.io/socialgouv/iterion-sandbox@sha256:" + "0".repeat(64),
+    effective_default_image: "ghcr.io/iterion-cloud/iterion-sandbox@sha256:" + "0".repeat(64),
     origin: "default",
   });
   getBotVars.mockResolvedValue({
@@ -216,11 +216,11 @@ describe("admin console screens / per-page gate", () => {
   // the view carries one, absent otherwise.
   it("SandboxPage shows the server's digest warning for a stored moving tag", async () => {
     const warning =
-      'sandbox default_image "ghcr.io/socialgouv/iterion-sandbox-full:edge" is not a digest reference (repo@sha256:<64 hex>)';
+      'sandbox default_image "ghcr.io/iterion-cloud/iterion-sandbox-full:edge" is not a digest reference (repo@sha256:<64 hex>)';
     getSandboxSettings.mockResolvedValue({
-      effective_default_image: "ghcr.io/socialgouv/iterion-sandbox-full:edge",
+      effective_default_image: "ghcr.io/iterion-cloud/iterion-sandbox-full:edge",
       origin: "db",
-      stored: { default_image: "ghcr.io/socialgouv/iterion-sandbox-full:edge", updated_at: "2026-11-03T00:00:00Z" },
+      stored: { default_image: "ghcr.io/iterion-cloud/iterion-sandbox-full:edge", updated_at: "2026-11-03T00:00:00Z" },
       warning,
     });
     mountScreen("/settings/sandbox", SandboxPage);

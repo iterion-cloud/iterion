@@ -28,7 +28,7 @@ func TestLive_Bot_SecAuditDeps(t *testing.T) {
 	loadDotEnv(t)
 	requireCLI(t, "claude")
 	requireOpenAI(t)
-	requireDockerImage(t, "ghcr.io/socialgouv/iterion-sandbox-sec:edge")
+	requireDockerImage(t, "ghcr.io/iterion-cloud/iterion-sandbox-sec:edge")
 
 	workspaceDir, err := os.MkdirTemp("", "iterion-sec-audit-deps-*")
 	if err != nil {

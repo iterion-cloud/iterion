@@ -71,7 +71,7 @@ Diagnose:
 Fix:
 - If the lease is stale (`status: running` in lease but no runner pod alive): release with `nats kv del iterion-run-locks <run-id>` and the next runner will pick the run up via JetStream redelivery. The engine resumes from the last checkpoint.
 - If the run was OOM-killed: increase `runner.resources.limits.memory` in your values overlay; some workflows (especially `claude_code` with long context) need ≥ 2 GiB.
-- If the sandbox container is orphaned: `docker ps --filter ancestor=ghcr.io/socialgouv/iterion-sandbox-slim` from the runner host shows lingering containers. Restart the runner pod; the engine drains and recreates sandboxes per run.
+- If the sandbox container is orphaned: `docker ps --filter ancestor=ghcr.io/iterion-cloud/iterion-sandbox-slim` from the runner host shows lingering containers. Restart the runner pod; the engine drains and recreates sandboxes per run.
 
 ### `/readyz` 503 with `mongo: connection refused`
 
