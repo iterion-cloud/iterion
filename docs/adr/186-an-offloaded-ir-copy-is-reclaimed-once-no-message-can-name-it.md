@@ -111,6 +111,9 @@ to find old copies remain, weighed under *Options considered*.
      queue windows starts the server with a warning, not a refusal.
    - `ITERION_IR_COPY_REAPER=off` stops the reaper; the ledger keeps
      recording.
+   - Both are operator-grade (`ITERION_IR_COPY_` in `internal/envtrust`'s
+     inventory): neither a stored bot var nor a project's dotenv can set
+     them.
 6. **The copies written before the ledger** are adopted once, by a
    super-admin call made after the deployment that ships the ledger:
    `POST /api/admin/ir-copies/adopt`.

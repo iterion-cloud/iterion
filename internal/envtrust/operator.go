@@ -68,6 +68,11 @@ var operatorInfraPrefixes = []string{
 	// (pkg/connector/polling): how often iterion spends a tenant's
 	// connection against its vendor — the operator's call.
 	"ITERION_CONNECTOR_POLL_",
+	// The IR copy reaper (ADR-186, pkg/server/ir_copy_reaper.go): its switch
+	// and the retention past which the platform deletes an offloaded IR
+	// copy — a bot that shortened it would delete the programs other runs'
+	// messages still name.
+	"ITERION_IR_COPY_",
 	// Processes and fleet rather than runs: the runner, the board
 	// dispatcher and its MCP capabilities, the studio's alerts, the instance
 	// registry, lifecycle and logs.
