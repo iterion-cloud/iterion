@@ -275,22 +275,6 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if err != nil {
 			return nil, refuseChild(fmt.Sprintf("compile child %q", req.Source), err)
 		}
-		// A child declaring a clone credential name is refused as its
-		// parent's launch would be: the forge token reaches a run as its
-		// clone credential only, never as a declared secret.
-		if err := secrets.RefuseDeclaredCloneCredentials(childWf.Secrets); err != nil {
-			return nil, refuseChild(fmt.Sprintf("subbot %q", req.Source), err)
-		}
-		// A landing intent the child cannot act on never fires — its own
-		// `worktree: none` declaration, a parent sandbox it would adopt (the
-		// sandbox mounts one tree whatever the child declares), or this
-		// deployment's plane (the runner's store has no filesystem root:
-		// every child runs in place and no bank ever writes a child's
-		// branch): refused here, before any child run is recorded — the
-		// class C329 closes at the parent's compile, one level down.
-		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, r.cfg.Store.Root()); err != nil {
-			return nil, refuseChild(fmt.Sprintf("subbot %q", req.Source), err)
-		}
 		// The deployment's multitenant ceiling (ITERION_CLOUD_MAX_*) clamps
 		// the child exactly as executeRun clamps the parent: a tenant bot
 		// could otherwise declare its spend in a child and leave the cap
@@ -311,6 +295,11 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		// (engineRequirementRefusal, escape hatch included), taken before any
 		// child run is recorded — at every depth of a subbot tree, a child's
 		// own engine being wired with this same closure (below).
+		//
+		// Every refusal decided from the child's own declarations comes
+		// after this one, the compile that produces them excepted: a floored
+		// child is refused on its floor, whose remedy (the hatch, a build
+		// that meets it) a redelivery needs first, whatever else it declares.
 		//
 		// No verdict is written for it: the child has no run yet, and a
 		// terminal verdict written on the parent would be overwritten by the
@@ -336,14 +325,28 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 				Cause:   errors.New(refusal.Error()),
 			}
 		}
+		// A child declaring a clone credential name is refused as its
+		// parent's launch would be: the forge token reaches a run as its
+		// clone credential only, never as a declared secret.
+		if err := secrets.RefuseDeclaredCloneCredentials(childWf.Secrets); err != nil {
+			return nil, refuseChild(fmt.Sprintf("subbot %q", req.Source), err)
+		}
+		// A landing intent the child cannot act on never fires — its own
+		// `worktree: none` declaration, a parent sandbox it would adopt (the
+		// sandbox mounts one tree whatever the child declares), or this
+		// deployment's plane (the runner's store has no filesystem root:
+		// every child runs in place and no bank ever writes a child's
+		// branch): refused here, before any child run is recorded — the
+		// class C329 closes at the parent's compile, one level down.
+		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, r.cfg.Store.Root()); err != nil {
+			return nil, refuseChild(fmt.Sprintf("subbot %q", req.Source), err)
+		}
 		// The child's business-store declarations merge over the ones the
 		// parent's frozen execution context carries — the merge
 		// runview.ResolveExecutionContext makes below, on the same inputs.
 		// A declaration it refuses (a store without an id or a kind, a
 		// duplicate, a conflict with the parent's) is refused here, before
-		// the transient reads below can mask it, and after the child's engine
-		// floor: a floored child is refused on its floor, the remedy a
-		// redelivery needs first, whatever its store declarations say.
+		// the transient reads below can mask it.
 		var inheritedStores []store.ContextRef
 		if msg.ExecutionContext != nil {
 			inheritedStores = msg.ExecutionContext.BusinessStores

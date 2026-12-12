@@ -166,19 +166,24 @@ func TestSubbotRunner_GuardsTheChildsOwnBundle(t *testing.T) {
 // line naming the hatch, and run_retry_skipped saying that no attempt follows.
 // No terminal verdict is written under the engine: one written there is
 // overwritten by this settlement. With the hatch set, the parent reaches done
-// through its child. A floored child whose business-store declaration is also
-// refused — a store without a kind, or one conflicting with the parent's
-// frozen execution context — is refused on its floor first: the remedy the
-// floor names (the hatch, a build that meets it) is the one a redelivery
-// would need before the store declaration is ever judged.
+// through its child. A floored child that also declares something the runner
+// refuses — a clone credential, a landing intent its `worktree: none` cannot
+// act on, a store without a kind, or one conflicting with the parent's frozen
+// execution context — is refused on its floor first: the remedy the floor
+// names (the hatch, a build that meets it) is the one a redelivery would need
+// before those declarations are ever judged. On a build ordered below the
+// floor the refusal names the build and no hatch: none would apply.
 func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
 	kindlessStoreChild := strings.Replace(subbotTestChild, "  entry: work", "  business_stores:\n    crm:\n      namespace: \"a\"\n  entry: work", 1)
 	optionalStoreChild := strings.Replace(subbotTestChild, "  entry: work", "  business_stores:\n    crm:\n      kind: db\n      namespace: \"a\"\n  entry: work", 1)
-	if kindlessStoreChild == subbotTestChild || optionalStoreChild == subbotTestChild {
-		t.Fatal("precondition: the business-store children were not given their declaration")
+	cloneCredentialChild := strings.Replace(subbotTestChild, "vars:\n", "secrets:\n  gitlab_token:\n    as: file\n    optional: true\n\nvars:\n", 1)
+	if kindlessStoreChild == subbotTestChild || optionalStoreChild == subbotTestChild || cloneCredentialChild == subbotTestChild {
+		t.Fatal("precondition: the refused children were not given their declaration")
 	}
 	for _, tc := range []struct {
 		name, hatch string
+		build       string             // the pinned engine build; "" is "dev"
+		parent      string             // the parent's main.bot; "" keeps subbotFlooredParent
 		child       string             // the floored child's main.bot; "" keeps subbotTestChild
 		stores      []store.ContextRef // the business stores the parent's frozen execution context carries
 		refused     bool
@@ -188,12 +193,25 @@ func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
 		{name: "a floored child declaring a store without a kind is refused on its floor", child: kindlessStoreChild, refused: true},
 		{name: "a floored child whose store conflicts with the parent's is refused on its floor", child: optionalStoreChild,
 			stores: []store.ContextRef{{ID: "crm", Kind: "db", Namespace: "a", Required: true}}, refused: true},
+		{name: "a floored child declaring a clone credential is refused on its floor", child: cloneCredentialChild, refused: true},
+		{name: "a floored worktree:none child under a landing intent is refused on its floor",
+			parent: structuralParent("../floored-child/main.bot", structuralLandingIntent), child: structuralWorktreeNoneChild, refused: true},
+		{name: "a floored child with a store without a kind on a build below its floor is refused on its floor",
+			build: "v3.112.7", child: kindlessStoreChild, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pinEngineBuild(t, "dev")
+			build := tc.build
+			if build == "" {
+				build = "dev"
+			}
+			unorderable := build == "dev"
+			pinEngineBuild(t, build)
 			t.Setenv(AllowUnorderedBuildEnv, tc.hatch)
 			r, st := subbotTestRunner(t)
 			dir, parentDir := flooredSubbotFixture(t, ">= 3.112.14")
+			if tc.parent != "" {
+				writeSubbotFixture(t, parentDir, "main.bot", tc.parent)
+			}
 			if tc.child != "" {
 				writeSubbotFixture(t, filepath.Join(dir, "floored-child"), "main.bot", tc.child)
 			}
@@ -235,13 +253,20 @@ func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
 			if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureBotRequiresNewerEngine {
 				t.Fatalf("parent = %s/%s (%q), want failed_resumable/BOT_REQUIRES_NEWER_ENGINE", run.Status, run.FailureCode, run.Error)
 			}
-			for _, want := range []string{"floored-child", ">= 3.112.14", AllowUnorderedBuildEnv} {
+			for _, want := range []string{"floored-child", ">= 3.112.14", build} {
 				if !strings.Contains(run.Error, want) {
 					t.Fatalf("parent error = %q, want it to name %q", run.Error, want)
 				}
 			}
-			if strings.Contains(run.Error, "bump the runner image") || strings.Contains(run.Error, "upgrade the engine") {
-				t.Fatalf("parent error = %q: names a newer image as the remedy of a build that cannot be ordered against the floor", run.Error)
+			if namesHatch := strings.Contains(run.Error, AllowUnorderedBuildEnv); namesHatch != unorderable {
+				t.Fatalf("parent error = %q: names the escape hatch %v, want %v on build %q", run.Error, namesHatch, unorderable, build)
+			}
+			// A newer image is the remedy of a build below the floor, and only of it.
+			if namesUpgrade := strings.Contains(run.Error, "upgrade the engine") && strings.Contains(run.Error, "relax the manifest's requires.iterion"); namesUpgrade == unorderable {
+				t.Fatalf("parent error = %q: names an engine upgrade %v as the remedy on build %q, want %v", run.Error, namesUpgrade, build, !unorderable)
+			}
+			if strings.Contains(run.Error, "bump the runner image") {
+				t.Fatalf("parent error = %q: names an image bump, a hint the subbot refusal does not carry", run.Error)
 			}
 			if n := runFailedEvents(t, st, msg.RunID); n != 1 {
 				t.Fatalf("the parent's timeline holds %d run_failed events, want the engine's one", n)
@@ -255,8 +280,8 @@ func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
 			}
 			var logged strings.Builder
 			logAt(iterlog.New(iterlog.LevelError, &logged), outcome.level, outcome.logFmt, outcome.logArgs...)
-			if line := logged.String(); !strings.Contains(line, AllowUnorderedBuildEnv) || strings.Contains(line, "bump the runner image") {
-				t.Fatalf("delivery log line = %q, want the escape hatch named and no image to bump", line)
+			if line := logged.String(); strings.Contains(line, AllowUnorderedBuildEnv) != unorderable || strings.Contains(line, "bump the runner image") {
+				t.Fatalf("delivery log line = %q, want the escape hatch named %v and no image to bump", line, unorderable)
 			}
 			// A failed_resumable parent on an acked delivery otherwise reads like
 			// one whose next attempt is in flight.
@@ -272,8 +297,8 @@ func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
 			if code, _ := skipped.Data["code"].(string); code != string(store.FailureBotRequiresNewerEngine) {
 				t.Fatalf("run_retry_skipped code = %q, want BOT_REQUIRES_NEWER_ENGINE", code)
 			}
-			if cause, _ := skipped.Data["error"].(string); !strings.Contains(cause, AllowUnorderedBuildEnv) {
-				t.Fatalf("run_retry_skipped error = %q, want the refusal with its hatch", cause)
+			if cause, _ := skipped.Data["error"].(string); !strings.Contains(cause, ">= 3.112.14") || strings.Contains(cause, AllowUnorderedBuildEnv) != unorderable {
+				t.Fatalf("run_retry_skipped error = %q, want the refusal with its floor, the escape hatch named %v", cause, unorderable)
 			}
 		})
 	}
