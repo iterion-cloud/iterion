@@ -220,6 +220,23 @@ func (g *warmRig) released() []string {
 	return out
 }
 
+// held lists the node of each run_warm_held event: the holds recorded.
+func (g *warmRig) held() []string {
+	g.t.Helper()
+	evs, err := g.st.LoadEvents(context.Background(), g.msg.RunID)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range evs {
+		if ev.Type == store.EventRunWarmHeld {
+			node, _ := ev.Data["node_id"].(string)
+			out = append(out, node)
+		}
+	}
+	return out
+}
+
 func (g *warmRig) answer(cas int64) (queue.WarmReply, error) {
 	return g.fake.send(g.t, g.msg.RunID, queue.WarmCommand{Kind: queue.WarmAnswer, Answers: map[string]any{"ok": true}, ExpectedCASVersion: cas, ReceiptID: "receipt-1"})
 }
@@ -287,16 +304,23 @@ func TestWarmHold_anAnswerInTheWindowContinuesInPlace(t *testing.T) {
 // Past the window the run is parked exactly as a pause was: the delivery
 // ends paused, the hold is gone, and the answer then resumes it cold — a new
 // attempt.
+//
+// The hold lives for the window alone, so the test never polls for it live:
+// a poll can fall after the window ends. Its run_warm_held event, durable,
+// proves the run was held before the window ended it.
 func TestWarmHold_theWindowsEndParksAndTheAnswerResumesCold(t *testing.T) {
 	g := newWarmRig(t, "run-warm-expire", "50ms")
 	done := g.start(context.Background())
-	g.awaitHeld()
+	g.fake.awaitHeld(t, g.msg.RunID)
 	if err := g.wait(done); !errors.Is(err, runtime.ErrRunPaused) {
 		t.Fatalf("delivery: %v, want ErrRunPaused", err)
 	}
 	r := g.run()
 	if r.Status != store.RunStatusPausedWaitingHuman || r.WarmHold != nil {
 		t.Fatalf("run %s hold %+v, want paused without a hold", r.Status, r.WarmHold)
+	}
+	if got := g.held(); len(got) != 1 || got[0] != "gate" {
+		t.Fatalf("held at %v, want one hold at [gate]", got)
 	}
 	if got := g.released(); len(got) != 1 || got[0] != warmExpired {
 		t.Fatalf("released %v, want [expired]", got)
