@@ -110,9 +110,10 @@ var runFieldPhases = map[string]runFieldPhase{
 	"ExecutionContext.Lineage":        launchField,
 	"ExecutionContext.LaunchSurface":  launchField,
 
-	// The effective budget: the pod's snapshot (SetRunBudgetSnapshot) clamps
-	// every cap the cloud ceiling bounds; the warning threshold no ceiling
-	// touches is the launch's.
+	// The effective budget: each start and resume writes the caps it
+	// enforces (SetRunBudgetSnapshot), which a pod's ceiling clamps; the
+	// warning threshold no ceiling touches is the launch's. The caps the
+	// birth granted stay apart, the bound a start's caps are judged by.
 	"Budget":                     splitField,
 	"Budget.MaxCostUSD":          executionField,
 	"Budget.MaxTokens":           executionField,
@@ -120,6 +121,7 @@ var runFieldPhases = map[string]runFieldPhase{
 	"Budget.MaxIterations":       executionField,
 	"Budget.MaxDuration":         executionField,
 	"Budget.MaxParallelBranches": executionField,
+	"BirthBudget":                launchField,
 
 	// Everything a writer after the birth may change.
 	"InitialUsageReservations":      executionField,

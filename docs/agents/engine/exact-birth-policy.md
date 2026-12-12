@@ -127,9 +127,43 @@ A reserved birth is refused under a guard, the reservation unspent
 guard may replay its write.
 
 **Field phases.** `runFieldPhases` classifies every `store.Run` field as
-launch (immutable after the birth, what P5's stamp compares), execution,
-minted, or split; `ExecutionContext` and `Budget` are split by sub-field.
+launch (immutable after the birth, what the post-birth stamp compares), execution,
+minted, or split; `ExecutionContext` and `Budget` are split by sub-field;
+`BirthBudget`, the caps an Exact birth grants, is launch.
 `TestEveryRunFieldIsClassified` fails on a field nobody classified.
+
+**The runtime preimage and the post-birth stamp (P5).**
+`runtime.Engine.LaunchPreimage` (`pkg/runtime/launch_preimage.go`) is the
+one builder P6, P7 and P8 birth through: the launcher's own facts (run ID,
+inputs, bot, repository) stamped with `stampRunMetadata`, the list of every
+fact the engine writes, then frozen; a fact both state differently is
+refused, the execution context the stamp keeps included, frozen normalized
+as the first execution saves it. `runResolveDoc`
+starts a run bound Exact × Incarnation on a store whose policy births Exact
+(`startsExact`) without a save: before the pickup transition, and only
+when it is queued or running (any other status is refused on its status),
+`compareBornExact` applies the stamp to a copy and compares it with the born
+run (`store.RunFieldDifferences`, exact encoding, a split field by
+sub-field), so a refusal writes nothing and a queued run stays queued.
+Equal, nothing is written. Other budget caps, none looser than the birth's
+(`BirthBudget`, frozen by the builder, kept on an Exact birth only, never
+the snapshot an earlier start wrote), are the start's own, written through
+`SetRunBudgetSnapshot` as a resume writes its; on a record without
+`BirthBudget` such a start is refused (`ErrNoBirthBudget`). Any other
+difference, a cap looser than the birth's included, is a
+`LaunchContradictionError` naming the first field, launch fields first. An
+Exact start infers no bot origin (a stated one compares); the builder
+infers one for its launch alone, never on the engine. Inputs compare
+in their value class: decoded from JSON without the exact codec (the
+queue's vars) they are refused, so such a consumer passes none and the born
+ones stand. A legacy run, and an explicit Exact binding
+on a legacy-policy store (no preimage), keep the stamp and save. Resume
+never reaches this stamp, so a re-stated override runs and the born one
+stands. Witnesses: `TestLaunchPreimage*` (among them
+`...CarriesEveryFactTheStampWrites`, a source census against the launch
+fields), `TestLegacyRunKeepsTheStampAndItsSave`, and, tagged,
+`TestExactStart*`, `TestExactRestart*`, `TestExactFirstStart*` and their
+`TestMongoExact*` twins.
 
 **Witnesses.** `TestScheduleGuardReplaysASealedLaunchBirth` and
 `TestScheduleGuardAbortLeavesNoBirthAndNoReceipt` (`pkg/cloudsched`) drive

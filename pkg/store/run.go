@@ -1580,6 +1580,14 @@ type Run struct {
 	// budget meters with a denominator. Nil when the workflow declares
 	// no budget: block and no overrides applied. See RunBudget.
 	Budget *RunBudget `json:"budget,omitempty" bson:"budget,omitempty"`
+	// BirthBudget is the budget an Exact run was born with (ADR-181 D3):
+	// the effective caps of its launch preimage, frozen at phase 0, empty
+	// when the birth grants no cap. Every start and resume rewrites Budget
+	// to the caps it enforces; the start of an Exact run judges a looser
+	// cap against BirthBudget instead. Nil on every other run: the seal of
+	// a binding other than Exact × Incarnation drops it
+	// (LaunchResolution.Mint).
+	BirthBudget *RunBudget `json:"birth_budget,omitempty" bson:"birth_budget,omitempty"`
 	// BudgetOverrides is the launch-time budget ask persisted verbatim —
 	// the resume path's replay source (see RunBudgetOverrides). Nil for
 	// launches that declared none and for legacy runs.

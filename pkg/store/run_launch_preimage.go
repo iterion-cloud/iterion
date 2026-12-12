@@ -376,8 +376,13 @@ func (r *LaunchResolution) Park() *CapacityPark {
 // the birth identity, the execution epoch, version 1, and now as its
 // creation, update and, for a queued launch, its queued attempt (and its
 // submission attempt when the preimage records one). Call it once per seal.
+// Only an Exact × Incarnation birth keeps the birth budget its launch
+// carries (Run.BirthBudget): a run of any other binding is born without it.
 func (r *LaunchResolution) Mint(now time.Time) *Run {
 	born := r.run
+	if format, protocol := ExactBirths.Binding(); ValueFormat(born.FormatVersion) != format || born.DataProtocol != protocol {
+		born.BirthBudget = nil
+	}
 	born.BirthID = NewRunBirthID()
 	born.ExecutionEpoch = NewExecutionEpoch()
 	born.CASVersion = 1
