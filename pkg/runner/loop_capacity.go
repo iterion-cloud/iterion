@@ -419,10 +419,22 @@ func (g *capacityGuard) deliveryStage(ctx context.Context) (preconditionOutcome,
 	switch {
 	case uerr != nil:
 		g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityError, g.unheldSubjects()...)
+		if g.lastDelivery() {
+			// The last delivery parks the run (ledgerUnavailable); a re-offer
+			// keeps the places for the next delivery to re-assert.
+			g.giveBackHeld(ctx, entry.Held)
+		}
 		return g.ledgerUnavailable(ctx, uerr), false
 	case subject != "":
 		g.r.countCapacity(metrics.CapacityStageDelivery, metrics.CapacityMissing, subject)
-		return g.parkedOutcome(ctx, subject, unheldSubjectWhat(), unheldSubjectSentence), false
+		out := g.parkedOutcome(ctx, subject, unheldSubjectWhat(), unheldSubjectSentence)
+		if out.action != actionNakDelayed {
+			// Not handed back to the queue: the run does not resume on this
+			// delivery's places. A re-offer keeps them for the next delivery
+			// to re-assert, which then asks the ledger again.
+			g.giveBackHeld(ctx, entry.Held)
+		}
+		return out, false
 	}
 	g.setHeld(entry.Held)
 	g.mu.Lock()
@@ -635,8 +647,11 @@ func (g *capacityGuard) reassertForClaim(ctx context.Context, run *store.Run) er
 		g.r.countCapacity(metrics.CapacityStageClaim, metrics.CapacityError, g.subjects()...)
 		return fmt.Errorf("%w: run %s: %v", store.ErrCapacityLedgerUnavailable, run.ID, err)
 	case lost != "":
+		// The delivery stage's holds stay the guard's: the park after the
+		// engine gives them back (afterEngine). A release by an instant this
+		// claim moved misses harmlessly; the holds past the lost one are still
+		// the delivery stage's.
 		g.r.countCapacity(metrics.CapacityStageClaim, metrics.CapacityMissing, lost)
-		g.setHeld(nil)
 		return &capacityPlaceLost{runID: run.ID, subject: lost, stage: metrics.CapacityStageClaim}
 	}
 	g.setHeld(held)
@@ -755,7 +770,13 @@ func (g *capacityGuard) afterEngine(ctx context.Context, err error, delivery jsD
 	if errors.As(err, &placeLost) {
 		lostSubject = placeLost.subject
 	}
+	_, _, heldBefore := g.ownedTransit()
 	status, reoffer := g.parkLostPlace(ctx, lostSubject)
+	if !reoffer {
+		// The park forgets the transit (disown): the places this delivery
+		// re-asserted are given back, as a park at pickup gives them back.
+		g.giveBackHeld(ctx, heldBefore)
+	}
 	if reoffer {
 		g.reportPoolSpend(usage, err, true)
 		g.logger.Warn("runner: run %s: %v — the store did not take its park (%s), re-offering in %s, NOT resumed", g.msg.RunID, err, status, capacityReassertNakDelay)
@@ -910,6 +931,28 @@ func (g *capacityGuard) leftUnresumed(status store.RunStatus, subject string) pr
 		level:       logWarn,
 		logFmt:      "runner: run %s " + unheldSubjectSentence + " — left %s, NOT resumed: an explicit resume admits it again",
 		logArgs:     []any{g.msg.RunID, subject, status},
+	}
+}
+
+// giveBackHeld releases the places this delivery re-asserted (held) when it
+// parks the run instead of resuming it: a parked run waits for an admission,
+// which reserves its places again. Each release names the instant this
+// delivery re-asserted, so an entry written since by another admission of
+// the run is not matched. A failed release is left to the ledger's
+// reconcile.
+func (g *capacityGuard) giveBackHeld(ctx context.Context, held []store.ReassertedHold) {
+	if len(held) == 0 {
+		return
+	}
+	_, ledger, err := g.stores()
+	if err != nil {
+		g.logger.Warn("runner: run %s: give back the capacity places of a delivery parked on an unheld subject: %v — the ledger's reconcile evicts them", g.msg.RunID, err)
+		return
+	}
+	sctx, cancel := g.storeCtx(ctx)
+	defer cancel()
+	if err := store.ReleaseReassertedHolds(sctx, ledger, g.msg.RunID, held); err != nil {
+		g.logger.Warn("runner: run %s: give back the capacity places of a delivery parked on an unheld subject: %v — the ledger's reconcile evicts them", g.msg.RunID, err)
 	}
 }
 
