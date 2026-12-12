@@ -64,6 +64,7 @@ func (b *purgeBlob) ListArtifactVersions(context.Context, string, string) ([]int
 func (b *purgeBlob) DeleteRun(ctx context.Context, runID string) error { return b.drop(runID) }
 func (b *purgeBlob) Ping(context.Context) error                        { return nil }
 func (b *purgeBlob) Close() error                                      { return nil }
+func (b *purgeBlob) DeleteIRBlobKey(context.Context, string) error     { return nil }
 func (b *purgeBlob) PutAttachment(context.Context, string, string, string, string, []byte) error {
 	return nil
 }
