@@ -354,9 +354,13 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/byok.md`](../byok.md) | BYOK API keys (cloud) — per-org, per-user, per-webhook | How iterion-cloud resolves the LLM provider API keys a run uses. | — |
 | [`docs/c082-board-emit-fix-plan.md`](../c082-board-emit-fix-plan.md) | C082 board-emit fix — implementation plan | Status: **RESOLVED + live-validated end-to-end (2026-06-14), cloud half | — |
 | [`docs/changelog.md`](../changelog.md) | — | — | — |
-| [`docs/changelog/v0.md`](../changelog/v0.md) | Changelog — v0.x | Archived releases. | — |
-| [`docs/changelog/v1.md`](../changelog/v1.md) | Changelog — v1.x | Archived releases. | — |
-| [`docs/changelog/v2.md`](../changelog/v2.md) | Changelog — v2.x | Archived releases. | — |
+| [`docs/changelog/README.md`](../changelog/README.md) | Changelog archives | The release notes of earlier majors, moved out of the root | — |
+| [`docs/changelog/archive/v0.md`](../changelog/archive/v0.md) | Changelog — v0.x | Archived releases. | — |
+| [`docs/changelog/archive/v1.md`](../changelog/archive/v1.md) | Changelog — v1.x | Archived releases. | — |
+| [`docs/changelog/archive/v2.md`](../changelog/archive/v2.md) | Changelog — v2.x | Archived releases. | — |
+| [`docs/changelog/v0.md`](../changelog/v0.md) | — | — | — |
+| [`docs/changelog/v1.md`](../changelog/v1.md) | — | — | — |
+| [`docs/changelog/v2.md`](../changelog/v2.md) | — | — | — |
 | [`docs/ci-performance-buildkit-operator.md`](../ci-performance-buildkit-operator.md) | CI performance — buildkit-operator migration (measured) | Evidence file for the `image.yml` migration to | — |
 | [`docs/ci-pipeline-topology.md`](../ci-pipeline-topology.md) | CI image pipeline — topology | The image workflows are split so that **each deployable artifact's workflow | — |
 | [`docs/cli-permission-seam-spike.md`](../cli-permission-seam-spike.md) | Spike — the permission seam on the `grok` and `kimi` CLI backends | grok and kimi the permission seam pi already has (C176 locks CLI forfaits out of | — |

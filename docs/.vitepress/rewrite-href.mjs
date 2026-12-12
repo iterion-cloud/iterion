@@ -28,6 +28,11 @@ const RAW_SOURCE = /\.(go|ebnf|ya?ml|sh|json|bot|botz|ts|tsx|mod|sum|toml|proto|
 
 const DOCS_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
+// OFF_SITE is the part of docs/ config.ts keeps off the site (srcExclude):
+// the archived changelogs' sources, which the site renders as changelog/vN.
+// A link into it goes to GitHub, a file to its blob, the directory to its tree.
+const OFF_SITE = /^docs\/changelog\/archive(\/|$)/
+
 // What a link to an in-docs directory can point at. VitePress builds index.md
 // as the directory's own page; a nested README.md it builds as
 // `<dir>/README.html`, never as that index (see the srcExclude note below), so
@@ -90,6 +95,12 @@ export function rewriteHref(href, relativePath) {
   const fromPublic = publicSitePath(resolved)
   if (fromPublic) {
     return { href: `${fromPublic}${suffix}`, external: false }
+  }
+
+  if (OFF_SITE.test(resolved)) {
+    const target = resolved.replace(/\/$/, '')
+    const base = /\.md$/.test(target) ? BLOB : `${REPO}/tree/main`
+    return { href: `${base}/${target}${suffix}`, external: true }
   }
 
   const escapesDocs = !resolved.startsWith('docs/') && resolved !== 'docs'

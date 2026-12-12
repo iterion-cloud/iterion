@@ -282,3 +282,20 @@ test('the other arms of rewriteHref still answer as they did', () => {
   // The top-level docs README is the site home.
   assert.deepEqual(rewriteHref('./README.md', 'dsl.md'), { href: '/', external: false })
 })
+
+test('a link into the changelog archive, kept off the site, goes to GitHub', () => {
+  assert.deepEqual(rewriteHref('../changelog/archive/v0.md#x', 'references/map-docs.md'), {
+    href: 'https://github.com/iterion-cloud/iterion/blob/main/docs/changelog/archive/v0.md#x',
+    external: true,
+  })
+  for (const dir of ['../../changelog/archive', '../../changelog/archive/']) {
+    assert.deepEqual(rewriteHref(dir, 'agents/workflow/release.md'), {
+      href: 'https://github.com/iterion-cloud/iterion/tree/main/docs/changelog/archive',
+      external: true,
+    })
+  }
+  // The stub pages the site does build stay on the site, and so does a
+  // sibling whose name only starts like the archive directory.
+  assert.equal(rewriteHref('./changelog/v0.md', 'index.md'), null)
+  assert.equal(rewriteHref('./changelog/archive-x/v0.md', 'index.md'), null)
+})

@@ -141,11 +141,12 @@ ships or reviews one ([merge and gate](review-and-merge.md)).
   ([ADR-187](../../adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md)). The same hook slot then re-pins
   internal/mdcode's committed-corpus golden LAST, after the aligner, with
   `go run ./cmd/corpus-reading --cut` (above), so the golden pins the bytes
-  the release commit ships. CHANGELOG.md holds the **current major only**; earlier
-  ones are archived under [docs/changelog/](../../changelog) because GitHub stops
-  rendering markdown past 512 KB. Each entry carries a collapsed `why` excerpt taken
-  from the commit body — the rendering lives in
-  [scripts/changelog-writer.mjs](../../../scripts/changelog-writer.mjs), shared by release-it
-  ([.release-it.mjs](../../../.release-it.mjs)) and the regenerator (`task changelog:gen`), so
-  a rebuilt section is byte-identical to a released one. Re-run `task changelog:gen`
-  after a major bump, or when it warns the file is nearing the ceiling.
+  the release commit ships. CHANGELOG.md holds the majors since the last
+  `task changelog:gen`, which archives older ones under [docs/changelog/archive/](../../changelog/archive)
+  (GitHub renders 512 KB at most); the site renders both through
+  `docs/.vitepress/changelog-inert.mjs`, outside VitePress. Each entry carries a
+  collapsed `why` excerpt of the commit body, rendered by
+  [scripts/changelog-writer.mjs](../../../scripts/changelog-writer.mjs) for both release-it
+  and the regenerator, so a rebuilt section is byte-identical to a released one.
+  Re-run `task changelog:gen` after a major bump, or when it warns of the
+  ceiling.
