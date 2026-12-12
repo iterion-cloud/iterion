@@ -162,9 +162,9 @@ func TestCapacityPickup_AnUnheldSubjectWithAHolderIsNotResumed(t *testing.T) {
 			if len(parks) != 1 || parks[0].From != store.RunStatusFailedResumable || parks[0].TransitUntil.IsZero() {
 				t.Fatalf("parks %+v, want one park from the delivery's transit", parks)
 			}
-			// A parked run holds no place: the one its message held, which the
-			// delivery re-asserted before reading the unheld subject, is given
-			// back. Red when the guarded park keeps it.
+			// The place its message held, which the delivery re-asserted before
+			// reading the unheld subject, is given back once the park lands.
+			// Red when the guarded park keeps it.
 			if !tc.empty && !tc.legacy {
 				if re, err := ledger.ReassertCredSlot(ctx, capFP, f.msg.RunID, f.token); err != nil || re.Held {
 					t.Fatalf("the run still holds its place on %s after its park (%+v, %v), want it given back", capFP, re, err)

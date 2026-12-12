@@ -316,13 +316,14 @@ hold lapsed, a post-engine promote that failed left none, a DLQ replay, an
 operator pause) asks the ledger whether anyone holds a place on that subject
 (ADR-167 T4b):
 
-- someone does: the run is **not resumed**, and a delivery that parks it gives
-  back the places it re-asserted for its message. A failed_resumable run parks on
+- someone does: the run is **not resumed**, and a delivery whose park lands
+  gives back the places it re-asserted for its message. A failed_resumable run parks on
   `CRED_SLOT_WAIT` for the retry sweeper, whose resume is an admission's,
   and the delivery counts `missing`; an operator's pause is left where it
   is, and an explicit resume admits the run again; a ledger that cannot
-  answer re-offers the delivery, and leaves the run for an operator on its
-  last;
+  answer re-offers the delivery, and on its last one parks the run for the
+  retry sweeper when its message holds places, or leaves it for an operator
+  when it holds none;
 - nobody does: the delivery proceeds as before and is counted, once per
   such subject,
   `iterion_capacity_reassert_total{stage="delivery",outcome="unheld_out_of_transit"}`
