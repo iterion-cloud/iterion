@@ -619,6 +619,16 @@ func (s *Store) EnsureSchema(ctx context.Context, eventsTTLDays int) error {
 	}); err != nil {
 		return err
 	}
+
+	// ir_copies: reached by _id (the content id); (referenced_at, _id) serves
+	// the reaper's claim, filtered and sorted on that pair, without an
+	// in-memory sort of every due record per claim (ADR-186). No Mongo TTL
+	// index: it would drop the record and leave the object in the bucket.
+	if err := s.ensureIndexes(ctx, s.db.Collection(colIRCopies), colIRCopies, []mongo.IndexModel{
+		{Keys: bson.D{{Key: "referenced_at", Value: 1}, {Key: "_id", Value: 1}}, Options: options.Index().SetName("referenced_at_id")},
+	}); err != nil {
+		return err
+	}
 	return nil
 }
 

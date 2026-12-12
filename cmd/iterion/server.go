@@ -883,6 +883,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 		TriggerStore:          trigger.NewMongoSubscriptionStore(st.DB()),
 		ScheduledBots:         cloudsched.NewMongoStore(st.DB()),
 		OrgPurgeSweeper:       orgPurgeSweeper,
+		IRCopyQueueWindow:     natsConfig(cfg, logger).QueueWindow(),
 		Alerts:                alertSettings,
 		LaunchPublisher:       pub,
 		StreamSource:          streamSrc,

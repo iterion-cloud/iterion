@@ -47,6 +47,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 - `board-unwired` — PUBLICATION OWED. The kanban board REST family the studio calls (api/native.ts), mounted by the native registrar on a cloud server (CloudBoardFor, per-team boards, boardWriteAuth) and on a local one (NativeTrackerStore, requireAuth). The offline spec build wires neither board store; publishing it is a board stub in specConfig, then `task openapi:gen`.
 - `board-forge-unwired` — PUBLICATION OWED. The cloud forge↔board routes the studio calls (api/native.ts, api/forgeConnections.ts): card push, linked pull requests, CI and merge, and the per-repo sync toggle, manual sync and hooks (registerBoardForgeRoutes). They mount only with CloudBoardFor, which the offline spec build leaves nil; publishing them is the same board stub, then `task openapi:gen`.
 - `dlq-unwired` — PUBLICATION OWED. The super-admin DLQ inspection and replay the studio's DLQ page calls (api/dlq.ts). They mount only with the run queue (Config.Queue, the NATS backend), which the offline spec build leaves nil; publishing them is a queue stub in specConfig, then `task openapi:gen`.
+- `ir-copies-unwired` — PUBLICATION OWED. The super-admin one-shot adoption of the IR copies written before the ledger (ADR-186), called with `iterion remote api` after the deployment that ships the ledger. It mounts with the run queue, like the DLQ routes, which the offline spec build leaves nil; publishing it is a queue stub in specConfig, then `task openapi:gen`.
 - `web-push-unwired` — PUBLICATION OWED. The browser push subscriptions, notification preferences and test push the studio calls (api/notifications.ts). They mount only with a push subscription store and a VAPID keypair (webPushEnabled), which the offline spec build leaves unset; publishing them is a stub store and keypair in specConfig, then `task openapi:gen`.
 - `schedules-unwired` — PUBLICATION OWED. The team-scoped recurring bot schedules the studio calls (api/schedules.ts). They mount only with the cloud schedule store (Config.ScheduledBots), which the offline spec build leaves nil; publishing them is a memory schedule store in specConfig, then `task openapi:gen`.
 
@@ -71,6 +72,7 @@ by `board_cloud_routes.go`, `board_forge.go`, `local_secrets_routes.go`, `mcp_bo
 | `GET` | `/api/admin/forge/oauth-apps` | platform admin | yes |
 | `POST` | `/api/admin/forge/oauth-apps` | platform admin | yes |
 | `DELETE` | `/api/admin/forge/oauth-apps/{app_id}` | platform admin | yes |
+| `POST` | `/api/admin/ir-copies/adopt` | platform admin | no (`ir-copies-unwired`) |
 | `GET` | `/api/admin/llm/api-keys` | platform admin | yes |
 | `POST` | `/api/admin/llm/api-keys` | platform admin | yes |
 | `DELETE` | `/api/admin/llm/api-keys/{key_id}` | platform admin | yes |

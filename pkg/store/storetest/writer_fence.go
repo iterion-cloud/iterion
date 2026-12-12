@@ -49,6 +49,11 @@ var WriterFenceExempt = map[string]string{
 	"ReserveCredSlot":    "writes the credential-slot ledger keyed by fingerprint; the run is a holder name in that row",
 	"ReleaseCredSlot":    "writes the credential-slot ledger keyed by fingerprint; the run is a holder name in that row",
 	"RecordRetryFailure": "writes the retry circuit keyed by its circuit key; the run ID is an attribution label",
+	"RecordIRCopy":       "writes the IR copy ledger keyed by content id (ADR-186); the record names a transport copy, not the run's data",
+	"AdoptIRCopy":        "writes the IR copy ledger keyed by content id (ADR-186); the record names a transport copy, not the run's data",
+	"ReferenceIRCopy":    "moves the reference time of one IR copy ledger record keyed by content id (ADR-186); writes no run data",
+	"ForgetIRCopy":       "deletes one claimed IR copy ledger record keyed by content id (ADR-186); writes no run data",
+	"DeleteIRCopyObject": "deletes one offloaded IR copy at its canonical ir/ key once no message can name it (ADR-186); the run's document, events and frozen program are not written",
 }
 
 // WriterFenceMongoGaps are Mongo mutators that update the run document under
@@ -72,6 +77,8 @@ var WriterFenceMongoGaps = map[string]string{
 // runtime twin (fsWriterFenceCrossRunGaps, mongoWriterFenceCrossRunGaps).
 var WriterFenceNotRunScoped = map[string]string{
 	"AtomicExactBirth":      "answers the store's platform capability for an exact birth (BirthPolicyOf); writes nothing",
+	"AdoptIRCopies":         "lists the IR key space once and records the copies written before the ledger, keyed by content id (ADR-186); writes no run data",
+	"ClaimDueIRCopies":      "claims the due records of the IR copy ledger keyed by content id (ADR-186); writes no run data",
 	"Capabilities":          "answers the backend's capability set; writes nothing",
 	"Close":                 "mongo.Store closes its client; writes nothing",
 	"ContextIdentity":       "names the store namespace; writes nothing",

@@ -304,7 +304,8 @@ func (snapshotBlob) PutIRBlob(context.Context, string, []byte) error {
 func (snapshotBlob) GetIRBlob(context.Context, string) ([]byte, error) {
 	return nil, blob.ErrArtifactNotFound
 }
-func (snapshotBlob) DeleteRunIR(context.Context, string) error { return nil }
+func (snapshotBlob) DeleteRunIR(context.Context, string) error     { return nil }
+func (snapshotBlob) DeleteIRBlobKey(context.Context, string) error { return nil }
 func (snapshotBlob) PutBackendSession(context.Context, string, string, []byte) error {
 	return nil
 }

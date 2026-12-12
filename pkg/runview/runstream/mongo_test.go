@@ -549,7 +549,8 @@ func (nopBlob) PutIRBlob(context.Context, string, []byte) error {
 func (nopBlob) GetIRBlob(context.Context, string) ([]byte, error) {
 	return nil, blob.ErrArtifactNotFound
 }
-func (nopBlob) DeleteRunIR(context.Context, string) error { return nil }
+func (nopBlob) DeleteRunIR(context.Context, string) error     { return nil }
+func (nopBlob) DeleteIRBlobKey(context.Context, string) error { return nil }
 func (nopBlob) PutBackendSession(context.Context, string, string, []byte) error {
 	return nil
 }

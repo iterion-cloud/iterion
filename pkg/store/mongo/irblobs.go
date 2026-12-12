@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/blob"
@@ -21,10 +22,21 @@ var _ store.IRBlobStore = (*Store)(nil)
 
 // PutIRBlob implements store.IRBlobStore: PUT the blob to S3 under
 // ir/<logicalID>.json and return that key for queue.IRRef.StorageKey.
+//
+// A compiled IR's content id (store.IRContentLogicalID) is recorded in the
+// IR copy ledger BEFORE its object is written, and a failed record fails the
+// put: every copy written can be reclaimed once no message can name it
+// (ADR-186), and none is written that the reaper would never see.
 func (s *Store) PutIRBlob(ctx context.Context, logicalID string, body []byte) (string, error) {
 	key, err := blob.IRBlobKey(logicalID)
 	if err != nil {
 		return "", err
+	}
+	if runID, ok := store.IRContentRunID(logicalID); ok {
+		c := store.IRCopy{ID: logicalID, RunID: runID, StorageKey: key, ReferencedAt: time.Now().UTC().Truncate(time.Millisecond)}
+		if err := s.RecordIRCopy(ctx, c); err != nil {
+			return "", fmt.Errorf("store/mongo: put IR blob %s: %w", logicalID, err)
+		}
 	}
 	if err := s.blob.PutIRBlob(ctx, logicalID, body); err != nil {
 		return "", fmt.Errorf("store/mongo: put IR blob %s: %w", logicalID, err)

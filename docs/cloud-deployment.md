@@ -347,8 +347,10 @@ default).
 | `ITERION_NATS_MAX_ACK_PENDING` | Fleet-wide in-flight (delivered-unacked) ceiling on the durable consumer |
 | `ITERION_NATS_MAX_DELIVER` | Redelivery budget before a message parks on the DLQ (default 8) |
 | `ITERION_NATS_ACK_WAIT` | Per-message ack deadline, refreshed by runner heartbeats |
-| `ITERION_NATS_MAX_AGE` / `ITERION_NATS_DLQ_MAX_AGE` | Runs-stream / DLQ retention |
-| `ITERION_NATS_MAX_PAYLOAD` | Max message size |
+| `ITERION_NATS_MAX_AGE` / `ITERION_NATS_DLQ_MAX_AGE` | Runs-stream / DLQ retention. Their sum, plus a day, is also how long an offloaded IR copy outlives the last message that names it (ADR-186). |
+| `ITERION_NATS_MAX_PAYLOAD` | Max message size. A run message above it carries its compiled IR as an out-of-band copy in the bucket (ADR-075). |
+| `ITERION_IR_COPY_RETENTION` | How long after the last message that names it an offloaded IR copy is reclaimed (default: `ITERION_NATS_MAX_AGE` + `ITERION_NATS_DLQ_MAX_AGE` + 24h, 9 days with the defaults). A value shorter than the two queue windows is kept and warned about: a message still deliverable may then find its copy gone and fail `IR_UNLOADABLE` (ADR-186). |
+| `ITERION_IR_COPY_REAPER` | `off` stops the elected IR copy reaper (lease `ir-copy-reaper`); the ledger keeps recording every copy, so turning it back on reclaims the backlog. Default on. |
 
 **A broker that is not up yet is waited for, bounded.** On a fresh cluster the
 queue pod routinely starts after the processes that need it — the kubelet

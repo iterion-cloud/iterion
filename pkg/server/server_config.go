@@ -686,6 +686,12 @@ type Config struct {
 	// holding its lease (runElectedOrgPurge). nil disables it.
 	OrgPurgeSweeper *orgsweep.Sweeper
 
+	// IRCopyQueueWindow is how long a queue message can still be delivered
+	// after it starts a life: the run stream's MaxAge plus the DLQ's MaxAge,
+	// effective values. The IR copy reaper (ADR-186) derives its default
+	// retention from it; zero — no queue — starts no reaper.
+	IRCopyQueueWindow time.Duration
+
 	// Bots configures the /api/v1/bots endpoints used by the studio
 	// Board ticket form's bot picker. Empty Paths falls back to the
 	// project-relative conventions (see BotsConfig.Paths comment).

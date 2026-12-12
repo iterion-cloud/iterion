@@ -588,6 +588,79 @@ func (c *S3Client) GetIRBlob(ctx context.Context, storageKey string) ([]byte, er
 	return c.getIRBlobKey(ctx, key)
 }
 
+// IRBlobLister lists the objects of the IR key space, for the one-shot
+// adoption of the IR copies written before the ledger (ADR-186). Optional:
+// the S3 client implements it.
+type IRBlobLister interface {
+	ListIRBlobs(ctx context.Context, startAfter string, fn func(key string, lastModified time.Time) error) error
+}
+
+// ErrStopListing, returned by a listing's callback, ends the listing early
+// without an error.
+var ErrStopListing = errors.New("blob: stop listing")
+
+var _ IRBlobLister = (*S3Client)(nil)
+
+// ListIRBlobs calls fn for every object under ir/ whose key sorts after
+// startAfter ("" for all), in key order, with the guarded pagination of the
+// other listings (listingStuck, a key outside the prefix refused). fn
+// returning ErrStopListing ends the listing; any other error stops it and is
+// returned.
+func (c *S3Client) ListIRBlobs(ctx context.Context, startAfter string, fn func(key string, lastModified time.Time) error) error {
+	const prefix = "ir/"
+	in := &s3.ListObjectsV2Input{
+		Bucket: aws.String(c.bucket),
+		Prefix: aws.String(prefix),
+	}
+	if startAfter != "" {
+		in.StartAfter = aws.String(startAfter)
+	}
+	pager := s3.NewListObjectsV2Paginator(c.client, in)
+	prevToken := ""
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return fmt.Errorf("blob: list %s: %w", prefix, err)
+		}
+		if err := listingStuck(prefix, page, prevToken); err != nil {
+			return err
+		}
+		prevToken = aws.ToString(page.NextContinuationToken)
+		for _, obj := range page.Contents {
+			if obj.Key == nil {
+				continue
+			}
+			if !strings.HasPrefix(*obj.Key, prefix) {
+				return fmt.Errorf("%w: listing %s returned a key outside it", ErrListingOutsidePrefix, prefix)
+			}
+			if err := fn(*obj.Key, aws.ToTime(obj.LastModified)); err != nil {
+				if errors.Is(err, ErrStopListing) {
+					return nil
+				}
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// DeleteIRBlobKey removes the one IR object at storageKey, after the same
+// canonical-shape validation as GetIRBlob. S3 answers a delete of a missing
+// key with success, so the call is idempotent.
+func (c *S3Client) DeleteIRBlobKey(ctx context.Context, storageKey string) error {
+	key, err := validateIRBlobKey(storageKey)
+	if err != nil {
+		return err
+	}
+	if _, err := c.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(c.bucket),
+		Key:    aws.String(key),
+	}); err != nil {
+		return fmt.Errorf("blob: delete IR blob %s: %w", key, err)
+	}
+	return nil
+}
+
 func (c *S3Client) getIRBlobKey(ctx context.Context, key string) ([]byte, error) {
 	out, err := c.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(c.bucket),

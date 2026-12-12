@@ -493,6 +493,9 @@ type Server struct {
 	// gateSweep is the operator-configured sweep cadence
 	// (gateSweepSettingsFromEnv), resolved once in New.
 	gateSweep gateSweepSettings
+	// irCopyReap is the operator configuration of the IR copy reaper
+	// (irCopyReapSettingsFromEnv), resolved once in New.
+	irCopyReap irCopyReapSettings
 	// gatePauseAnswer is the operator's bound on how long a paused gating
 	// run may hold its claim unanswered (gatePauseAnswerFromEnv), resolved
 	// once in New. Unset → defaultGatePauseAnswerAfter.
@@ -1450,6 +1453,7 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 	}
 	s.replicaID = newReplicaID()
 	s.gateSweep = gateSweepSettingsFromEnv(envOperator, s.warnf)
+	s.irCopyReap = irCopyReapSettingsFromEnv(s.cfg.IRCopyQueueWindow, envOperator, s.warnf)
 	s.gatePauseAnswer = gatePauseAnswerFromEnv(envOperator, s.warnf)
 	s.leaseHandoverOff, s.leaseHandoverPasses = leaseHandoverFromEnv(envOperator, s.warnf)
 	// Wire the same Origin allowlist used for HTTP CORS into the WebSocket

@@ -160,6 +160,13 @@ var unpublishedAPIRoutes = []unpublishedFamily{
 		},
 	},
 	{
+		Key:    "ir-copies-unwired",
+		Reason: "PUBLICATION OWED. The super-admin one-shot adoption of the IR copies written before the ledger (ADR-186), called with `iterion remote api` after the deployment that ships the ledger. It mounts with the run queue, like the DLQ routes, which the offline spec build leaves nil; publishing it is a queue stub in specConfig, then `task openapi:gen`.",
+		Routes: []string{
+			"POST /api/admin/ir-copies/adopt",
+		},
+	},
+	{
 		Key:    "web-push-unwired",
 		Reason: "PUBLICATION OWED. The browser push subscriptions, notification preferences and test push the studio calls (api/notifications.ts). They mount only with a push subscription store and a VAPID keypair (webPushEnabled), which the offline spec build leaves unset; publishing them is a stub store and keypair in specConfig, then `task openapi:gen`.",
 		Routes: []string{
