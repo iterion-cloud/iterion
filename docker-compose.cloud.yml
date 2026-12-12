@@ -113,7 +113,7 @@ services:
     entrypoint: ["/bin/sh", "/usr/local/bin/s3-init.sh"]
 
   iterion-server:
-    image: ghcr.io/socialgouv/iterion:edge
+    image: ghcr.io/iterion-cloud/iterion:edge
     build:
       context: .
       dockerfile: Dockerfile
@@ -186,7 +186,7 @@ services:
     command: ["server", "--port", "4891", "--bind", "0.0.0.0"]
 
   iterion-runner:
-    image: ghcr.io/socialgouv/iterion:edge
+    image: ghcr.io/iterion-cloud/iterion:edge
     build:
       context: .
       dockerfile: Dockerfile

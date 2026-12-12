@@ -833,7 +833,7 @@ in by declaring an explicit `network:` block:
 
 ```iter fragment:workflow
 sandbox:
-  image: "ghcr.io/socialgouv/iterion-sandbox-full:edge"
+  image: "ghcr.io/iterion-cloud/iterion-sandbox-full:edge"
   network:
     mode: allowlist
     preset: "iterion-default"        # quoted: the lexer reads a bare kebab-case name as two words
@@ -1609,7 +1609,7 @@ iterion run foo.bot --sandbox=auto    # one-shot override
 iterion run foo.bot --sandbox=none    # force off
 iterion run foo.bot                   # use workflow + global default
 iterion run foo.bot \
-    --sandbox-default-image ghcr.io/socialgouv/iterion-sandbox-full:edge
+    --sandbox-default-image ghcr.io/iterion-cloud/iterion-sandbox-full:edge
                                        # override the auto-mode fallback image
 iterion run foo.bot --sandbox-host-state=none
                                        # disable ~/.iterion + ~/.claude auto-mount
@@ -1625,7 +1625,7 @@ iterion sandbox doctor                 # report driver + capabilities
   historical opt-in behaviour machine-wide.
 - `ITERION_SANDBOX_DEFAULT_IMAGE` — image ref used by `sandbox: auto`
   when no `.devcontainer/devcontainer.json` is found. Falls back to
-  `ghcr.io/socialgouv/iterion-sandbox-slim:<iterion-version>` when
+  `ghcr.io/iterion-cloud/iterion-sandbox-slim:<iterion-version>` when
   unset. Overridden per-run by `--sandbox-default-image`.
 - `ITERION_SANDBOX_HOST_STATE` — global default for the
   `~/.iterion` + `~/.claude` auto-mount (`""`, `auto`, or `none`).
@@ -1742,17 +1742,74 @@ pinned to the running iterion version:
 
 | Variant | Image                                                       | Contents                                                                                            |
 | ------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| **slim** (default) | `ghcr.io/socialgouv/iterion-sandbox-slim:<version>` | git, curl, jq, Node 24, devbox + Nix                                                                |
-| **full** (opt-in)  | `ghcr.io/socialgouv/iterion-sandbox-full:<version>` | slim + Go (+ `g`), Python 3, pnpm, fnm, direnv, gh, yq (mikefarah), kubectl, helm              |
-| **sec** (opt-in)   | `ghcr.io/socialgouv/iterion-sandbox-sec:<version>`   | full + the security-audit toolchain (the sec-audit bots' floor)                                     |
-| **browser** (opt-in) | `ghcr.io/socialgouv/iterion-sandbox-browser:<version>` | slim + Chromium + Playwright MCP (`ULTRA11Y_BROWSER_PATH` names `/usr/bin/chromium`)             |
-| **rgaa** (opt-in)  | `ghcr.io/socialgouv/iterion-sandbox-rgaa:<version>`  | browser + the pinned ultra11y engine, installed globally — the rgaa-audit bot's class               |
+| **slim** (default) | `ghcr.io/iterion-cloud/iterion-sandbox-slim:<version>` | git, curl, jq, Node 24, devbox + Nix                                                                |
+| **full** (opt-in)  | `ghcr.io/iterion-cloud/iterion-sandbox-full:<version>` | slim + Go (+ `g`), Python 3, pnpm, fnm, direnv, gh, yq (mikefarah), kubectl, helm              |
+| **sec** (opt-in)   | `ghcr.io/iterion-cloud/iterion-sandbox-sec:<version>`   | full + the security-audit toolchain (the sec-audit bots' floor)                                     |
+| **browser** (opt-in) | `ghcr.io/iterion-cloud/iterion-sandbox-browser:<version>` | slim + Chromium + Playwright MCP (`ULTRA11Y_BROWSER_PATH` names `/usr/bin/chromium`)             |
+| **rgaa** (opt-in)  | `ghcr.io/iterion-cloud/iterion-sandbox-rgaa:<version>`  | browser + the pinned ultra11y engine, installed globally — the rgaa-audit bot's class               |
 
 Tags track iterion releases (`v1.2.3`) plus a rolling `edge` for main.
 Snapshot/dev binaries pull the `:edge` tag. The published images can also
 ship a **static** `iterion` on their own PATH, which sidesteps the
 host-binary bind-mount entirely (`CGO_ENABLED=0`; a nix-dynamic build dies
 in-container — see [the dogfood note](agents/workflow/dogfood.md)).
+
+**Binaries released up to v7.55.0.** They build their `sandbox: auto`
+default and their class images (`image: sec`) under
+`ghcr.io/socialgouv/iterion-sandbox-<class>`, a namespace that belongs to <!-- repoint-ghcr:keep -->
+another organisation, and they ship no image policy: nothing refuses a
+reference for naming that namespace, whatever its source. No code changes
+what a released binary names. The `ghcr.io/iterion-cloud` images exist from
+the first release published under `iterion-cloud`, and upgrading to that
+release is the way out. Until then, the operator of such a binary replaces
+every source below that names the former namespace by a digest reference
+(`<repo>@sha256:…`) of the image it already runs — the digest its hosts
+already pulled, or its manifests and run records hold — and never by a tag
+in the former namespace, which names whatever that namespace serves. A
+digest pin still carries the former repository's name: content addressing
+stops a substitution, but a host without the image cached pulls it from
+that name, where the packages no longer live (they moved to
+`ghcr.io/socialgouv-historique`), so a run rescheduled there fails closed. <!-- repoint-ghcr:keep -->
+The operator either copies the digest it runs into a registry it controls
+and pins that copy, or accepts that only the hosts holding the image start
+it. On upgrade, those pinned sources are repointed too: the image policy of
+later releases refuses a repository outside its allow-list:
+
+- the deployment's default, `ITERION_SANDBOX_DEFAULT_IMAGE` (in a chart,
+  `config.extraEnv` or a pool's `env`);
+- `--sandbox-default-image`, on `iterion run` and on `iterion resume`: a
+  resume replays the image its launch recorded unless the flag names
+  another;
+- the platform setting `sandbox.default_image`: `iterion remote admin
+  sandbox` prints the stored value (`stored`, and `effective_default_image`,
+  which is that same stored value — empty when nothing is stored, never the
+  env or built-in default); `iterion remote admin sandbox set --default-image
+  <repo>@sha256:…` replaces it, `--clear-default-image` drops it. A queued
+  run keeps the image pinned when it was published, redelivery included, so
+  the change reaches the runs published after it;
+- a workflow's `sandbox.image`: a full reference in the former namespace,
+  and a class name, which such a binary resolves to the former namespace.
+  Six bots of the catalog baked into such a binary's image
+  (`ITERION_BOTS_PATH=/opt/iterion/bots`) name a former-namespace `:edge`
+  tag as a full reference, which beats every default: dep-update-guard,
+  sec-audit-deps, sec-audit-source, supply-shield and supply-shield-cve
+  (`ghcr.io/socialgouv/iterion-sandbox-sec:edge`) and secured-renovacy <!-- repoint-ghcr:keep -->
+  (`iterion-sandbox-full:edge`). Either a platform override replaces each
+  of them — `iterion remote admin bots fork <slug>` (`POST
+  /api/admin/bots/{slug}/fork`), `pull`, set `sandbox.image` to
+  `<repo>@sha256:…` in its `main.bot`, `push` —, which the runner rebuilds
+  from the database instead of the baked bundle and whose `sandbox.image`
+  nothing in such a binary judges; or the operator does not run them until
+  the upgrade;
+- a `FROM` in a workflow's `sandbox.build` Dockerfile or in a devcontainer's
+  `build.dockerfile`;
+- the `image` of a target repository's `.devcontainer/devcontainer.json`.
+
+Later releases name `ghcr.io/iterion-cloud` and ship the
+[image policy](#image-policy-iterion_sandbox_image_allow): where it is armed
+(always in cloud), an image a writable source names is a digest reference
+from a repository `ITERION_SANDBOX_IMAGE_ALLOW` lists, so that list names
+`ghcr.io/iterion-cloud`.
 
 **Declaring a variant from the bot (`sandbox.image` classes, #2632):** the
 block form's `image:` takes a bare class name — `slim`, `full`, `sec`,
@@ -1762,7 +1819,7 @@ registry fallback the default carries:
 
 ```iter fragment:workflow
 sandbox:
-  image: rgaa        # ghcr.io/socialgouv/iterion-sandbox-rgaa:<version>
+  image: rgaa        # ghcr.io/iterion-cloud/iterion-sandbox-rgaa:<version>
 ```
 
 The vocabulary is the closed, operator-controlled list in
@@ -1779,13 +1836,13 @@ not a degradable `auto`).
 
 ```bash
 iterion run foo.bot \
-  --sandbox-default-image ghcr.io/socialgouv/iterion-sandbox-full:edge
+  --sandbox-default-image ghcr.io/iterion-cloud/iterion-sandbox-full:edge
 ```
 
 **Or globally:**
 
 ```bash
-export ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/socialgouv/iterion-sandbox-full:edge
+export ITERION_SANDBOX_DEFAULT_IMAGE=ghcr.io/iterion-cloud/iterion-sandbox-full:edge
 ```
 
 **Bringing your own:** if no variant fits, point the override at

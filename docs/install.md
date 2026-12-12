@@ -12,8 +12,8 @@ cloud modes.
 | 🖥️ [**CLI**](#cli) | Scripted runs, CI/CD pipelines, quick iteration | `curl -fsSL https://iterion-cloud.github.io/iterion/install.sh \| sh` |
 | 🌐 [**Web editor**](visual-editor.md) | Visual workflow design on your dev machine | Bundled with the CLI: `iterion studio` |
 | 🪟 [**Desktop app**](desktop.md) | Native window with multi-project, OS keychain, auto-update | Download `iterion-desktop` from [Releases](https://github.com/iterion-cloud/iterion/releases/latest) |
-| 🐳 [**Docker**](#docker) | Zero-install runs, reproducible CI, isolated environments | `docker run --rm ghcr.io/socialgouv/iterion:latest` |
-| ☁️ [**Cloud / server**](cloud.md) | Multi-tenant deployment, shared run store, REST/WS API | `helm install iterion oci://ghcr.io/socialgouv/charts/iterion` |
+| 🐳 [**Docker**](#docker) | Zero-install runs, reproducible CI, isolated environments | `docker run --rm ghcr.io/iterion-cloud/iterion:latest` |
+| ☁️ [**Cloud / server**](cloud.md) | Multi-tenant deployment, shared run store, REST/WS API | `helm install iterion oci://ghcr.io/iterion-cloud/charts/iterion` |
 | 🎼 [**Dispatcher**](dispatcher.md) | Autonomous loop — poll a tracker, dispatch a workflow per issue | Bundled with the CLI: `iterion dispatch iterion.dispatcher.yaml` |
 | ⏰ [**Scheduler**](scheduling.md) | Cron or sub-minute keepalive runs without a resident Iterion daemon | Bundled with the CLI: `iterion schedule add … && iterion schedule install` |
 | 📦 [**TypeScript SDK**](../sdks/typescript/) | Programmatic invocation from Node/Deno/Bun apps | `npm install @iterion/sdk` |
@@ -61,20 +61,20 @@ You can also download binaries from the [latest release](https://github.com/iter
 
 ## Docker
 
-The published image (`ghcr.io/socialgouv/iterion:latest`) bundles the `iterion` binary, `git`, Node 24 and the pinned `claude` / `codex` CLIs. Override the default `server` command for ad-hoc runs:
+The published image (`ghcr.io/iterion-cloud/iterion:latest`) bundles the `iterion` binary, `git`, Node 24 and the pinned `claude` / `codex` CLIs. Override the default `server` command for ad-hoc runs:
 
 ```bash
 # One-off workflow run, mounting your project at /work
 docker run --rm \
   -v "$PWD:/work" -w /work \
   -e ANTHROPIC_API_KEY \
-  ghcr.io/socialgouv/iterion:latest \
+  ghcr.io/iterion-cloud/iterion:latest \
   run workflow.bot --var pr_title="..."
 
 # Editor/server on http://localhost:4891
 docker run --rm -p 4891:4891 -v "$PWD:/work" -w /work \
   -e ANTHROPIC_API_KEY \
-  ghcr.io/socialgouv/iterion:latest
+  ghcr.io/iterion-cloud/iterion:latest
 ```
 
 The image is built by `.github/workflows/image.yml` on every main push and tag, and scanned by `.github/workflows/trivy.yml` post-build and weekly (non-blocking, findings land in the repo Security tab).
@@ -85,7 +85,7 @@ The image is built by `.github/workflows/image.yml` on every main push and tag, 
 
 ```bash
 helm upgrade --install iterion \
-  oci://ghcr.io/socialgouv/charts/iterion \
+  oci://ghcr.io/iterion-cloud/charts/iterion \
   --version <semver> \
   -f values.yaml
 ```

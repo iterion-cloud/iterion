@@ -68,9 +68,9 @@ resolve_target() {
     bench) CTX="$(bench_context)"; FILE="$CTX/Dockerfile"; BUILD_ARGS="" ;;
     main)  CTX="."; FILE="Dockerfile"; BUILD_ARGS="VERSION=bench
 COMMIT=bench" ;;
-    slim)  CTX="sandbox/slim"; FILE="sandbox/slim/Dockerfile"; BUILD_ARGS="ITERION_IMAGE=ghcr.io/socialgouv/iterion:edge" ;;
-    full)  CTX="sandbox/full"; FILE="sandbox/full/Dockerfile"; BUILD_ARGS="BASE=ghcr.io/socialgouv/iterion-sandbox-slim:edge" ;;
-    sec)   CTX="sandbox/sec";  FILE="sandbox/sec/Dockerfile";  BUILD_ARGS="BASE=ghcr.io/socialgouv/iterion-sandbox-full:edge" ;;
+    slim)  CTX="sandbox/slim"; FILE="sandbox/slim/Dockerfile"; BUILD_ARGS="ITERION_IMAGE=ghcr.io/iterion-cloud/iterion:edge" ;;
+    full)  CTX="sandbox/full"; FILE="sandbox/full/Dockerfile"; BUILD_ARGS="BASE=ghcr.io/iterion-cloud/iterion-sandbox-slim:edge" ;;
+    sec)   CTX="sandbox/sec";  FILE="sandbox/sec/Dockerfile";  BUILD_ARGS="BASE=ghcr.io/iterion-cloud/iterion-sandbox-full:edge" ;;
     *) echo "unknown --image $IMAGE" >&2; exit 2 ;;
   esac
 }

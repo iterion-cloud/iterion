@@ -1471,7 +1471,7 @@ workflow supply_shield:
   ## iterion-sandbox-sec layers the toolchain (incl. js-x-ray + osv) onto
   ## the full image; build it from sandbox/sec/Dockerfile. Network
   ## defaults to open, so the vuln DBs are reachable. The stock class
-  ## `sec` resolves to ghcr.io/socialgouv/iterion-sandbox-sec pinned to
+  ## `sec` resolves to ghcr.io/iterion-cloud/iterion-sandbox-sec pinned to
   ## the running binary's release tag (`:edge` for a dev build); a
   ## locally built image is `docker tag`ged to that reference.
   ## Image pin survives ADR-082 Phase 2: the scanner toolchain

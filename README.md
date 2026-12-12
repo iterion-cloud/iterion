@@ -140,7 +140,7 @@ flowchart LR
 
 Five steps to a working forge loop:
 
-1. `helm install iterion oci://ghcr.io/socialgouv/charts/iterion -f values.yaml` — [chart README](charts/iterion/README.md)
+1. `helm install iterion oci://ghcr.io/iterion-cloud/charts/iterion -f values.yaml` — [chart README](charts/iterion/README.md)
 2. Activate the bootstrap super-admin (temp password in the boot logs), create an org
 3. In the studio, open **Integrations**, connect GitHub/GitLab/Forgejo, and select a repository
 4. Enable a bot for that repository; Iterion provisions the managed hook, webhook secret, credential binding, and optional schedule
@@ -189,8 +189,8 @@ Same engine, eight delivery modes — pick the one that fits your workflow:
 | 🖥️ **CLI** | Scripted runs, CI/CD pipelines | `curl -fsSL https://iterion-cloud.github.io/iterion/install.sh \| sh` | [install.md](docs/install.md) |
 | 🌐 **Studio (web app)** | Visual workflow design (browser-based) | Bundled with the CLI: `iterion studio` | [visual-editor.md](docs/visual-editor.md) |
 | 🪟 **Desktop app** | Native window, multi-project, OS keychain, auto-update | Download `iterion-desktop` from [Releases](https://github.com/iterion-cloud/iterion/releases/latest) | [desktop.md](docs/desktop.md) |
-| 🐳 **Docker** | Zero-install runs, reproducible CI | `docker run --rm ghcr.io/socialgouv/iterion:latest` | [install.md#docker](docs/install.md#docker) |
-| ☁️ **Cloud / server** | Multi-tenant deployment, shared run store, REST/WS API | `helm install iterion oci://ghcr.io/socialgouv/charts/iterion` | [cloud.md](docs/cloud.md) |
+| 🐳 **Docker** | Zero-install runs, reproducible CI | `docker run --rm ghcr.io/iterion-cloud/iterion:latest` | [install.md#docker](docs/install.md#docker) |
+| ☁️ **Cloud / server** | Multi-tenant deployment, shared run store, REST/WS API | `helm install iterion oci://ghcr.io/iterion-cloud/charts/iterion` | [cloud.md](docs/cloud.md) |
 | 🎼 **Dispatcher** | Autonomous loop — poll a tracker, dispatch a workflow per issue | Bundled: `iterion dispatch iterion.dispatcher.yaml` | [dispatcher.md](docs/dispatcher.md) |
 | ⏰ **Scheduler** | Cron recurring runs (weekly audits, nightly passes) — no resident daemon | Bundled: `iterion schedule add … && iterion schedule install` | [scheduling.md](docs/scheduling.md) |
 | 📦 **TypeScript SDK** | Programmatic invocation from Node/Deno/Bun | `npm install @iterion/sdk` | [sdks/typescript/](sdks/typescript/) |

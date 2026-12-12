@@ -2295,7 +2295,7 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			exactEdit(t, root, desktop, "      - name: Attach artefacts to release\n", "      - name: Attach artefacts to release\n        if: always()\n")
 		}, `runs if "always()", a status function`},
 		{"binary workflow pushing an image", func(t *testing.T, root string) {
-			exactEdit(t, root, release, "      - name: Push chart to OCI\n", "      - name: Push an image\n        run: docker push ghcr.io/socialgouv/iterion:x\n\n      - name: Push chart to OCI\n")
+			exactEdit(t, root, release, "      - name: Push chart to OCI\n", "      - name: Push an image\n        run: docker push ghcr.io/iterion-cloud/iterion:x\n\n      - name: Push chart to OCI\n")
 		}, `[route] runs docker push, a route its class (binary workflow) does not ship through`},
 		{"non-binary upload releasing", func(t *testing.T, root string) {
 			exactEdit(t, root, docs, "        uses: actions/upload-pages-artifact@", "        run: gh release upload v1 site.zip\n      - uses: actions/upload-pages-artifact@")
@@ -2341,7 +2341,7 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			exactEdit(t, root, ciImage, dockerBuild, `run: task exact:image`)
 		}, `[image] step "Build the runner image" builds an image through what it runs (calls task exact:image, which runs "- docker build`},
 		{"image pushed through a release script", func(t *testing.T, root string) {
-			writeFiles(t, root, map[string]string{".github/scripts/push-image": "#!/bin/sh\ndocker buildx build --push --tag ghcr.io/socialgouv/iterion:exact .\n"})
+			writeFiles(t, root, map[string]string{".github/scripts/push-image": "#!/bin/sh\ndocker buildx build --push --tag ghcr.io/iterion-cloud/iterion:exact .\n"})
 			exactEdit(t, root, release, "\n  # Needs only the ref check — chart packaging", "\n      - name: Push extra\n        run: ./.github/scripts/push-image\n\n  # Needs only the ref check — chart packaging")
 		}, "[route] runs .github/scripts/push-image, which runs an image build that pushes"},
 		{"image build replacing the shipped stage", func(t *testing.T, root string) {
@@ -2628,12 +2628,12 @@ func TestExactSourceGuardReadsEveryShipRoute(t *testing.T) {
 		{"pnpm publish", run("cd sdks/js && corepack pnpm publish --no-git-checks"), "runs pnpm publish"},
 		{"yarn npm publish", run("yarn npm publish"), "runs yarn npm publish"},
 		{"docker compose push", run("docker compose -f compose.yml push"), "runs docker compose -f compose.yml push"},
-		{"docker manifest push", run("docker manifest push ghcr.io/socialgouv/iterion:edge"), "runs docker manifest push"},
-		{"crane cp", run("crane cp ghcr.io/socialgouv/iterion:a ghcr.io/socialgouv/iterion:edge"), "runs crane cp"},
-		{"oras cp", run("oras cp ghcr.io/socialgouv/a:1 ghcr.io/socialgouv/a:edge"), "runs oras cp"},
+		{"docker manifest push", run("docker manifest push ghcr.io/iterion-cloud/iterion:edge"), "runs docker manifest push"},
+		{"crane cp", run("crane cp ghcr.io/iterion-cloud/iterion:a ghcr.io/iterion-cloud/iterion:edge"), "runs crane cp"},
+		{"oras cp", run("oras cp ghcr.io/iterion-cloud/a:1 ghcr.io/iterion-cloud/a:edge"), "runs oras cp"},
 		{"skopeo sync", run("skopeo sync --src docker --dest docker a b"), "runs skopeo sync"},
 		{"regctl image copy", run("regctl image copy a b"), "runs regctl image copy"},
-		{"buildctl push=true", run("buildctl build --frontend dockerfile.v0 --output type=image,name=ghcr.io/socialgouv/iterion:edge,push=true"), "runs buildctl build"},
+		{"buildctl push=true", run("buildctl build --frontend dockerfile.v0 --output type=image,name=ghcr.io/iterion-cloud/iterion:edge,push=true"), "runs buildctl build"},
 		{"aws s3 cp", run("aws s3 cp iterion-linux-amd64 s3://bucket/"), "runs aws s3 cp"},
 		{"gsutil cp", run("gsutil cp iterion-linux-amd64 gs://bucket/"), "runs gsutil cp"},
 		{"rclone copy", run("rclone copy dist remote:bucket"), "runs rclone copy"},

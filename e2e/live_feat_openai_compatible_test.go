@@ -28,7 +28,7 @@ import (
 // run, so a silent vendor crossing fails loudly (401) instead of passing.
 //
 // Requires: OPENAI_COMPATIBLE_BASE_URL + OPENAI_COMPATIBLE_API_KEY in the
-// environment (or .env), docker + ghcr.io/socialgouv/iterion-sandbox-full:edge
+// environment (or .env), docker + ghcr.io/iterion-cloud/iterion-sandbox-full:edge
 // for the sandboxed half. Expected: ~1-3 min, ~$0.01.
 //
 // Known limits, stated: the sandboxed half runs with the sandbox's network
@@ -182,7 +182,7 @@ func TestLive_Feat_OpenAICompatible_Sandboxed(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping live test in short mode")
 	}
-	requireDockerImage(t, "ghcr.io/socialgouv/iterion-sandbox-full:edge")
+	requireDockerImage(t, "ghcr.io/iterion-cloud/iterion-sandbox-full:edge")
 	requireGateway(t)
 	isolateFromVendors(t)
 	res := runBotLive(t, gatewaySpec(t, "feat_gateway_sandbox.bot"))

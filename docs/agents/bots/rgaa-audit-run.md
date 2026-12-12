@@ -118,7 +118,7 @@ A bot opts in by declaring the class on its sandbox block:
 
 ```iter fragment:workflow
 sandbox:
-  image: rgaa    ## resolves at launch to ghcr.io/socialgouv/iterion-sandbox-rgaa:<version>
+  image: rgaa    ## resolves at launch to ghcr.io/iterion-cloud/iterion-sandbox-rgaa:<version>
 ```
 
 A bare class name (`slim`, `full`, `sec`, `browser`, `rgaa`) resolves to
@@ -146,7 +146,7 @@ the image until the bot declares the class.
   The runner image pre-installs the pinned ultra11y
   (`Dockerfile.runner-devbox`: `ARG ULTRA11Y_VERSION`, installed under
   `/opt/iterion/ultra11y` and exported as `ULTRA11Y_HOME`), but the
-  sandbox pod defaults to `ghcr.io/socialgouv/iterion-sandbox-slim`
+  sandbox pod defaults to `ghcr.io/iterion-cloud/iterion-sandbox-slim`
   (`pkg/runtime/sandbox_default_image.go`) — node + devbox + Nix, no
   ultra11y (`sandbox/slim/Dockerfile`). `prepare`'s candidate walk
   (`ULTRA11Y_BIN` → global npm → `ULTRA11Y_HOME`,

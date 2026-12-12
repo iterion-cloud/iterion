@@ -10,7 +10,7 @@ tool net_probe:
 
 workflow main:
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-full:edge"
+    image: "ghcr.io/iterion-cloud/iterion-sandbox-full:edge"
     network:
       mode: allowlist
       preset: "iterion-default"

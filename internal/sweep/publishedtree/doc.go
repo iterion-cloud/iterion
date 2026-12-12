@@ -1,8 +1,9 @@
 // Package publishedtree holds the guards over what this repository publishes
 // as a whole: no tracked file under bots/, examples/, docs/, skills/,
 // scripts/, charts/, ci/ or the root markdown names a third party's
-// infrastructure, and the root .gitignore keeps claude_code's runtime junk
-// out of every bot's `git add -A`.
+// infrastructure, no tracked file outside a reasoned list names the container
+// image namespace of the organisation the repository has left, and the root
+// .gitignore keeps claude_code's runtime junk out of every bot's `git add -A`.
 //
 // They read the tracked tree through git ls-files and git check-ignore, so a
 // change to almost any published file may reach them. They live outside bots

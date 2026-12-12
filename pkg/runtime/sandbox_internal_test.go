@@ -260,8 +260,8 @@ func TestResolveDefaultSandboxImage(t *testing.T) {
 	t.Run("built-in fallback when neither set", func(t *testing.T) {
 		t.Setenv(EnvSandboxDefaultImage, "")
 		got := resolveDefaultSandboxImage("")
-		if !strings.HasPrefix(got, "ghcr.io/socialgouv/iterion-sandbox-slim:") {
-			t.Errorf("got %q, want a ghcr.io/socialgouv/iterion-sandbox-slim:* ref", got)
+		if !strings.HasPrefix(got, "ghcr.io/iterion-cloud/iterion-sandbox-slim:") {
+			t.Errorf("got %q, want a ghcr.io/iterion-cloud/iterion-sandbox-slim:* ref", got)
 		}
 	})
 }

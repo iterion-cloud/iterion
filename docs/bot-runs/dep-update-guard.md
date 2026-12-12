@@ -490,8 +490,8 @@ PR Revi had already reviewed:
 1. **It breaks the deployment.** Renovate wrote the digest into
    `charts/iterion/values.yaml`'s `tag:` field, which `_helpers.tpl`
    concatenates with `':'`. Vetty *rendered the helper* instead of reasoning
-   about it: base → `ghcr.io/socialgouv/iterion:3.40.6`, head →
-   `ghcr.io/socialgouv/iterion:@sha256:8f28503…` — an invalid OCI reference that
+   about it: base → `ghcr.io/socialgouv/iterion:3.40.6`, head → <!-- repoint-ghcr:keep -->
+   `ghcr.io/socialgouv/iterion:@sha256:8f28503…` — an invalid OCI reference that <!-- repoint-ghcr:keep -->
    kubelet rejects with `InvalidImageName`, so no pod starts. It also silently
    replaces the chart's `.Chart.AppVersion` tracking with a floating `latest`.
 2. **The pin freezes a vulnerable version.** `mermaid: 11.16.0` evicts the clean

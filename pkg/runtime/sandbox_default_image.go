@@ -26,7 +26,7 @@ const EnvSandboxDefaultImage = isolationenv.SandboxDefaultImage
 // builtInSandboxImageRepo is the GHCR repository iterion publishes
 // the slim sandbox image to. Fully-qualified image refs are built as
 // "<repo>:<tag>" where tag tracks the iterion binary version.
-const builtInSandboxImageRepo = "ghcr.io/socialgouv/iterion-sandbox-slim"
+const builtInSandboxImageRepo = "ghcr.io/iterion-cloud/iterion-sandbox-slim"
 
 // resolveDefaultSandboxImage returns the image ref to use as fallback
 // when `sandbox: auto` is active but no .devcontainer/devcontainer.json

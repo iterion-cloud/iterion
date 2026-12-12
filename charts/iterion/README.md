@@ -24,7 +24,7 @@ image, two deployments (`server` + `runner`).
 
 ```bash
 # Released chart (published to GHCR on every release)
-helm upgrade --install iterion oci://ghcr.io/socialgouv/charts/iterion \
+helm upgrade --install iterion oci://ghcr.io/iterion-cloud/charts/iterion \
   --version <semver> -f my-values.yaml
 
 # Dev stack — in-cluster Mongo/NATS/SeaweedFS, single replica, fixed dev keys

@@ -12,7 +12,7 @@ import (
 // A malformed allow-list stops the boot of both processes: an entry that can
 // never match reads like a configured guard and is not one.
 func TestBootSandboxImagePolicyStopsOnAMalformedAllowList(t *testing.T) {
-	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/socialgouv/x:edge")
+	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/iterion-cloud/x:edge")
 	for _, tc := range []struct {
 		who   string
 		cloud bool
@@ -37,7 +37,7 @@ func TestBootSandboxImagePolicyBootsOnAWellFormedOrUnsetList(t *testing.T) {
 		cloud       bool
 		logs        string
 	}{
-		{"cloud list", "ghcr.io/socialgouv", true, "sandbox image policy: " + imagepolicy.EnvAllow + "=ghcr.io/socialgouv"},
+		{"cloud list", "ghcr.io/iterion-cloud", true, "sandbox image policy: " + imagepolicy.EnvAllow + "=ghcr.io/iterion-cloud"},
 		{"cloud unset", "", true, imagepolicy.EnvAllow + " unset"},
 		{"local unset", "", false, ""},
 	} {

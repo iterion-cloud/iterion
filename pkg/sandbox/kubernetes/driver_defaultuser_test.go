@@ -17,7 +17,7 @@ func TestPrepareDefaultsUser(t *testing.T) {
 	d := &Driver{kubectl: "kubectl", namespace: "test", logger: iterlog.New(iterlog.LevelInfo, io.Discard)}
 	prepared, err := d.Prepare(context.Background(), sandbox.Spec{
 		Mode:      sandbox.ModeAuto,
-		Image:     "ghcr.io/socialgouv/iterion-sandbox-full:edge",
+		Image:     "ghcr.io/iterion-cloud/iterion-sandbox-full:edge",
 		HostState: sandbox.HostStateNone,
 	})
 	if err != nil {
@@ -29,7 +29,7 @@ func TestPrepareDefaultsUser(t *testing.T) {
 	// An explicit user still wins.
 	prepared, err = d.Prepare(context.Background(), sandbox.Spec{
 		Mode:      sandbox.ModeAuto,
-		Image:     "ghcr.io/socialgouv/iterion-sandbox-full:edge",
+		Image:     "ghcr.io/iterion-cloud/iterion-sandbox-full:edge",
 		HostState: sandbox.HostStateNone,
 		User:      "1234",
 	})

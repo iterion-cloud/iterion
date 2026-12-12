@@ -97,7 +97,7 @@ func wantImageAdmitted(t *testing.T, err error) {
 // Mutation seen red: drop the admitSandboxImagePolicy call in
 // resolveAndStartSandbox → the driver prepares the tag.
 func TestStoredTagOnlyPlatformImageRefusesTheRunAtStart(t *testing.T) {
-	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/socialgouv")
+	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/iterion-cloud")
 	d := &specCapturingDriver{hostBinds: true}
 	drivers := policyHost(t, "cloud", d)
 	ctx := context.Background()
@@ -106,7 +106,7 @@ func TestStoredTagOnlyPlatformImageRefusesTheRunAtStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const stored = "ghcr.io/socialgouv/iterion-sandbox-slim:edge"
+	const stored = "ghcr.io/iterion-cloud/iterion-sandbox-slim:edge"
 	eng := New(forkLaneWorkflow(), s, newStubExecutor(), WithWorkDir(t.TempDir()),
 		WithSandboxDefaultImage(stored), WithSandboxDrivers(drivers))
 	runErr := eng.Run(ctx, run.ID, nil)
@@ -123,10 +123,10 @@ func TestStoredTagOnlyPlatformImageRefusesTheRunAtStart(t *testing.T) {
 // The witness of the launch-default arm: the same path with an allowed
 // digest reaches the driver.
 func TestAllowedDigestPlatformImageReachesTheDriver(t *testing.T) {
-	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/socialgouv")
-	d, err := policyStart(t, "cloud", autoWorkflow(), "", "ghcr.io/socialgouv/iterion-sandbox-slim"+policyDigest)
+	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/iterion-cloud")
+	d, err := policyStart(t, "cloud", autoWorkflow(), "", "ghcr.io/iterion-cloud/iterion-sandbox-slim"+policyDigest)
 	wantImageAdmitted(t, err)
-	if d.captured.Image != "ghcr.io/socialgouv/iterion-sandbox-slim"+policyDigest {
+	if d.captured.Image != "ghcr.io/iterion-cloud/iterion-sandbox-slim"+policyDigest {
 		t.Fatalf("driver prepared %q, want the admitted digest", d.captured.Image)
 	}
 }
@@ -148,7 +148,7 @@ func TestTheDeploymentsOwnDefaultImageIsNotJudged(t *testing.T) {
 // source names — an unset list never means "anything".
 func TestCloudWithoutAllowListRefusesALaunchOverride(t *testing.T) {
 	t.Setenv(imagepolicy.EnvAllow, "")
-	d, err := policyStart(t, "cloud", autoWorkflow(), "", "ghcr.io/socialgouv/x"+policyDigest)
+	d, err := policyStart(t, "cloud", autoWorkflow(), "", "ghcr.io/iterion-cloud/x"+policyDigest)
 	wantImageRefused(t, err, d, imagepolicy.EnvAllow, "admits no custom sandbox image")
 }
 
@@ -167,14 +167,14 @@ func TestStarAdmitsAnyRepositoryByDigestOnly(t *testing.T) {
 // Mutation seen red: imageField answers "" for imageFromWorkflow → the tag
 // reaches the driver.
 func TestWorkflowInlineImageIsJudged(t *testing.T) {
-	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/socialgouv")
-	d, err := policyStart(t, "local", inlineWorkflow(ir.SandboxSpec{Image: "ghcr.io/socialgouv/x:edge"}), "", "")
-	wantImageRefused(t, err, d, "the workflow's sandbox.image", "ghcr.io/socialgouv/x:edge")
+	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/iterion-cloud")
+	d, err := policyStart(t, "local", inlineWorkflow(ir.SandboxSpec{Image: "ghcr.io/iterion-cloud/x:edge"}), "", "")
+	wantImageRefused(t, err, d, "the workflow's sandbox.image", "ghcr.io/iterion-cloud/x:edge")
 }
 
 // A stock class (`image: sec`) is the binary's own release: not judged.
 func TestWorkflowStockClassIsNotJudged(t *testing.T) {
-	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/socialgouv")
+	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/iterion-cloud")
 	_, err := policyStart(t, "local", inlineWorkflow(ir.SandboxSpec{Image: "sec"}), "", "")
 	wantImageAdmitted(t, err)
 }
@@ -184,7 +184,7 @@ func TestWorkflowStockClassIsNotJudged(t *testing.T) {
 // Mutation seen red: drop the CheckBuild branch of admitSandboxImagePolicy →
 // the build reaches the driver.
 func TestWorkflowBuildIsRefusedWhenArmed(t *testing.T) {
-	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/socialgouv")
+	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/iterion-cloud")
 	wf := inlineWorkflow(ir.SandboxSpec{Build: &ir.SandboxBuild{Dockerfile: "Dockerfile"}})
 	d, err := policyStart(t, "local", wf, "", "")
 	wantImageRefused(t, err, d, "the workflow's sandbox.build")
@@ -196,10 +196,10 @@ func TestWorkflowBuildIsRefusedWhenArmed(t *testing.T) {
 // Mutation seen red: imageField answers "" for imageFromDevcontainer → the
 // devcontainer's tag reaches the driver.
 func TestDevcontainerImageIsJudged(t *testing.T) {
-	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/socialgouv")
-	repo := writeRepoDevcontainer(t, `{"image": "ghcr.io/socialgouv-evil/x`+policyDigest+`"}`)
+	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/iterion-cloud")
+	repo := writeRepoDevcontainer(t, `{"image": "ghcr.io/iterion-cloud-evil/x`+policyDigest+`"}`)
 	d, err := policyStart(t, "local", autoWorkflow(), repo, "")
-	wantImageRefused(t, err, d, "devcontainer.json image", "ghcr.io/socialgouv-evil/x")
+	wantImageRefused(t, err, d, "devcontainer.json image", "ghcr.io/iterion-cloud-evil/x")
 }
 
 // Local mode with no allow-list stays permissive.
@@ -211,8 +211,8 @@ func TestLocalWithoutAllowListIsUnchecked(t *testing.T) {
 
 // A malformed allow-list refuses the start rather than reading as a guard.
 func TestMalformedAllowListRefusesTheStart(t *testing.T) {
-	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/socialgouv/x:edge")
-	d, err := policyStart(t, "local", inlineWorkflow(ir.SandboxSpec{Image: "ghcr.io/socialgouv/x" + policyDigest}), "", "")
+	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/iterion-cloud/x:edge")
+	d, err := policyStart(t, "local", inlineWorkflow(ir.SandboxSpec{Image: "ghcr.io/iterion-cloud/x" + policyDigest}), "", "")
 	if errors.Is(err, errCanaryStop) || d.captured.Image != "" {
 		t.Fatalf("a malformed allow-list let the sandbox start: %v", err)
 	}

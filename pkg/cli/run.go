@@ -90,7 +90,7 @@ type RunOptions struct {
 	// SandboxDefaultImage overrides the image ref used by `sandbox: auto`
 	// when no .devcontainer/devcontainer.json is found in the workspace.
 	// Empty inherits ITERION_SANDBOX_DEFAULT_IMAGE then the built-in
-	// default (`ghcr.io/socialgouv/iterion-sandbox-slim:<iterion-version>`).
+	// default (`ghcr.io/iterion-cloud/iterion-sandbox-slim:<iterion-version>`).
 	SandboxDefaultImage string
 	// SandboxHostState controls whether the host's `~/.iterion` (run
 	// store) and `~/.claude` (Claude Code OAuth + sessions) are

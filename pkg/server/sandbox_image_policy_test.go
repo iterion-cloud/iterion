@@ -57,10 +57,10 @@ func TestAdminSandboxDefaultImageIsHeldToThePolicyAtWrite(t *testing.T) {
 		image string
 		want  string
 	}{
-		{"tag only", "ghcr.io/socialgouv", "ghcr.io/socialgouv/iterion-sandbox-slim:edge", "not pinned by digest"},
-		{"outside the list", "ghcr.io/socialgouv", "quay.io/attacker/sandbox" + imagePolicyDigest, "outside " + imagepolicy.EnvAllow},
-		{"path boundary", "ghcr.io/socialgouv/", "ghcr.io/socialgouv-evil/sandbox" + imagePolicyDigest, "outside " + imagepolicy.EnvAllow},
-		{"cloud unset", "", "ghcr.io/socialgouv/sandbox" + imagePolicyDigest, "sets no " + imagepolicy.EnvAllow},
+		{"tag only", "ghcr.io/iterion-cloud", "ghcr.io/iterion-cloud/iterion-sandbox-slim:edge", "not pinned by digest"},
+		{"outside the list", "ghcr.io/iterion-cloud", "quay.io/attacker/sandbox" + imagePolicyDigest, "outside " + imagepolicy.EnvAllow},
+		{"path boundary", "ghcr.io/iterion-cloud/", "ghcr.io/iterion-cloud-evil/sandbox" + imagePolicyDigest, "outside " + imagepolicy.EnvAllow},
+		{"cloud unset", "", "ghcr.io/iterion-cloud/sandbox" + imagePolicyDigest, "sets no " + imagepolicy.EnvAllow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, st := cloudSandboxSettingsServer(t, tc.allow)
@@ -92,8 +92,8 @@ func TestAdminSandboxDefaultImageIsHeldToThePolicyAtWrite(t *testing.T) {
 
 // The witness: an allowed digest is stored and echoed without a warning.
 func TestAdminSandboxDefaultImageAllowedDigestIsStored(t *testing.T) {
-	s, _ := cloudSandboxSettingsServer(t, "ghcr.io/socialgouv")
-	image := "ghcr.io/socialgouv/iterion-sandbox-slim" + imagePolicyDigest
+	s, _ := cloudSandboxSettingsServer(t, "ghcr.io/iterion-cloud")
+	image := "ghcr.io/iterion-cloud/iterion-sandbox-slim" + imagePolicyDigest
 	w := putSandboxSettings(s, `{"default_image":"`+image+`"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("PUT allowed digest = %d: %s", w.Code, w.Body.String())
@@ -108,7 +108,7 @@ func TestAdminSandboxDefaultImageAllowedDigestIsStored(t *testing.T) {
 // on the admin read: the runner refuses every run it reaches, and the
 // operator reads why where they would change it.
 func TestAdminSandboxStoredRefusedImageIsNamedOnRead(t *testing.T) {
-	s, st := cloudSandboxSettingsServer(t, "ghcr.io/socialgouv")
+	s, st := cloudSandboxSettingsServer(t, "ghcr.io/iterion-cloud")
 	legacy := "ghcr.io/attacker/sandbox:edge"
 	if err := st.Put(context.Background(), platformcfg.Sandbox{DefaultImage: &legacy}); err != nil {
 		t.Fatal(err)
@@ -153,7 +153,7 @@ func imagePolicyBot(image string) string {
 // Mutation seen red: the refuseBundleSandboxImages call removed from
 // storeBotSource → the tag-only bundle is stored (200).
 func TestBotSourceWriteHoldsTheWorkflowImageToThePolicy(t *testing.T) {
-	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/socialgouv")
+	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/iterion-cloud")
 	s, editor, _ := newBotSourceTestServer(t)
 	s.cfg.Mode = "cloud"
 	edCtx := auth.WithIdentity(context.Background(), editor)
@@ -167,7 +167,7 @@ func TestBotSourceWriteHoldsTheWorkflowImageToThePolicy(t *testing.T) {
 		return w
 	}
 
-	w := put("tagged", imagePolicyBot("ghcr.io/socialgouv/iterion-sandbox-sec:edge"))
+	w := put("tagged", imagePolicyBot("ghcr.io/iterion-cloud/iterion-sandbox-sec:edge"))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("tag-only workflow image = %d (%s), want 400", w.Code, w.Body.String())
 	}
@@ -181,7 +181,7 @@ func TestBotSourceWriteHoldsTheWorkflowImageToThePolicy(t *testing.T) {
 	}
 
 	// Witnesses: an allowed digest, and a stock class the binary resolves.
-	if w := put("pinned", imagePolicyBot("ghcr.io/socialgouv/iterion-sandbox-sec"+imagePolicyDigest)); w.Code != http.StatusOK {
+	if w := put("pinned", imagePolicyBot("ghcr.io/iterion-cloud/iterion-sandbox-sec"+imagePolicyDigest)); w.Code != http.StatusOK {
 		t.Fatalf("allowed digest workflow image = %d: %s", w.Code, w.Body.String())
 	}
 	if w := put("classed", imagePolicyBot("sec")); w.Code != http.StatusOK {
@@ -196,7 +196,7 @@ func TestBotSourceWriteHoldsTheWorkflowImageToThePolicy(t *testing.T) {
 // Mutation seen red: the refuseBundleSandboxImages call removed from
 // forkBotSourceFor → the fork is stored (200).
 func TestBotSourceForkHoldsTheWorkflowImageToThePolicy(t *testing.T) {
-	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/socialgouv")
+	t.Setenv(imagepolicy.EnvAllow, "ghcr.io/iterion-cloud")
 	s, editor, _ := newBotSourceTestServer(t)
 	s.cfg.Mode = "cloud"
 	dir := t.TempDir()
@@ -204,7 +204,7 @@ func TestBotSourceForkHoldsTheWorkflowImageToThePolicy(t *testing.T) {
 	if err := os.MkdirAll(botDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(botDir, "main.bot"), []byte(imagePolicyBot("ghcr.io/socialgouv/iterion-sandbox-sec:edge")), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(botDir, "main.bot"), []byte(imagePolicyBot("ghcr.io/iterion-cloud/iterion-sandbox-sec:edge")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(botDir, "manifest.yaml"), []byte("name: tagged-bot\ndisplay_name: Tagged\n"), 0o644); err != nil {

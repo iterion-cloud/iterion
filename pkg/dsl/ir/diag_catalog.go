@@ -95,7 +95,7 @@ var Catalog = map[DiagCode]DiagInfo{
 	DiagAttachmentSubfieldUnknown: {"Unknown attachment sub-field", "Use `.path`, `.url`, `.mime`, `.size` or `.sha256`, or drop the sub-field."},
 
 	// Browser pane.
-	DiagPlaywrightNeedsBrowserImage: {"Playwright MCP server requires a browser-capable sandbox image", "Use a browser-capable image (e.g. `ghcr.io/socialgouv/iterion-sandbox-browser`) or remove the Playwright MCP server."},
+	DiagPlaywrightNeedsBrowserImage: {"Playwright MCP server requires a browser-capable sandbox image", "Use a browser-capable image (e.g. `ghcr.io/iterion-cloud/iterion-sandbox-browser`) or remove the Playwright MCP server."},
 
 	// Presets.
 	DiagPresetUnknownVar:   {"Preset references unknown variable", "Declare the variable in `vars:`, or fix/remove the preset key."},

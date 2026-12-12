@@ -6,7 +6,7 @@ It covers prerequisites, secret + token lifecycle, NetworkPolicy
 egress, observability, resume, and migration from a filesystem store.
 
 The Helm chart is published to GHCR as an OCI artifact at
-`oci://ghcr.io/socialgouv/charts/iterion` (sources in
+`oci://ghcr.io/iterion-cloud/charts/iterion` (sources in
 [charts/iterion/](../charts/iterion/)). It renders the full stack;
 values-dev.yaml brings up an in-cluster Mongo, NATS and SeaweedFS for
 smoke tests, values-prod.yaml expects external dependencies.
@@ -14,7 +14,7 @@ smoke tests, values-prod.yaml expects external dependencies.
 ## Install
 
 ```bash
-helm install iterion oci://ghcr.io/socialgouv/charts/iterion \
+helm install iterion oci://ghcr.io/iterion-cloud/charts/iterion \
   --version <semver> \
   --namespace iterion --create-namespace \
   -f values.yaml
@@ -28,7 +28,7 @@ OCI registries do not expose a `helm search repo` index; to inspect a
 chart before installing, pull it explicitly:
 
 ```bash
-helm pull oci://ghcr.io/socialgouv/charts/iterion --version <semver>
+helm pull oci://ghcr.io/iterion-cloud/charts/iterion --version <semver>
 tar -tzf iterion-<semver>.tgz | head
 ```
 
@@ -770,22 +770,48 @@ that makes that true:
 
 ```yaml
 image:
-  repository: ghcr.io/socialgouv/iterion
+  repository: ghcr.io/iterion-cloud/iterion
   digest: sha256:…        # wins over `tag`
 ```
+
+**Charts released up to v7.55.0.** Their `values.yaml` defaults
+`image.repository` to `ghcr.io/socialgouv/iterion`, a namespace that is no <!-- repoint-ghcr:keep -->
+longer this project's; their comments suggest `ghcr.io/socialgouv/iterion-runner-devbox` <!-- repoint-ghcr:keep -->
+for `runner.image` and `runnerPools[].image`, and a GitOps source of
+`oci://ghcr.io/socialgouv/charts/iterion` pulls the chart from it too. The <!-- repoint-ghcr:keep -->
+chart and the images exist under `ghcr.io/iterion-cloud` from the first
+release published there, and upgrading to that release is the way out.
+Until then, the operator pins what the deployment already runs by digest —
+`image.digest`, and a `…@sha256:…` `runner.image` and `runnerPools[].image`
+— and renders the chart copy it already holds instead of pulling it from
+that source again; never a tag in the former namespace, which names
+whatever that namespace serves. A digest pin still carries the former
+repository's name: content addressing stops a substitution, but a node
+without the image cached pulls it from that name, where the packages no
+longer live (they moved to `ghcr.io/socialgouv-historique`), so a pod <!-- repoint-ghcr:keep -->
+rescheduled there fails closed. The operator either copies the digest it
+runs into a registry it controls and pins that copy, or accepts that only
+the nodes holding the image start it; on upgrade, those pinned sources are
+repointed too, since the image policy of later releases refuses a
+repository outside its allow-list. The binary such a chart ships has no image
+policy and names the former namespace for its `sandbox: auto` default and
+its class images: with `runner.sandbox.enabled`, the operator pins
+`config.extraEnv.ITERION_SANDBOX_DEFAULT_IMAGE` (or a pool's
+`env.ITERION_SANDBOX_DEFAULT_IMAGE`) the same way and replaces every other
+source [sandbox § Default image](sandbox.md#default-image) lists.
 
 ```sh
 # resolve a tag to the digest it points at — the signed release tag for prod,
 # the moving tag for a dev install
-gh api /orgs/SocialGouv/packages/container/iterion/versions \
+gh api /orgs/iterion-cloud/packages/container/iterion/versions \
   --jq '[.[]|select(.metadata.container.tags|index("v4.7.1"))][0].name'
 # the release tags are cosign-signed (keyless, SBOM attested): verify the
 # digest you are about to commit against the workflow identity that built
 # it — the identity is the reusable workflow AT a release tag ref, so a
 # signature the same workflow issued on another ref does not pass. The
-# registry path is lowercase (`socialgouv`); the identity is the repository's
-# own, case-sensitive spelling (`SocialGouv`)
-cosign verify ghcr.io/socialgouv/iterion@sha256:… \
+# registry path is lowercase; the identity is the repository's own,
+# case-sensitive spelling
+cosign verify ghcr.io/iterion-cloud/iterion@sha256:… \
   --certificate-identity-regexp \
     '^https://github\.com/iterion-cloud/iterion/\.github/workflows/_build-image\.yml@refs/tags/v[0-9]' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -849,7 +875,7 @@ repository is outside `ITERION_SANDBOX_IMAGE_ALLOW`, and the runner refuses
 (`SANDBOX_IMAGE_REFUSED`) a run pinned to such a value stored before the rule.
 The same policy holds a workflow's `sandbox.image` / `build:` and a target
 repository's devcontainer image. Set the allow-list on every server and runner
-pod, e.g. `config.extraEnv.ITERION_SANDBOX_IMAGE_ALLOW: "ghcr.io/socialgouv"`:
+pod, e.g. `config.extraEnv.ITERION_SANDBOX_IMAGE_ALLOW: "ghcr.io/iterion-cloud"`:
 unset in cloud, every such image is refused (`*` admits every repository on
 purpose, still by digest) — [sandbox § Image policy](sandbox.md#image-policy-iterion_sandbox_image_allow).
 

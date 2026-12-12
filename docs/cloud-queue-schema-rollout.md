@@ -328,7 +328,7 @@ per-runner image override to sequence the phases — here in runner-first order:
 # Phase 1 — pin the runners to the NEW image, leaving the server on the old tag.
 helm upgrade iterion ./charts/iterion \
   --set image.tag=<old-tag> \
-  --set runner.image=ghcr.io/socialgouv/iterion:<new-tag>
+  --set runner.image=ghcr.io/iterion-cloud/iterion:<new-tag>
 
 # Phase 2 — once every runner is Ready on <new-tag>, roll the server.
 helm upgrade iterion ./charts/iterion --set image.tag=<new-tag>
@@ -344,7 +344,7 @@ command, not a swap of the two values (`image.tag` takes a tag,
 # Phase 1 — roll the server, holding the runners on the OLD image.
 helm upgrade iterion ./charts/iterion \
   --set image.tag=<new-tag> \
-  --set runner.image=ghcr.io/socialgouv/iterion:<old-tag>
+  --set runner.image=ghcr.io/iterion-cloud/iterion:<old-tag>
 
 # Phase 2 — once the server is Ready on <new-tag>, release the runners.
 helm upgrade iterion ./charts/iterion --set image.tag=<new-tag>

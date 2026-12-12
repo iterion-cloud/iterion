@@ -210,8 +210,8 @@ func TestChartRenderPoolSandbox(t *testing.T) {
 
 	t.Run("requireDigest reaches the sandbox: auto image a sandboxed pool reads from the ConfigMap", func(t *testing.T) {
 		const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-		const runnerRef = "ghcr.io/socialgouv/iterion-runner-devbox@" + digest
-		const sandboxRef = "ghcr.io/socialgouv/iterion-sandbox-full@" + digest
+		const runnerRef = "ghcr.io/iterion-cloud/iterion-runner-devbox@" + digest
+		const sandboxRef = "ghcr.io/iterion-cloud/iterion-sandbox-full@" + digest
 		pinned := slices.Concat(pools, operatorRBAC, []string{
 			"--set", "image.requireDigest=true",
 			"--set", "image.digest=" + digest,

@@ -32,7 +32,7 @@ Newest first. See [README](README.md) for the template.
 
 - **Status:** validated (sandboxed, end-to-end)
 - **Versions:** bot supply-shield-cve@0.1.0 · iterion 356fde8b6 · image
-  `ghcr.io/socialgouv/iterion-sandbox-sec:edge` (locally rebuilt + CI
+  `ghcr.io/socialgouv/iterion-sandbox-sec:edge` (locally rebuilt + CI <!-- repoint-ghcr:keep -->
   `build-sandbox-sec` green — self-test passed: js-x-ray detected the eval,
   `osv-scanner 2.4.0` present)
 - **Method:** local Docker driver, `iterion run` from inside

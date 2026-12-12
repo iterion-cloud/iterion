@@ -971,7 +971,7 @@ func (c *compiler) validatePlaywrightMCP(w *Workflow) {
 			c.errorfAtProperty(
 				DiagPlaywrightNeedsBrowserImage, "workflow", w.Name, "sandbox",
 				"mcp_servers.%s: Playwright MCP requires a sandbox image that bundles Chromium "+
-					"(e.g. ghcr.io/socialgouv/iterion-sandbox-browser); "+
+					"(e.g. ghcr.io/iterion-cloud/iterion-sandbox-browser); "+
 					"workflow.sandbox.image is %q",
 				name, sandboxImageOrEmpty(w.Sandbox),
 			)

@@ -850,7 +850,7 @@ Block-form sandbox:
 ```iter fragment
 workflow isolated:
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-slim:v0.13"
+    image: "ghcr.io/iterion-cloud/iterion-sandbox-slim:v0.13"
     # or build:
     #   dockerfile: "Dockerfile.sandbox"
     #   context: "."

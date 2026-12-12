@@ -917,7 +917,7 @@ workflow sec_audit_deps:
   ## façade). iterion-sandbox-sec layers the toolchain onto the full
   ## image; build it from sandbox/sec/Dockerfile. Network defaults to
   ## `open`, so the SCA DBs are reachable. The stock class `sec`
-  ## resolves to ghcr.io/socialgouv/iterion-sandbox-sec pinned to the
+  ## resolves to ghcr.io/iterion-cloud/iterion-sandbox-sec pinned to the
   ## running binary's release tag (`:edge` for a dev build); a locally
   ## built image `docker tag`ged to that reference is found by the docker
   ## driver's image-inspect fast path without a pull.

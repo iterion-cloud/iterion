@@ -801,7 +801,7 @@ func (e *ClawExecutor) toolNodePolicyIdentity(ctx context.Context, name string) 
 // and marks when the bytes in hand do not parse — about that client's
 // drain. One that does not leaves this site reading a nil error, with no
 // sentinel to report or to mark: measured with the docker CLI (29.9.2,
-// image ghcr.io/socialgouv/iterion-sandbox-slim:edge; a podman client's
+// image ghcr.io/iterion-cloud/iterion-sandbox-slim:edge; a podman client's
 // grace is its own), `docker exec` itself stops copying some 2 s after the
 // exec'd process exits and exits 0 — holders writing at 4 s and at 10 s
 // both leave the command's own bytes in hand after 2.05 s, and the same

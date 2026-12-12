@@ -25,7 +25,7 @@ agent gw:
 
 workflow feat_gateway_sandbox:
   sandbox:
-    image: "ghcr.io/socialgouv/iterion-sandbox-full:edge"
+    image: "ghcr.io/iterion-cloud/iterion-sandbox-full:edge"
   entry: gw
 
   budget:

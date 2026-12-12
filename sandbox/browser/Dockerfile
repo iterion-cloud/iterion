@@ -11,7 +11,7 @@
 #
 # Operators select it via the standard launch flag:
 #
-#   --sandbox-default-image ghcr.io/socialgouv/iterion-sandbox-browser:<tag>
+#   --sandbox-default-image ghcr.io/iterion-cloud/iterion-sandbox-browser:<tag>
 #
 # (or ITERION_SANDBOX_DEFAULT_IMAGE env var). Workflows that declare
 # a Playwright MCP server (matched by the C060 IR diagnostic) MUST
@@ -21,7 +21,7 @@
 # Image budget target: < 1.2 GB compressed. Chromium + Playwright
 # add ~280 MB on top of slim's ~250 MB.
 
-ARG BASE=ghcr.io/socialgouv/iterion-sandbox-slim-base:edge@sha256:62ea54154be995c81a18397db922fbbb8886de7e8c322c2972d8f6eceea7528e
+ARG BASE=ghcr.io/iterion-cloud/iterion-sandbox-slim-base:edge@sha256:62ea54154be995c81a18397db922fbbb8886de7e8c322c2972d8f6eceea7528e
 FROM ${BASE} AS sandbox
 
 USER root
