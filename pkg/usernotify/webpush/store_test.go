@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
+	"sync"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -80,6 +82,63 @@ func runUpsertOwnerSuite(t *testing.T, s SubscriptionStore) {
 	if got, err := s.Upsert(ctx, sub("u2")); err != nil || got {
 		t.Fatalf("an endpoint written again after its deletion: wasMine = %v (%v), want false", got, err)
 	}
+}
+
+// runConcurrentSameEndpointSuite pins that one endpoint registered several
+// times at once (two tabs, a client retry) is written once and answers no
+// error to any of its writers. Red on the Mongo twin when its upsert
+// filters on anything but the key a concurrent insert collides on: the
+// losers then fail on _id with a duplicate-key error, answered 500.
+func runConcurrentSameEndpointSuite(t *testing.T, s SubscriptionStore) {
+	ctx := context.Background()
+	const endpoints, writers = 40, 8
+	var wg sync.WaitGroup
+	errs := make(chan error, endpoints*writers)
+	for e := 0; e < endpoints; e++ {
+		start := make(chan struct{})
+		sub := &Subscription{TenantID: "ta", UserID: "u1", Endpoint: fmt.Sprintf("https://push.example/same-%d", e), P256dh: "k", Auth: "a"}
+		for w := 0; w < writers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if _, err := s.Upsert(ctx, sub); err != nil {
+					errs <- fmt.Errorf("%s: %w", sub.Endpoint, err)
+				}
+			}()
+		}
+		close(start)
+	}
+	wg.Wait()
+	close(errs)
+	failed := 0
+	var first error
+	for err := range errs {
+		if first == nil {
+			first = err
+		}
+		failed++
+	}
+	if failed > 0 {
+		t.Fatalf("%d of %d concurrent upserts of the same endpoints failed, first: %v", failed, endpoints*writers, first)
+	}
+	rows, err := s.ListForUsers(ctx, []string{"u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != endpoints {
+		t.Fatalf("%d rows for %d endpoints, want one row each", len(rows), endpoints)
+	}
+}
+
+func TestMemSubscriptionStore_ConcurrentSameEndpoint(t *testing.T) {
+	runConcurrentSameEndpointSuite(t, NewMemSubscriptionStore())
+}
+
+// TestMongoSubscriptionStore_ConcurrentSameEndpoint runs the suite against
+// a real Mongo, gated on ITERION_TEST_MONGO_URI.
+func TestMongoSubscriptionStore_ConcurrentSameEndpoint(t *testing.T) {
+	runConcurrentSameEndpointSuite(t, newTestMongoSubscriptionStore(t))
 }
 
 func TestMemSubscriptionStore_DeleteByUser(t *testing.T) {
