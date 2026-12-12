@@ -114,7 +114,8 @@ spec:
         # no rule — a run the sweeper or an operator moved before the claim,
         # or a clone and load that outlasted the claim's margin, reads
         # expired and fails closed (re-offered, then parked); nor has
-        # unheld_out_of_transit, which measures an exposure, not a failure.
+        # unheld_out_of_transit, which since T4b counts only the roads that
+        # proceed with nobody on the subject; the parks read missing.
         # Every child these rules (and the counter rules above) read through
         # increase() or rate() is served at 0 from a pod's boot
         # (pkg/cloud/metrics.New): a child born by its first increment is

@@ -304,6 +304,8 @@ func (r *Runner) continueWarm(ctx context.Context, msg *queue.RunMessage, hold *
 		// continuation's claim — a pause holds none of them.
 		if g := capacityGuardFrom(ctx); g != nil {
 			opts = append(opts, runtime.WithResumeClaimGuard(g.warmClaimGuard))
+		} else {
+			opts = append(opts, runtime.WithResumeClaimGuard(r.warmUnheldClaimGuard(msg)))
 		}
 		cont := next(opts...)
 		r.registerRunEngine(msg.RunID, cont)

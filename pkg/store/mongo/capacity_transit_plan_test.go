@@ -208,4 +208,10 @@ func TestCapacityTransit_LedgerReadsArePrimary(t *testing.T) {
 	if re, err := secondary.ReassertCredSlot(rctx, fp, "asker", adm.At); err != nil || !re.Held {
 		t.Fatalf("ReassertCredSlot through a secondary-preferring client: %+v %v", re, err)
 	}
+	// The pickup's judgment of an unheld subject (ADR-167 T4b) reads the
+	// primary too: a secondary that has not seen an admission would let a
+	// run resume past the cap.
+	if held, err := secondary.HasCredSlotHolders(rctx, fp); err != nil || !held {
+		t.Fatalf("HasCredSlotHolders through a secondary-preferring client: %v %v", held, err)
+	}
 }
