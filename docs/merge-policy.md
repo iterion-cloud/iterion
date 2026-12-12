@@ -780,7 +780,8 @@ came from a push, the schedule or a dispatch — never a pull request's run. The
    judged by the heavy layer: the run skips with a notice naming both commits,
    and the next green heavy run releases.
 4. **Something to release** since the last tag, then the
-   [major hold](#the-major-hold), then release-it.
+   [major hold](#the-major-hold), then the release itself
+   ([written through the API](#how-a-release-is-written)).
 
 "A green heavy run" has one definition, one jq function in
 `scripts/ci/heavy-gate.sh` read by both the heavy layer's debounce (#3737)
@@ -796,31 +797,119 @@ A **`workflow_dispatch`** is the operator's explicit request, for a fix that
 cannot wait: it releases `main`'s tip as it finds it, without the heavy-run
 proof or the daily cap. The major hold still answers it. To release now:
 `gh workflow run version.yml --repo iterion-cloud/iterion --ref main` (the
-`version` input defaults to `minor`; pass `-f version=patch` or an explicit
-`X.Y.Z`). A dispatch tags a commit no heavy run may have judged — dispatch
+`version` input — not `release_version` — defaults to `minor`; pass
+`-f version=patch` or an explicit `X.Y.Z`, and while a major is pending only
+its exact `N+1.0.0`). A dispatch tags a commit no heavy run may have judged — dispatch
 only when waiting costs more than that.
 `internal/ciguard/release_test.go` pins the rule and runs each step's own text
 over crafted job listings, tag ages and moved tips.
 
-The release is a direct push to `main` — release-it commits
-`chore: release vX.Y.Z` and its tag, the token-bureau App bypassing the
-ruleset. Under the queue each one discarded every merge group in flight
-(over 2026-09-01..28, 242 of 1096 queue builds); now it only moves `main`,
-and a release that lands during a train is the advance the
+### How a release is written
+
+The release commit lands on `main` without a pull request, written through
+the GitHub API under the job's own `GITHUB_TOKEN`
+([ADR-187](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md)):
+no App token, no OIDC exchange. Under the queue each release discarded every
+merge group in flight (over 2026-09-01..28, 242 of 1096 queue builds); now it
+only moves `main`, and a release that lands during a train is the advance the
 [extended train lane](#the-extended-train-lane-decided-2026-11-25) rules on.
+`scripts/ci/releaseflow`, built from `main`'s tree, judges and writes the
+release; the job that runs release-it is untrusted by design. Four jobs:
+
+- `reconcile` (`contents` and `actions: write`, main's helper only)
+  finishes every release a previous run left pending;
+- `gate` (read-only, main's scripts and helper) runs the heavy-run proof,
+  the daily cap and the **plan**: the base is the branch's tip — for an
+  automatic run, the commit the heavy run proved — whose release is its
+  `package.json` version, carried by its tag; nothing since that release
+  skips; main's major hold judges the input's shape;
+- `prepare` (read-only, no token in any step's environment, nothing of the
+  event but what the gate proved) runs release-it on the base: the version it
+  recommends, then the files at the dispatch's increment, and hands over
+  the recommendation, the version it wrote and the CHANGELOG.md;
+- `publish` (`contents` and `actions: write`, main's helper only) cuts
+  exactly the gate's base: a branch that moved since ends the run green
+  with a notice, and a move after that check is refused by the
+  compare-and-swap below. It **accepts** release-it's version only within
+  bounds — the patch or minor successor of the base's release, exactly the
+  dispatch's input, a major only as the exact `N+1.0.0` dispatch the major
+  hold releases (the hold reads release-it's recommendation) — takes the
+  new section's text alone from the handover, refused unless the file is
+  byte for byte what the changelog plugin writes over the base with
+  main's header and the section stays within its bounds, and **derives**
+  the release commit in a worktree of the base: the version in
+  `package.json` and `Chart.yaml`, the section, main's floors aligner,
+  main's corpus re-pin. It records that decision — run, event, input,
+  branch, base, version, recommendation, the derived change's digest — as
+  the run's `release-intent` artifact, and refuses to write unless the run
+  carries exactly that intent. Then it writes, each stage reading the
+  remote state first: the pending marker `refs/tags/releaseflow-pending-vX.Y.Z` on
+  the base (refused first when the tag, a done, pending or retracted
+  marker of the version exists, or a ref sits below one of those names); the commit through `createCommitOnBranch` (GitHub signs it, a
+  `Release-Run` trailer names the run) with `expectedHeadOid` the base, so a
+  `main` that moved refuses it and nothing is written; the annotated tag
+  (its tagger date is what the daily cap reads); the GitHub Release (the
+  section as its body, `make_latest` from the
+  [latest predicate](agents/workflow/release-line.md) on every create and
+  edit — `release.yml` and `desktop-release.yml` attach assets, replace
+  none, and leave the body as is); the dispatches; and the done marker
+  `refs/tags/releaseflow-done-vX.Y.Z` on the tag object.
+
+**The dispatches.** A push of `GITHUB_TOKEN` starts no workflow, so the
+helper dispatches every workflow the tag's push and the commit's push
+would have started, computed from the release commit's own workflow
+definitions and diff. At the tag: `release.yml`, `release-images.yml` and
+`image.yml`. On the branch: `docs.yml` and `image.yml` with `source_sha`,
+which they check, so a `main` that moved in between fails that run rather
+than build another tree; 🧪 Tests and `windows.yml`, which take no
+`source_sha`, when the release writes into their push filters — a heavy
+run, as every dispatch is; and any other workflow whose push filter
+matches the diff. `trivy.yml` is not dispatched: its image scan follows
+`image.yml`'s completion.
+
+**What is trusted.** No commit message, committer, author, handover or
+marker is: the run's recorded intent, the derivation and the run proof
+are. The first job finishes a pending release — wherever on `main` or its
+line it landed, even below the tip — and `release.yml`'s `ref` job
+publishes a tag, on the pending and the done path alike, only when the
+commit is GitHub-signed, carried by no pull request, named by a run the
+Actions API proves (main's `version.yml`, its `publish` job running —
+neither skipped nor cancelled — when the commit was written, no other
+`chore: release` commit on `main` or any `release/vN` naming it), and is
+exactly the intent that run recorded while its publish job ran: same base,
+version, branch and event, its change the derivation, at a version
+admissible for that event and input (an automatic run: a patch or minor,
+held on a major; a dispatch: exactly its input). A marker only says a
+release finished. A marker whose attempt landed nowhere is
+deleted; a marker it cannot finish is reported as an error, the others are
+still finished, and the run fails, so no release is cut over an unfinished
+one. A done release is never touched again. The trusted jobs are pinned
+key for key (`internal/ciguard/testdata/release_pins`). softprops,
+third-party code, still holds `contents: write` in the two asset-uploading
+jobs: it can replace or delete assets, rewrite a body, move or delete tags
+and markers, but no commit it writes is adopted and no tag it moves is
+published ([ADR-187](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md)).
+
+**Retracting a release**: run `releaseflow retract -version X.Y.Z` (it
+writes `refs/tags/releaseflow-retracted-vX.Y.Z` on the done marker's tag
+object), then delete its GitHub Release and its `vX.Y.Z` tag. No later run
+finishes, publishes or cuts that version again — the very tag object
+pushed back included — and the next cut, whose base's `package.json` still
+names the retracted version, is refused until its tag is restored or a
+commit sets the version back.
 
 Two release runs never overlap, whatever triggered them: `version.yml` has one
 concurrency group for every trigger, with `queue: max` and
 `cancel-in-progress: false`, and each run that releases moves to `main`'s tip
 before release-it — a run queued behind a release finds the daily cap reached,
 or nothing new since the tag (every run checks for new commits first, since a
-dispatch's explicit increment would otherwise cut an empty release). Overlap is
-what must never happen — when a push is rejected, release-it rolls back by
-deleting the remote tag of the version it computed, and if the other run had
-just pushed that same version, that is the other run's tag. `queue: max` is
-there because a group otherwise keeps a single pending run and silently
-replaces it with the next one: the run following an ordinary Tests completion
-could replace a pending heavy-run release or dispatch.
+dispatch's explicit increment would otherwise cut an empty release). The
+compare-and-swap covers the commit and the marker a second cut of a
+version; the tag, the Release and the dispatches are separate calls that
+two runs at once could race to write.
+`queue: max` is there because a group otherwise keeps a single pending run
+and silently replaces it with the next one: the run following an ordinary
+Tests completion could replace a pending heavy-run release or dispatch.
 
 ## The major hold
 

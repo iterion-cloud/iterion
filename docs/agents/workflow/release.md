@@ -111,7 +111,8 @@ ships or reviews one ([merge and gate](review-and-merge.md)).
   section and its entry in the registry [`pkg/removed`](../../../pkg/removed)
   in the same change. The page's [summary](../../migrations/v8.md#summary) is
   the 8.0.0 release body: when 8.0.0 is cut it replaces, by hand, the notes
-  release-it generates from the commits. The registry side is a test
+  the release takes from its committed CHANGELOG section (a hand edit,
+  which later runs leave as is). The registry side is a test
   (`pkg/removed`: every entry has a remedy and an anchor that is a heading
   naming it under its kind's section of the page). The footer is held by
   review only: a pull request's title and body live on GitHub, the
@@ -119,9 +120,12 @@ ships or reviews one ([merge and gate](review-and-merge.md)).
   messages from git history, so no check of the tree can decide it
   ([the rule](../../migrations/v8.md#the-rule-for-a-breaking-change)).
 - **tests.yml** — on push/PR: gofmt, go vet, unit tests, e2e tests
-- **release.yml** — on git tags (v*): multi-platform builds (linux/darwin/windows × amd64/arm64), GitHub release
+- **release.yml** — dispatched by version.yml on a release tag (v*): multi-platform builds, assets attached to the release; its `ref` job refuses any other ref.
 - **No shipped artifact carries `iterion_exact`** ([ADR-181](../../adr/181-exact-runs-are-born-behind-a-compiled-capability-and-the-v8-cut-is-the-drain.md) D1). The guarantee is a probe at every shipping boundary, whatever built the binary: in release.yml and desktop-release.yml, every step that signs, uploads or releases is immediately preceded by [scripts/ci/exact-tag-probe.sh](../../../scripts/ci/exact-tag-probe.sh) `--payload` over the paths it ships (it opens the zip, AppImage, .deb, tarball and NSIS packages and the gzip, xz, zstd and bzip2 streams, a package inside a package included, and reads every Go binary's buildinfo, a universal binary slice by slice; it refuses what it cannot read, a UPX-packed executable among them); every Dockerfile an image workflow builds ends with an `exact-tag-probe` stage that reads every Go binary of the image and gates the last stage (it reads the image's final filesystem, not its layers: a tagged binary a later instruction deletes or overwrites still ships in a lower layer). internal/ciguard's `exact_release_*` tests (a best-effort tripwire over the shipping markers they recognise, not a proof against a step written to hide its upload) pin each probe step and stage, fail on a shipping workflow nobody classified or a step shipping through a route the probe does not read (a repository file or Taskfile task the step runs, read transitively; in a binary workflow, an execution the guard cannot read or an unknown action), and trip on the tag's name in a build source of what ships.
-- **version.yml** — conventional changelog via release-it, version from `package.json`.
+- **version.yml** — release-it proposes the version and section in an
+  untrusted job; `scripts/ci/releaseflow` bounds them, derives the commit and
+  writes commit, tag, Release and dispatches
+  ([how a release is written](../../merge-policy.md#how-a-release-is-written)).
   It releases after a green heavy run of `🧪 Tests` on `main`, at most once a
   day, and only the commit that run proved; a `workflow_dispatch` releases
   `main`'s tip now, for a fix that cannot wait
@@ -129,9 +133,12 @@ ships or reviews one ([merge and gate](review-and-merge.md)).
   While main carries a breaking change, the major hold skips automatic runs
   green with a notice and refuses a non-major dispatch — only the exact
   `N+1.0.0` cuts ([the major hold](../../merge-policy.md#the-major-hold)).
-  release-it writes the new section into [CHANGELOG.md](../../../CHANGELOG.md) as part of the
-  release commit itself (`infile` + `git add . --update`), so the file cannot drift
-  from the tags — never hand-edit it. The same hook slot then re-pins
+  The release commit carries [CHANGELOG.md](../../../CHANGELOG.md) as the
+  plugin writes it over the base, byte for byte, so the file cannot drift
+  from the tags — never hand-edit it. The file's header must equal
+  `HEADER` (`scripts/changelog-writer.mjs`), which the plugin strips by a
+  literal replace. GitHub's immutable releases stay off
+  ([ADR-187](../../adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md)). The same hook slot then re-pins
   internal/mdcode's committed-corpus golden LAST, after the aligner, with
   `go run ./cmd/corpus-reading --cut` (above), so the golden pins the bytes
   the release commit ships. CHANGELOG.md holds the **current major only**; earlier

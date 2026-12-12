@@ -1,0 +1,1241 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	// flowTrailer and baseTrailer close the release commit's message: the
+	// commit is found from its pending marker's base, and its trailers must
+	// say so on lines of their own.
+	flowTrailer = "Release-Flow: releaseflow/1"
+	baseTrailer = "Release-Base: "
+	// runTrailer names the version.yml run whose publish job wrote the
+	// commit: reconcile adopts a commit only once the Actions API proves
+	// that run is main's version.yml, its publish job running when the
+	// commit was written, and no other release commit names it.
+	runTrailer = "Release-Run: "
+	// releaseWorkflow and publishJob are that run's workflow and job.
+	releaseWorkflow = ".github/workflows/version.yml"
+	publishJob      = "publish"
+	prepareJob      = "prepare"
+	// runClockSkew is how far a commit's date may sit outside its job's
+	// window: GitHub's git and Actions services keep separate clocks.
+	runClockSkew = 2 * time.Minute
+	// botAuthor is the author GitHub writes on a commit the job token
+	// creates through the API.
+	botAuthor = "github-actions[bot]"
+
+	// The markers. The pending marker points at the base and is created
+	// before the commit; the done marker points at the release's tag object
+	// and is created once every stage is complete, when the pending one
+	// goes. reconcile acts on pending markers only; a done marker means
+	// nothing is left to do, ever. The names are flat — no ref named
+	// `releaseflow-pending` can stand in the way of one as a directory.
+	pendingPrefix = "tags/releaseflow-pending-"
+	donePrefix    = "tags/releaseflow-done-"
+	// retractedPrefix marks a release an operator retracted.
+	retractedPrefix = "tags/releaseflow-retracted-"
+
+	workflowsDir = ".github/workflows"
+)
+
+// excludedTargets are workflows a release commit's push used to start that
+// the release does not dispatch, each with why.
+var excludedTargets = map[string]string{
+	"trivy.yml": "its image scan follows image.yml's completion (workflow_run, which a dispatched run fires too), and a filesystem scan of a release commit, which changes no lockfile, adds nothing to the pull-request and weekly scans (ADR-187)",
+}
+
+// fixedReleasePaths are the files every cut writes, each by its declared
+// writer: release-it's bump, the changelog infile, scripts/sync-chart-version.sh
+// and cmd/corpus-reading --cut.
+var fixedReleasePaths = []string{"package.json", "CHANGELOG.md", "charts/iterion/Chart.yaml", "internal/mdcode/testdata/committed-reading.txt"}
+
+var (
+	// releaseVersion is the one shape of a release: X.Y.Z, no prerelease,
+	// no leading zero. Every tag reader of the release flow uses it, so a
+	// `vscode-ext` or a `releaseflow/…` tag is never mistaken for one.
+	releaseVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	fullSHA        = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// tokenBureauStep is a step minting an App token from token-bureau, the
+	// previous organisation's OIDC exchange (ADR-187).
+	tokenBureauStep = regexp.MustCompile(`(?im)^\s*(?:-\s+)?uses:\s*["']?SocialGouv/token-bureau@`)
+)
+
+// flow writes a release through the API. Every stage reads the remote state
+// first and writes only what is missing; what a run leaves incomplete, the
+// next run's reconcile finishes from the pending marker.
+type flow struct {
+	gh   *client
+	git  repo
+	repo string // owner/name
+	// latestScript is main's copy of scripts/ci/release-line-latest.sh.
+	latestScript string
+	// holdScript is main's copy of scripts/ci/release-major-hold.sh.
+	holdScript string
+	// floors is the syntax-floor registry the derivation realigns; nil is
+	// bundle.SyntaxFloors (tests inject a fixture's).
+	floors func() map[string]string
+	// cutCorpus re-pins the corpus golden in a tree; nil is main's
+	// corpusreading cut (tests inject a fixture's).
+	cutCorpus func(root string) error
+	// header is the CHANGELOG header main's scripts/changelog-writer.mjs
+	// configures the plugin with.
+	header string
+	// runID is this run's GITHUB_RUN_ID, the release commit's Release-Run.
+	runID string
+	log   io.Writer
+	now   func() time.Time
+}
+
+func (f *flow) say(format string, a ...any) {
+	fmt.Fprintf(f.log, format+"\n", a...)
+}
+
+// releaseCommit is a release commit this program wrote or proved.
+type releaseCommit struct {
+	SHA, Parent, Version, Branch string
+}
+
+func (rc releaseCommit) tag() string { return "v" + rc.Version }
+
+func pendingRef(version string) string { return pendingPrefix + "v" + version }
+func doneRef(version string) string    { return donePrefix + "v" + version }
+
+// retractedRef is the marker an operator writes on a retracted release
+// (`releaseflow retract`): no run finishes, publishes or cuts that version
+// again, whatever tag is pushed back.
+func retractedRef(version string) string { return retractedPrefix + "v" + version }
+
+// tagMessage is the annotated tag's message: release-it's annotation, and
+// the trailer on a line of its own.
+func tagMessage(version string) string {
+	return "Release " + version + "\n\n" + flowTrailer + "\n"
+}
+
+// packageVersion reads package.json's top-level version.
+func packageVersion(src []byte) (string, error) {
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(src, &pkg); err != nil {
+		return "", fmt.Errorf("package.json: %w", err)
+	}
+	if !releaseVersion.MatchString(pkg.Version) {
+		return "", fmt.Errorf("package.json's version is %q, not a release X.Y.Z", pkg.Version)
+	}
+	return pkg.Version, nil
+}
+
+// trailerLines is the last paragraph of a message, line by line: where git
+// trailers live.
+func trailerLines(msg string) []string {
+	paragraphs := strings.Split(strings.TrimSpace(strings.ReplaceAll(msg, "\r\n", "\n")), "\n\n")
+	return strings.Split(paragraphs[len(paragraphs)-1], "\n")
+}
+
+// releaseMessage reports whether msg is exactly the release commit's
+// message for version on base: the subject, then the two trailers as lines
+// of its trailer block.
+func releaseMessage(msg, version, base string) bool {
+	subject, _, _ := strings.Cut(msg, "\n")
+	if subject != "chore: release v"+version {
+		return false
+	}
+	lines := trailerLines(msg)
+	return slices.Contains(lines, flowTrailer) && slices.Contains(lines, baseTrailer+base)
+}
+
+var runID = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+
+// releaseRunOf is the run a release commit's message names: exactly one
+// Release-Run line in its trailers.
+func releaseRunOf(msg string) (string, error) {
+	var ids []string
+	for _, l := range trailerLines(msg) {
+		if id, ok := strings.CutPrefix(l, runTrailer); ok {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) != 1 || !runID.MatchString(ids[0]) {
+		return "", fmt.Errorf("the message names %d Release-Run trailers (%q), want exactly one run id", len(ids), ids)
+	}
+	return ids[0], nil
+}
+
+// committedAt is when a commit was written, by its committer date.
+func (f *flow) committedAt(sha string) (time.Time, error) {
+	dated, err := f.git.line("log", "-1", "--format=%cI", sha)
+	if err != nil {
+		return time.Time{}, err
+	}
+	at, err := time.Parse(time.RFC3339, dated)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s's committer date %q: %w", sha, dated, err)
+	}
+	return at, nil
+}
+
+// publishJobAt is the publish job of a run that was running at at: started,
+// not skipped or cancelled, a window of positive length or still in
+// progress, at inside it. Several attempts may match; the earliest started
+// is taken, a stable choice.
+func publishJobAt(jobs []actionsJob, at time.Time) (actionsJob, bool) {
+	var found []actionsJob
+	for _, j := range jobs {
+		switch {
+		case j.Name != publishJob || j.StartedAt == nil:
+		case j.Conclusion == "skipped" || j.Conclusion == "cancelled":
+		case j.CompletedAt == nil && j.Status != "in_progress":
+		case j.CompletedAt != nil && !j.StartedAt.Before(*j.CompletedAt):
+		case at.Before(j.StartedAt.Add(-runClockSkew)):
+		case j.CompletedAt != nil && at.After(j.CompletedAt.Add(runClockSkew)):
+		default:
+			found = append(found, j)
+		}
+	}
+	if len(found) == 0 {
+		return actionsJob{}, false
+	}
+	slices.SortFunc(found, func(a, b actionsJob) int { return a.StartedAt.Compare(*b.StartedAt) })
+	return found[0], true
+}
+
+// runWindow is what a release run's jobs say about its intent: the publish
+// job that was running, and when the untrusted prepare job — the last job
+// before it holding a runtime token that could upload — completed.
+type runWindow struct {
+	publish     actionsJob
+	prepareDone time.Time
+}
+
+// releaseRun reads run id and its publish job running at at: a run of
+// main's version.yml on this repository, by a workflow_run or a dispatch,
+// whose head is on main, and whose prepare job completed. Whatever the API
+// cannot prove is a refusal.
+func (f *flow) releaseRun(ctx context.Context, id string, at time.Time) (actionsRun, runWindow, error) {
+	var win runWindow
+	run, err := f.gh.Run(ctx, id)
+	if err != nil {
+		return run, win, fmt.Errorf("read run %s: %w", id, err)
+	}
+	if run.Path != releaseWorkflow || run.HeadBranch != "main" || run.Repository.FullName != f.repo || (run.Event != "workflow_run" && run.Event != "workflow_dispatch") || strconv.FormatInt(run.ID, 10) != id {
+		return run, win, fmt.Errorf("run %s is %s on %s (%s, %s), not %s on main of %s", id, run.Path, run.HeadBranch, run.Event, run.Repository.FullName, releaseWorkflow, f.repo)
+	}
+	// The run's definition is main's: its head is a commit of main.
+	if !fullSHA.MatchString(run.HeadSHA) {
+		return run, win, fmt.Errorf("run %s has no head commit %q", id, run.HeadSHA)
+	}
+	if err := f.fetch("main"); err != nil {
+		return run, win, err
+	}
+	if err := f.git.ensureCommit(run.HeadSHA); err != nil {
+		return run, win, fmt.Errorf("run %s's head %s: %w", id, run.HeadSHA, err)
+	}
+	if on, err := f.git.isAncestor(run.HeadSHA, "refs/remotes/origin/main"); err != nil {
+		return run, win, err
+	} else if !on {
+		return run, win, fmt.Errorf("run %s ran %s, which is not on main", id, run.HeadSHA)
+	}
+	jobs, err := f.gh.RunJobs(ctx, id)
+	if err != nil {
+		return run, win, fmt.Errorf("read run %s's jobs: %w", id, err)
+	}
+	job, ok := publishJobAt(jobs, at)
+	if !ok {
+		return run, win, fmt.Errorf("run %s has no publish job running at %s", id, at.Format(time.RFC3339))
+	}
+	win.publish = job
+	// The prepare job of the publish job's own attempt: a later attempt —
+	// a re-run, its prepare skipped or still queued — says nothing about
+	// the intent this attempt recorded.
+	var prepares []actionsJob
+	for _, j := range jobs {
+		if j.Name == prepareJob && j.RunAttempt == job.RunAttempt {
+			prepares = append(prepares, j)
+		}
+	}
+	if len(prepares) != 1 {
+		return run, win, fmt.Errorf("run %s's attempt %d has %d prepare jobs, want exactly one", id, job.RunAttempt, len(prepares))
+	}
+	if prepares[0].CompletedAt == nil || prepares[0].Conclusion != "success" {
+		return run, win, fmt.Errorf("run %s's attempt %d has no completed prepare job (status %s, conclusion %q)", id, job.RunAttempt, prepares[0].Status, prepares[0].Conclusion)
+	}
+	win.prepareDone = *prepares[0].CompletedAt
+	return run, win, nil
+}
+
+// provenRun proves through the Actions API that rc was written by the run
+// its Release-Run names, while that run's publish job ran, and that no other
+// release commit on main or any release/vN line names the same run. It
+// returns the run, its publish job and the intent the run recorded.
+func (f *flow) provenRun(ctx context.Context, rc releaseCommit, msg string) (actionsRun, intent, error) {
+	id, err := releaseRunOf(msg)
+	if err != nil {
+		return actionsRun{}, intent{}, err
+	}
+	at, err := f.committedAt(rc.SHA)
+	if err != nil {
+		return actionsRun{}, intent{}, err
+	}
+	run, win, err := f.releaseRun(ctx, id, at)
+	if err != nil {
+		return run, intent{}, err
+	}
+	if err := f.runUsedOnce(ctx, id, rc.SHA); err != nil {
+		return run, intent{}, err
+	}
+	in, err := f.recordedIntent(ctx, id, win, at)
+	return run, in, err
+}
+
+// runUsedOnce refuses a run named by another release commit — a `chore:
+// release v…` commit's Release-Run trailer — on main or any release/vN
+// line: a run writes one release.
+func (f *flow) runUsedOnce(ctx context.Context, id, sha string) error {
+	lines, err := f.gh.MatchingRefs(ctx, "heads/release/v")
+	if err != nil {
+		return err
+	}
+	branches := []string{"main"}
+	for _, l := range lines {
+		if b := strings.TrimPrefix(l.Ref, "refs/heads/"); validBranch(b) == nil {
+			branches = append(branches, b)
+		}
+	}
+	var tips []string
+	for _, b := range branches {
+		if err := f.fetch(b); err != nil {
+			return err
+		}
+		tips = append(tips, "refs/remotes/origin/"+b)
+	}
+	out, err := f.git.run(append([]string{"log", "--format=%H%x1f%B%x1e"}, tips...)...)
+	if err != nil {
+		return err
+	}
+	var others []string
+	for _, entry := range strings.Split(out, "\x1e") {
+		commit, msg, ok := strings.Cut(strings.TrimLeft(entry, "\n"), "\x1f")
+		if !ok || commit == sha || !strings.HasPrefix(msg, "chore: release v") {
+			continue
+		}
+		if named, err := releaseRunOf(strings.TrimRight(msg, "\n")); err == nil && named == id && !slices.Contains(others, commit) {
+			others = append(others, commit)
+		}
+	}
+	if len(others) > 0 {
+		slices.Sort(others)
+		return fmt.Errorf("run %s is named by the release commit %s too: a run writes one release", id, strings.Join(others, ", "))
+	}
+	return nil
+}
+
+// fetchTags makes the checkout's tags origin's, exactly: the last
+// release is read from them.
+func (f *flow) fetchTags() error {
+	_, err := f.git.run("fetch", "--quiet", "--force", "--prune", "--no-tags", "origin", "+refs/tags/*:refs/tags/*")
+	return err
+}
+
+// fetch brings origin's branch into refs/remotes/origin/<branch>.
+func (f *flow) fetch(branch string) error {
+	_, err := f.git.run("fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+	return err
+}
+
+// findRelease finds the release commit a pending marker on base stands for:
+// the first-parent child of base on origin's branch, which the commit's
+// compare-and-swap made it. found is false when that child is not the
+// release commit — the attempt never landed. A child whose message says it
+// is, but whose author, bump or provenance say otherwise, is an error: it is
+// never adopted. A found child is proven whole: GitHub's provenance (a
+// GitHub signature, no pull request), its run and the intent the run
+// recorded, the version's admissibility, the derivation.
+func (f *flow) findRelease(ctx context.Context, version, base, branch string) (rc releaseCommit, found bool, err error) {
+	if err := f.fetch(branch); err != nil {
+		return rc, false, err
+	}
+	tip := "refs/remotes/origin/" + branch
+	if err := f.git.ensureCommit(base); err != nil {
+		return rc, false, err
+	}
+	if on, err := f.git.isAncestor(base, tip); err != nil || !on {
+		return rc, false, err
+	}
+	list, err := f.git.line("rev-list", "--first-parent", "--reverse", base+".."+tip)
+	if err != nil {
+		return rc, false, err
+	}
+	child, _, _ := strings.Cut(list, "\n")
+	if child == "" {
+		return rc, false, nil
+	}
+	parent, err := f.git.line("rev-parse", child+"^1")
+	if err != nil {
+		return rc, false, err
+	}
+	msg, err := f.git.run("log", "-1", "--format=%B", child)
+	if err != nil {
+		return rc, false, err
+	}
+	if parent != base || !releaseMessage(strings.TrimRight(msg, "\n"), version, base) {
+		return rc, false, nil
+	}
+	rc = releaseCommit{SHA: child, Parent: base, Version: version, Branch: branch}
+	author, err := f.git.line("log", "-1", "--format=%an", child)
+	if err != nil {
+		return rc, false, err
+	}
+	if author != botAuthor {
+		return rc, false, fmt.Errorf("%s says it is the release commit of v%s, but its author is %q, not %s: not adopted", child, version, author, botAuthor)
+	}
+	if err := f.bumped(rc); err != nil {
+		return rc, false, err
+	}
+	p, err := f.gh.Provenance(ctx, child)
+	if err != nil {
+		return rc, false, fmt.Errorf("read %s's provenance: %w", child, err)
+	}
+	if !p.SignatureValid || !p.SignedByGitHub || p.PullRequests != 0 {
+		return rc, false, fmt.Errorf("%s says it is the release commit of v%s, but GitHub reports signature valid=%v signed-by-GitHub=%v and %d pull request(s): not adopted — an operator inspects it and deletes refs/%s", child, version, p.SignatureValid, p.SignedByGitHub, p.PullRequests, pendingRef(version))
+	}
+	run, in, err := f.provenRun(ctx, rc, msg)
+	if err != nil {
+		return rc, false, fmt.Errorf("%s says it is the release commit of v%s, but its run is not proven: not adopted: %w", child, version, err)
+	}
+	// Any writer with contents: write can create a marker and a signed bot
+	// commit: the commit is adopted only when its change is exactly the
+	// derivation the run recorded, of a version admissible for that run's
+	// event and input.
+	if err := f.fetchTags(); err != nil {
+		return rc, false, err
+	}
+	if err := f.admissible(rc, in); err != nil {
+		return rc, false, fmt.Errorf("%s: not adopted: %w", child, err)
+	}
+	newer, err := f.git.show(child, "CHANGELOG.md")
+	if err != nil {
+		return rc, false, err
+	}
+	older, err := f.git.show(base, "CHANGELOG.md")
+	if err != nil {
+		return rc, false, err
+	}
+	section, err := sectionFrom(newer, older, f.header, version)
+	if err != nil {
+		return rc, false, fmt.Errorf("%s's CHANGELOG.md: not adopted: %w", child, err)
+	}
+	derived, err := f.derive(base, branch, version, section)
+	if err != nil {
+		return rc, false, fmt.Errorf("%s: not adopted: %w", child, err)
+	}
+	if err := intentMatches(in, rc, run, derived); err != nil {
+		return rc, false, fmt.Errorf("%s is not what its run recorded: not adopted: %w", child, err)
+	}
+	if err := f.sameChange(base, child, derived); err != nil {
+		return rc, false, fmt.Errorf("not adopted: %w", err)
+	}
+	return rc, true, nil
+}
+
+// bumped checks the release commit moves package.json from another version
+// to its own.
+func (f *flow) bumped(rc releaseCommit) error {
+	versions := map[string]string{}
+	for _, rev := range []string{rc.SHA, rc.Parent} {
+		src, err := f.git.show(rev, "package.json")
+		if err != nil {
+			return err
+		}
+		v, err := packageVersion(src)
+		if err != nil {
+			v = "(" + err.Error() + ")"
+		}
+		versions[rev] = v
+	}
+	if versions[rc.SHA] != rc.Version || versions[rc.Parent] == rc.Version {
+		return fmt.Errorf("%s says it releases v%s, but package.json is %s there and %s at its parent", rc.SHA, rc.Version, versions[rc.SHA], versions[rc.Parent])
+	}
+	return nil
+}
+
+// collect hands the cut release-it made in the prepare job's working tree
+// over to the publish job: its CHANGELOG.md — read for the new section's
+// text — the version release-it wrote, and the version it recommends with
+// no increment (recommended, "" when nothing bumps). Nothing here is
+// trusted: the publish job accepts the version only within its bounds and
+// derives the release itself.
+func (f *flow) collect(out, recommended string, stdout io.Writer) error {
+	if recommended != "" && !releaseVersion.MatchString(recommended) {
+		return fmt.Errorf("release-it recommends %q, no release version X.Y.Z", recommended)
+	}
+	src, err := os.ReadFile(filepath.Join(f.git.dir, "package.json"))
+	if err != nil {
+		return err
+	}
+	version, err := packageVersion(src)
+	if err != nil {
+		return err
+	}
+	changelog, err := os.ReadFile(filepath.Join(f.git.dir, "CHANGELOG.md"))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	for name, content := range map[string][]byte{"CHANGELOG.md": changelog, "version": []byte(version + "\n"), "recommended": []byte(recommended + "\n")} {
+		if err := os.WriteFile(filepath.Join(out, name), content, 0o644); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(stdout, "version=%s\n", version)
+	return nil
+}
+
+func validBranch(b string) error {
+	if b == "main" || regexp.MustCompile(`^release/v[1-9][0-9]{0,3}$`).MatchString(b) {
+		return nil
+	}
+	return fmt.Errorf("branch %q: a release lands on main or on a release/vN line", b)
+}
+
+// handedOver reads one line the prepare job handed over.
+func handedOver(dir, name string) (string, error) {
+	b, err := readArtifactFile(dir, name, 64)
+	if err != nil {
+		return "", err
+	}
+	v, ok := strings.CutSuffix(string(b), "\n")
+	if !ok || strings.ContainsAny(v, "\r\n") {
+		return "", fmt.Errorf("the handed-over %s is not one line", name)
+	}
+	return v, nil
+}
+
+// publish writes a release: it decides again exactly what the intent step
+// decided — the plan of the gate's base, release-it's proposal within its
+// bounds, the section, the derivation — and requires that intent, byte for
+// byte, both in the file the intent step wrote and as the release-intent
+// artifact this run's publish job uploaded. Then it writes the pending
+// marker, the commit, the tag, the Release, the dispatches and the done
+// marker. A branch that moved since the gate, a hold, or nothing to release
+// ends the run green with a notice.
+func (f *flow) publish(ctx context.Context, dir, branch, event, input, proven, base, intentPath string) error {
+	want, files, skip, err := f.decide(ctx, dir, branch, event, input, proven, base)
+	if err != nil {
+		return err
+	}
+	if skip != "" {
+		f.say("::notice::No release: %s", skip)
+		return nil
+	}
+	written, err := os.ReadFile(intentPath)
+	if err != nil {
+		return fmt.Errorf("read the intent step's decision: %w", err)
+	}
+	if !bytes.Equal(written, want.encode()) {
+		return fmt.Errorf("the intent step decided %s, publish decides %s: refusing to write", written, want.encode())
+	}
+	now := time.Now()
+	run, win, err := f.releaseRun(ctx, f.runID, now)
+	if err != nil {
+		return fmt.Errorf("this run's publish job: %w", err)
+	}
+	if run.Event != event {
+		return fmt.Errorf("publish judges a %s, but run %s is a %s: refusing to write", event, f.runID, run.Event)
+	}
+	if err := f.runUsedOnce(ctx, f.runID, ""); err != nil {
+		return err
+	}
+	recorded, err := f.recordedIntent(ctx, f.runID, win, now)
+	if err != nil {
+		return fmt.Errorf("the release is written only once its intent is recorded in this run: %w", err)
+	}
+	if recorded != want {
+		return fmt.Errorf("this run recorded the intent %+v, publish decides %+v: refusing to write", recorded, want)
+	}
+	version := want.Version
+	tag := "v" + version
+	for _, ref := range []string{"tags/" + tag, doneRef(version), pendingRef(version), retractedRef(version)} {
+		if _, found, err := f.gh.Ref(ctx, ref); err != nil {
+			return err
+		} else if found {
+			return fmt.Errorf("refs/%s already exists: v%s was cut or is being cut — reconcile finishes a pending one, a done or tagged one is never cut again", ref, version)
+		}
+		// A ref below the name, as a directory, would make the name
+		// uncreatable after the commit: refused before anything is written.
+		if under, err := f.gh.MatchingRefs(ctx, ref+"/"); err != nil {
+			return err
+		} else if len(under) > 0 {
+			return fmt.Errorf("%s exists below refs/%s: the name cannot be created — an operator deletes it, then releases again", under[0].Ref, ref)
+		}
+	}
+	if err := f.gh.CreateRef(ctx, "refs/"+pendingRef(version), want.Base); err != nil {
+		return fmt.Errorf("create the pending marker refs/%s: %w", pendingRef(version), err)
+	}
+	var in commitInput
+	in.Branch.RepositoryNameWithOwner = f.repo
+	in.Branch.BranchName = branch
+	in.ExpectedHeadOid = want.Base
+	in.Message.Headline = "chore: release " + tag
+	in.Message.Body = flowTrailer + "\n" + baseTrailer + want.Base + "\n" + runTrailer + f.runID
+	in.FileChanges.Additions = []fileAddition{}
+	in.FileChanges.Deletions = []fileDeletion{}
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		in.FileChanges.Additions = append(in.FileChanges.Additions, fileAddition{Path: rel, Contents: base64.StdEncoding.EncodeToString(files[rel])})
+	}
+	sha, err := f.gh.CreateCommitOnBranch(ctx, in)
+	var ge *graphqlError
+	var he *httpError
+	var rc releaseCommit
+	switch {
+	case err == nil:
+		rc = releaseCommit{SHA: sha, Parent: want.Base, Version: version, Branch: branch}
+		if err := f.git.ensureCommit(sha); err != nil {
+			return err
+		}
+	case !ambiguous(err) && (errors.As(err, &ge) && strings.Contains(err.Error(), casRefused) ||
+		errors.As(err, &he) && he.Status >= 400 && he.Status < 500):
+		// An ambiguous answer — data with errors, a timeout's null — is
+		// never read as a refusal, even when it quotes the
+		// compare-and-swap: it falls to the adoption below.
+		// GitHub decided and wrote nothing, so the marker goes too.
+		if derr := f.gh.DeleteRef(ctx, pendingRef(version)); derr != nil {
+			return fmt.Errorf("createCommitOnBranch refused v%s (%v), and deleting the pending marker failed: %w — reconcile deletes it", version, err, derr)
+		}
+		if ge != nil {
+			return fmt.Errorf("%s moved since %s, the commit the release was planned on: the compare-and-swap refused the release commit and nothing was written — the next release run cuts from the new tip (%w)", branch, want.Base, err)
+		}
+		return fmt.Errorf("createCommitOnBranch refused the release commit of %s on %s: %w", tag, branch, err)
+	default:
+		// No answer, a server error, a GraphQL error other than the
+		// compare-and-swap's (a timeout answers `data: null` with an
+		// error): the write may have landed. Look, never drop the marker.
+		f.say("::warning::the release commit's answer is not a decision (%v): reading %s to learn whether it was written", err, branch)
+		var found bool
+		rc, found, err = f.findRelease(ctx, version, want.Base, branch)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("the release commit of %s is not on %s after an undecided answer; the pending marker stays and the next run's reconcile judges it", tag, branch)
+		}
+		f.say("the write landed: %s is the release commit", rc.SHA)
+	}
+	f.say("committed %s as %s on %s", tag, rc.SHA, branch)
+	return f.complete(ctx, rc)
+}
+
+// complete writes every stage after the commit, then the done marker.
+func (f *flow) complete(ctx context.Context, rc releaseCommit) error {
+	if err := f.tagRelease(ctx, rc); err != nil {
+		return err
+	}
+	if err := f.publishRelease(ctx, rc); err != nil {
+		return err
+	}
+	if err := f.dispatch(ctx, rc); err != nil {
+		return err
+	}
+	return f.finish(ctx, rc)
+}
+
+// finish records the release done and drops its pending marker.
+func (f *flow) finish(ctx context.Context, rc releaseCommit) error {
+	tag, found, err := f.gh.Ref(ctx, "tags/"+rc.tag())
+	if err != nil || !found || tag.Type != "tag" {
+		return fmt.Errorf("read %s's tag object before recording it done: found=%v %s, %v", rc.tag(), found, tag.Type, err)
+	}
+	if err := f.gh.CreateRef(ctx, "refs/"+doneRef(rc.Version), tag.SHA); err != nil {
+		obj, found, rerr := f.gh.Ref(ctx, doneRef(rc.Version))
+		if rerr != nil || !found || obj.SHA != tag.SHA {
+			return fmt.Errorf("create refs/%s: %v (read back: found=%v %s, %v)", doneRef(rc.Version), err, found, obj.SHA, rerr)
+		}
+	}
+	if err := f.gh.DeleteRef(ctx, pendingRef(rc.Version)); err != nil && !statusIs(err, http.StatusUnprocessableEntity) && !statusIs(err, http.StatusNotFound) {
+		return fmt.Errorf("delete refs/%s: %w", pendingRef(rc.Version), err)
+	}
+	f.say("v%s is done: refs/%s -> its tag object %s on %s", rc.Version, doneRef(rc.Version), tag.SHA, rc.SHA)
+	return nil
+}
+
+// ownTag reads refs/tags/<tag> and reports whether it exists and is this
+// program's annotated tag of rc; any other tag of that name is an error.
+func (f *flow) ownTag(ctx context.Context, rc releaseCommit) (bool, error) {
+	obj, found, err := f.gh.Ref(ctx, "tags/"+rc.tag())
+	if err != nil || !found {
+		return false, err
+	}
+	if obj.Type != "tag" {
+		return false, fmt.Errorf("%s exists as a %s, not an annotated tag: not this program's tag (the daily cap reads an annotated tag's date)", rc.tag(), obj.Type)
+	}
+	to, err := f.gh.TagObject(ctx, obj.SHA)
+	if err != nil {
+		return false, err
+	}
+	if to.Object.SHA != rc.SHA {
+		return false, fmt.Errorf("%s points at %s, not at the release commit %s", rc.tag(), to.Object.SHA, rc.SHA)
+	}
+	if !slices.Contains(trailerLines(withoutSignature(to.Message)), flowTrailer) {
+		return false, fmt.Errorf("%s is not this program's tag (its message has no %q line)", rc.tag(), flowTrailer)
+	}
+	return true, nil
+}
+
+// signatureBlock is a signature GitHub may append to a tag's message.
+var signatureBlock = regexp.MustCompile(`(?s)\n?-----BEGIN (?:PGP|SSH) SIGNATURE-----.*\z`)
+
+// withoutSignature is a tag message without the trailing signature block.
+func withoutSignature(msg string) string {
+	return signatureBlock.ReplaceAllString(msg, "")
+}
+
+// tagRelease creates the annotated tag object of rc and refs/tags/vX on it,
+// unless this program's tag is already there.
+func (f *flow) tagRelease(ctx context.Context, rc releaseCommit) error {
+	if ok, err := f.ownTag(ctx, rc); err != nil {
+		return err
+	} else if ok {
+		f.say("%s already tags %s", rc.tag(), rc.SHA)
+		return nil
+	}
+	who := tagger{Name: botAuthor, Email: "41898282+github-actions[bot]@users.noreply.github.com", Date: f.now().UTC().Format(time.RFC3339)}
+	obj, err := f.gh.CreateTagObject(ctx, rc.tag(), tagMessage(rc.Version), rc.SHA, who)
+	if err != nil {
+		return fmt.Errorf("create the tag object of %s: %w", rc.tag(), err)
+	}
+	err = f.gh.CreateRef(ctx, "refs/tags/"+rc.tag(), obj)
+	if err == nil {
+		f.say("tagged %s as %s (tag object %s)", rc.SHA, rc.tag(), obj)
+		return nil
+	}
+	if !statusIs(err, http.StatusUnprocessableEntity) && !ambiguous(err) {
+		return fmt.Errorf("create refs/tags/%s: %w", rc.tag(), err)
+	}
+	// The ref exists — a lost answer of this very call, or a tag somebody
+	// else created: only this program's tag of rc is accepted.
+	ok, verr := f.ownTag(ctx, rc)
+	if verr != nil {
+		return fmt.Errorf("create refs/tags/%s: %v; reading it back: %w", rc.tag(), err, verr)
+	}
+	if !ok {
+		return fmt.Errorf("create refs/tags/%s: %w (and the tag does not exist)", rc.tag(), err)
+	}
+	f.say("%s exists and tags %s (the create's answer was %v)", rc.tag(), rc.SHA, err)
+	return nil
+}
+
+// latest asks main's copy of the release-line predicate whether version is
+// the repository's latest release, over origin's release tags as they are.
+func (f *flow) latest(ctx context.Context, version string) (string, error) {
+	refs, err := f.gh.MatchingRefs(ctx, "tags/v")
+	if err != nil {
+		return "", err
+	}
+	var tags []string
+	for _, r := range refs {
+		if name := strings.TrimPrefix(r.Ref, "refs/tags/v"); releaseVersion.MatchString(name) {
+			tags = append(tags, r.Ref)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command("bash", f.latestScript) // #nosec G204 -- the predicate's path is the workflow's
+	cmd.Env = append(os.Environ(), "VERSION="+version)
+	cmd.Stdin = strings.NewReader(strings.Join(tags, "\n") + "\n")
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%s: %w: %s", f.latestScript, err, strings.TrimSpace(stderr.String()))
+	}
+	f.say("%s", strings.TrimSpace(stderr.String()))
+	switch strings.TrimSpace(stdout.String()) {
+	case "latest=true":
+		return "true", nil
+	case "latest=false":
+		return "false", nil
+	}
+	return "", fmt.Errorf("%s answered %q, want latest=true or latest=false", f.latestScript, strings.TrimSpace(stdout.String()))
+}
+
+// publishRelease creates rc's GitHub Release, or edits the one that exists
+// (a draft included): the body is the section the release commit added to
+// CHANGELOG.md, written on the create or into a Release that has none, and
+// make_latest is the predicate's answer on every create and every edit.
+func (f *flow) publishRelease(ctx context.Context, rc releaseCommit) error {
+	if ok, err := f.ownTag(ctx, rc); err != nil {
+		return err
+	} else if !ok {
+		return fmt.Errorf("%s does not exist: the Release is published on the tag, after it", rc.tag())
+	}
+	newer, err := f.git.show(rc.SHA, "CHANGELOG.md")
+	if err != nil {
+		return err
+	}
+	older, err := f.git.show(rc.Parent, "CHANGELOG.md")
+	if err != nil {
+		return err
+	}
+	notes, err := releaseNotes(newer, older, rc.Version)
+	if err != nil {
+		return fmt.Errorf("CHANGELOG.md at %s: %w", rc.SHA, err)
+	}
+	makeLatest, err := f.latest(ctx, rc.Version)
+	if err != nil {
+		return err
+	}
+	want := releaseWrite{TagName: rc.tag(), Name: rc.tag(), Body: notes, MakeLatest: makeLatest}
+	rel, found, err := f.gh.ReleaseByTag(ctx, rc.tag())
+	if err != nil {
+		return err
+	}
+	if !found {
+		created, err := f.gh.CreateRelease(ctx, want)
+		if err == nil {
+			f.say("published the Release of %s (make_latest=%s): %s", rc.tag(), makeLatest, created.HTMLURL)
+			return nil
+		}
+		if !statusIs(err, http.StatusUnprocessableEntity) && !ambiguous(err) {
+			return fmt.Errorf("create the Release of %s: %w", rc.tag(), err)
+		}
+		var rerr error
+		rel, found, rerr = f.gh.ReleaseByTag(ctx, rc.tag())
+		if rerr != nil || !found {
+			return fmt.Errorf("create the Release of %s: %w (read back: found=%v, %v)", rc.tag(), err, found, rerr)
+		}
+		f.say("the Release of %s exists (the create's answer was %v): editing it", rc.tag(), err)
+	}
+	edit := releaseEdit{Name: want.Name, MakeLatest: makeLatest}
+	if rel.Body == "" {
+		// Created by an asset upload before this stage ran: it gets its
+		// body. A body already written — this program's, or an operator's
+		// hand edit (the 8.0.0 migration summary) — is left as is.
+		edit.Body = &notes
+	}
+	if _, err := f.gh.UpdateRelease(ctx, rel.ID, edit); err != nil {
+		return fmt.Errorf("edit the Release of %s: %w", rc.tag(), err)
+	}
+	f.say("the Release of %s is published (make_latest=%s, body written: %v, was a draft: %v)", rc.tag(), makeLatest, edit.Body != nil, rel.Draft)
+	return nil
+}
+
+// target is one workflow dispatch a release owes.
+type target struct {
+	Workflow string
+	Ref      string
+	// DispatchInputs are the workflow_dispatch inputs the dispatch sends.
+	DispatchInputs map[string]string
+	// Branch is true for a dispatch on the released branch, which
+	// reproduces the push of the release commit: it is moot once the
+	// branch moved past it.
+	Branch bool
+}
+
+func (t target) String() string { return t.Workflow + "@" + t.Ref }
+
+// workflowsAt reads every workflow of the tree at rev with its triggers.
+func (f *flow) workflowsAt(rev string) (map[string]triggers, map[string]string, error) {
+	paths, err := f.git.lsTree(rev, workflowsDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	trig, texts := map[string]triggers{}, map[string]string{}
+	for _, p := range paths {
+		if ext := path.Ext(p); ext != ".yml" && ext != ".yaml" {
+			continue
+		}
+		src, err := f.git.show(rev, p)
+		if err != nil {
+			return nil, nil, err
+		}
+		t, err := parseTriggers(src)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s at %s: %w", p, rev, err)
+		}
+		name := path.Base(p)
+		trig[name], texts[name] = t, string(src)
+	}
+	return trig, texts, nil
+}
+
+// targets is every dispatch a release owes: each workflow at the release
+// commit that the tag's push would start, at the tag, and each that the
+// release commit's push onto branch would start, on branch with the commit
+// as source_sha when the workflow takes one — trivy aside. changed nil means
+// unknown: every workflow the branch's pushes start counts (compat).
+func targets(trig map[string]triggers, tag, branch string, sha string, changed []string) ([]target, error) {
+	var out []target
+	for _, name := range slices.Sorted(maps.Keys(trig)) {
+		t := trig[name]
+		if t.Push == nil {
+			continue
+		}
+		forTag, err := t.Push.startsForTag(tag)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		filter := *t.Push
+		if changed == nil {
+			// No diff yet: a path-filtered workflow counts when its branch
+			// filter alone would start it.
+			filter.Paths, filter.PathsIgnore = nil, nil
+		}
+		forBranch, err := filter.startsForBranch(branch, changed)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if (forTag || forBranch) && excludedTargets[name] != "" {
+			continue
+		}
+		if forTag {
+			out = append(out, target{Workflow: name, Ref: tag})
+		}
+		if forBranch {
+			tg := target{Workflow: name, Ref: branch, Branch: true}
+			if t.DispatchInputs["source_sha"] {
+				tg.DispatchInputs = map[string]string{"source_sha": sha}
+			}
+			out = append(out, tg)
+		}
+	}
+	return out, nil
+}
+
+// dispatchable refuses targets whose definition at the release cannot run
+// under the job token: no workflow_dispatch trigger (a dispatch is the only
+// event a GITHUB_TOKEN write starts), or a token-bureau step.
+func dispatchable(ts []target, trig map[string]triggers, texts map[string]string, where string) error {
+	var problems []string
+	for _, t := range ts {
+		if !trig[t.Workflow].Dispatch {
+			problems = append(problems, fmt.Sprintf("%s has no workflow_dispatch trigger", t.Workflow))
+		}
+		if tokenBureauStep.MatchString(texts[t.Workflow]) {
+			problems = append(problems, fmt.Sprintf("%s still calls token-bureau", t.Workflow))
+		}
+	}
+	if len(problems) > 0 {
+		slices.Sort(problems)
+		problems = slices.Compact(problems)
+		return fmt.Errorf("%s cannot be released under the job token: %s — backport the ADR-187 release workflows first (docs/agents/workflow/release-line.md)", where, strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// dispatch starts every workflow rc's pushes used to start. It runs while
+// the release is pending only, so the run listing it reads to skip a target
+// already dispatched on the commit is never consulted once the release is
+// done. A branch target is skipped once the branch moved past the commit:
+// its own push starts those workflows, and a dispatch would run another
+// commit. Every target is tried; the error lists those that failed, which
+// the next run's reconcile dispatches.
+func (f *flow) dispatch(ctx context.Context, rc releaseCommit) error {
+	if ok, err := f.ownTag(ctx, rc); err != nil {
+		return fmt.Errorf("refusing to dispatch for %s: %w", rc.tag(), err)
+	} else if !ok {
+		return fmt.Errorf("%s does not exist: the tag's workflows are dispatched at it, after it", rc.tag())
+	}
+	trig, texts, err := f.workflowsAt(rc.SHA)
+	if err != nil {
+		return err
+	}
+	changed, err := f.git.changedPaths(rc.Parent, rc.SHA)
+	if err != nil {
+		return err
+	}
+	ts, err := targets(trig, rc.tag(), rc.Branch, rc.SHA, changed)
+	if err != nil {
+		return err
+	}
+	if err := dispatchable(ts, trig, texts, rc.tag()); err != nil {
+		return err
+	}
+	var failed []string
+	var branchHead string
+	for _, t := range ts {
+		runs, err := f.gh.DispatchedRuns(ctx, t.Workflow, rc.SHA)
+		if err != nil {
+			failed = append(failed, fmt.Sprintf("%s (listing its runs: %v)", t, err))
+			continue
+		}
+		if i := slices.IndexFunc(runs, func(r workflowRun) bool { return r.HeadSHA == rc.SHA && r.HeadBranch == t.Ref }); i >= 0 {
+			f.say("%s is already dispatched on %s: %s", t, rc.SHA, runs[i].HTMLURL)
+			continue
+		}
+		if t.Branch {
+			if branchHead == "" {
+				obj, found, err := f.gh.Ref(ctx, "heads/"+rc.Branch)
+				if err != nil || !found {
+					failed = append(failed, fmt.Sprintf("%s (reading %s's head: found=%v, %v)", t, rc.Branch, found, err))
+					continue
+				}
+				branchHead = obj.SHA
+			}
+			if branchHead != rc.SHA {
+				f.say("::notice::%s not dispatched: %s moved to %s past the release commit %s, and that push starts its own runs", t, rc.Branch, branchHead, rc.SHA)
+				continue
+			}
+		}
+		if err := f.gh.Dispatch(ctx, t.Workflow, t.Ref, t.DispatchInputs); err != nil {
+			failed = append(failed, fmt.Sprintf("%s (%v)", t, err))
+			continue
+		}
+		f.say("dispatched %s", t)
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%d of %d dispatches for %s failed, the next release run retries them: %s", len(failed), len(ts), rc.tag(), strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// releaseLines are the branches a release of version can land on: main
+// and its major's maintenance line, those that exist.
+func (f *flow) releaseLines(ctx context.Context, version string) ([]string, error) {
+	var lines []string
+	for _, b := range []string{"main", "release/v" + strings.SplitN(version, ".", 2)[0]} {
+		if _, found, err := f.gh.Ref(ctx, "heads/"+b); err != nil {
+			return nil, err
+		} else if found {
+			lines = append(lines, b)
+		}
+	}
+	return lines, nil
+}
+
+// reconcile finishes every release a run left pending. It reads the
+// pending markers only — never the history's messages — and adopts the
+// commit a marker stands for, on whichever release line carries it, only
+// once it proved that commit is the derivation of an admissible version,
+// written by a proven run. A marker whose attempt landed on no line is
+// deleted; a done release is never touched; a ref that merely looks like a
+// marker is skipped. A marker it cannot finish is reported as an error and
+// the others are still reconciled; the run fails once all were tried.
+func (f *flow) reconcile(ctx context.Context) error {
+	pending, err := f.gh.MatchingRefs(ctx, pendingPrefix)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(pending, func(a, b namedRef) int { return strings.Compare(a.Ref, b.Ref) })
+	if len(pending) == 0 {
+		f.say("nothing pending")
+	}
+	var stuck []error
+	for _, marker := range pending {
+		if err := f.reconcileOne(ctx, marker); err != nil {
+			f.say("::error::%s is stuck: %v", marker.Ref, err)
+			stuck = append(stuck, fmt.Errorf("%s: %w", marker.Ref, err))
+		}
+	}
+	if len(stuck) > 0 {
+		return fmt.Errorf("%d pending release(s) could not be finished: %w", len(stuck), errors.Join(stuck...))
+	}
+	return nil
+}
+
+// reconcileOne finishes, deletes or skips one pending marker.
+func (f *flow) reconcileOne(ctx context.Context, marker namedRef) error {
+	version, ok := strings.CutPrefix(marker.Ref, "refs/"+pendingPrefix+"v")
+	if !ok || !releaseVersion.MatchString(version) || marker.Object.Type != "commit" || !fullSHA.MatchString(marker.Object.SHA) {
+		f.say("::notice::%s is no pending marker this program writes (a %s at %s): skipped", marker.Ref, marker.Object.Type, marker.Object.SHA)
+		return nil
+	}
+	base := marker.Object.SHA
+	if _, retracted, err := f.gh.Ref(ctx, retractedRef(version)); err != nil {
+		return err
+	} else if retracted {
+		return fmt.Errorf("v%s was retracted (refs/%s): its pending marker is never finished — an operator deletes it", version, retractedRef(version))
+	}
+	if _, done, err := f.gh.Ref(ctx, doneRef(version)); err != nil {
+		return err
+	} else if done {
+		if err := f.gh.DeleteRef(ctx, pendingRef(version)); err != nil {
+			return err
+		}
+		f.say("::notice::v%s is done; its leftover pending marker is deleted", version)
+		return nil
+	}
+	lines, err := f.releaseLines(ctx, version)
+	if err != nil {
+		return err
+	}
+	var rc releaseCommit
+	found := false
+	for _, b := range lines {
+		if rc, found, err = f.findRelease(ctx, version, base, b); err != nil {
+			return fmt.Errorf("reconcile v%s: %w", version, err)
+		} else if found {
+			break
+		}
+	}
+	if !found {
+		if err := f.gh.DeleteRef(ctx, pendingRef(version)); err != nil {
+			return err
+		}
+		f.say("::notice::the attempt to release v%s on %s never landed on %v: its pending marker is deleted", version, base, lines)
+		return nil
+	}
+	f.say("reconciling v%s (%s on %s)", version, rc.SHA, rc.Branch)
+	return f.complete(ctx, rc)
+}
+
+// verifyTag is the publication gate of release.yml and desktop-release.yml:
+// the run publishes ref, at sha, only when ref is a release tag vX.Y.Z —
+// this flow's annotated tag of sha — whose release is recorded (a pending
+// marker on sha's parent, or a done marker on this very tag object), never
+// retracted, and whose COMMIT passes the whole adoption reconcile applies:
+// the first-parent child of its parent on main or release/vX, GitHub-signed
+// outside any pull request, written by a proven run that recorded exactly
+// this intent, at a version admissible for that run's event and input, its
+// change the derivation (package.json and Chart.yaml at X.Y.Z among it). A
+// marker only says the release finished; the commit is judged itself. It
+// prints version= for $GITHUB_OUTPUT.
+func (f *flow) verifyTag(ctx context.Context, ref, sha string, stdout io.Writer) error {
+	tag, ok := strings.CutPrefix(ref, "refs/tags/v")
+	if !ok || !releaseVersion.MatchString(tag) {
+		return fmt.Errorf("the run is on %q: only a release tag refs/tags/vX.Y.Z publishes, and a dispatch on a branch publishes nothing", ref)
+	}
+	version := tag
+	if !fullSHA.MatchString(sha) {
+		return fmt.Errorf("the run's sha %q is not a full commit sha", sha)
+	}
+	// A shallow clone answers "not an ancestor" for history it lacks: the
+	// ref job checks out with fetch-depth: 0, and anything else is refused.
+	if shallow, err := f.git.line("rev-parse", "--is-shallow-repository"); err != nil {
+		return err
+	} else if shallow != "false" {
+		return fmt.Errorf("the checkout is shallow: verify-tag reads the release lines' whole history (check out with fetch-depth: 0)")
+	}
+	if _, retracted, err := f.gh.Ref(ctx, retractedRef(version)); err != nil {
+		return err
+	} else if retracted {
+		return fmt.Errorf("v%s was retracted (refs/%s): no tag of it publishes again", version, retractedRef(version))
+	}
+	obj, found, err := f.gh.Ref(ctx, "tags/v"+version)
+	if err != nil {
+		return err
+	}
+	if !found || obj.Type != "tag" {
+		return fmt.Errorf("v%s is not an annotated tag (found=%v, %s)", version, found, obj.Type)
+	}
+	to, err := f.gh.TagObject(ctx, obj.SHA)
+	if err != nil {
+		return err
+	}
+	if to.Object.SHA != sha {
+		return fmt.Errorf("v%s points at %s, but this run is at %s: the tag moved", version, to.Object.SHA, sha)
+	}
+	if err := f.git.ensureCommit(sha); err != nil {
+		return err
+	}
+	base, err := f.git.line("rev-parse", "--verify", sha+"^1")
+	if err != nil {
+		return fmt.Errorf("%s has no parent: no release commit: %w", sha, err)
+	}
+	// Pending first: finish writes the done marker before it deletes the
+	// pending one, so a release completing between the two reads is seen
+	// under one or the other, never under neither.
+	if pending, found, err := f.gh.Ref(ctx, pendingRef(version)); err != nil {
+		return err
+	} else if found {
+		if pending.SHA != base {
+			return fmt.Errorf("v%s's pending marker stands on %s, not on %s, the tag's parent", version, pending.SHA, base)
+		}
+	} else if done, found, err := f.gh.Ref(ctx, doneRef(version)); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("v%s has no release this flow recorded (no pending or done marker): refusing to publish it", version)
+	} else if done.SHA != obj.SHA {
+		// A tag deleted and pushed again is another object.
+		return fmt.Errorf("v%s is the tag object %s, not %s, the one its release recorded done: refusing to publish it", version, obj.SHA, done.SHA)
+	}
+	lines, err := f.releaseLines(ctx, version)
+	if err != nil {
+		return err
+	}
+	proven := false
+	for _, b := range lines {
+		rc, ok, err := f.findRelease(ctx, version, base, b)
+		if err != nil {
+			return fmt.Errorf("v%s: %w", version, err)
+		}
+		if !ok || rc.SHA != sha {
+			continue
+		}
+		if own, err := f.ownTag(ctx, rc); err != nil || !own {
+			return fmt.Errorf("v%s is not the release flow's tag of %s (%v)", version, rc.SHA, err)
+		}
+		proven = true
+		break
+	}
+	if !proven {
+		return fmt.Errorf("%s is not the release commit of v%s on its parent %s on %v: refusing to publish it", sha, version, base, lines)
+	}
+	f.say("v%s at %s is the release this flow proved: publishing", version, sha)
+	fmt.Fprintf(stdout, "version=%s\n", version)
+	return nil
+}
+
+// retract records an operator's retraction of version: the retracted
+// marker, on the done marker's tag object. No run finishes, publishes or
+// cuts that version again; deleting its Release and tag is the operator's,
+// by hand.
+func (f *flow) retract(ctx context.Context, version string) error {
+	if !releaseVersion.MatchString(version) {
+		return fmt.Errorf("retract: %q is no release version X.Y.Z", version)
+	}
+	done, found, err := f.gh.Ref(ctx, doneRef(version))
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("v%s has no done marker: only a finished release is retracted (a pending one is deleted)", version)
+	}
+	if err := f.gh.CreateRef(ctx, "refs/"+retractedRef(version), done.SHA); err != nil {
+		return fmt.Errorf("create refs/%s: %w", retractedRef(version), err)
+	}
+	f.say("v%s is retracted: refs/%s -> %s", version, retractedRef(version), done.SHA)
+	return nil
+}
+
+// compat refuses to cut a release from a tree whose release would not finish
+// under the job token: a tag-pushed or branch-pushed workflow there that
+// cannot be dispatched (ADR-187: a release/vN line cut before the migration).
+func (f *flow) compat(rev, branch string) error {
+	sha, err := f.git.line("rev-parse", "--verify", rev+"^{commit}")
+	if err != nil {
+		return err
+	}
+	trig, texts, err := f.workflowsAt(sha)
+	if err != nil {
+		return err
+	}
+	ts, err := targets(trig, "v0.0.0", branch, sha, nil)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(ts, func(t target) bool { return t.Workflow == "release.yml" && !t.Branch }) {
+		return fmt.Errorf("%s at %s: no release.yml starts on a v* tag — nothing would publish the release", branch, sha)
+	}
+	if err := dispatchable(ts, trig, texts, fmt.Sprintf("%s at %s", branch, sha)); err != nil {
+		return err
+	}
+	f.say("%s at %s: every workflow its release starts is dispatchable (%d)", branch, sha, len(ts))
+	return nil
+}

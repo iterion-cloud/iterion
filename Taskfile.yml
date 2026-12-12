@@ -951,6 +951,11 @@ tasks:
     cmds:
       - bash scripts/ci/gate.sh {{.CLI_ARGS}}
 
+  ci:release-pins:
+    desc: "Regenerate internal/ciguard/testdata/release_pins from version.yml and release.yml (after a reviewed change of the release flow's trusted jobs, a Renovate action bump included)"
+    cmds:
+      - ITERION_REGEN_RELEASE_PINS=1 go test -count=1 -run '^TestRegenerateReleasePins$' ./internal/ciguard/
+
   ci:golangci:
     desc: "The local member of CI's `golangci` required check — `golangci-lint run --timeout 15m`, the job's command verbatim. NOT `task lint`, which has `deps: [fmt, vet]` and whose `fmt` runs `go fmt ./...` and REWRITES tracked source: a member that repairs the defect CI fails on and then reports green is worse than no member"
     env:

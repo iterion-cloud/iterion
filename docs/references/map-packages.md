@@ -374,6 +374,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `scripts/ci/prciheal` | Command prciheal reruns a pull request's labelled 🧪 Tests run that a stale refusal superseded (#3807). | `GitHub` |
 | `scripts/ci/readerchange` | Command readerchange is the witness of a reader change confined to the files a pull request edits (#3979). | — |
 | `scripts/ci/readerchange/probe` | Command probe prints how internal/mdcode reads the files named on its standard input, one root-relative slash path per line: for each, the path, the… | — |
+| `scripts/ci/releaseflow` | Command releaseflow writes a release through the GitHub API under the job's own GITHUB_TOKEN (ADR-187, decision 1). | — |
 | `scripts/ci/sandboxbenchpod` | Command sandboxbenchpod renders the pod the kubernetes sandbox driver creates for a run, so the codemode posture bench measures THAT pod and not a… | — |
 | `scripts/ci/testcaps` | Command testcaps publishes a deterministic source census of test skips and sleeps, plus optional observations of the runner's literal prerequisites. | — |
 | `scripts/ci/testquarantine` | Command testquarantine reads the checked-in flake quarantine (scripts/ci/test-quarantine.tsv) and prints what the CI jobs consume: 	testquarantine… | — |

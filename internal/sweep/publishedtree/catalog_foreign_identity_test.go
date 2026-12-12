@@ -73,6 +73,7 @@ var catalogHostAllowlist = map[string]string{
 	// Forges and package infrastructure the bots genuinely talk to.
 	"github.com":                          "the public forge this project is hosted on",
 	"api.github.com":                      "GitHub's public API",
+	"uploads.github.com":                  "GitHub's public release-asset upload host — scripts/ci/releaseflow's test proves its client refuses it, and the forge egress tests name it as GitHub's",
 	"raw.githubusercontent.com":           "GitHub's public raw-content host",
 	"token.actions.githubusercontent.com": "GitHub Actions' public OIDC issuer — the certificate issuer `cosign verify` checks on a release image (docs/cloud-deployment.md)",
 	// French public authorities a legal page must name as the recourse

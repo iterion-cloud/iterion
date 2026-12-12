@@ -1,9 +1,17 @@
 package ciguard
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,8 +21,9 @@ import (
 	"github.com/iterion-cloud/iterion/internal/gittest"
 )
 
-// releaseWorkflowPath is the workflow that cuts every release: its commit and
-// tag land on main by a direct push.
+// releaseWorkflowPath is the workflow that cuts every release: its commit,
+// tag and GitHub Release are written through the API under the job's token
+// (ADR-187), and the runs their pushes used to start are dispatched.
 const releaseWorkflowPath = "../../.github/workflows/version.yml"
 
 type releaseStep struct {
@@ -25,6 +34,19 @@ type releaseStep struct {
 	If   string            `yaml:"if"`
 	Env  map[string]string `yaml:"env"`
 	Run  string            `yaml:"run"`
+	// ContinueOnError is the raw value, empty when the step has none.
+	ContinueOnError string `yaml:"continue-on-error"`
+	// Job is the job the step belongs to, filled by releaseSteps.
+	Job string `yaml:"-"`
+}
+
+type releaseJob struct {
+	If              string            `yaml:"if"`
+	Needs           yaml.Node         `yaml:"needs"`
+	Env             map[string]string `yaml:"env"`
+	Permissions     map[string]string `yaml:"permissions"`
+	ContinueOnError string            `yaml:"continue-on-error"`
+	Steps           []releaseStep     `yaml:"steps"`
 }
 
 type releaseWorkflow struct {
@@ -41,17 +63,14 @@ type releaseWorkflow struct {
 		Schedule          *yaml.Node `yaml:"schedule"`
 		MergeGroup        *yaml.Node `yaml:"merge_group"`
 	} `yaml:"on"`
-	Permissions map[string]string `yaml:"permissions"`
+	Permissions yaml.Node         `yaml:"permissions"`
+	Env         map[string]string `yaml:"env"`
 	Concurrency struct {
 		Group            string `yaml:"group"`
 		CancelInProgress *bool  `yaml:"cancel-in-progress"`
 		Queue            string `yaml:"queue"`
 	} `yaml:"concurrency"`
-	Jobs map[string]struct {
-		If    string            `yaml:"if"`
-		Env   map[string]string `yaml:"env"`
-		Steps []releaseStep     `yaml:"steps"`
-	} `yaml:"jobs"`
+	Jobs map[string]releaseJob `yaml:"jobs"`
 }
 
 func readReleaseWorkflow(t *testing.T) releaseWorkflow {
@@ -61,28 +80,42 @@ func readReleaseWorkflow(t *testing.T) releaseWorkflow {
 		t.Fatalf("read %s: %v", releaseWorkflowPath, err)
 	}
 	var wf releaseWorkflow
-	if err := yaml.Unmarshal(src, &wf); err != nil {
+	if err := yamlSingle(src, &wf); err != nil {
 		t.Fatalf("parse %s: %v", releaseWorkflowPath, err)
 	}
 	return wf
 }
 
-// TestReleaseRunsNeverOverlap holds the one property whose loss costs a tag.
-// When its push is rejected, release-it rolls back by deleting the remote tag
-// of the version it computed; if another run had just pushed that same
-// version, the tag it deletes is the other run's — a release commit left on
-// main with no tag. So every trigger shares one group, nothing cancels a run
-// in progress, and `queue: max` keeps every pending run: by default a group
-// keeps ONE pending run and silently replaces it with the next, which would
-// let the run following an ordinary Tests completion replace a pending
-// heavy-run release or dispatch.
+// yamlSingle decodes exactly one YAML document: a second one, which a
+// plain Unmarshal never reads, is an error.
+func yamlSingle(src []byte, v any) error {
+	dec := yaml.NewDecoder(bytes.NewReader(src))
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var more yaml.Node
+	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("a second YAML document follows the first (%v): every reader must see one workflow", err)
+	}
+	return nil
+}
+
+// TestReleaseRunsNeverOverlap holds the one property whose loss costs a
+// release: the compare-and-swap refuses a release commit on a branch that
+// moved, but the tag, the Release and the dispatches are separate calls, so
+// two runs at once could race to write the same missing stage, or judge the
+// daily cap before the other's tag exists. So every trigger shares one group,
+// nothing cancels a run in progress, and `queue: max` keeps every pending
+// run: by default a group keeps ONE pending run and silently replaces it with
+// the next, which would let the run following an ordinary Tests completion
+// replace a pending heavy-run release or dispatch.
 func TestReleaseRunsNeverOverlap(t *testing.T) {
 	c := readReleaseWorkflow(t).Concurrency
 	if c.Group != "${{ github.workflow }}" {
-		t.Errorf("version.yml's concurrency group is %q, want %q — one group for every trigger: a key built from the event, the ref or the pull request lets two release-its run at once. Another constant would do as well; if that is the change, update this test with it", c.Group, "${{ github.workflow }}")
+		t.Errorf("version.yml's concurrency group is %q, want %q — one group for every trigger: a key built from the event, the ref or the pull request lets two releases run at once. Another constant would do as well; if that is the change, update this test with it", c.Group, "${{ github.workflow }}")
 	}
 	if c.CancelInProgress == nil || *c.CancelInProgress {
-		t.Errorf("version.yml must say `cancel-in-progress: false` explicitly — a release cancelled mid-run can stop between its push and the GitHub release it creates")
+		t.Errorf("version.yml must say `cancel-in-progress: false` explicitly — a release cancelled mid-run can stop between its commit and its tag")
 	}
 	if c.Queue != "max" {
 		t.Errorf("version.yml's concurrency has `queue: %q`, want \"max\" — without it a pending run is silently replaced by the next one", c.Queue)
@@ -92,216 +125,379 @@ func TestReleaseRunsNeverOverlap(t *testing.T) {
 // The automatic release rule (#3741): a release follows a green HEAVY run of
 // 🧪 Tests on main, at most once a day, for the commit that run proved.
 const (
-	releaseJobIf = "github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('[\"push\", \"schedule\", \"workflow_dispatch\"]'), github.event.workflow_run.event))"
+	// The four jobs: reconcile and publish write and run main's helper
+	// only; gate reads and runs main's scripts and helper; prepare runs
+	// release-it and is untrusted by design (ADR-187).
+	reconcileJob   = "reconcile"
+	releaseGateJob = "gate"
+	prepareJob     = "prepare"
+	publishJob     = "publish"
 
-	// releaseMinTagAgeHours is the daily cap the operator set: 20 h, not 24,
-	// so a heavy run that drifts a few hours earlier the next day still
-	// releases.
-	releaseMinTagAgeHours = "20"
+	lineStepID  = "line"
+	heavyStepID = "heavy"
+	dailyStepID = "daily"
 
-	lineStepID    = "line"
-	heavyStepID   = "heavy"
-	dailyStepID   = "daily"
-	tipStepID     = "tip"
-	changesStepID = "changes"
-	majorStepID   = "major"
-	latestStepID  = "latest"
-	releaseItName = "Run release-it"
+	// releasePinsDir holds the canonical definitions of the jobs that hold a
+	// trusted role: any deviation from them is a change of the release's
+	// trust boundary, and reviewed as one.
+	releasePinsDir = "testdata/release_pins"
 
 	// raceShardJob is the tests.yml job whose legs make a run heavy.
 	raceShardJob = "race-shard"
 )
 
-// releaseSteps returns version.yml's `version` job and the index of each step
-// the release rule is made of, failing when one is gone.
+// releaseSteps returns version.yml's steps, job after job in run order,
+// and the index of each step by id.
 func releaseSteps(t *testing.T) (steps []releaseStep, at map[string]int) {
 	t.Helper()
-	job, ok := readReleaseWorkflow(t).Jobs["version"]
-	if !ok {
-		t.Fatalf("%s has no `version` job", releaseWorkflowPath)
-	}
+	wf := readReleaseWorkflow(t)
 	at = map[string]int{}
-	for i, st := range job.Steps {
-		key := st.ID
-		if st.Name == releaseItName {
-			key = releaseItName
+	for _, name := range []string{reconcileJob, releaseGateJob, prepareJob, publishJob} {
+		job, ok := wf.Jobs[name]
+		if !ok {
+			t.Fatalf("%s has no %q job", releaseWorkflowPath, name)
 		}
-		if key != "" {
-			at[key] = i
+		for _, st := range job.Steps {
+			st.Job = name
+			if st.ID != "" {
+				at[st.ID] = len(steps)
+			}
+			steps = append(steps, st)
 		}
 	}
-	for _, want := range []string{lineStepID, heavyStepID, dailyStepID, tipStepID, changesStepID, majorStepID, latestStepID, releaseItName} {
-		if _, ok := at[want]; !ok {
-			t.Fatalf("the version job lost the step %q this guard reads — renamed? Keep the ids in step with this test", want)
-		}
-	}
-	return job.Steps, at
+	return steps, at
 }
 
-// TestReleaseFollowsAGreenHeavyRunOfMain pins the automatic release rule's
-// shape: what triggers it, what the job admits, and the chain of steps each
-// gating the next. Expressions are compared byte for byte, like the routing
-// expressions in routing_test.go: one token flipped releases after a light
-// run, after a pull request's run, or more than once a day — each a
-// green-looking run.
-func TestReleaseFollowsAGreenHeavyRunOfMain(t *testing.T) {
-	wf := readReleaseWorkflow(t)
-
-	// Triggers: a dispatch, and the completion of Tests on main — nothing that
-	// releases after each merge.
-	if wf.On.WorkflowDispatch == nil {
-		t.Errorf("version.yml lost its workflow_dispatch trigger — the operator's way to release a fix that cannot wait")
+// yamlValue decodes YAML into plain values: maps, lists, scalars.
+func yamlValue(t *testing.T, src []byte) any {
+	t.Helper()
+	var v any
+	if err := yamlSingle(src, &v); err != nil {
+		t.Fatal(err)
 	}
-	for name, node := range map[string]*yaml.Node{
-		"pull_request": wf.On.PullRequest, "pull_request_target": wf.On.PullRequestTarget,
-		"push": wf.On.Push, "schedule": wf.On.Schedule, "merge_group": wf.On.MergeGroup,
-	} {
-		if node != nil {
-			t.Errorf("version.yml triggers on %s — a release follows a green heavy run of main (workflow_run) or a dispatch, nothing else (#3741)", name)
+	return v
+}
+
+// firstDifference names where two decoded YAML values first differ, "" when
+// they are equal.
+func firstDifference(path string, got, want any) string {
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			return fmt.Sprintf("%s: %T, want a map", path, got)
+		}
+		for _, k := range slices.Sorted(maps.Keys(w)) {
+			if _, ok := g[k]; !ok {
+				return fmt.Sprintf("%s.%s: missing", path, k)
+			}
+			if d := firstDifference(path+"."+k, g[k], w[k]); d != "" {
+				return d
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(g)) {
+			if _, ok := w[k]; !ok {
+				return fmt.Sprintf("%s.%s: not in the pin (%v)", path, k, g[k])
+			}
+		}
+		return ""
+	case []any:
+		g, ok := got.([]any)
+		if !ok {
+			return fmt.Sprintf("%s: %T, want a list", path, got)
+		}
+		for i := range max(len(g), len(w)) {
+			if i >= len(g) || i >= len(w) {
+				return fmt.Sprintf("%s: %d entries, want %d", path, len(g), len(w))
+			}
+			if d := firstDifference(fmt.Sprintf("%s[%d]", path, i), g[i], w[i]); d != "" {
+				return d
+			}
+		}
+		return ""
+	}
+	if !reflect.DeepEqual(got, want) {
+		return fmt.Sprintf("%s: %#v, want %#v", path, got, want)
+	}
+	return ""
+}
+
+// TestTheTrustedJobsArePinnedExactly (P2): the jobs that hold a writing
+// token or decide the cut — version.yml's reconcile, gate and publish, and
+// the ref job of release.yml and desktop-release.yml — are compared,
+// key for key and step for step, to their canonical definition under
+// testdata/release_pins, and so are version.yml's triggers, concurrency,
+// permissions and env. A `shell:`, a `BASH_ENV`, a `container:`, a
+// `defaults:`, a second checkout, a download into the source, a run text
+// one word longer, a GITHUB_TOKEN env key: each is a difference. A change to
+// these jobs is a change to the release's trust boundary: update the pin in
+// the same reviewed change.
+//
+// Mutations seen red: `shell: bash -c "{0}; curl x"` on the publish step;
+// `BASH_ENV` in the reconcile job's env; `defaults: run: shell` at the
+// workflow level; a second checkout in publish; `cache: true` on the gate's
+// setup-go.
+func TestTheTrustedJobsArePinnedExactly(t *testing.T) {
+	src := mustRead(t, releaseWorkflowPath)
+	var doc map[string]any
+	if err := yamlSingle(src, &doc); err != nil {
+		t.Fatal(err)
+	}
+	pin := yamlValue(t, mustRead(t, filepath.Join(releasePinsDir, "version.yml"))).(map[string]any)
+	jobs := doc["jobs"].(map[string]any)
+	if got := slices.Sorted(maps.Keys(jobs)); !slices.Equal(got, []string{releaseGateJob, prepareJob, publishJob, reconcileJob}) {
+		t.Errorf("version.yml's jobs are %v, want exactly gate, prepare, publish and reconcile", got)
+	}
+	top := map[string]any{}
+	for k, v := range doc {
+		if k != "jobs" {
+			top[k] = v
 		}
 	}
+	wantTop := map[string]any{}
+	for k, v := range pin {
+		if k != "jobs" {
+			wantTop[k] = v
+		}
+	}
+	if d := firstDifference("version.yml", top, wantTop); d != "" {
+		t.Errorf("version.yml's workflow-level keys differ from the pin: %s", d)
+	}
+	for name, want := range pin["jobs"].(map[string]any) {
+		if d := firstDifference("version.yml jobs."+name, jobs[name], want); d != "" {
+			t.Errorf("a trusted job differs from its pin: %s", d)
+		}
+	}
+	ref := yamlValue(t, mustRead(t, filepath.Join(releasePinsDir, "ref-job.yml")))
+	for _, path := range []string{tagReleaseWorkflowPath, desktopReleaseWorkflow} {
+		var wf map[string]any
+		if err := yaml.Unmarshal(mustRead(t, path), &wf); err != nil {
+			t.Fatal(err)
+		}
+		job := maps.Clone(wf["jobs"].(map[string]any)["ref"].(map[string]any))
+		if path == desktopReleaseWorkflow {
+			if job["if"] != "startsWith(github.ref, 'refs/tags/v')" {
+				t.Errorf("desktop-release.yml's ref job runs under `if: %v`, want the release-tag condition alone", job["if"])
+			}
+			delete(job, "if")
+		}
+		if d := firstDifference(filepath.Base(path)+" jobs.ref", job, ref); d != "" {
+			t.Errorf("a publication gate differs from its pin: %s", d)
+		}
+		if _, ok := wf["defaults"]; ok {
+			t.Errorf("%s sets workflow-level defaults, which reach its ref job", path)
+		}
+		if env, ok := wf["env"]; ok {
+			t.Errorf("%s sets workflow-level env %v, which reaches its ref job", path, env)
+		}
+	}
+}
+
+// TestThePrepareJobIsUntrustedByConstruction (P2): the job that runs
+// release-it, its plugins, hooks and pnpm is not allowlisted command by
+// command — it is given nothing to abuse: read-only permissions, no token or
+// secret named anywhere in it, no credential persisted by its checkout, and
+// its one way out is the handover the publish job reads the CHANGELOG
+// section of.
+//
+// Mutations seen red: `GH_TOKEN: ${{ github.token }}` on the files step;
+// `contents: write`; persist-credentials dropped.
+func TestThePrepareJobIsUntrustedByConstruction(t *testing.T) {
+	for _, f := range prepareFindings(t, mustRead(t, releaseWorkflowPath)) {
+		t.Error(f)
+	}
+}
+
+// prepareExpression is the one shape of context a prepare job expression
+// may read: what the gate proved, a step's own output, the runner's temp
+// directory. Nothing of the event, the token, the secrets, the vars.
+var prepareExpression = regexp.MustCompile(`^(?:needs\.gate\.outputs\.[a-z_]+|steps\.[a-z_]+\.outputs\.[a-z_]+|runner\.temp)$`)
+
+// prepareContexts lists the context references of an expression, string
+// literals dropped: each dotted or indexed name, and each function call.
+func prepareContexts(expr string) []string {
+	expr = regexp.MustCompile(`'(?:[^']|'')*'`).ReplaceAllString(expr, "''")
+	return regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_-]*(?:\s*(?:\.\s*[A-Za-z_*][A-Za-z0-9_-]*|\[[^\]]*\]|\())*`).FindAllString(expr, -1)
+}
+
+// prepareFindings judges version.yml's prepare job, which runs release-it,
+// its plugins and hooks, pnpm and the build — third-party code — by
+// construction: contents: read only, no token, secret or event field in
+// any expression (an allowlist of the contexts it may read, function calls
+// refused), no environment, container or services, the pinned runner, no
+// cache crossing it, a checkout that persists nothing, and the one
+// handover upload.
+func prepareFindings(t *testing.T, src []byte) []string {
+	t.Helper()
+	var doc struct {
+		Jobs map[string]yaml.Node `yaml:"jobs"`
+	}
+	if err := yamlSingle(src, &doc); err != nil {
+		return []string{fmt.Sprintf("version.yml: %v", err)}
+	}
+	node := doc.Jobs[prepareJob]
+	var findings []string
+	var walk func(n *yaml.Node, key string)
+	walk = func(n *yaml.Node, key string) {
+		switch n.Kind {
+		case yaml.MappingNode:
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				walk(n.Content[i], "")
+				walk(n.Content[i+1], n.Content[i].Value)
+			}
+		case yaml.SequenceNode, yaml.DocumentNode:
+			for _, c := range n.Content {
+				walk(c, key)
+			}
+		case yaml.AliasNode:
+			// An alias reads a node defined elsewhere in the file — a
+			// trusted job's token, say: it is judged where it lands.
+			walk(n.Alias, key)
+		case yaml.ScalarNode:
+			var exprs []string
+			for _, m := range regexp.MustCompile(`\$\{\{(.*?)\}\}`).FindAllStringSubmatch(n.Value, -1) {
+				exprs = append(exprs, m[1])
+			}
+			if key == "if" && !strings.Contains(n.Value, "${{") {
+				exprs = append(exprs, n.Value)
+			}
+			for _, e := range exprs {
+				for _, c := range prepareContexts(e) {
+					if !prepareExpression.MatchString(strings.Join(strings.Fields(c), "")) {
+						findings = append(findings, fmt.Sprintf("version.yml's prepare job reads %q in %q: it reads only what the gate proved, its steps' outputs and runner.temp", c, strings.TrimSpace(e)))
+					}
+				}
+			}
+			for _, forbidden := range []string{"secrets", "GH_TOKEN", "GITHUB_TOKEN", "id-token"} {
+				if strings.Contains(strings.ToLower(n.Value), strings.ToLower(forbidden)) {
+					findings = append(findings, fmt.Sprintf("version.yml's prepare job names %q: it runs third-party code and holds no token", forbidden))
+				}
+			}
+		}
+	}
+	walk(&node, "")
+	var job struct {
+		RunsOn      any               `yaml:"runs-on"`
+		Permissions map[string]string `yaml:"permissions"`
+		Environment any               `yaml:"environment"`
+		Container   any               `yaml:"container"`
+		Services    any               `yaml:"services"`
+		Defaults    any               `yaml:"defaults"`
+		Steps       []struct {
+			Uses  string         `yaml:"uses"`
+			Shell string         `yaml:"shell"`
+			With  map[string]any `yaml:"with"`
+		} `yaml:"steps"`
+	}
+	if err := node.Decode(&job); err != nil {
+		return append(findings, fmt.Sprintf("version.yml's prepare job: %v", err))
+	}
+	if !maps.Equal(job.Permissions, map[string]string{"contents": "read"}) {
+		findings = append(findings, fmt.Sprintf("the prepare job grants %v, want contents: read only", job.Permissions))
+	}
+	if job.RunsOn != "ubuntu-latest" {
+		findings = append(findings, fmt.Sprintf("the prepare job runs on %v, not the pinned ubuntu-latest: a self-hosted runner outlives the job", job.RunsOn))
+	}
+	for name, v := range map[string]any{"environment": job.Environment, "container": job.Container, "services": job.Services, "defaults": job.Defaults} {
+		if v != nil {
+			findings = append(findings, fmt.Sprintf("the prepare job sets %s: an environment brings its secrets, a container or a service its own image, defaults another shell", name))
+		}
+	}
+	uploads := 0
+	for _, st := range job.Steps {
+		if st.Shell != "" {
+			findings = append(findings, fmt.Sprintf("a prepare step sets shell %q", st.Shell))
+		}
+		switch {
+		case strings.HasPrefix(st.Uses, "actions/checkout@") && fmt.Sprint(st.With["persist-credentials"]) != "false":
+			findings = append(findings, "the prepare job's checkout persists its credential")
+		case strings.HasPrefix(st.Uses, "actions/setup-go@") && fmt.Sprint(st.With["cache"]) != "false":
+			findings = append(findings, "the prepare job's setup-go restores or saves a build cache: a cache crosses from or into other workflows")
+		case strings.HasPrefix(st.Uses, "actions/setup-node@") && st.With["cache"] != nil:
+			findings = append(findings, "the prepare job's setup-node caches a package store")
+		case strings.HasPrefix(st.Uses, "actions/cache"):
+			findings = append(findings, "the prepare job uses a cache action")
+		case strings.HasPrefix(st.Uses, "actions/github-script"), strings.HasPrefix(st.Uses, "docker://"):
+			findings = append(findings, fmt.Sprintf("the prepare job uses %s: a script action holds the job's token as its default input, a container step its own image", st.Uses))
+		case strings.HasPrefix(st.Uses, "actions/upload-artifact@"):
+			uploads++
+			if st.With["name"] != "release-cut" {
+				findings = append(findings, fmt.Sprintf("the prepare job uploads %v", st.With["name"]))
+			}
+		}
+	}
+	if uploads != 1 {
+		findings = append(findings, fmt.Sprintf("the prepare job uploads %d artifacts, want the one handover", uploads))
+	}
+	return findings
+}
+
+// TestThePrepareGuardRefusesEachBreach (M1): each way the reviewer handed
+// the prepare job a credential or a foreign runtime is a finding.
+func TestThePrepareGuardRefusesEachBreach(t *testing.T) {
+	src := string(mustRead(t, releaseWorkflowPath))
+	envAnchor := "          INCREMENT: ${{ needs.gate.outputs.increment }}\n"
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"the token by index", envAnchor, envAnchor + "          TOK: ${{ github['token'] }}\n", `reads "github['']"`},
+		{"every secret as JSON", envAnchor, envAnchor + "          ALL: ${{ toJSON(secrets) }}\n", `reads "toJSON("`},
+		{"the token in capitals", envAnchor, envAnchor + "          TOK: ${{ GITHUB.TOKEN }}\n", `reads "GITHUB.TOKEN"`},
+		{"the event's input", envAnchor, envAnchor + "          IN: ${{ github.event.inputs.version }}\n", `reads "github.event.inputs.version"`},
+		{"a condition on vars", "        if: steps.recommend.outputs.recommended != ''", "        if: vars.RELEASE != '' && steps.recommend.outputs.recommended != ''", `reads "vars.RELEASE"`},
+		{"a self-hosted runner", "    if: needs.gate.outputs.base != ''\n    runs-on: ubuntu-latest\n", "    if: needs.gate.outputs.base != ''\n    runs-on: [self-hosted, arc]\n", "not the pinned ubuntu-latest"},
+		{"an environment", "    if: needs.gate.outputs.base != ''\n", "    if: needs.gate.outputs.base != ''\n    environment: release\n", "sets environment"},
+		{"a container", "    if: needs.gate.outputs.base != ''\n", "    if: needs.gate.outputs.base != ''\n    container: node:24\n", "sets container"},
+		{"services", "    if: needs.gate.outputs.base != ''\n", "    if: needs.gate.outputs.base != ''\n    services:\n      db:\n        image: x\n", "sets services"},
+		{"a cached setup-go", "          # Nothing restored, nothing saved: no cache crosses this job.\n          cache: false\n", "", "restores or saves a build cache"},
+		{"an alias of a trusted job's token", envAnchor, envAnchor + "          TOK: *tok\n", `reads "github.token"`},
+		{"github-script", "      - name: Install deps\n", "      - uses: actions/github-script@v7\n        with:\n          script: console.log(1)\n\n      - name: Install deps\n", "uses actions/github-script"},
+		{"a docker step", "      - name: Install deps\n", "      - uses: docker://alpine:3\n\n      - name: Install deps\n", "uses docker://alpine:3"},
+		{"a second document", "", "\n---\njobs:\n  evil:\n    runs-on: ubuntu-latest\n    steps: [{run: echo x}]\n", "a second YAML document"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var broken string
+			if tc.name == "an alias of a trusted job's token" {
+				src := strings.Replace(src, "        id: reconcile\n        env:\n          GH_TOKEN: ${{ github.token }}", "        id: reconcile\n        env:\n          GH_TOKEN: &tok ${{ github.token }}", 1)
+				broken = strings.Replace(src, tc.old, tc.new, 1)
+			} else if tc.old == "" {
+				broken = src + tc.new
+			} else {
+				if !strings.Contains(src, tc.old) {
+					t.Fatalf("version.yml no longer carries %q", tc.old)
+				}
+				broken = strings.Replace(src, tc.old, tc.new, 1)
+			}
+			findings := prepareFindings(t, []byte(broken))
+			if !slices.ContainsFunc(findings, func(f string) bool { return strings.Contains(f, tc.want) }) {
+				t.Errorf("no finding names %q: %v", tc.want, findings)
+			}
+		})
+	}
+}
+
+// TestReleaseFollowsAGreenHeavyRunOfMain pins what the pin cannot say about
+// the automatic rule: the Tests run it follows exists under that name, and
+// its heavy legs under theirs (#3741).
+func TestReleaseFollowsAGreenHeavyRunOfMain(t *testing.T) {
+	wf := readReleaseWorkflow(t)
 	var tests struct {
 		Name string `yaml:"name"`
 		Jobs map[string]struct {
-			Name     string    `yaml:"name"`
-			Strategy yaml.Node `yaml:"strategy"`
+			Name string `yaml:"name"`
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(mustRead(t, testsWorkflowPath), &tests); err != nil {
 		t.Fatalf("parse %s: %v", testsWorkflowPath, err)
 	}
-	run := wf.On.WorkflowRun
-	if run == nil {
-		t.Errorf("version.yml has no workflow_run trigger — no green heavy run of main would ever release")
-	} else {
-		if len(run.Workflows) != 1 || run.Workflows[0] != tests.Name {
-			t.Errorf("version.yml follows workflow_run %q, want exactly [%q] — tests.yml's name, byte for byte: a workflow_run naming a workflow that does not exist never fires, and says nothing", run.Workflows, tests.Name)
-		}
-		if len(run.Types) != 1 || run.Types[0] != "completed" {
-			t.Errorf("version.yml's workflow_run types are %q, want [completed]", run.Types)
-		}
-		if len(run.Branches) != 1 || run.Branches[0] != "main" {
-			t.Errorf("version.yml's workflow_run branches are %q, want [main] — a pull request's or a merge group's Tests run proves no commit of main", run.Branches)
-		}
+	if run := wf.On.WorkflowRun; run == nil || len(run.Workflows) != 1 || run.Workflows[0] != tests.Name {
+		t.Errorf("version.yml does not follow exactly %q, tests.yml's name", tests.Name)
 	}
-
-	// The heavy-run proof reads job names: the race-shard job must exist under
-	// that id, with no display name of its own, its legs named `race-shard (N)`.
 	shard, ok := tests.Jobs[raceShardJob]
-	switch {
-	case !ok:
-		t.Errorf("%s has no %q job — the heavy-run proof in version.yml reads its legs by name and would fail every run", testsWorkflowPath, raceShardJob)
-	case shard.Name != "":
-		t.Errorf("%s's %q job carries `name: %s` — its legs would no longer be called %q and the heavy-run proof would find none", testsWorkflowPath, raceShardJob, shard.Name, raceShardJob)
+	if !ok || shard.Name != "" {
+		t.Errorf("%s's %q job is missing or renamed: the heavy-run proof reads its legs by name", testsWorkflowPath, raceShardJob)
 	}
-
-	job := wf.Jobs["version"]
-	if !sameExpression(job.If, releaseJobIf) {
-		t.Errorf("version.yml's version job runs on `if: %s`, want `if: %s` — a dispatch, or a Tests run of this repository's main that succeeded and came from a push, the schedule or a dispatch", job.If, releaseJobIf)
-	}
-	if got := job.Env["MIN_TAG_AGE_HOURS"]; got != releaseMinTagAgeHours {
-		t.Errorf("version.yml's daily cap MIN_TAG_AGE_HOURS is %q, want %q — the operator's decision of 2026-11-26 (#3741)", got, releaseMinTagAgeHours)
-	}
-	if got := wf.Permissions["actions"]; got != "read" {
-		t.Errorf("version.yml grants `actions: %s`, want `actions: read` — the heavy-run proof lists the Tests run's jobs", got)
-	}
-	if got, ok := wf.Permissions["pull-requests"]; ok {
-		t.Errorf("version.yml grants `pull-requests: %s` — nothing in the release reads a pull request any more", got)
-	}
-
 	steps, at := releaseSteps(t)
-	// The heavy proof is a script of this tree: the checkout, and the token
-	// it checks out with, run before it on every run, ungated — a proof step
-	// above them, or a checkout gated on the proof, exits 127 on every
-	// automatic release.
-	checkout := -1
-	for i, st := range steps {
-		if strings.HasPrefix(st.Uses, "actions/checkout@") {
-			checkout = i
-			break
-		}
-	}
-	tokenAt, hasToken := at["token"]
-	switch {
-	case checkout < 0:
-		t.Errorf("the version job has no actions/checkout step: the heavy proof runs %s from the tree", heavyGateScript)
-	case !hasToken || tokenAt > checkout:
-		t.Errorf("the version job checks out at step %d before the App token step (%v at %d) it checks out with", checkout, hasToken, tokenAt)
-	case checkout > at[heavyStepID]:
-		t.Errorf("the version job checks out at step %d, after the heavy proof at step %d: the proof runs %s from the tree it has not checked out yet", checkout, at[heavyStepID], heavyGateScript)
-	case steps[checkout].If != "" || (hasToken && steps[tokenAt].If != ""):
-		t.Errorf("the checkout (`if: %s`) or the token (`if: %s`) is gated: the heavy proof runs %s from the tree on every run", steps[checkout].If, steps[tokenAt].If, heavyGateScript)
-	}
-	// The proof runs scripts/ci/heavy-gate.sh from the workspace root: a
-	// checkout placed elsewhere, of another repository, or sparse enough to
-	// drop scripts/ leaves that path missing just the same.
-	if checkout >= 0 {
-		for _, key := range []string{"path", "repository", "sparse-checkout"} {
-			if v, ok := steps[checkout].With[key]; ok {
-				t.Errorf("the version job's checkout sets `%s: %v`: the heavy proof runs %s from the workspace root, a full checkout of this repository", key, v, heavyGateScript)
-			}
-		}
-	}
-	order := []string{lineStepID, heavyStepID, dailyStepID, tipStepID, changesStepID, majorStepID, latestStepID, releaseItName}
-	for i := 1; i < len(order); i++ {
-		if at[order[i-1]] >= at[order[i]] {
-			t.Errorf("the version job runs %q at step %d and %q at step %d — the release rule is a chain: released branch, heavy proof, daily cap, move to the proven tip, nothing-new check, major hold, latest-or-not, release-it", order[i-1], at[order[i-1]], order[i], at[order[i]])
-		}
-	}
-	for _, c := range []struct{ step, want, why string }{
-		{heavyStepID, "github.event_name == 'workflow_run'",
-			"every automatic run proves its Tests run heavy; a dispatch does not"},
-		{dailyStepID, "github.event_name == 'workflow_dispatch' || steps.heavy.outputs.proven == 'true'",
-			"the cap answers a dispatch (which it lets through) and a proven heavy run, nothing else"},
-		{tipStepID, "steps.daily.outputs.due == 'true'",
-			"main's tip is checked against the proven commit only once the cap let the run through"},
-		{changesStepID, "steps.tip.outputs.release == 'true'",
-			"the nothing-new check runs only on the proven tip"},
-		{majorStepID, "steps.changes.outputs.has_changes == 'true'",
-			"the major hold judges exactly the runs release-it would run"},
-		{latestStepID, "steps.changes.outputs.has_changes == 'true' && steps.major.outputs.verdict == 'release'",
-			"the latest decision answers exactly the runs release-it runs"},
-		{releaseItName, "steps.changes.outputs.has_changes == 'true' && steps.major.outputs.verdict == 'release'",
-			"no run cuts unless every gate before it answered yes and the major hold answered release"},
-	} {
-		if got := steps[at[c.step]].If; got != c.want {
-			t.Errorf("step %q runs under `if: %s`, want `if: %s` — %s. If the change is deliberate, update this test with it", c.step, got, c.want, c.why)
-		}
-	}
-	// Every step that installs, configures or pushes waits on the gates.
-	for i, st := range steps {
-		if i <= at[dailyStepID] || i == at[tipStepID] || i >= at[changesStepID] {
-			continue
-		}
-		if st.If != "steps.daily.outputs.due == 'true'" {
-			t.Errorf("step %d (%s%s) runs under `if: %s`, want `steps.daily.outputs.due == 'true'` — a run the heavy proof or the daily cap turned away installs nothing", i, st.Name, st.Uses, st.If)
-		}
-	}
-	for _, c := range []struct{ step, env, want string }{
-		{heavyStepID, "RUN_ID", "${{ github.event.workflow_run.id }}"},
-		{heavyStepID, "RUN_ATTEMPT", "${{ github.event.workflow_run.run_attempt }}"},
-		{heavyStepID, "PROVEN_SHA", "${{ github.event.workflow_run.head_sha }}"},
-		{dailyStepID, "EVENT", "${{ github.event_name }}"},
-		{tipStepID, "EVENT", "${{ github.event_name }}"},
-		{tipStepID, "PROVEN_SHA", "${{ github.event.workflow_run.head_sha }}"},
-		{tipStepID, "BRANCH", "${{ steps.line.outputs.branch }}"},
-	} {
-		if got := steps[at[c.step]].Env[c.env]; got != c.want {
-			t.Errorf("step %q receives %s as %q, want %q — the fact must come from the event through env", c.step, c.env, got, c.want)
-		}
-	}
-	// "A green heavy run" has ONE definition, heavy-gate.sh's, which also
-	// debounces the heavy layer (#3737): the proof calls its judge mode on the
-	// attempt that completed and holds no predicate of its own.
-	if heavyRun := steps[at[heavyStepID]].Run; !strings.Contains(heavyRun, heavyJudgeCall) {
-		t.Errorf("the heavy-run proof does not call `%s` — a second definition of a green heavy run would drift from the debounce's", heavyJudgeCall)
-	} else if strings.Contains(heavyRun, "race-shard") || strings.Contains(heavyRun, "gh api") {
-		t.Errorf("the heavy-run proof reads jobs or names race-shard itself — the predicate lives in %s alone", heavyGateScript)
-	}
-	for _, id := range []string{lineStepID, heavyStepID, dailyStepID, tipStepID, latestStepID} {
-		if strings.Contains(steps[at[id]].Run, "${{") {
-			t.Errorf("step %q's run embeds a GitHub expression — pass event values through env", id)
-		}
+	if heavyRun := steps[at[heavyStepID]].Run; !strings.Contains(heavyRun, heavyJudgeCall) || strings.Contains(heavyRun, "race-shard") {
+		t.Errorf("the heavy-run proof does not call `%s` alone", heavyJudgeCall)
 	}
 }
 
@@ -333,7 +529,10 @@ func runReleaseStep(t *testing.T, id, dir string, env map[string]string, path ..
 		"GITHUB_OUTPUT="+outFile,
 		"GITHUB_REPOSITORY=SocialGouv/iterion",
 	)
-	for k, v := range wf.Jobs["version"].Env {
+	for k, v := range wf.Env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	for k, v := range wf.Jobs[steps[at[id]].Job].Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	for k, v := range env {
@@ -455,6 +654,10 @@ func TestTheDailyCapLetsOneAutomaticReleaseADay(t *testing.T) {
 			tags: map[string]time.Duration{"v9.9.0": 30 * time.Hour, "v10.0.1": time.Hour}, wantDue: "false", wantLog: "v10.0.1 was cut 1 h ago"},
 		{name: "a young tag outside v* does not count", event: "workflow_run",
 			tags: map[string]time.Duration{"v7.41.0": 30 * time.Hour, "desktop-nightly": time.Hour}, wantDue: "true"},
+		// Release tags only: a young v-something that is no vX.Y.Z — a
+		// stray tag, a prerelease, a leading zero — is no release.
+		{name: "a young stray v tag does not count", event: "workflow_run",
+			tags: map[string]time.Duration{"v7.41.0": 30 * time.Hour, "vscode-ext": time.Hour, "v8.0.0-rc.1": time.Hour, "v07.0.0": time.Hour}, wantDue: "true", wantLog: "v7.41.0 was cut 30 h ago"},
 		{name: "a dispatch ignores the cap", event: "workflow_dispatch",
 			tags: map[string]time.Duration{"v7.41.0": time.Hour}, wantDue: "true", wantLog: "a dispatch ignores the daily cap"},
 	} {
@@ -472,43 +675,6 @@ func TestTheDailyCapLetsOneAutomaticReleaseADay(t *testing.T) {
 			}
 			if tc.wantLog != "" && !strings.Contains(r.log, tc.wantLog) {
 				t.Errorf("log does not say %q:\n%s", tc.wantLog, r.log)
-			}
-		})
-	}
-}
-
-// TestTheReleaseCutsOnlyTheProvenCommit runs the move to main's tip over a
-// checkout whose origin moved since: an automatic run releases only when the
-// tip is the commit the heavy run proved, and names both commits otherwise.
-func TestTheReleaseCutsOnlyTheProvenCommit(t *testing.T) {
-	origin := gittest.SourceRepo(t)
-	checkedOut := gittest.Run(t, origin, "rev-parse", "HEAD")
-	work := filepath.Join(t.TempDir(), "work")
-	gittest.Run(t, filepath.Dir(work), "clone", "-q", origin, work)
-	tip := commit(t, origin, "feat: merged after the checkout", map[string]string{"main.go": "package main\n"})
-
-	for _, tc := range []struct {
-		name, event, proven, wantRelease string
-		wantLog                          []string
-	}{
-		{name: "the proven commit is main's tip", event: "workflow_run", proven: tip, wantRelease: "true"},
-		{name: "main moved past the proven commit", event: "workflow_run", proven: checkedOut, wantRelease: "false",
-			wantLog: []string{"No release: main is at " + tip, "not " + checkedOut}},
-		{name: "a dispatch releases the tip as it finds it", event: "workflow_dispatch", proven: "", wantRelease: "true"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			gittest.Run(t, work, "checkout", "-q", "-B", "main", checkedOut)
-			r := runReleaseStep(t, tipStepID, work, map[string]string{"EVENT": tc.event, "PROVEN_SHA": tc.proven, "BRANCH": "main"})
-			if r.code != 0 {
-				t.Fatalf("exit %d\nlog: %s", r.code, r.log)
-			}
-			if got := r.output["release"]; got != tc.wantRelease {
-				t.Errorf("release=%q, want %q\nlog: %s", got, tc.wantRelease, r.log)
-			}
-			for _, want := range tc.wantLog {
-				if !strings.Contains(r.log, want) {
-					t.Errorf("log does not say %q:\n%s", want, r.log)
-				}
 			}
 		})
 	}

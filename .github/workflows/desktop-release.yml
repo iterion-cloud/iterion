@@ -18,12 +18,53 @@ concurrency:
   # of desktop packaging troubleshooting.
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
+# Each job says what it needs: only publish writes, the release's assets.
 permissions:
-  contents: write
-  id-token: write   # required by SocialGouv/token-bureau (OIDC exchange)
+  contents: read
 
 jobs:
+  # The release this run publishes, or nothing. main's release helper
+  # refuses any ref but a release tag vX.Y.Z whose release the release flow
+  # recorded — a pending or done marker naming the tag's commit, which is
+  # this run's commit, on main or on its release/vX line — and whose
+  # package.json and Chart.yaml say X.Y.Z. A dispatch on a branch, a tag
+  # pushed or moved by hand, a tag on an orphan commit: refused here, and
+  # the publish job needs this one.
+  ref:
+    # A dispatch on a branch validates the builds and publishes nothing:
+    # the gate runs on a release tag only, and the jobs that publish need it.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The run a release commit names, its jobs and its recorded intent.
+      actions: read
+    outputs:
+      version: ${{ steps.ref.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # main's helper, whatever the tag's tree carries, with the whole
+          # history of the release lines it checks the tag's commit against.
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Publish only a release the release flow recorded
+        id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: go run -mod=vendor ./scripts/ci/releaseflow verify-tag -ref "$REF" -sha "$GITHUB_SHA" -hold-script scripts/ci/release-major-hold.sh >> "$GITHUB_OUTPUT"
+
   build:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -85,6 +126,8 @@ jobs:
         with:
           go-version: ${{ steps.go-minor.outputs.version }}
           check-latest: true
+          # No restored build cache: another workflow could have written it.
+          cache: false
 
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
@@ -486,8 +529,45 @@ jobs:
           path: |
             ${{ matrix.artifact_name }}*
 
+  # Is this tag the repository's latest release? The publish job's edit of
+  # the Release says it explicitly: an edit that omits make_latest takes
+  # GitHub's default, and a v7 desktop build after v8 would become "Latest
+  # release". The decision is scripts/ci/release-line-latest.sh's, main's
+  # copy — the one version.yml and release.yml ask — over origin's tags.
+  line:
+    needs: ref
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      latest: ${{ steps.line.outputs.latest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Is this tag the latest release?
+        id: line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.ref.outputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          export VERSION
+          # The checkout persists no credential: this listing alone gets the
+          # token, through the environment.
+          if [ -n "${GH_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader"
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          tags="$(git ls-remote --tags --refs origin 'v*')"
+          printf '%s\n' "$tags" | bash scripts/ci/release-line-latest.sh >> "$GITHUB_OUTPUT"
+
   publish:
-    needs: build
+    needs: [build, ref, line]
     # A run on a v* tag attaches the artefacts to the matching GitHub
     # Release — the tag trigger, or a dispatch with `--ref v<X.Y.Z>`, the
     # only way a release runs while the tag trigger is off (#3740). A
@@ -495,15 +575,15 @@ jobs:
     # under the run's "Artifacts" UI for download.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      # The release's assets, uploaded with the job's own token.
+      contents: write
     steps:
-      - name: Get GitHub App Token
-        id: token
-        uses: SocialGouv/token-bureau@1ff14fd08c4972ea9c65a2b958c7ce41d4f28036 # main
-        with:
-          token-bureau-url: https://token-bureau.fabrique.social.gouv.fr
-          audience: socialgouv
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No credential left behind for the steps below, softprops among
+          # them, which gets the token it needs as its input.
+          persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: artefacts
@@ -554,12 +634,15 @@ jobs:
           files: |
             artefacts/iterion-desktop-*
           fail_on_unmatched_files: false
-          # See release.yml: a `GITHUB_TOKEN`-created/edited release does
-          # not fan out `release: published` to other workflows; the
-          # token-bureau App token keeps that event available. The cask
-          # catches up with this ZIP on the brew-update.yml run this
-          # workflow's green completion starts, when this release's CLI
-          # binaries exist too and it is the newest tapped tag; a desktop-only
-          # release reaches it only through a dispatch with its tag, while
-          # the formula is still below it.
-          token: ${{ steps.token.outputs.token }}
+          # Explicit on every edit, from the line job: see there.
+          make_latest: ${{ needs.line.outputs.latest }}
+          # A replay of the tag attaches what is missing and replaces
+          # nothing a release already published.
+          overwrite_files: false
+          # The job's own token, under contents: write; the body stays
+          # version.yml's. The cask catches up with this ZIP on the
+          # brew-update.yml run this workflow's green completion starts, when
+          # this release's CLI binaries exist too and it is the newest tapped
+          # tag; a desktop-only release reaches it only through a dispatch
+          # with its tag, while the formula is still below it.
+          token: ${{ github.token }}

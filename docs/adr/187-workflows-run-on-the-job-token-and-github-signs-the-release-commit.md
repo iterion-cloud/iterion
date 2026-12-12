@@ -89,9 +89,10 @@ producers write unsigned commits:
 1. **While the repository is private, no workflow holds an App token.**
    - No workflow calls token-bureau. The step, the baked action and the
      ciguard allowlist entry go, and so does `id-token: write` where only
-     token-bureau needs it. `release.yml` keeps its workflow-level
-     `id-token: write` (`release.yml:14`): cosign keyless signing uses it in
-     `build-binaries` (`release.yml:137-149`).
+     token-bureau needs it. `release.yml` keeps `id-token: write` on the
+     two jobs whose cosign keyless signing needs it, `build-binaries` and
+     `publish-chart` (job-level permissions; the workflow level grants
+     nothing more than `contents: read`).
    - Every workflow runs on the job's `GITHUB_TOKEN`, scoped by its
      `permissions:`. `release.yml` and `desktop-release.yml` upload their
      assets with it, under `contents: write`.
@@ -99,15 +100,17 @@ producers write unsigned commits:
      the GraphQL mutation `createCommitOnBranch`, so GitHub signs them.
      Its `expectedHeadOid` is a compare-and-swap on the branch: the commit
      lands only on the head it was built from. The mutation updates a branch
-     only; the tag `vX.Y.Z` is a second API call. release-it computes the
-     version and writes the files; the API commit carries them. The
+     only; the tag `vX.Y.Z` is a second API call. release-it proposes the
+     version and writes the files; the API commit carries the files the
+     release flow derives from them (amended below). The
      brew-tap commit is written the same way, on its branch.
    - Downstream workflows are chained with `workflow_dispatch`: a push by
      `GITHUB_TOKEN` starts no `push` run, a dispatch does.
      `version.yml` dispatches `release.yml`, `release-images.yml` and
-     `image.yml` at the tag's ref, and `docs.yml`, `image.yml` and
-     `trivy.yml` on `main`, as the release commit's push does today,
-     under `actions: write`. `release.yml`
+     `image.yml` at the tag's ref, and `docs.yml` and `image.yml` on
+     `main`, as the release commit's push does today, under
+     `actions: write` (amended: `trivy.yml` is not dispatched, see the
+     amendment below). `release.yml`
      gains a `workflow_dispatch` trigger (`release.yml:3-6` has only
      `push: tags`). `brew-update.yml` keeps its `workflow_run` on Release's
      completion.
@@ -134,6 +137,241 @@ Three facts are checked empirically when decision 1 is built:
   three-level `workflow_run` limit;
 - whether a squash merge with an unsigned head commit is blocked, on the
   throwaway pull request above.
+
+## Amendment — decision 1 as built (2026-12-11)
+
+The release flow (`version.yml`, `release.yml`, `desktop-release.yml`) is
+implemented by `scripts/ci/releaseflow`; brew-update and main-watch follow
+in their own changes and keep token-bureau until then.
+
+- **The dispatch list is computed, not listed.** `releaseflow` reads the
+  release commit's own workflow definitions and dispatches each one its
+  tag's push would start (at the tag) and each one its push onto the
+  released branch would start, path filters applied to the committed diff
+  (on the branch, with `source_sha` when the workflow declares it). For a
+  release of `main` this is `release.yml`, `release-images.yml` and
+  `image.yml` at the tag; `docs.yml` and `image.yml` on `main` with
+  `source_sha`; and, without it (neither declares the input), 🧪 Tests on
+  `main` when the release writes beyond the four paths `tests.yml` ignores
+  and 🪟 `windows.yml` when it writes into its path filter (both on a
+  `cmd/release-floors` realignment of `pkg/` pins) — a heavy run, as every
+  dispatched Tests run is.
+- **`trivy.yml` leaves the list.** Its image scan already follows
+  `image.yml`'s completion through `workflow_run`, which a dispatched run
+  fires too; a filesystem scan of a release commit, which changes no
+  lockfile, adds nothing to the pull-request and weekly scans.
+- **A dispatch on a branch builds the release commit or nothing.**
+  `docs.yml` and `image.yml` take a `source_sha` input and fail when the
+  branch moved past it: that later push starts its own runs.
+- **The version is release-it's, within bounds; the release commit is
+  derived, never taken.** The job that runs release-it, its plugins, hooks
+  and pnpm (`prepare`) is untrusted by design: it reads only, holds no
+  token, reads nothing of the event but what the gate proved, and hands
+  over the version release-it recommends, the one it wrote and the
+  CHANGELOG.md it wrote. `scripts/ci/releaseflow` (main's tree, in the
+  writing jobs) never recomputes the bump — a Go port of the preset's
+  reading disagreed with release-it on 13 of 16 histories — and accepts
+  the proposal only within bounds: the base's release is its
+  `package.json` version, which a release tag the base carries must hold
+  (a stray `v9.0.0` tag anywhere moves nothing; a retracted release is
+  refused with its remedy); the proposal is its patch or minor successor,
+  exactly the dispatch's input, or a major only when the input is exactly
+  N+1.0.0 and main's major hold releases it; main's hold judges
+  release-it's recommendation. It takes from the handover the new
+  section's text alone — refused unless the file is byte for byte what
+  `@release-it/conventional-changelog` writes over the base with main's
+  `HEADER` (`writeChangelog`, JavaScript's `trim` included), and unless
+  the section is within bounds: one release heading, no control character
+  but newline and tab, the bare `<details><summary>why</summary>` fold as
+  its only details or summary markup, at most 100000 UTF-16 units (GitHub
+  refuses a Release body past 125000) — and derives the tree in a worktree
+  of the base: the version in `package.json` (that value, no other byte)
+  and `Chart.yaml`, the section, main's floors aligner, main's corpus
+  re-pin. No deletion, no other path, no mode but 100644. A release line
+  is derived by main's aligner over main's registry: a line missing one of
+  main's pins, or whose corpus golden is in an older format, is refused
+  before any write, naming the backport.
+- **Markers the flow writes, the run's intent, and the derivation check.**
+  Before the commit the flow creates `refs/tags/releaseflow-pending-vX.Y.Z`
+  on the base; once the tag, the Release and every dispatch are written, it
+  creates `refs/tags/releaseflow-done-vX.Y.Z` on the release's tag object
+  and deletes the pending marker (flat names: no ref can stand in their way
+  as a directory). A marker only says a release finished; it proves
+  nothing.
+  - **The intent.** Before it writes anything, the publish job records
+    what it decided — run, event, input, branch, base, version, release-it's
+    recommendation, the derived change's sha256 — as the run's
+    `release-intent` artifact (actions/upload-artifact; 90 days), and the
+    publish step refuses to write unless the run carries exactly that one
+    intent. Another token cannot add an artifact to a run that is not its
+    own; one the run's untrusted prepare job could add is created before
+    the publish job started, and refused: an intent must be created
+    strictly after the publish job started and after the run's prepare job
+    completed (no clock skew on that bound; the skew is kept only against
+    the commit's date), and no later than the publish job completed. The
+    bounds come from the publish job's own attempt: a later attempt of the
+    run (a re-run, its prepare skipped or still queued) neither moves them
+    nor strands the release. A re-run of a publish job that already
+    uploaded its intent fails on the duplicate artifact name (409); the
+    release stays pending and the next run's reconcile finishes it from the
+    first attempt's intent.
+  - Every `version.yml` run, before any guard can turn it away, finishes
+    each pending release — on `main` or its major's `release/vN` line,
+    wherever its commit landed. Any holder of a `contents: write` token can
+    write a marker and a GitHub-signed bot commit, so a commit is adopted
+    only when, besides its exact subject and trailers, its bot author,
+    GitHub's signature and no pull request: the run its `Release-Run`
+    trailer names is proven through the Actions API — main's `version.yml`
+    on this repository, its `publish` job started, neither skipped nor
+    cancelled, of positive length or still running, running when the
+    commit was written — no other `chore: release` commit on `main` or any
+    `release/vN` names that run; the run recorded exactly one intent, while
+    that job ran and before the commit; the commit is that intent (base,
+    version, branch, the run's own event, the change's digest equal to a
+    fresh derivation, which the commit's change equals byte for byte, mode
+    100644); and the version is admissible for the recorded event and input
+    — an automatic run releases a patch or minor and is held on a major, a
+    dispatch exactly what its input asks. Whatever the API cannot prove is
+    a refusal. A marker whose attempt landed nowhere is deleted; a ref that
+    only looks like a marker is skipped with a notice; a marker it cannot
+    finish is reported as an error and the others are still reconciled.
+  - A done release is never touched again. **Retracting a release** is
+    `releaseflow retract -version X.Y.Z` — the marker
+    `refs/tags/releaseflow-retracted-vX.Y.Z` on the done marker's tag
+    object — then deleting its GitHub Release and its `vX.Y.Z` tag. No run
+    finishes, publishes or cuts that version again, the very tag object
+    pushed back included.
+  - `release.yml` and `desktop-release.yml` publish only a tag `vX.Y.Z`
+    (no prerelease, no leading zero), this flow's annotated tag of the
+    run's commit, never retracted, recorded by a pending marker on the
+    commit's parent (read first: the done marker is written before the
+    pending one goes) or a done marker equal to the tag object — and whose
+    COMMIT passes the whole adoption above, with main's hold and header
+    (a full clone: a shallow one is refused). Every publishing job of
+    `release.yml` needs that job with no condition of its own;
+    `desktop-release.yml`'s publish job adds only
+    `startsWith(github.ref, 'refs/tags/v')`. A publication of a release
+    whose intent artifact expired (90 days) is refused: re-running an old
+    release's assets needs an operator.
+  - `image.yml` and `release-images.yml` also build and push on any `v*`
+    tag, with no `verify-tag` gate: a token holder who pushes a `v*` tag
+    gets images tagged with it. This is a residual risk, stated rather
+    than gated: under option A both run on the job token with
+    `packages: write` only, and the images they push carry no release
+    claim the binary workflows make; gating them with the `ref` job is a
+    follow-up.
+- **The trusted jobs are pinned, not allowlisted.** `version.yml` runs in
+  four jobs: `reconcile` and `publish` (`contents` and `actions: write`)
+  and `gate` (read-only: the heavy-run proof, the daily cap, the plan) run
+  main's scripts and helper only; `prepare` runs release-it. The three
+  trusted jobs, the workflow-level keys and the `ref` job of both release
+  workflows are compared key for key to a canonical definition
+  (`internal/ciguard/testdata/release_pins`): any `shell:`, `env`,
+  `defaults:`, extra step or changed value is a change of the trust
+  boundary, reviewed as one. No checkout persists a credential; no
+  trusted job restores a Go build cache another workflow wrote.
+- **Residual risk.** softprops (third-party JavaScript) still runs with
+  `contents: write` in `release.yml`'s release job and `desktop-release.yml`'s
+  publish job, with the token as its input. With it, that code can do
+  anything `contents: write` allows on the repository while the job runs:
+  replace or delete a Release's assets and rewrite its body (the API has no
+  write-once asset), delete or move tags and branches — the `vX.Y.Z` tag
+  and the flow's markers included — and create a marker and a
+  GitHub-signed commit. What the release flow still guarantees: such a
+  commit is never adopted, since its run proof names a `version.yml`
+  publish job that ran when it was written and no other release commit,
+  and its tree must be the derivation of a version within bounds; a moved
+  or re-pushed tag publishes nothing, since `verify-tag` holds it to the
+  recorded marker and the run's intent. What it does not: a deleted or
+  rewritten asset is not restored, and a token holder who names a live or
+  finished run in another release commit blocks that run's publication
+  (refused, never published wrongly). Replacing softprops is a follow-up.
+- **The prepare job's runtime token.** No repository token reaches
+  `prepare`, but the runner hands every job an `ACTIONS_RUNTIME_TOKEN`
+  for artifacts and the Actions cache. Third-party code there can write
+  this run's artifacts (an intent it adds is refused: it predates the
+  publish job) and the `gha` cache scope of the run's ref, which a later
+  job restoring that cache would read: no trusted job of the release flow
+  restores a cache (`cache: false`), and workflows that do read it on the
+  same ref are the residual.
+- **What the bounds leave to release-it.** The prepare job is untrusted,
+  and the version is its proposal: a compromised prepare job can hand over
+  a patch or minor recommendation for a history that breaks, and the cut
+  ships under the old major. The bounds hold it to a successor of the
+  base's release — never a skipped number, never a major the hold has not
+  released, never another section than the plugin's own over the base.
+- **One writer of the Release's body,** `version.yml`: the section the
+  release commit added to CHANGELOG.md. A replay of `release.yml` replaces
+  no asset (`overwrite_files: false`) and pushes no chart already
+  published (GitHub's packages API says so, never a registry error string).
+- **Immutable releases stay off.** The Release is published by
+  `version.yml` before `release.yml` and `desktop-release.yml` attach their
+  assets; with GitHub's immutable releases enabled, a published Release
+  takes no new asset and both uploads would fail. Creating it as a draft
+  that the asset jobs publish would need one of two workflows to know it
+  is the last to upload, which neither does. The organisation setting
+  (Settings → Repository → Releases → immutable releases, at
+  `iterion-cloud` and on the repository) is checked off before the first
+  release; turning it on is a change of this flow.
+
+- **The strict source guard is lexical.** `internal/ciguard`'s binary
+  workflow guard and the release-metadata tripwire read text, never what
+  runs, and are best-effort: the list of spellings they refuse, and of the
+  ones they do not follow (`declare -x`, `set -a`, `eval`, `alias`,
+  `xargs`, `find -exec`, `make`, BASH_ENV, LD_PRELOAD and PKG_CONFIG set
+  where no env block shows them, Taskfile env and LDFLAGS, values built at
+  run time), is in its header. The guarantee is the probe at each shipping
+  step; a hermetic build as that guarantee's test is a follow-up.
+- **The docs build reads the changelog.** `<!--@include: …-->` inlines a
+  file before markdown-it runs, `<<< path` inlines a file in it, and
+  markdown-it-attrs' `{…}` set any attribute — `{:title="…"}` a Vue
+  binding the SSR build evaluates. The release flow refuses a section with
+  a comment or a `<<<` line, the changelog writer writes them as text, the
+  docs config disables attrs everywhere and the snippet import on the
+  changelog pages. The attrs and snippet holes were already open on `main`
+  before this change.
+- **`docs.yml` and `source_sha`.** A dispatched docs build whose branch
+  moved past the release commit fails rather than build the tip: that
+  later push starts its own docs build, which contains the release.
+- **Not verified live.** The Actions API calls `releaseflow` makes — a
+  run, its jobs (`filter=all`), its artifacts by name and an artifact's zip
+  (a redirect to blob storage) — and GitHub's answers about job windows
+  against a commit's committer date (2 minutes of skew allowed) are
+  exercised against a fake. So is `GET
+  /orgs/{org}/packages/container/charts%2Fiterion` under the job token:
+  the package must be linked to the repository (package settings →
+  Manage Actions access) for `GITHUB_TOKEN` to read it, which is checked
+  before the first release. So is the repository's artifact retention
+  (`GET /repos/{owner}/{repo}/actions/permissions/artifact-and-log-retention`,
+  at least the intent's 90 days), and whether a finished job's runtime
+  token can still upload or delete artifacts of its run — the intent's
+  lower bound assumes the prepare job's cannot once it completed.
+
+### Empirical checks (probes of 2026-12-11, under the owner's token; the refs were deleted)
+
+1. `createCommitOnBranch` produced a commit GitHub marked verified (reason
+   `valid`, committer GitHub).
+2. A 1.6 MB file — the real CHANGELOG.md — passed in one mutation (2.1 MB of
+   JSON). The mutation's size limit is not measured; CHANGELOG.md grows with
+   every release.
+3. A stale `expectedHeadOid` is refused ("Expected branch to point to …").
+4. An annotated tag created through REST (`POST /git/tags` + `/git/refs`)
+   was **unsigned** under a user token. GitHub signs a tag only for a request
+   authenticated as a bot or an App, so the answer under `GITHUB_TOKEN` comes
+   from the first release run, and decision 2's tag rule waits on it.
+   `releaseflow` sends an explicit tagger and date (the daily cap reads the
+   tag's date), which may itself decide that answer.
+
+Still to observe at the first release under the job token:
+- whether GitHub accepts the marker tags (`refs/tags/releaseflow-pending-vX.Y.Z`)
+  through `POST /git/refs` and `DELETE /git/refs`;
+- whether a commit `GITHUB_TOKEN` writes reports `wasSignedByGitHub` and
+  `isValid`. If it does not, reconcile adopts no pending release (it stops
+  the run and names the commit); a release finished in its own run does not
+  depend on it, since it uses the commit the mutation returned;
+- whether the tag is signed;
+- the `workflow_run` chain Tests → Version → Release (dispatch) →
+  brew-update.
 
 ## Options considered
 
@@ -169,7 +407,9 @@ Three facts are checked empirically when decision 1 is built:
     without its tag is detected and repaired;
   - every run the release commit's push starts on `main` today
     (`docs.yml`, `image.yml`, `trivy.yml`) is dispatched instead, so the
-    move to the job token loses none of them;
+    move to the job token loses none of them (amended: `trivy.yml` is
+    not dispatched, and 🧪 Tests and `windows.yml` are when the release
+    writes into their paths);
   - the ciguard release tests, `ci/arc-runner/baked-actions.txt`,
     [the merge policy](../merge-policy.md#releases-and-the-queue) and
     [the release line](../agents/workflow/release-line.md), which put the
