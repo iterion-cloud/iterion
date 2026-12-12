@@ -435,8 +435,9 @@ func TestTheDocsAlertWatchesTheReleaseDispatch(t *testing.T) {
 	for job, want := range map[string]string{
 		"alert": "failure() && (github.event_name == 'push' || inputs.source_sha != '')",
 		// deploy is skipped while the repository is private (#4213), so resolve
-		// reads the build's own result rather than success().
-		"resolve": "${{ !cancelled() && !failure() && needs.build.result == 'success' && (github.event_name == 'push' || inputs.source_sha != '') }}",
+		// reads each need's result rather than success(): a whole publish
+		// closes the issue, a cancelled deploy does not.
+		"resolve": "${{ !cancelled() && needs.build.result == 'success' && (needs.deploy.result == 'success' || (needs.deploy.result == 'skipped' && needs.build.outputs.private == 'true')) && (github.event_name == 'push' || inputs.source_sha != '') }}",
 	} {
 		if got := wf.Jobs[job].If; got != want {
 			t.Errorf("docs.yml's %s job runs under `if: %s`, want `if: %s`", job, got, want)

@@ -7,11 +7,12 @@
     "dev": "vitepress dev",
     "check:mermaid": "node scripts/check-mermaid.mjs",
     "check:links": "node scripts/check-links.mjs",
-    "build": "node --test scripts/changelog-prose.test.mjs scripts/changelog-chain.test.mjs && node scripts/check-mermaid.mjs && vitepress build && node scripts/check-links.mjs",
+    "build": "node --test scripts/changelog-inert.test.mjs scripts/changelog-chain.test.mjs scripts/changelog-inert.build.test.mjs && node scripts/check-mermaid.mjs && vitepress build && node scripts/check-links.mjs",
     "preview": "vitepress preview"
   },
   "devDependencies": {
     "jsdom": "^30.0.1",
+    "markdown-it": "15.0.3",
     "mermaid": "^11.16.1",
     "vitepress": "^1.6.4",
     "vitepress-plugin-mermaid": "^2.0.17",

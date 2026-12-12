@@ -1,9 +1,10 @@
 name: docs
 
 # Build the VitePress documentation site and deploy it to GitHub Pages.
-# Replaces the legacy Jekyll build of main:/docs. The first successful run of
-# this workflow (via actions/configure-pages) switches the Pages source to
-# "GitHub Actions", after which the legacy build no longer runs.
+# Replaces the legacy Jekyll build of main:/docs. The repository's Pages
+# source is "GitHub Actions", set in its settings: actions/configure-pages
+# only reads the Pages site (enablement off, and the job token could not
+# create one).
 
 on:
   push:
@@ -11,7 +12,7 @@ on:
     paths:
       - "docs/**"
       # CHANGELOG.md is the only path of a release commit the site depends on
-      # (docs/changelog.md includes it), so the site must rebuild on it. The
+      # (the changelog page renders it), so the site must rebuild on it. The
       # release writes three more — package.json, charts/iterion/Chart.yaml and
       # internal/mdcode's reading golden — which this site does not read; the
       # inventory of the four lives in tests.yml's push filter.
@@ -25,10 +26,11 @@ on:
         required: false
         default: ""
 
+# Each job states its own grant: `build` runs contributor-controlled text
+# (CHANGELOG.md) through the site build and holds a read-only token; only
+# `deploy`, which builds nothing, may write to Pages and mint an OIDC token.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # Never cancel an in-progress deploy; let it finish.
 concurrency:
@@ -38,6 +40,11 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # configure-pages reads the Pages site (GET /repos/{repo}/pages); it
+      # writes nothing.
+      pages: read
     # GitHub Pages is unavailable on a private repository on the Free plan:
     # while the repository is private, the site is built (the build is the
     # check) and nothing is configured, uploaded or deployed. A site artifact
@@ -103,6 +110,9 @@ jobs:
     needs: build
     if: needs.build.outputs.private == 'false'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -181,11 +191,12 @@ jobs:
   # The other half: an alert nobody closes is an alert nobody reads.
   resolve:
     needs: [build, deploy]
-    # deploy is skipped while the repository is private, and a skipped need
-    # makes success() false: read the build's own result instead. The runs
-    # are the alert's: a push, or the release's dispatch; a manual dispatch
-    # closes nothing.
-    if: ${{ !cancelled() && !failure() && needs.build.result == 'success' && (github.event_name == 'push' || inputs.source_sha != '') }}
+    # The issue closes on a whole publish: the build succeeded, and deploy
+    # succeeded or was skipped because the repository is private. A skipped
+    # need makes success() false, so each need's result is read; a cancelled
+    # deploy closes nothing. The runs are the alert's: a push, or the
+    # release's dispatch; a manual dispatch closes nothing.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.deploy.result == 'success' || (needs.deploy.result == 'skipped' && needs.build.outputs.private == 'true')) && (github.event_name == 'push' || inputs.source_sha != '') }}
     runs-on: ubuntu-latest
     permissions:
       issues: write

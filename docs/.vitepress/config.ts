@@ -5,8 +5,8 @@ import { withMermaid } from 'vitepress-plugin-mermaid'
 import type MarkdownIt from 'markdown-it'
 import { githubSlug } from './github-slug.mjs'
 import { REPO, rewriteHref } from './rewrite-href.mjs'
-import { literalChangelogProse } from './changelog-prose.mjs'
-import { ATTRS, escapeAngles, escapeBraces, noChangelogSnippets } from './escape.mjs'
+import { isChangelogPage, readChangelogSource, refuseChangelogSources, renderChangelog, renderChangelogSearch } from './changelog-inert.mjs'
+import { ATTRS, escapeAngles, escapeBraces } from './escape.mjs'
 
 // Docs are authored to be read on github.com: hundreds of links escape /docs
 // (../pkg/*.go, ../README.md, ...) or point at raw in-repo source artifacts.
@@ -36,10 +36,13 @@ function githubLinks(md: MarkdownIt) {
   }
 }
 
+// The site's source directory: config.ts lives in docs/.vitepress.
+const DOCS_DIR = join(__dirname, '..')
+
 // Build a collapsed sidebar group listing every .md in a docs subdir.
 // Returns null when the directory is absent or empty so the group is dropped.
 function recordsGroup(text: string, dir: string) {
-  const abs = join(__dirname, '..', dir)
+  const abs = join(DOCS_DIR, dir)
   if (!existsSync(abs)) return null
   const items = readdirSync(abs)
     .filter((f) => f.endsWith('.md') && f.toLowerCase() !== 'readme.md')
@@ -257,7 +260,10 @@ export default withMermaid(
     // index.md. Nested READMEs build to `<dir>/README.html` (VitePress does not
     // treat README as a directory index), so link them as `/<dir>/README`, never
     // the bare `/<dir>/` directory (which would 404).
-    srcExclude: ['README.md'],
+    // changelog/archive/ holds the archived majors' sources: commit text,
+    // rendered by changelog-inert.mjs into the changelog/vN stubs, never
+    // compiled as pages.
+    srcExclude: ['README.md', 'changelog/archive/**'],
     // localhost:* appears as illustrative example URLs in operator docs.
     ignoreDeadLinks: [/^https?:\/\/localhost/],
     head: [
@@ -298,11 +304,39 @@ export default withMermaid(
       // to the bundled yaml grammar. (```ebnf isn't bundled either but has no
       // close bundled match; it falls back to plain text on its own.)
       languageAlias: { iter: 'yaml' },
-      config: (md) => md.use(literalChangelogProse).use(noChangelogSnippets).use(escapeAngles).use(escapeBraces).use(githubLinks),
+      config: (md) => md.use(refuseChangelogSources).use(escapeAngles).use(escapeBraces).use(githubLinks),
+    },
+    // The changelog pages are frontmatter-only stubs; their body is the
+    // changelog source rendered by changelog-inert.mjs, outside the markdown,
+    // Vue and Vite pipeline, carried as page data into the page's own chunk
+    // and mounted by the theme Layout with v-html. The page data is a string
+    // literal of that chunk, where Vite and Rollup rewrite their placeholders
+    // (`__VITE_ASSET__…__`, `__VITE_PRELOAD__`, `!~{001}~`, the lean chunk's
+    // `__VP_STATIC_START__`) and the SFC parser ends a script at `</script`:
+    // the HTML travels base64-encoded, an alphabet that spells none of them.
+    transformPageData(pageData, { siteConfig }) {
+      if (!isChangelogPage(pageData.relativePath)) return
+      const html = renderChangelog(readChangelogSource(siteConfig.srcDir, pageData.relativePath))
+      return { changelogHtmlBase64: Buffer.from(html, 'utf8').toString('base64') }
     },
     themeConfig: {
       logo: '/iterion-logo.png',
-      search: { provider: 'local' },
+      search: {
+        provider: 'local',
+        options: {
+          // The index is a module of the bundle: a changelog page gives it
+          // its release headings only, in an alphabet that spells no bundler
+          // placeholder (renderChangelogSearch). Every other page renders as
+          // VitePress renders it by default.
+          _render(src, env, md) {
+            if (isChangelogPage(env.relativePath)) {
+              return renderChangelogSearch(readChangelogSource(DOCS_DIR, env.relativePath))
+            }
+            const html = md.render(src, env)
+            return env.frontmatter?.search === false ? '' : html
+          },
+        },
+      },
       nav: [
         { text: 'Why Iterion?', link: '/why-iterion' },
         { text: 'Comparisons', link: '/comparisons/' },

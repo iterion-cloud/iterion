@@ -322,14 +322,29 @@ in their own changes and keep token-bureau until then.
   where no env block shows them, Taskfile env and LDFLAGS, values built at
   run time), is in its header. The guarantee is the probe at each shipping
   step; a hermetic build as that guarantee's test is a follow-up.
-- **The docs build reads the changelog.** `<!--@include: …-->` inlines a
-  file before markdown-it runs, `<<< path` inlines a file in it, and
-  markdown-it-attrs' `{…}` set any attribute — `{:title="…"}` a Vue
-  binding the SSR build evaluates. The release flow refuses a section with
-  a comment or a `<<<` line, the changelog writer writes them as text, the
-  docs config disables attrs everywhere and the snippet import on the
-  changelog pages. The attrs and snippet holes were already open on `main`
-  before this change.
+- **The docs build reads the changelog.** CHANGELOG.md and the archived
+  majors are commit text, and the VitePress pipeline — its markdown-it
+  plugins, the Vue template compiler, Vite's asset transforms — reads
+  directives, bindings and imports in any page it compiles. The changelog
+  pages never enter it: `docs/changelog.md` and `docs/changelog/vN.md` are
+  frontmatter-only stubs, `docs/.vitepress/changelog-inert.mjs` renders the
+  sources (CHANGELOG.md, `docs/changelog/archive/vN.md`) with its own
+  markdown-it — raw HTML and every plugin off, a fixed set of tags and
+  attributes, https links only, images as their alt text, the writer's why
+  fold as the one disclosure, links paired by nesting. The page data
+  carries the result base64-encoded, an alphabet that spells no Vite or
+  Rollup placeholder, and the theme mounts it with `v-html`, which Vue never
+  compiles. The local search index, a module of the bundle too, receives
+  the top-level release headings only, in `[0-9A-Za-z.() -]`. A line opens
+  at most eight containers, and a render whose closing nonce is missing
+  fails the build rather than publish a truncated history. The VitePress
+  markdown renderer refuses the changelog sources, which `vitepress dev`
+  would otherwise compile. `docs/scripts/changelog-inert.build.test.mjs`
+  holds the guarantee on a real `vitepress build` of a hostile changelog,
+  and the docs build runs it. The release flow still refuses a section with a
+  comment or a `<<<` line, the writer still writes them as text, and attrs
+  stay off on every page. The `docs.yml` build job holds a read-only token;
+  only its deploy job writes to Pages.
 - **`docs.yml` and `source_sha`.** A dispatched docs build whose branch
   moved past the release commit fails rather than build the tip: that
   later push starts its own docs build, which contains the release.

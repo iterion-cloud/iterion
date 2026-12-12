@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Regenerate CHANGELOG.md (current major, with "why" excerpts) and the
-// per-major archives under docs/changelog/, from git history alone.
+// per-major archives under docs/changelog/archive/, each with its site page
+// stub docs/changelog/vN.md, from git history alone. The site renders every
+// one of them through docs/.vitepress/changelog-inert.mjs.
 //
 // Idempotent and re-runnable: this is both the one-time backfill AND the
 // re-split to run after a major bump, or when the size warning below fires.
@@ -12,7 +14,8 @@ import { ConventionalChangelog } from 'conventional-changelog'
 import { HEADER, writerOpts } from './changelog-writer.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const ARCHIVE_DIR = join(ROOT, 'docs', 'changelog')
+const STUB_DIR = join(ROOT, 'docs', 'changelog')
+const ARCHIVE_DIR = join(STUB_DIR, 'archive')
 const PRESET = 'conventionalcommits'
 
 // GitHub stops rendering markdown past 512 KiB. Warn with enough margin that
@@ -85,9 +88,19 @@ reachable from \`main\` (the history was rewritten). They remain on the
 
   return `# Changelog — v${major}.x
 
-Archived releases. The current major is in [the changelog](../changelog).
+Archived releases. The current major is in [the changelog](../../../CHANGELOG.md).
 ${gap}
 ${list.join('\n\n')}
+`
+}
+
+// stubDoc is the site page of an archived major: frontmatter only, its body
+// rendered from archive/vN.md (docs/.vitepress/changelog-inert.mjs).
+function stubDoc(major) {
+  return `---
+title: Changelog — v${major}.x
+editLink: false
+---
 `
 }
 
@@ -115,13 +128,16 @@ async function main() {
   // (re-split) leaves no stale page behind — and anything else filed here by
   // hand survives.
   await mkdir(ARCHIVE_DIR, { recursive: true })
-  for (const entry of await readdir(ARCHIVE_DIR)) {
-    if (/^v\d+\.md$/.test(entry)) await rm(join(ARCHIVE_DIR, entry))
+  for (const dir of [STUB_DIR, ARCHIVE_DIR]) {
+    for (const entry of await readdir(dir)) {
+      if (/^v\d+\.md$/.test(entry)) await rm(join(dir, entry))
+    }
   }
 
   const archived = [...plainByMajor.keys()].filter(m => m < currentMajor).sort((a, b) => b - a)
   for (const major of archived) {
     await writeFile(join(ARCHIVE_DIR, `v${major}.md`), archiveDoc(major, plainByMajor.get(major)))
+    await writeFile(join(STUB_DIR, `v${major}.md`), stubDoc(major))
   }
 
   const size = Buffer.byteLength(changelog)
@@ -130,7 +146,7 @@ async function main() {
     `CHANGELOG.md: v${currentMajor}.x, ${current.length} releases, ${(size / 1024).toFixed(0)} KB`
   )
   for (const major of archived) {
-    console.log(`docs/changelog/v${major}.md: ${plainByMajor.get(major).length} releases`)
+    console.log(`docs/changelog/archive/v${major}.md: ${plainByMajor.get(major).length} releases`)
   }
   console.log(`total: ${total} releases`)
 
