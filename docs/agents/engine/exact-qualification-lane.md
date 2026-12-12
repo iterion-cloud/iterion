@@ -150,9 +150,9 @@ is read only through it (a bare `LoadRun` answers `ErrRunDataBindingRequired`).
 A store that cannot observe a header is refused, never read unbound. On FS the
 observation takes the run's write lock: it leaves a lock file even for an
 absent ID, and waits up to 10 s on a held or unwritable lock whatever `ctx`.
-A reader that writes nothing to the run it read passes
-`store.LockFreeObservation`: its record is read with no write lock and no lock
-file; a later stream, interaction or artifact read takes the lock.
+A reader that writes nothing to the run passes `store.LockFreeObservation`:
+no write lock, no lock file; a later stream, interaction or artifact read
+takes the lock.
 
 **Listings (P5d).** Each record is read under its own observation, without
 the caller's binding: id by id through `store.ObserveListedRun` (FS: no write
@@ -181,17 +181,12 @@ parked, promoted, announced or re-offered. A run this build cannot serve
 (`ErrRunDataCapability`) is re-offered with a delay, archived on the DLQ on
 its last delivery, never terminated.
 
-**Small readers (P5e, first group).** The small API and background readers
-outside the engine read through the door too: `iterion inspect`, the runops
-tools, the benchmark parsers, the operator and user notifiers, the
-supervisors, the worktree pool, the org purge, `migrate`, `scan-shards`. Not
-the outcome builder and the completion webhook: `pkg/runview` reads both
-from a launch after its spawn, and
-`TestExpectedMutationExecutionStaysUnbound` holds those accesses unbound
-until the `pkg/runview` group moves it. A reader that is handed its context
-calls `store.ObserveRunFrom` (`pkg/store/observe_run_from.go`): what that
-context carries for another run is dropped, what it carries for the run read
-is compared. A reader that builds its own context calls `store.ObserveRun`.
-The reads a reader makes next on the run it read (events, artifacts, a
-delete it judged) run under the returned context. Their protocol-1 proofs
-live in `pkg/cli` (`readers_door_exact_test.go`), this group's lane package.
+**Small readers (P5e, first group)** read through the door:
+`iterion inspect`, runops, the benchmark parsers, the notifiers, the
+supervisors, the worktree pool, the org purge, `migrate`, `scan-shards`; the outcome builder
+and the completion webhook stay unbound until the `pkg/runview` group
+(`TestExpectedMutationExecutionStaysUnbound`). A reader handed its context
+calls `store.ObserveRunFrom` (drops another run's binding, compares this
+run's); one that builds its own calls `store.ObserveRun`. Its next reads of
+the run run under the returned context. Protocol-1 proofs: `pkg/cli`
+`readers_door_exact_test.go`.
