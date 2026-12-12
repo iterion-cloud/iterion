@@ -195,6 +195,14 @@ func (o *oddRecordOrg) rawRun(t *testing.T, id string, fields bson.M) error {
 	return err
 }
 
+// doorVerdict is the read door's verdict on the run id of the team, the read
+// the purge judges a run through (store.ObserveRunFrom): a test states the
+// premise it relies on.
+func (o *oddRecordOrg) doorVerdict(id string) error {
+	_, _, err := store.ObserveRunFrom(store.WithTenant(o.ctx, o.team), o.runs, id)
+	return err
+}
+
 // liveRunDocuments names the run documents of tenant that carry no tombstone.
 func liveRunDocuments(ctx context.Context, db *mongo.Database, tenant string) ([]string, error) {
 	filter := bson.M{
@@ -219,14 +227,14 @@ func liveRunDocuments(ctx context.Context, db *mongo.Database, tenant string) ([
 	return ids, cur.Err()
 }
 
-// TestPurgeOrg_Mongo_DeletesALoadableRecordTheDoorRefuses: beside one
-// well-formed finished run, the org holds raw documents the strict header
-// observation refuses while the store's own load decodes them (a schema
-// version stored as a double or under a noncanonical key, a noncanonical
-// deletion key). The purge deletes every one of them through the run store,
-// objects and all, then sweeps: a record the store serves is a record the
-// purge judges, whichever spelling its header wears.
-func TestPurgeOrg_Mongo_DeletesALoadableRecordTheDoorRefuses(t *testing.T) {
+// TestPurgeOrg_Mongo_DeletesARecordTheDoorServesUnderAnOddHeader: beside one
+// well-formed finished run, the org holds raw documents whose header is
+// spelled oddly (a schema version stored as a double or under a noncanonical
+// key, a noncanonical deletion key). The read door decodes them as the
+// store's own load does and serves them, so the purge judges each one
+// (store.RunDeletable decides), deletes it through the run store, objects and
+// all, then sweeps.
+func TestPurgeOrg_Mongo_DeletesARecordTheDoorServesUnderAnOddHeader(t *testing.T) {
 	o := newOddRecordOrg(t)
 	tctx := store.WithTenant(o.ctx, o.team)
 	if _, err := o.runs.CreateRun(tctx, "ok-finished", "wf", nil); err != nil {
@@ -243,12 +251,15 @@ func TestPurgeOrg_Mongo_DeletesALoadableRecordTheDoorRefuses(t *testing.T) {
 	}
 	for id, fields := range raw {
 		if err := o.rawRun(t, id, fields); err != nil {
-			t.Fatalf("fixture: the store's load refuses the raw record %s (%v); the purge's door alone refuses it", id, err)
+			t.Fatalf("fixture: the store's load refuses the raw record %s: %v", id, err)
+		}
+		if err := o.doorVerdict(id); err != nil {
+			t.Fatalf("fixture: the read door refuses the raw record %s the load serves: %v", id, err)
 		}
 	}
 
 	if n, err := o.purger.PurgeOrg(o.ctx, "org-odd"); err != nil || !o.cascaded {
-		t.Fatalf("PurgeOrg = (%d, %v), cascaded %v; want the purge to delete the records the store's load decodes and to sweep", n, err, o.cascaded)
+		t.Fatalf("PurgeOrg = (%d, %v), cascaded %v; want the purge to delete the records the door serves and to sweep", n, err, o.cascaded)
 	}
 	live, err := liveRunDocuments(o.ctx, o.runs.DB(), o.team)
 	if err != nil || len(live) != 0 {
@@ -261,19 +272,21 @@ func TestPurgeOrg_Mongo_DeletesALoadableRecordTheDoorRefuses(t *testing.T) {
 	}
 }
 
-// TestPurgeOrg_Mongo_WithholdsThePassOnARecordTheLoadRefuses: a raw record
-// the store's load refuses too is a failed step, whichever refusal the door
-// hands on. The pass is withheld and the org stays pending: the purge judges
-// a record the door refuses only as far as the store's own load serves it.
-func TestPurgeOrg_Mongo_WithholdsThePassOnARecordTheLoadRefuses(t *testing.T) {
+// TestPurgeOrg_Mongo_WithholdsThePassOnARecordTheStoreRefuses: a raw record
+// the read door and the store's load both refuse is a failed step that names
+// the door's refusal. The pass is withheld and the org stays pending: the
+// purge judges a run only through the door, and a refusal is no verdict that
+// the run is gone.
+func TestPurgeOrg_Mongo_WithholdsThePassOnARecordTheStoreRefuses(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		fields bson.M
 		want   error
 	}{
-		// Refused by the header observation and by the load alike.
+		// The identity selectors: the header observation refuses them.
 		{"tenant key under two spellings", bson.M{"Tenant_ID": ""}, store.ErrInvalidRunDataIdentity},
-		// Refused by the load alone; the door hands the load's refusal on.
+		// The schema version: the door decodes it as the load does and
+		// answers the load's refusal.
 		{"schema version stored as a string", bson.M{"v": "1"}, store.ErrRunMetadataUndecodable},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -283,6 +296,9 @@ func TestPurgeOrg_Mongo_WithholdsThePassOnARecordTheLoadRefuses(t *testing.T) {
 			}
 			if err := o.rawRun(t, "odd-refused", c.fields); !errors.Is(err, c.want) {
 				t.Fatalf("fixture: the store's load answers %v on the raw record; want a refusal wrapping %v", err, c.want)
+			}
+			if err := o.doorVerdict("odd-refused"); !errors.Is(err, c.want) {
+				t.Fatalf("fixture: the read door answers %v on the raw record; want a refusal wrapping %v", err, c.want)
 			}
 			if n, err := o.purger.PurgeOrg(o.ctx, "org-odd"); !errors.Is(err, c.want) || !strings.Contains(err.Error(), "odd-refused") || o.cascaded {
 				t.Fatalf("PurgeOrg = (%d, %v), cascaded %v; want the pass withheld on odd-refused by %v", n, err, o.cascaded, c.want)
@@ -297,11 +313,12 @@ func TestPurgeOrg_Mongo_WithholdsThePassOnARecordTheLoadRefuses(t *testing.T) {
 	}
 }
 
-// TestPurgeOrg_Mongo_WithholdsThePassOnARunningRecordTheDoorRefuses: a raw
-// record the door refuses and the load decodes, still running, is refused by
-// the lifecycle guard every delete crosses (store.RunDeletable): the pass is
-// withheld, the record stays.
-func TestPurgeOrg_Mongo_WithholdsThePassOnARunningRecordTheDoorRefuses(t *testing.T) {
+// TestPurgeOrg_Mongo_WithholdsThePassOnARunningRecordTheDoorServes: a raw
+// record with its schema version stored as a double, still running, is served
+// by the read door as the load serves it, and refused by the lifecycle guard
+// every delete crosses (store.RunDeletable): the pass is withheld on
+// ErrRunNotDeletable, the record stays.
+func TestPurgeOrg_Mongo_WithholdsThePassOnARunningRecordTheDoorServes(t *testing.T) {
 	o := newOddRecordOrg(t)
 	if err := o.rawRun(t, "odd-vdouble-running", bson.M{"v": 1.0, "status": "running"}); err != nil {
 		t.Fatalf("fixture: the store's load refuses the raw running record: %v", err)
@@ -315,5 +332,8 @@ func TestPurgeOrg_Mongo_WithholdsThePassOnARunningRecordTheDoorRefuses(t *testin
 	}
 	if o.blobs.dropCount("odd-vdouble-running") != 0 {
 		t.Fatalf("the objects of the running record were dropped: %d", o.blobs.dropCount("odd-vdouble-running"))
+	}
+	if err := o.doorVerdict("odd-vdouble-running"); err != nil {
+		t.Fatalf("the read door refuses the running record the pass was withheld on: %v", err)
 	}
 }

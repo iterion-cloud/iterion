@@ -577,32 +577,13 @@ func (p *Purger) purgeRuns(ctx context.Context, org identity.Org, teams []identi
 // and refuses a successor born under the same ID. A run the store reports
 // gone, on either side of the judgment (ErrRunNotFound, ErrRunDeleted), is no
 // failure: the step reports gone=false, nil.
-//
-// A record the door refuses with store.ErrInvalidRunDataIdentity is read
-// unbound, as every run was before the door: on the Mongo store the strict
-// header observation refuses a schema version stored as a double and a
-// noncanonical or duplicate v or deleted_at key, records the store's own
-// load decodes; the purge judges the record the store serves
-// (store.RunDeletable decides). A record the load refuses too fails the
-// step, as before.
 func (p *Purger) deleteRun(tctx context.Context, id string) (gone bool, err error) {
 	bound, r, err := store.ObserveRunFrom(tctx, p.Runs, id)
 	if err != nil {
 		if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
 			return false, nil
 		}
-		if !errors.Is(err, store.ErrInvalidRunDataIdentity) {
-			return false, fmt.Errorf("load: %w", err)
-		}
-		// The store's own load decides: a record it serves is judged, one
-		// it refuses too fails the step.
-		if r, err = p.Runs.LoadRun(tctx, id); err != nil {
-			if errors.Is(err, store.ErrRunNotFound) || errors.Is(err, store.ErrRunDeleted) {
-				return false, nil
-			}
-			return false, fmt.Errorf("load: %w", err)
-		}
-		bound = tctx
+		return false, fmt.Errorf("load: %w", err)
 	}
 	if err := store.RunDeletable(r); err != nil {
 		return false, err
