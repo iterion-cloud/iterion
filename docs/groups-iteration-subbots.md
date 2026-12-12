@@ -144,7 +144,10 @@ workflow w:
   parent ends `failed_resumable`, its delivery is acked rather than
   redelivered until the run is `DLQ_PARKED`, the attempt's commits are
   banked, and `run_retry_skipped` says no attempt follows. Fix the bot or
-  ship the child in the runner image, then resume. A child's own engine
+  ship the child in the runner image, then resume. A routing-fold refusal
+  reads the root run's frozen policy and launch rows, which a resume
+  replays: change the child bot, or relaunch under a corrected policy or
+  rows. A child's own engine
   floor is refused the same way, under `BOT_REQUIRES_NEWER_ENGINE`
   ([bundles](bundles.md)). Both codes are deterministic, so an operator
   cancel or a drain that lands while the refusal is decided leaves the
