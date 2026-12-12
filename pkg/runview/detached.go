@@ -85,6 +85,10 @@ type detachedSpec struct {
 	// AcceptScratchLoss forwards ResumeSpec.AcceptScratchLoss as the CLI's
 	// --accept-scratch-loss (Resume only).
 	AcceptScratchLoss bool
+	// Automatic forwards ResumeSpec.Automatic as the CLI's --automatic
+	// (Resume only): the attempt the subprocess opens records a capacity
+	// retry, as the in-process resume's does (ADR-184).
+	Automatic bool
 	// AllowUnknownInputs forwards the run-level #1757 opt-out as the CLI's
 	// --allow-unknown-inputs flag: the subprocess re-runs the input check
 	// from scratch, so anything not passed here refuses where the
@@ -214,6 +218,9 @@ func buildRunnerCmd(ctx context.Context, bin string, spec detachedSpec) (*exec.C
 		}
 		if spec.AcceptScratchLoss {
 			args = append(args, "--accept-scratch-loss")
+		}
+		if spec.Automatic {
+			args = append(args, "--automatic")
 		}
 		args = appendDetachedBudgetArgs(args, spec.Budget)
 		for k, v := range spec.Answers {
@@ -626,6 +633,7 @@ func (s *Service) resumeDetached(parent context.Context, spec ResumeSpec, permis
 		Permission:        permission,
 		Force:             spec.Force,
 		AcceptScratchLoss: spec.AcceptScratchLoss,
+		Automatic:         spec.Automatic,
 		Timeout:           spec.Timeout,
 		// E2 (#652 review round 1): forward the resume-time budget
 		// override so the detached CLI subprocess raises the cap too.

@@ -2647,6 +2647,9 @@ type Checkpoint struct {
 	// InteractionQuestions embeds the questions from the interaction record
 	// so that resume is self-sufficient even if the interaction file is deleted.
 	InteractionQuestions map[string]any `json:"interaction_questions,omitempty" bson:"interaction_questions,omitempty"`
+	// PausedAt is when the run paused at this checkpoint's gate — written by
+	// the pause, read by the resume that closes the gap (ADR-184).
+	PausedAt *time.Time `json:"paused_at,omitempty" bson:"paused_at,omitempty"`
 	// BackendSessionID is the session ID of a blocked backend, enabling
 	// re-invocation with session: inherit on resume.
 	BackendSessionID string `json:"backend_session_id,omitempty" bson:"backend_session_id,omitempty"`
@@ -2793,6 +2796,11 @@ type ParallelCheckpoint struct {
 	PendingNodeID               string         `json:"pending_node_id,omitempty" bson:"pending_node_id,omitempty"`
 	PendingInteractionID        string         `json:"pending_interaction_id,omitempty" bson:"pending_interaction_id,omitempty"`
 	PendingInteractionQuestions map[string]any `json:"pending_interaction_questions,omitempty" bson:"pending_interaction_questions,omitempty"`
+	// PendingPausedAt is when the pending interaction paused the run (whole
+	// milliseconds): every checkpoint a sibling branch writes carries it to
+	// Checkpoint.PausedAt with the pointer, so the resume's cause reads the
+	// pause it closes (ADR-184).
+	PendingPausedAt *time.Time `json:"pending_paused_at,omitempty" bson:"pending_paused_at,omitempty"`
 	// Artifact allocations make a branch execution key idempotent across a
 	// restart. NextArtifactVersion is the allocator cursor per publishing node.
 	ArtifactAllocations map[string]int `json:"artifact_allocations,omitempty" bson:"artifact_allocations,omitempty"`

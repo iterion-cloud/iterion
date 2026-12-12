@@ -16,6 +16,7 @@ var resumeOpts struct {
 	force       bool
 	forceStale  bool
 	background  bool
+	automatic   bool
 
 	autoMemory      string
 	ambientContext  string
@@ -75,6 +76,7 @@ var resumeCmd = &cobra.Command{
 			AcceptScratchLoss: resumeOpts.acceptScratchLoss,
 			ForceStale:        resumeOpts.forceStale,
 			Background:        resumeOpts.background,
+			Automatic:         resumeOpts.automatic,
 
 			AutoMemory:          resumeOpts.autoMemory,
 			AmbientContext:      resumeOpts.ambientContext,
@@ -138,6 +140,8 @@ func init() {
 	f.BoolVar(&resumeOpts.forceStale, "force-stale", false, "Resume a status=running run whose engine has died (requires events.jsonl mtime ≥ 60s — server boot does this automatically)")
 	f.BoolVar(&resumeOpts.background, "background", false, "Internal: managed-runner mode for the studio server (writes .pid, suppresses interactive prompts)")
 	_ = f.MarkHidden("background")
+	f.BoolVar(&resumeOpts.automatic, "automatic", false, "Internal: the platform scheduled this resume once capacity came back (the studio server's detached runner); the attempt records a capacity retry")
+	_ = f.MarkHidden("automatic")
 	f.StringVar(&resumeOpts.autoMemory, "auto-memory", "", "backend auto-memory (MEMORY.md) override on resume: on|off. Empty inherits the workflow/node auto_memory: DSL then ITERION_AUTO_MEMORY — NOT the original launch, which is not persisted, so re-state it to keep a hermetic run hermetic. See docs/memory-and-knowledge.md.")
 	f.StringVar(&resumeOpts.ambientContext, "ambient-context", "", "ambient context override on resume: none|workspace|operator|all. Empty inherits the workflow/node ambient_context: DSL then ITERION_AMBIENT_CONTEXT — NOT the original launch, which is not persisted, so re-state it to keep the launch's choice")
 	resumeOpts.codemodeFlags.register(f)

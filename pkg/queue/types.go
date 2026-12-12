@@ -856,6 +856,17 @@ type ResumeSpec struct {
 	// back to failed_resumable. A runner that predates it leaves the run
 	// queued, as it always did, so the field changes no operator intent.
 	PriorStatus store.RunStatus `json:"prior_status,omitempty"`
+	// Cause names why this delivery resumes the run when its trigger knows
+	// it beyond PriorStatus (ADR-184): a capacity retry the platform
+	// scheduled, or — set by the runner — a recovery after the runner that
+	// executed the run was lost. Empty: PriorStatus and the claim decide.
+	Cause store.AttemptCauseKind `json:"cause,omitempty"`
+	// CauseFromRun is set by the runner when the run's own state named
+	// Cause, not the trigger: a delivery that reads its run parked again
+	// since its publication (a redelivery). PriorStatus then no longer
+	// names anything — it is the earlier attempt's — and an empty Cause
+	// leaves the claim to decide.
+	CauseFromRun bool `json:"-"`
 	// AcceptScratchLoss is the operator's consent to resume although the
 	// run's scratch does not travel — Force never gives it. It is spent by
 	// the claim of this publication: a runner applies it only while the run

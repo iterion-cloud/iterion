@@ -410,6 +410,9 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 	if _, err := s.CreateRun(ctx, runID, "demo", nil); err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}
+	// The pending gate's pause time, whole milliseconds in a zone of its own:
+	// the resume's cause reads it back (ADR-184).
+	pendingPausedAt := time.Date(2026, 12, 3, 18, 40, 7, 21_000_000, time.FixedZone("CET", 3600))
 	cp := &store.Checkpoint{
 		NodeID:        "dispatch",
 		InteractionID: "interaction-1",
@@ -445,6 +448,7 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 			PendingNodeID:               "gate",
 			PendingInteractionID:        "interaction-1",
 			PendingInteractionQuestions: map[string]any{"approved": "bool"},
+			PendingPausedAt:             &pendingPausedAt,
 			ArtifactAllocations:         map[string]int{"branch/gate/outer=2": 3},
 			NextArtifactVersion:         map[string]int{"gate": 4},
 			Branches: map[string]*store.BranchCheckpoint{
@@ -514,6 +518,9 @@ func testParallelCheckpointRoundTrip(t *testing.T, s store.RunStore) {
 	branch := got.Branches["branch_dispatch_0"]
 	if got.InvocationKey != "dispatch@outer=2" || got.PendingNodeID != "gate" || got.NextArtifactVersion["gate"] != 4 {
 		t.Fatalf("parallel metadata after round-trip = %+v", got)
+	}
+	if got.PendingPausedAt == nil || !got.PendingPausedAt.Equal(pendingPausedAt) {
+		t.Fatalf("pending gate's pause time after round-trip = %v, want %v", got.PendingPausedAt, pendingPausedAt)
 	}
 	if branch == nil || branch.CurrentNodeID != "gate" || branch.Outputs["work"]["result"] != "ok" || branch.LoopCounters["retry"] != 1 {
 		t.Fatalf("branch checkpoint after round-trip = %+v", branch)
@@ -3333,9 +3340,10 @@ func testUserMessagesInbox(t *testing.T, s store.RunStore) {
 // human gate with an empty answer.
 func testPausePointerLifecycle(t *testing.T, s store.RunStore) {
 	ctx := testCtx()
+	pausedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	cp := func() *store.Checkpoint {
 		return &store.Checkpoint{NodeID: "gate", InteractionID: "I1",
-			InteractionQuestions: map[string]any{"approve": "yes?"}}
+			InteractionQuestions: map[string]any{"approve": "yes?"}, PausedAt: &pausedAt}
 	}
 
 	// Cancel consumes: pause → cancelled clears the pointer, keeps the node.
@@ -3344,6 +3352,10 @@ func testPausePointerLifecycle(t *testing.T, s store.RunStore) {
 	}
 	if err := s.PauseRun(ctx, "pp-cancel", cp()); err != nil {
 		t.Fatal(err)
+	}
+	// The pause's time (ADR-184) reads back as the pause wrote it.
+	if r, err := s.LoadRun(ctx, "pp-cancel"); err != nil || r.Checkpoint == nil || r.Checkpoint.PausedAt == nil || !r.Checkpoint.PausedAt.Equal(pausedAt) {
+		t.Fatalf("checkpoint paused_at did not round-trip: %v, %+v", err, r)
 	}
 	if err := s.UpdateRunStatus(ctx, "pp-cancel", store.RunStatusCancelled, "operator cancel"); err != nil {
 		t.Fatal(err)
