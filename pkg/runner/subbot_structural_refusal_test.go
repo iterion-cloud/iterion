@@ -68,10 +68,12 @@ func TestPodEngine_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T)
 	}
 	kindlessStoreChild := strings.Replace(subbotTestChild, "  entry: work", "  business_stores:\n    crm:\n      namespace: \"a\"\n  entry: work", 1)
 	optionalStoreChild := strings.Replace(subbotTestChild, "  entry: work", "  business_stores:\n    crm:\n      kind: db\n      namespace: \"a\"\n  entry: work", 1)
-	if kindlessStoreChild == subbotTestChild || optionalStoreChild == subbotTestChild {
+	requiredStoreChild := strings.Replace(subbotTestChild, "  entry: work", "  business_stores:\n    crm:\n      kind: db\n      namespace: \"a\"\n      required: true\n  entry: work", 1)
+	if kindlessStoreChild == subbotTestChild || optionalStoreChild == subbotTestChild || requiredStoreChild == subbotTestChild {
 		t.Fatal("precondition: the business-store children were not given their declaration")
 	}
 	requiredCRM := []store.ContextRef{{ID: "crm", Kind: "db", Namespace: "a", Required: true}}
+	optionalCRM := []store.ContextRef{{ID: "crm", Kind: "db", Namespace: "a"}}
 	for _, tc := range []struct {
 		name     string
 		source   string
@@ -97,9 +99,10 @@ func TestPodEngine_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T)
 			words: []string{`subbot "child.bot"`, "invalid business-store declaration", "business_stores[0].kind is required"}},
 		{name: "child's business store conflicts with the parent's", source: "child.bot", child: optionalStoreChild, stores: requiredCRM, refused: true,
 			words: []string{`subbot "child.bot"`, "invalid business-store declaration", `conflicting execution context business store "crm"`}},
+		{name: "child's required business store conflicts with the parent's optional one", source: "child.bot", child: requiredStoreChild, stores: optionalCRM, refused: true,
+			words: []string{`subbot "child.bot"`, "invalid business-store declaration", `conflicting execution context business store "crm"`}},
 		{name: "control: the child finishes", source: "child.bot", child: subbotTestChild},
-		{name: "control: the child's business store matches the parent's", source: "child.bot", child: optionalStoreChild,
-			stores: []store.ContextRef{{ID: "crm", Kind: "db", Namespace: "a"}}},
+		{name: "control: the child's business store matches the parent's", source: "child.bot", child: optionalStoreChild, stores: optionalCRM},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, st := subbotTestRunner(t)
