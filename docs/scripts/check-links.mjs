@@ -10,9 +10,10 @@
 // The checker BLOCKS publishing, so a false positive costs as much as a hole
 // and is harder to see. Every predicate here is exported and exercised against
 // a built fixture by check-links.test.mjs — `task docs:links:test`.
-import { readFileSync, readdirSync, statSync, existsSync, realpathSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+import { invokedDirectly } from './invoked-directly.mjs'
 import { dirname, join } from 'node:path'
 import posixpath from 'node:path/posix'
 
@@ -124,7 +125,27 @@ export function repoResolver(repoRoot) {
   return (relpath) => tracked.has(relpath)
 }
 
+// CHANGELOG_BODY_OPEN is the container the theme mounts a changelog page's
+// body in (docs/.vitepress/theme/index.ts). That body is release history:
+// commit text linking files as they were, which later renames leave behind,
+// so its links are not the site's to keep alive. The body's vocabulary has
+// no div (changelog-inert.mjs), so the container ends at the first </div>.
+export const CHANGELOG_BODY_OPEN = '<div class="vp-doc changelog-inert">'
+
+// withoutChangelogBody returns a page's HTML without the changelog body; an
+// open container with no close is an error, not a page to read whole.
+export function withoutChangelogBody(html, page) {
+  let out = html
+  for (let at = out.indexOf(CHANGELOG_BODY_OPEN); at >= 0; at = out.indexOf(CHANGELOG_BODY_OPEN, at)) {
+    const end = out.indexOf('</div>', at + CHANGELOG_BODY_OPEN.length)
+    if (end < 0) throw new Error(`${page}: the changelog body opens at ${at} and never closes`)
+    out = out.slice(0, at) + out.slice(end + '</div>'.length)
+  }
+  return out
+}
+
 // brokenLinks audits every built page of dist and returns href -> Set(pages).
+// Links inside a changelog body are not audited (withoutChangelogBody).
 // `repoHas(relpath)` answers whether github.com serves that path of this
 // repository.
 export function brokenLinks({ dist, distFiles, repoHas }) {
@@ -139,7 +160,7 @@ export function brokenLinks({ dist, distFiles, repoHas }) {
     if (!rel.endsWith('.html')) continue
     const page = rel
     const pagedir = posixpath.dirname(page)
-    const html = readFileSync(join(dist, rel), 'utf8')
+    const html = withoutChangelogBody(readFileSync(join(dist, rel), 'utf8'), page)
     let m
     hrefRe.lastIndex = 0
     while ((m = hrefRe.exec(html))) {
@@ -205,16 +226,4 @@ function main() {
   console.log(`links: all internal + github targets resolve ✓ (${distFiles.size} files scanned)`)
 }
 
-// Through the REAL path of argv[1]: `import.meta.url` is already resolved, so
-// comparing it to an unresolved argv[1] left a publish-blocking gate that
-// printed nothing and exited 0 when it was invoked through a symlinked path.
-// `existsSync` first because `realpathSync` THROWS on a path that is not
-// there, and this runs at module load — a throw here would kill the importer,
-// which is how this file is read by its own tests.
-//
-// One residue, deliberately not chased: under `--preserve-symlinks-main`
-// node leaves `import.meta.url` unresolved, the two sides disagree again and
-// main() does not run. Nothing in this repository sets that flag.
-const invokedDirectly =
-  process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
-if (invokedDirectly) main()
+if (invokedDirectly(import.meta.url)) main()

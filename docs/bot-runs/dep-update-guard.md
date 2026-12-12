@@ -1332,7 +1332,7 @@ class this bot exists to catch in other people's diffs.
 - Versions: bot 2.1.0 → 2.2.0 · iterion `9d5efc6c` (runner image `:edge`
   `sha256:c499ba03`)
 - Method: `/vetty` on
-  [socialgouv/buildkit-operator#5](https://github.com/SocialGouv/buildkit-operator/pull/5)
+  [socialgouv/buildkit-operator#5](https://github.com/SocialGouv-historique/buildkit-operator/pull/5)
   (a `golang:1.26` digest bump), cloud run on `ovh-prod`, sandbox
   `iterion-sandbox-sec:edge`, `gate_context: iterion/review`,
   `arm_automerge: true`.

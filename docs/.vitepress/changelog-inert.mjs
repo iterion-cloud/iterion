@@ -13,7 +13,7 @@
 // `vitepress build` of a hostile changelog.
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import MarkdownIt from 'markdown-it'
 import { githubSlug } from './github-slug.mjs'
 
@@ -147,12 +147,28 @@ rules.heading_open = (tokens, idx) => {
 }
 rules.heading_close = (tokens, idx) => `</${tokens[idx].tag}>\n`
 
+// These repositories lived under github.com/SocialGouv, an owner name that
+// now belongs to an unrelated organisation, where a repository of the same
+// name would take over every old link. A link into one of them points where
+// what it names lives now, under the repository's canonical name: iterion was
+// transferred to iterion-cloud with its issues and pull requests; the
+// history of claw-code-go and buildkit-operator stayed in the renamed
+// organisation SocialGouv-historique. The link text stays as written, and the
+// owner's other repositories are left alone.
+const MOVED_REPOS = {
+  'iterion': 'iterion-cloud/iterion',
+  'claw-code-go': 'SocialGouv-historique/claw-code-go',
+  'buildkit-operator': 'SocialGouv-historique/buildkit-operator',
+}
+const MOVED_REPO = new RegExp(`^https://github\\.com/socialgouv/(${Object.keys(MOVED_REPOS).join('|')})(?=[/#?]|$)`, 'i')
+const movedRepoHref = (href) => href.replace(MOVED_REPO, (_m, repo) => `https://github.com/${MOVED_REPOS[repo.toLowerCase()]}`)
+
 // A link keeps its target only when it is an absolute https URL; any other
 // href — http, relative, a fragment, mailto:, javascript:, protocol-relative
 // — leaves the link text alone.
 const keptHref = (token) => {
   const href = token.attrGet('href') || ''
-  return /^https:\/\/[^/]/i.test(href) ? href : null
+  return /^https:\/\/[^/]/i.test(href) ? movedRepoHref(href) : null
 }
 const linkHref = (open) => (open.meta?.nested ? null : keptHref(open))
 rules.link_open = (tokens, idx) => {
@@ -197,6 +213,13 @@ rules.why_fold_close = () => '</p>\n</details>\n'
 const MAX_LINE_DEPTH = 8
 const CONTAINER_MARKER = /^(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)|^>/
 
+// normalizeNewlines turns CRLF and a lone CR into LF, as markdown-it does
+// before it parses: capLineDepth then sees the lines the parser sees.
+const normalizeNewlines = (src) => src.replace(/\r\n?/g, '\n')
+
+// prepareSource is the source both renderers parse.
+const prepareSource = (src) => capLineDepth(normalizeNewlines(src))
+
 // capLineDepth escapes, on each line, the first container marker past
 // MAX_LINE_DEPTH.
 export function capLineDepth(src) {
@@ -227,7 +250,7 @@ export function capLineDepth(src) {
 export function renderChangelog(src) {
   if (typeof src !== 'string') throw new TypeError(`renderChangelog: want a string source, got ${typeof src}`)
   const nonce = `changelog-end-${randomUUID()}`
-  const html = md.render(`${capLineDepth(src)}\n\n${nonce}\n`, {})
+  const html = md.render(`${prepareSource(src)}\n\n${nonce}\n`, {})
   const tail = `<p>${nonce}</p>\n`
   if (!html.endsWith(tail)) {
     throw new Error(`changelog render truncated: the output does not end with the closing nonce ${nonce} (${html.includes(nonce) ? 'an open block swallowed it' : 'the parser dropped the tail'})`)
@@ -249,7 +272,7 @@ const SEARCH_SLUG = /^[0-9a-z-]+$/
 // heading are not indexed.
 export function renderChangelogSearch(src) {
   if (typeof src !== 'string') throw new TypeError(`renderChangelogSearch: want a string source, got ${typeof src}`)
-  const tokens = md.parse(capLineDepth(src), {})
+  const tokens = md.parse(prepareSource(src), {})
   let out = ''
   for (const token of tokens) {
     if (token.type !== 'heading_open' || token.tag !== 'h2' || token.level !== 0) continue
@@ -271,4 +294,45 @@ export function refuseChangelogSources(vpMd) {
       throw new Error(`${page} renders through changelog-inert.mjs only, never through the VitePress markdown pipeline`)
     }
   })
+}
+
+// LEAN_PAYLOAD matches the changelog body in a page chunk's page data: the
+// JSON key and its base64 value, the quotes bare or backslash-escaped as the
+// minifier writes the JSON string.
+const LEAN_PAYLOAD = /(\\?")changelogHtmlBase64\1:\1[A-Za-z0-9+/=]*\1/g
+
+// leanChangelogChunks is the Vite plugin that drops the changelog body from
+// the lean chunk of each changelog page. VitePress loads a page's lean chunk
+// (`<page>.lean.js`, written in its generateBundle) on the first visit only,
+// to hydrate the server-rendered HTML, which already holds the body; every
+// later visit loads the full chunk. The lean chunk carries
+// `changelogHtmlBase64: null` instead, and the theme reads the body from the
+// server-rendered container. The plugin runs after VitePress's own
+// generateBundle (enforce: 'post') and fails the build when a changelog lean
+// chunk does not carry exactly one body, or when none is found.
+export function leanChangelogChunks(srcDir) {
+  let ssr = false
+  return {
+    name: 'iterion:lean-changelog-chunks',
+    enforce: 'post',
+    configResolved(config) {
+      ssr = !!config.build.ssr
+    },
+    generateBundle(_options, bundle) {
+      if (ssr) return
+      let stripped = 0
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk' || !chunk.fileName.endsWith('.lean.js') || !chunk.facadeModuleId) continue
+        const page = relative(srcDir, chunk.facadeModuleId).split(sep).join('/')
+        if (!isChangelogPage(page)) continue
+        const found = chunk.code.match(LEAN_PAYLOAD) || []
+        if (found.length !== 1) {
+          throw new Error(`lean chunk ${chunk.fileName} of ${page}: want one changelogHtmlBase64 entry, found ${found.length}`)
+        }
+        chunk.code = chunk.code.replace(LEAN_PAYLOAD, (_m, q) => `${q}changelogHtmlBase64${q}:null`)
+        stripped++
+      }
+      if (stripped === 0) throw new Error('no changelog lean chunk in the client bundle: VitePress no longer names its lean chunks as this plugin expects')
+    },
+  }
 }

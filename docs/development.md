@@ -449,6 +449,6 @@ The labels `schedule-related`, `cloud-related`, and `extensions/state` above are
 - `pkg/server` registers the HTTP route table that generates `openapi.json`; `task openapi:check` guards the committed spec and studio types.
 - `bots/` is the editable full catalogue. `pkg/cli/templates/dispatch_bots/` is generated for the embedded zero-config subset; do not hand-maintain the copies.
 - Studio's production build is copied into `pkg/server/static` and embedded into the Go binary.
-- The in-process multi-provider runtime lives in `pkg/claw`, folded from [`claw-code-go`](https://github.com/SocialGouv/claw-code-go) and maintained here as first-party code ([the fold](agents/backends/clawfold.md)): change it like any other package. Keep `go.mod`, `go.sum`, and `vendor/` consistent.
+- The in-process multi-provider runtime lives in `pkg/claw`, folded from [`claw-code-go`](https://github.com/iterion-cloud/claw-code-go) and maintained here as first-party code ([the fold](agents/backends/clawfold.md)): change it like any other package. Keep `go.mod`, `go.sum`, and `vendor/` consistent.
 
 Before opening a change, run the gates your diff concerns (the narrower block above; `task check:fast` covers the cheap cross-cutting layer) and finish with `devbox run -- task check` when practical. Changes to OpenAPI, the SDK, Helm, desktop, or live-test declarations also need their domain-specific checks above.

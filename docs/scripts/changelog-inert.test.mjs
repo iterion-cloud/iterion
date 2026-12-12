@@ -153,6 +153,44 @@ test('the search index reads top-level release headings only, in a placeholder-f
     '<p>x 001 y (2026-01-01)</p>\n')
 })
 
+for (const [name, eol] of [['a lone CR', '\r'], ['CRLF', '\r\n']]) {
+  test(`a line broken by ${name} opens at most eight containers too`, () => {
+    const src = `* **docs:** a${eol}- ${'- '.repeat(60)}x${eol}${eol}## [0.0.1](https://example.org) (2020-01-01)${eol}${eol}* tail entry${eol}`
+    const fragment = render(src)
+    assertAllowed(fragment)
+    assert.ok(fragment.textContent.includes('tail entry'))
+    assert.match(renderChangelogSearch(src), /id="001-2020-01-01"/)
+  })
+}
+
+test('a link into a repository that left SocialGouv points where its history lives', () => {
+  const cases = [
+    ['https://github.com/SocialGouv/iterion/commit/abc', 'https://github.com/iterion-cloud/iterion/commit/abc'],
+    ['https://github.com/SocialGouv/iterion', 'https://github.com/iterion-cloud/iterion'],
+    ['https://github.com/SocialGouv/iterion/', 'https://github.com/iterion-cloud/iterion/'],
+    ['https://github.com/socialgouv/iterion#x', 'https://github.com/iterion-cloud/iterion#x'],
+    ['https://github.com/SOCIALGOUV/iterion?a=1', 'https://github.com/iterion-cloud/iterion?a=1'],
+    ['https://github.com/SocialGouv/Iterion/pull/2', 'https://github.com/iterion-cloud/iterion/pull/2'],
+    ['https://github.com/SocialGouv/claw-code-go/issues/16', 'https://github.com/SocialGouv-historique/claw-code-go/issues/16'],
+    ['https://github.com/socialgouv/Claw-Code-Go', 'https://github.com/SocialGouv-historique/claw-code-go'],
+    ['https://github.com/socialgouv/buildkit-operator/issues/6', 'https://github.com/SocialGouv-historique/buildkit-operator/issues/6'],
+    ['https://github.com/SocialGouv/BUILDKIT-OPERATOR#readme', 'https://github.com/SocialGouv-historique/buildkit-operator#readme'],
+    ['https://github.com/SocialGouv/iterion-foo/x', 'https://github.com/SocialGouv/iterion-foo/x'],
+    ['https://github.com/SocialGouv/claw-code-go-x/y', 'https://github.com/SocialGouv/claw-code-go-x/y'],
+    ['https://github.com/SocialGouv/ultra11y/issues/223', 'https://github.com/SocialGouv/ultra11y/issues/223'],
+    ['https://github.com/SocialGouv/other/iterion', 'https://github.com/SocialGouv/other/iterion'],
+    ['https://example.org/SocialGouv/iterion', 'https://example.org/SocialGouv/iterion'],
+  ]
+  for (const [href, want] of cases) {
+    const a = render(`[the text](${href})\n`).querySelector('a')
+    assert.equal(a.getAttribute('href'), want, href)
+    assert.equal(a.textContent, 'the text', href)
+  }
+  const auto = render('<https://github.com/SocialGouv/iterion/issues/1>\n').querySelector('a')
+  assert.equal(auto.getAttribute('href'), 'https://github.com/iterion-cloud/iterion/issues/1')
+  assert.equal(auto.textContent, 'https://github.com/SocialGouv/iterion/issues/1')
+})
+
 test('a line opens at most eight containers; the next marker is text', () => {
   const bomb = `* ${'- '.repeat(60)}x`
   assert.equal(capLineDepth(bomb), `* ${'- '.repeat(7)}\\${'- '.repeat(53)}x`)

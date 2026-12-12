@@ -127,6 +127,7 @@ graph TD
 ## x !~{001}~ "y" (2026-01-01)
 
 * **unicode:** é 日本 — ünïcødé
+* **docs:** a bare CR\r- ${'- '.repeat(60)}x
 
 ### Fuzz
 
@@ -275,7 +276,7 @@ const pageChunks = (name) => readdirSync(join(dist, 'assets'))
   .filter((f) => new RegExp(`^${name}\\.md\\.[\\w-]+(\\.lean)?\\.js$`).test(f))
 
 for (const name of ['changelog', 'changelog_v0']) {
-  test(`${name}: the full and lean chunks parse and carry the markers verbatim`, () => {
+  test(`${name}: both chunks parse; the full one carries the markers verbatim, the lean one no body`, () => {
     const chunks = pageChunks(name)
     assert.equal(chunks.length, 2, `want a full and a lean chunk, got ${chunks}`)
     for (const chunk of chunks) {
@@ -283,6 +284,14 @@ for (const name of ['changelog', 'changelog_v0']) {
       // Parsed, not run: the chunks import the browser framework.
       const check = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' })
       assert.equal(check.status, 0, `${chunk} does not parse: ${check.stderr}`)
+      if (chunk.endsWith('.lean.js')) {
+        // The first visit hydrates the server-rendered body: the lean chunk
+        // carries none (leanChangelogChunks).
+        const code = readFileSync(file, 'utf8')
+        assert.match(code, /"changelogHtmlBase64":null/, `${chunk}: the body is not dropped from the lean chunk`)
+        assert.ok(code.length < 4096, `${chunk}: ${code.length} bytes, want a lean chunk without the body`)
+        continue
+      }
       const data = /"changelogHtmlBase64":"([A-Za-z0-9+/=]*)"/.exec(readFileSync(file, 'utf8'))
       assert.ok(data, `${chunk}: no base64 page data`)
       const html = Buffer.from(data[1], 'base64').toString('utf8')
@@ -300,7 +309,8 @@ test('the rendered changelog ships in the changelog page chunks only', () => {
     if (content.includes('"changelogHtmlBase64":"')) carriers.push(relative(dist, file))
     assert.ok(!content.includes('zq7-fold-sentinel'), `${relative(dist, file)} carries changelog text in clear`)
   }
-  assert.deepEqual(carriers.sort(), [...pageChunks('changelog'), ...pageChunks('changelog_v0')].map((f) => `assets/${f}`).sort())
+  const full = [...pageChunks('changelog'), ...pageChunks('changelog_v0')].filter((f) => !f.endsWith('.lean.js'))
+  assert.deepEqual(carriers.sort(), full.map((f) => `assets/${f}`).sort())
   assert.ok(existsSync(join(dist, 'changelog.html')))
 })
 
@@ -324,4 +334,77 @@ test('the search index holds the changelog pages\' release headings only', async
   for (const unwanted of ['#bug-fixes', '#fuzz', '#changelog', '#img-', 'vite']) {
     assert.deepEqual(anchors.filter((a) => a.includes(unwanted)), [], unwanted)
   }
+})
+
+// hydrate runs the built client on one served page (changelog-hydration.harness.mjs):
+// what a browser shows once Vue hydrates and follows the SPA links given.
+const harness = join(dirname(fileURLToPath(import.meta.url)), 'changelog-hydration.harness.mjs')
+const hydrate = (urlPath, htmlFile, spa = [], options = {}) => {
+  const run = spawnSync(process.execPath, [harness, dist, urlPath, htmlFile, spa.join(','), JSON.stringify(options)], { encoding: 'utf8', timeout: 120000 })
+  assert.equal(run.status, 0, `harness on ${urlPath} exited ${run.status}: ${run.stderr}`)
+  return JSON.parse(run.stdout.trim().split('\n').at(-1))
+}
+const isV0 = (s) => s.text.includes('Changelog — v0.x')
+const holdsBody = (s, v0) => s.containers === 1 && s.text.includes(TAIL) && isV0(s) === v0
+
+test('a first visit hydrates the server-rendered body, and SPA navigation renders the others', () => {
+  const run = hydrate('/iterion/changelog', 'changelog.html', ['/iterion/changelog/v0', '/iterion/changelog'])
+  assert.ok(run.mounted, 'the app did not mount')
+  assert.deepEqual(run.problems, [])
+  assert.deepEqual(run.navigations, [])
+  const [first, v0, back] = run.states
+  assert.ok(run.states.every((st) => st.settled), JSON.stringify(run.states.map((st) => st.label + ':' + st.settled)))
+  assert.ok(holdsBody(first, false), JSON.stringify(first).slice(0, 300))
+  assert.ok(holdsBody(v0, true), JSON.stringify(v0).slice(0, 300))
+  assert.ok(holdsBody(back, false), JSON.stringify(back).slice(0, 300))
+  assert.match(run.chunks[0], /^assets\/changelog\.md\.[\w-]+\.lean\.js$/)
+})
+
+for (const [urlPath, page, hash] of [
+  ['/iterion/changelog/#features', '/iterion/changelog', '#features'],
+  ['/iterion/changelog/v0/#001-2020-01-01', '/iterion/changelog/v0', '#001-2020-01-01'],
+  ['/iterion/changelog/index.html#features', '/iterion/changelog', '#features'],
+  ['/iterion/changelog/', '/iterion/changelog', ''],
+]) {
+  test(`${urlPath}, answered by the host's 404 page, renders the body in the app`, () => {
+    const run = hydrate(urlPath, '404.html')
+    assert.ok(run.mounted, 'the app did not mount')
+    assert.deepEqual(run.problems, [])
+    assert.deepEqual(run.navigations.filter((n) => n.kind === 'load'), [], 'a document load')
+    const [first] = run.states
+    assert.ok(first.settled, JSON.stringify(first).slice(0, 300))
+    assert.equal(first.path, page)
+    assert.equal(first.hash, hash)
+    assert.ok(holdsBody(first, page.endsWith('/v0')), JSON.stringify(first).slice(0, 300))
+    // The second load in the app imports the full chunk.
+    assert.ok(run.chunks.some((c) => /\.md\.[\w-]+\.js$/.test(c) && !c.endsWith('.lean.js')), JSON.stringify(run.chunks))
+  })
+}
+
+test('the canonical URL without a server-rendered body fails, and loads nothing again', () => {
+  const run = hydrate('/iterion/changelog', '404.html')
+  assert.deepEqual(run.navigations, [])
+  assert.equal(run.chunks.filter((c) => /^assets\/changelog\.md\./.test(c)).length, 1, JSON.stringify(run.chunks))
+  assert.ok(run.problems.some((p) => p.includes('no server-rendered one is mounted at /iterion/changelog')), JSON.stringify(run.problems))
+})
+
+test('a second load in the app that still carries no body fails loudly', () => {
+  const run = hydrate('/iterion/changelog/#features', '404.html', [], { secondLoadLean: true })
+  assert.ok(run.chunks.some((c) => c.endsWith('.lean.js?second-load')), JSON.stringify(run.chunks))
+  assert.ok(run.problems.some((p) => p.includes('after a second load in the app')), JSON.stringify(run.problems))
+  assert.deepEqual(run.navigations.filter((n) => n.kind === 'load'), [])
+})
+
+test('opening the menu while the in-app load is on its way renders the body', () => {
+  const run = hydrate('/iterion/changelog/#features', '404.html', [], { onMount: 'menu' })
+  assert.deepEqual(run.actions, ['opened the menu'])
+  assert.deepEqual(run.problems, [])
+  assert.ok(holdsBody(run.states[0], false), JSON.stringify(run.states[0]).slice(0, 300))
+})
+
+test('a link clicked before the in-app load starts wins', () => {
+  const run = hydrate('/iterion/changelog/', '404.html', [], { onMount: '/iterion/' })
+  assert.deepEqual(run.actions, ['clicked /iterion/'])
+  assert.deepEqual(run.problems, [])
+  assert.equal(run.states[0].path, '/iterion/')
 })

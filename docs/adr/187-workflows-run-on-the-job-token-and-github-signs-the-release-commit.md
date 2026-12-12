@@ -334,8 +334,10 @@ in their own changes and keep token-bureau until then.
   fold as the one disclosure, links paired by nesting. The page data
   carries the result base64-encoded, an alphabet that spells no Vite or
   Rollup placeholder, and the theme mounts it with `v-html`, which Vue never
-  compiles. The local search index, a module of the bundle too, receives
-  the top-level release headings only, in `[0-9A-Za-z.() -]`. A line opens
+  compiles. The lean chunk a first visit hydrates with carries no body: the
+  theme reads it from the server-rendered page. The local search index, a
+  module of the bundle too, receives the top-level release headings only,
+  in `[0-9A-Za-z.() -]`. A line opens
   at most eight containers, and a render whose closing nonce is missing
   fails the build rather than publish a truncated history. The VitePress
   markdown renderer refuses the changelog sources, which `vitepress dev`

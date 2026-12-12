@@ -1,7 +1,7 @@
 # CI performance — buildkit-operator migration (measured)
 
 Evidence file for the `image.yml` migration to
-[buildkit-operator](https://github.com/SocialGouv/buildkit-operator): amd64 builds
+[buildkit-operator](https://github.com/iterion-cloud/buildkit-operator): amd64 builds
 on the in-house buildkit-operator warm daemon, arm64 on a native GitHub arm runner,
 merged into one multi-arch index. Goal: prove or disprove, with real numbers, the
 speed gain vs the previous `docker buildx` + QEMU multi-arch path. All numbers below
