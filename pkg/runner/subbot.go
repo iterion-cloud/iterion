@@ -284,6 +284,39 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		// parent's rows (msg.ModelOverrides) folded the policy for the
 		// parent's bot: they never reach the child.
 		childBotID, childBot := runview.SubbotChildBotIdentity(childPath, childBundle)
+		// The child's OWN bundle meets the runner's engine gate, as the
+		// parent's did at launch. Left to the engine's gate alone, a child
+		// opened from another bundle only draws a warning on a build that
+		// carries no orderable version, so a floored child runs unchecked on
+		// a prerelease or dev fleet. Same decision as the parent's own bundle
+		// (engineRequirementRefusal, escape hatch included), taken before any
+		// child run is recorded — at every depth of a subbot tree, a child's
+		// own engine being wired with this same closure (below).
+		//
+		// No verdict is written for it: the child has no run yet, and a
+		// terminal verdict written on the parent would be overwritten by the
+		// settlement its engine makes of the node failure. That settlement is
+		// what carries the refusal: the engine records a node failure under
+		// its RuntimeError's code, so the refusal is typed
+		// BOT_REQUIRES_NEWER_ENGINE and the parent ends failed_resumable with
+		// it, its error naming the child's floor, this build and the way out.
+		//
+		// The cause carries the refusal's words and none of the runner's
+		// pre-engine sentinels. Those settle a delivery through the arm
+		// written for a refusal raised BEFORE the engine ran — a launch
+		// already terminal, a resume released back where it waits — and this
+		// death comes after nodes have run. Through classifyExecResult's
+		// deterministic arm the parent's delivery is acked, never redelivered,
+		// and treated as the mid-run death it is: run_retry_skipped says no
+		// attempt follows (recordDeliveryEnd) and this attempt's commits are
+		// banked (bankIfBankable).
+		if refusal := r.engineRequirementRefusal(msg.RunID, childBotID, engineBuild(), childBundle); refusal != nil {
+			return nil, &runtime.RuntimeError{
+				Code:    runtime.ErrCodeBotRequiresNewerEngine,
+				Message: fmt.Sprintf("the child bot %q is refused by this runner", childBotID),
+				Cause:   errors.New(refusal.Error()),
+			}
+		}
 		root := tree
 		if root == nil {
 			rootRun, lerr := readRun(ctx, r.cfg.Store, msg.RunID)
