@@ -165,17 +165,17 @@ for (const [name, eol] of [['a lone CR', '\r'], ['CRLF', '\r\n']]) {
 
 test('a link into a repository that left SocialGouv points where its history lives', () => {
   const cases = [
-    ['https://github.com/SocialGouv/iterion/commit/abc', 'https://github.com/iterion-cloud/iterion/commit/abc'],
-    ['https://github.com/SocialGouv/iterion', 'https://github.com/iterion-cloud/iterion'],
-    ['https://github.com/SocialGouv/iterion/', 'https://github.com/iterion-cloud/iterion/'],
-    ['https://github.com/socialgouv/iterion#x', 'https://github.com/iterion-cloud/iterion#x'],
-    ['https://github.com/SOCIALGOUV/iterion?a=1', 'https://github.com/iterion-cloud/iterion?a=1'],
-    ['https://github.com/SocialGouv/Iterion/pull/2', 'https://github.com/iterion-cloud/iterion/pull/2'],
+    ['https://github.com/SocialGouv/iterion/commit/abc', 'https://github.com/iterion-cloud/iterion/commit/abc'], // rename-module:keep
+    ['https://github.com/SocialGouv/iterion', 'https://github.com/iterion-cloud/iterion'], // rename-module:keep
+    ['https://github.com/SocialGouv/iterion/', 'https://github.com/iterion-cloud/iterion/'], // rename-module:keep
+    ['https://github.com/socialgouv/iterion#x', 'https://github.com/iterion-cloud/iterion#x'], // rename-module:keep
+    ['https://github.com/SOCIALGOUV/iterion?a=1', 'https://github.com/iterion-cloud/iterion?a=1'], // rename-module:keep
+    ['https://github.com/SocialGouv/Iterion/pull/2', 'https://github.com/iterion-cloud/iterion/pull/2'], // rename-module:keep
     ['https://github.com/SocialGouv/claw-code-go/issues/16', 'https://github.com/SocialGouv-historique/claw-code-go/issues/16'],
     ['https://github.com/socialgouv/Claw-Code-Go', 'https://github.com/SocialGouv-historique/claw-code-go'],
     ['https://github.com/socialgouv/buildkit-operator/issues/6', 'https://github.com/SocialGouv-historique/buildkit-operator/issues/6'],
     ['https://github.com/SocialGouv/BUILDKIT-OPERATOR#readme', 'https://github.com/SocialGouv-historique/buildkit-operator#readme'],
-    ['https://github.com/SocialGouv/iterion-foo/x', 'https://github.com/SocialGouv/iterion-foo/x'],
+    ['https://github.com/SocialGouv/iterion-foo/x', 'https://github.com/SocialGouv/iterion-foo/x'], // rename-module:keep
     ['https://github.com/SocialGouv/claw-code-go-x/y', 'https://github.com/SocialGouv/claw-code-go-x/y'],
     ['https://github.com/SocialGouv/ultra11y/issues/223', 'https://github.com/SocialGouv/ultra11y/issues/223'],
     ['https://github.com/SocialGouv/other/iterion', 'https://github.com/SocialGouv/other/iterion'],
@@ -186,9 +186,9 @@ test('a link into a repository that left SocialGouv points where its history liv
     assert.equal(a.getAttribute('href'), want, href)
     assert.equal(a.textContent, 'the text', href)
   }
-  const auto = render('<https://github.com/SocialGouv/iterion/issues/1>\n').querySelector('a')
+  const auto = render('<https://github.com/SocialGouv/iterion/issues/1>\n').querySelector('a') // rename-module:keep
   assert.equal(auto.getAttribute('href'), 'https://github.com/iterion-cloud/iterion/issues/1')
-  assert.equal(auto.textContent, 'https://github.com/SocialGouv/iterion/issues/1')
+  assert.equal(auto.textContent, 'https://github.com/SocialGouv/iterion/issues/1') // rename-module:keep
 })
 
 test('a line opens at most eight containers; the next marker is text', () => {
