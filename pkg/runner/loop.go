@@ -2935,15 +2935,19 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// alone, and a bot written for a newer engine may carry syntax this build
 	// cannot compile. Loaded first, that bot would settle on the compile error
 	// (IR_UNLOADABLE) and send the operator to fix a correct bot, the floor and
-	// its escape hatch unsaid. A bundle that cannot be resolved is refused
-	// before its floor can be read.
-	runBundle, parentBundleDir, snapshotRoot, cleanupBundle, err := r.resolveRunBundle(ctx, msg)
-	if err != nil {
-		return r.refuseBeforeEngine(ctx, msg, "bundle", err)
-	}
+	// its escape hatch unsaid.
+	//
+	// A bundle that cannot be resolved has no floor to read, and its refusal
+	// waits for the program: a manifest a newer release wrote (a key the
+	// strict decoder does not know) travels with a program this build may not
+	// load either, and that program's verdict — IR_UNLOADABLE, acked — is the
+	// one a redelivery cannot change, where the bundle's is naked.
+	runBundle, parentBundleDir, snapshotRoot, cleanupBundle, bundleErr := r.resolveRunBundle(ctx, msg)
 	defer cleanupBundle()
-	if err := r.guardEngineRequirement(ctx, msg, runBundle); err != nil {
-		return err
+	if bundleErr == nil {
+		if err := r.guardEngineRequirement(ctx, msg, runBundle); err != nil {
+			return err
+		}
 	}
 
 	wf, err := loadWorkflow(ctx, msg, store.AsIRBlobStore(r.cfg.Store), r.cfg.Logger)
@@ -2953,6 +2957,9 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 			return err
 		}
 		return r.refuseBeforeEngine(ctx, msg, "workflow", err)
+	}
+	if bundleErr != nil {
+		return r.refuseBeforeEngine(ctx, msg, "bundle", bundleErr)
 	}
 
 	// Launch-time budget overrides (studio Launch modal / API `budget`

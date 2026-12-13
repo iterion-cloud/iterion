@@ -655,3 +655,93 @@ func TestExecuteRun_JudgesTheFloorBeforeLoadingTheProgram(t *testing.T) {
 		})
 	}
 }
+
+// loadableTransportIR is a transport AST this build loads: the program a
+// server in step with the runner publishes.
+func loadableTransportIR(t *testing.T) []byte {
+	t.Helper()
+	const src = "workflow main:\n  entry: a\n  a -> done\nagent a:\n  backend: \"claw\"\n  model: \"openai/gpt-5.4-mini\"\n  system: sys\nprompt sys:\n  hi\n"
+	body, err := ast.MarshalFile(parsertest.Parse("main.bot", src).File)
+	if err != nil {
+		t.Fatalf("marshal AST: %v", err)
+	}
+	if _, err := loadWorkflow(context.Background(), &queue.RunMessage{RunID: "probe", IRCompiled: body}, nil, iterlog.Nop()); err != nil {
+		t.Fatalf("precondition: the program does not load on this build: %v", err)
+	}
+	return body
+}
+
+// A stored bot whose manifest this build cannot decode — a key a newer
+// release adds, which the strict decoder refuses with the whole manifest —
+// has no floor to read. When its program does not load either, the run
+// settles where the program alone would have sent it: acked as
+// IR_UNLOADABLE, never naked as a bundle failure that redelivers the same
+// verdict to the DLQ. When its program loads, the manifest is the cause, and
+// the run is refused on its bundle.
+func TestExecuteRun_AnUndecodableManifestLeavesAnUnloadableProgramItsVerdict(t *testing.T) {
+	for _, manifest := range []struct{ name, extra string }{
+		{"an unknown top-level key", "future_key: x\n"},
+		{"a schema version this build does not read", "schema_version: 99\n"},
+		{"an unknown requires key", "requires:\n  iterion: \">= 3.112.14\"\n  sandbox: \">= 2\"\n"},
+	} {
+		for _, program := range []struct {
+			name       string
+			unloadable bool
+		}{
+			{"with a program this build cannot load", true},
+			{"with a program this build loads", false},
+		} {
+			t.Run(manifest.name+" "+program.name, func(t *testing.T) {
+				pinEngineBuild(t, "v3.112.7")
+				t.Setenv(AllowUnorderedBuildEnv, "")
+				st := requirementRun(t, "run-skew")
+				ctx := context.Background()
+				body := "name: needy\nversion: 1.6.0\n"
+				if !strings.Contains(manifest.extra, "requires:") {
+					body += "requires:\n  iterion: \">= 3.112.14\"\n"
+				}
+				snap := &bundle.Snapshot{Root: "needy", Files: map[string]bundle.SnapshotFile{
+					"needy/" + botsource.MainBotFile: {Content: []byte("workflow main:\n  entry: done\n")},
+					"needy/manifest.yaml":            {Content: []byte(body + manifest.extra)},
+				}}
+				snapBody, snapDigest, err := snap.Encode()
+				if err != nil {
+					t.Fatalf("encode snapshot: %v", err)
+				}
+				ir := loadableTransportIR(t)
+				if program.unloadable {
+					ir = newerEngineTransportIR(t)
+				}
+				r := &Runner{cfg: Config{Store: st, WorkDir: t.TempDir(), Logger: iterlog.Nop()}}
+				msg := &queue.RunMessage{
+					RunID: "run-skew", WorkflowName: "main", BotID: "needy", IRCompiled: ir,
+					BotBundle: &queue.BotBundleRef{TenantID: botsource.PlatformTenantID, Slug: "needy", Version: 1, Snapshot: snapBody, SnapshotDigest: snapDigest},
+				}
+				execErr := r.executeRun(ctx, msg, nil, nil)
+				if errors.Is(execErr, ErrBotRequiresNewerEngine) {
+					t.Fatalf("executeRun err = %v: the floor was read from a manifest this build cannot decode", execErr)
+				}
+				run, err := st.LoadRun(ctx, "run-skew")
+				if err != nil {
+					t.Fatal(err)
+				}
+				out := classifyExecResult(execErr, msg.RunID)
+				if program.unloadable {
+					if !errors.Is(execErr, ErrIRUnloadable) || out.action != actionAck {
+						t.Fatalf("executeRun err = %v (action %v), want ErrIRUnloadable, acked: the bundle's failure hides the program's verdict", execErr, out.action)
+					}
+					if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureIRUnloadable {
+						t.Fatalf("run = %s/%s (%q), want failed_resumable/IR_UNLOADABLE", run.Status, run.FailureCode, run.Error)
+					}
+					return
+				}
+				if errors.Is(execErr, ErrIRUnloadable) || !strings.Contains(fmt.Sprint(execErr), "bot bundle") {
+					t.Fatalf("executeRun err = %v, want the run refused on its bundle", execErr)
+				}
+				if run.FailureCode == store.FailureIRUnloadable {
+					t.Fatalf("run = %s/%s (%q): a loadable program settled as IR_UNLOADABLE", run.Status, run.FailureCode, run.Error)
+				}
+			})
+		}
+	}
+}
