@@ -217,4 +217,4 @@ launch:
 ## read and reply (pr-thread, pr-thread-reply) — below it no endpoint is
 ## minted and the run reads and posts nothing.
 requires:
-  iterion: ">= next"
+  iterion: ">= 7.56.0"

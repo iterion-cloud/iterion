@@ -348,7 +348,7 @@ requires:
   ## is an engine upgrade. Since 0.14.0, `next`: the server release that
   ## serves the run reads (read-issues) ticket_fetch calls — below it no
   ## read-issues endpoint is minted and every ticket reads unverifiable.
-  iterion: ">= next"
+  iterion: ">= 7.56.0"
 ## 0.9.0 — ticket conformance now works with NO configuration on the
 ## forge's own issues. Since 0.6.0 the check only ran when an operator
 ## pinned `tracker_api_base` per repo, which meant that on 16 connected

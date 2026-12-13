@@ -3,6 +3,753 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.56.0](https://github.com/iterion-cloud/iterion/compare/v7.55.0...v7.56.0) (2026-12-13)
+
+### Features
+
+* **board:** post a writer bot's native-board back-link through a deterministic action ([ba61e31](https://github.com/iterion-cloud/iterion/commit/ba61e315b4bab94205575056deb95bf08c58c994))
+
+    <details><summary>why</summary>
+
+    The board connector facade exposes board.issue.comment, gated by board.comment like the native tool, under the facade's effect-honesty contract (every argument validated before the one store write, an ambiguous write reported undecided). The seven writer bots replace the LLM node that held board.comment with a tool node on that action: no model, the card from the launch's own source, the body exactly "Opened PR: <url>" with the URL the server answered open_pull, no branch name. It runs as the…
+
+    </details>
+* **bots:** dep-update-guard and supply-shield act through the run grant, not a token ([1b652b0](https://github.com/iterion-cloud/iterion/commit/1b652b0aeac8c2acaf90aa71065fa90c0267e215))
+
+    <details><summary>why</summary>
+
+    dep-update-guard reads no forge token: continuity, post_feedback and arm_automerge call the run grant's endpoints (gate-history kinds viewer, reviews, commit statuses, check rollup and merge state; pr-thread-reply for the fallback comment, which also fixes the GitLab fallback URL and nested groups; merge-now/enqueue/dequeue/disarm pinned to the vouched head). Arming is asked through the publish-review verdict on a green gate, never on rebase, a moved head, a queued PR or a human's standing…
+
+    </details>
+* **bots:** review-pr, revi-converse and the clone-only bots read no forge credential ([3533945](https://github.com/iterion-cloud/iterion/commit/3533945749aee39919929e467b10d8a8a1bb73d9))
+
+    <details><summary>why</summary>
+
+    No agent, prompt, skill or node of review-pr, revi-converse, gitops-warden, arbitrate, assessment, campaign, golden-master, modernize and rgaa-review reads a forge, tracker or registry credential:
+
+    </details>
+* **bots:** the watcher bots keep their state on their own state branch and read alerts through the server ([731a8e2](https://github.com/iterion-cloud/iterion/commit/731a8e213ce5895a754a02f144b60ed7615807e3))
+
+    <details><summary>why</summary>
+
+    feed-watch, prod-watch and vuln-watch no longer push the run's branch (usually the default branch) to save their state. A shared helper loads the state from refs/heads/iterion/state/<bot> at the first node that reads it (an absent ref is a first run; an unreadable remote is an explicit error), and commits and pushes only that ref, through the run's git gateway, from a private repository seeded on the loaded base; a push behind is rebased and retried, any other refusal ends the node with git's…
+
+    </details>
+* **bots:** the writer bots open their pull requests through the server, not a token ([69f0f1f](https://github.com/iterion-cloud/iterion/commit/69f0f1f9540e0a96a3375764bc680fc8accece52))
+
+    <details><summary>why</summary>
+
+    feature-dev, app-dev, instrument, whole-improve-loop, branch-improve-loop, docs-refresh and product-docs read no forge, tracker or registry credential. Their finalize step pushes the branch with a plain git push (through the run's gateway) and only writes the title and body; a new deterministic open_pull node, byte-identical in all seven, opens or finds the pull request through the run grant's pull-open endpoint and posts the source back-link through issue-comment (same repository only); a…
+
+    </details>
+* **fix:** rewrite the DSL constructs v8 removes with iterion fix --to v8 ([#4183](https://github.com/iterion-cloud/iterion/issues/4183)) ([6511d8f](https://github.com/iterion-cloud/iterion/commit/6511d8f2cfd7234dbe57adba5b06b9e989c8e071)), references [#3570](https://github.com/iterion-cloud/iterion/issues/3570) [#3527](https://github.com/iterion-cloud/iterion/issues/3527)
+
+    <details><summary>why</summary>
+
+    `iterion fix --to v8 <file | bundle | dir>` rewrites a v7 source so it carries none of the DSL constructs v8 removes that have a rewrite reading the same, on the file's own bytes, each rewrite proven before anything is written; every other construct is reported to the author with the registry's remedy and its docs/migrations/v8.md anchor. Without --to, `iterion fix` is unchanged (C137). Dormant in 7.x: nothing is refused, nothing that compiles today stops compiling.
+
+    </details>
+* **gitgateway:** add a per-run git smart-HTTP gateway with a ref policy ([2ae7ad9](https://github.com/iterion-cloud/iterion/commit/2ae7ad9c943bd53518f4b7e5a64012b3c00e7207))
+
+    <details><summary>why</summary>
+
+    A run's git will reach its repository through a gateway the runner owns, so the forge token never enters the sandbox. The gateway serves exactly one bound repository behind a per-run bearer, injects the token upstream on each request (read fresh every time), follows no redirect, and judges every pushed command against the run's sealed allowance: none, branches (any non-default branch outside iterion/state and iterion/run-), pr_head (the exact sealed ref, update only) or state_ref (the exact…
+
+    </details>
+* **readers:** the small API and background readers go through the read door (Exact P5e, first group) ([#4173](https://github.com/iterion-cloud/iterion/issues/4173)) ([ea0f067](https://github.com/iterion-cloud/iterion/commit/ea0f067704a98eb6807a72c5be856ddbc212ed70)), references [#3952](https://github.com/iterion-cloud/iterion/issues/3952) [#3952](https://github.com/iterion-cloud/iterion/issues/3952) [#3952](https://github.com/iterion-cloud/iterion/issues/3952) [#4176](https://github.com/iterion-cloud/iterion/issues/4176) [#4170](https://github.com/iterion-cloud/iterion/issues/4170) [#4176](https://github.com/iterion-cloud/iterion/issues/4176) [#4217](https://github.com/iterion-cloud/iterion/issues/4217)
+
+    <details><summary>why</summary>
+
+    ObserveRun is the one door for a fresh read, and it refuses a context bound to another run. The API and background readers Exact P5e migrates (#3952) are handed contexts that may belong to another run: a tool called from inside one, a dry-run child pass simulated under its parent's invocation. Stripping the binding for all of them would be weaker than the bare reads they replace: a context bound to the run it reads refused a successor born under the run's ID, and a stripped read serves it.
+
+    </details>
+* **runner:** a run resumed in place holds a proven place on every capped subject it stamps, or it does not resume (ADR-167 T4b, [#3870](https://github.com/iterion-cloud/iterion/issues/3870)) ([#4157](https://github.com/iterion-cloud/iterion/issues/4157)) ([3d83ef0](https://github.com/iterion-cloud/iterion/commit/3d83ef0a14019b8df9786339b1e45eb728968067)), references [#3748](https://github.com/iterion-cloud/iterion/issues/3748)
+
+    <details><summary>why</summary>
+
+    The capacity transit (T4a) holds the places a delivery's admission reserved. A subject the run's stamp names and its message holds no place for was covered by the transit's adoption alone: a delivery that resumed the run while it held nothing — the hold lapsed, a post-engine promote that failed, a DLQ replay, an operator pause — re-asserted nothing on it and could run beside a run admitted since, on a key capped after the admission. It proceeded, and was counted.
+
+    </details>
+* **runner:** route a sandboxed run's git through its per-run gateway ([97a3b06](https://github.com/iterion-cloud/iterion/commit/97a3b06be2a930d19f09e37f18c7d3cdb0458306))
+
+    <details><summary>why</summary>
+
+    The runner now builds a git gateway per run from the sealed clone credential and push allowance, and the runtime binds it before the sandbox starts: the container's git is pointed at it through url.insteadOf and authenticates with a per-run bearer the secret guard redacts, so the forge token stays host-side. The token holder is seeded at claim and fed by the existing refresh loop. Untrusted runs get no gateway. The listener is shut down with the sandbox; a failure to build it is a recorded…
+
+    </details>
+* **runtime,studio:** a resumed run says why — the attempt's cause, whole-run totals, pause and resume markers (ADR-184) ([#4034](https://github.com/iterion-cloud/iterion/issues/4034)) ([#4132](https://github.com/iterion-cloud/iterion/issues/4132)) ([1c0cf74](https://github.com/iterion-cloud/iterion/commit/1c0cf7476b0f322f8f18bc8accec842dd023316c))
+
+    <details><summary>why</summary>
+
+    A resumed run now says why it was opened. `store.RunAttempt` carries a typed cause, written by the producer that opens it: `started`, `resumed_after_answer` (with the node and the interaction it waited on), `resumed_after_failure`, `operator_resume` (with the gap it closed), `capacity_retry`, `recovered`. The studio reads a run as one story: cost, tokens and duration total every attempt by default, the attempt picker is a filter labelled by cause, the timeline marks each pause and resume as…
+
+    </details>
+* **runtime:** build the Exact launch preimage and compare an Exact start with its birth ([#4185](https://github.com/iterion-cloud/iterion/issues/4185)) ([14d5cdd](https://github.com/iterion-cloud/iterion/commit/14d5cdd494489ab9295f9dea111e40198e78dab4)), references [#3948](https://github.com/iterion-cloud/iterion/issues/3948) [#3013](https://github.com/iterion-cloud/iterion/issues/3013) [#3527](https://github.com/iterion-cloud/iterion/issues/3527) [#3948](https://github.com/iterion-cloud/iterion/issues/3948)
+
+    <details><summary>why</summary>
+
+    The engine's post-birth stamp of an Exact run (ADR-181 D3, P5) compares the immutable launch projection, and the classification it compares over, runFieldPhases, is this package's and unexported. Two read-only primitives expose it, in a new file; the classification itself is unchanged:
+
+    </details>
+* **secrets:** record last_used_at for every reader of a stored credential ([b67531c](https://github.com/iterion-cloud/iterion/commit/b67531c608ecb3b9876e1dc27d1ca9e0c7417df9))
+
+    <details><summary>why</summary>
+
+    Every reader of a stored credential's plaintext now records the use at the chokepoint that opens it, so after an incident one can tell whether and when a stored credential was used. Recording openers wrap the raw primitives for generic secrets, API keys, OAuth credentials, forge connections, connector connections, forge OAuth apps and App keys, webhook HMAC secrets and org SSO providers; they refuse a nil recorder before unsealing anything. A refused opening records nothing: a stored PAT of a…
+
+    </details>
+* **server:** bounded merge gestures for bot runs through their run grant ([bbb7a0a](https://github.com/iterion-cloud/iterion/commit/bbb7a0aa1ab3576b5445db2724d54b49df71dab7))
+
+    <details><summary>why</summary>
+
+    Bots that merged, queued or disarmed with the mounted forge_token get four mutating capabilities (the kill switch strips them; they retire with the run's writes), minted only from a declared merge scope at write, on a pull-request lane: merge-now, merge-enqueue, merge-dequeue and merge-disarm. Each acts for a bound, trusted, live run of the same tenant on the grant's own PR, names a full head sha the server re-reads before acting (a moved head is refused), and pins the forge call to that sha.…
+
+    </details>
+* **server:** decide each run's git push allowance on the server and seal it ([6e36106](https://github.com/iterion-cloud/iterion/commit/6e36106e6e95948e03d569ca07814ea11d1b7be3))
+
+    <details><summary>why</summary>
+
+    The server now decides, at the one launch chokepoint every surface crosses, what a run may push through its git gateway: none, branches, pr_head or state_ref. A bot declares the mode it needs in its manifest (forge.push, which requires repository: write); the server grants it only from facts it holds: pr_head from the forge payload's same-repo head (never from launch vars), state_ref from the bot slug, none for an untrusted run or a missing manifest. A launch that arrives with an allowance…
+
+    </details>
+* **server:** mint a per-run GitHub App token for the run's one repository ([6721596](https://github.com/iterion-cloud/iterion/commit/672159629a59581438fcbc4f65beea3e023d1f3d))
+
+    <details><summary>why</summary>
+
+    A run whose clone credential is the managed secret of a GitHub App connection now receives, instead of the connection-wide installation token, a token minted at publication for the run's one repository with the permissions its sealed push allowance needs. A clone URL outside the installation account, a token GitHub answers with wider permissions, or a failed seal refuses the launch and revokes what was minted; nothing falls back to the connection-wide token. The token lives in a per-run record…
+
+    </details>
+* **server:** refuse forge, tracker and registry tokens a run's model could read ([c38d722](https://github.com/iterion-cloud/iterion/commit/c38d722b562f1a16924bfc1a7226b0e5a75f9aef))
+
+    <details><summary>why</summary>
+
+    The run vetter now judges every resolved secret, whatever its name: - a GitHub or GitLab token found in the value (whole, inside a JSON document, or embedded at a word boundary) is refused, naming the issuer and where it was found, never the value; a forge connection's managed secret under a clone-credential name stays judged by the connection rules; - dependabot_tokens, tracker_token and registry_token are refused for a workflow a model drives (any LLM node can reach a mounted file); -…
+
+    </details>
+* **server:** serve bot runs the forge reads they need through their run grant ([d16bac2](https://github.com/iterion-cloud/iterion/commit/d16bac2bca577557d5215d910b4d973e3bafc2fc))
+
+    <details><summary>why</summary>
+
+    Bots that read the forge with the mounted forge_token will instead call the server with the run's grant (X-Iterion-Run), so the token can leave the run. Three endpoints, each confined to the grant's repository and, for a pull-request lane, to the grant's pull request:
+
+    </details>
+* **server:** serve bot runs the forge writes they need through their run grant ([eee7a0d](https://github.com/iterion-cloud/iterion/commit/eee7a0dcaf4581405e6448f6311d23491bcb5f76))
+
+    <details><summary>why</summary>
+
+    Bots that write to the forge with the mounted forge_token will instead call the server with the run's grant. Four mutating capabilities (the kill switch strips them), each confined to the grant's repository and, for a pull-request lane, to its pull request, minted from the bot's declared write scopes:
+
+    </details>
+* **server:** serve GitHub runs only from GitHub App connections ([72859e4](https://github.com/iterion-cloud/iterion/commit/72859e422358065f8e8dd6f8e21346c457563e70))
+
+    <details><summary>why</summary>
+
+    On GitHub, a run now only ever receives a GitHub App token. New GitHub PAT and OAuth connections are refused at creation (PAT connect, OAuth connect, and the OAuth callback of a pending connect), naming the remedy: connect a GitHub App. Every secret a launch resolves goes through one server vetter before anything is sealed; it refuses a managed secret owned by a GitHub connection of any kind but github_app (an unknown kind fails closed), the managed copy of a stored PAT of a refused kind, and a…
+
+    </details>
+* **store,server:** reclaim offloaded IR copies once no message can name them (ADR-186, [#3867](https://github.com/iterion-cloud/iterion/issues/3867)) ([#4217](https://github.com/iterion-cloud/iterion/issues/4217)) ([3cad517](https://github.com/iterion-cloud/iterion/commit/3cad51700afcaa1b5eb8176bd9d1a8a174d5f87d)), references [#3835](https://github.com/iterion-cloud/iterion/issues/3835) [#3748](https://github.com/iterion-cloud/iterion/issues/3748)
+
+    <details><summary>why</summary>
+
+    Every publication of an oversized IR writes its own copy (ADR-075, #3835), and nothing reclaimed a copy before its run was deleted: the bucket grew with publications, not runs (#3867 point 2). ADR-186 (amends ADR-075).
+
+    </details>
+* **store:** a birth is one insert of a frozen launch preimage, minted before the guard (Exact P4) ([#4167](https://github.com/iterion-cloud/iterion/issues/4167)) ([09b51cf](https://github.com/iterion-cloud/iterion/commit/09b51cf37a2f302f1c2ebbd9050451f6ade75d9e)), references [#3507](https://github.com/iterion-cloud/iterion/issues/3507) [#3947](https://github.com/iterion-cloud/iterion/issues/3947) [#4109](https://github.com/iterion-cloud/iterion/issues/4109) [#4176](https://github.com/iterion-cloud/iterion/issues/4176) [#4176](https://github.com/iterion-cloud/iterion/issues/4176)
+
+    <details><summary>why</summary>
+
+    ADR-181 D7 freezes the protocol-1 layout #3507 shipped before P4, P10 and P15 build on it. pkg/store/testdata/exact-layout-d7.tsv is that appendix: one row per domain the record names (run document, events, logs, seq, plans, notes, inbox, artifacts, IR, S3 objects, FS run files, scratch, the FS .run-data-v1 root), with the location under protocol 0 and protocol 1 (cloud, then FS), the key and unique index, the TTL, the archive treatment (L6-16) and the cleanup owner.
+
+    </details>
+
+### Bug Fixes
+
+* **audit:** record credential pins and their previous values ([6ed9ca0](https://github.com/iterion-cloud/iterion/commit/6ed9ca0428be96a32a4c897ff8ae7cab977857cb))
+
+    <details><summary>why</summary>
+
+    An edit that re-aims a stored credential is now visible in the audit:
+
+    </details>
+* **audit:** strip credentials from every URL an audit row records ([2a166f4](https://github.com/iterion-cloud/iterion/commit/2a166f4f1d35505adb209105e298789aaf8fda36))
+
+    <details><summary>why</summary>
+
+    Follow-up from the adversarial review: one sanitizer (auditURL) keeps scheme, host, port and path and drops userinfo, query and fragment for every URL-valued pin (connection and webhook forge bases, schedule repo_url, plugin source and context git URLs, config share repos, OAuth app bases, BYOK gateways); an unparseable value is recorded as such. Schedules record repo_url and repo_integration_id with their previous values, a secret rename records name_before, and webhook, binding and schedule…
+
+    </details>
+* **auth:** check session standing on every access-token request ([4cde2bd](https://github.com/iterion-cloud/iterion/commit/4cde2bdfdfae99b2165981e0db5bf9bfed16df81))
+
+    <details><summary>why</summary>
+
+    An access token now stands only while the session it names stands:
+
+    </details>
+* **auth:** check standing on invitation accept and read it once per request ([64918e5](https://github.com/iterion-cloud/iterion/commit/64918e5940c7f2a10a1ec8a6947ed42282d5ae33))
+
+    <details><summary>why</summary>
+
+    Follow-up from the adversarial review of the standing check:
+
+    </details>
+* **auth:** require a live session for every access token ([73ed470](https://github.com/iterion-cloud/iterion/commit/73ed47065ab8d806b8e2efc235d74f4f74ec5384))
+
+    <details><summary>why</summary>
+
+    An access token with no session lineage returned from standing() before any session check ran, so it survived every revocation, a "sign out everywhere" and a session purge alike. And SessionRevoked reads only the revocations collection, never the sessions one, so an invented lineage id found nothing to refuse it.
+
+    </details>
+* **bots,server:** bind Vetty's alignment to its own committed publication; no outsider or later verdict moves it ([d8f7da8](https://github.com/iterion-cloud/iterion/commit/d8f7da800401b1f52f25f8a059160b6cc4373525))
+
+    <details><summary>why</summary>
+
+    The alignment exception no longer reads other authors' reviews or the change-wide vetoes, and no later Vetty verdict on S erases it. Candidates now come only from this App's own unedited reviews ending with a committed marker; S counts when S's status history holds a success, change-stamped, App-written status linking that review AND the server records that very publication (new iterion_publications on commit_statuses: per check and review URL, walked from the mark chain each claim already…
+
+    </details>
+* **bots,server:** Vetty's alignment exception counts only its own eligible committed verdict; folded comments carry no live verdict marker ([79cd3ba](https://github.com/iterion-cloud/iterion/commit/79cd3baeb54d34c7dd24601cd4f37a5604193254))
+
+    <details><summary>why</summary>
+
+    A commit S counts toward dep-update-guard's own alignment only when gate_history — the same predicate continuity's other answers use, one reading of the history — lists that committed verdict on S as eligible: own and unedited, the current status on S green, stamped with the change, written by the App, linking that very review, published by this grant's bot, no held verdict on the change. The server neutralises verdict markers in every comment body and suggestion before any fold, and a summary…
+
+    </details>
+* **bots:** name the stock sandbox image class instead of a moving tag ([7a957ca](https://github.com/iterion-cloud/iterion/commit/7a957ca321a957cb3f627810e6874e61f38fe58e))
+
+    <details><summary>why</summary>
+
+    Six catalog bots (supply-shield, supply-shield-cve, sec-audit-deps, sec-audit-source, dep-update-guard, secured-renovacy) named ghcr.io/socialgouv/iterion-sandbox-{sec,full}:edge, a tag-only reference the image policy refuses at start in cloud. They now name the stock class ("sec", "full"), which the binary resolves to the same repository at its own release tag (":edge" for a dev build) and which the policy does not judge. The package map gains the imagepolicy row.
+
+    </details>
+* **bots:** stop telling Vetty's auditor about a degraded diff it never receives ([9b25417](https://github.com/iterion-cloud/iterion/commit/9b25417ec77b21df4d4282c85dc3d90bcdd11947))
+
+    <details><summary>why</summary>
+
+    continuity holds every head whose prepare could not diff against the true base, and every diff past audit_diff_max_chars, as its first two exits; its else edge is the only way into security_audit. The audit prompt still told the model how to weigh a degraded range, and the audit input still carried degraded and degraded_reason. Both are gone: the prompt now states that the diff is the whole base..HEAD change and that a partial one is held before the audit. The frozen audit policy is regenerated…
+
+    </details>
+* **bots:** Vetty holds a cut diff and a degraded base instead of auditing part of the change ([97a6e53](https://github.com/iterion-cloud/iterion/commit/97a6e53b8830cfc80f10281bc4a84dcbbfe47c24))
+
+    <details><summary>why</summary>
+
+    A dependency diff past audit_diff_max_chars (default 18000, an operator var; an invalid value fails loudly) and a prepare whose base was unreachable are held hold_scope with a named reason before any other answer: the auditor is never handed a part of the change it would green whole. Continuity trusts no record when grant_bot is absent or empty, and a carry onto a head with a non-dependency change is held. Non-ASCII paths fail closed (documented).
+
+    </details>
+* **bots:** Vetty holds a head it did not audit; no run grant follows a redirect; the gate trusts only its own bot's verdicts ([05a5384](https://github.com/iterion-cloud/iterion/commit/05a5384a044f6b4d2761b256ed6329ae8c7c7ce1))
+
+    <details><summary>why</summary>
+
+    dep-update-guard: prepare names the files outside the dependency files, and continuity answers scope_hold — a blocking hold_scope verdict naming them — before the full audit, the carry and the re-publication, unless a file is Vetty's own unedited alignment (attributed by content: its own committed review names the single-parent commit that wrote it, over the base's content, still on the head, and the server's publisher record names this bot). Continuity trusts a historical verdict only when the…
+
+    </details>
+* **bundle:** refuse a forge.secret outside the clone-credential names; drive the rewritten converse and review bots in their model tests ([89141cc](https://github.com/iterion-cloud/iterion/commit/89141ccbbd4baa32a1e212df8605c8c16b9535a1))
+
+    <details><summary>why</summary>
+
+    A manifest forge.secret names the secret the server pins a connection's token under; the server resolves a clone credential only under forge_token, gitlab_token or github_token, so any other value is now refused at load (ErrForgeSecretNotCloneCredential) instead of pinning a secret no run resolves.
+
+    </details>
+* **configshare:** build no credential outside the egress constructors ([e03ce9a](https://github.com/iterion-cloud/iterion/commit/e03ce9ac1f5fa8758522b7f5a80decccd604fc6a))
+
+    <details><summary>why</summary>
+
+    shareForgeCredential returned a zero boundForgeCredential literal on its refusal paths, which the typed egress sweep refuses outside forge_egress.go; it now returns its named zero value. The docs give the provider-scoped operator-list form for the GitHub lane config shares use.
+
+    </details>
+* **configshare:** refuse a repo URL the share's forge credential is not bound to ([07d9748](https://github.com/iterion-cloud/iterion/commit/07d97484c0c91a10879983024cb959921d8d8272))
+
+    <details><summary>why</summary>
+
+    A config share's repo_url is judged at mint, before the projected read: it must parse as an absolute https URL (http only on a non-strict local server) with no userinfo, query or fragment, and its origin must be one the bot's forge credential is bound to. A refusal is a 400 that names the host at most and never echoes the URL. RepoSlug validates the same shape for every caller, and stored shares stay bound at every read.
+
+    </details>
+* **deps:** move basic-ftp to 6.2.6 and glob to 14.0.8 past their advisories ([#4209](https://github.com/iterion-cloud/iterion/issues/4209)) ([7f83a36](https://github.com/iterion-cloud/iterion/commit/7f83a3671d63b8d54c968abe5a1ada4b3ef63068))
+
+    <details><summary>why</summary>
+
+    Six open Dependabot alerts sit on two dev-tooling packages:
+
+    </details>
+* **deps:** move conventional-commits-parser to 7.1.5, which reads a line's references once ([#4232](https://github.com/iterion-cloud/iterion/issues/4232)) ([020ee67](https://github.com/iterion-cloud/iterion/commit/020ee67da8e315e3212346b6cbf410b183d35924))
+
+    <details><summary>why</summary>
+
+    conventional-commits-parser before 7.1.4 read issue references with a lazily prefixed pattern that made a long unbroken word cubic and a long header line quadratic: a 3200-character word took 13 s, a 20000-character one about an hour, in both the recommendation and the changelog of version.yml's prepare job, whose timeout then blocked every release while the commit was in range (ADR-187's residual). 7.1.4 makes the pattern sticky. 7.1.4 and 7.1.5 are published from GitHub Actions with…
+
+    </details>
+* **deps:** move eslint and pi's minimatch to 11 past their advisories ([#4210](https://github.com/iterion-cloud/iterion/issues/4210)) ([c6aa06e](https://github.com/iterion-cloud/iterion/commit/c6aa06e0910901d0e813598d42eadd84f4b45bb5)), references [#313](https://github.com/iterion-cloud/iterion/issues/313) [#322](https://github.com/iterion-cloud/iterion/issues/322)
+
+    <details><summary>why</summary>
+
+    Dependabot alerts #313 (GHSA-g3hv-75wg-m249) and #322 (GHSA-c859-jr93-m5j4) cover minimatch 7.x to 11.0.7. The lock still held minimatch 10.2.5 and 10.2.6, pulled by eslint 10.8.1, @eslint/config-array, @typescript-eslint/typescript-estree and @earendil-works/pi-coding-agent, which pins 10.2.5 exactly.
+
+    </details>
+* **deps:** move Go to 1.26.12 and x/net to v0.64.0 for reachable vulnerabilities ([#4207](https://github.com/iterion-cloud/iterion/issues/4207)) ([1c3bcc6](https://github.com/iterion-cloud/iterion/commit/1c3bcc61f373d3ce15076f5232011bda2612fa5c))
+
+    <details><summary>why</summary>
+
+    govulncheck reported five vulnerabilities reachable from iterion's code, all fixed in go1.26.12, and in x/net v0.64.0 for the two that also sit in x/net:
+
+    </details>
+* **deps:** override cross-spawn, ws and protobufjs past their advisories ([#4208](https://github.com/iterion-cloud/iterion/issues/4208)) ([7fa65cb](https://github.com/iterion-cloud/iterion/commit/7fa65cb5bc2681bdc05351652795d0e81d6d32ec))
+
+    <details><summary>why</summary>
+
+    Dependabot reports six open alerts on pnpm-lock.yaml for three transitive dev and tooling packages. Three pnpm overrides move them past the vulnerable ranges:
+
+    </details>
+* **desktop:** sign the updater's manifest with a new ECDSA P-384 key, held only by the publish job ([#4239](https://github.com/iterion-cloud/iterion/issues/4239)) ([33710bb](https://github.com/iterion-cloud/iterion/commit/33710bbc08cdd3a8d1c02b395c78f5375afa6863))
+
+    <details><summary>why</summary>
+
+    The desktop updater's Ed25519 private key was stolen in the December 2026 incident, and the owner treats Ed25519 as suspect since the NSA notice of 2026-12-01. Every release is now signed with a new key pair, ECDSA on NIST P-384 over SHA-384, and only its manifest is signed. The owner generated the pair offline and keeps the private half; this change carries only the public key, PKIX SPKI with DER SHA-256 c80f77a81b78a80751d99b3d62b1ed7d5c6c7d74ca9023b1063c5740d9004666.
+
+    </details>
+* **docs:** keep the changelog page light, repoint moved-repo links and stop commit text from blocking the docs build ([#4228](https://github.com/iterion-cloud/iterion/issues/4228)) ([c698cfa](https://github.com/iterion-cloud/iterion/commit/c698cfa87672ee4e73769ae6386ff25017e9234a)), references [#4222](https://github.com/iterion-cloud/iterion/issues/4222)
+
+    <details><summary>why</summary>
+
+    fix(docs): keep the changelog page light, repoint moved-repo links and stop commit text from blocking the docs build
+
+    </details>
+* **docs:** mark the changelog test's former-org fixtures for the module-rename script ([#4230](https://github.com/iterion-cloud/iterion/issues/4230)) ([3c4ecd5](https://github.com/iterion-cloud/iterion/commit/3c4ecd5a38232253245a3c243d951a7ab7133811)), references [#4228](https://github.com/iterion-cloud/iterion/issues/4228)
+
+    <details><summary>why</summary>
+
+    fix(docs): mark the changelog test's former-org fixtures for the module-rename script
+
+    </details>
+* **docs:** render the changelog pages inert, outside the VitePress pipeline ([#4222](https://github.com/iterion-cloud/iterion/issues/4222)) ([e9fe0ee](https://github.com/iterion-cloud/iterion/commit/e9fe0eea2a836dd549b0603ad70df11154a16242))
+
+    <details><summary>why</summary>
+
+    fix(docs): render the changelog pages inert, outside the VitePress pipeline
+
+    </details>
+* **forge:** map every merge method explicitly on every merge path ([04b4dd1](https://github.com/iterion-cloud/iterion/commit/04b4dd1541ff40028859c6c62b8a2491880bb34a))
+
+    <details><summary>why</summary>
+
+    forge.MergeMethodWire returns an error for an empty or unknown method instead of "merge"; GitHub (REST and App), Forgejo and GitLab MergePull, and GitHub and GitLab merge-now, map merge, squash and rebase where the forge honours them and refuse the rest with forge.ErrUnsupportedMergeMethod before any request (GitLab sends squash explicitly and cannot rebase on merge). The board merge route keeps its documented default (an absent method merges), answers 400 on an unknown method and 422 on a…
+
+    </details>
+* **forge:** re-publish a gated head's verdict in standby; explicit merge methods; least-privilege supply-shield ([46fd325](https://github.com/iterion-cloud/iterion/commit/46fd325417629faa06836b8ca8b3eef9ca289efb))
+
+    <details><summary>why</summary>
+
+    dep-update-guard: a run finding the PR head already gated green no longer stands by silently. It re-publishes the verdict the head carries, pinned to the same head, through the same publish path and gate context, after re-reading the gate history right before publishing (same verdict, same original audit, this head); the marker keeps the original origin so the age clock does not reset. A re-publication is withdrawn, never upgraded, when anything differs; the server then arms only behind the…
+
+    </details>
+* **forge:** refuse unsafe forge base URLs at write and refused PAT kinds at use ([6bf9fef](https://github.com/iterion-cloud/iterion/commit/6bf9fef46a01315cf4ec72c5c7de63fc08d09a11))
+
+    <details><summary>why</summary>
+
+    Follow-up from the adversarial review of the forge PAT import policy:
+
+    </details>
+* **gitgateway:** a branches run updates only the branches it created; strip what the gateway refuses from the advertisement ([45a8ea9](https://github.com/iterion-cloud/iterion/commit/45a8ea9f583e6e2970226a98f688cd52db9bd534))
+
+    <details><summary>why</summary>
+
+    In branches mode a creation of a non-reserved branch stays allowed; an update is allowed only for a branch this run created, as its own timeline records it: the git_gateway_pushed events with a zero old id, written only when the forge confirmed the push, read by every claim's gateway (a redelivery or resume keeps them; an unreadable timeline starts no gateway). The relayed advertisement drops push-options and push-cert, so the agent's git never offers them. The git_gateway_* events are…
+
+    </details>
+* **gitgateway:** read the push capability list exactly as git does and forward only an allowlist ([ee3915c](https://github.com/iterion-cloud/iterion/commit/ee3915c7ea86c525f3b36a7d7642a612ff33e415))
+
+    <details><summary>why</summary>
+
+    The gateway now parses a pushed command's capability list strictly, as git's receive-pack reads it (printable ASCII separated by single spaces, no NUL, no repeat), and only report-status, report-status-v2, side-band-64k, quiet, atomic, ofs-delta, agent=, object-format=sha1|sha256 and session-id= are forwarded; any other capability, push-options in every spelling and push-cert included, is refused in protocol, and a push asking for no status report is refused. An unknown default branch refuses…
+
+    </details>
+* **pat:** enforce the lifetime ceiling at every use, 90 days by default ([a320f89](https://github.com/iterion-cloud/iterion/commit/a320f89c2dc29f84f0b625bfbe970b3469b0d775))
+
+    <details><summary>why</summary>
+
+    ITERION_PAT_MAX_TTL now bounds every personal access token when it is used, not only when it is minted:
+
+    </details>
+* **pat:** resolve the lifetime ceiling in one predicate, default included ([c373e76](https://github.com/iterion-cloud/iterion/commit/c373e763f9701986f3c1feffd215c720b2c7d342))
+
+    <details><summary>why</summary>
+
+    Follow-up from the adversarial review of the ceiling at use:
+
+    </details>
+* **pluginsource:** spell the hook-disabled git call where the sweep reads it ([42962bc](https://github.com/iterion-cloud/iterion/commit/42962bc4620c9493e6c8f70e22a7b997c12d9564))
+
+    <details><summary>why</summary>
+
+    The plugin source fetcher's git invocation disabled repository hooks through a helper, which the repo-wide sweep cannot see; it now spells NoRunHooks at the call, so TestEveryGitCallerRunsNoRepositoryHook holds. Behaviour is unchanged: no redirect followed, no maintenance, no hook.
+
+    </details>
+* **release:** keep one commit from blocking every release, and tighten the release flow's dispatch and recovery ([#4231](https://github.com/iterion-cloud/iterion/issues/4231)) ([e8910c3](https://github.com/iterion-cloud/iterion/commit/e8910c3c6737758244fb2bbad6448654a42de753)), references [#4220](https://github.com/iterion-cloud/iterion/issues/4220)
+
+    <details><summary>why</summary>
+
+    Follow-ups of #4220 (ADR-187 decision 1).
+
+    </details>
+* **runner:** a delivery that parks its run gives back the places it re-asserted (T4b sister, [#3870](https://github.com/iterion-cloud/iterion/issues/3870)) ([#4227](https://github.com/iterion-cloud/iterion/issues/4227)) ([2f9c86a](https://github.com/iterion-cloud/iterion/commit/2f9c86a50296538d782dffade28f597d6d62f1c1)), references [#4157](https://github.com/iterion-cloud/iterion/issues/4157) [#3748](https://github.com/iterion-cloud/iterion/issues/3748) [#3254](https://github.com/iterion-cloud/iterion/issues/3254) [#3748](https://github.com/iterion-cloud/iterion/issues/3748)
+
+    <details><summary>why</summary>
+
+    A finding below high that the bounded review rounds of T4b (#4157) left (F6), owed as a sister PR by the debt balance of #3748, and the class the review rounds of this change found around it.
+
+    </details>
+* **runner:** a run never shows the nonce of its out-of-band IR's content id ([#3867](https://github.com/iterion-cloud/iterion/issues/3867)) ([2a4ecbe](https://github.com/iterion-cloud/iterion/commit/2a4ecbec142bc97ab12d2c98cebf5b942cb4b208)), references [#3835](https://github.com/iterion-cloud/iterion/issues/3835) [#3748](https://github.com/iterion-cloud/iterion/issues/3748)
+
+    <details><summary>why</summary>
+
+    An oversized IR is stashed under "<run_id>-bundle-ir-<digest>-<nonce>", and the 128-bit nonce is what keeps that id unguessable. The texts a run's readers see now omit it: the runner's pre-engine refusal when the IR does not load, which becomes the run's error and the DLQ park's, the freeze refusal of a capacity or usage park, and the launch refusal when the stash fails. Every store's error names the key, so a wrapped one is redacted too.
+
+    </details>
+* **runner:** a stored bot without a frozen snapshot is refused, never rebuilt from its row ([#3871](https://github.com/iterion-cloud/iterion/issues/3871)) ([b799251](https://github.com/iterion-cloud/iterion/commit/b799251e1b1a32a548227ef76910e13f8edab049)), references [#3820](https://github.com/iterion-cloud/iterion/issues/3820) [#3748](https://github.com/iterion-cloud/iterion/issues/3748)
+
+    <details><summary>why</summary>
+
+    A queue message's bundle reference either carries the frozen snapshot the launch resolved, or — written by a publisher older than snapshots, and back through a DLQ replay — only a slug and a version.
+
+    </details>
+* **runner:** an unorderable-build refusal names its hatch on resume, and a subbot child's own bundle is guarded too ([#4162](https://github.com/iterion-cloud/iterion/issues/4162)) ([1d8d67e](https://github.com/iterion-cloud/iterion/commit/1d8d67e68e084f725914d42be8eab351db2b828c)), references [#4045](https://github.com/iterion-cloud/iterion/issues/4045) [#4046](https://github.com/iterion-cloud/iterion/issues/4046)
+
+    <details><summary>why</summary>
+
+    A resume refused on a build that cannot be ordered against a bundle's engine floor (dev, a prerelease such as 8.0.0-rc.1) named no way out: run.Error and the run_retry_skipped event never named ITERION_RUNNER_ALLOW_UNORDERED_BUILD, and the retry-skipped hint and the delivery's log line sent the operator to bump the runner image, which changes nothing on such a build.
+
+    </details>
+* **runner:** bind a run's clone credential to the origins the server binds it to ([db2d897](https://github.com/iterion-cloud/iterion/commit/db2d897a6b3550c083177a94e41e4884278a9e25))
+
+    <details><summary>why</summary>
+
+    A run's forge clone credential now travels as RunBundle.CloneCredential, sealed by the cloud publisher with the exact origins the step-2 egress constructors bind the same secret to: a managed secret reaches its connection's forge, a hand-entered one the lane provider's SaaS origin and the operator's provider-scoped entries, narrowed by the binding's allowed_hosts. Every repo-targeted launch and resume crosses this one chokepoint (webhook, board, trigger, connector, schedule, manual and child…
+
+    </details>
+* **runner:** judge a secret re-read mid-run before the run receives it ([68f71a5](https://github.com/iterion-cloud/iterion/commit/68f71a5836cf08b5cb1a6ac706bc3ea3ef102de9))
+
+    <details><summary>why</summary>
+
+    Every place a run re-reads a secret from the store after launch (file secret refresh, sandbox file refresh, git credential refresh, and the re-read at claim) now refuses a value carrying a GitHub or GitLab token of a kind the launch value for that name did not carry: a secret that gains a token mid-run, or a managed copy whose token changes kind. An App installation token re-minted by the server (same kind) still passes. A refused re-read keeps the value the run already holds, logs a warning…
+
+    </details>
+* **runner:** keep no forge credential in a run's clone ([ef625c1](https://github.com/iterion-cloud/iterion/commit/ef625c1567aeb8a4bc52281df32e2d80c22dde30))
+
+    <details><summary>why</summary>
+
+    The clone no longer carries .git/iterion-credentials, a credential helper or the token anywhere. Every host-side git command that talks to the forge (fetch, bank push and ls-remote, LFS upload, the checkouts that smudge LFS, the archive and parked-ref pushes, the restore chain) authenticates through the environment with the live clone credential, read from an in-memory holder the rotation refresh feeds; the agent's own git goes through the per-run gateway. The checkpoint, which pushed from…
+
+    </details>
+* **runner:** refuse forge tokens arriving through launch vars or inline secret values ([620a319](https://github.com/iterion-cloud/iterion/commit/620a319bad4b1dc7bd57327776ed1d38c65177af))
+
+    <details><summary>why</summary>
+
+    Launch vars and inline secret values are now judged with the same value rule as the stored secrets the run vetter sees:
+
+    </details>
+* **runner:** settle a subbot child refused before its birth as a deterministic death ([#4224](https://github.com/iterion-cloud/iterion/issues/4224)) ([8fbd3c5](https://github.com/iterion-cloud/iterion/commit/8fbd3c57356469b37d0cc93ed4cc291b68343726)), references [#4162](https://github.com/iterion-cloud/iterion/issues/4162) [#4168](https://github.com/iterion-cloud/iterion/issues/4168) [#4046](https://github.com/iterion-cloud/iterion/issues/4046)
+
+    <details><summary>why</summary>
+
+    A cloud subbot child refused before any child run is recorded, for a reason no redelivery changes, returned a bare error: the engine recorded the parent's node failure as EXECUTION_FAILED, the delivery was naked (nak-exec-failed) and redelivered until the deliveries were spent and the run was DLQ_PARKED. The refusals are the recursion guard (subbot recursion too deep), a source found neither beside the parent nor in the baked catalogue, a child that does not compile, and, of the same class in…
+
+    </details>
+* **runtime:** carry a nested subbot failure's text once, not once per level ([#4246](https://github.com/iterion-cloud/iterion/issues/4246)) ([0b6fc71](https://github.com/iterion-cloud/iterion/commit/0b6fc7162f0adc85485e0fdc98cc5e813943a491)), references [#4169](https://github.com/iterion-cloud/iterion/issues/4169)
+
+    <details><summary>why</summary>
+
+    A RuntimeError printed its cause after the node even when its message already quoted that cause. A subbot node's message quotes its child's error and its cause is that same error, so every level of a nested tree doubled the text: the run's record carried the leaf's words 2^depth times and run_retry_skipped up to 151,714 runes at depth 8.
+
+    </details>
+* **runtime:** refuse in cloud mode a run that does not execute in a container sandbox ([57e22f1](https://github.com/iterion-cloud/iterion/commit/57e22f153ed01be2a3a1d35a2b91deb1df7338a8))
+
+    <details><summary>why</summary>
+
+    In cloud mode the engine now refuses, at admission and again at sandbox start, any run that does not resolve to a real container sandbox — whatever its trust (the trusted zero value included), node kinds or sandbox source: a global or bot-level "none", "auto" with no usable driver, an unreadable devcontainer with no image, or the noop driver. Nothing runs in the runner pod, where platform secrets live; resume is refused the same way and stays resumable. A cloud runner whose configuration would…
+
+    </details>
+* **runtime:** the booking write's 5 s bound gets an operator hatch, and a gate the host slept through is void ([#4180](https://github.com/iterion-cloud/iterion/issues/4180)) ([#4248](https://github.com/iterion-cloud/iterion/issues/4248)) ([6cf8898](https://github.com/iterion-cloud/iterion/commit/6cf889816222e1ab4f795cd612286033ec880786))
+
+    <details><summary>why</summary>
+
+    detachedBookingCtx bounded every spend booking's write by a hard-coded 5 s with no override. Under disk pressure a store write passed it. The booking then failed its node, and the retry re-ran the node's tool turns (TestClawStepBudget_* saw 8 turns where its bound is 4).
+
+    </details>
+* **sandbox:** pin run images by digest to an operator allow-list ([414eac2](https://github.com/iterion-cloud/iterion/commit/414eac2c9d0b1a7bd5aabb0b9216509f607949d6))
+
+    <details><summary>why</summary>
+
+    A run's sandbox image chosen by a writable source must now be pinned by digest and its repository must sit under an entry of ITERION_SANDBOX_IMAGE_ALLOW (repository prefixes on a path boundary, or "*" typed on purpose; read from the inherited environment only). The one validator (pkg/sandbox/imagepolicy) refuses at write the platform setting sandbox.default_image, a bot source's workflow image or build, and a fork; and refuses the run at start, before any pull, for any image a writable source…
+
+    </details>
+* **secretguard:** HostAllowed follows the exact host rule; the egress-lock test passes the use recorder [cross: HOST × 3, 13, lands with HOST] ([bcabc3d](https://github.com/iterion-cloud/iterion/commit/bcabc3d14da58500d4b44f7bcaa553cbd1b0a60f))
+
+    <details><summary>why</summary>
+
+    HostAllowed (the clone host lock of branch 3) canonicalises through secrethost and matches exactly, like every other reader of a secret's host list; the resolution-warning test resolves with the mandatory use recorder.
+
+    </details>
+* **secrets:** a binding narrows a secret's egress lock exactly and never erases it; invalid stored hosts open no sandbox road ([cd11172](https://github.com/iterion-cloud/iterion/commit/cd11172c6236ab3d0bfa7f2992ed1a7c0700a659))
+
+    <details><summary>why</summary>
+
+    A binding narrows a secret's egress lock and never erases it. The intersection of a binding's allowed_hosts and the secret's own lock is now exact (secrethost.Intersect: canonical hosts, a wildcard keeps what it covers, nested wildcards the narrower) and an empty result of two set lists is deny-all, at one choke point the model's effectiveSecretHosts also calls. The sandbox's secret egress candidates are judged by the secret host rule before the network grammar: a stored legacy entry it refuses…
+
+    </details>
+* **secrets:** a secret's egress host list matches exactly; subdomains only through an explicit wildcard ([2f89b65](https://github.com/iterion-cloud/iterion/commit/2f89b65b791a371ead478f4201e852581448e976))
+
+    <details><summary>why</summary>
+
+    The run's secret guard (Layer 2) and the sandbox credential crossing judge a host list through one shared predicate (pkg/dsl/secrethost), which now matches a plain entry exactly; "*.example.org" opens one label and "**.example.org" any depth, never the apex. An invalid entry (an interior wildcard, a wildcard over a single label, a path, a port at write) is refused where the list is written — DSL C092, bot bindings, the local store and its routes — naming the entry, and matches nothing if one is…
+
+    </details>
+* **secrets:** an unreadable bound or pinned secret ends the name at its tier, and the launch refuses ([#3857](https://github.com/iterion-cloud/iterion/issues/3857)) ([08fe588](https://github.com/iterion-cloud/iterion/commit/08fe588a7bf44e73586c09c06384aaaa7dfb6b27)), references [#3820](https://github.com/iterion-cloud/iterion/issues/3820) [#3748](https://github.com/iterion-cloud/iterion/issues/3748)
+
+    <details><summary>why</summary>
+
+    A bot binding, or a webhook's pin, maps a workflow secret name to a stored secret. That record may be unreadable: a store blip, a replica on an older key ring, a key rotation not yet on every replica.
+
+    </details>
+* **secrets:** the forge token leaves the run — the server resolves and seals the clone credential alone ([816ddd8](https://github.com/iterion-cloud/iterion/commit/816ddd8f83e0f219d145a8103ddfde54092f861e))
+
+    <details><summary>why</summary>
+
+    The publisher resolves a trusted repo-targeted run's clone credential itself (forge_token, gitlab_token, github_token, over the launch pins, bot bindings, owner and team tiers), whatever the workflow declares, and seals it only in RunBundle.CloneCredential: never among the generic secrets, so no file or env mount carries it. The vetter judges it as before. A workflow declaring a clone-credential name is refused at the launch and resume chokepoints, in the credential walk and for a subbot child;…
+
+    </details>
+* **secrets:** warn on a stored egress lock that serves nothing; pin a forge token to its bare host ([2580468](https://github.com/iterion-cloud/iterion/commit/2580468760994fa5e12af66fb70a6181ec926957))
+
+    <details><summary>why</summary>
+
+    A stored lock that the exact host rule leaves serving nothing — an entry the rule refuses, or the legacy ["github.com"] that no longer reaches api.github.com — is logged at resolution with the secret name, its id and the entry, on every tier; the secret still resolves under its lock (nothing widened, nothing dropped). ForgeTokenEgressHosts pins a forge token to its canonical host, without the port the write rule refuses. Tests now cover each re-pin site: the GitHub App narrowing, the…
+
+    </details>
+* **server,bots:** a released claim is no publication; gate publications carry the publisher's whole identity and stay in their tenant ([f1dea6d](https://github.com/iterion-cloud/iterion/commit/f1dea6de527447f6cf6625d1fcea446e405a42eb))
+
+    <details><summary>why</summary>
+
+    A claim displaced by a newer one and then released stayed live in the newer mark's chain and was reported as a publication; release now marks the decision abandoned wherever it sits (memory and Valkey, without touching marks a reader already holds), the walk skips abandoned marks, and a deferred verdict that will neither post nor wait releases the claim it took on every exit.
+
+    </details>
+* **server:** a launch cannot choose the check its run's verdict answers ([473f4f1](https://github.com/iterion-cloud/iterion/commit/473f4f1f7934da9c7d8928288e96db9eee79f0ca))
+
+    <details><summary>why</summary>
+
+    On the API, board and pipeline lanes a caller's gate_context that differs from the repository's launch policy pin (operator layer first) or, absent one, the bot's declared default is refused before any forge call (422 on the API). The webhook tail keeps its own layers only.
+
+    </details>
+* **server:** bind every forge credential to the origins it belongs to ([56c3e47](https://github.com/iterion-cloud/iterion/commit/56c3e47db59df9aae3bfc534bb2d57c11136b0cf))
+
+    <details><summary>why</summary>
+
+    The server now presents a forge credential only to an origin bound to it by data the server alone controls, checked on every request it sends, redirects included:
+
+    </details>
+* **server:** bind git credentials to their origin on plugin sources and trigger clones ([5738580](https://github.com/iterion-cloud/iterion/commit/57385805a7e718f499e9ae23ab9f0fe4f22a5341))
+
+    <details><summary>why</summary>
+
+    Follow-up from the adversarial review of the override judgment:
+
+    </details>
+* **server:** close the gaps the review of the forge egress chokepoint found ([a312686](https://github.com/iterion-cloud/iterion/commit/a312686a81b900491568fb19af3c676604316884))
+
+    <details><summary>why</summary>
+
+    Each new test was seen red under the defect re-introduced in the code.
+
+    </details>
+* **server:** gate the routes that re-aim a stored team credential ([d3e0598](https://github.com/iterion-cloud/iterion/commit/d3e0598ad1ed5d87688c3e13385828f41cea7e71))
+
+    <details><summary>why</summary>
+
+    Each new test was seen red under the defect re-introduced in the code (gate removed from the webhook PATCH; in-handler check removed; each table row removed; the clear gated too).
+
+    </details>
+* **server:** grant banking runs a write token, and merge with the operator's grant ([ce5d754](https://github.com/iterion-cloud/iterion/commit/ce5d754971871dffd18c176ef058521096ae86c1))
+
+    <details><summary>why</summary>
+
+    The per-run token also gets contents: write when the trusted run's workflow declares worktree: auto explicitly (decided on the workflow the launch compiles, never from launch vars); seven catalog bots that commit in their workspace without a worktree declaration now declare repository: write in their manifest. A catalog test pins every bot's reasons to write, so a bot added without a declaration reads.
+
+    </details>
+* **server:** hold the step-10 code to the use recorder, the unreadable-tier rule and the other branches' tests [cross: 10 × 4, 9, 13, 14, lands with 10] ([4308d91](https://github.com/iterion-cloud/iterion/commit/4308d910933adc453ac64e31552ac27540072076))
+
+    <details><summary>why</summary>
+
+    × 13: the project-bot merge branch, the clone credential resolution and the clone-token retirement open stored credentials through the use recorder (ForgeAdminToken, ResolveGenericWithBindingsReport and UseGenericSecret with s.credentialUses()). × 14: an unreadable clone credential refuses the launch of any repo-targeted run (retryable), never an anonymous clone nor a lower-precedence name; the unreadable-tier test declares deploy_token and covers the clone credential. × 9: GitHub PAT connects…
+
+    </details>
+* **server:** judge credential overrides by the forge their secret belongs to ([a018b9c](https://github.com/iterion-cloud/iterion/commit/a018b9cbb4d1dd574f820a4181de0d4de69cfdc7))
+
+    <details><summary>why</summary>
+
+    A secret override is now judged where it is written, with the same binding rule the transport applies when the credential is sent:
+
+    </details>
+* **server:** keep credential fingerprints out of run errors and foreign scopes ([da9eb43](https://github.com/iterion-cloud/iterion/commit/da9eb432f2e2caf753d2fdefd14c1cdbc018453f))
+
+    <details><summary>why</summary>
+
+    Follow-up from the adversarial review of the descriptor redaction:
+
+    </details>
+* **server:** mask credential fingerprints already stored in run errors and keep them from the run assistant ([fd2d2c2](https://github.com/iterion-cloud/iterion/commit/fd2d2c23474305bd92a5d823d27febbf72ecff66))
+
+    <details><summary>why</summary>
+
+    Run errors and event subjects stored before the step-7 change can still name a capped key's fingerprint. They are now masked at read, through one helper (store.WithoutParkedCapacityFingerprints and the ambient mask), with the step-7 verdict: a team admin of the credential's scope and a super-admin read the key, a viewer reads it masked. This covers the run snapshot and events (REST and WebSocket), run listings, child runs and the admin console (masked for everyone: a summary carries no stamp to…
+
+    </details>
+* **server:** mask credential fingerprints in run errors copied onto records ([f128efc](https://github.com/iterion-cloud/iterion/commit/f128efca972a55e2665ae49c9d34bc7e32c95f0b))
+
+    <details><summary>why</summary>
+
+    A run's outcome was stamped onto schedules, trigger subscriptions, webhook deliveries and board cards; copies stamped before the step-7 change can still name a capped key's fingerprint, and a webhook delivery's copy is never overwritten. Every surface that serves those records now reads them through one helper per type (ScheduleForRead, SubscriptionForRead, DeliveryForRead and the existing IssueForRead), which masks the stored copy for every reader: a record carries no credential stamp to…
+
+    </details>
+* **server:** mask the run diagnostic's credential identities for a viewer ([add586b](https://github.com/iterion-cloud/iterion/commit/add586bf93113aa30a0a0a88f29c5a1f73a44f66))
+
+    <details><summary>why</summary>
+
+    GET /api/runs/{id}/diagnostic masks credential identities like every other run view: both store branches serve the diagnostic through the run's credential verdict, its message and every evidence detail masked the way the snapshot is.
+
+    </details>
+* **server:** name the exact scoped operator entry in a forge egress refusal ([6b3f829](https://github.com/iterion-cloud/iterion/commit/6b3f829800fd26a03083aa6ec8a77c58fd18be8c))
+
+    <details><summary>why</summary>
+
+    A hand-entered credential refused toward an unlisted origin now names the one ITERION_WEBHOOK_FORGE_HOSTS entry that admits it, in the accepted <provider>:<host[:port]> grammar, instead of telling the operator to list a bare host (which stops startup since entries are scoped). The unlisted-payload-host refusal of the GitLab lane does the same. Neither quotes the entries already listed: the refusal lands in delivery rows any team member reads.
+
+    </details>
+* **server:** read a grant's runs through the run read door; keep the gateway bounds and the project-bot lifetime operator-only ([b01bed3](https://github.com/iterion-cloud/iterion/commit/b01bed33eee1eb5e0a602db5218599c273824a25))
+
+    <details><summary>why</summary>
+
+    The step-10 grant checks loaded the presenting run, the other holders of a grant and a clone token's run with a bare LoadRun, which accepts a run whose deletion has begun: the read surfaces answered 200 and called the forge for it. authorizeScheduleGrantCall, retireRunWrites and loadRunForCloneToken now read through store.ObserveRun (ADR-181 D8); a run being deleted holds no grant (403, not a 503). Five census lines the tree no longer earns are removed, none added.
+
+    </details>
+* **server:** read a run's events and its socket standing through the run read door ([7878d0d](https://github.com/iterion-cloud/iterion/commit/7878d0dba7ca683d11e8a79769dab0c763a1bdf0))
+
+    <details><summary>why</summary>
+
+    handleGetRunEvents and the run socket's standing check loaded the run bare (ADR-181 D8); a bare LoadRun refuses a protocol-1 run, so its credential descriptors were silently never shown. They read through store.ObserveRun now. configshare/types.go is gofmt-clean.
+
+    </details>
+* **server:** read a run's events and its socket standing through the run read door [own: branch 7 (descriptors)] ([5bcc8f1](https://github.com/iterion-cloud/iterion/commit/5bcc8f167f64778325fb9b425d10adb00d0df20f))
+
+    <details><summary>why</summary>
+
+    handleGetRunEvents and the run socket's standing check loaded the run bare (ADR-181 D8); a bare LoadRun refuses a protocol-1 run, so its credential descriptors were silently never shown. They read through store.ObserveRun now. configshare/types.go is gofmt-clean.
+
+    </details>
+* **server:** refuse a GitHub App installation token pasted as a PAT ([75a2bd9](https://github.com/iterion-cloud/iterion/commit/75a2bd9d54eee3eaa0e1445dc2713a38b0a17878))
+
+    <details><summary>why</summary>
+
+    A ghs_ token is minted by a GitHub App for one installation and expires within the hour: stored as a connection PAT it is wrong by construction. It is now refused by shape at connect and on in-place replacement, and the refusal names the remedy (connect in GitHub App mode).
+
+    </details>
+* **server:** refuse personal OAuth tokens and vet pasted forge tokens ([a922d81](https://github.com/iterion-cloud/iterion/commit/a922d81344a98bc6caee5243534eb23511b08d5e))
+
+    <details><summary>why</summary>
+
+    A forge token pasted as a connection PAT, at connect or on in-place replacement, is now vetted before anything is sealed or stored:
+
+    </details>
+* **server:** refuse to a personal access token every route that chooses which stored credential a lane spends ([d4f1102](https://github.com/iterion-cloud/iterion/commit/d4f110264860576328dae358e95489ac10377022))
+
+    <details><summary>why</summary>
+
+    The routes that choose which stored credential a lane spends now require a live session (MintTeamToken), with a chokepoint table row each:
+
+    </details>
+* **server:** refuse to a personal access token every route that re-aims a credential ([bd450f8](https://github.com/iterion-cloud/iterion/commit/bd450f893d877b357cc26f0e78367594935c6bba))
+
+    <details><summary>why</summary>
+
+    Follow-up from the adversarial review of the webhook PATCH gate. A personal access token or a token whose session no longer stands is now refused (derivation check, MintTeamToken) on bot bindings, trigger subscriptions that carry credential pins, a team secret rename, schedules that set or change key_overrides or repo_url, and an OAuth app's webhook_base_url (team and admin). A reconcile that would move an existing hook to another origin now needs the same approval. The chokepoint table,…
+
+    </details>
+* **server:** require a live session on the routes that decide a lane's credential tier ([7034d8c](https://github.com/iterion-cloud/iterion/commit/7034d8c4b4926dcd70f09de7ba333ea02922102c))
+
+    <details><summary>why</summary>
+
+    Follow-up of the derivation gate on credential-pinning routes. These routes now refuse a personal access token:
+
+    </details>
+* **server:** require a live session to change what credentials a bot source chooses ([0d7833c](https://github.com/iterion-cloud/iterion/commit/0d7833cabc0bdfb117263adcd6d905e7954854ad))
+
+    <details><summary>why</summary>
+
+    A personal access token may still write a team bot source, unless the write changes a fact that decides credentials. One projection (botCredentialFacts) reads the manifest's routing, forge secret name, token scopes, review bots and dependencies, and every workflow's secrets, MCP servers, sandbox, backend, model, provider, fallbacks, capabilities and connections; unreadable files count as a fact. When the facts change, every write path (bundle and file PUT, file DELETE, import, assistant commit,…
+
+    </details>
+* **server:** round-3 hardening of the step-10 server side — managed tokens, gate authority, kill switch, merges, grants ([933fc11](https://github.com/iterion-cloud/iterion/commit/933fc112ee5e125aad20338acab0cb044025aea4))
+
+    <details><summary>why</summary>
+
+    Mutations seen red on their own assertion (36): each refusal and check above disabled or restored to its previous form, as listed in the branch's test files.
+
+    </details>
+* **server:** show credential fingerprints and last4 to admins only ([f349d79](https://github.com/iterion-cloud/iterion/commit/f349d79ac728b448c2abfa1973d2a9084b38587e))
+
+    <details><summary>why</summary>
+
+    A credential's fingerprint and last four characters are now shown only to whoever may manage the credential's scope:
+
+    </details>
+* **server:** size the per-run token to what the run writes, and run GitLab bots as Developer ([86c633b](https://github.com/iterion-cloud/iterion/commit/86c633b8e6f5810dd900df6ae23084f1a99fe409))
+
+    <details><summary>why</summary>
+
+    The per-run GitHub App token gets contents: write when the run pushes (a push allowance other than none) or its trusted bot declares repository: write (it banks its work to iterion/run-<id> host-side), and contents: read otherwise. The decision is taken at the launch chokepoint from the served manifest, stored with the run's push allowance (write-once, kept on resume and fork), never from launch vars; an untrusted run never gets it.
+
+    </details>
+* **server:** switching a forge connection's security read on and replacing its token take a live session ([8945f27](https://github.com/iterion-cloud/iterion/commit/8945f27ef021aa92afcfbc605062c7024a9c74c7))
+
+    <details><summary>why</summary>
+
+    On a forge connection PATCH, switching the security read on and replacing a pat connection's token ask the derivation chokepoint now (403 for a personal access token, 401 for a revoked session); switching the security read off stays open.
+
+    </details>
+* **store,cloudsched:** close the verified launch-birth residues of the exact preimage ([#4181](https://github.com/iterion-cloud/iterion/issues/4181)) ([6558a0a](https://github.com/iterion-cloud/iterion/commit/6558a0a128f111654dfa54d39f11637ab8d03de5)), references [#4166](https://github.com/iterion-cloud/iterion/issues/4166) [#3527](https://github.com/iterion-cloud/iterion/issues/3527)
+
+    <details><summary>why</summary>
+
+    On a store whose URI prefers a secondary, a launch birth through MongoStore.WithSchedule failed with "read preference in a transaction must be primary": the guard's session inherited the client's preference, and the birth's insert reads inside that transaction (LaunchResolution.Verify re-reads the parent and the policy, an exact birth counts its namespace). A legacy child and an exact root, plain and parked, were refused there, while the creator and an unguarded birth on the same store…
+
+    </details>
+* **store/mongo:** observe a legacy run header as LoadRun decodes it and bind the turn reads ([#4176](https://github.com/iterion-cloud/iterion/issues/4176)) ([12461eb](https://github.com/iterion-cloud/iterion/commit/12461ebba869eeb39bd82b7b2e9d9076f8f75381)), references [#4170](https://github.com/iterion-cloud/iterion/issues/4170) [#4171](https://github.com/iterion-cloud/iterion/issues/4171) [#3527](https://github.com/iterion-cloud/iterion/issues/3527)
+
+    <details><summary>why</summary>
+
+    ObserveRunDataHeader refused protocol-0 records the store's own LoadRun serves: a schema version stored as a double (v: 1.0) or null, a V or Deleted_At alias, a repeated v or deleted_at key. A reader through the read door (store.ObserveRun) answered "unavailable" for them, so an alert and a notification were dropped for such a run.
+
+    </details>
+* **store:** wrap fs.ErrExist on a run ID held by the context and document BOT_REQUIRES_NEWER_ENGINE writers ([#4240](https://github.com/iterion-cloud/iterion/issues/4240)) ([83dfcc1](https://github.com/iterion-cloud/iterion/commit/83dfcc1e69e26b6ce8db862785f055f81360e119)), references [#4166](https://github.com/iterion-cloud/iterion/issues/4166) [#4046](https://github.com/iterion-cloud/iterion/issues/4046)
+
+    <details><summary>why</summary>
+
+    A launch whose run ID the context's running transaction holds was refused by refuseRunHeldByContext as "store/mongo: run <id> already exists" without wrapping fs.ErrExist, while the incumbent refusal of insertRunLaunchIn (the write's DuplicateKey) wraps it, as the filesystem twin's exclusive create does. A caller testing errors.Is(err, fs.ErrExist) answered differently for the same occupied ID depending on the path.
+
+    </details>
+* **webpush:** the subscription bound is strict — a write that added a row is counted again, whatever the count before it said ([#3977](https://github.com/iterion-cloud/iterion/issues/3977)) ([#4214](https://github.com/iterion-cloud/iterion/issues/4214)) ([381c8d1](https://github.com/iterion-cloud/iterion/commit/381c8d15ea7a817e6d08ac59c5f4504ae06a4a76)), references [#3750](https://github.com/iterion-cloud/iterion/issues/3750) [#3748](https://github.com/iterion-cloud/iterion/issues/3748)
+
+    <details><summary>why</summary>
+
+    The bound on push subscriptions per account counted before the write, then counted again after it only for an endpoint that count did not know. A refresh the count saw could find its endpoint unsubscribed, pruned or taken over before its write, and insert it again uncounted, while new registrations used the freed room: the account ended past the bound by up to its burst of registrations.
+
+    </details>
+* **webpush:** two upserts of one new endpoint no longer fail on a duplicate key ([#4223](https://github.com/iterion-cloud/iterion/issues/4223)) ([534ac00](https://github.com/iterion-cloud/iterion/commit/534ac00007336ab07bf8e1060f1c9a10bc2025c2)), references [#3977](https://github.com/iterion-cloud/iterion/issues/3977) [#3748](https://github.com/iterion-cloud/iterion/issues/3748) [#3977](https://github.com/iterion-cloud/iterion/issues/3977) [#3748](https://github.com/iterion-cloud/iterion/issues/3748)
+
+    <details><summary>why</summary>
+
+    The Mongo subscription upsert filtered on `endpoint` and set `_id` through `$setOnInsert`. Two concurrent registrations of one new endpoint both inserted, and the loser failed on the `_id_` index with a duplicate-key error the server does not retry: a 500 for a legitimate registration. It predates #3977, and its last bounded review round left it as a finding below high (F2), owed as a sister PR by the debt balance of #3748.
+
+    </details>
+
+### Reverts
+
+* remove tmp-i162209 probe file (8a0ed57) pushed by compromised bot ([#4174](https://github.com/iterion-cloud/iterion/issues/4174)) ([d7c5e83](https://github.com/iterion-cloud/iterion/commit/d7c5e8308423224d2e684ca33ca81d05752a2df9))
+
 ## [7.55.0](https://github.com/SocialGouv/iterion/compare/v7.54.1...v7.55.0) (2026-12-07)
 
 ### Features
