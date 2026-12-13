@@ -605,8 +605,10 @@ func TestDepUpdateGuardVerifySizing(t *testing.T) {
 			"0", itoa(nproc), ", below the cgroup v2 quota "},
 		{"cgroup v2 without a quota falls to nproc, not v1", map[string]string{"cgroup.controllers": "cpu", "cpu.max": "max 100000",
 			"cpu/cpu.cfs_quota_us": "100000", "cpu/cpu.cfs_period_us": "100000"}, "0", itoa(nproc), "sets no CPU quota (cpu.max is max or absent)"},
-		{"cgroup v1 quota", map[string]string{"cpu,cpuacct/cpu.cfs_quota_us": "300000", "cpu,cpuacct/cpu.cfs_period_us": "100000"},
-			"0", "3", "cgroup v1 quota "},
+		// 2 CPUs: at or below nproc on every host this test runs on, so
+		// the quota is the source (a 2-CPU hosted runner included).
+		{"cgroup v1 quota", map[string]string{"cpu,cpuacct/cpu.cfs_quota_us": "200000", "cpu,cpuacct/cpu.cfs_period_us": "100000"},
+			"0", "2", "cgroup v1 quota "},
 		{"cgroup v1 without a quota falls to nproc", map[string]string{"cpu/cpu.cfs_quota_us": "-1", "cpu/cpu.cfs_period_us": "100000"},
 			"0", itoa(nproc), "cpu.cfs_quota_us = -1 sets no CPU quota"},
 		{"no cgroup at all falls to nproc", map[string]string{}, "0", itoa(nproc), "no cgroup v2 (cgroup.controllers) nor v1 cpu controller"},
