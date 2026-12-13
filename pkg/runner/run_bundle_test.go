@@ -72,6 +72,28 @@ func TestResolveRunBundle_NamesTheDirectoriesChildrenResolveAgainst(t *testing.T
 			t.Fatalf("snapshotRoot = %q for a baked bot, want none", snapshotRoot)
 		}
 	})
+	t.Run("a loose baked bot, whose directory is no bundle, resolves beside its file", func(t *testing.T) {
+		catalog := t.TempDir()
+		writeSubbotFixture(t, catalog, "baked.bot", "workflow main:\n  entry: done\n")
+		if _, err := bundle.OpenDir(catalog); err == nil {
+			t.Fatalf("precondition: the catalogue directory opens as a bundle")
+		}
+		r := &Runner{cfg: Config{WorkDir: t.TempDir(), Logger: iterlog.Nop(), BotsPaths: []string{catalog}}}
+		b, parentDir, snapshotRoot, cleanup, err := r.resolveRunBundle(context.Background(), &queue.RunMessage{RunID: "run-baked", BotID: "baked"})
+		if err != nil {
+			t.Fatalf("resolveRunBundle: %v, want a baked bundle failure logged and skipped", err)
+		}
+		defer cleanup()
+		if b != nil {
+			t.Fatalf("bundle = %+v, want none for a bundle that does not open", b)
+		}
+		if parentDir != catalog {
+			t.Fatalf("parentBundleDir = %q, want %q: the bot's children no longer resolve beside its file", parentDir, catalog)
+		}
+		if snapshotRoot != "" {
+			t.Fatalf("snapshotRoot = %q for a baked bot, want none", snapshotRoot)
+		}
+	})
 }
 
 // The bundle resolveRunBundle returns is the one the engine runs with: a
