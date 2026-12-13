@@ -277,14 +277,30 @@ const (
 	// redelivery lands on a healthy pod, where a stuck kubectl-exec pipe
 	// routinely clears.
 	FailureSandboxSetupTimeout FailureCode = "SANDBOX_SETUP_TIMEOUT"
-	// FailureBotRequiresNewerEngine: the bundle's manifest declares an
-	// engine floor (`requires.iterion`) this build is below. TERMINAL, not
-	// resumable: the bundle and the image are what disagree, and neither
-	// changes by re-running the same pod — a resume re-queues onto the same
-	// fleet and re-reads the same manifest. What clears it is a deploy or a
-	// bot edit, and after either the caller RE-LAUNCHES (the fixed bot's IR
-	// is not the one this run checkpointed). Written before any node
-	// executes, so there is nothing half-done to preserve.
+	// FailureBotRequiresNewerEngine: a bundle's manifest declares an engine
+	// floor (`requires.iterion`) this build is below, or one that a cloud
+	// runner whose build carries no orderable version cannot check. The
+	// bundle and the build are what disagree, and neither changes by
+	// re-running on the same fleet: what clears it is a deploy, a bot edit
+	// or, on a dev runner, the runner's escape hatch. Three writers:
+	//   - A launch refused on its own bundle (the engine's launch gate, the
+	//     cloud runner's ahead of it) ends TERMINAL failed, written before
+	//     any node of the run executes, so nothing half-done is lost; after
+	//     the cure the caller RE-LAUNCHES (a fixed bot's IR is not the one
+	//     the run would resume with).
+	//   - A cloud resume refused on the same gate is released, before any
+	//     claim, back to the status it was resumed from; back to
+	//     failed_resumable it carries this code. Nothing executed and the
+	//     checkpoint is untouched. The engine's own gate refuses a local
+	//     resume before its claim and writes nothing.
+	//   - A subbot child whose own bundle is refused fails its parent's
+	//     subbot node after the parent's earlier nodes have run: the parent
+	//     ends failed_resumable with this code, its error naming the child's
+	//     floor. Its checkpoint is kept (and the cloud runner banks the
+	//     attempt's commits), so a resume after the cure re-enters at the
+	//     subbot node instead of re-running the parent. On the local lane
+	//     the child's own run is refused at its engine's launch gate, as a
+	//     launch is.
 	FailureBotRequiresNewerEngine FailureCode = "BOT_REQUIRES_NEWER_ENGINE"
 	// FailureSandboxCapacity: the sandbox never STARTED because the
 	// cluster had no room for its pod (unschedulable past the start
