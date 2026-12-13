@@ -156,8 +156,8 @@ workflow w:
   guard, a source not found and a bundle that does not open: the floor is
   read from the child's manifest before the child compiles, so a child
   written for a newer engine, whose `.bot` syntax this build cannot parse, is
-  refused on its floor and never as `compile child "…"`. A manifest key this
-  build does not know is the exception: the strict manifest decode fails
+  refused on its floor and never as `compile child "…"`. A manifest key or value
+  this build does not know is the exception: the strict manifest decode fails
   while the bundle opens, before the floor can be read, and the child is
   refused as `compile child "…"` naming the decode error. Both codes are
   deterministic, so an operator
