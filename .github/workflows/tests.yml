@@ -1949,13 +1949,24 @@ jobs:
     # filesystem scan catches the broader set including unused-import
     # noise — we keep both. Advisory-only for now: a zero-day disclosure
     # mid-release shouldn't gate a hotfix; results surface in the GitHub
-    # Security tab via SARIF so an operator can still triage.
+    # Security tab via SARIF so an operator can still triage — while the
+    # repository is private, in the run's summary and a SARIF artifact.
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_SMALL_RUNNER || 'arc-runners' }}
     timeout-minutes: 15
     permissions:
       security-events: write
       contents: read
     steps:
+      - name: Read the repository's visibility
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private)"
+          case "$private" in
+            true|false) echo "private=${private}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::cannot read whether ${GITHUB_REPOSITORY} is private (got '${private}')"; exit 1 ;;
+          esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
@@ -1995,11 +2006,42 @@ jobs:
         # The upload is the opposite concern and stays LOUD: a red here means
         # vulnerabilities were found and their results are not published, the
         # one failure nobody would notice otherwise. It still cannot block a
-        # merge — the job is not in the ruleset.
+        # merge — the job is not in the ruleset. Code scanning on a private
+        # repository needs a paid plan, so the upload runs once it is public.
+        if: steps.visibility.outputs.private == 'false'
         uses: github/codeql-action/upload-sarif@dd903d2e4f5405488e5ef1422510ee31c8b32357 # v3.36.2
         with:
           sarif_file: govulncheck.sarif
           category: govulncheck
+      - name: Keep the SARIF (private repository, no code scanning)
+        if: steps.visibility.outputs.private == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: govulncheck-sarif
+          path: govulncheck.sarif
+          retention-days: 30
+      - name: Summarise the findings (private repository)
+        # Without the Security tab, the summary is where a reader sees a
+        # finding, and a warning annotation says one exists: level `error` is
+        # a vulnerable function this code calls (govulncheck's symbol scan),
+        # `warning` and `note` an imported package or a required module.
+        if: steps.visibility.outputs.private == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          called="$(jq -r '[.runs[].results[]? | select(.level == "error") | .ruleId] | unique | join(" ")' govulncheck.sarif)"
+          {
+            echo "## govulncheck"
+            echo ""
+            if [ -n "$called" ]; then
+              echo "Vulnerabilities this code calls: ${called}. The SARIF is the govulncheck-sarif artifact (private repository, no code scanning)."
+            else
+              echo "No vulnerability this code calls. The SARIF is the govulncheck-sarif artifact (private repository, no code scanning)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$called" ]; then
+            echo "::warning::govulncheck: this code calls vulnerable functions of ${called}; see the run summary and the govulncheck-sarif artifact"
+          fi
 
   fmt-check:
     # Its own name in the checks list, so a verdict about the catalogue's
