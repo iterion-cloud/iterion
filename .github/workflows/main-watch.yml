@@ -36,15 +36,17 @@
 # expression is interpolated into a shell; and scripts/ci/mainwatch refuses
 # the same runs again, which also covers a dispatched run id.
 #
-# Two tokens: the job's GITHUB_TOKEN reruns, files issues and comments on
-# issues and pull requests (GitHub gates a comment on a pull request on
-# `pull-requests`, not `issues`); the token-bureau App token pushes branches
-# and opens pull requests, because a pull request opened with GITHUB_TOKEN
-# starts no workflow and could never get the checks its merge needs.
+# A dry run on read scopes, every time (ADR-187, decision 1): no workflow
+# holds an App token while the repository is private, and main-watch's
+# branches and pull requests need one, since a pull request opened with the
+# job's GITHUB_TOKEN starts no workflow and could never get the checks its
+# merge needs, and the setting that would let Actions open pull requests stays
+# off. So every trigger passes -dry-run: everything is read, every write is
+# printed instead of made, and the job's GITHUB_TOKEN holds read scopes only.
+# The writes (reruns, tickets, comments, quarantine and revert pull requests)
+# come back with decision 2's App, which brings back their write scopes.
 #
-# Dry run: dispatch with `dry_run` (the default) and an optional `run_id` —
-# everything is read, every write is printed instead of made. Without a
-# run_id, a dispatch is a sweep.
+# A dispatch judges its `run_id`, or sweeps when it has none.
 name: main-watch
 
 on:
@@ -61,10 +63,6 @@ on:
         description: "A 🧪 Tests run id on main to judge; empty sweeps main's newest run and the revert clock"
         required: false
         default: ""
-      dry_run:
-        description: "Print every write instead of making it"
-        type: boolean
-        default: true
 
 permissions: {}
 
@@ -86,26 +84,19 @@ jobs:
       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')))
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Read scopes only: the dry run reads runs, jobs, tickets and pull
+    # requests, and prints its writes.
     permissions:
       contents: read
-      actions: write   # rerun the failed jobs of a red run
-      issues: write    # flake and main-red tickets, comments, sub-issues
-      pull-requests: write  # comment on the reverted and the revert pull requests
-      id-token: write  # SocialGouv/token-bureau (OIDC exchange)
+      actions: read
+      issues: read
+      pull-requests: read
     steps:
-      - name: Get GitHub App Token
-        id: token
-        uses: SocialGouv/token-bureau@1ff14fd08c4972ea9c65a2b958c7ce41d4f28036 # main
-        with:
-          token-bureau-url: https://token-bureau.fabrique.social.gouv.fr
-          audience: socialgouv
-
       - name: Checkout main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ steps.token.outputs.token }}
 
       - name: Setup Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -121,11 +112,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          BOT_TOKEN: ${{ steps.token.outputs.token }}
           EVENT: ${{ github.event_name }}
           WATCHED_RUN_ID: ${{ github.event.workflow_run.id }}
           INPUT_RUN_ID: ${{ inputs.run_id }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           args=()
@@ -134,8 +123,9 @@ jobs:
             schedule) args=(-sweep) ;;
             workflow_dispatch)
               if [ -n "$INPUT_RUN_ID" ]; then args=(-run-id "$INPUT_RUN_ID"); else args=(-sweep); fi
-              if [ "$INPUT_DRY_RUN" = "true" ]; then args+=(-dry-run); fi
               ;;
             *) echo "::error::main-watch does not handle the $EVENT event"; exit 1 ;;
           esac
+          # Every trigger, until decision 2's App exists (see the header).
+          args+=(-dry-run)
           go run -mod=vendor ./scripts/ci/mainwatch "${args[@]}"

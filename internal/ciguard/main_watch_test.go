@@ -12,9 +12,10 @@ import (
 )
 
 // mainWatchPath is the workflow that reruns, quarantines and reverts on main
-// (#3692). It runs on workflow_run with this repository's secrets, an App
-// token and write scopes, whatever triggered the run it judges — so every
-// line of its trust boundary is pinned here, one guard per line.
+// (#3692). It runs on workflow_run, whatever triggered the run it judges — so
+// every line of its trust boundary is pinned here, one guard per line. While
+// ADR-187's decision 1 holds, it is a dry run on read scopes with no App
+// token: every write is printed, none made.
 const mainWatchPath = "../../.github/workflows/main-watch.yml"
 
 // mainWatchCondition is the job's `if:`, byte for byte: this repository
@@ -90,27 +91,32 @@ func TestMainWatchTriggersAreTheWatchedRunTheScheduleAndADispatch(t *testing.T) 
 		t.Fatalf("workflow_run = %+v, want workflows [%q], types [completed], branches [main]", run, tests.Name)
 	}
 	var dispatch struct {
-		Inputs map[string]struct {
-			Default any `yaml:"default"`
-		} `yaml:"inputs"`
+		Inputs map[string]any `yaml:"inputs"`
 	}
 	node = wf.On["workflow_dispatch"]
 	if err := node.Decode(&dispatch); err != nil {
 		t.Fatal(err)
 	}
-	if d := dispatch.Inputs["dry_run"].Default; d != true {
-		t.Errorf("a dispatch must default to the dry run (dry_run default %v): a hand-started run acts only when asked to", d)
+	var inputs []string
+	for k := range dispatch.Inputs {
+		inputs = append(inputs, k)
+	}
+	slices.Sort(inputs)
+	if !slices.Equal(inputs, []string{"run_id"}) {
+		t.Errorf("a dispatch takes %v, want only [run_id]: no input may turn the dry run off while main-watch holds no App token", inputs)
 	}
 }
 
-// Least privilege: nothing at the workflow level, and the job holds exactly
-// what its writes need.
-func TestMainWatchHoldsOnlyTheScopesItsWritesNeed(t *testing.T) {
+// Least privilege while main-watch only reads (ADR-187, decision 1):
+// nothing at the workflow level, read scopes on the job and no id-token. A
+// dry run writes nothing, so a write scope could only serve a run that lost
+// its -dry-run.
+func TestMainWatchHoldsReadScopesOnly(t *testing.T) {
 	wf := readMainWatch(t)
 	if wf.Permissions.Kind != yaml.MappingNode || len(wf.Permissions.Content) != 0 {
 		t.Errorf("main-watch's workflow-level permissions must be `{}`, got %q", wf.Permissions.Value)
 	}
-	want := map[string]string{"contents": "read", "actions": "write", "issues": "write", "pull-requests": "write", "id-token": "write"}
+	want := map[string]string{"contents": "read", "actions": "read", "issues": "read", "pull-requests": "read"}
 	got := wf.Jobs["watch"].Permissions
 	if len(got) != len(want) {
 		t.Fatalf("job permissions = %v, want exactly %v", got, want)
@@ -150,6 +156,26 @@ func TestMainWatchChecksOutMainNeverTheWatchedHead(t *testing.T) {
 	}
 	if checkouts == 0 {
 		t.Fatal("main-watch checks nothing out: the harvest no longer matches the workflow")
+	}
+}
+
+// No App token reaches the job (ADR-187, decision 1): no step mints one, no
+// checkout persists one in .git/config, and no step's environment carries
+// one. The job's own token is `github.token`, under the read scopes above.
+func TestMainWatchHoldsNoAppToken(t *testing.T) {
+	wf := readMainWatch(t)
+	for _, s := range wf.Jobs["watch"].Steps {
+		if strings.Contains(strings.ToLower(s.Uses), "token") {
+			t.Errorf("step %q uses %s, an action that mints a token", s.Name, s.Uses)
+		}
+		if _, ok := s.With["token"]; ok {
+			t.Errorf("step %q passes a `token:` to %s", s.Name, s.Uses)
+		}
+		for k, v := range s.Env {
+			if k == "BOT_TOKEN" || strings.Contains(v, "steps.") || strings.Contains(v, "secrets.") {
+				t.Errorf("step %q: env %s = %q carries a token other than the job's", s.Name, k, v)
+			}
+		}
 	}
 }
 
@@ -196,10 +222,12 @@ func TestMainWatchJudgesWhatEachEventNames(t *testing.T) {
 		env  []string
 		want string // the arguments after ./scripts/ci/mainwatch; "" = the step must fail
 	}{
-		{"workflow_run", []string{"EVENT=workflow_run", "WATCHED_RUN_ID=42"}, "-run-id 42"},
-		{"schedule", []string{"EVENT=schedule"}, "-sweep"},
-		{"dispatch, dry run of one run", []string{"EVENT=workflow_dispatch", "INPUT_RUN_ID=42", "INPUT_DRY_RUN=true"}, "-run-id 42 -dry-run"},
-		{"dispatch, live sweep", []string{"EVENT=workflow_dispatch", "INPUT_RUN_ID=", "INPUT_DRY_RUN=false"}, "-sweep"},
+		// Every event is a dry run until decision 2's App exists, an
+		// INPUT_DRY_RUN left in the environment included.
+		{"workflow_run", []string{"EVENT=workflow_run", "WATCHED_RUN_ID=42"}, "-run-id 42 -dry-run"},
+		{"schedule", []string{"EVENT=schedule"}, "-sweep -dry-run"},
+		{"dispatch of one run", []string{"EVENT=workflow_dispatch", "INPUT_RUN_ID=42"}, "-run-id 42 -dry-run"},
+		{"dispatch sweep, dry_run=false in the environment", []string{"EVENT=workflow_dispatch", "INPUT_RUN_ID=", "INPUT_DRY_RUN=false"}, "-sweep -dry-run"},
 		{"another event", []string{"EVENT=pull_request_target"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

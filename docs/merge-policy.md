@@ -519,18 +519,21 @@ ticket records once a person armed it, that lost its arming afterwards — a
 person or GitHub disables it — is told once per loss on the
 open tickets of the rows it adds — or, when it adds no row under an open ticket, on the pull request itself — or on the `main red` ticket, and never armed again. A marker counts only in an issue or comment
 written by `github-actions[bot]`, and a person's `flaky:` ticket only when its
-author is an owner, member or collaborator: anyone can open an issue here. The job's
-`GITHUB_TOKEN` reruns, writes the tickets and comments on the pull requests; the token-bureau App token
-pushes the branches and opens the pull requests, whose checks a
-`GITHUB_TOKEN` pull request would never start. The job runs only for push and
-schedule runs of `main` from this repository, checks out `main`, interpolates
-nothing into a shell, and `scripts/ci/mainwatch` refuses any other run again;
+author is an owner, member or collaborator: anyone can open an issue here.
+While [ADR-187](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md)'s
+decision 1 holds, main-watch holds no App token, and every run is a dry run
+on the job's `GITHUB_TOKEN` under read scopes: everything is read, every write
+printed, none made. Its branches and pull requests need an App token, since a
+`GITHUB_TOKEN` pull request starts no checks, and the setting that would let
+Actions open pull requests stays off; the writes come back with decision 2's
+App, with their write scopes. The job runs only for push and schedule runs of
+`main` from this repository, checks out `main`, interpolates nothing into a
+shell, and `scripts/ci/mainwatch` refuses any other run again;
 `internal/ciguard/main_watch_test.go` pins each line.
 
-To see a decision without acting, dispatch main-watch with `dry_run` (the
-default) and a `run_id` — everything is read, every write printed. To stop it,
-disable the workflow (`gh workflow disable main-watch.yml`); to keep a
-reverted change, close its revert pull request and fix `main`.
+To see a decision, dispatch main-watch with a `run_id`, or with none to sweep.
+To stop it, disable the workflow (`gh workflow disable main-watch.yml`); to
+keep a reverted change, close its revert pull request and fix `main`.
 
 ## The one verified skip: the Homebrew tap update
 
