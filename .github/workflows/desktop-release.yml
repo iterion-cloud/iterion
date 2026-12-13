@@ -62,6 +62,7 @@ jobs:
           REF: ${{ github.ref }}
         run: go run -mod=vendor ./scripts/ci/releaseflow verify-tag -ref "$REF" -sha "$GITHUB_SHA" -hold-script scripts/ci/release-major-hold.sh >> "$GITHUB_OUTPUT"
 
+  # The build jobs hold no signing key: publish signs what they upload.
   build:
     permissions:
       contents: read
@@ -486,16 +487,6 @@ jobs:
           readelf -h "$appimage" | tee appimage-elf-header.txt
           readelf -h "$appimage" | grep -q "Machine:.*${expected}"
 
-      - name: Verify updater signing secret
-        env:
-          UPDATER_ED25519_PRIVATE: ${{ secrets.UPDATER_ED25519_PRIVATE }}
-        shell: bash
-        run: |
-          if [ -z "$UPDATER_ED25519_PRIVATE" ]; then
-            echo "UPDATER_ED25519_PRIVATE is required for desktop releases; without it the auto-updater manifest and artefact signatures cannot be produced." >&2
-            exit 1
-          fi
-
       # No desktop artefact carries the Exact build tag (ADR-181 D1). Every
       # step that signs, uploads or releases is immediately preceded by the
       # artifact probe over the paths that step ships: it opens each package
@@ -503,21 +494,6 @@ jobs:
       # of every Go binary inside, a universal binary slice by slice, and
       # fails the job on the tag. internal/ciguard
       # (exact_release_source_test.go) pins each pair.
-      - name: Probe the artefacts before signing them
-        shell: bash
-        env:
-          ARTIFACT_NAME: ${{ matrix.artifact_name }}
-        run: sh scripts/ci/exact-tag-probe.sh --payload ${ARTIFACT_NAME}*
-
-      - name: Sign artefacts (Ed25519)
-        env:
-          UPDATER_ED25519_PRIVATE: ${{ secrets.UPDATER_ED25519_PRIVATE }}
-          ARTIFACT_NAME: ${{ matrix.artifact_name }}
-        shell: bash
-        run: |
-          shopt -s nullglob
-          ./scripts/desktop/sign-release.sh ${ARTIFACT_NAME}*
-
       - name: Probe what the artifact uploads
         shell: bash
         run: sh scripts/ci/exact-tag-probe.sh --payload ${{ matrix.artifact_name }}*
@@ -575,6 +551,15 @@ jobs:
     # under the run's "Artifacts" UI for download.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    # The updater's signing key is a secret of this Environment. This
+    # workflow file runs from the tagged commit, so a v* tag can carry a
+    # workflow without the ref job: the ref job cannot guard the key. The
+    # Environment's protection does, set before any release: a deployment
+    # rule for v* tags AND the owner as required reviewer, administrators
+    # not allowed to bypass, who approves each run that would read the key.
+    # This job signs only the manifest it generates from the exact files the
+    # release ships (scripts/desktop/generate-manifest.sh).
+    environment: desktop-release
     permissions:
       # The release's assets, uploaded with the job's own token.
       contents: write
@@ -604,11 +589,11 @@ jobs:
 
       - name: Verify updater signing secret
         env:
-          UPDATER_ED25519_PRIVATE: ${{ secrets.UPDATER_ED25519_PRIVATE }}
+          UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
         shell: bash
         run: |
-          if [ -z "$UPDATER_ED25519_PRIVATE" ]; then
-            echo "UPDATER_ED25519_PRIVATE is required for desktop releases; without it the auto-updater manifest and signatures cannot be produced." >&2
+          if [ -z "$UPDATER_SIGNING_KEY" ]; then
+            echo "UPDATER_SIGNING_KEY is required for desktop releases; without it the auto-updater manifest and signatures cannot be produced." >&2
             exit 1
           fi
 
@@ -620,7 +605,7 @@ jobs:
 
       - name: Generate manifest
         env:
-          UPDATER_ED25519_PRIVATE: ${{ secrets.UPDATER_ED25519_PRIVATE }}
+          UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
           VERSION: ${{ github.ref_name }}
         run: ./scripts/desktop/generate-manifest.sh artefacts
 

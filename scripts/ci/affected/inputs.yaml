@@ -62,6 +62,9 @@ packages:
   cmd/iterion:
     reads: ["**/*.go", "docs/environment-variables.md", "pkg/**"]
     why: "TestBotVarsOverlayIsInstalledThroughTheCheckedLookup walks every non-test .go file from the module root; the schema-ensurer and trusted-proxy tests read pkg/**/*.go and named sources; plus paths named literally in server_schema_ensurers_test.go, server_trusted_proxy_test.go"
+  cmd/iterion-desktop/updatesig:
+    reads: ["scripts/desktop/**"]
+    why: "the guarantee tests run scripts/desktop/sign-release.sh, generate-manifest.sh and verify-release.sh, as the release workflow and its operator run them, and verify their output with the updater's own verifier"
   e2e:
     reads: ["bots/**", "examples/**", ".botz/**", ".gitignore", "README.md", "SKILL.md", "cmd/iterion/**", "connectors/**", "docs/adr/**", "package.json", "skills/**"]
     reach: [cmd/iterion, examples/mcp_test_server]

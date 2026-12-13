@@ -2280,8 +2280,8 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			exactEdit(t, root, release, `--payload "${BIN}"`, `--payload "${BINARY}"`)
 		}, `its probe names "${BINARY}", which no command of it that ships takes`},
 		{"probe reads the same words with another env", func(t *testing.T, root string) {
-			exactEdit(t, root, desktop, "      - name: Probe the artefacts before signing them\n        shell: bash\n        env:\n          ARTIFACT_NAME: ${{ matrix.artifact_name }}\n", "      - name: Probe the artefacts before signing them\n        shell: bash\n        env:\n          ARTIFACT_NAME: ${{ matrix.platform }}\n")
-		}, `its probe reads $ARTIFACT_NAME as ${{ matrix.platform }}`},
+			exactEdit(t, root, release, "      - name: Probe the binary before signing it\n        shell: bash\n", "      - name: Probe the binary before signing it\n        shell: bash\n        env:\n          BIN: iterion-other\n")
+		}, `its probe reads $BIN as iterion-other`},
 		{"probe that cannot fail the job", func(t *testing.T, root string) {
 			exactEdit(t, root, desktop, "      - name: Probe what the release attaches\n", "      - name: Probe what the release attaches\n        continue-on-error: true\n")
 		}, "continue-on-error: true, so a refusal does not fail the job"},
@@ -2425,7 +2425,8 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			exactEdit(t, root, "scripts/ci/release-line-latest.sh", "printf 'latest=true\\n'\n", "printf 'latest=true\\n'\n./build/uploader build/iterion-exact\n")
 		}, `step "Is this tag the latest release?": [route] runs build/uploader, which this guard cannot read`},
 		{"listed opaque run nothing reaches", func(t *testing.T, root string) {
-			exactEdit(t, root, "scripts/desktop/sign-release.sh", `"$OPENSSL" pkeyutl`, `openssl pkeyutl`)
+			exactEdit(t, root, "scripts/desktop/sign-release.sh", `"$OPENSSL" pkey -in`, `openssl pkey -in`)
+			exactEdit(t, root, "scripts/desktop/sign-release.sh", `"$OPENSSL" dgst`, `openssl dgst`)
 		}, "scripts/desktop/sign-release.sh: $OPENSSL: [stale] listed in exactOpaqueRuns and no binary workflow reaches it"},
 		{"release metadata naming the upload host in its Go program", func(t *testing.T, root string) {
 			exactEdit(t, root, "scripts/ci/releaseflow/github.go", "const casRefused = ", "const assetHost = \"https://uploads.github.com\"\n\nconst casRefused = ")
