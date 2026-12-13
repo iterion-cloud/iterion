@@ -100,15 +100,29 @@ func TestLockFreeObservationTakesNoRunWriteLock(t *testing.T) {
 	})
 }
 
+// loadCounting counts the record loads the door makes through a filesystem
+// store, whose listing observation it keeps.
+type loadCounting struct {
+	*FilesystemRunStore
+	loads int
+}
+
+func (s *loadCounting) LoadRun(ctx context.Context, id string) (*Run, error) {
+	s.loads++
+	return s.FilesystemRunStore.LoadRun(ctx, id)
+}
+
 // TestLockFreeObservationAnswersWhatTheDoorAnswers: the refusal classes are
 // the door's. An absent run is ErrRunNotFound, a deleted run and a run whose
-// deletion marker sits beside its record are ErrRunDeleted.
+// deletion marker sits beside its record are ErrRunDeleted. Each is the
+// observation's own verdict: no record is loaded for it, not even bare.
 func TestLockFreeObservationAnswersWhatTheDoorAnswers(t *testing.T) {
 	t.Parallel()
-	s, err := New(t.TempDir())
+	fs, err := New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	s := &loadCounting{FilesystemRunStore: fs}
 	ctx := t.Context()
 	for _, id := range []string{"deleted", "deleting"} {
 		if _, err := s.CreateRun(ctx, id, "wf", nil); err != nil {
@@ -128,9 +142,13 @@ func TestLockFreeObservationAnswersWhatTheDoorAnswers(t *testing.T) {
 		id   string
 		want error
 	}{{"absent", ErrRunNotFound}, {"deleted", ErrRunDeleted}, {"deleting", ErrRunDeleted}} {
+		loads := s.loads
 		run, err := readLockFree(t, s, c.id)
 		if !errors.Is(err, c.want) || run != nil {
 			t.Errorf("ObserveRun(%s, LockFreeObservation) served a record %v, error %v; want %v", c.id, run != nil, err, c.want)
+		}
+		if n := s.loads - loads; n != 0 {
+			t.Errorf("ObserveRun(%s, LockFreeObservation) loaded the record %d time(s), want none: the observation's %v answers", c.id, n, c.want)
 		}
 	}
 }
