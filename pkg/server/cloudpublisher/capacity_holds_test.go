@@ -145,6 +145,15 @@ func (s *slotLossAtPersist) SaveRun(ctx context.Context, r *store.Run) error {
 				return fmt.Errorf("the taker could not take the place: %+v %v", adm, err)
 			}
 		}
+		// A real loss lands past store.CredSlotGrace after the admission's
+		// instant: an eviction judges a holder with no run document only
+		// then. This one lands at once, so the re-reservation waits until
+		// the ledger mints a later instant than the lost entry's — within
+		// one tick of the ledger's precision it would carry that instant
+		// again, a token the test cannot tell from the first's.
+		for !store.NextCredSlotInstant(time.Time{}, time.Now()).After(first) {
+			time.Sleep(100 * time.Microsecond)
+		}
 	}
 	return s.RunStore.SaveRun(ctx, r)
 }
