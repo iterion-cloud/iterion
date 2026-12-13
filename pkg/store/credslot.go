@@ -127,8 +127,12 @@ type CredSlotAdmission struct {
 
 // NextCredSlotInstant is the instant an admission writes on a holder's
 // entry: now at the millisecond BSON keeps, strictly after prev — the
-// instant of the entry it replaces, zero for a new one — so no two
-// admissions of one holder share an identity. Shared by both twins.
+// entry's own instant when it moves in place, zero for a new one — so a
+// moved entry never takes back an instant of its own chain. Nothing keeps a
+// holder's new entry apart from a removed one: minted from any clock
+// reading in the removed entry's millisecond, or moved onto it later, it
+// carries that instant again, and a stale judgment or undo that names it
+// matches. Shared by both twins.
 func NextCredSlotInstant(prev, now time.Time) time.Time {
 	at := now.UTC().Truncate(time.Millisecond)
 	if !at.After(prev) {
