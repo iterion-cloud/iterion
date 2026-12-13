@@ -1238,6 +1238,12 @@ func TestLiveEventsDrainGraceBoundsAStreamThatDoesNotEnd(t *testing.T) {
 // A stream of a run Drain did not drain costs Drain nothing once the drained
 // runs' streams ended.
 func TestLiveEventsDrainDoesNotWaitForStreamsOfOtherRuns(t *testing.T) {
+	// A grace far past any machine's load: Drain waiting on the other run's
+	// stream would spend all of it, while Drain's own work, however slow the
+	// machine, never comes near half.
+	prev := liveEventsDrainGrace
+	liveEventsDrainGrace = time.Minute
+	t.Cleanup(func() { liveEventsDrainGrace = prev })
 	svc, native, _ := newLiveEventsService(t)
 	for _, id := range []string{"r", "other"} {
 		if err := seedOriginRun(t.Context(), native, id, "A", store.LegacyValueFormat, store.RunStatusRunning, 1); err != nil {
@@ -1262,7 +1268,7 @@ func TestLiveEventsDrainDoesNotWaitForStreamsOfOtherRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	if d := drainReturnsWithin(t, svc, 6*time.Second); d > time.Second {
+	if d := drainReturnsWithin(t, svc, liveEventsDrainGrace+10*time.Second); d >= liveEventsDrainGrace/2 {
 		t.Fatalf("Drain took %v waiting for a stream of a run it did not drain", d)
 	}
 }
