@@ -74,10 +74,10 @@ func TestEveryRawWatcherAddGoesThroughFswatch(t *testing.T) {
 		"internal/fswatch/add_test.go": "asserts an ordinary refusal passes through byte-identical, which takes the raw call to compare against",
 	}
 	root := filepath.Join("..", "..")
-	// Generous rather than clever: on a cold cache this is one full build of
-	// the module's export data, which `go test ./...` is paying anyway; the
-	// suite's own -timeout is 1200s.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	// On a cold cache this is one full build of the module's export data:
+	// about ten minutes on a 2-CPU GitHub-hosted runner, more while a shard's
+	// other packages share its CPUs. It gets the test binary's own budget.
+	ctx, cancel := inventoryContext(t.Deadline())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-test", "-export", "-deps", "-json", "./...")
 	cmd.Dir = root
@@ -238,5 +238,33 @@ func TestEveryRawWatcherAddGoesThroughFswatch(t *testing.T) {
 	// far under that only fires when the listing collapsed.
 	if checked < 300 {
 		t.Errorf("only %d module packages were type-checked, fewer than the 300 floor: the listing lost the tree, and what was not checked reports no offender", checked)
+	}
+}
+
+// inventoryMargin is the time the inventory leaves its test after go list,
+// to report what it found before the test binary's deadline.
+const inventoryMargin = time.Minute
+
+// inventoryContext bounds the inventory's go list by the test binary's
+// deadline, less inventoryMargin: `go test -timeout` is the override, and
+// with -timeout 0 (no deadline) the inventory has no bound either.
+func inventoryContext(deadline time.Time, ok bool) (context.Context, context.CancelFunc) {
+	if !ok {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), deadline.Add(-inventoryMargin))
+}
+
+func TestTheInventoryHasTheTestBinarysBudget(t *testing.T) {
+	deadline := time.Now().Add(25 * time.Minute)
+	ctx, cancel := inventoryContext(deadline, true)
+	defer cancel()
+	if got, ok := ctx.Deadline(); !ok || !got.Equal(deadline.Add(-inventoryMargin)) {
+		t.Errorf("with a 25-minute -timeout, the inventory's deadline is %v (set %v), want %v", got, ok, deadline.Add(-inventoryMargin))
+	}
+	ctx, cancel = inventoryContext(time.Time{}, false)
+	defer cancel()
+	if got, ok := ctx.Deadline(); ok {
+		t.Errorf("with -timeout 0, the inventory has a deadline %v, want none", got)
 	}
 }
