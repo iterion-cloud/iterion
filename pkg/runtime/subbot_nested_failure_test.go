@@ -85,6 +85,13 @@ func nestedLeafWorkflow() *ir.Workflow {
 // returned.
 func runNestedSubbotFailure(t *testing.T, depth int, fanOut bool) (*store.Run, error) {
 	t.Helper()
+	return runNestedSubbotTree(t, depth, fanOut, nestedLeafWorkflow)
+}
+
+// runNestedSubbotTree runs a tree of depth subbot levels over the leaf
+// workflow leaf builds.
+func runNestedSubbotTree(t *testing.T, depth int, fanOut bool, leaf func() *ir.Workflow) (*store.Run, error) {
+	t.Helper()
 	s := tmpStore(t)
 	exec := newStubExecutor()
 	exec.on("leaf_tool", func(map[string]any) (map[string]any, error) {
@@ -97,7 +104,7 @@ func runNestedSubbotFailure(t *testing.T, depth int, fanOut bool) (*store.Run, e
 	runner = func(ctx context.Context, req SubbotRequest) (map[string]any, error) {
 		level, _ := ctx.Value(nestedSubbotDepthKey{}).(int)
 		level++
-		wf := nestedLeafWorkflow()
+		wf := leaf()
 		if level < depth {
 			wf = nestedLevelWorkflow(level+1, fanOut)
 		}
@@ -189,8 +196,8 @@ func assertNestedSubbotFailureText(t *testing.T, fanOut bool) {
 
 // A RuntimeError leaves its cause out of the tail only when its message
 // ends by quoting it or is its text: a cause that the message names only by
-// coincidence (a node id, the end of a word) or whose text is empty is still
-// printed after the node.
+// coincidence (a node id, the end of a word), quotes before its end, or
+// whose text is empty is still printed after the node.
 func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 	boom := errors.New("boom")
 	cases := []struct {
@@ -210,6 +217,9 @@ func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 		{"cause text ends the message inside a word",
 			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: "read failed: unexpected EOF", Cause: errors.New("EOF")},
 			`[EXECUTION_FAILED] read failed: unexpected EOF (node: n): EOF`},
+		{"cause text quoted after a colon in the middle of the message",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: `branch failed: boom (node: b)`, Cause: boom},
+			`[EXECUTION_FAILED] branch failed: boom (node: b) (node: join): boom`},
 		{"empty cause text",
 			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: "m", Cause: errors.New("")},
 			`[EXECUTION_FAILED] m (node: n): `},
@@ -218,5 +228,59 @@ func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 		if got := tc.err.Error(); got != tc.want {
 			t.Errorf("%s: Error() = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// nestedFailNodeLeafWorkflow is the bottom of a tree whose leaf refuses
+// deliberately: a fail node, whose run ends on ErrDeliberateFailure.
+func nestedFailNodeLeafWorkflow() *ir.Workflow {
+	return &ir.Workflow{
+		Name:    "leaf",
+		Entry:   "leaf_fail",
+		Nodes:   map[string]ir.Node{"leaf_fail": &ir.FailNode{BaseNode: ir.BaseNode{ID: "leaf_fail"}}},
+		Edges:   []*ir.Edge{},
+		Schemas: map[string]*ir.Schema{},
+		Prompts: map[string]*ir.Prompt{},
+		Vars:    map[string]*ir.Var{},
+		Loops:   map[string]*ir.Loop{},
+	}
+}
+
+// A nested subbot tree over a fail node never doubles the sentinel's text
+// per level. On the main loop the record and the returned error carry it
+// once. In a fan-out every wait_all join re-attaches the sentinel as its
+// cause after a message that ends with its branch's node, so each level's
+// join prints it once more: the record, which keeps the top join's message,
+// carries it at most once per level, the returned error, which also prints
+// the top join's cause, once more. The growth is linear in the depth.
+func TestNestedSubbotFailNodeSentinelNeverDoublesPerLevel(t *testing.T) {
+	sentinel := ErrDeliberateFailure.Error()
+	for _, fanOut := range []bool{false, true} {
+		t.Run(map[bool]string{false: "main loop", true: "fan-out branch"}[fanOut], func(t *testing.T) {
+			const maxDepth = 4
+			var recordCopies, errCopies []int
+			for depth := 1; depth <= maxDepth; depth++ {
+				run, err := runNestedSubbotTree(t, depth, fanOut, nestedFailNodeLeafWorkflow)
+				if !errors.Is(err, ErrDeliberateFailure) {
+					t.Fatalf("depth %d: the returned error's chain lost the fail node's sentinel: %v", depth, err)
+				}
+				recordCopies = append(recordCopies, strings.Count(run.Error, sentinel))
+				errCopies = append(errCopies, strings.Count(err.Error(), sentinel))
+			}
+			t.Logf("sentinel copies by depth: run record %v, returned error %v", recordCopies, errCopies)
+			for i, copies := range [][]int{recordCopies, errCopies} {
+				what := []string{"run record", "returned error"}[i]
+				for d, n := range copies {
+					depth := d + 1
+					limit := 1
+					if fanOut {
+						limit = depth + i
+					}
+					if n < 1 || n > limit {
+						t.Fatalf("depth %d: the %s carries the sentinel %d times, want 1..%d (copies by depth: %v)", depth, what, n, limit, copies)
+					}
+				}
+			}
+		})
 	}
 }
