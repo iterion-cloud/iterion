@@ -122,7 +122,7 @@ var (
 		"actions/upload-artifact@", "actions/upload-pages-artifact@", "actions/deploy-pages@",
 		"softprops/action-gh-release@", "ncipollo/release-action@", "svenstaro/upload-release-action@",
 		"goreleaser/goreleaser-action@", "docker/build-push-action@", "docker/bake-action@",
-		"SocialGouv/buildkit-operator@", "redhat-actions/push-to-registry@",
+		"iterion-cloud/buildkit-operator@", "redhat-actions/push-to-registry@",
 	}
 	// exactShipCommand is code shipping out of the run: a push, a copy to a
 	// registry or a bucket, an upload (curl sending a file), a release, a
@@ -147,10 +147,13 @@ var (
 		"anchore/sbom-action@", "Azure/setup-helm@", "docker/login-action@", "sigstore/cosign-installer@",
 		"SocialGouv/token-bureau@",
 	}
-	exactBinaryShipCommand   = regexp.MustCompile(`(?i)\b(?:helm\s+push|gh\s+release\s+(?:create|upload)|cosign\s+sign-blob)\b|scripts/desktop/(?:sign-release|generate-manifest)\.sh\b`)
-	exactImageShipActions    = []string{"docker/build-push-action@", "SocialGouv/buildkit-operator@", "redhat-actions/push-to-registry@", "actions/upload-artifact@"}
-	exactImageShipCommand    = regexp.MustCompile(`(?i)\b(?:docker\s+(?:image\s+)?push|(?:podman|buildah)\s+(?:image\s+)?push|imagetools\s+create|buildx\s+bake)\b`)
-	exactNonBinaryShipAction = []string{"actions/upload-artifact@", "actions/upload-pages-artifact@", "actions/deploy-pages@"}
+	exactBinaryShipCommand = regexp.MustCompile(`(?i)\b(?:helm\s+push|gh\s+release\s+(?:create|upload)|cosign\s+sign-blob)\b|scripts/desktop/(?:sign-release|generate-manifest)\.sh\b`)
+	exactImageShipActions  = []string{"docker/build-push-action@", "iterion-cloud/buildkit-operator@", "redhat-actions/push-to-registry@", "actions/upload-artifact@"}
+	// exactDockerfileBuildActions build a Dockerfile a step names in `file:`
+	// (or `context:`), which the guard resolves to a source.
+	exactDockerfileBuildActions = []string{"docker/build-push-action@", "iterion-cloud/buildkit-operator@"}
+	exactImageShipCommand       = regexp.MustCompile(`(?i)\b(?:docker\s+(?:image\s+)?push|(?:podman|buildah)\s+(?:image\s+)?push|imagetools\s+create|buildx\s+bake)\b`)
+	exactNonBinaryShipAction    = []string{"actions/upload-artifact@", "actions/upload-pages-artifact@", "actions/deploy-pages@"}
 	// exactMetadataMarker is the one marker a release-metadata workflow may
 	// carry: a Release create or edit call, which carries a body and no file.
 	exactMetadataMarker = regexp.MustCompile(`(?i)\bruns (?:createRelease|updateRelease)$`)
@@ -1889,7 +1892,7 @@ func (tree exactTree) exactImageBuilds() (dockerfiles, contexts, findings []stri
 				}
 			}
 			for _, step := range job.Steps {
-				if exactUsesAny(step.Uses, []string{"docker/build-push-action@", "SocialGouv/buildkit-operator@"}) {
+				if exactUsesAny(step.Uses, exactDockerfileBuildActions) {
 					file, _ := step.With["file"].(string)
 					context, _ := step.With["context"].(string)
 					if file == "" {
