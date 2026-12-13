@@ -103,3 +103,18 @@ Re-check: At the next cancellation, with the durations above.
 Each scenario uses synctest with the real 2 s context deadline and unchanged 25 ms grace. The outer test owns scratch and grace restoration until every bubble goroutine joins. Deadline Err/Cause, outcome and event assertions remain; cause-only, omitted classification, abandoned-result and producer-release mutations fail.
 
 Re-check: 2026-11-13; fan-out lifecycle changes.
+
+
+## Host suspend
+
+[#4180](https://github.com/iterion-cloud/iterion/issues/4180): each red local gate below spans a deep suspend in the kernel log (local time). On 9 Dec, a run from 01:20 to 09:30 spans a sleep from 01:32 to 09:22. On 12 Dec, runs from 02:01 to 09:05 and from 01:59 to 09:02 span a sleep from 02:09 to 08:48.
+
+- `TestMongoBoundReadsIgnoreANewlineSuffixedTenantKey/f2`: `TransactionExceededLifetimeLimitSeconds`; no isolated rerun on record.
+- `TestNewWarnsOnANonPrimaryReadPreference_Mongo`: `MaxTimeMSExpired` on an index's write concern; alone 10/10.
+- `TestClawAndClaudeSchemaExhaustionHaveSameLifecycle` (pkg/runtime/recovery): alone 5/5.
+
+Go's monotonic timers skip the sleep. A limit timed on a clock that counts it, the wall clock or a peer process's own, can trip at resume.
+
+**No test verdict**: a gate the host slept through is void, whatever it printed. Before reading a red local gate, compare its window with `journalctl -k -g 'PM: suspend'`; on an overlap, rerun it awake. No test change: no bound inside a test can absorb a jump of hours.
+
+Re-check: 2026-12-13, and at the next red local gate that spans a night.
