@@ -783,7 +783,11 @@ jobs:
     # A Homebrew tap update skips this leg: the header says why, and `brand` verifies it.
     if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_LARGE_RUNNER || 'arc-runners' }}
-    timeout-minutes: 15
+    # The bound is for a hang, not for the work: ~3 min on the organisation's
+    # runners, but 14 min of lint, typecheck and vitest on a 2-CPU
+    # GitHub-hosted runner with an empty pnpm store (run 49089843358), where
+    # 15 cut the OpenAPI drift check that follows.
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -35,6 +36,9 @@ import (
 type storeCall struct {
 	method, runID string
 	bound, after  bool
+	// inRun: the access came from a run goroutine the run service
+	// spawned, whenever it ran relative to the response.
+	inRun bool
 }
 
 // actionProbe records the accesses of the store methods a test double
@@ -61,7 +65,7 @@ func (p *actionProbe) observe(ctx context.Context, method, id string) error {
 	_, bound := store.RunDataBindingFrom(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.calls = append(p.calls, storeCall{method: method, runID: id, bound: bound, after: p.after.Load()})
+	p.calls = append(p.calls, storeCall{method: method, runID: id, bound: bound, after: p.after.Load(), inRun: inRunGoroutine()})
 	if err, ok := p.fail[method]; ok {
 		delete(p.fail, method)
 		if next, ok := p.then[method]; ok {
@@ -990,21 +994,44 @@ func TestBoundMutationsServeTheAdmittedRun(t *testing.T) {
 			t.Fatalf("resume at the current birth: %d %s, want 202", got.status, got.body)
 		}
 		waitRunSettled(t, fx.native, actionRunID)
+		// The execution's accesses are the run goroutine's, wherever the
+		// scheduler puts them: on a slow runner the whole execution can end
+		// before the handler returns, so the response is no partition.
 		calls, _ := fx.store.probe.recorded()
-		after := 0
+		inRun := 0
 		for _, c := range calls {
-			if !c.after {
+			if !c.inRun {
 				continue
 			}
-			after++
+			inRun++
 			if c.bound {
 				t.Fatalf("the resumed execution made a bound access: %+v", c)
 			}
 		}
-		if after == 0 {
-			t.Fatal("fixture: the execution made no recorded access after the response")
+		if inRun == 0 {
+			t.Fatal("fixture: the resumed execution's goroutine made no recorded access")
 		}
 	})
+}
+
+// runGoroutineFrame names the goroutine the run service starts for each
+// execution (runview.Service.spawnRun's go statement), as the runtime
+// spells its closure: the suffix .funcN is the compiler's numbering.
+const runGoroutineFrame = "pkg/runview.(*Service).spawnRun.func"
+
+// inRunGoroutine reports whether the caller runs on such a goroutine.
+func inRunGoroutine() bool {
+	pcs := make([]uintptr, 128)
+	frames := goruntime.CallersFrames(pcs[:goruntime.Callers(2, pcs)])
+	for {
+		f, more := frames.Next()
+		if strings.Contains(f.Function, runGoroutineFrame) {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // waitRunSettled waits until no in-process execution holds the run.
