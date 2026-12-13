@@ -136,14 +136,19 @@ func (x ctxNodeExecutor) Execute(ctx context.Context, node ir.Node, input map[st
 func TestAnUndecidedEndAtTheBudgetDeadlineIsRecordedAsOne(t *testing.T) {
 	wf := oneNodeWorkflow(&ir.AgentNode{BaseNode: ir.BaseNode{ID: "a"}})
 	wf.Budget = &ir.Budget{MaxDuration: "300ms"}
+	// The run's age is on a clock the test holds, spent from inside the node
+	// once it has started: nothing upstream — the engine's construction, a
+	// loaded machine — can spend the cap before the node is dispatched.
+	now, spend := expireDurationBudget(t, wf)
 	x := ctxNodeExecutor{stubExecutor: newStubExecutor(), a: func(ctx context.Context) (map[string]any, error) {
+		spend()
 		<-ctx.Done()
 		return nil, fmt.Errorf("model: tool node %q: shell command failed: %w", "a", errors.Join(
 			fmt.Errorf("the node ended before its command's end was proven: %w", ctx.Err()),
 			&sandbox.ExecStatusUnknownError{Swept: false, Detail: "the sweep could not finish"}))
 	}}
 	s := tmpStore(t)
-	_ = New(wf, s, x).Run(context.Background(), "r", nil)
+	_ = New(wf, s, x, WithBudgetClock(now)).Run(context.Background(), "r", nil)
 	r, err := s.LoadRun(context.Background(), "r")
 	if err != nil {
 		t.Fatal(err)

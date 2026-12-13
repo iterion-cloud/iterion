@@ -649,8 +649,9 @@ func (s *Service) Drain(ctx context.Context) {
 }
 
 // liveEventsDrainGrace bounds how long Drain lets the event streams of the
-// runs it drained end on their own before it stops them.
-const liveEventsDrainGrace = 2 * time.Second
+// runs it drained end on their own before it stops them. A var so a test can
+// widen it past any machine's load.
+var liveEventsDrainGrace = 2 * time.Second
 
 // markRemainingInterrupted marks every snapshot handle as interrupted.
 // Used on the deadline-exceeded path where we can't tell which
