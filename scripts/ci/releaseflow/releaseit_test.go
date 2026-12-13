@@ -719,6 +719,47 @@ func TestAHostileReleaseIsCutNotRefused(t *testing.T) {
 	}
 }
 
+// longWordDeadline bounds version.yml's files step on a long word: the step
+// takes seconds, and a parser that reads the word in superlinear time takes
+// days.
+const longWordDeadline = "120s"
+
+// TestALongWordDoesNotStallTheRelease: a commit whose body is one unbroken
+// word of 90000 characters, under a header line of 12000, goes through
+// version.yml's files step (the real release-it, its recommendation, the
+// commit parser and the writer) within longWordDeadline.
+// conventional-commits-parser before 7.1.4 read such a word in cubic time
+// (a 3200-character word took 13 s) and such a header line in quadratic
+// time, in both the recommendation and the changelog; package.json's
+// overrides hold it at ^7.1.5. The message stays under the 128 KiB a single
+// argument may carry: the commit is made with `git commit -m`.
+//
+// Mutation seen red: the parser back at 7.1.2 (the override dropped, the
+// lockfile reverted).
+func TestALongWordDoesNotStallTheRelease(t *testing.T) {
+	js := releaseItJS(t)
+	msg := "fix(api): " + strings.Repeat("ab ", 4000) + "\n\n" + strings.Repeat("a", 90000)
+	r := newReleaseItRepo(t, "main", msg)
+	// timeout signals the step's whole process group, node included: it
+	// exits 124 when the deadline passes, 137 when the kill follows.
+	cmd := exec.Command("timeout", "--kill-after=10s", longWordDeadline, "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", prepareStepRun(t, "files"))
+	cmd.Dir, cmd.Env = r.work, append(releaseItEnv(pnpmStub(t, js)), "INCREMENT=")
+	out, err := cmd.CombinedOutput()
+	if code := cmd.ProcessState.ExitCode(); code == 124 || code == 137 {
+		t.Fatalf("version.yml's files step did not finish within %s on a 90000-character word: the commit parser reads it in superlinear time\n%s", longWordDeadline, out[max(0, len(out)-4000):])
+	}
+	if err != nil {
+		t.Fatalf("version.yml's files step failed: %v\n%s", err, out[max(0, len(out)-4000):])
+	}
+	written, err := os.ReadFile(filepath.Join(r.work, "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(written), "**api:** ab ab ab") {
+		t.Fatalf("the files step wrote no entry for the long commit:\n%s", written[:min(len(written), 2000)])
+	}
+}
+
 // TestTheRealHistoryIsWithinTheStructuralBounds: no line of the sections
 // the writer rendered over the real history — CHANGELOG.md and the
 // archived majors — opens a fence, a container or a blockquote, embeds an
@@ -955,9 +996,9 @@ func TestTheWriterOutputAlwaysPassesTheSectionBounds(t *testing.T) {
 			msg := hostileMessage(r)
 			// The first release's commits each carry a BREAKING CHANGE note
 			// of 12000 characters: ten of them pass the section bound. (A
-			// long subject or scope is as long a header line, which the
-			// parser reads in quadratic time: the writer's unit test holds
-			// their cut.)
+			// long subject or scope is as long a header line: the writer's
+			// unit test holds their cut, and
+			// TestALongWordDoesNotStallTheRelease the parser's time on it.)
 			if rel == 1 {
 				msg = "feat(api)!: drop v1\n\nBREAKING CHANGE: " + strings.Repeat("migrate the config ", 640) + "\n"
 			}
