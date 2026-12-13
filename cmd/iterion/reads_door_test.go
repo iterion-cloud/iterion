@@ -28,11 +28,18 @@ type doorWitness struct {
 	// rebirth is the run borne again right after its header was observed.
 	rebirth string
 	reborn  bool
+	// absent, when set, is closed by the first observation that finds no
+	// run under its ID.
+	absent chan struct{}
 
 	mu           sync.Mutex
 	observations int
-	loads        []loadSeen
-	dataReads    []readSeen
+	// absentSeen and presentSeen split the observations: no run under the
+	// ID, and a header answered.
+	absentSeen  int
+	presentSeen int
+	loads       []loadSeen
+	dataReads   []readSeen
 }
 
 // loadSeen is one run record load the store answered.
@@ -52,6 +59,15 @@ func (w *doorWitness) ObserveRunDataHeader(ctx context.Context, id string) (stor
 	h, err := w.fs.ObserveRunDataHeader(ctx, id)
 	w.mu.Lock()
 	w.observations++
+	switch {
+	case err == nil:
+		w.presentSeen++
+	case errors.Is(err, store.ErrRunNotFound):
+		if w.absentSeen == 0 && w.absent != nil {
+			close(w.absent)
+		}
+		w.absentSeen++
+	}
 	w.mu.Unlock()
 	if err == nil && id == w.rebirth && !w.reborn {
 		w.reborn = true
@@ -243,32 +259,56 @@ func TestAwaitTerminalReadsEachPollThroughTheDoor(t *testing.T) {
 
 // TestAwaitTerminalKeepsPollingARunTheStoreDoesNotHoldYet: a shard whose
 // document the publisher has not written yet is observed absent, never
-// loaded, and reported once it appears.
+// loaded, and reported once it appears. The run is born only after a poll
+// observed it absent, and polls may find it between its birth and its end:
+// each header observed present is loaded once, under its binding, and none
+// observed absent is. How many polls fit before and after the birth is the
+// runner's speed, and decides nothing here.
 func TestAwaitTerminalKeepsPollingARunTheStoreDoesNotHoldYet(t *testing.T) {
 	ctx := context.Background()
 	rs, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &doorWitness{RunStore: rs, t: t, fs: rs}
+	w := &doorWitness{RunStore: rs, t: t, fs: rs, absent: make(chan struct{})}
 	runID := "shard-late00000000000"
 	results := []shardResult{{Plan: shardPlan{Index: 0, RunID: runID}}}
-	go func() {
-		time.Sleep(40 * time.Millisecond)
-		_, _ = rs.CreateRun(context.Background(), runID, "wf", nil)
-		_ = rs.UpdateRunStatus(context.Background(), runID, store.RunStatusFinished, "")
-	}()
 	pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	born := make(chan error, 1)
+	go func() {
+		select {
+		case <-w.absent:
+		case <-pollCtx.Done():
+			born <- errors.New("no poll observed the run absent")
+			return
+		}
+		if _, err := rs.CreateRun(context.Background(), runID, "wf", nil); err != nil {
+			born <- err
+			return
+		}
+		born <- rs.UpdateRunStatus(context.Background(), runID, store.RunStatusFinished, "")
+	}()
 
 	awaitTerminal(pollCtx, w, results, 10*time.Millisecond)
+	cancel()
+	if err := <-born; err != nil {
+		t.Fatalf("the run was not born after an absent poll: %v", err)
+	}
 
 	if results[0].Status != store.RunStatusFinished || results[0].Started == nil {
 		t.Fatalf("the shard = %+v, want finished, with its start, once its document appeared", results[0])
 	}
-	observations, loads, _ := w.snapshot()
-	if observations < 2 || len(loads) != 1 || !loads[0].bound || loads[0].err != nil {
-		t.Fatalf("the store observed %d header(s) and saw loads %+v, want the absent polls never loaded and one bound load once the run appeared", observations, loads)
+	w.mu.Lock()
+	absent, present, loads := w.absentSeen, w.presentSeen, append([]loadSeen(nil), w.loads...)
+	w.mu.Unlock()
+	if absent == 0 || present == 0 || len(loads) != present {
+		t.Fatalf("the store observed the run absent %d time(s), present %d time(s), and saw loads %+v, want the absent polls never loaded and one load per header observed present", absent, present, loads)
+	}
+	for i, l := range loads {
+		if l.runID != runID || !l.bound || l.err != nil {
+			t.Fatalf("load %d = %+v, want a load of %s under the binding of the header observed before it, answered with the run", i, l, runID)
+		}
 	}
 }
 
