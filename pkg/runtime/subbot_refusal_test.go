@@ -80,7 +80,8 @@ func TestSubbotChildRefusal_FlattenedOSErrorIsReadByItsText(t *testing.T) {
 		errno syscall.Errno
 		typed bool
 	}{
-		{syscall.EMFILE, false}, {syscall.EIO, false},
+		{syscall.EMFILE, false}, {syscall.ENFILE, false}, {syscall.ENOMEM, false}, {syscall.EAGAIN, false},
+		{syscall.EINTR, false}, {syscall.EIO, false}, {syscall.ESTALE, false},
 		{syscall.EACCES, true}, {syscall.ENOENT, true},
 	} {
 		t.Run(tc.errno.Error(), func(t *testing.T) {
@@ -91,5 +92,17 @@ func TestSubbotChildRefusal_FlattenedOSErrorIsReadByItsText(t *testing.T) {
 				t.Fatalf("refusal over a flattened %v = %#v, typed %v, want typed %v", tc.errno, err, typed, tc.typed)
 			}
 		})
+	}
+}
+
+// The text is read where a formatted read error puts the errno words, after
+// `: `: a structural refusal whose diagnostic names those words elsewhere —
+// here, as a prompt the child references — stays IR_UNLOADABLE.
+func TestSubbotChildRefusal_ErrnoWordsOutsideAReadErrorStayTyped(t *testing.T) {
+	cause := errors.New(`compile error: error [C003]: node "start" property "system" references unknown prompt "too many open files"`)
+	err := SubbotChildRefusal(`compile child "main.bot"`, cause)
+	var re *RuntimeError
+	if !errors.As(err, &re) || re.Code != store.FailureIRUnloadable {
+		t.Fatalf("refusal = %#v, want a RuntimeError coded IR_UNLOADABLE", err)
 	}
 }
