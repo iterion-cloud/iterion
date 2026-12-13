@@ -890,8 +890,13 @@ type exactRunRefs struct {
 	opaque []string // what it executes that no repository path names: a word not written literally, a path outside the repository, an interpreter reading stdin or running a python module, the code after a `[[` or a quote nothing closes
 }
 
-// exactSelfDir is how a script names its own directory: `$(dirname "$0")`.
-var exactSelfDir = regexp.MustCompile(`"?\$\(\s*dirname\s+(?:--\s+)?"?\$(?:0|\{0\}|BASH_SOURCE(?:\[0\])?|\{BASH_SOURCE(?:\[0\])?\})"?\s*\)"?`)
+// exactSelfDir is how a script names its own directory: `$(dirname "$0")`,
+// with the double quotes around it only as a pair, so that the quote opening
+// `"$(dirname "$0")/x.sh"` still has the one that closes it.
+var exactSelfDir = func() *regexp.Regexp {
+	sub := `\$\(\s*dirname\s+(?:--\s+)?"?\$(?:0|\{0\}|BASH_SOURCE(?:\[0\])?|\{BASH_SOURCE(?:\[0\])?\})"?\s*\)`
+	return regexp.MustCompile(`"` + sub + `"|` + sub)
+}()
 
 // exactCodeRefs reads what code run in dir names and executes; self is the
 // repository file the code is, if any, whose `$(dirname "$0")` is its own
@@ -2425,7 +2430,9 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			exactEdit(t, root, "scripts/ci/release-line-latest.sh", "printf 'latest=true\\n'\n", "printf 'latest=true\\n'\n./build/uploader build/iterion-exact\n")
 		}, `step "Is this tag the latest release?": [route] runs build/uploader, which this guard cannot read`},
 		{"listed opaque run nothing reaches", func(t *testing.T, root string) {
-			exactEdit(t, root, "scripts/desktop/sign-release.sh", `"$OPENSSL" pkey -in`, `openssl pkey -in`)
+			exactEdit(t, root, "scripts/desktop/sign-release.sh", `"$OPENSSL" pkey -in "$KEYFILE" -noout`, `openssl pkey -in "$KEYFILE" -noout`)
+			exactEdit(t, root, "scripts/desktop/sign-release.sh", `"$OPENSSL" pkey -pubin`, `openssl pkey -pubin`)
+			exactEdit(t, root, "scripts/desktop/sign-release.sh", `"$OPENSSL" pkey -in "$KEYFILE" -pubout`, `openssl pkey -in "$KEYFILE" -pubout`)
 			exactEdit(t, root, "scripts/desktop/sign-release.sh", `"$OPENSSL" dgst`, `openssl dgst`)
 		}, "scripts/desktop/sign-release.sh: $OPENSSL: [stale] listed in exactOpaqueRuns and no binary workflow reaches it"},
 		{"release metadata naming the upload host in its Go program", func(t *testing.T, root string) {
@@ -2706,6 +2713,10 @@ func TestExactSourceGuardFollowsWhatAStepRuns(t *testing.T) {
 			"calls task exact:nowhere, which Taskfile.yml does not define"},
 		{"script a script names by its own directory", map[string]string{
 			".github/scripts/up.sh":   "#!/bin/bash\n\"$(dirname \"$0\")\"/real.sh \"$1\"\n",
+			".github/scripts/real.sh": upload,
+		}, "bash .github/scripts/up.sh v1", "runs .github/scripts/real.sh, which runs gh release upload"},
+		{"script a script names by its own directory inside one quoted word", map[string]string{
+			".github/scripts/up.sh":   "#!/bin/bash\n\"$(dirname \"$0\")/real.sh\" \"$1\"\n",
 			".github/scripts/real.sh": upload,
 		}, "bash .github/scripts/up.sh v1", "runs .github/scripts/real.sh, which runs gh release upload"},
 		{"script path in a variable inside a script", map[string]string{

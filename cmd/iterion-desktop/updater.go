@@ -124,12 +124,10 @@ func (u *Updater) DownloadAndApply(ctx context.Context, rel *Release, progress f
 	if rel == nil {
 		return errors.New("updater: nil release")
 	}
-	body, err := u.fetchArtifact(ctx, rel.URL, rel.Size, progress)
+	// Download checks the bytes against the signed manifest's sha256, the
+	// artefact's trust anchor, before returning them.
+	body, err := updatesig.Download(ctx, u.client, rel.URL, rel.Size, rel.SHA256, progress)
 	if err != nil {
-		return err
-	}
-	// The trust anchor: the signed manifest's sha256 of these bytes.
-	if err := updatesig.CheckSHA256(body, rel.SHA256); err != nil {
 		return fmt.Errorf("updater: %w", err)
 	}
 	return applyArtifact(body, rel)
@@ -153,44 +151,6 @@ func (u *Updater) fetchManifestAndSig(ctx context.Context, url string) ([]byte, 
 // (a JSON blob and a hex signature); the cap only guards against a
 // hostile/misconfigured endpoint returning an oversized body.
 const maxManifestBytes = 4 << 20 // 4 MiB
-
-func (u *Updater) fetchArtifact(ctx context.Context, url string, size int64, progress func(float64)) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := u.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("updater: GET %s: %s", url, resp.Status)
-	}
-	// We could stream; for v1 a buffered read is simpler and lets us
-	// hash + verify before touching the disk. Bound the read by the
-	// manifest-declared size so a compromised CDN / MITM can't OOM the
-	// process with a multi-GiB body — the sha256 check runs AFTER
-	// this read, so it can't protect the allocation.
-	if progress != nil {
-		progress(0)
-	}
-	var reader io.Reader = resp.Body
-	if size > 0 {
-		reader = io.LimitReader(resp.Body, size+1) // +1 to detect an oversize body
-	}
-	body, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, err
-	}
-	if size > 0 && int64(len(body)) > size {
-		return nil, fmt.Errorf("updater: artifact at %s exceeds manifest size %d", url, size)
-	}
-	if progress != nil {
-		progress(1)
-	}
-	return body, nil
-}
 
 func (u *Updater) httpGet(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

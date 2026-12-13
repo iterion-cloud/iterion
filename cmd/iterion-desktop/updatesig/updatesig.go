@@ -11,6 +11,7 @@ package updatesig
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -20,6 +21,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 )
 
@@ -96,6 +99,51 @@ func CheckSHA256(body []byte, want string) error {
 		return fmt.Errorf("updatesig: artefact sha256 is %s, the manifest says %q", got, want)
 	}
 	return nil
+}
+
+// Download fetches url with client and returns its bytes once they match
+// want, the sha256 a verified manifest carries (CheckSHA256): the
+// artefact's whole trust path, untagged so `go test ./...` covers it. A
+// positive size bounds the read (one byte more is refused as oversize), so a
+// hostile endpoint cannot exhaust memory before the check; progress, when
+// set, reports 0 then 1.
+func Download(ctx context.Context, client *http.Client, url string, size int64, want string, progress func(float64)) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("updatesig: GET %s: %s", url, resp.Status)
+	}
+	// A buffered read hashes the bytes before anything touches the disk.
+	// The sha256 check runs after the read, so only the size bound keeps
+	// an endless body from exhausting memory first.
+	if progress != nil {
+		progress(0)
+	}
+	var reader io.Reader = resp.Body
+	if size > 0 {
+		reader = io.LimitReader(resp.Body, size+1) // +1 to detect an oversize body
+	}
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	if size > 0 && int64(len(body)) > size {
+		return nil, fmt.Errorf("updatesig: artefact at %s exceeds manifest size %d", url, size)
+	}
+	if err := CheckSHA256(body, want); err != nil {
+		return nil, err
+	}
+	if progress != nil {
+		progress(1)
+	}
+	return body, nil
 }
 
 // VerifyManifest checks that sigHex, an ASN.1 DER ECDSA signature in hex
