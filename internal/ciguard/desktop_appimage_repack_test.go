@@ -1,6 +1,7 @@
 package ciguard
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -87,6 +88,75 @@ ln -s iterion-desktop.png "$r/.DirIcon"
 ln -s /usr/lib/x86_64-linux-gnu/not-on-this-host.so "$r/usr/lib/host-only.so"
 `
 
+// repackBin is where the repack span reads the desktop binary as built,
+// relative to the build directory it runs from.
+const repackBin = "build/bin/iterion-desktop-linux-amd64"
+
+// runRepackSpan runs the repack span of build-appimage.sh (repackSpan) from a
+// build directory holding the fake linuxdeploy output (fakeAppImage) and, at
+// repackBin, a copy of bin. It returns the directory the span extracted
+// squashfs-root into, the span's combined output and its error.
+func runRepackSpan(t *testing.T, bin string) (string, []byte, error) {
+	t.Helper()
+	span := repackSpan(t)
+
+	buildDir := t.TempDir()
+	const appimageFile = "./iterion-desktop-x86_64.AppImage"
+	if err := os.WriteFile(filepath.Join(buildDir, appimageFile), []byte(fakeAppImage), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	built, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(buildDir, "build", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(buildDir, filepath.FromSlash(repackBin)), built, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// The fixture has to reproduce the refused tree, or the guard proves
+	// nothing about the line that repairs it.
+	probe := t.TempDir()
+	extract := exec.Command(filepath.Join(buildDir, appimageFile), "--appimage-extract")
+	extract.Dir = probe
+	extract.Env = scriptEnv(t)
+	if out, err := extract.CombinedOutput(); err != nil {
+		t.Fatalf("fake --appimage-extract: %v\n%s", err, out)
+	}
+	if st, err := os.Stat(filepath.Join(probe, "squashfs-root")); err != nil {
+		t.Fatal(err)
+	} else if mode := st.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("the fake extraction left squashfs-root at %04o, not the runtime's 0700 — the fixture no longer models the refused AppDir", mode)
+	}
+
+	// The span also holds the appimagetool download: a cached executable
+	// skips it, and a curl that fails loudly keeps the guard off the network.
+	// HOME's Go telemetry is off so the span's `go version -m` writes nothing
+	// there.
+	home := exactGoHome(t)
+	cache := filepath.Join(home, ".cache")
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "iterion-appimagetool-x86_64.AppImage"), []byte("#!/bin/sh\nexit 99\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubs := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stubs, "curl"), []byte("#!/bin/sh\necho \"curl called by the repack span: $*\" >&2\nexit 97\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	workDir := t.TempDir()
+	cmd := exec.Command("bash", "-c",
+		"set -euo pipefail\ncd \"$1\"\nWORKDIR=\"$2\"\nAPPIMAGE_FILE=\"$3\"\nAPPIMAGE_ARCH=x86_64\nBIN=\"$4\"\n"+span,
+		"repack", buildDir, workDir, appimageFile, repackBin)
+	cmd.Env = append(scriptEnv(t), "HOME="+home, "PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	return workDir, out, err
+}
+
 // TestTheAppImageRepackHandsAppimagetoolAReadableAppDir runs the repack
 // span of build-appimage.sh (repackSpan) against an extraction shaped like the AppImage
 // runtime's, and holds the tree it leaves to appimagetool's permission check
@@ -110,50 +180,8 @@ func TestTheAppImageRepackHandsAppimagetoolAReadableAppDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("build-appimage.sh packages the Linux desktop build; POSIX modes do not exist on Windows")
 	}
-	span := repackSpan(t)
-
-	buildDir := t.TempDir()
-	const appimageFile = "./iterion-desktop-x86_64.AppImage"
-	if err := os.WriteFile(filepath.Join(buildDir, appimageFile), []byte(fakeAppImage), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// The fixture has to reproduce the refused tree, or the guard proves
-	// nothing about the line that repairs it.
-	probe := t.TempDir()
-	extract := exec.Command(filepath.Join(buildDir, appimageFile), "--appimage-extract")
-	extract.Dir = probe
-	extract.Env = scriptEnv(t)
-	if out, err := extract.CombinedOutput(); err != nil {
-		t.Fatalf("fake --appimage-extract: %v\n%s", err, out)
-	}
-	if st, err := os.Stat(filepath.Join(probe, "squashfs-root")); err != nil {
-		t.Fatal(err)
-	} else if mode := st.Mode().Perm(); mode != 0o700 {
-		t.Fatalf("the fake extraction left squashfs-root at %04o, not the runtime's 0700 — the fixture no longer models the refused AppDir", mode)
-	}
-
-	// The span also holds the appimagetool download: a cached executable
-	// skips it, and a curl that fails loudly keeps the guard off the network.
-	home := t.TempDir()
-	cache := filepath.Join(home, ".cache")
-	if err := os.MkdirAll(cache, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cache, "iterion-appimagetool-x86_64.AppImage"), []byte("#!/bin/sh\nexit 99\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	stubs := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stubs, "curl"), []byte("#!/bin/sh\necho \"curl called by the repack span: $*\" >&2\nexit 97\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	workDir := t.TempDir()
-	cmd := exec.Command("bash", "-c",
-		"set -euo pipefail\ncd \"$1\"\nWORKDIR=\"$2\"\nAPPIMAGE_FILE=\"$3\"\nAPPIMAGE_ARCH=x86_64\n"+span,
-		"repack", buildDir, workDir, appimageFile)
-	cmd.Env = append(scriptEnv(t), "HOME="+home, "PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if out, err := cmd.CombinedOutput(); err != nil {
+	workDir, out, err := runRepackSpan(t, buildExactTarget(t, "iterion-desktop-linux-amd64", "", "", nil))
+	if err != nil {
 		t.Fatalf("the repack span of %s failed: %v\n%s", appimageScript, err, out)
 	}
 
@@ -171,6 +199,70 @@ func TestTheAppImageRepackHandsAppimagetoolAReadableAppDir(t *testing.T) {
 		"usr/lib/webkit2gtk-4.1/WebKitWebProcess": 0o755,
 		"usr/lib/webkit2gtk-4.1/private.conf":     0o644,
 	}, "the host-only libraries must be stripped")
+}
+
+// TestTheAppImageShipsTheDesktopBinaryAsBuilt: linuxdeploy's patchelf
+// rewrites usr/bin/iterion-desktop, and the rewritten binary has no Go
+// buildinfo `go version -m` can read, so the release's exact-tag probe
+// refuses the AppImage. The fake extraction stands in for that rewrite with a
+// file that is no Go binary; the repack span must hand appimagetool the
+// binary as built, byte for byte, with its buildinfo readable.
+//
+// Mutations seen red (scripts/desktop/build-appimage.sh):
+//   - the `cp "$OLDPWD/$BIN" squashfs-root/usr/bin/iterion-desktop` line
+//     deleted: the span's buildinfo self-check fails on the rewritten binary;
+//   - that line and the self-check both deleted: the span succeeds and the
+//     shipped binary is the 2-byte stand-in, not the binary as built.
+func TestTheAppImageShipsTheDesktopBinaryAsBuilt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("build-appimage.sh packages the Linux desktop build")
+	}
+	bin := buildExactTarget(t, "iterion-desktop-linux-amd64", "", "", nil)
+	workDir, out, err := runRepackSpan(t, bin)
+	if err != nil {
+		t.Fatalf("the repack span of %s failed: %v\n%s", appimageScript, err, out)
+	}
+	shipped := filepath.Join(workDir, "squashfs-root", "usr", "bin", "iterion-desktop")
+	want, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(shipped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("the repacked AppDir ships a usr/bin/iterion-desktop of %d bytes that is not the %d-byte binary as built (%s): the linuxdeploy-rewritten copy reached appimagetool", len(got), len(want), repackBin)
+	}
+	if info, err := exec.Command("go", "version", "-m", shipped).CombinedOutput(); err != nil {
+		t.Fatalf("go version -m on the shipped usr/bin/iterion-desktop: %v\n%s", err, info)
+	}
+}
+
+// TestTheAppImageRepackRefusesABinaryWithoutBuildinfo: the repack span ends
+// on a self-check that `go version -m` reads the shipped binary's buildinfo,
+// so a later linuxdeploy (or any step of the span) that damages it stops the
+// build instead of shipping an AppImage the exact-tag probe refuses. Here the
+// binary as built is itself no Go binary, so the copy back cannot repair it
+// and only the self-check stands between it and appimagetool.
+//
+// Mutation seen red (scripts/desktop/build-appimage.sh): the `if ! buildinfo=
+// $(GOTOOLCHAIN=local go version -m …)` block deleted — the span succeeds.
+func TestTheAppImageRepackRefusesABinaryWithoutBuildinfo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("build-appimage.sh packages the Linux desktop build")
+	}
+	notGo := filepath.Join(t.TempDir(), "iterion-desktop-linux-amd64")
+	if err := os.WriteFile(notGo, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, out, err := runRepackSpan(t, notGo)
+	if err == nil {
+		t.Fatalf("the repack span of %s accepted a usr/bin/iterion-desktop with no Go buildinfo; it must stop before appimagetool:\n%s", appimageScript, out)
+	}
+	if !strings.Contains(string(out), "has no readable Go buildinfo") {
+		t.Fatalf("the repack span of %s failed, but not on its buildinfo self-check: %v\n%s", appimageScript, err, out)
+	}
 }
 
 // assertTreeModes walks root and holds every non-symlink entry to want, keyed

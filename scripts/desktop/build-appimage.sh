@@ -139,6 +139,14 @@ trap 'rm -rf "$WORKDIR"' EXIT
   for stem in libgcrypt.so libgpg-error.so libssl.so libcrypto.so; do
     find squashfs-root -name "${stem}*" -delete
   done
+  # linuxdeploy sets the binary's RUNPATH to $ORIGIN/../lib with patchelf.
+  # On a binary with no RUNPATH, patchelf moves .dynstr into a new PT_LOAD
+  # segment ahead of the others, and `go version -m` then finds no Go
+  # buildinfo ("not a Go executable"), so scripts/ci/exact-tag-probe.sh
+  # refuses the AppImage. The binary as built goes back in: AppRun puts
+  # $HERE/usr/lib on LD_LIBRARY_PATH, which the loader searches before any
+  # RUNPATH, so it resolves the same bundled libraries.
+  cp "$OLDPWD/$BIN" squashfs-root/usr/bin/iterion-desktop
   # The AppImage runtime extracts every directory with mode 0700, and
   # appimagetool refuses an AppDir that users other than the packager
   # cannot read ("found N ERROR(S) in the AppDir, nothing was changed").
@@ -146,6 +154,12 @@ trap 'rm -rf "$WORKDIR"' EXIT
   # files that were already executable; it grants no write.
   # internal/ciguard/desktop_appimage_repack_test.go runs this block.
   chmod -R a+rX squashfs-root
+  # The AppDir is final: the binary it ships must keep a readable Go
+  # buildinfo, which the release's exact-tag probe reads.
+  if ! buildinfo=$(GOTOOLCHAIN=local go version -m squashfs-root/usr/bin/iterion-desktop 2>&1); then
+    echo "ERROR: squashfs-root/usr/bin/iterion-desktop has no readable Go buildinfo: $buildinfo" >&2
+    exit 1
+  fi
 )
 
 # Repack via appimagetool (downloaded if missing) since linuxdeploy is a
