@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -138,15 +139,48 @@ func TestSubbotChildFailureRacingParentCancel(t *testing.T) {
 	}
 }
 
+// expiringParent is a run context whose deadline passes when the test
+// expires it, not on a clock: from then on Done is closed and Err reports
+// context.DeadlineExceeded, as a real deadline's do, and every context
+// derived from it inherits that error. A clock deadline can pass before the
+// subbot node has started its child, or while the child is still being
+// prepared, on a loaded machine; this one passes while the child runs.
+type expiringParent struct {
+	deadline time.Time
+	done     chan struct{}
+	once     sync.Once
+}
+
+func newExpiringParent() *expiringParent {
+	return &expiringParent{deadline: time.Now().Add(time.Hour), done: make(chan struct{})}
+}
+
+func (p *expiringParent) Deadline() (time.Time, bool) { return p.deadline, true }
+func (p *expiringParent) Done() <-chan struct{}       { return p.done }
+func (p *expiringParent) Value(any) any               { return nil }
+func (p *expiringParent) expire()                     { p.once.Do(func() { close(p.done) }) }
+
+func (p *expiringParent) Err() error {
+	select {
+	case <-p.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // TestSubbotParentDeadlineKeepsTimeout: the parent's deadline reaching a
 // running child ends the parent failed_resumable TIMEOUT through the
 // parent's own handler, with the child's words in its record.
 func TestSubbotParentDeadlineKeepsTimeout(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	exec := &hookChildExecutor{stubExecutor: newStubExecutor(), hook: func(c context.Context) error { <-c.Done(); return c.Err() }}
-	// The child's words are whatever it returned when the deadline cut it —
-	// inside its node, or earlier in its own setup — read from the runner.
+	ctx := newExpiringParent()
+	// The deadline passes once the child is inside its node; the child's
+	// words are what it returned when it was cut, read from the runner.
+	exec := &hookChildExecutor{stubExecutor: newStubExecutor(), hook: func(c context.Context) error {
+		ctx.expire()
+		<-c.Done()
+		return c.Err()
+	}}
 	var childErr error
 	parent, err := runParentOverChild(t, ctx, parentSubbotWorkflow(), exec, func(e error) { childErr = e })
 	var rt *RuntimeError
