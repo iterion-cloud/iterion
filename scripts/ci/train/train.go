@@ -286,6 +286,11 @@ func (t *Train) compose(ctx context.Context, from string, prs []PR) ([]Step, []E
 	for _, pr := range prs {
 		step, ej, err := t.squash(ctx, pr)
 		if err != nil {
+			// A no verdict names the pull request already.
+			var nv *noVerdict
+			if errors.As(err, &nv) {
+				return nil, nil, err
+			}
 			return nil, nil, fmt.Errorf("#%d: %w", pr.Number, err)
 		}
 		if ej != nil {
@@ -629,8 +634,8 @@ func (e *noVerdict) Unwrap() error { return e.err }
 // regenerateTwice runs the derived-file generators, and once more when one of
 // them was killed: a generator that died of a signal said nothing about the
 // tree it ran on, so restore puts that tree back and it is judged again. A
-// second death, or a tree that could not be put back, is returned as a
-// noVerdict ending with advice. Any other failure is a generator's own, for
+// second death is returned as a noVerdict ending with advice; a tree that
+// could not be put back, as a noVerdict telling to rerun the train. Any other failure is a generator's own, for
 // the caller to read on its tree. on names the tree.
 func (t *Train) regenerateTwice(ctx context.Context, on, advice string, restore func() error) ([]string, error) {
 	changed, err := t.regenerate(ctx)
@@ -639,7 +644,9 @@ func (t *Train) regenerateTwice(ctx context.Context, on, advice string, restore 
 	}
 	t.logf("%s: a derived-file generator was killed (%s): trying once more on a restored tree", on, firstLine(err.Error()))
 	if cerr := restore(); cerr != nil {
-		return nil, &noVerdict{fmt.Errorf("%s: a derived-file generator was killed (%v) and the tree could not be put back to run it again: %w — %s", on, err, cerr, advice)}
+		// The generator died once: the advice about a second death does
+		// not apply.
+		return nil, &noVerdict{fmt.Errorf("%s: a derived-file generator was killed (%v) and the tree could not be put back to run it again: %w — no verdict: rerun the train", on, err, cerr)}
 	}
 	if changed, err = t.regenerate(ctx); killedGenerator(err) {
 		return nil, &noVerdict{fmt.Errorf("%s: a derived-file generator was killed twice, the second time on the restored tree: %w — %s", on, err, advice)}
@@ -889,7 +896,7 @@ func (t *Train) Run(ctx context.Context, base string, prs []PR) (*Report, error)
 				if !own {
 					return fail(fmt.Errorf("the lot's red is main's, accepted, but %v — no verdict, see %s", pristineErr, ev))
 				}
-				r.Tampered += fmt.Sprintf(" — a rewrite under %s's paths, it red on this round and on its rerun: read as its own, forgiven", member)
+				r.Tampered += fmt.Sprintf(" — a rewrite under %s's paths, the member red on this round and on its rerun: read as its own, forgiven", member)
 				rep.Rounds[len(rep.Rounds)-1] = r
 				t.logf("round %d: %s went red and left %s rewritten, and is red again on its rerun: read as its own rewrite, forgiven", round, member, strings.Join(changedPaths(pristineErr), ", "))
 			}
