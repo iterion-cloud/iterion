@@ -51,6 +51,9 @@ test "$(git rev-parse "$R2^")" = "$R1" && git merge-base --is-ancestor "$R2" ori
   rewrite in the tree, and the next run finds nothing to rename: this check still sees the import
   blocks left unsorted.
 - **Running it twice is safe.** On a renamed tree it prints `nothing to rename`.
+- **`--check` writes nothing.** It runs the final check alone, without the rewrite or `gofmt`, and
+  prints how many files it read. `internal/orgmove` runs it on this repository on every `go test`,
+  so a branch, a pasted import or a link that brings the old path back fails the suite.
 - **Its exit code says what happened.**
   - `0`: no line in scope names the old path any more, and every Go file naming the new path is
     `gofmt`-clean.

@@ -28,6 +28,10 @@
 # gofmt -l over every tracked Go file in scope that names the new path, so an import block left
 # unsorted by an earlier run that stopped before gofmt still fails the check.
 #
+# --check writes nothing: it runs that independent check alone, over the tree as it is, and says
+# how many files it read (exit 0 or 1 as below; 2 when a tool failed). internal/orgmove runs it on
+# this repository, so a line naming the old path cannot come back unnoticed.
+#
 # Exit status:
 #   0  no line in scope names the old path afterwards, and every Go file naming the new path is
 #      gofmt-clean;
@@ -37,6 +41,16 @@
 #   3  gofmt could not format a rewritten Go file (a syntax error in the branch), or a Go file naming
 #      the new path is not gofmt-clean: fix it, run gofmt -w on it and re-run.
 set -euo pipefail
+
+check_only=""
+case "$#:${1:-}" in
+0:) ;;
+1:--check) check_only=1 ;;
+*)
+	echo "usage: rename-module.sh [--check]" >&2
+	exit 2
+	;;
+esac
 
 # PCRE in a UTF-8 locale skips a line that holds a byte that is not valid UTF-8.
 export LC_ALL=C
@@ -65,7 +79,65 @@ if ! work=$(mktemp -d "${TMPDIR:-/tmp}/rename-module.XXXXXX"); then
 	echo "rename-module: mktemp could not create a scratch directory under ${TMPDIR:-/tmp}" >&2
 	exit 2
 fi
-trap 'rm -f -- "$work/listing" "$work/text" "$work/tracked" "$work/newgo" "$work/unformatted"; rmdir -- "$work"' EXIT
+trap 'rm -f -- "$work/listing" "$work/text" "$work/tracked" "$work/newgo" "$work/unformatted" "$work/read"; rmdir -- "$work"' EXIT
+
+# The final check shares nothing with the search below: its own listing of the tracked files, its own
+# exclusions, its own pattern, and it reads every byte, binary files included. It leaves the number
+# of files it read in $work/read.
+final_check() {
+	if ! git ls-files -z > "$work/tracked"; then
+		echo "rename-module: git ls-files failed (final check)" >&2
+		exit 2
+	fi
+	rc=0
+	perl -e '
+		use strict;
+		use warnings;
+		my ($keep, $self_script, $self_page) = @ARGV;
+		my %skip = map { $_ => 1 } ("CHANGELOG.md", $self_script, $self_page);
+		my @hits;
+		my $read = 0;
+		local $/ = "\0";
+		while (my $path = <STDIN>) {
+			chomp $path;
+			next if $path =~ m{^vendor/} || $skip{$path};
+			# Regular files of the working tree only: a symlink or a submodule is not text this script
+			# owns, and a tracked file absent from the tree cannot name anything.
+			next unless lstat($path) && -f _;
+			$read++;
+			open(my $fh, "<:raw", $path) or die "rename-module: cannot read $path: $!\n";
+			my $body = do { local $/; <$fh> };
+			close $fh;
+			$body = "" unless defined $body;
+			my $binary = index($body, "\0") >= 0;
+			for my $line (split /\n/, $body) {
+				next if index($line, $keep) >= 0;
+				if ($line =~ /github\W{1,4}com\W{1,4}socialgouv\W{1,4}iterion(?![A-Za-z0-9_-])/i) {
+					push @hits, $binary ? "$path (binary)" : $path;
+					last;
+				}
+			}
+		}
+		if (@hits) {
+			print STDERR "rename-module: " . scalar(@hits) . " files still name the old path:\n";
+			print STDERR "  $_\n" for @hits;
+			exit 1;
+		}
+		print "$read\n";
+	' "$keep" "$self_script" "$self_page" < "$work/tracked" > "$work/read" || rc=$?
+	if [ "$rc" -eq 1 ]; then
+		exit 1
+	elif [ "$rc" -ne 0 ]; then
+		echo "rename-module: the final check failed (perl exit $rc)" >&2
+		exit 2
+	fi
+}
+
+if [ -n "$check_only" ]; then
+	final_check
+	echo "rename-module: no line in scope names the old path ($(cat "$work/read") files read)"
+	exit 0
+fi
 
 # List the text files with an unmarked line naming the old path. git grep reads the regular files of
 # the index only, never a symlink, which a rewrite in place would turn into a plain file. It exits 1
@@ -119,51 +191,7 @@ if [ "${#files[@]}" -gt 0 ]; then
 	fi
 fi
 
-# The final check shares nothing with the search above: its own listing of the tracked files, its own
-# exclusions, its own pattern, and it reads every byte, binary files included.
-if ! git ls-files -z > "$work/tracked"; then
-	echo "rename-module: git ls-files failed (final check)" >&2
-	exit 2
-fi
-rc=0
-perl -e '
-	use strict;
-	use warnings;
-	my ($keep, $self_script, $self_page) = @ARGV;
-	my %skip = map { $_ => 1 } ("CHANGELOG.md", $self_script, $self_page);
-	my @hits;
-	local $/ = "\0";
-	while (my $path = <STDIN>) {
-		chomp $path;
-		next if $path =~ m{^vendor/} || $skip{$path};
-		# Regular files of the working tree only: a symlink or a submodule is not text this script
-		# owns, and a tracked file absent from the tree cannot name anything.
-		next unless lstat($path) && -f _;
-		open(my $fh, "<:raw", $path) or die "rename-module: cannot read $path: $!\n";
-		my $body = do { local $/; <$fh> };
-		close $fh;
-		$body = "" unless defined $body;
-		my $binary = index($body, "\0") >= 0;
-		for my $line (split /\n/, $body) {
-			next if index($line, $keep) >= 0;
-			if ($line =~ /github\W{1,4}com\W{1,4}socialgouv\W{1,4}iterion(?![A-Za-z0-9_-])/i) {
-				push @hits, $binary ? "$path (binary)" : $path;
-				last;
-			}
-		}
-	}
-	if (@hits) {
-		print STDERR "rename-module: " . scalar(@hits) . " files still name the old path:\n";
-		print STDERR "  $_\n" for @hits;
-		exit 1;
-	}
-' "$keep" "$self_script" "$self_page" < "$work/tracked" || rc=$?
-if [ "$rc" -eq 1 ]; then
-	exit 1
-elif [ "$rc" -ne 0 ]; then
-	echo "rename-module: the final check failed (perl exit $rc)" >&2
-	exit 2
-fi
+final_check
 
 # A run that stopped before gofmt (gofmt missing from PATH, a syntax error) leaves the rewrite in
 # place: the next run finds nothing to rename, so it judges the Go files by what they name now.
