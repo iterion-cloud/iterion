@@ -12,9 +12,9 @@ import (
 
 // applyArtifact replaces the running AppImage in place using go-selfupdate's
 // cross-platform safe binary swap machinery. DownloadAndApply has already
-// verified the Ed25519 signature over the artefact bytes; passing the SHA256
-// checksum here keeps go-selfupdate's on-disk replacement path guarded against
-// accidental corruption as well.
+// matched the artefact bytes against the sha256 the signed manifest carries;
+// passing that checksum here keeps go-selfupdate's on-disk replacement path
+// guarded against accidental corruption as well.
 func applyArtifact(body []byte, rel *Release) error {
 	exe, err := os.Executable()
 	if err != nil {

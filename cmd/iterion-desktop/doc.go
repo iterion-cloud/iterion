@@ -8,7 +8,7 @@
 //     LLM API keys, exposed at runtime via os.Setenv
 //   - First-run onboarding (project picker, API key entry, CLI detection)
 //   - Native menus, window-state persistence, single-instance enforcement
-//   - Ed25519-signed auto-update via go-selfupdate
+//   - ECDSA P-384-signed auto-update via go-selfupdate
 //
 // Build tags:
 //

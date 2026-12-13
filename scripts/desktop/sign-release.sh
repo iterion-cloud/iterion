@@ -1,38 +1,34 @@
 #!/usr/bin/env bash
 #
-# Sign a single release artefact (or every artefact matching a glob) with
-# the Ed25519 private key held in the UPDATER_ED25519_PRIVATE env var
-# (PEM-encoded). Each input <file> gets a sibling <file>.sig containing
-# the hex-encoded signature.
+# Sign a desktop release manifest for the auto-updater: it gets a
+# <manifest>.sig beside it, the hex of an ASN.1 DER ECDSA signature over the
+# SHA-384 digest of "iterion-desktop-manifest\0" followed by the manifest's
+# bytes, under the P-384 private key UPDATER_SIGNING_KEY holds (PEM).
+# cmd/iterion-desktop/updatesig verifies it (ManifestContext).
+#
+# The manifest is the one file it signs. Each artefact is bound by the sha256
+# the manifest carries, so no file a build job uploads is ever signed: a
+# signature over such a file would let whoever controls that job forge a
+# manifest. Any other file name is refused.
 #
 # Usage:
-#   UPDATER_ED25519_PRIVATE=$(cat ~/.iterion-keys/updater_ed25519.pem) \
-#     ./scripts/desktop/sign-release.sh artefacts/iterion-desktop-*
-#
-# In CI the private key comes from a GitHub secret of the same name.
+#   UPDATER_SIGNING_KEY="$(cat /path/to/updater-p384.pem)" \
+#     ./scripts/desktop/sign-release.sh dist/iterion-desktop-manifest.json
 
 set -euo pipefail
 
-if [ -z "${UPDATER_ED25519_PRIVATE:-}" ]; then
-  echo "UPDATER_ED25519_PRIVATE not set" >&2
+if [ -z "${UPDATER_SIGNING_KEY:-}" ]; then
+  echo "UPDATER_SIGNING_KEY not set" >&2
   exit 1
 fi
-
-KEYFILE=$(mktemp)
-trap 'rm -f "$KEYFILE"' EXIT
-printf '%s' "$UPDATER_ED25519_PRIVATE" > "$KEYFILE"
-chmod 600 "$KEYFILE"
-
 if [ "$#" -eq 0 ]; then
   echo "Usage: $0 <file...>" >&2
   exit 1
 fi
 
-# `openssl pkeyutl -rawin` is an OpenSSL ≥ 3.0 extension required for
-# Ed25519's "sign the message bytes directly" semantics. macOS ships
-# LibreSSL at /usr/bin/openssl, which lacks that flag — so on mac runners
-# we route through Homebrew's openssl@3 (preinstalled on the standard
-# GitHub-hosted images). Linux/Windows have OpenSSL 3 on $PATH already.
+# On macOS /usr/bin/openssl is LibreSSL, and the curve check below reads
+# OpenSSL 3's text output: prefer Homebrew's openssl@3 (preinstalled on the
+# GitHub-hosted macOS images). Linux and Windows have OpenSSL 3 on $PATH.
 OPENSSL=openssl
 for cand in /opt/homebrew/opt/openssl@3/bin/openssl \
             /usr/local/opt/openssl@3/bin/openssl; do
@@ -42,22 +38,47 @@ for cand in /opt/homebrew/opt/openssl@3/bin/openssl \
   fi
 done
 
+umask 077
+KEYFILE=$(mktemp)
+SIGTMP=$(mktemp)
+trap 'rm -f "$KEYFILE" "$SIGTMP"' EXIT
+printf '%s\n' "$UPDATER_SIGNING_KEY" > "$KEYFILE"
+
+# The verifier accepts a P-384 signature and nothing else: refuse any other
+# key here rather than publish signatures no binary verifies. -text_pub
+# prints the public half only, so the private scalar never crosses the pipe.
+if ! "$OPENSSL" pkey -in "$KEYFILE" -noout -text_pub 2>/dev/null | grep -qx 'ASN1 OID: secp384r1'; then
+  echo "UPDATER_SIGNING_KEY is not an ECDSA P-384 private key" >&2
+  exit 1
+fi
+
 for f in "$@"; do
-  [ -f "$f" ] || continue
-  case "$f" in
-    *.sig) continue ;;
-  esac
+  # ${f##*/}, not $(basename ...): command substitution strips a trailing
+  # newline, so "iterion-desktop-manifest.json<LF>" would pass.
+  if [ "${f##*/}" != iterion-desktop-manifest.json ]; then
+    echo "refusing to sign $f: only iterion-desktop-manifest.json is signed" >&2
+    exit 1
+  fi
+  if [ -L "$f" ] || [ ! -f "$f" ]; then
+    echo "refusing to sign $f: not a regular file" >&2
+    exit 1
+  fi
   sig="${f}.sig"
-  # Hex-encode on a single line. Earlier versions used `xxd -p -c 0`,
-  # but `-c 0` is honored only by recent xxd builds — on others it
-  # falls back to 60-column wrapping, which embeds a literal newline
-  # into the hex string and later breaks the manifest JSON. `od + tr`
-  # is portable across coreutils versions and produces a guaranteed
-  # single-line hex string.
-  "$OPENSSL" pkeyutl -sign -inkey "$KEYFILE" -rawin -in "$f" \
+  if [ -L "$sig" ] || { [ -e "$sig" ] && [ ! -f "$sig" ]; }; then
+    echo "refusing to write $sig: it exists and is not a regular file" >&2
+    exit 1
+  fi
+  # Written aside first: a failure leaves no partial .sig next to the file.
+  { printf 'iterion-desktop-manifest\0'; cat "$f"; } \
+    | "$OPENSSL" dgst -sha384 -sign "$KEYFILE" \
     | od -An -v -tx1 \
     | tr -d ' \n\r' \
-    > "$sig"
-  printf '\n' >> "$sig"
+    > "$SIGTMP"
+  if [ ! -s "$SIGTMP" ]; then
+    echo "openssl wrote no signature for $f" >&2
+    exit 1
+  fi
+  printf '\n' >> "$SIGTMP"
+  cp "$SIGTMP" "$sig"
   echo "Signed $f -> $sig"
 done

@@ -4,9 +4,7 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,16 +13,9 @@ import (
 	goruntime "runtime"
 	"strings"
 	"time"
-)
 
-// updaterPublicKeyHex is the Ed25519 verification key used to authenticate
-// the release manifest and its artefacts. Generated once via
-// `scripts/desktop/ed25519-keygen.sh` and pasted in here.
-//
-// IMPORTANT: when a binary is shipped, this constant MUST point at the
-// real public key for the matching private key held in the
-// UPDATER_ED25519_PRIVATE GitHub secret.
-const updaterPublicKeyHex = "f267b9edc0346eddb50478be1cf5f33c5edd67d5c7bac8860a085d9d0e437684"
+	"github.com/iterion-cloud/iterion/cmd/iterion-desktop/updatesig"
+)
 
 // updateManifestURL is the GitHub Releases location of the desktop-only
 // manifest. Channel-aware: stable uses /releases/latest/download, prerelease
@@ -40,41 +31,28 @@ type Release struct {
 	URL             string `json:"url"`
 	Size            int64  `json:"size"`
 	SHA256          string `json:"sha256"`
-	Ed25519         string `json:"ed25519"`
 	ReleaseNotesURL string `json:"release_notes_url"`
 	ReleasedAt      string `json:"released_at"`
 }
 
-// manifest is the on-disk JSON shape published with each release.
-type manifest struct {
-	Version         string                 `json:"version"`
-	ReleasedAt      string                 `json:"released_at"`
-	Channel         string                 `json:"channel"`
-	Artifacts       map[string]artefactRef `json:"artifacts"`
-	ReleaseNotesURL string                 `json:"release_notes_url"`
-}
-
-type artefactRef struct {
-	URL     string `json:"url"`
-	Size    int64  `json:"size"`
-	SHA256  string `json:"sha256"`
-	Ed25519 string `json:"ed25519"`
-}
-
-// Updater is the desktop's auto-update client.
+// Updater is the desktop's auto-update client. Every manifest it accepts is
+// signed under updatesig.PublicKeyPEM, and every artefact it applies matches
+// the sha256 such a manifest carries.
 type Updater struct {
 	cfg    *Config
-	pubkey ed25519.PublicKey
+	pubkey *ecdsa.PublicKey
+	keyErr error // why pubkey is nil: the embedded key did not parse
 	client *http.Client
 }
 
-// NewUpdater constructs an Updater. Returns a usable instance even if the
-// public key is the placeholder — it just rejects every signature.
+// NewUpdater constructs an Updater. It returns a usable instance even when
+// the embedded key does not parse: every check then fails with that reason.
 func NewUpdater(cfg *Config) *Updater {
-	pk, _ := hex.DecodeString(updaterPublicKeyHex)
+	pub, err := updatesig.ParsePublicKey(updatesig.PublicKeyPEM)
 	return &Updater{
 		cfg:    cfg,
-		pubkey: ed25519.PublicKey(pk),
+		pubkey: pub,
+		keyErr: err,
 		client: &http.Client{Timeout: 30 * time.Second},
 	}
 }
@@ -91,8 +69,8 @@ var errManifestNotPublished = errors.New("updater: manifest not yet published")
 // Returns (nil, nil) when no update is available — including the case
 // where the channel has no release yet (manifest 404 from GitHub).
 func (u *Updater) CheckForUpdate(ctx context.Context, channel string) (*Release, error) {
-	if len(u.pubkey) != ed25519.PublicKeySize {
-		return nil, errors.New("updater: public key not configured")
+	if u.pubkey == nil {
+		return nil, fmt.Errorf("updater: public key not configured: %w", u.keyErr)
 	}
 	if channel == "" {
 		channel = ChannelStable
@@ -105,13 +83,13 @@ func (u *Updater) CheckForUpdate(ctx context.Context, channel string) (*Release,
 	if err != nil {
 		return nil, err
 	}
-	if !ed25519.Verify(u.pubkey, body, sig) {
-		return nil, errors.New("updater: manifest signature invalid")
+	if err := updatesig.VerifyManifest(u.pubkey, body, sig); err != nil {
+		return nil, fmt.Errorf("updater: manifest: %w", err)
 	}
-	var m manifest
+	var m updatesig.Manifest
 	if err := json.Unmarshal(body, &m); err != nil {
 		// Surface the first chunk of the body so a misformed manifest
-		// (e.g. v0.8.0's stray newline inside an Ed25519 hex string)
+		// (e.g. v0.8.0's stray newline inside a signature's hex string)
 		// is debuggable from the user-facing error message.
 		snippet := string(body)
 		const max = 200
@@ -133,15 +111,15 @@ func (u *Updater) CheckForUpdate(ctx context.Context, channel string) (*Release,
 		URL:             a.URL,
 		Size:            a.Size,
 		SHA256:          a.SHA256,
-		Ed25519:         a.Ed25519,
 		ReleaseNotesURL: m.ReleaseNotesURL,
 		ReleasedAt:      m.ReleasedAt,
 	}, nil
 }
 
-// DownloadAndApply fetches the artefact, verifies its signature & SHA256,
-// and swaps the running binary in place. The exact swap mechanics live in
-// per-platform helpers (apply_*).
+// DownloadAndApply fetches the artefact, checks its SHA256, and swaps the
+// running binary in place. rel comes from CheckForUpdate: its SHA256 is the
+// one the verified manifest carries, so a match authenticates the bytes. The
+// exact swap mechanics live in per-platform helpers (apply_*).
 func (u *Updater) DownloadAndApply(ctx context.Context, rel *Release, progress func(float64)) error {
 	if rel == nil {
 		return errors.New("updater: nil release")
@@ -150,36 +128,25 @@ func (u *Updater) DownloadAndApply(ctx context.Context, rel *Release, progress f
 	if err != nil {
 		return err
 	}
-	// Verify SHA256 first (cheap, catches accidental corruption).
-	gotHash := sha256.Sum256(body)
-	if hex.EncodeToString(gotHash[:]) != rel.SHA256 {
-		return errors.New("updater: artefact sha256 mismatch")
-	}
-	// Then Ed25519 — this is the trust anchor.
-	sig, err := hex.DecodeString(rel.Ed25519)
-	if err != nil {
-		return fmt.Errorf("updater: invalid signature hex: %w", err)
-	}
-	if !ed25519.Verify(u.pubkey, body, sig) {
-		return errors.New("updater: artefact signature invalid")
+	// The trust anchor: the signed manifest's sha256 of these bytes.
+	if err := updatesig.CheckSHA256(body, rel.SHA256); err != nil {
+		return fmt.Errorf("updater: %w", err)
 	}
 	return applyArtifact(body, rel)
 }
 
-func (u *Updater) fetchManifestAndSig(ctx context.Context, url string) ([]byte, []byte, error) {
+// fetchManifestAndSig returns the manifest and its signature, in the hex
+// sign-release.sh writes.
+func (u *Updater) fetchManifestAndSig(ctx context.Context, url string) ([]byte, string, error) {
 	body, err := u.httpGet(ctx, url)
 	if err != nil {
-		return nil, nil, err
+		return nil, "", err
 	}
 	sigHex, err := u.httpGet(ctx, url+".sig")
 	if err != nil {
-		return nil, nil, err
+		return nil, "", err
 	}
-	sig, err := hex.DecodeString(strings.TrimSpace(string(sigHex)))
-	if err != nil {
-		return nil, nil, fmt.Errorf("updater: invalid sig hex: %w", err)
-	}
-	return body, sig, nil
+	return body, string(sigHex), nil
 }
 
 // maxManifestBytes caps the manifest + signature reads. Both are tiny
@@ -203,7 +170,7 @@ func (u *Updater) fetchArtifact(ctx context.Context, url string, size int64, pro
 	// We could stream; for v1 a buffered read is simpler and lets us
 	// hash + verify before touching the disk. Bound the read by the
 	// manifest-declared size so a compromised CDN / MITM can't OOM the
-	// process with a multi-GiB body — the Ed25519 verification runs AFTER
+	// process with a multi-GiB body — the sha256 check runs AFTER
 	// this read, so it can't protect the allocation.
 	if progress != nil {
 		progress(0)

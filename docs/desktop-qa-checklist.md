@@ -69,7 +69,7 @@ For every platform row, walk every scenario column. Mark `✓` (pass), `✗` (fa
 - [ ] Running version `vN-1` (the prior release).
 - [ ] Manifest URL responds with current release JSON + `.sig`.
 - [ ] App detects the new version on its periodic check (manual trigger via `Help → Check for updates` if surfaced).
-- [ ] Signature verification passes (Ed25519 against `updaterPublicKeyHex` baked in).
+- [ ] Signature verification passes (ECDSA P-384 against the `PublicKeyPEM` baked in from `cmd/iterion-desktop/updatesig`).
 - [ ] Downloaded artefact SHA256 matches the manifest entry.
 - [ ] App applies the update and relaunches.
 - [ ] Post-relaunch, window state (size, position, maximised flag, current project) is preserved.

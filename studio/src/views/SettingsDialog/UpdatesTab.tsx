@@ -38,7 +38,7 @@ export default function UpdatesTab() {
   return (
     <div className="flex flex-col gap-3 p-4">
       <p className="text-xs text-fg-subtle">
-        Updates are signed with Ed25519. Only manifests signed by the
+        Updates are signed with ECDSA P-384. Only manifests signed by the
         matching private key are accepted by the embedded verifier.
       </p>
       <div>

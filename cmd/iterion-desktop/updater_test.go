@@ -4,33 +4,11 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 )
-
-func TestUpdaterPublicKeyConfigured(t *testing.T) {
-	pk, err := hex.DecodeString(updaterPublicKeyHex)
-	if err != nil {
-		t.Fatalf("updater public key is not valid hex: %v", err)
-	}
-	if len(pk) != ed25519.PublicKeySize {
-		t.Fatalf("updater public key length = %d bytes, want %d", len(pk), ed25519.PublicKeySize)
-	}
-	var allZero = true
-	for _, b := range pk {
-		if b != 0 {
-			allZero = false
-			break
-		}
-	}
-	if allZero {
-		t.Fatal("updater public key must not be the all-zero placeholder")
-	}
-}
 
 // TestCheckForUpdate_404IsNoUpdate ensures the auto-updater treats a 404
 // on the manifest URL as "no release published yet" rather than a hard

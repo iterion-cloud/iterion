@@ -67,7 +67,6 @@ export interface Release {
   url: string;
   size: number;
   sha256: string;
-  ed25519: string;
   release_notes_url: string;
   released_at: string;
 }

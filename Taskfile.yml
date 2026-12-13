@@ -1617,9 +1617,9 @@ tasks:
         ./scripts/desktop/build-deb.sh amd64
 
   desktop:sign-release:
-    desc: Sign all desktop release artefacts with Ed25519 (requires UPDATER_ED25519_PRIVATE)
+    desc: "Sign a desktop release manifest with ECDSA P-384 (requires UPDATER_SIGNING_KEY, the private key in PEM): task desktop:sign-release -- dist/iterion-desktop-manifest.json"
     cmds:
-      - ./scripts/desktop/sign-release.sh
+      - ./scripts/desktop/sign-release.sh {{.CLI_ARGS}}
 
   desktop:test:
     desc: Run desktop-only Go unit tests (build tag `desktop` excluded — just the platform-neutral subset)

@@ -275,7 +275,8 @@ the release tag with `gh workflow run desktop-release.yml --ref v<X.Y.Z>`.
 5. `task desktop:build:<os>:<arch>` per matrix entry.
 6. Per-package step (zip / nsis-portable / appimage).
 7. `readelf` smoke-check on the AppImage to confirm the runtime header arch.
-8. Ed25519 signing + manifest publication via
+8. In the `publish` job, on a verified release tag and under the
+   `desktop-release` Environment: ECDSA P-384 signing + manifest publication via
    [scripts/desktop/sign-release.sh](../scripts/desktop/sign-release.sh) and
    [scripts/desktop/generate-manifest.sh](../scripts/desktop/generate-manifest.sh).
 
