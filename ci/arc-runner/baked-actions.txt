@@ -1,5 +1,4 @@
 Azure/setup-helm 9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 .
-SocialGouv/buildkit-operator 42071022f7c68070aeba92e8c30e95d8564eeb53 .
 SocialGouv/token-bureau 1ff14fd08c4972ea9c65a2b958c7ce41d4f28036 .
 actions/checkout 3d3c42e5aac5ba805825da76410c181273ba90b1 .
 actions/configure-pages 983d7736d9b0ae728b81ab479565c72886d7745b .
@@ -19,6 +18,7 @@ docker/metadata-action dc802804100637a589fabce1cb79ff13a1411302 .
 docker/setup-buildx-action bb05f3f5519dd87d3ba754cc423b652a5edd6d2c .
 github/codeql-action dd903d2e4f5405488e5ef1422510ee31c8b32357 upload-sarif
 helm/kind-action ef37e7f390d99f746eb8b610417061a60e82a6cc .
+iterion-cloud/buildkit-operator 42071022f7c68070aeba92e8c30e95d8564eeb53 .
 renovatebot/github-action 316d7cd859606d6039a2182b7d69199e9b036835 .
 sigstore/cosign-installer 398d4b0eeef1380460a10c8013a76f728fb906ac .
 softprops/action-gh-release 3d0d9888cb7fd7b750713d6e236d1fcb99157228 .
