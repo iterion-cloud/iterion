@@ -1542,6 +1542,137 @@ func TestTheSweepDoesNotTellTheClosedTicketOfARowMainDropped(t *testing.T) {
 	}
 }
 
+// A row main dropped after the quarantine branch was cut (its test fixed) is
+// on the branch, though the pull request does not add it: it was there where
+// the branch was cut. Its ticket stays open while it owns other rows, and is
+// told nothing: the sweep tells the open tickets of the rows the pull request
+// adds, against the branch's merge base, not against main.
+func TestTheSweepTellsNoOpenTicketOfARowMainDropped(t *testing.T) {
+	f, w, _ := flakeQuarantined(t)
+	row := "github.com/iterion-cloud/iterion/pkg/runtime/recovery\tTestOwnedExtractionAllowanceAndControl/parent-cancel\t#3588\n"
+	branch := "main-watch/quarantine-run-45604352729"
+	if !strings.Contains(f.list, row) || !strings.Contains(f.onBranch[branch], row) {
+		t.Fatalf("the fixture lacks the #3588 row on main or on the branch")
+	}
+	f.list = strings.Replace(f.list, row, "", 1)                                                               // main dropped it: the test is fixed
+	f.issues = append(f.issues, Issue{Number: 3588, Title: "flake(runtime/recovery): the parent-cancel case"}) // other rows of its own: it stays open
+	pr := f.pulls[8001]
+	pr.AutoMerge = nil
+	f.pulls[8001] = pr
+	f.history[8001] = append(f.history[8001], AutoMergeEvent{Kind: AddedToQueue, Actor: selfLogin}, AutoMergeEvent{Kind: RemovedFromQueue, Reason: "merge conflict"})
+	if err := w.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.kinds(); !slices.Equal(got, []string{"comment", "comment"}) {
+		t.Fatalf("writes = %v, want the two added rows' tickets told, and no other write", got)
+	}
+	for _, wr := range f.writes {
+		if strings.HasPrefix(wr, "comment #3588") {
+			t.Errorf("an open ticket whose row main dropped, which the pull request does not add, is told the quarantine lost its arming:\n%s", wr)
+		}
+	}
+	for _, n := range []int{7001, 7002} {
+		if c := f.write(fmt.Sprintf("comment #%d", n)); !strings.Contains(c, unarmedMarker(8001, 3)) {
+			t.Errorf("#%d is not told the queue dropped its quarantine:\n%s", n, c)
+		}
+	}
+}
+
+// A row the branch adds that main's list holds already — landed through
+// another change since the cut — is nothing the pull request adds either:
+// its ticket is not told to merge a row main has.
+func TestTheSweepTellsNoTicketOfARowTheBranchAddsAndMainAlreadyHolds(t *testing.T) {
+	f, w, _ := flakeQuarantined(t)
+	branch := "main-watch/quarantine-run-45604352729"
+	var row string
+	for _, line := range strings.Split(f.onBranch[branch], "\n") {
+		if strings.HasSuffix(line, "\t#7002") {
+			row = line + "\n"
+		}
+	}
+	if row == "" || strings.Contains(f.list, row) {
+		t.Fatalf("the fixture lacks #7002's row on the branch alone:\n%q", row)
+	}
+	f.list += row // main lists it now
+	pr := f.pulls[8001]
+	pr.AutoMerge = nil
+	f.pulls[8001] = pr
+	f.history[8001] = append(f.history[8001], AutoMergeEvent{Kind: AddedToQueue, Actor: selfLogin}, AutoMergeEvent{Kind: RemovedFromQueue, Reason: "merge conflict"})
+	if err := w.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.kinds(); !slices.Equal(got, []string{"comment"}) {
+		t.Fatalf("writes = %v, want #7001 alone told: main already lists #7002's row", got)
+	}
+	if c := f.write("comment #7001"); !strings.Contains(c, unarmedMarker(8001, 3)) {
+		t.Errorf("#7001 is not told the queue dropped its quarantine:\n%s", c)
+	}
+}
+
+// Two quarantine pull requests lost their arming; the merge base of the
+// first cannot be read. The sweep says so and names it, writes nothing for
+// it, and still tells the tickets of the second.
+func TestTheSweepNamesAQuarantineWhoseMergeBaseCannotBeReadAndStillTellsTheOthers(t *testing.T) {
+	f, w, _ := flakeQuarantined(t)
+	first := "main-watch/quarantine-run-45604352729"
+	pr := f.pulls[8001]
+	pr.AutoMerge = nil
+	f.pulls[8001] = pr
+	f.history[8001] = append(f.history[8001], AutoMergeEvent{Kind: AddedToQueue, Actor: selfLogin}, AutoMergeEvent{Kind: RemovedFromQueue, Reason: "merge conflict"})
+	f.mergeBaseErr[first] = errors.New("HTTP 404: {\"message\":\"Not Found\"}")
+	twoQuarantinesLost(t, f)
+	err := w.Sweep(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "https://github.com/iterion-cloud/iterion/pull/8001") || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Fatalf("err %v — want the sweep to fail, naming pull request 8001 and the compare's error", err)
+	}
+	if got := f.kinds(); !slices.Equal(got, []string{"comment", "comment"}) {
+		t.Fatalf("writes = %v, want the second pull request's two tickets told, and nothing for the first", got)
+	}
+	for _, wr := range f.writes {
+		if strings.Contains(wr, unarmedMarker(8001, 3)) {
+			t.Errorf("a pull request whose merge base could not be read is judged, and tells its tickets:\n%s", wr)
+		}
+	}
+	for _, n := range []int{7001, 7002} {
+		if c := f.write(fmt.Sprintf("comment #%d", n)); !strings.Contains(c, unarmedMarker(8011, 3)) {
+			t.Errorf("#%d is not told the second quarantine lost its arming:\n%s", n, c)
+		}
+	}
+}
+
+// A quarantine pull request whose list is missing at its merge base is not
+// judged against another list: the sweep says so, names it, and writes
+// nothing for it.
+func TestTheSweepNamesAQuarantineWhoseListIsMissingAtItsMergeBase(t *testing.T) {
+	f, w, _ := flakeQuarantined(t)
+	pr := f.pulls[8001]
+	pr.AutoMerge = nil
+	f.pulls[8001] = pr
+	f.history[8001] = append(f.history[8001], AutoMergeEvent{Kind: AddedToQueue, Actor: selfLogin}, AutoMergeEvent{Kind: RemovedFromQueue, Reason: "merge conflict"})
+	f.cutListMissing = true
+	err := w.Sweep(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "https://github.com/iterion-cloud/iterion/pull/8001") || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Fatalf("err %v — want the sweep to fail, naming pull request 8001 and the read's error", err)
+	}
+	if len(f.writes) != 0 {
+		t.Fatalf("writes %v, want none: nothing says which rows the pull request adds", f.kinds())
+	}
+}
+
+// twoQuarantinesLost adds a second quarantine pull request, 8011, that lost
+// its arming too and carries the same added rows as 8001 (under #7001 and
+// #7002), and returns its head branch.
+func twoQuarantinesLost(t *testing.T, f *fixtureGitHub) string {
+	t.Helper()
+	second := "main-watch/quarantine-run-999"
+	pr := PullRequest{Number: 8011, NodeID: "PR_node_8011", Title: "test(quarantine)", State: "open",
+		HTMLURL: "https://github.com/iterion-cloud/iterion/pull/8011", Head: Head{Ref: second, Repo: &RepoRef{FullName: "SocialGouv/iterion"}}}
+	f.pulls[8011], f.byHead[second], f.branches[second] = pr, 8011, true
+	f.onBranch[second] = f.onBranch["main-watch/quarantine-run-45604352729"]
+	f.history[8011] = []AutoMergeEvent{{Kind: AutoMergeEnabled, Actor: selfLogin}, {Kind: AddedToQueue, Actor: selfLogin}, {Kind: RemovedFromQueue, Reason: "merge conflict"}}
+	return second
+}
+
 // A quarantine pull request that lost its arming while it adds no row under
 // an open ticket is told on itself, once per loss, and on no closed ticket.
 func TestTheSweepTellsAQuarantineThatLostItsArmingUnderNoOpenTicketOnItself(t *testing.T) {
@@ -1769,7 +1900,7 @@ func TestAFlakeOffTheScaleSetIsTicketedNotQuarantined(t *testing.T) {
 // write without its dry-run twin fails.
 func TestTheDryRunReplacesEveryWrite(t *testing.T) {
 	reads := map[string]bool{
-		"Run": true, "Attempt": true, "Jobs": true, "JobLog": true, "MainRuns": true, "Compare": true,
+		"Run": true, "Attempt": true, "Jobs": true, "JobLog": true, "MainRuns": true, "Compare": true, "MergeBase": true,
 		"PullRequest": true, "OpenIssues": true, "Comments": true, "MainSHA": true, "File": true,
 		"BranchExists": true, "PullRequestFrom": true, "OpenPullRequests": true, "AutoMergeHistory": true, "Reopenings": true, "SubIssues": true,
 	}

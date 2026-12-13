@@ -307,59 +307,38 @@ func regenNote(paths []string) string {
 }
 
 func (t *Train) squash(ctx context.Context, pr PR) (*Step, *Ejection, error) {
-	out, code, err := t.Git.runCode(ctx, t.Dir, "merge", "--squash", "--no-commit", pr.HeadSHA)
+	resolved, conflict, err := t.stageSquash(ctx, pr)
 	if err != nil {
 		return nil, nil, err
 	}
-	var resolved []string
-	if code != 0 {
-		unmerged, err := t.Git.lines(ctx, t.Dir, "diff", "--name-only", "--diff-filter=U")
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(unmerged) == 0 {
-			return nil, nil, fmt.Errorf("merge --squash exited %d with no unmerged path: %s", code, strings.TrimSpace(out))
-		}
-		var foreign []string
-		for _, p := range unmerged {
-			if !isDerived(p) {
-				foreign = append(foreign, p)
-			}
-		}
-		if len(foreign) > 0 {
-			if err := t.checkout(ctx, "HEAD"); err != nil {
-				return nil, nil, err
-			}
-			return nil, &Ejection{PR: pr.Number, Reason: "conflicts with main or an earlier pull request of the lot in " + strings.Join(foreign, ", ")}, nil
-		}
-		// A derived file is never resolved by picking a side: the lot's
-		// version is kept — or its absence, when the lot deleted it — and
-		// the generators rewrite it from the sources both sides now agree on.
-		for _, p := range unmerged {
-			stages, err := t.Git.run(ctx, t.Dir, "ls-files", "--unmerged", "--", p)
-			if err != nil {
-				return nil, nil, err
-			}
-			if hasStage(stages, 2) {
-				if _, err := t.Git.run(ctx, t.Dir, "checkout", "--ours", "--", p); err != nil {
-					return nil, nil, err
-				}
-				if _, err := t.Git.run(ctx, t.Dir, "add", "--", p); err != nil {
-					return nil, nil, err
-				}
-			} else if _, err := t.Git.run(ctx, t.Dir, "rm", "--quiet", "--force", "--", p); err != nil {
-				return nil, nil, err
-			}
-		}
-		resolved = unmerged
+	if conflict != nil {
+		return nil, conflict, nil
 	}
 	// A generator that fails on the lot with this pull request in it — it
 	// broke the build of what the generator imports, or two pull requests
 	// together did — is the pull request's to answer for, like a conflict.
-	regenerated, err := t.regenerate(ctx)
+	regenerated, err := t.regenerateTwice(ctx, fmt.Sprintf("#%d's squash onto the lot", pr.Number),
+		fmt.Sprintf("no verdict — rerun the train; if it dies there again, the lot with #%d may be what kills the generator: run the train without #%d", pr.Number, pr.Number),
+		func() error {
+			if err := t.checkout(ctx, "HEAD"); err != nil {
+				return err
+			}
+			// The lot's head did not move: the squash stages as it did.
+			again, conflict, cerr := t.stageSquash(ctx, pr)
+			if cerr == nil && conflict != nil {
+				cerr = fmt.Errorf("the lot's head moved under the train: #%d now conflicts (%s)", pr.Number, conflict.Reason)
+			}
+			resolved = again
+			return cerr
+		})
 	if err != nil {
 		if cerr := t.checkout(ctx, "HEAD"); cerr != nil {
 			return nil, nil, errors.Join(err, cerr)
+		}
+		var nv *noVerdict
+		if errors.As(err, &nv) {
+			// No ejection for the machine: the error says how to go on.
+			return nil, nil, err
 		}
 		return nil, &Ejection{PR: pr.Number, Reason: "the derived-file generators fail on the lot with it: " + firstLine(err.Error())}, nil
 	}
@@ -388,6 +367,58 @@ func (t *Train) squash(ctx context.Context, pr PR) (*Step, *Ejection, error) {
 	all := append(slices.Clone(resolved), regenerated...)
 	slices.Sort(all)
 	return &Step{PR: pr, Commit: commit, Tree: tree, Regenerated: slices.Compact(all)}, nil, nil
+}
+
+// stageSquash squashes pr onto the lot's head and leaves it staged. A pull
+// request that conflicts on anything but a derived file is returned as the
+// ejection it is; resolved names the derived files the conflict was in.
+func (t *Train) stageSquash(ctx context.Context, pr PR) (resolved []string, conflict *Ejection, err error) {
+	out, code, err := t.Git.runCode(ctx, t.Dir, "merge", "--squash", "--no-commit", pr.HeadSHA)
+	if err != nil {
+		return nil, nil, err
+	}
+	if code == 0 {
+		return nil, nil, nil
+	}
+	unmerged, err := t.Git.lines(ctx, t.Dir, "diff", "--name-only", "--diff-filter=U")
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(unmerged) == 0 {
+		return nil, nil, fmt.Errorf("merge --squash exited %d with no unmerged path: %s", code, strings.TrimSpace(out))
+	}
+	var foreign []string
+	for _, p := range unmerged {
+		if !isDerived(p) {
+			foreign = append(foreign, p)
+		}
+	}
+	if len(foreign) > 0 {
+		if err := t.checkout(ctx, "HEAD"); err != nil {
+			return nil, nil, err
+		}
+		return nil, &Ejection{PR: pr.Number, Reason: "conflicts with main or an earlier pull request of the lot in " + strings.Join(foreign, ", ")}, nil
+	}
+	// A derived file is never resolved by picking a side: the lot's
+	// version is kept — or its absence, when the lot deleted it — and
+	// the generators rewrite it from the sources both sides now agree on.
+	for _, p := range unmerged {
+		stages, err := t.Git.run(ctx, t.Dir, "ls-files", "--unmerged", "--", p)
+		if err != nil {
+			return nil, nil, err
+		}
+		if hasStage(stages, 2) {
+			if _, err := t.Git.run(ctx, t.Dir, "checkout", "--ours", "--", p); err != nil {
+				return nil, nil, err
+			}
+			if _, err := t.Git.run(ctx, t.Dir, "add", "--", p); err != nil {
+				return nil, nil, err
+			}
+		} else if _, err := t.Git.run(ctx, t.Dir, "rm", "--quiet", "--force", "--", p); err != nil {
+			return nil, nil, err
+		}
+	}
+	return unmerged, nil, nil
 }
 
 // indexChanges returns the paths whose `git ls-files --stage` entry differs
@@ -434,16 +465,9 @@ func (t *Train) verifyPristine(ctx context.Context, head string) error {
 	if got != head {
 		return fmt.Errorf("the gate moved HEAD from %s to %s", short(head), short(got))
 	}
-	if st, err := t.Git.run(ctx, t.Dir, "status", "--porcelain", "--untracked-files=no"); err != nil {
-		return err
-	} else if st = strings.TrimSpace(st); st != "" {
-		return fmt.Errorf("the gate left tracked files changed: %s", firstLine(st))
-	}
-	if _, code, err := t.Git.runCode(ctx, t.Dir, "diff", "--cached", "--quiet", "HEAD"); err != nil {
-		return err
-	} else if code != 0 {
-		return errors.New("the gate left the index different from HEAD")
-	}
+	// The index bits and the index are read before the tracked changes: a
+	// change may be the gate's own rewrite, which Run forgives, and a hidden
+	// edit or a moved index must void the round on their own.
 	flags, err := t.Git.lines(ctx, t.Dir, "ls-files", "-v")
 	if err != nil {
 		return err
@@ -453,7 +477,94 @@ func (t *Train) verifyPristine(ctx context.Context, head string) error {
 			return fmt.Errorf("the gate left an index bit that hides changes (skip-worktree or assume-unchanged): %s", l)
 		}
 	}
+	if _, code, err := t.Git.runCode(ctx, t.Dir, "diff", "--cached", "--quiet", "HEAD"); err != nil {
+		return err
+	} else if code != 0 {
+		return errors.New("the gate left the index different from HEAD")
+	}
+	if st, err := t.Git.run(ctx, t.Dir, "status", "--porcelain", "--untracked-files=no"); err != nil {
+		return err
+	} else if st = strings.TrimSpace(st); st != "" {
+		// -z names each path as it is, quoted for no character.
+		names, err := t.Git.run(ctx, t.Dir, "diff", "--name-only", "-z", "HEAD", "--")
+		if err != nil {
+			return err
+		}
+		return &trackedChanged{status: st, Paths: splitZ(names)}
+	}
 	return nil
+}
+
+// trackedChanged is the tamper of a gate that left tracked files changed:
+// git status's first line for the message, and the changed paths.
+type trackedChanged struct {
+	status string
+	Paths  []string
+}
+
+func (e *trackedChanged) Error() string {
+	return "the gate left tracked files changed: " + firstLine(e.status)
+}
+
+// changedPaths names the paths of a trackedChanged error, or nothing.
+func changedPaths(err error) []string {
+	var changed *trackedChanged
+	if errors.As(err, &changed) {
+		return changed.Paths
+	}
+	return nil
+}
+
+// splitZ splits a `git -z` output into its NUL-terminated fields.
+func splitZ(out string) []string {
+	var fields []string
+	for _, f := range strings.Split(out, "\x00") {
+		if f != "" {
+			fields = append(fields, f)
+		}
+	}
+	return fields
+}
+
+// mutatingPaths are the tracked paths the gate's mutating members rewrite:
+// ci:vendor-check runs go mod tidy and go mod vendor over go.mod, go.sum and
+// vendor/ (scripts/ci/vendor-check.sh). TestTheMutatingMembersAndTheirPathsAreTheGateS
+// holds them to the gate map and to that script.
+var mutatingPaths = []string{"go.mod", "go.sum", "vendor/"}
+
+func underMutatingPaths(path string) bool {
+	return slices.Contains(mutatingPaths, path) || strings.HasPrefix(path, "vendor/")
+}
+
+// ownRewrite reports whether the tamper err reads as the gate's own doing:
+// a mutating member is among red, and every changed path is one such a member
+// rewrites. red is what is still red on the clean rerun of a round, so the
+// member's rewrite is not a flake's. That member runs last, so nothing judged
+// the tree it left, and the landing takes the commit the gate checked out, not
+// that tree. The paths and the red member are all the evidence holds: a
+// process another member left behind, writing under the same paths, reads
+// the same — the lot's code runs as the operator. It names the member when it
+// does. A gate map that cannot be read is an error, never a guess.
+func (t *Train) ownRewrite(ctx context.Context, red []string, err error) (string, bool, error) {
+	var changed *trackedChanged
+	if err == nil || !errors.As(err, &changed) || len(changed.Paths) == 0 {
+		return "", false, nil
+	}
+	for _, p := range changed.Paths {
+		if !underMutatingPaths(p) {
+			return "", false, nil
+		}
+	}
+	members, err := mutatingMembers(t.Dir)
+	if err != nil {
+		return "", false, err
+	}
+	for _, m := range members {
+		if slices.Contains(red, m) {
+			return m, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // hasStage reports whether `git ls-files --unmerged` output carries the
@@ -488,7 +599,16 @@ func (t *Train) staleOnHead(ctx context.Context, pr PR) (string, error) {
 	if err := t.checkout(ctx, pr.HeadSHA); err != nil {
 		return "", err
 	}
-	changed, err := t.regenerate(ctx)
+	changed, err := t.regenerateTwice(ctx, fmt.Sprintf("#%d's head", pr.Number),
+		fmt.Sprintf("no verdict on its derived files, and none for the lot — rerun the train; if it dies there again, its change may be what kills the generator: run the train without #%d", pr.Number),
+		func() error { return t.checkout(ctx, pr.HeadSHA) })
+	var nv *noVerdict
+	if errors.As(err, &nv) {
+		// The lot is the operator's, and an ejection says what the tree
+		// showed: the train gives no verdict rather than set a pull
+		// request aside on a machine failure.
+		return "", err
+	}
 	if err != nil {
 		return "its derived-file generators fail on its own head: " + firstLine(err.Error()), nil
 	}
@@ -496,6 +616,35 @@ func (t *Train) staleOnHead(ctx context.Context, pr PR) (string, error) {
 		return "its derived files are stale on its own head (" + strings.Join(changed, ", ") + "): re-pin them in the pull request", nil
 	}
 	return "", nil
+}
+
+// noVerdict wraps an error the train returns as it stands: a generator could
+// not be run to a verdict twice, so no tree was judged and no pull request
+// answers for it.
+type noVerdict struct{ err error }
+
+func (e *noVerdict) Error() string { return e.err.Error() }
+func (e *noVerdict) Unwrap() error { return e.err }
+
+// regenerateTwice runs the derived-file generators, and once more when one of
+// them was killed: a generator that died of a signal said nothing about the
+// tree it ran on, so restore puts that tree back and it is judged again. A
+// second death, or a tree that could not be put back, is returned as a
+// noVerdict ending with advice. Any other failure is a generator's own, for
+// the caller to read on its tree. on names the tree.
+func (t *Train) regenerateTwice(ctx context.Context, on, advice string, restore func() error) ([]string, error) {
+	changed, err := t.regenerate(ctx)
+	if err == nil || !killedGenerator(err) {
+		return changed, err
+	}
+	t.logf("%s: a derived-file generator was killed (%s): trying once more on a restored tree", on, firstLine(err.Error()))
+	if cerr := restore(); cerr != nil {
+		return nil, &noVerdict{fmt.Errorf("%s: a derived-file generator was killed (%v) and the tree could not be put back to run it again: %w — %s", on, err, cerr, advice)}
+	}
+	if changed, err = t.regenerate(ctx); killedGenerator(err) {
+		return nil, &noVerdict{fmt.Errorf("%s: a derived-file generator was killed twice, the second time on the restored tree: %w — %s", on, err, advice)}
+	}
+	return changed, err
 }
 
 // regenerate runs the derived-file generators on the index's state and
@@ -575,7 +724,7 @@ func (t *Train) Run(ctx context.Context, base string, prs []PR) (*Report, error)
 	if err := t.checkout(ctx, base); err != nil {
 		return fail(err)
 	}
-	if stale, err := t.regenerate(ctx); err != nil {
+	if stale, err := t.regenerateTwice(ctx, "main", "no verdict — rerun the train", func() error { return t.checkout(ctx, base) }); err != nil {
 		return fail(err)
 	} else if len(stale) > 0 {
 		return fail(fmt.Errorf("main's derived files are stale before any pull request (%s): fix main first", strings.Join(stale, ", ")))
@@ -728,7 +877,21 @@ func (t *Train) Run(ctx context.Context, base string, prs []PR) (*Report, error)
 			}
 			rep.BaseRed = onBase
 			if pristineErr != nil {
-				return fail(fmt.Errorf("the lot's red is main's, accepted, but %v — no verdict, see %s", pristineErr, ev))
+				// The gate's mutating member rewrites tracked files when it is
+				// red, and it runs last, so nothing judged the tree it left.
+				// It is forgiven when it is still red on the clean rerun: a
+				// rewrite of its own repeats there. Red then green on the rerun
+				// says no such thing, and that round keeps no verdict.
+				member, own, err := t.ownRewrite(ctx, rerun, pristineErr)
+				if err != nil {
+					return fail(err)
+				}
+				if !own {
+					return fail(fmt.Errorf("the lot's red is main's, accepted, but %v — no verdict, see %s", pristineErr, ev))
+				}
+				r.Tampered += fmt.Sprintf(" — a rewrite under %s's paths, it red on this round and on its rerun: read as its own, forgiven", member)
+				rep.Rounds[len(rep.Rounds)-1] = r
+				t.logf("round %d: %s went red and left %s rewritten, and is red again on its rerun: read as its own rewrite, forgiven", round, member, strings.Join(changedPaths(pristineErr), ", "))
 			}
 			t.logf("round %d: red only on members main is red on too, accepted: %s", round, strings.Join(onBase, ", "))
 			return forgiven(rep, res, ev)

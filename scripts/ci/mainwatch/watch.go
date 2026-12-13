@@ -1755,7 +1755,7 @@ const quarantinePrefix = branchPrefix + "quarantine-run-"
 // watchQuarantines reads every open quarantine pull request main-watch
 // opened: one never armed (its flake pass failed to arm it, and no later
 // pass of its run comes) is armed; one that lost its arming is told, once
-// per loss, on the open tickets of its rows, and never armed again.
+// per loss, on the open tickets of the rows it adds, and never armed again.
 func (w *Watcher) watchQuarantines(ctx context.Context) error {
 	prs, err := w.GH.OpenPullRequests(ctx)
 	if err != nil {
@@ -1788,7 +1788,7 @@ func (w *Watcher) watchQuarantine(ctx context.Context, pr PullRequest) error {
 	}
 	tickets, err := w.quarantineTickets(ctx, pr)
 	if err != nil {
-		return err
+		return fmt.Errorf("the rows %s adds: %w", pr.HTMLURL, err)
 	}
 	if len(tickets) == 0 {
 		return w.tellLostOnItself(ctx, pr, a)
@@ -1819,16 +1819,25 @@ func (w *Watcher) tellLostOnItself(ctx context.Context, pr PullRequest, a arming
 }
 
 // quarantineTickets lists the open tickets of the rows a quarantine pull
-// request adds: the rows on its branch that main's list lacks. A row main
-// dropped after the branch was cut is on the branch too, but its ticket is
-// closed (the list removes a row in the change that closes its ticket), so
-// keeping open tickets only leaves it out.
+// request adds: the rows on its branch that neither main's list nor the list
+// where the branch was cut (its merge base) holds. A row main dropped after
+// the cut — its test fixed — is on the branch too, and the pull request does
+// not add it: its ticket stays open while it owns other rows, and is told
+// nothing.
 func (w *Watcher) quarantineTickets(ctx context.Context, pr PullRequest) ([]int, error) {
 	mainSHA, err := w.GH.MainSHA(ctx)
 	if err != nil {
 		return nil, err
 	}
 	onMain, _, err := w.GH.File(ctx, quarantineFile, mainSHA)
+	if err != nil {
+		return nil, err
+	}
+	cut, err := w.GH.MergeBase(ctx, "main", pr.Head.Ref)
+	if err != nil {
+		return nil, err
+	}
+	atCut, _, err := w.GH.File(ctx, quarantineFile, cut)
 	if err != nil {
 		return nil, err
 	}
@@ -1844,14 +1853,17 @@ func (w *Watcher) quarantineTickets(ctx context.Context, pr PullRequest) ([]int,
 	for _, is := range issues {
 		open[is.Number] = true
 	}
-	listed := quarantinedRows(onMain)
+	known := quarantinedRows(onMain)
+	for row := range quarantinedRows(atCut) {
+		known[row] = true
+	}
 	var out []int
 	for _, line := range strings.Split(string(onBranch), "\n") {
 		if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
 			continue
 		}
 		f := strings.Split(line, "\t")
-		if len(f) < 2 || listed[f[0]+"\t"+f[1]] {
+		if len(f) < 2 || known[f[0]+"\t"+f[1]] {
 			continue
 		}
 		if len(f) < 3 {
