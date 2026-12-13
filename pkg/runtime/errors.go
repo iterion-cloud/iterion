@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
+	"strings"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
@@ -193,13 +194,22 @@ type RuntimeError struct {
 	AlsoNeedsForce bool
 }
 
+// Error prints the code, the message, the node and the cause's text — once.
+// A message that already quotes its cause (a node failure's
+// `node "x" execution failed: <cause>`, a subbot node's
+// `subbot "x" (source "y"): <child's error>`) keeps the cause out of the
+// tail: printing it again would double the text at every level of a nested
+// chain, a subbot tree carrying its leaf's words 2^depth times. The cause
+// stays in the chain through Unwrap either way.
 func (e *RuntimeError) Error() string {
 	s := fmt.Sprintf("[%s] %s", e.Code, e.Message)
 	if e.NodeID != "" {
 		s += fmt.Sprintf(" (node: %s)", e.NodeID)
 	}
 	if e.Cause != nil {
-		s += fmt.Sprintf(": %v", e.Cause)
+		if cause := fmt.Sprint(e.Cause); !strings.Contains(e.Message, cause) {
+			s += ": " + cause
+		}
 	}
 	return s
 }
