@@ -3,6 +3,25 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.56.1](https://github.com/iterion-cloud/iterion/compare/v7.56.0...v7.56.1) (2026-12-13)
+
+### Bug Fixes
+
+* **ci:** the train's follow-ups — the gate's own rewrite, a symlinked state base, a killed generator; main-watch counts a quarantine's rows from its merge base ([#3759](https://github.com/iterion-cloud/iterion/issues/3759), [#3825](https://github.com/iterion-cloud/iterion/issues/3825)) ([#4139](https://github.com/iterion-cloud/iterion/issues/4139)) ([6975e02](https://github.com/iterion-cloud/iterion/commit/6975e0245a98bc0ef296107c9e41738bcbe6ed02)), references [#3736](https://github.com/iterion-cloud/iterion/issues/3736) [#3588](https://github.com/iterion-cloud/iterion/issues/3588)
+
+    <details><summary>why</summary>
+
+    Four findings the adversarial loop on ci:train (#3736) left below high.
+
+    </details>
+* **desktop:** the AppImage ships its Go binary with a readable buildinfo ([#4251](https://github.com/iterion-cloud/iterion/issues/4251)) ([11d9479](https://github.com/iterion-cloud/iterion/commit/11d94790d5fe0c3b7e828340b94d8beeee284c0e)), references [#3944](https://github.com/iterion-cloud/iterion/issues/3944)
+
+    <details><summary>why</summary>
+
+    Release 7.56.0's desktop Linux AppImage legs stop at "Probe what the artifact uploads": exact-tag-probe refuses iterion-desktop-linux-amd64.AppImage!usr/bin/iterion-desktop with "no readable Go buildinfo (... not a Go executable)", while the same binary in the .deb and the .tar.gz reads fine.
+
+    </details>
+
 ## [7.56.0](https://github.com/iterion-cloud/iterion/compare/v7.55.0...v7.56.0) (2026-12-13)
 
 ### Features
