@@ -123,7 +123,13 @@ func run(t *testing.T, dir string, env ...string) result {
 // runScript is run for the copy of the script at path.
 func runScript(t *testing.T, path, dir string, env ...string) result {
 	t.Helper()
-	cmd := exec.Command("bash", path) // #nosec G204 -- the script under test
+	return runScriptArgs(t, path, dir, nil, env...)
+}
+
+// runScriptArgs runs the script at path in dir with args, as runScript does.
+func runScriptArgs(t *testing.T, path, dir string, args []string, env ...string) result {
+	t.Helper()
+	cmd := exec.Command("bash", append([]string{path}, args...)...) // #nosec G204 -- the script under test
 	cmd.Dir = dir
 	cmd.Env = append(gittest.Env(), "PATH="+toolPath(t), "LC_ALL=C.UTF-8", "LANG=C.UTF-8")
 	cmd.Env = append(cmd.Env, env...)
