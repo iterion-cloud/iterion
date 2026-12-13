@@ -2,7 +2,9 @@ package mongo
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"testing"
 	"time"
@@ -65,10 +67,11 @@ func otherClient(t *testing.T, ctx context.Context) *drivermongo.Client {
 // and would retry it until the server killed the caller's transaction
 // (transactionLifetimeLimitSeconds), then commit and hand out a receipt while
 // the caller's commit failed. On the conflict the insert reads the ID through
-// the caller's transaction and refuses at once, in its own words: no receipt,
-// and the caller's transaction commits whole. The birth and the creator
-// alike; the call's deadline, far below the server's limit, is what "at once"
-// means here. A caller's transaction that holds no such row is not refused
+// the caller's transaction and refuses at once, in the incumbent refusal's
+// words, "already exists" wrapping fs.ErrExist: no receipt, and the caller's
+// transaction commits whole. The birth and the creator alike; the call's
+// deadline, far below the server's limit, is what "at once" means here. A
+// caller's transaction that holds no such row is not refused
 // (TestOwnTransactionReadsNoCallerTransactionWithoutAConflict).
 func TestOwnTransactionRefusesARunIDTheCallersTransactionHolds(t *testing.T) {
 	t.Parallel()
@@ -88,8 +91,14 @@ func TestOwnTransactionRefusesARunIDTheCallersTransactionHolds(t *testing.T) {
 			call, cancel := context.WithTimeout(sc, 20*time.Second)
 			r, err := launch(call, s, id)
 			cancel()
-			if want := "store/mongo: run " + id + " already exists"; err == nil || err.Error() != want || r != nil {
-				t.Fatalf("a launch whose ID the caller's transaction holds: run %v, err %v, want no run and %q at once", r != nil, err, want)
+			if err == nil || r != nil {
+				t.Fatalf("a launch whose ID the caller's transaction holds: run %v, err %v, want no run and a refusal at once", r != nil, err)
+			}
+			if !errors.Is(err, fs.ErrExist) {
+				t.Fatalf("the refusal of an ID the caller's transaction holds is %q, want it to wrap fs.ErrExist as the incumbent refusal does", err)
+			}
+			if want := "store/mongo: run " + id + " already exists: " + fs.ErrExist.Error(); err.Error() != want {
+				t.Fatalf("the refusal of an ID the caller's transaction holds is %q, want %q", err, want)
 			}
 			if err := session.CommitTransaction(ctx); err != nil {
 				t.Fatalf("the caller's commit after the refusal: %v", err)
