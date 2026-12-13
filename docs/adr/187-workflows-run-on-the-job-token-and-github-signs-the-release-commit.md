@@ -171,11 +171,11 @@ being closed by the deletion. Only `chore/brew-tap-vX.Y.Z` is a tap
 branch. A branch waiting for its pull request is tap work like an open
 pull request: a run for an older tag stops behind it, and a run for a newer
 tag deletes an older one. A run that wrote nothing while neither of `main`'s
-tap files is at its tag fails, superseding nothing. The download step still
-forgives a failed asset (`gh release download … || true`), so a failed or
-partial download can end green when `main` already carries the other file,
-and a superseded pull request's branch goes with `gh pr close --delete-branch`,
-which compares no tip: both are a follow-up change. Each pass rebuilds the branch from `main` until the
+tap files is at its tag fails, superseding nothing, and an asset that fails
+to download fails the run before anything is written. A superseded pull
+request is closed, then its branch deleted from the tip the run read, like
+a waiting one: a push made to it since keeps the branch, and fails the run
+once the other superseded work is gone. Each pass rebuilds the branch from `main` until the
 pull request is open, since it rewrites the tap from every artefact the
 release holds: the later of a tag's two passes carries the formula and the
 cask. The last `uses:` of token-bureau goes with it, and so do its entry in

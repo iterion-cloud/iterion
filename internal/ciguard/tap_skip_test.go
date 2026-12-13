@@ -1,10 +1,13 @@
 package ciguard
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -331,6 +334,93 @@ func TestTheTapUpdateRunsOnTheJobTokenAndOpensNoPullRequest(t *testing.T) {
 	} {
 		if m := forbidden.FindString(script); m != "" {
 			t.Errorf("%s runs %q: no workflow opens, merges or approves a pull request, and the tap goes through the API", brewTapScript, m)
+		}
+	}
+}
+
+// standInDownloadGH plays `gh release download --dir DIR`: it writes a CLI
+// binary, then the desktop ZIP, or fails on the ZIP when GH_FAIL=1, as gh
+// does when one asset's download fails after another's.
+const standInDownloadGH = `#!/usr/bin/env bash
+set -eu
+[ "${1:-} ${2:-}" = "release download" ] || { echo "stand-in gh: unexpected '$*'" >&2; exit 64; }
+dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = --dir ]; then dir="$2"; shift; fi
+  shift
+done
+[ -n "$dir" ] || { echo "stand-in gh: no --dir" >&2; exit 64; }
+echo binary >"$dir/iterion-darwin-arm64"
+if [ "${GH_FAIL:-}" = 1 ]; then
+  echo "failed to download iterion-desktop-darwin-universal.zip: HTTP 502" >&2
+  exit 1
+fi
+echo zip >"$dir/iterion-desktop-darwin-universal.zip"
+`
+
+// TestTheTapDownloadFailsWhenAnAssetFails runs brew-update.yml's download
+// step as GitHub runs a step with no `shell:` (`bash -e {0}`): when gh fails
+// on an asset, the step fails, so a partial set never reaches publish, which
+// would commit the tap it read and supersede older tap work.
+func TestTheTapDownloadFailsWhenAnAssetFails(t *testing.T) {
+	const name = "Download release assets"
+	var brew struct {
+		Defaults any `yaml:"defaults"`
+		Jobs     map[string]struct {
+			Defaults any `yaml:"defaults"`
+			Steps    []struct {
+				Name  string `yaml:"name"`
+				Run   string `yaml:"run"`
+				Shell string `yaml:"shell"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(mustRead(t, brewUpdateWorkflow), &brew); err != nil {
+		t.Fatalf("parse %s: %v", brewUpdateWorkflow, err)
+	}
+	job, ok := brew.Jobs[brewUpdateJobName]
+	if !ok {
+		t.Fatalf("brew-update.yml defines no %q job", brewUpdateJobName)
+	}
+	if brew.Defaults != nil || job.Defaults != nil {
+		t.Fatalf("brew-update.yml sets run defaults: this witness plays GitHub's default shell, bash -e")
+	}
+	run := ""
+	for _, st := range job.Steps {
+		if st.Name == name {
+			if st.Shell != "" {
+				t.Fatalf("%q runs under shell %q: this witness plays GitHub's default shell, bash -e", name, st.Shell)
+			}
+			run = st.Run
+		}
+	}
+	if !strings.Contains(run, "gh release download") {
+		t.Fatalf("brew-update.yml's %q step runs no `gh release download`:\n%s", name, run)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	writeFiles(t, dir, map[string]string{"bin/gh": standInDownloadGH})
+	if err := os.Chmod(filepath.Join(bin, "gh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "step.sh")
+	mustWriteFile(t, script, run)
+	for _, tc := range []struct {
+		fail string
+		want bool // the step fails
+	}{{"0", false}, {"1", true}} {
+		work := t.TempDir()
+		cmd := exec.Command("bash", "-e", script)
+		cmd.Dir = work
+		cmd.Env = append(scriptEnv(t), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"TAG=v1.2.3", "GITHUB_REPOSITORY=iterion-cloud/iterion", "GH_TOKEN=standin", "GH_FAIL="+tc.fail)
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			t.Fatalf("run %q: %v\n%s", name, err, out)
+		}
+		if failed := err != nil; failed != tc.want {
+			t.Errorf("GH_FAIL=%s: the %q step failed=%v, want %v\n%s", tc.fail, name, failed, tc.want, out)
 		}
 	}
 }

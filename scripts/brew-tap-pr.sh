@@ -315,25 +315,30 @@ publish)
   fi
 
   # Tap work for an EARLIER tag is superseded, not to be merged: its formula
-  # would downgrade the published version. Close its pull request and drop
-  # its branch, or drop the branch that still waits for one — from the tip
-  # read above only.
+  # would downgrade the published version. Close its pull request, then drop
+  # its branch, like a branch that still waits for one, from the tip read
+  # above only: `gh pr close --delete-branch` would delete whatever the
+  # branch holds by then. A branch pushed to since is left, and named; the
+  # others still go, and the run fails at the end.
   while read -r number other; do
     [ -n "$number" ] || continue
     version_lt "${other#v}" "${tag#v}" || continue
     echo "closing superseded tap PR #${number} (${other})"
-    gh pr close "$number" --delete-branch \
-      --comment "Superseded by the tap update for \`${tag}\`."
+    gh pr close "$number" --comment "Superseded by the tap update for \`${tag}\`."
   done <<<"$open_taps"
+  kept=""
   while read -r oid other; do
     [ -n "$oid" ] || continue
     version_lt "${other#v}" "${tag#v}" || continue
-    if awk -v t="$other" '$2 == t { found = 1 } END { exit !found }' <<<"$open_taps"; then
-      continue # its pull request's close above dropped it
-    fi
     echo "deleting superseded tap branch chore/brew-tap-${other}"
-    update_ref "refs/heads/chore/brew-tap-${other}" "$oid" "$zero_oid"
+    if ! update_ref "refs/heads/chore/brew-tap-${other}" "$oid" "$zero_oid"; then
+      kept="${kept:+${kept}, }chore/brew-tap-${other}"
+    fi
   done <<<"$tap_branches"
+  if [ -n "$kept" ]; then
+    echo "::error::superseded tap branches not deleted from the tip this run read (pushed to since, or the API refused: gh's error above): ${kept}" >&2
+    exit 1
+  fi
   ;;
 
 *)

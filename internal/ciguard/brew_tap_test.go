@@ -2,6 +2,7 @@ package ciguard
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,8 +23,11 @@ const brewTapScript = "../../scripts/brew-tap-pr.sh"
 //     headRefName, isCrossRepository, state}), honouring --state, --head and
 //     --jq the way the script uses them;
 //   - `gh pr close N --delete-branch` deletes the head branch of N (its
-//     headRefName in $TAP_OPEN_PRS) on origin, and fails when the branch is
-//     absent, as gh's unconditional REST DELETE does; a fork's head is left;
+//     headRefName in $TAP_OPEN_PRS) on origin, whatever its tip, and fails
+//     when the branch is absent, as gh's unconditional REST DELETE does; a
+//     fork's head is left. A PR whose number $TAP_GH_MOVE_ON_CLOSE lists
+//     takes a maintainer's commit on its branch first: a push landing after
+//     the run read the branch, before anything deletes it;
 //   - `gh api repos/<repo>` answers a node id;
 //   - `gh api graphql --input -` plays updateRefs and createCommitOnBranch on
 //     the bare origin ($TAP_ORIGIN, else the work tree's `origin`), with
@@ -65,8 +69,18 @@ case "${1:-} ${2:-}" in
   number="${3:-}"; shift 3
   delete=""
   for a in "$@"; do if [ "$a" = --delete-branch ]; then delete=1; fi; done
+  head="$(jq -r --argjson n "$number" '.[] | select(.number == $n) | select(.isCrossRepository | not) | .headRefName' "$TAP_OPEN_PRS")"
+  case " ${TAP_GH_MOVE_ON_CLOSE:-} " in
+  *" $number "*)
+    tip="$(git -C "$origin" rev-parse "refs/heads/$head")"
+    late="$(GIT_AUTHOR_NAME=maintainer GIT_AUTHOR_EMAIL=maintainer@example.com \
+      GIT_COMMITTER_NAME=maintainer GIT_COMMITTER_EMAIL=maintainer@example.com \
+      git -c commit.gpgsign=false -C "$origin" commit-tree "$tip^{tree}" -p "$tip" -m "a maintainer's late push")"
+    git -C "$origin" update-ref "refs/heads/$head" "$late" "$tip"
+    echo "$late" >"$(dirname "$TAP_GH_LOG")/late-push.$number"
+    ;;
+  esac
   if [ -n "$delete" ]; then
-    head="$(jq -r --argjson n "$number" '.[] | select(.number == $n) | select(.isCrossRepository | not) | .headRefName' "$TAP_OPEN_PRS")"
     if [ -n "$head" ]; then
       git -C "$origin" update-ref -d "refs/heads/$head" 2>/dev/null ||
         { echo "failed to delete remote branch $head: HTTP 422: Reference does not exist" >&2; exit 1; }
@@ -184,6 +198,8 @@ type tapWorld struct {
 	closed     map[int]string // PR number → head branch
 	forkClosed map[int]string // PR number → head branch name, in a fork
 	branches   []string       // tags whose chore/brew-tap-<tag> origin holds
+	// open PRs whose branch a maintainer pushes to when the run closes them
+	movedOnClose []int
 }
 
 type tapRun struct {
@@ -303,6 +319,7 @@ func runTap(t *testing.T, w tapWorld, tag string) tapRun {
 			"TAP_ORIGIN="+origin,
 			"GITHUB_REPOSITORY=iterion-cloud/iterion",
 			"GITHUB_STEP_SUMMARY="+summary,
+			"TAP_GH_MOVE_ON_CLOSE="+strings.Trim(fmt.Sprint(w.movedOnClose), "[]"),
 		)
 		cmd.Stdout, cmd.Stderr = &out, &out
 		if err := cmd.Run(); err != nil {
@@ -418,7 +435,7 @@ func TestBrewTap_TheSecondPassOfATagKeepsItsOwnPR(t *testing.T) {
 	if parent := gittest.Run(t, r.origin, "rev-parse", "chore/brew-tap-v3.9.0^"); parent != prTip {
 		t.Fatalf("the tap commit sits on %s, not on PR #13's tip %s", parent, prTip)
 	}
-	// The older PR's close dropped its branch, and the sweep left it to that.
+	// The older PR's branch went too, from the tip the run read.
 	if _, err := gittest.Try(r.origin, "rev-parse", "--verify", "--quiet", "refs/heads/chore/brew-tap-v3.8.1"); err == nil {
 		t.Fatalf("PR #10's branch survived its close")
 	}
@@ -467,5 +484,44 @@ func TestBrewTap_ARunDeletesTheBranchOfAnOlderTagStillWaiting(t *testing.T) {
 	}
 	if !deleted || !strings.Contains(r.out, "deleting superseded tap branch chore/brew-tap-v3.8.1") {
 		t.Fatalf("gh calls %q: the waiting v3.8.1 branch was not deleted from the tip the run read\n%s", r.gh, r.out)
+	}
+}
+
+// A maintainer who pushes to a superseded PR's branch after the run read it
+// keeps that push: the run closes the PR and deletes its branch from the tip
+// it read only, which the push makes the API refuse. The other superseded
+// branch still goes, and the run fails, naming the branch it left. Each
+// branch takes the push in turn: the sweep reaches v3.8.1's first.
+func TestBrewTap_ASupersededBranchPushedDuringTheRunIsKept(t *testing.T) {
+	open := map[int]string{11: "chore/brew-tap-v3.9.0", 12: "chore/brew-tap-v3.8.1"}
+	for _, moved := range []int{12, 11} {
+		head := open[moved]
+		t.Run(strings.TrimPrefix(head, "chore/brew-tap-"), func(t *testing.T) {
+			r := runTap(t, tapWorld{published: "3.8.0", open: open, movedOnClose: []int{moved}}, "v3.10.0")
+			subject, err := gittest.Try(r.origin, "log", "-1", "--format=%s", "refs/heads/"+head)
+			if err != nil || strings.TrimSpace(subject) != "a maintainer's late push" {
+				t.Fatalf("PR #%d's branch lost the push made after the run read it (tip %q, %v), gh calls %q\n%s", moved, subject, err, r.gh, r.out)
+			}
+			for number, other := range open {
+				if number == moved {
+					continue
+				}
+				if _, err := gittest.Try(r.origin, "rev-parse", "--verify", "--quiet", "refs/heads/"+other); err == nil {
+					t.Fatalf("PR #%d's branch %s survived the sweep beside the kept %s\n%s", number, other, head, r.out)
+				}
+			}
+			if !r.prepared || !strings.Contains(r.out, tapLink("v3.10.0")) || !r.called("pr close 11") || !r.called("pr close 12") {
+				t.Fatalf("prepared %v, gh calls %q: the v3.10.0 run must commit its tap, print its link and close both older PRs\n%s", r.prepared, r.gh, r.out)
+			}
+			named := ""
+			for _, line := range strings.Split(r.out, "\n") {
+				if strings.Contains(line, "::error::superseded tap branches not deleted") {
+					named = line
+				}
+			}
+			if r.code == 0 || !strings.HasSuffix(named, ": "+head) {
+				t.Fatalf("exit %d, error line %q: the run must fail naming %s alone\n%s", r.code, named, head, r.out)
+			}
+		})
 	}
 }

@@ -108,14 +108,19 @@ jobs:
           # CLI binaries ship with .sha256 sidecars (see release.yml).
           # The desktop ZIP does not — update-brew-tap.sh computes the
           # hash locally when the sidecar is missing.
+          # A pattern no asset matches is no error while another one matches
+          # (Release's pass runs before the desktop ZIP exists, a desktop-only
+          # release has no CLI binaries). gh fails when an asset fails to
+          # download or none matches, and the step with it: a partial set
+          # would reach publish, which commits what it read and supersedes
+          # older tap work.
           gh release download "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --dir artifacts \
             --pattern 'iterion-darwin-*' \
             --pattern 'iterion-linux-*' \
-            --pattern 'iterion-desktop-darwin-universal.zip' \
-            || true
-          ls -la artifacts/ || true
+            --pattern 'iterion-desktop-darwin-universal.zip'
+          ls -la artifacts/
 
       - name: Update tap
         if: steps.tag.outputs.skip != '1'
