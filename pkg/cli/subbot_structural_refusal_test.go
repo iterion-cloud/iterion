@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
+	"github.com/iterion-cloud/iterion/pkg/botlock"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
@@ -67,15 +69,14 @@ const cliRefusalLandingIntent = `  isolated: true
 
 // A subbot child the CLI runner refuses before its birth for a structural
 // reason — the tree nested past maxSubbotDepth, a source that does not
-// resolve or does not exist, a program that does not compile, a landing
-// intent the child cannot act on, a business-store declaration that does not
-// merge with the parent's — meets the same refusal on every resume: the same
-// files, the same depth, the same declarations. Driven through the parent's
-// engine as `iterion run` wires it, each refusal settles as the deterministic
-// death it is: the parent ends failed_resumable under IR_UNLOADABLE with the
-// refusal's own words and its cause in the chain, no child run is recorded,
-// the engine's recovery does not retry the node, and `--auto-resume` refuses
-// to re-drive the run. The control children finish.
+// exist, a program that does not compile, a landing intent the child cannot
+// act on, a business-store declaration that does not merge with the
+// parent's — meets the same refusal on every resume: the same files, the
+// same depth, the same declarations. Driven through the parent's engine as
+// `iterion run` wires it, each refusal settles as the deterministic death it
+// is: the parent ends failed_resumable under IR_UNLOADABLE with the refusal's
+// own words and its cause in the chain, no child run is recorded, and
+// `--auto-resume` refuses to re-drive the run. The control children finish.
 func TestCLISubbotRunner_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("TMPDIR", t.TempDir())
@@ -98,8 +99,6 @@ func TestCLISubbotRunner_SettlesAStructurallyRefusedChildAsDeterministic(t *test
 	}{
 		{name: "recursion too deep", source: "child.bot", child: cliRefusalChild, depth: maxSubbotDepth,
 			words: []string{"subbot recursion too deep (>8)", `"child.bot"`, "possible cycle"}},
-		{name: "bot source that does not resolve", source: "bot://dep/main",
-			words: []string{`resolve child "bot://dep/main"`, "manifest.yaml"}},
 		{name: "source not found", source: "nowhere.bot",
 			words: []string{`compile child "nowhere.bot"`}, sentinel: fs.ErrNotExist},
 		{name: "child compile error", source: "broken.bot", child: "workflow broken:\n  entry: nowhere\n  this is not a bot\n",
@@ -202,10 +201,6 @@ func TestCLISubbotRunner_SettlesAStructurallyRefusedChildAsDeterministic(t *test
 			if len(children) != 0 {
 				t.Fatalf("a refused child left %d run(s) behind: the refusal comes before any child run is recorded", len(children))
 			}
-			if calls != 1 {
-				t.Fatalf("the subbot runner was consulted %d times, want once: the engine's recovery retried a refusal no retry changes", calls)
-			}
-
 			// `iterion run --auto-resume N` hands the engine's error to this
 			// loop: a deterministic code is not re-driven.
 			loopErr := autoResumeLoop(ctx, eng, st, runID, autoResumeConfig{MaxAttempts: 3, Retry: retrypolicy.Policy{MaxWait: "1ms"}}, runErr, iterlog.Nop())
@@ -226,6 +221,104 @@ func TestCLISubbotRunner_SettlesAStructurallyRefusedChildAsDeterministic(t *test
 				t.Fatalf("the subbot runner was consulted %d times after --auto-resume, want once", calls)
 			}
 		})
+	}
+}
+
+// A `bot://` child resolves out of a .botz tree `iterion bots sync` rewrites
+// in place: while the sync copies, the installed bundle does not hash to the
+// lock, and once it is done the same source resolves. The refusal met
+// mid-sync is not the child's program, so the CLI runner leaves it untyped
+// and `--auto-resume` re-drives the run to the child the finished sync
+// installed.
+func TestCLISubbotRunner_AutoResumeRedrivesABotSourceRefusedMidSync(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMPDIR", t.TempDir())
+	root := t.TempDir()
+	consumer := filepath.Join(root, "bots", "consumer")
+	installed := filepath.Join(root, ".botz", "shared")
+	for _, d := range []string{consumer, installed} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p, body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parentPath := filepath.Join(consumer, "main.bot")
+	write(parentPath, cliRefusalParent("bot://shared/child", ""))
+	write(filepath.Join(consumer, "manifest.yaml"), "name: consumer\nschema_version: 1\ndependencies:\n  workflows:\n    - name: shared\n")
+	childPath := filepath.Join(installed, "main.bot")
+	write(childPath, cliRefusalChild)
+	write(filepath.Join(installed, "manifest.yaml"), "name: shared\nversion: 1.0.0\nschema_version: 1\nenabled: false\nexports:\n  workflows:\n    - id: child\n      path: main.bot\n")
+	locked, err := bundle.ContentHashDir(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := botlock.Save(root, &botlock.Lock{Version: botlock.CurrentVersion, Dependencies: map[string]botlock.Dependency{
+		"shared": {Source: "https://example.invalid/shared.git", Ref: "v1", BundleSHA256: locked},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// Mid-sync: the bundle's file is still the previous version.
+	write(childPath, cliRefusalChild+"\n# previous version, being replaced\n")
+
+	wf, hash, err := runview.CompileWorkflowWithHash(parentPath, "", store.RunTrustDefault)
+	if err != nil {
+		t.Fatalf("compile parent: %v", err)
+	}
+	storeDir := filepath.Join(root, "store")
+	st, err := store.New(storeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	exec := model.NewClawExecutor(nil, wf, model.WithWorkDir(ws))
+	t.Cleanup(func() { _ = exec.Close() })
+	inner := subbotRunnerForCLI(parentPath, storeDir, st, iterlog.Nop(), RunOptions{NoInteractive: true})
+	calls := 0
+	counted := func(ctx context.Context, req runtime.SubbotRequest) (map[string]any, error) {
+		calls++
+		out, err := inner(ctx, req)
+		if calls == 1 {
+			write(childPath, cliRefusalChild) // the sync finishes
+		}
+		return out, err
+	}
+	eng := runtime.New(wf, st, exec,
+		runtime.WithLogger(iterlog.Nop()), runtime.WithWorkflowHash(hash), runtime.WithWorkDir(ws),
+		runtime.WithSandboxOverride("none"), runtime.WithSubbotRunner(counted))
+	ctx := t.Context()
+	const runID = "run-parent"
+	runErr := eng.Run(ctx, runID, nil)
+	run, err := st.LoadRun(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusFailedResumable || !strings.Contains(run.Error, `resolve child "bot://shared/child"`) || !strings.Contains(run.Error, "lock requires") {
+		t.Fatalf("parent = %s (%q), want failed_resumable on the mid-sync hash mismatch", run.Status, run.Error)
+	}
+	if run.FailureCode == store.FailureIRUnloadable || retrypolicy.IsDeterministic(run.FailureCode) {
+		t.Fatalf("a mid-sync resolve refusal is coded %s, which no retry layer re-drives", run.FailureCode)
+	}
+
+	loopErr := autoResumeLoop(ctx, eng, st, runID, autoResumeConfig{MaxAttempts: 2, Retry: retrypolicy.Policy{MaxWait: "1ms"}}, runErr, iterlog.Nop())
+	if loopErr != nil {
+		t.Fatalf("--auto-resume returned %v, want the run re-driven to the child the finished sync installed", loopErr)
+	}
+	if run, err = st.LoadRun(ctx, runID); err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != store.RunStatusFinished {
+		t.Fatalf("parent = %s/%s after --auto-resume, want finished", run.Status, run.FailureCode)
+	}
+	if children := cliChildRuns(t, st, runID); len(children) != 1 || children[0].Status != store.RunStatusFinished {
+		t.Fatalf("want one finished child run after --auto-resume, got %d", len(children))
+	}
+	if calls != 2 {
+		t.Fatalf("the subbot runner was consulted %d times, want twice: the refused attempt and the re-driven one", calls)
 	}
 }
 

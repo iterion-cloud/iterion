@@ -66,6 +66,18 @@ func manageSubbotChild(mgr *Manager, parent context.Context, childRunID string) 
 	return ctx, opts, release, nil
 }
 
+// UnresolvedSubbotChild is the error a local SubbotRunner — the studio's
+// in-process runner, the CLI's and the dispatcher's — returns when a child's
+// source does not resolve. It stays untyped, so the retry layers re-drive it:
+// a `bot://` source resolves out of a bots.lock and a .botz tree that
+// `iterion bots update` and `iterion bots sync` rewrite in place, file by
+// file, and a tree half-copied at one attempt is whole at the next. The
+// cloud runner resolves out of the run's frozen snapshot and types its
+// refusal through runtime.SubbotChildRefusal.
+func UnresolvedSubbotChild(source string, err error) error {
+	return fmt.Errorf("resolve child %q: %w", source, err)
+}
+
 // RefuseSubbotChildBusinessStores refuses a subbot child whose business-store
 // declarations do not merge over the ones its parent's execution context
 // carries — a store without an id or a kind, a duplicate, a conflict with the
@@ -155,7 +167,7 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 		sourceResolver := subbotsource.NewResolver(subbotsource.ResolverOptions{ParentlessBaseDir: s.workDir, WorkDir: s.workDir, Trust: parentRun.Trust})
 		resolvedSource, err := sourceResolver.Resolve(ctx, parentPath, req.Source)
 		if err != nil {
-			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("resolve child %q", req.Source), err)
+			return nil, UnresolvedSubbotChild(req.Source, err)
 		}
 		if out, aerr, handled := ReattachSubbotChild(ctx, s.store, req, runLogger); handled {
 			return out, aerr

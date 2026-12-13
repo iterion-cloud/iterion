@@ -81,7 +81,7 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		resolver := subbotsource.NewResolver(subbotsource.ResolverOptions{WorkDir: workDir, Trust: trust})
 		resolvedSource, err := resolver.Resolve(ctx, parentPath, req.Source)
 		if err != nil {
-			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("resolve child %q", req.Source), err)
+			return nil, runview.UnresolvedSubbotChild(req.Source, err)
 		}
 		if out, aerr, handled := runview.ReattachSubbotChild(ctx, s, req, logger); handled {
 			return out, aerr

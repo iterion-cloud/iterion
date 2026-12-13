@@ -863,7 +863,7 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		sourceResolver := subbotsource.NewResolver(subbotsource.ResolverOptions{Trust: trust})
 		resolvedSource, err := sourceResolver.Resolve(ctx, parentPath, req.Source)
 		if err != nil {
-			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("resolve child %q", req.Source), err)
+			return nil, runview.UnresolvedSubbotChild(req.Source, err)
 		}
 		// Resolve first so a resumed bot:// child cannot bypass the lock/hash
 		// check merely because a prior child run is available to re-attach.

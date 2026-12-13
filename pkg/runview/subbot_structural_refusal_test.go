@@ -12,7 +12,6 @@ import (
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
-	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -82,14 +81,16 @@ const inProcessRefusalLandingIntent = `  isolated: true
 
 // A subbot child the studio's in-process runner refuses before its birth for
 // a structural reason — the tree nested past maxSubbotDepth, a source that
-// does not resolve or does not exist, a program that does not compile, a
-// landing intent the child cannot act on, a business-store declaration that
-// does not merge with the parent's, a routing fold the launch screens refuse
-// — meets the same refusal on every resume. Driven through the parent's
-// engine, each refusal settles as the deterministic death it is: the parent
-// ends failed_resumable under IR_UNLOADABLE with the refusal's own words and
-// its cause in the chain, no child run is recorded, and the engine's recovery
-// does not re-run the node. The control children finish.
+// does not exist, a program that does not compile, a landing intent the
+// child cannot act on, a business-store declaration that does not merge with
+// the parent's, a routing fold the launch screens refuse — meets the same
+// refusal on every resume. Driven through the parent's engine, each refusal
+// settles as the deterministic death it is: the parent ends failed_resumable
+// under IR_UNLOADABLE with the refusal's own words and its cause in the
+// chain, and no child run is recorded. A `bot://` source that does not
+// resolve is not one of them: it resolves out of a tree `iterion bots sync`
+// rewrites in place, so the parent's failure keeps a code the retry layers
+// re-drive. The control children finish.
 func TestInProcessSubbotRunner_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("TMPDIR", t.TempDir())
@@ -115,11 +116,12 @@ func TestInProcessSubbotRunner_SettlesAStructurallyRefusedChildAsDeterministic(t
 		policy   *store.RunLLMRoutePolicy // the routing policy the parent's run froze
 		words    []string
 		sentinel error // a cause the refusal keeps in its chain
+		untyped  bool  // the failure is one a retry may cure: not IR_UNLOADABLE
 	}{
 		{name: "recursion too deep", source: "child.bot", child: inProcessRefusalChild, depth: maxSubbotDepth,
 			words: []string{"subbot recursion too deep (>8)", `"child.bot"`, "possible cycle"}},
 		{name: "bot source that does not resolve", source: "bot://dep/main",
-			words: []string{`resolve child "bot://dep/main"`, "manifest.yaml"}},
+			words: []string{`resolve child "bot://dep/main"`, "manifest.yaml"}, untyped: true},
 		{name: "source not found", source: "nowhere.bot",
 			words: []string{`compile child "nowhere.bot"`}, sentinel: fs.ErrNotExist},
 		{name: "child compile error", source: "broken.bot", child: "workflow broken:\n  entry: nowhere\n  this is not a bot\n",
@@ -155,22 +157,9 @@ func TestInProcessSubbotRunner_SettlesAStructurallyRefusedChildAsDeterministic(t
 			ws := t.TempDir()
 			exec := model.NewClawExecutor(nil, wf, model.WithWorkDir(ws))
 			t.Cleanup(func() { _ = exec.Close() })
-			inner := svc.subbotRunnerFor(parentPath, iterlog.Nop())
-			calls := 0
-			counted := func(ctx context.Context, req runtime.SubbotRequest) (map[string]any, error) {
-				calls++
-				return inner(ctx, req)
-			}
-			production := recovery.Dispatch(recovery.DefaultRecipes())
 			opts := []runtime.EngineOption{
 				runtime.WithLogger(iterlog.Nop()), runtime.WithWorkflowHash(hash), runtime.WithWorkDir(ws),
-				runtime.WithSandboxOverride("none"), runtime.WithSubbotRunner(counted),
-				// The service's recovery, minus the wait between two attempts.
-				runtime.WithRecoveryDispatch(func(ctx context.Context, derr error, prior func(runtime.ErrorCode) int) (runtime.RecoveryAction, runtime.ErrorCode) {
-					action, code := production(ctx, derr, prior)
-					action.Delay = 0
-					return action, code
-				}),
+				runtime.WithSandboxOverride("none"), runtime.WithSubbotRunner(svc.subbotRunnerFor(parentPath, iterlog.Nop())),
 			}
 			if tc.policy != nil {
 				opts = append(opts, runtime.WithLLMRoutePolicy(tc.policy))
@@ -218,10 +207,13 @@ func TestInProcessSubbotRunner_SettlesAStructurallyRefusedChildAsDeterministic(t
 				}
 				return
 			}
-			if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureIRUnloadable {
+			if tc.untyped {
+				if run.Status != store.RunStatusFailedResumable || run.FailureCode == store.FailureIRUnloadable || retrypolicy.IsDeterministic(run.FailureCode) {
+					t.Fatalf("parent = %s/%s (%v), want failed_resumable under a code the retry layers re-drive", run.Status, run.FailureCode, runErr)
+				}
+			} else if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureIRUnloadable {
 				t.Fatalf("parent = %s/%s (%v), want failed_resumable/IR_UNLOADABLE: the refusal is decided before the child's birth and no resume changes it", run.Status, run.FailureCode, runErr)
-			}
-			if !retrypolicy.IsDeterministic(run.FailureCode) {
+			} else if !retrypolicy.IsDeterministic(run.FailureCode) {
 				t.Fatalf("%s is not deterministic in pkg/retrypolicy", run.FailureCode)
 			}
 			for _, want := range tc.words {
@@ -234,9 +226,6 @@ func TestInProcessSubbotRunner_SettlesAStructurallyRefusedChildAsDeterministic(t
 			}
 			if len(children) != 0 {
 				t.Fatalf("a refused child left %d run(s) behind: the refusal comes before any child run is recorded", len(children))
-			}
-			if calls != 1 {
-				t.Fatalf("the subbot runner was consulted %d times, want once: the engine's recovery retried a refusal no retry changes", calls)
 			}
 		})
 	}

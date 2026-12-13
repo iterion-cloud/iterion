@@ -2,6 +2,9 @@ package runtime
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
+	"syscall"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
@@ -29,5 +32,41 @@ func TestSubbotChildRefusal(t *testing.T) {
 	}
 	if got := SubbotChildRefusal("subbot recursion too deep (>8)", nil).Error(); got != "[IR_UNLOADABLE] subbot recursion too deep (>8)" {
 		t.Fatalf("a causeless refusal reads %q", got)
+	}
+}
+
+// A refusal whose cause carries a transient OS error — a child file read
+// while descriptors, memory or the filesystem are momentarily short — stays
+// the untyped `message: cause` error the retry layers re-drive; an OS error
+// the child's files answer the same on every attempt stays IR_UNLOADABLE.
+func TestSubbotChildRefusal_TransientOSErrorStaysUntyped(t *testing.T) {
+	for _, tc := range []struct {
+		errno syscall.Errno
+		typed bool
+	}{
+		{syscall.EMFILE, false}, {syscall.ENFILE, false}, {syscall.ENOMEM, false}, {syscall.EAGAIN, false},
+		{syscall.EINTR, false}, {syscall.EIO, false}, {syscall.ESTALE, false},
+		{syscall.ENOENT, true}, {syscall.EACCES, true}, {syscall.ENOTDIR, true}, {syscall.ELOOP, true},
+	} {
+		t.Run(tc.errno.Error(), func(t *testing.T) {
+			// The chain the compile of a child file returns: the open's
+			// *fs.PathError wrapped by the loader.
+			cause := fmt.Errorf("cannot read file: %w", &fs.PathError{Op: "open", Path: "/w/child.bot", Err: tc.errno})
+			err := SubbotChildRefusal(`compile child "child.bot"`, cause)
+			var re *RuntimeError
+			if typed := errors.As(err, &re); typed != tc.typed {
+				t.Fatalf("refusal over %v = %#v, typed %v, want typed %v", tc.errno, err, typed, tc.typed)
+			}
+			if !errors.Is(err, tc.errno) {
+				t.Fatalf("the refusal dropped %v from its chain", tc.errno)
+			}
+			want := `compile child "child.bot": cannot read file: open /w/child.bot: ` + tc.errno.Error()
+			if tc.typed {
+				want = "[IR_UNLOADABLE] " + want
+			}
+			if err.Error() != want {
+				t.Fatalf("refusal reads %q, want %q", err.Error(), want)
+			}
+		})
 	}
 }

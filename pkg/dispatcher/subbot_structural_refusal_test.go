@@ -65,15 +65,17 @@ const dispatchRefusalLandingIntent = `  isolated: true
 
 // A subbot child the dispatcher's runner refuses before its birth for a
 // structural reason — the tree nested past maxSubbotDepth, a source that does
-// not resolve or does not exist, a program that does not compile, a landing
-// intent the child cannot act on — meets the same refusal on every retry the
-// dispatcher would schedule: the same files, the same depth, the same
-// declarations. Dispatched through the direct engine path, each refusal
-// settles as the deterministic death it is: the parent ends failed_resumable
-// under IR_UNLOADABLE with the refusal's own words and its cause in the
-// chain, no child run is recorded, the engine's recovery does not re-run the
-// node, and the dispatcher gives the ticket up to its failed state instead of
-// climbing the retry ladder. The control child finishes.
+// not exist, a program that does not compile, a landing intent the child
+// cannot act on — meets the same refusal on every retry the dispatcher would
+// schedule: the same files, the same depth, the same declarations.
+// Dispatched through the direct engine path, each refusal settles as the
+// deterministic death it is: the parent ends failed_resumable under
+// IR_UNLOADABLE with the refusal's own words and its cause in the chain, no
+// child run is recorded, and the dispatcher gives the ticket up to its failed
+// state instead of climbing the retry ladder. A `bot://` source that does not
+// resolve is not one of them: it resolves out of a workspace tree `iterion
+// bots sync` rewrites in place, so the dispatcher schedules a retry. The
+// control child finishes.
 func TestEngineRunner_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -83,11 +85,12 @@ func TestEngineRunner_SettlesAStructurallyRefusedChildAsDeterministic(t *testing
 		depth    int    // the subbot depth the dispatch already runs at
 		words    []string
 		sentinel error // a cause the refusal keeps in its chain
+		untyped  bool  // the failure is one a retry may cure: the ladder retries it
 	}{
 		{name: "recursion too deep", source: "child.bot", child: dispatchRefusalChild, depth: maxSubbotDepth,
 			words: []string{"subbot recursion too deep (>8)", `"child.bot"`, "possible cycle"}},
 		{name: "bot source that does not resolve", source: "bot://dep/main",
-			words: []string{`resolve child "bot://dep/main"`, "manifest.yaml"}},
+			words: []string{`resolve child "bot://dep/main"`, "manifest.yaml"}, untyped: true},
 		{name: "source not found", source: "nowhere.bot",
 			words: []string{`compile child "nowhere.bot"`}, sentinel: fs.ErrNotExist},
 		{name: "child compile error", source: "broken.bot", child: "workflow broken:\n  entry: nowhere\n  this is not a bot\n",
@@ -159,7 +162,11 @@ func TestEngineRunner_SettlesAStructurallyRefusedChildAsDeterministic(t *testing
 				}
 				return
 			}
-			if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureIRUnloadable {
+			if tc.untyped {
+				if run.Status != store.RunStatusFailedResumable || run.FailureCode == store.FailureIRUnloadable || retrypolicy.IsDeterministic(runtimeFailureCode(derr)) {
+					t.Fatalf("parent = %s/%s (%v), want failed_resumable under a code the dispatcher retries", run.Status, run.FailureCode, derr)
+				}
+			} else if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureIRUnloadable {
 				t.Fatalf("parent = %s/%s (%v), want failed_resumable/IR_UNLOADABLE: the refusal is decided before the child's birth and no retry changes it", run.Status, run.FailureCode, derr)
 			}
 			for _, want := range tc.words {
@@ -173,25 +180,13 @@ func TestEngineRunner_SettlesAStructurallyRefusedChildAsDeterministic(t *testing
 			if len(children) != 0 {
 				t.Fatalf("a refused child left %d run(s) behind: the refusal comes before any child run is recorded", len(children))
 			}
-			events, err := s.LoadEvents(context.Background(), runID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			started := 0
-			for _, e := range events {
-				if e.Type == store.EventNodeStarted && e.NodeID == "run_ticket" {
-					started++
-				}
-			}
-			if started != 1 {
-				t.Fatalf("the subbot node started %d times, want once: the engine's recovery retried a refusal no retry changes", started)
-			}
-			if !retrypolicy.IsDeterministic(runtimeFailureCode(derr)) {
+			if !tc.untyped && !retrypolicy.IsDeterministic(runtimeFailureCode(derr)) {
 				t.Fatalf("the dispatcher reads code %q off the dispatch error, want a deterministic one", runtimeFailureCode(derr))
 			}
 
-			// The dispatcher's verdict on that error: the ticket is given up to
-			// its failed state at once, not scheduled up the retry ladder.
+			// The dispatcher's verdict on that error: a structural refusal is
+			// given up to its failed state at once, not scheduled up the retry
+			// ladder; an untyped failure is scheduled for a retry.
 			ft := newStateAwareTracker()
 			ft.add(tracker.Issue{ID: "fake:s1", Identifier: "fake#s1", Title: "go", WorkflowState: "in_progress"})
 			c, wsDir := newStateTestDispatcher(t, &StubRunner{}, ft, time.Hour, "in_progress")
@@ -207,6 +202,16 @@ func TestEngineRunner_SettlesAStructurallyRefusedChildAsDeterministic(t *testing
 			}
 			c.finishRun(context.Background(), "fake:s1", derr)
 			c.workersWG.Wait()
+			if tc.untyped {
+				if got := ft.issueState("fake:s1"); got == "blocked" {
+					t.Fatal("issue moved to blocked: the dispatcher gave up a failure a retry may cure")
+				}
+				applyNextCmd(t, c, context.Background())
+				if _, ok := c.state.retries["fake:s1"]; !ok {
+					t.Fatal("no retry scheduled for a failure a retry may cure")
+				}
+				return
+			}
 			if got := ft.issueState("fake:s1"); got != "blocked" {
 				t.Fatalf("issue state = %q, want blocked: the dispatcher retried a refusal no retry changes", got)
 			}

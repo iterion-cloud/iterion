@@ -45,9 +45,10 @@ type subbotDepthKey struct{}
 // announced by run_retry_skipped instead of being naked until the deliveries
 // are spent and the run is DLQ_PARKED.
 //
-// The type is runtime.SubbotChildRefusal, which every SubbotRunner shares:
-// the text is the refusal's own words, the message followed by its cause, as
-// the untyped error read; the cause stays in the chain for errors.Is.
+// The type is runtime.SubbotChildRefusal, which every SubbotRunner shares and
+// which leaves a cause carrying a transient OS error untyped: the text is the
+// refusal's own words, the message followed by its cause, as the untyped
+// error read; the cause stays in the chain for errors.Is.
 func refuseChild(message string, cause error) error {
 	return runtime.SubbotChildRefusal(message, cause)
 }
