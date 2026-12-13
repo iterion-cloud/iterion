@@ -158,10 +158,10 @@ func TestPodEngine_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T)
 				if !strings.Contains(run.Error, want) {
 					t.Fatalf("parent error = %q, want the refusal's own words %q", run.Error, want)
 				}
-				// The engine prints a node's cause inside its message and after
-				// it (#4169): the refusal adds no third copy.
+				// The subbot node's own words name the child's source once
+				// besides the refusal's: the refusal adds no third copy.
 				if n := strings.Count(run.Error, want); n > 2 {
-					t.Fatalf("parent error carries %q %d times, want at most the engine's two: %q", want, n, run.Error)
+					t.Fatalf("parent error carries %q %d times, want at most the node's and the refusal's: %q", want, n, run.Error)
 				}
 			}
 			if tc.sentinel != nil && !errors.Is(runErr, tc.sentinel) {
@@ -189,8 +189,17 @@ func TestPodEngine_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T)
 			if code, _ := skipped.Data["code"].(string); code != string(store.FailureIRUnloadable) {
 				t.Fatalf("run_retry_skipped code = %q, want IR_UNLOADABLE", code)
 			}
-			if cause, _ := skipped.Data["error"].(string); !strings.Contains(cause, tc.words[0]) {
+			cause, _ := skipped.Data["error"].(string)
+			if !strings.Contains(cause, tc.words[0]) {
 				t.Fatalf("run_retry_skipped error = %q, want the refusal's words %q", cause, tc.words[0])
+			}
+			// The engine's chain quotes the child's refusal once, as the
+			// run's record does: a node message that already carries its
+			// cause does not print it again after the node.
+			for _, want := range tc.words {
+				if n, inRecord := strings.Count(cause, want), strings.Count(run.Error, want); n > inRecord {
+					t.Fatalf("run_retry_skipped error carries %q %d times, the run's record %d: the chain repeats the child's refusal: %q", want, n, inRecord, cause)
+				}
 			}
 		})
 	}
