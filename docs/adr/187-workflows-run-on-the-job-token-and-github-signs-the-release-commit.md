@@ -144,6 +144,13 @@ The release flow (`version.yml`, `release.yml`, `desktop-release.yml`) is
 implemented by `scripts/ci/releaseflow`; brew-update and main-watch follow
 in their own changes and keep token-bureau until then.
 
+main-watch holds no App token: every trigger runs it with `-dry-run`, on
+the job's `GITHUB_TOKEN` under read scopes, and the workflow stays
+disabled. Its writes (reruns, tickets, comments, the quarantine and revert
+pull requests) wait for decision 2's App. Its issues-only mode, which would
+file tickets without pull requests, is a later change; today a dry run
+writes nothing at all.
+
 - **The dispatch list is computed, not listed.** `releaseflow` reads the
   release commit's own workflow definitions and dispatches each one its
   tag's push would start (at the tag) and each one its push onto the
