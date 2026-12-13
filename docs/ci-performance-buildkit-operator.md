@@ -105,23 +105,28 @@ measurement, cited for orientation:
 scripts/bench/ci-build-bench.sh ci-durations --old-run 28290258656 --new-run 28294577915
 
 # Per-state micro-bench (needs docker; operator states need mTLS + BUILDD_URL):
-export BUILDKIT_OPERATOR_BUILDD_URL=https://buildd.bko.fabrique.social.gouv.fr
-export BUILDKIT_OPERATOR_GATEWAY_HOST=bkod.fabrique.social.gouv.fr   # + mTLS certs on the buildx remote
+export BUILDKIT_OPERATOR_BUILDD_URL=https://buildd.bk.fabrique.social.gouv.fr
+export BUILDKIT_OPERATOR_GATEWAY_HOST=bkd.fabrique.social.gouv.fr   # + mTLS certs on the buildx remote
 scripts/bench/ci-build-bench.sh build --image bench --runs 3
 scripts/bench/ci-build-bench.sh build --image sec  --runs 3   # the worst QEMU offender
 ```
 
 ## Operational notes (provisioning that made it work)
 
-- buildd `/route` API: `https://buildd.bko.fabrique.social.gouv.fr` (publicly reachable).
+- buildd `/route` API: `https://buildd.bk.fabrique.social.gouv.fr` (publicly reachable).
 - Daemon gateway (off-cluster, from GitHub-hosted runners):
-  `gateway-host: bkod.fabrique.social.gouv.fr` — the public wildcard LB
-  (`*.bkod.fabrique.social.gouv.fr` → 79.137.120.122:443). The internal `bko.*` host is
-  filtered off-cluster; using it yields `context deadline exceeded`.
-- Auth: GitHub OIDC (audience `buildkit-operator`) — no static token needed.
+  `gateway-host: bkd.fabrique.social.gouv.fr` — the public wildcard LB
+  (`*.bkd.fabrique.social.gouv.fr` → 185.233.100.50:443, SNI
+  `buildkitd-<key>.bkd.fabrique.social.gouv.fr`). The former `bkod.*` and `bko.*` hosts
+  belong to the PKI rotated after the December 2026 incident: `bkod.*` no longer
+  resolves, and its client certificates are refused.
+- Auth: GitHub OIDC only (audience `buildkit-operator`): the calling job holds
+  `id-token: write`, and the action gets no static token. buildd's allowlist matches the
+  repository name claim, `iterion-cloud/iterion`.
 - `BUILDKIT_OPERATOR_WAIT_WARM=1` on the amd64 job: wait for the daemon to be Ready
   before pointing buildx at it (a cold-start daemon otherwise refuses the gRPC connection).
-- Org vars/secrets (visibility ALL): `BUILDKIT_OPERATOR_BUILDD_URL`,
+- Repository vars and secrets of `iterion-cloud/iterion` (a private repository on the
+  Free plan reads no organisation secret): `BUILDKIT_OPERATOR_BUILDD_URL`,
   `BUILDKIT_OPERATOR_GATEWAY_HOST`, `BUILDKIT_OPERATOR_{CA,CERT,KEY}`.
 
 ## Addendum 2026-07-22 — decoupled image pipeline + operator-side tuning

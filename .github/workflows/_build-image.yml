@@ -3,7 +3,7 @@
 # multi-arch index and cosign-signed). Called once per image by image.yml.
 #
 # Why composite: the in-house buildkit-operator (Ministères Sociaux, gateway
-# bkod.fabrique.social.gouv.fr) currently has a single amd64 node, so arm64 can't
+# bkd.fabrique.social.gouv.fr) currently has a single amd64 node, so arm64 can't
 # route to it. amd64 builds on the warm daemon (persistent cache mounts + S3 cold
 # cache — the dogfood path); arm64 builds natively on ubuntu-24.04-arm (no QEMU
 # emulation). The two per-arch manifests are stitched into the published index.
@@ -156,11 +156,10 @@ jobs:
         uses: iterion-cloud/buildkit-operator@42071022f7c68070aeba92e8c30e95d8564eeb53 # v1
         with:
           buildd-url: ${{ vars.BUILDKIT_OPERATOR_BUILDD_URL }}
-          gateway-host: ${{ vars.BUILDKIT_OPERATOR_GATEWAY_HOST || 'bkod.fabrique.social.gouv.fr' }}
+          gateway-host: ${{ vars.BUILDKIT_OPERATOR_GATEWAY_HOST || 'bkd.fabrique.social.gouv.fr' }}
           ca: ${{ secrets.BUILDKIT_OPERATOR_CA }}
           cert: ${{ secrets.BUILDKIT_OPERATOR_CERT }}
           key: ${{ secrets.BUILDKIT_OPERATOR_KEY }}
-          token: ${{ secrets.BUILDKIT_OPERATOR_TOKEN }}
           name: ${{ inputs.routing-name }}
           arch: amd64
           context: ${{ inputs.context }}

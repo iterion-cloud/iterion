@@ -120,7 +120,7 @@ var catalogHostAllowlist = map[string]string{
 	"social.gouv.fr":                                        "the organisation this project belongs to",
 	"iterion.cloud":                                         "this project's own public service",
 	"iterion.fabrique.social.gouv.fr":                       "this project's own deployment, named in its runbooks",
-	"buildd.bko.fabrique.social.gouv.fr":                    "this project's own build host, named in its runbooks",
+	"buildd.bk.fabrique.social.gouv.fr":                     "this project's own build host, named in its runbooks",
 	"sentry2.fabrique.social.gouv.fr":                       "this project's own error-reporting host, named in its runbooks",
 	"iterion-app-boite-a-idees.ovh.fabrique.social.gouv.fr": "this project's own demo deployment, named in a runbook",
 	"evil.fabrique.social.gouv.fr":                          "a deliberately hostile URL in a security doc's worked example",
