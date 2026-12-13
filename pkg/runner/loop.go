@@ -2928,6 +2928,24 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		defer cancel()
 	}
 
+	// The bundle and the image that executes it move independently — a push
+	// lands in a second, a runner digest bump is a deploy. A bundle that names
+	// an engine this build is below is refused HERE, before the first node and
+	// before its workflow is loaded: the floor reads the bundle's manifest
+	// alone, and a bot written for a newer engine may carry syntax this build
+	// cannot compile. Loaded first, that bot would settle on the compile error
+	// (IR_UNLOADABLE) and send the operator to fix a correct bot, the floor and
+	// its escape hatch unsaid. A bundle that cannot be resolved is refused
+	// before its floor can be read.
+	runBundle, parentBundleDir, snapshotRoot, cleanupBundle, err := r.resolveRunBundle(ctx, msg)
+	if err != nil {
+		return r.refuseBeforeEngine(ctx, msg, "bundle", err)
+	}
+	defer cleanupBundle()
+	if err := r.guardEngineRequirement(ctx, msg, runBundle); err != nil {
+		return err
+	}
+
 	wf, err := loadWorkflow(ctx, msg, store.AsIRBlobStore(r.cfg.Store), r.cfg.Logger)
 	if err != nil {
 		if errors.Is(err, ErrIRUnloadable) {
@@ -3385,61 +3403,14 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 			// pod-side loops carry, filled by buildExecutor above.
 			secretGuard: secretGuard,
 		})))
-	// Bundle resources: a bot-qualified run attaches its bundle so the
-	// engine mirrors skills/ into <workspace>/.claude/skills AND
-	// provisions the bot's devbox.json (host devbox provisioning — the
-	// runner pod is the isolation boundary, no sandbox starts here),
-	// exactly like a local `iterion run bots/<bot>` does.
-	//
-	// A STORED bot (BotBundle ref — team-authored or platform override) is
-	// rebuilt from the DB and REPLACES the baked lookup entirely: the baked
-	// bundle is by definition the code the override exists to supersede, and
-	// its skills would shadow the shipped ones by mirror precedence. That
-	// path is strict where the baked one is best-effort — a ref the runner
-	// cannot honor fails the attempt loudly (nak → redelivery → DLQ with an
-	// actionable status) rather than running the run against stale
-	// resources; a resume re-resolves the ref fresh and self-heals.
-	// The parent bundle's directory, for `subbot` nodes to resolve their
-	// children beside it (see subbotRunnerFor).
-	parentBundleDir := ""
-	snapshotRoot := ""
-	// runBundle is whichever bundle this run executes with, hoisted out of the
-	// two resolution branches so the engine-requirement guard below is ONE
-	// point both traverse rather than a check copied into each.
-	var runBundle *bundle.Bundle
-	if msg.BotBundle != nil {
-		b, cleanupBundle, berr := r.materializeBotBundle(ctx, msg.BotBundle)
-		if berr != nil {
-			return r.refuseBeforeEngine(ctx, msg, "bundle", fmt.Errorf("runner: bot bundle %s/%s@%d: %w", msg.BotBundle.TenantID, msg.BotBundle.Slug, msg.BotBundle.Version, berr))
-		}
-		defer cleanupBundle()
-		parentBundleDir = b.Dir
-		if msg.BotBundle.SnapshotDigest != "" {
-			snapshotRoot = filepath.Dir(b.Dir)
-		}
-		runBundle = b
-		engineOpts = append(engineOpts, runtime.WithBundle(b))
-	} else if msg.BotID != "" && len(r.cfg.BotsPaths) > 0 {
-		// Best-effort: an unresolvable bot id or a loose .bot just skips the
-		// bundle with a warning — the run proceeds without skills or devbox
-		// tools.
-		if mainFile, rerr := botregistry.ResolveBotPath(msg.BotID, r.cfg.BotsPaths); rerr == nil {
-			parentBundleDir = filepath.Dir(mainFile)
-			if b, berr := bundle.OpenDir(filepath.Dir(mainFile)); berr == nil {
-				runBundle = b
-				engineOpts = append(engineOpts, runtime.WithBundle(b))
-			} else {
-				r.cfg.Logger.Warn("runner: bot %q bundle open: %v (skills not mirrored, devbox tools not provisioned)", msg.BotID, berr)
-			}
-		} else {
-			r.cfg.Logger.Warn("runner: bot %q not resolvable in %v (skills not mirrored, devbox tools not provisioned)", msg.BotID, r.cfg.BotsPaths)
-		}
-	}
-	// The bundle and the image that executes it move independently — a push
-	// lands in a second, a runner digest bump is a deploy. A bundle that names
-	// an engine this build is below is refused HERE, before the first node.
-	if err := r.guardEngineRequirement(ctx, msg, runBundle); err != nil {
-		return err
+	// The run's bundle, resolved and judged against this build's engine before
+	// the workflow loaded (resolveRunBundle), is attached so the engine mirrors
+	// its skills/ into <workspace>/.claude/skills AND provisions the bot's
+	// devbox.json (host devbox provisioning — the runner pod is the isolation
+	// boundary, no sandbox starts here), exactly like a local
+	// `iterion run bots/<bot>` does.
+	if runBundle != nil {
+		engineOpts = append(engineOpts, runtime.WithBundle(runBundle))
 	}
 	// Plugin/library skills the LAUNCHING instance resolved for us. This pod's
 	// iterion home is ephemeral and empty, so local resolution would silently
@@ -3680,6 +3651,51 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		r.deleteRunSecrets(msg)
 	}
 	return runErr
+}
+
+// resolveRunBundle resolves the bundle a run executes with: runBundle (nil
+// when there is none), the directory its `subbot` nodes resolve their
+// children beside (parentBundleDir, see subbotRunnerFor), the root of a
+// materialized snapshot (snapshotRoot) and the cleanup of what it
+// materialized, never nil. executeRun calls it before loading the workflow,
+// so the bundle's engine floor is judged first.
+//
+// A STORED bot (BotBundle ref — team-authored or platform override) is
+// rebuilt from the DB and REPLACES the baked lookup entirely: the baked
+// bundle is by definition the code the override exists to supersede, and
+// its skills would shadow the shipped ones by mirror precedence. That path
+// is strict where the baked one is best-effort — a ref the runner cannot
+// honor is an error the caller refuses the attempt on (nak → redelivery →
+// DLQ with an actionable status) rather than running the run against stale
+// resources; a resume re-resolves the ref fresh and self-heals. A baked bot
+// whose id does not resolve, or whose bundle does not open, is logged and
+// skipped: the run proceeds without skills or devbox tools.
+func (r *Runner) resolveRunBundle(ctx context.Context, msg *queue.RunMessage) (runBundle *bundle.Bundle, parentBundleDir, snapshotRoot string, cleanup func(), err error) {
+	if msg.BotBundle != nil {
+		b, cleanupBundle, berr := r.materializeBotBundle(ctx, msg.BotBundle)
+		if berr != nil {
+			return nil, "", "", func() {}, fmt.Errorf("runner: bot bundle %s/%s@%d: %w", msg.BotBundle.TenantID, msg.BotBundle.Slug, msg.BotBundle.Version, berr)
+		}
+		if msg.BotBundle.SnapshotDigest != "" {
+			snapshotRoot = filepath.Dir(b.Dir)
+		}
+		return b, b.Dir, snapshotRoot, cleanupBundle, nil
+	}
+	if msg.BotID == "" || len(r.cfg.BotsPaths) == 0 {
+		return nil, "", "", func() {}, nil
+	}
+	mainFile, rerr := botregistry.ResolveBotPath(msg.BotID, r.cfg.BotsPaths)
+	if rerr != nil {
+		r.cfg.Logger.Warn("runner: bot %q not resolvable in %v (skills not mirrored, devbox tools not provisioned)", msg.BotID, r.cfg.BotsPaths)
+		return nil, "", "", func() {}, nil
+	}
+	parentBundleDir = filepath.Dir(mainFile)
+	b, berr := bundle.OpenDir(parentBundleDir)
+	if berr != nil {
+		r.cfg.Logger.Warn("runner: bot %q bundle open: %v (skills not mirrored, devbox tools not provisioned)", msg.BotID, berr)
+		return nil, parentBundleDir, "", func() {}, nil
+	}
+	return b, parentBundleDir, "", func() {}, nil
 }
 
 // readFinalizationRun reads the run's persisted launch-time

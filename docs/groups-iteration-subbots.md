@@ -152,7 +152,11 @@ workflow w:
   a corrected policy, rows or run-level permission, or, for a permission no
   level sets, change the runner's `ITERION_PERMISSION`. A child's own engine
   floor is refused the same way, under `BOT_REQUIRES_NEWER_ENGINE`
-  ([bundles](bundles.md)). Both codes are deterministic, so an operator
+  ([bundles](bundles.md)), and before every refusal above but the depth
+  guard, a source not found and a bundle that does not open: the floor is
+  read from the child's manifest before the child compiles, so a child
+  written for a newer engine, whose syntax this build cannot parse, is
+  refused on its floor and never as `compile child "…"`. Both codes are deterministic, so an operator
   cancel or a drain that lands while the refusal is decided leaves the
   refusal's record, not `cancelled` or `INTERRUPTED` (the exception the next
   item states).
