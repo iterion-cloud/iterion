@@ -846,7 +846,7 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 	return func(ctx context.Context, req runtime.SubbotRequest) (_ map[string]any, retErr error) {
 		depth, _ := ctx.Value(subbotDepthKey{}).(int)
 		if depth >= maxSubbotDepth {
-			return nil, fmt.Errorf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source), nil)
 		}
 		// A child keeps the parent's original intention; a reload is not its source.
 		if err := store.RequireRunValueFormat(ctx, req.ParentRunID); err != nil {
@@ -863,7 +863,7 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		sourceResolver := subbotsource.NewResolver(subbotsource.ResolverOptions{Trust: trust})
 		resolvedSource, err := sourceResolver.Resolve(ctx, parentPath, req.Source)
 		if err != nil {
-			return nil, fmt.Errorf("resolve child %q: %w", req.Source, err)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("resolve child %q", req.Source), err)
 		}
 		// Resolve first so a resumed bot:// child cannot bypass the lock/hash
 		// check merely because a prior child run is available to re-attach.
@@ -891,7 +891,7 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		}
 		childWf, hash, childBundle, err := runview.CompileSubbotWorkflow(childPath, resolvedSource.Bundle, childWorkspace, trust)
 		if err != nil {
-			return nil, fmt.Errorf("compile child %q: %w", req.Source, err)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("compile child %q", req.Source), err)
 		}
 		// A landing intent the child cannot act on never fires — its own
 		// `worktree: none` declaration, a parent sandbox it would adopt (the
@@ -901,7 +901,7 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 		// level down. This runner is what `iterion run` and `iterion resume`
 		// share, so the refusal covers both hosts with one call.
 		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, s.Root()); err != nil {
-			return nil, err
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot %q", req.Source), err)
 		}
 		childRunID, err := store.GenerateRunID()
 		if err != nil {
@@ -917,6 +917,12 @@ func subbotRunnerForCLI(parentPath, storeDir string, s store.RunStore, logger *i
 			}
 		} else if loadErr != nil && !errors.Is(loadErr, store.ErrRunNotFound) {
 			return nil, fmt.Errorf("load parent %q execution context: %w", req.ParentRunID, loadErr)
+		}
+		// The child's business-store declarations merge over the parent's
+		// here as the context resolution below merges them: a declaration it
+		// refuses is refused typed, apart from that resolution's store reads.
+		if err := runview.RefuseSubbotChildBusinessStores(req.Source, childContextSeed, childWf); err != nil {
+			return nil, err
 		}
 		childContext, contextErr := runview.ResolveExecutionContext(ctx, s, childRunID, runview.LaunchSpec{
 			FilePath:         childPath,

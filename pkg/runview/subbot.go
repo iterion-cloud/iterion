@@ -66,6 +66,29 @@ func manageSubbotChild(mgr *Manager, parent context.Context, childRunID string) 
 	return ctx, opts, release, nil
 }
 
+// RefuseSubbotChildBusinessStores refuses a subbot child whose business-store
+// declarations do not merge over the ones its parent's execution context
+// carries — a store without an id or a kind, a duplicate, a conflict with the
+// parent's — as the structural refusal it is (runtime.SubbotChildRefusal):
+// the same declarations merge the same way on every retry. It is the merge
+// ResolveExecutionContext makes on the same inputs, taken before the child's
+// context is resolved, so the refusal is typed rather than read among the
+// store reads that resolution also makes. Nil when the declarations merge.
+func RefuseSubbotChildBusinessStores(source string, parentContext *store.ExecutionContext, childWf *ir.Workflow) error {
+	var inherited []store.ContextRef
+	if parentContext != nil {
+		inherited = parentContext.BusinessStores
+	}
+	declared := make([]store.ContextRef, 0, len(childWf.BusinessStores))
+	for _, ref := range childWf.BusinessStores {
+		declared = append(declared, store.ContextRef{ID: ref.ID, Kind: ref.Kind, Namespace: ref.Namespace, Required: ref.Required})
+	}
+	if _, err := store.MergeBusinessStores(inherited, declared); err != nil {
+		return runtime.SubbotChildRefusal(fmt.Sprintf("subbot %q: invalid business-store declaration", source), err)
+	}
+	return nil
+}
+
 // subbotRunnerFor builds the runtime.SubbotRunner wired into every in-process
 // engine the service spawns (Launch AND Resume paths). Before this, a bot
 // declaring `subbot` nodes could only run through the CLI: the studio's
@@ -107,7 +130,7 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 	return func(ctx context.Context, req runtime.SubbotRequest) (result map[string]any, returnErr error) {
 		depth, _ := ctx.Value(subbotDepthKey{}).(int)
 		if depth >= maxSubbotDepth {
-			return nil, fmt.Errorf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source), nil)
 		}
 		// A child keeps the parent's original intention; a reload is not its source.
 		if err := store.RequireRunValueFormat(ctx, req.ParentRunID); err != nil {
@@ -132,7 +155,7 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 		sourceResolver := subbotsource.NewResolver(subbotsource.ResolverOptions{ParentlessBaseDir: s.workDir, WorkDir: s.workDir, Trust: parentRun.Trust})
 		resolvedSource, err := sourceResolver.Resolve(ctx, parentPath, req.Source)
 		if err != nil {
-			return nil, fmt.Errorf("resolve child %q: %w", req.Source, err)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("resolve child %q", req.Source), err)
 		}
 		if out, aerr, handled := ReattachSubbotChild(ctx, s.store, req, runLogger); handled {
 			return out, aerr
@@ -162,7 +185,7 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 		}
 		childWf, hash, childBundle, err := CompileSubbotWorkflow(childPath, resolvedSource.Bundle, childWorkDir, parentRun.Trust)
 		if err != nil {
-			return nil, fmt.Errorf("compile child %q: %w", req.Source, err)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("compile child %q", req.Source), err)
 		}
 		// A landing intent the child cannot act on never fires — its own
 		// `worktree: none` declaration, a parent sandbox it would adopt (the
@@ -171,6 +194,9 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 		// place): refused here, before any child run is recorded — the class
 		// C329 closes at the parent's compile, one level down.
 		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, s.store.Root()); err != nil {
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot %q", req.Source), err)
+		}
+		if err := RefuseSubbotChildBusinessStores(req.Source, parentRun.ExecutionContext, childWf); err != nil {
 			return nil, err
 		}
 		childBotID, childBot := SubbotChildBotIdentity(childPath, childBundle)
@@ -184,7 +210,10 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 		}
 		childRows, err := FoldForSubbotChild(childWf, root.policy, root.launchRows, childBot, "", runLogger)
 		if err != nil {
-			return nil, fmt.Errorf("subbot %q (bot %q): %w", req.Source, childBotID, err)
+			// The fold reads the root's frozen policy and launch rows, the
+			// child's program and this process's environment: a retry in the
+			// same process folds the same rows and meets the same screen.
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot %q (bot %q)", req.Source, childBotID), err)
 		}
 		childRunID, err := store.GenerateRunID()
 		if err != nil {

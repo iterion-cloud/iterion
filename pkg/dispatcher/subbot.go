@@ -56,7 +56,7 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 	return func(ctx context.Context, req runtime.SubbotRequest) (_ map[string]any, retErr error) {
 		depth, _ := ctx.Value(subbotDepthKey{}).(int)
 		if depth >= maxSubbotDepth {
-			return nil, fmt.Errorf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot recursion too deep (>%d) at %q — possible cycle", maxSubbotDepth, req.Source), nil)
 		}
 		// A child keeps the parent's original intention; a reload is not its source.
 		if err := store.RequireRunValueFormat(ctx, req.ParentRunID); err != nil {
@@ -81,7 +81,7 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		resolver := subbotsource.NewResolver(subbotsource.ResolverOptions{WorkDir: workDir, Trust: trust})
 		resolvedSource, err := resolver.Resolve(ctx, parentPath, req.Source)
 		if err != nil {
-			return nil, fmt.Errorf("resolve child %q: %w", req.Source, err)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("resolve child %q", req.Source), err)
 		}
 		if out, aerr, handled := runview.ReattachSubbotChild(ctx, s, req, logger); handled {
 			return out, aerr
@@ -98,7 +98,7 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		// directory (#1800).
 		childWf, hash, childBundle, err := runview.CompileSubbotWorkflow(childPath, resolvedSource.Bundle, childWorkDir, trust)
 		if err != nil {
-			return nil, fmt.Errorf("compile child %q: %w", req.Source, err)
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("compile child %q", req.Source), err)
 		}
 		// A landing intent the child cannot act on never fires — its own
 		// `worktree: none` declaration, a parent sandbox it would adopt (the
@@ -107,7 +107,7 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		// recorded — the class C329 closes at the parent's compile, one
 		// level down.
 		if err := runtime.RefuseUnlandableSubbotLanding(req, childWf.Worktree, s.Root()); err != nil {
-			return nil, err
+			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("subbot %q", req.Source), err)
 		}
 		childRunID, err := store.GenerateRunID()
 		if err != nil {

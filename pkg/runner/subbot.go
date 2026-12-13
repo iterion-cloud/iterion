@@ -45,10 +45,11 @@ type subbotDepthKey struct{}
 // announced by run_retry_skipped instead of being naked until the deliveries
 // are spent and the run is DLQ_PARKED.
 //
-// The text is the refusal's own words, the message followed by its cause, as
+// The type is runtime.SubbotChildRefusal, which every SubbotRunner shares:
+// the text is the refusal's own words, the message followed by its cause, as
 // the untyped error read; the cause stays in the chain for errors.Is.
 func refuseChild(message string, cause error) error {
-	return &runtime.RuntimeError{Code: store.FailureIRUnloadable, Message: message, Cause: cause}
+	return runtime.SubbotChildRefusal(message, cause)
 }
 
 // realOrClean is a path's absolute symlink-resolved form, or its lexically
