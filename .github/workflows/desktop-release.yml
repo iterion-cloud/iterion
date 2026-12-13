@@ -74,12 +74,14 @@ jobs:
           # arm64 in one .app). Replaces the previous two-job matrix:
           # macos-13 (Intel) had a chronically backed-up runner pool
           # that left release runs stuck for 30+ min waiting for a
-          # picker, while macos-14 (Apple Silicon) is fast and can
+          # picker, while Apple Silicon runners are fast and can
           # cross-compile both slices via Wails' `-platform
           # darwin/universal`. The resulting .app is ~30 MB heavier but
           # works on every supported Mac (and Apple Silicon is the
-          # majority Mac in 2025+).
-          - os: macos-14
+          # majority Mac in 2025+). macos-latest, as release.yml uses:
+          # GitHub retired the pinned macos-14 image, which cancelled
+          # the leg at start ("configuration … is not supported").
+          - os: macos-latest
             platform: darwin/universal
             artifact_name: iterion-desktop-darwin-universal
             package: zip
