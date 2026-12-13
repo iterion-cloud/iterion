@@ -1,10 +1,8 @@
 package runtime
 
 import (
-	"context"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
@@ -70,9 +68,10 @@ func runSkipCase(t *testing.T, runID string, wf *ir.Workflow) (agentA, dummy int
 	})
 
 	eng := New(wf, tmpStore(t), exec)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := eng.Run(ctx, runID, nil); err != nil {
+	// No clock of its own: the run is a DAG of stubs, and a slow machine is
+	// not a failure. A run that never ends meets go test's -timeout, with
+	// every goroutine's stack.
+	if err := eng.Run(t.Context(), runID, nil); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 	return agentACalls.Load(), dummyCalls.Load()
