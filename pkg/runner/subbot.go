@@ -267,20 +267,13 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		if childWorkDir == "" {
 			childWorkDir = workDir
 		}
-		// The child compiles the way every path does: a bundle's main.bot
-		// promoted to its bundle, prompts/*.md in scope, the bundle's hash —
-		// for the parent's trust, which the child inherits on the wire
-		// (child := *msg below) and the child engine is launched with.
-		childWf, hash, childBundle, err := runview.CompileWorkflowPath(childPath, childWorkDir, msg.Trust)
+		// The child's bundle is opened the way every path opens it (a
+		// bundle's main.bot promoted to its bundle), before anything of the
+		// child is compiled.
+		childBundle, err := runview.OpenWorkflowPathBundle(childPath)
 		if err != nil {
 			return nil, refuseChild(fmt.Sprintf("compile child %q", req.Source), err)
 		}
-		// The deployment's multitenant ceiling (ITERION_CLOUD_MAX_*) clamps
-		// the child exactly as executeRun clamps the parent: a tenant bot
-		// could otherwise declare its spend in a child and leave the cap
-		// behind. The parent's own launch overrides are NOT replayed — a
-		// child budgets itself from its .bot, as it does in-process.
-		applyCloudBudgetCeiling(childWf, runLogger)
 		// The child's override rows: the root run's launch rows over its
 		// routing policy folded for the child's own bot, both read from the
 		// root's document, screened before any child run is recorded. The
@@ -296,10 +289,16 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		// child run is recorded — at every depth of a subbot tree, a child's
 		// own engine being wired with this same closure (below).
 		//
-		// Every refusal decided from the child's own declarations comes
-		// after this one, the compile that produces them excepted: a floored
-		// child is refused on its floor, whose remedy (the hatch, a build
-		// that meets it) a redelivery needs first, whatever else it declares.
+		// It reads the bundle's manifest alone, so it is taken on the opened
+		// bundle BEFORE the child compiles: a child written for a newer
+		// engine may carry syntax this build cannot parse, and compiled first
+		// it would be refused on that compile error, its floor and the hatch
+		// unsaid. Every refusal decided from the child's own declarations,
+		// the compile that produces them included, comes after this one: a
+		// floored child is refused on its floor, whose remedy (the hatch, a
+		// build that meets it) a redelivery needs first, whatever else it
+		// declares. A bundle that does not open comes before it: there is no
+		// floor to read.
 		//
 		// No verdict is written for it: the child has no run yet, and a
 		// terminal verdict written on the parent would be overwritten by the
@@ -325,6 +324,20 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 				Cause:   errors.New(refusal.Error()),
 			}
 		}
+		// The child compiles the way every path does: in its bundle,
+		// prompts/*.md in scope, the bundle's hash — for the parent's trust,
+		// which the child inherits on the wire (child := *msg below) and the
+		// child engine is launched with.
+		childWf, hash, err := runview.CompileOpenedWorkflowPath(childPath, childBundle, childWorkDir, msg.Trust)
+		if err != nil {
+			return nil, refuseChild(fmt.Sprintf("compile child %q", req.Source), err)
+		}
+		// The deployment's multitenant ceiling (ITERION_CLOUD_MAX_*) clamps
+		// the child exactly as executeRun clamps the parent: a tenant bot
+		// could otherwise declare its spend in a child and leave the cap
+		// behind. The parent's own launch overrides are NOT replayed — a
+		// child budgets itself from its .bot, as it does in-process.
+		applyCloudBudgetCeiling(childWf, runLogger)
 		// A child declaring a clone credential name is refused as its
 		// parent's launch would be: the forge token reaches a run as its
 		// clone credential only, never as a declared secret.

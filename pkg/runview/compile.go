@@ -739,14 +739,31 @@ func BundleNameForPath(filePath string) string {
 // placeholders expand against; the launching surface passes the workdir its
 // engine roots at, an analysis passes "" (#1800).
 func CompileWorkflowPath(path, workspace string, trust store.RunTrust) (*ir.Workflow, string, *bundle.Bundle, error) {
-	b, err := bundleForPath(path)
+	b, err := OpenWorkflowPathBundle(path)
 	if err != nil {
 		return nil, "", nil, err
 	}
+	wf, hash, err := CompileOpenedWorkflowPath(path, b, workspace, trust)
+	return wf, hash, b, err
+}
+
+// OpenWorkflowPathBundle is CompileWorkflowPath's first step: the bundle the
+// workflow at path compiles against (a root-level entry's own bundle, or the
+// nearest enclosing one), nil for a loose file, opened without compiling
+// anything. A caller that judges the bundle's manifest before the compile —
+// its engine floor, which a bot written for a newer engine needs read before
+// syntax this build cannot parse fails the compile — opens it here and
+// compiles with CompileOpenedWorkflowPath.
+func OpenWorkflowPathBundle(path string) (*bundle.Bundle, error) {
+	return bundleForPath(path)
+}
+
+// CompileOpenedWorkflowPath is CompileWorkflowPath's second step: the
+// workflow at path compiled in b, the bundle OpenWorkflowPathBundle opened
+// for the same path (nil for a loose file, which compiles alone).
+func CompileOpenedWorkflowPath(path string, b *bundle.Bundle, workspace string, trust store.RunTrust) (*ir.Workflow, string, error) {
 	if b != nil {
-		wf, hash, err := CompileBundleWorkflow(path, b, workspace, trust)
-		return wf, hash, b, err
+		return CompileBundleWorkflow(path, b, workspace, trust)
 	}
-	wf, hash, err := CompileWorkflowWithHash(path, workspace, trust)
-	return wf, hash, nil, err
+	return CompileWorkflowWithHash(path, workspace, trust)
 }

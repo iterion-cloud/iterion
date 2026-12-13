@@ -535,3 +535,76 @@ func runsShape(runs []*store.Run) string {
 	}
 	return "[" + strings.Join(parts, ", ") + "]"
 }
+
+// newerSyntaxChild is subbotTestChild carrying a top-level construct this
+// build's parser does not know: the shape of a child written for an engine
+// newer than the runner's.
+var newerSyntaxChild = strings.Replace(subbotTestChild, "workflow child:\n", "sentinel watch:\n  every: \"5m\"\n\nworkflow child:\n", 1)
+
+// A floored child written for a newer engine carries syntax this build cannot
+// parse. Its floor is judged on its bundle's manifest BEFORE it compiles, so,
+// driven through the parent's engine, the parent settles on
+// BOT_REQUIRES_NEWER_ENGINE naming the floor and this build — and the escape
+// hatch on a build that cannot be ordered — never on the compile error that
+// would send the operator to fix a correct bot. Once the floor is out of the
+// way (a build that meets it, or the hatch set), the compile error is the
+// cause again, IR_UNLOADABLE, the floor named nowhere.
+func TestPodEngine_JudgesAChildsFloorBeforeCompilingIt(t *testing.T) {
+	if newerSyntaxChild == subbotTestChild {
+		t.Fatal("precondition: the child was not given its newer construct")
+	}
+	for _, tc := range []struct {
+		name, build, hatch        string
+		floorRefused, unorderable bool
+	}{
+		{"a build below the floor refuses the child on its floor", "v3.112.7", "", true, false},
+		{"a build that cannot be ordered refuses the child on its floor, the hatch named", "dev", "", true, true},
+		{"a build meeting the floor refuses the child on its compile error", "v3.112.14", "", false, false},
+		{"under the escape hatch the child is refused on its compile error", "dev", "1", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pinEngineBuild(t, tc.build)
+			t.Setenv(AllowUnorderedBuildEnv, tc.hatch)
+			r, st := subbotTestRunner(t)
+			dir, parentDir := flooredSubbotFixture(t, ">= 3.112.14")
+			childPath := writeSubbotFixture(t, filepath.Join(dir, "floored-child"), "main.bot", newerSyntaxChild)
+			if _, _, _, err := runview.CompileWorkflowPath(childPath, "", store.RunTrustDefault); err == nil {
+				t.Fatal("precondition: the child compiles on this build, so its compile error cannot hide its floor")
+			}
+			msg := &queue.RunMessage{RunID: "run-parent", TenantID: "t1", OwnerID: "u1", BotID: "parent"}
+			runErr := runPodEngine(t, r, st, msg, parentDir, dir)
+
+			ctx := store.WithIdentity(context.Background(), "t1", "u1")
+			run, err := st.LoadRun(ctx, msg.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if children := childRuns(t, st, ctx, msg.RunID); len(children) != 0 {
+				t.Fatalf("a refused child left %s behind", runsShape(children))
+			}
+			if !tc.floorRefused {
+				if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureIRUnloadable || !strings.Contains(run.Error, "compile child") {
+					t.Fatalf("parent = %s/%s (%q, %v), want failed_resumable/IR_UNLOADABLE on the child's compile error: the floor is out of the way", run.Status, run.FailureCode, run.Error, runErr)
+				}
+				if strings.Contains(run.Error, ">= 3.112.14") {
+					t.Fatalf("parent error = %q names the floor, which is not the cause", run.Error)
+				}
+				return
+			}
+			if run.Status != store.RunStatusFailedResumable || run.FailureCode != store.FailureBotRequiresNewerEngine {
+				t.Fatalf("parent = %s/%s (%q), want failed_resumable/BOT_REQUIRES_NEWER_ENGINE: the child's floor is judged before its syntax", run.Status, run.FailureCode, run.Error)
+			}
+			if strings.Contains(run.Error, "compile child") {
+				t.Fatalf("parent error = %q names the compile, which a newer engine would pass", run.Error)
+			}
+			for _, want := range []string{"floored-child", ">= 3.112.14", tc.build} {
+				if !strings.Contains(run.Error, want) {
+					t.Fatalf("parent error = %q, want it to name %q", run.Error, want)
+				}
+			}
+			if namesHatch := strings.Contains(run.Error, AllowUnorderedBuildEnv); namesHatch != tc.unorderable {
+				t.Fatalf("parent error = %q: names the escape hatch %v, want %v on build %q", run.Error, namesHatch, tc.unorderable, tc.build)
+			}
+		})
+	}
+}
