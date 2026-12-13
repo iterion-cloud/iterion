@@ -284,15 +284,21 @@ const (
 	// re-running on the same fleet: what clears it is a deploy, a bot edit
 	// or, on a dev runner, the runner's escape hatch. Three writers:
 	//   - A launch refused on its own bundle (the engine's launch gate, the
-	//     cloud runner's ahead of it) ends TERMINAL failed, written before
-	//     any node of the run executes, so nothing half-done is lost; after
-	//     the cure the caller RE-LAUNCHES (a fixed bot's IR is not the one
-	//     the run would resume with).
-	//   - A cloud resume refused on the same gate is released, before any
-	//     claim, back to the status it was resumed from; back to
-	//     failed_resumable it carries this code. Nothing executed and the
-	//     checkpoint is untouched. The engine's own gate refuses a local
-	//     resume before its claim and writes nothing.
+	//     cloud runner's ahead of it) ends TERMINAL failed; after the cure
+	//     the caller RE-LAUNCHES (a fixed bot's IR is not the one the run
+	//     would resume with). On a first delivery the refusal is written
+	//     before any node of the run executes, so nothing half-done is lost.
+	//     A cloud delivery that meets its run past queued is written
+	//     TERMINAL failed too, from failed_resumable or running: a launch
+	//     redelivered after a drain parked the run failed_resumable, which
+	//     the runner reads as a resume, is one. Nodes have run there; the
+	//     checkpoint is kept, yet the run is no longer resumable, and the
+	//     cure is a re-launch as well.
+	//   - A cloud resume refused on the same gate while its run is still
+	//     queued is released, before any claim, back to the status it was
+	//     resumed from; back to failed_resumable it carries this code.
+	//     Nothing executed and the checkpoint is untouched. The engine's own
+	//     gate refuses a local resume before its claim and writes nothing.
 	//   - A subbot child whose own bundle is refused fails its parent's
 	//     subbot node after the parent's earlier nodes have run: the parent
 	//     ends failed_resumable with this code, its error naming the child's
