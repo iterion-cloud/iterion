@@ -70,3 +70,26 @@ func TestSubbotChildRefusal_TransientOSErrorStaysUntyped(t *testing.T) {
 		})
 	}
 }
+
+// A cause that carries an OS error in its text alone — a read error the DSL
+// loader flattened into a diagnostic — is read by its errno text: a
+// transient one stays untyped, one the child's files answer the same on
+// every attempt stays IR_UNLOADABLE.
+func TestSubbotChildRefusal_FlattenedOSErrorIsReadByItsText(t *testing.T) {
+	for _, tc := range []struct {
+		errno syscall.Errno
+		typed bool
+	}{
+		{syscall.EMFILE, false}, {syscall.EIO, false},
+		{syscall.EACCES, true}, {syscall.ENOENT, true},
+	} {
+		t.Run(tc.errno.Error(), func(t *testing.T) {
+			cause := fmt.Errorf("parse error: %s", fmt.Sprintf(`/w/main.bot:1:1: error [E046]: import "lib/helper.bot": cannot read lib/helper.bot: open /w/lib/helper.bot: %v — Create the fragment under the bot's lib/ directory`, tc.errno))
+			err := SubbotChildRefusal(`compile child "main.bot"`, cause)
+			var re *RuntimeError
+			if typed := errors.As(err, &re); typed != tc.typed {
+				t.Fatalf("refusal over a flattened %v = %#v, typed %v, want typed %v", tc.errno, err, typed, tc.typed)
+			}
+		})
+	}
+}

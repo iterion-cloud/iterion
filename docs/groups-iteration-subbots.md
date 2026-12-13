@@ -161,7 +161,10 @@ workflow w:
   `iterion bots sync` rewrite its `bots.lock` and `.botz/` tree in place,
   file by file, and a tree half-copied at one attempt is whole at the next;
   and on all four a refusal whose cause carries a transient OS error
-  (`EMFILE`, `ENFILE`, `ENOMEM`, `EAGAIN`, `EINTR`, `EIO`, `ESTALE`). A
+  (`EMFILE`, `ENFILE`, `ENOMEM`, `EAGAIN`, `EINTR`, `EIO`, `ESTALE`) — in
+  its error chain, or in its text where the DSL loader (a main or fragment
+  read, `E046`) or the compiler (a prompt include, `C055`) keeps only the
+  read error's words. A
   routing-fold refusal
   reads the root run's frozen policy and launch rows, the run's permission,
   and, when neither the run nor the child's node or workflow sets a
