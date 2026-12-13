@@ -355,7 +355,7 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 		if err := writeReport(filepath.Join(root, "lot.json"), rep); err != nil {
 			return exitError{2, withClean(errors.Join(runErr, err))}
 		}
-		printSummary(stdout, rep)
+		printSummary(stdout, rep, checkout)
 	}
 	if runErr != nil {
 		code := 1
@@ -370,7 +370,10 @@ func cmdRun(ctx context.Context, args []string, stdout, stderr io.Writer) error 
 	return nil
 }
 
-func printSummary(w io.Writer, rep *Report) {
+// printSummary writes a run's report. A green run's last line is the command
+// that lands the lot, run from the main checkout as the clean advice is: the
+// summary is often read from a journal, in no particular directory.
+func printSummary(w io.Writer, rep *Report, checkout string) {
 	fmt.Fprintf(w, "train %s on %s: %s\n", rep.ID, short(rep.Base), rep.Verdict)
 	for _, s := range rep.Steps {
 		fmt.Fprintf(w, "  land  #%d %s%s\n", s.PR.Number, s.PR.Title, regenNote(s.Regenerated))
@@ -386,7 +389,7 @@ func printSummary(w io.Writer, rep *Report) {
 	}
 	fmt.Fprintf(w, "  evidence: %s\n", rep.Evidence)
 	if rep.Verdict == verdictGreen {
-		fmt.Fprintf(w, "  next: task ci:train -- land -id %s (while main is still the train's base)\n", shellQuote(rep.ID))
+		fmt.Fprintf(w, "  next: (cd %s && task ci:train -- land -id %s) (while main is still the train's base)\n", shellQuote(checkout), shellQuote(rep.ID))
 	}
 }
 
