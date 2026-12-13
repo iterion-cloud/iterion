@@ -473,11 +473,16 @@ echo %q
 	}
 }
 
-// TestNoReleaseWorkflowHoldsAnAppToken: the release flow runs on the job's
-// own token (ADR-187, decision 1). brew-update.yml and main-watch.yml leave
-// token-bureau in their own changes.
-func TestNoReleaseWorkflowHoldsAnAppToken(t *testing.T) {
-	for _, path := range []string{releaseWorkflowPath, tagReleaseWorkflowPath, desktopReleaseWorkflow} {
+// TestNoWorkflowNamesTokenBureau: every workflow runs on the job's own token
+// (ADR-187, decision 1), the release flow, main-watch and brew-update
+// included: none names token-bureau, the previous organisation's App-token
+// exchange, in a step or anywhere else.
+func TestNoWorkflowNamesTokenBureau(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join(workflowDir, "*.y*ml"))
+	if err != nil || len(paths) < 10 {
+		t.Fatalf("read %d workflows from %s (err %v): the guard would hold nothing", len(paths), workflowDir, err)
+	}
+	for _, path := range paths {
 		if strings.Contains(strings.ToLower(string(mustRead(t, path))), "token-bureau") {
 			t.Errorf("%s still names token-bureau", path)
 		}

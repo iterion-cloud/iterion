@@ -15,13 +15,11 @@ import (
 var formerOrgOwners = []string{"socialgouv", "socialgouv-historique"}
 
 // formerOrgActionsLeft are the former-organisation actions a workflow may
-// still call, each until the change that removes it lands: token-bureau,
-// whose App token the workflows ADR-187's decision 1 has not reached yet
-// still mint. An entry no workflow calls fails the guard, so it leaves with
-// its last call.
-var formerOrgActionsLeft = map[string]bool{
-	"SocialGouv/token-bureau 1ff14fd08c4972ea9c65a2b958c7ce41d4f28036": true,
-}
+// still call, each until the change that removes it lands. None is left:
+// token-bureau, the last, went with brew-update.yml's move to the job token
+// (ADR-187, decision 1). An entry no workflow calls fails the guard, so a
+// new one leaves with its last call.
+var formerOrgActionsLeft = map[string]bool{}
 
 // TestNoWorkflowCallsAnActionOfTheFormerOrganisation reads every `uses:` of
 // the workflows through the generator the runner image's manifest comes from

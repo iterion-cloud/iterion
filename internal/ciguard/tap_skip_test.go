@@ -2,6 +2,8 @@ package ciguard
 
 import (
 	"fmt"
+	"maps"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -177,34 +179,32 @@ func TestTheTapSkipIsVerifiedWhereNothingSkipsIt(t *testing.T) {
 }
 
 // TestTheTapPullRequestCarriesTheSkipTitle holds the other end of the
-// predicate: the pull request's title, read on the pull request, and its
-// commit subject, read in the queue (a single-commit pull request squashes
-// under its commit subject here). Renaming either alone fails safe — the heavy
-// jobs run again — but it silently ends what the skip exists for, and nobody
-// reads a queue's latency until it hurts.
+// predicate, as a run produces it: the title of the pull request a
+// maintainer opens from the run's compare link, read on the pull request, and
+// the subject of the commit the API wrote, read when it lands (a
+// single-commit pull request squashes under its commit subject here).
+// Renaming either alone fails safe — the heavy jobs run again — but it
+// silently ends what the skip exists for.
 func TestTheTapPullRequestCarriesTheSkipTitle(t *testing.T) {
 	m := regexp.MustCompile(`'([^']+)'\)$`).FindStringSubmatch(tapUpdate)
 	if m == nil {
 		t.Fatalf("cannot read the title prefix out of tapUpdate %q", tapUpdate)
 	}
 	prefix := m[1]
-	src, err := os.ReadFile(brewTapScript)
-	if err != nil {
-		t.Fatalf("read %s: %v", brewTapScript, err)
+	r := runTap(t, tapWorld{published: "3.8.0"}, "v3.9.0")
+	if r.code != 0 || !r.prepared {
+		t.Fatalf("exit %d, prepared %v: the run prepared no tap to read a title from\n%s", r.code, r.prepared, r.out)
 	}
-	for _, carrier := range []struct{ what, pattern string }{
-		{"the pull request title (`gh pr create --title`)", `--title "([^"]*)"`},
-		{"the commit subject (`git commit -m`)", `git commit -m "([^"]*)"`},
-	} {
-		found := regexp.MustCompile(carrier.pattern).FindAllStringSubmatch(string(src), -1)
-		if len(found) == 0 {
-			t.Errorf("%s sets no %s — this guard can no longer see it", brewTapScript, carrier.what)
-		}
-		for _, m := range found {
-			if !strings.HasPrefix(m[1], prefix) {
-				t.Errorf("%s sets %s to %q, which does not start with %q — tests.yml's heavy jobs would run on every tap update", brewTapScript, carrier.what, m[1], prefix)
-			}
-		}
+	if !strings.HasPrefix(r.subject, prefix) {
+		t.Errorf("the tap commit's subject is %q, which does not start with %q — tests.yml's heavy jobs would run on every tap update", r.subject, prefix)
+	}
+	link := regexp.MustCompile(`https://\S+/compare/\S+`).FindString(r.out)
+	u, err := url.Parse(link)
+	if link == "" || err != nil {
+		t.Fatalf("the run printed no compare link (err %v):\n%s", err, r.out)
+	}
+	if title := u.Query().Get("title"); !strings.HasPrefix(title, prefix) {
+		t.Errorf("the compare link titles the pull request %q, which does not start with %q — tests.yml's heavy jobs would run on every tap update", title, prefix)
 	}
 }
 
@@ -281,5 +281,56 @@ func TestTheTapUpdateFollowsTheReleaseBinaries(t *testing.T) {
 	}
 	if !sameExpression(job.If, brewUpdateJobIf) {
 		t.Errorf("brew-update.yml's %q job runs on `if: %s`, want `if: %s` — a dispatch, or a Release run that succeeded and nothing else: a red one may lack the binaries", brewUpdateJobName, job.If, brewUpdateJobIf)
+	}
+}
+
+// TestTheTapUpdateRunsOnTheJobTokenAndOpensNoPullRequest holds
+// brew-update.yml to ADR-187: no App token (decision 1) and no pull request
+// a workflow opens or merges (decision D1). The workflow grants exactly
+// contents and pull-requests write, at its top and nowhere else, calls no
+// action but checkout, hands gh the job's own token alone, and
+// brew-tap-pr.sh names no `gh pr create`, `gh pr merge` nor `git push` — the
+// tap commit and its refs go through the API, which GitHub signs (the
+// harness's stand-in git refuses a push besides).
+func TestTheTapUpdateRunsOnTheJobTokenAndOpensNoPullRequest(t *testing.T) {
+	var brew struct {
+		Permissions map[string]string `yaml:"permissions"`
+		Jobs        map[string]struct {
+			Permissions any       `yaml:"permissions"`
+			Steps       []tapStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(mustRead(t, brewUpdateWorkflow), &brew); err != nil {
+		t.Fatalf("parse %s: %v", brewUpdateWorkflow, err)
+	}
+	if want := map[string]string{"contents": "write", "pull-requests": "write"}; !maps.Equal(brew.Permissions, want) {
+		t.Errorf("brew-update.yml grants %v, want exactly %v: no id-token, no App token to mint", brew.Permissions, want)
+	}
+	for name, job := range brew.Jobs {
+		if job.Permissions != nil {
+			t.Errorf("brew-update.yml's %q job sets its own permissions %v", name, job.Permissions)
+		}
+		for i, st := range job.Steps {
+			if st.Uses != "" && !strings.HasPrefix(st.Uses, "actions/checkout@") {
+				t.Errorf("brew-update.yml's %q step %d uses %s: the tap update calls checkout alone", name, i, st.Uses)
+			}
+			if tok, ok := st.With["token"]; ok {
+				t.Errorf("brew-update.yml's %q step %d passes token %v: checkout runs on the job's own token", name, i, tok)
+			}
+			for k, v := range st.Env {
+				if strings.Contains(v, "${{") && strings.Contains(strings.ToLower(k), "token") && strings.TrimSpace(v) != "${{ secrets.GITHUB_TOKEN }}" {
+					t.Errorf("brew-update.yml's %q step %d sets %s=%s: gh runs on the job's own token", name, i, k, v)
+				}
+			}
+		}
+	}
+	script := string(mustRead(t, brewTapScript))
+	for _, forbidden := range []*regexp.Regexp{
+		regexp.MustCompile(`\bgh\s+pr\s+(?:create|merge|review)\b`),
+		regexp.MustCompile(`\bgit\s+(?:-[^\s]+\s+)*push\b`),
+	} {
+		if m := forbidden.FindString(script); m != "" {
+			t.Errorf("%s runs %q: no workflow opens, merges or approves a pull request, and the tap goes through the API", brewTapScript, m)
+		}
 	}
 }

@@ -23,8 +23,11 @@ name: 🍺 Brew Tap Update
 # never tapped. A desktop-only release (its CLI build red) reaches the cask
 # only through a dispatch with its tag, while the formula is still below it.
 #
-# The PR it opens skips tests.yml's heavy jobs: its header says why, and how
-# `brand` verifies that the PR touches the tap alone.
+# No workflow opens a pull request (ADR-187, decision D1): the run commits
+# the tap on `chore/brew-tap-<tag>` through the API, signed by GitHub, and
+# leaves a compare link in its summary, from which a maintainer opens the
+# pull request. That PR skips tests.yml's heavy jobs: its header says why,
+# and how `brand` verifies that the PR touches the tap alone.
 #
 # `workflow_dispatch` stays for backfill (replay an old tag with `tag`,
 # or force a run without one to process the latest pending).
@@ -46,16 +49,19 @@ on:
         type: string
 
 concurrency:
-  # Serialise tap updates: concurrent runs would race on the tap branch
-  # and its PR. Never cancel — a run carries artefacts that need to land
+  # Serialise tap updates: concurrent runs would race on the tap branch.
+  # Never cancel — a run carries artefacts that need to land
   # in the tap.
   group: ${{ github.workflow }}
   cancel-in-progress: false
   queue: max
 
+# The job's own token, nothing else (ADR-187, decision 1): contents to write
+# the tap branch and its commit, pull-requests to read the tap pull requests
+# and close a superseded one. It creates and approves none (decision D1).
 permissions:
   contents: write
-  id-token: write   # required by SocialGouv/token-bureau (OIDC exchange)
+  pull-requests: write
 
 jobs:
   update:
@@ -65,17 +71,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Get GitHub App Token
-        id: token
-        uses: SocialGouv/token-bureau@1ff14fd08c4972ea9c65a2b958c7ce41d4f28036 # main
-        with:
-          token-bureau-url: https://token-bureau.fabrique.social.gouv.fr
-          audience: socialgouv
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
-          token: ${{ steps.token.outputs.token }}
           # Need tags to resolve the newest release tag.
           fetch-depth: 0
 
@@ -92,13 +90,11 @@ jobs:
           bash scripts/brew-tap-resolve.sh
 
       - name: Prepare the tap branch
-        # The tap change lands as its OWN queued PR, not as a push to main:
-        # a direct push invalidates the merge group at the head of the queue
-        # and makes every PR behind it rebuild (~20-25 min, measured on
-        # #766). The script reads whether the tag's PR is open, hence gh.
+        # The tap change lands through its own pull request, never as a push
+        # to main. The script reads whether the tag's PR is open, hence gh.
         if: steps.tag.outputs.skip != '1'
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: bash scripts/brew-tap-pr.sh branch "$TAG"
 
@@ -129,19 +125,14 @@ jobs:
           VERSION="${TAG#v}"
           bash scripts/update-brew-tap.sh "$VERSION" artifacts
 
-      - name: Open (or update) the tap PR
-        # GH_TOKEN is the token-bureau App installation token, not
-        # GITHUB_TOKEN: a PR opened by GITHUB_TOKEN gets no workflow runs, so
-        # its required checks would never report and auto-merge would wait
-        # forever. The App token needs `pull_requests: write` on top of the
-        # `contents: write` the push already uses — if the bureau's grant is
-        # narrower, `gh pr create` fails here rather than silently leaving
-        # the tap behind.
+      - name: Commit the tap for review
+        # createCommitOnBranch writes the tap commit, which GitHub signs, and
+        # the run summary carries the compare link a maintainer opens the
+        # pull request from (no workflow opens one, ADR-187 D1). A commit
+        # this token adds to an open tap pull request starts runs that wait
+        # for a maintainer's approval ("Approve workflows to run").
         if: steps.tag.outputs.skip != '1'
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          bash scripts/brew-tap-pr.sh publish "$TAG"
+        run: bash scripts/brew-tap-pr.sh publish "$TAG"
