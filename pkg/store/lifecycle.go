@@ -288,17 +288,19 @@ const (
 	//     the caller RE-LAUNCHES (a fixed bot's IR is not the one the run
 	//     would resume with). On a first delivery the refusal is written
 	//     before any node of the run executes, so nothing half-done is lost.
-	//     A cloud delivery that meets its run past queued is written
-	//     TERMINAL failed too, from failed_resumable or running: a launch
-	//     redelivered after a drain parked the run failed_resumable, which
-	//     the runner reads as a resume, is one. Nodes have run there; the
-	//     checkpoint is kept, yet the run is no longer resumable, and the
+	//     A cloud delivery, a resume included, that meets its run
+	//     failed_resumable or running is written TERMINAL failed too: a
+	//     launch redelivered after a drain parked the run failed_resumable,
+	//     which the runner reads as a resume, is one. Nodes have run there;
+	//     the checkpoint is kept, yet the run is no longer resumable, and the
 	//     cure is a re-launch as well.
 	//   - A cloud resume refused on the same gate while its run is still
 	//     queued is released, before any claim, back to the status it was
 	//     resumed from; back to failed_resumable it carries this code.
 	//     Nothing executed and the checkpoint is untouched. The engine's own
-	//     gate refuses a local resume before its claim and writes nothing.
+	//     gate refuses a local resume before its claim and writes nothing
+	//     to the run; a budget ask passed with it, which the CLI persists
+	//     first, stays.
 	//   - A subbot child whose own bundle is refused fails its parent's
 	//     subbot node after the parent's earlier nodes have run: the parent
 	//     ends failed_resumable with this code, its error naming the child's
