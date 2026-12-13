@@ -38,9 +38,11 @@ iterion-desktop-manifest.json.sig
 2. Downloads `iterion-desktop-manifest.json.sig` and verifies it against
    the embedded public key, `PublicKeyPEM` in
    [`cmd/iterion-desktop/updatesig`](../cmd/iterion-desktop/updatesig/updatesig.go).
-3. Selects the artefact for `GOOS/GOARCH`, downloads it.
+3. Selects the artefact for `GOOS/GOARCH`, downloads it, reading no more
+   than the `size` the verified manifest names (one byte more fails the
+   update).
 4. Checks the artefact's bytes against the `sha256` the verified manifest
-   carries.
+   carries (`updatesig.Download` does both).
 5. Atomic-swaps the binary on disk (per-OS strategies in
    `updater_apply_*.go`).
 6. Emits a `update:applied` event so the SPA can prompt for restart.
@@ -52,10 +54,19 @@ The manifest is the one signed object of a release: ECDSA on NIST P-384
 over the SHA-384 digest of `iterion-desktop-manifest\0` followed by the
 manifest's bytes, an ASN.1 DER signature written in hex.
 `scripts/desktop/sign-release.sh` makes it and refuses any file but the
-manifest; `cmd/iterion-desktop/updatesig` checks it; that package's tests run
+manifest, and any key whose public half is not `PublicKeyPEM` (a signature
+under another key would publish a release no binary accepts;
+`UPDATER_EXPECTED_PUBLIC_KEY`, a PEM file, names another expected key, for
+the tests' throwaway keys); `cmd/iterion-desktop/updatesig` checks it; that package's tests run
 the real signer and manifest generator against the verifier. No artefact is
 signed: a build job's output never goes through the key, so a compromised
 build cannot obtain a signature that verifies as a manifest.
+
+The manifest's `released_at` is the tagged commit's time, which the
+`publish` job passes as `RELEASED_AT` (`generate-manifest.sh` takes the
+current time without it): a replayed publish regenerates the same bytes,
+which the signature already attached still verifies, since the upload never
+overwrites a file.
 
 Binaries released before the P-384 key embed an Ed25519 key whose private
 half was stolen in the December 2026 incident. They verify nothing the new

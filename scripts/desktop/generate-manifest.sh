@@ -12,14 +12,21 @@
 # or signature) fails the run, and jq builds the JSON, so no value can
 # change its structure.
 #
+# released_at comes from RELEASED_AT (the release workflow passes the tagged
+# commit's time, so a replayed publish writes the same bytes and the
+# signature already attached still verifies them), else the current time.
+#
 # Usage:
-#   VERSION=v0.4.0 \
+#   VERSION=v0.4.0 RELEASED_AT=2026-12-13T10:00:00Z \
 #   UPDATER_SIGNING_KEY="$(cat /path/to/updater-p384.pem)" \
 #     ./scripts/desktop/generate-manifest.sh path/to/artefacts/
 #
 # Outputs <dir>/iterion-desktop-manifest.json and .sig.
 
 set -euo pipefail
+# Byte semantics for every regex and glob below: under a UTF-8 locale, bash's
+# [0-9] and [A-Za-z] also match other scripts' digits and letters.
+export LC_ALL=C
 
 DIR="${1:?usage: generate-manifest.sh <dir>}"
 VERSION="${VERSION:?VERSION env var required}"
@@ -70,7 +77,11 @@ for f in "$DIR"/iterion-desktop-*; do
   fi
 done
 
-released_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+released_at="${RELEASED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+if ! [[ "$released_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+  echo "RELEASED_AT '$released_at' is not a UTC time YYYY-MM-DDTHH:MM:SSZ" >&2
+  exit 1
+fi
 manifest="$(jq -n -c \
   --arg version "$VERSION" \
   --arg released_at "$released_at" \
@@ -83,7 +94,13 @@ for e in "${entries[@]}"; do
   f="$DIR/$name"
   [ -e "$f" ] || continue
   size="$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f")"
-  sha="$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | awk '{print $1}')"
+  # Read from stdin: given a path holding a backslash, sha256sum escapes
+  # its output line and prefixes the sum with one.
+  sha="$( (sha256sum <"$f" 2>/dev/null || shasum -a 256 <"$f") | awk '{print $1}')"
+  if ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "refusing $f: its sha256 '$sha' is not 64 lowercase hex digits" >&2
+    exit 1
+  fi
   for key in $keys; do
     manifest="$(jq -c \
       --arg key "$key" \

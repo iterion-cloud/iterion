@@ -609,7 +609,13 @@ jobs:
         env:
           UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
           VERSION: ${{ github.ref_name }}
-        run: ./scripts/desktop/generate-manifest.sh artefacts
+        # released_at is the tagged commit's time, not the run's: a replayed
+        # publish writes the same manifest bytes, which the signature already
+        # attached still verifies (overwrite_files is false).
+        run: |
+          RELEASED_AT="$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)"
+          export RELEASED_AT
+          ./scripts/desktop/generate-manifest.sh artefacts
 
       - name: Probe what the release attaches
         shell: bash

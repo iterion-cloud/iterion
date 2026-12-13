@@ -11,6 +11,12 @@
 # signature over such a file would let whoever controls that job forge a
 # manifest. Any other file name is refused.
 #
+# The key's public half must be the one the shipped binaries embed
+# (PublicKeyPEM in cmd/iterion-desktop/updatesig/updatesig.go): a signature
+# under any other key would publish a release no binary accepts.
+# UPDATER_EXPECTED_PUBLIC_KEY, a PEM file, names another expected key (the
+# tests' throwaway keys).
+#
 # Usage:
 #   UPDATER_SIGNING_KEY="$(cat /path/to/updater-p384.pem)" \
 #     ./scripts/desktop/sign-release.sh dist/iterion-desktop-manifest.json
@@ -49,6 +55,21 @@ printf '%s\n' "$UPDATER_SIGNING_KEY" > "$KEYFILE"
 # prints the public half only, so the private scalar never crosses the pipe.
 if ! "$OPENSSL" pkey -in "$KEYFILE" -noout -text_pub 2>/dev/null | grep -qx 'ASN1 OID: secp384r1'; then
   echo "UPDATER_SIGNING_KEY is not an ECDSA P-384 private key" >&2
+  exit 1
+fi
+
+EXPECTED="${UPDATER_EXPECTED_PUBLIC_KEY:-}"
+if [ -z "$EXPECTED" ]; then
+  EXPECTED=$(mktemp)
+  trap 'rm -f "$KEYFILE" "$SIGTMP" "$EXPECTED"' EXIT
+  sed -n '/-----BEGIN PUBLIC KEY-----/,/-----END PUBLIC KEY-----/p' \
+    "$(dirname "$0")/../../cmd/iterion-desktop/updatesig/updatesig.go" \
+    | sed 's/^[^-]*-----BEGIN/-----BEGIN/' > "$EXPECTED"
+fi
+want="$("$OPENSSL" pkey -pubin -in "$EXPECTED" -outform DER | od -An -v -tx1 | tr -d ' \n')"
+have="$("$OPENSSL" pkey -in "$KEYFILE" -pubout -outform DER | od -An -v -tx1 | tr -d ' \n')"
+if [ -z "$want" ] || [ "$have" != "$want" ]; then
+  echo "UPDATER_SIGNING_KEY's public half is not the key the binaries embed (updatesig.PublicKeyPEM)" >&2
   exit 1
 fi
 
