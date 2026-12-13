@@ -187,6 +187,14 @@ type launchRefusal struct{ error }
 
 func (r launchRefusal) Unwrap() error { return r.error }
 
+// refuseOccupiedRunID is the refusal of a launch whose run ID a run already
+// holds, committed or uncommitted in the context's transaction: "already
+// exists" wrapping fs.ErrExist, the filesystem twin's refusal of an occupied
+// ID (writeRunNewContext), so errors.Is answers the same on every path.
+func refuseOccupiedRunID(id string) error {
+	return launchRefusal{fmt.Errorf("store/mongo: run %s already exists: %w", id, fs.ErrExist)}
+}
+
 // insertRunLaunch performs a sealed birth's database operations: with join,
 // in the transaction ctx holds when a launch persistence guard marked it as
 // its own (store.InLaunchTransaction); otherwise, or when ctx holds none, in
@@ -233,10 +241,10 @@ func isWriteConflict(err error) bool {
 
 // refuseRunHeldByContext runs when the own-transaction insert meets a write
 // conflict and ctx carries a running transaction it does not join: it reads
-// run id through that transaction and refuses a run it sees with the
-// insert's own words, "already exists". An uncommitted row of that
-// transaction under the same ID would otherwise hold the store's insert,
-// retried, until the server kills the transaction
+// run id through that transaction and refuses a run it sees as the insert's
+// own refusal of an incumbent does (refuseOccupiedRunID). An uncommitted row
+// of that transaction under the same ID would otherwise hold the store's
+// insert, retried, until the server kills the transaction
 // (transactionLifetimeLimitSeconds), then let it commit and hand out a
 // receipt while the caller's commit fails. The read keys on _id alone, the
 // unique key the insert's duplicate meets, whatever the tenant. It returns
@@ -246,15 +254,15 @@ func isWriteConflict(err error) bool {
 // read preference is not primary, refuses the insert. A failure the driver
 // labels transient (a context transaction the server already aborted,
 // NoSuchTransaction) keeps its label through the wrap, so WithTransaction
-// retries the insert until the holder leaves, ctx ends or the driver's
-// 120 s budget runs out. The read cannot tell the caller's own uncommitted
-// row from a committed run that its older snapshot still sees: an ID
-// deleted after that snapshot is refused as "already exists" while another
-// transaction holds it. A transaction holds a
-// row only after an operation, which fixed its snapshot; one that has run
-// none takes its snapshot at this read, which only a write conflict brings
-// about. Without a conflict the store never reads through ctx's
-// transaction, so the caller's next read there sees the committed run.
+// retries the insert until the holder leaves, ctx ends or the driver's 120 s
+// budget runs out. The read cannot tell the caller's own uncommitted row
+// from a committed run that its older snapshot still sees: an ID deleted
+// after that snapshot is refused as "already exists" while another
+// transaction holds it. A transaction holds a row only after an operation,
+// which fixed its snapshot; one that has run none takes its snapshot at this
+// read, which only a write conflict brings about. Without a conflict the
+// store never reads through ctx's transaction, so the caller's next read
+// there sees the committed run.
 func (s *Store) refuseRunHeldByContext(ctx context.Context, id string) error {
 	if session := mongo.SessionFromContext(ctx); session == nil || !session.TransactionRunning() {
 		return nil
@@ -262,7 +270,7 @@ func (s *Store) refuseRunHeldByContext(ctx context.Context, id string) error {
 	err := s.runs.FindOne(ctx, bson.M{"_id": id}, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
 	switch {
 	case err == nil:
-		return launchRefusal{fmt.Errorf("store/mongo: run %s already exists", id)}
+		return refuseOccupiedRunID(id)
 	case errors.Is(err, mongo.ErrNoDocuments):
 		return nil
 	}
@@ -280,7 +288,7 @@ func (s *Store) refuseRunHeldByContext(ctx context.Context, id string) error {
 // store.ErrRunDeleted, read before the write in the insert's transaction,
 // since the server aborts a transaction at its first failed write and no
 // read can follow it there; any other incumbent is the write's DuplicateKey,
-// "already exists" wrapping fs.ErrExist.
+// refused by refuseOccupiedRunID.
 func (s *Store) insertRunLaunchIn(sc context.Context, res *store.LaunchResolution, id string, format store.ValueFormat, raw, arming bson.Raw) error {
 	if err := res.Verify(sc, s); err != nil {
 		return launchRefusal{err}
@@ -302,7 +310,7 @@ func (s *Store) insertRunLaunchIn(sc context.Context, res *store.LaunchResolutio
 		_, err = s.runs.UpdateOne(sc, filter, pipeline, options.UpdateOne().SetUpsert(true))
 	}
 	if mongo.IsDuplicateKeyError(err) {
-		return launchRefusal{fmt.Errorf("store/mongo: run %s already exists: %w", id, fs.ErrExist)}
+		return refuseOccupiedRunID(id)
 	}
 	if err != nil {
 		return err
