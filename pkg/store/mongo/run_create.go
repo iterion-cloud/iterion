@@ -241,11 +241,10 @@ func isWriteConflict(err error) bool {
 
 // refuseRunHeldByContext runs when the own-transaction insert meets a write
 // conflict and ctx carries a running transaction it does not join: it reads
-// run id through that transaction and refuses a run it sees as the
-// insert's own refusal of an incumbent does (refuseOccupiedRunID). An
-// uncommitted row of that
-// transaction under the same ID would otherwise hold the store's insert,
-// retried, until the server kills the transaction
+// run id through that transaction and refuses a run it sees as the insert's
+// own refusal of an incumbent does (refuseOccupiedRunID). An uncommitted row
+// of that transaction under the same ID would otherwise hold the store's
+// insert, retried, until the server kills the transaction
 // (transactionLifetimeLimitSeconds), then let it commit and hand out a
 // receipt while the caller's commit fails. The read keys on _id alone, the
 // unique key the insert's duplicate meets, whatever the tenant. It returns
@@ -255,15 +254,15 @@ func isWriteConflict(err error) bool {
 // read preference is not primary, refuses the insert. A failure the driver
 // labels transient (a context transaction the server already aborted,
 // NoSuchTransaction) keeps its label through the wrap, so WithTransaction
-// retries the insert until the holder leaves, ctx ends or the driver's
-// 120 s budget runs out. The read cannot tell the caller's own uncommitted
-// row from a committed run that its older snapshot still sees: an ID
-// deleted after that snapshot is refused as "already exists" while another
-// transaction holds it. A transaction holds a
-// row only after an operation, which fixed its snapshot; one that has run
-// none takes its snapshot at this read, which only a write conflict brings
-// about. Without a conflict the store never reads through ctx's
-// transaction, so the caller's next read there sees the committed run.
+// retries the insert until the holder leaves, ctx ends or the driver's 120 s
+// budget runs out. The read cannot tell the caller's own uncommitted row
+// from a committed run that its older snapshot still sees: an ID deleted
+// after that snapshot is refused as "already exists" while another
+// transaction holds it. A transaction holds a row only after an operation,
+// which fixed its snapshot; one that has run none takes its snapshot at this
+// read, which only a write conflict brings about. Without a conflict the
+// store never reads through ctx's transaction, so the caller's next read
+// there sees the committed run.
 func (s *Store) refuseRunHeldByContext(ctx context.Context, id string) error {
 	if session := mongo.SessionFromContext(ctx); session == nil || !session.TransactionRunning() {
 		return nil
