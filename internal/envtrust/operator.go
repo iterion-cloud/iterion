@@ -260,11 +260,13 @@ var operatorInfraNames = map[string]bool{
 	"ITERION_CODEINDEX_BIN":             true,
 	// Spend ceilings and brakes outside the namespaces above. ROUTE_COOLDOWN
 	// off is the fail-open probe; MODEL_SPECS disables the pricing table the
-	// cost accounting reads.
+	// cost accounting reads; BOOKING_WRITE_TIMEOUT cut short fails a node after
+	// its spend, and the retry spends it again.
 	"ITERION_MAX_COST_PER_DAY_USD":         true,
 	"ITERION_MAX_CONCURRENT_PIPELINES":     true,
 	"ITERION_FORFAIT_CAP_PCT":              true,
 	"ITERION_BUDGET_EXIT_GRACE":            true,
+	"ITERION_BOOKING_WRITE_TIMEOUT":        true,
 	"ITERION_PLAN_REVIEW":                  true,
 	"ITERION_RETRY_CIRCUIT_THRESHOLD":      true,
 	"ITERION_RETRY_CIRCUIT_COOLDOWN":       true,

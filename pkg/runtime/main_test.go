@@ -10,6 +10,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Tool nodes and the fake shared sandboxes here start real shells, and a
@@ -23,6 +24,10 @@ import (
 // fails the package too, reclaimed by its recorded path.
 func TestMain(m *testing.M) {
 	pricingtest.Isolate() // for the rest of the process: no restore before os.Exit
+	// The suite's store writes share the machine with every package go test
+	// runs beside it: a booking bound sized for a production store fails a node
+	// here on disk pressure alone, and the retry it triggers reads as a defect.
+	bookingWriteTimeout = time.Minute
 	restoreProviders := detecttest.IsolateProviders()
 	code := hometest.Isolate(func() int {
 		return proctest.NoProcessLeaks(func() int {

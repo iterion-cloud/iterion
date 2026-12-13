@@ -1040,7 +1040,7 @@ func detachedBookingCtx(parent context.Context) (context.Context, context.Cancel
 	if parent == nil {
 		parent = context.Background()
 	}
-	return context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	return context.WithTimeout(context.WithoutCancel(parent), bookingWriteTimeout)
 }
 
 // recordAndDeferBudget records usage and DEFERS a hard overrun to the
