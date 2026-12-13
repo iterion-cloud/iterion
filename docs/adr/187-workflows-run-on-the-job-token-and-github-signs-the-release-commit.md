@@ -385,18 +385,19 @@ in their own changes and keep token-bureau until then.
   job restoring that cache would read: no trusted job of the release flow
   restores a cache (`cache: false`), and workflows that do read it on the
   same ref are the residual.
-- **The commit parser's time.** `conventional-commits-parser` 7.1.2 reads
-  issue references with a pattern (`getReferencePartsRegex`) whose lazy
-  prefix makes a long unbroken word cubic and a long header line
-  quadratic: a 3200-character word takes 19 s, one of about 12000 several
+- **The commit parser's time.** `conventional-commits-parser` before 7.1.4
+  read issue references with a pattern (`getReferencePartsRegex`) whose lazy
+  prefix made a long unbroken word cubic and a long header line quadratic:
+  a 3200-character word took 13 to 19 s, one of about 12000 several
   minutes, in both the recommendation and the changelog of the prepare
-  job, whose timeout then blocks every release while the commit is in
-  range. No option bounds it before the parser — the plugin's
-  `parserOpts` replace the issue prefixes, not that prefix, and its
+  job, whose timeout then blocked every release while the commit was in
+  range. No option bounds it before the parser: the plugin's `parserOpts`
+  replace the issue prefixes, not that prefix, and its
   `gitRawCommitsOpts.format` is git's pretty format, which bounds no word.
-  The fix is a reviewed patch of that one pattern (pnpm
-  `patchedDependencies`) and its upstream report; until then such a commit
-  is the residual.
+  7.1.4 made the pattern sticky, so a line is read once; package.json's
+  `pnpm.overrides` hold the parser at `^7.1.5`, and
+  `TestALongWordDoesNotStallTheRelease` runs a 90000-character word through
+  the files step within its deadline.
 - **What the bounds leave to release-it.** The prepare job is untrusted,
   and the version is its proposal: a compromised prepare job can hand over
   a patch or minor recommendation for a history that breaks, and the cut
