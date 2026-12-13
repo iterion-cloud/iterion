@@ -16,18 +16,14 @@ import (
 )
 
 // tapUpdate is the predicate tests.yml's heavy jobs skip a Homebrew tap update
-// on: the merge-queue entry's head commit message, or the pull request's
-// title, starts with the prefix brew-tap-pr.sh gives both. The queue squashes
-// under COMMIT_OR_PR_TITLE (the repository setting), so a single-commit tap
-// pull request — every one brew-tap-pr.sh opens — lands under its commit
-// subject and a multi-commit one under its title: the script uses the prefix
-// for both. On a push both operands are empty and the predicate is false.
-const tapUpdate = `startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ')`
+// on: the pull request's title starts with the prefix brew-tap-pr.sh gives it.
+// On a push the operand is empty and the predicate is false.
+const tapUpdate = `startsWith(github.event.pull_request.title, 'chore(brew): update tap to ')`
 
 // tapSkip is the tap half of requiredOwnIf, the only `if:` a required job that
 // does its own work may carry, of askedIf, a gated leg's, and of aggregatorIf,
 // the only `if:` a required aggregator may carry (see
-// TestEveryJobPicksASideOfTheMergeQueue).
+// TestEveryJobPicksASide).
 const tapSkip = "!" + tapUpdate
 
 // tapVerifierJob hosts the check that makes tapSkip safe: required, and never
@@ -160,14 +156,10 @@ func TestTheTapSkipIsVerifiedWhereNothingSkipsIt(t *testing.T) {
 		t.Errorf("the verifier step sets shell %q / working-directory %q — either changes what its `run:` executes", step.Shell, step.WorkingDirectory)
 	}
 	want := map[string]string{
-		"TAP_ONLY":       "${{ " + tapUpdate + " }}",
-		"EVENT_NAME":     "${{ github.event_name }}",
-		"QUEUE_BASE_SHA": "${{ github.event.merge_group.base_sha }}",
-		"QUEUE_HEAD_SHA": "${{ github.event.merge_group.head_sha }}",
-		"QUEUE_BASE_REF": "${{ github.event.merge_group.base_ref }}",
-		"PR_HEAD_SHA":    "${{ github.event.pull_request.head.sha }}",
-		"GH_TOKEN":       "${{ github.token }}",
-		"BASH_ENV":       "",
+		"TAP_ONLY":    "${{ " + tapUpdate + " }}",
+		"EVENT_NAME":  "${{ github.event_name }}",
+		"PR_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
+		"BASH_ENV":    "",
 	}
 	for k, v := range want {
 		if got, ok := step.Env[k]; !ok || !sameExpression(got, v) {

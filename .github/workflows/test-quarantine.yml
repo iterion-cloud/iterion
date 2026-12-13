@@ -5,8 +5,7 @@
 # race-shard does — on the scale set where they flake, and goes red when one
 # fails, skips or is no longer selected.
 #
-# ADVISORY on purpose: it never runs on a pull request or in the merge queue,
-# so a flake stops costing every PR a rerun while it still costs this run a
+# ADVISORY on purpose: it never runs on a pull request, so a flake stops costing every PR a rerun while it still costs this run a
 # red. The `tickets` job is the list's other guard: every row names the open
 # issue that owns its fix, and a row whose ticket is closed or missing turns
 # this run red until the row leaves the list (the offline half — format, a

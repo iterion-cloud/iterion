@@ -140,8 +140,8 @@ jobs:
 
   # Publishing is this workflow's whole job, and `docs` is deliberately NOT a
   # required check — blocking a hotfix on a doc build would be the wrong
-  # trade. The consequence is that a broken publish rides main in silence: the
-  # merge queue never looks at it, so each following merge inherits a red main
+  # trade. The consequence is that a broken publish rides main in silence: no
+  # merge waits on it, so each following merge inherits a red main
   # without having caused it. Measured 2026-09-10: one wrong file extension in
   # a doc link kept the site from building across six consecutive commits and
   # ~100 minutes, noticed only because somebody read the run list by hand.

@@ -549,16 +549,15 @@ on the forge only through the run's grant and its git gateway.
 
 A merge queue tests a synthetic `merge_group` SHA, not the PR head that Revi
 reviewed. A required status posted only on the PR therefore never appears on
-the queue branch. This repository handles that with
-[`.github/workflows/merge-queue-gate.yml`](../.github/workflows/merge-queue-gate.yml):
-it extracts the PR from the queue ref, reads the latest `revi/review` status on
-the PR head, and mirrors that exact state and target URL onto the queue SHA. It
-never invents success: no source status means no mirrored status, and a
-non-success verdict makes the workflow fail after publishing it. That
-workflow is dormant here since 2026-12-01 — this repository's `main` has no
-merge queue — and is removed after a clean week (#3757 step 9).
+the queue branch. A repository with a merge queue answers that with a
+workflow on `merge_group`: it extracts the PR from the queue ref, reads the
+latest `revi/review` status on the PR head, and mirrors that exact state and
+target URL onto the queue SHA. It never invents success: no source status
+means no mirrored status, and a non-success verdict makes the workflow fail
+after publishing it. This repository ran one, `merge-queue-gate.yml`, until
+its own queue was removed (#3757); git history keeps it as a model.
 
-The workflow currently names `revi/review` explicitly. If a repository pins a
+Such a workflow names its context explicitly. If a repository pins a
 different shared `gate_context`, its merge-group workflow must mirror that same
 context (or otherwise run the gate on the merge-group SHA), or the required
 check will remain expected forever.

@@ -79,9 +79,8 @@ func otherEvent(name string, payload map[string]any) map[string]any {
 	return map[string]any{"event_name": name, "repository": prRepo, "event": payload}
 }
 
-// ciEvents are the runs tests.yml serves. The merge queue, a push heavyGateJob
-// decided light and a pull request that asked for CI without `ci:full` are
-// LIGHT; the push the gate decided heavy, a push whose gate failed (failing
+// ciEvents are the runs tests.yml serves. A push heavyGateJob decided light
+// and a pull request that asked for CI without `ci:full` are LIGHT; the push the gate decided heavy, a push whose gate failed (failing
 // toward more testing), the nightly, a dispatch and a `ci:full` pull request
 // run the full suite. A pull request asks for CI with `ci:run` or `ci:full`,
 // or by being a bot's or a fork's (#3738): a session's pull request that did
@@ -95,9 +94,6 @@ var ciEvents = []ciEvent{
 	{"push to main, heavy-gate failed", otherEvent("push", map[string]any{}), true, true, "run", gateNeeds("failure", "")},
 	{"nightly schedule", otherEvent("schedule", map[string]any{}), true, true, "run", gateNeeds("skipped", "")},
 	{"workflow_dispatch", otherEvent("workflow_dispatch", map[string]any{}), true, true, "run", gateNeeds("skipped", "")},
-	{"merge queue", otherEvent("merge_group", map[string]any{
-		"action": "checks_requested", "merge_group": map[string]any{"head_commit": map[string]any{"message": "feat(x): a change (#1)"}},
-	}), true, false, "run", gateNeeds("skipped", "")},
 	{"an unlabelled session pull request, opened", pullRequest("opened", "", nil, "bug"), false, false, "refused", gateNeeds("skipped", "")},
 	{"an unlabelled session pull request, synchronize", pullRequest("synchronize", "", nil), false, false, "refused", gateNeeds("skipped", "")},
 	{"a ci:run pull request, synchronize", pullRequest("synchronize", "", nil, "bug", "ci:run"), true, false, "run", gateNeeds("skipped", "")},
@@ -229,12 +225,12 @@ var policyWords = []string{"merge-policy.md#pull-request-ci-on-demand", "`ci:run
 // context, `needs` modelled the way GitHub reads it (jobRunner). Per event:
 //
 //   - every heavy job (heavyLegs, heavyAdvisoryJobs) runs exactly where the
-//     event is full — the merge queue, a light pull request and a pull request
+//     event is full — a light push, a light pull request and a pull request
 //     that did not ask run no heavy job;
 //   - heavyGateJob runs on push and nowhere else;
 //   - tapVerifierJob and the aggregators run on every event;
 //   - every other job — the light legs, the required jobs that do their own
-//     work, the advisory jobs (outside the merge queue) — runs exactly where
+//     work, the advisory jobs — runs exactly where
 //     the event asked for CI: on every event that is no pull request, on a
 //     pull request labelled `ci:run` or `ci:full`, a bot's and a fork's,
 //     whichever activity type started the run, a label included;
@@ -254,7 +250,6 @@ func TestEachEventRunsItsLayer(t *testing.T) {
 	for _, ev := range ciEvents {
 		runs, _ := jobRunner(t, wf.Jobs, ev.github, ev.needs)
 		isPush := ev.github["event_name"] == "push"
-		inQueue := ev.github["event_name"] == "merge_group"
 		for name, job := range wf.Jobs {
 			needs, _ := job["needs"].([]any)
 			aggregator := len(aggregatedLegs(needs)) > 0
@@ -272,7 +267,7 @@ func TestEachEventRunsItsLayer(t *testing.T) {
 			case gatedJobs[name] || requiredChecks[name] || heldChecks[name]:
 				want, why = ev.asked, "the light layer runs exactly where the event asked for CI"
 			default:
-				want, why = ev.asked && !inQueue, "an advisory job runs where the event asked for CI, outside the merge queue"
+				want, why = ev.asked, "an advisory job runs where the event asked for CI"
 			}
 			if got != want {
 				t.Errorf("%s: job %q runs=%v, want %v — %s", ev.name, name, got, want, why)
@@ -370,8 +365,8 @@ func TestTheExpressionEvaluatorReadsGitHubsRules(t *testing.T) {
 	}{
 		{"github.event_name == 'PUSH'", true},
 		{"github.event_name != 'push'", false},
-		{"github.event.merge_group.head_commit.message || 'fallback'", "fallback"},
-		{"github.event.merge_group || github.event_name", "push"},
+		{"github.event.missing.head_commit.message || 'fallback'", "fallback"},
+		{"github.event.missing || github.event_name", "push"},
 		{"github.event_name && ''", ""},
 		{"startsWith(github.event.pull_request.title, 'chore(brew): ')", true},
 		{"contains(github.event.pull_request.labels.*.name, 'ci:full')", true},
@@ -660,7 +655,8 @@ func resolvePath(v any, path []string) any {
 // TestTriggersAndConcurrencyKeepEachWitness holds tests.yml's `on:` and
 // `concurrency:` to the compensations of the experimental delivery mode
 // (docs/adr/173-experimental-delivery-mode.md): every event ciEvents
-// designs is a real trigger, the nightly carries at least one cron, and the
+// designs is a real trigger and every trigger is one ciEvents designs, the
+// nightly carries at least one cron, and the
 // concurrency group and cancel-in-progress, rendered for each event, bound the
 // post-merge witness while a newer commit of a pull request still cancels the
 // older run.
@@ -683,10 +679,20 @@ func TestTriggersAndConcurrencyKeepEachWitness(t *testing.T) {
 	if err := yaml.Unmarshal(mustRead(t, workflowPaths[0]), &wf); err != nil {
 		t.Fatalf("parse %s: %v", workflowPaths[0], err)
 	}
+	designed := map[string]bool{}
 	for _, ev := range ciEvents {
 		name := ev.github["event_name"].(string)
+		designed[name] = true
 		if _, ok := wf.On[name]; !ok {
 			t.Errorf("%s: event %q is not a trigger of %s", ev.name, name, workflowPaths[0])
+		}
+	}
+	// The other direction: a trigger no event of ciEvents designs runs
+	// layers nothing here evaluates — `merge_group` back without the queue
+	// machinery around it, for one.
+	for name := range wf.On {
+		if !designed[name] {
+			t.Errorf("%s triggers on %q, which no event of ciEvents designs: add the event to ciEvents with the layer it must run, or drop the trigger", workflowPaths[0], name)
 		}
 	}
 	if crons, _ := wf.On["schedule"].([]any); len(crons) == 0 {

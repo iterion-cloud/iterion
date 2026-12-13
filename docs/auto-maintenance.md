@@ -310,7 +310,7 @@ pinned check:
 | producer | posts as | works under a pin? |
 |---|---|---|
 | the engine (`pkg/server/forge_gate_merge_group.go`) | the repo's iterion App | yes — the same App as on the pull request head |
-| [merge-queue-gate.yml](../.github/workflows/merge-queue-gate.yml) | GitHub Actions (App 15368) | no — the pinned App never posted it |
+| a mirroring workflow, as [merge-gate.md](merge-gate.md#github-merge-queues) describes | GitHub Actions (App 15368) | no — the pinned App never posted it |
 
 So the order is not a preference. **Pinning the ruleset while the workflow is
 the producer stalls every queue entry**, and the last writer owns the context,
