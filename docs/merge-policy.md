@@ -537,9 +537,13 @@ keep a reverted change, close its revert pull request and fix `main`.
 
 ## The one verified skip: the Homebrew tap update
 
-`brew-update.yml` opens one pull request a night, `chore(brew): update tap to
-vX`, that moves the `version` and `sha256` values of `Formula/iterion.rb` and
-`Cask/iterion-desktop.rb` and nothing else. No heavy check's verdict depends
+`brew-update.yml` prepares a tap update after each release on its own branch,
+`chore/brew-tap-vX`: a commit written through the API, which GitHub signs,
+and a compare link in the run's summary, from which a maintainer opens the
+pull request `chore(brew): update tap to vX` — no workflow opens one
+([ADR-187](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md),
+decision D1). It moves the `version` and `sha256` values of
+`Formula/iterion.rb` and `Cask/iterion-desktop.rb` and nothing else. No heavy check's verdict depends
 on those values (`internal/ciguard`'s tap tests rewrite them), and running the
 checks anyway cost ~57 minutes of compute per pass — on the pull request, then again in the
 queue, where the entry held one of the three build slots for ~25 minutes
@@ -552,7 +556,8 @@ aggregators `test` and `race` that speak for them (combined with their
 `!cancelled()` clause), `golangci`, `vendor-check` and `fmt-check` carry one
 condition, the only `if:` a required check may carry
 here: they skip a pull request whose title starts with `chore(brew): update
-tap to ` (`brew-tap-pr.sh` puts the prefix in its commit subject too; the
+tap to ` (the compare link titles the pull request with it, and the tap
+commit's subject carries it too; the
 predicate's other half, a queue entry's commit message, is dormant with
 `merge_group`). A title is
 only a claim and a skipped job reports **Success**, so the claim is verified
@@ -572,7 +577,8 @@ where nothing can skip the verification:
   on each job, `brand` without it and without `needs:` (a job whose dependency
   is skipped is skipped too, and passes), the verifier step unconditional (no
   `if:`, `continue-on-error`, `shell:` or `defaults:`) and fed the same
-  predicate, the tap pull request's title and commit subject starting with it.
+  predicate, the compare link's title and the tap commit's subject, read from
+  a run of `brew-tap-pr.sh`, starting with it.
 
 The verdict that counts is the pull request's: the verifier judges the test
 merge against the base it was built on, and retargeting a pull request (an
@@ -585,16 +591,22 @@ A code pull request titled like a tap update does not merge: its heavy checks
 skip and `brand` refuses it. A push to `main`
 evaluates the predicate false, so `main` still runs everything.
 
-The tap pull request opens at most once a day, like the release it follows.
+A tap update is prepared at most once a day, like the release it follows.
 `brew-update.yml` runs when `release.yml` (📦 Release) completes green for a
 tag — the moment that tag's CLI binaries are attached — so a release is tapped
 as soon as it can be. It taps the newest tag whose CLI artefacts are complete,
 so a tag whose build failed is passed over;
 a cask left behind is caught up once its release holds the desktop ZIP; and
 nothing walks the tap back — `update-brew-tap.sh` never writes a version
-below the one a file carries, and `brew-tap-pr.sh` opens a pull request only
-for what `main` does not carry yet, never from a branch whose files sit below
-`main`'s (tap branches outlive their merged pull request here). A
+below the one a file carries, and `brew-tap-pr.sh` prepares a branch only
+for what `main` does not carry yet, never one whose files sit below `main`'s
+nor one behind a newer tag's branch still waiting for its pull request, and
+deletes an older tag's waiting branch (tap branches outlive their merged pull
+request here). The later of a tag's two passes (after 📦 Release, after 🖥️
+Desktop Release) rebuilds the branch from `main` with every artefact the
+release holds, so it carries both files; once a maintainer has opened the
+pull request, a pass commits to its branch instead, and the runs that
+commit starts wait for a maintainer's approval (a push by the job token). A
 desktop-only release (its CLI build red) reaches the cask only through a
 dispatch of `brew-update.yml` with its tag, as long as the formula has not
 moved past that tag.

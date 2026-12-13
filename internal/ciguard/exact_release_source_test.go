@@ -145,7 +145,6 @@ var (
 	exactBinaryQuietActions = []string{
 		"actions/checkout@", "actions/download-artifact@", "actions/setup-go@", "actions/setup-node@",
 		"anchore/sbom-action@", "Azure/setup-helm@", "docker/login-action@", "sigstore/cosign-installer@",
-		"SocialGouv/token-bureau@",
 	}
 	exactBinaryShipCommand = regexp.MustCompile(`(?i)\b(?:helm\s+push|gh\s+release\s+(?:create|upload)|cosign\s+sign-blob)\b|scripts/desktop/(?:sign-release|generate-manifest)\.sh\b`)
 	exactImageShipActions  = []string{"docker/build-push-action@", "iterion-cloud/buildkit-operator@", "redhat-actions/push-to-registry@", "actions/upload-artifact@"}

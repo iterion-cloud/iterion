@@ -151,6 +151,36 @@ pull requests) wait for decision 2's App. Its issues-only mode, which would
 file tickets without pull requests, is a later change; today a dry run
 writes nothing at all.
 
+brew-update holds no App token either (2026-12-13), and opens no pull
+request: under decision D1 the setting that lets GitHub Actions create and
+approve pull requests stays off, so the consequence below takes another
+shape. The job runs on its own token with `contents: write` and
+`pull-requests: write` (to list the tap pull requests and close a superseded
+one). `scripts/brew-tap-pr.sh` writes the tap commit on
+`chore/brew-tap-<tag>` with `createCommitOnBranch` and leaves a compare link
+titled `chore(brew): update tap to <tag>` in the run's summary; a maintainer
+opens the pull request from it, and its checks run as for any maintainer's.
+A later pass that commits to that open pull request is a `pull_request`
+synchronized by `GITHUB_TOKEN`: its runs wait for a maintainer's approval,
+as the rules above say. The job token never moves an existing ref — GitHub
+may refuse to move a branch onto commits that change workflow files, a
+permission it cannot hold — so a branch rebuilt from `main` is deleted with
+`updateRefs` from the tip the run read, then created again at `main`'s
+commit; a pull request opened on it in between stops the run rather than
+being closed by the deletion. Only `chore/brew-tap-vX.Y.Z` is a tap
+branch. A branch waiting for its pull request is tap work like an open
+pull request: a run for an older tag stops behind it, and a run for a newer
+tag deletes an older one. A run that wrote nothing while neither of `main`'s
+tap files is at its tag fails, superseding nothing. The download step still
+forgives a failed asset (`gh release download … || true`), so a failed or
+partial download can end green when `main` already carries the other file,
+and a superseded pull request's branch goes with `gh pr close --delete-branch`,
+which compares no tip: both are a follow-up change. Each pass rebuilds the branch from `main` until the
+pull request is open, since it rewrites the tap from every artefact the
+release holds: the later of a tag's two passes carries the formula and the
+cask. The last `uses:` of token-bureau goes with it, and so do its entry in
+`ci/arc-runner/baked-actions.txt` and its `internal/ciguard` allowances.
+
 - **The dispatch list is computed, not listed.** `releaseflow` reads the
   release commit's own workflow definitions and dispatches each one its
   tag's push would start (at the tag) and each one its push onto the
