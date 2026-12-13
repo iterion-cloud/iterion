@@ -186,3 +186,37 @@ func assertNestedSubbotFailureText(t *testing.T, fanOut bool) {
 		}
 	}
 }
+
+// A RuntimeError leaves its cause out of the tail only when its message
+// ends by quoting it or is its text: a cause that the message names only by
+// coincidence (a node id, the end of a word) or whose text is empty is still
+// printed after the node.
+func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
+	boom := errors.New("boom")
+	cases := []struct {
+		name string
+		err  *RuntimeError
+		want string
+	}{
+		{"message ends by quoting the cause",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`, Cause: boom},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n)`},
+		{"message is the cause's text",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: "boom", Cause: boom},
+			`[EXECUTION_FAILED] boom (node: n)`},
+		{"cause text is the node id inside the message",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "timeout", Message: `node "timeout" execution failed: boom`, Cause: errors.New("timeout")},
+			`[EXECUTION_FAILED] node "timeout" execution failed: boom (node: timeout): timeout`},
+		{"cause text ends the message inside a word",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: "read failed: unexpected EOF", Cause: errors.New("EOF")},
+			`[EXECUTION_FAILED] read failed: unexpected EOF (node: n): EOF`},
+		{"empty cause text",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: "m", Cause: errors.New("")},
+			`[EXECUTION_FAILED] m (node: n): `},
+	}
+	for _, tc := range cases {
+		if got := tc.err.Error(); got != tc.want {
+			t.Errorf("%s: Error() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

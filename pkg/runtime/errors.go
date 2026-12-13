@@ -195,23 +195,31 @@ type RuntimeError struct {
 }
 
 // Error prints the code, the message, the node and the cause's text — once.
-// A message that already quotes its cause (a node failure's
+// A message that ends by quoting its cause (a node failure's
 // `node "x" execution failed: <cause>`, a subbot node's
-// `subbot "x" (source "y"): <child's error>`) keeps the cause out of the
-// tail: printing it again would double the text at every level of a nested
-// chain, a subbot tree carrying its leaf's words 2^depth times. The cause
-// stays in the chain through Unwrap either way.
+// `subbot "x" (source "y"): <child's error>`) or that is the cause's text
+// keeps the cause out of the tail: printing it again would double the text
+// at every level of a nested chain, a subbot tree carrying its leaf's words
+// 2^depth times. A cause whose text appears elsewhere in the message, or
+// ends it inside a word, is printed. The cause stays in the chain through
+// Unwrap either way.
 func (e *RuntimeError) Error() string {
 	s := fmt.Sprintf("[%s] %s", e.Code, e.Message)
 	if e.NodeID != "" {
 		s += fmt.Sprintf(" (node: %s)", e.NodeID)
 	}
 	if e.Cause != nil {
-		if cause := fmt.Sprint(e.Cause); !strings.Contains(e.Message, cause) {
+		if cause := fmt.Sprint(e.Cause); !messageQuotesCause(e.Message, cause) {
 			s += ": " + cause
 		}
 	}
 	return s
+}
+
+// messageQuotesCause reports whether message already carries cause as its
+// own tail, `...: <cause>`, or is cause's text.
+func messageQuotesCause(message, cause string) bool {
+	return message == cause || strings.HasSuffix(message, ": "+cause)
 }
 
 func (e *RuntimeError) Unwrap() error { return e.Cause }
