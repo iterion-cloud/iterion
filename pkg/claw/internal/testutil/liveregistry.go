@@ -78,7 +78,7 @@ func createOwnTempDir(prefix string) (string, *os.File, error) {
 // open since createOwnTempDir, directly under the process's temp directory
 // and named with prefix. Anything else — a symbolic link put in its place,
 // another directory moved or made there, a temp directory that changed — is
-// refused, never removed.
+// refused, never removed. It closes held before removing dir.
 func removeOwnTempDir(dir string, held *os.File, prefix string) error {
 	created, err := held.Stat()
 	if err != nil {
@@ -101,6 +101,13 @@ func removeOwnTempDir(dir string, held *os.File, prefix string) error {
 	}
 	if parent != tmp || !strings.HasPrefix(filepath.Base(dir), prefix) {
 		return fmt.Errorf("refusing to remove %s: not a %s* directory directly under %s", dir, prefix, tmp)
+	}
+	// Windows refuses to remove a directory a handle holds open (a sharing
+	// violation), so the handle that identified it is closed first. The
+	// removal goes by path either way, so closing it opens no window the
+	// checks above did not already leave.
+	if err := held.Close(); err != nil {
+		return fmt.Errorf("close the held %s: %w", dir, err)
 	}
 	return os.RemoveAll(dir)
 }

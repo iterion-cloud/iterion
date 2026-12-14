@@ -173,8 +173,9 @@ quarantined flakes are skipped as in `tests.yml`.
   the list, so every row still runs on Linux.
 
 - **When it runs.** A pull request or a push to `main` that touches a package
-  of the lane, `go.mod`/`go.sum`, the workflow itself, either list it skips
-  or `scripts/ci/testquarantine`, plus a nightly
+  of the lane or a package not ported yet, the claw test helper
+  (`pkg/claw/internal/testutil`), `go.mod`/`go.sum`, the workflow itself,
+  either list it skips or `scripts/ci/testquarantine`, plus a nightly
   witness (02:37 UTC) for the changes that filter does not see. A pull request
   asks for it as it asks for the light layer: the `ci:run` (or `ci:full`)
   label — bots' and forks' pull requests run it without one. A newer commit
