@@ -71,11 +71,10 @@ jobs:
       test-native-exec's `result` from the workflow context and fails if any is
       not success. There is nothing to reproduce: what it aggregates is those
       four legs, whose own rows carry the members. Running their members IS
-      running this. On a light run — a pull request without the `ci:full`
-      label, or a push heavy-gate decided light — it
+      running this. On a light push — a push heavy-gate decided light — it
       accepts `skipped` from test-e2e, which runs on the debounced push
-      instead; on a heavy push, the nightly, a dispatch and a `ci:full` pull
-      request a skipped leg is red (#3683, #3691, #3737). On a pull request
+      instead; on every pull request that asked for CI (#4102), a heavy push,
+      the nightly and a dispatch a skipped leg is red (#3737). On a pull request
       that did not ask for CI — no `ci:run` or `ci:full` label, neither a
       bot's nor a fork's — it fails by policy (#3738).
     aggregates: [test-unit, test-e2e, studio, test-native-exec]
@@ -161,11 +160,11 @@ jobs:
       runs under `-race` with cgo at `-timeout 2400s` and skips the flake
       quarantine; `task test:e2e` runs without the detector, whose local half
       for e2e is `task test:race` (race-shard's member, over `./...`). The job
-      skips a light run — a pull request without the `ci:full` label and a
-      push heavy-gate decides light — and runs on a heavy push to `main` (the debounced push
-      heavy-gate decides, #3737), the nightly and a dispatch (#3683, #3691);
-      on a pull request, on every run of one carrying `ci:full`, labelling
-      it included (#3738). A local run has no such split.
+      skips a light push — a push heavy-gate decides light — and runs on a
+      heavy push to `main` (the debounced push heavy-gate decides, #3737), the
+      nightly, a dispatch, and every run of a pull request that asked for CI
+      (`ci:run` or `ci:full`, a bot's, a fork's; labelling included, #3738,
+      #4102). A local run has no such split.
 
   studio:
     required: no

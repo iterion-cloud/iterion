@@ -95,8 +95,7 @@ front — each PR auto-merged on its own checks, or the
 [extended train lane](../../merge-policy.md#the-extended-train-lane-decided-2026-11-25)
 (train the exact set on current `main`, land each reviewed PR without its
 CI; a later Revi finding is fixed forward). **Any admin landing** runs
-`task ci:gate`, not `task check` alone: a light PR never ran `race-shard` or
-`test-e2e`.
+`task ci:gate`, not `task check` alone: a light PR never ran `race-shard`.
 
 ## How a pull request lands
 

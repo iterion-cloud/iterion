@@ -105,7 +105,8 @@ func TestHeavyLayerRunsOnTheDebouncedPush(t *testing.T) {
 		for _, n := range job.Needs {
 			needsGate = needsGate || n == heavyGateJob
 		}
-		heavy := heavyLegs[name] || heavyAdvisoryJobs[name]
+		_, heavyLeg := heavyLegs[name]
+		heavy := heavyLeg || heavyAdvisoryJobs[name]
 		switch {
 		case reads && !needsGate:
 			t.Errorf("job %q reads needs.%s but does not need it: GitHub renders the output empty there", name, heavyGateJob)

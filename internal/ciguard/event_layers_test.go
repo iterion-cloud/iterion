@@ -79,6 +79,22 @@ func otherEvent(name string, payload map[string]any) map[string]any {
 	return map[string]any{"event_name": name, "repository": prRepo, "event": payload}
 }
 
+// runsLayer says whether the event runs a heavy leg's layer: fullSuite where
+// the event is full; e2eSuite wherever the event asked for CI, except a push
+// heavyGateJob decided light (#4102). An unknown layer fails: nothing here
+// would know where it runs.
+func (ev ciEvent) runsLayer(t *testing.T, layer string) bool {
+	t.Helper()
+	switch layer {
+	case fullSuite:
+		return ev.full
+	case e2eSuite:
+		return ev.asked && (ev.github["event_name"] != "push" || ev.full)
+	}
+	t.Fatalf("no event knows where layer %q runs", layer)
+	return false
+}
+
 // ciEvents are the runs tests.yml serves. A push heavyGateJob decided light
 // and a pull request that asked for CI without `ci:full` are LIGHT; the push the gate decided heavy, a push whose gate failed (failing
 // toward more testing), the nightly, a dispatch and a `ci:full` pull request
@@ -224,9 +240,11 @@ var policyWords = []string{"merge-policy.md#pull-request-ci-on-demand", "`ci:run
 // aggregators' env are read from tests.yml and evaluated against the event's
 // context, `needs` modelled the way GitHub reads it (jobRunner). Per event:
 //
-//   - every heavy job (heavyLegs, heavyAdvisoryJobs) runs exactly where the
-//     event is full — a light push, a light pull request and a pull request
-//     that did not ask run no heavy job;
+//   - every heavy job runs exactly where its layer runs: the heavy advisory
+//     jobs and race-shard where the event is full — a light push, a light
+//     pull request and a pull request that did not ask run none of them —
+//     and test-e2e wherever the event asked for CI but a light push
+//     (runsLayer);
 //   - heavyGateJob runs on push and nowhere else;
 //   - tapVerifierJob and the aggregators run on every event;
 //   - every other job — the light legs, the required jobs that do their own
@@ -236,7 +254,7 @@ var policyWords = []string{"merge-policy.md#pull-request-ci-on-demand", "`ci:run
 //     whichever activity type started the run, a label included;
 //   - where the policy is `run`, every aggregator is green with the legs at
 //     the result the event gives them, and RED when a heavy leg reports
-//     `skipped` on a full event;
+//     `skipped` on an event that runs its layer;
 //   - where it is `refused`, every aggregator is RED and says why, by the
 //     policy's name and both ways out — a skipped aggregator would be a
 //     green required check over nothing.
@@ -253,12 +271,14 @@ func TestEachEventRunsItsLayer(t *testing.T) {
 		for name, job := range wf.Jobs {
 			needs, _ := job["needs"].([]any)
 			aggregator := len(aggregatedLegs(needs)) > 0
-			heavy := heavyLegs[name] || heavyAdvisoryJobs[name]
+			layer, heavyLeg := heavyLegs[name]
 			got := runs(name)
 			var want bool
 			var why string
 			switch {
-			case heavy:
+			case heavyLeg && layer == e2eSuite:
+				want, why = ev.runsLayer(t, layer), "test-e2e runs wherever the event asked for CI, except a light push"
+			case heavyLeg || heavyAdvisoryJobs[name]:
 				want, why = ev.full, "the heavy layer runs on the debounced push, the nightly, a dispatch and `ci:full`, and nowhere else"
 			case name == heavyGateJob:
 				want, why = isPush, "it decides a push and nothing else"
@@ -283,10 +303,9 @@ func TestEachEventRunsItsLayer(t *testing.T) {
 			}
 			env, _ := job["env"].(map[string]any)
 			// verdict runs the aggregator's steps against the decider context
-			// deciders, every leg at the result the event gives it except heavy
-			// legs forced to heavyResult when it is not empty, and env rendered
-			// the way GitHub renders it.
-			verdict := func(deciders map[string]any, heavyResult string) (bool, string) {
+			// deciders, every leg at the result the event gives it except the
+			// legs forced, and env rendered the way GitHub renders it.
+			verdict := func(deciders map[string]any, forced map[string]string) (bool, string) {
 				_, result := jobRunner(t, wf.Jobs, ev.github, deciders)
 				vars := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
 				for k, v := range env {
@@ -294,8 +313,8 @@ func TestEachEventRunsItsLayer(t *testing.T) {
 					if leg, ok := strings.CutPrefix(value, "${{ needs."); ok && strings.HasSuffix(leg, ".result }}") {
 						leg = strings.TrimSuffix(leg, ".result }}")
 						r := result(leg)
-						if heavyLegs[leg] && heavyResult != "" {
-							r = heavyResult
+						if f, ok := forced[leg]; ok {
+							r = f
 						}
 						vars = append(vars, k+"="+r)
 						continue
@@ -323,16 +342,21 @@ func TestEachEventRunsItsLayer(t *testing.T) {
 			}
 			switch ev.policy {
 			case "run":
-				if green, out := verdict(ev.needs, ""); !green {
+				if green, out := verdict(ev.needs, nil); !green {
 					t.Errorf("%s: aggregator %q is RED with every leg at the result the event gives it — the run this mode designs could never pass:\n%s", ev.name, name, out)
 				}
-				if ev.full {
-					if green, _ := verdict(ev.needs, "skipped"); green {
-						t.Errorf("%s: aggregator %q stays GREEN with its heavy legs skipped — on a full run a skipped heavy leg must be red", ev.name, name)
+				for _, leg := range needs {
+					leg := fmt.Sprint(leg)
+					layer, heavy := heavyLegs[leg]
+					if !heavy || !ev.runsLayer(t, layer) {
+						continue
+					}
+					if green, _ := verdict(ev.needs, map[string]string{leg: "skipped"}); green {
+						t.Errorf("%s: aggregator %q stays GREEN with heavy leg %s skipped — on an event that runs its layer a skipped heavy leg must be red", ev.name, name, leg)
 					}
 				}
 			case "refused":
-				green, out := verdict(ev.needs, "")
+				green, out := verdict(ev.needs, nil)
 				if green {
 					t.Errorf("%s: aggregator %q is GREEN on a pull request that did not ask for CI, with every leg skipped — a required check over nothing:\n%s", ev.name, name, out)
 				}

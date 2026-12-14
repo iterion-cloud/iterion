@@ -26,16 +26,20 @@ var quarantineExempt = map[string]bool{
 
 // Every gating step that runs a package set skips the quarantine, and the
 // value it skips is the one scripts/ci/testquarantine printed from the
-// committed list: each step is EXECUTED with a fake Go, so what is observed is
-// what the shell passes to `go test` — including that a refused list stops
-// the step before any test runs, rather than degrading into an empty `-skip` and
-// putting every flake back into the gate.
+// committed list: each step is EXECUTED with a fake Go, under the shell
+// GitHub runs it with, so what is observed is what the shell passes to
+// `go test` — including that a refused list stops the step before any test
+// runs, rather than degrading into an empty `-skip` and putting every flake
+// back into the gate, and that a failing `go test` fails the step: a step
+// that swallowed it (`|| true`, a pipe without pipefail) would report
+// success to its aggregator with red tests.
 func TestEveryGatingGoTestSkipsTheQuarantine(t *testing.T) {
 	var wf struct {
 		Jobs map[string]struct {
 			Steps []struct {
-				Name string `yaml:"name"`
-				Run  string `yaml:"run"`
+				Name  string `yaml:"name"`
+				Run   string `yaml:"run"`
+				Shell string `yaml:"shell"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
@@ -62,6 +66,7 @@ case "$1" in
     ;;
   test)
     { printf '%s\n' "$@"; printf '%s\n' '--end--'; } >> "$TEST_ARGS"
+    exit "$GO_TEST_EXIT"
     ;;
   *) exit 93 ;;
 esac
@@ -73,14 +78,32 @@ esac
 				continue
 			}
 			checked++
-			for _, exit := range []string{"0", "7"} {
-				t.Run(job+"/"+step.Name+"/quarantine-exit-"+exit, func(t *testing.T) {
+			// GitHub's shell for a `run` step on Linux: `bash -e {0}` when
+			// the step names none, `bash --noprofile --norc -eo pipefail
+			// {0}` for `shell: bash` (tests.yml sets no `defaults`).
+			var flags []string
+			switch step.Shell {
+			case "":
+				flags = []string{"-e"}
+			case "bash":
+				flags = []string{"-eo", "pipefail"}
+			default:
+				t.Fatalf("%s step %q runs under shell %q, which this test does not model", job, step.Name, step.Shell)
+			}
+			for _, tc := range []struct{ name, exit, goTestExit string }{
+				{"quarantine-exit-0", "0", "0"},
+				{"quarantine-exit-7", "7", "0"},
+				{"go-test-fails", "0", "1"},
+			} {
+				exit := tc.exit
+				t.Run(job+"/"+step.Name+"/"+tc.name, func(t *testing.T) {
 					dir := t.TempDir()
 					if err := os.WriteFile(filepath.Join(dir, "go"), []byte(fakeGo), 0o755); err != nil {
 						t.Fatal(err)
 					}
 					testArgs, quarantineArgs := filepath.Join(dir, "test"), filepath.Join(dir, "quarantine")
-					cmd := exec.Command(bash, "--noprofile", "--norc", "-e", "-c", strings.ReplaceAll(step.Run, "${{ matrix.shard }}", "0"))
+					args := append([]string{"--noprofile", "--norc"}, flags...)
+					cmd := exec.Command(bash, append(args, "-c", strings.ReplaceAll(step.Run, "${{ matrix.shard }}", "0"))...)
 					cmd.Dir = dir
 					cmd.Env = []string{
 						"PATH=" + dir + string(os.PathListSeparator) + "/usr/bin:/bin",
@@ -88,8 +111,18 @@ esac
 						"TEST_ARGS=" + testArgs,
 						"QUARANTINE_ARGS=" + quarantineArgs,
 						"QUARANTINE_EXIT=" + exit,
+						"GO_TEST_EXIT=" + tc.goTestExit,
 					}
 					output, runErr := cmd.CombinedOutput()
+					if tc.goTestExit != "0" {
+						if _, err := os.Stat(testArgs); err != nil {
+							t.Fatalf("the step ran no go test: %v\n%s", err, output)
+						}
+						if runErr == nil {
+							t.Fatalf("the step succeeded after go test failed: its aggregator would read success over red tests\n%s", output)
+						}
+						return
+					}
 					if exit != "0" {
 						if runErr == nil {
 							t.Fatalf("the step succeeded after the quarantine list was refused: %s", output)
