@@ -188,6 +188,12 @@ type RuntimeError struct {
 	NodeID  string    // node where the error originated (may be empty)
 	Hint    string    // suggested resolution for the user
 	Cause   error     // underlying error (may be nil)
+	// Quotes is the error Message quotes whole (may be nil), named when the
+	// Cause is not that error but something its chain carries: a fan-out
+	// join quoting the branch error it settles on, with the sentinel or the
+	// loop decline that error carries as its Cause. Error() reads it to keep
+	// a Cause the quote already prints out of the tail.
+	Quotes error
 	// AlsoNeedsForce marks a refusal of its own consent that also names a
 	// change only --force accepts (WithSourceChange,
 	// WithArtifactContractChange): the resume needs both.
@@ -197,29 +203,64 @@ type RuntimeError struct {
 // Error prints the code, the message, the node and the cause's text — once.
 // A message that ends by quoting its cause (a node failure's
 // `node "x" execution failed: <cause>`, a subbot node's
-// `subbot "x" (source "y"): <child's error>`) or that is the cause's text
-// keeps the cause out of the tail: printing it again would double the text
-// at every level of a nested chain, a subbot tree carrying its leaf's words
-// 2^depth times. A cause whose text appears elsewhere in the message, or
-// ends it inside a word, is printed. The cause stays in the chain through
-// Unwrap either way.
+// `subbot "x" (source "y"): <child's error>`), that is the cause's text, or
+// that quotes an error (Quotes) whose chain carries the cause and whose text
+// prints it (a fan-out join quoting its branch's error, with the sentinel
+// that error carries as its cause) keeps the cause out of the tail: printing
+// it again would repeat the text at every level of a nested chain, a subbot
+// tree carrying its leaf's words 2^depth times and a tree of fan-outs its
+// sentinel once per level. A cause whose text the message names only by
+// coincidence — elsewhere in the message, inside a word, or in a quoted
+// error whose chain does not carry it — is printed. The cause stays in the
+// chain through Unwrap either way.
 func (e *RuntimeError) Error() string {
 	s := fmt.Sprintf("[%s] %s", e.Code, e.Message)
 	if e.NodeID != "" {
 		s += fmt.Sprintf(" (node: %s)", e.NodeID)
 	}
 	if e.Cause != nil {
-		if cause := fmt.Sprint(e.Cause); !messageQuotesCause(e.Message, cause) {
+		if cause := fmt.Sprint(e.Cause); !e.messageQuotesCause(cause) {
 			s += ": " + cause
 		}
 	}
 	return s
 }
 
-// messageQuotesCause reports whether message already carries cause as its
-// own tail, `...: <cause>`, or is cause's text.
-func messageQuotesCause(message, cause string) bool {
-	return message == cause || strings.HasSuffix(message, ": "+cause)
+// messageQuotesCause reports whether the message already prints cause, the
+// text of e.Cause: as its own tail, `...: <cause>`, as its whole text, or
+// inside the error it quotes whole (Quotes) when that error's chain carries
+// e.Cause and its text prints cause as a quote (quotesErrorText).
+func (e *RuntimeError) messageQuotesCause(cause string) bool {
+	if e.Message == cause || strings.HasSuffix(e.Message, ": "+cause) {
+		return true
+	}
+	if e.Quotes == nil || cause == "" || !errors.Is(e.Quotes, e.Cause) {
+		return false
+	}
+	quoted := fmt.Sprint(e.Quotes)
+	return strings.Contains(e.Message, quoted) && quotesErrorText(quoted, cause)
+}
+
+// quotesErrorText reports whether text prints cause where an error chain
+// prints a wrapped error: at the start of the text or after `: ` (or a line
+// break, errors.Join's separator), and followed by the end of the text, by
+// `: `, by ` (` — a RuntimeError's ` (node: x)` — or by a line break. Text
+// that holds cause only inside other words does not quote it.
+func quotesErrorText(text, cause string) bool {
+	for from := 0; ; {
+		i := strings.Index(text[from:], cause)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		end := start + len(cause)
+		before, after := text[:start], text[end:]
+		if (before == "" || strings.HasSuffix(before, ": ") || strings.HasSuffix(before, "\n")) &&
+			(after == "" || strings.HasPrefix(after, ": ") || strings.HasPrefix(after, " (") || strings.HasPrefix(after, "\n")) {
+			return true
+		}
+		from = start + 1
+	}
 }
 
 func (e *RuntimeError) Unwrap() error { return e.Cause }

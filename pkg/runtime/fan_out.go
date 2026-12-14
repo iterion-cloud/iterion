@@ -398,9 +398,12 @@ func (e *Engine) collectBranches(ctx context.Context, branchCtx context.Context,
 		}
 	}
 	if amb := firstAmbiguousBranchErr(byBranchID(results)); amb != nil {
+		// The stop quotes the branch's error and wraps it, as the joins'
+		// stops do: a record keeps the message alone, and an undecided
+		// effect's own words are what tell the operator what to check.
 		return results, &RuntimeError{
 			Code: ErrCodeAmbiguousEffect, NodeID: routerNodeID,
-			Message: "fan-out stops on an undecided branch", Cause: amb,
+			Message: fmt.Sprintf("fan-out stops on an undecided branch: %v", amb), Cause: amb,
 		}
 	}
 	if ctxErr == nil {
