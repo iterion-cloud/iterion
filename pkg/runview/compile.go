@@ -404,15 +404,47 @@ func relLaunchError(path, bundleDir, openedDir string, u *unit.Unit, err error) 
 // CutLaunchRefusal is the launch path's cut (relLaunchError) for a refusal
 // about the workflow at path that a surface outside compileForLaunch shows
 // to a client: a delegated launch's guard compile, the bundle walk a run's
-// bot origin is inferred from, the in-process resolve of a subbot's
-// `bot://` source. bundleDir is the stored bot bundle the compile opened,
-// or the work dir a `bot://` source resolves out of (its bots.lock, its
-// .botz/ tree) — absolute, "" when none; the directory a bundle walk met
-// its error at rides err (*bundle.WalkError). The text keeps the OS error,
-// the chain keeps err. The CLI never calls it: its names are the ones the
-// operator typed.
+// bot origin is inferred from. bundleDir is the stored bot bundle the
+// compile opened ("" when none); the directory a bundle walk met its error
+// at rides err (*bundle.WalkError). The text keeps the OS error, the chain
+// keeps err. The CLI never calls it: its names are the ones the operator
+// typed.
 func CutLaunchRefusal(path, bundleDir string, err error) error {
 	return relLaunchError(path, bundleDir, "", nil, err)
+}
+
+// cutBotSourceRefusal is the cut for the in-process resolve of a subbot's
+// `bot://` source, whose refusal names files under two roots: the parent
+// workflow's directory (the consumer bundle, and the directory its walk
+// met an error at) and the work dir the source resolves out of (its
+// bots.lock, its .botz/ tree). The parent's directory is cut first, so a
+// file under both reads relative to the parent, and a parent path that
+// holds the work dir as an inner segment (a short work dir such as /work,
+// a parent under /data/work/...) is cut whole before the work dir's cut
+// runs. Each cut rewrites a name only where it STARTS (cutWalkDir), so a
+// work dir that holds the parent's directory as an inner segment keeps its
+// names whole for its own cut. The text keeps the OS error, the chain
+// keeps err.
+func cutBotSourceRefusal(parentPath, workDir string, err error) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	if abs, aerr := filepath.Abs(parentPath); parentPath != "" && aerr == nil {
+		own := filepath.Dir(abs)
+		text = cutWalkDir(own, own, text)
+		var walk *bundle.WalkError
+		if errors.As(err, &walk) {
+			text = cutWalkDir(own, walk.Dir, text)
+		}
+	}
+	if wd := absDir(workDir); wd != "" {
+		text = cutWalkDir(wd, wd, text)
+	}
+	if text == err.Error() {
+		return err
+	}
+	return &launchCutError{text: text, err: err}
 }
 
 // absDir is a work dir made absolute, the spelling a `bot://` resolve

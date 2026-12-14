@@ -43,13 +43,70 @@ func installShared(t *testing.T, workDir string) string {
 	return hash
 }
 
+// botSourceLayout places the parent workflow's consumer bundle and the
+// server work dir relative to each other: consumer is the directory of the
+// parent workflow, workDir the service's work dir, absolute the
+// directories no refusal may name, and work the work dir as a name relative
+// to the parent's directory when it lies under it ("" otherwise).
+type botSourceLayout struct {
+	consumer, workDir string
+	absolute          []string
+	work              string
+}
+
+// botSourceLayouts are the placements the cut must hold under: the parent
+// outside the work dir (the store's materialised copy of a bundle's main),
+// under it (a checkout's own bot), the work dir as an inner segment of the
+// parent's path and the parent's directory as one of the work dir's (a
+// short container work dir such as /work, beside /data/work/...), and the
+// work dir under the parent's directory.
+func botSourceLayouts(t *testing.T) map[string]func(t *testing.T) botSourceLayout {
+	t.Helper()
+	return map[string]func(t *testing.T) botSourceLayout{
+		"the parent outside the work dir": func(t *testing.T) botSourceLayout {
+			root, workDir := t.TempDir(), gittest.SourceRepo(t)
+			return botSourceLayout{consumer: filepath.Join(root, "bots", "consumer"), workDir: workDir, absolute: []string{root, workDir}}
+		},
+		"the parent under the work dir": func(t *testing.T) botSourceLayout {
+			workDir := gittest.SourceRepo(t)
+			return botSourceLayout{consumer: filepath.Join(workDir, "bots", "consumer"), workDir: workDir, absolute: []string{workDir}}
+		},
+		"the work dir an inner segment of the parent's path": func(t *testing.T) botSourceLayout {
+			outer, workDir := t.TempDir(), gittest.SourceRepo(t)
+			return botSourceLayout{consumer: filepath.Join(outer, workDir, "bots", "consumer"), workDir: workDir, absolute: []string{outer, workDir}}
+		},
+		"the parent's directory an inner segment of the work dir": func(t *testing.T) botSourceLayout {
+			root, outer := t.TempDir(), t.TempDir()
+			consumer := filepath.Join(root, "bots", "consumer")
+			workDir := filepath.Join(outer, consumer)
+			if err := os.MkdirAll(workDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			gittest.InitRepo(t, workDir)
+			return botSourceLayout{consumer: consumer, workDir: workDir, absolute: []string{root, outer}}
+		},
+		"the work dir under the parent's directory": func(t *testing.T) botSourceLayout {
+			root := t.TempDir()
+			consumer := filepath.Join(root, "bots", "consumer")
+			workDir := filepath.Join(consumer, "w")
+			if err := os.MkdirAll(workDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			gittest.InitRepo(t, workDir)
+			return botSourceLayout{consumer: consumer, workDir: workDir, absolute: []string{root}, work: "w/"}
+		},
+	}
+}
+
 // A `bot://` source the studio's in-process runner cannot resolve is
-// refused with the consumer bundle's files named relative to the parent
-// workflow and the server work dir's files (its bots.lock, its .botz tree)
-// relative to that work dir — never by an absolute server path: the
-// refusal is the parent's failure on the run console (#4295). The refusal
-// stays untyped, the OS error stays in its chain, and the CLI's resolver
-// keeps the absolute names.
+// refused with the files under the parent workflow's directory (the
+// consumer bundle's) named relative to the parent, and the server work
+// dir's other files (its bots.lock, its .botz tree) relative to that work
+// dir — never by an absolute server path, nor by a name mangled where one
+// directory is an inner segment of the other's path: the refusal is the
+// parent's failure on the run console (#4295). The refusal stays untyped,
+// the OS error stays in its chain, and the CLI's resolver keeps the
+// absolute names.
 func TestInProcessSubbotRunnerCutsTheBotSourceRefusal(t *testing.T) {
 	if _, err := os.ReadFile(procSelfMem); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("precondition: reading %s = %v, want EIO", procSelfMem, err)
@@ -58,7 +115,9 @@ func TestInProcessSubbotRunnerCutsTheBotSourceRefusal(t *testing.T) {
 		name string
 		// arm lays the consumer bundle (at consumer) and the work dir's
 		// lock and install (at workDir).
-		arm   func(t *testing.T, consumer, workDir string)
+		arm func(t *testing.T, consumer, workDir string)
+		// want is the text the refusal reads, {w} standing for the work dir
+		// as the parent's directory names it.
 		want  string
 		errno syscall.Errno
 	}{
@@ -76,7 +135,7 @@ func TestInProcessSubbotRunnerCutsTheBotSourceRefusal(t *testing.T) {
 				writeFile(t, consumer, "manifest.yaml", consumerManifest)
 				writeFile(t, workDir, "bots.lock", "version: [broken\n")
 			},
-			want: "bot dependencies: parse bots.lock: ",
+			want: "bot dependencies: parse {w}bots.lock: ",
 		},
 		{
 			name: "a bots.lock without the dependency",
@@ -84,7 +143,7 @@ func TestInProcessSubbotRunnerCutsTheBotSourceRefusal(t *testing.T) {
 				writeFile(t, consumer, "manifest.yaml", consumerManifest)
 				writeFile(t, workDir, "bots.lock", "version: 1\ndependencies: {}\n")
 			},
-			want: `has no exact "shared" entry in bots.lock`,
+			want: `has no exact "shared" entry in {w}bots.lock`,
 		},
 		{
 			name: "a dependency not materialized",
@@ -92,7 +151,7 @@ func TestInProcessSubbotRunnerCutsTheBotSourceRefusal(t *testing.T) {
 				writeFile(t, consumer, "manifest.yaml", consumerManifest)
 				writeFile(t, workDir, "bots.lock", botsLock(strings.Repeat("0", 64)))
 			},
-			want:  `bot dependency "shared" is not materialized at .botz/shared; run`,
+			want:  `bot dependency "shared" is not materialized at {w}.botz/shared; run`,
 			errno: syscall.ENOENT,
 		},
 		{
@@ -107,57 +166,56 @@ func TestInProcessSubbotRunnerCutsTheBotSourceRefusal(t *testing.T) {
 				}
 				symlinkIn(t, installed, "manifest.yaml", procSelfMem)
 			},
-			want:  "read .botz/shared/manifest.yaml: input/output error",
+			want:  "read {w}.botz/shared/manifest.yaml: input/output error",
 			errno: syscall.EIO,
 		},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			// The parent lies outside the work dir — the store's materialised
-			// copy of a bundle's main does — so each root is cut on its own.
-			consumerRoot, workDir := t.TempDir(), gittest.SourceRepo(t)
-			consumer := filepath.Join(consumerRoot, "bots", "consumer")
-			parent := filepath.Join(consumer, "main.bot")
-			writeFile(t, consumer, "main.bot", "workflow consumer:\n  entry: done\n")
-			row.arm(t, consumer, workDir)
-			svc, err := NewService(t.TempDir(), WithLogger(iterlog.Nop()), WithWorkDir(workDir))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer stopService(t, svc)
-			if _, err := svc.store.CreateRun(t.Context(), "parent", "parent", nil); err != nil {
-				t.Fatal(err)
-			}
-			const source = "bot://shared/plan"
-			_, refusal := svc.subbotRunnerFor(parent, iterlog.Nop())(boundLegacySubbotFixture(t, t.Context(), "parent"), runtime.SubbotRequest{
-				ParentRunID: "parent", NodeID: "child", ReattachKey: "child", Source: source,
-			})
-			if refusal == nil {
-				t.Fatal("the fixture no longer arms the case: the source resolved")
-			}
-			text := refusal.Error()
-			if !strings.HasPrefix(text, `resolve child "`+source+`": `) {
-				t.Fatalf("the refusal is not the source's resolve refusal: %v", refusal)
-			}
-			for _, abs := range []string{consumerRoot, workDir} {
-				if strings.Contains(text, abs) {
-					t.Errorf("the refusal names the server's absolute path %s: %v", abs, refusal)
+		for layoutName, layout := range botSourceLayouts(t) {
+			t.Run(row.name+"/"+layoutName, func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				l := layout(t)
+				parent := filepath.Join(l.consumer, "main.bot")
+				writeFile(t, l.consumer, "main.bot", "workflow consumer:\n  entry: done\n")
+				row.arm(t, l.consumer, l.workDir)
+				svc, err := NewService(t.TempDir(), WithLogger(iterlog.Nop()), WithWorkDir(l.workDir))
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			if !strings.Contains(text, row.want) {
-				t.Errorf("the refusal does not read %q: %v", row.want, refusal)
-			}
-			if row.errno != 0 && !errors.Is(refusal, row.errno) {
-				t.Errorf("the refusal lost %v from its chain: %v", row.errno, refusal)
-			}
-			var typed *runtime.RuntimeError
-			if errors.As(refusal, &typed) {
-				t.Errorf("the refusal is typed %s, want the untyped error a retry re-drives: %v", typed.Code, refusal)
-			}
-			_, cliErr := subbotsource.NewResolver(subbotsource.ResolverOptions{WorkDir: workDir}).Resolve(t.Context(), parent, source)
-			if cliErr == nil || !strings.Contains(cliErr.Error(), consumerRoot) && !strings.Contains(cliErr.Error(), workDir) {
-				t.Errorf("the CLI's resolver no longer names an absolute path: %v", cliErr)
-			}
-		})
+				defer stopService(t, svc)
+				if _, err := svc.store.CreateRun(t.Context(), "parent", "parent", nil); err != nil {
+					t.Fatal(err)
+				}
+				const source = "bot://shared/plan"
+				_, refusal := svc.subbotRunnerFor(parent, iterlog.Nop())(boundLegacySubbotFixture(t, t.Context(), "parent"), runtime.SubbotRequest{
+					ParentRunID: "parent", NodeID: "child", ReattachKey: "child", Source: source,
+				})
+				if refusal == nil {
+					t.Fatal("the fixture no longer arms the case: the source resolved")
+				}
+				text := refusal.Error()
+				if !strings.HasPrefix(text, `resolve child "`+source+`": `) {
+					t.Fatalf("the refusal is not the source's resolve refusal: %v", refusal)
+				}
+				for _, abs := range l.absolute {
+					if strings.Contains(text, abs) {
+						t.Errorf("the refusal names the server's absolute path %s: %v", abs, refusal)
+					}
+				}
+				if want := strings.ReplaceAll(row.want, "{w}", l.work); !strings.Contains(text, want) {
+					t.Errorf("the refusal does not read %q: %v", want, refusal)
+				}
+				if row.errno != 0 && !errors.Is(refusal, row.errno) {
+					t.Errorf("the refusal lost %v from its chain: %v", row.errno, refusal)
+				}
+				var typed *runtime.RuntimeError
+				if errors.As(refusal, &typed) {
+					t.Errorf("the refusal is typed %s, want the untyped error a retry re-drives: %v", typed.Code, refusal)
+				}
+				_, cliErr := subbotsource.NewResolver(subbotsource.ResolverOptions{WorkDir: l.workDir}).Resolve(t.Context(), parent, source)
+				if cliErr == nil || !strings.Contains(cliErr.Error(), l.consumer) && !strings.Contains(cliErr.Error(), l.workDir) {
+					t.Errorf("the CLI's resolver no longer names an absolute path: %v", cliErr)
+				}
+			})
+		}
 	}
 }
