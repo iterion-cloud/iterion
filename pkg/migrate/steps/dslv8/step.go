@@ -104,15 +104,18 @@ func (s *Step) Census(ctx context.Context, src migrate.Source) (migrate.Census, 
 	if err != nil {
 		return migrate.Census{}, err
 	}
-	versions, err := botsource.ScanVersions(ctx, src.Mongo.Collection(botsource.VersionsCollectionName))
-	if err != nil {
+	var history []snapshot
+	if err := botsource.EachVersion(ctx, src.Mongo.Collection(botsource.VersionsCollectionName), func(v botsource.BotSource) error {
+		history = append(history, snapshotOf(v))
+		return nil
+	}); err != nil {
 		return migrate.Census{}, err
 	}
 	sv, err := s.survey(ctx, rows)
 	if err != nil {
 		return migrate.Census{}, err
 	}
-	return migrate.Census{Fingerprint: sv.fingerprint, Count: sv.count, Notes: sv.report(versions)}, nil
+	return migrate.Census{Fingerprint: sv.fingerprint, Count: sv.count, Notes: sv.report(history)}, nil
 }
 
 // Apply implements migrate.Step: it plans every live row again, refuses a

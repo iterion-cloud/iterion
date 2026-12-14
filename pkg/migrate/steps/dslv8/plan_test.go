@@ -340,22 +340,31 @@ func TestTheSurveyFingerprintsTheRowsAndTheBuild(t *testing.T) {
 }
 
 // The history a pin certified is read and never rewritten: its versions
-// still in profile 1 are named per row, a deleted row's included.
+// still in profile 1 are named per row, by version, a deleted row's
+// included, whatever order the scan visits them in.
 func TestTheReportNamesTheHistoryStillInProfileOne(t *testing.T) {
 	sv, err := (&Step{}).survey(context.Background(), []botsource.BotSource{cleanRow()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	v1, v2 := looseRow(), cleanRow()
-	v1.ID, v1.Version, v2.ID, v2.Version = "row-clean", 1, "row-clean", 2
+	v1, v2, v3 := looseRow(), cleanRow(), looseRow()
+	v1.ID, v1.Version, v2.ID, v2.Version, v3.ID, v3.Version = "row-clean", 1, "row-clean", 2, "row-clean", 3
+	v1.Slug, v3.Slug = "clean", "clean"
 	gone := looseRow()
 	gone.ID, gone.Version = "row-gone", 4
-	notes := sv.report([]botsource.BotSource{v1, v2, gone})
-	joined := strings.Join(notes, "\n")
-	if !strings.Contains(notes[0], "2 past version(s) hold one") ||
-		!strings.Contains(joined, "history team-b/clean (row-clean): v1 hold a .bot in profile 1") ||
-		!strings.Contains(joined, "history team-b/loose (row-gone, deleted): v4 hold") {
-		t.Fatalf("history lines:\n%s", joined)
+	visited := []snapshot{snapshotOf(v1), snapshotOf(v2), snapshotOf(v3), snapshotOf(gone)}
+	for _, order := range [][]int{{0, 1, 2, 3}, {3, 2, 1, 0}} {
+		var history []snapshot
+		for _, i := range order {
+			history = append(history, visited[i])
+		}
+		notes := sv.report(history)
+		joined := strings.Join(notes, "\n")
+		if !strings.Contains(notes[0], "3 past version(s) hold one") ||
+			!strings.Contains(joined, "history team-b/clean (row-clean): v1, v3 hold a .bot in profile 1") ||
+			!strings.Contains(joined, "history team-b/loose (row-gone, deleted): v4 hold") {
+			t.Fatalf("history lines, visited in order %v:\n%s", order, joined)
+		}
 	}
 }
 

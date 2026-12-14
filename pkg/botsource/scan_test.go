@@ -1,7 +1,12 @@
 package botsource
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"runtime"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -10,9 +15,9 @@ import (
 )
 
 // The migration scans read every tenant's live rows sorted by id, and
-// every retained snapshot under its row's id — a deleted row's included —
-// sorted by row id then version; a snapshot this store did not write
-// fails the scan rather than being read under a guessed row.
+// visit every retained snapshot under its row's id — a deleted row's
+// included; a snapshot this store did not write fails the scan rather than
+// being read under a guessed row.
 func TestMongoScansReadEveryTenantsRowsAndSnapshots(t *testing.T) {
 	st, ctx, t1, t2 := newMongoStoreForTest(t)
 	platform := store.WithTenant(ctx, PlatformTenantID)
@@ -59,31 +64,94 @@ func TestMongoScansReadEveryTenantsRowsAndSnapshots(t *testing.T) {
 		}
 	}
 
-	snaps, err := ScanVersions(ctx, st.versions)
-	if err != nil {
-		t.Fatalf("ScanVersions: %v", err)
-	}
 	var got []string
-	for i, s := range snaps {
-		if i > 0 && (snaps[i-1].ID > s.ID || (snaps[i-1].ID == s.ID && snaps[i-1].Version >= s.Version)) {
-			t.Fatalf("ScanVersions is not sorted by row id then version: %s:%d before %s:%d", snaps[i-1].ID, snaps[i-1].Version, s.ID, s.Version)
-		}
+	if err := EachVersion(ctx, st.versions, func(s BotSource) error {
 		got = append(got, fmt.Sprintf("%s:%d", s.ID, s.Version))
+		return nil
+	}); err != nil {
+		t.Fatalf("EachVersion: %v", err)
 	}
 	want := map[string]bool{a.ID + ":1": true, a.ID + ":2": true, b.ID + ":1": true, p.ID + ":1": true, gone.ID + ":1": true}
 	if len(got) != len(want) {
-		t.Fatalf("ScanVersions read %v, want %v", got, want)
+		t.Fatalf("EachVersion visited %v, want %v", got, want)
 	}
 	for _, g := range got {
 		if !want[g] {
-			t.Fatalf("ScanVersions read %v, want %v", got, want)
+			t.Fatalf("EachVersion visited %v, want %v", got, want)
 		}
+	}
+
+	stop := errors.New("stop")
+	visits := 0
+	if err := EachVersion(ctx, st.versions, func(BotSource) error { visits++; return stop }); !errors.Is(err, stop) || visits != 1 {
+		t.Fatalf("a visit that fails: err %v after %d visit(s), want its error after the first", err, visits)
 	}
 
 	if _, err := st.versions.InsertOne(ctx, bson.M{"_id": "stray", "tenant_id": "team-1", "version": 3}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ScanVersions(ctx, st.versions); err == nil {
-		t.Fatal("ScanVersions read a snapshot whose _id names no row and version")
+	if err := EachVersion(ctx, st.versions, func(BotSource) error { return nil }); err == nil {
+		t.Fatal("EachVersion visited a snapshot whose _id names no row and version")
+	}
+}
+
+// A scan of the history holds the snapshot it visits and the cursor's
+// batch, never the history whole: a row whose many retained versions each
+// carry a large file is visited with the heap grown by far less than
+// those versions weigh.
+func TestMongoEachVersionHoldsOneSnapshotAtATime(t *testing.T) {
+	st, ctx, t1, _ := newMongoStoreForTest(t)
+	const versions, fileBytes = 64, 1 << 20
+	seedHeavyHistory(t, st, t1, versions, fileBytes)
+
+	heap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		return int64(ms.HeapAlloc)
+	}
+	base, peak, visited := heap(), int64(0), 0
+	if err := EachVersion(ctx, st.versions, func(BotSource) error {
+		visited++
+		peak = max(peak, heap())
+		return nil
+	}); err != nil {
+		t.Fatalf("EachVersion: %v", err)
+	}
+	if visited != versions {
+		t.Fatalf("visited %d snapshots, want %d", visited, versions)
+	}
+	whole := int64(versions * fileBytes)
+	grown := peak - base
+	t.Logf("history %d MiB, heap grown by %d MiB at most during the scan", whole>>20, grown>>20)
+	if grown > whole/2 {
+		t.Fatalf("the heap grew by %d MiB during the scan of a %d MiB history: the scan holds the history whole", grown>>20, whole>>20)
+	}
+}
+
+// seedHeavyHistory writes one row versions times, each version carrying
+// a distinct random file of fileBytes, so its history holds versions
+// snapshots.
+func seedHeavyHistory(t *testing.T, st *MongoStore, ctx context.Context, versions, fileBytes int) {
+	t.Helper()
+	body := func() string {
+		b := make([]byte, fileBytes/2)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		return hex.EncodeToString(b)
+	}
+	src := validSource("team-1", "heavy")
+	src.Files["prompts/big.md"] = body()
+	row, err := st.Create(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < versions; i++ {
+		row.Files = map[string]string{MainBotFile: src.Files[MainBotFile], "prompts/big.md": body()}
+		if row, err = st.Update(ctx, row); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

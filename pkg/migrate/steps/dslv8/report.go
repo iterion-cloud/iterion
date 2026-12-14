@@ -2,6 +2,7 @@ package dslv8
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/botsource"
@@ -10,7 +11,7 @@ import (
 // report is the census notes: a summary line, then each row's lines in
 // the order the rows were read, then each row's history still in profile
 // 1. Every line opens with its kind; docs/migrations/v8.md documents them.
-func (sv survey) report(versions []botsource.BotSource) []string {
+func (sv survey) report(history []snapshot) []string {
 	var rewrite, held, refused, unchanged, left, profileOne int
 	var lines []string
 	for _, p := range sv.plans {
@@ -50,10 +51,24 @@ func (sv survey) report(versions []botsource.BotSource) []string {
 			lines = append(lines, fmt.Sprintf("profile-1 %s: v8 reads profile 2 only, and these stay in profile 1: %s", src, strings.Join(p.profileOne, ", ")))
 		}
 	}
-	history := historyLines(sv.plans, versions)
+	past := historyLines(sv.plans, history)
 	summary := fmt.Sprintf("%d source(s): %d to rewrite, %d held, %d refused, %d unchanged; %d construct(s) left to their author; %d source(s) keep a .bot in profile 1; %d past version(s) hold one",
-		len(sv.plans), rewrite, held, refused, unchanged, left, profileOne, history.versions)
-	return append(append([]string{summary}, lines...), history.lines...)
+		len(sv.plans), rewrite, held, refused, unchanged, left, profileOne, past.versions)
+	return append(append([]string{summary}, lines...), past.lines...)
+}
+
+// snapshot is what the report keeps of one retained version of a row:
+// whose it is and whether a `.bot` of it is in profile 1, never its files.
+type snapshot struct {
+	rowID, tenant, slug string
+	version             int
+	profileOne          bool
+}
+
+// snapshotOf is what the report keeps of the retained version v, whose ID
+// is its row's.
+func snapshotOf(v botsource.BotSource) snapshot {
+	return snapshot{rowID: v.ID, tenant: v.TenantID, slug: v.Slug, version: v.Version, profileOne: len(profileOneFiles(v.Files)) > 0}
 }
 
 // historyReport is the snapshots still in profile 1: one line per row.
@@ -63,27 +78,35 @@ type historyReport struct {
 }
 
 // historyLines names, per row, the retained snapshots that hold a `.bot`
-// in profile 1. They are the history a pin certified, never rewritten:
-// each expires BotSourceVersionTTLDays after its write.
-func historyLines(plans []rowPlan, versions []botsource.BotSource) historyReport {
+// in profile 1, by row id then version. They are the history a pin
+// certified, never rewritten: each expires BotSourceVersionTTLDays after
+// its write.
+func historyLines(plans []rowPlan, history []snapshot) historyReport {
 	live := map[string]bool{}
 	for _, p := range plans {
 		live[p.row.ID] = true
 	}
+	snaps := slices.Clone(history)
+	slices.SortStableFunc(snaps, func(a, b snapshot) int {
+		if c := strings.Compare(a.rowID, b.rowID); c != 0 {
+			return c
+		}
+		return a.version - b.version
+	})
 	var out historyReport
-	for i := 0; i < len(versions); {
+	for i := 0; i < len(snaps); {
 		j := i
 		var held []string
-		for ; j < len(versions) && versions[j].ID == versions[i].ID; j++ {
-			if len(profileOneFiles(versions[j].Files)) > 0 {
-				held = append(held, fmt.Sprintf("v%d", versions[j].Version))
+		for ; j < len(snaps) && snaps[j].rowID == snaps[i].rowID; j++ {
+			if snaps[j].profileOne {
+				held = append(held, fmt.Sprintf("v%d", snaps[j].version))
 			}
 		}
 		if len(held) > 0 {
-			row := versions[j-1]
-			name := fmt.Sprintf("%s/%s (%s)", row.TenantID, row.Slug, row.ID)
-			if !live[row.ID] {
-				name = fmt.Sprintf("%s/%s (%s, deleted)", row.TenantID, row.Slug, row.ID)
+			last := snaps[j-1]
+			name := fmt.Sprintf("%s/%s (%s)", last.tenant, last.slug, last.rowID)
+			if !live[last.rowID] {
+				name = fmt.Sprintf("%s/%s (%s, deleted)", last.tenant, last.slug, last.rowID)
 			}
 			out.versions += len(held)
 			out.lines = append(out.lines, fmt.Sprintf("history %s: %s hold a .bot in profile 1; history is never rewritten and each version expires %d days after its write",
