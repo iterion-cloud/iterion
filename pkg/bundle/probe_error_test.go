@@ -44,13 +44,13 @@ func loopAt(t *testing.T, p string) {
 	}
 }
 
-// A marker the bundle probe cannot read — an open or a stat that fails for
-// another reason than the entry's absence — is the error of every opener
-// and every probe that answers for a workflow path, never the "not a
-// bundle" verdict that compiles a bundle's workflow alone; the wrappers
-// that answer without an error keep answering "".
-func TestBundleProbe_AnErrorOtherThanAbsenceIsTheProbesError(t *testing.T) {
-	for _, marker := range []string{ManifestFile, ManifestFileAlt, DirSkills, DirPresets} {
+// A manifest the bundle probe cannot read — an open that fails for another
+// reason than the file's absence — is the error of every probe that answers
+// for the bundle's main.bot or a sibling entry, never the "not a bundle"
+// verdict that compiles a bundle's workflow alone; the wrappers that answer
+// without an error keep answering "".
+func TestBundleProbe_AnUnreadableManifestIsTheProbesError(t *testing.T) {
+	for _, marker := range []string{ManifestFile, ManifestFileAlt} {
 		t.Run(marker, func(t *testing.T) {
 			dir := probedBundle(t)
 			if marker == ManifestFileAlt {
@@ -62,15 +62,8 @@ func TestBundleProbe_AnErrorOtherThanAbsenceIsTheProbesError(t *testing.T) {
 			}
 			loopAt(t, filepath.Join(dir, marker))
 			main := filepath.Join(dir, MainBotFile)
-			export := filepath.Join(dir, "workflows", "export.bot")
-			for name, open := range map[string]func() (*Bundle, error){
-				"OpenForWorkflow main.bot":         func() (*Bundle, error) { return OpenForWorkflow(main) },
-				"OpenForWorkflow export":           func() (*Bundle, error) { return OpenForWorkflow(export) },
-				"OpenForWorkflowHandedOver export": func() (*Bundle, error) { return OpenForWorkflowHandedOver(export) },
-			} {
-				if b, err := open(); b != nil || !errors.Is(err, syscall.ELOOP) {
-					t.Errorf("%s = (%v, %v), want the probe's ELOOP", name, b, err)
-				}
+			if b, err := OpenForWorkflow(main); b != nil || !errors.Is(err, syscall.ELOOP) {
+				t.Errorf("OpenForWorkflow main.bot = (%v, %v), want the probe's ELOOP", b, err)
 			}
 			for name, probe := range map[string]func() (string, error){
 				"ProbeDirForMainBot": func() (string, error) { return ProbeDirForMainBot(main) },
@@ -85,6 +78,178 @@ func TestBundleProbe_AnErrorOtherThanAbsenceIsTheProbesError(t *testing.T) {
 			}
 			if claimed, _, reason := DirClaim(dir); claimed || !strings.Contains(reason, syscall.ELOOP.Error()) {
 				t.Errorf("DirClaim = (%v, %q), want unclaimed with the probe's error as its reason", claimed, reason)
+			}
+		})
+	}
+}
+
+// A skills/ or presets/ marker whose stat fails for another reason than its
+// absence does not outweigh a marker that claims the directory: a valid
+// manifest beside it still makes a bundle on every surface — discovery's
+// DirClaim included, which would otherwise list the bundle's workflows/ and
+// plugins/ as loose bots — and the openers then hand the stat's error up
+// from the bundle's layout. With no other marker, the unprobed one is the
+// probes' error.
+func TestBundleProbe_AClaimingMarkerOutweighsOneThatCannotBeProbed(t *testing.T) {
+	for _, marker := range []string{DirSkills, DirPresets} {
+		t.Run(marker+" beside a valid manifest", func(t *testing.T) {
+			dir := probedBundle(t)
+			loopAt(t, filepath.Join(dir, marker))
+			main := filepath.Join(dir, MainBotFile)
+			export := filepath.Join(dir, "workflows", "export.bot")
+			if claimed, openable, reason := DirClaim(dir); !claimed || !openable {
+				t.Errorf("DirClaim = (%v, %v, %q), want claimed and openable by its manifest", claimed, openable, reason)
+			}
+			for name, probe := range map[string]func() (string, error){
+				"ProbeDirForMainBot": func() (string, error) { return ProbeDirForMainBot(main) },
+				"ProbeDirForEntry":   func() (string, error) { return ProbeDirForEntry(filepath.Join(dir, "extend.bot")) },
+			} {
+				if got, err := probe(); got != dir || err != nil {
+					t.Errorf("%s = (%q, %v), want (%q, nil)", name, got, err, dir)
+				}
+			}
+			for name, open := range map[string]func() (*Bundle, error){
+				"OpenForWorkflow main.bot":         func() (*Bundle, error) { return OpenForWorkflow(main) },
+				"OpenForWorkflow export":           func() (*Bundle, error) { return OpenForWorkflow(export) },
+				"OpenForWorkflowHandedOver export": func() (*Bundle, error) { return OpenForWorkflowHandedOver(export) },
+			} {
+				if b, err := open(); b != nil || !errors.Is(err, syscall.ELOOP) {
+					t.Errorf("%s = (%v, %v), want the layout stat's ELOOP", name, b, err)
+				}
+			}
+		})
+		t.Run(marker+" alone", func(t *testing.T) {
+			dir := probedBundle(t)
+			if err := os.Remove(filepath.Join(dir, ManifestFile)); err != nil {
+				t.Fatal(err)
+			}
+			loopAt(t, filepath.Join(dir, marker))
+			main := filepath.Join(dir, MainBotFile)
+			if got, err := ProbeDirForMainBot(main); got != "" || !errors.Is(err, syscall.ELOOP) {
+				t.Errorf("ProbeDirForMainBot = (%q, %v), want the probe's ELOOP", got, err)
+			}
+			if b, err := OpenForWorkflow(main); b != nil || !errors.Is(err, syscall.ELOOP) {
+				t.Errorf("OpenForWorkflow main.bot = (%v, %v), want the probe's ELOOP", b, err)
+			}
+			if claimed, _, reason := DirClaim(dir); claimed || !strings.Contains(reason, syscall.ELOOP.Error()) {
+				t.Errorf("DirClaim = (%v, %q), want unclaimed with the probe's error as its reason", claimed, reason)
+			}
+		})
+	}
+}
+
+// The walk up from a workflow file reads a permission or a symlink loop met
+// at an ANCESTOR's main.bot or marker as that directory being nobody's
+// bundle, and climbs on: such a file may be another user's (a shared /tmp),
+// and the loose workflows below it stay loose. The file's own directory
+// still hands the same error up — a main.bot beside a manifest it cannot
+// read is refused, never compiled alone.
+func TestOwningDir_AnAncestorsPermissionOrLoopIsNoBundle(t *testing.T) {
+	type tree struct{ shared, deep, ownMain string }
+	build := func(t *testing.T) tree {
+		t.Helper()
+		shared := filepath.Join(t.TempDir(), "shared")
+		deep := filepath.Join(shared, "me", "proj", "x.bot")
+		for _, p := range []string{filepath.Join(shared, MainBotFile), deep} {
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("workflow w:\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(shared, ManifestFile), []byte("name: shared\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return tree{shared: shared, deep: deep, ownMain: filepath.Join(shared, MainBotFile)}
+	}
+	for _, tc := range []struct {
+		name    string
+		errno   syscall.Errno
+		root    bool
+		prepare func(t *testing.T, tr tree)
+	}{
+		{"manifest without read permission", syscall.EACCES, false, func(t *testing.T, tr tree) {
+			if err := os.Chmod(filepath.Join(tr.shared, ManifestFile), 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"manifest in a symlink loop", syscall.ELOOP, true, func(t *testing.T, tr tree) {
+			loopAt(t, filepath.Join(tr.shared, ManifestFile))
+		}},
+		{"main.bot in a symlink loop", syscall.ELOOP, true, func(t *testing.T, tr tree) {
+			loopAt(t, tr.ownMain)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.root && os.Geteuid() == 0 {
+				t.Skip("root reads a file of mode 0")
+			}
+			tr := build(t)
+			tc.prepare(t, tr)
+			if b, err := OpenForWorkflow(tr.deep); b != nil || err != nil {
+				t.Errorf("OpenForWorkflow of a loose file below = (%v, %v), want (nil, nil)", b, err)
+			}
+			if got := OwningDir(tr.deep); got != "" {
+				t.Errorf("OwningDir of a loose file below = %q, want \"\"", got)
+			}
+			if tc.name == "main.bot in a symlink loop" {
+				return
+			}
+			if b, err := OpenForWorkflow(tr.ownMain); b != nil || !errors.Is(err, tc.errno) {
+				t.Errorf("OpenForWorkflow of the main.bot beside it = (%v, %v), want the probe's %v", b, err, tc.errno)
+			}
+		})
+	}
+}
+
+// A manifest.yaml that is no regular file answers "is not a regular file"
+// even when its open fails — a socket (ENXIO), a symlink to a directory the
+// caller cannot read (EACCES): neither can ever be a manifest, so the
+// main.bot beside it opens loose, as beside a fifo.
+func TestManifestVerdict_ANonRegularFileWhoseOpenFailsIsNotAManifest(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		root    bool
+		prepare func(t *testing.T, manifest string)
+	}{
+		{"socket", true, func(t *testing.T, manifest string) {
+			if err := syscall.Mknod(manifest, syscall.S_IFSOCK|0o644, 0); err != nil {
+				t.Fatalf("mknod a socket: %v", err)
+			}
+			if _, err := os.Open(manifest); !errors.Is(err, syscall.ENXIO) {
+				t.Fatalf("precondition: opening a socket = %v, want ENXIO", err)
+			}
+		}},
+		{"symlink to an unreadable directory", false, func(t *testing.T, manifest string) {
+			target := filepath.Join(filepath.Dir(manifest), "locked")
+			if err := os.Mkdir(target, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(target, 0o755) })
+			if err := os.Symlink("locked", manifest); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Open(manifest); !errors.Is(err, syscall.EACCES) {
+				t.Fatalf("precondition: opening it = %v, want EACCES", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.root && os.Geteuid() == 0 {
+				t.Skip("root opens a directory of mode 0")
+			}
+			dir := t.TempDir()
+			main := filepath.Join(dir, MainBotFile)
+			if err := os.WriteFile(main, []byte("workflow w:\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			tc.prepare(t, filepath.Join(dir, ManifestFile))
+			if b, err := OpenForWorkflow(main); b != nil || err != nil {
+				t.Errorf("OpenForWorkflow = (%v, %v), want (nil, nil)", b, err)
+			}
+			if claimed, _, reason := DirClaim(dir); claimed || reason != ManifestFile+" is not a regular file" {
+				t.Errorf("DirClaim = (%v, %q), want unclaimed, %q", claimed, reason, ManifestFile+" is not a regular file")
 			}
 		})
 	}

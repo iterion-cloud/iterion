@@ -168,7 +168,9 @@ workflow w:
   manifest, `skills/` or `presets/` that cannot be read for another reason
   than its absence is the error of the bundle's opening, never a "not a
   bundle" verdict that compiles the child without the prompts only its
-  bundle puts in scope ([bundles](bundles.md#layout)). The text is read where
+  bundle puts in scope ([bundles](bundles.md#layout)); only a permission or
+  a symlink loop above the child's own directory reads as no bundle there,
+  the shape of another user's file. The text is read where
   a read error prints the errno — after `path: `, closing the text, the
   error before a `; ` or a new line, or the read refusal before its ` — `
   remedy — so an author's name that merely spells one (an include

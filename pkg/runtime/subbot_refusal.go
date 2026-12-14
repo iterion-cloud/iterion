@@ -80,11 +80,12 @@ var errnoClosers = []string{"; ", "\n", " — "}
 
 // printedErrno reports whether text carries errno where a formatted
 // *fs.PathError (`op path: <errno>`) or *os.SyscallError (`syscall:
-// <errno>`) prints it: after `: ` glued to the token before it, and closing
-// the text or a segment of it (errnoClosers). The same words inside a name
-// an author wrote — an include `notes: input/output error.md` that does not
-// exist, a prompt named after an errno — go on past them, so a refusal that
-// only spells an errno stays IR_UNLOADABLE.
+// <errno>`) prints it: after `: ` — the path before it is the author's, and
+// may end with a space — and closing the text or a segment of it
+// (errnoClosers). The same words inside a name an author wrote — an
+// include `notes: input/output error.md` that does not exist, a prompt
+// named after an errno — go on past them, so a refusal that only spells an
+// errno stays IR_UNLOADABLE.
 func printedErrno(text string, errno syscall.Errno) bool {
 	words := ": " + errno.Error()
 	for from := 0; ; {
@@ -94,7 +95,7 @@ func printedErrno(text string, errno syscall.Errno) bool {
 		}
 		start := from + i
 		end := start + len(words)
-		if start > 0 && text[start-1] != ' ' && closesSegment(text[end:]) {
+		if start > 0 && closesSegment(text[end:]) {
 			return true
 		}
 		from = start + 1

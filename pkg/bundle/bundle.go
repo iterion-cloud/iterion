@@ -180,12 +180,15 @@ const maxManifestProbe = 1 << 20
 // file from marking otherwise — a typo in the only distinctive key would
 // else drop a bundle in silence (ForeignManifestBeside surfaces it).
 //
-// A file that is there and cannot be opened, inspected or read is no
-// verdict at all: err carries the OS error — EMFILE while descriptors run
-// out, EIO, EACCES — and the caller hands it up rather than reading the
+// A regular file that is there and cannot be opened, inspected or read is
+// no verdict at all: err carries the OS error — EMFILE while descriptors
+// run out, EIO, EACCES — and the caller hands it up rather than reading the
 // directory as no bundle, since a bundle read as a loose file compiles
 // without its prompts and fails on what only its bundle puts in scope.
 // Absence (absentEntry) is the one open error that answers: no manifest.
+// An open that fails on a file a stat shows is no regular file — a socket
+// (ENXIO), a symlink to a directory the caller cannot read (EACCES) —
+// answers as any non-regular file does: it can never be a manifest.
 //
 // The open is non-blocking: a fifo named manifest.yaml would otherwise
 // park the caller until a writer shows up, and this runs inside HTTP
@@ -198,6 +201,9 @@ func manifestVerdict(path string) (ok bool, reason string, err error) {
 	if err != nil {
 		if absentEntry(err) {
 			return false, "", nil
+		}
+		if st, statErr := os.Stat(path); statErr == nil && !st.Mode().IsRegular() {
+			return false, "is not a regular file", nil
 		}
 		return false, "", err
 	}
@@ -286,10 +292,11 @@ func regularFile(p string) (bool, error) {
 // and a descent on another. reason, when the directory is not claimed but
 // carries a manifest, names why that manifest is not ours.
 //
-// A marker the probe cannot read leaves the directory unclaimed here, the
-// reason naming the error: discovery lists what it can decide. A caller
-// that opens what it finds uses the probes that hand the error up
-// (ProbeDirForMainBot, ProbeDirForEntry, OpenForWorkflow).
+// A marker the probe cannot read leaves the directory unclaimed here when
+// no other marker claims it, the reason naming the error: discovery lists
+// what it can decide. A caller that opens what it finds uses the probes
+// that hand the error up (ProbeDirForMainBot, ProbeDirForEntry,
+// OpenForWorkflow).
 func DirClaim(dir string) (claimed, openable bool, reason string) {
 	claimed, reason, err := directoryClaim(dir)
 	if err != nil {
@@ -303,16 +310,23 @@ func DirClaim(dir string) (claimed, openable bool, reason string) {
 }
 
 // directoryClaim is shared by discovery and file promotion, including a
-// studio draft whose main.bot has not been written yet. err is a marker's
-// probe error other than its absence: the directory is then neither
-// claimed nor refused, and the caller hands the error up.
+// studio draft whose main.bot has not been written yet. A marker that
+// claims decides, whatever another marker's probe met: a valid manifest
+// makes a bundle beside a skills/ whose stat fails, and the opener then
+// meets that stat in the bundle's layout. err is the first probe error
+// other than an absence, when no marker claims: the directory is then
+// neither claimed nor refused, and the caller hands the error up.
 func directoryClaim(dir string) (claimed bool, reason string, err error) {
+	var firstErr error
 	for _, marker := range dirMarkers {
 		p := filepath.Join(dir, marker)
 		if marker == DirSkills || marker == DirPresets {
 			isDir, statErr := dirMarker(p)
 			if statErr != nil {
-				return false, "", fmt.Errorf("bundle: probe %s: %w", marker, statErr)
+				if firstErr == nil {
+					firstErr = fmt.Errorf("bundle: probe %s: %w", marker, statErr)
+				}
+				continue
 			}
 			if isDir {
 				return true, reason, nil
@@ -321,7 +335,10 @@ func directoryClaim(dir string) (claimed bool, reason string, err error) {
 		}
 		ok, why, probeErr := manifestVerdict(p)
 		if probeErr != nil {
-			return false, "", fmt.Errorf("bundle: probe %s: %w", marker, probeErr)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("bundle: probe %s: %w", marker, probeErr)
+			}
+			continue
 		}
 		if ok {
 			return true, reason, nil
@@ -329,6 +346,9 @@ func directoryClaim(dir string) (claimed bool, reason string, err error) {
 		if why != "" && reason == "" {
 			reason = marker + " " + why
 		}
+	}
+	if firstErr != nil {
+		return false, "", firstErr
 	}
 	return false, reason, nil
 }
@@ -432,6 +452,14 @@ func ProbeDirForMainBot(path string) (string, error) {
 //
 // A main.bot or a marker the walk cannot probe answers "" here;
 // OpenForWorkflow walks with owningDir, which hands that error up.
+//
+// A permission or a symlink loop met at an ANCESTOR of the file's own
+// directory (foreignProbeError) reads as that directory owning nothing, and
+// the walk climbs on: the file may be another user's — a main.bot and a
+// mode-0600 manifest in a shared /tmp — and every loose workflow below it
+// would otherwise be refused. Any other probe error, at any level, is the
+// walk's: a transient errno at a bundle's root keeps its workflows/ export
+// from compiling loose.
 func OwningDir(path string) string {
 	dir, _ := owningDir(path)
 	return dir
@@ -448,20 +476,21 @@ func owningDir(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("bundle: resolve %s: %w", path, err)
 	}
-	for dir := filepath.Dir(abs); ; dir = filepath.Dir(dir) {
+	own := filepath.Dir(abs)
+	for dir := own; ; dir = filepath.Dir(dir) {
 		main := filepath.Join(dir, MainBotFile)
-		isFile, statErr := regularFile(main)
-		if statErr != nil {
-			return "", fmt.Errorf("bundle: probe %s: %w", main, statErr)
-		}
-		if isFile {
-			owner, probeErr := ProbeDirForMainBot(main)
-			if probeErr != nil {
-				return "", probeErr
-			}
-			if owner != "" {
+		isFile, probeErr := regularFile(main)
+		if probeErr != nil {
+			probeErr = fmt.Errorf("bundle: probe %s: %w", main, probeErr)
+		} else if isFile {
+			var owner string
+			owner, probeErr = ProbeDirForMainBot(main)
+			if probeErr == nil && owner != "" {
 				return dir, nil
 			}
+		}
+		if probeErr != nil && (dir == own || !foreignProbeError(probeErr)) {
+			return "", probeErr
 		}
 		if ambient.IsRepoRoot(dir) {
 			return "", nil
@@ -471,6 +500,13 @@ func owningDir(path string) (string, error) {
 			return "", nil
 		}
 	}
+}
+
+// foreignProbeError reports whether err, from a probe of a main.bot or a
+// marker, is a permission (EACCES, EPERM) or a symlink loop (ELOOP): the
+// same answer on every attempt, and the shape of a file another user owns.
+func foreignProbeError(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ELOOP)
 }
 
 // DirForEntry returns the bundle directory a root-level workflow file is an

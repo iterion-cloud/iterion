@@ -91,6 +91,10 @@ func TestSubbotChildRefusal_FlattenedOSErrorIsReadByItsText(t *testing.T) {
 				fmt.Sprintf(`compile error: error [C055]: prompt "sys": include "notes.md": open /w/notes.md: %v`, tc.errno),
 				fmt.Sprintf(`compile error: error [C055]: prompt "sys": include "a.md": open /w/a.md: %v; include "b.md": nested deeper than 8 levels`, tc.errno),
 				fmt.Sprintf("parse error: cannot read lib/a.bot: open /w/lib/a.bot: %v\nsecond diagnostic", tc.errno),
+				// A path an author ended with a space: the read error still
+				// prints `op <path>: <errno>`.
+				fmt.Sprintf(`parse error: /w/main.bot:1:1: error [E046]: cannot read lib/notes : open /w/lib/notes : %v`, tc.errno),
+				fmt.Sprintf(`compile error: error [C055]: prompt "sys": include "notes ": open /w/notes : %v`, tc.errno),
 			} {
 				err := SubbotChildRefusal(`compile child "main.bot"`, errors.New(text))
 				var re *RuntimeError

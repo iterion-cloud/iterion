@@ -300,9 +300,18 @@ a `skills/`, `presets/` or `main.bot` whose stat does. `run`, `validate`, a
 subbot child and every other surface that opens a workflow refuse with the
 OS error in the chain, so a transient one is retried rather than the bundle's
 `main.bot` compiled alone, without its prompts and skills. A missing marker —
-or a path component that is no directory — is still no marker. The
-catalogue's discovery walk (`bundle.DirClaim`) still reads a directory it
-cannot probe as no bundle, the error as the claim's reason.
+or a path component that is no directory — is still no marker, and a
+`manifest.yaml` that is no regular file (a fifo, a socket, a symlink to a
+directory) is no manifest even when its open fails. A marker that claims
+decides whatever another marker's probe met: a valid manifest beside a
+`skills/` whose stat fails still makes a bundle, whose opening then fails on
+that stat. The walk up from a workflow file to the bundle it belongs to reads
+a permission or a symlink loop met ABOVE the file's own directory as no
+bundle there and climbs on — such a file may be another user's, in a shared
+`/tmp` — while any other error, a transient one included, stops it. The
+catalogue's discovery walk (`bundle.DirClaim`) reads a directory no marker
+claims and one marker cannot probe as no bundle, the error as the claim's
+reason.
 
 ## Manifest schema
 
