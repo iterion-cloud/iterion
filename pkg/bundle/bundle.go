@@ -102,6 +102,7 @@ var dirMarkers = []string{DirSkills, DirPresets, ManifestFile, ManifestFileAlt}
 var genericManifestKeys = map[string]bool{
 	"name": true, "version": true, "description": true, "author": true,
 	"icon": true, "enabled": true, "triggers": true, "repo": true,
+	"tier": true,
 }
 
 // manifestStructKeys are the Manifest's top-level yaml keys, derived from

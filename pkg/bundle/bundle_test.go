@@ -517,7 +517,7 @@ func TestDirForMainBot_MarkersAreLayoutConstants(t *testing.T) {
 // the documented one — a widened generic list would silently stop marking
 // bundles, a stale entry would name a key the struct no longer has.
 func TestManifestKeysAreDerivedFromTheStruct(t *testing.T) {
-	wantGeneric := []string{"author", "description", "enabled", "icon", "name", "repo", "triggers", "version"}
+	wantGeneric := []string{"author", "description", "enabled", "icon", "name", "repo", "tier", "triggers", "version"}
 	var gotGeneric []string
 	for k := range genericManifestKeys {
 		gotGeneric = append(gotGeneric, k)
@@ -616,6 +616,11 @@ func TestDirForMainBot_ManifestMustBeIterions(t *testing.T) {
 		// `triggers:` is ours but every CI's too: beside a foreign key it
 		// says nothing, and the file marks nothing.
 		{"foreign manifest with triggers", ManifestFile, "triggers:\n  - push\njobs:\n  build: {}\n", false},
+		// `tier:` is ours but a generic word too (a service's tier, a
+		// pricing tier): beside a foreign key it says nothing, and neither
+		// does it at line start of a file the parser cannot read.
+		{"foreign manifest with tier", ManifestFile, "name: my-service\nversion: 1.2.0\ntier: backend\nreplicas: 3\n", false},
+		{"unparsable foreign with tier", ManifestFile, "tier: backend\njobs:\n\tbuild: {}\n", false},
 		{"iterion manifest.yml", ManifestFileAlt, "schema_version: 1\nname: x\n", true},
 		// A valid manifest may carry only generic keys: the loader defaults
 		// schema_version, so its shape is ours and it marks.
