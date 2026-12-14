@@ -35,7 +35,9 @@ import (
 //     or a binary workflow using an action this guard does not know, is a
 //     finding (exactClassificationFindings);
 //  2. every shipping step of a binary workflow is immediately preceded by a
-//     probe step over the paths it ships, and every Dockerfile an image
+//     probe step over the paths it ships (or by one of exactProbeSeals, a
+//     read-only check, itself immediately preceded by that probe step), and
+//     every Dockerfile an image
 //     workflow builds ends with the probe stage gating its image
 //     (exactBinaryWorkflowFindings, exactDockerfileProbe);
 //  3. the tag's name appears in no build source of what ships — a tripwire
@@ -87,6 +89,7 @@ var (
 	exactBinaryWorkflows = map[string]string{
 		"release.yml":         "the CLI release binaries and the Helm chart",
 		"desktop-release.yml": "the desktop packages, attached to the GitHub release",
+		"reproducibility.yml": "the CLI release's dry run: release.yml's builds and rebuild, handed between its jobs as run artifacts, signed and attached nowhere (ADR-188)",
 	}
 	// exactImageWorkflows build and push images: every Dockerfile they build
 	// ends with the exact-tag-probe stage.
@@ -592,6 +595,9 @@ type exactExecution struct {
 	goArgs []string // the words a `go run` hands its program
 	cmd    string   // the command word, after prefixes and assignments
 	goSub  string   // the go subcommand, when the command is go
+	// recipeEnv is a `go build` whose toolchain assignments exactGoBuildEnv
+	// all lists: opaque anywhere but in an exactRecipeFiles script.
+	recipeEnv string
 }
 
 // exactExecuted reads what one simple command executes.
@@ -654,10 +660,15 @@ func exactExecuted(words []string) exactExecution {
 			return e
 		}
 		for _, a := range assigns {
-			if exactGoToolchainVar.MatchString(a) {
+			if !exactGoToolchainVar.MatchString(a) {
+				continue
+			}
+			if sub != "build" || exactGoBuildEnv[a] == "" {
 				e.opaque = whole
 				return e
 			}
+			// Listed, and honoured only in a recipe (exactCodeRefs).
+			e.recipeEnv = whole
 		}
 		allowed := exactGoBuildFlags
 		if sub == "run" {
@@ -778,6 +789,28 @@ var (
 // opaque; in an environment block only exactToolchainEnv's keys pass.
 var exactGoToolchainVar = regexp.MustCompile(`^(?:GO[A-Z0-9_]*|CC|CXX|CGO_[A-Z_]*|PATH)=`)
 
+// exactGoBuildEnv are the toolchain assignments a `go build` of the CLI
+// recipes of ADR-188 (exactRecipeFiles) may carry on its command, word for
+// word, each with why it hands the build to no other code: the recipes write
+// their Go environment out under `env -i`. The same words anywhere else are
+// opaque, as every toolchain assignment is. An entry no script of a binary
+// workflow holds is stale.
+var exactGoBuildEnv = map[string]string{
+	"CGO_ENABLED=0":     "no cgo: the build compiles the Go closure this guard reads and nothing else",
+	`GOOS="$goos"`:      "the target platform, split from a goos/goarch the recipe validated",
+	`GOARCH="$goarch"`:  "the target architecture, split from a goos/goarch the recipe validated",
+	"GOAMD64=v1":        "amd64's default level, written out so the environment cannot move it",
+	"GOARM64=v8.0":      "arm64's default level, written out so the environment cannot move it",
+	"GOWORK=off":        "no workspace file joins another module to the build",
+	"GOENV=off":         "no `go env -w` configuration file reaches the build",
+	"GOTOOLCHAIN=local": "the Go installed and checked builds; none is fetched",
+	`PATH="$tool_path"`: "the recipes' `env -i` PATH: the directories of the go and the git they checked, nothing else (internal/ciguard pins each recipe's tool_path line)",
+}
+
+// exactRecipeFiles are the scripts whose `go build` may carry exactGoBuildEnv's
+// assignments.
+var exactRecipeFiles = map[string]bool{"scripts/ci/build-cli.sh": true, "scripts/ci/reproduce-cli.sh": true}
+
 // exactToolchainEnv are the toolchain variables a binary workflow's env may
 // set, each with why it hands the build to no other code.
 var exactToolchainEnv = map[string]string{
@@ -794,7 +827,29 @@ var exactToolchainEnv = map[string]string{
 var exactEnvWrites = map[string]string{
 	`echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"`:                                                 "desktop-release.yml: GOPATH/bin on PATH for the pinned task and wails installs (exactInstalledTools)",
 	`echo "BIN=${OUTPUT}" >> "$GITHUB_ENV"`:                                                         "release.yml: the binary's file name, read by the probe and upload steps as data",
+	`echo "$RUNNER_TEMP/go-dist/go/bin" >> "$GITHUB_PATH"`:                                          "release.yml and reproducibility.yml: the Go scripts/ci/fetch-go.sh just unpacked from go.dev, sha256-checked, for the probe's `go version -m` (reproducible_cli_test.go pins the one step that writes it in those two workflows; this list accepts the line in any binary workflow)",
 	`echo "REPO_LC=$(printf '%s' "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')"   >> "$GITHUB_ENV"`: "release.yml: the lowercase owner, an OCI reference component, read as data",
+}
+
+// exactProbeSeals are the steps that may stand between a probe step and the
+// step that ships, run script byte for byte, each with why: a check that
+// reads the probed files and writes none, so what ships is still what the
+// probe read. Its env holds only its listed variables, and it runs under no
+// condition, in no other shell or directory.
+var exactProbeSeals = map[string]struct {
+	env []string
+	why string
+}{
+	"bash scripts/ci/verify-cli.sh check-digests artifacts": {[]string{"SET_DIGESTS"}, "release.yml: the release set's digests against verify-and-sign's set output, last before the attach; it hashes the files and writes none"},
+}
+
+// exactIsProbeSeal reports whether step is one of exactProbeSeals, exactly.
+func exactIsProbeSeal(step exactStep) bool {
+	seal, ok := exactProbeSeals[step.Run]
+	if !ok || step.Uses != "" || step.If != "" || step.Shell != "" || step.WorkingDirectory != "" || step.ContinueOnError.Value != "" || len(step.With) != 0 {
+		return false
+	}
+	return slices.Equal(slices.Sorted(maps.Keys(step.Env)), seal.env)
 }
 
 // exactInstalledTools are the binaries a binary workflow's job may run by
@@ -952,6 +1007,9 @@ func exactCodeRefs(code, dir, self string, shell bool) exactRunRefs {
 			}
 			if e.goSub == "install" {
 				installed = true
+			}
+			if e.recipeEnv != "" && !exactRecipeFiles[self] {
+				refs.opaque = append(refs.opaque, e.recipeEnv)
 			}
 			switch {
 			case e.file != "":
@@ -1699,8 +1757,9 @@ func exactShippedPaths(step exactStep) (paths []string, ok bool, finding string)
 
 // exactBinaryWorkflowFindings holds a binary workflow to its probe steps:
 // every shipping step is immediately preceded, in its job, by a probe step
-// over the paths it ships, which runs whenever the shipping step does and
-// fails the job when it refuses.
+// over the paths it ships (one of exactProbeSeals may stand between them),
+// which runs whenever the shipping step does and fails the job when it
+// refuses.
 func (tree exactTree) exactBinaryWorkflowFindings(name string) []string {
 	var findings []string
 	wf := tree.workflows[name]
@@ -1753,6 +1812,9 @@ func (tree exactTree) exactBinaryWorkflowFindings(name string) []string {
 				continue
 			}
 			probe := job.Steps[i-1]
+			if exactIsProbeSeal(probe) && i >= 2 {
+				probe = job.Steps[i-2]
+			}
 			args, why := exactProbeArgs(probe)
 			if why != "" {
 				findings = append(findings, fmt.Sprintf("%s: [probe] ships and the step before it (%q) is no probe step: %s", where, cmp.Or(probe.Name, probe.Uses), why))
@@ -1798,6 +1860,31 @@ func (tree exactTree) exactBinaryWorkflowFindings(name string) []string {
 	}
 	if shipping == 0 {
 		findings = append(findings, fmt.Sprintf("%s/%s: [probe] classified as a binary workflow and no step ships", exactWorkflowDir, name))
+	}
+	return findings
+}
+
+// exactBinaryScriptFindings holds the repository files a binary workflow
+// runs to what its run steps are held to: no linker flag that runs another
+// program at link time — a recipe's -ldflags live in its script — and every
+// exactGoBuildEnv entry is written in one of them.
+func (tree exactTree) exactBinaryScriptFindings(t *testing.T) []string {
+	t.Helper()
+	var findings []string
+	var all strings.Builder
+	for _, rel := range slices.Sorted(maps.Keys(tree.binaryFiles)) {
+		text := string(mustRead(t, filepath.Join(tree.root, rel)))
+		for _, line := range exactShellLines(text) {
+			all.WriteString(line + "\n")
+			if m := exactLinkerExec.FindString(line); m != "" {
+				findings = append(findings, fmt.Sprintf("%s: [route] names %s, which runs another program at link time", rel, m))
+			}
+		}
+	}
+	for _, word := range slices.Sorted(maps.Keys(exactGoBuildEnv)) {
+		if !strings.Contains(all.String(), " "+word+" ") {
+			findings = append(findings, fmt.Sprintf("%s: [stale] listed in exactGoBuildEnv and no script of a binary workflow writes it", word))
+		}
 	}
 	return findings
 }
@@ -2143,6 +2230,7 @@ func exactSourceFindings(t *testing.T, root string) (findings []string, covered 
 			findings = append(findings, fmt.Sprintf("%s: [stale] listed in exactOpaqueRuns and no binary workflow reaches it", key))
 		}
 	}
+	findings = append(findings, tree.exactBinaryScriptFindings(t)...)
 	dockerfiles, contexts, imageFindings := tree.exactImageBuilds()
 	findings = append(findings, imageFindings...)
 	gated := map[string]bool{"exact-tag-probe": true}
@@ -2192,6 +2280,7 @@ func TestNoReleaseShipsUnprobed(t *testing.T) {
 		"Dockerfile", "Dockerfile.runner-devbox", "sandbox/finalize/Dockerfile", "ci/arc-runner/Dockerfile",
 		"Taskfile.yml", "cmd/iterion-desktop/wails.json", "scripts/build.sh",
 		"scripts/ci/releaseflow/github.go",
+		".github/workflows/reproducibility.yml", "scripts/ci/build-cli.sh", "scripts/ci/reproduce-cli.sh", "scripts/ci/verify-cli.sh", "scripts/ci/fetch-go.sh",
 	} {
 		if covered[want] == "" {
 			t.Errorf("the guard did not cover %s, a build source of what ships: the derivation from the workflows broke", want)
@@ -2258,7 +2347,12 @@ func exactEdit(t *testing.T, root, rel, old, replacement string) {
 // workflows' action list check made false — "an action this guard does not
 // know" passed; the sbom-action input check made false — "SBOM action
 // uploading" passed; exactTaskCall back to a name right after `task` —
-// "called with a flag" passed.
+// "called with a flag" passed; exactBinaryScriptFindings' linker check made
+// false — "an external linker in a recipe" passed; exactGoBuildEnv's lookup
+// dropped from exactExecuted — "a recipe's go build given a variable no list
+// names" passed; its stale check made false — "a listed build variable no
+// recipe writes" passed; exactIsProbeSeal's env check made true — "the
+// release's set check given another variable" passed.
 func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 	const (
 		release = exactWorkflowDir + "/release.yml"
@@ -2269,7 +2363,7 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 		// metadataAnchor is a step of version.yml's publish job.
 		metadataAnchor = "      - name: Write the release through the API\n"
 	)
-	uploadProbe := "      - name: Probe what the artifact uploads\n        shell: bash\n        run: sh scripts/ci/exact-tag-probe.sh --payload iterion-${{ matrix.goos }}-${{ matrix.goarch }}* iterion-sbom.spdx.json iterion-sbom.cdx.json\n\n"
+	uploadProbe := "      - name: Probe what the artifact uploads\n        shell: bash\n        run: sh scripts/ci/exact-tag-probe.sh --payload set/*\n\n"
 	dockerBuild := `run: docker build --pull --tag "$CI_RUNNER_IMAGE" --label "org.opencontainers.image.revision=$GITHUB_SHA" ci/arc-runner`
 	files := exactSourceFiles(t)
 	for _, tc := range []struct {
@@ -2279,20 +2373,29 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 	}{
 		{"probe step removed before the upload", func(t *testing.T, root string) {
 			exactEdit(t, root, release, uploadProbe, "")
-		}, `release.yml job build-binaries step "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a": [probe] ships and the step before it ("Sign binary (cosign keyless OIDC)") is no probe step`},
+		}, `release.yml job verify-and-sign step "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a": [probe] ships and the step before it ("Check the signed set") is no probe step`},
 		{"probe step moved one step earlier", func(t *testing.T, root string) {
 			exactEdit(t, root, release, uploadProbe, "")
-			exactEdit(t, root, release, "      - name: Sign binary (cosign keyless OIDC)\n", uploadProbe+"      - name: Sign binary (cosign keyless OIDC)\n")
-		}, `release.yml job build-binaries step "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a": [probe] ships and the step before it ("Sign binary (cosign keyless OIDC)") is no probe step`},
+			exactEdit(t, root, release, "      - name: Check the signed set\n", uploadProbe+"      - name: Check the signed set\n")
+		}, `release.yml job verify-and-sign step "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a": [probe] ships and the step before it ("Check the signed set") is no probe step`},
+		{"a step between the release's set check and its attach", func(t *testing.T, root string) {
+			exactEdit(t, root, release, "      - name: Create GitHub release\n", "      - name: Touch the set\n        run: touch artifacts/x\n\n      - name: Create GitHub release\n")
+		}, `release.yml job release step "Create GitHub release": [probe] ships and the step before it ("Touch the set") is no probe step`},
+		{"a step between the release's probe and its set check", func(t *testing.T, root string) {
+			exactEdit(t, root, release, "      - name: Check the release set\n", "      - name: Touch the set\n        run: touch artifacts/x\n\n      - name: Check the release set\n")
+		}, `release.yml job release step "Create GitHub release": [probe] ships and the step before it ("Touch the set") is no probe step`},
+		{"the release's set check given another variable", func(t *testing.T, root string) {
+			exactEdit(t, root, release, "          SET_DIGESTS: ${{ needs.verify-and-sign.outputs.set }}\n", "          SET_DIGESTS: ${{ needs.verify-and-sign.outputs.set }}\n          BASH_FUNC_x: y\n")
+		}, `release.yml job release step "Create GitHub release": [probe] ships and the step before it ("Check the release set") is no probe step`},
 		{"probe names fewer paths than the upload ships", func(t *testing.T, root string) {
-			exactEdit(t, root, release, " iterion-sbom.spdx.json iterion-sbom.cdx.json\n\n      - uses: actions/upload-artifact", " iterion-sbom.spdx.json\n\n      - uses: actions/upload-artifact")
-		}, `ships "iterion-sbom.cdx.json" and its probe step does not name it`},
+			exactEdit(t, root, release, " set/iterion-windows-arm64.exe\n\n      - name: Sign binaries", "\n\n      - name: Sign binaries")
+		}, `ships "set/iterion-windows-arm64.exe" and its probe step does not name it`},
 		{"probe of a signing step names another file", func(t *testing.T, root string) {
-			exactEdit(t, root, release, `--payload "${BIN}"`, `--payload "${BINARY}"`)
-		}, `its probe names "${BINARY}", which no command of it that ships takes`},
+			exactEdit(t, root, release, "--payload set/iterion-linux-amd64 ", "--payload set/iterion-linux-amd65 ")
+		}, `its probe names "set/iterion-linux-amd65", which no command of it that ships takes`},
 		{"probe reads the same words with another env", func(t *testing.T, root string) {
-			exactEdit(t, root, release, "      - name: Probe the binary before signing it\n        shell: bash\n", "      - name: Probe the binary before signing it\n        shell: bash\n        env:\n          BIN: iterion-other\n")
-		}, `its probe reads $BIN as iterion-other`},
+			exactEdit(t, root, release, "      - name: Probe the binaries before signing them\n        shell: bash\n        run: sh scripts/ci/exact-tag-probe.sh --payload set/iterion-linux-amd64 ", "      - name: Probe the binaries before signing them\n        shell: bash\n        env:\n          SET: other\n        run: sh scripts/ci/exact-tag-probe.sh --payload $SET/iterion-linux-amd64 ")
+		}, `its probe reads $SET as other`},
 		{"probe that cannot fail the job", func(t *testing.T, root string) {
 			exactEdit(t, root, desktop, "      - name: Probe what the release attaches\n", "      - name: Probe what the release attaches\n        continue-on-error: true\n")
 		}, "continue-on-error: true, so a refusal does not fail the job"},
@@ -2384,16 +2487,16 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			writeFiles(t, root, map[string]string{"cmd/iterion-desktop/wails.json": strings.Replace(text, "{", "{\n  \"build:tags\": \"iterion_exact\",", 1)})
 		}, "cmd/iterion-desktop/wails.json:"},
 		{"probe that quotes a glob", func(t *testing.T, root string) {
-			exactEdit(t, root, release, "--payload iterion-${{ matrix.goos }}-${{ matrix.goarch }}* iterion-sbom", "--payload 'iterion-${{ matrix.goos }}-${{ matrix.goarch }}*' iterion-sbom")
+			exactEdit(t, root, release, "--payload ${{ runner.temp }}/cli/iterion-${{ matrix.goos }}-${{ matrix.goarch }}*\n", "--payload '${{ runner.temp }}/cli/iterion-${{ matrix.goos }}-${{ matrix.goarch }}*'\n")
 		}, "quotes a glob, so the shell hands the probe the pattern itself"},
 		{"chart probe naming the command, not the chart", func(t *testing.T, root string) {
 			exactEdit(t, root, release, "--payload dist/iterion-*.tgz\n", "--payload helm\n")
 		}, `its probe names "helm", which no command of it that ships takes`},
 		{"signing probe naming the signature, not the binary", func(t *testing.T, root string) {
-			exactEdit(t, root, release, `--payload "${BIN}"`, `--payload "${BIN}.sig"`)
-		}, `ships "${BIN}" and its probe step does not name it`},
+			exactEdit(t, root, release, "--payload set/iterion-linux-amd64 ", "--payload set/iterion-linux-amd64.sig ")
+		}, `ships "set/iterion-linux-amd64" and its probe step does not name it`},
 		{"signing step that also uploads a file its probe does not name", func(t *testing.T, root string) {
-			exactEdit(t, root, release, "            --output-certificate=\"${BIN}.pem\"\n", "            --output-certificate=\"${BIN}.pem\"\n          gh release upload \"$GITHUB_REF_NAME\" build/other-binary\n")
+			exactEdit(t, root, release, "--output-certificate=set/iterion-windows-arm64.exe.pem\n", "--output-certificate=set/iterion-windows-arm64.exe.pem\n          gh release upload \"$GITHUB_REF_NAME\" build/other-binary\n")
 		}, `ships "build/other-binary" and its probe step does not name it`},
 		{"release uploading through a repository script", func(t *testing.T, root string) {
 			writeFiles(t, root, map[string]string{"scripts/ci/upload-assets.sh": "#!/bin/sh\ngh release upload \"$1\" build/iterion-exact\n"})
@@ -2417,7 +2520,7 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			exactEdit(t, root, release, "\n  # Needs only the ref check — chart packaging", "\n      - uses: shogo82148/actions-upload-release-asset@v1\n        with:\n          asset_path: build/iterion-exact\n\n  # Needs only the ref check — chart packaging")
 		}, "[route] uses shogo82148/actions-upload-release-asset@v1, which is neither a ship action this guard reads nor a known quiet one"},
 		{"SBOM action uploading to the release", func(t *testing.T, root string) {
-			exactEdit(t, root, release, "          output-file: iterion-sbom.cdx.json\n          upload-artifact: false\n          upload-release-assets: false\n", "          output-file: iterion-sbom.cdx.json\n          upload-artifact: false\n          upload-release-assets: true\n")
+			exactEdit(t, root, release, "          output-file: set/iterion-sbom.cdx.json\n          upload-artifact: false\n          upload-release-assets: false\n", "          output-file: set/iterion-sbom.cdx.json\n          upload-artifact: false\n          upload-release-assets: true\n")
 		}, "[route] sets upload-release-assets to true, not false"},
 		{"tag in a desktop build task called with a flag", func(t *testing.T, root string) {
 			exactEdit(t, root, desktop, "linux/amd64)      task desktop:build:linux:amd64 ;;", "linux/amd64)      task --silent desktop:build:linux:amd64 ;;")
@@ -2478,7 +2581,7 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			exactInject(t, root, release, "GOFLAGS=-toolexec=./tools/x.sh go run ./scripts/ci/releaseflow verify-tag -ref r -sha s")
 		}, "executes GOFLAGS=-toolexec=./tools/x.sh go run"},
 		{"GOFLAGS in a job's environment", func(t *testing.T, root string) {
-			exactEdit(t, root, release, "  build-binaries:\n    needs: ref\n", "  build-binaries:\n    needs: ref\n    env:\n      GOFLAGS: -toolexec=./tools/x.sh\n")
+			exactEdit(t, root, release, "  build-binaries:\n    needs: [ref, toolchain, frontend]\n", "  build-binaries:\n    needs: [ref, toolchain, frontend]\n    env:\n      GOFLAGS: -toolexec=./tools/x.sh\n")
 		}, "job build-binaries: [route] sets GOFLAGS"},
 		{"GOFLAGS written to GITHUB_ENV", func(t *testing.T, root string) {
 			exactInject(t, root, release, `echo "GOFLAGS=-toolexec=./tools/x.sh" >> "$GITHUB_ENV"`)
@@ -2499,8 +2602,24 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			exactEdit(t, root, release, "\n  # Needs only the ref check — chart packaging", "\n      - name: Install\n        run: go install github.com/go-task/task/v3/cmd/task@latest\n\n      - name: Run it\n        run: task --version\n\n  # Needs only the ref check — chart packaging")
 		}, "runs task, the binary github.com/go-task/task/v3/cmd/task@latest installed"},
 		{"an external linker", func(t *testing.T, root string) {
-			exactEdit(t, root, release, `LDFLAGS="-s -w `, `LDFLAGS="-linkmode=external -extld=./tools/ld -s -w `)
+			exactInject(t, root, release, `go build -mod=vendor -ldflags="-linkmode=external -s -w" -o build/x ./cmd/iterion`)
 		}, "names -linkmode, which runs another program at link time"},
+		{"an external linker in a recipe", func(t *testing.T, root string) {
+			exactEdit(t, root, "scripts/ci/build-cli.sh", `ldflags="-s -w `, `ldflags="-linkmode=external -extld=./tools/ld -s -w `)
+		}, "scripts/ci/build-cli.sh: [route] names -linkmode, which runs another program at link time"},
+		{"a recipe's go build given a variable no list names", func(t *testing.T, root string) {
+			exactEdit(t, root, "scripts/ci/reproduce-cli.sh", "GOTOOLCHAIN=local go build", "GOTOOLCHAIN=local GOEXPERIMENT=x go build")
+		}, "runs scripts/ci/reproduce-cli.sh, which executes env -i"},
+		{"a recipe's go build handed an overlay through GOFLAGS", func(t *testing.T, root string) {
+			exactEdit(t, root, "scripts/ci/build-cli.sh", "GOWORK=off GOENV=off GOTOOLCHAIN=local go build", "GOFLAGS=-overlay=ov.json GOWORK=off GOENV=off GOTOOLCHAIN=local go build")
+		}, "GOFLAGS=-overlay=ov.json GOWORK=off GOENV=off GOTOOLCHAIN=local go build -mod=vendor -trimpath"},
+		{"the recipes' build environment outside a recipe", func(t *testing.T, root string) {
+			exactInject(t, root, release, `tool_path=./tools; env -i PATH="$tool_path" CGO_ENABLED=0 go build -mod=vendor -o build/x ./cmd/iterion`)
+		}, `executes env -i PATH="$tool_path" CGO_ENABLED=0 go build`},
+		{"a listed build variable no recipe writes", func(t *testing.T, root string) {
+			exactEdit(t, root, "scripts/ci/build-cli.sh", "GOARM64=v8.0 ", "")
+			exactEdit(t, root, "scripts/ci/reproduce-cli.sh", "GOARM64=v8.0 ", "")
+		}, "GOARM64=v8.0: [stale] listed in exactGoBuildEnv"},
 		{"an import of the module's root package", func(t *testing.T, root string) {
 			writeFiles(t, root, map[string]string{"tools/up/main.go": "package main\n\nimport _ \"github.com/iterion-cloud/iterion\"\n\nfunc main() {}\n"})
 			exactInject(t, root, release, "go run -mod=vendor ./tools/up")
@@ -2518,13 +2637,13 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			exactInject(t, root, release, `echo "::set-env name=GOFLAGS::-toolexec=./tools/x.sh"`)
 		}, "names ::set-env"},
 		{"unsecure commands allowed", func(t *testing.T, root string) {
-			exactEdit(t, root, release, "  build-binaries:\n    needs: ref\n", "  build-binaries:\n    needs: ref\n    env:\n      ACTIONS_ALLOW_UNSECURE_COMMANDS: true\n")
+			exactEdit(t, root, release, "  build-binaries:\n    needs: [ref, toolchain, frontend]\n", "  build-binaries:\n    needs: [ref, toolchain, frontend]\n    env:\n      ACTIONS_ALLOW_UNSECURE_COMMANDS: true\n")
 		}, "sets ACTIONS_ALLOW_UNSECURE_COMMANDS"},
 		{"a committed go.work", func(t *testing.T, root string) {
 			writeFiles(t, root, map[string]string{"go.work": "go 1.26\n\nuse ./tools/relay\n"})
 		}, "go.work: [route] a committed workspace file"},
 		{"GOOS in a step's environment is no finding", func(t *testing.T, root string) {
-			exactEdit(t, root, release, "  build-binaries:\n    needs: ref\n", "  build-binaries:\n    needs: ref\n    env:\n      GOOS: linux\n")
+			exactEdit(t, root, release, "  build-binaries:\n    needs: [ref, toolchain, frontend]\n", "  build-binaries:\n    needs: [ref, toolchain, frontend]\n    env:\n      GOOS: linux\n")
 		}, ""},
 		{"go run -overlay", func(t *testing.T, root string) {
 			exactInject(t, root, release, "go run -overlay=tools/ov.json ./scripts/ci/releaseflow verify-tag -ref r -sha s")

@@ -128,7 +128,8 @@ func checkRefGate(t *testing.T, path string, wf dispatchedWorkflow) {
 //
 // Mutations seen red: `needs: ref` dropped from publish-chart; `if:
 // success() || true` on the release job; `continue-on-error: true` on the
-// ref step; contents: write granted at the workflow level.
+// ref step; contents: write granted at the workflow level; a job added that
+// the permission table does not name.
 func TestEveryReleasePublicationWaitsOnTheTagCheck(t *testing.T) {
 	wf := readDispatched(t, tagReleaseWorkflowPath)
 	if _, ok := wf.On["workflow_dispatch"]; !ok {
@@ -147,11 +148,20 @@ func TestEveryReleasePublicationWaitsOnTheTagCheck(t *testing.T) {
 	if !maps.Equal(wf.Permissions, map[string]string{"contents": "read"}) {
 		t.Errorf("release.yml grants %v at the workflow level, want contents: read", wf.Permissions)
 	}
-	for job, want := range map[string]map[string]string{
-		"build-binaries": {"contents": "read", "id-token": "write"},
-		"release":        {"contents": "write"},
-		"publish-chart":  {"contents": "read", "packages": "write", "id-token": "write"},
-	} {
+	table := map[string]map[string]string{
+		"ref":             {"contents": "read", "actions": "read"},
+		"toolchain":       {"contents": "read"},
+		"frontend":        {"contents": "read"},
+		"build-binaries":  {"contents": "read"},
+		"reproduce":       {"contents": "read"},
+		"verify-and-sign": {"contents": "read", "id-token": "write"},
+		"release":         {"contents": "write"},
+		"publish-chart":   {"contents": "read", "packages": "write", "id-token": "write"},
+	}
+	if got, want := slices.Sorted(maps.Keys(wf.Jobs)), slices.Sorted(maps.Keys(table)); !slices.Equal(got, want) {
+		t.Errorf("release.yml's jobs are %v, the permission table names %v: every job's grant is pinned", got, want)
+	}
+	for job, want := range table {
 		if got := wf.Jobs[job].Permissions; !maps.Equal(got, want) {
 			t.Errorf("release.yml's %s job grants %v, want exactly %v", job, got, want)
 		}
@@ -181,14 +191,17 @@ func TestEveryReleasePublicationWaitsOnTheTagCheck(t *testing.T) {
 			}
 		})
 	}
-	var build *gateStep
-	for i, st := range wf.Jobs["build-binaries"].Steps {
-		if st.Name == "Build binary" {
-			build = &wf.Jobs["build-binaries"].Steps[i]
+	// Both recipes embed the version and the commit the ref job proved.
+	for job, name := range map[string]string{"build-binaries": "Build binary", "reproduce": "Rebuild every binary from the tag"} {
+		var build *gateStep
+		for i, st := range wf.Jobs[job].Steps {
+			if st.Name == name {
+				build = &wf.Jobs[job].Steps[i]
+			}
 		}
-	}
-	if build == nil || build.Env["RELEASE_VERSION"] != "${{ needs.ref.outputs.version }}" || !strings.Contains(build.Run, `VERSION="$RELEASE_VERSION"`) {
-		t.Errorf("the binary does not embed the version the ref job proved")
+		if build == nil || build.Env["RELEASE_VERSION"] != "${{ needs.ref.outputs.version }}" || build.Env["RELEASE_SHA"] != "${{ github.sha }}" {
+			t.Errorf("release.yml's %s job does not build the version and the commit the ref job proved: %+v", job, build)
+		}
 	}
 	chart := wf.Jobs["publish-chart"].Steps
 	published := -1
@@ -542,15 +555,19 @@ func TestTheReleaseItProbesRunWhereTheyPromise(t *testing.T) {
 // TestTheReleaseWritingJobsLeaveNoCredential (P1, P3-H3): the jobs that
 // hold contents: write outside version.yml — release.yml's release job and
 // desktop-release.yml's publish job, where softprops (third-party code) runs
-// — check out with no credential persisted, and every build leg that ships
-// a binary sets Go up with no restored cache another workflow could have
-// written.
+// — and release.yml's verify-and-sign, which holds the signing token, check
+// out with no credential persisted, and every job that builds a binary
+// through setup-go sets Go up with no restored cache another workflow could
+// have written (release.yml's reproduce, verify-and-sign and release jobs
+// install their Go from go.dev, outside setup-go: reproducible_cli_test.go
+// holds them to it).
 //
 // Mutations seen red: persist-credentials dropped from the release job;
 // cache: false dropped from release.yml's build leg.
 func TestTheReleaseWritingJobsLeaveNoCredential(t *testing.T) {
 	for _, c := range []struct{ path, job string }{
 		{tagReleaseWorkflowPath, "release"},
+		{tagReleaseWorkflowPath, "verify-and-sign"},
 		{desktopReleaseWorkflow, "publish"},
 		{desktopReleaseWorkflow, "line"},
 	} {
@@ -561,8 +578,8 @@ func TestTheReleaseWritingJobsLeaveNoCredential(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ path, job string }{
+		{tagReleaseWorkflowPath, "toolchain"},
 		{tagReleaseWorkflowPath, "build-binaries"},
-		{tagReleaseWorkflowPath, "release"},
 		{desktopReleaseWorkflow, "build"},
 		{desktopReleaseWorkflow, "publish"},
 	} {
