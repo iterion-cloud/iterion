@@ -1,7 +1,10 @@
 package bots
 
 import (
+	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/bundle"
@@ -88,5 +91,28 @@ func TestCatalogBotsDeclareATier(t *testing.T) {
 		if m.Tier == "" {
 			t.Errorf("%s declares no tier — every shipped bot declares one of: %s", path, bundle.KnownBotTiersJoined())
 		}
+	}
+}
+
+// TestStudioBotTiersMirrorTheGoSet holds the studio's BOT_TIERS
+// (studio/src/lib/botTaxonomy.ts) to bundle.BotTiers, set AND order: a tier
+// the Go set gains and the studio lacks renders as a bare neutral label
+// with no badge mapping, and nothing else says so. The category mirror has
+// its own guard (internal/sweep/catalogclaims/taxonomy_parity_test.go).
+func TestStudioBotTiersMirrorTheGoSet(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join("..", "studio", "src", "lib", "botTaxonomy.ts"))
+	if err != nil {
+		t.Fatalf("read the studio mirror: %v", err)
+	}
+	decl := regexp.MustCompile(`(?s)export const BOT_TIERS = \[(.*?)\] as const;`).FindSubmatch(body)
+	if decl == nil {
+		t.Fatal("studio/src/lib/botTaxonomy.ts declares no `export const BOT_TIERS = [...] as const;`")
+	}
+	var tiers []string
+	for _, m := range regexp.MustCompile(`"([a-z]+)"`).FindAllSubmatch(decl[1], -1) {
+		tiers = append(tiers, string(m[1]))
+	}
+	if !slices.Equal(tiers, bundle.BotTiers) {
+		t.Errorf("studio BOT_TIERS = %q, Go bundle.BotTiers = %q (the set AND its order are the contract)", tiers, bundle.BotTiers)
 	}
 }

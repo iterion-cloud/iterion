@@ -37,7 +37,10 @@ export const UNCATEGORIZED = {
 /**
  * The bot tiers — studio-side mirror of BotTiers in pkg/bundle/vocab.go, the
  * CLOSED maturity set a manifest `tier:` declares (the server refuses any
- * other value at decode). Read-only: no studio surface edits a tier.
+ * other value at decode). A Go test
+ * (bots/catalog_taxonomy_test.go, TestStudioBotTiersMirrorTheGoSet) asserts
+ * the set AND its order; edit both together. Read-only: no studio surface
+ * edits a tier.
  */
 export const BOT_TIERS = ["stable", "beta", "alpha", "internal"] as const;
 export type BotTier = (typeof BOT_TIERS)[number];
