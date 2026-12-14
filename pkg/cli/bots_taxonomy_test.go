@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -105,5 +106,48 @@ func TestBotsList_FormatTreeGroupsAndIndentsPresets(t *testing.T) {
 	presetAt := strings.Index(out, "· strict")
 	if botAt < 0 || presetAt < botAt {
 		t.Errorf("preset leaf not under its bot:\n%s", out)
+	}
+}
+
+// Every listing format carries the manifest tier: the JSON entry under the
+// key `tier`, the markdown card as a Tier line, the tree beside the bot's
+// name. A bot that declares no tier shows none.
+func TestBotsList_EveryFormatCarriesTheTier(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "revi", "manifest.yaml"), "name: revi\ndisplay_name: Revi\ndescription: Reviews diffs.\ncategory: verify\ntier: stable\n")
+	writeFile(t, filepath.Join(dir, "revi", "main.bot"), "agent x:\n  model: \"test\"\n")
+	writeFile(t, filepath.Join(dir, "bare", "manifest.yaml"), "name: bare\ndescription: No tier.\n")
+	writeFile(t, filepath.Join(dir, "bare", "main.bot"), "agent x:\n  model: \"test\"\n")
+
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(listJSON(t, BotsListOptions{Paths: []string{dir}})), &entries); err != nil {
+		t.Fatal(err)
+	}
+	tiers := map[string]any{}
+	for _, e := range entries {
+		if v, ok := e["tier"]; ok {
+			tiers[e["name"].(string)] = v
+		}
+	}
+	if tiers["revi"] != "stable" {
+		t.Errorf("json: revi tier = %v, want stable", tiers["revi"])
+	}
+	if v, ok := tiers["bare"]; ok {
+		t.Errorf("json: bare carries tier %v, want the key absent", v)
+	}
+
+	render := func(format string) string {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := BotsList(BotsListOptions{Paths: []string{dir}, Format: format}, &buf); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	if md := render("markdown"); !strings.Contains(md, "- Tier: stable\n") || strings.Count(md, "- Tier:") != 1 {
+		t.Errorf("markdown: want exactly one `- Tier: stable` line:\n%s", md)
+	}
+	if tree := render("tree"); !strings.Contains(tree, "Revi · revi [stable]\n") || !strings.Contains(tree, "bare · bare\n") {
+		t.Errorf("tree: want `Revi · revi [stable]` and a bare line with no tier:\n%s", tree)
 	}
 }

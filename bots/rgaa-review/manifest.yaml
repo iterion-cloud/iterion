@@ -50,6 +50,7 @@ when_to_use: |
   and never fixes, and its status is advisory, not a merge gate.
 author: SocialGouv (devthejo) — bots/rgaa-review/main.bot
 category: verify
+tier: alpha
 tags: [a11y, read-only]
 schema_version: 1
 triggers: [rgaa-review, inclusion, a11y-review, accessibility-review]
@@ -94,5 +95,7 @@ launch:
 ## Same floor as review-pr: `import`-free, but the run namespace's
 ## `{{run.url}}`, the forge-publish endpoint's gate pin (`audited_sha`) and
 ## the webhook lanes this bundle is launched from all ship by it.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 7.15.0"
+  iterion: ">= next"

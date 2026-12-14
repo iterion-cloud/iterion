@@ -19,8 +19,14 @@ import (
 // known, accepted manifest↔workflow warnings pending a fix. Keep it
 // SHRINKING — every entry is debt. ERRORS (e.g. C230) must NEVER be
 // allowlisted: they indicate a real break (a split per-bot memory tree).
-// Currently empty: the catalog is clean.
-var consistencyAllowlist = map[string]map[string]bool{}
+//
+// C275 (no `tier:`): the three example bundles, which are demos rather than
+// catalogue bots.
+var consistencyAllowlist = map[string]map[string]bool{
+	"keepalive":           {string(bundlelint.DiagBotTierMissing): true},
+	"nested-subbots-demo": {string(bundlelint.DiagBotTierMissing): true},
+	"pipeline-board-demo": {string(bundlelint.DiagBotTierMissing): true},
+}
 
 func consistencyAllowed(bot, code string) bool {
 	return consistencyAllowlist[bot][code]

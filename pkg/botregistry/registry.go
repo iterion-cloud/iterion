@@ -129,6 +129,12 @@ type Entry struct {
 	// open set). Carried by discovery for the tag-chip views.
 	Tags []string `json:"tags,omitempty" yaml:"tags,omitempty"`
 
+	// Tier is the bot's maturity from the manifest's closed set
+	// (bundle.BotTiers: stable, beta, alpha, internal). Read-only on every
+	// surface: no metadata patch writes it. Empty when the manifest declares
+	// none (bundlelint C275) and for loose .bot files.
+	Tier string `json:"tier,omitempty" yaml:"tier,omitempty"`
+
 	// Author and Version mirror the manifest fields so the studio Bot
 	// metadata panel can pre-fill + edit them. Empty for loose .bot files.
 	Author  string `json:"author,omitempty" yaml:"author,omitempty"`
@@ -796,6 +802,7 @@ func parseBundle(dir string) (e *Entry, identity, err error) {
 		WhenToUse:       strings.TrimSpace(m.WhenToUse),
 		Category:        m.Category,
 		Tags:            m.Tags,
+		Tier:            m.Tier,
 		Author:          m.Author,
 		Version:         m.Version,
 		Enabled:         m.IsEnabled(), // manifest default; overlay composed in List

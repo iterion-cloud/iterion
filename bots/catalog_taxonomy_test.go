@@ -2,7 +2,6 @@ package bots
 
 import (
 	"path/filepath"
-	"sort"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/bundle"
@@ -62,17 +61,6 @@ func TestCatalogBotsDeclareKnownCategory(t *testing.T) {
 	}
 }
 
-// tierPending names the shipped bots whose manifest does not declare its tier
-// yet, each with the reason. Keep it SHRINKING: an entry whose manifest now
-// declares a tier fails the gate until it is removed here.
-var tierPending = map[string]string{
-	"branch-improve-loop": "its manifest is held by another live change; proposed tier: stable",
-	"dep-update-guard":    "its manifest is held by another live change; proposed tier: beta",
-	"gitops-warden":       "its manifest is held by another live change; proposed tier: alpha",
-	"review-pr":           "its manifest is held by another live change; proposed tier: stable",
-	"rgaa-review":         "its manifest is held by another live change; proposed tier: alpha",
-}
-
 // TestCatalogBotsDeclareATier is the catalogue gate of the tier: every
 // shipped bot manifest declares one tier of the closed set. The decoder
 // already refuses an UNKNOWN tier (bundle.UnknownTierError); this test closes
@@ -87,10 +75,7 @@ func TestCatalogBotsDeclareATier(t *testing.T) {
 	if len(manifests) == 0 {
 		t.Fatal("no manifests found under bots/*/ — the discovery glob broke")
 	}
-	seen := map[string]bool{}
 	for _, path := range manifests {
-		bot := filepath.Dir(path)
-		seen[bot] = true
 		m, err := bundle.LoadManifest(path)
 		if err != nil {
 			t.Errorf("%s: load: %v", path, err)
@@ -100,23 +85,8 @@ func TestCatalogBotsDeclareATier(t *testing.T) {
 			t.Errorf("%s: no manifest read", path)
 			continue
 		}
-		reason, pending := tierPending[bot]
-		switch {
-		case pending && m.Tier != "":
-			t.Errorf("%s declares tier %q but is still listed in tierPending (%s): remove the entry", path, m.Tier, reason)
-		case pending:
-		case m.Tier == "":
+		if m.Tier == "" {
 			t.Errorf("%s declares no tier — every shipped bot declares one of: %s", path, bundle.KnownBotTiersJoined())
 		}
-	}
-	var stale []string
-	for bot := range tierPending {
-		if !seen[bot] {
-			stale = append(stale, bot)
-		}
-	}
-	sort.Strings(stale)
-	for _, bot := range stale {
-		t.Errorf("tierPending names %q, which ships no manifest under bots/: remove the entry", bot)
 	}
 }

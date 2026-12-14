@@ -89,11 +89,12 @@ func TestRunValidate_BareMainBotKeepsTheBundleDirName(t *testing.T) {
 			t.Fatalf("validate %s: output is not JSON: %v\n%s", target, err, out.String())
 		}
 		// The scaffold declares the profile's release as the floor, which a
-		// dev build cannot order (C251, the unchecked contract) — the
-		// subject of another test, not of the name-stability check here.
+		// dev build cannot order (C251, the unchecked contract), and no tier
+		// (C275) — the subjects of other tests, not of the name-stability
+		// check here.
 		var others []string
 		for _, d := range result.BundleDiags {
-			if !strings.Contains(d, "[C251]") {
+			if !strings.Contains(d, "[C251]") && !strings.Contains(d, "[C275]") {
 				others = append(others, d)
 			}
 		}

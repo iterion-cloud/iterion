@@ -339,6 +339,8 @@ version: 0.14.0
 ## without a verdict, paints a synthetic failure and relaunches. `next` until
 ## that release is cut, when the release-floors hook writes its number
 ## (docs/agents/workflow/release.md).
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
   ## The release that carries `review_mode: auto|single|paired` and the
   ## retired-spelling mapping (ADR-169) — `next` until it is cut, when the
@@ -348,7 +350,7 @@ requires:
   ## is an engine upgrade. Since 0.14.0, `next`: the server release that
   ## serves the run reads (read-issues) ticket_fetch calls — below it no
   ## read-issues endpoint is minted and every ticket reads unverifiable.
-  iterion: ">= 7.56.0"
+  iterion: ">= next"
 ## 0.9.0 — ticket conformance now works with NO configuration on the
 ## forge's own issues. Since 0.6.0 the check only ran when an operator
 ## pinned `tracker_api_base` per repo, which meant that on 16 connected
@@ -537,6 +539,7 @@ when_to_use: |
   ticket check.
 author: SocialGouv (devthejo) — review-pr/main.bot
 category: verify
+tier: stable
 tags: [code-review, read-only]
 schema_version: 1
 triggers: [review-pr, pr-review, review]

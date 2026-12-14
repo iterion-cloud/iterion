@@ -61,11 +61,14 @@ when_to_use: |
   calibrate against real merge requests, then pin mode=enforce per repo.
 author: SocialGouv (devthejo) — gitops-warden/main.bot
 category: verify
+tier: alpha
 tags: [code-review, read-only, deploy, git]
 schema_version: 1
 triggers: [gitops-warden, warden]
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.243.0"
+  iterion: ">= next"
 
 forge:
   events: [pull_request, pull_request_comment]  # MR open → verdict ; /warden note → re-run
