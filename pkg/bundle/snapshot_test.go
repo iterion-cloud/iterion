@@ -1,9 +1,11 @@
 package bundle
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -122,5 +124,31 @@ func TestSnapshotExcludesNestedRuntimeStorageSymlink(t *testing.T) {
 		if strings.Contains(path, ".iterion") {
 			t.Fatalf("runtime storage was snapshotted: %s", path)
 		}
+	}
+}
+
+// A child the snapshot does not hold is refused by the name its parent
+// gave it, with the OS error — never by the pod's absolute path of the
+// materialised collection: the cloud runner's refusal is the parent run's
+// failure on the run console (#4295). The errno stays in the chain, where
+// the runner reads a transient one as retryable.
+func TestResolveSnapshotSourceNamesTheChildNotThePodPath(t *testing.T) {
+	collection := t.TempDir()
+	parentDir := filepath.Join(collection, "parent")
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ResolveSnapshotSource("../missing/main.bot", parentDir, collection)
+	if err == nil {
+		t.Fatal("the fixture no longer arms the case: the missing child resolved")
+	}
+	if strings.Contains(err.Error(), collection) {
+		t.Errorf("the refusal names the pod's absolute path %s: %v", collection, err)
+	}
+	if want := `bundle snapshot: child "../missing/main.bot" is absent: lstat: no such file or directory`; err.Error() != want {
+		t.Errorf("the refusal reads %q, want %q", err, want)
+	}
+	if !errors.Is(err, syscall.ENOENT) {
+		t.Errorf("the refusal lost ENOENT from its chain: %v", err)
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/iterion-cloud/iterion/internal/safepath"
 )
 
 // Snapshot freezes a bundle collection at launch. Every file is below a
@@ -286,6 +288,10 @@ func (s *Snapshot) Materialize() (string, func(), error) {
 }
 
 // ResolveSnapshotSource never falls back to a pod's independently baked catalog.
+// Its refusals name the child by the source its parent gave, never by the
+// pod's absolute path of the materialised collection: the cloud runner
+// shows them as the parent run's failure. The OS error stays in the text
+// and in the chain.
 func ResolveSnapshotSource(source, parentDir, collectionDir string) (string, error) {
 	if filepath.IsAbs(source) || strings.ContainsAny(source, "\\\x00") {
 		return "", fmt.Errorf("bundle snapshot: unsafe child source %q", source)
@@ -297,7 +303,7 @@ func ResolveSnapshotSource(source, parentDir, collectionDir string) (string, err
 	}
 	info, err := os.Lstat(p)
 	if err != nil {
-		return "", fmt.Errorf("bundle snapshot: child %q is absent: %w", source, err)
+		return "", fmt.Errorf("bundle snapshot: child %q is absent: %w", source, safepath.WithoutPath(err))
 	}
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("bundle snapshot: child %q is not a regular file", source)
@@ -305,11 +311,11 @@ func ResolveSnapshotSource(source, parentDir, collectionDir string) (string, err
 	// Re-check real paths as a running tool can modify a temporary directory.
 	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("bundle snapshot: child %q does not resolve: %w", source, safepath.WithoutPath(err))
 	}
 	realRoot, err := filepath.EvalSymlinks(collectionDir)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("bundle snapshot: the collection does not resolve: %w", safepath.WithoutPath(err))
 	}
 	rel, err = filepath.Rel(realRoot, real)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
