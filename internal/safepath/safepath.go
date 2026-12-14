@@ -16,6 +16,7 @@ package safepath
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,7 +61,9 @@ func Join(root, rel string) (string, error) {
 // AssertNoEscapingSymlink walks every existing prefix of abs (root..abs) and
 // refuses the path if a component is a symlink whose resolved target escapes
 // root. Components that do not exist yet are ignored — they cannot be
-// symlinks.
+// symlinks. A refusal names the component by the caller's spelling (root
+// joined with abs's components), never by what a resolution reached: a
+// link's target, or the real spelling of a symlinked ancestor of root.
 func AssertNoEscapingSymlink(root, abs string) error {
 	if !strings.HasPrefix(abs, root) {
 		return fmt.Errorf("internal: abs %s outside root %s", abs, root)
@@ -87,7 +90,7 @@ func AssertNoEscapingSymlink(root, abs string) error {
 		}
 		resolved, err := filepath.EvalSymlinks(cur)
 		if err != nil {
-			return fmt.Errorf("eval symlink %s: %w", cur, err)
+			return fmt.Errorf("eval symlink %s: %w", cur, withoutPath(err))
 		}
 		if resolved != root && !strings.HasPrefix(resolved, root+string(os.PathSeparator)) {
 			return fmt.Errorf("refusing entry: component %s is a symlink escaping root", cur)
@@ -125,7 +128,7 @@ func Landing(root, abs string) (string, error) {
 	}
 	resolved, err := filepath.EvalSymlinks(existing)
 	if err != nil {
-		return "", fmt.Errorf("eval %s: %w", existing, err)
+		return "", fmt.Errorf("eval %s: %w", existing, withoutPath(err))
 	}
 	rel, err := filepath.Rel(root, filepath.Join(resolved, missing, base))
 	if err != nil {
@@ -137,3 +140,26 @@ func Landing(root, abs string) (string, error) {
 	}
 	return rel, nil
 }
+
+// withoutPath is a resolution's error without the path it names: a
+// *fs.PathError reads `op: errno`, its errno kept in the chain for
+// errors.Is. The path a resolution fails at is wherever it got to — a
+// link's target, a symlinked ancestor's real spelling — not a name the
+// caller gave, and a refusal shown to a client names none of it. Any other
+// error comes back as it is.
+func withoutPath(err error) error {
+	if pathErr, ok := err.(*fs.PathError); ok {
+		return &opError{op: pathErr.Op, err: pathErr.Err}
+	}
+	return err
+}
+
+// opError is an OS error named by its operation alone (withoutPath).
+type opError struct {
+	op  string
+	err error
+}
+
+func (e *opError) Error() string { return e.op + ": " + e.err.Error() }
+
+func (e *opError) Unwrap() error { return e.err }
