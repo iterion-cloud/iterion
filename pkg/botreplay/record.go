@@ -58,7 +58,7 @@ func Record(ctx context.Context, s Scenario) (*Fixture, error) {
 		return nil, err
 	}
 	runID := "record-" + s.Bot + "-" + s.Name
-	preparation, err := recordLaunch(ctx, runID, wf.Name, s.Input)
+	preparation, err := recordLaunch(ctx, &store.Run{ID: runID, WorkflowName: wf.Name, Inputs: s.Input})
 	if err != nil {
 		return nil, err
 	}

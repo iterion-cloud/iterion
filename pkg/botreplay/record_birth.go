@@ -10,9 +10,9 @@ import (
 // of its disposable store, born through the launch preimage port under that
 // store's own birth policy (ADR-181 D5c). No engine executes it, so its
 // launch states the run ID, the workflow's name and the scenario's input
-// alone.
-func recordLaunch(ctx context.Context, runID, workflowName string, input map[string]any) (store.RunInvocationPreparation, error) {
-	preimage, err := store.FreezeRunLaunch(ctx, &store.Run{ID: runID, WorkflowName: workflowName, Inputs: input})
+// alone, which Record writes into launch.
+func recordLaunch(ctx context.Context, launch *store.Run) (store.RunInvocationPreparation, error) {
+	preimage, err := store.FreezeRunLaunch(ctx, launch)
 	if err != nil {
 		return nil, err
 	}

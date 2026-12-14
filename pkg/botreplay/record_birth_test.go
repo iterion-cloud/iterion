@@ -20,7 +20,7 @@ func bornRecordRun(t *testing.T, policy func(store.RunStore)) *store.Run {
 		policy(st)
 	}
 	ctx := context.Background()
-	preparation, err := recordLaunch(ctx, "record-bot-case", "wf", map[string]any{"diff": "x", "n": 2})
+	preparation, err := recordLaunch(ctx, &store.Run{ID: "record-bot-case", WorkflowName: "wf", Inputs: map[string]any{"diff": "x", "n": 2}})
 	if err != nil {
 		t.Fatalf("recordLaunch: %v", err)
 	}
