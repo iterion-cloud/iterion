@@ -69,8 +69,12 @@ on the integrated tree.
   > routed through that pool's `CI_*_RUNNER` variable, and judges each pool on
   > its own job: a pool still waiting no longer reddens the others, and the
   > heavy pool, saturated by design while the post-merge witness runs, pages
-  > after 90 minutes instead of 25 (`CANARY_STALL_SECONDS`; it carries no
-  > required check). `scripts/ci/arc-canary-aggregate.sh` folds the verdicts:
+  > after 90 minutes instead of 25 (`CANARY_STALL_SECONDS`). Since #4102 it
+  > also carries a required check: `test-e2e`, which `test` waits on for every
+  > pull request that asked for CI, so a deaf heavy pool can hold every merge
+  > for up to 30 + 90 + 5 = 125 minutes before anyone is paged — latent while
+  > `CI_SELF_HOSTED` is `off`; #4297 settles the pool or the threshold
+  > before the self-hosted runners return. `scripts/ci/arc-canary-aggregate.sh` folds the verdicts:
   > any red pool pages. Once a pool's variable is set, its probe also checks
   > that the pool runs the image `ci/arc-runner/` defines
   > (`scripts/ci/arc-runner-freshness.sh`), since that pin lives outside this
@@ -185,7 +189,7 @@ on the integrated tree.
   | --- | --- | --- |
   | small | `CI_SMALL_RUNNER` | the `test` and `race` aggregators, `fmt-check`, `vendor-check`, `govulncheck`, `docs-build`, `desktop-vet-cross`, `brand`, `helm-lint` |
   | large | `CI_LARGE_RUNNER` | the heavy jobs the required checks wait on: `test-unit`, `golangci`, `studio`; and `nats-conformance`, whose JetStream suite does not fit 500m under its 5-minute package bound |
-  | heavy | `CI_HEAVY_RUNNER` | the `-race` jobs: `test-e2e`, which every pull request that asked for CI waits on through `test` (#4102), and the heavy layer no required check of a light pull request waits on, run after the merge (a `ci:full` pull request's `race` still waits on it): `race-shard`, `mongo-conformance`, `cloud-e2e` |
+  | heavy | `CI_HEAVY_RUNNER` | `test-e2e`, which every pull request that asked for CI waits on through `test` (#4102), and the heavy layer no required check of a light pull request waits on, run after the merge (a `ci:full` pull request's `race` still waits on it): `race-shard`, `mongo-conformance`, `cloud-e2e` |
 
   The variable names the class's scale set (the small one is
   `arc-runners-small`, 500m / 1 Gi). **Unset means `arc-runners`**: with a

@@ -888,6 +888,9 @@ func TestAggregatorsGoRedOnEveryRedLeg(t *testing.T) {
 				if len(st) != 3 || st["name"] == nil || st["shell"] != "bash" || strings.Contains(run, "${{") {
 					t.Fatalf("aggregator %q step %v: want exactly name + `shell: bash` + a run reading no ${{ }} — anything else changes what runs here versus there", name, st)
 				}
+				if problem := aggregatorStepReadsOutsideItsEnv(run, env); problem != "" {
+					t.Fatalf("aggregator %q step reads %s — the runner hands the step GITHUB_*, RUNNER_* and CI too, which this test does not model, so a step that branched on one would run differently here than there. Read only the job's env keys and the step's own variables", name, problem)
+				}
 				cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run)
 				if cmd.Dir, cmd.Env = t.TempDir(), vars; cmd.Run() != nil {
 					return false
@@ -932,6 +935,41 @@ func TestAggregatorsGoRedOnEveryRedLeg(t *testing.T) {
 			}
 		}
 	}
+}
+
+// aggregatorVarRef is a shell parameter expansion that names a variable:
+// `$X`, `${X…}`, `${#X}`; envIntrospection, a form that reads the environment
+// without naming the variable that way.
+var (
+	aggregatorVarRef = regexp.MustCompile(`\$\{?#?([A-Za-z_][A-Za-z0-9_]*)`)
+	aggregatorVarSet = regexp.MustCompile(`(?:^|[\s;(])([A-Za-z_][A-Za-z0-9_]*)=|\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b`)
+	envIntrospection = regexp.MustCompile(`\$\{!|\bprintenv\b|\benv\b|\bdeclare\b|\btypeset\b|\bcompgen\b|\beval\b|\bsource\b|/proc/|\s-v\s`)
+)
+
+// aggregatorStepReadsOutsideItsEnv returns what an aggregator's step reads
+// beyond the job's env keys and the variables the step assigns itself, or ""
+// when it reads nothing else. TestAggregatorsGoRedOnEveryRedLeg runs the step
+// with exactly those, while GitHub's runner also hands it GITHUB_*, RUNNER_*
+// and CI: a step that branched on GITHUB_HEAD_REF, set on every pull request
+// run, would forgive a red leg there and stay green here (#4102's review, F2).
+// The set of names is closed rather than the runner's variables enumerated.
+func aggregatorStepReadsOutsideItsEnv(run string, env map[string]any) string {
+	if m := envIntrospection.FindString(run); m != "" {
+		return fmt.Sprintf("the environment through %q", strings.TrimSpace(m))
+	}
+	known := map[string]bool{}
+	for k := range env {
+		known[k] = true
+	}
+	for _, m := range aggregatorVarSet.FindAllStringSubmatch(run, -1) {
+		known[m[1]+m[2]] = true
+	}
+	for _, m := range aggregatorVarRef.FindAllStringSubmatch(run, -1) {
+		if !known[m[1]] {
+			return fmt.Sprintf("$%s, which is neither a key of the job's env nor a variable the step assigns", m[1])
+		}
+	}
+	return ""
 }
 
 // TestShardMatrixMatchesTheSplitterCount pins the race matrix to the

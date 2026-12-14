@@ -234,7 +234,7 @@ func TestLightGreenIsNotAdminMergeable(t *testing.T) {
 		section := mdSection(t, lane.path, lane.heading)
 		for _, want := range lane.wants {
 			if !strings.Contains(section, want) {
-				t.Errorf("%s %q admits an admin merge without requiring %s: a light pull request's green test/race never ran the heavy legs", lane.path, lane.heading, want)
+				t.Errorf("%s %q admits an admin merge without requiring %s: a light pull request's green race never ran race-shard", lane.path, lane.heading, want)
 			}
 		}
 		if strings.Contains(section, "nothing else") {
@@ -281,7 +281,7 @@ const pushToMainPath = "../../docs/agents/workflow/push-to-main.md"
 
 // TestEveryAdminLandingOwesTheCIGate holds each page that opens an admin
 // landing to the operator's rule of 2026-11-25 (#3686): a light pull
-// request's green never ran race-shard or test-e2e, so every admin landing
+// request's green never ran race-shard, so every admin landing
 // runs `task ci:gate`, whose members carry that work, rather than
 // `task check`. The incident fast lane also opens its pull request with
 // `ci:full`, so its heavy legs run on the first push, and the extended train

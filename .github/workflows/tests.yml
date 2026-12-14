@@ -316,11 +316,11 @@ concurrency:
 # fmt-check, vendor-check, govulncheck, docs-build, nats-conformance,
 # desktop-vet-cross, brand, helm-lint. LARGE (`CI_LARGE_RUNNER`), the heavy
 # jobs the ruleset requires: test-unit, golangci, studio. HEAVY
-# (`CI_HEAVY_RUNNER`), the -race jobs: test-e2e, which `test` waits on for
-# every pull request that asked for CI (#4102), and the heavy layer the
-# ruleset does not require, run after the merge (a `ci:full` pull request's
-# `race` still waits on it): race-shard, mongo-conformance, cloud-e2e. The
-# three clauses above apply to every spelling unchanged.
+# (`CI_HEAVY_RUNNER`): test-e2e, which `test` waits on for every pull request
+# that asked for CI (#4102), and the heavy layer the ruleset does not require,
+# run after the merge (a `ci:full` pull request's `race` still waits on it):
+# race-shard, mongo-conformance, cloud-e2e. The three clauses above apply to
+# every spelling unchanged.
 #
 # It is repeated per job because `runs-on` cannot read workflow-level `env`,
 # and routing it through a `needs:` job would put every job behind one
@@ -1107,10 +1107,12 @@ jobs:
     # the shards carry, so this job skips exactly the entries they skip and
     # re-verifies every other one; ciguard pins the spelling byte for byte.
     #
-    # ONE forgiven result (#3683, #3691, #3737): on a light run race-shard
-    # skips by design, so `skipped` from it is accepted there and nowhere
-    # else — the `test` aggregator's rule, through the same LIGHT_RUN, read
-    # from heavy-gate's output. test-native-exec is not heavy: it runs on
+    # ONE forgiven result (#3683, #3691, #3737): on a light run — a pull
+    # request without `ci:full`, or a push heavy-gate decided light —
+    # race-shard skips by design, so `skipped` from it is accepted there and
+    # nowhere else: the `test` aggregator's rule, through LIGHT_RUN, here the
+    # negation of the heavy literal race-shard runs on (test's reads
+    # test-e2e's literal, #4102). test-native-exec is not heavy: it runs on
     # every event the light literal admits.
     #
     # PULL REQUEST CI ON DEMAND (#3738): the `test` aggregator's PR_CI rule,
