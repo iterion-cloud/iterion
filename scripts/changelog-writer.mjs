@@ -39,6 +39,78 @@ const MAX_REFERENCE = 40
 const MAX_REFERENCES = 50
 const MAX_NOTES = 3
 
+// Owners whose repositories no longer resolve on GitHub. This repository
+// moved from SocialGouv to iterion-cloud, and the organisation that held
+// that name keeps its repositories private: a link under it opens nothing.
+export const RETIRED_OWNERS = ['socialgouv']
+
+const lower = value => String(value ?? '').toLowerCase()
+
+// ownReference reports whether a parsed reference names this repository:
+// one with no repository (`#12`, and `353/#355`, a word the parser read as
+// an owner), one with this repository's name and no owner, this owner or a
+// retired one (`iterion#12`, `SocialGouv/iterion#12`), and a word prefix the
+// parser read as a repository (`pre-#12`).
+function ownReference(reference, context) {
+  const owner = lower(reference.owner)
+  const repository = lower(reference.repository)
+  if (!repository) return true
+  if (!owner && repository.endsWith('-')) return true
+  if (repository !== lower(context?.repository)) return false
+  return !owner || owner === lower(context?.owner) || RETIRED_OWNERS.includes(owner)
+}
+
+// normalizeReferences gives each reference the target GitHub resolves:
+// a reference to this repository loses its owner and repository, so it
+// renders `#12` and links here; one to another repository with no owner, or
+// under a retired owner, has no target and is marked unlinked, so it renders
+// as text. Each issue is then listed once: a commit that closes it does not
+// also reference it.
+export function normalizeReferences(references, context) {
+  const normalized = references.map(reference => {
+    if (ownReference(reference, context)) return { ...reference, owner: null, repository: null }
+    const unlinked = !reference.owner || RETIRED_OWNERS.includes(lower(reference.owner))
+    return unlinked ? { ...reference, unlinked: true } : reference
+  })
+  const identity = r => `${lower(r.owner)}/${lower(r.repository)}${r.prefix || '#'}${r.issue}`
+  const closed = new Set(normalized.filter(r => r.action).map(identity))
+  const seen = new Set()
+  return normalized.filter(r => {
+    const id = `${r.action ? 'closes' : 'references'} ${identity(r)}`
+    if (seen.has(id) || (!r.action && closed.has(identity(r)))) return false
+    seen.add(id)
+    return true
+  })
+}
+
+// renderReferences writes an entry's reference tail as the preset does —
+// `, closes A B` then `, references C D`, each a link to its issue — with
+// an unlinked reference as its text.
+export function renderReferences(context, references) {
+  const label = r => `${r.owner ? `${r.owner}/` : ''}${r.repository ?? ''}${r.prefix || '#'}${r.issue}`
+  const base = r =>
+    !context?.repository
+      ? context?.repoUrl || ''
+      : r.repository
+        ? joinUrl(context.host, r.owner, r.repository)
+        : joinUrl(context.host, context.owner, context.repository)
+  const render = r =>
+    context?.linkReferences && !r.unlinked ? `[${label(r)}](${joinUrl(base(r), context.issue || 'issues', r.issue)})` : label(r)
+  const group = list => list.map(render).join(' ')
+  const closing = group(references.filter(r => r.action))
+  const other = group(references.filter(r => !r.action))
+  return `${closing ? `, closes ${closing}` : ''}${other ? `, references ${other}` : ''}`
+}
+
+// joinUrl joins URL segments as the preset's template does: empty segments
+// dropped, slashes around each trimmed.
+function joinUrl(...parts) {
+  return parts
+    .filter(part => typeof part === 'number' || part)
+    .map(part => String(part).replace(/^\/+|\/+$/g, ''))
+    .join('/')
+}
+
 // Trailer lines the parser leaves in the body (it routes most of them to
 // `footer`, but a squashed PR can carry them mid-body).
 const TRAILER =
@@ -187,12 +259,15 @@ export function firstProse(commit) {
 const preset = createPreset()
 const basePartial = preset.writer.commitPartial
 
-// The preset's own partial renders the canonical entry (bold scope, issue and
-// commit links, closes/references). We call it rather than re-implement it,
-// and append the collapsed excerpt. The blank line and 2-space indent keep the
-// <details> inside the list item the writer wraps this in.
+// The preset's own partial renders the canonical entry (bold scope, subject
+// with its issue links, commit link). We call it rather than re-implement it,
+// write the reference tail with renderReferences, which keeps an unlinked
+// reference as text, and append the collapsed excerpt. The blank line and
+// 2-space indent keep the <details> inside the list item the writer wraps
+// this in.
 function commitPartial(context, commit) {
-  const entry = neutralize(basePartial(context, commit))
+  const references = Array.isArray(commit.references) ? commit.references : []
+  const entry = neutralize(basePartial(context, { ...commit, references: [] }) + renderReferences(context, references))
   const why = neutralize(firstProse(commit))
   if (!why) return entry
 
@@ -237,9 +312,10 @@ function transform(commit, context) {
     out.type = truncate(out.type, MAX_TYPE)
   }
   if (Array.isArray(out.references)) {
-    out.references = out.references
-      .filter(r => `${r.owner ?? ''}${r.repository ?? ''}${r.issue ?? ''}`.length <= MAX_REFERENCE)
-      .slice(0, MAX_REFERENCES)
+    out.references = normalizeReferences(
+      out.references.filter(r => `${r.owner ?? ''}${r.repository ?? ''}${r.issue ?? ''}`.length <= MAX_REFERENCE),
+      context,
+    ).slice(0, MAX_REFERENCES)
   }
   if (Array.isArray(out.notes)) {
     const dropped = out.notes.length - MAX_NOTES
