@@ -32,6 +32,28 @@ type NewRunInvocation struct{ Spec RunCreateSpec }
 
 func (NewRunInvocation) runInvocationPreparation() {}
 
+// LaunchBirthInvocation prepares the birth of a launch preimage (ADR-181 D3):
+// PersistLaunchBirth seals and inserts Preimage, under the launch's guard when
+// ctx carries one, and the prepared invocation owns the receipt as a
+// NewLegacyRunInvocation owns its birth: OwnedBirth, the original birth
+// snapshot, and a context bound to the run the store minted. A run born
+// Exact × Incarnation is bound by its format and its data binding, birth
+// identity included; a run born legacy is bound by its format alone, as a
+// NewLegacyRunInvocation is. ctx is the preimage's: a child's carries its
+// parent's binding, which the prepared context no longer carries.
+//
+// A store that is no RunLaunchCreator (a decorator that hides the creator it
+// wraps) births no preimage. It births the preimage's creation spec (the run
+// ID, the workflow name, the parent, the bot and the inputs) as a
+// NewLegacyRunInvocation does on it: legacy only, after its birth policy, so
+// never where that policy births exact (ResolveBirth, RequireLegacyBirth).
+// The engine's start then stamps and saves the rest of the launch, as every
+// legacy start does. A preimage carrying an admission output, a park or a
+// submission attempt has no such spec, and is refused there.
+type LaunchBirthInvocation struct{ Preimage *RunLaunchPreimage }
+
+func (LaunchBirthInvocation) runInvocationPreparation() {}
+
 // PreparedRunInvocation belongs to one caller. OwnedBirth records only a
 // successful exclusive create by that caller; it grants no execution authority.
 // Context must be carried through the builder and Engine.Run/Resume unchanged
@@ -61,39 +83,47 @@ func PrepareRunInvocation(ctx context.Context, runs RunStore, preparation RunInv
 		return prepareReservedRunInvocation(ctx, p)
 	case NewRunInvocation:
 		return prepareNewRunInvocation(ctx, runs, p)
+	case LaunchBirthInvocation:
+		return prepareLaunchBirthInvocation(ctx, runs, p)
 	case NewLegacyRunInvocation:
-		spec, err := p.Spec.Normalize(ctx)
-		if err != nil {
-			return PreparedRunInvocation{}, err
-		}
-		if err := CheckLegacyRunInvocationFormat(spec.Format); err != nil {
-			return PreparedRunInvocation{}, err
-		}
-		original, err := WithRunValueFormat(ctx, RunValueFormat{RunID: spec.ID, Format: spec.Format})
-		if err != nil {
-			return PreparedRunInvocation{}, err
-		}
-		r, err := CreateRunWithValueFormat(original, runs, spec)
-		if err != nil {
-			return PreparedRunInvocation{}, err
-		}
-		if r == nil || r.ID != spec.ID {
-			return PreparedRunInvocation{}, fmt.Errorf("%w: created run differs from %q", ErrValueFormatChanged, spec.ID)
-		}
-		// The declaration was captured before birth, not from a later read.
-		// Verify the creator's response even if cancellation just arrived.
-		actual, err := CaptureRunValueFormat(r)
-		if err != nil {
-			return PreparedRunInvocation{}, err
-		}
-		if actual.Format != spec.Format {
-			return PreparedRunInvocation{}, fmt.Errorf("%w: creator returned a different format", ErrValueFormatChanged)
-		}
-		return ownedBirth(original, r, spec.Format), original.Err()
+		return prepareLegacyRunInvocation(ctx, runs, p.Spec)
 
 	default:
 		return PreparedRunInvocation{}, fmt.Errorf("%w: missing invocation preparation", ErrInvalidValueFormat)
 	}
+}
+
+// prepareLegacyRunInvocation births spec in the historical format and binds
+// the prepared context to that format (NewLegacyRunInvocation).
+func prepareLegacyRunInvocation(ctx context.Context, runs RunStore, spec RunCreateSpec) (PreparedRunInvocation, error) {
+	spec, err := spec.Normalize(ctx)
+	if err != nil {
+		return PreparedRunInvocation{}, err
+	}
+	if err := CheckLegacyRunInvocationFormat(spec.Format); err != nil {
+		return PreparedRunInvocation{}, err
+	}
+	original, err := WithRunValueFormat(ctx, RunValueFormat{RunID: spec.ID, Format: spec.Format})
+	if err != nil {
+		return PreparedRunInvocation{}, err
+	}
+	r, err := CreateRunWithValueFormat(original, runs, spec)
+	if err != nil {
+		return PreparedRunInvocation{}, err
+	}
+	if r == nil || r.ID != spec.ID {
+		return PreparedRunInvocation{}, fmt.Errorf("%w: created run differs from %q", ErrValueFormatChanged, spec.ID)
+	}
+	// The declaration was captured before birth, not from a later read.
+	// Verify the creator's response even if cancellation just arrived.
+	actual, err := CaptureRunValueFormat(r)
+	if err != nil {
+		return PreparedRunInvocation{}, err
+	}
+	if actual.Format != spec.Format {
+		return PreparedRunInvocation{}, fmt.Errorf("%w: creator returned a different format", ErrValueFormatChanged)
+	}
+	return ownedBirth(original, r, spec.Format), original.Err()
 }
 
 // ownedBirth is the prepared invocation of a birth this caller created: the
@@ -159,6 +189,54 @@ func prepareNewRunInvocation(ctx context.Context, runs RunStore, p NewRunInvocat
 		return PreparedRunInvocation{}, err
 	}
 	return ownedBirth(bound, r, binding.header.Format), birth.Err()
+}
+
+// prepareLaunchBirthInvocation births p's preimage through PersistLaunchBirth
+// and binds the prepared context to the receipt (LaunchBirthInvocation). As a
+// NewLegacyRunInvocation does, it keeps a birth that committed while ctx was
+// cancelled, and returns the cancellation beside it: the caller retires the
+// birth it made (runtime.AbortPreparedRun).
+func prepareLaunchBirthInvocation(ctx context.Context, runs RunStore, p LaunchBirthInvocation) (PreparedRunInvocation, error) {
+	if ctx == nil {
+		return PreparedRunInvocation{}, fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
+	}
+	if p.Preimage == nil {
+		return PreparedRunInvocation{}, fmt.Errorf("%w: no preimage", ErrRunLaunchPreimage)
+	}
+	if AsRunLaunchCreator(runs) == nil {
+		spec, err := p.Preimage.creationSpec()
+		if err != nil {
+			return PreparedRunInvocation{}, fmt.Errorf("%w: %T births no launch preimage (RunLaunchCreator)", err, runs)
+		}
+		return prepareLegacyRunInvocation(p.Preimage.birthContext(ctx), runs, spec)
+	}
+	id, parentID := p.Preimage.spec.ID, p.Preimage.spec.ParentRunID
+	r, err := PersistLaunchBirth(ctx, runs, p.Preimage)
+	if err != nil {
+		return PreparedRunInvocation{}, err
+	}
+	if r == nil || r.ID != id || r.ParentRunID != parentID {
+		return PreparedRunInvocation{}, fmt.Errorf("%w: born run differs from %q", ErrValueFormatChanged, id)
+	}
+	format, err := NormalizeValueFormat(r.FormatVersion)
+	if err != nil {
+		return PreparedRunInvocation{}, err
+	}
+	birth := WithoutRunDataBinding(ctx)
+	bound, err := WithRunValueFormat(birth, RunValueFormat{RunID: r.ID, Format: format})
+	if err != nil {
+		return PreparedRunInvocation{}, err
+	}
+	if r.DataProtocol != HistoricalRunData {
+		binding, err := CaptureRunDataBinding(RunDataHeader{RunID: r.ID, Format: format, Protocol: r.DataProtocol, BirthID: r.BirthID})
+		if err != nil {
+			return PreparedRunInvocation{}, err
+		}
+		if bound, err = WithRunDataBinding(bound, binding); err != nil {
+			return PreparedRunInvocation{}, err
+		}
+	}
+	return ownedBirth(bound, r, format), birth.Err()
 }
 
 // RequireRunValueFormat distinguishes a captured legacy invocation from an

@@ -311,3 +311,9 @@ func TestCheckWorktreeLinkage(t *testing.T) {
 		})
 	}
 }
+
+// ObserveRunDataHeader is the read door's header observation
+// (store.ObserveRun), through which a child's birth reads its parent.
+func (s rootlessStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}

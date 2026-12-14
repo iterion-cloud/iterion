@@ -58,7 +58,15 @@ func Record(ctx context.Context, s Scenario) (*Fixture, error) {
 		return nil, err
 	}
 	runID := "record-" + s.Bot + "-" + s.Name
-	invocation, err := store.PrepareRunInvocation(ctx, st, store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{ID: runID, WorkflowName: wf.Name, Inputs: s.Input}})
+	// The record's run is a root of its disposable store, born through the
+	// launch preimage port under that store's own birth policy (ADR-181 D5c).
+	// No engine executes it, so its launch states the run ID, the
+	// workflow's name and the scenario's input alone.
+	preimage, err := store.FreezeRunLaunch(ctx, &store.Run{ID: runID, WorkflowName: wf.Name, Inputs: s.Input})
+	if err != nil {
+		return nil, err
+	}
+	invocation, err := store.PrepareRunInvocation(ctx, st, store.LaunchBirthInvocation{Preimage: preimage})
 	if err != nil {
 		return nil, err
 	}

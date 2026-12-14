@@ -19,6 +19,9 @@ import (
 var (
 	exactBirthsGrants      atomic.Int64
 	exactBirthsLedgerStubs sync.Map // BirthPolicyStore → ExactBirthsLedgerState
+	// exactBirthsLedgerEverywhere is the state every store reads that holds
+	// no state of its own, and absent when nil (SetEveryExactBirthsLedgerInTest).
+	exactBirthsLedgerEverywhere atomic.Pointer[ExactBirthsLedgerState]
 )
 
 func exactBirthsGranted() bool { return exactBirthsGrants.Load() > 0 }
@@ -26,6 +29,9 @@ func exactBirthsGranted() bool { return exactBirthsGrants.Load() > 0 }
 func exactBirthsLedgerStub(src BirthPolicyStore) ExactBirthsLedgerState {
 	if state, ok := exactBirthsLedgerStubs.Load(src); ok {
 		return state.(ExactBirthsLedgerState)
+	}
+	if state := exactBirthsLedgerEverywhere.Load(); state != nil {
+		return *state
 	}
 	return ExactBirthsAbsent
 }
@@ -70,4 +76,20 @@ func SetExactBirthsLedgerInTest(s RunStore, state ExactBirthsLedgerState) (resto
 			}
 		})
 	}, nil
+}
+
+// SetEveryExactBirthsLedgerInTest makes BirthPolicyOf read state as the
+// exact-births ledger state of every store that holds none of its own
+// (SetExactBirthsLedgerInTest), until restore runs: the stores a launcher
+// opens itself (the CLI's, the dispatcher's, a dry run's disposable one),
+// which no test holds a handle to. Like the grant it is process-wide, so a
+// test that sets it does not run in parallel.
+func SetEveryExactBirthsLedgerInTest(state ExactBirthsLedgerState) (restore func(), err error) {
+	if !testing.Testing() {
+		return nil, errExactBirthsSeamOutsideTest
+	}
+	set := state
+	previous := exactBirthsLedgerEverywhere.Swap(&set)
+	var once sync.Once
+	return func() { once.Do(func() { exactBirthsLedgerEverywhere.Store(previous) }) }, nil
 }

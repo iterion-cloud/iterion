@@ -249,6 +249,20 @@ func (p *tenantProbeStore) LoadRun(ctx context.Context, id string) (*store.Run, 
 	return p.RunStore.LoadRun(ctx, id)
 }
 
+// ObserveRunDataHeader is the header observation of the read door
+// (store.ObserveRun), through which a parented launch reads its parent.
+func (p *tenantProbeStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	p.note("ObserveRunDataHeader", ctx)
+	return store.ObserveRunDataHeader(ctx, p.RunStore, id)
+}
+
+// SealRunLaunch is the birth of a launch preimage (store.PersistLaunchBirth),
+// how the service births a run.
+func (p *tenantProbeStore) SealRunLaunch(ctx context.Context, pre *store.RunLaunchPreimage) (store.RunLaunchBirth, error) {
+	p.note("SealRunLaunch", ctx)
+	return store.AsRunLaunchCreator(p.RunStore).SealRunLaunch(ctx, pre)
+}
+
 // reset forgets every call noted so far, so a row judges only the calls of
 // the gesture it drives.
 func (p *tenantProbeStore) reset() {
@@ -266,8 +280,9 @@ func (p *tenantProbeStore) calls(method string) []bool {
 // TestSpawnRun_StoreCallsCarryTheLaunchIdentity: spawnRun detaches its store
 // calls from the request so a finished request cannot cancel them — and keeps
 // the request's identity, which context.Background() threw away with the
-// cancellation. The parented create reads the parent to inherit its workspace
-// provenance, a tenant-scoped read.
+// cancellation. The parented birth reads the parent through the read door to
+// share its binding and inherit its workspace provenance, a tenant-scoped
+// read, then seals the child's launch preimage.
 func TestSpawnRun_StoreCallsCarryTheLaunchIdentity(t *testing.T) {
 	dir := t.TempDir()
 	botPath := filepath.Join(dir, "pause_demo.bot")
@@ -278,8 +293,8 @@ func TestSpawnRun_StoreCallsCarryTheLaunchIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	if store.AsRunBudgetOverridesPatcher(svc.store) == nil {
-		t.Fatal("the filesystem store no longer patches budget overrides — the probe below would not see that call")
+	if store.AsRunLaunchCreator(svc.store) == nil || store.AsRunDataHeaderStore(svc.store) == nil {
+		t.Fatal("the filesystem store no longer births launch preimages or observes headers — the probe below would not see those calls")
 	}
 	probe := &tenantProbeStore{RunStore: svc.store}
 	svc.store = probe
@@ -300,7 +315,7 @@ func TestSpawnRun_StoreCallsCarryTheLaunchIdentity(t *testing.T) {
 	case <-runWaitContext(t).Done():
 		t.Fatal("run goroutine did not exit (expected an immediate human pause)")
 	}
-	for _, method := range []string{"LockRun", "CreateChildRun", "PatchRunBudgetOverrides"} {
+	for _, method := range []string{"LockRun", "ObserveRunDataHeader", "SealRunLaunch"} {
 		got := probe.calls(method)
 		if len(got) == 0 {
 			t.Fatalf("%s was never called — the probe proves nothing", method)

@@ -35,3 +35,17 @@ func SetExactBirthsLedger(t testing.TB, s store.RunStore, state store.ExactBirth
 	}
 	t.Cleanup(restore)
 }
+
+// SetEveryExactBirthsLedger makes BirthPolicyOf read state as the
+// exact-births ledger state of every store that holds no state of its own
+// until t ends: the stores a launcher opens itself, which the test holds no
+// handle to (store.SetEveryExactBirthsLedgerInTest). It is process-wide, as
+// the grant is: a test that calls it does not call t.Parallel.
+func SetEveryExactBirthsLedger(t testing.TB, state store.ExactBirthsLedgerState) {
+	t.Helper()
+	restore, err := store.SetEveryExactBirthsLedgerInTest(state)
+	if err != nil {
+		t.Fatalf("set every exact-births ledger to %s: %v", state, err)
+	}
+	t.Cleanup(restore)
+}

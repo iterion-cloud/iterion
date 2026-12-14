@@ -196,6 +196,12 @@ From P17, the create branch of `SaveRun` refuses every birth.
 Each is denied outside a committed **birth inventory** (site → arm → policy). The
 guard checks the inventory both ways.
 
+From P6, the local launchers birth through the port and hold no inventory entry:
+`iterion run`, the dispatcher's engine runner, the runview in-process launch, the
+dry run, botreplay's record and the engine's own direct birth. Each builds the
+preimage of the engine that runs the run and births it with
+`store.LaunchBirthInvocation` (`store.PersistLaunchBirth`).
+
 **(c) Disposable stores.** `dryrun`, `botreplay` and `storetest` follow the real
 store's policy.
 

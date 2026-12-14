@@ -510,32 +510,28 @@ func runPass(ctx context.Context, wf *ir.Workflow, opts Options, shell ShellChec
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// Every pass owns a disposable legacy store and a fresh run identity,
-	// even when invoked by a parent simulation. This is not a durable-format
-	// downgrade of that parent: no pass adopts its durable store or grant.
-	rctx, err = store.WithRunValueFormat(rctx, store.RunValueFormat{RunID: runID, Format: store.LegacyValueFormat})
-	if err != nil {
-		// A pass cancelled before admission is still a bounded simulation
-		// result. It owns no born run, and must not disappear as a fatal
-		// compiler error from validate --exec.
-		if rctx.Err() != nil {
-			pass.Failure = err.Error()
-			pass.TimedOut = true
-			pass.Status = "error"
-			return pass, x, nil
-		}
-		return pass, nil, err
-	}
+	// Every pass owns a disposable store and a fresh run identity, even when
+	// invoked by a parent simulation: the pass's run is a root of that store,
+	// born through the pass engine's own launch preimage under the store's
+	// birth policy (ADR-181 D5c). The binding of a parent pass's run, which
+	// the caller's context may carry, addresses another store and is
+	// dropped: no pass adopts a parent's durable store or grant.
+	rctx = store.WithoutRunDataBinding(rctx)
 	inputs := launchInputs(wf, opts.Inputs, bias)
-	invocation, err := store.PrepareRunInvocation(rctx, st, store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{ID: runID, WorkflowName: wf.Name, Inputs: inputs}})
+	var invocation store.PreparedRunInvocation
+	preimage, err := eng.LaunchPreimage(rctx, store.Run{ID: runID, Inputs: inputs})
+	if err == nil {
+		invocation, err = store.PrepareRunInvocation(rctx, st, store.LaunchBirthInvocation{Preimage: preimage})
+	}
 	if invocation.Context != nil {
 		rctx = invocation.Context
 	}
 	if err != nil {
 		err = runtime.AbortPreparedRun(rctx, st, invocation, err)
-		// Cancellation can arrive after birth; the helper above then attempts
-		// to retire that birth. The bounded simulation still returns its timeout report
-		// instead of disappearing as a fatal validate --exec error.
+		// A pass cancelled before its birth, or after it (the helper above
+		// then retires that birth), is still a bounded simulation result:
+		// it returns its timeout report instead of disappearing as a fatal
+		// validate --exec error.
 		if rctx.Err() != nil {
 			pass.Failure = err.Error()
 			pass.TimedOut = true

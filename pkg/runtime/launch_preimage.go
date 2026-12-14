@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -28,7 +30,12 @@ import (
 // A launch that states no bot origin carries the engine's: its option's, else
 // the one inferred from its file path (inferredBotOrigin). An inferred origin
 // never contradicts a stated one, and the builder writes no engine state: the
-// next launch or start of a reused engine sees its options alone.
+// next launch or start of a reused engine sees its options alone. A child's
+// trust and commit pin are its parent's, which the store gives it at the
+// seal: the preimage carries only what the launch states of them, and an
+// engine whose options state another trust is refused at the start of an
+// Exact run (compareBornExact), while a legacy start stamps it and saves, as
+// it always has.
 func (e *Engine) LaunchPreimage(ctx context.Context, launch store.Run) (*store.RunLaunchPreimage, error) {
 	if e.workflow == nil {
 		return nil, fmt.Errorf("runtime: launch preimage of run %s: the engine has no workflow", launch.ID)
@@ -53,7 +60,52 @@ func (e *Engine) LaunchPreimage(ctx context.Context, launch store.Run) (*store.R
 	if err := normalizeLaunchContext(&stamped); err != nil {
 		return nil, err
 	}
+	if stamped.ParentRunID != "" {
+		// A child's workspace provenance is its parent's, which the store
+		// gives it at the seal (store.ChildTrustFromParent): the preimage
+		// states only what the launch itself states of it.
+		stamped.Trust, stamped.RepoSHAExpected = launch.Trust, launch.RepoSHAExpected
+	}
 	return store.FreezeRunLaunch(ctx, &stamped)
+}
+
+// LaunchPreimageOf is the launch preimage (LaunchPreimage) of the run the
+// engine New(wf, s, exec, opts...) executes, for a launcher that births the
+// run before that engine exists: the launcher's executor is built for its
+// born run (runview.BuildExecutor reads it), and an engine takes its
+// executor at construction. The preimage reads the workflow and the options
+// alone, never the executor, so the engine the launcher then builds from the
+// same wf, s and opts starts the run on this birth: an Exact start compares
+// the two and refuses any difference (compareBornExact), a legacy start
+// stamps and saves as it always has. The engine built here executes nothing
+// and logs nothing.
+func LaunchPreimageOf(ctx context.Context, wf *ir.Workflow, s store.RunStore, launch store.Run, opts ...EngineOption) (*store.RunLaunchPreimage, error) {
+	quiet := append(slices.Clone(opts), WithLogger(nil))
+	return New(wf, s, nil, quiet...).LaunchPreimage(ctx, launch)
+}
+
+// directLaunch is phase 0 of a direct Engine.Run's birth (runResolveDoc: no
+// document yet, ctx bound to no run): this engine is the run's launcher, and
+// the run is born from its own launch preimage (ADR-181 D3). The launch
+// states the run ID, the inputs and the parent; the engine's options state
+// the rest. A child's preimage shares its parent's binding, observed through
+// the store's read door (store.ObserveRun): a parent that cannot be read
+// refuses the birth (store.ErrChildParentUnreadable), as the store refuses a
+// child whose parent it cannot read. The returned context is the one the
+// birth is made under.
+func (e *Engine) directLaunch(ctx context.Context, runID string, inputs map[string]any) (context.Context, *store.RunLaunchPreimage, error) {
+	if e.parentRunID != "" {
+		bound, _, err := store.ObserveRun(ctx, e.store, e.parentRunID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: child run %s names parent %q: %w", store.ErrChildParentUnreadable, runID, e.parentRunID, err)
+		}
+		ctx = bound
+	}
+	p, err := e.LaunchPreimage(ctx, store.Run{ID: runID, ParentRunID: e.parentRunID, Inputs: inputs})
+	if err != nil {
+		return nil, nil, err
+	}
+	return ctx, p, nil
 }
 
 // normalizeLaunchContext freezes the normalized form of the execution

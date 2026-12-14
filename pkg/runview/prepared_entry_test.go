@@ -57,7 +57,9 @@ func TestPreparedServiceAfterOwnStamp(t *testing.T) {
 					seamErr = err
 					return func() {}
 				}
-				stamped = r.LLMRoutePolicy != nil && r.CASVersion > 1
+				// The launch's routing policy is on the run before its
+				// supervisors start: born with it from the launch preimage.
+				stamped = r.LLMRoutePolicy != nil
 				if kind != "normal" {
 					seamErr = svc.Cancel(id)
 				}

@@ -53,6 +53,8 @@ type RunLaunchPreimage struct {
 	// injected names the inputs an admission injected: a later admission
 	// that injects one of them again is refused.
 	injected map[string]bool
+	// admitted says phase 1 joined an output to the preimage.
+	admitted bool
 }
 
 // FreezeRunLaunch is phase 0: it copies launch, validated by the exact
@@ -342,7 +344,21 @@ func (p *RunLaunchPreimage) Admit(ctx context.Context, a RunLaunchAdmission) err
 		p.park = park
 		p.spec.Status = RunStatusQueued
 	}
+	p.admitted = true
 	return nil
+}
+
+// creationSpec is the creation spec of the launch p freezes, for a store
+// that births no preimage (LaunchBirthInvocation): its run ID, workflow
+// name, parent, bot and inputs, the binding left to the store's creation
+// path. A preimage holding what no creation spec states (an admission
+// output, a park, a submission attempt, a birth status) has none.
+func (p *RunLaunchPreimage) creationSpec() (RunCreateSpec, error) {
+	if p.admitted || p.park != nil || p.submission || p.spec.Status != "" {
+		return RunCreateSpec{}, fmt.Errorf("%w: run %s holds an admission output, a park, a submission attempt or a birth status, which no creation spec states", ErrRunLaunchPreimage, p.spec.ID)
+	}
+	inputs := p.launch.Inputs
+	return RunCreateSpec{ID: p.spec.ID, WorkflowName: p.spec.WorkflowName, ParentRunID: p.spec.ParentRunID, BotID: p.spec.BotID, Inputs: inputs}, nil
 }
 
 // RecordSubmissionAttempt makes the birth record its queued attempt as the

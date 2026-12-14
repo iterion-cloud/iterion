@@ -442,9 +442,18 @@ func RunRun(ctx context.Context, opts RunOptions, p *Printer) (retErr error) {
 		logger.Info("%s", inj.Summary())
 	}
 
-	var preparation store.RunInvocationPreparation = store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{ID: runID, WorkflowName: wf.Name, Inputs: inputs}}
-	if opts.Background || (opts.RunID != "" && existingRun) {
-		preparation = store.ExistingRunInvocation{ID: runID}
+	var preparation store.RunInvocationPreparation = store.ExistingRunInvocation{ID: runID}
+	if !opts.Background && (opts.RunID == "" || !existingRun) {
+		// A fresh run is born through the launch preimage of the engine
+		// built for it below (ADR-181 D3): the launch states the run ID and
+		// the inputs, the engine's options the rest. The options added once
+		// the run is born (telemetry, the run log, supervisors, the subbot
+		// runner) are none the run's record carries.
+		preimage, err := runtime.LaunchPreimageOf(ctx, wf, s, store.Run{ID: runID, Inputs: inputs}, cliEngineOptions(opts, wfHash, iterFile, runName, bundleHandle, engineOpts)...)
+		if err != nil {
+			return fmt.Errorf("launch preimage of run %s: %w", runID, err)
+		}
+		preparation = store.LaunchBirthInvocation{Preimage: preimage}
 	}
 	invocation, err := store.PrepareRunInvocation(ctx, s, preparation)
 	if invocation.Context != nil {
@@ -1125,9 +1134,9 @@ type exporterEventHooks interface {
 	EventHooks() model.EventHooks
 }
 
-// buildEngine wires the per-run engine options that flow from the CLI
-// flags + env. Kept out of RunRun so the orchestrator focuses on
-// lifecycle rather than the option-slice plumbing.
+// buildEngine builds the run's engine from its executor and the per-run
+// engine options (cliEngineOptions). Kept out of RunRun so the orchestrator
+// focuses on lifecycle rather than the option-slice plumbing.
 func buildEngine(
 	wf *ir.Workflow,
 	s store.RunStore,
@@ -1137,6 +1146,20 @@ func buildEngine(
 	bundleHandle *bundle.Bundle,
 	base []runtime.EngineOption,
 ) *runtime.Engine {
+	return runtime.New(wf, s, executor, cliEngineOptions(opts, wfHash, iterFile, runName, bundleHandle, base)...)
+}
+
+// cliEngineOptions is base followed by the per-run engine options that flow
+// from the CLI flags + env. A fresh run's launch preimage is built from them
+// before its birth (runtime.LaunchPreimageOf), and its engine from them once
+// its executor exists (buildEngine): both read the same flags and env.
+func cliEngineOptions(
+	opts RunOptions,
+	wfHash, iterFile, runName string,
+	bundleHandle *bundle.Bundle,
+	base []runtime.EngineOption,
+) []runtime.EngineOption {
+	base = slices.Clone(base)
 	// Stamp what the operator asked for onto the run document. Without
 	// this the CLI's own --model / --backend / --effort-for were applied to
 	// the executor and then FORGOTTEN: the studio Overview showed no
@@ -1145,8 +1168,8 @@ func buildEngine(
 	// first resume — the exact failure the resume inheritance was added to
 	// close, still open on the one path that had no other surface.
 	//
-	// The flags were already parsed (and any error surfaced) when the
-	// executor was built, so a parse failure here cannot be new.
+	// The flags were already parsed (and any error surfaced) where RunRun
+	// validates its launch overrides, so a parse failure here cannot be new.
 	// No routing policy folds on this lane (ADR-129 §8), so the flags are
 	// both the rows the run executes with and its raw launch rows — the
 	// ones a later `iterion resume` hands the run's subbot children.
@@ -1154,9 +1177,9 @@ func buildEngine(
 		base = append(base, runtime.WithModelOverrides(rows), runtime.WithLaunchModelOverrides(rows))
 	}
 
-	// nil logger: buildRunExecutor resolved the same tier a moment ago with
-	// the run's logger, so a planted ITERION_SANDBOX_DEFAULT has already been
-	// named — twice would read as two ignored plants.
+	// nil logger: buildRunExecutor resolves the same tier with the run's
+	// logger, so a planted ITERION_SANDBOX_DEFAULT is named there — here too
+	// would read as two ignored plants.
 	sandboxDefault := runtime.ResolveGlobalSandboxDefault(nil)
 	sandboxHostStateDefault := strings.ToLower(os.Getenv("ITERION_SANDBOX_HOST_STATE"))
 	extraSkills, extraSkillsOrigin := ResolveExtraSkills(opts.Skills)
@@ -1188,8 +1211,7 @@ func buildEngine(
 		// answer). The permission gate rides beside it — same doctrine,
 		// and the same hole it had on this path.
 	)
-	engineOpts = append(engineOpts, withLaunchEngineOverrides(opts.Permission, opts.Codemode, opts.CodemodeBounds)...)
-	return runtime.New(wf, s, executor, engineOpts...)
+	return append(engineOpts, withLaunchEngineOverrides(opts.Permission, opts.Codemode, opts.CodemodeBounds)...)
 }
 
 // resolveWorkflow loads the workflow either via a recipe, a `.botz`
