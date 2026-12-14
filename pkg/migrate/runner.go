@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,6 +16,57 @@ import (
 // runs on a context detached from the caller's cancellation, so an
 // operator's interrupt is still written down.
 const recordTimeout = 10 * time.Second
+
+// RecordedNotesBytes bounds the census notes the ledger records of one
+// census, and RecordedErrorBytes the error it records of one failed apply.
+// A ledger entry is one document — 16 MiB at most on Mongo — and what a
+// step reports grows with the store it reads. The report and the returned
+// error carry the whole text; the record keeps its head and says what it
+// leaves out.
+const (
+	RecordedNotesBytes = 1 << 20
+	RecordedErrorBytes = 16 << 10
+)
+
+// recordedNotes is what the ledger records of a census's notes: every note
+// when they fit RecordedNotesBytes, else the notes that fit with room for
+// a last line naming how many are left out, their bytes, and the digest of
+// the whole list.
+func recordedNotes(notes []string) []string {
+	total := 0
+	for _, n := range notes {
+		total += len(n)
+	}
+	if total <= RecordedNotesBytes {
+		return slices.Clone(notes)
+	}
+	const tailRoom = 256
+	var out []string
+	kept := 0
+	for _, n := range notes {
+		if kept+len(n) > RecordedNotesBytes-tailRoom {
+			break
+		}
+		out = append(out, n)
+		kept += len(n)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(notes, "\n")))
+	return append(out, fmt.Sprintf("… %d more note(s) (%d bytes) are not recorded: the census report carries all %d, sha256:%s of them joined by newlines",
+		len(notes)-len(out), total-kept, len(notes), hex.EncodeToString(sum[:])))
+}
+
+// recordedError is what the ledger records of a failure: its whole text
+// when it fits RecordedErrorBytes, else its head and how many bytes are
+// left out.
+func recordedError(err error) string {
+	text := err.Error()
+	if len(text) <= RecordedErrorBytes {
+		return text
+	}
+	const tailRoom = 128
+	head := strings.ToValidUTF8(text[:RecordedErrorBytes-tailRoom], "")
+	return fmt.Sprintf("%s … %d more byte(s) are not recorded: the command's error carries them", head, len(text)-len(head))
+}
 
 // Runner executes registered steps against one store and its ledger.
 type Runner struct {
@@ -248,7 +300,7 @@ func (r *Runner) censusStep(ctx context.Context, s Step) (Report, error) {
 		next = prev.Clone()
 	}
 	at := r.now()
-	next.Census = &CensusRecord{Fingerprint: c.Fingerprint, Count: c.Count, Notes: slices.Clone(c.Notes), At: at, Actor: r.Actor}
+	next.Census = &CensusRecord{Fingerprint: c.Fingerprint, Count: c.Count, Notes: recordedNotes(c.Notes), At: at, Actor: r.Actor}
 	switch {
 	case next.State == StateApplied && c.Count == 0:
 		rep.Outcome = OutcomeCensused
@@ -405,7 +457,7 @@ func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, rep
 	if remaining != 0 {
 		incomplete := fmt.Errorf("%w: step %s: apply changed %d records and verify still counts %d; run --resume",
 			ErrIncomplete, s.ID(), changed, remaining)
-		next.History = append(next.History, Event{Kind: EventApplyFailed, At: at, Actor: r.Actor, Count: remaining, Error: incomplete.Error()})
+		next.History = append(next.History, Event{Kind: EventApplyFailed, At: at, Actor: r.Actor, Count: remaining, Error: recordedError(incomplete)})
 		if _, err := r.swap(ctx, cur, next); err != nil {
 			return rep, errors.Join(incomplete, err)
 		}
@@ -429,7 +481,7 @@ func (r *Runner) recordFailure(ctx context.Context, cur Entry, failure error) er
 	defer cancel()
 	at := r.now()
 	next := cur.Clone()
-	next.History = append(next.History, Event{Kind: EventApplyFailed, At: at, Actor: r.Actor, Error: failure.Error()})
+	next.History = append(next.History, Event{Kind: EventApplyFailed, At: at, Actor: r.Actor, Error: recordedError(failure)})
 	next.UpdatedAt = at
 	if _, err := r.swap(rctx, cur, next); err != nil {
 		return errors.Join(failure, err)

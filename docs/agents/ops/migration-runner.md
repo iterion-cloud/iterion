@@ -84,7 +84,9 @@ Both pass `migratetest.LedgerContract`; the runner contract and the kill
 witness run on both (`pkg/migrate` for the filesystem, `pkg/store/mongo` for
 Mongo — the package CI's `mongo-conformance` job already runs). A missing file
 or collection is an empty ledger, and nothing creates either until a step
-records something.
+records something. An entry (16 MiB at most on Mongo) keeps the head of
+census notes and of an apply error (`migrate.Recorded*Bytes`); the output
+has all.
 
 ## Running it
 

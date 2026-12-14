@@ -2,6 +2,8 @@ package migratetest
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -263,6 +265,68 @@ func RunnerContract(t *testing.T, b Backend) {
 		e = mustEntry(t, env.Ledger, stepID)
 		if e.State != migrate.StateApplied || e.Apply.Changed != 2 || e.Verify.Remaining != 0 {
 			t.Fatalf("after resume = %s, want applied, 2 changed by the resume, verify 0", canon(t, e))
+		}
+	})
+
+	// What a step reports grows with the store it reads, and the ledger
+	// entry that records it is one document (16 MiB at most on Mongo): the
+	// ledger keeps the head of the census notes, within
+	// migrate.RecordedNotesBytes, and a last line naming what it leaves
+	// out, while the report carries every note, and the apply the census
+	// authorises proceeds.
+	t.Run("ACensusWhoseNotesOutgrowTheLedgerIsRecordedAndApplied", func(t *testing.T) {
+		env := b.New(t)
+		Seed(t, env, "a", "b")
+		notes := randomNotes(t, 20<<20)
+		r := mustRunner(t, env, none, &RecordsStep{StepID: stepID, Records: env.Records, Notes: notes})
+		reps, err := r.Census(ctx, nil)
+		if err != nil {
+			t.Fatalf("census of %d bytes of notes: %v", textBytes(notes), err)
+		}
+		if len(reps) != 1 || !slices.Equal(reps[0].Notes, notes) {
+			t.Fatal("the census report does not carry every note")
+		}
+		e := mustEntry(t, env.Ledger, stepID)
+		rec := e.Census.Notes
+		if n := textBytes(rec); n > migrate.RecordedNotesBytes {
+			t.Fatalf("the ledger records %d bytes of notes, above the %d it keeps", n, migrate.RecordedNotesBytes)
+		}
+		kept := len(rec) - 1
+		if kept < 1 || !slices.Equal(rec[:kept], notes[:kept]) {
+			t.Fatalf("the ledger keeps %d note(s), want the head of the report", kept)
+		}
+		if tail := rec[kept]; !strings.Contains(tail, fmt.Sprintf("%d more note(s)", len(notes)-kept)) || !strings.Contains(tail, "sha256:") {
+			t.Fatalf("the last recorded note = %q, want what the record leaves out", tail)
+		}
+		if _, err := r.Apply(ctx, nil, migrate.ApplyOptions{}); err != nil {
+			t.Fatalf("apply under the recorded census: %v", err)
+		}
+		allAt(t, env, 2, "a", "b")
+	})
+
+	// A failed apply is recorded with its error, kept within
+	// migrate.RecordedErrorBytes: an error that names every record it
+	// could not write still leaves the entry applying with its failure
+	// recorded, and the returned error carries the whole text.
+	t.Run("AFailureWhoseErrorOutgrowsTheLedgerIsRecorded", func(t *testing.T) {
+		env := b.New(t)
+		Seed(t, env, "a", "b", "c")
+		long := strings.Join(randomNotes(t, 20<<20), "; ")
+		r := mustRunner(t, env, none, &RecordsStep{StepID: stepID, Records: env.Records, FailAfter: 1, FailText: ": " + long})
+		if _, err := r.Census(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, err := r.Apply(ctx, nil, migrate.ApplyOptions{})
+		if err == nil || !strings.Contains(err.Error(), long) {
+			t.Fatal("the failed apply does not return its whole error")
+		}
+		e := mustEntry(t, env.Ledger, stepID)
+		if e.State != migrate.StateApplying || fmt.Sprint(kinds(e)) != "[census apply-start apply-failed]" {
+			t.Fatalf("after a failed apply: state %s history %v, want applying [census apply-start apply-failed]", e.State, kinds(e))
+		}
+		got := e.History[len(e.History)-1].Error
+		if len(got) > migrate.RecordedErrorBytes || !strings.Contains(got, "fixture failure after 1 records") || !strings.Contains(got, "more byte(s)") {
+			t.Fatalf("the recorded failure is %d bytes (%.120q…), want its head within %d and what it leaves out", len(got), got, migrate.RecordedErrorBytes)
 		}
 	})
 
@@ -559,4 +623,29 @@ func (c *cutInLedger) Swap(ctx context.Context, prev, next migrate.Entry) (migra
 		c.before()
 	}
 	return c.Ledger.Swap(ctx, prev, next)
+}
+
+// randomNotes are distinct random lines adding up to about size bytes.
+func randomNotes(t *testing.T, size int) []string {
+	t.Helper()
+	var out []string
+	for n := 0; n < size; {
+		b := make([]byte, 256)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		line := fmt.Sprintf("note %d: %s", len(out), hex.EncodeToString(b))
+		out = append(out, line)
+		n += len(line)
+	}
+	return out
+}
+
+// textBytes is the bytes of lines.
+func textBytes(lines []string) int {
+	n := 0
+	for _, l := range lines {
+		n += len(l)
+	}
+	return n
 }

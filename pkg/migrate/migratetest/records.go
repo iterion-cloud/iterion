@@ -80,6 +80,10 @@ type RecordsStep struct {
 	// NotOn makes the step not apply to that backend (migrate.Scoped):
 	// its records live elsewhere.
 	NotOn migrate.Backend
+	// Notes are the census notes, returned by every census.
+	Notes []string
+	// FailText is appended to the error FailAfter returns.
+	FailText string
 }
 
 // NotOnReason is the reason a RecordsStep with NotOn gives on its backend.
@@ -119,7 +123,7 @@ func (s *RecordsStep) Census(ctx context.Context, src migrate.Source) (migrate.C
 	if s.Censused != nil {
 		s.Censused()
 	}
-	return migrate.Census{Fingerprint: fp.Sum(), Count: int64(len(ids))}, nil
+	return migrate.Census{Fingerprint: fp.Sum(), Count: int64(len(ids)), Notes: slices.Clone(s.Notes)}, nil
 }
 
 // Apply implements migrate.Step on the writable target.
@@ -141,7 +145,7 @@ func (s *RecordsStep) Apply(ctx context.Context, dst migrate.Target, expected in
 	var changed int64
 	for i, id := range ids {
 		if s.FailAfter > 0 && i == s.FailAfter {
-			return changed, fmt.Errorf("fixture failure after %d records", i)
+			return changed, fmt.Errorf("fixture failure after %d records%s", i, s.FailText)
 		}
 		if err := s.Records.Move(ctx, dst, id, 1, 2); err != nil {
 			return changed, err
