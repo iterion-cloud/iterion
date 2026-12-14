@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # heavy-gate — decides whether a push to main runs tests.yml's heavy layer
-# (race-shard, test-e2e, mongo-conformance, cloud-e2e), the debounced push of
+# (race-shard, mongo-conformance, cloud-e2e) and test-e2e, which a light push
+# alone skips (#4102): the debounced push of
 # docs/adr/173-experimental-delivery-mode.md (#3737).
 #
 # A push stays light only when a GREEN HEAVY RUN of tests.yml on main landed

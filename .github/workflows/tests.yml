@@ -100,14 +100,14 @@ concurrency:
 
 # EXPERIMENTAL DELIVERY MODE (docs/adr/173-experimental-delivery-mode.md,
 # #3691): while the project is experimental a pull request gates on the
-# LIGHT layer — unit, studio, native exec, lint, vendor, brand, fmt and Revi —
-# and the HEAVY layer (`race-shard`, `test-e2e`, `mongo-conformance`,
-# `cloud-e2e`) runs after the merge instead: on the DEBOUNCED PUSH — the
+# LIGHT layer — unit, e2e, studio, native exec, lint, vendor, brand, fmt and
+# Revi — and the HEAVY layer (`race-shard`, `mongo-conformance`, `cloud-e2e`)
+# runs after the merge instead: on the DEBOUNCED PUSH — the
 # first push to `main` after CI_HEAVY_EVERY_HOURS hours (default 6) without a
 # completed heavy run on main, decided by the `heavy-gate` job (#3737) — on
 # the nightly schedule above, on a dispatch and on a pull request labelled
-# `ci:full`. Every other push to `main` is a LIGHT witness of its batch. ONE
-# literal decides it, the heavy jobs' own condition:
+# `ci:full`. Every other push to `main` is a LIGHT witness of its batch, and
+# skips `test-e2e` too. ONE literal decides it, the heavy jobs' own condition:
 #
 #   ((github.event_name != 'pull_request'
 #       && (github.event_name != 'push'
@@ -123,6 +123,15 @@ concurrency:
 # runs. Every job that reads it `needs:` heavy-gate, and
 # the heavy jobs prefix it with `!cancelled()`, so they still run where the
 # gate skips (every event but push) or fails.
+#
+# `test-e2e` runs on every pull request that asked for CI (#4102): the
+# repository is public, hosted minutes cost nothing, and its four shards end
+# before `test-unit`'s, so they add no time to a run. Before that it was heavy,
+# and an e2e test a pull request added, or a product change broke, first ran
+# on `main`. It skips only the light push, through the inner half of the
+# literal above, its own:
+#
+#   (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')
 #
 # PULL REQUEST CI ON DEMAND (#3738): a pull request runs the light layer only
 # when it asks. A second literal, the LIGHT literal, sits in front of every
@@ -184,15 +193,15 @@ concurrency:
 #      and a skipped job reports SUCCESS — the guarantee would die without a
 #      signal, which is why ciguard refuses any other `if:` on a leg outright, and refuses a leg without
 #      the skip (it would spend the heavy minutes the skip exists to save).
-#      The HEAVY legs, `race-shard` and `test-e2e`, carry `!cancelled()`
-#      and the heavy literal above on top of it, byte for byte, so a LIGHT
-#      run skips them (#3683 for the pull request, #3737 for a push inside the
-#      heavy window). Their aggregators read LIGHT_RUN,
-#      the negation of that same literal evaluated by GitHub, and forgive a
-#      heavy leg's `skipped` only when it is `true`: on a heavy push,
-#      `schedule`, a dispatch and a `ci:full` pull request it is `false`, and
-#      a skipped heavy leg is red like a failed one. ciguard runs each
-#      aggregator under both. To run the heavy legs on a pull request, add
+#      The legs a light run skips carry `!cancelled()` and their layer's
+#      literal on top of it, byte for byte: `race-shard` the heavy literal
+#      above, so a LIGHT run skips it (#3683 for the pull request, #3737 for a
+#      push inside the heavy window), and `test-e2e` the e2e literal, so only
+#      a light push skips it (#4102). Each aggregator reads LIGHT_RUN, the
+#      negation of its leg's literal evaluated by GitHub, and forgives that
+#      leg's `skipped` only when it is `true`: wherever the leg's layer runs
+#      it is `false`, and a skipped leg is red like a failed one. ciguard runs
+#      each aggregator under both. To run `race-shard` on a pull request, add
 #      the `ci:full` label: labelling starts the run (#3738).
 #   3. ADVISORY — the jobs that cannot block a merge. They run on the pull
 #      request that asked for CI and on main. `cloud-e2e` and
@@ -307,10 +316,11 @@ concurrency:
 # fmt-check, vendor-check, govulncheck, docs-build, nats-conformance,
 # desktop-vet-cross, brand, helm-lint. LARGE (`CI_LARGE_RUNNER`), the heavy
 # jobs the ruleset requires: test-unit, golangci, studio. HEAVY
-# (`CI_HEAVY_RUNNER`), the heavy layer the ruleset does not require, run
-# after the merge (a `ci:full` pull request's `test` and `race` still wait on
-# it): race-shard, test-e2e, mongo-conformance, cloud-e2e. The three clauses above
-# apply to every spelling unchanged.
+# (`CI_HEAVY_RUNNER`), the -race jobs: test-e2e, which `test` waits on for
+# every pull request that asked for CI (#4102), and the heavy layer the
+# ruleset does not require, run after the merge (a `ci:full` pull request's
+# `race` still waits on it): race-shard, mongo-conformance, cloud-e2e. The
+# three clauses above apply to every spelling unchanged.
 #
 # It is repeated per job because `runs-on` cannot read workflow-level `env`,
 # and routing it through a `needs:` job would put every job behind one
@@ -668,14 +678,14 @@ jobs:
     # third of the package). So each shard keeps race-shard's proven -race
     # bounds, 2400 s per package and a 50-minute job, until ARC -race shard
     # walls are measured.
-    # HEAVY (#3683, #3691, #3737): a light run — a pull request without
-    # `ci:full` or a push inside the heavy window — skips
-    # this leg; the debounced push, the nightly and a dispatch run it. `test`
-    # forgives that skip on a light run only.
+    # EVERY PULL REQUEST THAT ASKED (#4102): a pull request labelled `ci:run`
+    # or `ci:full`, a bot's and a fork's run this leg; only a push inside the
+    # heavy window skips it (#3737), and the debounced push, the nightly and a
+    # dispatch run it. `test` forgives that skip on a light push only.
     # A Homebrew tap update skips it too: the header says why, and `brand`
     # verifies it.
     needs: [heavy-gate]
-    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false') && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_HEAVY_RUNNER || 'arc-runners' }}
     timeout-minutes: 50
     strategy:
@@ -897,14 +907,13 @@ jobs:
     # trusting the needs-graph, so a red leg can only ever produce a red
     # required check.
     #
-    # ONE forgiven result (#3683, #3691, #3737): on a LIGHT run — a pull
-    # request without the `ci:full` label, or a push heavy-gate decided
-    # light — test-e2e skips by design and runs on
-    # the debounced push instead, so `skipped` from it is accepted there and
-    # nowhere else. LIGHT_RUN is the negation of the very expression the
-    # heavy leg runs on, evaluated by GitHub: `false` on a heavy push,
-    # schedule, dispatch and a `ci:full` pull request, where a skipped
-    # test-e2e is as red as a failed one. heavy-gate is needed for its output
+    # ONE forgiven result (#3737, #4102): on a LIGHT push — a push heavy-gate
+    # decided light — test-e2e skips by design and runs on the debounced push
+    # instead, so `skipped` from it is accepted there and nowhere else.
+    # LIGHT_RUN is the negation of the very expression the leg runs on,
+    # evaluated by GitHub: `false` on every pull request, a heavy push,
+    # schedule and dispatch, where a skipped test-e2e is as red as a failed
+    # one. heavy-gate is needed for its output
     # alone: it is no leg, and its result is not re-verified — where it fails
     # its output is empty, the run is heavy, and every heavy leg must pass.
     #
@@ -925,7 +934,7 @@ jobs:
       STUDIO_RESULT: ${{ needs.studio.result }}
       TEST_NATIVE_EXEC_RESULT: ${{ needs.test-native-exec.result }}
       PR_CI: ${{ (!(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && 'refused') || 'run' }}
-      LIGHT_RUN: ${{ !((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+      LIGHT_RUN: ${{ !(github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false') }}
     steps:
       - name: Every leg reported success
         shell: bash
@@ -947,7 +956,7 @@ jobs:
             leg="${pair%%:*}"
             result="${pair#*:}"
             if [ "$leg" = "test-e2e" ] && [ "$result" = "skipped" ] && [ "$LIGHT_RUN" = "true" ]; then
-              echo "::notice::leg ${leg} skipped on a light run (a pull request without ci:full, or a push to main inside the heavy window) — the first push to main after CI_HEAVY_EVERY_HOURS without a heavy run, the nightly and a dispatch run it, so this green is not admin-mergeable; label the pull request ci:full and push to run it there."
+              echo "::notice::leg ${leg} skipped on a light push to main (inside the heavy window) — the first push to main after CI_HEAVY_EVERY_HOURS without a heavy run, the nightly and a dispatch run it."
               continue
             fi
             if [ "$result" != "success" ]; then

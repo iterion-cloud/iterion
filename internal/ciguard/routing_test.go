@@ -2,9 +2,11 @@ package ciguard
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -378,27 +380,41 @@ var gatedJobs = map[string]bool{
 // request and a push inside the heavy window are LIGHT runs: the heavy layer
 // skips them (#3683 for the pull request, #3737 for the push, under the
 // experimental delivery mode of #3691). One literal, three
-// readers, each pinned byte for byte below: the heavy legs' `if:`
+// readers, each pinned byte for byte below: race-shard's `if:`
 // (heavyLegIf), the heavy advisory jobs' `if:` (heavyAdvisoryIf) and the
-// aggregators' lightRunEnv. The legs run where it is true and the
-// aggregators forgive a `skipped` leg where its negation is true, so the two
+// `race` aggregator's lightRunEnv. The leg runs where it is true and the
+// aggregator forgives a `skipped` leg where its negation is true, so the two
 // sides cannot disagree about which runs are light; event_layers_test.go
 // evaluates all three, per event.
 const fullSuite = `((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full'))`
 
-// heavyLegs are the gated legs a light run skips: the -race shards and the
-// -race e2e shards, seven ARC pods of up to 50 minutes. Each still feeds its
-// aggregator on push, on the nightly and on a `ci:full` pull request.
-var heavyLegs = map[string]bool{
-	"test-e2e":   true,
-	"race-shard": true,
+// e2eSuite is true wherever test-e2e runs (#4102): on every event but a push
+// heavyGateJob decided light — fullSuite's inner half, without its pull
+// request clause. The repository is public, so hosted minutes cost nothing,
+// and the four e2e shards end before test-unit's: every pull request that
+// asked for CI runs them, and an e2e test a pull request adds, or a product
+// change breaks, no longer first runs on main. Two readers, pinned byte for
+// byte: test-e2e's `if:` (heavyLegIf) and the `test` aggregator's
+// lightRunEnv; event_layers_test.go evaluates both, per event.
+const e2eSuite = `(github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')`
+
+// heavyLegs are the gated legs a light run skips, each mapped to the layer
+// literal it runs on: the -race shards on fullSuite, so every light run skips
+// them and a `ci:full` pull request runs them; the -race e2e shards on
+// e2eSuite, so a light push alone skips them. An aggregator's heavy legs
+// share one layer, and its lightRunEnv is that layer's negation.
+var heavyLegs = map[string]string{
+	"test-e2e":   e2eSuite,
+	"race-shard": fullSuite,
 }
 
 // heavyLegIf is the one `if:` a heavy leg carries: the tap skip every gated
-// leg carries, combined with fullSuite, behind `!cancelled()` — a heavy leg
+// leg carries, combined with its layer, behind `!cancelled()` — a heavy leg
 // `needs:` heavyGateJob to read its output, and without a status function a
 // job whose need skipped (every event but push) or failed is skipped too.
-const heavyLegIf = "${{ !cancelled() && " + lightLiteral + " && " + fullSuite + " && " + tapSkip + " }}"
+func heavyLegIf(layer string) string {
+	return "${{ !cancelled() && " + lightLiteral + " && " + layer + " && " + tapSkip + " }}"
+}
 
 // heavyAdvisoryJobs are the heavy jobs no aggregator speaks for: they skip
 // every light run and run with the heavy legs.
@@ -474,15 +490,33 @@ const (
 )
 
 // lightRunEnv is the env key, and lightRunValue its exact value, through
-// which an aggregator learns whether the run is light: the negation of
-// fullSuite, evaluated by GitHub, so it is `true` on an unlabelled pull
-// request and a light push and `false` on a heavy push, schedule, dispatch
-// and a `ci:full` pull request, and the aggregator's step accepts a `skipped` heavy
-// leg only when it reads `true`.
-const (
-	lightRunEnv   = "LIGHT_RUN"
-	lightRunValue = "${{ !" + fullSuite + " }}"
-)
+// which an aggregator learns whether the run is light for its heavy legs: the
+// negation of their layer, evaluated by GitHub. For `race` (fullSuite) it is
+// `true` on a pull request without `ci:full` and a light push; for `test`
+// (e2eSuite) on a light push alone; `false` wherever the layer runs. The
+// aggregator's step accepts a `skipped` heavy leg only when it reads `true`.
+const lightRunEnv = "LIGHT_RUN"
+
+func lightRunValue(layer string) string { return "${{ !" + layer + " }}" }
+
+// aggregatorLayer returns the one layer the heavy legs among needs run on,
+// and whether there is any; two heavy legs on different layers under one
+// aggregator fail the test, since one lightRunEnv could not speak for both.
+func aggregatorLayer[T any](t *testing.T, name string, needs []T) (string, bool) {
+	t.Helper()
+	layer, found := "", false
+	for _, n := range needs {
+		l, ok := heavyLegs[fmt.Sprint(n)]
+		if !ok {
+			continue
+		}
+		if found && l != layer {
+			t.Fatalf("aggregator %q needs heavy legs on two layers (%q and %q): one %s cannot forgive both", name, layer, l, lightRunEnv)
+		}
+		layer, found = l, true
+	}
+	return layer, found
+}
 
 // aggregatorIf is the ONE spelling a required aggregator may carry: the
 // run-state clause `!cancelled()` — it reads exclusively run-cancellation
@@ -572,6 +606,7 @@ func TestEveryJobPicksASide(t *testing.T) {
 		t.Fatalf("parsed %d jobs from %s — the file no longer has the shape this guard assumes", len(wf.Jobs), workflowPaths[0])
 	}
 	for name, job := range wf.Jobs {
+		layer, heavy := heavyLegs[name]
 		switch {
 		case (requiredChecks[name] || heldChecks[name] || gatedJobs[name]) && job.ContinueOnError:
 			// A job-level continue-on-error reports SUCCESS with failing
@@ -603,15 +638,15 @@ func TestEveryJobPicksASide(t *testing.T) {
 			// is closed instead, and each member is compared byte for byte
 			// against the role of the job that carries it.
 			t.Errorf("job %q is a REQUIRED check and carries a job-level `if:` (%q) — a job its `if:` skips reports SUCCESS, so any condition false on a pull request satisfies the gate with a check that never ran. A required check that does its own work carries exactly %q with needs [%s] (it has %v), an aggregator exactly %q, and %q none at all. If another one truly must, teach this test to EVALUATE it before adding it here", name, job.If, requiredOwnIf, tapVerifierJob, job.Needs, aggregatorIf, tapVerifierJob)
-		case heavyLegs[name] && !gatedJobs[name]:
+		case heavy && !gatedJobs[name]:
 			t.Errorf("job %q is a heavy leg but not a gated leg: heavyLegs is a subset of gatedJobs", name)
-		case heavyLegs[name] && sameExpression(job.If, heavyLegIf):
-			// A heavy leg skips a light run on top of the tap skip; its
-			// aggregator forgives that `skipped` through lightRunEnv only,
-			// which reads `false` on push, schedule, dispatch and `ci:full`
+		case heavy && sameExpression(job.If, heavyLegIf(layer)):
+			// A heavy leg skips the light runs of its layer on top of the
+			// tap skip; its aggregator forgives that `skipped` through
+			// lightRunEnv only, which reads `false` wherever the layer runs
 			// (event_layers_test.go evaluates it per event).
-		case heavyLegs[name]:
-			t.Errorf("job %q is a heavy leg and carries `if:` %q, want exactly %q — the light-run skip and the tap skip, nothing else. A heavy leg without the light skip spends its runners on every pull request push (#3683); with any other condition, its aggregator's forgiveness and its skip read different runs", name, job.If, heavyLegIf)
+		case heavy:
+			t.Errorf("job %q is a heavy leg and carries `if:` %q, want exactly %q — its layer's skip and the tap skip, nothing else. A heavy leg without its layer's skip spends its runners where its layer does not run (#3683); with any other condition, its aggregator's forgiveness and its skip read different runs", name, job.If, heavyLegIf(layer))
 		case gatedJobs[name] && sameExpression(job.If, askedIf):
 			// A leg carries the tap skip its aggregator carries, and the
 			// light literal its aggregator reads through prCIEnv: it runs
@@ -673,11 +708,16 @@ func TestEveryJobPicksASide(t *testing.T) {
 			t.Errorf("%q is both required and held: a held check is out of the ruleset by definition", name)
 		}
 	}
-	for _, bucket := range []map[string]bool{heavyLegs, heavyAdvisoryJobs} {
-		for name := range bucket {
-			if _, ok := wf.Jobs[name]; !ok {
-				t.Errorf("%q is listed as heavy but this workflow does not define it — the bucket drifted from the file", name)
-			}
+	listed := slices.Collect(maps.Keys(heavyAdvisoryJobs))
+	for name, layer := range heavyLegs {
+		listed = append(listed, name)
+		if layer != fullSuite && layer != e2eSuite {
+			t.Errorf("heavy leg %q runs on layer %q, which is neither fullSuite nor e2eSuite — no event table in event_layers_test.go knows where it runs", name, layer)
+		}
+	}
+	for _, name := range listed {
+		if _, ok := wf.Jobs[name]; !ok {
+			t.Errorf("%q is listed as heavy but this workflow does not define it — the bucket drifted from the file", name)
 		}
 	}
 }
@@ -762,17 +802,14 @@ func TestAggregatorsReVerifyEveryLeg(t *testing.T) {
 			}
 		}
 		// An aggregator over a heavy leg learns whether the run is light
-		// from the one evaluated literal the legs' skip is built from; any
+		// from the one evaluated literal the leg's skip is built from; any
 		// other key or spelling could forgive a `skipped` leg on a run that is
 		// not light.
-		needsHeavy := false
-		for _, leg := range job.Needs {
-			needsHeavy = needsHeavy || heavyLegs[leg]
-		}
+		layer, needsHeavy := aggregatorLayer(t, name, job.Needs)
 		got, carries := job.Env[lightRunEnv]
 		switch {
-		case needsHeavy && (!carries || !sameExpression(got, lightRunValue)):
-			t.Errorf("job %q needs a heavy leg but its %s is %q, want exactly %q", name, lightRunEnv, got, lightRunValue)
+		case needsHeavy && (!carries || !sameExpression(got, lightRunValue(layer))):
+			t.Errorf("job %q needs a heavy leg but its %s is %q, want exactly %q", name, lightRunEnv, got, lightRunValue(layer))
 		case !needsHeavy && carries:
 			t.Errorf("job %q needs no heavy leg yet carries %s: nothing it aggregates may be forgiven a skip", name, lightRunEnv)
 		}
@@ -825,13 +862,14 @@ func TestAggregatorsGoRedOnEveryRedLeg(t *testing.T) {
 		// green runs the steps with legs[leg] = result for the named legs and
 		// success for every other, the light key at light and the policy key
 		// at `run`, the value it renders on every event whose legs ran.
+		layer, _ := aggregatorLayer(t, name, needs)
 		green := func(light string, results map[string]string) bool {
 			vars := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
 			for k, v := range env {
 				if v == prCIValue {
 					vars = append(vars, k+"=run")
 				}
-				if v == lightRunValue {
+				if v == lightRunValue(layer) {
 					vars = append(vars, k+"="+light)
 				}
 				for _, l := range needs {
@@ -862,7 +900,7 @@ func TestAggregatorsGoRedOnEveryRedLeg(t *testing.T) {
 		}
 		allHeavySkipped := map[string]string{}
 		for _, leg := range needs {
-			if heavyLegs[fmt.Sprint(leg)] {
+			if _, heavy := heavyLegs[fmt.Sprint(leg)]; heavy {
 				allHeavySkipped[fmt.Sprint(leg)] = "skipped"
 			}
 		}
@@ -877,7 +915,8 @@ func TestAggregatorsGoRedOnEveryRedLeg(t *testing.T) {
 					continue
 				}
 				for _, r := range []string{"failure", "cancelled", "skipped"} {
-					forgiven := lightRun && heavyLegs[leg] && r == "skipped"
+					_, heavy := heavyLegs[leg]
+					forgiven := lightRun && heavy && r == "skipped"
 					switch got := green(light, map[string]string{leg: r}); {
 					case got && !forgiven:
 						t.Errorf("aggregator %q stays GREEN when leg %s reports %s with %s=%q — a red or unexecuted leg would merge under a green required check", name, leg, r, lightRunEnv, light)

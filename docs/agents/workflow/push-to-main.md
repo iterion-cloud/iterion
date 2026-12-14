@@ -11,7 +11,7 @@ retains its own requirements.
 A **parked `revi/review`** is its own, narrower opening and does not go through
 this runbook: when the gate is paused on an exhausted LLM quota and every other
 required check is green on the PR — under the `ci:full` label, since a light
-PR's run skips `race-shard` and `test-e2e` — the operator merges THAT PR with
+PR's run skips `race-shard` — the operator merges THAT PR with
 the parked gate bypassed: no push to main, and after `task ci:gate` (not
 `task check` alone) on the PR merged into current `main`, the tree no CI run
 tested. It also owes the converged local adversarial loop

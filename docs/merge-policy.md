@@ -185,7 +185,7 @@ on the integrated tree.
   | --- | --- | --- |
   | small | `CI_SMALL_RUNNER` | the `test` and `race` aggregators, `fmt-check`, `vendor-check`, `govulncheck`, `docs-build`, `desktop-vet-cross`, `brand`, `helm-lint` |
   | large | `CI_LARGE_RUNNER` | the heavy jobs the required checks wait on: `test-unit`, `golangci`, `studio`; and `nats-conformance`, whose JetStream suite does not fit 500m under its 5-minute package bound |
-  | heavy | `CI_HEAVY_RUNNER` | the heavy layer no required check of a light pull request waits on, run after the merge (a `ci:full` pull request's `test` and `race` still wait on it): `race-shard`, `test-e2e`, `mongo-conformance`, `cloud-e2e` |
+  | heavy | `CI_HEAVY_RUNNER` | the `-race` jobs: `test-e2e`, which every pull request that asked for CI waits on through `test` (#4102), and the heavy layer no required check of a light pull request waits on, run after the merge (a `ci:full` pull request's `race` still waits on it): `race-shard`, `mongo-conformance`, `cloud-e2e` |
 
   The variable names the class's scale set (the small one is
   `arc-runners-small`, 500m / 1 Gi). **Unset means `arc-runners`**: with a
@@ -208,9 +208,9 @@ on the integrated tree.
   the unrequired `fmt-check`), and with `brand` the `golangci` and
   `fmt-check` that wait behind it (#3738); for `CI_LARGE_RUNNER`, the
   required `golangci` and, through its legs, `test` — and every merge waits
-  on them; for `CI_HEAVY_RUNNER` no check of a light pull request, but
-  a `ci:full` pull request's required `test` (through `test-e2e`) and its
-  `race` (through `race-shard`) wait too, and with them the admin-merge lane
+  on them; for `CI_HEAVY_RUNNER` the required `test` of every pull request
+  that asked for CI (through `test-e2e`, #4102), and a `ci:full` pull
+  request's `race` (through `race-shard`), and with them the admin-merge lane
   that requires them; so do the heavy jobs of a heavy push run and the
   nightly, and with them the next push run. Set a
   variable only once the canary (or a probe) covers its scale set (#3694).
@@ -248,7 +248,8 @@ layer gates where it pays:
 | --- | --- | --- | --- |
 | `test-unit`, `studio`, `test-native-exec`, `vendor-check`, `golangci`, `fmt-check` | [on demand](#pull-request-ci-on-demand): runs when labelled `ci:run` or `ci:full`, or opened by a bot or from a fork | runs | runs |
 | `brand` | runs | runs | runs |
-| `race-shard`, `test-e2e` (heavy legs) | skipped, unless labelled `ci:full` | skipped | runs |
+| `test-e2e` (leg of `test`) | on demand, like the light layer | skipped | runs |
+| `race-shard` (heavy leg) | skipped, unless labelled `ci:full` | skipped | runs |
 | `mongo-conformance`, `cloud-e2e` (heavy, no aggregator) | skipped, unless labelled `ci:full` | skipped | runs |
 | other advisory jobs | on demand, like the light layer | runs | runs |
 | `revi/review` | runs | — | — |
@@ -296,24 +297,29 @@ freshness gate, gofmt and vet — the checks behind the queue's most frequent
 ejection, two pull requests regenerating the same artefact — a break now
 caught on `main`, where main-watch files it.
 `test-native-exec` stays too: one small job on a GitHub-hosted VM.
+`test-e2e` came back to the pull request on 2026-12-14 (#4102): the
+repository is public, so hosted minutes cost nothing, and its four `-race`
+shards end before `test-unit`'s, so they add no time to a run. Heavy, it let
+an e2e test a pull request added, or a product change broke, run first on
+`main` (#4054, #4099). A light push still skips it.
 
 The aggregators stay honest. `test` and `race` read `LIGHT_RUN`, the negation
-of the heavy legs' own condition, evaluated by GitHub, and accept `skipped`
-from a heavy leg only when it is `true` — on a pull request
-without `ci:full` and on a light push; on a heavy push, the nightly, a
-dispatch and a `ci:full` pull request it is `false`, and a skipped heavy leg
-is as red as a failed one.
-`internal/ciguard` pins the condition byte for byte on the heavy legs,
-`mongo-conformance`, `cloud-e2e` and both aggregators, evaluates it per event,
-and runs each aggregator's step under the result.
+of their heavy leg's own condition, evaluated by GitHub, and accept `skipped`
+from it only when it is `true`: for `race`, on a pull request without
+`ci:full` and on a light push; for `test`, whose `test-e2e` runs on every
+pull request that asked for CI, on a light push alone. Wherever the leg's
+layer runs it is `false`, and a skipped heavy leg is as red as a failed one.
+`internal/ciguard` pins each condition byte for byte on the heavy legs,
+`mongo-conformance`, `cloud-e2e` and both aggregators, evaluates them per
+event, and runs each aggregator's step under the result.
 
-To run the heavy jobs on a pull request — `race-shard` and `test-e2e` for a
-change to concurrency, the race-sensitive engine, or e2e itself;
+To run the heavy jobs on a pull request — `race-shard` for a change to
+concurrency or the race-sensitive engine;
 `mongo-conformance` for a change to anything Mongo-backed;
 `cloud-e2e` for a change to `charts/` or the cloud stack — add the `ci:full`
 label: labelling it starts the run ([on demand](#pull-request-ci-on-demand)).
-A light pull request's green `test` and `race` never ran the heavy legs, so it
-is not admin-mergeable: an admin merge bypasses a required check, so it owes
+A light pull request's green `race` never ran `race-shard`, so it is not
+admin-mergeable: an admin merge bypasses a required check, so it owes
 the heavy legs on the pull request
 (the [parked gate](#a-parked-gate-decided-2026-11-10) and the
 [fast lane](#the-fast-lane-for-an-incident-fix-and-its-exact-procedure) say
@@ -659,9 +665,8 @@ gate.** What it owes:
    check that never ran satisfies the gate
    ([tests.yml](../.github/workflows/tests.yml) says so of the Homebrew-tap
    skip, which `test`, `race`, `vendor-check`, `golangci` and `fmt-check`
-   carry). On a [light pull request](#light-runs-heavy-main) `test` and
-   `race` turn green with the heavy legs skipped and `mongo-conformance`
-   skipped: before the admin merge the pull request carries the `ci:full`
+   carry). On a [light pull request](#light-runs-heavy-main) `race` turns
+   green with `race-shard` skipped and `mongo-conformance` skipped: before the admin merge the pull request carries the `ci:full`
    label — labelling it starts the heavy run, no push needed
    ([on demand](#pull-request-ci-on-demand)) — and every `race-shard (n)`,
    `test-e2e (n)` and `mongo-conformance` reads `success` on its head, not
@@ -742,8 +747,8 @@ its procedure, a dequeue then `--admin`, is gone with the queue.
 
 What an incident fix owes has not changed. It is **opened with the `ci:full`
 label**: labelling starts the heavy run on its head, no push needed
-([on demand](#pull-request-ci-on-demand)). A light pull request's `test` and
-`race` are green with the heavy legs skipped, and an incident fix does not
+([on demand](#pull-request-ci-on-demand)). A light pull request's `race` is
+green with `race-shard` skipped, and an incident fix does not
 wait for the heavy run on `main` to prove it: every `race-shard (n)`,
 `test-e2e (n)` and `mongo-conformance` reads `success` on the head, not
 `skipped`, beside every required check (`test`, `vendor-check`, `golangci`,
@@ -1153,8 +1158,9 @@ shape, and lands the pull requests **without waiting for their CI**:
 2. **One train of the exact burst on current `main`.** A fresh worktree on
    `origin/main`, each pull request merged in, and `task ci:gate` on that
    tree — not `task check` alone: a pull request's own run is light since
-   #3683, so its green never ran `race-shard` or `test-e2e`, and the gate's
-   `test:race` and `test:e2e` members are where that work runs. A red train
+   #3683, so its green never ran `race-shard`, and the gate's `test:race`
+   member is where that work runs; `test:e2e` reruns the e2e shards on the
+   trained tree. A red train
    is fixed on the train.
 3. **Admin landing** of the set exactly as trained; an advance of `main`
    meanwhile means a new train. A `chore: release` commit the release bot

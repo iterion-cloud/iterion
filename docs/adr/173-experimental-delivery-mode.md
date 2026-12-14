@@ -49,6 +49,8 @@ Ending the mode is one decision in two places, never two: the ruleset names `rac
 
 *(Superseded in part by [#3757](https://github.com/iterion-cloud/iterion/issues/3757): since 2026-12-01 `main` has no merge queue, so there is no `merge_group` run to put the heavy legs back in. How the mode ends without a queue is decided when an exit criterion holds.)*
 
+*(Amended by [#4102](https://github.com/iterion-cloud/iterion/issues/4102), 2026-12-14: `test-e2e` left the heavy layer. The repository is public, so hosted minutes cost nothing, and its four shards end before `test-unit`'s: every pull request that asked for CI runs it, on a literal of its own that only a light push skips, and `test` forgives its skip there alone. The heavy layer is `race-shard`, `mongo-conformance` and `cloud-e2e`.)*
+
 ## Consequences
 
 - A queue entry costs the light layer only, so entries build and merge faster; the group rebuilds that used to restart seven `-race` pods restart none.

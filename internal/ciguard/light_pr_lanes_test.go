@@ -150,10 +150,14 @@ func mdSection(t *testing.T, path, prefix string) string {
 }
 
 // TestLightGreenIsNotAdminMergeable pins the consequence of a light pull
-// request's green `test` and `race`: the heavy legs never ran, so an admin
-// merge must not read that green as proof. Both aggregators say so in the notice
-// of a forgiven skip, and each documented admin lane requires the `ci:full`
-// run of the heavy legs, read as success and not skipped, before it merges.
+// request's green `race`: race-shard never ran, so an admin merge must not
+// read that green as proof. Every aggregator that forgives a skip on a pull
+// request — its lightRunEnv EVALUATES `true` on one of the canned pull
+// requests that asked for CI — says so in the notice of a forgiven skip, and
+// each documented admin lane requires the `ci:full` run of the heavy legs,
+// read as success and not skipped, before it merges. `test` forgives
+// test-e2e's skip on a light push alone (#4102): on a pull request its green
+// includes the e2e shards.
 func TestLightGreenIsNotAdminMergeable(t *testing.T) {
 	var wf struct{ Jobs map[string]map[string]any }
 	if err := yaml.Unmarshal(mustRead(t, workflowPaths[0]), &wf); err != nil {
@@ -162,7 +166,22 @@ func TestLightGreenIsNotAdminMergeable(t *testing.T) {
 	aggregators := 0
 	for name, job := range wf.Jobs {
 		env, _ := job["env"].(map[string]any)
-		if env[lightRunEnv] != lightRunValue {
+		light, _ := env[lightRunEnv].(string)
+		if light == "" {
+			continue
+		}
+		lightOnAPullRequest := false
+		for _, ev := range ciEvents {
+			if ev.github["event_name"] != "pull_request" || ev.policy != "run" {
+				continue
+			}
+			rendered, err := renderValue(light, ev.github, ev.needs)
+			if err != nil {
+				t.Fatalf("aggregator %q %s=%q on %s: %v", name, lightRunEnv, light, ev.name, err)
+			}
+			lightOnAPullRequest = lightOnAPullRequest || rendered == "true"
+		}
+		if !lightOnAPullRequest {
 			continue
 		}
 		aggregators++
@@ -172,7 +191,7 @@ func TestLightGreenIsNotAdminMergeable(t *testing.T) {
 			for _, l := range needs {
 				if v == fmt.Sprintf("${{ needs.%v.result }}", l) {
 					result := "success"
-					if heavyLegs[fmt.Sprint(l)] {
+					if _, heavy := heavyLegs[fmt.Sprint(l)]; heavy {
 						result = "skipped"
 					}
 					vars = append(vars, k+"="+result)
@@ -196,8 +215,8 @@ func TestLightGreenIsNotAdminMergeable(t *testing.T) {
 			t.Errorf("aggregator %q turns green on a light pull request without saying that green is not admin-mergeable:\n%s", name, output.String())
 		}
 	}
-	if aggregators != 2 {
-		t.Fatalf("found %d aggregators reading %s, want test and race", aggregators, lightRunEnv)
+	if aggregators != 1 {
+		t.Fatalf("found %d aggregators forgiving a skip on a pull request, want race alone", aggregators)
 	}
 
 	// The policy's two lanes state the rule in full; the agent page, held to
@@ -253,8 +272,8 @@ func TestCiFullGuidanceNamesEveryOptInJob(t *testing.T) {
 			t.Errorf("the `ci:full` guidance never names %q, which a light pull request skips:\n%s", name, guidance)
 		}
 	}
-	if optIn < 4 {
-		t.Fatalf("found %d jobs gated on ci:full, want race-shard, test-e2e, cloud-e2e and mongo-conformance", optIn)
+	if optIn < 3 {
+		t.Fatalf("found %d jobs gated on ci:full, want race-shard, cloud-e2e and mongo-conformance", optIn)
 	}
 }
 
