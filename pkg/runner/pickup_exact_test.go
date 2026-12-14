@@ -51,6 +51,10 @@ func (x *varsRecordingExecutor) executedVars() map[string]any {
 // the launch's value of the declared var, not the workflow's default, and its
 // inputs keep their exact value class. Handed the message's vars, the start
 // is refused on Inputs; handed none, the run executes on the default.
+//
+// The run is read with store.ObserveRun. It stands in for executeRun's read,
+// store.PrepareRunInvocation, which refuses a protocol-1 run (#4290): the
+// test proves pickupLaunchVars and the engine's start, not that call site.
 func TestExactPickupKeepsTheBornInputs(t *testing.T) {
 	storetest.RequireIncarnation(t)
 	t.Setenv("ITERION_SANDBOX_DEFAULT", "none")

@@ -142,7 +142,7 @@ Birth runs in four phases. Each phase states the effects it is allowed to have.
 - This phase covers attachment promotion, retry arming, the pickup claim, the pod's effective budget snapshot and the reconciliation of `ExecutionContext.Workspace`.
 - Each is persisted by its existing granular writer, **never by saving the preimage again**.
 - The engine's post-birth stamp compares only the **immutable launch projection**, and finds it equal: zero saves.
-- The runner's pickup of a run bound Exact × Incarnation starts on the inputs read with the run, in their exact value class, never on the queue message's JSON-decoded vars (`pickupLaunchVars`).
+- The runner does not start a run bound Exact × Incarnation yet: its delivery reads the run through `PrepareRunInvocation`, which loads it without its data binding and so refuses a protocol-1 run (#4290). Once it reads one, its pickup starts on the inputs read with the run, in their exact value class, never on the queue message's JSON-decoded vars (`pickupLaunchVars`).
 - Today the publisher's resume (`SubmitResume`) loads the prior run with a bare `LoadRun`, which refuses a protocol-1 run: it refuses a parked Exact cloud launch.
 
 **Field classification.** A reflection test classifies every `store.Run` field,
