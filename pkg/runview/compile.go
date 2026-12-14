@@ -392,9 +392,11 @@ func relLaunchError(path, bundleDir, openedDir string, u *unit.Unit, err error) 
 	if u != nil && u.RootCutRefused() {
 		// The unit's own root cut was refused (#2047): this body keeps
 		// absolute names, so it also says why — the boundary serves an error
-		// TEXT, never the diagnostics list the E048 warning rides. The %w
-		// keeps the refusal's chain.
-		return fmt.Errorf("%w (file names not cut: the unit's root is the filesystem root)", err)
+		// TEXT, never the diagnostics list the E048 warning rides. The note
+		// goes BEFORE the refusal: an errno a read error prints at the end
+		// of the text stays its last words, where runtime.SubbotChildRefusal
+		// reads a transient one. The %w keeps the refusal's chain.
+		return fmt.Errorf("file names not cut, the unit's root is the filesystem root: %w", err)
 	}
 	return err
 }
@@ -402,13 +404,30 @@ func relLaunchError(path, bundleDir, openedDir string, u *unit.Unit, err error) 
 // CutLaunchRefusal is the launch path's cut (relLaunchError) for a refusal
 // about the workflow at path that a surface outside compileForLaunch shows
 // to a client: a delegated launch's guard compile, the bundle walk a run's
-// bot origin is inferred from. bundleDir is the stored bot bundle the
-// compile opened ("" when none); the directory a bundle walk met its error
-// at rides err (*bundle.WalkError). The text keeps the OS error, the chain
-// keeps err. The CLI never calls it: its names are the ones the operator
-// typed.
+// bot origin is inferred from, the in-process resolve of a subbot's
+// `bot://` source. bundleDir is the stored bot bundle the compile opened,
+// or the work dir a `bot://` source resolves out of (its bots.lock, its
+// .botz/ tree) — absolute, "" when none; the directory a bundle walk met
+// its error at rides err (*bundle.WalkError). The text keeps the OS error,
+// the chain keeps err. The CLI never calls it: its names are the ones the
+// operator typed.
 func CutLaunchRefusal(path, bundleDir string, err error) error {
 	return relLaunchError(path, bundleDir, "", nil, err)
+}
+
+// absDir is a work dir made absolute, the spelling a `bot://` resolve
+// names its files by (subbotsource makes it absolute the same way); ""
+// when dir is "" or its Abs fails — the resolver's own Abs of it failed
+// then too, so no name under it reached the refusal to cut.
+func absDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	return abs
 }
 
 // launchCutError is a launch refusal whose text relLaunchError cut: the
