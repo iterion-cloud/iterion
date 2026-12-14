@@ -39,9 +39,10 @@ func TestBridgeReviewCancellationWindowWithBrokerOutsider(t *testing.T) {
 	var h2 *observedBridgeLease
 	defer func() {
 		unlock.Do(func() { close(release) })
+		wait := runWaitContext(t)
 		select {
 		case <-closeDone:
-		case <-time.After(2 * time.Second):
+		case <-wait.Done():
 			t.Error("old Close did not join")
 		}
 		if h2 != nil {

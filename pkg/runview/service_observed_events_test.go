@@ -41,6 +41,7 @@ func serviceFeedOrigin(t *testing.T, st *store.FilesystemRunStore) store.RunObse
 }
 func serviceFeedReceive(t *testing.T, h ObservedEventFeed, o store.RunObservation) {
 	t.Helper()
+	wait := runWaitContext(t)
 	select {
 	case e, ok := <-h.Events():
 		if !ok || e == nil {
@@ -50,7 +51,7 @@ func serviceFeedReceive(t *testing.T, h ObservedEventFeed, o store.RunObservatio
 		if !k || got != o {
 			t.Fatal("wrong original")
 		}
-	case <-time.After(2 * time.Second):
+	case <-wait.Done():
 		t.Fatal("no positive delivery")
 	}
 }
