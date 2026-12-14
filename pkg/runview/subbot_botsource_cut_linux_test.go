@@ -99,8 +99,8 @@ func botSourceLayouts(t *testing.T) map[string]func(t *testing.T) botSourceLayou
 }
 
 // A `bot://` source the studio's in-process runner cannot resolve is
-// refused with the files under the parent workflow's directory (the
-// consumer bundle's) named relative to the parent, and the server work
+// refused with the files of the consumer bundle (at the parent workflow's
+// directory or above it) named relative to the parent, and the server work
 // dir's other files (its bots.lock, its .botz tree) relative to that work
 // dir — never by an absolute server path, nor by a name mangled where one
 // directory is an inner segment of the other's path: the refusal is the
@@ -113,6 +113,9 @@ func TestInProcessSubbotRunnerCutsTheBotSourceRefusal(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name string
+		// parent is the parent workflow's file under consumer ("main.bot"
+		// when empty).
+		parent string
 		// arm lays the consumer bundle (at consumer) and the work dir's
 		// lock and install (at workDir).
 		arm func(t *testing.T, consumer, workDir string)
@@ -127,6 +130,16 @@ func TestInProcessSubbotRunnerCutsTheBotSourceRefusal(t *testing.T) {
 				symlinkIn(t, consumer, "manifest.yaml", procSelfMem)
 			},
 			want:  "read manifest.yaml: input/output error",
+			errno: syscall.EIO,
+		},
+		{
+			name:   "a consumer manifest whose read meets EIO above the parent's directory",
+			parent: "workflows/p.bot",
+			arm: func(t *testing.T, consumer, workDir string) {
+				writeFile(t, consumer, "main.bot", "workflow consumer:\n  entry: done\n")
+				symlinkIn(t, consumer, "manifest.yaml", procSelfMem)
+			},
+			want:  "read ../manifest.yaml: input/output error",
 			errno: syscall.EIO,
 		},
 		{
@@ -174,8 +187,12 @@ func TestInProcessSubbotRunnerCutsTheBotSourceRefusal(t *testing.T) {
 			t.Run(row.name+"/"+layoutName, func(t *testing.T) {
 				t.Setenv("HOME", t.TempDir())
 				l := layout(t)
-				parent := filepath.Join(l.consumer, "main.bot")
-				writeFile(t, l.consumer, "main.bot", "workflow consumer:\n  entry: done\n")
+				rel := row.parent
+				if rel == "" {
+					rel = "main.bot"
+				}
+				parent := filepath.Join(l.consumer, rel)
+				writeFile(t, l.consumer, rel, "workflow consumer:\n  entry: done\n")
 				row.arm(t, l.consumer, l.workDir)
 				svc, err := NewService(t.TempDir(), WithLogger(iterlog.Nop()), WithWorkDir(l.workDir))
 				if err != nil {
