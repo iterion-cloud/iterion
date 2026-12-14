@@ -1,0 +1,281 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ast"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser/parsertest"
+	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/store"
+)
+
+// floorSettlementRow is one state a cloud delivery refused on the engine
+// floor can meet its run in, and how the refusal must settle it.
+type floorSettlementRow struct {
+	name string
+	// arrange writes the run as the delivery meets it and returns the
+	// instant its current attempt was queued, which the delivery is
+	// published just after.
+	arrange func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time
+	// resume is the PriorStatus of a resume delivery; nil is a launch.
+	resume *store.RunStatus
+
+	wantStatus     store.RunStatus
+	wantCheckpoint bool
+	// wantRunFailed is the number of run_failed events the refusal writes;
+	// wantSkipped says that a run_retry_skipped names where the run waits.
+	wantRunFailed int
+	wantSkipped   bool
+}
+
+func statusPtr(s store.RunStatus) *store.RunStatus { return &s }
+
+// parkedWithCheckpoint is a run that executed and parked failed_resumable on
+// its checkpoint, then was flipped to queued for its next attempt: the
+// returned instant is that attempt's QueuedAt.
+func parkedWithCheckpoint(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string, from store.RunStatus) time.Time {
+	t.Helper()
+	if err := st.SaveRun(ctx, &store.Run{ID: id, WorkflowName: "main", TenantID: "team-1", OwnerID: "u1", Status: from,
+		Checkpoint: &store.Checkpoint{NodeID: "gate", InteractionID: id + "_gate"}}); err != nil {
+		t.Fatal(err)
+	}
+	flip, ok, err := st.FlipToQueued(ctx, id, from, time.Now())
+	if err != nil || !ok {
+		t.Fatalf("the publisher's queued flip: ok=%v err=%v", ok, err)
+	}
+	return flip.At
+}
+
+func claim(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) {
+	t.Helper()
+	if ok, err := st.UpdateRunStatusIf(ctx, id, store.RunStatusRunning, "", []store.RunStatus{store.RunStatusQueued}); err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+}
+
+// TestFloorRefusal_settlesEveryDeliveryTheWayItsRunCanBeCured drives a cloud
+// delivery whose stored bundle declares an engine floor above this build
+// through the runner's delivery seam — the admission (dispositionForStatus,
+// under resolveDeliveryPreconditions), executeRun and its engine-floor guard,
+// then processOne's tail in its order: the classification, the release of a
+// refused resume, the outcome decision and the record of the delivery's end.
+//
+// A run that has a checkpoint to resume from stays resumable, whatever state
+// the delivery meets it in: failed_resumable with BOT_REQUIRES_NEWER_ENGINE,
+// its checkpoint kept, so the resume after the cure (a deploy, a bot edit,
+// the hatch) re-enters where its nodes stopped. Only a launch with nothing
+// behind it ends terminal failed. Every refusal is acked, and a redelivery of
+// the same message is dropped instead of looping on the same arithmetic.
+func TestFloorRefusal_settlesEveryDeliveryTheWayItsRunCanBeCured(t *testing.T) {
+	rows := []floorSettlementRow{
+		{
+			name: "a launch redelivered after a drain parked its run failed_resumable",
+			arrange: func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time {
+				queuedAt := parkedWithCheckpoint(t, ctx, st, id, store.RunStatusFailedResumable)
+				claim(t, ctx, st, id)
+				if ok, err := st.UpdateRunOutcome(ctx, id, store.RunStatusFailedResumable, "drain",
+					store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending}, []store.RunStatus{store.RunStatusRunning}); err != nil || !ok {
+					t.Fatalf("the drain's park: ok=%v err=%v", ok, err)
+				}
+				return queuedAt
+			},
+			wantStatus: store.RunStatusFailedResumable, wantCheckpoint: true, wantRunFailed: 1,
+		},
+		{
+			name: "a resume whose run already left queued",
+			arrange: func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time {
+				queuedAt := parkedWithCheckpoint(t, ctx, st, id, store.RunStatusFailedResumable)
+				claim(t, ctx, st, id)
+				return queuedAt
+			},
+			resume:     statusPtr(store.RunStatusFailedResumable),
+			wantStatus: store.RunStatusFailedResumable, wantCheckpoint: true, wantRunFailed: 1,
+		},
+		{
+			name: "a launch whose run is queued with a checkpoint",
+			arrange: func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time {
+				return parkedWithCheckpoint(t, ctx, st, id, store.RunStatusFailedResumable)
+			},
+			wantStatus: store.RunStatusFailedResumable, wantCheckpoint: true, wantSkipped: true,
+		},
+		{
+			name: "a resume whose run is still queued",
+			arrange: func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time {
+				return parkedWithCheckpoint(t, ctx, st, id, store.RunStatusFailedResumable)
+			},
+			resume:     statusPtr(store.RunStatusFailedResumable),
+			wantStatus: store.RunStatusFailedResumable, wantCheckpoint: true, wantSkipped: true,
+		},
+		{
+			name: "a resume of a paused run still queued",
+			arrange: func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time {
+				return parkedWithCheckpoint(t, ctx, st, id, store.RunStatusPausedWaitingHuman)
+			},
+			resume:     statusPtr(store.RunStatusPausedWaitingHuman),
+			wantStatus: store.RunStatusPausedWaitingHuman, wantCheckpoint: true, wantSkipped: true,
+		},
+		{
+			name: "a first launch, nothing executed",
+			arrange: func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time {
+				queuedAt := time.Now().UTC()
+				if err := st.SaveRun(ctx, &store.Run{ID: id, WorkflowName: "main", TenantID: "team-1", OwnerID: "u1",
+					Status: store.RunStatusQueued, QueuedAt: &queuedAt}); err != nil {
+					t.Fatal(err)
+				}
+				return queuedAt
+			},
+			wantStatus: store.RunStatusFailed, wantRunFailed: 1,
+		},
+	}
+	builds := []struct {
+		name, version string
+		unorderable   bool
+	}{
+		{"on a build below the floor", "v3.112.7+abc123def456", false},
+		{"on an unorderable build", "v8.0.0-rc.1+abc123def456", true},
+	}
+	for _, row := range rows {
+		for _, build := range builds {
+			t.Run(row.name+" "+build.name, func(t *testing.T) {
+				settleFloorRefusal(t, row, build.version, build.unorderable)
+			})
+		}
+	}
+}
+
+// settleFloorRefusal drives one row of the table above on one build.
+func settleFloorRefusal(t *testing.T, row floorSettlementRow, build string, unorderable bool) {
+	t.Helper()
+	pinEngineBuild(t, build)
+	t.Setenv(AllowUnorderedBuildEnv, "")
+	t.Setenv("ITERION_SANDBOX_DEFAULT", "none")
+	ctx := store.WithIdentity(context.Background(), "team-1", "u1")
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "run-floor-refused"
+	queuedAt := row.arrange(t, ctx, st, id)
+	wire := floorRefusedMessage(t, id, queuedAt.Add(time.Millisecond), row.resume)
+	msg := *wire
+	if wire.Resume != nil {
+		spec := *wire.Resume
+		msg.Resume = &spec
+	}
+
+	r := &Runner{cfg: Config{Store: st, WorkDir: t.TempDir(), Logger: iterlog.Nop()}}
+	pre := r.resolveDeliveryPreconditions(context.Background(), &msg)
+	if !pre.proceed {
+		t.Fatalf("the delivery was not admitted: %s", pre.op)
+	}
+	runCtx, err := store.BindRunValueFormat(store.WithIdentity(withPickedRun(context.Background(), pre.picked), "team-1", "u1"), pre.preRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execErr := r.executeRun(runCtx, &msg, nil, nil)
+	if !errors.Is(execErr, ErrBotRequiresNewerEngine) {
+		t.Fatalf("executeRun err = %v, want the engine-floor refusal", execErr)
+	}
+
+	// processOne's tail, in its order.
+	outcome := classifyExecResult(execErr, id)
+	if outcome.action != actionAck || outcome.finalStatus != "bot_requires_newer_engine" {
+		t.Fatalf("classified as %s/%v, want bot_requires_newer_engine/ack: a redelivery reaches the same arithmetic", outcome.finalStatus, outcome.action)
+	}
+	released := r.releaseRefusedResume(&msg, execErr, iterlog.Nop())
+	fires := releasedOutcomeFires(execErr, outcome.action, released)
+	r.recordDeliveryEnd(&msg, execErr, outcome.finalStatus, released)
+
+	doc, err := st.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("status=%s code=%s continuation=%q run_failed_events=%d released=%q", doc.Status, doc.FailureCode, doc.ContinuationState, runFailedEvents(t, st, id), released)
+	if doc.Status != row.wantStatus {
+		t.Fatalf("run is %s, want %s: a run with a checkpoint to resume from is never written terminal failed by a floor refusal, and a first launch has nothing to resume", doc.Status, row.wantStatus)
+	}
+	if doc.Status.CarriesFailureCode() && doc.FailureCode != store.FailureBotRequiresNewerEngine {
+		t.Fatalf("failure code = %q, want BOT_REQUIRES_NEWER_ENGINE", doc.FailureCode)
+	}
+	if doc.Status == store.RunStatusFailedResumable && doc.ContinuationState != store.ContinuationFinal {
+		t.Fatalf("continuation = %q, want final: no machinery may resume a run onto the fleet that refused it", doc.ContinuationState)
+	}
+	if got := doc.Checkpoint != nil && doc.Checkpoint.NodeID == "gate"; got != row.wantCheckpoint {
+		t.Fatalf("checkpoint kept = %v, want %v", got, row.wantCheckpoint)
+	}
+	if n := runFailedEvents(t, st, id); n != row.wantRunFailed {
+		t.Fatalf("%d run_failed event(s), want %d", n, row.wantRunFailed)
+	}
+	if failed := lastEventOf(t, st, id, store.EventRunFailed); failed != nil {
+		if failed.Data["code"] != string(store.FailureBotRequiresNewerEngine) || failed.Data["status"] != string(row.wantStatus) {
+			t.Fatalf("run_failed = %v, want {code: BOT_REQUIRES_NEWER_ENGINE, status: %s}", failed.Data, row.wantStatus)
+		}
+		// The remedy follows the settlement: a resumable run is
+		// resumed after the cure, a first launch re-launched.
+		hint, _ := failed.Data["hint"].(string)
+		resumable := row.wantStatus == store.RunStatusFailedResumable
+		if resumable && (!strings.Contains(hint, "resume") || strings.Contains(hint, "RE-LAUNCH")) {
+			t.Fatalf("run_failed hint = %q on a run left resumable: the cure ends with the resume, not a re-launch", hint)
+		}
+		if !resumable && !strings.Contains(hint, "RE-LAUNCH") {
+			t.Fatalf("run_failed hint = %q on a terminal launch: the cure ends with a re-launch", hint)
+		}
+		if strings.Contains(hint, AllowUnorderedBuildEnv) != unorderable {
+			t.Fatalf("run_failed hint = %q: names the escape hatch %v, want %v", hint, !unorderable, unorderable)
+		}
+	}
+	skipped := lastEventOf(t, st, id, store.EventRunRetrySkipped)
+	if (skipped != nil) != row.wantSkipped {
+		t.Fatalf("run_retry_skipped present = %v, want %v", skipped != nil, row.wantSkipped)
+	}
+	if skipped != nil && (skipped.Data["code"] != string(store.FailureBotRequiresNewerEngine) || skipped.Data["status"] != string(row.wantStatus)) {
+		t.Fatalf("run_retry_skipped = %v, want {code: BOT_REQUIRES_NEWER_ENGINE, status: %s}", skipped.Data, row.wantStatus)
+	}
+	if fires == row.wantStatus.IsPaused() {
+		t.Fatalf("outcome fires = %v for a run settled %s: only a run waiting again on its pause announces nothing", fires, row.wantStatus)
+	}
+
+	// The settlement holds: a redelivery of the same message meets a
+	// run no admission resumes, and is dropped.
+	again := *wire
+	if wire.Resume != nil {
+		spec := *wire.Resume
+		again.Resume = &spec
+	}
+	if out := r.resolveDeliveryPreconditions(context.Background(), &again); out.proceed || out.action != actionAck {
+		t.Fatalf("a redelivery of the refused message is %s (proceed=%v): the refusal would loop", out.op, out.proceed)
+	}
+}
+
+// floorRefusedMessage is the wire message of a run whose stored bundle
+// declares `requires.iterion: >= 3.112.14`: a launch when prior is nil, else
+// a resume from *prior.
+func floorRefusedMessage(t *testing.T, id string, publishedAt time.Time, prior *store.RunStatus) *queue.RunMessage {
+	t.Helper()
+	snap := &bundle.Snapshot{Root: "needy", Files: map[string]bundle.SnapshotFile{
+		"needy/" + botsource.MainBotFile: {Content: []byte("workflow main:\n  entry: done\n")},
+		"needy/manifest.yaml":            {Content: []byte("name: needy\nversion: 1.6.0\nrequires:\n  iterion: \">= 3.112.14\"\n")},
+	}}
+	snapBody, snapDigest, err := snap.Encode()
+	if err != nil {
+		t.Fatalf("encode snapshot: %v", err)
+	}
+	body, err := ast.MarshalFile(parsertest.Parse("main.bot", "workflow main:\n  entry: done\n").File)
+	if err != nil {
+		t.Fatalf("marshal AST: %v", err)
+	}
+	msg := &queue.RunMessage{V: queue.SchemaVersion, RunID: id, TenantID: "team-1", OwnerID: "u1", WorkflowName: "main", BotID: "needy", IRCompiled: body,
+		PublishedAtRFC: publishedAt.UTC().Format(time.RFC3339Nano),
+		BotBundle:      &queue.BotBundleRef{TenantID: botsource.PlatformTenantID, Slug: "needy", Version: 1, Snapshot: snapBody, SnapshotDigest: snapDigest}}
+	if prior != nil {
+		msg.Resume = &queue.ResumeSpec{PriorStatus: *prior}
+	}
+	return msg
+}
