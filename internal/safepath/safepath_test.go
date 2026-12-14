@@ -1,6 +1,8 @@
 package safepath
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,5 +95,52 @@ func TestAssertNoEscapingSymlinkIgnoresWhatDoesNotExistYet(t *testing.T) {
 	if err := AssertNoEscapingSymlink(root, filepath.Join(filepath.Dir(root), "elsewhere")); err == nil ||
 		!strings.Contains(err.Error(), "outside root") {
 		t.Errorf("AssertNoEscapingSymlink on a path outside the root = %v, want a refusal", err)
+	}
+}
+
+// A resolution that fails names the component the caller's path holds and
+// the OS error, never where the resolution got to: the link's target, or
+// the real spelling of a symlinked ancestor of the root. Neither is a name
+// the caller gave, and a refusal crossing to a client names none of it
+// (#4282). The errno stays in the chain.
+func TestAFailedResolutionNamesTheLinkNotItsTarget(t *testing.T) {
+	base := t.TempDir()
+	for _, dir := range []string{"plain/b", "real-data/b"} {
+		if err := os.MkdirAll(filepath.Join(base, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("real-data", filepath.Join(base, "srv")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, row := range []struct {
+		name, root, link, hidden string
+	}{
+		{"a link dangling outside the root", filepath.Join(base, "plain", "b"), "../nowhere.bot", "nowhere"},
+		{"a link dangling under a symlinked ancestor", filepath.Join(base, "srv", "b"), "gone.bot", "real-data"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			link := filepath.Join(row.root, "l.bot")
+			if err := os.Symlink(row.link, link); err != nil {
+				t.Fatal(err)
+			}
+			refusals := map[string]error{}
+			_, refusals["Join"] = Join(row.root, filepath.Base(link))
+			_, refusals["Landing"] = Landing(row.root, filepath.Join(link, "x"))
+			for name, err := range refusals {
+				if err == nil {
+					t.Fatalf("%s accepted a link that does not resolve", name)
+				}
+				if strings.Contains(err.Error(), row.hidden) {
+					t.Errorf("%s names what the link resolves to (%q): %v", name, row.hidden, err)
+				}
+				if !strings.Contains(err.Error(), link+": lstat: no such file or directory") {
+					t.Errorf("%s does not name the link %s and its errno: %v", name, link, err)
+				}
+				if !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s lost the errno from its chain: %v", name, err)
+				}
+			}
+		})
 	}
 }
