@@ -2941,7 +2941,12 @@ Architecture:
   on `HostCloud` is `kubernetes → noop`.
 - For each iterion run, the driver renders a Pod manifest from
   the resolved `sandbox.Spec` (image, env, user, workspaceFolder,
-  postCreate) and applies it via `kubectl apply -f -`.
+  postCreate) and applies it via `kubectl apply -f -`. The per-run
+  Secrets (the `as: file` secrets and the egress CA) are written right
+  after, by server-side apply (`kubectl apply --server-side
+  --field-manager=iterion-sandbox`), owned by that pod: the kubelet holds
+  the pod's start until their mount resolves, and deleting the pod deletes
+  them.
 - The pod's PID 1 is `sleep infinity`; subsequent `claw`, `claude_code`, pi,
   Kimi, Grok, and direct tool-node commands reach in via `kubectl exec`.
   Codex is the exception: its pinned SDK cannot use Iterion's outer
@@ -3013,16 +3018,17 @@ Architecture:
 SIGKILLed / OOM-killed / node-evicted mid-run never runs it, so its
 sandbox pod, both Secrets — including the one holding **plaintext BYOK/
 forge credentials** — and the NetworkPolicy would otherwise leak with no
-TTL. Three cooperating mechanisms GC them without relying on `Cleanup`:
+TTL. Four cooperating mechanisms GC them without relying on `Cleanup`:
 
 - **`spec.activeDeadlineSeconds`** on the sandbox pod, derived from the
   run's `max_duration` + a 30-minute margin. A leaked pod self-fails once
   it passes the deadline instead of idling on `sleep infinity` forever.
   Runs with no `max_duration` budget get no deadline (the reaper is the
   backstop there).
-- **`ownerReference` → the runner pod** on every per-run resource (pod,
-  both Secrets, NetworkPolicy), read best-effort from the downward-API env
-  vars `ITERION_RUNNER_POD_NAME` / `ITERION_RUNNER_POD_UID`. When a runner
+- **`ownerReference` → the runner pod** on the sandbox pod and its
+  NetworkPolicy (the Secrets follow the sandbox pod), read best-effort
+  from the downward-API env vars `ITERION_RUNNER_POD_NAME` /
+  `ITERION_RUNNER_POD_UID`. When a runner
   pod is removed (rollout, drain, scale-down) the cluster cascade-GCs its
   whole sandbox footprint — closing the plaintext-credential-at-rest
   window — with no reaper round-trip. Wire them in the Helm chart via:
@@ -3036,12 +3042,19 @@ TTL. Three cooperating mechanisms GC them without relying on `Cleanup`:
   ```
 
   When unset, the pod keeps `activeDeadlineSeconds` + the reaper only.
+- **`ownerReference` → the sandbox pod** on both per-run Secrets: the
+  driver applies the pod first, reads back its UID, then writes the
+  Secrets owned by it. Whatever deletes the pod — `Cleanup`, the reaper,
+  the runner-pod cascade — deletes its Secrets through the garbage
+  collector, so a Secret cannot outlive its pod.
 - **A labelled-resource reaper** (`ReapOrphanResources`, the kubernetes
-  peer of the docker `ReapOrphanContainers`) sweeps managed pods, Secrets
-  and NetworkPolicies whose owning run is terminal/absent, at boot and on
-  a periodic tick. It targets all three kinds explicitly because they are
-  owned by the runner pod, not the sandbox pod (so deleting the pod does
-  not cascade the Secrets/NetworkPolicy). It is liveness-first, so it never
+  peer of the docker `ReapOrphanContainers`) sweeps managed pods and
+  NetworkPolicies whose owning run is terminal/absent, at boot and on a
+  periodic tick, and deletes each reaped pod's Secrets by the names it
+  derives from the pod (`<pod>-secret-files`, `<pod>-ca`). It lists no
+  Secret: the runner's Role grants no read on secrets (see RBAC below),
+  and the Secrets follow their pod anyway. The NetworkPolicy is owned by
+  the runner pod, so the sweep lists it. It is liveness-first, so it never
   reaps a live run's sandbox, and runs in **two homes**:
   - **Self-hosted (filesystem store in k8s)** — in the `runview.Service`
     at boot + reconcile tick, gated on cross-process-lock authority (the
@@ -3156,11 +3169,17 @@ Security defaults applied to every sibling pod:
 
 RBAC: the chart provisions a `Role` (namespace-scoped, NOT
 ClusterRole) granting the runner `pods:get/list/watch/create/delete`,
-`pods/exec:create/get`, `pods/log:get/list`, `pods/status:get`, plus
-`secrets` and `networkpolicies` (`networking.k8s.io`)
-`get/list/create/delete` (create/delete for the per-run CA + file-secrets
-Secrets and NetworkPolicy; **`list` is required by the orphan reaper** —
-see "Orphan garbage collection" above). Enable via:
+`pods/exec:create/get`, `pods/log:get/list`, `pods/status:get`,
+`networkpolicies` (`networking.k8s.io`) `get/list/create/delete`, and
+`secrets:create/patch/delete` — **no `get`, `list`, `watch` or `update` on
+secrets**. A Role cannot scope a read by label, so any read verb on secrets
+would read every Secret of the namespace (the auth ring, the platform's LLM
+keys). The driver needs none: it writes the per-run Secrets by server-side
+apply (one PATCH: create + patch), they are owned by their sandbox pod, and
+the orphan reaper deletes them by name (see "Orphan garbage collection"
+above). The server pod shares the ServiceAccount and mounts no token
+(`automountServiceAccountToken: false`): it never calls the Kubernetes API.
+Enable via:
 
 ```yaml
 # values-prod.yaml

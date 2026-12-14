@@ -171,16 +171,67 @@ func (k Kubectl) cmdContext(ctx context.Context, args ...string) *exec.Cmd {
 // phase names WHICH apply stalled ("apply pod", "apply networkpolicy",
 // …) — every per-run resource shares one budget but not one diagnosis.
 func (k Kubectl) applyManifest(ctx context.Context, logger *iterlog.Logger, namespace, phase string, manifest []byte) error {
+	_, err := k.boundedApply(ctx, logger, namespace, phase, manifest)
+	return err
+}
+
+// applyManifestUID is [Kubectl.applyManifest] for a manifest whose created
+// object's UID the caller needs: kubectl prints `.metadata.uid` of the
+// object the apiserver returned. An empty UID is an error — an owner
+// reference built from it would be refused by the apiserver, or worse,
+// silently omitted.
+func (k Kubectl) applyManifestUID(ctx context.Context, logger *iterlog.Logger, namespace, phase string, manifest []byte) (string, error) {
+	out, err := k.boundedApply(ctx, logger, namespace, phase, manifest, "-o", "jsonpath={.metadata.uid}")
+	if err != nil {
+		return "", err
+	}
+	uid := strings.TrimSpace(string(out))
+	if uid == "" {
+		return "", fmt.Errorf("kubectl apply (%s): the apiserver returned no metadata.uid for the applied object", phase)
+	}
+	return uid, nil
+}
+
+// secretFieldManager is the server-side-apply field manager every per-run
+// Secret write names. Stable across runner versions so a later write owns
+// the fields an earlier one set and prunes the ones it drops.
+const secretFieldManager = "iterion-sandbox"
+
+// secretApplyArgs is the server-side apply the per-run Secrets are written
+// with. A client-side `kubectl apply` GETs the object first to compute its
+// patch; a server-side apply is ONE PATCH the apiserver creates or merges,
+// so the runner's Role needs only create + patch on secrets — never get or
+// list, which RBAC cannot scope by label and which would read every Secret
+// of the namespace. --force-conflicts takes the fields over from any other
+// manager: the per-run Secret is the driver's alone.
+var secretApplyArgs = []string{"--server-side", "--force-conflicts", "--field-manager=" + secretFieldManager}
+
+// applySecret writes a per-run Secret by server-side apply, under the same
+// phase bound as [Kubectl.applyManifest].
+func (k Kubectl) applySecret(ctx context.Context, logger *iterlog.Logger, namespace, phase string, manifest []byte) error {
+	_, err := k.boundedApply(ctx, logger, namespace, phase, manifest, secretApplyArgs...)
+	return err
+}
+
+// boundedApply runs `kubectl --namespace <ns> apply <extra> -f -` with the
+// manifest on stdin under the apply phase bound, returning stdout. On
+// failure the error carries stdout and stderr together.
+func (k Kubectl) boundedApply(ctx context.Context, logger *iterlog.Logger, namespace, phase string, manifest []byte, extra ...string) ([]byte, error) {
 	timeout := resolveApplyTimeout()
-	return sandbox.RunWithPhaseTimeout(ctx, logger, phase, applyTimeoutEnv, timeout, func(ctx context.Context) error {
-		cmd := k.cmdContext(ctx, "--namespace", namespace, "apply", "-f", "-")
+	var stdout []byte
+	err := sandbox.RunWithPhaseTimeout(ctx, logger, phase, applyTimeoutEnv, timeout, func(ctx context.Context) error {
+		args := append([]string{"--namespace", namespace, "apply"}, extra...)
+		cmd := k.cmdContext(ctx, append(args, "-f", "-")...)
 		cmd.Stdin = bytes.NewReader(manifest)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("kubectl apply: %w\noutput: %s", err, string(out))
+		var out, errOut bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errOut
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("kubectl apply: %w\noutput: %s%s", err, out.String(), errOut.String())
 		}
+		stdout = out.Bytes()
 		return nil
 	})
+	return stdout, err
 }
 
 // deleteResource runs `kubectl delete <kind> <name> --namespace ...`.

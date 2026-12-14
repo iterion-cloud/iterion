@@ -34,14 +34,16 @@ const ComponentSandboxRun = "sandbox-run"
 // the cluster garbage-collect the resource when the owner is deleted
 // (cascade GC), independent of iterion's own Cleanup path.
 //
-// iterion sets the owner to the RUNNER pod (read from the downward-API
-// env vars in the driver): when a runner pod is removed by a deployment
-// rollout, node drain or scale-down, k8s takes all of its sandbox pods,
-// Secrets and NetworkPolicies with it — closing the
-// plaintext-credential-at-rest window without waiting for the label
-// reaper. It is best-effort: when the downward API isn't wired the owner
-// is nil and the run relies on activeDeadlineSeconds + the label reaper
-// (defence in depth). See ADR-070.
+// The sandbox pod and its NetworkPolicy are owned by the RUNNER pod (read
+// from the downward-API env vars in the driver): when a runner pod is
+// removed by a deployment rollout, node drain or scale-down, k8s takes all
+// of its sandbox pods and NetworkPolicies with it. That owner is
+// best-effort: when the downward API isn't wired it is nil and the run
+// relies on activeDeadlineSeconds + the label reaper (defence in depth).
+// The per-run Secrets are owned by the SANDBOX pod, whose UID the driver
+// reads back from the pod's apply: whatever deletes the pod — Cleanup, the
+// reaper, the runner-pod cascade — deletes its Secrets, closing the
+// plaintext-credential-at-rest window. See ADR-070.
 type OwnerReference struct {
 	APIVersion string
 	Kind       string
@@ -573,8 +575,8 @@ func caInjection(secretName string, envSlice *[]any) (volumes, volumeMounts []an
 
 // BuildCASecret renders the per-run Secret holding the egress
 // TLS-inspection CA (the public CA cert only — the private key never
-// leaves the runner). Applied by the driver before the pod so the pod
-// can mount it. The data is the PEM under caSecretKey plus a ready
+// leaves the runner). Applied by the driver right after the pod, owned
+// by it; the kubelet holds the pod's start until the mount resolves. The data is the PEM under caSecretKey plus a ready
 // PKCS12 truststore for JVM clients under trustStoreSecretKey — the
 // CA-bundle env vars cover OpenSSL/curl/git/Node/python/nix but a JVM
 // only trusts a keystore-typed file.

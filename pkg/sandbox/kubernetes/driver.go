@@ -593,10 +593,23 @@ const defaultPodUser = "1000:1000"
 // applyAtStart applies one of Start's per-run manifests through
 // quotaRefusal: Start's applies run before the first node, so a refusal
 // for lack of room is a placement failure the run may retry.
-// RefreshSecretFile runs mid-run and keeps the raw applyManifest — a
-// quota refusal there is not a placement.
+// RefreshSecretFile runs mid-run and keeps the raw applySecret — a quota
+// refusal there is not a placement.
 func (d *Driver) applyAtStart(ctx context.Context, phase string, manifest []byte) error {
 	return quotaRefusal(d.kubectl.applyManifest(ctx, d.logger, d.namespace, phase, manifest))
+}
+
+// applyPodAtStart is applyAtStart for the sandbox pod, returning the UID
+// the apiserver gave it: the per-run Secrets are owned by that pod.
+func (d *Driver) applyPodAtStart(ctx context.Context, manifest []byte) (string, error) {
+	uid, err := d.kubectl.applyManifestUID(ctx, d.logger, d.namespace, "apply pod", manifest)
+	return uid, quotaRefusal(err)
+}
+
+// applySecretAtStart is applyAtStart for a per-run Secret: a server-side
+// apply (see secretApplyArgs), classified like every Start apply.
+func (d *Driver) applySecretAtStart(ctx context.Context, phase string, manifest []byte) error {
+	return quotaRefusal(d.kubectl.applySecret(ctx, d.logger, d.namespace, phase, manifest))
 }
 
 // Start applies the pod manifest, waits for Ready, optionally runs
@@ -615,10 +628,11 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 
 	// Best-effort cascade-GC owner (the runner pod) + a bounded lifetime,
 	// so a runner killed mid-run before Cleanup fires doesn't leak the pod
-	// or its plaintext-credential Secret indefinitely (ADR-070). Both
-	// degrade gracefully: owner nil when the downward API isn't wired,
-	// deadline 0 when the run has no duration budget — the label reaper is
-	// the backstop for either.
+	// indefinitely (ADR-070). Both degrade gracefully: owner nil when the
+	// downward API isn't wired, deadline 0 when the run has no duration
+	// budget — the label reaper is the backstop for either. The per-run
+	// Secrets are owned by the sandbox pod itself (below), so they follow
+	// the pod wherever it goes.
 	owner := runnerPodOwner()
 	activeDeadline := activeDeadlineFor(info.MaxDurationSeconds)
 
@@ -634,40 +648,19 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 		p.workspace = info.WorkspacePath
 	}
 
-	// File secrets: create a per-run opaque Secret BEFORE the pod so the
-	// workload can mount each key as a read-only file. The Secret is
-	// deleted in Cleanup together with the pod.
+	// The per-run Secrets — the workflow's `as: file` secrets and the
+	// egress TLS-inspection CA (public cert only; the private key never
+	// leaves the runner) — carry deterministic names the pod spec mounts.
+	// They are written AFTER the pod, owned by it: an ownerReference needs
+	// the pod's UID, and the kubelet retries the volume mount until the
+	// Secrets exist, so the pod never starts without them.
 	secretFilesSecretName := ""
 	if len(p.spec.SecretFiles) > 0 {
-		secretFilesSecretName = podName + "-secret-files"
-		secretManifest, err := BuildSecretFilesSecret(d.namespace, secretFilesSecretName, info.RunID, info.FriendlyName, p.spec.SecretFiles, owner)
-		if err != nil {
-			return nil, fmt.Errorf("kubernetes: build file secrets secret: %w", err)
-		}
-		if err := d.applyAtStart(ctx, "apply file-secrets secret", secretManifest); err != nil {
-			return nil, fmt.Errorf("kubernetes: apply file secrets secret: %w", err)
-		}
+		secretFilesSecretName = secretFilesSecretNameFor(podName)
 	}
-
-	// Egress TLS-inspection CA (Layer 2): create the per-run CA Secret
-	// BEFORE the pod so the pod can mount it. The Secret holds only the
-	// public CA cert; the private key never leaves the runner.
 	caSecretName := ""
 	if len(info.ProxyCACert) > 0 {
-		caSecretName = podName + "-ca"
-		caSecret, err := BuildCASecret(d.namespace, caSecretName, info.RunID, info.FriendlyName, info.ProxyCACert, owner)
-		if err != nil {
-			if secretFilesSecretName != "" {
-				_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", secretFilesSecretName)
-			}
-			return nil, fmt.Errorf("kubernetes: build CA secret: %w", err)
-		}
-		if err := d.applyAtStart(ctx, "apply CA secret", caSecret); err != nil {
-			if secretFilesSecretName != "" {
-				_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", secretFilesSecretName)
-			}
-			return nil, fmt.Errorf("kubernetes: apply CA secret: %w", err)
-		}
+		caSecretName = caSecretNameFor(podName)
 	}
 
 	manifest, err := BuildPodManifest(PodManifestInput{
@@ -689,12 +682,6 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 		SpreadTopologyKey:     d.sched.spreadKey,
 	})
 	if err != nil {
-		if caSecretName != "" {
-			_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", caSecretName)
-		}
-		if secretFilesSecretName != "" {
-			_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", secretFilesSecretName)
-		}
 		return nil, fmt.Errorf("kubernetes: build manifest: %w", err)
 	}
 
@@ -703,30 +690,64 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 	// immutable and the runner SA intentionally lacks pods/patch → Forbidden,
 	// parking the run on the DLQ. Force-delete any stale pod so apply always
 	// CREATEs fresh; the resume re-populates the workspace from the checkpoint.
+	// The prior attempt's Secrets go too: they are owned by the stale pod,
+	// and the garbage collector deleting them races the server-side apply
+	// that would re-own them — a Secret deleted after this attempt's write
+	// leaves the new pod waiting on a mount that never comes.
 	// Goes through deleteResource so it inherits that helper's bound: it is
 	// one apiserver call in the middle of the setup sequence, and an
 	// unbounded one hangs the run before the first bounded phase.
 	_ = d.kubectl.deleteResource(ctx, d.namespace, "pod", podName, "--grace-period=0", "--force")
+	for _, name := range []string{secretFilesSecretName, caSecretName} {
+		if name != "" {
+			_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", name)
+		}
+	}
 
-	if err := d.applyAtStart(ctx, "apply pod", manifest); err != nil {
-		if caSecretName != "" {
-			_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", caSecretName)
-		}
-		if secretFilesSecretName != "" {
-			_ = d.kubectl.deleteResource(ctx, d.namespace, "secret", secretFilesSecretName)
-		}
+	podUID, err := d.applyPodAtStart(ctx, manifest)
+	if err != nil {
+		// An apply killed at its phase deadline may still have created the
+		// pod: delete it by name (NotFound is success).
+		_ = d.kubectl.deleteResource(ctx, d.namespace, "pod", podName)
 		return nil, fmt.Errorf("kubernetes: apply pod: %w", err)
 	}
 
 	r := &Run{
 		driver:                d,
 		podName:               podName,
+		podUID:                podUID,
 		namespace:             d.namespace,
 		prepared:              p,
 		info:                  info,
 		caSecretName:          caSecretName,
 		secretFilesSecretName: secretFilesSecretName,
 		secretFiles:           append([]sandbox.SecretFileMount(nil), p.spec.SecretFiles...),
+	}
+
+	// From here on the pod exists: every failure goes through r.Cleanup,
+	// which deletes the pod and both Secrets by name (the Secrets would
+	// follow the pod through the garbage collector anyway).
+	if secretFilesSecretName != "" {
+		secretManifest, err := BuildSecretFilesSecret(d.namespace, secretFilesSecretName, info.RunID, info.FriendlyName, p.spec.SecretFiles, r.sandboxPodOwner())
+		if err != nil {
+			_ = r.Cleanup(ctx)
+			return nil, fmt.Errorf("kubernetes: build file secrets secret: %w", err)
+		}
+		if err := d.applySecretAtStart(ctx, "apply file-secrets secret", secretManifest); err != nil {
+			_ = r.Cleanup(ctx)
+			return nil, fmt.Errorf("kubernetes: apply file secrets secret: %w", err)
+		}
+	}
+	if caSecretName != "" {
+		caSecret, err := BuildCASecret(d.namespace, caSecretName, info.RunID, info.FriendlyName, info.ProxyCACert, r.sandboxPodOwner())
+		if err != nil {
+			_ = r.Cleanup(ctx)
+			return nil, fmt.Errorf("kubernetes: build CA secret: %w", err)
+		}
+		if err := d.applySecretAtStart(ctx, "apply CA secret", caSecret); err != nil {
+			_ = r.Cleanup(ctx)
+			return nil, fmt.Errorf("kubernetes: apply CA secret: %w", err)
+		}
 	}
 
 	// V2-5: synthesise a per-run NetworkPolicy when the proxy is
@@ -870,6 +891,11 @@ type Run struct {
 	prepared  *Prepared
 	info      sandbox.RunInfo
 
+	// podUID is the sandbox pod's metadata.uid, read back from its apply:
+	// the per-run Secrets carry it in their ownerReference, at creation
+	// and on every refresh.
+	podUID string
+
 	// networkPolicyApplied tracks whether a per-run NetworkPolicy was
 	// created in [Driver.Start] so [Run.Cleanup] knows to delete it.
 	networkPolicyApplied bool
@@ -903,9 +929,20 @@ func (r *Run) Driver() string { return "kubernetes" }
 // container (RunInfo.ProxyEndpoint), empty when the run is policy-less.
 func (r *Run) ProxyEndpoint() string { return r.info.ProxyEndpoint }
 
+// sandboxPodOwner is the ownerReference every per-run Secret carries: the
+// sandbox pod, so the garbage collector deletes the Secrets with it. Nil
+// when the run has no pod UID.
+func (r *Run) sandboxPodOwner() *OwnerReference {
+	if r.podUID == "" {
+		return nil
+	}
+	return &OwnerReference{APIVersion: "v1", Kind: "Pod", Name: r.podName, UID: r.podUID}
+}
+
 // RefreshSecretFile re-applies the per-run file-secrets Secret with the
 // named key's value updated, so a rotated short-lived token reaches the
 // mounted projected volume. Implements [sandbox.SecretFileRefresher].
+// The write is a server-side apply, like the Secret's creation.
 //
 // The value is never logged. kubelet propagates a Secret update to a
 // projected-volume mount within ~1 minute — well inside the refresh
@@ -919,7 +956,7 @@ func (r *Run) RefreshSecretFile(ctx context.Context, name string, value []byte) 
 	if err != nil {
 		return err
 	}
-	if err := r.driver.kubectl.applyManifest(ctx, r.driver.logger, r.namespace, "refresh file-secret", manifest); err != nil {
+	if err := r.driver.kubectl.applySecret(ctx, r.driver.logger, r.namespace, "refresh file-secret", manifest); err != nil {
 		return fmt.Errorf("kubernetes: refresh file secret %s: apply: %w", name, err)
 	}
 	return nil
@@ -949,12 +986,17 @@ func (r *Run) renderRefreshedSecret(name string, value []byte) ([]byte, error) {
 	if !updated {
 		return nil, fmt.Errorf("kubernetes: refresh: no mounted file secret %q", name)
 	}
-	// Re-apply with the SAME ownerReference the Secret was created with
-	// (runnerPodOwner is idempotent — it reads the downward-API env), or the
-	// refresh would strip the ownerReference and defeat the orphan-GC cascade
-	// (ADR-070). The two features (mid-run refresh + ownerReference GC) touch
-	// the same manifest and must agree.
-	manifest, err := BuildSecretFilesSecret(r.namespace, r.secretFilesSecretName, r.info.RunID, r.info.FriendlyName, r.secretFiles, runnerPodOwner())
+	// Re-apply with the SAME ownerReference the Secret was created with —
+	// the sandbox pod and its UID. The server-side apply owns the
+	// ownerReferences field: a refresh without it would strip the reference
+	// and the Secret would outlive its pod (ADR-070). The two features
+	// (mid-run refresh + ownerReference GC) touch the same manifest and must
+	// agree.
+	owner := r.sandboxPodOwner()
+	if owner == nil {
+		return nil, fmt.Errorf("kubernetes: refresh file secret %s: the run carries no sandbox pod UID to own the Secret", name)
+	}
+	manifest, err := BuildSecretFilesSecret(r.namespace, r.secretFilesSecretName, r.info.RunID, r.info.FriendlyName, r.secretFiles, owner)
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes: refresh file secret %s: build: %w", name, err)
 	}
@@ -1117,12 +1159,15 @@ func (r *Run) Exec(ctx context.Context, cmd []string, opts sandbox.ExecOpts) (sa
 // ProcessIsolated: the pod never shares the node's process namespace.
 func (r *Run) ProcessIsolated() bool { return true }
 
-// Cleanup deletes the sandbox pod. Idempotent — kubectl's
-// --ignore-not-found handles the second call cleanly. Errors here
-// are non-fatal for the engine: a pod leaked because Cleanup never
-// fired (runner killed mid-run) is bounded by spec.activeDeadlineSeconds,
-// cascade-GC'd when the runner pod is deleted (ownerReference), and swept
-// by the label reaper (ReapOrphanResources) — see ADR-070.
+// Cleanup deletes the sandbox pod, its NetworkPolicy and its Secrets.
+// Idempotent — kubectl's --ignore-not-found handles the second call
+// cleanly. The Secrets are owned by the pod and follow it through the
+// garbage collector; deleting them by name here removes them without
+// waiting for it. Errors here are non-fatal for the engine: a pod leaked
+// because Cleanup never fired (runner killed mid-run) is bounded by
+// spec.activeDeadlineSeconds, cascade-GC'd when the runner pod is deleted
+// (ownerReference), and swept by the label reaper (ReapOrphanResources)
+// — see ADR-070.
 func (r *Run) Cleanup(_ context.Context) error {
 	r.mu.Lock()
 	if r.cleaned {

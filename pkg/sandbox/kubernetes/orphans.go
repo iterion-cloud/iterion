@@ -6,17 +6,33 @@ import (
 	"fmt"
 )
 
-// reapKinds is the set of per-run resource kinds the label reaper sweeps.
-// Order matters only cosmetically; each kind is deleted independently by
-// its iterion.io/run-id label, because the resources are owned by the
-// RUNNER pod (not the sandbox pod), so deleting the sandbox pod does NOT
-// cascade the Secrets/NetworkPolicy — the sweep must target all three.
-var reapKinds = []string{"pod", "secret", "networkpolicy"}
+// reapKinds is the set of per-run resource kinds the label reaper lists.
+// Order matters only cosmetically; each kind is swept independently by its
+// iterion.io/run-id label. The NetworkPolicy is owned by the RUNNER pod,
+// so deleting the sandbox pod does not cascade it — the sweep lists it.
+// Secrets are NOT listed: the runner's Role has no list (nor get) on
+// secrets, because RBAC cannot scope a read by label and a list would read
+// every Secret of the namespace. A per-run Secret is owned by its sandbox
+// pod, so it cannot outlive the pod; the reaper deletes a reaped pod's
+// Secrets by their derived names (podSecretNames) without waiting for the
+// garbage collector.
+var reapKinds = []string{"pod", "networkpolicy"}
+
+// secretFilesSecretNameFor and caSecretNameFor derive a sandbox pod's
+// per-run Secret names: Driver.Start writes them, the reaper deletes them.
+func secretFilesSecretNameFor(podName string) string { return podName + "-secret-files" }
+func caSecretNameFor(podName string) string          { return podName + "-ca" }
+
+// podSecretNames returns every per-run Secret name derived from a sandbox
+// pod's name.
+func podSecretNames(podName string) []string {
+	return []string{secretFilesSecretNameFor(podName), caSecretNameFor(podName)}
+}
 
 // ManagedResource is a per-run kubernetes resource the reaper found via
 // the iterion.io/managed label.
 type ManagedResource struct {
-	Kind  string // "pod" | "secret" | "networkpolicy"
+	Kind  string // one of reapKinds
 	Name  string
 	RunID string // value of the iterion.io/run-id label ("" when missing)
 }
@@ -65,19 +81,23 @@ func (k Kubectl) listManagedResources(ctx context.Context, namespace, kind strin
 	return parseManagedList(kind, out)
 }
 
-// ReapOrphanResources force-deletes every iterion-managed sandbox pod,
-// Secret and NetworkPolicy whose owning run the caller's isTerminal
-// predicate marks as no longer active (or absent from the store). Returns
-// the resources reaped and the first error encountered; later per-kind
+// ReapOrphanResources force-deletes every iterion-managed sandbox pod and
+// NetworkPolicy whose owning run the caller's isTerminal predicate marks
+// as no longer active (or absent from the store), and the per-run Secrets
+// of every pod it reaps, by their derived names. Returns the listed
+// resources it reaped — the name-derived Secret deletes are not listed,
+// absent ones being no-ops — and the first error encountered; later
 // errors are swallowed so one Forbidden doesn't strand the rest.
 //
 // This is the boot/periodic reconcile for the kubernetes driver, the
 // counterpart to docker's ReapOrphanContainers: a runner SIGKILLed /
 // OOM-killed / node-evicted mid-run never runs Run.Cleanup, so its
-// sandbox pod + both Secrets + NetworkPolicy leak. The self-terminating
-// manifest (ownerReference + activeDeadlineSeconds) closes the
-// runner-pod-deleted and idle-forever windows; this closes the rest —
-// including the plaintext-credential Secret, which has no TTL of its own.
+// sandbox pod + NetworkPolicy leak, and the pod holds its Secrets alive.
+// The self-terminating manifest (ownerReference + activeDeadlineSeconds)
+// closes the runner-pod-deleted and idle-forever windows; this closes the
+// rest. The plaintext-credential Secret, which has no TTL of its own, is
+// owned by the sandbox pod: deleting the pod deletes it through the
+// garbage collector, and the reaper deletes it by name as well.
 //
 // The receiver is the kubectl [Detect] resolved: the reaper force-deletes
 // resources, so the binary it shells out to is not a question the live PATH
@@ -117,6 +137,16 @@ func (k Kubectl) ReapOrphanResources(ctx context.Context, namespace string, isTe
 				continue
 			}
 			reaped = append(reaped, r)
+			if kind != "pod" {
+				continue
+			}
+			for _, secret := range podSecretNames(r.Name) {
+				if delErr := k.deleteResource(ctx, namespace, "secret", secret); delErr != nil {
+					if firstErr == nil {
+						firstErr = fmt.Errorf("kubernetes: reap secret/%s: %w", secret, delErr)
+					}
+				}
+			}
 		}
 	}
 	return reaped, firstErr

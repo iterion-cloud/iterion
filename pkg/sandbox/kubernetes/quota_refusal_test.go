@@ -28,13 +28,14 @@ func kubectlQuotaShim(t *testing.T) (deletes string) {
 	script := `#!/bin/sh
 case "$*" in
   *" apply "*)
+    echo "$*" >> "$ITERION_TEST_KUBECTL_DELETES.applies"
     manifest=$(cat)
     case "$manifest" in
       *'"kind": "'"$ITERION_TEST_REFUSE_KIND"'"'*)
         printf '%s\n' "$ITERION_TEST_REFUSAL" >&2
         exit 1 ;;
     esac
-    exit 0 ;;
+    ` + shimUIDReply + `exit 0 ;;
   *" delete "*) echo "$*" >> "$ITERION_TEST_KUBECTL_DELETES"; exit 0 ;;
 esac
 exit 0
@@ -127,11 +128,11 @@ func TestStart_ForbiddenPodWithoutQuotaEvidenceStaysTerminal(t *testing.T) {
 	}
 }
 
-// The refused pod's per-run Secrets are already created when the pod apply
-// fails: the rollback must still run on the new classification — a run
-// parked resumable must not leak its plaintext-credential Secret until the
-// redelivery replaces it.
-func TestStart_QuotaRefusedPodStillDeletesItsSecret(t *testing.T) {
+// The per-run Secrets are written after the pod, owned by it: a pod the
+// quota refuses leaves no Secret behind, because none was written — a run
+// parked resumable holds no plaintext-credential Secret until the
+// redelivery.
+func TestStart_QuotaRefusedPodWritesNoSecret(t *testing.T) {
 	deletes := kubectlQuotaShim(t)
 	t.Setenv("ITERION_TEST_REFUSE_KIND", "Pod")
 	t.Setenv("ITERION_TEST_REFUSAL", quotaRefusalText)
@@ -145,21 +146,21 @@ func TestStart_QuotaRefusedPodStillDeletesItsSecret(t *testing.T) {
 	if !errors.Is(startErr, sandbox.ErrCapacity) {
 		t.Fatalf("a quota-refused pod must carry sandbox.ErrCapacity, got: %v", startErr)
 	}
-	raw, err := os.ReadFile(deletes)
+	raw, err := os.ReadFile(deletes + ".applies")
 	if err != nil {
-		t.Fatalf("Start issued no kubectl delete: %v", err)
+		t.Fatalf("Start issued no kubectl apply: %v", err)
 	}
-	if !strings.Contains(string(raw), "delete secret iterion-run-01a0-run-secret-files") {
-		t.Fatalf("the refused pod's file-secrets Secret must still be deleted, deletes:\n%s", raw)
+	if strings.Contains(string(raw), "--server-side") {
+		t.Fatalf("a Secret was written for a pod the quota refused, applies:\n%s", raw)
 	}
 }
 
 // The other Start applies are per-run resources under the same namespace
 // quota (an object-count quota on secrets hits them first). They share the
 // classification through one helper, witnessed here on the file-secrets
-// Secret — the apply Start issues before the pod.
+// Secret — the apply Start issues right after the pod.
 func TestStart_QuotaRefusedSecretCarriesTheCapacitySentinel(t *testing.T) {
-	kubectlQuotaShim(t)
+	deletes := kubectlQuotaShim(t)
 	t.Setenv("ITERION_TEST_REFUSE_KIND", "Secret")
 	t.Setenv("ITERION_TEST_REFUSAL", `Error from server (Forbidden): error when creating "STDIN": secrets "iterion-run-01a0-run-secret-files" is forbidden: exceeded quota: obj-quota, requested: count/secrets=1, used: count/secrets=50, limited: count/secrets=50`)
 	d := quotaDriver(t)
@@ -175,6 +176,21 @@ func TestStart_QuotaRefusedSecretCarriesTheCapacitySentinel(t *testing.T) {
 	if !errors.Is(startErr, sandbox.ErrCapacity) {
 		t.Fatalf("a quota-refused per-run Secret at start must carry sandbox.ErrCapacity, got: %v", startErr)
 	}
+	// The pod already exists when its Secret is refused: the rollback
+	// deletes it (the stale-pod eviction before the apply is the forced one).
+	raw, err := os.ReadFile(deletes)
+	if err != nil {
+		t.Fatalf("Start issued no kubectl delete: %v", err)
+	}
+	rolledBack := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.Contains(line, "delete pod iterion-run-01a0-run") && !strings.Contains(line, "--force") {
+			rolledBack = true
+		}
+	}
+	if !rolledBack {
+		t.Fatalf("the pod whose Secret was refused must be deleted, deletes:\n%s", raw)
+	}
 }
 
 // RefreshSecretFile runs MID-run: the sandbox is placed and possibly half
@@ -188,6 +204,8 @@ func TestRefreshSecretFile_QuotaTextIsNotAPlacementFailure(t *testing.T) {
 	r := &Run{
 		driver:                &Driver{kubectl: "kubectl", logger: iterlog.Nop()},
 		namespace:             "ns",
+		podName:               "iterion-run-01a0-run",
+		podUID:                shimPodUID,
 		secretFilesSecretName: "iterion-run-01a0-run-secret-files",
 		secretFiles:           []sandbox.SecretFileMount{{Name: "forge_token", MountPath: "/run/iterion/secrets/forge_token", Value: []byte("token-v1")}},
 	}

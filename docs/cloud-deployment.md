@@ -254,9 +254,10 @@ this flag's alone.
   hands them to **every pod of the release that mounts it**: the shared
   runner, which under a release-wide `runner.sandbox.enabled: false` runs
   EVERY trusted run in its own pod, and every other pool. Each of those
-  runs then holds a token that lists and reads every Secret of the
-  namespace (the auth ring, the platform LLM keys, every pool's gateway
-  Secret), execs into any pod (the fork run's sandbox included) and
+  runs then holds a token that can overwrite and delete every Secret of
+  the namespace (the auth ring, the platform LLM keys, every pool's gateway
+  Secret — the Role grants no read on secrets, but a write is a
+  substitution), execs into any pod (the fork run's sandbox included) and
   deletes NetworkPolicies (a fork run's per-run policy, after its start
   probe passed). That is wider than sandboxing the whole release
   (`runner.sandbox.enabled`, Q3's rejected option B), whose runs execute

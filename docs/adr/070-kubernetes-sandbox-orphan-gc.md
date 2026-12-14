@@ -161,3 +161,47 @@ provable `errors.Is(err, store.ErrRunNotFound)` and **keeps** (fail safe,
 retry next tick) on any other error — so "gone" means *provably* gone, never
 "the store didn't answer". Only when the lease is absent AND the store proves
 the run terminal-or-not-found is a sandbox reaped.
+
+## 2026-12-14 — the Secrets are owned by the sandbox pod; the runner reads no Secret (#4315)
+
+The `list` (and `get`) on `secrets` that decision 3 and the client-side
+`kubectl apply` required cannot be scoped: RBAC has no label selector on a
+read, so the runner's ServiceAccount read **every** Secret of the namespace —
+the auth ring, the platform's LLM keys, every pool's gateway credential. The
+server pod mounted the same account's token.
+
+Alternative 2 (b) — the "extra `secrets/patch` RBAC we don't want to assume" —
+is the smaller grant once the read verbs are the cost, so it is now the shape:
+
+- **Order.** `Driver.Start` applies the sandbox pod first (still owned by the
+  runner pod), reads back its UID (`-o jsonpath={.metadata.uid}`; an empty UID
+  refuses the start), then writes both Secrets **owned by the sandbox pod**.
+  The pod spec names the Secrets; the kubelet retries the volume mount until
+  they exist, so the pod never starts without them. A failure after the pod
+  exists deletes the pod and both Secrets by name.
+- **Write.** Secrets are written by server-side apply only (`kubectl apply
+  --server-side --force-conflicts --field-manager=iterion-sandbox`): one PATCH
+  the apiserver creates or merges, no GET. The mid-run refresh uses the same
+  call and the same sandbox-pod ownerReference.
+- **Resume.** A resume reuses the pod name: `Start` deletes the stale pod and
+  the stale Secrets by name before creating the new pod, so the garbage
+  collector of the stale pod cannot delete a Secret this attempt re-owned.
+- **Reaper.** `reapKinds` lists pods and NetworkPolicies only. A per-run
+  Secret cannot outlive its pod; the reaper deletes a reaped pod's
+  `<pod>-secret-files` and `<pod>-ca` by name without waiting for the garbage
+  collector.
+- **RBAC.** The chart's sandbox Role grants `secrets: create, patch, delete`
+  and nothing else; the server pod sets `automountServiceAccountToken: false`
+  (it never calls the Kubernetes API).
+
+Measured on kind (apiserver v1.33.1, `pause` image): with the Secret written
+0.2 s after its pod, the pod was Ready 1.3 s after its creation, within the
+0.9–1.9 s of pods whose Secret existed first. The kubelet's mount backoff
+shows only on a long gap: a Secret written 5.2 s after its pod left it Ready
+3.8 s later (four `FailedMount` events). Start writes the Secrets right after
+the pod, so the latency alternative 2 (a) feared does not apply.
+
+Residual: the write verbs still reach every Secret of the namespace (a
+`patch` overwrites, a `delete` removes) — a substitution, no longer a read.
+And `pods/exec` on any pod of the namespace still reaches what another pod
+holds in its environment; neither is closed here.

@@ -14,6 +14,14 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
+// shimPodUID is the metadata.uid the fake kubectls answer a pod apply with.
+const shimPodUID = "0f0e0d0c-shim-pod-uid"
+
+// shimUIDReply is the shell fragment a fake kubectl's apply branch runs to
+// answer `-o jsonpath={.metadata.uid}` the way the apiserver does: the
+// sandbox pod's UID on stdout. Start refuses a pod apply that returns none.
+const shimUIDReply = "case \"$*\" in *\"jsonpath={.metadata.uid}\"*) printf '%s' '" + shimPodUID + "' ;; esac; "
+
 // kubectlCaptureShim puts a fake `kubectl` first on PATH that records every
 // manifest piped to `apply -f -` into the capture file and succeeds at
 // everything else, so Start can be driven end to end without a cluster and
@@ -25,7 +33,8 @@ func kubectlCaptureShim(t *testing.T) (capture string) {
 	capture = filepath.Join(dir, "applied.jsonl")
 	script := "#!/bin/sh\n" +
 		"case \"$*\" in\n" +
-		"  *\" apply \"*) cat >> \"$ITERION_TEST_KUBECTL_CAPTURE\"; printf '\\n---\\n' >> \"$ITERION_TEST_KUBECTL_CAPTURE\"; exit 0 ;;\n" +
+		"  *\" apply \"*) echo \"$*\" >> \"$ITERION_TEST_KUBECTL_CAPTURE.apply\"; echo \"$*\" >> \"$ITERION_TEST_KUBECTL_CAPTURE.calls\"; cat >> \"$ITERION_TEST_KUBECTL_CAPTURE\"; printf '\\n---\\n' >> \"$ITERION_TEST_KUBECTL_CAPTURE\"; " + shimUIDReply + "exit 0 ;;\n" +
+		"  *\" delete \"*) echo \"$*\" >> \"$ITERION_TEST_KUBECTL_CAPTURE.calls\"; exit 0 ;;\n" +
 		"  *\" wait \"*) echo \"$*\" >> \"$ITERION_TEST_KUBECTL_CAPTURE.wait\"; exit 0 ;;\n" +
 		// The start probe's `kubectl exec` gets a scripted verdict:
 		// REFUSED by default (the floor holds), or whatever a witness

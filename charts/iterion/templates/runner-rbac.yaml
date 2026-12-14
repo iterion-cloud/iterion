@@ -4,9 +4,9 @@
 # Phase 5 V1 grants the minimum surface needed for the kubernetes
 # sandbox driver (pkg/sandbox/kubernetes) to:
 #
-#   - kubectl apply  → create the per-run pod manifest, the per-run
-#                      Secrets (`as: file` workflow secrets + proxy TLS CA)
-#                      and the per-run NetworkPolicy
+#   - kubectl apply  → create the per-run pod manifest and the per-run
+#                      NetworkPolicy; write the per-run Secrets (`as: file`
+#                      workflow secrets + proxy TLS CA) by server-side apply
 #   - kubectl wait   → block until the pod becomes Ready
 #   - kubectl exec   → run delegate commands inside the pod
 #   - kubectl delete → clean up pod / secrets / networkpolicy on run exit
@@ -39,19 +39,21 @@ rules:
   - apiGroups: [""]
     resources: ["pods/status"]
     verbs: ["get"]
-  # Per-run Secrets: the driver creates an opaque Secret for the workflow's
+  # Per-run Secrets: the driver writes an opaque Secret for the workflow's
   # `as: file` secrets (forge_token, …) and another for the egress proxy's
   # TLS-inspection CA, mounts them into the sandbox pod, then deletes them on
   # cleanup (pkg/sandbox/kubernetes/driver.go BuildSecretFilesSecret + caInjection).
-  # `kubectl apply` does get→create/patch on the NAMED per-run Secret.
-  # `list` is required by the orphan reaper (ADR-068): a runner killed
-  # mid-run never runs cleanup, so ReapOrphanResources lists managed
-  # Secrets by the iterion.io/managed label and deletes those whose run is
-  # terminal — closing the plaintext-credential-at-rest leak. The list is
-  # label-scoped and still namespace-bound by the Role.
+  # Write and delete only — no get, list, watch or update. A Role cannot scope
+  # a read by label or name pattern, so any read verb here reads EVERY Secret
+  # of the namespace: the platform's auth and LLM keys included. The driver
+  # needs none: it writes by server-side apply (`kubectl apply --server-side`,
+  # one PATCH the apiserver creates or merges: create + patch), each Secret is
+  # owned by its sandbox pod so the garbage collector deletes it with the pod,
+  # and the orphan reaper (ADR-070) deletes a reaped pod's Secrets by the
+  # names it derives from the pod, without listing any.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "list", "create", "update", "patch", "delete"]
+    verbs: ["create", "patch", "delete"]
   # V2-5: per-run NetworkPolicy synthesis. Enforcement requires a
   # NetworkPolicy-aware CNI (Calico, Cilium, weave-net, kube-router…);
   # without one the resource still applies but is silently ignored.

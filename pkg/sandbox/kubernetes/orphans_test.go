@@ -50,18 +50,17 @@ func TestReapOrphanResources_RequiresArgs(t *testing.T) {
 	}
 }
 
-func TestReapKindsCoverAllPerRunResources(t *testing.T) {
-	// Regression guard: every per-run resource type the driver creates
-	// (pod, CA/file-secrets Secret, NetworkPolicy) must be in the sweep,
-	// since none is owned by the sandbox pod (owner is the runner pod) and
-	// so none cascades off deleting the pod.
-	want := map[string]bool{"pod": true, "secret": true, "networkpolicy": true}
+func TestReapKindsListNoSecret(t *testing.T) {
+	// The runner's Role has no list on secrets (#4315): the sweep lists
+	// pods and NetworkPolicies, and a per-run Secret — owned by its sandbox
+	// pod — is deleted by name with the pod it belongs to.
+	want := []string{"pod", "networkpolicy"}
 	if len(reapKinds) != len(want) {
-		t.Fatalf("reapKinds = %v, want kinds %v", reapKinds, want)
+		t.Fatalf("reapKinds = %v, want %v", reapKinds, want)
 	}
-	for _, k := range reapKinds {
-		if !want[k] {
-			t.Errorf("unexpected reap kind %q", k)
+	for i, k := range reapKinds {
+		if k != want[i] {
+			t.Fatalf("reapKinds = %v, want %v — a Secret list is Forbidden by the runner's Role", reapKinds, want)
 		}
 	}
 }

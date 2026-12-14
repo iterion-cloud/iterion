@@ -29,7 +29,7 @@ func kubectlStdinShim(t *testing.T) (argvLog, stdinLog string) {
 	script := "#!/bin/sh\n" +
 		"echo \"$*\" >> \"$ITERION_TEST_KUBECTL_ARGV\"\n" +
 		"case \"$*\" in\n" +
-		"  *\" apply \"*) cat >> \"$ITERION_TEST_KUBECTL_ARGV.applied\"; printf '\\n---\\n' >> \"$ITERION_TEST_KUBECTL_ARGV.applied\"; exit 0 ;;\n" +
+		"  *\" apply \"*) cat >> \"$ITERION_TEST_KUBECTL_ARGV.applied\"; printf '\\n---\\n' >> \"$ITERION_TEST_KUBECTL_ARGV.applied\"; " + shimUIDReply + "exit 0 ;;\n" +
 		"  *\" exec \"*\" tar \"*) cat >> \"$ITERION_TEST_KUBECTL_STDIN\"; exit 0 ;;\n" +
 		"  *\" exec \"*) cat > /dev/null; exit 0 ;;\n" +
 		"esac\n" +
