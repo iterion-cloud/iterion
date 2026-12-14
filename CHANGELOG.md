@@ -3,6 +3,60 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.56.2](https://github.com/iterion-cloud/iterion/compare/v7.56.1...v7.56.2) (2026-12-14)
+
+### Bug Fixes
+
+* **bundle,runtime:** keep a transient errno through bundle detection so the subbot refusal stays retryable ([#4279](https://github.com/iterion-cloud/iterion/issues/4279)) ([03dd4b3](https://github.com/iterion-cloud/iterion/commit/03dd4b37d5788c8629d2deabc0965f3776deb396)), references [#4272](https://github.com/iterion-cloud/iterion/issues/4272) [#4225](https://github.com/iterion-cloud/iterion/issues/4225)
+
+    <details><summary>why</summary>
+
+    Bundle detection read a marker it could not probe as "not a bundle". A manifest-only bundle child whose manifest.yaml open met a one-off EMFILE was compiled loose, failed C003 (unknown prompt), and runtime.SubbotChildRefusal typed that IR_UNLOADABLE: deterministic, never retried, where the retry compiles.
+
+    </details>
+* **desktop:** refuse a signing key the binaries do not embed, and make the updater's manifest replayable ([#4255](https://github.com/iterion-cloud/iterion/issues/4255)) ([7dae502](https://github.com/iterion-cloud/iterion/commit/7dae502ab7bf5f433e12ddbe919441816a33cc98)), references [#4239](https://github.com/iterion-cloud/iterion/issues/4239)
+
+    <details><summary>why</summary>
+
+    The below-high findings of #4239's three adversarial rounds, in the desktop updater's signing chain, plus the Exact guard's misreading of a common shell idiom that the first of them tripped on.
+
+    </details>
+* **runner:** judge a bot's engine floor before compiling it ([#4263](https://github.com/iterion-cloud/iterion/issues/4263)) ([b8ff4ef](https://github.com/iterion-cloud/iterion/commit/b8ff4ef512b3404165263c46e661ea1bcc7aeb73)), references [#4226](https://github.com/iterion-cloud/iterion/issues/4226) [#4046](https://github.com/iterion-cloud/iterion/issues/4046)
+
+    <details><summary>why</summary>
+
+    A bot floored at requires.iterion that uses syntax this build does not know failed to load or compile before its floor was judged, so the run settled on the compile error (IR_UNLOADABLE) instead of BOT_REQUIRES_NEWER_ENGINE: the operator was sent to fix a correct bot, without the floor or the ITERION_RUNNER_ALLOW_UNORDERED_BUILD hint.
+
+    </details>
+* **runview,bundle:** cut the bundle walk's ancestor paths out of a launch refusal ([#4281](https://github.com/iterion-cloud/iterion/issues/4281)) ([180a414](https://github.com/iterion-cloud/iterion/commit/180a41473e30ebb6245393363a9ea0b46cb737ab)), references [#4279](https://github.com/iterion-cloud/iterion/issues/4279) [#4280](https://github.com/iterion-cloud/iterion/issues/4280) [#1970](https://github.com/iterion-cloud/iterion/issues/1970)
+
+    <details><summary>why</summary>
+
+    A launch of a workflows/ export whose bundle walk fails at an ANCESTOR of the export's directory answered the run console with the server's absolute path: relLaunchError cut only at the unit root, the stamped bundle dir and the launched file's own directory. Since #4279 the walk hands up a probe error met at an ancestor (a presets/ or main.bot stat, a manifest read), and the open of the bundle it finds there already named its manifest, layout dirs and exports by absolute path.
+
+    </details>
+* **runview,cli,dispatcher:** settle a structurally refused subbot child as a deterministic death ([#4271](https://github.com/iterion-cloud/iterion/issues/4271)) ([b245794](https://github.com/iterion-cloud/iterion/commit/b2457941738f6880fac65ed94d8cde4ee3cec29a)), references [#4224](https://github.com/iterion-cloud/iterion/issues/4224) [#4225](https://github.com/iterion-cloud/iterion/issues/4225) [#4168](https://github.com/iterion-cloud/iterion/issues/4168)
+
+    <details><summary>why</summary>
+
+    The studio's in-process runner, the CLI runner (`iterion run` and `resume`) and the dispatcher's direct engine path returned a subbot child they refuse before its birth as a bare error: the engine recorded the parent's node failure as EXECUTION_FAILED, a transient code, so the engine's recovery re-ran the node once, `--auto-resume` re-drove the run to its attempt ceiling, and the dispatcher climbed its retry ladder, each to meet the same refusal. The pod runner already settled these as…
+
+    </details>
+* **train:** a green run's next line lands the lot from the main checkout, its id and checkout quoted ([#3759](https://github.com/iterion-cloud/iterion/issues/3759)) ([#4257](https://github.com/iterion-cloud/iterion/issues/4257)) ([f4dbeda](https://github.com/iterion-cloud/iterion/commit/f4dbedabe0907b659c91775c2c6e323f43b5879a)), references [#4139](https://github.com/iterion-cloud/iterion/issues/4139)
+
+    <details><summary>why</summary>
+
+    The last bounded round of the local loop on the sister of #4139 found a fourth advice site, left to this change: a green run's summary ended with `next: train land -id <id>`. There is no `train` command — the repository defines `task ci:train -- land` — and the id went unquoted, so an id validID accepts, such as lot(2) or it's, broke the line in sh and bash.
+
+    </details>
+* **train:** clean under symlinks — a dangling link followed by its text, a climb read as the kernel does, the advice quoted for a shell ([#3759](https://github.com/iterion-cloud/iterion/issues/3759)) ([#4252](https://github.com/iterion-cloud/iterion/issues/4252)) ([6b24924](https://github.com/iterion-cloud/iterion/commit/6b24924d039549b267eb4e8a80778d84fd10e623)), references [#4139](https://github.com/iterion-cloud/iterion/issues/4139) [#4139](https://github.com/iterion-cloud/iterion/issues/4139) [#4139](https://github.com/iterion-cloud/iterion/issues/4139) [#1](https://github.com/iterion-cloud/iterion/issues/1)
+
+    <details><summary>why</summary>
+
+    The sister of #4139: the findings its bounded closing round left below high.
+
+    </details>
+
 ## [7.56.1](https://github.com/iterion-cloud/iterion/compare/v7.56.0...v7.56.1) (2026-12-13)
 
 ### Bug Fixes
