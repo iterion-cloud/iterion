@@ -8,6 +8,7 @@ import (
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/storetest"
@@ -75,9 +76,11 @@ func observeDispatchRun(t *testing.T, dir, id string) *store.Run {
 // a fresh dispatch births its run from the preimage of the engine it runs,
 // and on a store whose policy births legacy the finished run is the record
 // today's path gives, field by field: the creation spec's legacy birth
-// (store.NewLegacyRunInvocation), then an engine of the dispatch's own
-// options and executor started on it, which stamps and saves. Both runs live in the same
-// store directory in turn.
+// (store.NewLegacyRunInvocation), then an engine started on it, which
+// stamps and saves. That engine's options are written out as Dispatch
+// states them for this fixture, never read from the helper under test
+// (dispatchEngineOptions): an option the helper drops is missing from the
+// fresh run alone. Both runs live in the same store directory in turn.
 func TestDispatchFreshRunKeepsTheLegacyRecord(t *testing.T) {
 	r := newDispatchBirthRunner(t)
 	dir := t.TempDir()
@@ -108,7 +111,18 @@ func TestDispatchFreshRunKeepsTheLegacyRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = exec.Close() })
-	opts := append(r.dispatchEngineOptions(spec, runHash), runtime.WithLogger(iterlog.Nop()), runtime.WithWorkDir(workspace))
+	if r.bundle != nil || spec.DailyCap != nil || len(r.runEnv) > 0 {
+		t.Fatalf("the fixture states a bundle, a daily cap or a run env, which the options below leave out")
+	}
+	opts := []runtime.EngineOption{
+		runtime.WithLogger(iterlog.Nop()),
+		runtime.WithWorkflowHash(runHash),
+		runtime.WithFilePath(r.workflowPath),
+		runtime.WithRunName(store.GenerateRunName(r.workflowPath + ":" + spec.RunID)),
+		runtime.WithRecoveryDispatch(recovery.Dispatch(recovery.DefaultRecipes())),
+		runtime.WithSource(&store.RunSource{Kind: store.RunSourceKindDispatcher, IssueID: spec.Issue.ID, IssueIdentifier: spec.Issue.Identifier, IssueTitle: spec.Issue.Title}),
+		runtime.WithWorkDir(workspace),
+	}
 	if err := runtime.New(runWf, st, exec, opts...).RunPrepared(invocation.Context, spec.RunID, spec.Vars, invocation); err != nil {
 		t.Fatalf("today's start of the legacy birth: %v", err)
 	}
