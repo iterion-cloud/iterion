@@ -162,8 +162,10 @@ Darwin, so the lane is the only CI for the `!linux` files Darwin shares). Suites
 quarantined flakes are skipped as in `tests.yml`.
 
 - **A ratchet (#4265).** `scripts/ci/test-windows-known.tsv` lists the tests
-  known red on Windows (282 at its landing, read from `main`'s run
-  49353726668), each area owned by an open ticket, a sub-issue of #4265. The
+  known red on Windows, each area owned by an open ticket, a sub-issue of
+  #4265. They were read from `main`'s run 49353726668, then peeled on the
+  lane's own runs: a test that panics or hangs stops its package's test
+  binary, so the tests after it only show once it is listed. The
   lane skips them beside the flakes, in one `testquarantine -list … -list …
   -skip` value, so a listed test does not redden it and any other failure
   does. That list is the baseline. Porting a test — fixing the code where

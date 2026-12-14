@@ -78,7 +78,7 @@ func (s *d1CallerStore) UpdateRunOutcomeIf(ctx context.Context, id string, x sto
 	s.outcomes++
 	return s.FilesystemRunStore.UpdateRunOutcomeIf(ctx, id, x, status, msg, meta, from)
 }
-func TestD1PreparedChildAbortCallers(t *testing.T) {
+func TestCLID1PreparedChildAbortCallers(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"publication-failure", "normal", "after-create", "builder-cancel", "peer-before-abort", "business-while-cancelled"} {
 		t.Run(mode, func(t *testing.T) {
