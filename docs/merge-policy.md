@@ -899,6 +899,39 @@ otherwise.
 `trivy.yml` is not dispatched: its image scan follows
 `image.yml`'s completion.
 
+**What `release.yml` ships.** A CLI binary ships only once a rebuild from
+its tag equals it
+([ADR-188](adr/188-a-release-binary-ships-only-once-a-rebuild-from-its-tag-equals-it.md)).
+Behind the `ref` job: `toolchain` resolves the one Go of the release (the
+newest patch of the tag's `go.mod` minor) and every build installs exactly
+it; `frontend` builds the studio once (Node from `.node-version`, source
+maps without `sourcesContent`) and hands it on with its tree hash;
+`build-binaries` builds the six binaries unsigned, with no OIDC token,
+through `scripts/ci/build-cli.sh`; `reproduce` rebuilds all six from a
+depth-1 clone of the tag on its own runner, with a Go it installs from
+go.dev itself, through `scripts/ci/reproduce-cli.sh` (`go build` under
+`env -i`) and hands on only their sha256 and the frontend's, as job outputs;
+`verify-and-sign`, the only job that signs a CLI binary, runs
+`scripts/ci/verify-cli.sh compare` against those outputs first — a missing,
+extra or differing file fails the release before anything is signed —
+then, from the compared copies, writes the `.sha256` sidecars and the
+SBOMs, probes, checks the binaries again as it signs with cosign keyless,
+and uploads the one signed set, its digests as its output; `release`
+downloads that set alone, probes it, checks its file list and every digest
+against that output (`verify-cli.sh check-digests`, the last step before the
+attach) and attaches it. `reproduce`, `verify-and-sign` and `release` take
+their Go from go.dev (`scripts/ci/fetch-go.sh`), never `actions/setup-go`. Every artifact name
+carries the run attempt and each job reads only its own attempt's: a
+re-run is *Re-run all jobs*, and a partial one fails for want of its
+artifacts. A mismatch on a tag is a failed release: the run keeps both
+sha256 sets and both buildinfos, the release is superseded through this
+flow once the cause is fixed on `main`, and a new tag is cut.
+`reproducibility.yml` runs the same jobs, the comparison and an altered
+candidate the comparison must refuse — nothing signed or attached — on a
+pull request that touches a recipe, the frontend build, `.node-version`,
+`go.mod`, `vendor/` or `release.yml`, on a push to main that touches those
+or the frontend's sources, and on dispatch.
+
 **What is trusted.** No commit message, committer, author, handover or
 marker is: the run's recorded intent, the derivation and the run proof
 are. The first job finishes a pending release — wherever on `main` or its

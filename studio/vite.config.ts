@@ -27,8 +27,13 @@ export default defineConfig({
     // rolldown, whose `manualChunks` only accepts a function — the
     // name → module-list object form of Vite ≤7 is rejected). Each group's
     // `test` matches the same packages the old object listed.
-    rollupOptions: {
+    rolldownOptions: {
       output: {
+        // The maps keep their mappings and source names, not the sources'
+        // text: the CLI release embeds this build, and a rebuild from the tag
+        // must give its bytes (ADR-188). sourcesContent can hold a Vite asset
+        // placeholder whose id differs between two builds of one tree.
+        sourcemapExcludeSources: true,
         advancedChunks: {
           groups: [
             { name: "reactflow", test: /[\\/]node_modules[\\/]@xyflow[\\/]react[\\/]/ },
@@ -47,6 +52,15 @@ export default defineConfig({
             },
           ],
         },
+      },
+    },
+  },
+  // The Monaco workers bundle apart from the app, through their own
+  // options: their maps drop the sources' text too.
+  worker: {
+    rolldownOptions: {
+      output: {
+        sourcemapExcludeSources: true,
       },
     },
   },

@@ -40,11 +40,11 @@
 # A Go runtime is recognised by the strings every Go binary carries: the
 # runtime.goexit function name of its symbol table and the buildinfo magic.
 #
-# Callers: .github/workflows/release.yml and desktop-release.yml run one probe
-# step immediately before every step that signs, uploads or releases, over the
-# paths that step ships; internal/ciguard exact_release_source_test.go pins
-# those steps. Images are probed by the exact-tag-probe stage of each
-# Dockerfile, not by this script.
+# Callers: .github/workflows/release.yml, reproducibility.yml and
+# desktop-release.yml run one probe step immediately before every step that
+# signs, uploads or releases, over the paths that step ships;
+# internal/ciguard exact_release_source_test.go pins those steps. Images are
+# probed by the exact-tag-probe stage of each Dockerfile, not by this script.
 #
 # Exit: 0 everything passes; 1 something is refused; 2 usage error.
 set -eu
