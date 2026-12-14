@@ -61,7 +61,6 @@ type releaseWorkflow struct {
 		PullRequestTarget *yaml.Node `yaml:"pull_request_target"`
 		Push              *yaml.Node `yaml:"push"`
 		Schedule          *yaml.Node `yaml:"schedule"`
-		MergeGroup        *yaml.Node `yaml:"merge_group"`
 	} `yaml:"on"`
 	Permissions yaml.Node         `yaml:"permissions"`
 	Env         map[string]string `yaml:"env"`

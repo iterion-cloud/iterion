@@ -34,13 +34,12 @@ on the integrated tree.
   with the [parked-gate](#a-parked-gate-decided-2026-11-10) admin merge; or the
   operator's [direct-landing lane](#the-operator-direct-landing-lane-decided-2026-10-22)
   — local gate and train, CI as witness.
-- **The dormant queue machinery.** `.github/workflows/merge-queue-gate.yml`,
+- **The queue machinery is removed** (#3757 step 9): `merge-queue-gate.yml`,
   `merge-queue-churn.yml`, the `merge_group` branches of `tests.yml` and the
-  queue tests of `internal/ciguard` are dormant since 2026-12-01, removed
-  after a clean week (#3757 step 9); `task ci:queue-stats` reads
-  `merge_group` runs, so it measures the queue's history only. The queue
-  waited `check_response_timeout_minutes` (60) for a required check before
-  ejecting its entry; the dormant files still carry that number.
+  queue tests of `internal/ciguard`. `tests.yml` no longer triggers on
+  `merge_group`, and `internal/ciguard` refuses a trigger no event of its
+  table designs. `task ci:queue-stats` reads `merge_group` runs, so it
+  measures the queue's history only.
 - **A stalled runner pool stalls merges.** Measured 2026-10-15
   (iterion-cloud/iterion#2377): a required job sat **70 minutes** `queued` on
   `arc-runners` with no runner while its siblings ran. The pool had capacity —
@@ -130,16 +129,16 @@ on the integrated tree.
   > **Promoting a check to required is a two-file change.** The seven advisory
   > jobs — `nats-conformance`, `helm-lint`, `govulncheck`,
   > `desktop-vet-linux`, `desktop-vet-cross`, `docs-links`, `docs-build` — carry
-  > `if: github.event_name != 'merge_group'` in `.github/workflows/tests.yml`
-  > (dormant: no `merge_group` event fires since 2026-12-01), and the heavy
-  > `cloud-e2e` and `mongo-conformance` the heavy literal, which skips a light
-  > pull request. (`fmt-check` carries neither: it is STAGED to become
-  > required — named in `internal/ciguard`'s `requiredChecks`, not yet in the
-  > ruleset.) Adding a job to this ruleset
-  > **without deleting its skip** is worse
-  > than a stalled merge: a job skipped by a job-level `if:` reports
-  > **Success**, so the required check is satisfied by a job that never ran —
-  > every pull request merges green on a check that did not execute. (A
+  > the light literal alone as their `if:` in `.github/workflows/tests.yml`,
+  > and the heavy `cloud-e2e` and `mongo-conformance` the heavy literal too,
+  > which skips a light pull request. (`fmt-check` already carries the
+  > required side's condition: it is STAGED to become required — named in
+  > `internal/ciguard`'s `requiredChecks`, not yet in the ruleset.) Adding a
+  > job to this ruleset **without giving it that condition** is worse than a
+  > stalled merge: a job skipped by a job-level `if:` reports **Success**, so
+  > the required check is satisfied by a job that never ran — a heavy job's
+  > skip would pass every light pull request on a check that did not
+  > execute. (A
   > *workflow*-level filter is the opposite: the check never reports and the
   > pull request never merges. Same word, opposite
   > failure, and the silent one is the one this file's skips produce.)
@@ -170,13 +169,13 @@ on the integrated tree.
   and unnoticed for over a year before 2026-09-08.
 
   Three runner classes route it (#3694), and every self-hosted job of
-  `tests.yml` and `merge-queue-gate.yml` is classified into one by its
+  `tests.yml` is classified into one by its
   measured peak. Each class ends its `runs-on` expression on its own
   repository variable, `vars.CI_<CLASS>_RUNNER || 'arc-runners'`:
 
   | class | variable | jobs |
   | --- | --- | --- |
-  | small | `CI_SMALL_RUNNER` | the `test` and `race` aggregators, `fmt-check`, `vendor-check`, `govulncheck`, `docs-build`, `desktop-vet-cross`, `brand`, `helm-lint`, the dormant merge-queue-gate mirror |
+  | small | `CI_SMALL_RUNNER` | the `test` and `race` aggregators, `fmt-check`, `vendor-check`, `govulncheck`, `docs-build`, `desktop-vet-cross`, `brand`, `helm-lint` |
   | large | `CI_LARGE_RUNNER` | the heavy jobs the required checks wait on: `test-unit`, `golangci`, `studio`; and `nats-conformance`, whose JetStream suite does not fit 500m under its 5-minute package bound |
   | heavy | `CI_HEAVY_RUNNER` | the heavy layer no required check of a light pull request waits on, run after the merge (a `ci:full` pull request's `test` and `race` still wait on it): `race-shard`, `test-e2e`, `mongo-conformance`, `cloud-e2e` |
 
@@ -557,9 +556,7 @@ aggregators `test` and `race` that speak for them (combined with their
 condition, the only `if:` a required check may carry
 here: they skip a pull request whose title starts with `chore(brew): update
 tap to ` (the compare link titles the pull request with it, and the tap
-commit's subject carries it too; the
-predicate's other half, a queue entry's commit message, is dormant with
-`merge_group`). A title is
+commit's subject carries it too). A title is
 only a claim and a skipped job reports **Success**, so the claim is verified
 where nothing can skip the verification:
 
@@ -571,8 +568,7 @@ where nothing can skip the verification:
   from one value `update-brew-tap.sh` writes to another (a dotted numeric
   version, a 64-hex digest) — a line added, a comment, a `desc`, a Ruby
   interpolation or an empty digest is refused: the pull request's test merge
-  against its base. Its `merge_group` branch, which also required an
-  `ALLGREEN` queue, is dormant since 2026-12-01.
+  against its base. Any event but a pull request is refused.
 - `internal/ciguard` holds the pieces together: the expression byte for byte
   on each job, `brand` without it and without `needs:` (a job whose dependency
   is skipped is skipped too, and passes), the verifier step unconditional (no
@@ -972,34 +968,6 @@ every pull request. During a long hold, one pull request running `task
 corpus:reading -- --write` re-pins the corpus; a reading that moved on
 unchanged content still needs `--accept-moved`, and its review.
 
-## A rebuilt group's older runs are cancelled
-
-Dormant since 2026-12-01 with the queue, removed after a clean week (#3757
-step 9). GitHub rebuilds a queue group whenever its base moves — a push to `main`, an
-entry ahead failing or leaving — and leaves the discarded group's runs to
-finish. They hold `arc-runners` pods for a verdict nobody reads, which is the
-churn half of the queue's cost: over 2026-10-21/22, 14 of 38 completed
-`merge_group` runs were red and the five pull requests involved were rebuilt
-repeatedly, each rebuild leaving a full Tests run behind it.
-
-[`.github/workflows/merge-queue-churn.yml`](../.github/workflows/merge-queue-churn.yml)
-cancels them, and only them. The branch of a queue entry is
-`gh-readonly-queue/<base>/pr-<n>-<base sha>`: the `pr-<n>` prefix survives a
-rebuild, the base sha is the generation. A run is cancelled when it carries
-the same prefix as the run doing the cancelling, on a different branch, is not
-completed, and was created strictly before it. So the newest generation kills
-the ones it replaced; every job of one generation shares its branch and cannot
-touch its siblings (the three `race` shards included); an equal timestamp
-cancels nothing, since a tie is not an order and the cost of guessing is a
-required check reported `cancelled` — a red entry.
-
-Required check NAMES are untouched: the janitor is its own workflow, nothing
-requires it, and the ruleset never waits for it. It runs on `ubuntu-latest` on
-purpose — queued behind the pod shortage it exists to relieve, it would arrive
-after the runs it was meant to kill — with `actions: write` as its only scope
-and no checkout. `internal/ciguard/queue_churn_test.go` runs the shipped jq
-filter against crafted run listings, in both list orders.
-
 ## Measuring the queue
 
 It measures the queue's history: no `merge_group` run exists since
@@ -1023,9 +991,9 @@ window in UTC so two periods compare:
   speculative queue branch is the queue itself (an entry ahead failed or left,
   a dequeue and a re-enqueue) — and the state of the build it replaced: for a
   push, whether it was already green or still running when the push hit
-  (GitHub does not cancel the run of a group it discards — the janitor below
-  does, so a discarded build now reads as `cancelled` rather than as a full
-  run nobody waited for; a build that had already finished red had ejected its
+  (GitHub does not cancel the run of a group it discards — the queue's
+  janitor did while the queue ran, so a discarded build reads as `cancelled`
+  rather than as a full run nobody waited for; a build that had already finished red had ejected its
   pull request, so its rebuild is a re-enqueue, counted as the queue's).
   **Queue builds discarded by a direct push** is the line the once-a-day
   release above exists to shrink. The attribution is
@@ -1071,8 +1039,9 @@ before enabling the queue in 2026-07.
 
 Restoring the merge queue is a `PUT` of ruleset 18857412 with its
 `merge_queue` rule back, in the complete representation
-([above](#how-it-works)); the dormant machinery answers it until #3757 step 9
-removes it. `gh api -X DELETE repos/iterion-cloud/iterion/rulesets/18857412`
+([above](#how-it-works)), and the machinery that answered it back with it:
+#3757 step 9 removed `merge-queue-gate.yml`, `merge-queue-churn.yml` and
+the `merge_group` branches of `tests.yml`, which git history keeps. `gh api -X DELETE repos/iterion-cloud/iterion/rulesets/18857412`
 drops the whole ruleset.
 
 

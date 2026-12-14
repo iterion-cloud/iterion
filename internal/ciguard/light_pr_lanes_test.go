@@ -30,7 +30,7 @@ var (
 // TestTestDiscoveryBoundCoversColdCompile reads every by-name discovery the
 // workflows run and requires an explicit bound of at least
 // minDiscoveryBound: a bound under the cold compile turns a required check
-// red on healthy code, and a red queue entry is ejected. The bound stays
+// red on healthy code, and a red required check blocks the pull request. The bound stays
 // finite and non-zero, so a hung discovery still reddens its shard.
 func TestTestDiscoveryBoundCoversColdCompile(t *testing.T) {
 	calls := 0
@@ -50,7 +50,7 @@ func TestTestDiscoveryBoundCoversColdCompile(t *testing.T) {
 }
 
 // discoveryWorkflows returns every workflow file, so a discovery added to any
-// workflow is judged, not only one in the merge queue's files.
+// workflow is judged, not only one in tests.yml.
 func discoveryWorkflows(t *testing.T) []string {
 	t.Helper()
 	var paths []string
@@ -93,7 +93,7 @@ func discoveryProblems(t *testing.T, path, text string) (int, []string) {
 
 // TestDiscoveryBoundGuardReachesEveryCall pins the guard's reach: a discovery
 // whose -tests flag follows other flags, or spelled -tests=, is still judged,
-// and every workflow file is read, not only the merge queue's.
+// and every workflow file is read, not only tests.yml.
 func TestDiscoveryBoundGuardReachesEveryCall(t *testing.T) {
 	for _, line := range []string{
 		"x=$(go run ./scripts/ci/testshards -n 4 -i 0 -tests ./pkg/runtime -list-timeout 1m)",
@@ -106,7 +106,7 @@ func TestDiscoveryBoundGuardReachesEveryCall(t *testing.T) {
 		}
 	}
 	read := strings.Join(discoveryWorkflows(t), "\n")
-	for _, want := range []string{"tests.yml", "merge-queue-gate.yml", "test-quarantine.yml"} {
+	for _, want := range []string{"tests.yml", "pr-ci-heal.yml", "test-quarantine.yml"} {
 		if !strings.Contains(read, want) {
 			t.Errorf("discovery guard does not read %s; it reads:\n%s", want, read)
 		}
@@ -150,9 +150,8 @@ func mdSection(t *testing.T, path, prefix string) string {
 }
 
 // TestLightGreenIsNotAdminMergeable pins the consequence of a light pull
-// request's green `test` and `race`: the heavy legs never ran, and an admin
-// merge also gives up the queue's rebuild against the entries ahead of it, so
-// it must not read that green as proof. Both aggregators say so in the notice
+// request's green `test` and `race`: the heavy legs never ran, so an admin
+// merge must not read that green as proof. Both aggregators say so in the notice
 // of a forgiven skip, and each documented admin lane requires the `ci:full`
 // run of the heavy legs, read as success and not skipped, before it merges.
 func TestLightGreenIsNotAdminMergeable(t *testing.T) {

@@ -36,8 +36,8 @@
 # push caused the rebuild — a build that finished in the seconds between the
 # push and the rebuild was still running when the push hit it — and at the
 # rebuild otherwise: green, red, cancelled, or still running (GitHub does not
-# cancel the run of a group it discards; .github/workflows/merge-queue-churn.yml
-# does).
+# cancel the run of a group it discards; the queue's janitor workflow did
+# while the queue ran).
 #
 # That moment is the base commit's date, which stands in for the push time: a
 # push lands seconds after its commit, but a local series pushed long after it

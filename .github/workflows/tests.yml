@@ -7,11 +7,6 @@ name: 🧪 Tests
 # worse, doubled the exposure to a timing-sensitive test: one run green, the
 # other red on the same commit is enough to redden the PR and disarm auto-merge.
 #
-# `merge_group` is load-bearing: test/vendor-check/golangci/brand are
-# REQUIRED checks, and the queue branch
-# (gh-readonly-queue/main/...) used to get them from that unfiltered push. A
-# queue build with no checks waits for a context that never arrives and
-# dequeues the PR after the 60-minute timeout.
 # A release commit does not cancel the merge it followed (#3161). A
 # concurrency group with cancel-in-progress is the SAME group for every commit
 # on `main`, so each push kills the run before it. A merge is immediately
@@ -30,9 +25,8 @@ name: 🧪 Tests
 # diff and dispatches 🧪 Tests when the release writes beyond these paths
 # (scripts/ci/releaseflow, ADR-187). That dispatched run is a heavy one, as
 # every dispatch is: a release that realigns floors costs a heavy run, where
-# its push cost a debounced one. It is scoped to `push` alone — a pull request or a
-# queue build touching these files
-# still runs the full suite, and the nine other workflows that fire on push
+# its push cost a debounced one. It is scoped to `push` alone — a pull request
+# touching these files still runs the full suite, and the nine other workflows that fire on push
 # (images, release, docs) are untouched, which `[skip ci]` in the release
 # message could not have said.
 #
@@ -51,7 +45,7 @@ name: 🧪 Tests
 # failure mode of this filter is one extra run, never a new defect. What WOULD break it silently is renaming one of these paths, so
 # internal/ciguard pins them against the tree — and pins the one direction that
 # breaks a MERGE rather than a convenience: a path filter must never reach
-# `pull_request:` or `merge_group:`, which produce the required checks.
+# `pull_request:`, which produces the required checks.
 #
 # The residual, measured at push level because that is what GitHub filters: of
 # the last 55 pushes to `main`, 17 would be skipped and all 17 are
@@ -72,8 +66,6 @@ on:
       - package.json
   pull_request:
     types: [opened, synchronize, reopened, labeled]
-  merge_group:
-    types: [checks_requested]
   # The nightly full suite (ADR-173), a BACKSTOP: GitHub delays this repo's
   # crons by hours or drops them, so the debounced push (heavy-gate below)
   # carries the heavy cadence, and a nightly that fires costs one heavy run.
@@ -108,7 +100,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 # EXPERIMENTAL DELIVERY MODE (docs/adr/173-experimental-delivery-mode.md,
-# #3691): while the project is experimental the merge queue gates on the
+# #3691): while the project is experimental a pull request gates on the
 # LIGHT layer — unit, studio, native exec, lint, vendor, brand, fmt and Revi —
 # and the HEAVY layer (`race-shard`, `test-e2e`, `mongo-conformance`,
 # `cloud-e2e`) runs after the merge instead: on the DEBOUNCED PUSH — the
@@ -118,18 +110,18 @@ concurrency:
 # `ci:full`. Every other push to `main` is a LIGHT witness of its batch. ONE
 # literal decides it, the heavy jobs' own condition:
 #
-#   ((github.event_name != 'pull_request' && github.event_name != 'merge_group'
+#   ((github.event_name != 'pull_request'
 #       && (github.event_name != 'push'
 #           || needs.heavy-gate.outputs.heavy != 'false'))
 #     || contains(github.event.pull_request.labels.*.name, 'ci:full'))
 #
-# true on schedule and dispatch — any event that is neither a pull request, a
-# queue build nor a push, so a trigger added later runs the full suite by
+# true on schedule and dispatch — any event that is neither a pull request
+# nor a push, so a trigger added later runs the full suite by
 # default — on a push the gate did not decide light (`false` is the only
 # light answer: a gate that failed or never answered leaves the output empty,
-# and the push runs heavy), and on a labelled pull request; false in
-# `merge_group`, on an unlabelled pull request and on a push inside the heavy
-# window, the LIGHT runs. Every job that reads it `needs:` heavy-gate, and
+# and the push runs heavy), and on a labelled pull request; false on an
+# unlabelled pull request and on a push inside the heavy window, the LIGHT
+# runs. Every job that reads it `needs:` heavy-gate, and
 # the heavy jobs prefix it with `!cancelled()`, so they still run where the
 # gate skips (every event but push) or fails.
 #
@@ -143,8 +135,8 @@ concurrency:
 #     || github.event.pull_request.user.type == 'Bot'
 #     || github.event.pull_request.head.repo.full_name != github.repository)
 #
-# It is true on every event that is no pull request — the merge queue, push,
-# the nightly and a dispatch keep their layers untouched — and on a pull
+# It is true on every event that is no pull request — push, the nightly and
+# a dispatch keep their layers untouched — and on a pull
 # request labelled `ci:run` (or `ci:full`, which keeps meaning the heavy layer
 # too), opened by a bot (an App's user is of type `Bot`: renovate,
 # tokenbureau, dependabot) or from a fork. It reads the labels the pull
@@ -170,18 +162,17 @@ concurrency:
 # ran its steps on a runner, while `test`, whose legs all skip at that
 # instant, is created as soon as they do.
 #
-# Jobs pick one of THREE sides of the merge queue, and internal/ciguard holds
-# each side to its contract:
+# Jobs pick one of THREE sides, and internal/ciguard holds each side to its
+# contract:
 #
 #   1. REQUIRED — the names ruleset 18857412 requires: test, vendor-check,
-#      golangci, brand, revi/review, plus the STAGED `fmt-check` (in the
-#      queue from day one, so its context exists the day the ruleset names
-#      it). `test` is an AGGREGATOR: it runs no tests, it `needs:` its legs
-#      and re-verifies every leg's conclusion, so the required NAME survives
+#      golangci, brand, revi/review, plus the STAGED `fmt-check` (reporting
+#      from day one, so its context exists the day the ruleset names it).
+#      `test` is an AGGREGATOR: it runs no tests, it `needs:` its legs and
+#      re-verifies every leg's conclusion, so the required NAME survives
 #      while the work scales sideways. The ruleset lives outside this repo and
-#      keeps its names — a PR that renamed a required job could never pass its
-#      own queue build (the check would never report and the entry would hang
-#      60 minutes). `race` and `mongo-conformance` left the ruleset with this
+#      keeps its names — a PR that renamed a required job would leave every
+#      pull request waiting on a check that never reports. `race` and `mongo-conformance` left the ruleset with this
 #      mode and return to it when the mode ends (ADR-173's exit criteria):
 #      `race` stays an aggregator of the same shape, so its context keeps
 #      reporting, and `mongo-conformance` runs with the heavy layer.
@@ -190,47 +181,43 @@ concurrency:
 #      aggregator speaks for them. The only `if:` a leg carries is the light
 #      literal above combined with the tap skip below, byte for byte (its
 #      aggregator carries the tap skip too, and reads the light literal
-#      through PR_CI): a leg that grew any other `if:` would skip silently in
-#      the queue while its
-#      aggregator re-verifies a `skipped` into red, and on pull requests the
-#      guarantee would die without any queue signal — which is why ciguard
-#      refuses any other `if:` on a leg outright, and refuses a leg without
+#      through PR_CI): a leg that grew any other `if:` would skip silently,
+#      and a skipped job reports SUCCESS — the guarantee would die without a
+#      signal, which is why ciguard refuses any other `if:` on a leg outright, and refuses a leg without
 #      the skip (it would spend the heavy minutes the skip exists to save).
 #      The HEAVY legs, `race-shard` and `test-e2e`, carry `!cancelled()`
 #      and the heavy literal above on top of it, byte for byte, so a LIGHT
-#      run skips them (#3683 for the pull request, #3691 for the queue, #3737
-#      for a push inside the heavy window). Their aggregators read LIGHT_RUN,
+#      run skips them (#3683 for the pull request, #3737 for a push inside the
+#      heavy window). Their aggregators read LIGHT_RUN,
 #      the negation of that same literal evaluated by GitHub, and forgive a
 #      heavy leg's `skipped` only when it is `true`: on a heavy push,
 #      `schedule`, a dispatch and a `ci:full` pull request it is `false`, and
 #      a skipped heavy leg is red like a failed one. ciguard runs each
 #      aggregator under both. To run the heavy legs on a pull request, add
 #      the `ci:full` label: labelling starts the run (#3738).
-#   3. ADVISORY — the jobs that cannot block a merge. Running one inside the
-#      queue buys a verdict nobody can act on while holding a runner slot the
-#      queue needs, so they run on the pull request and on main and skip in
-#      `merge_group`. `cloud-e2e` and `mongo-conformance`, heavy, carry
-#      `!cancelled()`, the light literal and the heavy literal: they skip the
-#      queue, a light pull request and a light push. The other advisory jobs
-#      carry `github.event_name != 'merge_group'` and the light literal.
-#      `heavy-gate`, the decider, runs on push alone, so it skips the queue
-#      too.
+#   3. ADVISORY — the jobs that cannot block a merge. They run on the pull
+#      request that asked for CI and on main. `cloud-e2e` and
+#      `mongo-conformance`, heavy, carry `!cancelled()`, the light literal and
+#      the heavy literal: they skip a light pull request and a light push. The
+#      other advisory jobs carry the light literal alone. `heavy-gate`, the
+#      decider, runs on push alone.
 
 # The trap the aggregator design answers, twice over: a job skipped by a
 # job-level `if:` reports SUCCESS, so a required check that never ran
-# satisfies the gate — every queue entry would merge green on a check that
+# satisfies the gate — every pull request would merge green on a check that
 # did not execute. (A workflow-level filter is the opposite — the check never
-# reports and the queue hangs. Same word, opposite failure.) The same trap
+# reports and the pull request waits. Same word, opposite failure.) The same trap
 # reappears one level up with `needs:`: a plain `needs:` job is SKIPPED when
 # a leg fails — so both aggregators carry `!cancelled()`, the one evaluated
-# spelling (it reads only run-cancellation state, which cannot differ inside
-# a merge_group run), combined with the tap skip their legs carry (an
-# aggregator skips exactly the entries its legs skip, and nothing else), and
+# spelling (it reads only run-cancellation state, which no event changes),
+# combined with the tap skip their legs carry (an aggregator skips exactly
+# the pull requests its legs skip, and nothing else), and
 # re-verify every leg's `result == success` in their own step, turning any
 # leg failure into a red REQUIRED check. ciguard's
 # TestAggregatorsReVerifyEveryLeg pins that trio.
-# Promoting an advisory job to required means deleting its skip in the same
-# change — the skip and the ruleset entry are one decision, never two. The
+# Promoting an advisory job to required means giving it the required side's
+# condition in the same change — the condition and the ruleset entry are one
+# decision, never two. The
 # list lives in a ruleset, outside this repo, so nothing here can assert it —
 # docs/merge-policy.md carries the same warning beside the required list.
 
@@ -240,18 +227,15 @@ concurrency:
 # the version and sha256 values of Formula/iterion.rb and
 # Cask/iterion-desktop.rb, and no heavy job's verdict depends on those values
 # (internal/ciguard's tap tests rewrite them); running them would spend ~57
-# minutes of compute on each pass, on the pull request and again in the queue
-# (measured on #2314). So the gated legs (`test-unit`, `test-e2e`, `studio`,
+# minutes of compute on each pass (measured on #2314). So the gated legs (`test-unit`, `test-e2e`, `studio`,
 # `test-native-exec`, `race-shard`), the aggregators `test` and `race` that
 # speak for them, `golangci`, `vendor-check` and `fmt-check` skip it.
 # (`mongo-conformance` carries the heavy literal alone: no light run reaches
 # it.) A title is only a claim, and a
 # skipped job reports SUCCESS: `brand` — required, never skipped, and a
 # reader of both tap files — receives the same predicate, evaluated, and
-# scripts/ci/tap-entry-check.sh fails the pull request or the queue entry
-# unless its diff moves those values and nothing else, and the queue groups
-# ALLGREEN. Entries stack, so a skipped entry vouches for nothing ahead of it;
-# ALLGREEN is what makes every entry pass on its own checks. internal/ciguard
+# scripts/ci/tap-entry-check.sh fails the pull request unless its diff moves
+# those values and nothing else. internal/ciguard
 # holds the expression, its copies and the verifier step together. `push` to
 # main evaluates the predicate false: a push to main never skips on a tap
 # title, and heavy-gate alone decides its heavy layer.
@@ -292,14 +276,14 @@ concurrency:
 #
 # THE ESCAPE HATCH: setting the repository variable CI_SELF_HOSTED to `off`
 # sends every job back to GitHub-hosted runners. It exists because REQUIRED
-# checks route here on merge_group, so a scale set that stops serving
-# makes every queue entry wait check_response_timeout_minutes (60) for a check
-# that never reports, and then fail — all pull requests at once. A variable is
+# checks route here, so a scale set that stops serving leaves every pull
+# request waiting on a check that never reports — all pull requests at once.
+# A variable is
 # deliberately the mechanism rather than an edit to this file: repairing by
 # merging does not work when merging is what is broken. Unset means on.
 #
 # Two jobs carry a GitHub-hosted label whatever the ref: desktop-vet-linux
-# (the platform-specific build) and docs-links (advisory and outside the queue).
+# (the platform-specific build) and docs-links (advisory).
 # Every REQUIRED job routes through the expression below. One gated leg,
 # test-native-exec, ends it on `vars.CI_NATIVE_EXEC_RUNNER || 'ubuntu-latest'`
 # instead of the scale set: its Bubblewrap mount needs a namespace-capable VM,
@@ -323,8 +307,8 @@ concurrency:
 # no job. SMALL (`CI_SMALL_RUNNER`): the `test` and `race` aggregators,
 # fmt-check, vendor-check, govulncheck, docs-build, nats-conformance,
 # desktop-vet-cross, brand, helm-lint. LARGE (`CI_LARGE_RUNNER`), the heavy
-# jobs the merge queue requires: test-unit, golangci, studio. HEAVY
-# (`CI_HEAVY_RUNNER`), the heavy layer the merge queue does not require, run
+# jobs the ruleset requires: test-unit, golangci, studio. HEAVY
+# (`CI_HEAVY_RUNNER`), the heavy layer the ruleset does not require, run
 # after the merge (a `ci:full` pull request's `test` and `race` still wait on
 # it): race-shard, test-e2e, mongo-conformance, cloud-e2e. The three clauses above
 # apply to every spelling unchanged.
@@ -357,8 +341,8 @@ jobs:
     # CI_HEAVY_EVERY_HOURS=0 runs the heavy layer on every push.
     #
     # Push only: every other event decides by itself (the heavy literal reads
-    # this job's output only under `github.event_name == 'push'`), and the
-    # merge queue never spends a slot here. The heavy jobs and the aggregators
+    # this job's output only under `github.event_name == 'push'`). The heavy
+    # jobs and the aggregators
     # `needs:` it to read its output; the heavy jobs carry `!cancelled()`, so
     # where it skips they still run, and where it FAILS its output is empty,
     # which the heavy literal reads as heavy.
@@ -390,8 +374,7 @@ jobs:
     # The Go unit half of what `test` ran as one mega-job. Split so the wall
     # clock stops stacking studio, e2e and unit on one pod (2026-10-04: the
     # mega-job was 24-26 min; unit alone was ~10, dominated by the single
-    # `bots` package). Runs in the merge queue behind the required `test`
-    # aggregator; carries the light literal and the tap skip, nothing else —
+    # `bots` package). Runs behind the required `test` aggregator; carries the light literal and the tap skip, nothing else —
     # see the header.
     #
     # SHARDED three ways, like race-shard (#3402). Unsharded, the suite grew
@@ -406,7 +389,7 @@ jobs:
     # on the LAST shard, away from it. Should the weights ever put them
     # together, that shard still fits the ceiling.
     # A Homebrew tap update skips this leg: the header says why, and `brand` verifies it.
-    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     # On the scale set: the namespace-bound package (pkg/sandbox/kubernetes,
     # whose native witnesses need a Bubblewrap mount ARC pods refuse) is
     # excluded from the partition and proved by test-native-exec instead.
@@ -426,16 +409,9 @@ jobs:
     # The tail is pool load, not the weights: the shards' slowest legs sat
     # between 27.1 and 29.9 min while their medians spread from 16 to 22 min,
     # so rebalancing the shards would not have saved those legs.
-    # The ceiling is bounded by the queue's margin: its
-    # check_response_timeout_minutes (60) runs from the group's creation and
-    # also covers the leg's pod wait and the `test` aggregator's (at most
-    # 13.9 + 3.8 min on 2026-11-25, heavy layer out of the queue), so a leg
-    # hung past its packages' timeout reports after the ceiling plus those
-    # waits, just short of a checks_timed_out that dequeues every entry behind
-    # it. With the heavy layer back the waits grow past that margin.
     # internal/ciguard (TestUnitLegCeilingLeavesThePackageTimeoutRoom) holds
-    # the ceiling above the package timeout plus setup, under race-shard's,
-    # and under the queue timeout minus the measured waits.
+    # the ceiling above the package timeout plus setup, and under
+    # race-shard's.
     timeout-minutes: 40
     env:
       CGO_ENABLED: "0"
@@ -477,10 +453,10 @@ jobs:
       - name: Generated artefacts are fresh (fail fast)
         if: matrix.shard == 2
         # Two pull requests that each regenerate the same committed artefact
-        # can merge clean and stale together — the queue's most frequent
-        # failure. The freshness tests that catch it take seconds, but the
-        # unit step reaches them fifteen minutes in; run them first, so such
-        # an entry leaves the queue in minutes. The unit step still runs them.
+        # can merge clean and stale together — the most frequent red on main.
+        # The freshness tests that catch it take seconds, but the unit step
+        # reaches them fifteen minutes in; run them first, so such a pull
+        # request goes red in minutes. The unit step still runs them.
         # A `-run` pattern that matches nothing passes, so the step also
         # checks that every test it names ran.
         shell: bash
@@ -693,14 +669,14 @@ jobs:
     # third of the package). So each shard keeps race-shard's proven -race
     # bounds, 2400 s per package and a 50-minute job, until ARC -race shard
     # walls are measured.
-    # HEAVY (#3683, #3691, #3737): a light run — a merge-queue build, a pull
-    # request without `ci:full` or a push inside the heavy window — skips
+    # HEAVY (#3683, #3691, #3737): a light run — a pull request without
+    # `ci:full` or a push inside the heavy window — skips
     # this leg; the debounced push, the nightly and a dispatch run it. `test`
     # forgives that skip on a light run only.
     # A Homebrew tap update skips it too: the header says why, and `brand`
     # verifies it.
     needs: [heavy-gate]
-    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_HEAVY_RUNNER || 'arc-runners' }}
     timeout-minutes: 50
     strategy:
@@ -777,11 +753,11 @@ jobs:
   studio:
     # The studio half: eslint + tsc -b + vitest, plus the two drift checks
     # that reuse its node_modules (OpenAPI client, Helm chart version).
-    # ~3 min that used to sit serially inside the mega-job. Runs in the merge
-    # queue behind the required `test` aggregator; carries the light literal
+    # ~3 min that used to sit serially inside the mega-job. Runs behind the
+    # required `test` aggregator; carries the light literal
     # and the tap skip, nothing else.
     # A Homebrew tap update skips this leg: the header says why, and `brand` verifies it.
-    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_LARGE_RUNNER || 'arc-runners' }}
     # The bound is for a hang, not for the work: ~3 min on the organisation's
     # runners, but 14 min of lint, typecheck and vitest on a 2-CPU
@@ -861,7 +837,7 @@ jobs:
     # aggregators `needs:` it: `test` for the plain run, `race` for the race
     # run, so neither verdict loses the package (#3662).
     # A Homebrew tap update skips this leg: the header says why, and `brand` verifies it.
-    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_NATIVE_EXEC_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
@@ -913,18 +889,18 @@ jobs:
     # `!cancelled()` is load-bearing. With plain `needs:` and no `if:`,
     # GitHub SKIPS this job when any leg fails — and a skipped check reports
     # SUCCESS, the exact catastrophe the header describes. That spelling
-    # reads only run-cancellation state, which cannot differ inside a
-    # merge_group run, unlike every event-dependent condition. It is combined
-    # with the ONE verified condition the legs carry — a Homebrew tap update
-    # skips them, `brand` verifies it — so this job skips exactly the entries
-    # its legs skip and runs on every other one; ciguard pins the spelling
+    # reads only run-cancellation state, which no event changes, unlike every
+    # event-dependent condition. It is combined with the ONE verified
+    # condition the legs carry — a Homebrew tap update skips them, `brand`
+    # verifies it — so this job skips exactly the pull requests its legs skip
+    # and runs on every other one; ciguard pins the spelling
     # byte for byte. The step then re-verifies each leg's result rather than
     # trusting the needs-graph, so a red leg can only ever produce a red
     # required check.
     #
-    # ONE forgiven result (#3683, #3691, #3737): on a LIGHT run — a
-    # merge-queue build, a pull request without the `ci:full` label, or a
-    # push heavy-gate decided light — test-e2e skips by design and runs on
+    # ONE forgiven result (#3683, #3691, #3737): on a LIGHT run — a pull
+    # request without the `ci:full` label, or a push heavy-gate decided
+    # light — test-e2e skips by design and runs on
     # the debounced push instead, so `skipped` from it is accepted there and
     # nowhere else. LIGHT_RUN is the negation of the very expression the
     # heavy leg runs on, evaluated by GitHub: `false` on a heavy push,
@@ -941,7 +917,7 @@ jobs:
     # here would be a green required check over nothing. Any other value is
     # red.
     needs: [heavy-gate, test-unit, test-e2e, studio, test-native-exec]
-    if: "${{ !cancelled() && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ !cancelled() && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_SMALL_RUNNER || 'arc-runners' }}
     timeout-minutes: 5
     env:
@@ -950,7 +926,7 @@ jobs:
       STUDIO_RESULT: ${{ needs.studio.result }}
       TEST_NATIVE_EXEC_RESULT: ${{ needs.test-native-exec.result }}
       PR_CI: ${{ (!(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && 'refused') || 'run' }}
-      LIGHT_RUN: ${{ !((github.event_name != 'pull_request' && github.event_name != 'merge_group' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+      LIGHT_RUN: ${{ !((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     steps:
       - name: Every leg reported success
         shell: bash
@@ -972,7 +948,7 @@ jobs:
             leg="${pair%%:*}"
             result="${pair#*:}"
             if [ "$leg" = "test-e2e" ] && [ "$result" = "skipped" ] && [ "$LIGHT_RUN" = "true" ]; then
-              echo "::notice::leg ${leg} skipped on a light run (merge queue, a pull request without ci:full, or a push to main inside the heavy window) — the first push to main after CI_HEAVY_EVERY_HOURS without a heavy run, the nightly and a dispatch run it, so this green is not admin-mergeable; label the pull request ci:full and push to run it there."
+              echo "::notice::leg ${leg} skipped on a light run (a pull request without ci:full, or a push to main inside the heavy window) — the first push to main after CI_HEAVY_EVERY_HOURS without a heavy run, the nightly and a dispatch run it, so this green is not admin-mergeable; label the pull request ci:full and push to run it there."
               continue
             fi
             if [ "$result" != "success" ]; then
@@ -998,7 +974,7 @@ jobs:
     # test-e2e, #3664) and pkg/sandbox/kubernetes (under -race in
     # test-native-exec, #3662) — partitioned three ways by
     # scripts/ci/testshards — a pure function of the commit, so the three
-    # legs of one merge-queue entry always pick complementary sets. The
+    # legs of one run always pick complementary sets. The
     # partition goes through an ASSIGNMENT (`pkgs=$(...)`), never inline
     # `$( )`: inline substitution loses the splitter's exit code, and an
     # empty-shard refusal would degrade into `go test` with no package
@@ -1014,14 +990,14 @@ jobs:
     # `runs-on` stays at the JOB level, outside the matrix, where the
     # ciguard regex and the fork guard can read it (the desktop-vet-cross
     # lesson: a matrix over runs-on diverges from its id silently).
-    # HEAVY (#3683, #3691, #3737): a light run — a merge-queue build, a pull
-    # request without `ci:full` or a push inside the heavy window — skips
+    # HEAVY (#3683, #3691, #3737): a light run — a pull request without
+    # `ci:full` or a push inside the heavy window — skips
     # this leg; the debounced push, the nightly and a dispatch run it. `race`
     # forgives that skip on a light run only.
     # A Homebrew tap update skips it too: the header says why, and `brand`
     # verifies it.
     needs: [heavy-gate]
-    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     # On the scale set: the namespace-bound package (pkg/sandbox/kubernetes,
     # whose native witnesses need a Bubblewrap mount ARC pods refuse) is
     # excluded from the partition and proved by test-native-exec instead.
@@ -1109,8 +1085,8 @@ jobs:
     # HELD — ruleset 18857412 required the NAME `race` until the experimental
     # delivery mode (ADR-173) and requires it again when the mode ends, so
     # the context keeps reporting, held to the required aggregator's contract.
-    # In the merge queue it vouches for test-native-exec alone: race-shard
-    # skips there, and a notice says so. This job reports the name and
+    # On a light run it vouches for test-native-exec alone: race-shard skips
+    # there, and a notice says so. This job reports the name and
     # re-verifies the three shards' conclusions and test-native-exec's, whose
     # second step runs pkg/sandbox/kubernetes under -race. Every package but
     # e2e runs under -race behind this verdict; e2e runs under -race in
@@ -1133,14 +1109,14 @@ jobs:
     # byte for byte — `refused` fails with the policy — so the context keeps
     # the required contract it returns to when the experimental mode ends.
     needs: [heavy-gate, race-shard, test-native-exec]
-    if: "${{ !cancelled() && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ !cancelled() && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_SMALL_RUNNER || 'arc-runners' }}
     timeout-minutes: 5
     env:
       RACE_SHARD_RESULT: ${{ needs.race-shard.result }}
       TEST_NATIVE_EXEC_RESULT: ${{ needs.test-native-exec.result }}
       PR_CI: ${{ (!(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && 'refused') || 'run' }}
-      LIGHT_RUN: ${{ !((github.event_name != 'pull_request' && github.event_name != 'merge_group' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+      LIGHT_RUN: ${{ !((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     steps:
       - name: Every shard reported success
         shell: bash
@@ -1162,7 +1138,7 @@ jobs:
             leg="${pair%%:*}"
             result="${pair#*:}"
             if [ "$leg" = "race-shard" ] && [ "$result" = "skipped" ] && [ "$LIGHT_RUN" = "true" ]; then
-              echo "::notice::leg ${leg} skipped on a light run (merge queue, a pull request without ci:full, or a push to main inside the heavy window) — the first push to main after CI_HEAVY_EVERY_HOURS without a heavy run, the nightly and a dispatch run it, so this green is not admin-mergeable; label the pull request ci:full and push to run it there."
+              echo "::notice::leg ${leg} skipped on a light run (a pull request without ci:full, or a push to main inside the heavy window) — the first push to main after CI_HEAVY_EVERY_HOURS without a heavy run, the nightly and a dispatch run it, so this green is not admin-mergeable; label the pull request ci:full and push to run it there."
               continue
             fi
             if [ "$result" != "success" ]; then
@@ -1184,19 +1160,19 @@ jobs:
     # checkout + go build) and a compile error here surfaces the same
     # failure the `test` job would. Sequential `needs: test` cost 3-4
     # min of wall-clock without catching anything earlier.
-    # HEAVY (#3691, #3737): out of the merge queue, of a light pull request
-    # and of a light push, it runs on the debounced push, the nightly, a
+    # HEAVY (#3691, #3737): out of a light pull request and a light push, it
+    # runs on the debounced push, the nightly, a
     # dispatch and a `ci:full` pull request — `!cancelled()` and the heavy
     # literal, byte for byte, alone: no light run reaches it, so the tap skip
     # has nothing left to skip. Out of ruleset 18857412 while the
     # experimental delivery mode lasts (ADR-173); a regression in the Mongo
     # store lands on `main` and the next heavy push run is what reddens.
     needs: [heavy-gate]
-    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}"
+    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_HEAVY_RUNNER || 'arc-runners' }}
     # The sum of the inner `go test -timeout`s (20m + 15m + 5m + 5m + 3m, and
-    # the subbot step's 5m) plus setup, kept under the merge queue's 60-minute
-    # check_response_timeout: a hang is named by go test's own timeout, and
+    # the subbot step's 5m) plus setup: a hang is named by go test's own
+    # timeout, and
     # this ceiling only backstops the steps around it. At 15 it cut a green
     # 11-14 min suite whenever two runs shared the runners (#3390).
     timeout-minutes: 55
@@ -1241,7 +1217,7 @@ jobs:
           # Wait for primary election before letting tests connect. No
           # PRIMARY within the window fails the STEP: falling through would
           # let the harness connect to a set with no primary and report the
-          # failure as a store bug on whatever PR happens to be in the queue.
+          # failure as a store bug on whatever pull request happens to run it.
           STATE=""
           for i in $(seq 1 30); do
             STATE=$(docker exec mongo-rs mongosh --quiet --eval 'rs.status().members[0].stateStr' 2>/dev/null || true)
@@ -1357,8 +1333,8 @@ jobs:
 
   nats-conformance:
     # Advisory: not a required check, so it cannot block a merge — see the
-    # merge-queue note at the top of this file.
-    if: "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
+    # three sides at the top of this file.
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
     # Runs the JetStream integration tests (mixed-version schema rollout,
     # issue #481) against a real broker. Gated on ITERION_TEST_NATS_URI
     # in-tree so a developer's plain `go test ./...` skips them; CI
@@ -1413,13 +1389,13 @@ jobs:
 
   cloud-e2e:
     # Advisory: not a required check, so it cannot block a merge — see the
-    # merge-queue note at the top of this file. Heavy too (#3683, #3691,
-    # #3737): `!cancelled()` and the heavy literal alone keep it out of the
-    # merge queue, of a light pull request and of a light push, so it runs on
+    # three sides at the top of this file. Heavy too (#3683, #3691, #3737):
+    # `!cancelled()` and the heavy literal alone keep it out of a light pull
+    # request and a light push, so it runs on
     # the debounced push, the nightly, a dispatch and a pull request that
     # carries the `ci:full` label.
     needs: [heavy-gate]
-    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}"
+    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && ((github.event_name != 'pull_request' && (github.event_name != 'push' || needs.heavy-gate.outputs.heavy != 'false')) || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}"
     # Builds the iterion image, spins kind + Helm-installs the cloud
     # stack with its dev Mongo + NATS + SeaweedFS (values-dev.yaml), then
     # exercises the full chain (server → NATS → runner → Mongo →
@@ -1665,7 +1641,7 @@ jobs:
     # It waits for brand and runs behind `!cancelled()` (#3738): skipped on a
     # refused pull request, it must not be created before that run's `test`.
     needs: [brand]
-    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_SMALL_RUNNER || 'arc-runners' }}
     timeout-minutes: 15
     steps:
@@ -1689,8 +1665,8 @@ jobs:
 
   helm-lint:
     # Advisory: not a required check, so it cannot block a merge — see the
-    # merge-queue note at the top of this file.
-    if: "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
+    # three sides at the top of this file.
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
     # Catches values typing drift cheaply (~30s) so a broken values.yaml
     # surfaces before the cloud-e2e kind cluster bootstrap. The
     # --strict pass on values-prod.yaml additionally rejects unknown
@@ -1774,7 +1750,7 @@ jobs:
     # It waits for brand and runs behind `!cancelled()` (#3738): skipped on a
     # refused pull request, it must not be created before that run's `test`.
     needs: [brand]
-    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_LARGE_RUNNER || 'arc-runners' }}
     timeout-minutes: 20
     env:
@@ -1815,14 +1791,12 @@ jobs:
     # `task check`, which NO workflow runs — so it never executed between a
     # pull request and main. Pure shell + grep, no toolchain, seconds.
     #
-    # REQUIRED, so it carries no merge_group skip — deliberately, and the two
-    # go together. A job skipped by a job-level `if:` reports SUCCESS, so a
-    # required check that never ran would satisfy the gate on every queue
-    # entry; the skip and the ruleset entry are one decision, never two. The
-    # header comment carries the full argument.
+    # REQUIRED, so it carries no job-level `if:` — deliberately. A job
+    # skipped by one reports SUCCESS, so a required check that never ran
+    # would satisfy the gate on every pull request. The header comment
+    # carries the full argument.
     #
-    # It is the cheapest thing in the queue to hold a slot for: shell, grep and
-    # sha256, no toolchain, no service, ~40 s.
+    # It is cheap: shell, grep and sha256, no toolchain, no service, ~40 s.
     #
     # It is also the one required job a Homebrew tap update runs, so the
     # check that keeps the tap skip honest (the header) lives here, where
@@ -1834,8 +1808,8 @@ jobs:
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_SMALL_RUNNER || 'arc-runners' }}
     # The other required jobs carry a timeout budget; brand is the one
     # required job without one. Two shell scripts, ~40 s: 10 minutes is ~15x
-    # headroom, and a hung script fails this queue entry instead of holding
-    # the ruleset's check_response_timeout_minutes (60).
+    # headroom, and a hung script fails the check instead of holding the
+    # pull request.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1850,13 +1824,9 @@ jobs:
         # internal/ciguard pins this step: no `if:`, no continue-on-error,
         # and TAP_ONLY byte-equal to the predicate the heavy jobs skip on.
         env:
-          TAP_ONLY: "${{ startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+          TAP_ONLY: "${{ startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
           EVENT_NAME: ${{ github.event_name }}
-          QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          QUEUE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          GH_TOKEN: ${{ github.token }}
           # A workflow- or job-level BASH_ENV would be sourced before the
           # check runs; the step's own value wins.
           BASH_ENV: ""
@@ -1893,7 +1863,7 @@ jobs:
     # type error that exists only against 22.04's headers would still reach a
     # release first. Move this the day that one moves. Its dev packages mirror
     # that workflow's Linux step for the same reason.
-    if: "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1921,7 +1891,7 @@ jobs:
     # job-level `runs-on:` where TestSelfHostedRoutingExpressionsAgree can read
     # it. Inside a matrix `include:` it would be invisible to that guard, which
     # would trade two runner slots for a blind spot in a fork guard.
-    if: "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_SMALL_RUNNER || 'arc-runners' }}
     timeout-minutes: 20
     strategy:
@@ -1946,8 +1916,8 @@ jobs:
 
   govulncheck:
     # Advisory: not a required check, so it cannot block a merge — see the
-    # merge-queue note at the top of this file.
-    if: "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
+    # three sides at the top of this file.
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
     # govulncheck is call-graph aware (only reports CVEs whose vulnerable
     # functions are actually reachable from this codebase). Trivy's
     # filesystem scan catches the broader set including unused-import
@@ -2050,10 +2020,10 @@ jobs:
   fmt-check:
     # Its own name in the checks list, so a verdict about the catalogue's
     # shape is not buried inside `test`. NOT a required check yet — add it
-    # to the ruleset when you want it blocking — but it runs in the merge
-    # queue from day one all the same: a required context that only starts
-    # existing when it is promoted leaves the queue waiting for a check
-    # that never arrives (the note at the top of this file).
+    # to the ruleset when you want it blocking — but it reports from day one
+    # all the same: a required context that only starts existing when it is
+    # promoted leaves every pull request waiting for a check that never
+    # arrives (the note at the top of this file).
     #
     # It is GREEN today, and red only on something worth acting on: a
     # formattable bot that drifted, a file that newly cannot be formatted,
@@ -2061,8 +2031,7 @@ jobs:
     # ratchet — the list stands empty since #1612 gave the writer its
     # multi-line forms, and stays as the guard). `task fmt:check` runs
     # exactly this command.
-    # The org's runners, like every other pure-Go job that stays in the
-    # queue: a GitHub-hosted slot is one of the 20 the org shares, and this
+    # The org's runners, like every other pure-Go job: a GitHub-hosted slot is one of the 20 the org shares, and this
     # job needs nothing a self-hosted image lacks. The expression is the
     # small one, copied byte-for-byte from vendor-check —
     # TestSelfHostedRoutingExpressionsAgree asserts every copy is identical.
@@ -2070,7 +2039,7 @@ jobs:
     # It waits for brand and runs behind `!cancelled()` (#3738): skipped on a
     # refused pull request, it must not be created before that run's `test`.
     needs: [brand]
-    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.merge_group.head_commit.message || github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_SMALL_RUNNER || 'arc-runners' }}
     timeout-minutes: 10
     permissions:
@@ -2095,14 +2064,14 @@ jobs:
 
   docs-links:
     # Advisory: not a required check, so it cannot block a merge — see the
-    # merge-queue note at the top of this file. It reports what a change ADDS
+    # three sides at the top of this file. It reports what a change ADDS
     # to the documentation's broken links (#1233), never the backlog it
     # inherited: the head tree is compared against the base tree, so a page
     # the change did not touch cannot redden it. `task docs:links` is the
-    # whole-tree check. To promote this to a required check: delete the
-    # merge_group skip and the step-level continue-on-error in the same
-    # change, and add it to the ruleset.
-    if: "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
+    # whole-tree check. To promote this to a required check: give it the
+    # required side's condition and delete the step-level continue-on-error
+    # in the same change, and add it to the ruleset.
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -2145,7 +2114,7 @@ jobs:
 
   docs-build:
     # Advisory: not a required check, so it cannot block a merge — see the
-    # merge-queue note at the top of this file. It builds the documentation
+    # three sides at the top of this file. It builds the documentation
     # site the way the `docs` workflow builds it before deploying, and that is
     # the only check that sees a link dead ON THE SITE: `docs-links` resolves
     # a link the way github.com does, and a link can be valid there and dead
@@ -2165,7 +2134,7 @@ jobs:
     # No path filter here, deliberately: the change that broke the site was a
     # Go change under pkg/, and the generated pages in docs/references/ are
     # exactly where a Go change lands.
-    if: "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
+    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_SMALL_RUNNER || 'arc-runners' }}
     timeout-minutes: 15
     permissions:

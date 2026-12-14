@@ -3,7 +3,7 @@
 // `race-shard` and `test-unit` legs in .github/workflows/tests.yml). The partition is a pure
 // function of the package list (and, when given, the weights table): the same
 // commit always produces the same shards, which is what lets three matrix legs
-// of one merge-queue entry agree without communicating.
+// of one run agree without communicating.
 //
 //	testshards                          # debug dump of every shard (n=3)
 //	testshards -n 3 -i 0                # shard 0 of 3, space-joined for `go test`
@@ -217,7 +217,7 @@ func exclude(pkgs []string, filter *regexp.Regexp) []string {
 }
 
 // shardByHash assigns each package to FNV-1a64(path) mod n. Stateless, so a
-// merge-queue entry (one commit, three matrix legs) always agrees, and a
+// run (one commit, three matrix legs) always agrees, and a
 // table-free repartition only ever happens when the package set changes.
 func shardByHash(pkgs []string, n int) [][]string {
 	shards := make([][]string, n)

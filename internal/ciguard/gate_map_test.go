@@ -435,8 +435,8 @@ func TestTheRequiredSetTheMapKeysOnIsTheOneTheRulesetUses(t *testing.T) {
 	t.Parallel()
 
 	m := readGateMap(t)
-	// requiredChecks is a SET: every key is a context the merge queue must
-	// see, and its bool is always true — the staged-ahead-of-the-ruleset one
+	// requiredChecks is a SET: every key is a context the ruleset requires,
+	// and its bool is always true — the staged-ahead-of-the-ruleset one
 	// (`fmt-check`) is distinguished by that list's comment, not by the value.
 	// So the cross-check is membership, and the map is free to say which of
 	// `yes` and `staged` a context is.
@@ -450,7 +450,7 @@ func TestTheRequiredSetTheMapKeysOnIsTheOneTheRulesetUses(t *testing.T) {
 		switch row.Required {
 		case "yes", "staged":
 		default:
-			t.Errorf("requiredChecks holds %q and the gate map says required=%q: a context the queue blocks on "+
+			t.Errorf("requiredChecks holds %q and the gate map says required=%q: a context the ruleset blocks on "+
 				"must be `yes` or `staged` here, or the gate reports a complete run over a context that can refuse a merge",
 				name, row.Required)
 		}

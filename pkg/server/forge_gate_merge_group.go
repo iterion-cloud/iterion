@@ -21,8 +21,8 @@ import (
 // — measured 2026-07-28 on PR #307, 62 minutes in AWAITING_CHECKS with every
 // entry behind it stuck too.
 //
-// WHY THE ENGINE rather than the workflow that mirrors this today
-// (.github/workflows/merge-queue-gate.yml, kept as the documented fallback):
+// WHY THE ENGINE rather than a workflow that mirrors the verdict (the
+// fallback docs/merge-gate.md describes):
 // a required check pinned by NAME alone is satisfied by any credential able to
 // post a commit status, which is the premise #1589 refuses. Authenticating the
 // producer means pinning the ruleset to the App that posts the verdict — and a

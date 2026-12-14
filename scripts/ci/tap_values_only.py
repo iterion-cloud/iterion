@@ -2,8 +2,8 @@
 
 Usage: python3 -I tap_values_only.py BEFORE AFTER
 
-The two files are a Homebrew tap file before and after a pull request or a
-merge-queue entry that skipped tests.yml's heavy checks as a tap update
+The two files are a Homebrew tap file before and after a pull request that
+skipped tests.yml's heavy checks as a tap update
 (scripts/ci/tap-entry-check.sh). A tap update is what
 scripts/update-brew-tap.sh writes: it moves `version` and `sha256` values,
 each from one value it writes — a dotted numeric version, a 64-hex digest —

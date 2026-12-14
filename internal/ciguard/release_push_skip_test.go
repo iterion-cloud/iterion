@@ -56,8 +56,7 @@ const (
 // writer check names it); changing a writer's declaration in .release-it.mjs
 // without touching the workflow (the config check names it); and — the one an
 // adversarial round added, because the first version of this guard was GREEN
-// for it — a path filter ADDED to `pull_request:` or `merge_group:` while the
-// push one stays. Checks (1) to (4) only see a filter MOVED off push.
+// for it — a path filter ADDED to `pull_request:` while the push one stays. Checks (1) to (4) only see a filter MOVED off push.
 //
 // Mutating any of this takes a file on DISK. The guard reads the filesystem,
 // so `go test -overlay` hands it a workflow the walk never sees and comes back
@@ -88,9 +87,7 @@ func TestTheReleaseCommitCreatesNoTestsRun(t *testing.T) {
 	// own workflow-syntax page says it outright — "You should not use path or
 	// branch filtering to skip workflow runs if the workflow is required to
 	// pass before merging", because a skipped run never reports and the check
-	// stays Pending. This file's header records what that costs here: a queue
-	// build with no checks waits for a context that never arrives and dequeues
-	// after sixty minutes.
+	// stays Pending: the pull request waits for a context that never arrives.
 	//
 	// The checks above reject a filter MOVED off `push` (the list then reads
 	// empty there). They are blind to one ADDED alongside it, which is the
@@ -104,7 +101,7 @@ func TestTheReleaseCommitCreatesNoTestsRun(t *testing.T) {
 	if err := yaml.Unmarshal(src, &triggers); err != nil {
 		t.Fatalf("parse %s trigger map: %v", testsWorkflowPath, err)
 	}
-	for _, event := range []string{"pull_request", "merge_group"} {
+	for _, event := range []string{"pull_request"} {
 		// A trigger with no filters parses as nil; anything else that is not
 		// a mapping is a shape this check does not read.
 		filters, ok := triggers.On[event].(map[string]any)
@@ -114,7 +111,7 @@ func TestTheReleaseCommitCreatesNoTestsRun(t *testing.T) {
 		for _, filter := range []string{"paths", "paths-ignore"} {
 			if _, present := filters[filter]; present {
 				t.Errorf("tests.yml's %s trigger carries %q. The REQUIRED checks come from this workflow, and a run a path filter skips never reports them: "+
-					"the check stays Pending, the pull request is blocked, and a queue entry dequeues after sixty minutes. The release skip belongs to `push` ALONE — "+
+					"the check stays Pending and the pull request is blocked. The release skip belongs to `push` ALONE — "+
 					"on push there is no check to withhold, only a run to not create", event, filter)
 			}
 		}

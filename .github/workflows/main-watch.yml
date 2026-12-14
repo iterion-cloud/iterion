@@ -1,4 +1,4 @@
-# main-watch (#3692) keeps main from staying red while the merge queue gates
+# main-watch (#3692) keeps main from staying red while a pull request gates
 # on the light layer only: it judges every run of 🧪 Tests on main — each push
 # and the nightly — and acts, deterministically, with no agent:
 #
