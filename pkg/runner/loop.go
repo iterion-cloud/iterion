@@ -2892,6 +2892,21 @@ func (r *Runner) fireOutcomeEvent(msg *queue.RunMessage, execErr error) {
 	}
 }
 
+// pickupLaunchVars are the inputs a launch delivery hands the engine's start.
+// A run born Exact × Incarnation (store.ExactBirths) carries its born inputs
+// in their exact value class; the message's vars were decoded by
+// encoding/json, every number a float64, so the start would find them unequal
+// to the birth and refuse it. Such a run starts with no vars: its born inputs
+// stand (ADR-181 D3, the engine's post-birth comparison). Every other run
+// starts on the message's vars.
+func pickupLaunchVars(run *store.Run, vars map[string]any) map[string]any {
+	format, protocol := store.ExactBirths.Binding()
+	if run != nil && store.ValueFormat(run.FormatVersion) == format && run.DataProtocol == protocol {
+		return nil
+	}
+	return vars
+}
+
 // executeRun hydrates the IR from the message, builds the runtime
 // engine + Claw executor, then dispatches to Run or Resume based on
 // the message shape.
@@ -3560,11 +3575,12 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		// names are carved out exactly as the admission did (#2416): a
 		// provision's stamped dials must not kill the run at pickup after
 		// the launch was admitted with them.
+		launchVars := pickupLaunchVars(invocation.Run, msg.Vars)
 		if unknown := ir.UnknownInputNames(wf, msg.Vars); len(unknown) > 0 {
 			_, refused := platformcfg.SplitEngineInjectedInputs(unknown)
 			switch {
 			case len(refused) == 0:
-				runErr = engine.Run(ctx, msg.RunID, msg.Vars)
+				runErr = engine.Run(ctx, msg.RunID, launchVars)
 			case !msg.AllowUnknownInputs:
 				runErr = fmt.Errorf("launch input %s names no var of the workflow (declared: %s) — re-launch, or pass allow_unknown_inputs to ride it",
 					strings.Join(refused, ", "), strings.Join(ir.DeclaredVarNames(wf), ", "))
@@ -3573,10 +3589,10 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 			default:
 				runLogger.Warn("launch input %s name(s) no var of the workflow — riding the launch on the operator's opt-out (declared: %s)",
 					strings.Join(refused, ", "), strings.Join(ir.DeclaredVarNames(wf), ", "))
-				runErr = engine.Run(ctx, msg.RunID, msg.Vars)
+				runErr = engine.Run(ctx, msg.RunID, launchVars)
 			}
 		} else {
-			runErr = engine.Run(ctx, msg.RunID, msg.Vars)
+			runErr = engine.Run(ctx, msg.RunID, launchVars)
 		}
 	}
 	// A warm hold keeps the delivery — its lease, its sandbox, its slot —

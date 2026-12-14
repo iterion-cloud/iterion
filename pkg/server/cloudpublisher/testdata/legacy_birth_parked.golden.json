@@ -1,0 +1,70 @@
+{
+  "birth_id": "<volatile>",
+  "execution_epoch": "<volatile>",
+  "format_version": 1,
+  "id": "idem-036b3936-5c06-5a0f-bbd6-b4f5da2b56c3",
+  "execution_context": {
+    "version": 1,
+    "policy": "legacy",
+    "run_store": {
+      "id": "<volatile>",
+      "kind": "filesystem",
+      "namespace": "<volatile>",
+      "required": true
+    },
+    "workspace": {},
+    "workflow": {
+      "workflow_revision": "hash",
+      "workflow_root": "<volatile>"
+    },
+    "lineage": {
+      "root_run_id": "idem-036b3936-5c06-5a0f-bbd6-b4f5da2b56c3",
+      "parent_node_id": "node"
+    },
+    "launch_surface": "cloudpublisher"
+  },
+  "cred_fingerprints": [
+    "fp-capped"
+  ],
+  "capacity_stamped_for": "sha256:1c718f836f8e6b45794cc4576179ddd563b1110835d7007fc813bb19d5aa7df7",
+  "credential_tiers": [
+    "byok"
+  ],
+  "parent_node_id": "node",
+  "shard_label": "shard",
+  "workflow_name": "wf",
+  "workflow_hash": "hash",
+  "file_path": "wf.bot",
+  "permission_mode": "auto",
+  "permission_override": "auto",
+  "retry_policy": {
+    "max_attempts": 4
+  },
+  "status": "failed_resumable",
+  "inputs": {
+    "count": "3",
+    "target": "main"
+  },
+  "created_at": "<volatile>",
+  "updated_at": "<volatile>",
+  "error": "parked: credential at its concurrency cap: api-key(anthropic) \"anthropic-capped\" holds 1/1 alive runs — the run resumes by itself once a slot frees (checked every 2m0s, up to the run's max_wait)",
+  "failure_code": "CRED_SLOT_WAIT",
+  "merge_claimed_at": "0001-01-01T00:00:00Z",
+  "queued_at": "<volatile>",
+  "submission_attempt_at": "<volatile>",
+  "repo_url": "https://forge.example/acme/app.git",
+  "repo_sha": "main",
+  "project_path": "acme/app",
+  "bot_id": "docs-refresh",
+  "key_overrides": {
+    "anthropic": "<key-id>"
+  },
+  "cas_version": 1,
+  "tenant_id": "team-capped",
+  "owner_id": "owner1",
+  "content_boundary": {
+    "kind": "own_keys"
+  },
+  "iterion_version": "<volatile>",
+  "callback_url": "https://callback.example/run"
+}

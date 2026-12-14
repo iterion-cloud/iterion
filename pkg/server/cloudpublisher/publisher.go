@@ -4346,6 +4346,23 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	if p.runPolicyEffective != nil {
 		r.RunPolicy = p.runPolicyEffective(ctx, orgID, tenantID, spec.BotID)
 	}
+	// A store whose birth policy is exact births a fresh launch through the
+	// birth port (launchBirth): phase 0 freezes the launch here, before the
+	// credential walk seals anything, so a launch the exact codec refuses
+	// has had no effect. A completion updates the run it completes and is
+	// never a birth.
+	var exactBirth *launchBirth
+	if prior == nil {
+		exact, err := p.launchBirthsExact(ctx)
+		if err != nil {
+			return runview.LaunchSubmission{}, err
+		}
+		if exact {
+			if exactBirth, err = freezeLaunchBirth(ctx, r, spec.SubmissionKey != ""); err != nil {
+				return runview.LaunchSubmission{}, err
+			}
+		}
+	}
 	// The pinned set is derived ONCE, here, and stamped on the document
 	// before it is persisted: every later resolution of this run (every
 	// resume) replays it from the doc instead of re-reading a source that
@@ -4560,22 +4577,44 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	// armed retry in the one persist: no reader ever sees the park without
 	// its retry, and no failure between two writes strands it.
 	parker := store.AsCapacityParker(p.store)
-	save := p.store.SaveRun
-	if refusal != nil {
-		parkRunOnCredSlot(r, refusal, retryStore)
-		if parker != nil {
-			park := launchCapacityPark(r, refusal)
-			save = func(ctx context.Context, r *store.Run) error { return parker.SaveParkedLaunchRun(ctx, r, park) }
+	if exactBirth != nil {
+		// The Exact birth: the admission outputs join the preimage, then one
+		// insert under the launch's guard. A park the store hosts is armed by
+		// that insert; on a store without one the run is born queued and
+		// parked below by the granular writers (parkQueuedLaunch).
+		var park *store.CapacityPark
+		launchStatus = store.RunStatusQueued
+		if refusal != nil && parker != nil {
+			pk := launchCapacityPark(r, refusal)
+			park = &pk
+			launchStatus = store.RunStatusFailedResumable
 		}
-	}
-	launchStatus = r.Status
-	// PersistLaunchRun, not a PersistLaunch closure over r: a scheduler's
-	// guard runs this write in a transaction the driver replays, and SaveRun
-	// advances r.CASVersion in place — so the replay has to start from the
-	// run as it stood before the first attempt, or it offers a version the
-	// rolled-back document never reached and refuses the launch.
-	if err := store.PersistLaunchRun(ctx, r, save); err != nil {
-		return runview.LaunchSubmission{}, fmt.Errorf("cloudpublisher: save run: %w", err)
+		if err := exactBirth.admit(ctx, r, inputs, creds.stamp(), park); err != nil {
+			return runview.LaunchSubmission{}, err
+		}
+		bound, born, err := exactBirth.birth(ctx, p.store, runID)
+		if err != nil {
+			return runview.LaunchSubmission{}, err
+		}
+		*r, ctx = *born, bound
+	} else {
+		save := p.store.SaveRun
+		if refusal != nil {
+			parkRunOnCredSlot(r, refusal, retryStore)
+			if parker != nil {
+				park := launchCapacityPark(r, refusal)
+				save = func(ctx context.Context, r *store.Run) error { return parker.SaveParkedLaunchRun(ctx, r, park) }
+			}
+		}
+		launchStatus = r.Status
+		// PersistLaunchRun, not a PersistLaunch closure over r: a scheduler's
+		// guard runs this write in a transaction the driver replays, and SaveRun
+		// advances r.CASVersion in place — so the replay has to start from the
+		// run as it stood before the first attempt, or it offers a version the
+		// rolled-back document never reached and refuses the launch.
+		if err := store.PersistLaunchRun(ctx, r, save); err != nil {
+			return runview.LaunchSubmission{}, fmt.Errorf("cloudpublisher: save run: %w", err)
+		}
 	}
 	persisted = true
 
@@ -4593,7 +4632,13 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	}
 
 	if refusal != nil {
-		if parker == nil {
+		if parker == nil && exactBirth != nil {
+			// Born queued: the park is the granular status write and the
+			// arming that follows it, as for a slot lost before publishing.
+			if err := p.parkQueuedLaunch(ctx, r, refusal); err != nil {
+				return runview.LaunchSubmission{}, err
+			}
+		} else if parker == nil {
 			// A parked row nothing wakes is a stuck run: an arming that fails
 			// leaves the deferred choke point above to mark the row
 			// LAUNCH_FAILED, which the caller re-does.

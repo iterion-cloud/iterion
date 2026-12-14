@@ -193,3 +193,14 @@ does not yet replace those paths with private copies or enable exact births.
 
 See [run invocation preparation and termination](run-invocation-preparation.md)
 for prepared bindings, exclusive-birth retirement, and terminal write scopes.
+
+The cloud launch (`cloudpublisher.SubmitLaunch`) births a fresh run through
+the birth port when its store's birth policy is exact: the launch is frozen
+before the credential walk (`store.FreezeRunLaunch`), the admission outputs
+join it (`Admit`), and one `store.PersistLaunchBirth` inserts it under the
+launch's persistence guard, a park the store hosts included. Every later
+write of the launch is bound to the birth it committed. A legacy launch
+keeps its whole-document save, byte for byte
+(`TestLegacyCloudLaunchPersistsTheGoldenDocument`). The runner's pickup of a
+run bound Exact × Incarnation hands the engine no vars: its born inputs
+stand, in their exact value class.

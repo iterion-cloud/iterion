@@ -136,6 +136,7 @@ Birth runs in four phases. Each phase states the effects it is allowed to have.
 - The store adds the fields it mints: `BirthID`, epoch, timestamps, `FormatVersion`, `DataProtocol`.
 - Only the admission park (`SaveParkedLaunchRun`) shares the insert.
 - A refusal runs Phase 1's compensations.
+- The cloud launch births through this port (`store.PersistLaunchBirth`, P8a) when its store's policy is exact; a legacy launch keeps its whole-document save.
 
 **Phase 3 — post-birth.**
 - This phase covers attachment promotion, retry arming, the pickup claim, the pod's effective budget snapshot and the reconciliation of `ExecutionContext.Workspace`.
