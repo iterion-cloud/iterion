@@ -284,7 +284,9 @@ var birthSites = map[string]birthSite{
 // in any position. It refuses a site missing from birthSites, a count that
 // differs from the inventory's, an entry that names no site, and a file
 // spelling a denied name that dot-imports a store package: a name it spells
-// unqualified is no selector.
+// unqualified is no selector. It reads syntax: a creation reached through
+// reflection, by a method name written in a string or built from strings
+// (reflect.Value.MethodByName), is no selector and escapes it.
 func TestEveryBirthSiteIsInventoried(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
