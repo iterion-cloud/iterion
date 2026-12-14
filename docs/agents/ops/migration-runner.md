@@ -7,9 +7,14 @@ migration ledger.
 Every data migration is a registered **step** of one runner
 ([`pkg/migrate`](../../../pkg/migrate/migrate.go)), never a one-off script and
 never a backfill hidden in `EnsureSchema`. A ledger records, per step, what
-was counted, applied and verified. In v7.x the step list
-([`pkg/migrate/epoch`](../../../pkg/migrate/epoch/epoch.go)) is **empty**: the
-runner ships dormant and the boot floor is a no-op on every deployment.
+was counted, applied and verified. In v7.x no step of the list
+([`pkg/migrate/epoch`](../../../pkg/migrate/epoch/epoch.go)) is `Boot`: the
+floor passes an empty or missing ledger, and only an operator's `iterion
+migrate epoch` runs a step. Steps live in `pkg/migrate/steps/<name>`:
+
+| Step | Store | Changes |
+|---|---|---|
+| `bot-sources-dsl-v8` | Mongo | the stored bot sources, by `iterion fix --to v8` ([report](../../migrations/v8.md#stored-bot-sources-in-iterioncloud)) |
 
 ## The step contract
 
@@ -21,6 +26,7 @@ A step implements `migrate.Step`:
 | `Apply` | `Target`, writable; `expected` | refuses (`CountMismatchError`) when the live count is not `expected`; idempotent |
 | `Verify` | `Source`, read-only | records still to change; 0 = done |
 | `Requirements` | — | compiled capabilities `Apply` needs; `Boot` = the floor waits for it |
+| `AppliesTo` (`Scoped`, optional) | `Backend` | false + why: reported `not-applicable`, nothing run or recorded |
 
 The read-only `Source` carries an `fs.FS` confined to the store root (every
 file opened read-only) or a `ReadDB` that exposes reads only and refuses an

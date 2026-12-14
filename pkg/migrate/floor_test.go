@@ -30,15 +30,18 @@ func floorReg(t *testing.T, steps ...migrate.Step) *migrate.Registry {
 	return reg
 }
 
-// The v7.x binary: the epoch registry is empty, and the floor must pass on
-// every deployment that never ran a migration.
+// The v7.x binary: no step of the epoch is one the boot floor waits for or
+// that asks for a capability, and the floor must pass on every deployment
+// that never ran a migration.
 func TestTheDormantEpochPassesAnEmptyOrMissingLedger(t *testing.T) {
 	reg, err := epoch.Registry()
 	if err != nil {
 		t.Fatalf("the epoch registry does not build: %v", err)
 	}
-	if n := len(reg.Steps()); n != 0 {
-		t.Fatalf("the epoch registers %d steps; v7.x ships the runner dormant", n)
+	for _, s := range reg.Steps() {
+		if req := s.Requirements(); req.Boot || len(req.Capabilities) != 0 {
+			t.Fatalf("step %s requires %+v: v7.x ships no step the floor waits for and no capability", s.ID(), req)
+		}
 	}
 	if n := len(epoch.Capabilities()); n != 0 {
 		t.Fatalf("the binary compiles in %d migration capabilities, want none in v7.x", n)

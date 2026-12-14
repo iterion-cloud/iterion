@@ -48,6 +48,10 @@ const (
 	// OutcomeFailed: the operation failed or was refused on this step;
 	// Error says why.
 	OutcomeFailed Outcome = "failed"
+	// OutcomeNotApplicable: the step does not apply to the runner's store
+	// (Scoped); Notes say why. Nothing was read or recorded, and Verify
+	// counts it done.
+	OutcomeNotApplicable Outcome = "not-applicable"
 )
 
 // Report is one step's result.
@@ -163,6 +167,9 @@ func (r *Runner) Unknown(ctx context.Context) ([]Entry, error) {
 	return out, nil
 }
 
+// each runs op on each selected step, in registry order, and stops at the
+// first failure. A step that does not apply to the runner's store
+// (Scoped) is reported OutcomeNotApplicable and op never sees it.
 func (r *Runner) each(ctx context.Context, ids []string, op func(context.Context, Step) (Report, error)) ([]Report, error) {
 	if err := r.check(); err != nil {
 		return nil, err
@@ -173,6 +180,10 @@ func (r *Runner) each(ctx context.Context, ids []string, op func(context.Context
 	}
 	var reports []Report
 	for _, s := range steps {
+		if applies, reason := appliesTo(s, r.Handles.Backend()); !applies {
+			reports = append(reports, Report{StepID: s.ID(), Summary: s.Summary(), Outcome: OutcomeNotApplicable, Notes: []string{reason}})
+			continue
+		}
 		rep, err := op(ctx, s)
 		if err != nil {
 			rep.StepID, rep.Summary, rep.Outcome, rep.Error = s.ID(), s.Summary(), OutcomeFailed, err.Error()

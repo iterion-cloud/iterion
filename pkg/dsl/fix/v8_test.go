@@ -452,6 +452,21 @@ func TestV8ProjectRootDroppedWhereItReadsTheSame(t *testing.T) {
 	}
 }
 
+// The result names the diagnostics its kept rewrites remove: the C171 of
+// the node whose project_root: true sat beside visibility, and nothing a
+// rewrite left in place. A file no rewrite fixes a diagnostic of names
+// none.
+func TestV8ResultNamesTheDiagnosticsTheRewritesFix(t *testing.T) {
+	_, res := runCase(t, "project-root")
+	if len(res.Fixes) != 1 || res.Fixes[0].Code != ir.DiagMemoryVisibilityConflict || res.Fixes[0].NodeID != "both" {
+		t.Fatalf("fixes = %+v, want the C171 of node both alone", res.Fixes)
+	}
+	_, left := runCase(t, "project-root-left")
+	if len(left.Fixes) != 0 {
+		t.Fatalf("a file left as it is names fixes %+v", left.Fixes)
+	}
+}
+
 // project_root: true alone in an enabled block has no rewrite that reads
 // the same in iterion.cloud: it is left, and the profile with it — profile
 // 2 does not read the property.

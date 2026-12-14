@@ -3,11 +3,13 @@
 // items its --census reports, and the capabilities the binary compiles in.
 //
 // It lives apart from pkg/migrate so a step implemented in its own
-// package can import the migrate seam while this list imports the step.
-// The step list is empty in v7.x: the runner ships dormant, and the floor
-// is a no-op on every deployment whose ledger is empty or missing. The
-// census items are the v8 cut's preflight (pkg/migrate/preflight): they
-// read and record nothing, so they leave the floor dormant.
+// package (pkg/migrate/steps/<name>) can import the migrate seam while
+// this list imports the step. In v7.x no step is Boot and none asks for a
+// capability: the floor is a no-op on every deployment whose ledger is
+// empty or missing, and a step runs only when an operator runs `iterion
+// migrate epoch`. The census items are the v8 cut's preflight
+// (pkg/migrate/preflight): they read and record nothing, so they leave the
+// floor dormant.
 package epoch
 
 import (
@@ -15,12 +17,17 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/preflight"
+	"github.com/iterion-cloud/iterion/pkg/migrate/steps/dslv8"
 )
 
 // steps returns the epoch's steps in apply order. A step joins by being
 // appended here; its id never changes once shipped.
 func steps() []migrate.Step {
-	return nil
+	return []migrate.Step{
+		// v8 reads syntax profile 2 only: the stored bot sources are
+		// rewritten with iterion fix --to v8 while 7.x reads both (#4216).
+		&dslv8.Step{},
+	}
 }
 
 // censusItems returns the census items --census reports, in report order.

@@ -75,6 +75,47 @@ func RunnerContract(t *testing.T, b Backend) {
 		}
 	})
 
+	// A step whose records live on another store is reported not
+	// applicable by every operation: its census never runs (the census
+	// below would fail on its write), nothing reaches the ledger, and a
+	// verify counts it done. The step after it runs as ever.
+	t.Run("AStepThatDoesNotApplyReadsAndRecordsNothing", func(t *testing.T) {
+		env := b.New(t)
+		Seed(t, env, "a", "b")
+		scoped := &RecordsStep{StepID: "a-" + stepID, Records: env.Records, WriteInCensus: true, NotOn: env.Handles.Backend()}
+		next := &RecordsStep{StepID: "b-" + stepID, Records: env.Records}
+		r := mustRunner(t, env, none, scoped, next)
+		notApplicable := func(op string, reps []migrate.Report) {
+			t.Helper()
+			if len(reps) == 0 || reps[0].StepID != scoped.StepID || reps[0].Outcome != migrate.OutcomeNotApplicable ||
+				reps[0].State != "" || reps[0].Count != 0 || !slices.Equal(reps[0].Notes, []string{NotOnReason}) {
+				t.Fatalf("%s: reports %+v, want %s not applicable with its reason and no state", op, reps, scoped.StepID)
+			}
+			if _, ok := entry(t, env.Ledger, scoped.StepID); ok {
+				t.Fatalf("%s recorded a step that does not apply to this store", op)
+			}
+		}
+		reps, err := r.Census(ctx, nil)
+		if err != nil {
+			t.Fatalf("census: %v", err)
+		}
+		notApplicable("census", reps)
+		if len(reps) != 2 || reps[1].Outcome != migrate.OutcomeCensused || reps[1].Count != 2 {
+			t.Fatalf("census reports = %+v, want the next step censused counting 2", reps)
+		}
+		reps, err = mustRunner(t, env, none, scoped).Apply(ctx, nil, migrate.ApplyOptions{})
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		notApplicable("apply", reps)
+		allAt(t, env, 1, "a", "b")
+		reps, err = mustRunner(t, env, none, scoped).Verify(ctx, nil)
+		if err != nil {
+			t.Fatalf("verify of a step that does not apply: %v, want it done", err)
+		}
+		notApplicable("verify", reps)
+	})
+
 	t.Run("ApplyRefusesAStepWithNoCensus", func(t *testing.T) {
 		env := b.New(t)
 		Seed(t, env, "a")

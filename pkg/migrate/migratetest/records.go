@@ -77,12 +77,26 @@ type RecordsStep struct {
 	// an operation started meanwhile sees of an apply still re-taking its
 	// census.
 	Censused func()
+	// NotOn makes the step not apply to that backend (migrate.Scoped):
+	// its records live elsewhere.
+	NotOn migrate.Backend
 }
+
+// NotOnReason is the reason a RecordsStep with NotOn gives on its backend.
+const NotOnReason = "fixture: the records live on another store"
 
 func (s *RecordsStep) ID() string      { return s.StepID }
 func (s *RecordsStep) Summary() string { return "move every fixture record from v1 to v2" }
 func (s *RecordsStep) Requirements() migrate.Requirements {
 	return migrate.Requirements{Capabilities: s.Caps, Boot: s.Boot}
+}
+
+// AppliesTo implements migrate.Scoped: every backend but NotOn.
+func (s *RecordsStep) AppliesTo(b migrate.Backend) (bool, string) {
+	if s.NotOn != "" && b == s.NotOn {
+		return false, NotOnReason
+	}
+	return true, ""
 }
 
 // Census implements migrate.Step on the read-only source.
