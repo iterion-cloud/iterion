@@ -221,13 +221,15 @@ func (o SweepOutcome) Stopped() bool { return o.Ran && len(o.Report.Survivors) =
 // orphaned by the TERM to its parent — that no later scan can find again.
 //
 // budget bounds the retries: no attempt starts past it, and an attempt whose
-// program has not proven it runs is cut at it, so an exec that hangs before
-// reaching the container ends the sweep within budget. A program that has
-// proven it runs — the first line it prints arrived, so its exec reached the
+// program has not proven it runs is cut sweepLineGrace past it, so an exec
+// that hangs before reaching the container ends the sweep then. A program
+// that has proven it runs — its running line arrived, so its exec reached the
 // container — is never cut by budget: cutting it is the one way left to lose
 // what it already signalled, and its phases are bounded by their own
 // deadlines. It runs to its end within SweepAttemptBound, however crowded the
-// container and loaded the machine make its scans.
+// container and loaded the machine make its scans. The proof is the line's
+// arrival, not the program's start: a program whose line takes longer than
+// sweepLineGrace past the budget to reach the client is cut all the same.
 func (c *Completion) Sweep(run Run, budget time.Duration) SweepOutcome {
 	return c.sweep(run, budget, SweepAttemptBound)
 }
@@ -240,6 +242,12 @@ const SweepAttemptBound = 60 * time.Second
 // sweepRunningLine is the line a sweep's program prints first: its arrival
 // proves the exec reached the container and the program runs.
 const sweepRunningLine = "iterion-sweep-running"
+
+// sweepLineGrace is how long past its budget a sweep waits for its running
+// line before cutting the attempt: a program that started just before the
+// budget ran out may already be signalling while its line crosses the
+// stream to the client.
+const sweepLineGrace = 2 * time.Second
 
 // sweep is Sweep with the bound of one attempt.
 func (c *Completion) sweep(run Run, budget, attemptBound time.Duration) SweepOutcome {
@@ -272,8 +280,8 @@ func (c *Completion) sweep(run Run, budget, attemptBound time.Duration) SweepOut
 const sweepDrainBound = 2 * time.Second
 
 // sweepOnce runs one attempt of the sweep, bounded by attemptBound from its
-// start and, until its program prints sweepRunningLine, by deadline, and
-// reports whether its exec reached the container.
+// start and, unless sweepRunningLine arrived by sweepLineGrace past deadline,
+// by that instant, and reports whether its exec reached the container.
 func (c *Completion) sweepOnce(run Run, script string, deadline time.Time, attemptBound time.Duration) (SweepOutcome, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), attemptBound)
 	defer cancel()
@@ -287,8 +295,8 @@ func (c *Completion) sweepOnce(run Run, script string, deadline time.Time, attem
 	if drainBound == 0 {
 		drainBound = proc.SetWaitDelay(cmd, sweepDrainBound)
 	}
-	// The report is read off stdout as it arrives: the running line it
-	// begins with lifts the budget's cut.
+	// The report is read off stdout as it arrives: the running line, once
+	// it arrives, lifts the budget's cut.
 	if cmd.Stdout != nil {
 		return SweepOutcome{Err: fmt.Errorf("the exec that sweeps session %s cannot run: its driver took its stdout, which holds the sweep's report", c.mark)}, true
 	}
@@ -298,7 +306,7 @@ func (c *Completion) sweepOnce(run Run, script string, deadline time.Time, attem
 	if cmd.Stderr == nil {
 		cmd.Stderr = &stderrBuf
 	}
-	cut := time.AfterFunc(time.Until(deadline), func() {
+	cut := time.AfterFunc(time.Until(deadline)+sweepLineGrace, func() {
 		if !stdout.running() {
 			cancel()
 		}

@@ -249,14 +249,19 @@ client, and nothing in the pod.
      exec`, and the other steps before its start) — is
      tried again, backing off: the exec path a stream was lost on is often
      down a little longer than the stream. Any other unfinished attempt is
-     final: it may have signalled processes no later scan can find again. The
-     whole sweep ends within three minutes — ten seconds on a cancel — and
-     two seconds past that at most, for a killed client something still holds
-     the output of. The node fails with a `sandbox.ExecStatusUnknownError`
-     saying what the sweep stopped and what it could not do; never a success
-     carrying a partial output.
+     final: it may have signalled processes no later scan can find again.
+     The sweep's budget — three minutes, ten seconds on a cancel — bounds its
+     retries: no attempt starts past it, and an attempt whose program has not
+     proven it runs (its running line has not reached the engine two seconds
+     past the budget) is cut then. A program that proved it runs is never cut
+     by the budget, since cutting it may leave what it already signalled
+     unaccounted for: its attempt ends within one minute of its start
+     (`sandbox.SweepAttemptBound`). A killed client something still holds the
+     output of adds two seconds at most. The node fails with a
+     `sandbox.ExecStatusUnknownError` saying what the sweep stopped and what
+     it could not do; never a success carrying a partial output.
    - **An end the sweep could not settle** — its program never ran to its end
-     within its budget, or something it signalled survived its KILL — leaves
+     within its bounds, or something it signalled survived its KILL — leaves
      the command possibly running: the error is an ambiguous effect
      (`runtime.AmbiguousEffect`). A process of the uid no one can read is named
      and settles nothing either way. An ambiguous effect is recorded as
@@ -300,7 +305,8 @@ The existing `AMBIGUOUS_EFFECT` classification reaches these boundaries too:
   join, even under `best_effort` or beside a human pause. This includes every
   branch cancellation: parent stop, sibling failure, budget refusal and pause.
   The grace remains five seconds (`ITERION_BRANCH_CANCEL_GRACE` overrides it);
-  a cancelled sandbox sweep can take ten seconds plus two for its client.
+  a cancelled sandbox sweep can take ten seconds, plus one minute for an
+  attempt whose program proved it runs, plus two for its client.
   Increasing the grace can let the sweep settle; expiry never proves it did.
   The service's drain also preserves the engine's recorded failure rather
   than replacing its code with `INTERRUPTED`.

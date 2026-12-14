@@ -301,9 +301,10 @@ func TestSandboxedToolNodeCancelLetsASlowSweepFinish(t *testing.T) {
 	dir := t.TempDir()
 	heart := filepath.Join(dir, "heartbeat")
 	e := newTestClawExecutor(NewRegistry(), &ir.Workflow{}, WithWorkDir(dir))
-	// The sweep's program runs at once and its exec ends twice its budget
-	// later.
-	const budget, delay = 2 * time.Second, 4 * time.Second
+	// The sweep's program runs at once and its exec ends four times its
+	// budget later, past the two seconds its running line gets beyond the
+	// budget.
+	const budget, delay = 2 * time.Second, 8 * time.Second
 	e.sweepBudgetOnCancel = budget
 	run := &execClientRun{client: "waits", dir: dir, running: heart, sweepDelay: delay}
 	e.SetSandbox(run)

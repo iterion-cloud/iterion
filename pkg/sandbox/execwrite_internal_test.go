@@ -163,10 +163,12 @@ func (r *scriptedRun) Exec(context.Context, []string, ExecOpts) (ExecResult, err
 }
 func (r *scriptedRun) Cleanup(context.Context) error { return nil }
 
-// settlingSweepBudget is the budget of a sweep a test expects to settle: its
-// last attempt runs the real sweep program over this host's /proc, which a
-// loaded machine makes take seconds, and a sweep its budget kills does not
-// settle. A sweep that makes no second attempt ends at once, whatever it is.
+// settlingSweepBudget is the budget of a sweep a test expects to settle: it
+// leaves room, on a loaded machine, for the pause after a first attempt that
+// never reached the container and for the second attempt to start and print
+// its running line. Past that line its program is bounded by its attempt's
+// bound, not by this budget. A sweep that makes no second attempt ends at
+// once, whatever it is.
 const settlingSweepBudget = 3 * time.Minute
 
 // Only an exec that never reached the container is tried again: it signalled
@@ -182,14 +184,14 @@ func TestSweepRetriesOnlyAnExecThatNeverReachedTheContainer(t *testing.T) {
 	}
 }
 
-// A sweep whose program never proved it runs ends within its budget, however
-// long its exec would hang.
+// A sweep whose program never proved it runs ends within its budget and the
+// grace its running line gets, however long its exec would hang.
 func TestSweepEndsWithinItsBudget(t *testing.T) {
 	hangs := &scriptedRun{steps: []string{"sleep 30"}}
 	start := time.Now()
 	o := NewCompletion("t").Sweep(hangs, time.Second)
-	if took := time.Since(start); took > 5*time.Second {
-		t.Fatalf("a sweep with a budget of 1s took %s", took)
+	if took := time.Since(start); took > time.Second+sweepLineGrace+4*time.Second {
+		t.Fatalf("a sweep with a budget of 1s and a line grace of %s took %s", sweepLineGrace, took)
 	}
 	if o.Stopped() {
 		t.Fatal("a sweep cut by its budget proved the command stopped")
@@ -214,20 +216,21 @@ func (r *slowedRun) Cleanup(context.Context) error { return nil }
 
 // A sweep whose program runs in the container is not cut by its budget: it
 // may already have signalled what no later scan finds again, and its phases
-// keep their own bounds. Twice its budget long, it still settles (#4088).
+// keep their own bounds. Twice its budget and line grace long, it still
+// settles (#4088).
 func TestSweepLetsARunningProgramOutliveItsBudget(t *testing.T) {
 	const budget = 2 * time.Second
-	o := NewCompletion("t").Sweep(&slowedRun{delay: 2 * budget}, budget)
+	o := NewCompletion("t").Sweep(&slowedRun{delay: 2 * (budget + sweepLineGrace)}, budget)
 	if !o.Stopped() {
 		t.Fatalf("a running sweep slower than its %s budget did not settle: %v", budget, o.Err)
 	}
 }
 
 // A program that proved it runs is still bounded: its attempt is cut at the
-// attempt's bound, past its budget, and settles nothing.
+// attempt's bound, past its budget and line grace, and settles nothing.
 func TestSweepCutsARunningProgramAtItsAttemptBound(t *testing.T) {
 	hangs := &scriptedRun{steps: []string{"echo " + sweepRunningLine + "; exec sleep 30"}}
-	const budget, bound = 500 * time.Millisecond, 2 * time.Second
+	const budget, bound = 500 * time.Millisecond, 500*time.Millisecond + sweepLineGrace + 2*time.Second
 	start := time.Now()
 	o := NewCompletion("t").sweep(hangs, budget, bound)
 	took := time.Since(start)
@@ -239,6 +242,28 @@ func TestSweepCutsARunningProgramAtItsAttemptBound(t *testing.T) {
 	}
 	if o.Stopped() || hangs.attempts != 1 {
 		t.Fatalf("a program cut at its attempt bound: attempts=%d stopped=%v, want one attempt and an unsettled end", hangs.attempts, o.Stopped())
+	}
+}
+
+// A program that started before its budget ran out may have signalled before
+// its running line crosses the stream to the client: a line that arrives
+// within sweepLineGrace past the budget still lifts the cut, and the attempt
+// runs to its own bound. The step delays the line itself, so that the cut
+// kills the process holding stdout and no drain blurs when it fell.
+func TestSweepWaitsALateRunningLineOutPastItsBudget(t *testing.T) {
+	late := &scriptedRun{steps: []string{"sleep 1; echo " + sweepRunningLine + "; exec sleep 30"}}
+	const budget, bound = 500 * time.Millisecond, 4 * time.Second
+	start := time.Now()
+	o := NewCompletion("t").sweep(late, budget, bound)
+	took := time.Since(start)
+	if took < bound {
+		t.Fatalf("a program whose running line arrived 1s late was cut after %s, before its attempt bound of %s: the budget of %s cut it", took, bound, budget)
+	}
+	if took > bound+5*time.Second {
+		t.Fatalf("a running program with an attempt bound of %s took %s", bound, took)
+	}
+	if o.Stopped() || late.attempts != 1 {
+		t.Fatalf("a program cut at its attempt bound: attempts=%d stopped=%v, want one attempt and an unsettled end", late.attempts, o.Stopped())
 	}
 }
 
