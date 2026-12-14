@@ -308,7 +308,12 @@ decides whatever another marker's probe met: a valid manifest beside a
 that stat. The walk up from a workflow file to the bundle it belongs to reads
 a permission or a symlink loop met ABOVE the file's own directory as no
 bundle there and climbs on — such a file may be another user's, in a shared
-`/tmp` — while any other error, a transient one included, stops it. The
+`/tmp` — while any other error, a transient one included, stops it. A
+launch refusal the run console shows names what the walk met relative to
+the launched file — `../manifest.yaml` for the manifest of the bundle a
+`workflows/` export belongs to — never by the server's absolute path; the
+OS error stays in its text and its chain. `run` and `validate` keep the
+names the operator typed. The
 catalogue's discovery walk (`bundle.DirClaim`) reads a directory no marker
 claims and one marker cannot probe as no bundle, the error as the claim's
 reason.
