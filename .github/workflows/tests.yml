@@ -19,16 +19,15 @@ name: 🧪 Tests
 # older one: the heavy load after merges is one witness of the merged batch at
 # a time (ADR-173), not one heavy run per merge.
 #
-# `paths-ignore` keeps a release from costing a heavy run: no run is CREATED
-# for a release commit. The release commit is written by the job token, whose
-# push starts no run at all; version.yml reads this filter over the committed
-# diff and dispatches 🧪 Tests when the release writes beyond these paths
-# (scripts/ci/releaseflow, ADR-187). That dispatched run is a heavy one, as
-# every dispatch is: a release that realigns floors costs a heavy run, where
-# its push cost a debounced one. It is scoped to `push` alone — a pull request
-# touching these files still runs the full suite, and the nine other workflows that fire on push
-# (images, release, docs) are untouched, which `[skip ci]` in the release
-# message could not have said.
+# `paths-ignore` keeps a release from costing a heavy run. The release commit
+# itself starts no run: the release app writes it with a `[skip ci]`
+# paragraph (ADR-187), and version.yml's dispatches are the release's only
+# runs. version.yml reads this filter over the committed diff and dispatches
+# 🧪 Tests when the release writes beyond these paths (scripts/ci/releaseflow).
+# That dispatched run is a heavy one, as every dispatch is: a release that
+# realigns floors costs a heavy run, where its push would have cost a
+# debounced one. It is scoped to `push` alone — a pull request touching these
+# files still runs the full suite.
 #
 # The paths are what a release writes, each by a declared writer: package.json
 # (release-it's bump), CHANGELOG.md (.release-it.mjs `infile`),

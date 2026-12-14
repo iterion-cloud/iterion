@@ -824,7 +824,7 @@ func forgeTaggedWithBackdoor(t *testing.T, w *world, f *flow, rc releaseCommit) 
 		ci.FileChanges.Additions = append(ci.FileChanges.Additions, fileAddition{Path: p, Contents: base64.StdEncoding.EncodeToString([]byte(files[p]))})
 	}
 	other := w.gh.client()
-	sha, err := other.CreateCommitOnBranch(ctx, ci)
+	sha, err := w.gh.appClient().CreateCommitOnBranch(ctx, ci)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -882,7 +882,7 @@ func forgeNoIntentRelease(t *testing.T, w *world, f *flow, run, version string) 
 	for _, p := range slices.Sorted(maps.Keys(files)) {
 		ci.FileChanges.Additions = append(ci.FileChanges.Additions, fileAddition{Path: p, Contents: base64.StdEncoding.EncodeToString(files[p])})
 	}
-	sha, err := other.CreateCommitOnBranch(ctx, ci)
+	sha, err := w.gh.appClient().CreateCommitOnBranch(ctx, ci)
 	if err != nil {
 		t.Fatal(err)
 	}

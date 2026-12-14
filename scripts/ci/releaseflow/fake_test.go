@@ -32,6 +32,15 @@ import (
 const (
 	fakeRepo  = "iterion-cloud/iterion"
 	fakeToken = "job-token"
+	// fakeAppToken is the release app's installation token. The fake holds
+	// both tokens to main's ruleset as GitHub does: createCommitOnBranch is
+	// refused with the job token and the app token is refused everywhere
+	// else, so a flow that sends either one to the wrong place goes red.
+	fakeAppToken = "app-token"
+	// fakeAppAuthor is the identity GitHub writes on a commit the release
+	// app's token creates.
+	fakeAppAuthorName  = "iterion-cloud-release[bot]"
+	fakeAppAuthorEmail = "368886220+iterion-cloud-release[bot]@users.noreply.github.com"
 )
 
 // fakeGitHub is GitHub as releaseflow uses it, backed by a real bare
@@ -45,14 +54,23 @@ type fakeGitHub struct {
 	bare string
 	srv  *httptest.Server
 
-	mu       sync.Mutex
-	calls    []string // "METHOD path", in order
-	commits  []commitInput
-	created  map[string]bool // commits createCommitOnBranch wrote
-	releases map[string]*release
-	writes   []releaseWrite // every release create and edit, in order
-	nextID   int64
-	runs     map[string][]workflowRun // by workflow file
+	mu      sync.Mutex
+	calls   []string // "METHOD path", in order
+	commits []commitInput
+	created map[string]bool // commits createCommitOnBranch wrote
+	// jobTokenCommits counts createCommitOnBranch calls made with the job
+	// token, and appTokenElsewhere every other call made with the app's:
+	// both stay empty for a flow that sends each token where it belongs.
+	jobTokenCommits   int
+	appTokenElsewhere []string
+	// authorName and authorEmail, when set, replace the release app's
+	// identity on the next commits: a commit GitHub signed under another
+	// bot account.
+	authorName, authorEmail string
+	releases                map[string]*release
+	writes                  []releaseWrite // every release create and edit, in order
+	nextID                  int64
+	runs                    map[string][]workflowRun // by workflow file
 	// dispatched records every dispatch accepted, "file@ref" plus its
 	// inputs.
 	dispatched []string
@@ -151,7 +169,16 @@ func newFakeGitHub(t *testing.T, bare string) *fakeGitHub {
 }
 
 func (f *fakeGitHub) client() *client {
-	c := newClient(f.srv.URL, f.srv.URL+"/graphql", fakeRepo, fakeToken)
+	return f.clientWith(fakeToken)
+}
+
+// appClient is a client on the release app's token: the committer.
+func (f *fakeGitHub) appClient() *client {
+	return f.clientWith(fakeAppToken)
+}
+
+func (f *fakeGitHub) clientWith(token string) *client {
+	c := newClient(f.srv.URL, f.srv.URL+"/graphql", fakeRepo, token)
 	c.http = f.srv.Client()
 	c.http.Timeout = 2 * time.Minute
 	return c
@@ -200,12 +227,24 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer "+fakeToken {
+	auth := r.Header.Get("Authorization")
+	if auth != "Bearer "+fakeToken && auth != "Bearer "+fakeAppToken {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"message": "Bad credentials"})
 		return
 	}
 	f.calls = append(f.calls, r.Method+" "+r.URL.RequestURI())
 	body, _ := io.ReadAll(r.Body)
+	commit := r.URL.Path == "/graphql" && strings.Contains(string(body), "createCommitOnBranch")
+	switch {
+	case commit && auth != "Bearer "+fakeAppToken:
+		f.jobTokenCommits++
+		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"createCommitOnBranch": nil}, "errors": []map[string]string{{"type": "FORBIDDEN", "message": "Repository rule violations found: the job token cannot write main"}}})
+		return
+	case !commit && auth == "Bearer "+fakeAppToken:
+		f.appTokenElsewhere = append(f.appTokenElsewhere, r.Method+" "+r.URL.RequestURI())
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": "Resource not accessible by integration"})
+		return
+	}
 	if r.URL.Path == "/graphql" {
 		f.graphql(w, body)
 		return
@@ -413,8 +452,9 @@ func (f *fakeGitHub) graphql(w http.ResponseWriter, body []byte) {
 }
 
 // writeCommit applies the file changes to the base's tree in a private
-// index, commits it as GitHub would (committer GitHub, author the token's
-// bot) and moves the branch under the compare-and-swap.
+// index, commits it as GitHub would (committer GitHub, author the release
+// app's bot, whose token alone may write it) and moves the branch under the
+// compare-and-swap.
 func (f *fakeGitHub) writeCommit(in commitInput) (string, error) {
 	index := filepath.Join(f.t.TempDir(), "index")
 	env := []string{"GIT_INDEX_FILE=" + index}
@@ -449,7 +489,7 @@ func (f *fakeGitHub) writeCommit(in commitInput) (string, error) {
 		msg += "\n\n" + in.Message.Body
 	}
 	sha, err := f.git(msg, []string{
-		"GIT_AUTHOR_NAME=github-actions[bot]", "GIT_AUTHOR_EMAIL=41898282+github-actions[bot]@users.noreply.github.com",
+		"GIT_AUTHOR_NAME=" + cmp.Or(f.authorName, fakeAppAuthorName), "GIT_AUTHOR_EMAIL=" + cmp.Or(f.authorEmail, fakeAppAuthorEmail),
 		"GIT_COMMITTER_NAME=GitHub", "GIT_COMMITTER_EMAIL=noreply@github.com",
 	}, "commit-tree", tree, "-p", in.ExpectedHeadOid)
 	if err != nil {
@@ -819,6 +859,7 @@ func fixtureManifest(floor string) string {
 func (w *world) flow(log io.Writer) *flow {
 	return &flow{
 		gh:           w.gh.client(),
+		committer:    w.gh.appClient(),
 		git:          repo{dir: w.work, env: gittest.Env()},
 		repo:         fakeRepo,
 		latestScript: w.latestScript,

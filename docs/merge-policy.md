@@ -34,6 +34,14 @@ on the integrated tree.
   with the [parked-gate](#a-parked-gate-decided-2026-11-10) admin merge; or the
   operator's [direct-landing lane](#the-operator-direct-landing-lane-decided-2026-10-22)
   — local gate and train, CI as witness.
+- **`main`'s ruleset** (29414654, from the first release written by the
+  release app; ADR-187's amendment of 2026-12-14): squash-only pull
+  requests, and `test`, `vendor-check`, `golangci` and `brand` required,
+  each pinned to GitHub Actions (integration 15368), so a status posted by
+  hand through the statuses API does not count. Two bypass actors: the
+  release app `iterion-cloud-release`, for the release commit, and the admin
+  role in `pull_request` mode — an admin still merges a pull request
+  `--admin` (a parked gate, the train), but nothing pushes `main` directly.
 - **The queue machinery is removed** (#3757 step 9): `merge-queue-gate.yml`,
   `merge-queue-churn.yml`, the `merge_group` branches of `tests.yml` and the
   queue tests of `internal/ciguard`. `tests.yml` no longer triggers on
@@ -1099,9 +1107,11 @@ representative concurrent CI runs demonstrate the result.
 
 ## The operator direct-landing lane (decided 2026-10-22)
 
-Operator-led chantiers may land without a pull request: a **train**
+Operator-led chantiers may land without a pull request's review gate: a **train**
 (the branch rebased onto `origin/main`, the full required-check set reproduced
-locally ON THE INTEGRATED TREE), then a direct push to `main`. The lane's
+locally ON THE INTEGRATED TREE), then an admin merge of its pull request:
+since 2026-12-14 `main`'s ruleset admits no direct push, not even an admin's
+(below). The lane's
 contract — the exhaustive local gate (`task ci:gate`), the converged adversarial loop, the
 `Adversarial-Rounds:` / `Adversarial-Model:` / `Landing-Train:` trailers, the
 post-hoc CI witness, the red-`main` priority and the duty to warn sessions

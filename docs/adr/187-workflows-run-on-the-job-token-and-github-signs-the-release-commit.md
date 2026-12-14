@@ -577,6 +577,68 @@ Still to observe at the first release under the job token:
 - the `workflow_run` chain Tests → Version → Release (dispatch) →
   brew-update.
 
+## Amendment — the release app writes the release commit (2026-12-14)
+
+At publication the repository ruleset 18857412 was disabled: it refused the
+release commit (no bypass for the job token) and every merge (`revi/review`
+is required and Revi posts no verdict). `main` was left with
+`deletion` and `non_fast_forward` alone, so a red pull request could merge.
+The owner decided on 2026-12-14 to restore the required checks, and to keep
+the release automatic through a dedicated app. GitHub Actions cannot be a
+bypass actor of a repository ruleset (the API answers 422), so the job
+token cannot carry the release commit past them.
+
+- **The app.** `iterion-cloud-release` (App ID 6208162), owned by
+  `iterion-cloud` and installable on that account only, without a webhook.
+  It is installed on `iterion-cloud/iterion` alone, with `contents: write`
+  and the mandatory `metadata: read`, and nothing else. Its private key is
+  a secret of the environment `release`. That environment admits `main`'s
+  workflow runs alone (a custom branch rule, not "protected branches"), and
+  admins cannot bypass it. This supersedes "no long-lived App private key is
+  stored in GitHub" for this one key.
+- **One step holds the token.**
+  - `version.yml`'s `publish` job enters the environment and mints an
+    installation token narrowed to this repository's contents
+    (`create-github-app-token`, pinned by SHA). The action revokes the token
+    when the job ends.
+  - Only the write step receives it, as `RELEASE_COMMIT_TOKEN`.
+    `releaseflow` writes the release commit with it (`createCommitOnBranch`)
+    and nothing else. The markers, the tag, the Release and the dispatches
+    stay on the job token.
+- **The tag is never created with the app's token.** A tag pushed by an app
+  starts the `push: tags` runs of `release.yml`, `release-images.yml` and
+  `image.yml`, a second time after the dispatches.
+- **The release commit starts no run.** Its body opens with a `[skip ci]`
+  paragraph, and the trailers stay last. An app's push starts the `on: push`
+  runs its paths match (`docs.yml`, `image.yml`, `trivy.yml`), where the
+  job token's started none. With the paragraph, the release's only runs are
+  still `version.yml`'s dispatches, unchanged.
+- **Adoption goes by identity.** `findRelease`, read by reconcile and
+  `verify-tag` too, adopts a release commit only when:
+  - its author's noreply address, read raw (`%ae`, which no `.mailmap`
+    rewrites), carries the account id: the app's
+    (`368886220+iterion-cloud-release[bot]@…`), or the job token's for the
+    releases written before it (`41898282+github-actions[bot]@…`);
+  - GitHub signed it, and the single parent, the run, its intent and the
+    derivation prove it is the release.
+
+  A name alone is refused. `publish` checks the identity of the commit it
+  has just written, before the tag: a release written under another one
+  stops there, pending. The token is read once and leaves the environment,
+  so no child process of `publish` inherits it.
+- **The ruleset follows the first release through the app.** `main` regains:
+  - `pull_request`, squash only;
+  - `required_status_checks` on `test`, `vendor-check`, `golangci` and
+    `brand`. `revi/review` stays out while Revi posts no verdict.
+
+  The app is its bypass actor for the release commit. The admin role keeps
+  a bypass in `pull_request` mode (owner, 2026-12-14): an admin still merges
+  a pull request `--admin` — the parked-gate merge, the train's admin squash
+  (`scripts/ci/train/land.go`) — but nothing pushes `main` directly. The
+  four checks are pinned to GitHub Actions (integration 15368), so a status
+  posted by hand through the statuses API does not count. The app's bypass
+  itself is proven by the first release after the ruleset.
+
 ## Options considered
 
 - **An `iterion-cloud` App right away.** A drop-in replacement for the
