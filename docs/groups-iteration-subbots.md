@@ -164,7 +164,16 @@ workflow w:
   (`EMFILE`, `ENFILE`, `ENOMEM`, `EAGAIN`, `EINTR`, `EIO`, `ESTALE`) — in
   its error chain, or in its text where the DSL loader (a main or fragment
   read, `E046`) or the compiler (a prompt include, `C055`) keeps only the
-  read error's words. A
+  read error's words. The chain includes the probe of the child's bundle: a
+  manifest, `skills/` or `presets/` that cannot be read for another reason
+  than its absence is the error of the bundle's opening, never a "not a
+  bundle" verdict that compiles the child without the prompts only its
+  bundle puts in scope ([bundles](bundles.md#layout)). The text is read where
+  a read error prints the errno — after `path: `, closing the text, the
+  error before a `; ` or a new line, or the read refusal before its ` — `
+  remedy — so an author's name that merely spells one (an include
+  `notes: input/output error.md` that does not exist) stays `IR_UNLOADABLE`.
+  A
   routing-fold refusal
   reads the root run's frozen policy and launch rows, the run's permission,
   and, when neither the run nor the child's node or workflow sets a

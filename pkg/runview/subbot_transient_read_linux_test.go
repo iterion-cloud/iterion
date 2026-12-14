@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -212,4 +213,174 @@ func TestSubbotChildRefusal_AMomentaryEMFILEOnTheLoadersReadStaysUntyped(t *test
 			t.Fatalf("the same child does not compile once descriptors are back: %v", err)
 		}
 	})
+}
+
+// manifestOnlyChild names a system prompt only its bundle's prompts/ puts in
+// scope: compiled loose, it fails C003 (unknown prompt), a refusal no retry
+// changes.
+const manifestOnlyChild = `schema empty:
+  ok: bool
+
+prompt usr:
+  Do something.
+
+agent start:
+  model: "test-model"
+  input: empty
+  output: empty
+  system: sys
+  user: usr
+
+workflow minimal:
+  entry: start
+  start -> done
+`
+
+// manifestOnlyBundle writes a bundle marked by its manifest alone — no
+// skills/ or presets/ — with a sibling entry and a workflows/ export, and
+// returns its directory.
+func manifestOnlyBundle(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "kid")
+	writeFile(t, dir, "manifest.yaml", "name: kid\nschema_version: 1\n")
+	writeFile(t, dir, "prompts/sys.md", "You are the child.\n")
+	for _, name := range []string{"main.bot", "extend.bot", "workflows/export.bot"} {
+		writeFile(t, dir, name, manifestOnlyChild)
+	}
+	return dir
+}
+
+// procSelfMem opens as a regular file and fails its first read with EIO —
+// the shape of a transient I/O error on a read, met where the manifest
+// probe reads.
+const procSelfMem = "/proc/self/mem"
+
+// A manifest-only bundle child whose manifest read meets a transient OS
+// error at the bundle probe: the openers hand that error up, so the refusal
+// of the child keeps it in its chain and stays the untyped error every
+// retry layer re-drives — never the loose compile's C003, typed
+// IR_UNLOADABLE, of a bundle the probe failed to see. Once the manifest
+// reads cleanly, the same child compiles. The studio's, the CLI's and the
+// dispatcher's runners compile a child through CompileSubbotWorkflow; the
+// cloud runner opens its bundle (OpenWorkflowPathBundle) and compiles it
+// (CompileOpenedWorkflowPath) as two steps.
+func TestSubbotChildRefusal_ATransientErrnoAtTheBundleProbeStaysUntyped(t *testing.T) {
+	if _, err := os.ReadFile(procSelfMem); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("precondition: reading %s = %v, want EIO", procSelfMem, err)
+	}
+	for _, runner := range []struct {
+		name    string
+		compile func(path, dir string) error
+	}{
+		{"studio, CLI and dispatcher", func(path, dir string) error {
+			_, _, _, err := CompileSubbotWorkflow(path, nil, dir, store.RunTrustDefault)
+			return err
+		}},
+		{"cloud runner", func(path, dir string) error {
+			b, err := OpenWorkflowPathBundle(path)
+			if err != nil {
+				return err
+			}
+			_, _, err = CompileOpenedWorkflowPath(path, b, dir, store.RunTrustDefault)
+			return err
+		}},
+	} {
+		for _, entry := range []string{"main.bot", "extend.bot", "workflows/export.bot"} {
+			t.Run(runner.name+"/"+entry, func(t *testing.T) {
+				dir := manifestOnlyBundle(t)
+				path := filepath.Join(dir, filepath.FromSlash(entry))
+				manifest := filepath.Join(dir, "manifest.yaml")
+				if err := os.Rename(manifest, manifest+".real"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(procSelfMem, manifest); err != nil {
+					t.Fatal(err)
+				}
+				cerr := runner.compile(path, dir)
+				if !errors.Is(cerr, syscall.EIO) {
+					t.Fatalf("the child under a failing manifest read = %v, want the probe's EIO in its chain", cerr)
+				}
+				requireRetryableRefusal(t, cerr)
+				if err := os.Remove(manifest); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(manifest+".real", manifest); err != nil {
+					t.Fatal(err)
+				}
+				if err := runner.compile(path, dir); err != nil {
+					t.Fatalf("the same child does not compile once its manifest reads: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// Every opener a workflow path goes through hands up the EMFILE its bundle
+// probe meets while the process is out of descriptors — never the (nil, nil)
+// of a loose file — and opens the bundle once descriptors are back.
+func TestBundleOpeners_AMomentaryEMFILEAtTheProbeIsTheirError(t *testing.T) {
+	dir := manifestOnlyBundle(t)
+	openers := []struct {
+		name string
+		open func() (*bundle.Bundle, error)
+	}{
+		{"OpenForWorkflow main.bot", func() (*bundle.Bundle, error) { return bundle.OpenForWorkflow(filepath.Join(dir, "main.bot")) }},
+		{"OpenForWorkflow export", func() (*bundle.Bundle, error) {
+			return bundle.OpenForWorkflow(filepath.Join(dir, "workflows", "export.bot"))
+		}},
+		{"OpenForWorkflowHandedOver export", func() (*bundle.Bundle, error) {
+			return bundle.OpenForWorkflowHandedOver(filepath.Join(dir, "workflows", "export.bot"))
+		}},
+		{"ResolveBundleFromFilePath main.bot", func() (*bundle.Bundle, error) { return ResolveBundleFromFilePath(filepath.Join(dir, "main.bot")) }},
+		{"ResolveBundleFromFilePath sibling entry", func() (*bundle.Bundle, error) {
+			return ResolveBundleFromFilePath(filepath.Join(dir, "extend.bot"))
+		}},
+		{"OpenWorkflowPathBundle export", func() (*bundle.Bundle, error) {
+			return OpenWorkflowPathBundle(filepath.Join(dir, "workflows", "export.bot"))
+		}},
+	}
+	type outcome struct {
+		b   *bundle.Bundle
+		err error
+	}
+	got := make([]outcome, len(openers))
+	release := exhaustDescriptors(t)
+	for i, o := range openers {
+		got[i].b, got[i].err = o.open()
+	}
+	release()
+	for i, o := range openers {
+		if got[i].b != nil || !errors.Is(got[i].err, syscall.EMFILE) {
+			t.Errorf("%s under an exhausted limit = (%v, %v), want the probe's EMFILE", o.name, got[i].b, got[i].err)
+		}
+		b, err := o.open()
+		if err != nil || b == nil || b.PromptsDir == "" {
+			t.Errorf("%s once descriptors are back = (%+v, %v), want the bundle with its prompts", o.name, b, err)
+		}
+	}
+}
+
+// A child whose prompt includes a file its author named after a transient
+// errno, and that does not exist: the compile fails C055 on ENOENT, the same
+// on every attempt, and the refusal stays IR_UNLOADABLE — the errno words
+// sit inside the name, not where the read error prints its errno.
+func TestSubbotChildRefusal_AnIncludeNamedAfterAnErrnoStaysTyped(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.EIO, syscall.EMFILE, syscall.ESTALE} {
+		for _, name := range []string{"notes: " + errno.Error() + ".md", "notes: " + errno.Error()} {
+			t.Run(name, func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "child.bot")
+				writeFile(t, dir, "child.bot", strings.Replace(includeChild, `{{include "notes.md"}}`, `{{include "`+name+`"}}`, 1))
+				_, _, _, cerr := CompileSubbotWorkflow(path, nil, dir, store.RunTrustDefault)
+				if cerr == nil || !strings.Contains(cerr.Error(), "C055") || !strings.Contains(cerr.Error(), name) {
+					t.Fatalf("compile = %v, want a C055 naming the include %q", cerr, name)
+				}
+				ref := runtime.SubbotChildRefusal(`compile child "child.bot"`, cerr)
+				var re *runtime.RuntimeError
+				if !errors.As(ref, &re) || re.Code != store.FailureIRUnloadable {
+					t.Fatalf("refusal = %v, want IR_UNLOADABLE: no retry creates the include", ref)
+				}
+			})
+		}
+	}
 }

@@ -53,8 +53,13 @@ func Detect(path string) (Kind, error) {
 	if info.IsDir() {
 		// Directory bundle: look for `main.bot` at the root.
 		for _, name := range botFileNames {
-			if _, err := os.Stat(filepath.Join(path, name)); err == nil {
+			p := filepath.Join(path, name)
+			_, err := os.Stat(p)
+			if err == nil {
 				return KindBundleDir, nil
+			}
+			if !absentEntry(err) {
+				return KindBot, fmt.Errorf("bundle: stat %s: %w", p, err)
 			}
 		}
 		return KindBot, fmt.Errorf("bundle: %s is a directory but contains no main.bot at root%s", path, noMainBotHint(path))
@@ -344,9 +349,13 @@ func assembleBundle(dir, mainPath, handedOver string) (*Bundle, error) {
 	if b.IterPath == "" {
 		for _, name := range botFileNames {
 			p := filepath.Join(dir, name)
-			if _, err := os.Stat(p); err == nil {
+			_, err := os.Stat(p)
+			if err == nil {
 				b.IterPath = p
 				break
+			}
+			if !absentEntry(err) {
+				return nil, fmt.Errorf("bundle: stat %s: %w", p, err)
 			}
 		}
 	}
@@ -354,7 +363,10 @@ func assembleBundle(dir, mainPath, handedOver string) (*Bundle, error) {
 		return nil, fmt.Errorf("bundle: %s contains no main.bot at root%s", dir, noMainBotHint(dir))
 	}
 	// Each layout dir resolves to its absolute path when present, "" when
-	// absent. Driven by a table so the names live only in bundle.go.
+	// absent. Driven by a table so the names live only in bundle.go. A stat
+	// that fails for another reason than absence is the open's error: read
+	// as absent, the directory's prompts or skills would vanish from the
+	// run without a word.
 	for _, d := range []struct {
 		name string
 		dst  *string
@@ -365,7 +377,11 @@ func assembleBundle(dir, mainPath, handedOver string) (*Bundle, error) {
 		{DirPresets, &b.PresetsDir},
 	} {
 		p := filepath.Join(dir, d.name)
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
+		isDir, err := dirMarker(p)
+		if err != nil {
+			return nil, fmt.Errorf("bundle: stat %s: %w", p, err)
+		}
+		if isDir {
 			*d.dst = p
 		}
 	}

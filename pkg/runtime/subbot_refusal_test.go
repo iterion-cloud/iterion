@@ -85,11 +85,18 @@ func TestSubbotChildRefusal_FlattenedOSErrorIsReadByItsText(t *testing.T) {
 		{syscall.EACCES, true}, {syscall.ENOENT, true},
 	} {
 		t.Run(tc.errno.Error(), func(t *testing.T) {
-			cause := fmt.Errorf("parse error: %s", fmt.Sprintf(`/w/main.bot:1:1: error [E046]: import "lib/helper.bot": cannot read lib/helper.bot: open /w/lib/helper.bot: %v — Create the fragment under the bot's lib/ directory`, tc.errno))
-			err := SubbotChildRefusal(`compile child "main.bot"`, cause)
-			var re *RuntimeError
-			if typed := errors.As(err, &re); typed != tc.typed {
-				t.Fatalf("refusal over a flattened %v = %#v, typed %v, want typed %v", tc.errno, err, typed, tc.typed)
+			for _, text := range []string{
+				fmt.Sprintf(`parse error: /w/main.bot:1:1: error [E046]: import "lib/helper.bot": cannot read lib/helper.bot: open /w/lib/helper.bot: %v`, tc.errno),
+				fmt.Sprintf(`parse error: /w/main.bot:1:1: error [E046]: import "lib/helper.bot": cannot read lib/helper.bot: open /w/lib/helper.bot: %v — Create the fragment under the bot's lib/ directory`, tc.errno),
+				fmt.Sprintf(`compile error: error [C055]: prompt "sys": include "notes.md": open /w/notes.md: %v`, tc.errno),
+				fmt.Sprintf(`compile error: error [C055]: prompt "sys": include "a.md": open /w/a.md: %v; include "b.md": nested deeper than 8 levels`, tc.errno),
+				fmt.Sprintf("parse error: cannot read lib/a.bot: open /w/lib/a.bot: %v\nsecond diagnostic", tc.errno),
+			} {
+				err := SubbotChildRefusal(`compile child "main.bot"`, errors.New(text))
+				var re *RuntimeError
+				if typed := errors.As(err, &re); typed != tc.typed {
+					t.Fatalf("refusal over a flattened %v (%q) = %#v, typed %v, want typed %v", tc.errno, text, err, typed, tc.typed)
+				}
 			}
 		})
 	}
@@ -104,5 +111,30 @@ func TestSubbotChildRefusal_ErrnoWordsOutsideAReadErrorStayTyped(t *testing.T) {
 	var re *RuntimeError
 	if !errors.As(err, &re) || re.Code != store.FailureIRUnloadable {
 		t.Fatalf("refusal = %#v, want a RuntimeError coded IR_UNLOADABLE", err)
+	}
+}
+
+// An author's words that merely spell a transient errno — a prompt include
+// or a fragment named after one, absent (ENOENT, the same on every attempt)
+// — leave the refusal IR_UNLOADABLE: the errno text is read only where a
+// read error prints it, closing the text or one of its segments, never
+// inside a name that goes on.
+func TestSubbotChildRefusal_ErrnoWordsInAnAuthoredNameStayTyped(t *testing.T) {
+	for _, errno := range transientOSErrnos {
+		for _, tc := range []struct{ name, cause string }{
+			{"include with an extension", fmt.Sprintf(`compile error: error [C055]: prompt "sys": include "notes: %[1]v.md": lstat /w/notes: %[1]v.md: no such file or directory`, errno)},
+			{"include without an extension", fmt.Sprintf(`compile error: error [C055]: prompt "sys": include "notes: %[1]v": lstat /w/notes: %[1]v: no such file or directory`, errno)},
+			{"name going on in parentheses", fmt.Sprintf(`compile error: error [C055]: prompt "sys": include "notes: %[1]v (copy).md": lstat /w/notes: %[1]v (copy).md: no such file or directory`, errno)},
+			{"quoted name", fmt.Sprintf(`compile error: error [C003]: node "start" property "system" references unknown prompt "x: %v"`, errno)},
+			{"fragment", fmt.Sprintf(`parse error: /w/main.bot:1:1: error [E046]: import "lib/x: %[1]v.bot": no such fragment (lib/x: %[1]v.bot)`, errno)},
+		} {
+			t.Run(errno.Error()+"/"+tc.name, func(t *testing.T) {
+				err := SubbotChildRefusal(`compile child "main.bot"`, errors.New(tc.cause))
+				var re *RuntimeError
+				if !errors.As(err, &re) || re.Code != store.FailureIRUnloadable {
+					t.Fatalf("refusal = %#v, want a RuntimeError coded IR_UNLOADABLE", err)
+				}
+			})
+		}
 	}
 }
