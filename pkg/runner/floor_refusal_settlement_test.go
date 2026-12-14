@@ -67,11 +67,13 @@ func claim(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id s
 // then processOne's tail in its order: the classification, the release of a
 // refused resume, the outcome decision and the record of the delivery's end.
 //
-// A run that has a checkpoint to resume from stays resumable, whatever state
-// the delivery meets it in: failed_resumable with BOT_REQUIRES_NEWER_ENGINE,
-// its checkpoint kept, so the resume after the cure (a deploy, a bot edit,
-// the hatch) re-enters where its nodes stopped. Only a launch with nothing
-// behind it ends terminal failed. Every refusal is acked, and a redelivery of
+// A run that executed stays resumable, whatever state the delivery meets it
+// in: failed_resumable with BOT_REQUIRES_NEWER_ENGINE, its checkpoint kept
+// when it has one, so the resume after the cure (a deploy, a bot edit, the
+// hatch) re-enters where its nodes stopped. A launch whose run carries a
+// checkpoint is one, converted or not (the running row below meets no lease
+// authority, so no adoption converts it). Only a launch with nothing behind
+// it ends terminal failed. Every refusal is acked, and a redelivery of
 // the same message is dropped instead of looping on the same arithmetic.
 func TestFloorRefusal_settlesEveryDeliveryTheWayItsRunCanBeCured(t *testing.T) {
 	rows := []floorSettlementRow{
@@ -84,6 +86,32 @@ func TestFloorRefusal_settlesEveryDeliveryTheWayItsRunCanBeCured(t *testing.T) {
 					store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending}, []store.RunStatus{store.RunStatusRunning}); err != nil || !ok {
 					t.Fatalf("the drain's park: ok=%v err=%v", ok, err)
 				}
+				return queuedAt
+			},
+			wantStatus: store.RunStatusFailedResumable, wantCheckpoint: true, wantRunFailed: 1,
+		},
+		{
+			name: "a launch redelivered after a drain parked its run failed_resumable before its first checkpoint",
+			arrange: func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time {
+				queuedAt := time.Now().UTC()
+				if err := st.SaveRun(ctx, &store.Run{ID: id, WorkflowName: "main", TenantID: "team-1", OwnerID: "u1",
+					Status: store.RunStatusQueued, QueuedAt: &queuedAt}); err != nil {
+					t.Fatal(err)
+				}
+				claim(t, ctx, st, id)
+				if ok, err := st.UpdateRunOutcome(ctx, id, store.RunStatusFailedResumable, "drain",
+					store.RunOutcomeMeta{Continuation: store.ContinuationRedeliveryPending}, []store.RunStatus{store.RunStatusRunning}); err != nil || !ok {
+					t.Fatalf("the drain's park: ok=%v err=%v", ok, err)
+				}
+				return queuedAt
+			},
+			wantStatus: store.RunStatusFailedResumable, wantRunFailed: 1,
+		},
+		{
+			name: "a launch meeting its run running with a checkpoint, unadopted",
+			arrange: func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time {
+				queuedAt := parkedWithCheckpoint(t, ctx, st, id, store.RunStatusFailedResumable)
+				claim(t, ctx, st, id)
 				return queuedAt
 			},
 			wantStatus: store.RunStatusFailedResumable, wantCheckpoint: true, wantRunFailed: 1,
@@ -227,6 +255,9 @@ func settleFloorRefusal(t *testing.T, row floorSettlementRow, build string, unor
 		if !resumable && !strings.Contains(hint, "RE-LAUNCH") {
 			t.Fatalf("run_failed hint = %q on a terminal launch: the cure ends with a re-launch", hint)
 		}
+		if strings.Contains(hint, "checkpoint is kept") != row.wantCheckpoint {
+			t.Fatalf("run_failed hint = %q: says the checkpoint is kept on a run whose checkpoint is %v", hint, row.wantCheckpoint)
+		}
 		if strings.Contains(hint, AllowUnorderedBuildEnv) != unorderable {
 			t.Fatalf("run_failed hint = %q: names the escape hatch %v, want %v", hint, !unorderable, unorderable)
 		}
@@ -278,4 +309,89 @@ func floorRefusedMessage(t *testing.T, id string, publishedAt time.Time, prior *
 		msg.Resume = &queue.ResumeSpec{PriorStatus: *prior}
 	}
 	return msg
+}
+
+// casFailingStore fails the next UpdateRunOutcome with a store error: the
+// adoption's promote CAS meeting an outage.
+type casFailingStore struct {
+	*store.FilesystemRunStore
+	fail bool
+}
+
+func (s *casFailingStore) UpdateRunOutcome(ctx context.Context, id string, status store.RunStatus, runErr string, meta store.RunOutcomeMeta, expectedFrom []store.RunStatus) (bool, error) {
+	if s.fail {
+		s.fail = false
+		return false, errors.New("injected: store outage on the adoption's promote")
+	}
+	return s.FilesystemRunStore.UpdateRunOutcome(ctx, id, status, runErr, meta, expectedFrom)
+}
+
+// TestFloorRefusal_keepsAnOrphanResumableWhenItsAdoptionWriteFails drives a
+// launch that meets its run running with a checkpoint, under a lease
+// authority, and whose adoption's promote fails on a store error: the
+// adoption falls through without converting the launch. The floor refusal
+// then reads the checkpoint on the run, and leaves it failed_resumable — not
+// terminal failed over the nodes it executed.
+func TestFloorRefusal_keepsAnOrphanResumableWhenItsAdoptionWriteFails(t *testing.T) {
+	pinEngineBuild(t, "v3.112.7+abc123def456")
+	t.Setenv(AllowUnorderedBuildEnv, "")
+	t.Setenv("ITERION_SANDBOX_DEFAULT", "none")
+	ctx := store.WithIdentity(context.Background(), "team-1", "u1")
+	fs, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "run-orphan-floor-refused"
+	queuedAt := parkedWithCheckpoint(t, ctx, fs, id, store.RunStatusFailedResumable)
+	claim(t, ctx, fs, id)
+	st := &casFailingStore{FilesystemRunStore: fs, fail: true}
+	msg := floorRefusedMessage(t, id, queuedAt.Add(time.Millisecond), nil)
+	r := &Runner{cfg: Config{Store: st, WorkDir: t.TempDir(), Logger: iterlog.Nop()}, lockLivenessOverride: true}
+
+	pre := r.resolveDeliveryPreconditions(context.Background(), msg)
+	if !pre.proceed || pre.preRun.Status != store.RunStatusRunning {
+		t.Fatalf("the delivery was not admitted on a running run: %s", pre.op)
+	}
+	runCtx, err := store.BindRunValueFormat(store.WithIdentity(withPickedRun(context.Background(), pre.picked), "team-1", "u1"), pre.preRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adopt := r.adoptRunningUnderLock(runCtx, msg, pre.preRun, &fakeDelivery{delivered: 2}, time.Now().Add(runningAdoptionFloor+time.Hour))
+	if !adopt.proceed || msg.Resume != nil || st.fail {
+		t.Fatalf("fixture: the adoption must fall through on its failed promote, the launch unconverted (proceed=%v resume=%v cas pending=%v)", adopt.proceed, msg.Resume != nil, st.fail)
+	}
+	if execErr := r.executeRun(runCtx, msg, nil, nil); !errors.Is(execErr, ErrBotRequiresNewerEngine) {
+		t.Fatalf("executeRun err = %v, want the engine-floor refusal", execErr)
+	}
+
+	doc, err := fs.LoadRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Status != store.RunStatusFailedResumable || doc.FailureCode != store.FailureBotRequiresNewerEngine || doc.ContinuationState != store.ContinuationFinal {
+		t.Fatalf("run is %s/%s/%q, want failed_resumable/BOT_REQUIRES_NEWER_ENGINE/final: an orphan that executed is never written terminal failed by a floor refusal", doc.Status, doc.FailureCode, doc.ContinuationState)
+	}
+	if doc.Checkpoint == nil || doc.Checkpoint.NodeID != "gate" {
+		t.Fatalf("checkpoint = %+v, want the one at gate kept", doc.Checkpoint)
+	}
+	failed := lastEventOf(t, st, id, store.EventRunFailed)
+	if failed == nil {
+		t.Fatal("no run_failed event")
+	}
+	if hint, _ := failed.Data["hint"].(string); !strings.Contains(hint, "then resume: the checkpoint is kept") {
+		t.Fatalf("run_failed hint = %q, want the resume after the cure, the checkpoint kept", hint)
+	}
+}
+
+// A refusal that could not read its run cannot see whether the run executed:
+// it settles failed_resumable, the status that loses no checkpoint, whatever
+// shape the delivery has.
+func TestFloorRefusalStatus_settlesAnUnreadRunResumable(t *testing.T) {
+	launch := &queue.RunMessage{RunID: "r"}
+	if got := floorRefusalStatus(launch, nil); got != store.RunStatusFailedResumable {
+		t.Fatalf("an unread run settles %s, want failed_resumable", got)
+	}
+	if got := floorRefusalStatus(launch, &store.Run{ID: "r"}); got != store.RunStatusFailed {
+		t.Fatalf("a launch whose run carries no checkpoint settles %s, want failed", got)
+	}
 }

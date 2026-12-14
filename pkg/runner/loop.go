@@ -1180,9 +1180,9 @@ func classifyExecResult(execErr error, runID string) execOutcome {
 	// ordered against: a comparison between two constants, so every
 	// redelivery reaches the same verdict. Ack — the refusal is already
 	// settled (floorRefusalStatus): a launch with nothing behind it terminal,
-	// a resume still queued released back where it waits, any other resume
-	// failed_resumable with its checkpoint; the cure is a deploy or a bot
-	// edit, then a fresh launch or the resume.
+	// a resume still queued released back where it waits, any other run that
+	// executed failed_resumable, its checkpoint kept; the cure is a deploy or
+	// a bot edit, then a fresh launch or the resume.
 	//
 	// Both shapes are raised before the engine runs, which is what the
 	// status asks of its readers: nothing executed, so nothing is banked
