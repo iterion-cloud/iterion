@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 )
 
 // The writer refuses when it cannot tell the size it received from the size
@@ -187,11 +189,16 @@ func TestSweepRetriesOnlyAnExecThatNeverReachedTheContainer(t *testing.T) {
 // A sweep whose program never proved it runs ends within its budget and the
 // grace its running line gets, however long its exec would hang.
 func TestSweepEndsWithinItsBudget(t *testing.T) {
+	// The drain bound is pinned short so the limit below measures the cut,
+	// which ADR-127 and docs/sandbox.md state as two seconds past the budget.
+	t.Setenv(proc.WaitDelayEnv, "100ms")
 	hangs := &scriptedRun{steps: []string{"sleep 30"}}
 	start := time.Now()
 	o := NewCompletion("t").Sweep(hangs, time.Second)
-	if took := time.Since(start); took > time.Second+sweepLineGrace+4*time.Second {
-		t.Fatalf("a sweep with a budget of 1s and a line grace of %s took %s", sweepLineGrace, took)
+	// A literal, not derived from sweepLineGrace, so a wider grace turns this
+	// red: 1s budget + 2s line grace + 2s of slack for a loaded machine.
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("a sweep with a budget of 1s took %s, past the 2s line grace and 2s of slack", took)
 	}
 	if o.Stopped() {
 		t.Fatal("a sweep cut by its budget proved the command stopped")
