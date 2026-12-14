@@ -49,8 +49,10 @@ version: 2.8.0
 ## would fail at its first parse of a fragment, one older than the release
 ## that reads `contract` (3.150.0, the higher of the two) at its first parse
 ## of the main — the floor keeps such a runner from admitting the bundle.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= next"
 ## 2.5.0 — the entry precondition's refusal is a NAMED fail node
 ## (`workspace_not_a_repo`, code WORKSPACE_NOT_A_REPO, terminal), so the
 ## code reaches the RUN's own `failure_code` / `error` — read by `iterion
@@ -123,6 +125,7 @@ when_to_use: |
   feature_prompt at the new .bot file to author.
 author: SocialGouv (devthejo) — feature-dev/main.bot
 category: build
+tier: stable
 tags: [ships-code, git]
 schema_version: 1
 

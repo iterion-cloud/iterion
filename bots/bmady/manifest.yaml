@@ -36,6 +36,7 @@ when_to_use: |
   collaborate on the plan rather than hand off an autonomous run.
 author: SocialGouv (devthejo) — bmady/main.bot
 category: build
+tier: alpha
 tags: [planning, ships-code]
 schema_version: 1
 
@@ -68,5 +69,7 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= next"

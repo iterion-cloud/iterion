@@ -61,6 +61,7 @@ when_to_use: |
   is exactly what a migration must preserve.
 author: SocialGouv (devthejo) — golden-master/main.bot
 category: harden
+tier: beta
 tags: [tests, ships-code]
 schema_version: 1
 
@@ -85,8 +86,10 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of each of the four .bot files): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= next"
 
 ## The run writes its repository: the oracle campaign commits in stride and
 ## promote_audit/emit_runner commit in the run's workspace. The runner banks

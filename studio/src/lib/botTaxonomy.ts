@@ -5,7 +5,7 @@
  * AND order; edit both together. The category set is
  * CLOSED: a seventh slug is a product decision, not an opportunistic edit.
  * The tag seed is deliberately NOT mirrored — its only consumers are
- * Go-side (the C271 lint hint, the fleet gate); when a second studio
+ * Go-side (the C273 lint hint, the fleet gate); when a second studio
  * consumer needs it, serve the vocabulary from the API instead of
  * re-creating a third copy.
  */
@@ -33,6 +33,42 @@ export const UNCATEGORIZED = {
   title: "Uncategorized",
   tagline: "visible, never hidden",
 } satisfies BotCategory;
+
+/**
+ * The bot tiers — studio-side mirror of BotTiers in pkg/bundle/vocab.go, the
+ * CLOSED maturity set a manifest `tier:` declares (the server refuses any
+ * other value at decode). Read-only: no studio surface edits a tier.
+ */
+export const BOT_TIERS = ["stable", "beta", "alpha", "internal"] as const;
+export type BotTier = (typeof BOT_TIERS)[number];
+
+export interface TierBadge {
+  label: string;
+  variant: "accent" | "info" | "warning" | "neutral";
+  title: string;
+}
+
+const TIER_BADGES: Record<BotTier, TierBadge> = {
+  stable: { label: "Stable", variant: "accent", title: "Tier: stable — a proven product bot" },
+  beta: { label: "Beta", variant: "info", title: "Tier: beta — working, not yet proven live" },
+  alpha: { label: "Alpha", variant: "warning", title: "Tier: alpha — experimental or unproven" },
+  internal: {
+    label: "Internal",
+    variant: "neutral",
+    title: "Tier: internal — runs the operations of the repository that ships it",
+  },
+};
+
+/**
+ * The badge of a bot's declared tier, or null when it declares none. A value
+ * outside the set (a newer server's tier) is shown as declared, never hidden.
+ */
+export function tierBadge(tier: string | undefined): TierBadge | null {
+  const declared = (tier ?? "").trim().toLowerCase();
+  if (declared === "") return null;
+  if ((BOT_TIERS as readonly string[]).includes(declared)) return TIER_BADGES[declared as BotTier];
+  return { label: declared, variant: "neutral", title: `Tier: ${declared}` };
+}
 
 /**
  * The display name of a preset: its trimmed display_name, else its name —

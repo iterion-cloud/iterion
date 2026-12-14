@@ -56,7 +56,7 @@ func TestAProfileTwoBundleWithoutAManifestDrawsC252(t *testing.T) {
 // A child the walk could not read is named (C253), so profile 1 is never
 // taken for "checked".
 func TestAnUnreadChildDrawsC253(t *testing.T) {
-	m := &bundle.Manifest{Name: "probe"}
+	m := &bundle.Manifest{Tier: bundle.TierBeta, Name: "probe"}
 	diags := CheckConsistency(Input{Manifest: m, Syntax: bundle.SyntaxRequirements{Profile: 1, Unread: []string{"../sib/main.bot"}}, EngineBuild: "v" + parser.ProfileSince[2]})
 	if len(diags) != 1 || diags[0].Code != DiagProfileChildUnread || !strings.Contains(diags[0].Message, "../sib/main.bot") {
 		t.Fatalf("unread child: %v", diags)

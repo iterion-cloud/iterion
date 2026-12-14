@@ -377,6 +377,7 @@ when_to_use: |
   DOCS only (never code logic) and commits.
 author: SocialGouv (devthejo) — docs-refresh/main.bot
 category: document
+tier: stable
 tags: [docs, ships-code]
 schema_version: 1
 
@@ -421,9 +422,11 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
   ## >= 3.168.0: routing-field `{{vars.*}}` resolution in `backend:`
   ## (the campaign node's llm_backend) shipped with v3.168.0; on an
   ## older runner the bundle would admit and die at its first
   ## delegation. The 3.141 floor predates this feature.
-  iterion: ">= 3.225.0"
+  iterion: ">= next"

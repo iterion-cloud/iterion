@@ -40,6 +40,7 @@ when_to_use: |
   stops reporting is noticed.
 author: SocialGouv (devthejo) — bots/security-posture/main.bot
 category: harden
+tier: alpha
 tags: [security, scheduled, board, triage]
 schema_version: 1
 
@@ -79,5 +80,7 @@ launch:
 ## The security-alert endpoints (forge_security_alerts_url,
 ## forge_dismiss_alerts_url) and the security_alerts scope ship in v7.46.0:
 ## a build below it refuses the scope at its strict manifest decode.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 7.46.0"
+  iterion: ">= next"

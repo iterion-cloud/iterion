@@ -81,6 +81,7 @@ when_to_use: |
   major_policy: attempt.
 author: SocialGouv (devthejo) — secured-renovacy/main.bot
 category: harden
+tier: beta
 tags: [deps, upgrade, ships-code]
 schema_version: 1
 
@@ -110,10 +111,12 @@ launch:
 ## loop caps written as expressions (`as package_loop("vars.max_packages_per_run + 1")`)
 ## are evaluated from 3.148.0 — a runner between the two would admit the
 ## bundle and fail to compile it. The floor is the higher of the two.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
   ## The floor `[matching: ...]` asks for (parser.VarMatchingSince, via
   ## bundle's syntax-floor table): below it the engine does not know the
   ## form and refuses the FILE as a parse error rather than the bundle as
   ## an unmet requirement. C252 asks for it; `cmd/release-floors` moves it
   ## at the cut.
-  iterion: ">= 3.225.0"
+  iterion: ">= next"

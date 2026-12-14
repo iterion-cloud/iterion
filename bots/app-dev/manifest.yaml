@@ -92,6 +92,7 @@ when_to_use: |
   gate. A re-run against the generated app evolves it.
 author: SocialGouv (devthejo) — app-dev/main.bot
 category: build
+tier: beta
 tags: [ships-code, git]
 schema_version: 1
 
@@ -163,5 +164,7 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= next"

@@ -59,6 +59,7 @@ version: 0.5.0
 ## Telegram, the forge issue reporter, the daily digest and the session
 ## mode are the next slices of the same epic.
 category: operate
+tier: alpha
 description: |
   Production watchdog for ONE deployed application (scheduled ticks,
   zero LLM in this slice — the compiled workflow contains no agent or
@@ -175,5 +176,7 @@ launch:
 ## floor is the release the bot was authored and verified against, not a
 ## named engine feature. A runner older than this release refuses the
 ## bundle at admission instead of failing mid-run.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= next"

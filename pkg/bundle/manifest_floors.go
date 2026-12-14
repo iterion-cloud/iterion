@@ -6,6 +6,7 @@ package bundle
 const (
 	keyCategory           = "category"
 	keyTags               = "tags"
+	keyTier               = "tier"
 	keyExportsSkills      = "exports.skills"
 	keyDependenciesSkills = "dependencies.skills"
 	// keyInvocationForgeLabels is `labels` under the `forge:` block of any
@@ -40,3 +41,11 @@ const SkillSharingSince = "4.6.0"
 // know either key refuses the whole manifest at its strict decode, so a
 // bundle declaring one owes a floor that says so at authoring time.
 const ForgeLabelsSince = "7.36.0"
+
+// TierSince is the release whose manifest decoder knows the top-level `tier`
+// key, the bot's maturity in the closed set BotTiers. It is the symbolic pin
+// until the lot that ships it is cut, which keeps it strictly above every
+// released build: a build that does not know the key refuses the whole
+// manifest at its strict decode, so a bundle declaring it owes a floor that
+// says so at authoring time.
+const TierSince = "next"

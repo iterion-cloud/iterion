@@ -380,6 +380,7 @@ version: 0.1.0            # free-form, semver recommended
 description: One-liner.
 author: Your Name <you@example.com>
 schema_version: 1         # required; iterion refuses unknown versions
+tier: beta                # stable | beta | alpha | internal (see below)
 
 # Optional: the engine this bundle needs (see below)
 requires:
@@ -399,6 +400,19 @@ compat:
 The current schema version is **1**. Bundles that omit `schema_version`
 are treated as v1. iterion refuses any other value with an explicit
 upgrade hint.
+
+### `tier:` — the bot's maturity
+
+`tier:` declares where the bot stands, in a closed set: `stable` (a proven
+product bot), `beta` (working, not yet proven live), `alpha` (experimental
+or unproven), `internal` (runs the operations of the repository that ships
+it). Case and surrounding spaces are normalized; any other value is refused
+when the manifest is read, with an error naming the four. A manifest without
+`tier:` still loads, and `iterion validate` warns (C275). The key is read
+from iterion's release `bundle.TierSince`: a build below it refuses the whole
+manifest, so a bundle that declares it states that floor in `requires:`
+(C252). The tier is read-only everywhere it is shown — the bots API
+(`GET /api/v1/bots`), `iterion bots list` and the studio's bot cards.
 
 ### `requires:` — the engine contract
 

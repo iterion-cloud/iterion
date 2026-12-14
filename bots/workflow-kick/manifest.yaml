@@ -36,6 +36,7 @@ when_to_use: |
   edits nothing and posts nothing; it only starts the workflow.
 author: SocialGouv (devthejo) — bots/workflow-kick/main.bot
 category: operate
+tier: alpha
 tags: [scheduled, deps, tooling]
 schema_version: 1
 
@@ -70,5 +71,7 @@ launch:
 ## (forge_dispatch_url) ship in the release this lands in — `next` until it
 ## is cut, when release-floors writes its number: a build below it refuses
 ## the scope at its strict manifest decode and mints no dispatch grant.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 5.17.0"
+  iterion: ">= next"

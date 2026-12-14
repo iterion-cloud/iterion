@@ -183,6 +183,7 @@ when_to_use: |
   compatibility knowledge that cannot be re-derived from the tree.
 author: SocialGouv (devthejo) — modernize/main.bot
 category: harden
+tier: beta
 tags: [ships-code, upgrade]
 schema_version: 1
 
@@ -204,8 +205,10 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= next"
 
 ## The run writes its repository: the upgrade campaign commits in stride and
 ## mark_done commits each verified lot. The runner banks those commits to

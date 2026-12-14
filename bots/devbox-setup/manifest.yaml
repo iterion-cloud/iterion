@@ -30,6 +30,7 @@ when_to_use: |
   `devbox.json` + `devbox.lock`; it does not change source.
 author: SocialGouv (devthejo) — devbox-setup/main.bot
 category: build
+tier: alpha
 tags: [env, tooling, ships-code]
 schema_version: 1
 
@@ -42,5 +43,7 @@ invocations:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= next"

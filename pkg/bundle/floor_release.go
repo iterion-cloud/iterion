@@ -45,6 +45,10 @@ var releaseNotesMarkers = map[string]string{
 	// keys, `… route labelled issues …` for the lane — so the notes of the
 	// release the cut gives this pin carry the stem both spell.
 	"bundle.ForgeLabelsSince": "label",
+	// The lot that ships the key lands as `feat(bundle): a manifest declares
+	// its bot's tier …`, so the notes of the release the cut gives this pin
+	// carry the word the key is spelled with.
+	"bundle.TierSince": "tier",
 }
 
 // ReleaseNotesMarker is the word the release notes of a floor's pinned

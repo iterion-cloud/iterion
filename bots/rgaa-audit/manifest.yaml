@@ -144,6 +144,7 @@ when_to_use: |
   preset on the issues this bot files.
 author: SocialGouv (devthejo) — bots/rgaa-audit/main.bot
 category: verify
+tier: beta
 tags: [a11y, read-only]
 schema_version: 1
 triggers: [rgaa, wcag, accessibilité, accessibility, a11y, ultra11y]
@@ -182,5 +183,7 @@ launch:
 ## hands the transcription judge the whole CLI toolset); the `run.*` budget
 ## namespace, expression loop caps and compute collection literals all land
 ## before 3.225.0, which also reads category/tags.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
-  iterion: ">= 3.225.0"
+  iterion: ">= next"

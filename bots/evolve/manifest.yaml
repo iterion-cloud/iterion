@@ -74,6 +74,7 @@ when_to_use: |
   heuristic; Nexie can consult it before deciding to route here.
 author: SocialGouv (devthejo) — evolve/main.bot
 category: steer
+tier: beta
 tags: [conversational, strategy]
 schema_version: 1
 
@@ -103,7 +104,9 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
+## The floor is `next` while the manifest declares `tier:`: a build that
+## does not read the key refuses the whole manifest at its strict decode.
 requires:
   ## See review-pr's floor: below the release carrying ADR-169 the engine
   ## resolver writes mono/dual into a bot whose enum accepts neither.
-  iterion: ">= 7.15.0"
+  iterion: ">= next"

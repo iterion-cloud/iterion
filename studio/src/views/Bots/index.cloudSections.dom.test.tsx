@@ -137,3 +137,20 @@ it("ranks an exact catalog title above a team description in another category", 
   fireEvent.change(screen.getByLabelText("Search bots"), { target: { value: "" } });
   expect(screen.getByRole("region", { name: "Team bots" })).toBeTruthy();
 });
+
+// The card badges the manifest tier the list carries, and a bot that
+// declares none carries no tier badge.
+it("badges each card with its declared tier, and none without one", async () => {
+  summaryMock.mockResolvedValue({ team_id: "t1", observed_at: "", bots: {} });
+  useBotsStore.setState({ bots: [
+    { ...bot("pr-reviewer", "catalog"), tier: "stable" },
+    { ...bot("feed-watch", "catalog"), tier: "beta" },
+    { ...bot("triage-bot", "tenant") },
+  ] });
+  mount();
+  await screen.findByRole("region", { name: "Catalog" });
+  const stable = within(card("pr-reviewer")).getByText("Stable");
+  expect(stable.getAttribute("title")).toMatch(/^Tier: stable/);
+  expect(within(card("feed-watch")).getByText("Beta")).toBeTruthy();
+  expect(within(card("triage-bot")).queryByText(/^(Stable|Beta|Alpha|Internal)$/)).toBeNull();
+});
