@@ -109,7 +109,7 @@ func TestStudioBotTiersMirrorTheGoSet(t *testing.T) {
 		t.Fatal("studio/src/lib/botTaxonomy.ts declares no `export const BOT_TIERS = [...] as const;`")
 	}
 	var tiers []string
-	for _, m := range regexp.MustCompile(`"([a-z]+)"`).FindAllSubmatch(decl[1], -1) {
+	for _, m := range regexp.MustCompile(`"([^"]*)"`).FindAllSubmatch(decl[1], -1) {
 		tiers = append(tiers, string(m[1]))
 	}
 	if !slices.Equal(tiers, bundle.BotTiers) {
