@@ -2893,16 +2893,18 @@ func (r *Runner) fireOutcomeEvent(msg *queue.RunMessage, execErr error) {
 }
 
 // pickupLaunchVars are the inputs a launch delivery hands the engine's start.
-// A run born Exact × Incarnation (store.ExactBirths) carries its born inputs
-// in their exact value class; the message's vars were decoded by
-// encoding/json, every number a float64, so the start would find them unequal
-// to the birth and refuse it. Such a run starts with no vars: its born inputs
-// stand (ADR-181 D3, the engine's post-birth comparison). Every other run
-// starts on the message's vars.
+// A run bound Exact × Incarnation (store.ExactBirths) starts on its born
+// inputs, as the invocation read them with the run, in their exact value
+// class: the message's vars were decoded by encoding/json, every number a
+// float64, so the start would find them unequal to the birth and refuse it
+// (ADR-181 D3, the engine's post-birth comparison). The engine executes on
+// the vars it resolves from the inputs it is handed, so a start handed none
+// would run on the workflow's defaults. Every other run starts on the
+// message's vars.
 func pickupLaunchVars(run *store.Run, vars map[string]any) map[string]any {
 	format, protocol := store.ExactBirths.Binding()
 	if run != nil && store.ValueFormat(run.FormatVersion) == format && run.DataProtocol == protocol {
-		return nil
+		return run.Inputs
 	}
 	return vars
 }

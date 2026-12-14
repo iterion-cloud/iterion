@@ -246,3 +246,39 @@ func TestMongoExactCloudLaunchAbortedByItsGuardLeavesNoRunAndGivesItsSlotBack(t 
 	}
 	requireBornExact(t, f.observe(t, "after-abort"))
 }
+
+// TestMongoExactCloudLaunchCancelledAfterItsBirthEndsTheRow is
+// TestExactCloudLaunchCancelledAfterItsBirthEndsTheRow on Mongo: the request
+// is cancelled once the guard's write committed the birth, the launch's
+// binding to the birth is refused, and the rollback ends the row the birth
+// committed, under a context bound to that birth: the row reads
+// failed/LAUNCH_FAILED, nothing is published, and the credential slot is
+// given back.
+func TestMongoExactCloudLaunchCancelledAfterItsBirthEndsTheRow(t *testing.T) {
+	f := newExactMongoFixture(t, 1)
+	request, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	guarded := store.WithLaunchPersistenceGuard(request, func(gctx context.Context, write func(context.Context) error) error {
+		if err := write(gctx); err != nil {
+			return err
+		}
+		cancel()
+		return nil
+	})
+	const id = "cancelled-after-birth"
+	if _, err := f.launch(guarded, id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a launch whose request is cancelled after its birth: %v, want context.Canceled", err)
+	}
+	r := f.observe(t, id)
+	requireBornExact(t, r)
+	if r.Status != store.RunStatusFailed || r.FailureCode != store.FailureLaunchFailed {
+		t.Fatalf("run %s reads %s/%s after its launch failed past the birth, want failed/%s: the rollback left the row it committed", id, r.Status, r.FailureCode, store.FailureLaunchFailed)
+	}
+	if slicesContains(f.published.ids(), id) {
+		t.Fatalf("run %s was published by a launch that failed", id)
+	}
+	sub, err := f.launch(f.ctx, "after-cancel")
+	if err != nil || sub.Status != store.RunStatusQueued {
+		t.Fatalf("the next launch on the key's one slot: %+v, %v: want queued — the ended row kept its credential slot", sub, err)
+	}
+}

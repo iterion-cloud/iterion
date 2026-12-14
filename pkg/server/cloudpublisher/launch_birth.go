@@ -95,19 +95,32 @@ func (b *launchBirth) admit(ctx context.Context, r *store.Run, inputs map[string
 
 // birth is phase 2 of an Exact launch: one insert of the sealed preimage
 // under the launch's persistence guard (store.PersistLaunchBirth). The born
-// run is returned only once the guard returned nil, with ctx bound to it
-// (bornContext); on any error no run is adopted and the caller's state is
-// unchanged.
-func (b *launchBirth) birth(ctx context.Context, runs store.RunStore, runID string) (context.Context, *store.Run, error) {
+// run is returned only once the guard returned nil; on any error no run is
+// adopted and the caller's state is unchanged.
+func (b *launchBirth) birth(ctx context.Context, runs store.RunStore, runID string) (*store.Run, error) {
 	born, err := store.PersistLaunchBirth(ctx, runs, b.preimage)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cloudpublisher: birth run %s: %w", runID, err)
+		return nil, fmt.Errorf("cloudpublisher: birth run %s: %w", runID, err)
 	}
-	bound, err := bornContext(ctx, born)
-	if err != nil {
-		return nil, nil, fmt.Errorf("cloudpublisher: bind run %s to its birth: %w", runID, err)
+	return born, nil
+}
+
+// bornContexts are ctx bound to the run a birth committed (bornContext):
+// bound keeps ctx's cancellation, for the launch's later writes; rollback is
+// the same binding over ctx without its cancellation, for the rollback that
+// ends the committed row once a later step failed. A request cancelled after
+// the commit refuses bound (the binding reads ctx.Err()) and never rollback,
+// so the rollback still reaches the row. Both carry ctx's values, so any
+// other refusal is the same for both: rollback is bound first, and on its
+// refusal neither is returned.
+func bornContexts(ctx context.Context, born *store.Run) (bound, rollback context.Context, err error) {
+	if rollback, err = bornContext(context.WithoutCancel(ctx), born); err != nil {
+		return nil, nil, err
 	}
-	return bound, born, nil
+	if bound, err = bornContext(ctx, born); err != nil {
+		return nil, rollback, err
+	}
+	return bound, rollback, nil
 }
 
 // bornContext is ctx bound to the run a birth committed: its data header

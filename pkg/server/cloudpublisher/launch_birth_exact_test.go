@@ -143,6 +143,43 @@ func TestExactCloudLaunchRefusedAtItsBirthGivesItsAdmissionBack(t *testing.T) {
 	requireBornExact(t, loadExact(t, f, "after-refusal"))
 }
 
+// TestExactCloudLaunchCancelledAfterItsBirthEndsTheRow: a request cancelled
+// once its birth committed (the guard's write returned nil) refuses the
+// launch's binding to the birth, and the launch fails. The birth is adopted
+// at its commit, so the rollback ends the row it committed: the row reads
+// failed/LAUNCH_FAILED, nothing is published, and the credential slot its
+// admission reserved is given back, so the next launch on the key's one slot
+// is queued. A row left queued would be a run no queue message backs,
+// holding the key's slot.
+func TestExactCloudLaunchCancelledAfterItsBirthEndsTheRow(t *testing.T) {
+	f, s := exactCappedFixture(t, 1)
+	p := exactPublisher(f, s)
+	request, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	guarded := store.WithLaunchPersistenceGuard(request, func(gctx context.Context, write func(context.Context) error) error {
+		if err := write(gctx); err != nil {
+			return err
+		}
+		cancel()
+		return nil
+	})
+	const id = "cancelled-after-birth"
+	if _, err := p.SubmitLaunch(guarded, id, launchSpec(map[string]string{"anthropic": f.keyID}), cappedWorkflow(), &runview.CompiledSource{Hash: "hash"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a launch whose request is cancelled after its birth: %v, want context.Canceled", err)
+	}
+	r := loadExact(t, f, id)
+	requireBornExact(t, r)
+	if r.Status != store.RunStatusFailed || r.FailureCode != store.FailureLaunchFailed {
+		t.Fatalf("run %s reads %s/%s after its launch failed past the birth, want failed/%s: the rollback left the row it committed", id, r.Status, r.FailureCode, store.FailureLaunchFailed)
+	}
+	if slicesContains(f.published.ids(), id) {
+		t.Fatalf("run %s was published by a launch that failed", id)
+	}
+	if sub := f.launchSub(t, p, "after-cancel", map[string]string{"anthropic": f.keyID}); sub.Status != store.RunStatusQueued {
+		t.Fatalf("the next launch on the key's one slot is %s: the ended row kept its credential slot", sub.Status)
+	}
+}
+
 // TestExactCloudLaunchParkedOnAStoreWithoutAParkIsBornThenParked: on a store
 // that hosts no capacity park, a launch its credential-slot admission parks
 // is born queued through the birth port, then parked by the granular writers

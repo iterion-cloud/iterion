@@ -4592,11 +4592,24 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		if err := exactBirth.admit(ctx, r, inputs, creds.stamp(), park); err != nil {
 			return runview.LaunchSubmission{}, err
 		}
-		bound, born, err := exactBirth.birth(ctx, p.store, runID)
+		born, err := exactBirth.birth(ctx, p.store, runID)
 		if err != nil {
 			return runview.LaunchSubmission{}, err
 		}
-		*r, ctx = *born, bound
+		// The receipt is adopted as soon as the birth committed: a row
+		// exists, and every later failure is the rollback's to end, a
+		// failure to bind the launch to its birth included.
+		*r, persisted = *born, true
+		bound, rollback, err := bornContexts(ctx, born)
+		if err != nil {
+			if rollback != nil {
+				// The rollback deferred above ends the row under ctx: bound
+				// to the birth, past a request cancelled after the commit.
+				ctx = rollback
+			}
+			return runview.LaunchSubmission{}, fmt.Errorf("cloudpublisher: bind run %s to its birth: %w", runID, err)
+		}
+		ctx = bound
 	} else {
 		save := p.store.SaveRun
 		if refusal != nil {
