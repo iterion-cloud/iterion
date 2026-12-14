@@ -152,6 +152,48 @@ func moduleRoot(t *testing.T) string {
 	}
 }
 
+// IsolateLiveRegistry gives the run a cache home of its own and removes it
+// once the run ends; a run that wrote claw's live model cache fails.
+func TestIsolateLiveRegistryRemovesTheCacheHomeItGaveTheRun(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	// IsolateLiveRegistry sets both with os.Setenv; t.Setenv restores them.
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("CLAW_DISABLE_LIVE_REGISTRY", "")
+	for _, tc := range []struct {
+		name      string
+		writeLive bool
+		want      int
+	}{
+		{name: "a run that stays off the live registry", want: 0},
+		{name: "a run that wrote the live model cache", writeLive: true, want: 1},
+	} {
+		var home string
+		code := IsolateLiveRegistry(func() int {
+			home = os.Getenv("XDG_CACHE_HOME")
+			if filepath.Dir(home) != tmp || !strings.HasPrefix(filepath.Base(home), liveRegistryCachePrefix) {
+				t.Fatalf("%s: the run's cache home is %q, want a %s* directory directly under %s", tc.name, home, liveRegistryCachePrefix, tmp)
+			}
+			if tc.writeLive {
+				cache := filepath.Join(home, "claw-code-go", "models-cache.json")
+				if err := os.MkdirAll(filepath.Dir(cache), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(cache, []byte("{}"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return 0
+		})
+		if code != tc.want {
+			t.Errorf("%s: exited %d, want %d", tc.name, code, tc.want)
+		}
+		if _, err := os.Lstat(home); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: its cache home %s is still there once the run ended (%v)", tc.name, home, err)
+		}
+	}
+}
+
 // removeOwnTempDir removes the directory IsolateLiveRegistry created, and
 // nothing that took its place.
 func TestRemoveOwnTempDirRemovesOnlyTheDirectoryItCreated(t *testing.T) {
@@ -166,9 +208,16 @@ func TestRemoveOwnTempDirRemovesOnlyTheDirectoryItCreated(t *testing.T) {
 		t.Cleanup(func() { _ = held.Close() })
 		return dir, held
 	}
+	// A refusal must not reach the removal at all.
+	mustNotRemove := func(what string) func(string) error {
+		return func(p string) error {
+			t.Fatalf("%s: the removal of %s ran", what, p)
+			return nil
+		}
+	}
 	refused := func(what, dir string, held *os.File) {
 		t.Helper()
-		if err := removeOwnTempDir(dir, held, liveRegistryCachePrefix); err == nil {
+		if err := removeOwnTempDir(dir, held, liveRegistryCachePrefix, mustNotRemove(what)); err == nil {
 			t.Fatalf("%s was accepted", what)
 		}
 		if _, err := os.Lstat(dir); err != nil {
@@ -177,16 +226,28 @@ func TestRemoveOwnTempDirRemovesOnlyTheDirectoryItCreated(t *testing.T) {
 	}
 
 	dir, held := create()
-	if err := removeOwnTempDir(dir, held, liveRegistryCachePrefix); err != nil {
+	removed := false
+	removeTree := func(p string) error {
+		// Windows refuses to remove a directory a handle holds open, so the
+		// handle that identified it must already be closed here (#4265).
+		if _, err := held.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("the removal of %s ran while the handle that identified it was open (Stat: %v): on Windows it fails with a sharing violation", p, err)
+		}
+		if p != dir {
+			t.Fatalf("the removal ran on %s, want %s", p, dir)
+		}
+		testfs.RemoveAll(t, tmp, p)
+		removed = true
+		return nil
+	}
+	if err := removeOwnTempDir(dir, held, liveRegistryCachePrefix, removeTree); err != nil {
 		t.Fatalf("the directory as created: %v, want it removed", err)
+	}
+	if !removed {
+		t.Fatal("the directory as created was accepted but its removal never ran")
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the directory as created is still there (%v)", err)
-	}
-	// Windows refuses to remove a directory a handle holds open: the
-	// removal closes the handle that identified it first (#4265).
-	if err := held.Close(); !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("the handle that identified the directory is still open after its removal (Close: %v): on Windows the removal fails with a sharing violation", err)
 	}
 
 	dir, held = create()
@@ -225,7 +286,7 @@ func TestRemoveOwnTempDirRemovesOnlyTheDirectoryItCreated(t *testing.T) {
 
 	dir, held = create()
 	testfs.RemoveAll(t, tmp, dir)
-	if err := removeOwnTempDir(dir, held, liveRegistryCachePrefix); err == nil {
+	if err := removeOwnTempDir(dir, held, liveRegistryCachePrefix, mustNotRemove("a directory that is gone")); err == nil {
 		t.Fatal("a directory that is gone was reported removed")
 	}
 }

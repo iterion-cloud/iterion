@@ -51,7 +51,7 @@ func IsolateLiveRegistry(run func() int) int {
 		fmt.Fprintf(os.Stderr, "testutil: the run wrote claw's live model cache %s: a test reached the live registry\n", cache)
 		code = failed(code)
 	}
-	if err := removeOwnTempDir(dir, held, liveRegistryCachePrefix); err != nil {
+	if err := removeOwnTempDir(dir, held, liveRegistryCachePrefix, os.RemoveAll); err != nil {
 		fmt.Fprintf(os.Stderr, "testutil: %v\n", err)
 		code = failed(code)
 	}
@@ -78,8 +78,8 @@ func createOwnTempDir(prefix string) (string, *os.File, error) {
 // open since createOwnTempDir, directly under the process's temp directory
 // and named with prefix. Anything else — a symbolic link put in its place,
 // another directory moved or made there, a temp directory that changed — is
-// refused, never removed. It closes held before removing dir.
-func removeOwnTempDir(dir string, held *os.File, prefix string) error {
+// refused, never removed. It closes held, then removes dir with removeTree.
+func removeOwnTempDir(dir string, held *os.File, prefix string, removeTree func(string) error) error {
 	created, err := held.Stat()
 	if err != nil {
 		return fmt.Errorf("stat the held %s: %w", dir, err)
@@ -103,13 +103,13 @@ func removeOwnTempDir(dir string, held *os.File, prefix string) error {
 		return fmt.Errorf("refusing to remove %s: not a %s* directory directly under %s", dir, prefix, tmp)
 	}
 	// Windows refuses to remove a directory a handle holds open (a sharing
-	// violation), so the handle that identified it is closed first. The
-	// removal goes by path either way, so closing it opens no window the
-	// checks above did not already leave.
+	// violation), so the handle that identified it is closed first. On
+	// Windows the held handle also pins the directory against a rename;
+	// closing it leaves the same check-to-removal window Linux always has.
 	if err := held.Close(); err != nil {
 		return fmt.Errorf("close the held %s: %w", dir, err)
 	}
-	return os.RemoveAll(dir)
+	return removeTree(dir)
 }
 
 func failed(code int) int {

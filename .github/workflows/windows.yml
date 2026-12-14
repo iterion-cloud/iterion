@@ -6,7 +6,8 @@ name: 🪟 Windows
 # (a `*_windows.go` file, a `//go:build !unix` or `!linux` file — no workflow
 # runs Go tests on Darwin, so this lane is the only CI for the `!linux`
 # files Darwin shares) and whose Windows suite runs to its end; the others
-# are named not ported (the RATCHET paragraph below). Windows (CLI and desktop)
+# are named not ported (the RATCHET paragraph below), except `e2e`, exempt
+# for good (internal/ciguard's windowsLaneExempt). Windows (CLI and desktop)
 # is a maintained platform, and this lane is where its fixes prove themselves
 # (#3580, docs/development.md#the-windows-lane).
 #
@@ -35,8 +36,9 @@ name: 🪟 Windows
 # paid by the minute on GitHub-hosted Windows runners. Its budget:
 #   - `paths`: a pull request or a push to `main` runs the lane only when it
 #     touches the code the lane tests, a package not ported yet (each one a
-#     dependency of the lane's test binaries), the claw test helper the
-#     lane's claw packages exit through, the lists it skips and their tool,
+#     dependency of the lane's test binaries), the claw test helper
+#     pkg/claw/internal/tools's TestMain exits through, the lists it skips
+#     and their tool,
 #     the module's dependencies, or this file.
 #     internal/ciguard (windows_lane_test.go) holds every package of the lane
 #     under the filter, and both filters equal.
