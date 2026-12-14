@@ -88,13 +88,16 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 					Message: fmt.Sprintf("convergence at %s (wait_all): %d of %d branch(es) refused on a spent budget: %v", convergenceNodeID, budgetFailures, len(failedBranches), firstBudgetErr),
 					NodeID:  convergenceNodeID,
 					Hint:    hint,
-					// The sentinel, not firstBudgetErr: Message already quotes
-					// the branch's error, and Error() appends the cause.
-					Cause: ErrBudgetExceeded,
+					// The sentinel, not firstBudgetErr: the aggregate stays its
+					// own classification. Message quotes firstBudgetErr, which
+					// prints the sentinel, so Error() does not print it again.
+					Quotes: firstBudgetErr,
+					Cause:  ErrBudgetExceeded,
 				}
 			}
+			quoted := quotedBranchError(ordered)
 			msg := fmt.Sprintf("convergence at %s (wait_all): %d branch(es) failed: %v",
-				convergenceNodeID, len(failedBranches), quotedBranchError(ordered))
+				convergenceNodeID, len(failedBranches), quoted)
 			// An UNDECIDED remote effect outranks the agreement rule below
 			// and needs no agreement of its own: ONE branch whose mutation
 			// may already have happened is enough to make the aggregate
@@ -146,9 +149,12 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 			// NODE_NOT_FOUND into the EXECUTION_FAILED catch-all — the
 			// in-process auto-resume gate retries the latter and
 			// refuses the former.
+			// The cause is what the quoted branch's error carries, not that
+			// error itself: Quotes lets Error() leave the text msg already
+			// prints out of the tail.
 			cause := branchEndCause(results)
 			if code := commonBranchFailureCode(results); code != "" {
-				return "", &RuntimeError{Code: code, NodeID: convergenceNodeID, Message: msg, Cause: cause}
+				return "", &RuntimeError{Code: code, NodeID: convergenceNodeID, Message: msg, Quotes: quoted, Cause: cause}
 			}
 			if cause != nil {
 				// Codes that disagree stay the catch-all; what the branches'
@@ -156,7 +162,7 @@ func (e *Engine) processConvergence(rs *runState, convergenceNodeID string, resu
 				// ceilings — still travels, for the reader that asks the
 				// chain. Typed, because the trunk keeps a RuntimeError as it
 				// is and flattens a plain error to its text.
-				return "", &RuntimeError{Code: ErrCodeExecutionFailed, NodeID: convergenceNodeID, Message: msg, Cause: cause}
+				return "", &RuntimeError{Code: ErrCodeExecutionFailed, NodeID: convergenceNodeID, Message: msg, Quotes: quoted, Cause: cause}
 			}
 			// The branch whose failure stopped its siblings IS the run's
 			// root cause: attach it, so errors.Is on the run's end reaches

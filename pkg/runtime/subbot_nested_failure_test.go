@@ -97,6 +97,9 @@ func runNestedSubbotTree(t *testing.T, depth int, fanOut bool, leaf func() *ir.W
 	exec.on("leaf_tool", func(map[string]any) (map[string]any, error) {
 		return nil, fmt.Errorf("%w: %s", errNestedLeaf, nestedLeafWords)
 	})
+	exec.on("leaf_undecided", func(map[string]any) (map[string]any, error) {
+		return nil, fmt.Errorf("model: tool node %q: %w", "leaf_undecided", nestedUndecidedErr{})
+	})
 	exec.on("entry", func(map[string]any) (map[string]any, error) {
 		return map[string]any{"items": []any{map[string]any{"id": "T-1"}}}, nil
 	})
@@ -195,9 +198,12 @@ func assertNestedSubbotFailureText(t *testing.T, fanOut bool) {
 }
 
 // A RuntimeError leaves its cause out of the tail only when its message
-// ends by quoting it or is its text: a cause that the message names only by
-// coincidence (a node id, the end of a word), quotes before its end, or
-// whose text is empty is still printed after the node.
+// ends by quoting it, is its text, or quotes an error (Quotes) whose chain
+// carries the cause and whose text prints it as a quote: a cause that the
+// message names only by coincidence (a node id, the end of a word, a quoted
+// error that prints its words inside its own or does not carry it), quotes
+// before its end with no quoted error named, or whose text is empty is still
+// printed after the node.
 func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 	boom := errors.New("boom")
 	cases := []struct {
@@ -223,6 +229,26 @@ func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 		{"empty cause text",
 			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: "m", Cause: errors.New("")},
 			`[EXECUTION_FAILED] m (node: n): `},
+		{"quoted error carries the cause and prints it before its node",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: `join: 1 branch(es) failed: node "b": [FAIL_NODE] fail (node: f): boom (node: b)`,
+				Quotes: fmt.Errorf("node %q: %w", "b", &RuntimeError{Code: store.FailureFailNode, NodeID: "b", Message: "fail (node: f): boom", Cause: boom}), Cause: boom},
+			`[EXECUTION_FAILED] join: 1 branch(es) failed: node "b": [FAIL_NODE] fail (node: f): boom (node: b) (node: join)`},
+		{"quoted error carries the cause and prints it first",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join: 1 branch(es) failed: boom: cost (12/10)",
+				Quotes: fmt.Errorf("%w: cost (12/10)", boom), Cause: boom},
+			`[EXECUTION_FAILED] join: 1 branch(es) failed: boom: cost (12/10) (node: join)`},
+		{"quoted error carries the cause but prints its text only inside a word",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join: 1 branch(es) failed: read failed: unexpected EOF",
+				Quotes: quotedOnlyError{text: "read failed: unexpected EOF", cause: errEOFLike}, Cause: errEOFLike},
+			`[EXECUTION_FAILED] join: 1 branch(es) failed: read failed: unexpected EOF (node: join): EOF`},
+		{"quoted error prints the cause's text but its chain does not carry it",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join: 1 branch(es) failed: b: boom (node: b)",
+				Quotes: errors.New("b: boom (node: b)"), Cause: boom},
+			`[EXECUTION_FAILED] join: 1 branch(es) failed: b: boom (node: b) (node: join): boom`},
+		{"message does not quote the error it names",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join: a branch failed",
+				Quotes: fmt.Errorf("b: %w", boom), Cause: boom},
+			`[EXECUTION_FAILED] join: a branch failed (node: join): boom`},
 	}
 	for _, tc := range cases {
 		if got := tc.err.Error(); got != tc.want {
@@ -230,6 +256,19 @@ func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 		}
 	}
 }
+
+// errEOFLike is a cause whose text is a word other error texts end with.
+var errEOFLike = errors.New("EOF")
+
+// quotedOnlyError wraps cause without printing it as a quote: its text names
+// the cause's words only inside its own.
+type quotedOnlyError struct {
+	text  string
+	cause error
+}
+
+func (e quotedOnlyError) Error() string { return e.text }
+func (e quotedOnlyError) Unwrap() error { return e.cause }
 
 // nestedFailNodeLeafWorkflow is the bottom of a tree whose leaf refuses
 // deliberately: a fail node, whose run ends on ErrDeliberateFailure.
@@ -246,41 +285,165 @@ func nestedFailNodeLeafWorkflow() *ir.Workflow {
 	}
 }
 
-// A nested subbot tree over a fail node never doubles the sentinel's text
-// per level. On the main loop the record and the returned error carry it
-// once. In a fan-out every wait_all join re-attaches the sentinel as its
-// cause after a message that ends with its branch's node, so each level's
-// join prints it once more: the record, which keeps the top join's message,
-// carries it at most once per level, the returned error, which also prints
-// the top join's cause, once more. The growth is linear in the depth.
-func TestNestedSubbotFailNodeSentinelNeverDoublesPerLevel(t *testing.T) {
+// nestedFramingDepths are the depths a nested fan-out tree is run at: every
+// level to four, and a deeper one whose text would carry a copy per level
+// eight times over.
+var nestedFramingDepths = []int{1, 2, 3, 4, 8}
+
+// assertNestedTextGrowsByFraming fails when a text grew by more than the
+// per-level framing from one depth of nestedFramingDepths to the next.
+func assertNestedTextGrowsByFraming(t *testing.T, what string, lens map[int]int) {
+	t.Helper()
+	for i := 1; i < len(nestedFramingDepths); i++ {
+		prev, depth := nestedFramingDepths[i-1], nestedFramingDepths[i]
+		if step, limit := lens[depth]-lens[prev], (depth-prev)*nestedPerLevelAllowance; step > limit {
+			t.Fatalf("depth %d: the %s grew by %d bytes over depth %d, want at most %d (%d per level; bytes by depth: %v)", depth, what, step, prev, limit, nestedPerLevelAllowance, lens)
+		}
+	}
+}
+
+// A nested subbot tree over a fail node states the sentinel's text once, on
+// the main loop and in a fan-out branch alike: every wait_all join keeps the
+// sentinel as its cause for the reader that asks the chain, and its message
+// already quotes the branch's error that prints it, so the join does not print
+// it again. The record and the returned error grow by a level's framing per
+// level, never by a copy of the sentinel.
+func TestNestedSubbotFailNodeSentinelIsStatedOnce(t *testing.T) {
 	sentinel := ErrDeliberateFailure.Error()
 	for _, fanOut := range []bool{false, true} {
 		t.Run(map[bool]string{false: "main loop", true: "fan-out branch"}[fanOut], func(t *testing.T) {
-			const maxDepth = 4
-			var recordCopies, errCopies []int
-			for depth := 1; depth <= maxDepth; depth++ {
+			recordLens, errLens := map[int]int{}, map[int]int{}
+			for _, depth := range nestedFramingDepths {
 				run, err := runNestedSubbotTree(t, depth, fanOut, nestedFailNodeLeafWorkflow)
 				if !errors.Is(err, ErrDeliberateFailure) {
 					t.Fatalf("depth %d: the returned error's chain lost the fail node's sentinel: %v", depth, err)
 				}
-				recordCopies = append(recordCopies, strings.Count(run.Error, sentinel))
-				errCopies = append(errCopies, strings.Count(err.Error(), sentinel))
-			}
-			t.Logf("sentinel copies by depth: run record %v, returned error %v", recordCopies, errCopies)
-			for i, copies := range [][]int{recordCopies, errCopies} {
-				what := []string{"run record", "returned error"}[i]
-				for d, n := range copies {
-					depth := d + 1
-					limit := 1
-					if fanOut {
-						limit = depth + i
-					}
-					if n < 1 || n > limit {
-						t.Fatalf("depth %d: the %s carries the sentinel %d times, want 1..%d (copies by depth: %v)", depth, what, n, limit, copies)
+				for what, text := range map[string]string{"run record": run.Error, "returned error": err.Error()} {
+					if n := strings.Count(text, sentinel); n != 1 {
+						t.Fatalf("depth %d: the %s carries the sentinel %d times (%d bytes), want once: %q", depth, what, n, len(text), text)
 					}
 				}
+				recordLens[depth], errLens[depth] = len(run.Error), len(err.Error())
 			}
+			t.Logf("bytes by depth: run record %v, returned error %v", recordLens, errLens)
+			assertNestedTextGrowsByFraming(t, "run record", recordLens)
+			assertNestedTextGrowsByFraming(t, "returned error", errLens)
 		})
+	}
+}
+
+// errNestedUndecided is the sentinel an undecided leaf's failure wraps.
+var errNestedUndecided = errors.New("nested leaf effect undecided")
+
+// nestedUndecidedErr is a leaf failure whose remote effect is undecided.
+type nestedUndecidedErr struct{}
+
+func (nestedUndecidedErr) Error() string {
+	return "UNDECIDED-WORDS the leaf's command may still be running: " + errNestedUndecided.Error()
+}
+func (nestedUndecidedErr) AmbiguousEffect() bool { return true }
+func (nestedUndecidedErr) Unwrap() error         { return errNestedUndecided }
+
+// nestedUndecidedLeafWorkflow is the bottom of a tree whose leaf ends with
+// its effect undecided.
+func nestedUndecidedLeafWorkflow() *ir.Workflow {
+	wf := nestedLeafWorkflow()
+	wf.Entry = "leaf_undecided"
+	wf.Nodes = map[string]ir.Node{
+		"leaf_undecided": &ir.ToolNode{BaseNode: ir.BaseNode{ID: "leaf_undecided"}, Command: "unused"},
+		"done":           &ir.DoneNode{BaseNode: ir.BaseNode{ID: "done"}},
+	}
+	wf.Edges = []*ir.Edge{{From: "leaf_undecided", To: "done"}}
+	return wf
+}
+
+// A fan-out stopped by an undecided branch records that branch's own words,
+// once, at every level of a nested tree: the stop quotes the branch's error
+// and wraps it, so the record says what the branch left undecided, the run is
+// recorded as an undecided effect, and the chain reaches the leaf's sentinel.
+func TestNestedFanOutUndecidedStopCarriesTheBranchWordsOnce(t *testing.T) {
+	recordLens, errLens := map[int]int{}, map[int]int{}
+	for _, depth := range nestedFramingDepths {
+		run, err := runNestedSubbotTree(t, depth, true, nestedUndecidedLeafWorkflow)
+		if run.FailureCode != ErrCodeAmbiguousEffect {
+			t.Fatalf("depth %d: the run is recorded %s / %q, want %q", depth, run.Status, run.FailureCode, ErrCodeAmbiguousEffect)
+		}
+		if !errors.Is(err, errNestedUndecided) || !IsAmbiguousEffect(err) {
+			t.Fatalf("depth %d: the returned error's chain lost the undecided leaf (errors.Is %v, ambiguous %v): %v", depth, errors.Is(err, errNestedUndecided), IsAmbiguousEffect(err), err)
+		}
+		for what, text := range map[string]string{"run record": run.Error, "returned error": err.Error()} {
+			for _, words := range []string{"UNDECIDED-WORDS", errNestedUndecided.Error()} {
+				if n := strings.Count(text, words); n != 1 {
+					t.Fatalf("depth %d: the %s carries the undecided branch's %q %d times, want once: %q", depth, what, words, n, text)
+				}
+			}
+		}
+		recordLens[depth], errLens[depth] = len(run.Error), len(err.Error())
+	}
+	t.Logf("bytes by depth: run record %v, returned error %v", recordLens, errLens)
+	assertNestedTextGrowsByFraming(t, "run record", recordLens)
+	assertNestedTextGrowsByFraming(t, "returned error", errLens)
+}
+
+// convergeAwaiting runs a convergence of the given await mode over results
+// and returns its error.
+func convergeAwaiting(t *testing.T, mode ir.AwaitMode, results []*branchResult) error {
+	t.Helper()
+	wf := &ir.Workflow{Nodes: map[string]ir.Node{"join": &ir.AgentNode{BaseNode: ir.BaseNode{ID: "join"}, AwaitMode: mode}}}
+	eng := New(wf, tmpStore(t), newStubExecutor())
+	rs := eng.newRunState("join-cause-once", nil)
+	rs.ctx = context.Background()
+	_, err := eng.processConvergence(rs, "join", results, nil, nil)
+	if err == nil {
+		t.Fatalf("a %s convergence over failed branches did not fail", mode)
+	}
+	return err
+}
+
+// Every join stop whose message quotes a branch's subbot failure states the
+// cause that failure carries once: the budget refusal's sentinel, a loop decline both branches'
+// codes agree on, a fail node's sentinel under codes that disagree, and an
+// undecided branch under wait_all and best_effort. The chain still reaches
+// the cause.
+func TestFanOutJoinStopsStateTheirCauseOnce(t *testing.T) {
+	decline := &LoopDeclined{Loop: "review", Reason: "loop_out_of_fuel"}
+	undecided := ambiguousBranchErr{msg: "UNDECIDED-WORDS the branch's call may have taken effect"}
+	// A branch's subbot node quotes its child's failure and names itself
+	// after it, so the child's cause is quoted mid-text, as in a tree.
+	inBranch := func(branch string, child error) error {
+		subbot := &RuntimeError{Code: ClassifyError(child), NodeID: "sub", Message: fmt.Sprintf("subbot %q (source %q): %v", "sub", "child.bot", child), Cause: child}
+		return fmt.Errorf("node %q in branch %s: %w", "sub", branch, subbot)
+	}
+	cases := []struct {
+		name    string
+		mode    ir.AwaitMode
+		results []*branchResult
+		cause   error
+	}{
+		{"wait_all budget refusal", ir.AwaitWaitAll, []*branchResult{
+			{branchID: "branch_fan_0", err: inBranch("branch_fan_0", &RuntimeError{Code: ErrCodeBudgetExceeded, NodeID: "work", Message: "cost_usd (12/10)", Cause: ErrBudgetExceeded})},
+		}, ErrBudgetExceeded},
+		{"wait_all loop decline under one code", ir.AwaitWaitAll, []*branchResult{
+			{branchID: "branch_fan_0", err: inBranch("branch_fan_0", &RuntimeError{Code: ErrCodeNoOutgoingEdge, NodeID: "work", Message: "no outgoing edge from node \"work\"", Cause: decline})},
+		}, decline},
+		{"wait_all fail node under codes that disagree", ir.AwaitWaitAll, []*branchResult{
+			{branchID: "branch_fan_0", err: inBranch("branch_fan_0", &RuntimeError{Code: store.FailureFailNode, NodeID: "stop", Message: "refused here", Cause: ErrDeliberateFailure})},
+			{branchID: "branch_fan_1", err: inBranch("branch_fan_1", &RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "sub", Message: "child refused", Cause: ErrDeliberateFailure})},
+		}, ErrDeliberateFailure},
+		{"wait_all undecided branch", ir.AwaitWaitAll, []*branchResult{
+			{branchID: "branch_fan_0", err: inBranch("branch_fan_0", undecided)},
+		}, undecided},
+		{"best_effort undecided branch", ir.AwaitBestEffort, []*branchResult{
+			{branchID: "branch_fan_0", err: inBranch("branch_fan_0", undecided)},
+		}, undecided},
+	}
+	for _, tc := range cases {
+		err := convergeAwaiting(t, tc.mode, tc.results)
+		if !errors.Is(err, tc.cause) {
+			t.Fatalf("%s: the join's chain lost its cause %v: %v", tc.name, tc.cause, err)
+		}
+		if n := strings.Count(err.Error(), tc.cause.Error()); n != 1 {
+			t.Fatalf("%s: the join states its cause %q %d times, want once: %q", tc.name, tc.cause, n, err)
+		}
 	}
 }
