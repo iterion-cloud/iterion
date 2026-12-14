@@ -322,7 +322,9 @@ func printsQuote(text, quoted string) bool {
 		last, _ := utf8.DecodeLastRuneInString(quoted)
 		prev, _ := utf8.DecodeLastRuneInString(text[:start])
 		next, _ := utf8.DecodeRuneInString(text[end:])
-		if !(isWordRune(first) && isWordRune(prev)) && !(isWordRune(last) && isWordRune(next)) {
+		gluedBefore := isWordRune(first) && isWordRune(prev)
+		gluedAfter := isWordRune(last) && isWordRune(next)
+		if !gluedBefore && !gluedAfter {
 			return true
 		}
 		from = start + 1
