@@ -195,7 +195,9 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 		if req.WorkDir != "" {
 			childWorkDir = req.WorkDir
 		}
-		childWf, hash, childBundle, err := CompileSubbotWorkflow(childPath, resolvedSource.Bundle, childWorkDir, parentRun.Trust)
+		// The refusal reaches the run console as the parent's failure: cut
+		// like a launch's, its errno kept for SubbotChildRefusal.
+		childWf, hash, childBundle, err := compileSubbotChild(childPath, resolvedSource.Bundle, childWorkDir, parentRun.Trust)
 		if err != nil {
 			return nil, runtime.SubbotChildRefusal(fmt.Sprintf("compile child %q", req.Source), err)
 		}

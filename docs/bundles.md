@@ -315,13 +315,16 @@ met, and the files of the bundle it opened, relative to the launched file
 belongs to, `../prompts/gone.md` for a prompt of it — never by the bundle
 directory's absolute path; the OS error stays in its text, and in its
 chain unless the compiler reported it as a diagnostic (a prompt's
-`include`). Three refusals still carry absolute names: one naming the path
-a symlink of the bundle resolves to — outside the bundle directory, or
-through a symlinked ancestor of it — the delegated launch's (`delegated
-launch: …`), whose compile and bundle walk are not cut, and an in-process
-subbot child's (`compile child …`), whose bundle walk is not cut either.
-`run` and `validate` keep the names
-the operator typed. The
+`include`). The delegated launch's refusal (`delegated launch: …`, its
+worker's compile and its source run's bundle walk) and the assistant's
+repair reason for that walk, and an in-process subbot child's (`compile
+child …`), are cut the same way, the child's errno words kept after the
+name so a transient one is still retried. A symlink of the bundle that does
+not resolve is named as the bundle holds it, with the OS error — never by
+the path its resolution reached, outside the bundle directory or through a
+symlinked ancestor of it. `run` and `validate` keep the names the operator
+typed, and so do the subbot children the CLI, the dispatcher and the cloud
+runner compile. The
 catalogue's discovery walk (`bundle.DirClaim`) reads a directory no marker
 claims and one marker cannot probe as no bundle, the error as the claim's
 reason.

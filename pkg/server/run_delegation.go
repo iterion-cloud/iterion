@@ -90,7 +90,9 @@ func inferRunBotOrigin(run *store.Run) (*store.BotOrigin, error) {
 	}
 	b, err := bundle.OpenForWorkflow(run.FilePath)
 	if err != nil {
-		return nil, fmt.Errorf("workflow bundle is unavailable: %w", err)
+		// Shown to a client: a delegated launch's 422, the assistant's
+		// Repair.Reason. The walk's paths read relative to the workflow.
+		return nil, fmt.Errorf("workflow bundle is unavailable: %w", runview.CutLaunchRefusal(run.FilePath, "", err))
 	}
 	if b != nil && b.SourcePath != "" {
 		if installed, ierr := botinstall.ReadOrigin(b.SourcePath); ierr == nil {
@@ -121,29 +123,12 @@ func inferRunBotOrigin(run *store.Run) (*store.BotOrigin, error) {
 // compileDelegatedWorker compiles a worker bot to GUARD its declaration
 // (worktree, vars) before a delegated launch — the callers that validate
 // discard the result, so no run roots here and the {{workspace}}
-// placeholders stay unresolved (#1800).
+// placeholders stay unresolved (#1800). Its refusal is the launch's 422,
+// cut like a launch's (runview.CutLaunchRefusal).
 func compileDelegatedWorker(filePath, source, bundleDir, bundleEntry string) (*ir.Workflow, error) {
-	var (
-		wf  *ir.Workflow
-		err error
-	)
-	if bundleDir != "" {
-		b, openErr := bundle.OpenDirEntry(bundleDir, bundleEntry)
-		if openErr != nil {
-			return nil, openErr
-		}
-		main := bundle.MainBotFile
-		if bundleEntry != "" {
-			main = bundleEntry
-		}
-		wf, _, err = runview.CompileBundleWorkflow(filepath.Join(bundleDir, main), b, "", runview.AnalysisTrust)
-	} else if source != "" {
-		wf, _, err = runview.CompileWorkflowFromSource(filePath, source, "", runview.AnalysisTrust)
-	} else {
-		wf, _, err = runview.CompileWorkflowWithHash(filePath, "", runview.AnalysisTrust)
-	}
+	wf, err := compileDelegatedWorkerUncut(filePath, source, bundleDir, bundleEntry)
 	if err != nil {
-		return nil, err
+		return nil, runview.CutLaunchRefusal(filePath, bundleDir, err)
 	}
 	if wf.Worktree != "auto" {
 		return nil, errors.New("delegated worker must declare worktree: auto")
@@ -155,6 +140,29 @@ func compileDelegatedWorker(filePath, source, bundleDir, bundleEntry string) (*i
 		return nil, fmt.Errorf("delegated worker must declare var %s", delegationInstructionsVar)
 	}
 	return wf, nil
+}
+
+// compileDelegatedWorkerUncut is compileDelegatedWorker's compile, its
+// refusal as the compile gave it.
+func compileDelegatedWorkerUncut(filePath, source, bundleDir, bundleEntry string) (*ir.Workflow, error) {
+	if bundleDir != "" {
+		b, err := bundle.OpenDirEntry(bundleDir, bundleEntry)
+		if err != nil {
+			return nil, err
+		}
+		main := bundle.MainBotFile
+		if bundleEntry != "" {
+			main = bundleEntry
+		}
+		wf, _, err := runview.CompileBundleWorkflow(filepath.Join(bundleDir, main), b, "", runview.AnalysisTrust)
+		return wf, err
+	}
+	if source != "" {
+		wf, _, err := runview.CompileWorkflowFromSource(filePath, source, "", runview.AnalysisTrust)
+		return wf, err
+	}
+	wf, _, err := runview.CompileWorkflowWithHash(filePath, "", runview.AnalysisTrust)
+	return wf, err
 }
 
 func delegationRefName(fingerprint string) string {

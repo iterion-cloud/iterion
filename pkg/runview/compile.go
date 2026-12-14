@@ -176,21 +176,49 @@ func CompileBundleWorkflow(path string, b *bundle.Bundle, workspace string, trus
 // they live anywhere inside a directory bundle, including workflows/ exports.
 // workspace is the directory the CHILD's engine roots at — the parent's
 // effective workdir, never assumed from the child .bot's directory (#1800).
+//
+// Its refusals keep the absolute names: the CLI's and the dispatcher's
+// runners compile children here. The studio's in-process runner shows its
+// refusal on the run console and compiles through compileSubbotChild.
 func CompileSubbotWorkflow(path string, resolvedBundle *bundle.Bundle, workspace string, trust store.RunTrust) (*ir.Workflow, string, *bundle.Bundle, error) {
+	wf, hash, b, _, err := compileSubbotUncut(path, resolvedBundle, workspace, trust)
+	return wf, hash, b, err
+}
+
+// compileSubbotChild is CompileSubbotWorkflow with its refusal cut the way
+// a launch's is (relLaunchError): the child's own directory, the directory
+// the bundle walk met its error at, and the bundle the child compiled in
+// read relative to the child's file, the OS error kept in the text and in
+// the chain — so runtime.SubbotChildRefusal still reads a transient errno
+// as one.
+func compileSubbotChild(path string, resolvedBundle *bundle.Bundle, workspace string, trust store.RunTrust) (*ir.Workflow, string, *bundle.Bundle, error) {
+	wf, hash, b, u, err := compileSubbotUncut(path, resolvedBundle, workspace, trust)
+	if err != nil {
+		openedDir := ""
+		if b != nil {
+			openedDir = b.Dir
+		}
+		err = relLaunchError(path, "", openedDir, u, err)
+	}
+	return wf, hash, b, err
+}
+
+// compileSubbotUncut is CompileSubbotWorkflow with the loaded unit (nil when
+// the refusal predates the load), for compileSubbotChild's cut.
+func compileSubbotUncut(path string, resolvedBundle *bundle.Bundle, workspace string, trust store.RunTrust) (*ir.Workflow, string, *bundle.Bundle, *unit.Unit, error) {
 	b := resolvedBundle
 	if b == nil {
 		var err error
 		b, err = bundle.OpenForWorkflow(path)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", nil, nil, err
 		}
 	}
-	if b != nil {
-		wf, hash, err := CompileBundleWorkflow(path, b, workspace, trust)
-		return wf, hash, b, err
+	wf, cs, u, err := compileUnit(path, "", true, b, workspace, trust)
+	if err != nil {
+		return nil, "", b, u, err
 	}
-	wf, hash, err := CompileWorkflowWithHash(path, workspace, trust)
-	return wf, hash, nil, err
+	return wf, cs.Hash, b, u, nil
 }
 
 // CompileWorkflowFromSource is the cloud-mode entry point: the workflow
@@ -367,6 +395,18 @@ func relLaunchError(path, bundleDir, openedDir string, u *unit.Unit, err error) 
 		return fmt.Errorf("%w (file names not cut: the unit's root is the filesystem root)", err)
 	}
 	return err
+}
+
+// CutLaunchRefusal is the launch path's cut (relLaunchError) for a refusal
+// about the workflow at path that a surface outside compileForLaunch shows
+// to a client: a delegated launch's guard compile, the bundle walk a run's
+// bot origin is inferred from. bundleDir is the stored bot bundle the
+// compile opened ("" when none); the directory a bundle walk met its error
+// at rides err (*bundle.WalkError). The text keeps the OS error, the chain
+// keeps err. The CLI never calls it: its names are the ones the operator
+// typed.
+func CutLaunchRefusal(path, bundleDir string, err error) error {
+	return relLaunchError(path, bundleDir, "", nil, err)
 }
 
 // launchCutError is a launch refusal whose text relLaunchError cut: the
