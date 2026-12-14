@@ -64,7 +64,6 @@ var acceptedTwins = []string{
 	"pkg/memory/space_test.go:contains == pkg/server/cloudpublisher/oauth_fallback_test.go:contains",
 	"pkg/modelcatalog/main_test.go:TestMain == pkg/server/cloudpublisher/testmain_test.go:TestMain == pkg/store/main_test.go:TestMain",
 	"pkg/notify/deliver_proxy_test.go:TestMain == pkg/secure/httpdial/proxy_test.go:TestMain",
-	"pkg/operatormcp/spawn_lookpath_test.go:TestRunnerBinaryRefusesAPlantedPATH == pkg/runview/detached_lookpath_test.go:TestRunnerBinaryRefusesAPlantedPATH",
 	"pkg/runner/bank_test.go:gitOut == pkg/runtime/workspace_authority_test.go:gitOut",
 	"pkg/runner/engine_requirement_test.go:pinEngineBuild == pkg/runtime/engine_requirement_test.go:pinEngineBuild",
 	"pkg/runner/loop_secrets_sandbox_test.go:(stubSandboxDriver).Capabilities == pkg/runview/fallback_sandbox_probe_test.go:(stubSandboxDriver).Capabilities",

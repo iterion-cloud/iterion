@@ -7,6 +7,14 @@
 //	testquarantine -list scripts/ci/test-quarantine.tsv -tickets   # the owning ticket numbers, one per line
 //	testquarantine -list scripts/ci/test-quarantine.tsv -verify LOG  # every row PASSed in a `go test -v` log
 //
+// `-list` repeats: the Windows lane skips the flake quarantine and the tests
+// known red on Windows (scripts/ci/test-windows-known.tsv) as one value, one
+// alternative per row of either file. A row listed twice in one file is
+// refused; a row a later file lists again — a Windows failure that is also a
+// quarantined flake — is read once, from the first file, since refusing it
+// would stop every step of the Windows lane on a list the Linux gates never
+// read together.
+//
 // Consume it through an assignment, never inline command substitution, so a
 // refused list stops the step instead of degrading into an empty `-skip`:
 //
@@ -40,8 +48,19 @@ import (
 // test this module and nothing else.
 const modulePath = "github.com/iterion-cloud/iterion"
 
+// listFlags collects every -list, in order.
+type listFlags []string
+
+func (l *listFlags) String() string { return strings.Join(*l, ",") }
+
+func (l *listFlags) Set(v string) error {
+	*l = append(*l, v)
+	return nil
+}
+
 func main() {
-	list := flag.String("list", "", "the quarantine TSV (import-path TAB test TAB #ticket)")
+	var lists listFlags
+	flag.Var(&lists, "list", "a quarantine TSV (import-path TAB test TAB #ticket); repeat it to read several as one")
 	skip := flag.Bool("skip", false, "print the go test -skip value")
 	runRe := flag.Bool("run", false, "print the go test -run value (refused on an empty list)")
 	pkgs := flag.Bool("pkgs", false, "print the import paths holding a quarantined test, space-joined")
@@ -49,7 +68,7 @@ func main() {
 	verify := flag.String("verify", "", "a `go test -v` log in which every row must have PASSed")
 	flag.Parse()
 
-	if err := run(*list, *skip, *runRe, *pkgs, *tickets, *verify, os.Stdout); err != nil {
+	if err := run(lists, *skip, *runRe, *pkgs, *tickets, *verify, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "testquarantine:", err)
 		var e *exitError
 		if errors.As(err, &e) {
@@ -72,25 +91,37 @@ func fail(code int, format string, a ...any) error {
 	return &exitError{code: code, msg: fmt.Sprintf(format, a...)}
 }
 
-func run(listPath string, skip, runRe, pkgs, tickets bool, verifyLog string, out io.Writer) error {
+func run(listPaths []string, skip, runRe, pkgs, tickets bool, verifyLog string, out io.Writer) error {
 	modes := 0
 	for _, on := range []bool{skip, runRe, pkgs, tickets, verifyLog != ""} {
 		if on {
 			modes++
 		}
 	}
-	if listPath == "" || modes != 1 {
-		return fail(2, "usage: -list FILE and exactly one of -skip, -run, -pkgs, -tickets, -verify LOG")
+	if len(listPaths) == 0 || modes != 1 {
+		return fail(2, "usage: -list FILE (repeatable) and exactly one of -skip, -run, -pkgs, -tickets, -verify LOG")
 	}
-	f, err := os.Open(listPath)
-	if err != nil {
-		return fail(2, "open %s: %v", listPath, err)
+	var entries []entry
+	seen := map[string]bool{}
+	for _, listPath := range listPaths {
+		f, err := os.Open(listPath)
+		if err != nil {
+			return fail(2, "open %s: %v", listPath, err)
+		}
+		listed, err := parse(f)
+		f.Close()
+		if err != nil {
+			return fail(1, "%s: %v", listPath, err)
+		}
+		for _, e := range listed {
+			key := e.Package + "\t" + e.Name()
+			if !seen[key] {
+				seen[key] = true
+				entries = append(entries, e)
+			}
+		}
 	}
-	defer f.Close()
-	entries, err := parse(f)
-	if err != nil {
-		return fail(1, "%s: %v", listPath, err)
-	}
+	listPath := strings.Join(listPaths, " + ")
 	switch {
 	case skip:
 		fmt.Fprintln(out, pattern(entries))

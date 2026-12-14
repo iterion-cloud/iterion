@@ -183,6 +183,11 @@ func TestRemoveOwnTempDirRemovesOnlyTheDirectoryItCreated(t *testing.T) {
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the directory as created is still there (%v)", err)
 	}
+	// Windows refuses to remove a directory a handle holds open: the
+	// removal closes the handle that identified it first (#4265).
+	if err := held.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("the handle that identified the directory is still open after its removal (Close: %v): on Windows the removal fails with a sharing violation", err)
+	}
 
 	dir, held = create()
 	sibling, _ := create()
