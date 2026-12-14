@@ -1,0 +1,417 @@
+package botsource_test
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/botsource"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
+	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
+	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate/migratetest"
+	"github.com/iterion-cloud/iterion/pkg/migrate/steps/dslv8"
+	"github.com/iterion-cloud/iterion/pkg/store"
+	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
+)
+
+// The runner step that rewrites the stored bot sources toward v8
+// (pkg/migrate/steps/dslv8) runs here against the store it rewrites: the
+// package CI's mongo-conformance job runs. The ledger is the Mongo twin
+// the command opens.
+
+// storedV7Bot is a v7 source as the cloud store holds it: profile 1, a
+// language alias and an in-source preset.
+const storedV7Bot = `## A v7 bundle stored in the cloud.
+
+vars:
+  target: string = "default"
+
+presets:
+  staging:
+    target: "staging.example.com"
+
+schema out:
+  ok: bool
+
+tool gen:
+  language: node
+  script: "console.log(JSON.stringify({ok: true}))"
+  output: out
+
+workflow stored:
+  worktree: none
+  sandbox: none
+  entry: gen
+  gen -> done
+`
+
+const storedV7Manifest = "name: stored\nschema_version: 1\ncompat:\n  reserved: true\n"
+
+// storedCleanBot is in profile 2 with nothing to rewrite, and a tool
+// permission: only its author settles.
+const storedCleanBot = `dsl: 2
+
+schema out:
+  ok: bool
+
+tool gen:
+  command: "echo"
+  output: out
+  permission: ask
+
+workflow clean:
+  worktree: none
+  sandbox: none
+  entry: gen
+  gen -> done
+`
+
+type dslv8Locator struct {
+	URI string `json:"uri"`
+	DB  string `json:"db"`
+}
+
+// dslv8Backend provisions one throwaway database per test, opened as
+// `iterion migrate epoch` opens it.
+type dslv8Backend struct{ uri string }
+
+func newDSLV8Backend(t *testing.T) dslv8Backend {
+	t.Helper()
+	uri := os.Getenv("ITERION_TEST_MONGO_URI")
+	if uri == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo suite of the bot-sources-dsl-v8 step")
+	}
+	return dslv8Backend{uri: uri}
+}
+
+func (b dslv8Backend) New(t *testing.T) migratetest.Env {
+	t.Helper()
+	nonce := make([]byte, 6)
+	_, _ = rand.Read(nonce)
+	loc, err := json.Marshal(dslv8Locator{URI: b.uri, DB: "iterion_dslv8_" + hex.EncodeToString(nonce)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := mongotest.Ctx(t)
+	defer cancel()
+	env, release, err := b.Reopen(ctx, string(loc))
+	if err != nil {
+		t.Fatalf("open the migration database: %v", err)
+	}
+	t.Cleanup(func() {
+		drop, cancel := mongotest.TeardownCtx()
+		defer cancel()
+		if err := env.Handles.Target().Mongo.Drop(drop); err != nil {
+			t.Errorf("drop the migration database: %v", err)
+		}
+		release()
+	})
+	if err := botsource.NewMongoStore(env.Handles.Target().Mongo).EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+func (b dslv8Backend) Reopen(ctx context.Context, locator string) (migratetest.Env, func(), error) {
+	var loc dslv8Locator
+	if err := json.Unmarshal([]byte(locator), &loc); err != nil {
+		return migratetest.Env{}, nil, fmt.Errorf("decode locator: %w", err)
+	}
+	mdb, err := mongostore.OpenMigrationDatabase(ctx, loc.URI, loc.DB)
+	if err != nil {
+		return migratetest.Env{}, nil, err
+	}
+	h, err := migrate.ForMongo(mdb.DB())
+	if err != nil {
+		return migratetest.Env{}, nil, err
+	}
+	release := func() {
+		closeCtx, cancel := mongotest.TeardownCtx()
+		defer cancel()
+		_ = mdb.Close(closeCtx)
+	}
+	return migratetest.Env{Ledger: mongostore.NewSchemaMigrations(mdb.DB()), Handles: h, Locator: locator}, release, nil
+}
+
+func dslv8Runner(t *testing.T, env migratetest.Env, step migrate.Step) *migrate.Runner {
+	t.Helper()
+	reg, err := migrate.NewRegistry(step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &migrate.Runner{Registry: reg, Ledger: env.Ledger, Handles: env.Handles, Capabilities: migrate.NewCapabilities(), Actor: "dslv8-test"}
+}
+
+func seedRow(t *testing.T, env migratetest.Env, tenant, slug string, files map[string]string) botsource.BotSource {
+	t.Helper()
+	ctx := store.WithTenant(context.Background(), tenant)
+	row, err := botsource.NewMongoStore(env.Handles.Target().Mongo).Create(ctx, botsource.BotSource{TenantID: tenant, Slug: slug, Files: files})
+	if err != nil {
+		t.Fatalf("seed %s/%s: %v", tenant, slug, err)
+	}
+	return row
+}
+
+func v7Files() map[string]string {
+	return map[string]string{"main.bot": storedV7Bot, "manifest.yaml": storedV7Manifest}
+}
+
+// stored reads every live row by id.
+func stored(t *testing.T, env migratetest.Env) map[string]botsource.BotSource {
+	t.Helper()
+	rows, err := botsource.ScanRows(context.Background(), env.Handles.Target().Mongo.Collection(botsource.CollectionName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]botsource.BotSource{}
+	for _, r := range rows {
+		out[r.ID] = r
+	}
+	return out
+}
+
+// state is each row's version and content digest.
+func state(t *testing.T, env migratetest.Env) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for id, r := range stored(t, env) {
+		out[id] = fmt.Sprintf("v%d %s", r.Version, botsource.Digest(r.Files))
+	}
+	return out
+}
+
+func inProfile2(row botsource.BotSource) bool {
+	for rel, content := range row.Files {
+		if strings.HasSuffix(rel, ".bot") && parser.ReadPreamble(content).Profile != 2 {
+			return false
+		}
+	}
+	return true
+}
+
+// The census reads every tenant's rows and the history and writes none of
+// them; the apply rewrites the rows to rewrite through the store's
+// versioned writer — a new version, its snapshot, the history kept — and
+// leaves the others as they are; verify then counts none. A second pass is
+// the same state: its census counts none and its apply is a recorded
+// no-op that writes no row.
+func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
+	env := newDSLV8Backend(t).New(t)
+	ctx := context.Background()
+	every := seedRow(t, env, "team-a", "every", v7Files())
+	every.Files = map[string]string{"main.bot": storedV7Bot + "\n## edited once\n", "manifest.yaml": storedV7Manifest}
+	every, err := botsource.NewMongoStore(env.Handles.Target().Mongo).Update(store.WithTenant(ctx, "team-a"), every)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := seedRow(t, env, botsource.PlatformTenantID, "native", v7Files())
+	clean := seedRow(t, env, "team-b", "clean", map[string]string{"main.bot": storedCleanBot, "manifest.yaml": "name: clean\nschema_version: 1\n"})
+	loose := seedRow(t, env, "team-b", "loose", map[string]string{"main.bot": storedV7Bot})
+	before := state(t, env)
+	r := dslv8Runner(t, env, &dslv8.Step{})
+
+	reps, err := r.Census(ctx, nil)
+	if err != nil {
+		t.Fatalf("census: %v", err)
+	}
+	if reps[0].Count != 2 || reps[0].Outcome != migrate.OutcomeCensused {
+		t.Fatalf("census = %+v, want 2 rows to rewrite", reps[0])
+	}
+	notes := strings.Join(reps[0].Notes, "\n")
+	for _, want := range []string{
+		"rewrite team-a/every (" + every.ID + " v2): main.bot [",
+		"rewrite platform:/native (" + native.ID + " v1): main.bot [",
+		"held team-b/loose (" + loose.ID + " v1): ",
+		"left team-b/clean (" + clean.ID + " v1): main.bot:9 node gen [tool.permission]",
+		"history team-a/every (" + every.ID + "): v1, v2 hold a .bot in profile 1",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("the census report lacks %q:\n%s", want, notes)
+		}
+	}
+	if got := state(t, env); fmt.Sprint(got) != fmt.Sprint(before) {
+		t.Fatalf("the census wrote rows:\n got %v\nwant %v", got, before)
+	}
+
+	reps, err = r.Apply(ctx, nil, migrate.ApplyOptions{})
+	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 2 {
+		t.Fatalf("apply: %+v %v, want 2 rows rewritten", reps, err)
+	}
+	rows := stored(t, env)
+	st := botsource.NewMongoStore(env.Handles.Target().Mongo)
+	for _, w := range []botsource.BotSource{every, native} {
+		got := rows[w.ID]
+		if got.Version != w.Version+1 || got.UpdatedBy != dslv8.UpdatedBy || !inProfile2(got) ||
+			!strings.Contains(got.Files["main.bot"], "language: js\n") || got.Files["presets/staging.md"] == "" ||
+			strings.Contains(got.Files["manifest.yaml"], "compat") || !strings.Contains(got.Files["manifest.yaml"], "requires:") {
+			t.Fatalf("%s/%s after the apply = v%d by %q:\n%v", w.TenantID, w.Slug, got.Version, got.UpdatedBy, got.Files)
+		}
+		tctx := store.WithTenant(ctx, w.TenantID)
+		snap, err := st.GetByVersion(tctx, w.TenantID, w.ID, got.Version)
+		if err != nil || botsource.Digest(snap.Files) != botsource.Digest(got.Files) {
+			t.Fatalf("%s: the rewrite left no snapshot of its version (%v)", w.Slug, err)
+		}
+		old, err := st.GetByVersion(tctx, w.TenantID, w.ID, w.Version)
+		if err != nil || botsource.Digest(old.Files) != botsource.Digest(w.Files) {
+			t.Fatalf("%s: the history before the rewrite changed (%v)", w.Slug, err)
+		}
+	}
+	for _, w := range []botsource.BotSource{clean, loose} {
+		if got := rows[w.ID]; got.Version != w.Version || botsource.Digest(got.Files) != botsource.Digest(w.Files) {
+			t.Fatalf("%s was written: v%d", w.Slug, got.Version)
+		}
+	}
+	if reps, err := r.Verify(ctx, nil); err != nil || reps[0].Outcome != migrate.OutcomeVerified || reps[0].Count != 0 {
+		t.Fatalf("verify after the apply: %+v %v, want verified at 0", reps, err)
+	}
+
+	applied := state(t, env)
+	reps, err = r.Census(ctx, nil)
+	if err != nil || reps[0].Count != 0 || reps[0].State != migrate.StateApplied {
+		t.Fatalf("second census: %+v %v, want 0 to rewrite on the applied step", reps, err)
+	}
+	if strings.Contains(strings.Join(reps[0].Notes, "\n"), "\nrewrite ") {
+		t.Fatalf("the second census still plans a rewrite:\n%s", strings.Join(reps[0].Notes, "\n"))
+	}
+	reps, err = r.Apply(ctx, nil, migrate.ApplyOptions{})
+	if err != nil || reps[0].Outcome != migrate.OutcomeNoop {
+		t.Fatalf("second apply: %+v %v, want a recorded no-op", reps, err)
+	}
+	if got := state(t, env); fmt.Sprint(got) != fmt.Sprint(applied) {
+		t.Fatalf("the second pass wrote rows:\n got %v\nwant %v", got, applied)
+	}
+}
+
+// editsFirst is the store an author edits a row of under the apply: the
+// first write the step makes finds the row moved on.
+type editsFirst struct {
+	botsource.Store
+	edit func(ctx context.Context, id string)
+	done bool
+}
+
+func (e *editsFirst) Update(ctx context.Context, s botsource.BotSource) (botsource.BotSource, error) {
+	if !e.done {
+		e.done = true
+		e.edit(ctx, s.ID)
+	}
+	return e.Store.Update(ctx, s)
+}
+
+// An author's edit that lands between the apply's read and its write is
+// never overwritten: the store's if-match refuses the write, the apply
+// fails naming it and stays resumable, and --resume reads the edited row
+// and rewrites it, the author's edit kept.
+func TestDSLV8StepNeverOverwritesAConcurrentEditOnMongo(t *testing.T) {
+	env := newDSLV8Backend(t).New(t)
+	ctx := context.Background()
+	row := seedRow(t, env, "team-a", "edited", v7Files())
+	const edit = "## the author's edit, made under the apply\n"
+	author := func(ctx context.Context, id string) {
+		live := stored(t, env)[id]
+		live.Files = map[string]string{"main.bot": live.Files["main.bot"] + edit, "manifest.yaml": live.Files["manifest.yaml"]}
+		if _, err := botsource.NewMongoStore(env.Handles.Target().Mongo).Update(ctx, live); err != nil {
+			t.Fatalf("the author's edit: %v", err)
+		}
+	}
+	racing := &dslv8.Step{Store: func(dst migrate.Target) botsource.Store {
+		return &editsFirst{Store: botsource.NewMongoStore(dst.Mongo), edit: author}
+	}}
+	if _, err := dslv8Runner(t, env, racing).Census(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := dslv8Runner(t, env, racing).Apply(ctx, nil, migrate.ApplyOptions{})
+	if !errors.Is(err, botsource.ErrVersionConflict) || !strings.Contains(err.Error(), "--resume") {
+		t.Fatalf("apply over an author's edit: err = %v, want the version conflict reported", err)
+	}
+	got := stored(t, env)[row.ID]
+	if got.Version != 2 || !strings.HasSuffix(got.Files["main.bot"], edit) || inProfile2(got) {
+		t.Fatalf("after the refused write the row is v%d:\n%s\nwant the author's edit as written", got.Version, got.Files["main.bot"])
+	}
+	e, ok, err := env.Ledger.Entry(ctx, dslv8.StepID)
+	if err != nil || !ok || e.State != migrate.StateApplying {
+		t.Fatalf("ledger after the refused write: %+v %v %v, want applying", e, ok, err)
+	}
+
+	reps, err := dslv8Runner(t, env, &dslv8.Step{}).Apply(ctx, nil, migrate.ApplyOptions{Resume: true})
+	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 1 {
+		t.Fatalf("resume: %+v %v, want the edited row rewritten", reps, err)
+	}
+	got = stored(t, env)[row.ID]
+	if got.Version != 3 || !inProfile2(got) || !strings.HasSuffix(got.Files["main.bot"], edit) {
+		t.Fatalf("after the resume the row is v%d:\n%s\nwant the edited version rewritten", got.Version, got.Files["main.bot"])
+	}
+}
+
+// pausesAfter is the store whose n-th write is the apply's last before the
+// kill.
+type pausesAfter struct {
+	botsource.Store
+	n      int
+	paused func()
+}
+
+func (p *pausesAfter) Update(ctx context.Context, s botsource.BotSource) (botsource.BotSource, error) {
+	out, err := p.Store.Update(ctx, s)
+	if err == nil {
+		p.n--
+		if p.n == 0 {
+			p.paused()
+		}
+	}
+	return out, err
+}
+
+var dslv8Kill = migratetest.StepKill{
+	Step: func(env migratetest.Env, paused func()) migrate.Step {
+		return &dslv8.Step{Store: func(dst migrate.Target) botsource.Store {
+			st := botsource.NewMongoStore(dst.Mongo)
+			if paused == nil {
+				return st
+			}
+			return &pausesAfter{Store: st, n: 2, paused: paused}
+		}}
+	},
+	Seed: func(t *testing.T, env migratetest.Env) {
+		for i, tenant := range []string{"team-a", "team-b", "team-c", botsource.PlatformTenantID} {
+			seedRow(t, env, tenant, fmt.Sprintf("bot-%d", i), v7Files())
+		}
+	},
+	AtKill: func(t *testing.T, env migratetest.Env) {
+		rewritten := 0
+		for _, r := range stored(t, env) {
+			if inProfile2(r) {
+				rewritten++
+			}
+		}
+		if rewritten != 2 {
+			t.Fatalf("%d rows rewritten at the kill, want the 2 written before it", rewritten)
+		}
+	},
+	Resumed: 2,
+	Converged: func(t *testing.T, env migratetest.Env) {
+		for _, r := range stored(t, env) {
+			if r.Version != 2 || !inProfile2(r) {
+				t.Fatalf("%s/%s is v%d after the resume, want rewritten once, in profile 2:\n%s", r.TenantID, r.Slug, r.Version, r.Files["main.bot"])
+			}
+		}
+	},
+}
+
+// A SIGKILL in the middle of the apply leaves rows rewritten in part; the
+// resume rewrites the others once, and a further apply writes nothing.
+func TestDSLV8StepKillMidApplyThenResumeOnMongo(t *testing.T) {
+	migratetest.KillStepMidApply(t, newDSLV8Backend(t), "TestDSLV8StepKillHelperProcess", dslv8Kill)
+}
+
+// TestDSLV8StepKillHelperProcess is the child the kill witness re-runs.
+func TestDSLV8StepKillHelperProcess(t *testing.T) {
+	migratetest.HelperProcessStep(t, newDSLV8Backend(t), dslv8Kill)
+}
