@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -229,8 +230,8 @@ func (s *S) BulkInsert() {
 }
 
 // birthSite is one entry of the D5b inventory (ADR-181 D5(b)): a site
-// outside the store packages that names a denied creation (deniedBirthCalls,
-// deniedBirthLiterals) count times, the unit of the ADR-181 series that
+// outside the store packages that names a denied creation (deniedBirthCalls)
+// or a denied invocation type (deniedBirthTypes) count times, the unit of the ADR-181 series that
 // moves it to the launch preimage port (arm), and the policy it is born
 // under until then.
 type birthSite struct {
@@ -243,10 +244,16 @@ type birthSite struct {
 // named by a call or a method value: a selector naming one of them.
 var deniedBirthCalls = map[string]bool{"CreateRun": true, "CreateChildRun": true, "CreateQueuedRun": true, "CreateRunWithValueFormat": true, "AsRunValueFormatCreator": true, "SaveParkedLaunchRun": true}
 
-// deniedBirthLiterals are the invocation literals D5b denies outside the
-// store packages: each births through a creation spec, never through a
-// launch preimage.
-var deniedBirthLiterals = map[string]bool{"NewLegacyRunInvocation": true, "ReservedRunInvocation": true}
+// deniedBirthTypes are the invocation types D5b denies outside the store
+// packages: each births through a creation spec, never through a launch
+// preimage. A value of one is made from a selector naming it, wherever the
+// selector stands: a literal's type, a variable's, an alias's or a
+// conversion's, new's argument, a type argument.
+var deniedBirthTypes = map[string]bool{"NewLegacyRunInvocation": true, "ReservedRunInvocation": true}
+
+// birthStoreImport is the import path of the store packages: pkg/store and
+// every package below it.
+const birthStoreImport = "github.com/iterion-cloud/iterion/pkg/store"
 
 // birthSites is the committed D5b inventory, keyed "<file> <declaration>
 // <name>": the declaration is "<Receiver.>Name" of the function the site is
@@ -273,9 +280,11 @@ var birthSites = map[string]birthSite{
 // parses every non-test Go file of the module outside the store packages
 // (pkg/store and below, whose creation paths TestEveryBirthPathConsultsThePolicy
 // holds), of every build tag, and counts per declaration each selector naming
-// a denied creation (a call or a method value) and each denied invocation
-// literal. It refuses a site missing from birthSites, a count that differs
-// from the inventory's, and an entry that names no site.
+// a denied creation (a call or a method value) or a denied invocation type,
+// in any position. It refuses a site missing from birthSites, a count that
+// differs from the inventory's, an entry that names no site, and a file
+// spelling a denied name that dot-imports a store package: a name it spells
+// unqualified is no selector.
 func TestEveryBirthSiteIsInventoried(t *testing.T) {
 	t.Parallel()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
@@ -295,8 +304,12 @@ func TestEveryBirthSiteIsInventoried(t *testing.T) {
 // package-level variable), a ReservedRunInvocation literal, a call and a
 // method value of a denied creation, an AsRunValueFormatCreator call, an
 // inventoried site whose count grew and an entry naming nothing are each
-// reported; an inventoried site, a mention in a comment, an interface's
-// method, a test file and a file of the store packages are not.
+// reported; so is a denied type named outside a literal (an alias, a zero
+// value's variable, the outer literal of an elided element type, new's
+// argument, a conversion, a type argument), and a dot import of pkg/store
+// or of a package below it; an inventoried site, a mention in a comment, an
+// interface's method, a test file, a file of the store packages, a dot
+// import of another package and the uses of an alias are not.
 func TestBirthSiteGuardBites(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -329,6 +342,28 @@ func (l *L) Creator() { _ = store.AsRunValueFormatCreator(l.s) }
 func (l *L) Kept()    { l.s.CreateChildRun(); l.s.CreateChildRun() }
 func (l *L) Known()   { l.s.SaveParkedLaunchRun() }
 `)
+	write("y/y.go", `package y
+
+type legacy = store.NewLegacyRunInvocation
+
+func Alias()   { _ = legacy{Spec: store.RunCreateSpec{}} }
+func ZeroVar() { var p store.NewLegacyRunInvocation; _ = store.PrepareRunInvocation(nil, nil, p) }
+func Elided()  { _ = []store.NewLegacyRunInvocation{{Spec: store.RunCreateSpec{}}}[0] }
+func New()     { _ = new(store.ReservedRunInvocation) }
+func Conv()    { _ = store.NewLegacyRunInvocation(struct{ Spec store.RunCreateSpec }{}) }
+func Generic() { _ = G[store.NewLegacyRunInvocation]{} }
+`)
+	write("z/z.go", `package z
+
+import (
+	. "strings"
+	. "github.com/iterion-cloud/iterion/pkg/store"
+)
+
+func DotCall() { _, _ = CreateRunWithValueFormat(nil, nil, RunCreateSpec{}); _ = TrimSpace("") }
+`)
+	write("z/m.go", "package z\n\nimport . \"github.com/iterion-cloud/iterion/pkg/store/mongo\"\n\nfunc DotMongo(s *Store) { s.CreateRun() }\n")
+	write("w/w.go", "package w\n\nimport . \"strings\"\n\nfunc Other() { _ = TrimSpace(\"CreateRun\") }\n")
 	write("x/x_test.go", "package x\n\nfunc (l *L) T() { _ = store.NewLegacyRunInvocation{} }\n")
 	write("pkg/store/own.go", "package store\n\nfunc own() { _ = NewLegacyRunInvocation{}; s.CreateRun() }\n")
 	inventory := map[string]birthSite{
@@ -346,13 +381,22 @@ func (l *L) Known()   { l.s.SaveParkedLaunchRun() }
 		"x/x.go L.Creator AsRunValueFormatCreator is a birth site missing from the inventory (1 site)",
 		"x/x.go L.Kept CreateChildRun names 2 sites, and the inventory 1",
 		"x/x.go L.Gone CreateRun names no site",
+		"y/y.go - NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"y/y.go ZeroVar NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"y/y.go Elided NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"y/y.go New ReservedRunInvocation is a birth site missing from the inventory (1 site)",
+		"y/y.go Conv NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"y/y.go Generic NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"z/m.go DotMongo CreateRun is a birth site missing from the inventory (1 site)",
+		"z/m.go dot-imports github.com/iterion-cloud/iterion/pkg/store/mongo: a denied name it spells unqualified is no selector, and escapes the count",
+		"z/z.go dot-imports github.com/iterion-cloud/iterion/pkg/store: a denied name it spells unqualified is no selector, and escapes the count",
 	} {
 		if !slices.Contains(got, want) {
 			t.Errorf("guard missed %q; reported %q", want, got)
 		}
 	}
-	if len(got) != 8 {
-		t.Errorf("guard reported %d problems, want the 8 above: %q", len(got), got)
+	if len(got) != 17 {
+		t.Errorf("guard reported %d problems, want the 17 above: %q", len(got), got)
 	}
 }
 
@@ -361,6 +405,7 @@ func (l *L) Known()   { l.s.SaveParkedLaunchRun() }
 func checkBirthSites(t *testing.T, root string, inventory map[string]birthSite) []string {
 	t.Helper()
 	found := map[string]int{}
+	var problems []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -391,6 +436,18 @@ func checkBirthSites(t *testing.T, root string, inventory map[string]birthSite) 
 		if err != nil {
 			return err
 		}
+		for _, imp := range f.Imports {
+			if imp.Name == nil || imp.Name.Name != "." {
+				continue
+			}
+			imported, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return fmt.Errorf("%s: import %s: %w", rel, imp.Path.Value, err)
+			}
+			if imported == birthStoreImport || strings.HasPrefix(imported, birthStoreImport+"/") {
+				problems = append(problems, fmt.Sprintf("%s dot-imports %s: a denied name it spells unqualified is no selector, and escapes the count", rel, imported))
+			}
+		}
 		for _, decl := range f.Decls {
 			owner := "-"
 			if fd, ok := decl.(*ast.FuncDecl); ok {
@@ -405,7 +462,6 @@ func checkBirthSites(t *testing.T, root string, inventory map[string]birthSite) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	var problems []string
 	for key, n := range found {
 		site, ok := inventory[key]
 		switch {
@@ -432,7 +488,7 @@ func mentionsDeniedBirth(src []byte) bool {
 			return true
 		}
 	}
-	for name := range deniedBirthLiterals {
+	for name := range deniedBirthTypes {
 		if bytes.Contains(src, []byte(name)) {
 			return true
 		}
@@ -441,27 +497,15 @@ func mentionsDeniedBirth(src []byte) bool {
 }
 
 // deniedBirthNames lists the denied names node holds, once per site: a
-// selector naming a denied creation, and a composite literal of a denied
-// invocation type, local or qualified.
+// selector naming a denied creation or a denied invocation type, wherever it
+// stands. Outside the store packages a denied name is the store's only as a
+// selector: unqualified, it names the file's own declaration, or the store's
+// through a dot import, which checkBirthSites refuses.
 func deniedBirthNames(node ast.Node) []string {
 	var names []string
 	ast.Inspect(node, func(n ast.Node) bool {
-		switch v := n.(type) {
-		case *ast.SelectorExpr:
-			if deniedBirthCalls[v.Sel.Name] {
-				names = append(names, v.Sel.Name)
-			}
-		case *ast.CompositeLit:
-			switch typ := v.Type.(type) {
-			case *ast.Ident:
-				if deniedBirthLiterals[typ.Name] {
-					names = append(names, typ.Name)
-				}
-			case *ast.SelectorExpr:
-				if deniedBirthLiterals[typ.Sel.Name] {
-					names = append(names, typ.Sel.Name)
-				}
-			}
+		if v, ok := n.(*ast.SelectorExpr); ok && (deniedBirthCalls[v.Sel.Name] || deniedBirthTypes[v.Sel.Name]) {
+			names = append(names, v.Sel.Name)
 		}
 		return true
 	})
