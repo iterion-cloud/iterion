@@ -2,8 +2,11 @@ package cli
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/platformcfg"
@@ -20,6 +23,13 @@ import (
 // in scope here. An unknown preset name returns a user-readable error
 // listing the available names, since this is a CLI argument mistake
 // the operator can correct.
+//
+// A --var is argv bytes, which no encoding binds: its name and its value
+// are read as the run's JSON record reads them back (jsonText), so the
+// launch carries the input the record stores, a value the exact codec of
+// the launch preimage copies. Two names that read the same keep the value
+// of the one that sorts last, as the record's JSON object reads a repeated
+// name.
 func buildRunInputs(wf *ir.Workflow, presetName string, vars map[string]string, allowUnknown bool) (map[string]any, error) {
 	inputs := make(map[string]any)
 	if presetName != "" {
@@ -39,8 +49,8 @@ func buildRunInputs(wf *ir.Workflow, presetName string, vars map[string]string, 
 			inputs[k] = v
 		}
 	}
-	for k, v := range vars {
-		inputs[k] = v
+	for _, k := range slices.Sorted(maps.Keys(vars)) {
+		inputs[jsonText(k)] = jsonText(vars[k])
 	}
 	// A --var that names no var of the workflow is refused, not dropped:
 	// the run would execute on defaults while the operator believes it was
@@ -61,4 +71,23 @@ func buildRunInputs(wf *ir.Workflow, presetName string, vars map[string]string, 
 		}
 	}
 	return inputs, nil
+}
+
+// jsonText is s as encoding/json writes it and reads it back: each byte
+// that starts no UTF-8 sequence reads U+FFFD, one per byte.
+func jsonText(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteRune(utf8.RuneError)
+		} else {
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
 }

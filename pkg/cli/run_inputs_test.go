@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"encoding/json"
+	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -72,5 +75,54 @@ func TestBuildRunInputs_RidesAnEngineInjectedVar(t *testing.T) {
 
 	if _, err := buildRunInputs(wf, "", map[string]string{"ITERION_MONGO_URL": "mongodb://elsewhere"}, false); err == nil {
 		t.Fatal("buildRunInputs accepted an infra-shaped input, want the #1757 refusal")
+	}
+}
+
+// TestBuildRunInputs_ReadsAVarAsItsJSONRecord: a --var whose name or value
+// holds bytes that start no UTF-8 sequence is read as the run's JSON record
+// reads it back, one U+FFFD per such byte, and of two names that read the
+// same the one that sorts last keeps its value, as the record's object
+// reads a repeated name.
+func TestBuildRunInputs_ReadsAVarAsItsJSONRecord(t *testing.T) {
+	wf := &ir.Workflow{Vars: map[string]*ir.Var{
+		"target": {Name: "target", Type: ir.VarString},
+	}}
+	inputs, err := buildRunInputs(wf, "", map[string]string{"target": "caf\xe9\xe9", "k\xea": "last", "k\xe9": "first"}, true)
+	if err != nil {
+		t.Fatalf("buildRunInputs: %v", err)
+	}
+	want := map[string]any{"target": "caf\uFFFD\uFFFD", "k\uFFFD": "last"}
+	if !reflect.DeepEqual(inputs, want) {
+		t.Fatalf("inputs = %q, want %q", inputs, want)
+	}
+}
+
+// TestJSONTextIsTheJSONReading holds jsonText to encoding/json: a string
+// marshaled and unmarshaled reads what jsonText returns, for named
+// sequences (a lone continuation byte, a truncated and an overlong
+// sequence, an encoded surrogate, a valid U+FFFD) and for random bytes.
+func TestJSONTextIsTheJSONReading(t *testing.T) {
+	cases := []string{"", "plain", "caf\xe9", "caf\xe9\xe9", "\x80", "\xe2\x82", "\xc0\xaf", "\xed\xa0\x80", "\uFFFD", "a\xffb\xfe"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	alphabet := []byte{'a', 0x80, 0xbf, 0xc2, 0xe2, 0x82, 0xac, 0xed, 0xa0, 0xf0, 0x9f, 0xff}
+	for range 2000 {
+		b := make([]byte, rng.IntN(12))
+		for i := range b {
+			b[i] = alphabet[rng.IntN(len(alphabet))]
+		}
+		cases = append(cases, string(b))
+	}
+	for _, s := range cases {
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatalf("marshal %q: %v", s, err)
+		}
+		var read string
+		if err := json.Unmarshal(raw, &read); err != nil {
+			t.Fatalf("unmarshal %s: %v", raw, err)
+		}
+		if got := jsonText(s); got != read {
+			t.Fatalf("jsonText(%q) = %q, and encoding/json reads %q", s, got, read)
+		}
 	}
 }
