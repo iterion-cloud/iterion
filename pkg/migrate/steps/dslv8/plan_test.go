@@ -69,7 +69,7 @@ func TestARowCarryingEveryConstructIsRewrittenWithTheFixersRemedies(t *testing.T
 		t.Fatalf("manifest.yaml = %q (%v), want compat dropped and requires.iterion raised", manifest, err)
 	}
 	if gap := floorGap(p.files); gap != "" {
-		t.Fatalf("the server's write admission refuses the rewritten bundle: %s", gap)
+		t.Fatalf("the server's syntax-floor admission refuses the rewritten bundle: %s", gap)
 	}
 	if p.files["skills/note.md"] != row.Files["skills/note.md"] {
 		t.Fatal("a file no remedy touches was rewritten")
@@ -263,10 +263,44 @@ func TestTheWriteNeverOverwritesAConcurrentEdit(t *testing.T) {
 	}
 }
 
-// The census fingerprint is the rows read and the floor a rewrite would
-// declare: the same rows give the same fingerprint and report, a row
-// written since gives another, and so does a build whose floor differs.
-func TestTheSurveyFingerprintsTheRowsAndTheFloor(t *testing.T) {
+// The floor a rewrite declares is the release its rewritten sources need
+// — the floors table (bundle.RequiredRelease) read from the release that
+// first reads profile 2 — and never the version of the build that runs
+// the migration: a build below the migrating one that reads the sources
+// keeps launching the rewritten bot, and the server's write admission
+// checks the declared floor against such a fleet.
+func TestTheFloorARewriteDeclaresIsWhatItsSourcesNeedNotTheMigratingBuild(t *testing.T) {
+	saved := appinfo.Version
+	t.Cleanup(func() { appinfo.Version = saved })
+	appinfo.Version = "v7.99.0"
+	p := planOf(t, &Step{}, everyConstructRow())
+	if p.verdict != verdictRewrite {
+		t.Fatalf("verdict %v (%s), want a rewrite", p.verdict, p.why)
+	}
+	m, err := bundle.DecodeManifest([]byte(p.files["manifest.yaml"]), bundle.ManifestFile)
+	if err != nil || m.Requires == nil {
+		t.Fatalf("manifest.yaml = %q (%v), want requires.iterion", p.files["manifest.yaml"], err)
+	}
+	need, reason := bundle.RequiredRelease(bundle.MaxSyntaxRequirements(p.files))
+	if c, ok := bundle.CompareVersions(need, parser.ProfileSince[2]); !ok || c < 0 {
+		t.Fatalf("the rewritten sources need %q (%s), want at least the release that reads profile 2", need, reason)
+	}
+	if m.Requires.Iterion != ">= "+need {
+		t.Fatalf("requires.iterion %q, want %q: what the rewritten sources need (%s)", m.Requires.Iterion, ">= "+need, reason)
+	}
+	for _, build := range []string{"7.56.0", "7.0.0", need} {
+		if v, why := bundle.CheckManifestEngine(m, build); v != bundle.EngineOK {
+			t.Fatalf("a %s build refuses the rewritten bot (%v): %s", build, v, why)
+		}
+	}
+}
+
+// The census fingerprint is the rows read, the build that plans them and
+// the floor a rewrite would declare: the same rows give the same
+// fingerprint and report, a row written since gives another, and so does
+// another build, whose fixer may rewrite otherwise — while the floor it
+// writes stays what the sources need.
+func TestTheSurveyFingerprintsTheRowsAndTheBuild(t *testing.T) {
 	s := &Step{}
 	ctx := context.Background()
 	rows := []botsource.BotSource{everyConstructRow(), cleanRow()}
@@ -298,10 +332,10 @@ func TestTheSurveyFingerprintsTheRowsAndTheFloor(t *testing.T) {
 		t.Fatal(err)
 	}
 	if d.fingerprint == a.fingerprint {
-		t.Fatal("a build writing another floor shares the census fingerprint")
+		t.Fatal("another build shares the census fingerprint")
 	}
-	if !strings.Contains(strings.Join(d.report(nil), "\n"), `→ ">= 7.99.0"`) {
-		t.Fatalf("a v7.99.0 build does not raise the floor to its version:\n%s", strings.Join(d.report(nil), "\n"))
+	if strings.Join(d.report(nil), "\n") != strings.Join(a.report(nil), "\n") {
+		t.Fatalf("a v7.99.0 build reports another rewrite than the unversioned one:\n%s\n---\n%s", strings.Join(d.report(nil), "\n"), strings.Join(a.report(nil), "\n"))
 	}
 }
 

@@ -9,9 +9,14 @@
 // proof are the fixer's, never re-implemented here — and the row's new
 // file map is held to what the step can prove on the whole bundle before
 // anything is written: the store accepts it (botsource.Validate), the
-// server's write admission accepts its engine floor when it accepted the
-// row's, and every unit re-parses and compiles to the diagnostics it had
-// minus the ones the fixer says its rewrites remove. A row that passes is
+// server's syntax-floor admission accepts the floor it declares when it
+// accepted the row's, and every unit re-parses and compiles to the
+// diagnostics it had minus the ones the fixer says its rewrites remove.
+// The floor a rewrite declares is the release its rewritten sources need
+// (bundle.RequiredRelease, read from the release that first reads profile
+// 2), never the version of the build that runs the migration: a build
+// below that one which reads the sources keeps launching the bot. A row
+// that passes is
 // written through the store's own versioned writer, its version as the
 // if-match, so a concurrent edit is reported and never overwritten. What
 // the fixer leaves to the author is reported, never rewritten.
@@ -21,10 +26,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/botsource"
-	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/dsl/fix"
 	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
@@ -90,8 +93,9 @@ func (s *Step) store(dst migrate.Target) botsource.Store {
 
 // Census implements migrate.Step: it plans every live row and writes
 // nothing. The fingerprint folds each row's id, tenant, version and
-// content, and the engine floor a rewrite would declare; the count is the
-// rows to rewrite; the notes are the report (docs/migrations/v8.md).
+// content, the build that plans them (its fixer decides the rewrite) and
+// the floor a rewrite starts from; the count is the rows to rewrite; the
+// notes are the report (docs/migrations/v8.md).
 func (s *Step) Census(ctx context.Context, src migrate.Source) (migrate.Census, error) {
 	if src.Backend != migrate.BackendMongo || src.Mongo == nil {
 		return migrate.Census{}, fmt.Errorf("dslv8: the census reads the Mongo store, got a %s source", src.Backend)
@@ -192,11 +196,12 @@ type survey struct {
 	fingerprint string
 }
 
-// survey plans each row, in the order read (by id), under the engine
-// floor of this build.
+// survey plans each row, in the order read (by id), from the engine
+// floor of profile 2.
 func (s *Step) survey(ctx context.Context, rows []botsource.BotSource) (survey, error) {
 	floor := engineFloor()
 	fp := migrate.NewFingerprint(StepID)
+	fp.Add("build", appinfo.Version)
 	fp.Add("floor", floor)
 	sv := survey{plans: make([]rowPlan, 0, len(rows))}
 	for _, row := range rows {
@@ -218,13 +223,9 @@ func (s *Step) survey(ctx context.Context, rows []botsource.BotSource) (survey, 
 }
 
 // engineFloor is the engine version a bundle moved to profile 2 is made to
-// require — what `iterion fix --to v8` writes without --floor: this
-// build's version, else the release that first reads profile 2.
+// require at least: the release that first reads profile 2, which each
+// bundle's plan raises to what its rewritten sources need — what `iterion
+// fix --to v8 --floor <that release>` writes.
 func engineFloor() string {
-	if v := strings.TrimPrefix(strings.SplitN(appinfo.Version, "+", 2)[0], "v"); v != "" {
-		if _, ok := bundle.CompareVersions(v, "0"); ok {
-			return v
-		}
-	}
 	return parser.ProfileSince[2]
 }

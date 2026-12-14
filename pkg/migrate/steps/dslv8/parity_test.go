@@ -9,6 +9,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/botsource"
 	"github.com/iterion-cloud/iterion/pkg/cli"
 	"github.com/iterion-cloud/iterion/pkg/dsl/fix"
+	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
 	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/dslv8"
 )
@@ -58,10 +59,11 @@ workflow high:
 `
 
 // The step rewrites a stored bundle into exactly the files `iterion fix
-// --to v8 <bundle dir>` leaves on disk for the same bundle — every bot of
-// its unit, the preset files, the manifest's compat: and floor — on a
-// build with no version (the floor of profile 2) and on a versioned one
-// (its own version): one rewrite, the fixer's, behind both. Where the
+// --to v8 --floor <the release that reads profile 2> <bundle dir>` leaves
+// on disk for the same bundle — every bot of its unit, the preset files,
+// the manifest's compat: and floor — on a build with no version and on a
+// versioned one: one rewrite, the fixer's, behind both, and one floor,
+// what the sources need, whichever build runs it. Where the
 // command writes a bundle the server would refuse to accept again (no
 // manifest to carry the floor), the step holds the row and writes
 // nothing; a bundle the fixer refuses is neither's to write.
@@ -88,7 +90,7 @@ func TestTheStepRewritesABundleAsIterionFixToV8Does(t *testing.T) {
 				if err := botsource.Materialize(dir, row.Files); err != nil {
 					t.Fatal(err)
 				}
-				_, cliErr := cli.RunFix(t.Context(), cli.FixOptions{Paths: []string{dir}, To: fix.TargetV8})
+				_, cliErr := cli.RunFix(t.Context(), cli.FixOptions{Paths: []string{dir}, To: fix.TargetV8, Floor: parser.ProfileSince[2]})
 				onDisk, err := botsource.ReadBundleDir(dir, botsource.StoreReadLimits)
 				if err != nil {
 					t.Fatal(err)

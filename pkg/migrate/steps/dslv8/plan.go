@@ -440,9 +440,9 @@ func keyDiff(want, got []string) string {
 	return fmt.Sprintf("%d diagnostics where %d were expected", len(got), len(want))
 }
 
-// floorGap is why the server's write admission would refuse files for
-// their engine floor (bundle.CheckSyntaxFloor, shared with `validate`'s
-// C252), "" when it accepts it.
+// floorGap is why the server's syntax-floor admission would refuse files
+// for the floor they declare (bundle.CheckSyntaxFloor, shared with
+// `validate`'s C252), "" when it accepts it.
 func floorGap(files map[string]string) string {
 	syntax := bundle.MaxSyntaxRequirements(files)
 	if len(syntax.Short) > 0 {
