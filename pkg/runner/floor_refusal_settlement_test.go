@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,9 @@ type floorSettlementRow struct {
 	arrange func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time
 	// resume is the PriorStatus of a resume delivery; nil is a launch.
 	resume *store.RunStatus
+	// unread fails the refusal's own read of the run it settles
+	// (floorRefusedRun): every other read and every write go through.
+	unread bool
 
 	wantStatus     store.RunStatus
 	wantCheckpoint bool
@@ -73,8 +77,11 @@ func claim(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id s
 // hatch) re-enters where its nodes stopped. A launch whose run carries a
 // checkpoint is one, converted or not (the running row below meets no lease
 // authority, so no adoption converts it). Only a launch with nothing behind
-// it ends terminal failed. Every refusal is acked, and a redelivery of
-// the same message is dropped instead of looping on the same arithmetic.
+// it ends terminal failed, and only when the refusal reads its run: one that
+// cannot read it cannot see whether it executed, and settles it
+// failed_resumable. A resume still queued is released to the status it was
+// resumed from either way. Every refusal is acked, and a redelivery of the
+// same message is dropped instead of looping on the same arithmetic.
 func TestFloorRefusal_settlesEveryDeliveryTheWayItsRunCanBeCured(t *testing.T) {
 	rows := []floorSettlementRow{
 		{
@@ -161,6 +168,28 @@ func TestFloorRefusal_settlesEveryDeliveryTheWayItsRunCanBeCured(t *testing.T) {
 			},
 			wantStatus: store.RunStatusFailed, wantRunFailed: 1,
 		},
+		{
+			name: "a first launch whose run the refusal cannot read",
+			arrange: func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time {
+				queuedAt := time.Now().UTC()
+				if err := st.SaveRun(ctx, &store.Run{ID: id, WorkflowName: "main", TenantID: "team-1", OwnerID: "u1",
+					Status: store.RunStatusQueued, QueuedAt: &queuedAt}); err != nil {
+					t.Fatal(err)
+				}
+				return queuedAt
+			},
+			unread:     true,
+			wantStatus: store.RunStatusFailedResumable, wantRunFailed: 1,
+		},
+		{
+			name: "a resume of a paused run still queued, whose run the refusal cannot read",
+			arrange: func(t *testing.T, ctx context.Context, st *store.FilesystemRunStore, id string) time.Time {
+				return parkedWithCheckpoint(t, ctx, st, id, store.RunStatusPausedWaitingHuman)
+			},
+			resume:     statusPtr(store.RunStatusPausedWaitingHuman),
+			unread:     true,
+			wantStatus: store.RunStatusPausedWaitingHuman, wantCheckpoint: true, wantSkipped: true,
+		},
 	}
 	builds := []struct {
 		name, version string
@@ -185,12 +214,17 @@ func settleFloorRefusal(t *testing.T, row floorSettlementRow, build string, unor
 	t.Setenv(AllowUnorderedBuildEnv, "")
 	t.Setenv("ITERION_SANDBOX_DEFAULT", "none")
 	ctx := store.WithIdentity(context.Background(), "team-1", "u1")
-	st, err := store.New(t.TempDir())
+	fs, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	const id = "run-floor-refused"
-	queuedAt := row.arrange(t, ctx, st, id)
+	queuedAt := row.arrange(t, ctx, fs, id)
+	var st store.RunStore = fs
+	floorRead := &floorReadFailingStore{FilesystemRunStore: fs}
+	if row.unread {
+		st = floorRead
+	}
 	wire := floorRefusedMessage(t, id, queuedAt.Add(time.Millisecond), row.resume)
 	msg := *wire
 	if wire.Resume != nil {
@@ -211,6 +245,9 @@ func settleFloorRefusal(t *testing.T, row floorSettlementRow, build string, unor
 	if !errors.Is(execErr, ErrBotRequiresNewerEngine) {
 		t.Fatalf("executeRun err = %v, want the engine-floor refusal", execErr)
 	}
+	if row.unread && floorRead.failed == 0 {
+		t.Fatal("fixture: the refusal's read of its run was never failed")
+	}
 
 	// processOne's tail, in its order.
 	outcome := classifyExecResult(execErr, id)
@@ -221,13 +258,13 @@ func settleFloorRefusal(t *testing.T, row floorSettlementRow, build string, unor
 	fires := releasedOutcomeFires(execErr, outcome.action, released)
 	r.recordDeliveryEnd(&msg, execErr, outcome.finalStatus, released)
 
-	doc, err := st.LoadRun(ctx, id)
+	doc, err := fs.LoadRun(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("status=%s code=%s continuation=%q run_failed_events=%d released=%q", doc.Status, doc.FailureCode, doc.ContinuationState, runFailedEvents(t, st, id), released)
 	if doc.Status != row.wantStatus {
-		t.Fatalf("run is %s, want %s: a run with a checkpoint to resume from is never written terminal failed by a floor refusal, and a first launch has nothing to resume", doc.Status, row.wantStatus)
+		t.Fatalf("run is %s, want %s: a run with a checkpoint to resume from, or one the refusal cannot read, is never written terminal failed by a floor refusal, and a first launch it reads has nothing to resume", doc.Status, row.wantStatus)
 	}
 	if doc.Status.CarriesFailureCode() && doc.FailureCode != store.FailureBotRequiresNewerEngine {
 		t.Fatalf("failure code = %q, want BOT_REQUIRES_NEWER_ENGINE", doc.FailureCode)
@@ -309,6 +346,29 @@ func floorRefusedMessage(t *testing.T, id string, publishedAt time.Time, prior *
 		msg.Resume = &queue.ResumeSpec{PriorStatus: *prior}
 	}
 	return msg
+}
+
+// floorReadFailingStore fails LoadRun when the engine-floor refusal reads the
+// run it settles — (*Runner).floorRefusedRun on the caller's stack — and
+// counts those reads; every other read goes through.
+type floorReadFailingStore struct {
+	*store.FilesystemRunStore
+	failed int
+}
+
+func (s *floorReadFailingStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		f, more := frames.Next()
+		if strings.HasSuffix(f.Function, ".(*Runner).floorRefusedRun") {
+			s.failed++
+			return nil, errors.New("injected: store outage on the floor refusal's read of its run")
+		}
+		if !more {
+			return s.FilesystemRunStore.LoadRun(ctx, id)
+		}
+	}
 }
 
 // casFailingStore fails the next UpdateRunOutcome with a store error: the
