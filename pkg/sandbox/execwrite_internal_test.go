@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -181,7 +182,8 @@ func TestSweepRetriesOnlyAnExecThatNeverReachedTheContainer(t *testing.T) {
 	}
 }
 
-// The whole sweep ends within its budget, however long one attempt would take.
+// A sweep whose program never proved it runs ends within its budget, however
+// long its exec would hang.
 func TestSweepEndsWithinItsBudget(t *testing.T) {
 	hangs := &scriptedRun{steps: []string{"sleep 30"}}
 	start := time.Now()
@@ -191,6 +193,52 @@ func TestSweepEndsWithinItsBudget(t *testing.T) {
 	}
 	if o.Stopped() {
 		t.Fatal("a sweep cut by its budget proved the command stopped")
+	}
+}
+
+// slowedRun runs the real sweep program here and hands its first line back
+// at once, the rest only after delay: a program whose scans a crowded
+// container on a loaded machine makes slow.
+type slowedRun struct{ delay time.Duration }
+
+func (r *slowedRun) Driver() string { return "slowed" }
+func (r *slowedRun) Command(ctx context.Context, argv []string, _ ExecOpts) *exec.Cmd {
+	slowed := `"$@" | { IFS= read -r first; printf '%s\n' "$first"; sleep ` +
+		strconv.FormatFloat(r.delay.Seconds(), 'f', -1, 64) + `; cat; }`
+	return exec.CommandContext(ctx, "sh", append([]string{"-c", slowed, "sweep"}, argv...)...)
+}
+func (r *slowedRun) Exec(context.Context, []string, ExecOpts) (ExecResult, error) {
+	return ExecResult{}, nil
+}
+func (r *slowedRun) Cleanup(context.Context) error { return nil }
+
+// A sweep whose program runs in the container is not cut by its budget: it
+// may already have signalled what no later scan finds again, and its phases
+// keep their own bounds. Twice its budget long, it still settles (#4088).
+func TestSweepLetsARunningProgramOutliveItsBudget(t *testing.T) {
+	const budget = 2 * time.Second
+	o := NewCompletion("t").Sweep(&slowedRun{delay: 2 * budget}, budget)
+	if !o.Stopped() {
+		t.Fatalf("a running sweep slower than its %s budget did not settle: %v", budget, o.Err)
+	}
+}
+
+// A program that proved it runs is still bounded: its attempt is cut at the
+// attempt's bound, past its budget, and settles nothing.
+func TestSweepCutsARunningProgramAtItsAttemptBound(t *testing.T) {
+	hangs := &scriptedRun{steps: []string{"echo " + sweepRunningLine + "; exec sleep 30"}}
+	const budget, bound = 500 * time.Millisecond, 2 * time.Second
+	start := time.Now()
+	o := NewCompletion("t").sweep(hangs, budget, bound)
+	took := time.Since(start)
+	if took < bound {
+		t.Fatalf("a running program was cut after %s, before its attempt bound of %s: the budget of %s cut it", took, bound, budget)
+	}
+	if took > bound+5*time.Second {
+		t.Fatalf("a running program with an attempt bound of %s took %s", bound, took)
+	}
+	if o.Stopped() || hangs.attempts != 1 {
+		t.Fatalf("a program cut at its attempt bound: attempts=%d stopped=%v, want one attempt and an unsettled end", hangs.attempts, o.Stopped())
 	}
 }
 

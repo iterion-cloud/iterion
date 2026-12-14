@@ -2959,7 +2959,11 @@ Architecture:
   session and prints a completion line on stdout after its own output: a
   random nonce and its exit status. The engine strips the line and judges by
   it. A missing line sweeps the command's node session in the pod — tried
-  again, within three minutes, while its exec cannot reach the pod — and
+  again, within three minutes (ten seconds once the node is cancelled), while
+  its exec cannot reach the pod; a sweep whose program has started in the pod
+  (the first line it prints arrived) is never cut by that budget, only by its
+  own bound of one minute per attempt, since cutting it may leave what it
+  already signalled unaccounted for — and
   fails the node with `ExecStatusUnknownError`; when no sweep settles it, the
   failure is recorded as `AMBIGUOUS_EFFECT`, which recovery never retries and
   the runner never redelivers. The classification survives parent and branch

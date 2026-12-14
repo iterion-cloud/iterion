@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
@@ -217,9 +218,31 @@ func (o SweepOutcome) Stopped() bool { return o.Ran && len(o.Report.Survivors) =
 // again, backing off: the exec path a stream was lost on is often down a
 // little longer than the stream. Any other unfinished attempt is final: its
 // program may have signalled processes before it was cut — a child already
-// orphaned by the TERM to its parent — that no later scan can find again. The
-// whole sweep, attempts and pauses, ends within budget.
+// orphaned by the TERM to its parent — that no later scan can find again.
+//
+// budget bounds the retries: no attempt starts past it, and an attempt whose
+// program has not proven it runs is cut at it, so an exec that hangs before
+// reaching the container ends the sweep within budget. A program that has
+// proven it runs — the first line it prints arrived, so its exec reached the
+// container — is never cut by budget: cutting it is the one way left to lose
+// what it already signalled, and its phases are bounded by their own
+// deadlines. It runs to its end within SweepAttemptBound, however crowded the
+// container and loaded the machine make its scans.
 func (c *Completion) Sweep(run Run, budget time.Duration) SweepOutcome {
+	return c.sweep(run, budget, SweepAttemptBound)
+}
+
+// SweepAttemptBound bounds one attempt of a sweep from its start: the TERM
+// and KILL phases of its program are bounded, but each runs one scan of the
+// container's /proc past its bound, which a crowded container makes long.
+const SweepAttemptBound = 60 * time.Second
+
+// sweepRunningLine is the line a sweep's program prints first: its arrival
+// proves the exec reached the container and the program runs.
+const sweepRunningLine = "iterion-sweep-running"
+
+// sweep is Sweep with the bound of one attempt.
+func (c *Completion) sweep(run Run, budget, attemptBound time.Duration) SweepOutcome {
 	since := c.sinceFile()
 	sweep, err := proc.NodeSessionSweepScript(c.mark, since)
 	if err != nil {
@@ -227,11 +250,11 @@ func (c *Completion) Sweep(run Run, budget time.Duration) SweepOutcome {
 	}
 	// A subshell: the program's own exit must not skip the rm, and its
 	// status — a program killed on its way — is the exec's.
-	script := "(\n" + sweep + ")\nrc=$?\nrm -f " + shellquote.Quote(since) + "\nexit $rc"
+	script := "echo " + sweepRunningLine + "\n(\n" + sweep + ")\nrc=$?\nrm -f " + shellquote.Quote(since) + "\nexit $rc"
 	deadline := time.Now().Add(budget)
 	wait := time.Second
 	for attempt := 1; ; attempt++ {
-		o, reached := c.sweepOnce(run, script, deadline)
+		o, reached := c.sweepOnce(run, script, deadline, attemptBound)
 		if o.Ran || reached || time.Until(deadline) <= wait {
 			if !o.Ran && attempt > 1 {
 				o.Err = fmt.Errorf("%d attempts: %w", attempt, o.Err)
@@ -248,25 +271,41 @@ func (c *Completion) Sweep(run Run, budget time.Duration) SweepOutcome {
 // [proc.WaitDelayEnv]. A driver that set its own bound keeps it.
 const sweepDrainBound = 2 * time.Second
 
-// sweepOnce runs one attempt of the sweep, bounded by deadline and by the
-// sweep's own bound, and reports whether its exec reached the container.
-func (c *Completion) sweepOnce(run Run, script string, deadline time.Time) (SweepOutcome, bool) {
-	// The sweep's TERM and KILL phases are bounded, each running one scan
-	// of the container's /proc past its bound, which a crowded container
-	// makes long.
-	ctx, cancel := context.WithDeadline(context.Background(), minTime(deadline, time.Now().Add(60*time.Second)))
+// sweepOnce runs one attempt of the sweep, bounded by attemptBound from its
+// start and, until its program prints sweepRunningLine, by deadline, and
+// reports whether its exec reached the container.
+func (c *Completion) sweepOnce(run Run, script string, deadline time.Time, attemptBound time.Duration) (SweepOutcome, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), attemptBound)
 	defer cancel()
 	cmd := run.Command(ctx, []string{"sh", "-c", script}, ExecOpts{})
-	// A client killed at the deadline is not waited for past it, whatever
-	// still holds its output: the budget bounds the sweep on every driver.
-	// A driver that bounded its own Cmd keeps its choice — it built that
-	// bound through the same override — and otherwise this site's default
+	// A client killed at its bound is not waited for past it, whatever
+	// still holds its output: the bounds hold on every driver. A driver
+	// that bounded its own Cmd keeps its choice — it built that bound
+	// through the same override — and otherwise this site's default
 	// applies, with proc.WaitDelayEnv over it.
 	drainBound := cmd.WaitDelay
 	if drainBound == 0 {
 		drainBound = proc.SetWaitDelay(cmd, sweepDrainBound)
 	}
-	out, runErr := cmd.Output()
+	// The report is read off stdout as it arrives: the running line it
+	// begins with lifts the budget's cut.
+	if cmd.Stdout != nil {
+		return SweepOutcome{Err: fmt.Errorf("the exec that sweeps session %s cannot run: its driver took its stdout, which holds the sweep's report", c.mark)}, true
+	}
+	stdout := &sweepStdout{}
+	cmd.Stdout = stdout
+	var stderrBuf bytes.Buffer
+	if cmd.Stderr == nil {
+		cmd.Stderr = &stderrBuf
+	}
+	cut := time.AfterFunc(time.Until(deadline), func() {
+		if !stdout.running() {
+			cancel()
+		}
+	})
+	defer cut.Stop()
+	runErr := cmd.Run()
+	out := stdout.bytes()
 	report, perr := proc.ParseNodeSessionSweep(string(out))
 	reached := true
 	if runErr != nil {
@@ -281,7 +320,7 @@ func (c *Completion) sweepOnce(run Run, script string, deadline time.Time) (Swee
 		var exit *exec.ExitError
 		var stderr []byte
 		if errors.As(runErr, &exit) {
-			stderr = bytes.TrimSpace(exit.Stderr)
+			stderr = bytes.TrimSpace(stderrBuf.Bytes())
 			if len(stderr) > 0 {
 				why += ": " + string(stderr)
 			}
@@ -332,9 +371,32 @@ func execNeverReached(err error, stderr []byte) bool {
 	return false
 }
 
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
+// sweepStdout holds what a sweep's exec writes on stdout, and whether its
+// program has proven it runs: sweepRunningLine arrived.
+type sweepStdout struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	seen bool
+}
+
+func (w *sweepStdout) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Write(p)
+	if !w.seen {
+		w.seen = bytes.Contains(w.buf.Bytes(), []byte(sweepRunningLine+"\n"))
 	}
-	return b
+	return len(p), nil
+}
+
+func (w *sweepStdout) running() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.seen
+}
+
+func (w *sweepStdout) bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return bytes.Clone(w.buf.Bytes())
 }

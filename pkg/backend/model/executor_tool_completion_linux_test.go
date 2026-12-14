@@ -11,6 +11,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,10 @@ type execClientRun struct {
 	// the first ones, as a short outage would.
 	sweepFails    bool
 	sweepFailures int
+	// sweepDelay, when set, slows every sweep the way a crowded container's
+	// scans do on a loaded machine: the first line its program prints
+	// arrives at once, the rest only after sweepDelay.
+	sweepDelay time.Duration
 	// sweeps counts the other execs the engine ran: its sweeps.
 	sweeps int
 	// clients, when set, is the client of each successive tool command —
@@ -67,6 +72,11 @@ func (f *execClientRun) Command(ctx context.Context, argv []string, opts sandbox
 			return osexec.CommandContext(ctx, "sh", "-c", "echo 'error: unable to upgrade connection' >&2; exit 1")
 		}
 		c := osexec.CommandContext(ctx, argv[0], argv[1:]...)
+		if f.sweepDelay > 0 {
+			slowed := `"$@" | { IFS= read -r first; printf '%s\n' "$first"; sleep ` +
+				strconv.FormatFloat(f.sweepDelay.Seconds(), 'f', -1, 64) + `; cat; }`
+			c = osexec.CommandContext(ctx, "sh", append([]string{"-c", slowed, "sweep"}, argv...)...)
+		}
 		c.Dir = f.dir
 		return c
 	}
@@ -243,6 +253,13 @@ func TestSandboxedToolNodeClientStatusIsNotTheVerdict(t *testing.T) {
 	}
 }
 
+// cancelReturnCeiling bounds how long a cancelled sandboxed node may take to
+// return: the cancel's own budget plus one sweep attempt whose program
+// started, which runs to its end within sandbox.SweepAttemptBound however
+// long a loaded machine makes its scans of this host's /proc. It catches a
+// node that never returns, not a slow sweep.
+const cancelReturnCeiling = toolSweepBudgetOnCancel + sandbox.SweepAttemptBound + 30*time.Second
+
 // Cancelled, a sandboxed node stops what it started: the client dies alone,
 // as kubectl does, and the command's session is swept. The node keeps the
 // error of its cancel: the cancel explains the missing completion line.
@@ -261,14 +278,58 @@ func TestSandboxedToolNodeCancelStopsTheCommand(t *testing.T) {
 	var err error
 	select {
 	case err = <-done:
-	case <-time.After(15 * time.Second):
-		t.Fatal("Execute did not return within 15s of cancellation")
+	case <-time.After(cancelReturnCeiling):
+		t.Fatalf("Execute did not return within %s of cancellation", cancelReturnCeiling)
 	}
 	if err == nil {
 		t.Fatal("a cancelled node succeeded")
 	}
 	if errors.Is(err, sandbox.ErrExecStatusUnknown) {
 		t.Fatalf("a cancelled node was reported as an unproven end: %v", err)
+	}
+	assertGrandchildStopped(t, heart)
+}
+
+// A cancelled node's sweep that takes longer than the cancel's budget — its
+// scans slowed, as a crowded container on a loaded machine slows them — is
+// not cut by that budget once its program runs in the container: cut, it
+// would leave the node an unproven end, "the exec that sweeps session … failed:
+// signal: killed", for a command the sweep was stopping (#4088).
+func TestSandboxedToolNodeCancelLetsASlowSweepFinish(t *testing.T) {
+	t.Parallel()
+	requireSetsid(t)
+	dir := t.TempDir()
+	heart := filepath.Join(dir, "heartbeat")
+	e := newTestClawExecutor(NewRegistry(), &ir.Workflow{}, WithWorkDir(dir))
+	// The sweep's program runs at once and its exec ends twice its budget
+	// later.
+	const budget, delay = 2 * time.Second, 4 * time.Second
+	e.sweepBudgetOnCancel = budget
+	run := &execClientRun{client: "waits", dir: dir, running: heart, sweepDelay: delay}
+	e.SetSandbox(run)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Execute(ctx, &ir.ToolNode{BaseNode: ir.BaseNode{ID: "cancelled"}, Command: grandchildRecipe(heart)}, map[string]any{})
+		done <- err
+	}()
+	waitForHeartbeat(t, heart)
+	cancel()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(cancelReturnCeiling):
+		t.Fatalf("Execute did not return within %s of cancellation", cancelReturnCeiling)
+	}
+	if run.sweeps != 1 {
+		t.Fatalf("%d sweeps, want the one slowed past its budget", run.sweeps)
+	}
+	if errors.Is(err, sandbox.ErrExecStatusUnknown) {
+		t.Fatalf("a cancelled node whose sweep outlasted its budget was reported as an unproven end: %v", err)
+	}
+	if err == nil {
+		t.Fatal("a cancelled node succeeded")
 	}
 	assertGrandchildStopped(t, heart)
 }
@@ -745,7 +806,7 @@ func TestVerifiedToolNodeCancelledEndsWithItsCancel(t *testing.T) {
 		if err == nil {
 			t.Fatal("a cancelled best_effort Verified Action succeeded")
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(cancelReturnCeiling):
 		t.Fatal("the cancelled Verified Action did not return")
 	}
 	assertGrandchildStopped(t, heart)
@@ -777,7 +838,7 @@ func TestVerifiedToolNodeRunsNothingAfterACancel(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(20 * time.Second):
+	case <-time.After(cancelReturnCeiling):
 		t.Fatal("the cancelled Verified Action did not return")
 	}
 	if run.tools != 2 {
@@ -816,7 +877,7 @@ func TestVerifiedToolNodeCancelledDuringItsPostconditionEndsWithItsCancel(t *tes
 		if err == nil {
 			t.Fatal("a Verified Action cancelled during its postcondition succeeded under best_effort")
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(cancelReturnCeiling):
 		t.Fatal("the cancelled Verified Action did not return")
 	}
 	assertGrandchildStopped(t, heart)
