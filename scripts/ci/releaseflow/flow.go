@@ -40,9 +40,14 @@ const (
 	// runClockSkew is how far a commit's date may sit outside its job's
 	// window: GitHub's git and Actions services keep separate clocks.
 	runClockSkew = 2 * time.Minute
-	// botAuthor is the author GitHub writes on a commit the job token
-	// creates through the API.
+	// botAuthor is the job token's bot: the tagger of every release tag,
+	// and the author of the release commits written before the release app.
 	botAuthor = "github-actions[bot]"
+	// skipCI is the release commit's own paragraph that keeps its push from
+	// starting any `on: push` workflow (ADR-187): the release app's token,
+	// unlike the job token, starts the runs its push matches, and the
+	// workflow dispatches publish makes are the release's only runs.
+	skipCI = "[skip ci]"
 
 	// The markers. The pending marker points at the base and is created
 	// before the commit; the done marker points at the release's tag object
@@ -84,9 +89,14 @@ var (
 // first and writes only what is missing; what a run leaves incomplete, the
 // next run's reconcile finishes from the pending marker.
 type flow struct {
-	gh   *client
-	git  repo
-	repo string // owner/name
+	gh *client
+	// committer writes the release commit and nothing else: a client on the
+	// release app's installation token, the one identity main's ruleset lets
+	// write without a pull request (ADR-187). Every other call goes through
+	// gh, the job token.
+	committer *client
+	git       repo
+	repo      string // owner/name
 	// latestScript is main's copy of scripts/ci/release-line-latest.sh.
 	latestScript string
 	// holdScript is main's copy of scripts/ci/release-major-hold.sh.
@@ -143,6 +153,31 @@ func packageVersion(src []byte) (string, error) {
 		return "", fmt.Errorf("package.json's version is %q, not a release X.Y.Z", pkg.Version)
 	}
 	return pkg.Version, nil
+}
+
+// releaseAuthors are the identities a release commit may carry, by the
+// noreply address GitHub writes for a bot's commit: the release app's, whose
+// installation token writes the commit (ADR-187), and the job token's, which
+// wrote every release before it. The address carries the bot account's id,
+// which a name does not. It is read raw (`%ae`, which no .mailmap rewrites);
+// the identity alone proves nothing more than who wrote the commit — GitHub's
+// signature, the single parent, the run, its intent and the derivation
+// findRelease checks next decide whether it is the release.
+var releaseAuthors = map[string]bool{
+	"368886220+iterion-cloud-release[bot]@users.noreply.github.com": true,
+	"41898282+github-actions[bot]@users.noreply.github.com":         true,
+}
+
+// releaseAuthor refuses a commit whose author is none of releaseAuthors.
+func (f *flow) releaseAuthor(sha, version string) error {
+	author, err := f.git.line("log", "-1", "--format=%ae", sha)
+	if err != nil {
+		return err
+	}
+	if !releaseAuthors[author] {
+		return fmt.Errorf("%s says it is the release commit of v%s, but its author is <%s>, none of %s: not adopted", sha, version, author, strings.Join(slices.Sorted(maps.Keys(releaseAuthors)), ", "))
+	}
+	return nil
 }
 
 // trailerLines is the last paragraph of a message, line by line: where git
@@ -462,12 +497,8 @@ func (f *flow) findRelease(ctx context.Context, version, base, branch string) (r
 		return rc, false, fmt.Errorf("%s follows %s on %s with v%s's release message but has %d parents: a release commit has exactly one, and another parent carries a history no derivation checks: not adopted — an operator inspects it", child, base, branch, version, n)
 	}
 	rc = releaseCommit{SHA: child, Parent: base, Version: version, Branch: branch}
-	author, err := f.git.line("log", "-1", "--format=%an", child)
-	if err != nil {
+	if err := f.releaseAuthor(child, version); err != nil {
 		return rc, false, err
-	}
-	if author != botAuthor {
-		return rc, false, fmt.Errorf("%s says it is the release commit of v%s, but its author is %q, not %s: not adopted", child, version, author, botAuthor)
 	}
 	if err := f.bumped(rc); err != nil {
 		return rc, false, err
@@ -701,6 +732,9 @@ func (f *flow) publish(ctx context.Context, dir, branch, event, input, proven, b
 		f.say("::notice::No release: %s", skip)
 		return nil
 	}
+	if f.committer == nil {
+		return errors.New("publish writes the release commit with the release app's installation token (RELEASE_COMMIT_TOKEN), and none was given: refusing to write anything")
+	}
 	written, err := os.ReadFile(intentPath)
 	if err != nil {
 		return fmt.Errorf("read the intent step's decision: %w", err)
@@ -750,13 +784,13 @@ func (f *flow) publish(ctx context.Context, dir, branch, event, input, proven, b
 	in.Branch.BranchName = branch
 	in.ExpectedHeadOid = want.Base
 	in.Message.Headline = "chore: release " + tag
-	in.Message.Body = flowTrailer + "\n" + baseTrailer + want.Base + "\n" + runTrailer + f.runID
+	in.Message.Body = skipCI + "\n\n" + flowTrailer + "\n" + baseTrailer + want.Base + "\n" + runTrailer + f.runID
 	in.FileChanges.Additions = []fileAddition{}
 	in.FileChanges.Deletions = []fileDeletion{}
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
 		in.FileChanges.Additions = append(in.FileChanges.Additions, fileAddition{Path: rel, Contents: base64.StdEncoding.EncodeToString(files[rel])})
 	}
-	sha, err := f.gh.CreateCommitOnBranch(ctx, in)
+	sha, err := f.committer.CreateCommitOnBranch(ctx, in)
 	var ge *graphqlError
 	var he *httpError
 	var rc releaseCommit
@@ -765,6 +799,13 @@ func (f *flow) publish(ctx context.Context, dir, branch, event, input, proven, b
 		rc = releaseCommit{SHA: sha, Parent: want.Base, Version: version, Branch: branch}
 		if err := f.git.ensureCommit(sha); err != nil {
 			return err
+		}
+		// The commit just written carries the identity every later reader
+		// adopts: a release written under another one stops here, pending,
+		// before its tag, Release and dispatches, which verify-tag would then
+		// refuse half-way.
+		if err := f.releaseAuthor(sha, version); err != nil {
+			return fmt.Errorf("%w — the pending marker stays; an operator inspects it", err)
 		}
 	case !ambiguous(err) && (errors.As(err, &ge) && strings.Contains(err.Error(), casRefused) ||
 		errors.As(err, &he) && he.Status >= 400 && he.Status < 500):

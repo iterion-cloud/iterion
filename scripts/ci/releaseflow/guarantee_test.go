@@ -295,7 +295,7 @@ func forgeDerivation(t *testing.T, w *world, f *flow, base, branch, version, kin
 	for _, p := range slices.Sorted(keysOf(bytesToStrings(files))) {
 		ci.FileChanges.Additions = append(ci.FileChanges.Additions, fileAddition{Path: p, Contents: base64.StdEncoding.EncodeToString(files[p])})
 	}
-	sha, err := other.CreateCommitOnBranch(ctx, ci)
+	sha, err := w.gh.appClient().CreateCommitOnBranch(ctx, ci)
 	w.gh.modes = nil
 	if err != nil {
 		t.Fatal(err)
@@ -616,7 +616,7 @@ func forgeLiveRunRelease(t *testing.T, w *world, f *flow) (string, time.Time) {
 	for _, p := range slices.Sorted(keysOf(bytesToStrings(files))) {
 		ci.FileChanges.Additions = append(ci.FileChanges.Additions, fileAddition{Path: p, Contents: base64.StdEncoding.EncodeToString(files[p])})
 	}
-	sha, err := other.CreateCommitOnBranch(ctx, ci)
+	sha, err := w.gh.appClient().CreateCommitOnBranch(ctx, ci)
 	if err != nil {
 		t.Fatal(err)
 	}

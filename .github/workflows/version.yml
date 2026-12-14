@@ -411,6 +411,9 @@ jobs:
     if: needs.prepare.outputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The release app's key lives in this environment, which only main's
+    # workflow runs may enter: this job, and no other, mints its token.
+    environment: release
     permissions:
       # The markers, the commit, the tag and the Release.
       contents: write
@@ -471,12 +474,29 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # The release app's installation token (ADR-187): the one identity
+      # main's ruleset lets write without a pull request. Narrowed to this
+      # repository's contents, handed to the next step alone, which writes
+      # the release commit with it and everything else with the job token.
+      # The action revokes it when the job ends.
+      - name: Mint the release commit token
+        id: committer
+        if: steps.intent.outputs.cut == 'true'
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: iterion-cloud
+          repositories: iterion
+          permission-contents: write
+
       - name: Write the release through the API
         # The helper decides again, requires the intent it recorded — in the
         # file and as this run's release-intent artifact, byte for byte —
-        # and writes the pending marker, the commit (createCommitOnBranch,
-        # expectedHeadOid = the base, a Release-Run trailer naming this
-        # run), the tag, the Release (the section as its body, cut to the
+        # and writes the pending marker, the commit (createCommitOnBranch with
+        # the release app's token, expectedHeadOid = the base, a `[skip ci]`
+        # paragraph so its push starts no run, a Release-Run trailer naming
+        # this run), the tag, the Release (the section as its body, cut to the
         # body's bound as `releaseflow notes` prints it; make_latest from
         # main's predicate on every create and edit), the dispatches
         # (at the tag: release.yml, release-images.yml, image.yml; on the
@@ -490,6 +510,7 @@ jobs:
         if: steps.intent.outputs.cut == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT_TOKEN: ${{ steps.committer.outputs.token }}
           BASE: ${{ needs.gate.outputs.base }}
           BRANCH: ${{ needs.reconcile.outputs.branch }}
           EVENT: ${{ github.event_name }}

@@ -128,6 +128,17 @@ func TestTheReleaseWritesEachStageThroughTheAPI(t *testing.T) {
 			t.Errorf("the done marker is %q, want the tag object %q", got, want)
 		}
 	})
+	t.Run("tokens", func(t *testing.T) {
+		// The release app's token writes the commit and nothing else; the
+		// job token writes everything but the commit (the fake refuses each
+		// elsewhere, as main's ruleset and the app's narrowing do).
+		if w.gh.jobTokenCommits != 0 || len(w.gh.appTokenElsewhere) != 0 {
+			t.Errorf("%d commit(s) tried with the job token; the app token sent to %v", w.gh.jobTokenCommits, w.gh.appTokenElsewhere)
+		}
+		if author := gittest.Run(t, w.origin, "log", "-1", "--format=%an <%ae>", sha); author != fakeAppAuthorName+" <"+fakeAppAuthorEmail+">" {
+			t.Errorf("the release commit's author is %q, want the release app's", author)
+		}
+	})
 	t.Run("commit", func(t *testing.T) {
 		if len(w.gh.commits) != 1 {
 			t.Fatalf("%d createCommitOnBranch calls, want 1", len(w.gh.commits))
@@ -136,8 +147,15 @@ func TestTheReleaseWritesEachStageThroughTheAPI(t *testing.T) {
 		if in.ExpectedHeadOid != w.baseSHA {
 			t.Errorf("expectedHeadOid = %q, want the base %s", in.ExpectedHeadOid, w.baseSHA)
 		}
-		if in.Message.Headline != "chore: release v1.1.0" || in.Message.Body != flowTrailer+"\n"+baseTrailer+w.baseSHA+"\n"+runTrailer+fakeRunID {
+		// [skip ci] is a paragraph of its own and the trailers stay last:
+		// the push starts no workflow, and the flow still reads its
+		// trailers off the landed commit.
+		if in.Message.Headline != "chore: release v1.1.0" || in.Message.Body != skipCI+"\n\n"+flowTrailer+"\n"+baseTrailer+w.baseSHA+"\n"+runTrailer+fakeRunID {
 			t.Errorf("message = %+v", in.Message)
+		}
+		landed := gittest.Run(t, w.origin, "log", "-1", "--format=%B", sha)
+		if !releaseMessage(strings.TrimRight(landed, "\n"), "1.1.0", w.baseSHA) {
+			t.Errorf("the landed message %q is not read back as v1.1.0's release message", landed)
 		}
 		var paths []string
 		for _, a := range in.FileChanges.Additions {
@@ -998,6 +1016,107 @@ func TestADoneReleaseIsNeverTouchedAgain(t *testing.T) {
 	}
 }
 
+// TestAReleaseCommitIsAdoptedByItsIdentity: findRelease adopts a release
+// commit by its author's noreply address, which carries the bot account's
+// id — the release app's, or the job token's for the releases written before
+// it — and refuses one under the app's NAME with another address. GitHub's
+// signature is required on top (TestAForgedReleaseIsNeverAdopted).
+func TestAReleaseCommitIsAdoptedByItsIdentity(t *testing.T) {
+	full := func(w *world) map[string]string {
+		var log bytes.Buffer
+		derived, err := w.flow(&log).derive(w.baseSHA, "main", "1.1.0", punctuated)
+		if err != nil {
+			t.Fatalf("derive: %v\n%s", err, log.String())
+		}
+		files := map[string]string{}
+		for p, b := range derived {
+			files[p] = string(b)
+		}
+		return files
+	}
+	for _, tc := range []struct {
+		name, author, email string
+		adopted             bool
+	}{
+		{"the release app", fakeAppAuthorName, fakeAppAuthorEmail, true},
+		{"the job token, before the app", botAuthor, "41898282+github-actions[bot]@users.noreply.github.com", true},
+		{"the app's name with another account's address", fakeAppAuthorName, "1+iterion-cloud-release[bot]@users.noreply.github.com", false},
+		{"the job token's name with another address", botAuthor, "41898282+github-actions@users.noreply.github.com", false},
+		// A .mailmap in the checkout maps this address to the app's; the
+		// identity is read raw, so the mapping changes nothing.
+		{"an address a .mailmap maps to the app's", "mallory", "mallory@example.com", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			f, log := mustFlow(t, w)
+			w.gh.authorName, w.gh.authorEmail = tc.author, tc.email
+			writeTree(t, w.work, map[string]string{".mailmap": fakeAppAuthorName + " <" + fakeAppAuthorEmail + "> mallory <mallory@example.com>\n"})
+			sha := forgeRelease(t, w, full(w))
+			err := f.reconcile(context.Background())
+			if tc.adopted {
+				if err != nil {
+					t.Fatalf("reconcile refused the release commit of %s: %v\n%s", tc.name, err, log)
+				}
+				if got := w.originRef("refs/tags/v1.1.0^{commit}"); got != sha {
+					t.Errorf("v1.1.0 is at %q, want the adopted commit %s", got, sha)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "none of") || !strings.Contains(err.Error(), "not adopted") {
+				t.Fatalf("reconcile error = %v, want the identity refusal", err)
+			}
+			if w.originRef("refs/tags/v1.1.0") != "" || len(w.gh.dispatched) > 0 {
+				t.Errorf("a release commit under a foreign identity was tagged or dispatched")
+			}
+		})
+	}
+}
+
+// TestPublishStopsOnAReleaseCommitUnderAnotherIdentity: a commit GitHub
+// wrote under an identity none of releaseAuthors names stops publish right
+// after it lands, before its tag, Release and dispatches, the pending marker
+// left for an operator: every later reader would refuse it.
+func TestPublishStopsOnAReleaseCommitUnderAnotherIdentity(t *testing.T) {
+	w := newWorld(t)
+	f, log := mustFlow(t, w)
+	w.gh.authorEmail = "iterion-cloud-release[bot]@users.noreply.github.com"
+	w.prepare("1.1.0", punctuated, nil)
+	err := publishMain(w, f, collectCut(t, w, f))
+	if err == nil || !strings.Contains(err.Error(), "none of") || !strings.Contains(err.Error(), "pending marker stays") {
+		t.Fatalf("publish error = %v, want the identity refusal\n%s", err, log)
+	}
+	if w.originRef("refs/tags/v1.1.0") != "" || len(w.gh.dispatched) > 0 || len(w.gh.writes) > 0 {
+		t.Errorf("a release commit under a foreign identity was tagged, released or dispatched")
+	}
+	if refAt(w, pendingRef("1.1.0")) == "" {
+		t.Errorf("the pending marker is gone: nothing records the half-written release")
+	}
+}
+
+// TestPublishWritesNothingWithoutTheReleaseAppsToken: with no committer the
+// release is refused before its pending marker, so no half-written release
+// waits for a reconcile that cannot write the commit either.
+func TestPublishWritesNothingWithoutTheReleaseAppsToken(t *testing.T) {
+	w := newWorld(t)
+	f, log := mustFlow(t, w)
+	f.committer = nil
+	w.prepare("1.1.0", punctuated, nil)
+	dir := collectCut(t, w, f)
+	before := len(w.gh.calls)
+	err := publishMain(w, f, dir)
+	if err == nil || !strings.Contains(err.Error(), "RELEASE_COMMIT_TOKEN") {
+		t.Fatalf("publish error = %v, want the missing release app token named\n%s", err, log)
+	}
+	for _, c := range w.gh.calls[before:] {
+		if !strings.HasPrefix(c, "GET ") {
+			t.Errorf("publish wrote without the release app's token: %s", c)
+		}
+	}
+	if refAt(w, pendingRef("1.1.0")) != "" {
+		t.Errorf("publish left a pending marker it can never complete")
+	}
+}
+
 // forgeRelease writes, the way a second contents: write token could — a
 // pending marker on the base and a GitHub-signed bot commit through
 // createCommitOnBranch, no pull request — a release commit carrying files,
@@ -1023,7 +1142,7 @@ func forgeRelease(t *testing.T, w *world, files map[string]string) string {
 	for _, p := range slices.Sorted(keysOf(files)) {
 		in.FileChanges.Additions = append(in.FileChanges.Additions, fileAddition{Path: p, Contents: base64.StdEncoding.EncodeToString([]byte(files[p]))})
 	}
-	sha, err := other.CreateCommitOnBranch(ctx, in)
+	sha, err := w.gh.appClient().CreateCommitOnBranch(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1317,6 +1436,46 @@ func TestCompatRefusesALineTheJobTokenCannotFinish(t *testing.T) {
 
 // TestTheTokenGoesToGitHubOnly: the client of the real GitHub refuses any
 // API host but api.github.com, and any server but https://github.com.
+// TestTheReleaseAppsTokenIsReadOnceAndForPublishOnly drives the real
+// newCommitter and newGitHub: the committer is built from
+// RELEASE_COMMIT_TOKEN alone, which leaves the environment once read (no git
+// or script child inherits it), an empty one or a foreign API host is
+// refused, and the job token stays the fetch credential even when the app's
+// token is set.
+func TestTheReleaseAppsTokenIsReadOnceAndForPublishOnly(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "https://api.github.com")
+	t.Setenv("GITHUB_GRAPHQL_URL", "https://api.github.com/graphql")
+	t.Setenv("GITHUB_SERVER_URL", "https://github.com")
+	t.Setenv("GITHUB_REPOSITORY", fakeRepo)
+	t.Setenv("GH_TOKEN", "job")
+	t.Setenv("RELEASE_COMMIT_TOKEN", "app")
+	_, r, err := newGitHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "AUTHORIZATION: basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:job")); r.auth != want {
+		t.Errorf("the fetch credential is %q, want the job token's", r.auth)
+	}
+	c, err := newCommitter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.token != "app" {
+		t.Errorf("the committer's token is %q, want RELEASE_COMMIT_TOKEN's", c.token)
+	}
+	if v, set := os.LookupEnv("RELEASE_COMMIT_TOKEN"); set {
+		t.Errorf("RELEASE_COMMIT_TOKEN is still in the environment (%q): every child of publish inherits it", v)
+	}
+	if _, err := newCommitter(); err == nil || !strings.Contains(err.Error(), "RELEASE_COMMIT_TOKEN") {
+		t.Errorf("an empty RELEASE_COMMIT_TOKEN: %v, want it named", err)
+	}
+	t.Setenv("RELEASE_COMMIT_TOKEN", "app")
+	t.Setenv("GITHUB_API_URL", "https://evil.example")
+	if _, err := newCommitter(); err == nil {
+		t.Error("the release app's token was accepted for a foreign API host")
+	}
+}
+
 func TestTheTokenGoesToGitHubOnly(t *testing.T) {
 	if _, err := newGitHubClient("https://api.github.com", "https://api.github.com/graphql", fakeRepo, "t"); err != nil {
 		t.Fatalf("api.github.com refused: %v", err)

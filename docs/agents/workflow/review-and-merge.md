@@ -1,7 +1,7 @@
 # Before merge — the required loop, and how a change reaches `main`
 
 Every change lands through a pull request whose `revi/review` gate is green.
-The documented exceptions: the admin bypass (a direct push to `main`), the
+The documented exceptions: the admin bypass (`--admin` on a PR only), the
 **operator direct-landing lane** and the **admin
 merge a [parked gate](#a-parked-gate-is-a-rerouting-signal-not-a-wait)
 opens** (§ below), and the release bot, whose `chore: release` commits land
@@ -41,7 +41,7 @@ The loop is:
 ## The operator direct-landing lane (decided 2026-10-22)
 
 For operator-led chantiers where CI's wall clock is the bottleneck, the
-operator (admin) may land a change **without a PR**, by push to `main`. This
+operator (admin) may land a change **without review**, by an admin merge. This
 amends the sentence above for that lane only — every existing PR keeps
 `revi/review` as its blocking gate, save where a parked gate opens the admin
 merge or a burst lands end to end (both § below). The lane's blocking proof

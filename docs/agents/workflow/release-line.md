@@ -67,11 +67,10 @@ First, once, the repository settings — **before** any `release/*` branch
 exists, so no line is ever open to direct pushes: a `release/*` ruleset
 mirroring `main`'s (pull request, required checks, no force push, no
 deletion) plus **restrict creations**, so only an admin creates a line. The
-release commit and tag are written by the job's `GITHUB_TOKEN` through the
-API (ADR-187): whatever bypass the ruleset grants `main`'s release commit, it
-grants the line's. While the repository is private on the Free plan GitHub
-refuses rulesets altogether; the bypass is settled with ADR-187's decision 2,
-at publication.
+release commit is written through the API by the release app
+`iterion-cloud-release`, and the tag by the job's `GITHUB_TOKEN` (ADR-187):
+the app is the one bypass the ruleset grants `main`'s release commit, and the
+line's ruleset grants it the same.
 
 Then, when the first breaking change lands, create the line from the **last
 `main` commit before it** — every non-breaking commit merged until then

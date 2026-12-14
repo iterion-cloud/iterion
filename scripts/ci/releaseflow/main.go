@@ -43,7 +43,9 @@
 // Run from the root of a checkout whose `origin` is the repository.
 // Environment: GITHUB_API_URL, GITHUB_GRAPHQL_URL, GITHUB_SERVER_URL,
 // GITHUB_REPOSITORY (set by Actions) and GH_TOKEN, for every subcommand but
-// collect, which reads the checkout only; GITHUB_RUN_ID for publish.
+// collect, which reads the checkout only; GITHUB_RUN_ID and
+// RELEASE_COMMIT_TOKEN for publish — the release app's installation token,
+// which writes the release commit and nothing else (ADR-187).
 package main
 
 import (
@@ -87,6 +89,22 @@ var newGitHub = func() (*client, repo, error) {
 	}
 	auth := "AUTHORIZATION: basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+env["GH_TOKEN"]))
 	return gh, repo{dir: ".", authURL: env["GITHUB_SERVER_URL"], auth: auth}, nil
+}
+
+// newCommitter builds the client publish writes the release commit with,
+// on the release app's installation token; tests replace it. It goes to the
+// same API hosts as the job token, never anywhere else.
+var newCommitter = func() (*client, error) {
+	token := os.Getenv("RELEASE_COMMIT_TOKEN")
+	// Out of the environment once read: no git, script or other child the
+	// flow starts inherits it.
+	if err := os.Unsetenv("RELEASE_COMMIT_TOKEN"); err != nil {
+		return nil, err
+	}
+	if token == "" {
+		return nil, errors.New("missing environment: RELEASE_COMMIT_TOKEN, the release app's installation token publish writes the release commit with")
+	}
+	return newGitHubClient(os.Getenv("GITHUB_API_URL"), os.Getenv("GITHUB_GRAPHQL_URL"), os.Getenv("GITHUB_REPOSITORY"), token)
 }
 
 // ownerRepo is a repository's OWNER/NAME.
@@ -170,6 +188,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		f.gh, f.git, f.repo = gh, r, gh.repo
 		f.runID = os.Getenv("GITHUB_RUN_ID")
+	}
+	if sub == "publish" {
+		c, err := newCommitter()
+		if err != nil {
+			return err
+		}
+		f.committer = c
 	}
 	if sub == "intent" || sub == "publish" || sub == "reconcile" || sub == "verify-tag" {
 		// The header is main's: the workflow runs the helper from main's

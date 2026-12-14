@@ -89,10 +89,12 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 	t.Setenv("GITHUB_RUN_ID", fakeRunID)
 	t.Chdir(w.work)
 	var log bytes.Buffer
-	restore := newGitHub
+	restore, restoreCommitter := newGitHub, newCommitter
 	newGitHub = func() (*client, repo, error) { return w.gh.client(), repo{dir: ".", env: w.flow(&log).git.env}, nil }
+	committers := 0
+	newCommitter = func() (*client, error) { committers++; return w.gh.appClient(), nil }
 	floorsRegistry, corpusCut = fixtureFloors, fixtureCorpusCut
-	t.Cleanup(func() { newGitHub, floorsRegistry, corpusCut = restore, nil, nil })
+	t.Cleanup(func() { newGitHub, newCommitter, floorsRegistry, corpusCut = restore, restoreCommitter, nil, nil })
 	runnerTemp := t.TempDir()
 	for _, script := range []string{w.latestScript, w.holdScript} {
 		src, err := os.ReadFile(script)
@@ -130,7 +132,13 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, recorded)
+	if committers != 0 {
+		t.Errorf("%d subcommand(s) before publish asked for the release app's token: only publish holds it", committers)
+	}
 	step(version["publish"], "")
+	if committers != 1 {
+		t.Errorf("publish asked for the release app's token %d time(s), want once", committers)
+	}
 	sha := w.originRef("refs/tags/v1.1.0^{commit}")
 	if refAt(w, doneRef("1.1.0")) == "" {
 		t.Fatalf("no done marker after the publish step\n%s", log.String())
