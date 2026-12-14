@@ -33,7 +33,7 @@ func (s *parentContextReadStore) LoadRun(ctx context.Context, id string) (*store
 	return s.RunStore.LoadRun(ctx, id)
 }
 
-func TestCLISubbotParentContextReadFailure(t *testing.T) {
+func TestSubbotParentContextReadFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		readErr       error

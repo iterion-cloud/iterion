@@ -22,7 +22,11 @@ name: 🪟 Windows
 # `testquarantine -list ... -list ... -skip` value. The list is the baseline:
 # a listed test does not redden the lane, and any other failure does, so a
 # new non-portable test is seen the run it lands. Porting a test removes its
-# row in the same change.
+# row in the same change. A package whose Windows suite does not run to its
+# end — its test binary does not compile there, or a test panics or hangs
+# and stops the binary, hiding every test after it — is not run here at all:
+# internal/ciguard's windowsLaneNotPorted names it with the ticket that owns
+# its port, which starts with that failure.
 #
 # A SEPARATE workflow rather than jobs in tests.yml: tests.yml carries the
 # required checks, its triggers are unfiltered on pull_request on purpose (a
@@ -50,7 +54,9 @@ on:
       - .github/workflows/windows.yml
       - go.mod
       - go.sum
+      - scripts/ci/test-quarantine.tsv
       - scripts/ci/test-windows-known.tsv
+      - scripts/ci/testquarantine/**
       - cmd/iterion-desktop/**
       - internal/fswatch/**
       - internal/proctest/**
@@ -84,7 +90,9 @@ on:
       - .github/workflows/windows.yml
       - go.mod
       - go.sum
+      - scripts/ci/test-quarantine.tsv
       - scripts/ci/test-windows-known.tsv
+      - scripts/ci/testquarantine/**
       - cmd/iterion-desktop/**
       - internal/fswatch/**
       - internal/proctest/**
@@ -177,11 +185,12 @@ jobs:
           go test -mod=vendor -count=1 -timeout 1500s -tags desktop -skip "$quarantine" ./cmd/iterion-desktop/...
 
   windows-code:
-    # Every other package that carries Windows-only code and whose test
-    # binary compiles for Windows: process groups, spawn, TTY, locks, detach
-    # and no-follow opens. internal/ciguard derives the Windows-only files
+    # Every other package that carries Windows-only code and whose Windows
+    # suite runs to its end: process groups, spawn, TTY, locks, detach and
+    # no-follow opens. internal/ciguard derives the Windows-only files
     # from the tree and fails when a package is missing from this job, from
-    # internal/ciguard's windowsLaneExempt or from `paths`. The tests that fail
+    # internal/ciguard's windowsLaneExempt and windowsLaneNotPorted or from
+    # `paths`. The tests that fail
     # on Windows today (Unix permission bits asserted, a unix behaviour the
     # package's `!unix` stub does not have, a path or a lookup with Unix
     # semantics) are listed in scripts/ci/test-windows-known.tsv and skipped;
@@ -206,20 +215,15 @@ jobs:
             ./pkg/backend/delegate/claudesdk \
             ./pkg/backend/delegate/pisdk \
             ./pkg/backend/forfait \
-            ./pkg/backend/model \
             ./pkg/backend/sessionpack \
             ./pkg/claw/hooks \
             ./pkg/claw/internal/tools \
             ./pkg/claw/plugin \
-            ./pkg/cli \
             ./pkg/config \
-            ./pkg/dispatcher \
             ./pkg/internal/jsonl \
             ./pkg/internal/proc \
             ./pkg/operatormcp \
             ./pkg/runshell \
             ./pkg/runview/runstream \
-            ./pkg/sandbox/execenv \
-            ./pkg/sandbox/kubernetes \
-            ./pkg/server
+            ./pkg/sandbox/execenv
 

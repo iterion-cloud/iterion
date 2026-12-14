@@ -138,8 +138,8 @@ func TestAnEmptyListSkipsNothingAndRefusesRun(t *testing.T) {
 
 // Several -list files read as one: the Windows lane skips the flake
 // quarantine and the tests known red on Windows in one -skip value. Every row
-// of either file is in it, a row listed in both is refused rather than
-// counted twice, and no -list at all is a usage error, not an empty skip.
+// of either file is in it, a row both files list is in it once (from the
+// first file), and no -list at all is a usage error, not an empty skip.
 func TestSeveralListsReadAsOne(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {
@@ -163,13 +163,19 @@ func TestSeveralListsReadAsOne(t *testing.T) {
 		t.Fatalf("-tickets over two lists: %q, %v", out.String(), err)
 	}
 
-	twice := write("twice.tsv", modulePath+"/b\tTestPosixOnly\t#3\n")
+	twice := write("twice.tsv", modulePath+"/b\tTestPosixOnly\t#3\n"+modulePath+"/c\tTestOther\t#3\n")
 	out.Reset()
-	err := run([]string{windows, twice}, true, false, false, false, "", &out)
-	var e *exitError
-	if !errors.As(err, &e) || e.code != 1 || out.Len() != 0 || !strings.Contains(err.Error(), "already listed at") {
-		t.Fatalf("a row listed in two files: want exit 1 naming the first listing and no output, got %v, %q", err, out.String())
+	if err := run([]string{windows, twice}, true, false, false, false, "", &out); err != nil {
+		t.Fatalf("a row listed in two files: %v", err)
 	}
+	if got, want := strings.TrimSpace(out.String()), "^TestPosixOnly$|^TestOther$|^TestSlash$/^sub$"; got != want {
+		t.Fatalf("a row listed in two files: -skip = %q, want it once: %q", got, want)
+	}
+	out.Reset()
+	if err := run([]string{windows, twice}, false, false, false, true, "", &out); err != nil || out.String() != "2\n3\n" {
+		t.Fatalf("a row listed in two files: -tickets = %q, %v; want the first file's owner for it", out.String(), err)
+	}
+	var e *exitError
 
 	for _, lists := range [][]string{nil, {flaky, ""}} {
 		out.Reset()
@@ -177,6 +183,19 @@ func TestSeveralListsReadAsOne(t *testing.T) {
 		if !errors.As(err, &e) || e.code != 2 || out.Len() != 0 {
 			t.Fatalf("-list %q: want exit 2 (usage, or a path that cannot be opened) and no output, got %v, %q", lists, err, out.String())
 		}
+	}
+}
+
+// The Windows lane's exact read: both committed lists, in the lane's order,
+// in -skip mode. A pair of lists each fine alone and refused together would
+// stop every step of the lane, which no Linux gate runs.
+func TestTheCommittedListsReadTogetherAsTheWindowsLaneReadsThem(t *testing.T) {
+	var out bytes.Buffer
+	if err := run([]string{committedList, committedWindowsList}, true, false, false, false, "", &out); err != nil {
+		t.Fatalf("testquarantine -list %s -list %s -skip: %v", committedList, committedWindowsList, err)
+	}
+	if strings.TrimSpace(out.String()) == "" {
+		t.Fatalf("the two committed lists read together skip nothing")
 	}
 }
 

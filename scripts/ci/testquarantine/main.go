@@ -9,8 +9,11 @@
 //
 // `-list` repeats: the Windows lane skips the flake quarantine and the tests
 // known red on Windows (scripts/ci/test-windows-known.tsv) as one value, one
-// alternative per row of either file. A row listed twice, in one file or
-// across two, is refused.
+// alternative per row of either file. A row listed twice in one file is
+// refused; a row a later file lists again — a Windows failure that is also a
+// quarantined flake — is read once, from the first file, since refusing it
+// would stop every step of the Windows lane on a list the Linux gates never
+// read together.
 //
 // Consume it through an assignment, never inline command substitution, so a
 // refused list stops the step instead of degrading into an empty `-skip`:
@@ -99,7 +102,7 @@ func run(listPaths []string, skip, runRe, pkgs, tickets bool, verifyLog string, 
 		return fail(2, "usage: -list FILE (repeatable) and exactly one of -skip, -run, -pkgs, -tickets, -verify LOG")
 	}
 	var entries []entry
-	where := map[string]string{}
+	seen := map[string]bool{}
 	for _, listPath := range listPaths {
 		f, err := os.Open(listPath)
 		if err != nil {
@@ -112,12 +115,11 @@ func run(listPaths []string, skip, runRe, pkgs, tickets bool, verifyLog string, 
 		}
 		for _, e := range listed {
 			key := e.Package + "\t" + e.Name()
-			if prev, dup := where[key]; dup {
-				return fail(1, "%s line %d: %s %s is already listed at %s", listPath, e.Line, e.Package, e.Name(), prev)
+			if !seen[key] {
+				seen[key] = true
+				entries = append(entries, e)
 			}
-			where[key] = fmt.Sprintf("%s line %d", listPath, e.Line)
 		}
-		entries = append(entries, listed...)
 	}
 	listPath := strings.Join(listPaths, " + ")
 	switch {

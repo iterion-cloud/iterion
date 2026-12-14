@@ -39,22 +39,34 @@ const onDemandOpen = "(github.event_name != 'pull_request' ||"
 var shippedArchs = []string{"amd64", "arm64"}
 
 // windowsLaneExempt names the packages whose Windows-only code the lane does
-// not test, each with its reason. An entry whose package no longer carries
-// Windows-only code fails the guard, and the docs name every package an
-// unported entry leaves untested.
+// not test by design, each with its reason. An entry whose package no longer
+// carries Windows-only code fails the guard.
 var windowsLaneExempt = map[string]string{
-	"e2e":              "the heavy end-to-end layer, which builds and drives the binary; its one Windows-only file is the no-rusage stub of a test helper",
-	"pkg/backend/tool": unportedReason,
-	"pkg/bundle":       unportedReason,
-	"pkg/runview":      unportedReason,
-	"pkg/scripthost":   unportedReason,
+	"e2e": "the heavy end-to-end layer, which builds and drives the binary; its one Windows-only file is the no-rusage stub of a test helper",
 }
 
-// unportedReason exempts a package whose test binary does not compile for
-// Windows yet: its tests use Unix-only syscalls or helpers without a `unix`
-// constraint, so a lane job would report `[build failed]` and run nothing.
-// The package joins windows-code once its tests are ported (#4265).
-const unportedReason = "its test binary does not compile for Windows yet (#4265)"
+// windowsLaneNotPorted names the packages with Windows-only code whose
+// Windows suite does not run to its end yet, each with the ticket that owns
+// its port and the reason. The lane does not run them: a test binary that
+// does not compile reports `[build failed]` and runs nothing, and one a test
+// panics or hangs in stops there, hiding every test after it, so no list of
+// known failures can make it honest (#4265, the operator's decision of
+// 2026-12-14). A port starts with that failure, then the package joins
+// windows-code with its remaining failures in the ratchet's list. Nothing
+// here proves that a `[build failed]` package still fails to build: the port
+// that makes it compile moves it in the same change. The docs name every
+// package listed here.
+var windowsLaneNotPorted = map[string]string{
+	"pkg/backend/tool":       "#4265: its test binary does not compile for Windows",
+	"pkg/bundle":             "#4265: its test binary does not compile for Windows",
+	"pkg/runview":            "#4265: its test binary does not compile for Windows",
+	"pkg/scripthost":         "#4265: its test binary does not compile for Windows",
+	"pkg/backend/model":      "#4309: a test panics (TestEnvReadsSeesEveryReadForm) and another hangs (TestASelfRepairedShellScriptKeepsItsData)",
+	"pkg/cli":                "#4308: a test panics (TestR3ResumeSurfaceNeedles)",
+	"pkg/dispatcher":         "#4311: tests panic (TestShutdown_SlowRevertDoesNotStarveTheRelease, TestShutdown_DrainDoesNotLeakAgainstASerializingTracker)",
+	"pkg/sandbox/kubernetes": "#4307: a test hangs past the -timeout (TestAnEntryNamedLikeAnOptionIsAnOperandOfTheHostTar)",
+	"pkg/server":             "#4310: tests panic (TestUpsertForgeCard_TrustStamping, TestSetCardAwaitingInput)",
+}
 
 // windowsKnownList is the ratchet the lane skips beside the flake quarantine:
 // the tests known red on Windows, each area owned by an open ticket (#4265).
@@ -611,7 +623,9 @@ func TestWindowsLaneCompilesEveryWindowsFile(t *testing.T) {
 	}
 	for _, file := range files {
 		dir := path.Dir(file)
-		if _, ok := windowsLaneExempt[dir]; ok {
+		_, exempt := windowsLaneExempt[dir]
+		_, notPorted := windowsLaneNotPorted[dir]
+		if exempt || notPorted {
 			exemptSeen[dir] = true
 			continue
 		}
@@ -643,10 +657,49 @@ func TestWindowsLaneCompilesEveryWindowsFile(t *testing.T) {
 			}
 		}
 	}
-	for dir, reason := range windowsLaneExempt {
-		if !exemptSeen[dir] {
-			t.Errorf("windowsLaneExempt names ./%s (%s), which carries no Windows-only code any more", dir, reason)
+	for _, m := range []map[string]string{windowsLaneExempt, windowsLaneNotPorted} {
+		for dir, reason := range m {
+			if !exemptSeen[dir] {
+				t.Errorf("windowsLaneExempt or windowsLaneNotPorted names ./%s (%s), which carries no Windows-only code any more", dir, reason)
+			}
+			for _, r := range runs {
+				if r.covers(dir) {
+					t.Errorf("%s job %q tests ./%s, which windowsLaneExempt or windowsLaneNotPorted keeps out of the lane (%s)", windowsWorkflowPath, r.job, dir, reason)
+				}
+			}
 		}
+	}
+	for dir := range windowsLaneExempt {
+		if _, both := windowsLaneNotPorted[dir]; both {
+			t.Errorf("./%s is both exempt and not ported: pick one reason", dir)
+		}
+	}
+
+	// Every row of the ratchet's list names a package a lane job runs: a row
+	// for a package the lane does not run skips nothing and reads as a known
+	// failure the lane would catch.
+	rows, err := os.ReadFile(filepath.Join(repoRoot, windowsKnownList))
+	if err != nil {
+		t.Fatalf("read %s: %v", windowsKnownList, err)
+	}
+	listed := 0
+	for line := range strings.SplitSeq(string(rows), "\n") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		listed++
+		pkg, _, _ := strings.Cut(line, "\t")
+		dir, ok := strings.CutPrefix(pkg, exactModule+"/")
+		ran := false
+		for _, r := range runs {
+			ran = ran || (ok && r.covers(dir))
+		}
+		if !ran {
+			t.Errorf("%s lists a test of %s, which no job of %s runs: the row skips nothing", windowsKnownList, pkg, windowsWorkflowPath)
+		}
+	}
+	if listed == 0 {
+		t.Errorf("%s lists no test — the reading has gone blind, or the port is done and this check goes with it", windowsKnownList)
 	}
 
 	pr, push := wf.On.PullRequest.Paths, wf.On.Push.Paths
@@ -658,7 +711,7 @@ func TestWindowsLaneCompilesEveryWindowsFile(t *testing.T) {
 			t.Errorf("%s: the paths filter carries the negation %q, which would keep a change to a package of the lane from running it", windowsWorkflowPath, p)
 		}
 	}
-	for _, want := range []string{".github/workflows/windows.yml", "go.mod", "go.sum", windowsKnownList} {
+	for _, want := range []string{".github/workflows/windows.yml", "go.mod", "go.sum", quarantineList, windowsKnownList, "scripts/ci/testquarantine/**"} {
 		if !slices.Contains(pr, want) {
 			t.Errorf("%s: the paths filter %v omits %s", windowsWorkflowPath, pr, want)
 		}
@@ -762,18 +815,10 @@ func TestWindowsLaneStaysAdvisoryAndBudgeted(t *testing.T) {
 	if !strings.Contains(section, windowsKnownList) {
 		t.Errorf("%s § The Windows lane does not name %s, the tests the lane skips as known red", windowsLaneDocPath, windowsKnownList)
 	}
-	unported := 0
-	for dir, reason := range windowsLaneExempt {
-		if reason != unportedReason {
-			continue
-		}
-		unported++
+	for dir, reason := range windowsLaneNotPorted {
 		if !strings.Contains(section, "`"+dir+"`") {
-			t.Errorf("%s § The Windows lane does not name `%s`, which windowsLaneExempt holds as unported: its tests do not build for Windows, so its Windows code is untested", windowsLaneDocPath, dir)
+			t.Errorf("%s § The Windows lane does not name `%s`, which the lane does not run (%s): its Windows code is untested", windowsLaneDocPath, dir, reason)
 		}
-	}
-	if unported == 0 {
-		t.Fatalf("windowsLaneExempt holds no unported package — the reading has gone blind, or #4265 is done and this check goes with it")
 	}
 }
 
