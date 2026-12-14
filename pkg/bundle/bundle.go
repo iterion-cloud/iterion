@@ -323,7 +323,7 @@ func directoryClaim(dir string) (claimed bool, reason string, err error) {
 		if marker == DirSkills || marker == DirPresets {
 			isDir, statErr := dirMarker(p)
 			if statErr != nil {
-				if firstErr == nil {
+				if preferProbeError(firstErr, statErr) {
 					firstErr = fmt.Errorf("bundle: probe %s: %w", marker, statErr)
 				}
 				continue
@@ -335,7 +335,7 @@ func directoryClaim(dir string) (claimed bool, reason string, err error) {
 		}
 		ok, why, probeErr := manifestVerdict(p)
 		if probeErr != nil {
-			if firstErr == nil {
+			if preferProbeError(firstErr, probeErr) {
 				firstErr = fmt.Errorf("bundle: probe %s: %w", marker, probeErr)
 			}
 			continue
@@ -507,6 +507,16 @@ func owningDir(path string) (string, error) {
 // same answer on every attempt, and the shape of a file another user owns.
 func foreignProbeError(err error) bool {
 	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ELOOP)
+}
+
+// preferProbeError reports whether a marker's probe error next replaces the
+// one directoryClaim holds: the first error answers, except that an error
+// that is not foreign (a transient errno on the manifest) outweighs a
+// foreign one (a skills/ or presets/ loop met earlier in dirMarkers order).
+// Kept in marker order, the foreign error would hide the transient one, and
+// owningDir would climb past the directory, as if it held no bundle.
+func preferProbeError(held, next error) bool {
+	return held == nil || (foreignProbeError(held) && !foreignProbeError(next))
 }
 
 // DirForEntry returns the bundle directory a root-level workflow file is an

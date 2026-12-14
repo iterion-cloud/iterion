@@ -48,7 +48,7 @@ func Detect(path string) (Kind, error) {
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return KindBot, fmt.Errorf("bundle: stat %s: %w", path, err)
+		return KindBot, fmt.Errorf("bundle: %w", err)
 	}
 	if info.IsDir() {
 		// Directory bundle: look for `main.bot` at the root.
@@ -59,7 +59,7 @@ func Detect(path string) (Kind, error) {
 				return KindBundleDir, nil
 			}
 			if !absentEntry(err) {
-				return KindBot, fmt.Errorf("bundle: stat %s: %w", p, err)
+				return KindBot, fmt.Errorf("bundle: %w", err)
 			}
 		}
 		return KindBot, fmt.Errorf("bundle: %s is a directory but contains no main.bot at root%s", path, noMainBotHint(path))
@@ -252,12 +252,12 @@ func ExtractArchiveAt(ra io.ReaderAt, size int64, dest string, limits ExtractLim
 func extractArchiveFile(path, dest string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("bundle: open %s: %w", path, err)
+		return fmt.Errorf("bundle: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return fmt.Errorf("bundle: stat %s: %w", path, err)
+		return fmt.Errorf("bundle: %w", err)
 	}
 	if _, err := ExtractArchiveAt(f, info.Size(), dest, DefaultExtractLimits()); err != nil {
 		return fmt.Errorf("%w (%s)", err, path)
@@ -311,7 +311,7 @@ func openDir(path, mainPath, handedOver string) (*Bundle, error) {
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		return nil, fmt.Errorf("bundle: stat %s: %w", abs, err)
+		return nil, fmt.Errorf("bundle: %w", err)
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("bundle: %s is not a directory", abs)
@@ -355,7 +355,7 @@ func assembleBundle(dir, mainPath, handedOver string) (*Bundle, error) {
 				break
 			}
 			if !absentEntry(err) {
-				return nil, fmt.Errorf("bundle: stat %s: %w", p, err)
+				return nil, fmt.Errorf("bundle: %w", err)
 			}
 		}
 	}
@@ -379,7 +379,7 @@ func assembleBundle(dir, mainPath, handedOver string) (*Bundle, error) {
 		p := filepath.Join(dir, d.name)
 		isDir, err := dirMarker(p)
 		if err != nil {
-			return nil, fmt.Errorf("bundle: stat %s: %w", p, err)
+			return nil, fmt.Errorf("bundle: %w", err)
 		}
 		if isDir {
 			*d.dst = p

@@ -263,8 +263,12 @@ func TestOpenDir_ALayoutDirectoryThatCannotBeStattedIsTheOpensError(t *testing.T
 		t.Run(layout, func(t *testing.T) {
 			dir := probedBundle(t)
 			loopAt(t, filepath.Join(dir, layout))
-			if b, err := OpenDir(dir); b != nil || !errors.Is(err, syscall.ELOOP) {
+			b, err := OpenDir(dir)
+			if b != nil || !errors.Is(err, syscall.ELOOP) {
 				t.Fatalf("OpenDir = (%+v, %v), want the stat's ELOOP", b, err)
+			}
+			if p := filepath.Join(dir, layout); strings.Count(err.Error(), p) != 1 {
+				t.Fatalf("OpenDir's error %q names %s %d times, want once", err, p, strings.Count(err.Error(), p))
 			}
 		})
 	}
