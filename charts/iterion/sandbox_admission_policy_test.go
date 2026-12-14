@@ -36,6 +36,9 @@ var sandboxValidations = map[string]map[string]string{
 		"a sandbox pod mounts emptyDir, its own per-run Secrets (<pod>-secret-files, <pod>-ca) and the sources listed in runner.sandbox.admissionPolicy.listedVolumeSources only": "object.spec.volumes.all(v,",
 		"a sandbox pod takes no env from a Secret or a ConfigMap (valueFrom.secretKeyRef, valueFrom.configMapKeyRef, envFrom)":                                                    "object.spec.initContainers.all(c,",
 		"a sandbox pod sets automountServiceAccountToken: false":                                                                                                                  "object.spec.automountServiceAccountToken == false",
+		"the sandbox ServiceAccount deletes only pods labelled iterion.io/component=sandbox-run":                                                                                  "oldObject.metadata.?labels[?'iterion.io/component'].orValue('') == 'sandbox-run'",
+		"a sandbox pod shares no host namespace (hostPID, hostIPC, hostNetwork)":                                                                                                  "!object.spec.?hostPID.orValue(false) && !object.spec.?hostIPC.orValue(false) && !object.spec.?hostNetwork.orValue(false)",
+		"every container of a sandbox pod runs non-root and unprivileged, without privilege escalation, with capabilities drop [ALL] and none added":                              "object.spec.?initContainers.orValue([]).all(c,",
 		"the sandbox ServiceAccount execs, attaches, port-forwards and proxies only into sandbox pods (iterion-run-<id>)":                                                         "request.operation != 'CONNECT' || request.name.startsWith('iterion-run-')",
 	},
 }
@@ -196,4 +199,22 @@ func TestChartRenderSandboxAdmissionPolicyListedVolumeSources(t *testing.T) {
 		mustRefuse(t, "must be a list of type:name pairs", "--set", "runner.sandbox.enabled=true",
 			"--set", "runner.sandbox.admissionPolicy.listedVolumeSources=pvc:shared")
 	})
+}
+
+// A release whose fullname starts with iterion-run- would name its own
+// server and runner pods like sandbox pods, which the policy lets the
+// sandbox ServiceAccount exec into and delete: the render refuses it.
+func TestChartRenderSandboxAdmissionPolicyRefusesASandboxShapedFullname(t *testing.T) {
+	for _, args := range [][]string{
+		{"--set", "runner.sandbox.enabled=true", "--set", "fullnameOverride=iterion-run-eu"},
+	} {
+		mustRefuse(t, "starts with iterion-run-", args...)
+	}
+	_, err := renderAs(t, "iterion-run-eu", "--set", "runner.sandbox.enabled=true")
+	if err == nil || !strings.Contains(err.Error(), "starts with iterion-run-") {
+		t.Fatalf("release iterion-run-eu rendered or refused for another reason: %v", err)
+	}
+	if _, err := renderAs(t, "iterion-runner", "--set", "runner.sandbox.enabled=true"); err != nil {
+		t.Fatalf("release iterion-runner (no iterion-run- prefix) refused: %v", err)
+	}
 }

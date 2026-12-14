@@ -3209,6 +3209,8 @@ reach and names it in its refusal:
 | Secret create, update | type `Opaque`; `ownerReferences` names the v1 Pod the Secret is named after; label `iterion.io/managed=true` |
 | Secret update, delete | the existing Secret already carries `iterion.io/managed=true` |
 | pod create, delete | the pod is named `iterion-run-*` |
+| pod delete | the pod carries `iterion.io/component=sandbox-run` |
+| pod create | no host namespace (`hostPID`, `hostIPC`, `hostNetwork`); every container and init container runs non-root (`runAsNonRoot`), unprivileged, with `allowPrivilegeEscalation: false`, capabilities `drop: [ALL]` and none added — the shape the driver renders; a pod sharing the node's PID namespace, or privileged, would read every process's environment and mounted Secrets on its node through `/proc` |
 | pod create | every volume is an emptyDir, the pod's own `<pod>-secret-files` / `<pod>-ca`, or a source listed in `runner.sandbox.admissionPolicy.listedVolumeSources`; no container or init container takes env from a Secret or ConfigMap (`valueFrom.secretKeyRef`, `valueFrom.configMapKeyRef`, `envFrom`); `automountServiceAccountToken: false` |
 | exec, attach, port-forward, proxy | into an `iterion-run-*` pod |
 

@@ -10,6 +10,9 @@
 {{- end }}
 {{- $sa := include "iterion.serviceAccountName" . }}
 {{- $base := printf "%s-%s-sandbox" (include "iterion.fullname" .) .Release.Namespace }}
+{{- if hasPrefix "iterion-run-" (include "iterion.fullname" .) }}
+{{- fail (printf "the release fullname %q starts with iterion-run-, the name of sandbox pods: the admission policy would let the sandbox ServiceAccount exec into and delete this release's own server and runner pods — pick another release name or fullnameOverride" (include "iterion.fullname" .)) }}
+{{- end }}
 # Admission policy confining the sandbox ServiceAccount to the run's own
 # objects. RBAC cannot: it scopes a verb by resource, never by name pattern,
 # label or owner. The Role's secrets: create, patch, delete hold no read
@@ -131,6 +134,32 @@ spec:
         !(variables.podCreate || variables.podDelete) ||
         (variables.podCreate ? object.metadata.name : oldObject.metadata.name).startsWith('iterion-run-')
       message: "the sandbox ServiceAccount creates and deletes only sandbox pods (iterion-run-<id>)"
+    - expression: >-
+        !variables.podDelete ||
+        oldObject.metadata.?labels[?'iterion.io/component'].orValue('') == 'sandbox-run'
+      message: "the sandbox ServiceAccount deletes only pods labelled iterion.io/component=sandbox-run"
+    # Host namespaces and container privileges: a pod sharing the node's PID
+    # namespace, or running privileged, reads every process's environment and
+    # mounted Secrets on its node through /proc — the server's included.
+    - expression: >-
+        !variables.podCreate ||
+        (!object.spec.?hostPID.orValue(false) && !object.spec.?hostIPC.orValue(false) && !object.spec.?hostNetwork.orValue(false))
+      message: "a sandbox pod shares no host namespace (hostPID, hostIPC, hostNetwork)"
+    - expression: >-
+        !variables.podCreate ||
+        (object.spec.containers.all(c,
+          !c.?securityContext.?privileged.orValue(false) &&
+          c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false &&
+          c.?securityContext.?capabilities.?add.orValue([]).size() == 0 &&
+          c.?securityContext.?capabilities.?drop.orValue([]).exists(x, x == 'ALL') &&
+          c.?securityContext.?runAsNonRoot.orValue(object.spec.?securityContext.?runAsNonRoot.orValue(false)) == true) &&
+        object.spec.?initContainers.orValue([]).all(c,
+          !c.?securityContext.?privileged.orValue(false) &&
+          c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false &&
+          c.?securityContext.?capabilities.?add.orValue([]).size() == 0 &&
+          c.?securityContext.?capabilities.?drop.orValue([]).exists(x, x == 'ALL') &&
+          c.?securityContext.?runAsNonRoot.orValue(object.spec.?securityContext.?runAsNonRoot.orValue(false)) == true))
+      message: "every container of a sandbox pod runs non-root and unprivileged, without privilege escalation, with capabilities drop [ALL] and none added"
     - expression: >-
         !variables.podCreate || !has(object.spec.volumes) ||
         object.spec.volumes.all(v,
