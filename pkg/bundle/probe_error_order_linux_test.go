@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -76,6 +77,56 @@ func TestOwningDir_ATransientManifestErrorStopsTheClimb(t *testing.T) {
 	b, err := OpenForWorkflow(filepath.Join(dir, "workflows", "export.bot"))
 	if b != nil || !errors.Is(err, syscall.EIO) {
 		t.Fatalf("OpenForWorkflow(kid/workflows/export.bot) inside an outer bundle = (%v, %v), want kid's EIO, never the outer bundle %s", dirOf(b), err, outer)
+	}
+}
+
+// longTargetAt makes p a symlink to a path whose single component is longer
+// than NAME_MAX: every stat through it fails ENAMETOOLONG, an error that is
+// neither an absence nor foreign.
+func longTargetAt(t *testing.T, p string) {
+	t.Helper()
+	if err := os.Symlink("/"+strings.Repeat("a", 300), p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// manifestlessBundle is probedBundle without its manifest: the markers that
+// remain decide.
+func manifestlessBundle(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Rename(filepath.Join(dir, ManifestFile), filepath.Join(dir, "manifest.moved")); err != nil {
+		t.Fatal(err)
+	}
+	loopAt(t, filepath.Join(dir, DirSkills))
+	longTargetAt(t, filepath.Join(dir, DirPresets))
+}
+
+// The skills/presets branch ranks its errors as the manifest branch does: a
+// presets/ stat that fails ENAMETOOLONG outweighs the skills/ loop met
+// before it, at the directory itself and on the climb from an export, which
+// never opens as an outer bundle's.
+func TestBundleProbe_ANonForeignMarkerErrorOutweighsAnEarlierLoop(t *testing.T) {
+	dir := probedBundle(t)
+	manifestlessBundle(t, dir)
+	if _, err := ProbeDirForMainBot(filepath.Join(dir, MainBotFile)); !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Fatalf("ProbeDirForMainBot beside a skills/ loop and a presets/ ENAMETOOLONG = %v, want the presets' ENAMETOOLONG", err)
+	}
+
+	outer := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outer, MainBotFile), []byte("workflow w:\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(outer, DirSkills), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	kid := filepath.Join(outer, "kid")
+	if err := os.Rename(probedBundle(t), kid); err != nil {
+		t.Fatal(err)
+	}
+	manifestlessBundle(t, kid)
+	b, err := OpenForWorkflow(filepath.Join(kid, "workflows", "export.bot"))
+	if b != nil || !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Fatalf("OpenForWorkflow(kid/workflows/export.bot) inside an outer bundle = (%v, %v), want kid's ENAMETOOLONG, never the outer bundle %s", dirOf(b), err, outer)
 	}
 }
 

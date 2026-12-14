@@ -313,9 +313,10 @@ func DirClaim(dir string) (claimed, openable bool, reason string) {
 // studio draft whose main.bot has not been written yet. A marker that
 // claims decides, whatever another marker's probe met: a valid manifest
 // makes a bundle beside a skills/ whose stat fails, and the opener then
-// meets that stat in the bundle's layout. err is the first probe error
-// other than an absence, when no marker claims: the directory is then
-// neither claimed nor refused, and the caller hands the error up.
+// meets that stat in the bundle's layout. When no marker claims, err is the
+// first probe error that is not foreign, else the first foreign one
+// (preferProbeError): the directory is then neither claimed nor refused,
+// and the caller hands the error up.
 func directoryClaim(dir string) (claimed bool, reason string, err error) {
 	var firstErr error
 	for _, marker := range dirMarkers {
@@ -511,10 +512,10 @@ func foreignProbeError(err error) bool {
 
 // preferProbeError reports whether a marker's probe error next replaces the
 // one directoryClaim holds: the first error answers, except that an error
-// that is not foreign (a transient errno on the manifest) outweighs a
-// foreign one (a skills/ or presets/ loop met earlier in dirMarkers order).
-// Kept in marker order, the foreign error would hide the transient one, and
-// owningDir would climb past the directory, as if it held no bundle.
+// that is not foreign (EIO, EMFILE, ENAMETOOLONG…, on any marker) outweighs
+// a foreign one (a permission or loop error met earlier in dirMarkers
+// order). Kept in marker order, the foreign error would hide the other, and
+// owningDir would climb past the directory as if it held no bundle.
 func preferProbeError(held, next error) bool {
 	return held == nil || (foreignProbeError(held) && !foreignProbeError(next))
 }
