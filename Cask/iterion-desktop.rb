@@ -1,6 +1,6 @@
 cask "iterion-desktop" do
-  version "4.6.0"
-  sha256 "15ee197ccb9497f12ff53a8a0d6623cd2a6d354d51e3a9de1712ba1a01a0165b"
+  version "7.56.1"
+  sha256 "140e3fc0f20124e1c70711cc8f9293fc6c214d4616c8bc77bb686eec2f0b69d4"
 
   url "https://github.com/iterion-cloud/iterion/releases/download/v#{version}/iterion-desktop-darwin-universal.zip"
   name "Iterion Desktop"

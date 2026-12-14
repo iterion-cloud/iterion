@@ -1,28 +1,28 @@
 class Iterion < Formula
   desc "Build, run and orchestrate agentic AI workflows, from readable .bot files"
   homepage "https://github.com/iterion-cloud/iterion"
-  version "7.54.1"
+  version "7.56.1"
   license "MIT"
 
   on_macos do
     on_arm do
       url "https://github.com/iterion-cloud/iterion/releases/download/v#{version}/iterion-darwin-arm64"
-      sha256 "602a2dd18d1af9ec7cb183aa88f3be0fab5b5ddbe43ea9199a65fd8863241a60"
+      sha256 "9b6a4ab25e11b68e3faaec7b935a2211d5612fc7bfa57c8a36328c466be70dd9"
     end
     on_intel do
       url "https://github.com/iterion-cloud/iterion/releases/download/v#{version}/iterion-darwin-amd64"
-      sha256 "25ecd1d63ea02257372d55ac6f471af15aa863ae71432b4c17e7cb26f339d4a5"
+      sha256 "f3242f8af3b82fc8ad7ae4facf7d476d3236caf06a6bfa92b8dad3096a073cac"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/iterion-cloud/iterion/releases/download/v#{version}/iterion-linux-arm64"
-      sha256 "e09f2cf4630ccdcbdb121b35987493699ed8d88e23e92bee2c2ae996407339a9"
+      sha256 "e5b26257514eceddfc15347f113c1dbdb10649623c526e1559d6c306234dd245"
     end
     on_intel do
       url "https://github.com/iterion-cloud/iterion/releases/download/v#{version}/iterion-linux-amd64"
-      sha256 "a52df208a94c40e44ecb476c8d2f59e30e6ff66578af3486705638c1a5fe6cbd"
+      sha256 "483d80d0f38e66be5202ff4645be5c91e23eca332502a746099f1ff196c6b67f"
     end
   end
 
