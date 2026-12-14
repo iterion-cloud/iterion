@@ -1301,8 +1301,9 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 		spec.BundleDir = resumeBundleDir(r, spec)
 		wf, cs, resumeBundle, err = compileForLaunch(spec.FilePath, spec.Source, spec.BundleDir, spec.BundleEntry, s.effectiveWorkDir(r.WorkDir), r.Trust)
 		if err != nil {
-			// Typed here, not inside the compile: its path shortening
-			// rebuilds the error from its text.
+			// Typed here, at the resume's own refusal: compileForLaunch
+			// serves every launch, and only a resume reads its failure
+			// as an unloadable current program.
 			err = currentProgramUnloadable{err}
 		}
 	}
