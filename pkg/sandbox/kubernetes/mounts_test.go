@@ -62,7 +62,7 @@ func TestParseMount_RejectsMissingType(t *testing.T) {
 }
 
 func TestTranslateMounts_RejectsBind(t *testing.T) {
-	_, _, err := translateMounts([]string{"type=bind,source=/host,target=/in"})
+	_, _, err := translateMountsUnder([]string{"type=bind,source=/host,target=/in"}, nonCloudMountPolicy)
 	if err == nil {
 		t.Fatal("expected rejection of type=bind in cloud")
 	}
@@ -75,11 +75,11 @@ func TestTranslateMounts_RejectsBind(t *testing.T) {
 }
 
 func TestTranslateMounts_PVCAndConfigMap(t *testing.T) {
-	volumes, volumeMounts, err := translateMounts([]string{
+	volumes, volumeMounts, err := translateMountsUnder([]string{
 		"type=pvc,source=cargo-cache,target=/cargo",
 		"type=configmap,source=app-cfg,target=/etc/app.json,key=app.json,readonly",
 		"type=secret,source=db-creds,target=/secrets",
-	})
+	}, nonCloudMountPolicy)
 	if err != nil {
 		t.Fatalf("translate: %v", err)
 	}

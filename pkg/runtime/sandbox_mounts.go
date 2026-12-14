@@ -977,7 +977,9 @@ func specsOf(contribs []plugin.RewriterContribution) []plugin.RewriterSpec {
 // OAuth mount in its sandbox block) is meaningless there and would otherwise
 // hard-fail manifest building (the kubernetes driver rejects type=bind), so we
 // warn and drop it; the sandboxed agent gets its creds/config from env instead.
-// Non-bind mounts (pvc/configmap/secret/emptydir) pass through untouched.
+// Non-bind mounts (pvc/configmap/secret/emptydir) pass through untouched; in
+// cloud mode the kubernetes driver admits a pvc, configmap or secret only
+// when the operator lists it (pkg/sandbox/kubernetes/mounts_policy.go).
 func dropHostBindMounts(mounts []string, logger *iterlog.Logger) []string {
 	if len(mounts) == 0 {
 		return mounts

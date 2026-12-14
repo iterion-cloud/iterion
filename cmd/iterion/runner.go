@@ -53,8 +53,8 @@ func resolveRunnerSandboxDefault(configured string) string {
 
 // armCloudRunner is the runner's cloud sandbox requirement at boot
 // (pkg/runtime/cloud_sandbox.go): a runner whose configuration would refuse
-// every run refuses to start instead, before it connects or binds a
-// consumer; past that, every engine this process builds — claimed runs,
+// every run — or whose cloud mount allowlist is malformed — refuses to
+// start instead, before it connects or binds a consumer; past that, every engine this process builds — claimed runs,
 // resumes, sub-bot children — runs in cloud mode. drivers is the sandbox
 // driver set (nil = the shipped registry).
 func armCloudRunner(cfg iterconfig.Config, drivers map[string]sandbox.DriverConstructor, logger *iterlog.Logger) error {
@@ -62,6 +62,14 @@ func armCloudRunner(cfg iterconfig.Config, drivers map[string]sandbox.DriverCons
 		logger.Warn("runner: "+format, args...)
 	}); err != nil {
 		return fmt.Errorf("runner: %w", err)
+	}
+	// The cloud mount allowlist (pkg/sandbox/kubernetes/mounts_policy.go):
+	// a malformed value would refuse every run naming a mount, so the
+	// runner refuses to start instead.
+	if err := k8ssandbox.CheckCloudMountSources(func(format string, args ...any) {
+		logger.Warn("runner: "+format, args...)
+	}); err != nil {
+		return fmt.Errorf("runner: refuses to start: %w", err)
 	}
 	runtime.SetCloudExecution(true)
 	return nil

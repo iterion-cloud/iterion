@@ -137,6 +137,19 @@ remedy: set `runner.sandbox.enabled: true` (or a pool's own
 See [sandbox.md](sandbox.md) ("In cloud, every run executes in a container
 sandbox").
 
+**A sandbox pod mounts no object of the runner's namespace the operator has
+not listed.** The sandbox pod lives in the runner's namespace, beside the
+platform's own Secrets and data PVCs, and the kubelet mounts whatever a pod
+spec names. So a `type=secret`, `type=pvc` or `type=configmap` entry of
+`sandbox.mounts` — a tenant's workflow or a repository's devcontainer — is
+refused (at admission, `cloud_mount_refused`, and by the driver when it builds
+the pod) unless its exact pair is listed on the runner, e.g.
+`config.extraEnv.ITERION_SANDBOX_CLOUD_MOUNT_SOURCES: "pvc:cargo-cache,configmap:app-cfg"`.
+List only objects meant for every tenant whose runs land on that runner: an
+entry admits the object into any pod that asks for it. Unset, every such mount
+is refused; a malformed entry stops the runner at boot. See
+[sandbox.md](sandbox.md) (`sandbox.mounts` in the cloud section).
+
 ### Sovereign runner pools
 
 `runnerPools[]` renders one runner Deployment per sovereign pool

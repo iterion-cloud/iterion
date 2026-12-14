@@ -207,8 +207,20 @@ func isKubernetesQuantity(s string) bool {
 // translateMounts converts the spec's mount strings into the (volumes,
 // volumeMounts) pair the pod manifest renderer needs. Bind mounts are
 // rejected here — they make sense locally (docker driver) but cannot
-// be honoured in cloud since pods have no host filesystem.
+// be honoured in cloud since pods have no host filesystem. It is the one
+// site that turns a spec's mount lines into pod volumes, so the cloud
+// mount policy (mounts_policy.go) is enforced here, read when the pod is
+// built.
 func translateMounts(specMounts []string) (volumes []map[string]any, volumeMounts []map[string]any, err error) {
+	policy, err := processMountPolicy()
+	if err != nil {
+		return nil, nil, err
+	}
+	return translateMountsUnder(specMounts, policy)
+}
+
+// translateMountsUnder is translateMounts under an explicit policy.
+func translateMountsUnder(specMounts []string, policy MountPolicy) (volumes []map[string]any, volumeMounts []map[string]any, err error) {
 	// One volumeMount per mountPath: two mounts at the same target build a
 	// pod the API server refuses ("path is already in use"), and refusing
 	// here names the mount lines instead of surfacing a raw API error
@@ -222,6 +234,9 @@ func translateMounts(specMounts []string) (volumes []map[string]any, volumeMount
 		}
 		if m.Type == MountTypeBind {
 			return nil, nil, fmt.Errorf("mount %q: type=bind is not supported in cloud (pods have no host filesystem); use type=pvc with a PersistentVolumeClaim instead — see docs/sandbox.md § sandbox.mounts (V2-7)", raw)
+		}
+		if err := policy.admit(raw, m); err != nil {
+			return nil, nil, err
 		}
 		clean := path.Clean(m.Target)
 		if targets[clean] {

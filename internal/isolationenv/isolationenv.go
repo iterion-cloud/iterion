@@ -71,6 +71,11 @@ const (
 	// CloudSandboxRequired=off lets a cloud runner execute a run with no
 	// container sandbox, inside the runner pod and its trust domain.
 	CloudSandboxRequired = "ITERION_SANDBOX_CLOUD_REQUIRED"
+	// CloudMountSources is the allowlist of `type:source` pairs (secret, pvc,
+	// configmap) a cloud sandbox pod may mount from the runner's namespace —
+	// where the platform's own Secrets and volumes live. An entry admits the
+	// object it names into every tenant's pod that asks for it.
+	CloudMountSources = "ITERION_SANDBOX_CLOUD_MOUNT_SOURCES"
 )
 
 // Names is the inventory the guard test holds the tree to: every name here is
@@ -84,6 +89,7 @@ var Names = []string{
 	ModelHosts,
 	SandboxOverride,
 	CloudSandboxRequired,
+	CloudMountSources,
 }
 
 // Covers reports whether name is in the inventory.

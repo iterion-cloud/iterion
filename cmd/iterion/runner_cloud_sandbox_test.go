@@ -12,6 +12,7 @@ import (
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
+	k8ssandbox "github.com/iterion-cloud/iterion/pkg/sandbox/kubernetes"
 	"github.com/spf13/cobra"
 )
 
@@ -78,5 +79,25 @@ func TestArmCloudRunnerArmsEveryEngine(t *testing.T) {
 	}
 	if !runtime.CloudExecution() {
 		t.Fatal("the runner passed its boot check without arming the cloud mode — its engines would run unsandboxed runs in the pod")
+	}
+}
+
+// TestArmCloudRunnerRefusesAMalformedMountAllowlist: a cloud mount
+// allowlist that cannot be read stops the runner at boot, before it arms
+// the cloud mode, rather than refusing run by run.
+func TestArmCloudRunnerRefusesAMalformedMountAllowlist(t *testing.T) {
+	t.Setenv("ITERION_MODE", "local") // pin the factory's preference order to the fixture driver
+	t.Setenv(k8ssandbox.CloudMountSourcesEnvVar, "secret:db-*")
+	runtime.SetCloudExecution(false)
+	t.Cleanup(func() { runtime.SetCloudExecution(false) })
+	drivers := map[string]sandbox.DriverConstructor{
+		"docker": func() (sandbox.Driver, error) { return fixtureContainerDriver{}, nil },
+	}
+	err := armCloudRunner(iterconfig.Config{}, drivers, iterlog.Nop())
+	if err == nil || !strings.Contains(err.Error(), k8ssandbox.CloudMountSourcesEnvVar) {
+		t.Fatalf("armCloudRunner = %v, want the malformed allowlist refused at boot with the variable named", err)
+	}
+	if runtime.CloudExecution() {
+		t.Fatal("a refused runner armed the process's cloud mode")
 	}
 }
