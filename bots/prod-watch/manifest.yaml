@@ -176,7 +176,8 @@ launch:
 ## floor is the release the bot was authored and verified against, not a
 ## named engine feature. A runner older than this release refuses the
 ## bundle at admission instead of failing mid-run.
-## The floor is `next` while the manifest declares `tier:`: a build that
-## does not read the key refuses the whole manifest at its strict decode.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
   iterion: ">= next"

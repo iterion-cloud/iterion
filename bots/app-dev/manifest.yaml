@@ -164,7 +164,8 @@ launch:
 ## Profile 2 (`dsl: 2` at the head of main.bot): a runner older than the
 ## release that reads the profile would refuse the header as an unknown
 ## declaration — the floor keeps such a runner from admitting the bundle.
-## The floor is `next` while the manifest declares `tier:`: a build that
-## does not read the key refuses the whole manifest at its strict decode.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
   iterion: ">= next"

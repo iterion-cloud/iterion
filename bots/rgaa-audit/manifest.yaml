@@ -183,7 +183,8 @@ launch:
 ## hands the transcription judge the whole CLI toolset); the `run.*` budget
 ## namespace, expression loop caps and compute collection literals all land
 ## before 3.225.0, which also reads category/tags.
-## The floor is `next` while the manifest declares `tier:`: a build that
-## does not read the key refuses the whole manifest at its strict decode.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
   iterion: ">= next"

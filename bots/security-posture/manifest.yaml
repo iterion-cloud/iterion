@@ -80,7 +80,8 @@ launch:
 ## The security-alert endpoints (forge_security_alerts_url,
 ## forge_dismiss_alerts_url) and the security_alerts scope ship in v7.46.0:
 ## a build below it refuses the scope at its strict manifest decode.
-## The floor is `next` while the manifest declares `tier:`: a build that
-## does not read the key refuses the whole manifest at its strict decode.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
   iterion: ">= next"

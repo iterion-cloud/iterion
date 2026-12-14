@@ -111,8 +111,9 @@ launch:
 ## loop caps written as expressions (`as package_loop("vars.max_packages_per_run + 1")`)
 ## are evaluated from 3.148.0 — a runner between the two would admit the
 ## bundle and fail to compile it. The floor is the higher of the two.
-## The floor is `next` while the manifest declares `tier:`: a build that
-## does not read the key refuses the whole manifest at its strict decode.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
   ## The floor `[matching: ...]` asks for (parser.VarMatchingSince, via
   ## bundle's syntax-floor table): below it the engine does not know the

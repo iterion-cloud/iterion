@@ -339,8 +339,9 @@ version: 0.14.0
 ## without a verdict, paints a synthetic failure and relaunches. `next` until
 ## that release is cut, when the release-floors hook writes its number
 ## (docs/agents/workflow/release.md).
-## The floor is `next` while the manifest declares `tier:`: a build that
-## does not read the key refuses the whole manifest at its strict decode.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
   ## The release that carries `review_mode: auto|single|paired` and the
   ## retired-spelling mapping (ADR-169) — `next` until it is cut, when the

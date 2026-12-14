@@ -95,7 +95,8 @@ launch:
 ## Same floor as review-pr: `import`-free, but the run namespace's
 ## `{{run.url}}`, the forge-publish endpoint's gate pin (`audited_sha`) and
 ## the webhook lanes this bundle is launched from all ship by it.
-## The floor is `next` while the manifest declares `tier:`: a build that
-## does not read the key refuses the whole manifest at its strict decode.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
   iterion: ">= next"

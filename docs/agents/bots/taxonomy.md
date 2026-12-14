@@ -73,8 +73,16 @@ one fails `bots/catalog_taxonomy_test.go`. The key owes its release
 floor (`bundle.TierSince`, C252). Read-only on every surface: the bots
 API, `iterion bots list` and the studio badge show it, no edit writes it.
 
-Two things to know:
+Three things to know:
 
+- **Until the release that reads `tier` is cut, a build stamped with
+  `package.json`'s version refuses every shipped bot.** The shipped
+  manifests pin `requires.iterion: ">= next"` (the key's floor), and
+  `next` orders above every numeric version: a binary built with
+  `task build`'s LDFLAGS, stamped `v7.56.1`, fails `iterion validate
+  bots/<bot>` with C250 on every shipped bot, while an unstamped `go build`
+  (`dev+<sha>`) carries no orderable version and passes with C251. The
+  cut's release-floors hook writes the released number in each manifest.
 - **Strict decoding makes the two keys load-breaking for older builds**
   (house policy since `launch:`/`chat:`/`retry:`): a runner older than
   the feature refuses the whole bundle at admission rather than dropping

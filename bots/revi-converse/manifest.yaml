@@ -217,7 +217,8 @@ launch:
 ## Since 0.4.0, `next`: the server release that serves the run's thread
 ## read and reply (pr-thread, pr-thread-reply) — below it no endpoint is
 ## minted and the run reads and posts nothing.
-## The floor is `next` while the manifest declares `tier:`: a build that
-## does not read the key refuses the whole manifest at its strict decode.
+## The floor is the release that reads `tier:` (bundle.TierSince) — `next`
+## until it is cut, when the release-floors hook writes its number: a build
+## that does not read the key refuses the whole manifest at its strict decode.
 requires:
   iterion: ">= next"
