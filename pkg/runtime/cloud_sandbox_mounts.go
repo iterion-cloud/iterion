@@ -51,7 +51,7 @@ func (e *Engine) computeCloudMountAdmission(runID string, run *store.Run) (store
 // cloudMountRefusal is the typed error of a refused mount, or of an
 // allowlist that cannot be read.
 func cloudMountRefusal(runID string, cause error) *RuntimeError {
-	hint := "fix " + kubernetes.CloudMountSourcesEnvVar + " in the runner's environment (comma-separated type:source pairs, type one of secret, pvc, configmap)"
+	hint := "fix " + kubernetes.CloudMountSourcesEnvVar + " in the runner's environment (type:source pairs separated by commas or whitespace, type one of secret, pvc, configmap)"
 	var r *kubernetes.MountRefusal
 	if errors.As(cause, &r) {
 		hint = r.Remedy()

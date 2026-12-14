@@ -35,7 +35,7 @@ import (
 // names no cluster object and is admitted.
 
 // CloudMountSourcesEnvVar is the operator's allowlist of cluster objects a
-// cloud sandbox may mount: comma-separated `type:source` pairs
+// cloud sandbox may mount: `type:source` pairs separated by commas or whitespace
 // (`pvc:cargo-cache,secret:db-creds,configmap:app-cfg`), matched exactly on
 // type and name — no globs. Read INHERITED (isolationenv): a project `.env`
 // that plants it is ignored.
@@ -64,7 +64,10 @@ func (r *MountRefusal) Pair() string { return string(r.Type) + ":" + r.Source }
 
 // Remedy names the way out of the refusal.
 func (r *MountRefusal) Remedy() string {
-	return fmt.Sprintf("drop the mount, or have the operator add %q to %s in the runner's own environment (comma-separated type:source pairs, exact names) — see docs/sandbox.md § sandbox.mounts", r.Pair(), CloudMountSourcesEnvVar)
+	if !isObjectName(r.Source) {
+		return fmt.Sprintf("drop the mount: %q is not a Kubernetes object name, so no %s entry can admit it — see docs/sandbox.md § sandbox.mounts", r.Source, CloudMountSourcesEnvVar)
+	}
+	return fmt.Sprintf("drop the mount, or have the operator add %q to %s in the inherited environment of the iterion process that starts the sandbox — the runner, in cloud (type:source pairs separated by commas or whitespace, exact names) — see docs/sandbox.md § sandbox.mounts", r.Pair(), CloudMountSourcesEnvVar)
 }
 
 func (r *MountRefusal) Error() string {
@@ -85,9 +88,6 @@ type MountPolicy struct {
 	allowed map[string]bool
 	planted bool
 }
-
-// Cloud reports whether the policy judges cluster-object mounts at all.
-func (p MountPolicy) Cloud() bool { return p.cloud }
 
 // Planted reports that a project `.env` set the allowlist and the value was
 // ignored.
@@ -175,26 +175,31 @@ func namesClusterObject(t MountType) bool {
 // server admits, and a `*` in it is a glob the allowlist does not have.
 var dns1123Subdomain = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 
+// isObjectName reports whether s is a valid Kubernetes object name (a
+// DNS-1123 subdomain): the only names an allowlist entry can carry.
+func isObjectName(s string) bool {
+	return len(s) <= 253 && dns1123Subdomain.MatchString(s)
+}
+
 // parseCloudMountSources parses the allowlist. Empty elements (a trailing
 // comma) are skipped; every other element must be `type:name` with type one
 // of secret, pvc, configmap and name a valid object name.
 func parseCloudMountSources(raw string) (map[string]bool, error) {
 	allowed := map[string]bool{}
 	var bad []string
-	for _, entry := range strings.Split(raw, ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
+	// Commas or whitespace separate entries, as in ITERION_SANDBOX_IMAGE_ALLOW.
+	for _, entry := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	}) {
 		typ, name, ok := strings.Cut(entry, ":")
-		if !ok || !namesClusterObject(MountType(typ)) || len(name) > 253 || !dns1123Subdomain.MatchString(name) {
+		if !ok || !namesClusterObject(MountType(typ)) || !isObjectName(name) {
 			bad = append(bad, entry)
 			continue
 		}
 		allowed[typ+":"+name] = true
 	}
 	if len(bad) > 0 {
-		return nil, fmt.Errorf("%s: malformed entries %q — each entry is type:name, type one of secret, pvc, configmap, name an exact Kubernetes object name (no globs), entries separated by commas", CloudMountSourcesEnvVar, bad)
+		return nil, fmt.Errorf("%s: malformed entries %q — each entry is type:name, type one of secret, pvc, configmap, name an exact Kubernetes object name (no globs), entries separated by commas or whitespace", CloudMountSourcesEnvVar, bad)
 	}
 	return allowed, nil
 }

@@ -238,7 +238,18 @@ func TestParseCloudMountSources(t *testing.T) {
 			t.Errorf("%s not admitted: %v", k, good)
 		}
 	}
+	// Whitespace separates entries too, as in ITERION_SANDBOX_IMAGE_ALLOW.
+	spaced, err := parseCloudMountSources("pvc:cargo-cache secret:db-creds\n\tconfigmap:app-cfg")
+	if err != nil {
+		t.Fatalf("whitespace-separated allowlist refused: %v", err)
+	}
+	for _, k := range []string{"pvc:cargo-cache", "secret:db-creds", "configmap:app-cfg"} {
+		if !spaced[k] {
+			t.Errorf("whitespace-separated %s not admitted: %v", k, spaced)
+		}
+	}
 	for _, bad := range []string{
+		"pvc: cargo-cache",   // a space after the colon leaves a bare "pvc:"
 		"db-creds",           // no type
 		"secret:",            // no name
 		"emptydir:x",         // emptydir names no object
@@ -271,5 +282,23 @@ func TestCheckCloudMountSources(t *testing.T) {
 	}
 	if warned == "" {
 		t.Error("a planted allowlist was not said out loud at boot")
+	}
+}
+
+// A refusal's remedy names a pair to list only when that pair can be
+// listed: a source that is no Kubernetes object name gets "drop the mount".
+func TestMountRefusalRemedyNamesOnlyAListablePair(t *testing.T) {
+	listable := (&MountRefusal{Mount: "type=secret,source=db-creds,target=/s", Type: MountTypeSecret, Source: "db-creds"}).Remedy()
+	if !strings.Contains(listable, `"secret:db-creds"`) {
+		t.Errorf("remedy for a valid name does not name its pair: %s", listable)
+	}
+	for _, src := range []string{"Db_Creds", "iterion-secrets=", "db creds"} {
+		r := (&MountRefusal{Mount: "type=secret,source=" + src + ",target=/s", Type: MountTypeSecret, Source: src}).Remedy()
+		if strings.Contains(r, "secret:"+src) || !strings.HasPrefix(r, "drop the mount: ") {
+			t.Errorf("remedy for the unlistable source %q suggests listing it: %s", src, r)
+		}
+		if _, err := parseCloudMountSources("secret:" + src); err == nil {
+			t.Fatalf("fixture %q is listable after all — the test no longer separates the two remedies", src)
+		}
 	}
 }
