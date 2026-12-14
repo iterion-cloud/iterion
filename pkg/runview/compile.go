@@ -178,8 +178,10 @@ func CompileBundleWorkflow(path string, b *bundle.Bundle, workspace string, trus
 // effective workdir, never assumed from the child .bot's directory (#1800).
 //
 // Its refusals keep the absolute names: the CLI's and the dispatcher's
-// runners compile children here. The studio's in-process runner shows its
-// refusal on the run console and compiles through compileSubbotChild.
+// runners compile children here, and the bot setup route, which redacts
+// the absolute paths of what it answers (setupUnknown). The studio's
+// in-process runner shows its refusal on the run console and compiles
+// through compileSubbotChild.
 func CompileSubbotWorkflow(path string, resolvedBundle *bundle.Bundle, workspace string, trust store.RunTrust) (*ir.Workflow, string, *bundle.Bundle, error) {
 	wf, hash, b, _, err := compileSubbotUncut(path, resolvedBundle, workspace, trust)
 	return wf, hash, b, err

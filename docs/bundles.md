@@ -323,8 +323,12 @@ name so a transient one is still retried. A symlink of the bundle that does
 not resolve is named as the bundle holds it, with the OS error — never by
 the path its resolution reached, outside the bundle directory or through a
 symlinked ancestor of it. `run` and `validate` keep the names the operator
-typed, and so do the subbot children the CLI, the dispatcher and the cloud
-runner compile. The
+typed, and so do the subbot children the CLI and the dispatcher compile.
+Two refusals still carry absolute names into the parent run's failure: the
+cloud runner's subbot child (`compile child …`, its bundle walk and
+compile), and an in-process subbot child whose `bot://` source does not
+resolve (`resolve child …`: the consumer bundle's walk, the lockfile read).
+The
 catalogue's discovery walk (`bundle.DirClaim`) reads a directory no marker
 claims and one marker cannot probe as no bundle, the error as the claim's
 reason.
