@@ -249,6 +249,26 @@ func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join: a branch failed",
 				Quotes: fmt.Errorf("b: %w", boom), Cause: boom},
 			`[EXECUTION_FAILED] join: a branch failed (node: join): boom`},
+		{"quoted error prints the cause at its end, the message goes on after it",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join stopped by [b: boom] before the merge",
+				Quotes: fmt.Errorf("b: %w", boom), Cause: boom},
+			`[EXECUTION_FAILED] join stopped by [b: boom] before the merge (node: join)`},
+		{"quoted error prints the cause inside a word, then as a quote",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join stopped by [fooboom: boom (node: b)] before the merge",
+				Quotes: fmt.Errorf("fooboom: %w (node: b)", boom), Cause: boom},
+			`[EXECUTION_FAILED] join stopped by [fooboom: boom (node: b)] before the merge (node: join)`},
+		{"quoted join prints the cause before its line break",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join stopped by [a: boom\nother] before the merge",
+				Quotes: errors.Join(fmt.Errorf("a: %w", boom), errors.New("other")), Cause: boom},
+			"[EXECUTION_FAILED] join stopped by [a: boom\nother] before the merge (node: join)"},
+		{"quoted join prints the cause after its line break",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join stopped by [other\nboom: a] before the merge",
+				Quotes: errors.Join(errors.New("other"), fmt.Errorf("%w: a", boom)), Cause: boom},
+			"[EXECUTION_FAILED] join stopped by [other\nboom: a] before the merge (node: join)"},
+		{"quoted error carries a cause whose text is empty",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join stopped by [b: ] before the merge",
+				Quotes: fmt.Errorf("b: %w", errEmpty), Cause: errEmpty},
+			`[EXECUTION_FAILED] join stopped by [b: ] before the merge (node: join): `},
 	}
 	for _, tc := range cases {
 		if got := tc.err.Error(); got != tc.want {
@@ -259,6 +279,9 @@ func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 
 // errEOFLike is a cause whose text is a word other error texts end with.
 var errEOFLike = errors.New("EOF")
+
+// errEmpty is a cause whose text is empty: every quoted text names it.
+var errEmpty = errors.New("")
 
 // quotedOnlyError wraps cause without printing it as a quote: its text names
 // the cause's words only inside its own.
