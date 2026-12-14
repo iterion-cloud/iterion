@@ -462,7 +462,14 @@ cask. The last `uses:` of token-bureau goes with it, and so do its entry in
   `xargs`, `find -exec`, `make`, BASH_ENV, LD_PRELOAD and PKG_CONFIG set
   where no env block shows them, Taskfile env and LDFLAGS, values built at
   run time), is in its header. The guarantee is the probe at each shipping
-  step; a hermetic build as that guarantee's test is a follow-up.
+  step, and `TestHermeticBuildProbeRefusesEveryTagSpelling` is its test: a
+  hermetic build hands the tag to `go build` through each of those
+  spellings that can carry it, and the real probe refuses every binary,
+  naming the tag. The probe reads the tags a binary records, not the code
+  it holds: a build that compiles the exact code without the tag — an
+  `-overlay` handed to `go build` through GOFLAGS by one of those
+  spellings, or a source rewritten before the build — records no tag and
+  passes it, and so does a binary whose recorded tags were edited.
 - **The docs build reads the changelog.** CHANGELOG.md and the archived
   majors are commit text, and the VitePress pipeline — its markdown-it
   plugins, the Vue template compiler, Vite's asset transforms — reads

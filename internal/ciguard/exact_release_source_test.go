@@ -60,8 +60,15 @@ import (
 // toolchain variables in env blocks, unlisted GITHUB_ENV/GITHUB_PATH lines,
 // the runner's file commands and set-env/add-path, any go.work, cgo and
 // foreign sources in a go run's closure (build constraints ignored), and a
-// binary a job installs then runs. A hermetic build that proves what ships
-// is the guarantee's follow-up, not this guard's.
+// binary a job installs then runs. The guarantee's own test is
+// TestHermeticBuildProbeRefusesEveryTagSpelling
+// (exact_hermetic_build_test.go): a hermetic build hands the tag over
+// through each spelling named above that can carry it, and the real probe
+// refuses every binary it yields. The probe reads the tags a binary
+// records, not the code it holds: a build that compiles the exact code
+// without the tag (an -overlay handed in through GOFLAGS by one of those
+// spellings, a source rewritten before the build) records no tag and passes
+// it.
 
 const (
 	exactTag         = "iterion_exact"
