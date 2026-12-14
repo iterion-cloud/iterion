@@ -6,13 +6,15 @@ import (
 	"testing"
 )
 
-// The runner's sandbox Role reads no Secret (#4315): a Role cannot scope a
-// read by label, so get/list/watch on secrets reads every Secret of the
-// namespace — the auth ring and the platform's LLM keys included. The
-// kubernetes sandbox driver writes its per-run Secrets by server-side apply
-// (create + patch) and deletes them by name; nothing else is granted. The
-// server shares the account and never calls the Kubernetes API, so its pod
-// mounts no token at all.
+// The runner's sandbox Role holds no read verb on secrets (#4315): a Role
+// cannot scope a verb by label, so get/list/watch on secrets would read every
+// Secret of the namespace — the auth ring and the platform's LLM keys
+// included. The kubernetes sandbox driver writes its per-run Secrets by
+// server-side apply (create + patch) and deletes them by name; nothing else
+// is granted. A patch or a delete still answers with the object, so the
+// admission policy (sandbox_admission_policy_test.go) confines those verbs.
+// The server shares the account and never calls the Kubernetes API, so its
+// pod mounts no token at all.
 func TestChartRenderSandboxSecretsLeastPrivilege(t *testing.T) {
 	for _, values := range [][]string{nil, {"-f", "values-prod.yaml"}} {
 		t.Run(fmt.Sprintf("values %v", values), func(t *testing.T) {

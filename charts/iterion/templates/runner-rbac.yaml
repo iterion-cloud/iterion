@@ -43,14 +43,20 @@ rules:
   # `as: file` secrets (forge_token, …) and another for the egress proxy's
   # TLS-inspection CA, mounts them into the sandbox pod, then deletes them on
   # cleanup (pkg/sandbox/kubernetes/driver.go BuildSecretFilesSecret + caInjection).
-  # Write and delete only — no get, list, watch or update. A Role cannot scope
-  # a read by label or name pattern, so any read verb here reads EVERY Secret
-  # of the namespace: the platform's auth and LLM keys included. The driver
-  # needs none: it writes by server-side apply (`kubectl apply --server-side`,
-  # one PATCH the apiserver creates or merges: create + patch), each Secret is
+  # No get, list, watch or update. A Role cannot scope a verb by label or
+  # name pattern, so a read verb here would read EVERY Secret of the
+  # namespace: the platform's auth and LLM keys included. The driver needs
+  # none: it writes by server-side apply (`kubectl apply --server-side`, one
+  # PATCH the apiserver creates or merges: create + patch), each Secret is
   # owned by its sandbox pod so the garbage collector deletes it with the pod,
   # and the orphan reaper (ADR-070) deletes a reaped pod's Secrets by the
   # names it derives from the pod, without listing any.
+  # A patch or a delete still answers with the whole Secret, so these verbs
+  # reach any Secret the write is admitted to touch, and pods: create /
+  # pods/exec reach any Secret a pod can mount: runner-admission-policy.yaml
+  # confines them to the run's own per-run Secrets and sandbox pods. With
+  # runner.sandbox.admissionPolicy.enabled=false (Kubernetes < 1.30) that
+  # reach is every Secret of the namespace, read by name.
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create", "patch", "delete"]

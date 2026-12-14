@@ -254,12 +254,17 @@ this flag's alone.
   hands them to **every pod of the release that mounts it**: the shared
   runner, which under a release-wide `runner.sandbox.enabled: false` runs
   EVERY trusted run in its own pod, and every other pool. Each of those
-  runs then holds a token that can overwrite and delete every Secret of
-  the namespace (the auth ring, the platform LLM keys, every pool's gateway
-  Secret — the Role grants no read on secrets, but a write is a
-  substitution), execs into any pod (the fork run's sandbox included) and
-  deletes NetworkPolicies (a fork run's per-run policy, after its start
-  probe passed). That is wider than sandboxing the whole release
+  runs then holds a token that can overwrite, delete and — through the
+  object a write or a delete answers with — read every Secret of the
+  namespace (the auth ring, the platform LLM keys, every pool's gateway
+  Secret: the Role holds no `get`, `list` or `watch` on secrets, but a
+  `patch` or `delete` returns the whole Secret), execs into any pod (the
+  fork run's sandbox included) and deletes NetworkPolicies (a fork run's
+  per-run policy, after its start probe passed). The chart's admission
+  policy, which confines those verbs to the runs' own per-run Secrets and
+  sandbox pods, renders only with the chart's own ServiceAccount: an
+  interim binding the grants by hand brings it too or keeps that reach
+  ([sandbox.md § Upgrading a sandbox Role](sandbox.md#upgrading-a-sandbox-role)). That is wider than sandboxing the whole release
   (`runner.sandbox.enabled`, Q3's rejected option B), whose runs execute
   in siblings that mount no token — it is not ADR-154's measured residual,
   which was measured on a release that sandboxes its runs. Prefer leaving

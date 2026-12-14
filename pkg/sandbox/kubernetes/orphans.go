@@ -12,10 +12,10 @@ import (
 // so deleting the sandbox pod does not cascade it — the sweep lists it.
 // Secrets are NOT listed: the runner's Role has no list (nor get) on
 // secrets, because RBAC cannot scope a read by label and a list would read
-// every Secret of the namespace. A per-run Secret is owned by its sandbox
-// pod, so it cannot outlive the pod; the reaper deletes a reaped pod's
-// Secrets by their derived names (podSecretNames) without waiting for the
-// garbage collector.
+// every Secret of the namespace. A per-run Secret the driver writes is owned
+// by its sandbox pod, so the garbage collector deletes it with the pod; the
+// reaper deletes a reaped pod's Secrets by their derived names
+// (podSecretNames) without waiting for the garbage collector.
 var reapKinds = []string{"pod", "networkpolicy"}
 
 // secretFilesSecretNameFor and caSecretNameFor derive a sandbox pod's

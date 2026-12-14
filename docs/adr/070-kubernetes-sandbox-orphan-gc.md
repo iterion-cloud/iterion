@@ -162,7 +162,7 @@ retry next tick) on any other error — so "gone" means *provably* gone, never
 "the store didn't answer". Only when the lease is absent AND the store proves
 the run terminal-or-not-found is a sandbox reaped.
 
-## 2026-12-14 — the Secrets are owned by the sandbox pod; the runner reads no Secret (#4315)
+## 2026-12-14 — the Secrets are owned by the sandbox pod; the runner holds no read verb on secrets (#4315)
 
 The `list` (and `get`) on `secrets` that decision 3 and the client-side
 `kubectl apply` required cannot be scoped: RBAC has no label selector on a
@@ -187,7 +187,10 @@ is the smaller grant once the read verbs are the cost, so it is now the shape:
   the stale Secrets by name before creating the new pod, so the garbage
   collector of the stale pod cannot delete a Secret this attempt re-owned.
 - **Reaper.** `reapKinds` lists pods and NetworkPolicies only. A per-run
-  Secret cannot outlive its pod; the reaper deletes a reaped pod's
+  Secret the driver writes is owned by its pod and goes with it (a Secret an
+  older runner wrote without an owner stays until an operator deletes it —
+  [docs/sandbox.md § Upgrading a sandbox Role](../sandbox.md#upgrading-a-sandbox-role));
+  the reaper deletes a reaped pod's
   `<pod>-secret-files` and `<pod>-ca` by name without waiting for the garbage
   collector.
 - **RBAC.** The chart's sandbox Role grants `secrets: create, patch, delete`
@@ -201,7 +204,33 @@ shows only on a long gap: a Secret written 5.2 s after its pod left it Ready
 3.8 s later (four `FailedMount` events). Start writes the Secrets right after
 the pod, so the latency alternative 2 (a) feared does not apply.
 
-Residual: the write verbs still reach every Secret of the namespace (a
-`patch` overwrites, a `delete` removes) — a substitution, no longer a read.
-And `pods/exec` on any pod of the namespace still reaches what another pod
-holds in its environment; neither is closed here.
+Dropping the read verbs does not stop every read: a PATCH (a server-side
+apply, `--dry-run=server` included) and a DELETE (a dry-run one with
+`propagationPolicy: Foreground` included) answer with the whole object, data
+and all; `create` admits a `kubernetes.io/service-account-token` Secret the
+token controller fills with a non-expiring token; `pods: create` mounts any
+Secret into a pod the account then execs into; `pods/exec` reaches every pod
+of the namespace, the server's environment included. RBAC scopes none of it
+by name, label or owner, so the chart confines the account by admission: a
+ValidatingAdmissionPolicy (`templates/runner-admission-policy.yaml`, matched
+on the sandbox ServiceAccount's username alone) admits
+
+- Secret writes named `iterion-run-<id>-secret-files` / `-ca`, `Opaque`,
+  labelled `iterion.io/managed=true` and owned by the v1 Pod they are named
+  after; updates and deletes of Secrets already labelled so; no dry-run
+  Secret request at all;
+- pods named `iterion-run-*`, mounting only emptyDir, their own per-run
+  Secrets and the sources listed in
+  `runner.sandbox.admissionPolicy.listedVolumeSources`, with no env from a
+  Secret or ConfigMap and `automountServiceAccountToken: false`; pod deletes
+  of `iterion-run-*` only;
+- exec, attach, port-forward and proxy into `iterion-run-*` pods only.
+
+What stays reachable is the runs' own material: the account can still write
+to (and so read back, by a traced non-dry-run write) any run's per-run
+Secret, as it can exec into any sandbox pod and read the files mounted there
+— every runner of a release shares the one account, so no rule can tell one
+run's runner from another's. The policy needs
+`admissionregistration.k8s.io/v1` (Kubernetes 1.30); an operator on an older
+cluster sets `runner.sandbox.admissionPolicy.enabled: false` and keeps the
+reach above over every Secret of the namespace, read by name.

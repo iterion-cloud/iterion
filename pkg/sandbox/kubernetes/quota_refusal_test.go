@@ -37,7 +37,7 @@ case "$*" in
     esac
     ` + shimUIDReply + `exit 0 ;;
   *" delete "*) echo "$*" >> "$ITERION_TEST_KUBECTL_DELETES"; exit 0 ;;
-esac
+` + shimLivePodReply + `esac
 exit 0
 `
 	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o755); err != nil {
@@ -212,6 +212,9 @@ func TestRefreshSecretFile_QuotaTextIsNotAPlacementFailure(t *testing.T) {
 	err := r.RefreshSecretFile(context.Background(), "forge_token", []byte("token-v2"))
 	if err == nil {
 		t.Fatal("RefreshSecretFile must fail when the apply is refused")
+	}
+	if !strings.Contains(err.Error(), "exceeded quota") {
+		t.Fatalf("the refresh must fail at its apply, on the quota refusal, got: %v", err)
 	}
 	if errors.Is(err, sandbox.ErrCapacity) {
 		t.Fatalf("a mid-run refresh refusal must never carry sandbox.ErrCapacity, got: %v", err)

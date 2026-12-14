@@ -200,11 +200,32 @@ const secretFieldManager = "iterion-sandbox"
 // secretApplyArgs is the server-side apply the per-run Secrets are written
 // with. A client-side `kubectl apply` GETs the object first to compute its
 // patch; a server-side apply is ONE PATCH the apiserver creates or merges,
-// so the runner's Role needs only create + patch on secrets — never get or
-// list, which RBAC cannot scope by label and which would read every Secret
-// of the namespace. --force-conflicts takes the fields over from any other
-// manager: the per-run Secret is the driver's alone.
+// so the runner's Role needs only create + patch on secrets — no get, list
+// or watch, which RBAC cannot scope by label and which would read every
+// Secret of the namespace. A PATCH still answers with the whole object, so
+// patch alone reaches any Secret the write is admitted to touch: the chart's
+// ValidatingAdmissionPolicy confines it to the run's own per-run Secrets
+// (charts/iterion/templates/runner-admission-policy.yaml).
+// --force-conflicts takes the fields over from any other manager: the
+// per-run Secret is the driver's alone.
 var secretApplyArgs = []string{"--server-side", "--force-conflicts", "--field-manager=" + secretFieldManager}
+
+// livePodUID returns the metadata.uid of the named pod as the apiserver
+// holds it now, "" when no such pod exists. Bounded like
+// [Kubectl.deleteResource]: one apiserver call on the budget of the apply
+// family, a plain context deadline on expiry.
+func (k Kubectl) livePodUID(ctx context.Context, namespace, name string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, resolveApplyTimeout())
+	defer cancel()
+	cmd := k.cmdContext(ctx, "--namespace", namespace,
+		"get", "pod", name, "--ignore-not-found=true", "-o", "jsonpath={.metadata.uid}")
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("kubectl get pod/%s: %w\noutput: %s%s", name, err, out.String(), errOut.String())
+	}
+	return strings.TrimSpace(out.String()), nil
+}
 
 // applySecret writes a per-run Secret by server-side apply, under the same
 // phase bound as [Kubectl.applyManifest].

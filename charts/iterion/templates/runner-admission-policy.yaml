@@ -1,0 +1,174 @@
+{{- if and .Values.serviceAccount.create .Values.runner.sandbox.enabled .Values.runner.sandbox.admissionPolicy.enabled -}}
+{{- $listed := .Values.runner.sandbox.admissionPolicy.listedVolumeSources | default list }}
+{{- if not (kindIs "slice" $listed) }}
+{{- fail (printf "runner.sandbox.admissionPolicy.listedVolumeSources must be a list of type:name pairs, got %s" (kindOf $listed)) }}
+{{- end }}
+{{- range $listed }}
+{{- if not (and (kindIs "string" .) (regexMatch "^(pvc|configmap|secret):[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$" .)) }}
+{{- fail (printf "runner.sandbox.admissionPolicy.listedVolumeSources: %v is not a type:name pair — type is pvc, configmap or secret, name a Kubernetes object name (e.g. pvc:shared-cache)" .) }}
+{{- end }}
+{{- end }}
+{{- $sa := include "iterion.serviceAccountName" . }}
+{{- $base := printf "%s-%s-sandbox" (include "iterion.fullname" .) .Release.Namespace }}
+# Admission policy confining the sandbox ServiceAccount to the run's own
+# objects. RBAC cannot: it scopes a verb by resource, never by name pattern,
+# label or owner. The Role's secrets: create, patch, delete hold no read
+# verb, yet a PATCH (a server-side apply, even with --dry-run=server) and a
+# DELETE answer with the whole object, and create admits a
+# service-account-token Secret the token controller fills; pods: create
+# mounts any Secret into a pod the account then execs into; pods/exec
+# reaches every pod of the namespace. Each validation below closes one of
+# those reaches for this ServiceAccount alone (the matchCondition: no other
+# identity is ever evaluated). The kubernetes sandbox driver
+# (pkg/sandbox/kubernetes) never needs what they refuse.
+#
+# admissionregistration.k8s.io/v1 is served from Kubernetes 1.30. On an
+# older cluster set runner.sandbox.admissionPolicy.enabled=false: the Role
+# alone then lets the account read, by name, any Secret of the namespace
+# (docs/sandbox.md § Kubernetes RBAC).
+#
+# Two policies, one per object kind, so each type-checks against its own
+# schema: <base>-secrets and <base>-pods (pods, and the CONNECT subresources).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $base }}-secrets
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["secrets"]
+  matchConditions:
+    - name: sandbox-service-account
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ $sa }}'"
+  variables:
+    - name: write
+      expression: "request.operation == 'CREATE' || request.operation == 'UPDATE'"
+    - name: name
+      expression: "request.operation == 'DELETE' ? oldObject.metadata.name : object.metadata.name"
+  validations:
+    - expression: "!request.dryRun"
+      message: "the sandbox ServiceAccount sends no dry-run Secret request: a dry-run answers with the object and leaves nothing behind"
+    - expression: >-
+        variables.name.startsWith('iterion-run-') &&
+        (variables.name.endsWith('-secret-files') || variables.name.endsWith('-ca'))
+      message: "the sandbox ServiceAccount touches only per-run Secrets: iterion-run-<id>-secret-files or iterion-run-<id>-ca"
+    - expression: "!variables.write || (has(object.type) ? object.type : 'Opaque') == 'Opaque'"
+      message: "the sandbox ServiceAccount writes Opaque Secrets only: a service-account-token Secret would hand it a non-expiring token"
+    - expression: >-
+        !variables.write ||
+        (has(object.metadata.ownerReferences) &&
+        object.metadata.ownerReferences.exists(o, o.apiVersion == 'v1' && o.kind == 'Pod' &&
+        o.name.startsWith('iterion-run-') &&
+        (object.metadata.name == o.name + '-secret-files' || object.metadata.name == o.name + '-ca')))
+      message: "a per-run Secret is owned by its sandbox pod: ownerReferences must name the v1 Pod the Secret is named after"
+    - expression: >-
+        !variables.write ||
+        (has(object.metadata.labels) && object.metadata.labels[?'iterion.io/managed'].orValue('') == 'true')
+      message: "a per-run Secret carries the label iterion.io/managed=true"
+    - expression: >-
+        request.operation == 'CREATE' ||
+        (has(oldObject.metadata.labels) && oldObject.metadata.labels[?'iterion.io/managed'].orValue('') == 'true')
+      message: "the sandbox ServiceAccount updates or deletes only Secrets that already carry iterion.io/managed=true"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $base }}-secrets
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $base }}-secrets
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $base }}-pods
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/exec", "pods/attach", "pods/portforward", "pods/proxy"]
+  matchConditions:
+    - name: sandbox-service-account
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ $sa }}'"
+  variables:
+    # The policy matches pods on CREATE and DELETE and the subresources on
+    # CONNECT only, so the operation alone names the request kind.
+    - name: podCreate
+      expression: "request.operation == 'CREATE'"
+    - name: podDelete
+      expression: "request.operation == 'DELETE'"
+    - name: listedVolumeSources
+      expression: {{ toJson $listed | quote }}
+  validations:
+    - expression: >-
+        !(variables.podCreate || variables.podDelete) ||
+        (variables.podCreate ? object.metadata.name : oldObject.metadata.name).startsWith('iterion-run-')
+      message: "the sandbox ServiceAccount creates and deletes only sandbox pods (iterion-run-<id>)"
+    - expression: >-
+        !variables.podCreate || !has(object.spec.volumes) ||
+        object.spec.volumes.all(v,
+          has(v.emptyDir) ||
+          (has(v.secret) && has(v.secret.secretName) &&
+            (v.secret.secretName == object.metadata.name + '-secret-files' ||
+             v.secret.secretName == object.metadata.name + '-ca' ||
+             ('secret:' + v.secret.secretName) in variables.listedVolumeSources)) ||
+          (has(v.persistentVolumeClaim) && ('pvc:' + v.persistentVolumeClaim.claimName) in variables.listedVolumeSources) ||
+          (has(v.configMap) && has(v.configMap.name) && ('configmap:' + v.configMap.name) in variables.listedVolumeSources))
+      message: "a sandbox pod mounts emptyDir, its own per-run Secrets (<pod>-secret-files, <pod>-ca) and the sources listed in runner.sandbox.admissionPolicy.listedVolumeSources only"
+    - expression: >-
+        !variables.podCreate ||
+        (object.spec.containers.all(c,
+          (!has(c.envFrom) || c.envFrom.all(f, !has(f.secretRef) && !has(f.configMapRef))) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || (!has(e.valueFrom.secretKeyRef) && !has(e.valueFrom.configMapKeyRef))))) &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+          (!has(c.envFrom) || c.envFrom.all(f, !has(f.secretRef) && !has(f.configMapRef))) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || (!has(e.valueFrom.secretKeyRef) && !has(e.valueFrom.configMapKeyRef)))))))
+      message: "a sandbox pod takes no env from a Secret or a ConfigMap (valueFrom.secretKeyRef, valueFrom.configMapKeyRef, envFrom)"
+    - expression: >-
+        !variables.podCreate ||
+        (has(object.spec.automountServiceAccountToken) && object.spec.automountServiceAccountToken == false)
+      message: "a sandbox pod sets automountServiceAccountToken: false"
+    - expression: "request.operation != 'CONNECT' || request.name.startsWith('iterion-run-')"
+      message: "the sandbox ServiceAccount execs, attaches, port-forwards and proxies only into sandbox pods (iterion-run-<id>)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $base }}-pods
+  labels:
+    {{- include "iterion.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $base }}-pods
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- end -}}

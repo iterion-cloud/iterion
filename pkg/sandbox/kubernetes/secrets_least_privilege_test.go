@@ -300,3 +300,87 @@ func TestReapOrphanResourcesDeletesAReapedPodsSecretsByName(t *testing.T) {
 		t.Fatalf("a live run's Secret was touched:\n%s", argv)
 	}
 }
+
+// A refresh re-owns the file-secrets Secret to its handle's pod. A handle
+// whose pod is gone, replaced by a resume (same name, another UID), or
+// cleaned up must write nothing: its Secret would point at a dead owner
+// and the garbage collector would delete the live attempt's Secret.
+func TestRefreshSecretFileRefusesAStaleHandle(t *testing.T) {
+	newRun := func() *Run {
+		return &Run{
+			driver:                &Driver{namespace: "ns", kubectl: "kubectl", logger: iterlog.Nop()},
+			namespace:             "ns",
+			podName:               "iterion-run-01a0-run",
+			podUID:                shimPodUID,
+			secretFilesSecretName: "iterion-run-01a0-run-secret-files",
+			info:                  sandbox.RunInfo{RunID: "01a0-run"},
+			secretFiles:           []sandbox.SecretFileMount{{Name: "forge_token", MountPath: "/run/iterion/secrets/forge_token", Value: []byte("token-v1")}},
+		}
+	}
+	applied := func(t *testing.T, capture string) bool {
+		t.Helper()
+		_, err := os.Stat(capture + ".apply")
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+
+	for _, tc := range []struct {
+		name    string
+		liveUID string
+		want    string
+	}{
+		{"replaced by a resume", "1a2b3c4d-new-attempt", `is "1a2b3c4d-new-attempt"`},
+		{"pod gone", "", `is ""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := kubectlCaptureShim(t)
+			t.Setenv("ITERION_TEST_LIVE_POD_UID", tc.liveUID)
+			err := newRun().RefreshSecretFile(context.Background(), "forge_token", []byte("token-v2"))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("a refresh from a stale handle must be refused naming the live pod (%s), got %v", tc.want, err)
+			}
+			if applied(t, capture) {
+				t.Fatal("a stale handle applied the Secret")
+			}
+		})
+	}
+
+	t.Run("live pod unreadable", func(t *testing.T) {
+		capture := kubectlCaptureShim(t)
+		t.Setenv("ITERION_TEST_LIVE_POD_ERR", "Unable to connect to the server: dial tcp: i/o timeout")
+		err := newRun().RefreshSecretFile(context.Background(), "forge_token", []byte("token-v2"))
+		if err == nil || !strings.Contains(err.Error(), "read the pod's UID") || !strings.Contains(err.Error(), "i/o timeout") {
+			t.Fatalf("a refresh whose live-pod read fails must be refused with that failure, got %v", err)
+		}
+		if applied(t, capture) {
+			t.Fatal("a refresh applied the Secret without knowing the live pod")
+		}
+	})
+
+	t.Run("after Cleanup", func(t *testing.T) {
+		capture := kubectlCaptureShim(t)
+		r := newRun()
+		if err := r.Cleanup(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		err := r.RefreshSecretFile(context.Background(), "forge_token", []byte("token-v2"))
+		if err == nil || !strings.Contains(err.Error(), "cleaned up") {
+			t.Fatalf("a refresh after Cleanup must be refused, got %v", err)
+		}
+		if applied(t, capture) {
+			t.Fatal("a cleaned-up run applied the Secret")
+		}
+	})
+
+	t.Run("live pod", func(t *testing.T) {
+		capture := kubectlCaptureShim(t)
+		if err := newRun().RefreshSecretFile(context.Background(), "forge_token", []byte("token-v2")); err != nil {
+			t.Fatalf("a refresh from the live pod's handle: %v", err)
+		}
+		if !applied(t, capture) {
+			t.Fatal("the live handle's refresh applied nothing")
+		}
+	})
+}

@@ -34,7 +34,7 @@
 {{- if and $sandbox (not $.Values.runner.sandbox.enabled) }}
 {{- /* Fail closed until ADR-154's pool shape (#2965) renders what a sandboxed pool needs beside the flag: its own ServiceAccount and Role, the pool label on its siblings, and its standing NetworkPolicy. */ -}}
 {{- if $.Values.serviceAccount.create }}
-{{- fail (printf "runnerPools[%s].sandbox.enabled: the pool would resolve the kubernetes sandbox where the release does not provision it, and the chart renders the sandbox Role only under runner.sandbox.enabled (runner-rbac.yaml) — the pool runs under the shared ServiceAccount %q, which then holds no grant, so every sandboxed run would fail at its first kubectl apply. The pool's own ServiceAccount and Role are ADR-154 decision 2 (#2965), not rendered yet. Leave the pool's sandbox off until it lands, or sandbox the whole release (runner.sandbox.enabled). The only interim this chart admits — serviceAccount.create=false with the sandbox driver's grants bound to the shared account by hand — hands those grants (create, overwrite and delete on every Secret of the namespace, pods/exec on any pod, NetworkPolicy create/delete) to EVERY pod of the release that mounts that account: docs/cloud-deployment.md § Sovereign runner pools says which, and what it costs" $pool.name (include "iterion.serviceAccountName" $)) }}
+{{- fail (printf "runnerPools[%s].sandbox.enabled: the pool would resolve the kubernetes sandbox where the release does not provision it, and the chart renders the sandbox Role only under runner.sandbox.enabled (runner-rbac.yaml) — the pool runs under the shared ServiceAccount %q, which then holds no grant, so every sandboxed run would fail at its first kubectl apply. The pool's own ServiceAccount and Role are ADR-154 decision 2 (#2965), not rendered yet. Leave the pool's sandbox off until it lands, or sandbox the whole release (runner.sandbox.enabled). The only interim this chart admits — serviceAccount.create=false with the sandbox driver's grants bound to the shared account by hand — hands those grants (create, overwrite, delete and — through the object a patch or a delete answers with — read every Secret of the namespace, pods/exec on any pod, NetworkPolicy create/delete; the chart's admission policy, which confines them, renders only with its own ServiceAccount) to EVERY pod of the release that mounts that account: docs/cloud-deployment.md § Sovereign runner pools says which, and what it costs" $pool.name (include "iterion.serviceAccountName" $)) }}
 {{- end }}
 {{- if not $.Values.serviceAccount.name }}
 {{- fail (printf "runnerPools[%s].sandbox.enabled with serviceAccount.create=false and no serviceAccount.name: the release's pods would run under the namespace's `default` ServiceAccount, so the sandbox driver's grants the interim binds by hand would reach EVERY pod of the namespace that names no account of its own, not only this release's — name the dedicated account those grants are bound to (serviceAccount.name), or leave the pool's sandbox off until #2965" $pool.name) }}
@@ -49,9 +49,10 @@
 # stamps it checks every delivery against), the pool's JetStream stream
 # and DLQ (its only source of deliveries), and its gateway credential.
 # The pod carries the gateway credential ONLY IN ITS ENV — it runs
-# under the shared runner ServiceAccount, which (like the shared
-# runner's) can read the namespace's Secrets for the sandbox reaper
-# (ADR-068); that residual is the shared runner's own, not new here.
+# under the shared runner ServiceAccount and holds whatever sandbox
+# grants that account carries, confined by the chart's admission policy
+# (runner-admission-policy.yaml); that residual is the shared runner's
+# own, not new here.
 # No platform LLM secrets, no run-secrets ring key: the run envelope
 # is self-contained (P4-b).
 apiVersion: apps/v1

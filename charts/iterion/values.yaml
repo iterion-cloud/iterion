@@ -291,6 +291,25 @@ runner:
       # and the image pull; a cap shorter than their sum kills runs whose
       # container was about to start.
       podReadyTimeout: ""
+    # ValidatingAdmissionPolicy confining the sandbox ServiceAccount
+    # (templates/runner-admission-policy.yaml), rendered with the sandbox
+    # Role. The Role's secrets: create, patch, delete read no Secret by
+    # verb, but a write or a delete answers with the object, so those verbs
+    # reach any Secret the write is admitted to touch; pods: create and
+    # pods/exec reach any Secret a pod can mount. The policy admits the
+    # account's per-run Secrets, its sandbox pods and its execs into them,
+    # and refuses the rest. Needs admissionregistration.k8s.io/v1
+    # (Kubernetes >= 1.30). enabled: false is the escape hatch for an older
+    # cluster, and it hands the account that reach back: any Secret of the
+    # namespace, read by name (docs/sandbox.md § Kubernetes RBAC).
+    admissionPolicy:
+      enabled: true
+      # Volume sources a sandbox pod may mount beyond emptyDir and its own
+      # per-run Secrets, as type:name pairs, type pvc, configmap or secret —
+      # the same pairs the runner's ITERION_SANDBOX_CLOUD_MOUNT_SOURCES
+      # lists for `sandbox.mounts`. A listed secret is readable by every
+      # sandboxed run.
+      listedVolumeSources: []
   # --- Persistent build cache (warm runner pods) --------------------
   # A bot's verify gate re-clones the target repo per run into an
   # ephemeral workdir, so a fresh/scaled-up runner pod otherwise

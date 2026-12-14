@@ -951,7 +951,27 @@ func (r *Run) sandboxPodOwner() *OwnerReference {
 // custom absolute mount_path is projected via `subPath`, which kubelet
 // does NOT auto-update — such a secret keeps its launch value. The Secret
 // itself is still refreshed here; only the subPath projection is stale.
+//
+// The write re-owns the Secret to THIS handle's pod, so it is refused once
+// the handle no longer names the live pod: after Cleanup, and when the pod
+// of that name is gone or carries another UID (a resume replaced it). A
+// stale handle writing anyway would hand the live attempt's Secret to a
+// dead owner, and the garbage collector would delete it under the running
+// pod.
 func (r *Run) RefreshSecretFile(ctx context.Context, name string, value []byte) error {
+	r.mu.Lock()
+	cleaned := r.cleaned
+	r.mu.Unlock()
+	if cleaned {
+		return fmt.Errorf("kubernetes: refresh file secret %s: the run's pod %s/%s is cleaned up", name, r.namespace, r.podName)
+	}
+	live, err := r.driver.kubectl.livePodUID(ctx, r.namespace, r.podName)
+	if err != nil {
+		return fmt.Errorf("kubernetes: refresh file secret %s: read the pod's UID: %w", name, err)
+	}
+	if live != r.podUID {
+		return fmt.Errorf("kubernetes: refresh file secret %s: pod %s/%s is %q, this run's pod is %q — the Secret now belongs to another attempt (or none), and owning it to this run's pod would let the garbage collector delete it", name, r.namespace, r.podName, live, r.podUID)
+	}
 	manifest, err := r.renderRefreshedSecret(name, value)
 	if err != nil {
 		return err
