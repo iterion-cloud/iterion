@@ -455,6 +455,12 @@ describe("a test run refreshes what the page reads from the bot's runs", () => {
 
     spy.mockClear();
     act(() => getOrCreateRunStore("run-1").setState({ snapshot: { run: { status: "running" } } } as never));
+    // The live pane mounts when the launch answers, outside act, and React
+    // subscribes it to the run's store in a passive effect it can still owe
+    // here on a loaded host. Its badge showing the status proves the pane
+    // reads the store: a settlement written before that reaches no subscriber
+    // inside its act, and its refetch lands after the assertion.
+    await within(screen.getByRole("region", { name: "Test run" })).findByText("running");
     expect(keys()).toEqual([]);
     act(() => getOrCreateRunStore("run-1").setState({ snapshot: { run: { status: "finished" } } } as never));
     expect(keys()).toEqual(expect.arrayContaining(refreshed));

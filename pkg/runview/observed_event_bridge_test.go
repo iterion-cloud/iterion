@@ -95,14 +95,16 @@ func bridgeAcquire(t *testing.T, r *observedEventBridges, o store.RunObservation
 }
 func bridgeWait(t *testing.T, c <-chan struct{}) {
 	t.Helper()
+	wait := runWaitContext(t)
 	select {
 	case <-c:
-	case <-time.After(8 * time.Second):
+	case <-wait.Done():
 		t.Fatal("cleanup did not finish")
 	}
 }
 func bridgeReceive(t *testing.T, h *observedBridgeLease, o store.RunObservation) {
 	t.Helper()
+	wait := runWaitContext(t)
 	select {
 	case e, ok := <-h.Events():
 		if !ok || e == nil {
@@ -112,7 +114,7 @@ func bridgeReceive(t *testing.T, h *observedBridgeLease, o store.RunObservation)
 		if !known || got != o {
 			t.Fatal("wrong origin")
 		}
-	case <-time.After(8 * time.Second):
+	case <-wait.Done():
 		t.Fatal("no event")
 	}
 }
