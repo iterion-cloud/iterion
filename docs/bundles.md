@@ -293,6 +293,26 @@ marker verdict: a presets-only bundle exposes its sous-bots in the launch
 form, and `run` and `validate` resolve `--preset` from its files. A regular
 file named `skills` or `presets` is not a directory marker.
 
+A marker that cannot be probed is an error, never a "not a bundle" verdict:
+a `manifest.yaml` or `manifest.yml` whose open or read fails for another
+reason than its absence (descriptors exhausted, an I/O error, a permission),
+a `skills/`, `presets/` or `main.bot` whose stat does. `run`, `validate`, a
+subbot child and every other surface that opens a workflow refuse with the
+OS error in the chain, so a transient one is retried rather than the bundle's
+`main.bot` compiled alone, without its prompts and skills. A missing marker —
+or a path component that is no directory — is still no marker, and a
+`manifest.yaml` that is no regular file (a fifo, a socket, a symlink to a
+directory) is no manifest even when its open fails. A marker that claims
+decides whatever another marker's probe met: a valid manifest beside a
+`skills/` whose stat fails still makes a bundle, whose opening then fails on
+that stat. The walk up from a workflow file to the bundle it belongs to reads
+a permission or a symlink loop met ABOVE the file's own directory as no
+bundle there and climbs on — such a file may be another user's, in a shared
+`/tmp` — while any other error, a transient one included, stops it. The
+catalogue's discovery walk (`bundle.DirClaim`) reads a directory no marker
+claims and one marker cannot probe as no bundle, the error as the claim's
+reason.
+
 ## Manifest schema
 
 ### Assistant authoring perimeter

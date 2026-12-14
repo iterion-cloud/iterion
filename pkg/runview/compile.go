@@ -428,7 +428,11 @@ func bundleForPath(path string) (*bundle.Bundle, error) {
 // fall-through to the bare file: the same state `iterion validate <dir>`
 // refuses, so the file and directory forms give one verdict, and a run
 // never quietly starts without its prompts and skills. What counts as a
-// bundle is pkg/bundle's to decide (DirForMainBot, DirForEntry).
+// bundle is pkg/bundle's to decide (ProbeDirForMainBot, ProbeDirForEntry),
+// and a probe that cannot decide — a manifest that cannot be read, a marker
+// whose stat fails for another reason than absence — is an error too,
+// wrapped, so a transient errno (EMFILE, EIO) stays in the chain the retry
+// layers read instead of compiling the bundle's entry alone.
 //
 // Mirrors the auto-promotion the CLI does in pkg/cli/run.go (F-NEW-4).
 // Without this, studio launches of `iterion run bots/whats-next/main.bot`
@@ -438,14 +442,22 @@ func ResolveBundleFromFilePath(filePath string) (*bundle.Bundle, error) {
 	if filePath == "" {
 		return nil, nil
 	}
-	if dir := bundle.DirForMainBot(filePath); dir != "" {
+	dir, err := bundle.ProbeDirForMainBot(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("find the bundle of %s: %w", filePath, err)
+	}
+	if dir != "" {
 		b, err := bundle.OpenDir(dir)
 		if err != nil {
 			return nil, EntrypointBundleError(filePath+" is", dir, err)
 		}
 		return b, nil
 	}
-	if dir := bundle.DirForEntry(filePath); dir != "" {
+	dir, err = bundle.ProbeDirForEntry(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("find the bundle of %s: %w", filePath, err)
+	}
+	if dir != "" {
 		b, err := bundle.OpenDirWithMain(dir, filePath)
 		if err != nil {
 			return nil, EntryBundleError(filePath+" is", dir, err)
