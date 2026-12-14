@@ -1674,7 +1674,7 @@ iterion sandbox doctor                 # report driver + capabilities
   top of this page.
 - `ITERION_SANDBOX_CLOUD_MOUNT_SOURCES` — the `secret`, `pvc` and
   `configmap` objects a cloud sandbox pod may mount, as `type:source`
-  pairs separated by commas or whitespace, matched exactly
+  pairs separated by commas, spaces, tabs or newlines, matched exactly
   (`pvc:cargo-cache,secret:db-creds`).
   Unset, every such mount is refused in cloud mode; a malformed entry stops
   the runner at boot. Read from the inherited environment only. See the
@@ -3315,17 +3315,20 @@ runner:
   volumes live — and the kubelet mounts it for the pod whatever the
   mount's author may read. The operator admits objects one by one in
   `ITERION_SANDBOX_CLOUD_MOUNT_SOURCES` on the runner: `type:source`
-  pairs separated by commas or whitespace
+  pairs separated by commas, spaces, tabs or newlines
   (`pvc:cargo-cache,secret:db-creds,configmap:app-cfg`), matched exactly
   on type and name, no globs. A listed pair is open to every workflow
-  that runner serves, read-write unless the mount line says `readonly`:
-  list only what all its tenants may read and write. Unset, every such
+  that runner serves: a listed `pvc` is writable by all of them unless
+  the mount line says `readonly`, a listed `secret` or `configmap` is
+  readable by all of them (the kubelet mounts those read-only). List only
+  what all its tenants may use that way. Unset, every such
   mount is refused. The refusal is typed: the cloud admission refuses the run
   before its sandbox starts (`cloud_mount_refused`), and the kubernetes
   driver refuses to build the pod — every path to a sandbox pod (the
   workflow's `sandbox: mounts:`, a repository devcontainer's `mounts`,
   sub-bot children, resumes, every runner pool) goes through that one
-  translation. The message names the mount line and the pair to list.
+  translation. The message names the mount line and, when the source is a
+  valid object name, the pair to list.
   A malformed entry stops the runner at boot (and refuses every pod it
   would build); the variable is read from the inherited environment
   only, so a project `.env` that plants it is ignored, and the refusal

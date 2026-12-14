@@ -35,7 +35,7 @@ import (
 // names no cluster object and is admitted.
 
 // CloudMountSourcesEnvVar is the operator's allowlist of cluster objects a
-// cloud sandbox may mount: `type:source` pairs separated by commas or whitespace
+// cloud sandbox may mount: `type:source` pairs separated by commas, spaces, tabs or newlines
 // (`pvc:cargo-cache,secret:db-creds,configmap:app-cfg`), matched exactly on
 // type and name — no globs. Read INHERITED (isolationenv): a project `.env`
 // that plants it is ignored.
@@ -67,11 +67,15 @@ func (r *MountRefusal) Remedy() string {
 	if !isObjectName(r.Source) {
 		return fmt.Sprintf("drop the mount: %q is not a Kubernetes object name, so no %s entry can admit it — see docs/sandbox.md § sandbox.mounts", r.Source, CloudMountSourcesEnvVar)
 	}
-	return fmt.Sprintf("drop the mount, or have the operator add %q to %s in the inherited environment of the iterion process that starts the sandbox — the runner, in cloud (type:source pairs separated by commas or whitespace, exact names) — see docs/sandbox.md § sandbox.mounts", r.Pair(), CloudMountSourcesEnvVar)
+	return fmt.Sprintf("drop the mount, or have the operator add %q to %s in the inherited environment of the iterion process that starts the sandbox — the runner, in cloud (type:source pairs separated by commas, spaces, tabs or newlines, exact names) — see docs/sandbox.md § sandbox.mounts", r.Pair(), CloudMountSourcesEnvVar)
 }
 
 func (r *MountRefusal) Error() string {
-	msg := fmt.Sprintf("mount %q refused: in cloud mode type=%s names the cluster object %q in the runner's namespace, which holds the platform's own Secrets and volumes, and the kubelet mounts it for the pod whatever the author may read — a cloud sandbox mounts a secret, pvc or configmap only when the operator lists its type:source pair; %s", r.Mount, r.Type, r.Source, r.Remedy())
+	named := fmt.Sprintf("the cluster object %q", r.Source)
+	if !isObjectName(r.Source) {
+		named = fmt.Sprintf("%q, which is no Kubernetes object name,", r.Source)
+	}
+	msg := fmt.Sprintf("mount %q refused: in cloud mode type=%s names %s in the runner's namespace, which holds the platform's own Secrets and volumes, and the kubelet mounts it for the pod whatever the author may read — a cloud sandbox mounts a secret, pvc or configmap only when the operator lists its type:source pair; %s", r.Mount, r.Type, named, r.Remedy())
 	if r.Planted {
 		msg += " (" + isolationenv.PlantedWarning(CloudMountSourcesEnvVar) + ")"
 	}
@@ -94,9 +98,10 @@ type MountPolicy struct {
 func (p MountPolicy) Planted() bool { return p.planted }
 
 // LoadMountPolicy reads the allowlist for a process whose mode is cloud.
-// Outside cloud the policy admits every mount and the variable is not read,
-// so a local or self-hosted non-cloud use of the driver keeps rendering
-// whatever its author declared. A malformed allowlist is an error: an entry
+// Outside cloud the policy admits every mount and the variable is not read.
+// The kubernetes driver is selected on a cloud host only, so in practice the
+// policy is armed wherever that driver runs; the unarmed form serves callers
+// that build a pod manifest outside a cloud process (scripts/ci/sandboxbenchpod). A malformed allowlist is an error: an entry
 // that can never match reads like a configured guard and is not one.
 func LoadMountPolicy(cloud bool) (MountPolicy, error) {
 	if !cloud {
@@ -187,7 +192,7 @@ func isObjectName(s string) bool {
 func parseCloudMountSources(raw string) (map[string]bool, error) {
 	allowed := map[string]bool{}
 	var bad []string
-	// Commas or whitespace separate entries, as in ITERION_SANDBOX_IMAGE_ALLOW.
+	// Commas, spaces, tabs or newlines separate entries, as in ITERION_SANDBOX_IMAGE_ALLOW.
 	for _, entry := range strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
 	}) {
@@ -199,7 +204,7 @@ func parseCloudMountSources(raw string) (map[string]bool, error) {
 		allowed[typ+":"+name] = true
 	}
 	if len(bad) > 0 {
-		return nil, fmt.Errorf("%s: malformed entries %q — each entry is type:name, type one of secret, pvc, configmap, name an exact Kubernetes object name (no globs), entries separated by commas or whitespace", CloudMountSourcesEnvVar, bad)
+		return nil, fmt.Errorf("%s: malformed entries %q — each entry is type:name, type one of secret, pvc, configmap, name an exact Kubernetes object name (no globs), entries separated by commas, spaces, tabs or newlines", CloudMountSourcesEnvVar, bad)
 	}
 	return allowed, nil
 }

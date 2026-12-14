@@ -146,8 +146,9 @@ refused (at admission, `cloud_mount_refused`, and by the driver when it builds
 the pod) unless its exact pair is listed on the runner, e.g.
 `config.extraEnv.ITERION_SANDBOX_CLOUD_MOUNT_SOURCES: "pvc:cargo-cache,configmap:app-cfg"`.
 List only objects meant for every tenant whose runs land on that runner: an
-entry admits the object into any pod that asks for it, read-write unless the
-mount line says `readonly`. Unset, every such mount
+entry admits the object into any pod that asks for it — a listed `pvc`
+writable unless the mount line says `readonly`, a listed `secret` or
+`configmap` readable (the kubelet mounts those read-only). Unset, every such mount
 is refused; a malformed entry stops the runner at boot. See
 [sandbox.md](sandbox.md) (`sandbox.mounts` in the cloud section).
 
