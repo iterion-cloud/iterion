@@ -31,6 +31,9 @@ test "$(git rev-parse "$R2^")" = "$R1" && git merge-base --is-ancestor "$R2" ori
   the release) and the two files that name the old path on purpose:
   `scripts/org-move/rename-module.sh` itself and this page,
   `docs/agents/workflow/module-rename.md`. It then re-sorts the Go import blocks with `gofmt`.
+  The changelog's links move with
+  [`scripts/org-move/repoint-changelog.mjs`](../../../scripts/org-move/repoint-changelog.mjs), which
+  renders each reference through the release writer, `scripts/changelog-writer.mjs`.
   A file with a NUL byte anywhere in it is binary: the script never rewrites it.
 - **The path must stand alone.** It is replaced only when no name character follows it, so a
   companion repository such as `github.com/SocialGouv/iterion-veille` keeps its own name.

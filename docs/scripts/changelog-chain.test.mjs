@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import createPreset from 'conventional-changelog-conventionalcommits'
 import { JSDOM } from 'jsdom'
 import { createMarkdownRenderer, resolveConfig } from 'vitepress'
 import { compileTemplate } from 'vue/compiler-sfc'
 import { HEADER, writerOpts } from '../../scripts/changelog-writer.mjs'
+import { changelogFiles, repoint } from '../../scripts/org-move/repoint-changelog.mjs'
+
+const basePreset = createPreset()
 import { renderChangelog } from '../.vitepress/changelog-inert.mjs'
 import { allowlistViolations } from './changelog-allowlist.mjs'
 
@@ -105,6 +110,64 @@ test('a written subject, header, scope, note, note list and reference list are b
   const astral = writerOpts.transform({ ...commit(`${'a'.repeat(1999)}\u{1F600}${'b'.repeat(10)}`, ''), notes: [] }, context)
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(astral.subject), JSON.stringify(astral.subject.slice(-4)))
   assert.ok(writerOpts.commitPartial(context, out).length < 2 * 2000 + 50 * 120, 'the entry is bounded')
+})
+
+const ref = (label, action = null) => {
+  const [, owner = null, repository = null, issue] = label.match(/^(?:([^/#]*)\/)?([^/#]*?)#(\w+)$/)
+  return { action, owner: owner || null, repository: repository || null, issue, prefix: '#', raw: label }
+}
+const issue = (n) => `[#${n}](${context.repoUrl}/issues/${n})`
+
+test('a written reference links where GitHub resolves it, and is text where nothing does', () => {
+  const references = [
+    ref('#12'),
+    ref('iterion#13'),
+    ref('SocialGouv/iterion#14'),
+    ref('iterion-cloud/iterion#15'),
+    ref('pre-#16'),
+    ref('353/#17'),
+    ref('kubernetes#18'),
+    ref('SocialGouv/ultra11y#19'),
+    ref('maxgfr/ultra11y#20'),
+  ]
+  const entry = { ...commit('x', ''), references }
+  assert.equal(
+    writerOpts.commitPartial(context, { ...entry, ...writerOpts.transform(entry, context) }),
+    `**docs:** x ([fffffff](${context.repoUrl}/commit/${'f'.repeat(40)})), references ${[12, 13, 14, 15, 16, 17].map(issue).join(' ')} kubernetes#18 SocialGouv/ultra11y#19 [maxgfr/ultra11y#20](https://github.com/maxgfr/ultra11y/issues/20)`,
+  )
+})
+
+test('a written entry lists each issue once, and never references an issue it closes', () => {
+  const references = [ref('#1', 'Closes'), ref('iterion#1', 'Fixes'), ref('#1'), ref('#2'), ref('SocialGouv/iterion#2'), ref('#2')]
+  const entry = { ...commit('x', ''), references }
+  assert.equal(writerOpts.commitPartial(context, { ...entry, ...writerOpts.transform(entry, context) }), `**docs:** x ([fffffff](${context.repoUrl}/commit/${'f'.repeat(40)})), closes ${issue(1)}, references ${issue(2)}`)
+})
+
+test("the written reference tail is the preset's own for every reference it links", () => {
+  const references = [ref('#1', 'Closes'), ref('a/b#2', 'Fixes'), ref('#3'), ref('maxgfr/ultra11y#4')]
+  const entry = { ...commit('x', ''), references }
+  for (const c of [context, { ...context, linkReferences: false }, { ...context, repository: undefined }]) {
+    assert.equal(writerOpts.commitPartial(c, entry), basePreset.writer.commitPartial(c, entry))
+  }
+})
+
+test('the repoint moves the former address and renders each tail as the writer does, idempotently', () => {
+  const former = 'https://github.com/SocialGouv/iterion' // rename-module:keep (the address the repoint moves)
+  const line = `* **x:** y ([#7](${former}/issues/7)) ([abcdef0](${former}/commit/${'a'.repeat(40)})), closes [#8](${former}/issues/8), references [iterion#8](https://github.com/iterion/issues/8) [bko#9](https://github.com/bko/issues/9) [SocialGouv/iterion#10](${former}/issues/10)`
+  const want = `* **x:** y ([#7](${context.repoUrl}/issues/7)) ([abcdef0](${context.repoUrl}/commit/${'a'.repeat(40)})), closes ${issue(8)}, references bko#9 ${issue(10)}`
+  const once = repoint(`## [1.0.0](${former}/compare/v0.9.0...v1.0.0) (2026-01-01)\n\n${line}\n`)
+  assert.deepEqual(once, { text: `## [1.0.0](${context.repoUrl}/compare/v0.9.0...v1.0.0) (2026-01-01)\n\n${want}\n`, dead: [] })
+  assert.deepEqual(repoint(once.text), once)
+  assert.deepEqual(repoint(`* see [x#1](https://github.com/x/issues/1) and [y](${'https://github.com/SocialGouv/ultra11y'}/pull/2)\n`).dead, [1])
+})
+
+test('the committed changelog holds no dead link and nothing left to repoint', async () => {
+  for (const file of await changelogFiles()) {
+    const text = await readFile(file, 'utf8')
+    const { text: repointed, dead } = repoint(text)
+    assert.deepEqual(dead, [], file)
+    assert.ok(repointed === text, `${file}: run node scripts/org-move/repoint-changelog.mjs`)
+  }
 })
 
 // The site's own markdown renderer, built from the real config.ts the way
