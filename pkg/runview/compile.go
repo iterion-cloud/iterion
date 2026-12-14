@@ -236,7 +236,11 @@ func CompileWorkflowFromSource(path, source, workspace string, trust store.RunTr
 // nothing passes "" (#1800).
 func compileForLaunch(path, source, bundleDir, bundleEntry, workspace string, trust store.RunTrust) (*ir.Workflow, *CompiledSource, *bundle.Bundle, error) {
 	wf, cs, b, u, err := compileForLaunchUncut(path, source, bundleDir, bundleEntry, workspace, trust)
-	return wf, cs, b, relLaunchError(path, bundleDir, u, err)
+	openedDir := ""
+	if bundleDir == "" && b != nil {
+		openedDir = b.Dir
+	}
+	return wf, cs, b, relLaunchError(path, bundleDir, openedDir, u, err)
 }
 
 func compileForLaunchUncut(path, source, bundleDir, bundleEntry, workspace string, trust store.RunTrust) (*ir.Workflow, *CompiledSource, *bundle.Bundle, *unit.Unit, error) {
@@ -317,13 +321,15 @@ func LaunchProgramHash(path, source, bundleDir, bundleEntry string) (string, err
 // no diagnostic — then the roots an error can name BEFORE the unit exists
 // or beside it: the stamped bundle dir, the directory of the file the
 // launch named (a `cannot read file`, an entrypoint's manifest, the
-// materialised copy an inline-import refusal names), and the directory the
-// bundle walk met its error at (*bundle.WalkError) — an ancestor of the
-// file's, whose names read relative to the file (cutWalkDir). A text the
+// materialised copy an inline-import refusal names), the directory the
+// bundle walk met its error at (*bundle.WalkError), and openedDir, the
+// directory of the bundle the walk opened for path (its prompts, its
+// includes) — each the file's own directory or an ancestor of it, whose
+// names read relative to the file (cutWalkDir). A text the
 // cut rewrites keeps its chain (launchCutError), so an OS error under it
 // stays readable by errors.Is; anything else — an inline source's map has
 // no root — comes back as it was.
-func relLaunchError(path, bundleDir string, u *unit.Unit, err error) error {
+func relLaunchError(path, bundleDir, openedDir string, u *unit.Unit, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -347,6 +353,7 @@ func relLaunchError(path, bundleDir string, u *unit.Unit, err error) error {
 			if errors.As(err, &walk) {
 				text = cutWalkDir(own, walk.Dir, text)
 			}
+			text = cutWalkDir(own, openedDir, text)
 		}
 	}
 	if text != err.Error() {
@@ -374,8 +381,9 @@ func (e *launchCutError) Error() string { return e.text }
 func (e *launchCutError) Unwrap() error { return e.err }
 
 // cutWalkDir names, in text, the files under dir — the directory the
-// bundle walk met its error at — relative to own, the launched file's
-// directory: dir is own or an ancestor of it (the walk climbs from own),
+// bundle walk met its error at, or the one of the bundle it opened —
+// relative to own, the launched file's directory: dir is own or an
+// ancestor of it (the walk climbs from own),
 // so `<dir>/manifest.yaml` reads `../manifest.yaml` and dir itself `..`,
 // in the same frame as the launched file's own names, which the
 // RelTextRoot cut at own leaves bare. The cut is bounded the way the walk
@@ -403,25 +411,29 @@ func cutWalkDir(own, dir, text string) string {
 	if up == "." {
 		under = ""
 	}
+	// from indexes the original text, so the byte before a match is the
+	// one the text holds there, never the end of a name already rewritten.
 	var b strings.Builder
-	for {
-		i := strings.Index(text, dir)
+	for from := 0; ; {
+		i := strings.Index(text[from:], dir)
 		if i < 0 {
-			b.WriteString(text)
+			b.WriteString(text[from:])
 			return b.String()
 		}
-		head, rest := text[:i], text[i+len(dir):]
+		i += from
+		head, end := text[from:i], i+len(dir)
+		rest := text[end:]
 		starts := i == 0 || strings.ContainsRune(nameOpeners, rune(text[i-1]))
 		switch {
 		case starts && strings.HasPrefix(rest, sep):
 			b.WriteString(head + under)
-			text = rest[len(sep):]
+			from = end + len(sep)
 		case starts && (rest == "" || strings.ContainsRune(nameClosers, rune(rest[0]))):
 			b.WriteString(head + up)
-			text = rest
+			from = end
 		default:
 			b.WriteString(head + dir)
-			text = rest
+			from = end
 		}
 	}
 }

@@ -163,3 +163,77 @@ func TestCompileForLaunchCutsTheBundleWalksAncestorPaths(t *testing.T) {
 		})
 	}
 }
+
+// A launch of a workflows/ export whose compile fails on a file of the
+// bundle the walk OPENED — a prompt that cannot be read, an include of a
+// prompt that is not there — names that file relative to the launched
+// file, never by the server's absolute path (#4280): the bundle's
+// directory is an ancestor of the export's, which the cut at the export's
+// own directory cannot reach. The OS error stays in the chain; the CLI's
+// compile keeps the absolute names the operator typed.
+func TestCompileForLaunchCutsTheOpenedBundlesPaths(t *testing.T) {
+	if _, err := os.ReadFile(procSelfMem); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("precondition: reading %s = %v, want EIO", procSelfMem, err)
+	}
+	const child = "schema out:\n  ok: bool\n\nagent a:\n  model: \"m\"\n  output: out\n  system: helper\n\nworkflow child:\n  entry: a\n  a -> done\n"
+	for _, row := range []struct {
+		name  string
+		arm   func(t *testing.T, dir string)
+		want  string
+		errno syscall.Errno
+	}{
+		{
+			name: "a prompt including a prompt that is not there",
+			arm: func(t *testing.T, dir string) {
+				writeFile(t, dir, "prompts/helper.md", "Helper.\n{{include \"gone.md\"}}\n")
+			},
+			want: `include "gone.md": stat ../prompts/gone.md: no such file or directory`,
+		},
+		{
+			name: "a prompt that is a dangling symlink",
+			arm: func(t *testing.T, dir string) {
+				writeFile(t, dir, "prompts/helper.md", "Helper.")
+				symlinkIn(t, filepath.Join(dir, "prompts"), "promised.md", filepath.Join(dir, "nowhere"))
+			},
+			want:  "stat ../prompts/promised.md: no such file or directory",
+			errno: syscall.ENOENT,
+		},
+		{
+			name: "a prompt whose read meets EIO",
+			arm: func(t *testing.T, dir string) {
+				writeFile(t, dir, "prompts/helper.md", "Helper.")
+				symlinkIn(t, filepath.Join(dir, "prompts"), "eio.md", procSelfMem)
+			},
+			want:  "read ../prompts/eio.md: input/output error",
+			errno: syscall.EIO,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			root, dir, path := ancestorBundleChild(t, "workflows", func(t *testing.T, dir string) {
+				writeFile(t, dir, "manifest.yaml", "name: x\nschema_version: 1\nexports:\n  workflows:\n    - id: child\n      path: workflows/child.bot\n")
+				writeFile(t, filepath.Join(dir, "workflows"), "child.bot", child)
+				row.arm(t, dir)
+			})
+			_, _, b, err := compileForLaunch(path, "", "", "", "", store.RunTrustDefault)
+			if err == nil {
+				t.Fatal("the fixture no longer arms the case: the launch compiled")
+			}
+			if b == nil || b.Dir != dir {
+				t.Fatalf("the launch did not open the export's bundle %s (got %v): %v", dir, b, err)
+			}
+			text := err.Error()
+			if strings.Contains(text, root) {
+				t.Errorf("the refusal names the server's absolute path %s: %v", root, err)
+			}
+			if !strings.Contains(text, row.want) {
+				t.Errorf("the refusal does not read %q: %v", row.want, err)
+			}
+			if row.errno != 0 && !errors.Is(err, row.errno) {
+				t.Errorf("the refusal lost %v from its chain: %v", row.errno, err)
+			}
+			if _, _, _, cliErr := CompileWorkflowPath(path, "", store.RunTrustDefault); cliErr == nil || !strings.Contains(cliErr.Error(), dir) {
+				t.Errorf("the CLI's compile no longer names the bundle's absolute path %s: %v", dir, cliErr)
+			}
+		})
+	}
+}
