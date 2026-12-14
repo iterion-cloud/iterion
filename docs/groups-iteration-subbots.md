@@ -144,7 +144,28 @@ workflow w:
   parent ends `failed_resumable`, its delivery is acked rather than
   redelivered until the run is `DLQ_PARKED`, the attempt's commits are
   banked, and `run_retry_skipped` says no attempt follows. Fix the bot or
-  ship the child in the runner image, then resume. A routing-fold refusal
+  ship the child in the runner image, then resume. The other runners settle
+  the same refusals the same way (`runtime.SubbotChildRefusal`, shared by
+  all four): the studio's in-process runner, `iterion run` / `resume` and
+  the dispatcher's direct engine path refuse a child nested past the depth
+  guard, a child that is missing or does not compile (`compile child "…"`),
+  a landing intent the child cannot act on, and — in the studio and the CLI,
+  which merge the child's business stores — a business-store declaration
+  that does not merge with the parent's; the studio also refuses a routing
+  fold its launch screens refuse. The parent ends `failed_resumable` under
+  `IR_UNLOADABLE`, `--auto-resume` does not re-drive the run, and the
+  dispatcher, when its `failed_state` names a state, moves the ticket there
+  instead of retrying it. Two failures stay untyped, so the retry layers
+  re-drive them: on these three runners a `bot://` source that does not
+  resolve (`resolve child "…"`), because `iterion bots update` and
+  `iterion bots sync` rewrite its `bots.lock` and `.botz/` tree in place,
+  file by file, and a tree half-copied at one attempt is whole at the next;
+  and on all four a refusal whose cause carries a transient OS error
+  (`EMFILE`, `ENFILE`, `ENOMEM`, `EAGAIN`, `EINTR`, `EIO`, `ESTALE`) — in
+  its error chain, or in its text where the DSL loader (a main or fragment
+  read, `E046`) or the compiler (a prompt include, `C055`) keeps only the
+  read error's words. A
+  routing-fold refusal
   reads the root run's frozen policy and launch rows, the run's permission,
   and, when neither the run nor the child's node or workflow sets a
   permission, the runner's `ITERION_PERMISSION`. A resume replays the frozen
