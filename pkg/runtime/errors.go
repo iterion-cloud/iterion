@@ -7,6 +7,8 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
@@ -194,7 +196,9 @@ type RuntimeError struct {
 	// loop decline that error carries as its Cause — or something that
 	// carries it: an identical tool failure quoting the node's failure, with
 	// the verdict that wraps that failure as its Cause. Error() reads it to
-	// keep out of the tail what the quote already prints.
+	// keep out of the tail what the quote already prints. Error() passes it
+	// to errors.Is as the target, so it compares safely with ==: a struct
+	// error whose field holds an uncomparable value panics there.
 	Quotes error
 	// AlsoNeedsForce marks a refusal of its own consent that also names a
 	// change only --force accepts (WithSourceChange,
@@ -250,8 +254,9 @@ func (e *RuntimeError) causeTail() (string, bool) {
 
 // messageQuotesCause reports whether the message already prints cause, the
 // text of e.Cause: as its own tail, `...: <cause>`, as its whole text, or
-// inside the error it quotes whole (Quotes) when that error's chain carries
-// e.Cause and its text prints cause as a quote (quotesErrorText).
+// inside the error it quotes whole (Quotes) when the message prints that
+// error's text (printsQuote), that error's chain carries e.Cause and its text
+// prints cause as a quote (quotesErrorText).
 func (e *RuntimeError) messageQuotesCause(cause string) bool {
 	if e.Message == cause || strings.HasSuffix(e.Message, ": "+cause) {
 		return true
@@ -260,22 +265,23 @@ func (e *RuntimeError) messageQuotesCause(cause string) bool {
 		return false
 	}
 	quoted := fmt.Sprint(e.Quotes)
-	return strings.Contains(e.Message, quoted) && quotesErrorText(quoted, cause)
+	return printsQuote(e.Message, quoted) && quotesErrorText(quoted, cause)
 }
 
 // causeBeyondQuote is cause, the text of e.Cause, without the text of the
 // error the message quotes (Quotes): the words the cause adds to what the
 // message already prints, joined where the quote stood. ok is false — the
 // cause is printed whole — unless e.Cause's chain carries Quotes, the message
-// contains Quotes' text, and the cause prints that text as a quote
-// (quoteIndex): a cause that holds the quoted words by coincidence, inside
-// other words or without wrapping the quoted error, keeps them.
+// prints Quotes' text (printsQuote), and the cause prints that text as a
+// quote (quoteIndex): a cause that holds the quoted words by coincidence,
+// inside other words or without wrapping the quoted error, keeps them, and so
+// does a cause whose quoted words the message holds only inside its own.
 func (e *RuntimeError) causeBeyondQuote(cause string) (rest string, ok bool) {
 	if e.Quotes == nil || !errors.Is(e.Cause, e.Quotes) {
 		return "", false
 	}
 	quoted := fmt.Sprint(e.Quotes)
-	if quoted == "" || !strings.Contains(e.Message, quoted) {
+	if quoted == "" || !printsQuote(e.Message, quoted) {
 		return "", false
 	}
 	start, found := quoteIndex(cause, quoted)
@@ -283,21 +289,48 @@ func (e *RuntimeError) causeBeyondQuote(cause string) (rest string, ok bool) {
 		return "", false
 	}
 	before, after := cause[:start], cause[start+len(quoted):]
-	if b, cut := strings.CutSuffix(before, ": "); cut {
-		before = b
-	} else {
-		before = strings.TrimSuffix(before, "\n")
+	before, cut := strings.CutSuffix(before, ": ")
+	if cut && before != "" {
+		return before + after, true
 	}
-	if before == "" {
-		// The quote opened the cause: what follows it stands on its own.
-		if a, cut := strings.CutPrefix(after, ": "); cut {
-			after = a
-		} else {
-			after = strings.TrimPrefix(strings.TrimPrefix(after, "\n"), " ")
-		}
+	// The quote opened the cause or one of its lines (errors.Join's
+	// separator): what follows it stands on its own, on that line.
+	if a, cut := strings.CutPrefix(after, ": "); cut {
+		after = a
+	} else {
+		after = strings.TrimPrefix(strings.TrimPrefix(after, "\n"), " ")
+	}
+	if after == "" {
+		before = strings.TrimSuffix(before, "\n")
 	}
 	return before + after, true
 }
+
+// printsQuote reports whether text prints quoted with no letter or digit
+// glued to it: a quote whose first or last rune is a letter or a digit is not
+// printed where text holds it only inside a longer word (`exit 1` in
+// `exit 10`); a bracket, a space or a colon around it is a boundary.
+func printsQuote(text, quoted string) bool {
+	for from := 0; ; {
+		i := strings.Index(text[from:], quoted)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		end := start + len(quoted)
+		first, _ := utf8.DecodeRuneInString(quoted)
+		last, _ := utf8.DecodeLastRuneInString(quoted)
+		prev, _ := utf8.DecodeLastRuneInString(text[:start])
+		next, _ := utf8.DecodeRuneInString(text[end:])
+		if !(isWordRune(first) && isWordRune(prev)) && !(isWordRune(last) && isWordRune(next)) {
+			return true
+		}
+		from = start + 1
+	}
+}
+
+// isWordRune reports whether r is a letter or a digit.
+func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // quotesErrorText reports whether text prints cause as a quote (quoteIndex).
 func quotesErrorText(text, cause string) bool {
