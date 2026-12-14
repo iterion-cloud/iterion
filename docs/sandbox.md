@@ -3173,10 +3173,11 @@ Security defaults applied to every sibling pod:
 
 The chart provisions a `Role` (namespace-scoped, NOT
 ClusterRole) granting the runner `pods:get/list/watch/create/delete`,
-`pods/exec:create/get`, `pods/log:get/list`, `pods/status:get`,
+`pods/exec:create/get`, `pods/status:get`,
 `networkpolicies` (`networking.k8s.io`) `get/list/create/delete`, and
 `secrets:create/patch/delete` — **no `get`, `list`, `watch` or `update` on
-secrets**. A Role cannot scope a verb by label or name, so a read verb on
+secrets, and no `pods/log`** (a log read is a GET no admission policy sees:
+granted, it would read the logs of every pod of the namespace). A Role cannot scope a verb by label or name, so a read verb on
 secrets would read every Secret of the namespace (the auth ring, the
 platform's LLM keys). The driver needs none: it writes the per-run Secrets by
 server-side apply (one PATCH: create + patch), they are owned by their

@@ -36,6 +36,14 @@ func TestChartRenderSandboxSecretsLeastPrivilege(t *testing.T) {
 			if secretRules != 1 {
 				t.Fatalf("the sandbox Role has %d rules reaching secrets, want exactly 1", secretRules)
 			}
+			// A log read is a GET: no admission policy sees it, so only the
+			// Role can keep the platform pods' logs out of the account's reach.
+			for _, r := range rules {
+				rule, _ := r.(map[string]any)
+				if grants(rule["apiGroups"], "") && grants(rule["resources"], "pods/log") {
+					t.Fatalf("the sandbox Role grants %v on pods/log — it reads the logs of every pod of the namespace, and no admission policy sees a GET", stringList(rule["verbs"]))
+				}
+			}
 		})
 	}
 

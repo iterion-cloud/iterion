@@ -32,9 +32,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create", "get"]
-  - apiGroups: [""]
-    resources: ["pods/log"]
-    verbs: ["get", "list"]
+  # No pods/log: the driver reads no container log, and a log read is a GET
+  # no admission policy sees — granted, it would read the logs of every pod
+  # of the namespace, the server's and the datastores' included.
   # Status read so `kubectl wait --for=condition=Ready` can resolve.
   - apiGroups: [""]
     resources: ["pods/status"]
