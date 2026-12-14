@@ -120,7 +120,7 @@ func (e *Engine) computeCloudAdmission(runID string, run *store.Run) (store.Admi
 		return store.AdmissionDecision{}, nil
 	}
 	if RunWillBeSandboxed(e.workflow, e.sandboxOverride, e.sandboxDefault, admissionRepoRoot(run, e.workDir), e.sandboxDrivers) {
-		return store.AdmissionDecision{}, nil
+		return e.computeCloudMountAdmission(runID, run)
 	}
 	if e.cloudSandboxRequirementLifted(runID) {
 		if e.logger != nil {

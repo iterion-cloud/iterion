@@ -55,6 +55,8 @@ var inventoryAliases = map[string]string{
 	"EnvAllow":                          SandboxImageAllow,
 	"CloudSandboxRequiredEnvVar":        CloudSandboxRequired,
 	"isolationenv.CloudSandboxRequired": CloudSandboxRequired,
+	"isolationenv.CloudMountSources":    CloudMountSources,
+	"CloudMountSourcesEnvVar":           CloudMountSources,
 }
 
 // The ONE reader, as an executable guard: a name that can lower a run's
@@ -194,6 +196,8 @@ func constNameOf(name string) string {
 		return "SandboxImageAllow"
 	case CloudSandboxRequired:
 		return "CloudSandboxRequired"
+	case CloudMountSources:
+		return "CloudMountSources"
 	}
 	return name
 }

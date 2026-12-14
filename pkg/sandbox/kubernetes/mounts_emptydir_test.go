@@ -102,7 +102,7 @@ func TestParseMount_SizeMustBeAKubernetesQuantity(t *testing.T) {
 }
 
 func TestTranslateMounts_RendersAnEmptyDirVolume(t *testing.T) {
-	volumes, mounts, err := translateMounts([]string{"type=emptydir,target=/iterion/artifact-files,size=256Mi"})
+	volumes, mounts, err := translateMountsUnder([]string{"type=emptydir,target=/iterion/artifact-files,size=256Mi"}, nonCloudMountPolicy)
 	if err != nil {
 		t.Fatalf("translate: %v", err)
 	}
@@ -133,10 +133,10 @@ func TestTranslateMounts_RendersAnEmptyDirVolume(t *testing.T) {
 // of surfacing a raw API error after creation.
 
 func TestTranslateMounts_RefusesTwoMountsAtOneTarget(t *testing.T) {
-	_, _, err := translateMounts([]string{
+	_, _, err := translateMountsUnder([]string{
 		"type=pvc,source=persist,target=/iterion/artifact-files",
 		"type=emptydir,target=/iterion/artifact-files",
-	})
+	}, nonCloudMountPolicy)
 	if err == nil {
 		t.Fatal("translateMounts = nil, want two mounts at one path refused before a pod is built")
 	}
@@ -147,10 +147,10 @@ func TestTranslateMounts_RefusesTwoMountsAtOneTarget(t *testing.T) {
 	}
 	// Nested targets are a different shape — a mount inside another's
 	// tree — and stay the API server's own call.
-	if _, _, err := translateMounts([]string{
+	if _, _, err := translateMountsUnder([]string{
 		"type=pvc,source=big,target=/data",
 		"type=emptydir,target=/data/scratch",
-	}); err != nil {
+	}, nonCloudMountPolicy); err != nil {
 		t.Errorf("translateMounts = %v, want nested targets through", err)
 	}
 }
