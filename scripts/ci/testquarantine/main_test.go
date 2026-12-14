@@ -15,6 +15,10 @@ import (
 
 const committedList = "../test-quarantine.tsv"
 
+// committedWindowsList is the tests known red on Windows, which the Windows
+// lane skips beside the flake quarantine (#4265).
+const committedWindowsList = "../test-windows-known.tsv"
+
 // The rows a CI job could misread are refused at parse, each on its own
 // reason, so neither the gating -skip nor the nightly -run is ever built from
 // one of them.
@@ -121,14 +125,58 @@ func TestAnEmptyListSkipsNothingAndRefusesRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := run(path, true, false, false, false, "", &out); err != nil || out.String() != "\n" {
+	if err := run([]string{path}, true, false, false, false, "", &out); err != nil || out.String() != "\n" {
 		t.Fatalf("-skip on an empty list: %q, %v", out.String(), err)
 	}
 	out.Reset()
-	err := run(path, false, true, false, false, "", &out)
+	err := run([]string{path}, false, true, false, false, "", &out)
 	var e *exitError
 	if !errors.As(err, &e) || e.code != 1 || out.Len() != 0 {
 		t.Fatalf("-run on an empty list: want exit 1 and no output, got %v, %q", err, out.String())
+	}
+}
+
+// Several -list files read as one: the Windows lane skips the flake
+// quarantine and the tests known red on Windows in one -skip value. Every row
+// of either file is in it, a row listed in both is refused rather than
+// counted twice, and no -list at all is a usage error, not an empty skip.
+func TestSeveralListsReadAsOne(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	flaky := write("flaky.tsv", modulePath+"/a\tTestFlaky\t#1\n")
+	windows := write("windows.tsv", "# known red on Windows\n"+modulePath+"/b\tTestPosixOnly\t#2\n"+modulePath+"/b\tTestSlash/sub\t#2\n")
+	var out bytes.Buffer
+	if err := run([]string{flaky, windows}, true, false, false, false, "", &out); err != nil {
+		t.Fatalf("-skip over two lists: %v", err)
+	}
+	if got, want := strings.TrimSpace(out.String()), "^TestFlaky$|^TestPosixOnly$|^TestSlash$/^sub$"; got != want {
+		t.Fatalf("-skip over two lists = %q, want %q", got, want)
+	}
+	out.Reset()
+	if err := run([]string{flaky, windows}, false, false, false, true, "", &out); err != nil || out.String() != "1\n2\n" {
+		t.Fatalf("-tickets over two lists: %q, %v", out.String(), err)
+	}
+
+	twice := write("twice.tsv", modulePath+"/b\tTestPosixOnly\t#3\n")
+	out.Reset()
+	err := run([]string{windows, twice}, true, false, false, false, "", &out)
+	var e *exitError
+	if !errors.As(err, &e) || e.code != 1 || out.Len() != 0 || !strings.Contains(err.Error(), "already listed at") {
+		t.Fatalf("a row listed in two files: want exit 1 naming the first listing and no output, got %v, %q", err, out.String())
+	}
+
+	for _, lists := range [][]string{nil, {flaky, ""}} {
+		out.Reset()
+		err := run(lists, true, false, false, false, "", &out)
+		if !errors.As(err, &e) || e.code != 2 || out.Len() != 0 {
+			t.Fatalf("-list %q: want exit 2 (usage, or a path that cannot be opened) and no output, got %v, %q", lists, err, out.String())
+		}
 	}
 }
 
@@ -159,25 +207,36 @@ func TestVerifyRefusesARowWithoutItsOwnPass(t *testing.T) {
 // testFunc is a top-level Test function declaration in a _test.go file.
 var testFunc = regexp.MustCompile(`(?m)^func (Test\w*)\(`)
 
-// The committed list holds rows the gating -skip can apply safely: each top
-// level names a Test function of its own package — a renamed or deleted test
-// would leave a row that skips nothing while the nightly job proves nothing —
-// and of NO other package, because one `go test -skip` spans every package of
-// a shard and a shared name would silently skip another package's test too.
+// The committed lists — the flake quarantine and the tests known red on
+// Windows — hold rows a -skip can apply safely: each top level names a Test
+// function of its own package — a renamed or deleted test would leave a row
+// that skips nothing — and of NO other package, because one `go test -skip`
+// spans every package of a shard or a lane job and a shared name would
+// silently skip another package's test too.
 func TestTheCommittedQuarantineNamesTestsOfItsOwnPackageOnly(t *testing.T) {
-	f, err := os.Open(committedList)
-	if err != nil {
-		t.Fatal(err)
+	type listed struct {
+		entry
+		list string
 	}
-	defer f.Close()
-	entries, err := parse(f)
-	if err != nil {
-		t.Fatalf("%s: %v", committedList, err)
+	var entries []listed
+	for _, list := range []string{committedList, committedWindowsList} {
+		f, err := os.Open(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := parse(f)
+		f.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", list, err)
+		}
+		for _, e := range rows {
+			entries = append(entries, listed{e, list})
+		}
 	}
 	const tree = "../../.."
 	// Every top-level test name of the module, by import path.
 	byPackage := map[string][]string{}
-	err = filepath.WalkDir(tree, func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(tree, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -224,12 +283,12 @@ func TestTheCommittedQuarantineNamesTestsOfItsOwnPackageOnly(t *testing.T) {
 				if pkg == e.Package {
 					own = true
 				} else {
-					t.Errorf("%s line %d: %s also matches %s.%s — the gating -skip spans every package of a shard, so it would skip that test too", committedList, e.Line, e.Name(), pkg, name)
+					t.Errorf("%s line %d: %s also matches %s.%s — a -skip spans every package of its go test, so it would skip that test too", e.list, e.Line, e.Name(), pkg, name)
 				}
 			}
 		}
 		if !own {
-			t.Errorf("%s line %d: %s names no Test function of %s — renamed or removed, the row skips nothing and the nightly job proves nothing (#%s)", committedList, e.Line, e.Name(), e.Package, e.Ticket)
+			t.Errorf("%s line %d: %s names no Test function of %s — renamed or removed, the row skips nothing (#%s)", e.list, e.Line, e.Name(), e.Package, e.Ticket)
 		}
 	}
 }

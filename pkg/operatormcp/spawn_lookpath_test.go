@@ -18,7 +18,7 @@ import (
 // at the LookPath seam, #2876 at this site. Red when runnerBinary returns to
 // exec.LookPath: the fake iterion then resolves under the planted PATH and
 // the refusal case fails on its own assertion.
-func TestRunnerBinaryRefusesAPlantedPATH(t *testing.T) {
+func TestOperatorMCPRunnerBinaryRefusesAPlantedPATH(t *testing.T) {
 	// Pin every LocateIterionBinary tier above the PATH fallback to absent:
 	// no fixed install path, no ITERION_BIN (the test binary itself lives on
 	// a volatile go-build path, so the sibling tier skips on its own).

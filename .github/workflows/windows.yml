@@ -14,9 +14,15 @@ name: 🪟 Windows
 # `continue-on-error`, which would paint a failing step green. main-watch
 # reads only `🧪 Tests`; the owner of the v8 Windows track reads this one and
 # files a ticket when a test that passed in the previous run on `main` fails
-# (the push witness or the nightly). Every job is red at the lane's landing
-# (docs/development.md#the-windows-lane names the known failures): the first
-# windows-latest run on `main` sets the baseline a failure is read against.
+# (the push witness or the nightly).
+#
+# A RATCHET (#4265): the tests known red on Windows are listed in
+# scripts/ci/test-windows-known.tsv, each area owned by an open ticket, and
+# every step skips them beside the quarantined flakes, through one
+# `testquarantine -list ... -list ... -skip` value. The list is the baseline:
+# a listed test does not redden the lane, and any other failure does, so a
+# new non-portable test is seen the run it lands. Porting a test removes its
+# row in the same change.
 #
 # A SEPARATE workflow rather than jobs in tests.yml: tests.yml carries the
 # required checks, its triggers are unfiltered on pull_request on purpose (a
@@ -44,6 +50,7 @@ on:
       - .github/workflows/windows.yml
       - go.mod
       - go.sum
+      - scripts/ci/test-windows-known.tsv
       - cmd/iterion-desktop/**
       - internal/fswatch/**
       - internal/proctest/**
@@ -77,6 +84,7 @@ on:
       - .github/workflows/windows.yml
       - go.mod
       - go.sum
+      - scripts/ci/test-windows-known.tsv
       - cmd/iterion-desktop/**
       - internal/fswatch/**
       - internal/proctest/**
@@ -152,10 +160,11 @@ jobs:
           cache: true
       - name: Store tests
         # The quarantined flakes (scripts/ci/test-quarantine.tsv) are skipped
-        # here as in tests.yml's unit legs.
+        # here as in tests.yml's unit legs, and the tests known red on Windows
+        # (scripts/ci/test-windows-known.tsv) with them: the ratchet.
         run: |
           set -euo pipefail
-          quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
+          quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -list scripts/ci/test-windows-known.tsv -skip)
           go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" ./pkg/store/...
       - name: Desktop tests
         # `-tags desktop` compiles the Wails application and its Windows
@@ -164,7 +173,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
+          quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -list scripts/ci/test-windows-known.tsv -skip)
           go test -mod=vendor -count=1 -timeout 1500s -tags desktop -skip "$quarantine" ./cmd/iterion-desktop/...
 
   windows-code:
@@ -172,9 +181,11 @@ jobs:
     # binary compiles for Windows: process groups, spawn, TTY, locks, detach
     # and no-follow opens. internal/ciguard derives the Windows-only files
     # from the tree and fails when a package is missing from this job, from
-    # windows-unported or from `paths`. Some of these tests fail on Windows
-    # by construction (Unix permission bits asserted, a unix behaviour the
-    # package's `!unix` stub does not have); the docs list them.
+    # internal/ciguard's windowsLaneExempt or from `paths`. The tests that fail
+    # on Windows today (Unix permission bits asserted, a unix behaviour the
+    # package's `!unix` stub does not have, a path or a lookup with Unix
+    # semantics) are listed in scripts/ci/test-windows-known.tsv and skipped;
+    # any other failure reddens the job.
     if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
     runs-on: windows-latest
     timeout-minutes: 60
@@ -187,7 +198,7 @@ jobs:
       - name: Tests of the packages with Windows-specific code
         run: |
           set -euo pipefail
-          quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
+          quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -list scripts/ci/test-windows-known.tsv -skip)
           go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" \
             ./internal/fswatch \
             ./internal/proctest \
@@ -195,6 +206,7 @@ jobs:
             ./pkg/backend/delegate/claudesdk \
             ./pkg/backend/delegate/pisdk \
             ./pkg/backend/forfait \
+            ./pkg/backend/model \
             ./pkg/backend/sessionpack \
             ./pkg/claw/hooks \
             ./pkg/claw/internal/tools \
@@ -211,30 +223,3 @@ jobs:
             ./pkg/sandbox/kubernetes \
             ./pkg/server
 
-  windows-unported:
-    # The packages with Windows-only code whose test binary does not compile
-    # for Windows yet (unix-only syscalls or helpers in tests without a
-    # `!windows` constraint). It RUNS NO TEST: each package reports
-    # [build failed], so their Windows code is untested until their tests
-    # are ported. They run apart so that windows-code reads test failures,
-    # not build failures. A package moves to windows-code once its tests are
-    # ported.
-    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Tests of the packages whose tests are not ported to Windows
-        run: |
-          set -euo pipefail
-          quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list scripts/ci/test-quarantine.tsv -skip)
-          go test -mod=vendor -count=1 -timeout 1500s -skip "$quarantine" \
-            ./pkg/backend/model \
-            ./pkg/backend/tool \
-            ./pkg/bundle \
-            ./pkg/runview \
-            ./pkg/scripthost

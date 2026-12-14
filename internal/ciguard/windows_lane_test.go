@@ -40,10 +40,25 @@ var shippedArchs = []string{"amd64", "arm64"}
 
 // windowsLaneExempt names the packages whose Windows-only code the lane does
 // not test, each with its reason. An entry whose package no longer carries
-// Windows-only code fails the guard.
+// Windows-only code fails the guard, and the docs name every package an
+// unported entry leaves untested.
 var windowsLaneExempt = map[string]string{
-	"e2e": "the heavy end-to-end layer, which builds and drives the binary; its one Windows-only file is the no-rusage stub of a test helper",
+	"e2e":              "the heavy end-to-end layer, which builds and drives the binary; its one Windows-only file is the no-rusage stub of a test helper",
+	"pkg/backend/tool": unportedReason,
+	"pkg/bundle":       unportedReason,
+	"pkg/runview":      unportedReason,
+	"pkg/scripthost":   unportedReason,
 }
+
+// unportedReason exempts a package whose test binary does not compile for
+// Windows yet: its tests use Unix-only syscalls or helpers without a `unix`
+// constraint, so a lane job would report `[build failed]` and run nothing.
+// The package joins windows-code once its tests are ported (#4265).
+const unportedReason = "its test binary does not compile for Windows yet (#4265)"
+
+// windowsKnownList is the ratchet the lane skips beside the flake quarantine:
+// the tests known red on Windows, each area owned by an open ticket (#4265).
+const windowsKnownList = "scripts/ci/test-windows-known.tsv"
 
 // windowsWorkflow is every key windows.yml may carry: readWindowsWorkflow
 // refuses any other, so a key that changes what a step runs (a
@@ -283,11 +298,12 @@ var laneSetupActions = map[string]map[string]string{
 }
 
 // laneScriptHead is how every lane `run:` step opens: strict mode, then the
-// quarantine read from scripts/ci/test-quarantine.tsv in -skip mode. Under
-// `set -e` a refused read ends the step before its `go test` runs.
+// skip read in -skip mode from the flake quarantine and the Windows ratchet,
+// as one value. Under `set -e` a refused read ends the step before its
+// `go test` runs.
 var laneScriptHead = []string{
 	"set -euo pipefail",
-	`quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list ` + quarantineList + ` -skip)`,
+	`quarantine=$(go run -mod=vendor ./scripts/ci/testquarantine -list ` + quarantineList + ` -list ` + windowsKnownList + ` -skip)`,
 }
 
 // laneGoTest is the third and last command of every lane `run:` step, the
@@ -642,7 +658,7 @@ func TestWindowsLaneCompilesEveryWindowsFile(t *testing.T) {
 			t.Errorf("%s: the paths filter carries the negation %q, which would keep a change to a package of the lane from running it", windowsWorkflowPath, p)
 		}
 	}
-	for _, want := range []string{".github/workflows/windows.yml", "go.mod", "go.sum"} {
+	for _, want := range []string{".github/workflows/windows.yml", "go.mod", "go.sum", windowsKnownList} {
 		if !slices.Contains(pr, want) {
 			t.Errorf("%s: the paths filter %v omits %s", windowsWorkflowPath, pr, want)
 		}
@@ -740,23 +756,24 @@ func TestWindowsLaneStaysAdvisoryAndBudgeted(t *testing.T) {
 			t.Errorf("%s § The Windows lane does not say %q:\n%s", windowsLaneDocPath, want, section)
 		}
 	}
-	// windows-unported runs no test: every package's test binary fails to
-	// build, so the docs name each package whose Windows code it leaves
-	// untested.
+	// An unported package runs no test on Windows: its test binary does not
+	// build there, so the docs name each package whose Windows code the lane
+	// leaves untested, and the ratchet the lane skips.
+	if !strings.Contains(section, windowsKnownList) {
+		t.Errorf("%s § The Windows lane does not name %s, the tests the lane skips as known red", windowsLaneDocPath, windowsKnownList)
+	}
 	unported := 0
-	for _, r := range windowsLaneRuns(t, wf) {
-		if r.job != windowsLaneUnportedJob {
+	for dir, reason := range windowsLaneExempt {
+		if reason != unportedReason {
 			continue
 		}
-		for _, p := range r.patterns {
-			unported++
-			if !strings.Contains(section, "`"+p+"`") {
-				t.Errorf("%s § The Windows lane does not name `%s`, which %s job %q holds: its tests do not build for Windows, so its Windows code is untested", windowsLaneDocPath, p, windowsWorkflowPath, windowsLaneUnportedJob)
-			}
+		unported++
+		if !strings.Contains(section, "`"+dir+"`") {
+			t.Errorf("%s § The Windows lane does not name `%s`, which windowsLaneExempt holds as unported: its tests do not build for Windows, so its Windows code is untested", windowsLaneDocPath, dir)
 		}
 	}
 	if unported == 0 {
-		t.Fatalf("%s job %q tests no package — the reading has gone blind", windowsWorkflowPath, windowsLaneUnportedJob)
+		t.Fatalf("windowsLaneExempt holds no unported package — the reading has gone blind, or #4265 is done and this check goes with it")
 	}
 }
 
@@ -803,7 +820,3 @@ func checkLaneWorkflowName(t *testing.T, name string) {
 		t.Fatalf("no workflow lists a `workflow_run.workflows` entry — the reading has gone blind")
 	}
 }
-
-// windowsLaneUnportedJob is the lane job that holds the packages whose test
-// binary does not compile for Windows.
-const windowsLaneUnportedJob = "windows-unported"

@@ -40,7 +40,7 @@ func reviewParentAdapter(t *testing.T) (store.RunStore, runtime.SubbotRunner, st
 	run := subbotRunnerForCLI(filepath.Join(dir, "parent.bot"), st.Root(), st, iterlog.Nop(), RunOptions{Sandbox: "none"})
 	return st, run, dir
 }
-func TestSubbotOriginalParentBinding(t *testing.T) {
+func TestCLISubbotOriginalParentBinding(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
 		present, bound, cancel bool

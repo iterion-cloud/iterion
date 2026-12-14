@@ -161,6 +161,16 @@ Darwin, so the lane is the only CI for the `!linux` files Darwin shares). Suites
 `ITERION_TEST_NATS_URI` skip there as they do in a plain `go test` on Linux, and the
 quarantined flakes are skipped as in `tests.yml`.
 
+- **A ratchet (#4265).** `scripts/ci/test-windows-known.tsv` lists the tests
+  known red on Windows (282 at its landing, read from `main`'s run
+  49353726668), each area owned by an open ticket, a sub-issue of #4265. The
+  lane skips them beside the flakes, in one `testquarantine -list … -list …
+  -skip` value, so a listed test does not redden it and any other failure
+  does. That list is the baseline. Porting a test — fixing the code where
+  Windows should behave so, gating or rewriting the test where it assumes
+  Unix — removes its row in the same change; only the Windows lane reads
+  the list, so every row still runs on Linux.
+
 - **When it runs.** A pull request or a push to `main` that touches a package
   of the lane, `go.mod`/`go.sum` or the workflow itself, plus a nightly
   witness (02:37 UTC) for the changes that filter does not see. A pull request
@@ -172,7 +182,7 @@ quarantined flakes are skipped as in `tests.yml`.
 - **It is advisory.** No ruleset requires its checks, so a red run blocks no
   merge; nothing in it uses `continue-on-error`, so red means red.
 - **Its build cache.** `actions/setup-go` saves the Go build cache only
-  after a green job (`post-if: success()`), and the lane's three jobs share
+  after a green job (`post-if: success()`), and the lane's two jobs share
   one cache key: while every job is red, no run saves it, so each run
   compiles cold, bounded by its job's 60-minute ceiling. Once the first
   green job saves that key, every job that restores it skips the save (a
@@ -181,35 +191,27 @@ quarantined flakes are skipped as in `tests.yml`.
   cache is evicted: the other jobs keep compiling their own packages cold.
 - **Who reads it.** `main-watch` watches `🧪 Tests` only. The v8 Windows track
   owner reads this lane and files a ticket when a test that passed in the
-  previous run on `main` fails (the push witness or the nightly): every job is
-  red at its landing, so the first `windows-latest` run on `main` sets the
-  baseline, and the job's colour alone says nothing. `windows-unported` holds
-  the packages whose test binary does not compile for Windows yet, apart, so
-  that `windows-code` reads test failures, not build failures.
-- **Known red at its landing (2026-12-02).** About fifteen store tests fail on
-  Windows until the contributor's fixes land (#3075 #3082 #3083, tracked in
-  #3078), so `store-and-desktop` is red. `windows-code` is red: tests of
-  `pkg/authoringlock`, `pkg/cli`, `pkg/server`, `pkg/claw/internal/tools` and
-  `pkg/sandbox/kubernetes` assert Unix permission bits, which Go on Windows
-  reports as 0666 or 0444; the run-files drain tests of
-  `pkg/sandbox/kubernetes` meet the `!unix` drain's refusal (no directory
-  descriptors); `TestCollectSkipsHardlink` of `pkg/backend/sessionpack` meets
-  the `!unix` `isHardlink`, which detects no hard link, so a hard-linked
-  session file is packed on Windows. `windows-unported` is red and runs no
-  test: the test binaries of `pkg/backend/model`, `pkg/backend/tool`,
-  `pkg/bundle`, `pkg/runview` and `pkg/scripthost` do not compile for Windows
-  (`syscall.Mkfifo`, `syscall.Rlimit`, `syscall.Kill`, a unix-only test
-  helper, in tests without a `!windows` constraint), so these packages'
-  Windows code is untested until their tests are ported.
+  previous run on `main` fails (the push witness or the nightly). With the
+  ratchet a red job is such a failure: the list is the baseline, and a
+  failing test that is not on it is new.
+- **Not tested on Windows yet.** The test binaries of `pkg/backend/tool`,
+  `pkg/bundle`, `pkg/runview` and `pkg/scripthost` do not compile for
+  Windows (`syscall.Mkfifo`, `syscall.Kill`, a unix-only test helper, in
+  tests without a `!windows` constraint), so the lane's guard exempts them
+  by name with #4265 as the reason, and their Windows code is untested until
+  their tests are ported; a ported package joins `windows-code`, as
+  `pkg/backend/model` did with the ratchet once #4270 made its tests compile.
 - **What holds it.** `internal/ciguard/windows_lane_test.go` keeps its
   pull request predicate byte for byte equal to `tests.yml`'s, fails when a
   package gains a Windows-only file the lane does not test (or does not
   compile on windows/amd64 with its tags) unless the guard exempts the
-  package by name with a reason (`e2e`), keeps both `paths` filters equal,
-  free of negations and over every package of the lane, keeps its
+  package by name with a reason (`e2e`, and the four unported packages),
+  keeps both `paths` filters equal, free of negations, over every package of
+  the lane and over the ratchet's list, keeps its
   pull request branch filters equal to `tests.yml`'s, pins every step's
-  script to one template — `set -euo pipefail`, the quarantine read from
-  `scripts/ci/test-quarantine.tsv` in `-skip` mode, then one `go test
+  script to one template — `set -euo pipefail`, the skip read in `-skip` mode
+  from `scripts/ci/test-quarantine.tsv` and `scripts/ci/test-windows-known.tsv`
+  together, then one `go test
   -mod=vendor -count=1 -timeout <d> [-tags <tags>] -skip "$quarantine"`
   over package paths, whose `-tags` names only tags the `//go:build` line
   of a Windows-only file of those packages names (today `desktop`; `race`
