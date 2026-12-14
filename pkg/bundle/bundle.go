@@ -468,7 +468,8 @@ func OwningDir(path string) string {
 
 // owningDir is OwningDir with the error of a probe the walk cannot answer:
 // a stat of a main.bot or a marker that fails for another reason than
-// absence, a manifest that cannot be read (ProbeDirForMainBot).
+// absence, a manifest that cannot be read (ProbeDirForMainBot) — a
+// *WalkError naming the directory the walk had reached.
 func owningDir(path string) (string, error) {
 	if path == "" {
 		return "", nil
@@ -491,7 +492,7 @@ func owningDir(path string) (string, error) {
 			}
 		}
 		if probeErr != nil && (dir == own || !foreignProbeError(probeErr)) {
-			return "", probeErr
+			return "", &WalkError{Dir: dir, Err: probeErr}
 		}
 		if ambient.IsRepoRoot(dir) {
 			return "", nil
@@ -502,6 +503,21 @@ func owningDir(path string) (string, error) {
 		}
 	}
 }
+
+// WalkError is an error the walk from a workflow file to the bundle it
+// belongs to (OpenForWorkflow) met at Dir — the file's own directory or an
+// ancestor of it, absolute: a probe there that cannot answer, or the open
+// of the bundle the walk found there. Its text and its chain are Err's;
+// Dir is for a boundary that names the walk's files to a client, which
+// cuts the server's layout at it (the launch path's relLaunchError).
+type WalkError struct {
+	Dir string
+	Err error
+}
+
+func (e *WalkError) Error() string { return e.Err.Error() }
+
+func (e *WalkError) Unwrap() error { return e.Err }
 
 // foreignProbeError reports whether err, from a probe of a main.bot or a
 // marker, is a permission (EACCES, EPERM) or a symlink loop (ELOOP): the
@@ -643,7 +659,9 @@ func isHex12(s string) bool {
 // bundle returns (nil, nil). A probe of the walk that cannot answer — a
 // manifest that cannot be read, a marker or a main.bot whose stat fails for
 // another reason than absence — is the error, wrapped: never (nil, nil),
-// which would compile a bundle's workflow without its bundle.
+// which would compile a bundle's workflow without its bundle. A probe's
+// error and the found bundle's open error carry the directory the walk met
+// them at (*WalkError), their text unchanged.
 func OpenForWorkflow(path string) (*Bundle, error) {
 	return openForWorkflow(path, false)
 }
@@ -677,7 +695,7 @@ func openForWorkflow(path string, handedOver bool) (*Bundle, error) {
 	}
 	b, openErr := openDir(dir, "", standIn)
 	if openErr != nil {
-		return nil, openErr
+		return nil, &WalkError{Dir: dir, Err: openErr}
 	}
 	return b, nil
 }

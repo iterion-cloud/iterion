@@ -236,7 +236,11 @@ func CompileWorkflowFromSource(path, source, workspace string, trust store.RunTr
 // nothing passes "" (#1800).
 func compileForLaunch(path, source, bundleDir, bundleEntry, workspace string, trust store.RunTrust) (*ir.Workflow, *CompiledSource, *bundle.Bundle, error) {
 	wf, cs, b, u, err := compileForLaunchUncut(path, source, bundleDir, bundleEntry, workspace, trust)
-	return wf, cs, b, relLaunchError(path, bundleDir, u, err)
+	openedDir := ""
+	if bundleDir == "" && b != nil {
+		openedDir = b.Dir
+	}
+	return wf, cs, b, relLaunchError(path, bundleDir, openedDir, u, err)
 }
 
 func compileForLaunchUncut(path, source, bundleDir, bundleEntry, workspace string, trust store.RunTrust) (*ir.Workflow, *CompiledSource, *bundle.Bundle, *unit.Unit, error) {
@@ -315,12 +319,17 @@ func LaunchProgramHash(path, source, bundleDir, bundleEntry string) (string, err
 // keep their absolute names: the operator typed them). The loaded unit's
 // root goes first — the cut the diagnostics get, for the errors that ride
 // no diagnostic — then the roots an error can name BEFORE the unit exists
-// or beside it: the stamped bundle dir, and the directory of the file the
+// or beside it: the stamped bundle dir, the directory of the file the
 // launch named (a `cannot read file`, an entrypoint's manifest, the
-// materialised copy an inline-import refusal names). Only a text the cut
-// rewrites is re-wrapped; anything else — an inline source's map has no
-// root — comes back chain-intact.
-func relLaunchError(path, bundleDir string, u *unit.Unit, err error) error {
+// materialised copy an inline-import refusal names), the directory the
+// bundle walk met its error at (*bundle.WalkError), and openedDir, the
+// directory of the bundle the walk opened for path (its prompts, its
+// includes) — each the file's own directory or an ancestor of it, whose
+// names read relative to the file (cutWalkDir). A text the
+// cut rewrites keeps its chain (launchCutError), so an OS error under it
+// stays readable by errors.Is; anything else — an inline source's map has
+// no root — comes back as it was.
+func relLaunchError(path, bundleDir, openedDir string, u *unit.Unit, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -338,11 +347,17 @@ func relLaunchError(path, bundleDir string, u *unit.Unit, err error) error {
 	}
 	if path != "" {
 		if abs, aerr := filepath.Abs(path); aerr == nil {
-			text = unit.RelTextRoot(filepath.Dir(abs), text)
+			own := filepath.Dir(abs)
+			text = unit.RelTextRoot(own, text)
+			var walk *bundle.WalkError
+			if errors.As(err, &walk) {
+				text = cutWalkDir(own, walk.Dir, text)
+			}
+			text = cutWalkDir(own, openedDir, text)
 		}
 	}
 	if text != err.Error() {
-		err = errors.New(text)
+		err = &launchCutError{text: text, err: err}
 	}
 	if u != nil && u.RootCutRefused() {
 		// The unit's own root cut was refused (#2047): this body keeps
@@ -353,6 +368,82 @@ func relLaunchError(path, bundleDir string, u *unit.Unit, err error) error {
 	}
 	return err
 }
+
+// launchCutError is a launch refusal whose text relLaunchError cut: the
+// cut text, and the refusal it was cut from as its chain.
+type launchCutError struct {
+	text string
+	err  error
+}
+
+func (e *launchCutError) Error() string { return e.text }
+
+func (e *launchCutError) Unwrap() error { return e.err }
+
+// cutWalkDir names, in text, the files under dir — the directory the
+// bundle walk met its error at, or the one of the bundle it opened —
+// relative to own, the launched file's directory: dir is own or an
+// ancestor of it (the walk climbs from own),
+// so `<dir>/manifest.yaml` reads `../manifest.yaml` and dir itself `..`,
+// in the same frame as the launched file's own names, which the
+// RelTextRoot cut at own leaves bare. The cut is bounded the way the walk
+// is: a dir that is the filesystem root, or no ancestor of own, cuts
+// nothing; only a name that STARTS with dir is rewritten — preceded by the
+// text's start, a space or an opening quote or bracket, and followed by a
+// separator or by the name's end — never a sibling sharing its spelling as
+// a prefix (`<dir>2/…`), a path holding it as an inner segment, or any
+// other absolute path the text carries (a tool's, the system's).
+func cutWalkDir(own, dir, text string) string {
+	if dir == "" || filepath.Dir(dir) == dir {
+		return text
+	}
+	up, err := filepath.Rel(own, dir)
+	if err != nil {
+		return text
+	}
+	for _, part := range strings.Split(up, string(filepath.Separator)) {
+		if part != ".." && part != "." {
+			return text
+		}
+	}
+	sep := string(filepath.Separator)
+	under := up + sep
+	if up == "." {
+		under = ""
+	}
+	// from indexes the original text, so the byte before a match is the
+	// one the text holds there, never the end of a name already rewritten.
+	var b strings.Builder
+	for from := 0; ; {
+		i := strings.Index(text[from:], dir)
+		if i < 0 {
+			b.WriteString(text[from:])
+			return b.String()
+		}
+		i += from
+		head, end := text[from:i], i+len(dir)
+		rest := text[end:]
+		starts := i == 0 || strings.ContainsRune(nameOpeners, rune(text[i-1]))
+		switch {
+		case starts && strings.HasPrefix(rest, sep):
+			b.WriteString(head + under)
+			from = end + len(sep)
+		case starts && (rest == "" || strings.ContainsRune(nameClosers, rune(rest[0]))):
+			b.WriteString(head + up)
+			from = end
+		default:
+			b.WriteString(head + dir)
+			from = end
+		}
+	}
+}
+
+// nameOpeners are what may precede a name an error text cites, and
+// nameClosers what may follow one that ends there (cutWalkDir).
+const (
+	nameOpeners = " \t\n\"'([{<="
+	nameClosers = " \t\n\"')]}>,;:"
+)
 
 // insideDir reports whether path lies under dir (both absolute), symlinks
 // resolved on both sides when they can be (bundle.ResolvedPath): a path

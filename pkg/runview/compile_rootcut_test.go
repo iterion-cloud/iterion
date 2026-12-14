@@ -38,7 +38,7 @@ func brokenUnit(t *testing.T, fragment string) string {
 func TestRelLaunchErrorNamesTheRefusedRootCut(t *testing.T) {
 	u := &unit.Unit{Root: "/", Main: "main.bot"}
 	sentinel := errors.New("parse error: /main.bot:2:3: error [E002]: expected ] to close the list")
-	err := relLaunchError("", "", u, sentinel)
+	err := relLaunchError("", "", "", u, sentinel)
 	if !errors.Is(err, sentinel) {
 		t.Errorf("the refusal's chain was broken: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestRelLaunchErrorNamesTheRefusedRootCut(t *testing.T) {
 	if !strings.Contains(err.Error(), "filesystem root") {
 		t.Errorf("the refused cut is not named: %v", err)
 	}
-	if got := relLaunchError("", "", u, nil); got != nil {
+	if got := relLaunchError("", "", "", u, nil); got != nil {
 		t.Errorf("a clean launch carries no note: %v", got)
 	}
 }
