@@ -167,7 +167,12 @@ func (s *Service) subbotRunnerUnder(tree *subbotRoot, parentPath string, runLogg
 		sourceResolver := subbotsource.NewResolver(subbotsource.ResolverOptions{ParentlessBaseDir: s.workDir, WorkDir: s.workDir, Trust: parentRun.Trust})
 		resolvedSource, err := sourceResolver.Resolve(ctx, parentPath, req.Source)
 		if err != nil {
-			return nil, UnresolvedSubbotChild(req.Source, err)
+			// The refusal reaches the run console as the parent's failure:
+			// the files under the parent's directory (the consumer bundle's)
+			// read relative to the parent, the work dir's others (its
+			// bots.lock, its .botz/ tree) relative to the work dir, the
+			// errno kept.
+			return nil, UnresolvedSubbotChild(req.Source, cutBotSourceRefusal(parentPath, s.workDir, err))
 		}
 		if out, aerr, handled := ReattachSubbotChild(ctx, s.store, req, runLogger); handled {
 			return out, aerr

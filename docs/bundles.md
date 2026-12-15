@@ -322,12 +322,31 @@ child …`), are cut the same way, the child's errno words kept after the
 name so a transient one is still retried. A symlink of the bundle that does
 not resolve is named as the bundle holds it, with the OS error — never by
 the path its resolution reached, outside the bundle directory or through a
-symlinked ancestor of it. `run` and `validate` keep the names the operator
-typed, and so do the subbot children the CLI and the dispatcher compile.
-Two refusals still carry absolute names into the parent run's failure: the
-cloud runner's subbot child (`compile child …`, its bundle walk and
-compile), and an in-process subbot child whose `bot://` source does not
-resolve (`resolve child …`: the consumer bundle's walk, the lockfile read).
+symlinked ancestor of it. An in-process subbot child whose `bot://` source does not
+resolve (`resolve child …`) names the files under the parent workflow's
+directory — the consumer bundle's — relative to the parent, and the work
+dir's others — its `bots.lock`, its `.botz/` tree, the `not materialized
+at .botz/<name>` refusal — relative to the work dir; a name is cut only
+where it starts, so a short work dir (`--dir /work`) beside a parent under
+`/data/work/…` mangles neither. The cloud runner's child its snapshot does
+not hold (`subbot source …`: `bundle snapshot: child "<source>" is absent:
+lstat: …`) is named by the source its parent gave, the OS error kept. A bundle reached through a
+symlinked ancestor (macOS `/var -> /private/var`, a data dir mounted
+through a link) opens as it does through its real path: a link of the
+bundle that stays inside it — an export `l.bot -> workflows/child.bot` —
+is kept, one that leaves it refused. `run` and `validate` keep the names
+the operator typed, and so do the subbot children the CLI and the
+dispatcher resolve and compile. Three refusals still carry absolute names
+into the parent run's failure: the cloud runner's subbot child (`compile
+child …`, its bundle walk and compile); the cloud runner's child resolved
+without a snapshot — a baked catalogue bot, or a stored bot materialised
+without a snapshot digest — whose `subbot source …` refusal names pod
+paths (`not found beside the parent (<path>) nor in the baked catalogue
+[<paths>]`, `resolves to <path>, outside the parent's bundle collection
+…`); and an in-process `bot://` source on a server started without a work
+dir (`iterion server` with no `--dir`), whose `bots.lock` is found by
+climbing from the parent workflow: a lockfile found above the parent's
+directory (a climb that finds none names that directory `.`).
 The
 catalogue's discovery walk (`bundle.DirClaim`) reads a directory no marker
 claims and one marker cannot probe as no bundle, the error as the claim's
