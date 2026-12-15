@@ -1560,8 +1560,15 @@ func (s *Service) Resume(parent context.Context, spec ResumeSpec) (*LaunchResult
 			automatic:         spec.Automatic,
 			onResumeAdmitted:  claim.admit,
 			onResumeClaimed:   claim.claim,
-			onOutcome:         claim.end,
-			loopBudgetGuard:   spec.LoopBudgetGuard, supervisors: spec.Supervisors,
+			// The caller's OnOutcome first: a refusal Resume returns through
+			// the claim has reached it by then.
+			onOutcome: func(err error) {
+				if spec.OnOutcome != nil {
+					spec.OnOutcome(err)
+				}
+				claim.end(err)
+			},
+			loopBudgetGuard: spec.LoopBudgetGuard, supervisors: spec.Supervisors,
 			expectedResumeStatus: spec.ExpectedStatus, resumeReceiptID: spec.ReceiptID,
 			artifactResumePreflight: artifactPreflight,
 			budgetOverrides:         RunBudgetOverrides(rawBudget),
