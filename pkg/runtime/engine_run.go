@@ -167,16 +167,17 @@ func (e *Engine) inferredBotOrigin() *store.BotOrigin {
 //
 // Two entry shapes are accepted:
 //
-//   - **Direct** (CLI / single-process): no doc exists yet, CreateRun
-//     inserts a fresh row.
+//   - **Direct** (single-process, under a context bound to no run): no
+//     doc exists yet, and the engine births it through its own launch
+//     preimage (directLaunch).
 //   - **Cloud pickup** (runner pool): the cloudpublisher already
 //     persisted the run with status=queued before publishing on
 //     JetStream. The runner calls Run with the same runID, expecting
 //     us to claim the existing row and transition it to running. A
-//     plain CreateRun would error with "already exists".
+//     second birth would error with "already exists".
 //
 // LoadRun + transition is attempted first; if no doc exists we fall
-// back to CreateRun. Any other status (running, finished, …) is a
+// back to the birth. Any other status (running, finished, …) is a
 // programming error — refuse to clobber state.
 func (e *Engine) Run(ctx context.Context, runID string, inputs map[string]any) (err error) {
 	return e.runPreparedEntry(ctx, runID, inputs, nil, PreparedStopOptions{})
@@ -481,34 +482,28 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		default:
 			return nil, nil, fmt.Errorf("runtime: run %s already in status %s, refusing to restart", runID, existing.Status)
 		}
-		if len(inputs) > 0 && !exact {
-			existing.Inputs = inputs
-		}
 		run = existing
 	} else if !errors.Is(loadErr, store.ErrRunNotFound) {
 		return nil, nil, fmt.Errorf("runtime: load run: %w", loadErr)
 	} else {
 		// A prepared existing invocation must not resurrect a row that
 		// disappeared after its first read. Only the unbound historical
-		// Engine.Run API retains its direct legacy-birth behavior.
+		// Engine.Run API births its run itself.
 		if store.RequireRunValueFormat(ctx, runID) == nil {
 			return nil, nil, loadErr
 		}
-		// Direct path: no doc yet, create one. CreateRun is strict
-		// (InsertOne) so a parallel pickup would lose this race —
-		// acceptable: the only callers here are the CLI and tests, both
-		// single-writer.
+		// Direct path: no doc yet, this engine is the launcher and births
+		// its run through its own launch preimage (directLaunch). The insert
+		// is exclusive, so a parallel pickup would lose this race —
+		// acceptable: the only callers here are single-writer launchers
+		// (the benchmark runner) and tests.
 		//
-		// A CHILD is created with its parent link in the SAME write. The
-		// stamping SaveRun further down would otherwise leave a window in
-		// which the row exists, is `running`, and has no ParentRunID — and a
-		// row with no parent is indistinguishable from a top-level run, which
-		// is exactly what the orphan reconciler judges. Subbot children go
-		// through here (the runtime spawns them; only Service.Launch
-		// pre-creates its own rows), so the window was reachable on every
-		// `subbot` node. Service.Launch already closed it the same way.
-		// Runtime direct births remain legacy until the complete birth port is
-		// composed. An explicit exact intent must never degrade to CreateRun.
+		// A CHILD is born with its parent link in the SAME write. A later
+		// write would otherwise leave a window in which the row exists, is
+		// `running`, and has no ParentRunID — and a row with no parent is
+		// indistinguishable from a top-level run, which is exactly what the
+		// orphan reconciler judges. A context bound to another run is
+		// refused: an explicit exact intent never degrades to a birth.
 		format, formatErr := store.ValueFormatForWrite(ctx, runID)
 		if formatErr != nil {
 			return nil, nil, formatErr
@@ -516,12 +511,27 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		if format != store.LegacyValueFormat {
 			return nil, nil, store.ErrValueFormatCapability
 		}
-		invocation, err := store.PrepareRunInvocation(ctx, e.store, store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{ID: runID, WorkflowName: e.workflow.Name, ParentRunID: e.parentRunID, Inputs: inputs}})
+		launchCtx, preimage, err := e.directLaunch(ctx, runID, inputs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("runtime: create run: %w", err)
+		}
+		invocation, err := store.PrepareRunInvocation(launchCtx, e.store, store.LaunchBirthInvocation{Preimage: preimage})
 		if err != nil {
 			return nil, nil, fmt.Errorf("runtime: create run: %w", err)
 		}
 		ctx = invocation.Context
 		created := invocation.Run
+		// The birth is compared before the transition, as a pickup's is: a
+		// run born Exact from this engine's own preimage is found equal,
+		// and its start saves nothing (compareBornExact).
+		if exact, err = e.startsExact(ctx, created); err != nil {
+			return nil, nil, err
+		}
+		if exact {
+			if exactStart, err = e.compareBornExact(ctx, created, inputs); err != nil {
+				return nil, nil, err
+			}
+		}
 		// A store may insert a fresh row as `queued` (the cloud store does —
 		// CreateChildRun mirrors the publisher's shape). This engine is about
 		// to execute it, so the row must read `running` now, as the pickup
@@ -541,6 +551,16 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 			}
 		}
 		run = created
+	}
+	// A legacy start judges and saves the launcher's own inputs, the ones its
+	// run state executes (runInitState), never the record's reading of them:
+	// a launch birth records the inputs the exact codec refuses as a legacy
+	// record reads them back (store.FreezeRunLaunch), and the var gate and
+	// the stamp's save below read run.Inputs. An Exact start's run holds
+	// them through stampBornExact, once compareBornExact has compared them
+	// with its born inputs.
+	if len(inputs) > 0 && !exact {
+		run.Inputs = inputs
 	}
 	// A legacy start infers the bot origin no option stated (settleBotOrigin)
 	// for its stamp. An Exact start does not: compareBornExact has compared

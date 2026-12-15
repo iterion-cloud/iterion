@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -226,6 +227,291 @@ func (s *S) BulkInsert() {
 			}
 		}
 	}
+}
+
+// birthSite is one entry of the D5b inventory (ADR-181 D5(b)): a site
+// outside the store packages that names a denied creation (deniedBirthCalls)
+// or a denied invocation type (deniedBirthTypes) count times, the unit of the ADR-181 series that
+// moves it to the launch preimage port (arm), and the policy it is born
+// under until then.
+type birthSite struct {
+	count  int
+	arm    string
+	policy string
+}
+
+// deniedBirthCalls are the creations D5b denies outside the store packages,
+// named by a call or a method value: a selector naming one of them.
+var deniedBirthCalls = map[string]bool{"CreateRun": true, "CreateChildRun": true, "CreateQueuedRun": true, "CreateRunWithValueFormat": true, "AsRunValueFormatCreator": true, "SaveParkedLaunchRun": true}
+
+// deniedBirthTypes are the invocation types D5b denies outside the store
+// packages: each births through a creation spec, never through a launch
+// preimage. A value of one is made from a selector naming it, wherever the
+// selector stands: a literal's type, a variable's, an alias's or a
+// conversion's, new's argument, a type argument.
+var deniedBirthTypes = map[string]bool{"NewLegacyRunInvocation": true, "ReservedRunInvocation": true}
+
+// birthStoreImport is the import path of the store packages: pkg/store and
+// every package below it.
+const birthStoreImport = "github.com/iterion-cloud/iterion/pkg/store"
+
+// birthSites is the committed D5b inventory, keyed "<file> <declaration>
+// <name>": the declaration is "<Receiver.>Name" of the function the site is
+// in, "-" outside any. TestEveryBirthSiteIsInventoried holds it to the tree
+// both ways. The local launchers (Exact P6) birth through the launch
+// preimage port and hold no entry: cli run (pkg/cli/run.go), the
+// dispatcher's engine runner (pkg/dispatcher/engine_runner.go), the runview
+// in-process launch (pkg/runview/service_launch.go), dryrun (pkg/dryrun),
+// botreplay's record (pkg/botreplay) and the engine's own direct birth
+// (pkg/runtime/engine_run.go). A denied name at any of them is red.
+var birthSites = map[string]birthSite{
+	"pkg/runview/subbot_invocation.go PrepareSubbotInvocation NewLegacyRunInvocation":      {count: 1, arm: "P7a #3954", policy: "a sub-bot child births legacy through its creation spec: under an exact policy the store refuses its explicit binding (ResolveBirth), and an exact parent is refused before (CheckSubbotBirthInvocation)"},
+	"pkg/runview/subbot_invocation.go SubbotLease.PrepareInvocation ReservedRunInvocation": {count: 1, arm: "P7a #3954", policy: "a reserved sub-bot child births legacy through its creation spec, refused as PrepareSubbotInvocation's is"},
+	"pkg/runview/pipeline_scheduler.go Service.enqueuePipeline CreateQueuedRun":            {count: 1, arm: "P7a #3954", policy: "a pipeline-queued root births legacy through CreateQueuedRun, refused under an exact policy (ResolveBirth)"},
+	"pkg/operatormcp/tools_local.go handleLocalRun CreateRun":                              {count: 1, arm: "P7a #3954", policy: "the operator MCP's local launch births legacy through CreateRun, refused under an exact policy (ResolveBirth)"},
+	"pkg/dispatcher/heartbeat_store.go heartbeatStore.CreateChildRun CreateChildRun":       {count: 1, arm: "P7a #3954", policy: "the heartbeat decorator forwards a child birth to the wrapped store's creation, which the store's birth inventory holds (birthPaths)"},
+	"pkg/dispatcher/heartbeat_store.go heartbeatStore.CreateChildRun CreateRun":            {count: 1, arm: "P7a #3954", policy: "the heartbeat decorator forwards a child birth to the wrapped store's creation, which the store's birth inventory holds (birthPaths)"},
+	"pkg/runview/fork.go Service.Fork CreateRun":                                           {count: 1, arm: "P7b #3955", policy: "a fork births legacy through CreateRun, refused under an exact policy (ResolveBirth)"},
+	"pkg/runview/detached.go Service.launchDetached CreateRun":                             {count: 1, arm: "detached launcher (no unit yet)", policy: "the detached launch births legacy through CreateRun for its `iterion run --background` subprocess, which holds the engine, refused under an exact policy (ResolveBirth)"},
+	"pkg/server/cloudpublisher/publisher.go Publisher.SubmitLaunch SaveParkedLaunchRun":    {count: 1, arm: "P8a #3957", policy: "the publisher's parked launch saves a whole document, refused under an exact policy (RequireLegacyBirth)"},
+}
+
+// TestEveryBirthSiteIsInventoried is the AST guard of ADR-181 D5(b). It
+// parses every non-test Go file of the module outside the store packages
+// (pkg/store and below, whose creation paths TestEveryBirthPathConsultsThePolicy
+// holds), of every build tag, and counts per declaration each selector naming
+// a denied creation (a call or a method value) or a denied invocation type,
+// in any position. It refuses a site missing from birthSites, a count that
+// differs from the inventory's, an entry that names no site, and a file
+// spelling a denied name that dot-imports a store package: a name it spells
+// unqualified is no selector. It reads syntax: a creation reached through
+// reflection, by a method name written in a string or built from strings
+// (reflect.Value.MethodByName), is no selector and escapes it.
+func TestEveryBirthSiteIsInventoried(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("module root %s: %v", root, err)
+	}
+	if problems := checkBirthSites(t, root, birthSites); len(problems) > 0 {
+		t.Errorf("birth site inventory (birthSites) and the tree disagree:\n  %s", strings.Join(problems, "\n  "))
+	}
+}
+
+// TestBirthSiteGuardBites runs the D5(b) guard over a fixture tree: a
+// NewLegacyRunInvocation literal (qualified, behind a pointer, in a
+// package-level variable), a ReservedRunInvocation literal, a call and a
+// method value of a denied creation, an AsRunValueFormatCreator call, an
+// inventoried site whose count grew and an entry naming nothing are each
+// reported; so is a denied type named outside a literal (an alias, a zero
+// value's variable, the outer literal of an elided element type, new's
+// argument, a conversion, a type argument), and a dot import of pkg/store
+// or of a package below it; an inventoried site, a mention in a comment, an
+// interface's method, a test file, a file of the store packages, a dot
+// import of another package and the uses of an alias are not.
+func TestBirthSiteGuardBites(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	write := func(rel, src string) {
+		t.Helper()
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("x/x.go", `package x
+
+// CreateRun and NewLegacyRunInvocation{} named in a comment birth nothing.
+type creator interface{ CreateRun() }
+
+var preset = &store.NewLegacyRunInvocation{}
+
+type L struct{ s *S }
+
+func (l *L) Launch() {
+	_ = store.PrepareRunInvocation(nil, nil, store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{}})
+	_ = store.ReservedRunInvocation{}
+}
+func (l *L) Fresh()   { l.s.CreateRun(nil, "id", "wf", nil) }
+func (l *L) Value()   { f := l.s.CreateQueuedRun; _ = f }
+func (l *L) Creator() { _ = store.AsRunValueFormatCreator(l.s) }
+func (l *L) Kept()    { l.s.CreateChildRun(); l.s.CreateChildRun() }
+func (l *L) Known()   { l.s.SaveParkedLaunchRun() }
+`)
+	write("y/y.go", `package y
+
+type legacy = store.NewLegacyRunInvocation
+
+func Alias()   { _ = legacy{Spec: store.RunCreateSpec{}} }
+func ZeroVar() { var p store.NewLegacyRunInvocation; _ = store.PrepareRunInvocation(nil, nil, p) }
+func Elided()  { _ = []store.NewLegacyRunInvocation{{Spec: store.RunCreateSpec{}}}[0] }
+func New()     { _ = new(store.ReservedRunInvocation) }
+func Conv()    { _ = store.NewLegacyRunInvocation(struct{ Spec store.RunCreateSpec }{}) }
+func Generic() { _ = G[store.NewLegacyRunInvocation]{} }
+`)
+	write("z/z.go", `package z
+
+import (
+	. "strings"
+	. "github.com/iterion-cloud/iterion/pkg/store"
+)
+
+func DotCall() { _, _ = CreateRunWithValueFormat(nil, nil, RunCreateSpec{}); _ = TrimSpace("") }
+`)
+	write("z/m.go", "package z\n\nimport . \"github.com/iterion-cloud/iterion/pkg/store/mongo\"\n\nfunc DotMongo(s *Store) { s.CreateRun() }\n")
+	write("w/w.go", "package w\n\nimport . \"strings\"\n\nfunc Other() { _ = TrimSpace(\"CreateRun\") }\n")
+	write("x/x_test.go", "package x\n\nfunc (l *L) T() { _ = store.NewLegacyRunInvocation{} }\n")
+	write("pkg/store/own.go", "package store\n\nfunc own() { _ = NewLegacyRunInvocation{}; s.CreateRun() }\n")
+	inventory := map[string]birthSite{
+		"x/x.go L.Kept CreateChildRun":       {count: 1},
+		"x/x.go L.Known SaveParkedLaunchRun": {count: 1},
+		"x/x.go L.Gone CreateRun":            {count: 1},
+	}
+	got := checkBirthSites(t, root, inventory)
+	for _, want := range []string{
+		"x/x.go - NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"x/x.go L.Launch NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"x/x.go L.Launch ReservedRunInvocation is a birth site missing from the inventory (1 site)",
+		"x/x.go L.Fresh CreateRun is a birth site missing from the inventory (1 site)",
+		"x/x.go L.Value CreateQueuedRun is a birth site missing from the inventory (1 site)",
+		"x/x.go L.Creator AsRunValueFormatCreator is a birth site missing from the inventory (1 site)",
+		"x/x.go L.Kept CreateChildRun names 2 sites, and the inventory 1",
+		"x/x.go L.Gone CreateRun names no site",
+		"y/y.go - NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"y/y.go ZeroVar NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"y/y.go Elided NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"y/y.go New ReservedRunInvocation is a birth site missing from the inventory (1 site)",
+		"y/y.go Conv NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"y/y.go Generic NewLegacyRunInvocation is a birth site missing from the inventory (1 site)",
+		"z/m.go DotMongo CreateRun is a birth site missing from the inventory (1 site)",
+		"z/m.go dot-imports github.com/iterion-cloud/iterion/pkg/store/mongo: a denied name it spells unqualified is no selector, and escapes the count",
+		"z/z.go dot-imports github.com/iterion-cloud/iterion/pkg/store: a denied name it spells unqualified is no selector, and escapes the count",
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("guard missed %q; reported %q", want, got)
+		}
+	}
+	if len(got) != 17 {
+		t.Errorf("guard reported %d problems, want the 17 above: %q", len(got), got)
+	}
+}
+
+// checkBirthSites reports where inventory and the tree under root disagree
+// (TestEveryBirthSiteIsInventoried).
+func checkBirthSites(t *testing.T, root string, inventory map[string]birthSite) []string {
+	t.Helper()
+	found := map[string]int{}
+	var problems []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := d.Name()
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if path != root && (strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "testdata" || rel == "pkg/store") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !mentionsDeniedBirth(src) {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, imp := range f.Imports {
+			if imp.Name == nil || imp.Name.Name != "." {
+				continue
+			}
+			imported, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return fmt.Errorf("%s: import %s: %w", rel, imp.Path.Value, err)
+			}
+			if imported == birthStoreImport || strings.HasPrefix(imported, birthStoreImport+"/") {
+				problems = append(problems, fmt.Sprintf("%s dot-imports %s: a denied name it spells unqualified is no selector, and escapes the count", rel, imported))
+			}
+		}
+		for _, decl := range f.Decls {
+			owner := "-"
+			if fd, ok := decl.(*ast.FuncDecl); ok {
+				owner = funcDeclName(fd)
+			}
+			for _, denied := range deniedBirthNames(decl) {
+				found[rel+" "+owner+" "+denied]++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, n := range found {
+		site, ok := inventory[key]
+		switch {
+		case !ok:
+			problems = append(problems, fmt.Sprintf("%s is a birth site missing from the inventory (%d site)", key, n))
+		case site.count != n:
+			problems = append(problems, fmt.Sprintf("%s names %d sites, and the inventory %d", key, n, site.count))
+		}
+	}
+	for key := range inventory {
+		if found[key] == 0 {
+			problems = append(problems, key+" names no site")
+		}
+	}
+	slices.Sort(problems)
+	return problems
+}
+
+// mentionsDeniedBirth is a cheap prefilter: a file that spells no denied
+// name holds no denied site.
+func mentionsDeniedBirth(src []byte) bool {
+	for name := range deniedBirthCalls {
+		if bytes.Contains(src, []byte(name)) {
+			return true
+		}
+	}
+	for name := range deniedBirthTypes {
+		if bytes.Contains(src, []byte(name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// deniedBirthNames lists the denied names node holds, once per site: a
+// selector naming a denied creation or a denied invocation type, wherever it
+// stands. Outside the store packages a denied name is the store's only as a
+// selector: unqualified, it names the file's own declaration, or the store's
+// through a dot import, which checkBirthSites refuses.
+func deniedBirthNames(node ast.Node) []string {
+	var names []string
+	ast.Inspect(node, func(n ast.Node) bool {
+		if v, ok := n.(*ast.SelectorExpr); ok && (deniedBirthCalls[v.Sel.Name] || deniedBirthTypes[v.Sel.Name]) {
+			names = append(names, v.Sel.Name)
+		}
+		return true
+	})
+	return names
 }
 
 // checkBirthPaths reports where inventory, exempt and the tree under root

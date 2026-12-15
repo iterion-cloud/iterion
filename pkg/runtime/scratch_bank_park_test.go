@@ -1831,3 +1831,9 @@ func TestResume_scratchAndLineageRefusalsComeBeforeTheSourceCheck(t *testing.T) 
 		refusedFirst(t, lone.Resume(ctx, id, map[string]any{"acknowledge_recovery": "continue"}))
 	})
 }
+
+// ObserveRunDataHeader is the read door's header observation
+// (store.ObserveRun), through which a child's birth reads its parent.
+func (s *shareRecordRefused) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}

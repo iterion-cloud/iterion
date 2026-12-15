@@ -20,6 +20,12 @@ import (
 // in scope here. An unknown preset name returns a user-readable error
 // listing the available names, since this is a CLI argument mistake
 // the operator can correct.
+//
+// A --var is argv bytes, and a preset value is what its source decoded:
+// both are kept as given, so the engine and the executor read the same
+// bytes. The run's record reads them once, at the launch preimage
+// (store.FreezeRunLaunch), as a legacy record reads them back on a legacy
+// birth.
 func buildRunInputs(wf *ir.Workflow, presetName string, vars map[string]string, allowUnknown bool) (map[string]any, error) {
 	inputs := make(map[string]any)
 	if presetName != "" {

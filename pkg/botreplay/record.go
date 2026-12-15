@@ -58,7 +58,11 @@ func Record(ctx context.Context, s Scenario) (*Fixture, error) {
 		return nil, err
 	}
 	runID := "record-" + s.Bot + "-" + s.Name
-	invocation, err := store.PrepareRunInvocation(ctx, st, store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{ID: runID, WorkflowName: wf.Name, Inputs: s.Input}})
+	preparation, err := recordLaunch(ctx, &store.Run{ID: runID, WorkflowName: wf.Name, Inputs: s.Input})
+	if err != nil {
+		return nil, err
+	}
+	invocation, err := store.PrepareRunInvocation(ctx, st, preparation)
 	if err != nil {
 		return nil, err
 	}

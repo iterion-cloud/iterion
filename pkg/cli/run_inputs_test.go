@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -72,5 +73,25 @@ func TestBuildRunInputs_RidesAnEngineInjectedVar(t *testing.T) {
 
 	if _, err := buildRunInputs(wf, "", map[string]string{"ITERION_MONGO_URL": "mongodb://elsewhere"}, false); err == nil {
 		t.Fatal("buildRunInputs accepted an infra-shaped input, want the #1757 refusal")
+	}
+}
+
+// TestBuildRunInputs_KeepsAVarsBytes: a --var whose name or value holds
+// bytes that start no UTF-8 sequence is kept as given, so the engine reads
+// the bytes the executor reads; a name that reads like a preset's after a
+// JSON round trip stays a name of its own. The run's record reads them at
+// the launch preimage (store.FreezeRunLaunch), never here.
+func TestBuildRunInputs_KeepsAVarsBytes(t *testing.T) {
+	wf := &ir.Workflow{
+		Vars:    map[string]*ir.Var{"target": {Name: "target", Type: ir.VarString}},
+		Presets: map[string]ir.Preset{"cross": {Name: "cross", Values: map[string]any{"k\uFFFD": "preset"}}},
+	}
+	inputs, err := buildRunInputs(wf, "cross", map[string]string{"target": "caf\xe9", "k\xe9": "var"}, true)
+	if err != nil {
+		t.Fatalf("buildRunInputs: %v", err)
+	}
+	want := map[string]any{"target": "caf\xe9", "k\xe9": "var", "k\uFFFD": "preset"}
+	if !reflect.DeepEqual(inputs, want) {
+		t.Fatalf("inputs = %q, want %q", inputs, want)
 	}
 }

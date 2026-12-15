@@ -111,3 +111,9 @@ func TestRunResolveDocKeepsATopLevelBirthParentless(t *testing.T) {
 		t.Errorf("plain creates = %v, want exactly the one top-level run", rec.plainCreates)
 	}
 }
+
+// ObserveRunDataHeader is the read door's header observation
+// (store.ObserveRun), through which a child's birth reads its parent.
+func (r *recordingParentStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, r.RunStore, id)
+}
