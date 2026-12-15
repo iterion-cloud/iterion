@@ -22,7 +22,8 @@ const verifyReleaseImageScript = "../../scripts/ci/verify-release-image.sh"
 //     --active`, and every API call only with `--hostname github.com`: any
 //     other form exits 98, since gh would read another host's token;
 //   - `auth status` fails when GH_UNAUTH is set, and so does every API
-//     call then, with gh's exit 4;
+//     call then, with gh's exit 4; when GH_OLD is set it refuses --active
+//     as a gh before 2.57 does;
 //   - the tag ref answers GH_REF (`<type> <sha>`), or a 502 when GH_REF is
 //     `error`; a tag object answers `commit $GH_COMMIT`;
 //   - _build-image.yml answers the base64 text of GH_CONTENTS_FILE, whatever
@@ -36,6 +37,10 @@ if [ "$1 $2" = "auth status" ]; then
   if [ "$*" != "auth status --hostname github.com --active" ]; then
     echo "fake gh: auth status not pinned to github.com's active account: $*" >&2
     exit 98
+  fi
+  if [ -n "${GH_OLD:-}" ]; then
+    echo "unknown flag: --active" >&2
+    exit 1
   fi
   [ -z "${GH_UNAUTH:-}" ] && exit 0
   echo "You are not logged into any GitHub hosts. To log in, run: gh auth login" >&2
@@ -68,12 +73,17 @@ esac
 
 // fakeVerifyBase64 decodes with the real base64, or, when BASE64_FAIL is
 // set, prints the start of a decoding and fails as base64 does on a bad
-// byte.
+// byte, or, when BASE64_LAX is set, skips every byte outside the alphabet
+// and decodes the rest, as BusyBox's base64 -d does.
 const fakeVerifyBase64 = `#!/bin/sh
 if [ -n "${BASE64_FAIL:-}" ]; then
   printf 'name: build\n'
   echo "base64: invalid input" >&2
   exit 1
+fi
+if [ -n "${BASE64_LAX:-}" ]; then
+  tr -cd 'A-Za-z0-9+/=\n' | "$REAL_BASE64" "$@"
+  exit
 fi
 exec "$REAL_BASE64" "$@"
 `
@@ -119,6 +129,13 @@ type verifyRun struct {
 // setting their answers.
 func runVerifyReleaseImage(t *testing.T, env map[string]string, args ...string) verifyRun {
 	t.Helper()
+	return runVerifyScript(t, verifyReleaseImageScript, env, args...)
+}
+
+// runVerifyScript runs script, the verify script or a copy of it, as
+// runVerifyReleaseImage does.
+func runVerifyScript(t *testing.T, script string, env map[string]string, args ...string) verifyRun {
+	t.Helper()
 	realBase64, err := exec.LookPath("base64")
 	if err != nil {
 		t.Fatalf("base64: %v", err)
@@ -134,7 +151,7 @@ func runVerifyReleaseImage(t *testing.T, env map[string]string, args ...string) 
 	cosignLog := filepath.Join(dir, "cosign.log")
 	ghLog := filepath.Join(dir, "gh.log")
 	dockerLog := filepath.Join(dir, "docker.log")
-	cmd := exec.Command("bash", append([]string{"--noprofile", "--norc", verifyReleaseImageScript}, args...)...)
+	cmd := exec.Command("bash", append([]string{"--noprofile", "--norc", script}, args...)...)
 	cmd.Env = []string{
 		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"HOME=" + t.TempDir(),
@@ -154,7 +171,7 @@ func runVerifyReleaseImage(t *testing.T, env map[string]string, args ...string) 
 	if err := cmd.Run(); err != nil {
 		exit, ok := err.(*exec.ExitError)
 		if !ok {
-			t.Fatalf("run %s: %v", verifyReleaseImageScript, err)
+			t.Fatalf("run %s: %v", script, err)
 		}
 		r.code = exit.ExitCode()
 	}
@@ -202,16 +219,20 @@ const preSignerBuildFixture = "testdata/release_image_verify/build-image-v7.56.3
 // through an annotated tag, or its call quoted either way) is verified under
 // the signer's identity alone. The _build-image.yml identity needs positive
 // evidence: a workflow with a top-level `jobs:` key that never names
-// _sign-image (v7.56.3's file). A file that names the signer without a call
-// the script reads, has no `jobs:` key, or whose content is `null` or not
-// base64 is refused. Each verify is one cosign call whose arguments are
+// _sign-image and runs `cosign sign ` itself (v7.56.3's file). A file that
+// names the signer without a call the script reads, calls it in a form YAML
+// decodes but the script does not read (`\x5f`) without signing itself, has
+// no `jobs:` key, or whose content is `null` or not base64 (also under a
+// base64 that skips bytes outside the alphabet, as BusyBox's does) is
+// refused. Each verify is one cosign call whose arguments are
 // exactly the digest the registry served, the identity and the issuer,
 // repository, commit and tag-ref pins (cosignVerifyArgFindings); the
 // registry is asked once, and the script prints that digest alone on stdout.
 // A cosign that refuses is one call and a refusal. A missing
 // _build-image.yml, any other 404, an unauthenticated gh, an API error, a
 // base64 error, an empty commit, a malformed digest, tag or package are each
-// refused before any cosign call: no failed read is taken as an answer.
+// refused before any cosign call: no failed read is taken as an answer. An
+// unauthenticated or older gh is refused with what `gh auth status` said.
 // Every gh call names github.com, auth status its active account. The
 // script's code holds no regex back-reference, and checks its regex engine
 // at startup.
@@ -224,7 +245,10 @@ const preSignerBuildFixture = "testdata/release_image_verify/build-image-v7.56.3
 // refusal dropped; the `null` check dropped; `|| echo warning` in place of
 // the die after cosign verify; a second imagetools inspect after the verify,
 // its digest printed; `--hostname github.com` dropped from an API call;
-// `--active` dropped; the 404 branch matching any `HTTP 404`.
+// `--active` dropped; the 404 branch matching any `HTTP 404`; the
+// self-signing requirement dropped; the self-signing match reading a
+// commented line; the base64 alphabet check dropped; `auth status`'s stderr
+// sent to /dev/null.
 func TestTheReleaseImageVerifyScriptDecidesFromTheTagsTree(t *testing.T) {
 	script := string(mustRead(t, verifyReleaseImageScript))
 	code := exactCode(script)
@@ -262,6 +286,24 @@ func TestTheReleaseImageVerifyScriptDecidesFromTheTagsTree(t *testing.T) {
 		"    steps:\n      - run: echo 'uses: ./.github/workflows/_sign-image.yml'\n"
 	mismatched := strings.Replace(signerBuild, callLine, "    uses: './.github/workflows/_sign-image.yml\"\n", 1)
 	noJobs := strings.Replace(preSigner, "\njobs:\n", "\n  jobs:\n", 1)
+	// escaped calls the signer through a path YAML decodes (`\x5f` is `_` in
+	// a double-quoted scalar) and never spells _sign-image: this tree's file,
+	// which does not sign itself.
+	escaped := strings.ReplaceAll(strings.Replace(signerBuild, callLine, `    uses: "./.github/workflows/\x5fsign-image.yml"`+"\n", 1), "_sign-image", `\x5fsign-image`)
+	if strings.Contains(escaped, "_sign-image") || strings.Contains(escaped, "cosign sign ") || !strings.Contains(escaped, "\njobs:\n") {
+		t.Fatalf("the escaped fixture spells _sign-image, runs cosign sign, or has no top-level jobs: key")
+	}
+	commentedSign := escaped + "# cosign sign --yes \"${IMAGE_REF}@${DIGEST}\"\n"
+	// laxBase64 is v7.56.3's file in base64 with a byte outside the
+	// alphabet on every line: a base64 that skips it decodes the file.
+	laxLines := strings.Split(string(mustRead(t, buildFileAnswer(t, preSigner))), "\n")
+	for i := range laxLines {
+		laxLines[i] = "!" + laxLines[i]
+	}
+	laxBase64 := filepath.Join(t.TempDir(), "content")
+	if err := os.WriteFile(laxBase64, []byte(strings.Join(laxLines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	ok := func(body string) map[string]string {
 		return map[string]string{
@@ -299,12 +341,16 @@ func TestTheReleaseImageVerifyScriptDecidesFromTheTagsTree(t *testing.T) {
 		{name: "a mention of the signer outside a uses line", env: ok(commentOnly), stderr: "names _sign-image without a uses: line this script reads as a call"},
 		{name: "a call of the signer with mismatched quotes", env: ok(mismatched), stderr: "names _sign-image without a uses: line this script reads as a call"},
 		{name: "a file without a top-level jobs key", env: ok(noJobs), stderr: "has no top-level jobs: key"},
+		{name: "an escaped call of the signer, the build not signing itself", env: ok(escaped), stderr: "neither calls the signer in a uses: line this script reads nor signs its images itself"},
+		{name: "a cosign sign in a comment only", env: ok(commentedSign), stderr: "neither calls the signer in a uses: line this script reads nor signs its images itself"},
+		{name: "a content outside the base64 alphabet, under a lenient base64", env: with(ok(signerBuild), "GH_CONTENTS_FILE", laxBase64, "BASE64_LAX", "1"), stderr: "outside the base64 alphabet"},
 		{name: "a null content", env: with(ok(signerBuild), "GH_CONTENTS", "null"), stderr: "the API returned no content"},
 		{name: "a content that is not base64", env: with(ok(signerBuild), "GH_CONTENTS_FILE", notBase64), stderr: "cannot decode"},
 		{name: "a signature cosign refuses", env: with(ok(signerBuild), "COSIGN_FAIL", "1"), stderr: "carries no signature of " + workflows + "_sign-image.yml", cosign: 1},
 		{name: "a tag without _build-image.yml", env: with(ok(signerBuild), "GH_CONTENTS", "missing"), stderr: "signed in image.yml, and this script does not verify those releases"},
 		{name: "a 404 that is not a missing file", env: with(ok(signerBuild), "GH_CONTENTS", "badref"), stderr: "cannot read .github/workflows/_build-image.yml at v9.9.9"},
-		{name: "an unauthenticated gh", env: with(ok(signerBuild), "GH_UNAUTH", "1"), stderr: "gh is not authenticated"},
+		{name: "an unauthenticated gh", env: with(ok(signerBuild), "GH_UNAUTH", "1"), stderr: "gh is not authenticated to github.com (You are not logged into any GitHub hosts"},
+		{name: "a gh older than 2.57", env: with(ok(signerBuild), "GH_OLD", "1"), stderr: "(unknown flag: --active): run 'gh auth login' first; this script needs gh 2.57 or later"},
 		{name: "an API error on the build file", env: with(ok(signerBuild), "GH_CONTENTS", "error"), stderr: "HTTP 403"},
 		{name: "an API error on the tag", env: with(ok(signerBuild), "GH_REF", "error"), stderr: "cannot read the tag"},
 		{name: "a base64 error", env: with(ok(signerBuild), "BASE64_FAIL", "1"), stderr: "cannot decode"},
@@ -358,5 +404,40 @@ func TestTheReleaseImageVerifyScriptDecidesFromTheTagsTree(t *testing.T) {
 				t.Errorf("the script read _build-image.yml at another ref than the tag's commit %s:\n%s", commit, r.gh)
 			}
 		})
+	}
+}
+
+// TestTheReleaseImageVerifyScriptChecksItsRegexEngine runs a copy of
+// scripts/ci/verify-release-image.sh whose signer_call cannot match any
+// line: the startup self-test refuses, naming the regex engine, before any
+// gh, docker or cosign call, so a regex engine that cannot read the call is
+// never taken as "no call".
+//
+// Mutation seen red (scripts/ci/verify-release-image.sh): the self-test's
+// `|| die` on the signer's call forms replaced by `|| true`.
+func TestTheReleaseImageVerifyScriptChecksItsRegexEngine(t *testing.T) {
+	script := string(mustRead(t, verifyReleaseImageScript))
+	def := regexp.MustCompile(`(?m)^readonly signer_call=.*$`)
+	if n := len(def.FindAllString(script, -1)); n != 1 {
+		t.Fatalf("%s defines signer_call on %d lines, want 1", verifyReleaseImageScript, n)
+	}
+	broken := def.ReplaceAllLiteralString(script, "readonly signer_call='^a line no call matches$'")
+	copyPath := filepath.Join(t.TempDir(), "verify-release-image.sh")
+	if err := os.WriteFile(copyPath, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	r := runVerifyScript(t, copyPath, map[string]string{
+		"GH_REF":              "commit " + commit,
+		"GH_COMMIT":           commit,
+		"GH_CONTENTS_FILE":    buildFileAnswer(t, string(mustRead(t, filepath.Join(workflowDir, "_build-image.yml")))),
+		"DOCKER_DIGEST":       "sha256:" + strings.Repeat("ab", 32),
+		"DOCKER_DIGEST_AGAIN": "sha256:" + strings.Repeat("cd", 32),
+	}, "v9.9.9", "iterion")
+	if r.code != 1 || !strings.Contains(r.stderr, "regex engine") || r.stdout != "" {
+		t.Fatalf("exit %d, stdout %q: want 1 and a refusal naming the regex engine\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	if r.gh != "" || len(r.docker) != 0 || len(r.cosign) != 0 {
+		t.Errorf("the script ran gh %q, docker %q, cosign %q before its self-test refused: want no call", r.gh, r.docker, r.cosign)
 	}
 }

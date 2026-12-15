@@ -123,10 +123,12 @@ jobs:
 
   # --------------------------------------------------------------------------
   # amd64 — built on the in-house buildkit-operator warm daemon, pushed to a
-  # per-run, per-arch staging tag the merge job stitches into the published index.
+  # per-run, per-arch staging tag; the job outputs the build's digest, which
+  # the merge job stitches into the candidate index.
   # Main and release builds can share a SHA but carry different labels/inputs.
   # run_id separates them; do not add run_attempt, because retrying only failed
-  # jobs must still find an architecture that succeeded in the previous attempt.
+  # jobs must still find an architecture that succeeded in the previous attempt
+  # (a re-run keeps the outputs of the jobs that succeeded).
   # --------------------------------------------------------------------------
   amd64:
     if: ${{ !inputs.is-pr }}
@@ -135,6 +137,8 @@ jobs:
       contents: read
       packages: write
       id-token: write # GitHub OIDC identity for buildd /route auth
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     env:
       # Wait for the daemon to be Ready (poll /prewarm) before pointing buildx at
       # it — a freshly-provisioned (cold-start) daemon otherwise refuses the gRPC
@@ -161,6 +165,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build amd64 on buildkit-operator
+        id: build
         # Pin moved forward on each operator release. v0.15.0 brings cache.skipExport:
         # the client only adds --cache-to when buildd granted the export (s3CachePolicy
         # cadence/never) — the per-build S3 export cost disappears once the server side
@@ -229,7 +234,8 @@ jobs:
 
   # --------------------------------------------------------------------------
   # arm64 — native build on a GitHub arm runner (no QEMU), pushed to a per-arch
-  # staging tag. gha layer cache keyed per image+arch.
+  # staging tag; the job outputs the build's digest for the merge job. gha
+  # layer cache keyed per image+arch.
   # --------------------------------------------------------------------------
   arm64:
     # Only on main/tags (multiarch). Feature-branch pushes stay amd64-only (fast).
@@ -238,6 +244,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -261,6 +269,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build arm64 (native)
+        id: build
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: ${{ inputs.context }}
@@ -283,8 +292,9 @@ jobs:
             type=gha,mode=max,scope=${{ inputs.image-name }}-arm64
 
   # --------------------------------------------------------------------------
-  # merge — stitch the two per-arch staging manifests into the candidate
-  # multi-arch index, under its staging tag only, and compute the final tags.
+  # merge — stitch the two per-arch builds, by the digests their jobs output,
+  # into the candidate multi-arch index, under its staging tag only, and
+  # compute the final tags.
   # It writes no final tag and holds no OIDC token: the sign job below signs
   # the candidate digest and promotes the final tags to it. Release
   # (multiarch) builds only: single-arch builds publish their final tags inside
@@ -365,19 +375,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The candidate tag follows the staging scheme: this run's SHA and run
-      # id, never another run's manifests (TestImageStagingCannotMixWorkflowRuns).
+      # The index is created from each architecture's build digest, the
+      # output of this run's build job, never from a staging tag another
+      # writer could re-point. The candidate tag follows the staging scheme:
+      # this run's SHA and run id (TestImageStagingCannotMixWorkflowRuns).
+      # The candidate digest is the hash of the index bytes `imagetools
+      # create --dry-run` writes (minus the newline it prints after them),
+      # confirmed by reading that digest back: no tag is read to learn a
+      # digest (TestTheReleaseCandidateDigestComesFromItsBytes).
       - name: Create multi-arch index from per-arch staging manifests
         id: index
         env:
           SHA: ${{ github.sha }}
           BUILD_RUN_ID: ${{ github.run_id }}
+          AMD64_DIGEST: ${{ needs.amd64.outputs.digest }}
+          ARM64_DIGEST: ${{ needs.arm64.outputs.digest }}
         run: |
           set -euo pipefail
+          [[ $AMD64_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the amd64 build reported digest '${AMD64_DIGEST}', not a sha256 digest"; exit 1; }
+          [[ $ARM64_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the arm64 build reported digest '${ARM64_DIGEST}', not a sha256 digest"; exit 1; }
           candidate="${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-candidate"
-          docker buildx imagetools create -t "$candidate" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-amd64" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-arm64"
-          digest="$(docker buildx imagetools inspect "$candidate" --format '{{.Manifest.Digest}}')"
-          printf '%s\n' "$digest" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "::error::${candidate} resolved to '${digest}', not a sha256 digest"; exit 1; }
+          index="$(docker buildx imagetools create --dry-run -t "$candidate" "${IMAGE_REF}@${AMD64_DIGEST}" "${IMAGE_REF}@${ARM64_DIGEST}")"
+          digest="sha256:$(printf '%s' "$index" | sha256sum | cut -d' ' -f1)"
+          docker buildx imagetools create -t "$candidate" "${IMAGE_REF}@${AMD64_DIGEST}" "${IMAGE_REF}@${ARM64_DIGEST}"
+          served="sha256:$(docker buildx imagetools inspect --raw "${IMAGE_REF}@${digest}" | sha256sum | cut -d' ' -f1)"
+          [ "$served" = "$digest" ] || { echo "::error::${IMAGE_REF}@${digest} reads back as ${served}: the pushed index is not the one computed"; exit 1; }
           echo "image=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 

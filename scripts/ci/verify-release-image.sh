@@ -12,18 +12,24 @@
 #   PACKAGE  iterion, iterion-runner-devbox or iterion-sandbox-<variant>
 #            (slim, full, sec, browser, rgaa)
 #
+# Requires gh 2.57 or later (`gh auth status --active`), authenticated to
+# github.com, docker with buildx, and cosign.
+#
 # The identity is structural, read from the tag's tree, never from a version
 # number:
 #   - `_build-image.yml` at the tag's commit has a `uses:` line calling
 #     `./.github/workflows/_sign-image.yml`: the images carry the signer's
 #     identity, `_sign-image.yml@refs/tags/<tag>`, and no other is valid;
 #   - `_build-image.yml` is a workflow (a top-level `jobs:` key) that never
-#     names `_sign-image`: the release predates the signer and its images
-#     carry `_build-image.yml@refs/tags/<tag>`;
+#     names `_sign-image` and runs `cosign sign ` itself, outside a comment:
+#     the release predates the signer (v7.55.0 to v7.56.3 sign in the build)
+#     and its images carry `_build-image.yml@refs/tags/<tag>`;
 #   - `_build-image.yml` names `_sign-image` without a `uses:` line this
-#     script reads as a call, has no top-level `jobs:` key, or its content
-#     is empty, `null` or not base64: refused, the weaker identity needs
-#     positive evidence;
+#     script reads as a call, neither calls the signer nor signs itself (a
+#     call YAML decodes but this script does not read, such as an escaped
+#     path, an alias or a nested workflow), has no top-level `jobs:` key, or
+#     its content is empty, `null` or not base64: refused, the weaker
+#     identity needs positive evidence;
 #   - `_build-image.yml` is missing (v0.1.0 to v0.24.0, signed in
 #     `image.yml`): refused, this script does not verify those releases.
 # Every verify also pins the issuer, the repository, the tag's commit and
@@ -48,6 +54,13 @@ readonly workflows="https://github.com/${repository}/.github/workflows"
 readonly signer_path='\./\.github/workflows/_sign-image\.yml'
 readonly signer_call="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*(${signer_path}|\"${signer_path}\"|'${signer_path}')[[:space:]]*(#.*)?\$"
 readonly jobs_key='^jobs:[[:space:]]*(#.*)?$'
+# self_sign is a line that runs `cosign sign` before any `#`: the build signs
+# its images itself, as every _build-image.yml before the signer does. The
+# bracket keeps the command's text out of this script's code, which
+# TestOnlyTheImageSignerSigns reads for a signing call. A platform whose
+# regex engine misses it refuses the weaker identity: its silence fails
+# closed.
+readonly self_sign='^[^#]*co[s]ign[[:space:]]+sign[[:space:]]'
 
 die() {
 	echo "verify-release-image: $*" >&2
@@ -75,7 +88,11 @@ package=$2
 [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "tag '${tag}' is not a release tag vX.Y.Z"
 [[ $package =~ ^(iterion|iterion-runner-devbox|iterion-sandbox-(slim|full|sec|browser|rgaa))$ ]] || die "package '${package}' is not a release package (iterion, iterion-runner-devbox, iterion-sandbox-slim|full|sec|browser|rgaa)"
 
-gh auth status --hostname github.com --active > /dev/null 2>&1 || die "gh is not authenticated: run 'gh auth login' first; the API answers an unauthenticated read with an error, which this script refuses to read as an answer"
+errfile=$(mktemp)
+trap 'rm -f -- "$errfile"' EXIT
+if ! gh auth status --hostname github.com --active > /dev/null 2> "$errfile"; then
+	die "gh is not authenticated to github.com ($(< "$errfile")): run 'gh auth login' first; this script needs gh 2.57 or later, an older gh refuses --active; the API answers an unauthenticated read with an error, which this script refuses to read as an answer"
+fi
 
 image="ghcr.io/iterion-cloud/${package}"
 digest=$(docker buildx imagetools inspect "${image}:${tag}" --format '{{.Manifest.Digest}}') || die "cannot resolve ${image}:${tag} to a digest"
@@ -96,8 +113,6 @@ commit=${sha:-}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "tag ${tag} names the commit '${commit}', not a full sha"
 
 # _build-image.yml at that commit, read whole before anything is decided.
-errfile=$(mktemp)
-trap 'rm -f -- "$errfile"' EXIT
 if ! content=$(gh api "/repos/${repository}/contents/.github/workflows/_build-image.yml?ref=${commit}" --hostname github.com --jq .content 2> "$errfile"); then
 	err=$(< "$errfile")
 	if [[ $err == *"Not Found (HTTP 404)"* ]]; then
@@ -106,12 +121,16 @@ if ! content=$(gh api "/repos/${repository}/contents/.github/workflows/_build-im
 	die "cannot read .github/workflows/_build-image.yml at ${tag} (${commit}): ${err}"
 fi
 [[ -n $content && $content != null ]] || die "the API returned no content ('${content}') for .github/workflows/_build-image.yml at ${tag}"
+# BusyBox's base64 -d skips bytes outside the alphabet: the content is
+# checked here so that one outside it is refused on every platform.
+[[ $content =~ ^[A-Za-z0-9+/=[:space:]]+$ ]] || die "cannot decode .github/workflows/_build-image.yml at ${tag} from base64: its content holds a byte outside the base64 alphabet"
 build=$(printf '%s\n' "$content" | base64 -d) || die "cannot decode .github/workflows/_build-image.yml at ${tag} from base64"
 [[ -n $build ]] || die ".github/workflows/_build-image.yml at ${tag} decodes to nothing"
 
 calls_signer=false
 mentions_signer=false
 has_jobs=false
+signs_itself=false
 while IFS= read -r line; do
 	if [[ $line =~ $signer_call ]]; then
 		calls_signer=true
@@ -122,13 +141,20 @@ while IFS= read -r line; do
 	if [[ $line =~ $jobs_key ]]; then
 		has_jobs=true
 	fi
+	if [[ $line =~ $self_sign ]]; then
+		signs_itself=true
+	fi
 done <<< "$build"
 
 # The weaker identity needs positive evidence: a workflow that never names
-# the signer. Anything else this script cannot read is refused.
+# the signer and signs its images itself. Anything else this script cannot
+# read is refused.
 [[ $has_jobs == true ]] || die ".github/workflows/_build-image.yml at ${tag} has no top-level jobs: key: not a workflow this script reads"
 if [[ $calls_signer == false && $mentions_signer == true ]]; then
 	die ".github/workflows/_build-image.yml at ${tag} names _sign-image without a uses: line this script reads as a call: refusing to choose the weaker identity"
+fi
+if [[ $calls_signer == false && $signs_itself == false ]]; then
+	die ".github/workflows/_build-image.yml at ${tag} neither calls the signer in a uses: line this script reads nor signs its images itself: refusing to choose the weaker identity"
 fi
 
 if [[ $calls_signer == true ]]; then

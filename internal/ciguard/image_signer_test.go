@@ -1134,13 +1134,17 @@ var buildImageJobs = map[string]map[string]string{
 }
 
 // buildImageWriteLines are the only write commands a run step of
-// _build-image.yml runs, by job and step: the fast path's final tags, the
-// merge's candidate index, and the PR validation's bake, which loads into
-// the local daemon.
-var buildImageWriteLines = map[string]map[string]string{
-	"pr-validate": {"Qualify finalizer with candidate app (no push)": `docker buildx bake -f "$RUNNER_TEMP/finalizer-candidate.json" final`},
-	"amd64":       {"Publish final tags (single-arch fast path)": `docker buildx imagetools create "${tflags[@]}" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-amd64"`},
-	"merge":       {"Create multi-arch index from per-arch staging manifests": `docker buildx imagetools create -t "$candidate" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-amd64" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-arm64"`},
+// _build-image.yml runs, by job and step, in order: the fast path's final
+// tags, the merge's dry run of the candidate index then its push, from the
+// build digests, and the PR validation's bake, which loads into the local
+// daemon.
+var buildImageWriteLines = map[string]map[string][]string{
+	"pr-validate": {"Qualify finalizer with candidate app (no push)": {`docker buildx bake -f "$RUNNER_TEMP/finalizer-candidate.json" final`}},
+	"amd64":       {"Publish final tags (single-arch fast path)": {`docker buildx imagetools create "${tflags[@]}" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-amd64"`}},
+	"merge": {"Create multi-arch index from per-arch staging manifests": {
+		`index="$(docker buildx imagetools create --dry-run -t "$candidate" "${IMAGE_REF}@${AMD64_DIGEST}" "${IMAGE_REF}@${ARM64_DIGEST}")"`,
+		`docker buildx imagetools create -t "$candidate" "${IMAGE_REF}@${AMD64_DIGEST}" "${IMAGE_REF}@${ARM64_DIGEST}"`,
+	}},
 }
 
 // buildImageStagingTags are the tags the build actions of _build-image.yml
@@ -1223,7 +1227,7 @@ func TestAMultiarchBuildPublishesOnlyThroughTheSigner(t *testing.T) {
 				continue
 			}
 			want := buildImageWriteLines[jobName][st.Name]
-			if want == "" || st.Uses != "" || len(writes) != 1 || writes[0] != want || len(markers) != 1 {
+			if len(want) == 0 || st.Uses != "" || !slices.Equal(writes, want) || len(markers) != len(want) {
 				findings = append(findings, fmt.Sprintf("%s writes %q (%v): a step of %s writes only its staging tag, the merge's candidate or the fast path's branch tags", where, writes, markers, name))
 			}
 		}
@@ -2075,6 +2079,109 @@ func TestTheQualificationCandidateDigestComesFromItsBytes(t *testing.T) {
 			}
 			if creates != 2 {
 				t.Errorf("the candidate step ran imagetools create %d times, want the dry run and the push:\n%s", creates, strings.Join(calls, "\n"))
+			}
+		})
+	}
+}
+
+// TestTheReleaseCandidateDigestComesFromItsBytes runs _build-image.yml's
+// merge step over a registry whose candidate tag a concurrent writer
+// re-points: the digest handed to the signer is the hash of the index the
+// step created from the two build jobs' digests, never what a tag resolves
+// to. Each build job outputs its build step's digest and the merge step
+// reads exactly those outputs; a digest that is not a full sha256 is
+// refused before anything is created.
+//
+// Mutations seen red: the candidate digest read back from the candidate tag
+// (`imagetools inspect "$candidate" --format '{{.Manifest.Digest}}'`); the
+// read-back of the computed digest dropped; the arm64 output read from the
+// amd64 build.
+func TestTheReleaseCandidateDigestComesFromItsBytes(t *testing.T) {
+	wf := readCLIWorkflow(t, filepath.Join(workflowDir, "_build-image.yml"))
+	for _, arch := range []string{"amd64", "arm64"} {
+		job := wf.Jobs[arch]
+		if want := map[string]string{"digest": "${{ steps.build.outputs.digest }}"}; !maps.Equal(job.Outputs, want) {
+			t.Errorf("_build-image.yml job %s outputs %v, want %v", arch, job.Outputs, want)
+		}
+		_, build := cliStepWith(t, job, "id build", func(s cliStep) bool { return s.ID == "build" })
+		if !exactUsesAny(build.Uses, exactDockerfileBuildActions) || build.With["push"] != "true" {
+			t.Errorf("_build-image.yml job %s step build uses %q with push %q: the digest it outputs is its pushed build's", arch, build.Uses, build.With["push"])
+		}
+	}
+	_, st := cliStepWith(t, wf.Jobs["merge"], "id index", func(s cliStep) bool { return s.ID == "index" })
+	wantEnv := map[string]string{
+		"SHA":          "${{ github.sha }}",
+		"BUILD_RUN_ID": "${{ github.run_id }}",
+		"AMD64_DIGEST": "${{ needs.amd64.outputs.digest }}",
+		"ARM64_DIGEST": "${{ needs.arm64.outputs.digest }}",
+	}
+	if !maps.Equal(st.Env, wantEnv) {
+		t.Errorf("_build-image.yml merge step env %v, want %v", st.Env, wantEnv)
+	}
+	const image = "ghcr.io/iterion-cloud/iterion"
+	amd64, arm64 := fmt.Sprintf("sha256:%064d", 1), fmt.Sprintf("sha256:%064d", 2)
+	index := candidateIndex("linux/amd64", "linux/arm64")
+	swapped := candidateIndex("linux/amd64", "linux/arm64", "linux/s390x")
+	for _, tc := range []struct {
+		name    string
+		pushed  []byte
+		storeAt string
+		amd64   string
+		want    string
+	}{
+		{name: "the created index, its tag re-pointed", pushed: index, amd64: amd64},
+		{name: "the registry stored other bytes", pushed: swapped, amd64: amd64, want: "not found"},
+		{name: "the registry serves other bytes at the computed digest", pushed: swapped, amd64: amd64, storeAt: image + "@" + digestOf(index), want: "the pushed index is not the one computed"},
+		{name: "an amd64 build that reported no digest", pushed: index, want: "the amd64 build reported digest ''"},
+		{name: "an amd64 digest on two lines", pushed: index, amd64: amd64 + "\n" + amd64, want: "not a sha256 digest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := newRegistryFixture(t)
+			testfs.WriteExecutable(t, filepath.Join(reg.dir, "bin", "docker"), []byte(fakeQualificationRegistry))
+			files := map[string][]byte{"index": index, "pushed": tc.pushed, "swapped": swapped}
+			for name, raw := range files {
+				if err := os.WriteFile(filepath.Join(reg.dir, name), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dlog := filepath.Join(reg.dir, "docker.log")
+			r := reg.run(st, map[string]string{
+				"IMAGE_REF": image, "SHA": "same-source-sha", "BUILD_RUN_ID": "42",
+				"AMD64_DIGEST": tc.amd64, "ARM64_DIGEST": arm64,
+				"INDEX": filepath.Join(reg.dir, "index"), "PUSHED": filepath.Join(reg.dir, "pushed"), "SWAPPED": filepath.Join(reg.dir, "swapped"),
+				"DOCKER_LOG": dlog, "STORE_AT": tc.storeAt,
+			})
+			if tc.want != "" {
+				if r.code == 0 || !strings.Contains(r.log, tc.want) {
+					t.Fatalf("exit %d, want a refusal naming %q:\n%s", r.code, tc.want, r.log)
+				}
+				return
+			}
+			if r.code != 0 {
+				t.Fatalf("merge step exit %d:\n%s", r.code, r.log)
+			}
+			if got, want := r.output["digest"], digestOf(index); got != want {
+				t.Errorf("the merge step hands the signer %s, want %s, the hash of the index it created (the re-pointed tag is at %s)", got, want, digestOf(swapped))
+			}
+			if got := r.output["image"]; got != image {
+				t.Errorf("the merge step outputs image %q, want %q", got, image)
+			}
+			calls := strings.Split(strings.TrimSpace(string(mustRead(t, dlog))), "\n")
+			var creates int
+			for _, call := range calls {
+				if !strings.HasPrefix(call, "buildx imagetools create") {
+					continue
+				}
+				creates++
+				if !strings.Contains(call, " -t "+image+":same-source-sha-42-candidate ") {
+					t.Errorf("`docker %s` does not write this run's candidate tag", call)
+				}
+				if !strings.HasSuffix(call, " "+image+"@"+amd64+" "+image+"@"+arm64) {
+					t.Errorf("`docker %s` does not create the index from the build digests %s and %s", call, amd64, arm64)
+				}
+			}
+			if creates != 2 {
+				t.Errorf("the merge step ran imagetools create %d times, want the dry run and the push:\n%s", creates, strings.Join(calls, "\n"))
 			}
 		})
 	}
