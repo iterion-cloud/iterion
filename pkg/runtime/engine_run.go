@@ -1117,7 +1117,10 @@ func (e *Engine) runPersistWorkspace(ctx context.Context, runID string, run *sto
 	// collision (see runtime/bundle.go for the rule). Tier sidecars from a
 	// PREVIOUS run are wiped first: precedence arbitrates within this
 	// pass, never across runs.
-	ClearMirroredTierMarkers(e.workDir, pass, e.logger)
+	if err := ClearMirroredTierMarkers(e.workDir, pass, e.logger); err != nil {
+		st, stCode, err := e.markFailedBestEffort(ctx, runID, "workspace mirror layout", err)
+		return setupErrFrom(st, stCode, fmt.Errorf("runtime: workspace mirror layout: %w", err))
+	}
 	ownedSkills, err := mirrorBundleSkills(e.workDir, e.bundle, pass, e.logger)
 	if err != nil {
 		st, stCode, err := e.markFailedBestEffort(ctx, runID, "bundle skills", err)

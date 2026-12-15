@@ -57,9 +57,18 @@ const mirrorManifestName = "mirror-manifest.json"
 // write and reads as work.
 const mirrorManifestDeleted = "-"
 
+// mirrorManifestReplacedByDir marks a `.claude/<kind>` the mirror REPLACED
+// with a directory of its own on an untrusted pass (replaceNonDirMirrorKinds):
+// the checkout had it as a symlink or a file, possibly tracked. The ` D`
+// porcelain record of the tracked entry is the engine's own act while the
+// path stays a real directory; a link or a file planted there again is
+// somebody else's write and reads as work. The tombstone does not fit: the
+// mirror itself fills the path again, which the tombstone reads as work.
+const mirrorManifestReplacedByDir = "dir"
+
 // mirrorManifest maps an absolute destination path to the hex sha256 the
-// mirror wrote there, or mirrorManifestDeleted for a path the mirror
-// removed.
+// mirror wrote there, mirrorManifestDeleted for a path the mirror removed,
+// or mirrorManifestReplacedByDir for a kind entry it replaced by a directory.
 type mirrorManifest struct {
 	Files map[string]string `json:"files"`
 }
@@ -150,6 +159,18 @@ func tombstoneMirrorWrite(wr *workspaceRoot, manifestPath, destPath string, logg
 	})
 }
 
+// recordMirrorReplacedByDir notes that the mirror replaced destPath, a
+// non-directory `.claude/<kind>`, by a real directory.
+func recordMirrorReplacedByDir(wr *workspaceRoot, manifestPath, destPath string, logger *iterlog.Logger) {
+	updateMirrorManifest(wr, manifestPath, logger, func(m *mirrorManifest) bool {
+		if m.Files[destPath] == mirrorManifestReplacedByDir {
+			return false
+		}
+		m.Files[destPath] = mirrorManifestReplacedByDir
+		return true
+	})
+}
+
 // syncMirrorManifestTree reconciles the manifest with a tree the mirror
 // (re)wrote wholesale — a directory skill copyDir landed, the engine-owned
 // skills copy reset: every regular file under root is recorded with its
@@ -227,6 +248,8 @@ func loadMirrorManifest(dir string) *mirrorManifest {
 //     bot editing the repository's own tracked `.claude/settings.json`).
 //   - a tombstoned path → noise while it stays deleted (the mirror removed
 //     it), work the moment it exists again (somebody rewrote it).
+//   - a kind entry the mirror replaced by a directory → noise while it is a
+//     real directory (Lstat: a link to one is not), work otherwise.
 //   - a recorded path whose current content still hashes to what the mirror
 //     laid → noise: the mirror's write, untouched since. Anything else — an
 //     agent's edit, a deletion the mirror did not make — is work.
@@ -243,6 +266,10 @@ func mirrorTrackedEditIsWork(dir, path string) bool {
 	if hash == mirrorManifestDeleted {
 		_, err := os.Lstat(abs)
 		return err == nil
+	}
+	if hash == mirrorManifestReplacedByDir {
+		fi, err := os.Lstat(abs)
+		return err != nil || !fi.IsDir()
 	}
 	cur, err := hashFile(abs)
 	if err != nil {

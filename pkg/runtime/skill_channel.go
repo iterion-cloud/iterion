@@ -48,12 +48,15 @@ func skillChannelRoot(workDir string) string {
 }
 
 // mirrorSkillChannel re-carries the owned skills into the channel root and
-// returns the root plus the pinned name → SKILL.md path allowlist. A
-// directory skill serves its <name>/SKILL.md, a flat <stem>.md serves the
-// file — the two shapes the workspace mirror writes. The FIRST owner of a
-// name wins: owned arrives in mirror precedence order (bundle, plugin,
-// library — ADR-059), and a collision the workspace mirror already decided
-// is not re-decided here.
+// returns the root plus the pinned name → SKILL.md path allowlist. The
+// producers emit two shapes: a directory (a bundle directory skill), which
+// serves its <name>/SKILL.md, and the file <name>/SKILL.md (a bundle flat
+// source, a plugin or a library skill), carried alone under its directory's
+// name. No producer emits a flat owned entry; the stem branch below names
+// one by its stem should it appear. The FIRST owner of a name wins: owned
+// arrives in mirror precedence order (bundle, plugin, library — ADR-059),
+// and a collision the workspace mirror already decided is not re-decided
+// here.
 //
 // The root is reset unconditionally: the checkout may carry a directory of
 // the same name, and reading any of it back is the failure the channel

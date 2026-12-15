@@ -174,6 +174,14 @@ pass — the engine is its only writer):
   needs is the admission half's design), so a sandboxed claude_code node runs
   without the bundle's skills.
 
+The mirror sequence opens by taking its kind directories back: a
+`.claude/skills`, `.claude/commands` or `.claude/agents` the checkout committed
+as anything but a real directory (a symlink — into the channel root, say — or a
+file) is removed, the link itself and never its target, and a removal that
+fails fails the run. A child sub-bot running in place saves and restores the
+channel with the parent's other `.claude` resources, so the parent's pins hold
+the parent's bytes after it.
+
 A trusted run's lookup is unchanged on every backend.
 
 ### Cloud runs (ADR-079)

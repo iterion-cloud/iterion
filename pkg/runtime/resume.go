@@ -2363,7 +2363,9 @@ func (e *Engine) resumeRebuildState(ctx context.Context, r *store.Run, cp *store
 		return nil, nil, fmt.Errorf("runtime: open workspace handle (resume): %w", perr)
 	}
 	defer pass.Close()
-	ClearMirroredTierMarkers(e.workDir, pass, e.logger)
+	if err := ClearMirroredTierMarkers(e.workDir, pass, e.logger); err != nil {
+		return nil, nil, fmt.Errorf("runtime: workspace mirror layout (resume): %w", err)
+	}
 	ownedSkills, err := mirrorBundleSkills(e.workDir, e.bundle, pass, e.logger)
 	if err != nil {
 		return nil, nil, fmt.Errorf("runtime: bundle skills (resume): %w", err)
@@ -2841,7 +2843,9 @@ func (e *Engine) restoreResumeWorkspace(ctx context.Context, r *store.Run) error
 		return fmt.Errorf("runtime: open workspace handle (resume): %w", perr)
 	}
 	defer pass.Close()
-	ClearMirroredTierMarkers(e.workDir, pass, e.logger)
+	if err := ClearMirroredTierMarkers(e.workDir, pass, e.logger); err != nil {
+		return fmt.Errorf("runtime: workspace mirror layout (resume): %w", err)
+	}
 	ownedSkills, err := mirrorBundleSkills(e.workDir, e.bundle, pass, e.logger)
 	if err != nil {
 		return fmt.Errorf("runtime: bundle skills (resume): %w", err)

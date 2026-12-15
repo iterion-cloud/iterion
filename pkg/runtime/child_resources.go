@@ -230,7 +230,10 @@ func (e *Engine) executeWithResources(ctx context.Context, rs *runState, node ir
 // child in place borrows from its parent: saved when its scope opens, replaced
 // by the child's own mirror, restored on every exit. The engine-owned skills
 // copy is one of them — the child's mirror resets it wholesale, and a parent
-// reading it afterwards must find its own bundle's names and bytes.
+// reading it afterwards must find its own bundle's names and bytes. The
+// untrusted-lane skill channel (skillChannelDirName) is the same kind of
+// entry: the child's mirror resets it, and the parent's claw pins name files
+// under it, which must hold the parent's bytes again once the child is done.
 //
 // The root `.iterion-managed/` rides along: it holds the mirror manifest
 // (#1571) and the plugin-hooks sidecar, both engine-owned resource state
@@ -245,7 +248,7 @@ func (e *Engine) executeWithResources(ctx context.Context, rs *runState, node ir
 // (child_sandbox_resources.go), and the write-through that refills an adopted
 // sandbox (writeThroughMirroredSkills). An entry saved but not reset leaks the
 // parent's files to the child; reset but not saved, it destroys the parent's.
-var childResourcePaths = []string{"skills", "commands", "agents", ownedSkillsDirName, "settings.json", bundleMirrorMarkerDir}
+var childResourcePaths = []string{"skills", "commands", "agents", ownedSkillsDirName, skillChannelDirName, "settings.json", bundleMirrorMarkerDir}
 
 // Copy only the directories the resource mirrors own. Other workspace edits,
 // including code produced by the child, are deliberately outside this scope.
