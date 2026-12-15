@@ -203,7 +203,11 @@ func assertNestedSubbotFailureText(t *testing.T, fanOut bool) {
 // message names only by coincidence (a node id, the end of a word, a quoted
 // error that prints its words inside its own or does not carry it), quotes
 // before its end with no quoted error named, or whose text is empty is still
-// printed after the node.
+// printed after the node. A cause that carries the quoted error and prints it
+// as a quote keeps only its own words in the tail, a line of an errors.Join
+// staying its own line; one that holds the quoted words inside its own,
+// prints them without carrying the error, or carries an error the message
+// does not quote — or holds only inside a longer word — is printed whole.
 func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 	boom := errors.New("boom")
 	cases := []struct {
@@ -269,6 +273,82 @@ func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: "join stopped by [b: ] before the merge",
 				Quotes: fmt.Errorf("b: %w", errEmpty), Cause: errEmpty},
 			`[EXECUTION_FAILED] join stopped by [b: ] before the merge (node: join): `},
+		{"cause carries the quoted error and prints it at its end",
+			&RuntimeError{Code: ErrCodeToolFailedPermanent, NodeID: "t", Message: `node "t" execution failed: boom`,
+				Quotes: boom, Cause: fmt.Errorf("the same failure 3 times in a row: %w", boom)},
+			`[TOOL_FAILED_PERMANENT] node "t" execution failed: boom (node: t): the same failure 3 times in a row`},
+		{"cause carries the quoted error and prints it first",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: fmt.Errorf("%w: and then some", boom)},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): and then some`},
+		{"cause carries the quoted error and prints it between its own words",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: fmt.Errorf("before: %w: after", boom)},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): before: after`},
+		{"cause carries the quoted error and prints it before its node",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "join", Message: `join failed: boom`,
+				Quotes: boom, Cause: fmt.Errorf("branch: %w (node: b)", boom)},
+			`[EXECUTION_FAILED] join failed: boom (node: join): branch (node: b)`},
+		{"cause carries the quoted error and adds no words",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `stopped by [boom] before the merge`,
+				Quotes: boom, Cause: fmt.Errorf("%w", boom)},
+			`[EXECUTION_FAILED] stopped by [boom] before the merge (node: n)`},
+		{"cause joins the quoted error after another",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(errors.New("other"), boom)},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): other`},
+		{"cause joins the quoted error before another",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(boom, errors.New("other"))},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): other`},
+		{"cause carries the quoted error but prints its words only inside a word",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: EOF`,
+				Quotes: errEOFLike, Cause: quotedOnlyError{text: "read failed: unexpected EOF", cause: errEOFLike}},
+			`[EXECUTION_FAILED] node "n" execution failed: EOF (node: n): read failed: unexpected EOF`},
+		{"cause prints the quoted error's text but does not carry it",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.New("the same failure 3 times in a row: boom")},
+			`[EXECUTION_FAILED] node "n" execution failed: boom (node: n): the same failure 3 times in a row: boom`},
+		{"cause carries an error the message does not quote",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed`,
+				Quotes: boom, Cause: fmt.Errorf("the same failure 3 times in a row: %w", boom)},
+			`[EXECUTION_FAILED] node "n" execution failed (node: n): the same failure 3 times in a row: boom`},
+		{"cause carries a quoted error whose text is empty",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: `,
+				Quotes: errEmpty, Cause: fmt.Errorf("w: %w", errEmpty)},
+			`[EXECUTION_FAILED] node "n" execution failed:  (node: n): w: `},
+		{"cause carries an error the message holds only inside a longer word",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: exit 10`,
+				Quotes: errExit1, Cause: fmt.Errorf("verdict: %w", errExit1)},
+			`[EXECUTION_FAILED] node "n" execution failed: exit 10 (node: n): verdict: exit 1`},
+		{"cause carries an error the message holds only at the end of a longer word",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: kaboom`,
+				Quotes: boom, Cause: fmt.Errorf("verdict: %w", boom)},
+			`[EXECUTION_FAILED] node "n" execution failed: kaboom (node: n): verdict: boom`},
+		{"cause carries an error the message holds inside a word, then prints",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `exit 10, then [exit 1]`,
+				Quotes: errExit1, Cause: fmt.Errorf("verdict: %w", errExit1)},
+			`[EXECUTION_FAILED] exit 10, then [exit 1] (node: n): verdict`},
+		{"quoted error carries the cause, the message holds it only inside a longer word",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `failed: exit: 10`,
+				Quotes: fmt.Errorf("exit: %w", errOne), Cause: errOne},
+			`[EXECUTION_FAILED] failed: exit: 10 (node: n): 1`},
+		{"cause carries the quoted error and prints it first, then its node",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `m: boom`,
+				Quotes: boom, Cause: fmt.Errorf("%w (node: x)", boom)},
+			`[EXECUTION_FAILED] m: boom (node: n): (node: x)`},
+		{"cause carries the quoted error after a bare separator",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `m: boom`,
+				Quotes: boom, Cause: fmt.Errorf(": %w: S", boom)},
+			`[EXECUTION_FAILED] m: boom (node: n): S`},
+		{"cause joins the quoted error, its own words following it, after another",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(errors.New("A"), fmt.Errorf("%w: B", boom))},
+			"[EXECUTION_FAILED] node \"n\" execution failed: boom (node: n): A\nB"},
+		{"cause joins the quoted error, its node following it, after another",
+			&RuntimeError{Code: ErrCodeExecutionFailed, NodeID: "n", Message: `node "n" execution failed: boom`,
+				Quotes: boom, Cause: errors.Join(errors.New("A"), fmt.Errorf("%w (node: b)", boom))},
+			"[EXECUTION_FAILED] node \"n\" execution failed: boom (node: n): A\n(node: b)"},
 	}
 	for _, tc := range cases {
 		if got := tc.err.Error(); got != tc.want {
@@ -279,6 +359,12 @@ func TestRuntimeErrorPrintsACauseItsMessageDoesNotEndBy(t *testing.T) {
 
 // errEOFLike is a cause whose text is a word other error texts end with.
 var errEOFLike = errors.New("EOF")
+
+// errExit1 is an error whose text a longer word begins with (`exit 10`).
+var errExit1 = errors.New("exit 1")
+
+// errOne is a cause whose text a longer number begins with (`10`).
+var errOne = errors.New("1")
 
 // errEmpty is a cause whose text is empty: every quoted text names it.
 var errEmpty = errors.New("")

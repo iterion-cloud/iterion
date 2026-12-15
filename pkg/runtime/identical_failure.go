@@ -318,10 +318,15 @@ func (e *Engine) failIdenticalToolFailure(rs *runState, nodeID string, repeat *I
 	}
 	e.recordFailedNodeSpend(rs, nodeID, failedOutput)
 	return e.failRunErrWithCheckpoint(rs, nodeID, &RuntimeError{
-		Code:    ErrCodeToolFailedPermanent,
-		NodeID:  nodeID,
-		Cause:   repeat,
+		Code:   ErrCodeToolFailedPermanent,
+		NodeID: nodeID,
+		Cause:  repeat,
+		// The message is the one every terminal execution failure of a node
+		// is recorded under, quoting the node's failure; the verdict wraps
+		// that same failure, so Quotes names it and Error() prints only the
+		// verdict's own words after the node.
 		Message: nodeExecutionFailedMessage(nodeID, repeat.Cause),
+		Quotes:  repeat.Cause,
 		Hint:    repeat.remedy(rs.runID),
 	})
 }

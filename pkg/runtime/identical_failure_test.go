@@ -451,3 +451,52 @@ func TestAFailureWithNoProvenExitStatusIsNeverPromoted(t *testing.T) {
 		})
 	}
 }
+
+// toolWordsFailer fails a tool node identically with words of its own on
+// stderr: the text an identical repeat quotes.
+type toolWordsFailer struct {
+	exit  error
+	words string
+}
+
+func (f *toolWordsFailer) Execute(_ context.Context, node ir.Node, _ map[string]any) (map[string]any, error) {
+	return nil, &model.ToolExecutionError{Cause: &model.ToolCommandFailure{
+		NodeID:  node.NodeID(),
+		Outcome: "shell command failed",
+		Cause:   f.exit,
+		Stderr:  f.words,
+	}}
+}
+
+// The verdict on an identical repeat states the tool's words once: in the
+// run document's error and in the error the engine returns. The record
+// quotes the failure and the returned error wraps the verdict, which wraps
+// that same failure, so the verdict's tail keeps only its own words — the
+// count — and still says them.
+func TestAnIdenticalRepeatStatesTheToolsWordsOnce(t *testing.T) {
+	pinScenarioLimit(t)
+	const words = "TOOLWORDS-4292 the command's own diagnostics"
+	s := tmpStore(t)
+	wf := soloNodeWorkflow(&ir.ToolNode{BaseNode: ir.BaseNode{ID: "t"}, Command: "make test"})
+	err := New(wf, s, &toolWordsFailer{exit: exitError(t, 1), words: words}, WithRecoveryDispatch(retryOnce)).Run(context.Background(), "run-words", nil)
+	var rt *RuntimeError
+	if !errors.As(err, &rt) || rt.Code != ErrCodeToolFailedPermanent {
+		t.Fatalf("the engine returned %v, want a %s RuntimeError", err, ErrCodeToolFailedPermanent)
+	}
+	var repeat *IdenticalToolFailure
+	if !errors.As(err, &repeat) {
+		t.Fatalf("the returned error's chain lost the verdict: %v", err)
+	}
+	r, lerr := s.LoadRun(context.Background(), "run-words")
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	for what, text := range map[string]string{"run record": r.Error, "returned error": err.Error()} {
+		if n := strings.Count(text, words); n != 1 {
+			t.Errorf("the %s states the tool's words %d time(s), want once: %q", what, n, text)
+		}
+	}
+	if count := fmt.Sprintf("the same failure %d times in a row", scenarioLimit); !strings.Contains(err.Error(), count) {
+		t.Errorf("the returned error dropped the verdict's own words %q: %q", count, err.Error())
+	}
+}
