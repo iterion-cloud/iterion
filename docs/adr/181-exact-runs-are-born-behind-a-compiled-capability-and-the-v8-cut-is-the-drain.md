@@ -136,11 +136,14 @@ Birth runs in four phases. Each phase states the effects it is allowed to have.
 - The store adds the fields it mints: `BirthID`, epoch, timestamps, `FormatVersion`, `DataProtocol`.
 - Only the admission park (`SaveParkedLaunchRun`) shares the insert.
 - A refusal runs Phase 1's compensations.
+- The cloud launch births through this port (`store.PersistLaunchBirth`, P8a) when its store's policy is exact; a legacy launch keeps its whole-document save.
 
 **Phase 3 — post-birth.**
 - This phase covers attachment promotion, retry arming, the pickup claim, the pod's effective budget snapshot and the reconciliation of `ExecutionContext.Workspace`.
 - Each is persisted by its existing granular writer, **never by saving the preimage again**.
 - The engine's post-birth stamp compares only the **immutable launch projection**, and finds it equal: zero saves.
+- The runner does not start a run bound Exact × Incarnation yet: its delivery reads the run through `PrepareRunInvocation`, which loads it without its data binding and so refuses a protocol-1 run (#4290). Once it reads one, its pickup starts on the inputs read with the run, in their exact value class, never on the queue message's JSON-decoded vars (`pickupLaunchVars`).
+- Today the publisher's resume (`SubmitResume`) loads the prior run with a bare `LoadRun`, which refuses a protocol-1 run: it refuses a parked Exact cloud launch.
 
 **Field classification.** A reflection test classifies every `store.Run` field,
 down to sub-fields where a field mixes phases:
@@ -156,6 +159,7 @@ replayable (`pkg/store/launch_persistence.go:31`). Therefore:
 The states that follow:
 - **After an abort:** no row, and the caller's state is unchanged.
 - **After an uncertain commit:** the launch is reported as not persisted, as today.
+- **After a commit:** the cloud launch adopts the receipt at once. A later failure, a request cancelled past the commit included, is its rollback's to end (`LAUNCH_FAILED`), under the birth's binding without the request's cancellation.
 
 `PrepareRunInvocation` refuses a reserved sub-bot birth under a guard, because
 `Publish` consumes the reservation on entry (`pkg/store/mongo/run_birth.go:85`).
