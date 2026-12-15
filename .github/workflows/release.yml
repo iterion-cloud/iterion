@@ -145,7 +145,9 @@ jobs:
   # the reproduce job's rebuild from the tag (ADR-188).
   build-binaries:
     needs: [ref, toolchain, frontend]
-    runs-on: ${{ matrix.runner }}
+    # Every leg cross-compiles on ubuntu-latest, darwin's included: with
+    # CGO_ENABLED=0 the host does not enter the output.
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
@@ -153,22 +155,16 @@ jobs:
         include:
           - goos: linux
             goarch: amd64
-            runner: ubuntu-latest
           - goos: linux
             goarch: arm64
-            runner: ubuntu-latest
           - goos: darwin
             goarch: amd64
-            runner: macos-latest
           - goos: darwin
             goarch: arm64
-            runner: macos-latest
           - goos: windows
             goarch: amd64
-            runner: ubuntu-latest
           - goos: windows
             goarch: arm64
-            runner: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -211,10 +207,11 @@ jobs:
           if-no-files-found: error
 
   # Rebuilds every binary from a depth-1 clone of the tag, on its own runner,
-  # with a Go it installs from go.dev itself, through the minimal recipe (`go
-  # build` under `env -i`), its own frontend build included. It hands on only
-  # the sha256 of each, as job outputs: an artifact, any job of the run could
-  # replace.
+  # with a Go it installs from go.dev and a Node it installs from nodejs.org
+  # itself, through the minimal recipe (re-executed under `env -i`, each
+  # `go build` under its own), its own frontend build included. It hands on
+  # only the sha256 of each, as job outputs: an artifact, any job of the run
+  # could replace.
   reproduce:
     needs: [ref, toolchain]
     runs-on: ubuntu-latest
@@ -235,9 +232,10 @@ jobs:
           RELEASE_GO: ${{ needs.toolchain.outputs.go }}
         run: bash scripts/ci/fetch-go.sh "$RELEASE_GO" "$RUNNER_TEMP/go-dist"
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version-file: .node-version
+      # Not actions/setup-node, the frontend job's channel, for the same
+      # reason: the version .node-version pins, from nodejs.org.
+      - name: Install the release's Node from nodejs.org
+        run: bash scripts/ci/fetch-node.sh "$(cat .node-version)" "$RUNNER_TEMP/node-dist"
 
       - name: Rebuild every binary from the tag
         id: rebuild
@@ -246,7 +244,7 @@ jobs:
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_GO: ${{ needs.toolchain.outputs.go }}
           REPRODUCE_GOROOT: ${{ runner.temp }}/go-dist/go
-          NODE_OPTIONS: --max-old-space-size=4096
+          REPRODUCE_NODEROOT: ${{ runner.temp }}/node-dist/node
         run: |
           set -euo pipefail
           bash scripts/ci/reproduce-cli.sh "$RUNNER_TEMP/rebuild" linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
