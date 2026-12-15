@@ -363,12 +363,17 @@ func TestUntrustedMirror_TrackedNonDirKindIsNotRunWork(t *testing.T) {
 				t.Errorf("the wip bank stages %q for a run that produced nothing", staged)
 			}
 
-			// A link planted there again is not the engine's.
+			// A link planted there again is not the engine's, even when it
+			// resolves to a real directory: the record is read with Lstat,
+			// never Stat.
 			if err := os.Rename(kindDir, kindDir+".moved"); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink("elsewhere", kindDir); err != nil {
+			if err := os.Symlink(filepath.Base(kindDir)+".moved", kindDir); err != nil {
 				t.Fatal(err)
+			}
+			if fi, err := os.Stat(kindDir); err != nil || !fi.IsDir() {
+				t.Fatalf("the re-planted link must resolve to a directory (Stat: %v, %v)", fi, err)
 			}
 			porcelain = layoutGit(t, workDir, "status", "--porcelain", "-z")
 			if work := runOutputPaths(workDir, porcelain); !slices.Contains(work, ".claude/"+tc.kind) {
