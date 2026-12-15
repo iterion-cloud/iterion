@@ -606,10 +606,11 @@ func (d *Driver) applyPodAtStart(ctx context.Context, manifest []byte) (string, 
 	return uid, quotaRefusal(err)
 }
 
-// applySecretAtStart is applyAtStart for a per-run Secret: a server-side
-// apply (see secretApplyArgs), classified like every Start apply.
-func (d *Driver) applySecretAtStart(ctx context.Context, phase string, manifest []byte) error {
-	return quotaRefusal(d.kubectl.applySecret(ctx, d.logger, d.namespace, phase, manifest))
+// applySecretAtStart is applyAtStart for a per-run Secret of the sandbox
+// pod podUID: a server-side apply under that attempt's field manager (see
+// secretApplyArgs), classified like every Start apply.
+func (d *Driver) applySecretAtStart(ctx context.Context, phase, podUID string, manifest []byte) error {
+	return quotaRefusal(d.kubectl.applySecret(ctx, d.logger, d.namespace, phase, podUID, manifest))
 }
 
 // Start applies the pod manifest, waits for Ready, optionally runs
@@ -733,7 +734,7 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 			_ = r.Cleanup(ctx)
 			return nil, fmt.Errorf("kubernetes: build file secrets secret: %w", err)
 		}
-		if err := d.applySecretAtStart(ctx, "apply file-secrets secret", secretManifest); err != nil {
+		if err := d.applySecretAtStart(ctx, "apply file-secrets secret", podUID, secretManifest); err != nil {
 			_ = r.Cleanup(ctx)
 			return nil, fmt.Errorf("kubernetes: apply file secrets secret: %w", err)
 		}
@@ -744,7 +745,7 @@ func (d *Driver) Start(ctx context.Context, prepared sandbox.PreparedSpec, info 
 			_ = r.Cleanup(ctx)
 			return nil, fmt.Errorf("kubernetes: build CA secret: %w", err)
 		}
-		if err := d.applySecretAtStart(ctx, "apply CA secret", caSecret); err != nil {
+		if err := d.applySecretAtStart(ctx, "apply CA secret", podUID, caSecret); err != nil {
 			_ = r.Cleanup(ctx)
 			return nil, fmt.Errorf("kubernetes: apply CA secret: %w", err)
 		}
@@ -892,8 +893,9 @@ type Run struct {
 	info      sandbox.RunInfo
 
 	// podUID is the sandbox pod's metadata.uid, read back from its apply:
-	// the per-run Secrets carry it in their ownerReference, at creation
-	// and on every refresh.
+	// the per-run Secrets carry it in their ownerReference, and their
+	// server-side-apply field manager names it, at creation and on every
+	// refresh.
 	podUID string
 
 	// networkPolicyApplied tracks whether a per-run NetworkPolicy was
@@ -952,12 +954,15 @@ func (r *Run) sandboxPodOwner() *OwnerReference {
 // does NOT auto-update — such a secret keeps its launch value. The Secret
 // itself is still refreshed here; only the subPath projection is stale.
 //
-// The write re-owns the Secret to THIS handle's pod, so it is refused once
+// The write owns the Secret to THIS handle's pod, so it is refused once
 // the handle no longer names the live pod: after Cleanup, and when the pod
-// of that name is gone or carries another UID (a resume replaced it). A
-// stale handle writing anyway would hand the live attempt's Secret to a
-// dead owner, and the garbage collector would delete it under the running
-// pod.
+// of that name is gone or carries another UID (a resume replaced it). That
+// read is an early refusal, not the guarantee: a resume can replace the pod
+// between the read and the apply. The guarantee is the field manager — the
+// write names this attempt's own (secretFieldManager), so a stale write
+// adds a dangling owner beside the live one rather than replacing it, and
+// the garbage collector keeps the Secret while the live pod exists. A stale
+// write can still overwrite the data keys it sets (--force-conflicts).
 func (r *Run) RefreshSecretFile(ctx context.Context, name string, value []byte) error {
 	r.mu.Lock()
 	cleaned := r.cleaned
@@ -976,7 +981,7 @@ func (r *Run) RefreshSecretFile(ctx context.Context, name string, value []byte) 
 	if err != nil {
 		return err
 	}
-	if err := r.driver.kubectl.applySecret(ctx, r.driver.logger, r.namespace, "refresh file-secret", manifest); err != nil {
+	if err := r.driver.kubectl.applySecret(ctx, r.driver.logger, r.namespace, "refresh file-secret", r.podUID, manifest); err != nil {
 		return fmt.Errorf("kubernetes: refresh file secret %s: apply: %w", name, err)
 	}
 	return nil

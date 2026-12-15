@@ -2944,9 +2944,9 @@ Architecture:
   postCreate) and applies it via `kubectl apply -f -`. The per-run
   Secrets (the `as: file` secrets and the egress CA) are written right
   after, by server-side apply (`kubectl apply --server-side
-  --field-manager=iterion-sandbox`), owned by that pod: the kubelet holds
-  the pod's start until their mount resolves, and deleting the pod deletes
-  them.
+  --field-manager=iterion-sandbox-<pod UID>`, one field manager per
+  attempt), owned by that pod: the kubelet holds the pod's start until
+  their mount resolves, and deleting the pod deletes them.
 - The pod's PID 1 is `sleep infinity`; subsequent `claw`, `claude_code`, pi,
   Kimi, Grok, and direct tool-node commands reach in via `kubectl exec`.
   Codex is the exception: its pinned SDK cannot use Iterion's outer
@@ -3048,7 +3048,14 @@ TTL. Four cooperating mechanisms GC them without relying on `Cleanup`:
   the runner-pod cascade — deletes its Secrets through the garbage
   collector, so a Secret the driver writes does not outlive its pod. A
   mid-run refresh re-owns the Secret to its run's pod, so it is refused
-  once that pod is gone or replaced (a resume) and after `Cleanup`.
+  once that pod is gone or replaced (a resume) and after `Cleanup`. That
+  check is early, not the guarantee: a resume can replace the pod between
+  the check and the write. Each attempt writes under its own field manager
+  (`iterion-sandbox-<pod UID>`), and server-side apply removes only the
+  `ownerReferences` entries the writing manager owns, so a stale write adds
+  its dead owner beside the live one; the garbage collector keeps an
+  object while any owner exists and strips the dangling reference. The
+  stale write can still overwrite the data keys it sets.
 - **A labelled-resource reaper** (`ReapOrphanResources`, the kubernetes
   peer of the docker `ReapOrphanContainers`) sweeps managed pods and
   NetworkPolicies whose owning run is terminal/absent, at boot and on a
