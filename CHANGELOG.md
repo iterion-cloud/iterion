@@ -3,6 +3,39 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.56.3](https://github.com/iterion-cloud/iterion/compare/v7.56.2...v7.56.3) (2026-12-15)
+
+### Bug Fixes
+
+* **runtime:** state a fan-out's sentinel cause once and keep an undecided branch's words ([#4291](https://github.com/iterion-cloud/iterion/issues/4291)) ([b327b85](https://github.com/iterion-cloud/iterion/commit/b327b858dcd639237aa10c148351e10c92edf99c)), references [#4247](https://github.com/iterion-cloud/iterion/issues/4247) [#4169](https://github.com/iterion-cloud/iterion/issues/4169)
+
+    <details><summary>why</summary>
+
+    A wait_all join quotes its branch's error mid-text and wraps, as its cause, the sentinel or loop decline that error carries (ErrDeliberateFailure, ErrBudgetExceeded, a LoopDeclined). RuntimeError.Error() printed that cause again after the message, so a tree of nested fan-outs carried the sentinel once per level: [1 2 3 4] copies at depths 1-4.
+
+    </details>
+* **safepath,server,runview:** the remaining refusals name no absolute server path ([#4294](https://github.com/iterion-cloud/iterion/issues/4294)) ([f3527f9](https://github.com/iterion-cloud/iterion/commit/f3527f9fba26853b13dcf5b94f5bf0961c3923ae)), references [#4282](https://github.com/iterion-cloud/iterion/issues/4282) [#1970](https://github.com/iterion-cloud/iterion/issues/1970)
+
+    <details><summary>why</summary>
+
+    AssertNoEscapingSymlink and Landing wrapped filepath.EvalSymlinks's error as is, and that error names the path the resolution got to: a dangling link's target (`lstat <root>/../nowhere.bot`), the real spelling of a symlinked ancestor of the root (`real-data/...` for a bundle opened through `srv -> real-data`), a name too long. None of it is a name the caller gave, and the bundle opener's refusal crosses to the run console.
+
+    </details>
+* **sandbox:** cloud refuses secret, pvc and configmap mounts the operator has not listed ([#4322](https://github.com/iterion-cloud/iterion/issues/4322)) ([04c9586](https://github.com/iterion-cloud/iterion/commit/04c9586d4ebddb73d8319a8514dfe4687d8b1f42)), references [#4317](https://github.com/iterion-cloud/iterion/issues/4317)
+
+    <details><summary>why</summary>
+
+    In cloud mode a sandbox.mounts entry of type secret, pvc or configmap is refused unless the operator lists its exact type:source pair in ITERION_SANDBOX_CLOUD_MOUNT_SOURCES (inherited environment only; commas or whitespace; a malformed value stops the runner at boot). The kubernetes driver judges every mount line in translateMounts, the choke point every path to a sandbox pod traverses, and cloud admission refuses such a run before its sandbox starts (cloud_mount_refused). emptydir mounts and…
+
+    </details>
+* **sandbox:** the sandbox ServiceAccount reads no Secret, and an admission policy the chart ships confines what it writes ([#4323](https://github.com/iterion-cloud/iterion/issues/4323)) ([2bd4857](https://github.com/iterion-cloud/iterion/commit/2bd4857ba40d47bcd8072665a2e48d61d43427df)), references [#4315](https://github.com/iterion-cloud/iterion/issues/4315)
+
+    <details><summary>why</summary>
+
+    The kubernetes sandbox's ServiceAccount holds secrets: create, patch, delete only and no pods/log; the driver writes per-run Secrets by server-side apply after the pod, owned by the sandbox pod, and refuses a refresh from a stale handle; the reaper lists no Secret; the server mounts no token. RBAC cannot scope a verb by name or label, and a write answers with the object, so the chart ships two ValidatingAdmissionPolicies keyed on the account: per-run, Opaque, Pod-owned, managed Secrets only and…
+
+    </details>
+
 ## [7.56.2](https://github.com/iterion-cloud/iterion/compare/v7.56.1...v7.56.2) (2026-12-14)
 
 ### Bug Fixes
