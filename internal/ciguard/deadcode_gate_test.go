@@ -2,7 +2,6 @@ package ciguard
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -79,9 +78,10 @@ func TestTheDeadcodeGateJudgesTheTreeWithoutRewritingIt(t *testing.T) {
 	}
 }
 
-// TestTheDeadcodeGateIsAMemberOfCheckAndOfTheLocalGate holds both callers:
-// `task check` calls it directly, and the gate map lists it, so
-// `task ci:gate` runs it whatever the row's `required` says.
+// TestTheDeadcodeGateIsAMemberOfCheckAndOfTheLocalGate holds its three
+// callers: `task check` calls it directly, the gate map lists it, so
+// `task ci:gate` runs it whatever the row's `required` says, and that row's
+// job runs it verbatim (ADR-189 D1: the CI is the gate).
 func TestTheDeadcodeGateIsAMemberOfCheckAndOfTheLocalGate(t *testing.T) {
 	t.Parallel()
 	var doc struct {
@@ -139,9 +139,12 @@ func TestTheDeadcodeGateIsAMemberOfCheckAndOfTheLocalGate(t *testing.T) {
 	if len(rows) == 0 {
 		t.Fatalf("no row of %s names `deadcode` as a member: `task ci:gate` would never run it", gateMapPath)
 	}
+	// `inlined` is the claim that a step of the row's job is the task's
+	// command byte for byte; TestTheCIGateMapIsTotalAndHonest holds that claim
+	// against the workflow in both directions.
 	for _, name := range rows {
-		if !strings.Contains(m.Jobs[name].Residual, "deadcode") {
-			t.Errorf("gate map row %q runs `deadcode`, which its CI job does not run yet, and its residual does not say so", name)
+		if !slices.Contains(m.Jobs[name].Inlined, "deadcode") {
+			t.Errorf("gate map row %q runs `deadcode` locally and does not inline it: its CI job must run `task deadcode` verbatim, and the row must say so in `inlined`", name)
 		}
 	}
 }

@@ -35,7 +35,8 @@ The loop is:
    the squash, and rationale in
    [adversarial-review-loop.md](adversarial-review-loop.md#say-what-the-review-cost-in-the-commit).
 
-**Before pushing:** `task check`; CI needs the `ci:run` label
+**Before pushing:** test what you touched; CI is
+[the gate](../../merge-policy.md#the-ci-is-the-gate) and needs `ci:run`
 ([on demand](../../merge-policy.md#pull-request-ci-on-demand)).
 
 ## The operator direct-landing lane (decided 2026-10-22)

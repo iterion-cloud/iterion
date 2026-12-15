@@ -412,8 +412,8 @@ legs:
     why: "push only: scripts/ci/heavy-gate.sh reads main's run history and decides whether the push runs the heavy layer; it tests no package, and its one input sits under scripts/ci/ (global)"
   test-unit:
     packages: ["..."]
-    paths: ["**/*.go", scripts/ultra11y-engine.sh, "scripts/ultra11y-engine/**", scripts/ultra11y-pin.sh, bots/rgaa-audit/ultra11y.pin, scripts/chart-check-deps.sh, package.json, pnpm-lock.yaml, pnpm-workspace.yaml]
-    why: unit tests over the selected packages (minus e2e and pkg/sandbox/kubernetes), plus the one-time gofmt, go vet, live-tag compile and generated-artefact freshness steps any Go change reaches; the ultra11y engine install (scripts/ultra11y-engine.sh, its lockfile directory, ultra11y-pin.sh and the pin it reads), the release toolchain install (the root pnpm lockfile, for the release-it harness and hook probe) and the chart dependency check run before the tests
+    paths: ["**/*.go", scripts/ultra11y-engine.sh, "scripts/ultra11y-engine/**", scripts/ultra11y-pin.sh, bots/rgaa-audit/ultra11y.pin, scripts/chart-check-deps.sh, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, "pkg/cli/templates/dispatch_bots/**"]
+    why: unit tests over the selected packages (minus e2e and pkg/sandbox/kubernetes), plus the one-time gofmt, go vet, live-tag compile, generated-artefact freshness, REST inventory and empty-dispatcher-catalogue steps (pkg/cli/templates/dispatch_bots/ tracks only .gitkeep) any Go change reaches; the ultra11y engine install (scripts/ultra11y-engine.sh, its lockfile directory, ultra11y-pin.sh and the pin it reads), the release toolchain install (the root pnpm lockfile, for the release-it harness and hook probe) and the chart dependency check run before the tests
   race-shard:
     packages: ["..."]
     paths: [scripts/ultra11y-engine.sh, "scripts/ultra11y-engine/**", scripts/ultra11y-pin.sh, bots/rgaa-audit/ultra11y.pin, scripts/chart-check-deps.sh, package.json, pnpm-lock.yaml, pnpm-workspace.yaml]
@@ -423,9 +423,9 @@ legs:
     paths: ["studio/**", package.json, pnpm-lock.yaml, pnpm-workspace.yaml]
     why: "go test ./e2e, after `pnpm install --frozen-lockfile` and `vite build` in studio/ whose output the server under test embeds (pkg/server/static): a studio change that breaks the build reddens this leg"
   studio:
-    paths: ["studio/**", openapi.json, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, charts/iterion/Chart.yaml]
+    paths: ["studio/**", openapi.json, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, charts/iterion/Chart.yaml, "pi-extension/**", "pkg/backend/delegate/piext/asset/**"]
     reach: [cmd/iterion]
-    why: eslint, tsc -b and vitest over studio/, the OpenAPI drift check (go run ./cmd/iterion openapi, then openapi-typescript into studio/src/api/schema.ts) and the Chart.yaml/package.json version check
+    why: eslint, tsc -b and vitest over studio/, the pi extension typecheck and its embedded bundle check (pi-extension/ against pkg/backend/delegate/piext/asset/iterion-pi.js), the OpenAPI drift check (go run ./cmd/iterion openapi, then openapi-typescript into studio/src/api/schema.ts) and the Chart.yaml/package.json version check
   test-native-exec:
     packages: [pkg/sandbox/kubernetes]
     why: go test ./pkg/sandbox/kubernetes/, plain and under -race
@@ -477,8 +477,8 @@ legs:
     paths: ["**/*.go"]
     why: go mod tidy + vendor must leave go.mod, go.sum and vendor/ unchanged, and any import added or dropped can move them
   golangci:
-    paths: ["**/*.go", .golangci.yml]
-    why: golangci-lint run over the module
+    paths: ["**/*.go", .golangci.yml, "scripts/ci/deadcode/**"]
+    why: golangci-lint run over the module, then the dead-code gate (scripts/ci/deadcode, judged against its allowlist.tsv and baseline.tsv)
   brand:
     paths: ["assets/brand/**", "scripts/brand/**", scripts/prompt-parity.sh, README.md, CLAUDE.md, charts/iterion/README.md, charts/iterion/Chart.yaml, docs/cloud-overview.md, docs/index.md, docs/getting-started.md, docs/scripts/og-card.html, "docs/public/og.png*", docs/.vitepress/config.ts, studio/index.html, studio/public/manifest.json, "studio/src/views/CloudHome/**", "Cask/**", "Formula/**", build/linux/iterion.desktop, build/windows/info.json, cmd/iterion-desktop/wails.json, cmd/iterion/main.go]
     why: positioning-check, prompt-parity and og-check read these surfaces; tap-entry-check is under scripts/ci (global)

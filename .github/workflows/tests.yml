@@ -562,6 +562,25 @@ jobs:
       - name: go vet
         if: matrix.shard == 2
         run: go vet -mod=vendor ./...
+      # Two members of `task check` that no other job runs (ADR-189 D1: the CI
+      # is the gate). Both are `task` commands byte for byte, inlined by
+      # .github/ci-gate-map.yaml. The REST inventory annex must match the
+      # tree, and the dispatcher catalogue ships empty: it is generated at
+      # build time and never committed.
+      - name: REST inventory annex is fresh (task restapi:check)
+        if: matrix.shard == 2
+        run: go run -mod=vendor ./cmd/iterion openapi inventory --check
+      - name: Dispatcher catalogue ships empty (task templates:dispatch-bots:check)
+        if: matrix.shard == 2
+        run: |
+          tracked=$(git ls-files pkg/cli/templates/dispatch_bots)
+          if [ "$tracked" != "pkg/cli/templates/dispatch_bots/.gitkeep" ]; then
+            echo "Dispatcher catalogue is generated, never committed — zero-config ships pkg/cli/templates/dispatch_bots/ empty (only .gitkeep)."
+            echo "Tracked files under it:"
+            echo "$tracked"
+            echo "Untrack the generated copies: git rm -r --cached pkg/cli/templates/dispatch_bots && git add pkg/cli/templates/dispatch_bots/.gitkeep"
+            exit 1
+          fi
 
       - name: A reader change names itself
         # internal/mdcode's committed-reading golden pins a reading by its
@@ -793,6 +812,26 @@ jobs:
           pnpm exec eslint .
           pnpm exec tsc -b
           pnpm exec vitest run
+      - name: pi extension typecheck + embedded bundle (task pi-ext:check)
+        # `task pi-ext:check`, the lockfile frozen as above: the extension
+        # type-checks, and the bundle compiled into the binary is what its
+        # source builds — a stale one means every pi run loads yesterday's
+        # extension. A member of `task check` that no other job runs (ADR-189
+        # D1: the CI is the gate).
+        working-directory: pi-extension
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile --prefer-offline
+          pnpm exec tsc --noEmit
+          tmp="$(mktemp -t iterion-pi-XXXXXX.js)"
+          trap 'rm -f "$tmp"' EXIT
+          pnpm exec esbuild src/index.ts --bundle --format=esm --platform=node --target=node22 \
+            '--external:@earendil-works/*' --external:typebox --outfile="$tmp" >/dev/null
+          if ! cmp -s "$tmp" ../pkg/backend/delegate/piext/asset/iterion-pi.js; then
+            echo "::error::pi extension bundle is stale: pi-extension/src does not build pkg/backend/delegate/piext/asset/iterion-pi.js. Run 'task pi-ext:build' and commit the bundle."
+            exit 1
+          fi
 
       - name: Setup Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -1762,7 +1801,7 @@ jobs:
     needs: [brand]
     if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_LARGE_RUNNER || 'arc-runners' }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CGO_ENABLED: "0"
     steps:
@@ -1791,9 +1830,17 @@ jobs:
         # Cold package loading exceeded five minutes on the shared runners,
         # and the self-hosted pods have no Go cache: measured 235–592 s on
         # green runs (2026-11-26), so ten minutes timed out loaded pods with
-        # zero issues. Keep every analyzer enabled within the 20-minute job
-        # budget.
+        # zero issues. Keep every analyzer enabled within the job's budget.
         run: golangci-lint run --timeout 15m
+      - name: Dead code (task deadcode)
+        # `task deadcode`, byte for byte (.github/ci-gate-map.yaml inlines it):
+        # the vendored deadcode analyser judged against its allowlist and its
+        # ratchet baseline (#3555). A required check runs every member of
+        # `task check` (ADR-189 D1: the CI is the gate), and this one costs a
+        # minute warm and a few cold, beside the lint rather than on the
+        # critical path. CGO_ENABLED=0 from the job: the gate's report is the
+        # same without cgo (measured 2026-12-15, 0 new, 0 fixed).
+        run: go run -mod=vendor ./scripts/ci/deadcode
 
   brand:
     # The positioning guard: every public surface must carry the product

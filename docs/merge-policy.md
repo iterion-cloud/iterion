@@ -20,6 +20,44 @@ the operator's admin landings — the
 [train](#the-extended-train-lane-decided-2026-11-25) above all — run the gate
 on the integrated tree.
 
+## The CI is the gate
+
+Decided 2026-12-15 ([ADR-189](adr/189-hosted-runners-are-the-ci-and-the-ci-is-the-gate.md)).
+The runners are GitHub-hosted for good. The gate is the `🧪 Tests` run of a
+pull request's head: each of its jobs ends in success, or is skipped by its
+layer.
+
+- **What CI runs of `task check`.** Every task of its closure that runs a
+  command of its own runs in a job that a `ci:run` pull request runs.
+  `internal/ciguard`'s `TestEveryTaskCheckCommandRunsInCI` holds that claim
+  against `.github/ci-gate-map.yaml`. One gap is named: `brand:check`, which
+  needs the image tools devbox pins. Until its CI step lands, a change to
+  `assets/brand/`, `scripts/brand/` or a generated brand copy runs `task
+  brand:check` before its push.
+- **What a session runs before a push.** The tests of the packages it
+  touched. The full local gate is no longer owed; `task check` stays the
+  local command for the whole picture.
+- **When `main` moves before the merge.** The pull request merges as it
+  stands when both of these hold:
+  - `git merge-tree --write-tree <main> <head>` is clean;
+  - no path the pull request changes (base to head) also changed on `main`
+    (base to `main`).
+
+  Otherwise the session rebases, pushes, and waits for CI again. The session
+  that merged watches its squash commit's push run on `main` until it ends,
+  and fixes a red one before anything else.
+- **The merge.** It happens on the owner's direct go, through a guarded
+  command that checks, in order:
+  - `main` and the head, pinned by sha;
+  - the four required check-runs of GitHub Actions (integration 15368), read
+    back;
+  - every job of the head's `🧪 Tests` run, success or skipped;
+  - the overlap check above;
+  - no Release or Desktop Release run in progress.
+
+  Only then does it run `gh pr merge --squash --match-head-commit`. The
+  Windows lane is advisory and outside these checks.
+
 ## How it works
 
 - **Arm auto-merge**: `gh pr merge <n> --auto --squash` (or "Enable
@@ -433,10 +471,10 @@ failed the scan's guard on pull requests that read nothing there. Wiring it
 into CI needs a dynamic read audit first — every test binary traced against
 the declarations ([#3739](https://github.com/iterion-cloud/iterion/issues/3739)).
 
-**Before pushing**, a session runs `task check` (the
-[review-and-merge](agents/workflow/review-and-merge.md) discipline), adds
-`ci:run` when it wants CI's witness — before the push, so the push's run
-carries it — or hands the pull request to the train.
+**Before pushing**, a session tests what it touched (the CI is
+[the gate](#the-ci-is-the-gate), [review-and-merge](agents/workflow/review-and-merge.md)),
+adds `ci:run` before the push, so the push's run carries it, or hands the
+pull request to the train.
 
 ## main-watch: a red main is rerun, quarantined or reverted
 

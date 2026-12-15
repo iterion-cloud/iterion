@@ -109,7 +109,8 @@ jobs:
     feeds: test
     checks: 3
     disposition: partial
-    members: [test, vet, "ci:gofmt", "test:live:compile", "map:check", "dsl:check", deadcode]
+    members: [test, vet, "ci:gofmt", "test:live:compile", "map:check", "dsl:check", "skills:check", "test:goldens", "restapi:check", "templates:dispatch-bots:check"]
+    inlined: ["restapi:check", "templates:dispatch-bots:check"]
     residual: >-
       the job shards with `scripts/ci/testshards -n 3 -i <shard> -skip
       '^github\.com/iterion-cloud/iterion/(e2e|pkg/sandbox/kubernetes)$' -weights
@@ -140,11 +141,8 @@ jobs:
       the pull request's base (#3979), which needs that base and the
       `reader-change` label: no member runs it, and `task
       corpus:reader-change` is its local twin.
-      And `deadcode` (scripts/ci/deadcode, #3555) runs AHEAD of CI: no step of
-      this job runs it yet, so a new dead function, a fixed baseline entry
-      or a stale allowlist entry reddens `task check` and `task ci:gate` and
-      not this job. Its CI step is the second half of #3555, held until the
-      workflow is free to change (2026-12-08 at the earliest).
+      The last shard also runs `task restapi:check` and `task
+      templates:dispatch-bots:check` verbatim (ADR-189 D1).
 
   test-e2e:
     required: no
@@ -171,12 +169,13 @@ jobs:
     feeds: test
     checks: 1
     disposition: partial
-    members: ["studio:check", "openapi:check:dry"]
+    members: ["studio:check", "openapi:check:dry", "pi-ext:check"]
     residual: >-
       `studio:deps` runs `corepack pnpm install --prefer-offline` where CI runs
       `--frozen-lockfile`, so a stale pnpm-lock.yaml is green here and red
-      there; and `openapi:check:dry` judges the INDEX (`git show :openapi.json`)
-      while CI regenerates in place and diffs the worktree.
+      there, and `pi-ext:typecheck` installs the same way; `openapi:check:dry`
+      judges the INDEX (`git show :openapi.json`) while CI regenerates in place
+      and diffs the worktree.
 
   test-native-exec:
     required: no
@@ -243,14 +242,17 @@ jobs:
     required: yes
     checks: 1
     disposition: local
-    members: ["ci:golangci"]
-    inlined: ["ci:golangci"]
+    members: ["ci:golangci", deadcode]
+    inlined: ["ci:golangci", deadcode]
     equivalence: >-
       `golangci-lint run --timeout 15m`, the job's command verbatim, on the
       version devbox pins (2.12.2 — the same the job installs by digest). NOT
       `task lint`: that has `deps: [fmt, vet]` and `fmt` runs `go fmt ./...`,
       which REWRITES tracked source. A member that repairs the defect CI fails
-      on, then reports green, is worse than no member.
+      on, then reports green, is worse than no member. Its second step is
+      `task deadcode` verbatim (#3555, ADR-189 D1), under the job's
+      CGO_ENABLED=0 where the task inherits the host's: the gate's report is
+      the same either way (measured 2026-12-15: 0 new, 0 fixed).
 
   brand:
     required: yes
