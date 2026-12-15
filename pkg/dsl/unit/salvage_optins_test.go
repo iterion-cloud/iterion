@@ -845,6 +845,7 @@ var reflectPointerFiles = map[string]string{
 	"pkg/backend/model/output_correction_ownership.go": "identity-only memoization while copying cyclic values; no pointer reconstruction or hidden field access",
 	"pkg/dsl/expr/numeric_format.go":                   "identity-only active-path cycle detection; values stay rooted in the active map",
 	"pkg/recordcodec/plan.go":                          "identity-only metadata cycle detection; no reconstructed pointer or access to unexported fields",
+	"pkg/store/run_launch_projection.go":               "identity-only test of whether two runs hold one inputs map (sharesInputs); no pointer reconstruction or dereference through an address",
 	"pkg/valuecodec/encode.go":                         "identity-only exact-value cycle detection; no pointer reconstruction or dereference through an address",
 }
 
