@@ -24,7 +24,8 @@
 // census fingerprint, an interrupted Apply is resumable (--resume), a
 // second Apply of a done step is a no-op recorded as such, and a step
 // that needs a compiled capability refuses to apply on a binary that
-// lacks it.
+// lacks it. A step whose records only some stores hold implements Scoped:
+// on another store it is reported not applicable and recorded nowhere.
 //
 // A census item (CensusItem) is a count with no apply: it reads the same
 // read-only Source, the runner reports it beside the steps' censuses
@@ -72,6 +73,35 @@ type Step interface {
 	Apply(ctx context.Context, dst Target, expected int64) (int64, error)
 	// Verify returns how many records still need the step.
 	Verify(ctx context.Context, src Source) (int64, error)
+}
+
+// Scoped is a Step whose records only some stores hold. On a backend it
+// does not apply to, the runner reports it OutcomeNotApplicable with the
+// reason, reads no record, never calls Census, Apply or Verify, and
+// records nothing: a ledger entry authorises an apply, and a store that
+// holds none of the records has nothing to authorise. A step that does not
+// implement it applies to every backend. The boot floor does not read it:
+// a step whose Requirements set Boot must apply to the Mongo store, the one
+// the floor reads.
+type Scoped interface {
+	// AppliesTo reports whether backend b holds the records the step
+	// migrates; when it does not, reason says why and names where the
+	// records live instead.
+	AppliesTo(b Backend) (applies bool, reason string)
+}
+
+// appliesTo is the runner's reading of Scoped: whether s applies to b, and
+// why not when it does not.
+func appliesTo(s Step, b Backend) (bool, string) {
+	sc, ok := s.(Scoped)
+	if !ok {
+		return true, ""
+	}
+	applies, reason := sc.AppliesTo(b)
+	if !applies && reason == "" {
+		reason = fmt.Sprintf("the step does not apply to the %s store", b)
+	}
+	return applies, reason
 }
 
 // Requirements is what a step asks of the binary that runs it.

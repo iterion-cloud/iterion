@@ -77,12 +77,30 @@ type RecordsStep struct {
 	// an operation started meanwhile sees of an apply still re-taking its
 	// census.
 	Censused func()
+	// NotOn makes the step not apply to that backend (migrate.Scoped):
+	// its records live elsewhere.
+	NotOn migrate.Backend
+	// Notes are the census notes, returned by every census.
+	Notes []string
+	// FailText is appended to the error FailAfter returns.
+	FailText string
 }
+
+// NotOnReason is the reason a RecordsStep with NotOn gives on its backend.
+const NotOnReason = "fixture: the records live on another store"
 
 func (s *RecordsStep) ID() string      { return s.StepID }
 func (s *RecordsStep) Summary() string { return "move every fixture record from v1 to v2" }
 func (s *RecordsStep) Requirements() migrate.Requirements {
 	return migrate.Requirements{Capabilities: s.Caps, Boot: s.Boot}
+}
+
+// AppliesTo implements migrate.Scoped: every backend but NotOn.
+func (s *RecordsStep) AppliesTo(b migrate.Backend) (bool, string) {
+	if s.NotOn != "" && b == s.NotOn {
+		return false, NotOnReason
+	}
+	return true, ""
 }
 
 // Census implements migrate.Step on the read-only source.
@@ -105,7 +123,7 @@ func (s *RecordsStep) Census(ctx context.Context, src migrate.Source) (migrate.C
 	if s.Censused != nil {
 		s.Censused()
 	}
-	return migrate.Census{Fingerprint: fp.Sum(), Count: int64(len(ids))}, nil
+	return migrate.Census{Fingerprint: fp.Sum(), Count: int64(len(ids)), Notes: slices.Clone(s.Notes)}, nil
 }
 
 // Apply implements migrate.Step on the writable target.
@@ -127,7 +145,7 @@ func (s *RecordsStep) Apply(ctx context.Context, dst migrate.Target, expected in
 	var changed int64
 	for i, id := range ids {
 		if s.FailAfter > 0 && i == s.FailAfter {
-			return changed, fmt.Errorf("fixture failure after %d records", i)
+			return changed, fmt.Errorf("fixture failure after %d records%s", i, s.FailText)
 		}
 		if err := s.Records.Move(ctx, dst, id, 1, 2); err != nil {
 			return changed, err

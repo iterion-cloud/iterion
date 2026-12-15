@@ -92,6 +92,11 @@ type TargetResult struct {
 	// ProfileMoved reports whether the file moved to profile 2: the bundle
 	// that owns it needs the engine that reads the profile.
 	ProfileMoved bool
+	// Fixes are the compile diagnostics the kept rewrites remove, as the
+	// text each rewrite was planned on read them: the file's own
+	// diagnostics once Fixed is in place are its diagnostics before, minus
+	// these. A caller that compiles the rewrite again holds it to that.
+	Fixes []ir.Diagnostic
 }
 
 // Source is one state of a file the rewrite reads: its bytes, its own
@@ -219,6 +224,13 @@ func Apply(name string, src []byte, remedies []Remedy, opts Options) (*TargetRes
 		}
 		res.Files = append(res.Files, p.Files...)
 		res.ProfileMoved = res.ProfileMoved || p.moved
+		if p.Fixes != nil && next != nil {
+			for _, d := range cur.Diagnostics {
+				if p.Fixes(d) {
+					res.Fixes = append(res.Fixes, d)
+				}
+			}
+		}
 		if next != nil {
 			origin = relines(origin, cur.Text, next.Text)
 			cur = next

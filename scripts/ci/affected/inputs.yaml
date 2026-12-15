@@ -312,6 +312,9 @@ packages:
   pkg/liveledger:
     reads: ["Taskfile.yml", "**/*_test.go", "e2e/testdata/live/ledger.json", "e2e/**"]
     why: "the live-target tests parse the Taskfile, walk every _test.go and load the committed ledger; plus paths named literally in enum_live_tests_test.go"
+  pkg/migrate/epoch:
+    reads: ["**/*.go", "cmd/**", "internal/**", "pkg/**"]
+    why: "TestOnlyTheOperatorsCommandRunsTheEpochSteps parses every non-test .go file of cmd/, pkg/ and internal/ from the module root to hold who imports the epoch and its steps and who builds a migrate.Runner; plus paths named literally in epoch_test.go"
   pkg/platformcfg:
     reads: ["**/*.go", "pkg/**/*.yaml", "pkg/**/*.yml", "pkg/**/*.js", "pkg/**/*.mjs", "pkg/**/*.cjs", "pkg/**/*.json", ".gitignore", "bots/**", "examples/**", "pkg/botscaffold/templates/**", "pkg/cli/templates/dispatch_bots_default.bot", "**/*ockerfile*", "**/*OCKERFILE*", "cmd/**", "internal/**", "pkg/**", "pkg/cli/templates/dispatch_bots/**", "pkg/server/static/**"]
     why: "engineEnvNames walks pkg/cmd/internal sources and pkg config files; the bot-knob tests walk the shipped bot roots; the image-env test reads every tracked Dockerfile; plus paths named literally in platformcfg_infra_test.go"
