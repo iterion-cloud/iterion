@@ -125,8 +125,9 @@ jobs:
       everything but `./e2e` and `./pkg/sandbox/kubernetes` (test-native-exec's),
       while `task test` sets no `-count` and no CGO and
       caps packages at `-timeout 1200s` — a LOWER ceiling — over `./...`; CI
-      exports `CI=true`, which turns a skip into a hard failure at fifteen
-      sites, and no Taskfile test task sets it. `ci:gofmt` covers the job's own
+      exports `CI=true`, which turns a skip into a hard failure wherever a
+      test checks `CI` (`git grep 'Getenv("CI")'` lists them), and no Taskfile
+      test task sets it. `ci:gofmt` covers the job's own
       `gofmt -l` step with two deliberate differences its header argues: the
       TRACKED file list rather than the job's `find`-derived one, and the
       WORKTREE rather than the commit (a partially staged file is green here

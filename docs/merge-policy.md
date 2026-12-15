@@ -212,11 +212,12 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   > alert is a state, not a stream. Any other advisory job whose failure
   > nobody would notice wants the same treatment rather than promotion to
   > required.
-- **Every required check from `tests.yml` runs on self-hosted runners** —
-  `test`, `vendor-check`, `golangci` and `brand` route to the organisation's
-  `arc-runners` scale set on a session pull request and on `main`, and the heavy `race` shards and
-  `mongo-conformance` route there on a heavy push, the nightly, a dispatch and
-  `ci:full`, because
+- **Every check from `tests.yml` runs on GitHub-hosted runners** since
+  2026-12-13 (`vars.CI_SELF_HOSTED` is `off`; ADR-189 D3 retires the
+  self-hosted path, #4333). Before that, the six required checks routed to the
+  organisation's `arc-runners` scale set on a session pull request and on
+  `main`, and the heavy `race` shards and `mongo-conformance` routed there on a
+  heavy push, the nightly, a dispatch and `ci:full`, because
   the organisation's cap of 20 concurrent GitHub-hosted jobs, shared across
   every repository, is what makes a cycle slow. That scale set is **outside this repository**, and it was dead
   and unnoticed for over a year before 2026-09-08.
@@ -250,7 +251,7 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   `arc-runners` only: once a class variable is set, a dead scale set behind
   it stalls that class unpaged — for `CI_SMALL_RUNNER`, the required `test`,
   `vendor-check`, `brand`, `fmt-check` and `helm-lint`, and with `brand` the
-  `golangci`, `fmt-check` and `helm-lint` that wait behind it (#3738); for `CI_LARGE_RUNNER`, the
+  `golangci` that waits behind it too (#3738); for `CI_LARGE_RUNNER`, the
   required `golangci` and, through its legs, `test` — and every merge waits
   on them; for `CI_HEAVY_RUNNER` the required `test` of every pull request
   that asked for CI (through `test-e2e`, #4102), and a `ci:full` pull
@@ -667,9 +668,11 @@ moved past that tag.
 
 ## Direct pushes (admin bypass)
 
-Repository **admins bypass the ruleset** (`bypass_mode: always`) — a hotfix
-can be pushed straight to `main` (e.g. un-break a red main fast), or a pull
-request merged with `--admin` before its required checks are green. Use it
+Repository **admins bypass the ruleset in pull-request mode**
+(`bypass_mode: pull_request`, ruleset 29414654): a pull request can be merged
+with `--admin` before its required checks are green, and nothing is pushed
+straight to `main`, an admin's push included (a hotfix goes through a pull
+request). Use it
 sparingly; a pull request with its checks green is the default path.
 Non-admins go through a pull request.
 For reviewed chantier work, the [operator direct-landing lane](#the-operator-direct-landing-lane-decided-2026-10-22) generalises this bypass — and owes it what a hotfix does not: the train, the locally reproduced gate and the greppable trailers.
@@ -1202,7 +1205,7 @@ contract — the exhaustive local gate (`task ci:gate`), the converged adversari
 post-hoc CI witness, the red-`main` priority and the duty to warn sessions
 with unpushed branches — lives in
 [the review-and-merge page](agents/workflow/review-and-merge.md#the-operator-direct-landing-lane-decided-2026-10-22).
-Every existing PR keeps its `revi/review` blocking gate — save
+Every existing PR keeps its required checks as its blocking gate — save
 where [a parked gate](#a-parked-gate-decided-2026-11-10) opens the narrower
 admin merge, or a burst
 [lands end to end](#one-lane-per-burst-decided-2026-11-24); the lane is the

@@ -334,8 +334,9 @@ var requiredChecks = map[string]bool{
 
 // heldChecks are the contexts ruleset 18857412 required until the
 // experimental delivery mode (docs/adr/173-experimental-delivery-mode.md,
-// #3691) took them out of the ruleset, and that main's ruleset (29414654
-// since 2026-12-14) requires again when the mode ends. They keep reporting so the ruleset can name them back: `race` is an
+// #3691) took them out of the ruleset, and that main's ruleset (29414654,
+// whose required checks date from 2026-12-14) requires again when the mode
+// ends. They keep reporting so the ruleset can name them back: `race` is an
 // aggregator of `test`'s shape over race-shard, held to the same contract
 // (aggregatorIf, every leg re-verified, a heavy leg's skip forgiven on a
 // light run only); `mongo-conformance` is a heavy advisory job. Ending the
