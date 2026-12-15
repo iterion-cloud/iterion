@@ -4598,9 +4598,10 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		}
 		// The receipt is adopted as soon as the birth committed: a row
 		// exists, and every later failure is the rollback's to end, a
-		// failure to bind the launch to its birth included.
+		// failure to bind the launch to its birth included. A park's later
+		// writes are bound without the request's cancellation (bornContexts).
 		*r, persisted = *born, true
-		bound, rollback, err := bornContexts(ctx, born)
+		bound, rollback, err := bornContexts(ctx, born, refusal != nil)
 		if err != nil {
 			if rollback != nil {
 				// The rollback deferred above ends the row under ctx: bound
