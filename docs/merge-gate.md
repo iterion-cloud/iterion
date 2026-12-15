@@ -246,7 +246,7 @@ this bot already relies on.
 
 The code posts the status unconditionally (advisory). To make it **block**,
 add the gate's context to the branch-protection ruleset's required status
-checks (for this repo, ruleset 18857412 — see
+checks (for this repo, ruleset 29414654, which does not require it — see
 [merge-policy.md](merge-policy.md)):
 
 ```sh

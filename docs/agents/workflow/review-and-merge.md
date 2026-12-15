@@ -170,9 +170,8 @@ request is fine — the credential is not. Waiting out the window is the last re
    arbitration, 2026-11-11). At the bar the merge does not wait for
    `revi/review`; below it the residual is assumed explicitly, and
    `Adversarial-Rounds:` is where a reader sees which of the two happened.
-   `revi/review` stays a required context either way, so the merge is still the
-   admin one, owing the four other required checks green under `ci:full`
-   and `task ci:gate`: its
+   `revi/review` is not a required context (ruleset 29414654), so the merge
+   owes the six required checks green, `ci:full` and `task ci:gate`: its
    conditions and what it gives up are in
    [the parked gate](../../merge-policy.md#a-parked-gate-decided-2026-11-10).
    Steps 1 and 2 stay the first moves; this is for when they are unavailable

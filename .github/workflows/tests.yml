@@ -1129,7 +1129,8 @@ jobs:
 
   race:
     # HELD — ruleset 18857412 required the NAME `race` until the experimental
-    # delivery mode (ADR-173) and requires it again when the mode ends, so
+    # delivery mode (ADR-173), and main's ruleset (29414654) requires it again
+    # when the mode ends, so
     # the context keeps reporting, held to the required aggregator's contract.
     # On a light run it vouches for test-native-exec alone: race-shard skips
     # there, and a notice says so. This job reports the name and
