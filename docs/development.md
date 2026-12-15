@@ -68,7 +68,7 @@ in through ldflags from `package.json` and git.
 Useful narrower gates:
 
 ```bash
-task check:fast           # the fast inner-iteration layer: fmt + vet + golangci --fast-only + bot fmt + dsl + map + positioning (a red here is worth fixing first, but `task check` stays owed)
+task check:fast           # the fast inner-iteration layer: fmt + vet + golangci --fast-only + bot fmt + dsl + map + positioning (a red here is worth fixing first; the CI runs `task check` as the gate)
 task test:race
 task test:bundle
 task test:live:compile     # compile every -tags=live test in the whole repo (`./...`, so any live-tagged file outside ./e2e is covered too) without running/cost; also runs in CI as a step of the required `test` job, so a refactor that breaks the live layer's compilation reddens the PR
@@ -107,8 +107,8 @@ e2e binaries): Go replays cached `ok` results for inputs it cannot see.
 
 ### The dead-code gate
 
-`task deadcode` (a member of `task check` and of the `test-unit` row of
-`.github/ci-gate-map.yaml`) runs `golang.org/x/tools/cmd/deadcode`, pinned by
+`task deadcode` (a member of `task check`, and a step of the required
+`golangci` job, inlined by its row of `.github/ci-gate-map.yaml`) runs `golang.org/x/tools/cmd/deadcode`, pinned by
 the `tool` directive of `go.mod` and vendored, as
 `go tool deadcode -test -generated -tags live,integration,clilive -json ./...`:
 the whole module, test executables included (a function only a test reaches

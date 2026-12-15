@@ -100,22 +100,22 @@ CI; a later Revi finding is fixed forward). **Any admin landing** runs
 
 ## How a pull request lands
 
-`main` has **no merge queue** since 2026-12-01 (#3757). `gh pr merge <n>
---auto --squash` arms auto-merge; GitHub squashes the PR once its OWN
-required checks are green — not strict, so nothing re-tests it on top of
-`main`. Required: `test`, `vendor-check`, `golangci`, `brand`,
-`revi/review`; `race` and `mongo-conformance` are held out by ADR-173 (`test`,
-`race` aggregate — the work runs in the gated legs). `nats-conformance` stays
-advisory until an admin adds it to ruleset 18857412; `fmt-check` reports but
-is not required yet (staged — `internal/ciguard`'s `requiredChecks`). A
-`chore(brew): update tap to …` PR skips the heavy jobs; `brand` refuses it
-unless it moves only the tap's `version` and `sha256`
+`main` has **no merge queue** since 2026-12-01 (#3757), and a session's pull
+request is not auto-merged: it lands on the owner's direct go, through the
+guarded command of
+[the CI is the gate](../../merge-policy.md#the-ci-is-the-gate) — the head
+pinned, the required check-runs read back, `main`'s move since the base
+checked for overlap — then `gh pr merge --squash --match-head-commit`.
+Required (ruleset 29414654, pinned to GitHub Actions): `test`,
+`vendor-check`, `golangci`, `brand`, `fmt-check`, `helm-lint`; `race` and
+`mongo-conformance` are held out by ADR-173 (`test` aggregates its legs).
+A `chore(brew): update tap to …` PR skips the heavy
+jobs; `brand` refuses it unless it moves only the tap's `version` and
+`sha256`
 ([the one verified skip](../../merge-policy.md#the-one-verified-skip-the-homebrew-tap-update)).
-After the merge `main`'s runs are the witness — light on each push, heavy
-debounced — and
-[main-watch](../../merge-policy.md#main-watch-a-red-main-is-rerun-quarantined-or-reverted)
-reruns, quarantines a flake, files a red and proposes a revert it never
-arms. Details: [../merge-policy.md](../../merge-policy.md).
+After the merge, `main`'s runs are the witness — light on each push, heavy
+debounced — and the merging session watches its squash commit's run.
+Details: [../merge-policy.md](../../merge-policy.md).
 
 ## The Revi merge gate
 

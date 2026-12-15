@@ -325,11 +325,10 @@ var requiredChecks = map[string]bool{
 	"vendor-check": true,
 	"golangci":     true,
 	"brand":        true,
-	// Here before it is in the ruleset: the job reports from day one so
-	// the context exists the moment it is promoted — a required check that
-	// only starts being reported when it is promoted leaves every pull
-	// request waiting for one that never arrives.
+	// Required since 2026-12-15 (ADR-189 D1: the CI is the gate): each runs
+	// a member of `task check` that no other required check runs.
 	"fmt-check": true,
+	"helm-lint": true,
 }
 
 // heldChecks are the contexts ruleset 18857412 required until the

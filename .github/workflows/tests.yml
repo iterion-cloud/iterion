@@ -173,9 +173,10 @@ concurrency:
 # Jobs pick one of THREE sides, and internal/ciguard holds each side to its
 # contract:
 #
-#   1. REQUIRED — the names ruleset 18857412 requires: test, vendor-check,
-#      golangci, brand, revi/review, plus the STAGED `fmt-check` (reporting
-#      from day one, so its context exists the day the ruleset names it).
+#   1. REQUIRED — the names main's ruleset (29414654) requires, pinned to
+#      GitHub Actions: test, vendor-check, golangci, brand, fmt-check and
+#      helm-lint (the last two since 2026-12-15, ADR-189 D1: every member of
+#      `task check` runs under a required check).
 #      `test` is an AGGREGATOR: it runs no tests, it `needs:` its legs and
 #      re-verifies every leg's conclusion, so the required NAME survives
 #      while the work scales sideways. The ruleset lives outside this repo and
@@ -813,25 +814,11 @@ jobs:
           pnpm exec tsc -b
           pnpm exec vitest run
       - name: pi extension typecheck + embedded bundle (task pi-ext:check)
-        # `task pi-ext:check`, the lockfile frozen as above: the extension
-        # type-checks, and the bundle compiled into the binary is what its
-        # source builds — a stale one means every pi run loads yesterday's
-        # extension. A member of `task check` that no other job runs (ADR-189
-        # D1: the CI is the gate).
-        working-directory: pi-extension
-        shell: bash
-        run: |
-          set -euo pipefail
-          pnpm install --frozen-lockfile --prefer-offline
-          pnpm exec tsc --noEmit
-          tmp="$(mktemp -t iterion-pi-XXXXXX.js)"
-          trap 'rm -f "$tmp"' EXIT
-          pnpm exec esbuild src/index.ts --bundle --format=esm --platform=node --target=node22 \
-            '--external:@earendil-works/*' --external:typebox --outfile="$tmp" >/dev/null
-          if ! cmp -s "$tmp" ../pkg/backend/delegate/piext/asset/iterion-pi.js; then
-            echo "::error::pi extension bundle is stale: pi-extension/src does not build pkg/backend/delegate/piext/asset/iterion-pi.js. Run 'task pi-ext:build' and commit the bundle."
-            exit 1
-          fi
+        # `task pi-ext:check` verbatim (.github/ci-gate-map.yaml inlines it):
+        # the extension type-checks, and the bundle compiled into the binary is
+        # what its source builds. A member of `task check` that no other job
+        # runs (ADR-189 D1: the CI is the gate).
+        run: bash scripts/ci/pi-ext-check.sh
 
       - name: Setup Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -1713,9 +1700,15 @@ jobs:
           git diff --exit-code go.mod go.sum vendor/
 
   helm-lint:
-    # Advisory: not a required check, so it cannot block a merge — see the
-    # three sides at the top of this file.
-    if: "${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) }}"
+    # REQUIRED since 2026-12-15 (ADR-189 D1: the CI is the gate): it runs
+    # `task chart:check`, a member of `task check` that no other required
+    # check runs. It waits for brand and runs behind `!cancelled()` (#3738),
+    # like every required job that does its own work: skipped on a refused
+    # pull request, it must not be created before that run's `test`. A
+    # Homebrew tap update skips it: the header says why, and `brand` verifies
+    # it.
+    needs: [brand]
+    if: "${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || github.event.pull_request.user.type == 'Bot' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
     # Catches values typing drift cheaply (~30s) so a broken values.yaml
     # surfaces before the cloud-e2e kind cluster bootstrap. The
     # --strict pass on values-prod.yaml additionally rejects unknown
@@ -1724,8 +1717,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
-      - name: helm dependency update
-        run: helm dependency update charts/iterion
+      - name: sub-chart archives match Chart.yaml
+        # The first command of `task chart:check`: reconcile the archives with
+        # Chart.yaml (an undeclared one removed, a missing or stale declared
+        # one fetched with `helm dependency update`), so the lint and the
+        # render below see exactly the declared sub-charts.
+        run: sh scripts/chart-check-deps.sh charts/iterion
       - name: helm lint (values-dev.yaml)
         run: helm lint charts/iterion -f charts/iterion/values-dev.yaml
       - name: helm lint --strict (values-prod.yaml)
@@ -1835,8 +1832,8 @@ jobs:
       - name: Dead code (task deadcode)
         # `task deadcode`, byte for byte (.github/ci-gate-map.yaml inlines it):
         # the vendored deadcode analyser judged against its allowlist and its
-        # ratchet baseline (#3555). A required check runs every member of
-        # `task check` (ADR-189 D1: the CI is the gate), and this one costs a
+        # ratchet baseline (#3555). ADR-189 D1 (the CI is the gate) puts the
+        # members of `task check` under required checks, and this one costs a
         # minute warm and a few cold, beside the lint rather than on the
         # critical path. CGO_ENABLED=0 from the job: the gate's report is the
         # same without cgo (measured 2026-12-15, 0 new, 0 fixed).
@@ -2076,11 +2073,9 @@ jobs:
 
   fmt-check:
     # Its own name in the checks list, so a verdict about the catalogue's
-    # shape is not buried inside `test`. NOT a required check yet — add it
-    # to the ruleset when you want it blocking — but it reports from day one
-    # all the same: a required context that only starts existing when it is
-    # promoted leaves every pull request waiting for a check that never
-    # arrives (the note at the top of this file).
+    # shape is not buried inside `test`. REQUIRED since 2026-12-15 (ruleset
+    # 29414654, ADR-189 D1: the CI is the gate): it runs `task fmt:check`, a
+    # member of `task check` that no other required check runs.
     #
     # It is GREEN today, and red only on something worth acting on: a
     # formattable bot that drifted, a file that newly cannot be formatted,

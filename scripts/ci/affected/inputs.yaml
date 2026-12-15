@@ -423,9 +423,9 @@ legs:
     paths: ["studio/**", package.json, pnpm-lock.yaml, pnpm-workspace.yaml]
     why: "go test ./e2e, after `pnpm install --frozen-lockfile` and `vite build` in studio/ whose output the server under test embeds (pkg/server/static): a studio change that breaks the build reddens this leg"
   studio:
-    paths: ["studio/**", openapi.json, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, charts/iterion/Chart.yaml, "pi-extension/**", "pkg/backend/delegate/piext/asset/**"]
+    paths: ["studio/**", openapi.json, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, charts/iterion/Chart.yaml, "pi-extension/**", "pkg/backend/delegate/piext/asset/**", scripts/ci/pi-ext-check.sh]
     reach: [cmd/iterion]
-    why: eslint, tsc -b and vitest over studio/, the pi extension typecheck and its embedded bundle check (pi-extension/ against pkg/backend/delegate/piext/asset/iterion-pi.js), the OpenAPI drift check (go run ./cmd/iterion openapi, then openapi-typescript into studio/src/api/schema.ts) and the Chart.yaml/package.json version check
+    why: eslint, tsc -b and vitest over studio/, the pi extension typecheck and its embedded bundle check (scripts/ci/pi-ext-check.sh checks pi-extension/ against pkg/backend/delegate/piext/asset/iterion-pi.js), the OpenAPI drift check (go run ./cmd/iterion openapi, then openapi-typescript into studio/src/api/schema.ts) and the Chart.yaml/package.json version check
   test-native-exec:
     packages: [pkg/sandbox/kubernetes]
     why: go test ./pkg/sandbox/kubernetes/, plain and under -race

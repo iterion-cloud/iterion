@@ -23,17 +23,18 @@ on the integrated tree.
 ## The CI is the gate
 
 Decided 2026-12-15 ([ADR-189](adr/189-hosted-runners-are-the-ci-and-the-ci-is-the-gate.md)).
-The runners are GitHub-hosted for good. The gate is the `🧪 Tests` run of a
-pull request's head: each of its jobs ends in success, or is skipped by its
-layer.
+The runners are GitHub-hosted for good. The gate is the required checks of a
+pull request's head: `test` (which aggregates its legs), `vendor-check`,
+`golangci`, `brand`, `fmt-check` and `helm-lint` (the last two required since
+2026-12-15). Advisory jobs report and block nothing.
 
 - **What CI runs of `task check`.** Every task of its closure that runs a
-  command of its own runs in a job that a `ci:run` pull request runs.
-  `internal/ciguard`'s `TestEveryTaskCheckCommandRunsInCI` holds that claim
-  against `.github/ci-gate-map.yaml`. One gap is named: `brand:check`, which
-  needs the image tools devbox pins. Until its CI step lands, a change to
-  `assets/brand/`, `scripts/brand/` or a generated brand copy runs `task
-  brand:check` before its push.
+  command of its own runs in a step of a required job, or of a leg `test`
+  reads. `internal/ciguard`'s `TestEveryTaskCheckCommandRunsUnderARequiredCheck`
+  ties each one to its step. One gap is named: `brand:check`, which needs the
+  image tools devbox pins. Until its CI step lands, a change to
+  `assets/brand/`, `scripts/brand/`, a generated brand copy or `devbox.lock`
+  runs `task brand:check` before its push.
 - **What a session runs before a push.** The tests of the packages it
   touched. The full local gate is no longer owed; `task check` stays the
   local command for the whole picture.
@@ -48,23 +49,23 @@ layer.
   and fixes a red one before anything else.
 - **The merge.** It happens on the owner's direct go, through a guarded
   command that checks, in order:
-  - `main` and the head, pinned by sha;
-  - the four required check-runs of GitHub Actions (integration 15368), read
+  - the head, pinned by sha, and `main` read when the command runs;
+  - the required check-runs of GitHub Actions (integration 15368), read
     back;
-  - every job of the head's `🧪 Tests` run, success or skipped;
   - the overlap check above;
   - no Release or Desktop Release run in progress.
 
   Only then does it run `gh pr merge --squash --match-head-commit`. The
-  Windows lane is advisory and outside these checks.
+  session names any red advisory check (the Windows lane included) when it
+  asks for the go.
 
 ## How it works
 
-- **Arm auto-merge**: `gh pr merge <n> --auto --squash` (or "Enable
-  auto-merge"). GitHub squash-merges the pull request once every required
-  check is green on its head; `--squash` without `--auto` merges at once if
-  they already are. A session's pull request runs CI only when it carries
-  `ci:run` (or `ci:full`): without it, the required `test` is red by policy
+- **The guarded merge**: a session's pull request lands on the owner's
+  direct go, through the guarded command of
+  [the CI is the gate](#the-ci-is-the-gate), not by auto-merge. A pull
+  request runs CI only when it carries `ci:run` (or `ci:full`): without it,
+  the required `test` is red by policy
   ([on demand](#pull-request-ci-on-demand)).
 - **Three doors to a reviewed merge**
   ([review-and-merge](agents/workflow/review-and-merge.md)): a green

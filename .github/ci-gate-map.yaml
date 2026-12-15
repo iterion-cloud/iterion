@@ -169,13 +169,16 @@ jobs:
     feeds: test
     checks: 1
     disposition: partial
-    members: ["studio:check", "openapi:check:dry", "pi-ext:check"]
+    members: ["studio:check", "openapi:check:dry", "pi-ext:check", "chart:check-version"]
+    inlined: ["pi-ext:check"]
     residual: >-
       `studio:deps` runs `corepack pnpm install --prefer-offline` where CI runs
       `--frozen-lockfile`, so a stale pnpm-lock.yaml is green here and red
-      there, and `pi-ext:typecheck` installs the same way; `openapi:check:dry`
-      judges the INDEX (`git show :openapi.json`) while CI regenerates in place
-      and diffs the worktree.
+      there; `openapi:check:dry` judges the INDEX (`git show :openapi.json`)
+      while CI regenerates in place and diffs the worktree; the job's chart
+      version drift step mirrors `task chart:check-version` with `set -euo
+      pipefail` and `::error::` annotations, so the two are equivalent and
+      not byte-identical.
 
   test-native-exec:
     required: no
@@ -276,7 +279,7 @@ jobs:
       coverage of nothing — `task check` keeps it, which is where it belongs.
 
   fmt-check:
-    required: staged
+    required: yes
     checks: 1
     disposition: local
     members: ["fmt:check"]
@@ -305,20 +308,17 @@ jobs:
       member is a sibling of one that now exists.
 
   helm-lint:
-    required: no
+    required: yes
     checks: 1
     disposition: partial
     members: ["chart:check"]
-    inlined: ["chart:dep-update"]
     residual: >-
-      the job's first `run:` step is `helm dependency update charts/iterion`,
-      which is `task chart:dep-update` verbatim — declared in `inlined` so the
-      identity is held, NOT run as a member; the member calls
-      `scripts/chart-check-deps.sh`, which reconciles the archives against
-      Chart.yaml (an undeclared one pruned, a missing declared one fetched) —
-      so the fetch is covered in another form, and what is left is the network
-      pull itself and the job's check that a digest-pinned render pins the
-      image by digest.
+      the job runs `task chart:check`'s commands one step each — the archive
+      reconciliation (`scripts/chart-check-deps.sh`), the two `helm lint`
+      passes and the `TestChart` render tests under
+      `ITERION_CHART_RENDER_REQUIRE=1` — plus what no member runs: the check
+      that a digest-pinned render pins the image by digest, and the pinned yq
+      the kind-wait witnesses read the render through.
 
   cloud-e2e:
     required: no
