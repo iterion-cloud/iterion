@@ -3,12 +3,12 @@ package runtime
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/iterion-cloud/iterion/internal/gittest"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -263,13 +263,12 @@ func TestClearMirroredTierMarkers_FailedReplaceIsFatal(t *testing.T) {
 	}
 }
 
-// layoutGit runs git in dir with a throw-away identity, no signing and no
-// hooks.
+// layoutGit runs git in dir through gittest (auto-maintenance refused, the
+// operator's config cut off) with no hooks, and returns the output untrimmed:
+// porcelain records start with a status column a trim would eat.
 func layoutGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	full := append([]string{"-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)
-	cmd := exec.Command("git", full...)
-	cmd.Dir = dir
+	cmd := gittest.Cmd(dir, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -281,6 +280,11 @@ func layoutGit(t *testing.T, dir string, args ...string) string {
 func layoutEngine(t *testing.T, exec NodeExecutor, opts ...EngineOption) (*Engine, *store.FilesystemRunStore) {
 	t.Helper()
 	t.Setenv("ITERION_HOME", t.TempDir())
+	// The engine's own git calls must not read the operator's config: a
+	// global excludesFile ignoring .claude/ would hide the very entry the
+	// tests track.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	s, err := store.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
