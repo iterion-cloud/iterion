@@ -1,10 +1,11 @@
 # Merge policy — how a change reaches main
 
-`main` is guarded by ruleset 18857412, enforcement `active`: no deletion, no
-force push, changes through a pull request merged by **squash** only, and five
-required checks. Its name, "main protected — merge queue", predates
-2026-12-01, when its merge queue was removed (#3757): a pull request now
-merges as soon as **its own** required checks are green on its head. The
+`main` is guarded by ruleset 29414654 ("main"), enforcement `active`: no
+deletion, no force push, changes through a pull request merged by **squash**
+only, and six required checks ([the CI is the gate](#the-ci-is-the-gate)).
+The former ruleset 18857412, "main protected — merge queue", is disabled; its
+merge queue was removed on 2026-12-01 (#3757), and a pull request merges as
+soon as **its own** required checks are green on its head. The
 checks are not strict (`strict_required_status_checks_policy: false`): a pull
 request need not be up to date with `main`, and nothing re-tests it on top of
 `main` before it lands.
@@ -120,8 +121,8 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   > (`scripts/ci/arc-runner-freshness.sh`), since that pin lives outside this
   > repository.
 - **Required checks** (the fast, reliable ones): `test`, `vendor-check`,
-  `golangci`, `brand`, `revi/review` — and `nats-conformance` once an admin
-  adds it to ruleset 18857412. `race` and `mongo-conformance` are **held** out
+  `golangci`, `brand`, `fmt-check`, `helm-lint` (ruleset 29414654) — and
+  `nats-conformance` once an admin adds it. `race` and `mongo-conformance` are **held** out
   of the ruleset while the
   [experimental delivery mode](adr/173-experimental-delivery-mode.md) lasts
   ([below](#light-runs-heavy-main)), and return to it when the mode ends.
@@ -248,8 +249,8 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   outside this guard and stay on `arc-runners`. `arc-canary` probes
   `arc-runners` only: once a class variable is set, a dead scale set behind
   it stalls that class unpaged — for `CI_SMALL_RUNNER`, the required `test`,
-  `vendor-check`, `brand` and `helm-lint`, and with `brand` the `golangci`,
-  `fmt-check` and `helm-lint` that wait behind it (#3738); for `CI_LARGE_RUNNER`, the
+  `vendor-check`, `brand`, `fmt-check` and `helm-lint`, and with `brand` the
+  `golangci`, `fmt-check` and `helm-lint` that wait behind it (#3738); for `CI_LARGE_RUNNER`, the
   required `golangci` and, through its legs, `test` — and every merge waits
   on them; for `CI_HEAVY_RUNNER` the required `test` of every pull request
   that asked for CI (through `test-e2e`, #4102), and a `ci:full` pull

@@ -292,7 +292,7 @@ func TestSelfHostedRoutingKeepsItsClauses(t *testing.T) {
 	}
 }
 
-// requiredChecks names the jobs THIS workflow defines that ruleset 18857412
+// requiredChecks names the jobs THIS workflow defines that ruleset 29414654
 // requires. It is a literal because the ruleset lives outside the repository
 // and nothing here can read it.
 //
@@ -319,7 +319,8 @@ func TestSelfHostedRoutingKeepsItsClauses(t *testing.T) {
 //   - CANNOT: a job whose STEPS are all skipped by a step-level `if:`. It
 //     still reports SUCCESS.
 //
-// `revi/review` is required too but is posted by a bot, not by this file.
+// `revi/review`, posted by a bot rather than by this file, is not among them:
+// ruleset 29414654 does not require it (ADR-189: the CI is the gate).
 var requiredChecks = map[string]bool{
 	"test":         true,
 	"vendor-check": true,
@@ -333,8 +334,8 @@ var requiredChecks = map[string]bool{
 
 // heldChecks are the contexts ruleset 18857412 required until the
 // experimental delivery mode (docs/adr/173-experimental-delivery-mode.md,
-// #3691) took them out of the ruleset, and requires again when the mode
-// ends. They keep reporting so the ruleset can name them back: `race` is an
+// #3691) took them out of the ruleset, and that main's ruleset (29414654
+// since 2026-12-14) requires again when the mode ends. They keep reporting so the ruleset can name them back: `race` is an
 // aggregator of `test`'s shape over race-shard, held to the same contract
 // (aggregatorIf, every leg re-verified, a heavy leg's skip forgiven on a
 // light run only); `mongo-conformance` is a heavy advisory job. Ending the

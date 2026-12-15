@@ -123,7 +123,8 @@ Revi (`bots/review-pr`) posts a
 deterministic `revi/review` commit status on a PR head — `success` when 0
 findings meet `gate_severity` (default `high`), else `failure`. Add that
 context to another repository's required checks to make its verdict block the
-merge; it is already required here by ruleset 18857412. The verdict is a COUNT
+merge; ruleset 29414654 does not require it here (ADR-189: the CI is the
+gate). The verdict is a COUNT
 computed in the bot, never an LLM judgment; the review comments stay
 non-blocking advice. Pairs with the webhook
 `review_on_sync` opt-in (each push re-reviewed, so the status tracks the fixed

@@ -20,7 +20,7 @@
 #                 honest headline: two required contexts had NOTHING.
 #   unexpressible it cannot run on a developer's box, and `reason` says why.
 #
-# `required` — yes (in ruleset 18857412) · staged (in internal/ciguard's
+# `required` — yes (in ruleset 29414654) · staged (in internal/ciguard's
 # requiredChecks, ahead of the ruleset) · pending (documented promotion; `race`
 # and `mongo-conformance` are internal/ciguard's heldChecks, out of the ruleset
 # while the experimental delivery mode of docs/adr/173 lasts) · no.
@@ -125,7 +125,7 @@ jobs:
       everything but `./e2e` and `./pkg/sandbox/kubernetes` (test-native-exec's),
       while `task test` sets no `-count` and no CGO and
       caps packages at `-timeout 1200s` — a LOWER ceiling — over `./...`; CI
-      exports `CI=true`, which turns a skip into a hard failure at fourteen
+      exports `CI=true`, which turns a skip into a hard failure at fifteen
       sites, and no Taskfile test task sets it. `ci:gofmt` covers the job's own
       `gofmt -l` step with two deliberate differences its header argues: the
       TRACKED file list rather than the job's `find`-derived one, and the
@@ -144,7 +144,7 @@ jobs:
       The last shard also runs `task restapi:check` and `task
       templates:dispatch-bots:check` verbatim (ADR-189 D1), and every shard
       populates the dispatcher catalogue first, as `task test`'s dependency
-      `task templates:dispatch-bots` does (race-shard does not).
+      `task templates:dispatch-bots` does (race-shard does too).
 
   test-e2e:
     required: no
@@ -202,7 +202,8 @@ jobs:
     feeds: race
     checks: 3
     disposition: partial
-    members: ["test:race"]
+    members: ["test:race", "templates:dispatch-bots"]
+    inlined: ["templates:dispatch-bots"]
     residual: >-
       `task test:race` is `-timeout 1200s` against the job's 2400s, carries no
       `-count=1`, and runs the whole suite in one process rather than the
@@ -305,7 +306,7 @@ jobs:
     disposition: unwritten
     residual: >-
       docs/merge-policy.md records it as a promotion an admin has not applied
-      to ruleset 18857412 yet; internal/ciguard's requiredChecks does not stage
+      to ruleset 29414654 yet; internal/ciguard's requiredChecks does not stage
       it. Same docker shape as mongo-conformance (nats:2.14-alpine -js), so the
       member is a sibling of one that now exists.
 

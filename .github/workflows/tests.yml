@@ -1109,6 +1109,10 @@ jobs:
             sh scripts/chart-check-deps.sh charts/iterion
           fi
 
+      - name: Populate the dispatcher catalogue (task templates:dispatch-bots)
+        # As in test-unit: pkg/cli's catalogue tests fail under CI on the
+        # empty committed catalogue, and this job runs pkg/cli under -race.
+        run: bash scripts/ci/dispatch-bots-sync.sh
       - name: Race tests (shard ${{ matrix.shard }} of 3)
         # Each package gets 2400 s under -race, inside the job's 50-minute
         # ceiling (#2789). See the scripts/ci/testshards doc for why the
@@ -1208,7 +1212,7 @@ jobs:
     # runs on the debounced push, the nightly, a
     # dispatch and a `ci:full` pull request — `!cancelled()` and the heavy
     # literal, byte for byte, alone: no light run reaches it, so the tap skip
-    # has nothing left to skip. Out of ruleset 18857412 while the
+    # has nothing left to skip. Out of main's ruleset while the
     # experimental delivery mode lasts (ADR-173); a regression in the Mongo
     # store lands on `main` and the next heavy push run is what reddens.
     needs: [heavy-gate]
