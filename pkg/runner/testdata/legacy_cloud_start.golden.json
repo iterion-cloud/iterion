@@ -1,0 +1,116 @@
+{
+  "record": {
+    "admission": {
+      "checked_at": "\u003cvolatile\u003e",
+      "code": "context_match",
+      "context_version": 1,
+      "decision": "allowed",
+      "phase": "pre_model",
+      "policy": "legacy",
+      "reason": "resolved execution context matches the run record",
+      "workflow_revision": "hash"
+    },
+    "attempts": [
+      {
+        "budget": {
+          "max_cost_usd": 10,
+          "max_iterations": 50,
+          "max_tokens": 400000,
+          "warn_tokens": 300000
+        },
+        "cause": {
+          "kind": "started"
+        },
+        "id": "\u003cvolatile\u003e",
+        "started_at": "\u003cvolatile\u003e",
+        "workflow_hash": "hash"
+      }
+    ],
+    "birth_id": "\u003cvolatile\u003e",
+    "budget": {
+      "max_cost_usd": 10,
+      "max_iterations": 50,
+      "max_tokens": 400000,
+      "warn_tokens": 300000
+    },
+    "budget_overrides": {
+      "max_iterations": 50
+    },
+    "capacity_stamped_for": "sha256:a9032d0faccd7977d530484b5368c4dbc6c7c8964941a94a97a269c079c9f2ea",
+    "cas_version": 8,
+    "created_at": "\u003cvolatile\u003e",
+    "execution_context": {
+      "launch_surface": "cloudpublisher",
+      "lineage": {
+        "root_run_id": "cloud-legacy"
+      },
+      "policy": "legacy",
+      "run_store": {
+        "id": "\u003cvolatile\u003e",
+        "kind": "filesystem",
+        "namespace": "\u003cvolatile\u003e",
+        "required": true
+      },
+      "version": 1,
+      "workflow": {
+        "workflow_revision": "hash",
+        "workflow_root": "\u003cvolatile\u003e"
+      },
+      "workspace": {
+        "declared_mode": "auto",
+        "mode": "inherited",
+        "workspace_id": "\u003cvolatile\u003e"
+      }
+    },
+    "execution_epoch": "\u003cvolatile\u003e",
+    "file_path": "main.bot",
+    "finished_at": "\u003cvolatile\u003e",
+    "format_version": 1,
+    "id": "cloud-legacy",
+    "iterion_version": "\u003cvolatile\u003e",
+    "merge_claimed_at": "0001-01-01T00:00:00Z",
+    "name": "pixel-climb-vortexyeet-2665",
+    "outcome_seq": 1,
+    "owner_id": "u1",
+    "permission_mode": "auto",
+    "permission_override": "auto",
+    "public_contract": {
+      "effects": [
+        {
+          "description": "Writes nothing",
+          "name": "writes_nothing"
+        }
+      ],
+      "name": "probe",
+      "version": 1
+    },
+    "queued_at": "\u003cvolatile\u003e",
+    "runner_version": "\u003cvolatile\u003e",
+    "sandbox_default_image": "registry.example/sandbox@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "sandbox_override": "none",
+    "status": "finished",
+    "tenant_id": "team-1",
+    "updated_at": "\u003cvolatile\u003e",
+    "work_dir": "\u003cvolatile\u003e",
+    "workflow_hash": "hash",
+    "workflow_name": "main"
+  },
+  "events": [
+    "run_started",
+    "node_started",
+    "node_finished",
+    "run_finished"
+  ],
+  "writes": [
+    "SaveRun",
+    "SetRunnerVersion",
+    "SaveRun",
+    "SaveRun",
+    "SaveRun",
+    "AppendEvent:run_started",
+    "AppendEvent:node_started",
+    "AppendEvent:node_finished",
+    "UpdateRunStatus",
+    "AppendEvent:run_finished"
+  ]
+}

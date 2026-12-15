@@ -64,7 +64,6 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
-	"github.com/iterion-cloud/iterion/pkg/scripthost"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/supervise"
@@ -2298,9 +2297,9 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	}
 
 	// The binding the pickup observed rides the delivery: every later read
-	// of the run is made under it (readRun).
-	runCtx = withPickedRun(runCtx, pre.picked)
-	boundCtx, formatErr := store.BindRunValueFormat(runCtx, pre.preRun)
+	// of the run is made under it (readRun), and every write of a protocol-1
+	// run (bindPickedDelivery).
+	boundCtx, formatErr := bindPickedDelivery(runCtx, pre)
 	if formatErr != nil {
 		finalStatus = "value_format_refused"
 		logDeliveryErr(logger, "term-value-format", msg.RunID, delivery.Term())
@@ -3270,60 +3269,41 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	r.armProbeAnswer(msg, usage, finalizationRun, runLogger)
 	defer usage.waitProbeAnswer()
 
-	engineOpts := []runtime.EngineOption{
+	// The launch facts the message states, through the one projection the
+	// cloud publisher builds an Exact birth's preimage with
+	// (runtime.QueuedLaunchOptions), so the engine's post-birth stamp reads
+	// the facts the birth carries:
+	//   - the frozen pool stamp and content boundary: any document the run
+	//     writes keeps naming them, and the admission compares document ≡
+	//     message;
+	//   - the bot-resolution tier the isolation floor (#1959) judges, and the
+	//     workspace's trust and admitted commit (#1768), from the MESSAGE, not
+	//     a document read: a top-level untrusted run's document reads
+	//     untrusted, and the fork-lane admissions judge it;
+	//   - the publish-time `sandbox: auto` fallback image (schema v9), read
+	//     from the message so a redelivery or a checkpoint re-claim runs in
+	//     the same environment;
+	//   - the launch-time override choices, durable run intent: the run-doc
+	//     stamp persists a resume re-statement, so the next silent resume
+	//     replays the operator's latest choice;
+	//   - the execution context.
+	engineOpts := runtime.QueuedLaunchOptions(msg)
+	engineOpts = append(engineOpts,
 		runtime.WithLogger(runLogger),
-		runtime.WithWorkflowHash(msg.WorkflowHash),
 		runtime.WithWorkDir(workDir),
-		// The frozen pool stamp reaches the engine so any document the run
-		// writes (resume re-stamps, child flows) keeps naming the pool —
-		// the admission compares document ≡ message, and a doc the engine
-		// rebuilt without the stamp would contradict its own message.
-		runtime.WithRunnerPool(msg.RunnerPool),
-		// The launch fact the isolation floor (#1959) judges: which
-		// bot-resolution tier served this run. From the MESSAGE (queue v28),
-		// not a document read — the same doctrine as Trust above it — and
-		// the engine stamps it onto the document for the floors that read
-		// there (a local resume, a subbot's child row).
-		runtime.WithBotSourceTier(msg.BotSourceTier),
-		// The same stamping for the workspace's trust (#1768): the wire
-		// message carries Trust and RepoSHAExpected (the clone gate reads
-		// them), and the subbot child already stamps its document — without
-		// the twin here a TOP-LEVEL untrusted run's document read as
-		// trusted, and the fork-lane admissions (the sandbox credential
-		// refusal) never judged it. Empty-safe: a trusted launch stamps
-		// nothing, so this is inert until the lane marks a run untrusted.
-		runtime.WithTrust(msg.Trust, msg.RepoSHAExpected),
-		// The frozen content boundary rides beside the pool stamp: the
-		// same doc ≡ message rule, and a doc the engine rebuilt without it
-		// would read unstamped to every server-side guard.
-		runtime.WithContentBoundary(msg.ContentBoundary),
-		// The launch-time overrides an attempt carries are durable run
-		// intent: feeding them to the engine lets its run-doc stamp persist
-		// a resume re-statement, so the next silent resume (the retry
-		// sweeper, a studio answer) replays THE OPERATOR'S latest choice,
-		// not the launch's original one. Without this the re-state lived
-		// for one attempt (found by tour 2, executed).
-		// The launch-time overrides an attempt carries are durable run
-		// intent: feeding them to the engine lets its run-doc stamp persist
-		// a resume re-statement, so the next silent resume (the retry
-		// sweeper, a studio answer) replays THE OPERATOR'S latest choice,
-		// not the launch's original one. Without this the re-state lived
-		// for one attempt (found by tour 2, executed).
 		// Sandbox defaults from the operator config (ITERION_SANDBOX_DEFAULT /
 		// ITERION_SANDBOX_HOST_STATE). pkg/cli/run.go wires these for `iterion
 		// run`; the cloud runner must too — else cfg.Sandbox.* is read and
 		// dropped and a bot's `sandbox: auto` hard-errors on the kubernetes
 		// driver (host_state=auto has no host filesystem to bind).
 		runtime.WithSandboxDefault(r.cfg.SandboxDefault),
-		// The publish-time platform-resolved `sandbox: auto` fallback image
-		// (schema v9). Empty leaves the engine's own env/built-in resolution.
-		// Reading it from the MESSAGE, not a live setting, is what keeps a
-		// redelivery or checkpoint re-claim in the same environment.
-		runtime.WithSandboxDefaultImage(msg.SandboxImage),
 		runtime.WithSandboxHostStateDefault(r.cfg.SandboxHostState),
 		// CLI-strength override (ITERION_SANDBOX_OVERRIDE): "none" on a
 		// runner that is itself the isolation boundary beats a bot's inline
-		// sandbox block, so the run executes directly in the runner pod.
+		// sandbox block, so the run executes directly in the runner pod. A
+		// fact of this pod, not of the launch: an Exact run's birth leaves
+		// it unstated, and the post-birth stamp neither compares nor writes
+		// it.
 		runtime.WithSandboxOverride(r.cfg.SandboxOverride),
 		// Engine-side twin of Config.SandboxDrivers: the gate's probe and
 		// the engine select from the same set. Nil is a no-op (shipped
@@ -3342,14 +3322,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		// its cause. Cloud runs got strictly less recovery than a local
 		// `iterion run` of the same bot.
 		runtime.WithRecoveryDispatch(recovery.Dispatch(recovery.DefaultRecipes())),
-	}
-	// The launch-time overrides an attempt carries are durable run intent:
-	// feeding them to the engine lets its run-doc stamp persist a resume
-	// re-statement, so the next silent resume (the retry sweeper, a studio
-	// answer) replays THE OPERATOR'S latest choice, not the launch's
-	// original one. Without this the re-state lived for one attempt (found
-	// by tour 2, executed).
-	engineOpts = append(engineOpts, withEngineOverride(msg.Permission, msg.Codemode, msg.CodemodeBounds)...)
+	)
 	// The sealed push allowance rides to the sandbox's adopting subbot
 	// children (refused when theirs is wider); the gateway itself is bound
 	// by the sandbox, for a trusted sandboxed run only.
@@ -3358,9 +3331,6 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	}
 	if gitGateway != nil {
 		engineOpts = append(engineOpts, runtime.WithSandboxGitGateway(gitGateway.sandbox))
-	}
-	if msg.ExecutionContext != nil {
-		engineOpts = append(engineOpts, runtime.WithExecutionContext(msg.ExecutionContext))
 	}
 	// Replay the finalization decisions the launch took. Without these
 	// the cloud pod skips the merge (default autoMerge=false) and loses
@@ -3902,25 +3872,23 @@ func (r *Runner) failUnloadableIR(ctx context.Context, msg *queue.RunMessage, ca
 
 // applyBudgetOverrides folds launch-time budget overrides from the queue
 // message into the loaded workflow ("non-zero wins, zero inherits" — same
-// contract as the CLI flags and the local launch path). Must run before
-// applyCloudBudgetCeiling so the platform ceiling still clamps whatever the
-// tenant asked for. A malformed max_duration fails the run loudly rather
-// than silently running without the cap the caller asked for.
+// contract as the CLI flags and the local launch path), through
+// runtime.ApplyQueuedBudget, the projection the publisher births an Exact
+// run's budget with. Must run before applyCloudBudgetCeiling so the platform
+// ceiling still clamps whatever the tenant asked for. A malformed
+// max_duration fails the run loudly rather than silently running without the
+// cap the caller asked for.
 func applyBudgetOverrides(wf *ir.Workflow, b *queue.BudgetOverrides, logger *iterlog.Logger) error {
-	if wf == nil || b == nil {
-		return nil
-	}
-	o := *runtime.BudgetOverridesFromWire(b)
-	if o.IsZero() {
-		return nil
-	}
-	if err := o.Validate(); err != nil {
+	o, err := runtime.ApplyQueuedBudget(wf, b)
+	if err != nil {
 		// The publisher validates at launch; reaching this means a
 		// hand-crafted or corrupted message — same treatment as a tenant
 		// mismatch: corrupted queue entry, fail the run.
 		return fmt.Errorf("runner: launch budget override: %w", err)
 	}
-	ir.ApplyBudgetOverrides(wf, o)
+	if o == nil {
+		return nil
+	}
 	logger.Info("runner: launch budget overrides applied (cost=%.2f tokens=%d duration=%q iterations=%d branches=%d unlimited_workflow=%t)",
 		o.MaxCostUSD, o.MaxTokens, o.MaxDuration, o.MaxIterations, o.MaxParallelBranches, o.UnlimitedWorkflow)
 	return nil
@@ -4051,21 +4019,6 @@ func (r *Runner) launchOverridesFor(ctx context.Context, msg *queue.RunMessage, 
 // buildExecutor so the wiring is assertable: a binder missing here is a
 // capability that silently dies on every cloud run (the supervisor-steer
 // and operator-chat inbox was exactly that).
-// withEngineOverride carries the run-level override choices to the engine's
-// run-doc stamp: the permission gate and the codemode choice (mode + bounds
-// raise). A message carrying neither feeds no option — an absence must stay
-// an absence, never a stamped zero.
-func withEngineOverride(permission, codemode string, bounds *scripthost.Limits) []runtime.EngineOption {
-	var opts []runtime.EngineOption
-	if permission != "" {
-		opts = append(opts, runtime.WithPermissionOverride(permission))
-	}
-	if codemode != "" || bounds != nil {
-		opts = append(opts, runtime.WithCodemodeOverride(codemode, bounds))
-	}
-	return opts
-}
-
 func (r *Runner) executorSpec(ctx context.Context, msg *queue.RunMessage, wf *ir.Workflow, workDir string, logger *iterlog.Logger, hookObservers []func(store.Event), guard *runSecretGuard) (runview.ExecutorSpec, *metricsEmitter, error) {
 	operatorFallbacks, policyLadder := splitMsgFallback(msg.Fallback)
 	var zero runview.ExecutorSpec

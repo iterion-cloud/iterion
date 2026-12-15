@@ -4346,6 +4346,9 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	if p.runPolicyEffective != nil {
 		r.RunPolicy = p.runPolicyEffective(ctx, orgID, tenantID, spec.BotID)
 	}
+	// The deployment's `sandbox: auto` fallback image, read once: the queue
+	// message carries it, and an Exact birth states the same value.
+	sandboxImage := p.effectiveSandboxImage(ctx)
 	// A store whose birth policy is exact births a fresh launch through the
 	// birth port (launchBirth): phase 0 freezes the launch here, before the
 	// credential walk seals anything, so a launch the exact codec refuses
@@ -4358,7 +4361,11 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 			return runview.LaunchSubmission{}, err
 		}
 		if exact {
-			if exactBirth, err = freezeLaunchBirth(ctx, r, spec.SubmissionKey != ""); err != nil {
+			b, err := launchBundle(spec)
+			if err != nil {
+				return runview.LaunchSubmission{}, err
+			}
+			if exactBirth, err = freezeLaunchBirth(ctx, wf, p.store, r, queuedLaunchFacts(hash, runnerPool, sandboxImage, spec), b, spec.SubmissionKey != ""); err != nil {
 				return runview.LaunchSubmission{}, err
 			}
 		}
@@ -4706,7 +4713,7 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		// not pair this compile's IR with newer resources). The runner
 		// rebuilds the bundle from the store and verifies the version.
 		BotBundle:       queueBotBundleRef(spec.BotBundle),
-		SandboxImage:    p.effectiveSandboxImage(ctx),
+		SandboxImage:    sandboxImage,
 		AutoMemory:      spec.AutoMemory,
 		AmbientContext:  spec.AmbientContext,
 		Codemode:        spec.Codemode,

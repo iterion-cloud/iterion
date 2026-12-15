@@ -19,11 +19,14 @@ import (
 // refused with store.ErrRunDataIdentityChanged, never read as the run this
 // delivery picked up.
 //
-// The binding rides the context under a key of this package, not under the
-// store's own binding: the store compares its binding on every write, and the
-// engine's context, its subbot children's included, carries no data binding
-// until the runtime binds its own. Only the runner's reads apply it
-// (runReadContext).
+// The binding rides the context under a key of this package. The runner's
+// reads apply it (runReadContext). The store's own binding, which the store
+// compares on every write, is installed beside it for a run under the
+// incarnation data protocol only (bindPickedDelivery): such a run refuses
+// every unbound write, its pickup transition and the runner's build stamp
+// included, so its delivery's context, and the engine's derived from it,
+// carry the birth the pickup observed. A protocol-0 run's writes stay
+// unbound, as they always were.
 //
 // A binding the context already carries when the pickup observes the run —
 // what a queue message carrying its run's header binds — is compared with the
@@ -31,6 +34,24 @@ import (
 // refused at the pickup itself.
 
 type pickedRunKey struct{}
+
+// bindPickedDelivery binds ctx, the delivery's context past its pickup, to the
+// run the pickup observed (pre.picked, read as pre.preRun), once, before any
+// write of the delivery: the picked binding its reads apply, the run's value
+// format, and, for a run under the incarnation data protocol, the store's own
+// data binding. The writes of a protocol-1 run's execution (the runner's
+// build stamp, store.PrepareRunInvocation's read, the engine's pickup
+// transition) then reach that birth or none.
+func bindPickedDelivery(ctx context.Context, pre preconditionOutcome) (context.Context, error) {
+	bound, err := store.BindRunValueFormat(withPickedRun(ctx, pre.picked), pre.preRun)
+	if err != nil {
+		return nil, err
+	}
+	if pre.picked.Header().Protocol != store.IncarnationRunData {
+		return bound, nil
+	}
+	return store.WithRunDataBinding(bound, pre.picked)
+}
 
 // withPickedRun returns ctx carrying b, the binding of the run its delivery
 // picked up.
@@ -88,7 +109,8 @@ func carriesAnotherRun(ctx context.Context, id string) bool {
 // readRun reads run id through store.ObserveRun under runReadContext: the run
 // the delivery picked up is read under the binding its pickup observed, any
 // other run is observed afresh. The bound context ObserveRun returns stays
-// here: the runner's writes and the engine's context carry no data binding.
+// here: the runner's writes and the engine's context carry the store's data
+// binding only as bindPickedDelivery installed it.
 func readRun(ctx context.Context, runs store.RunStore, id string) (*store.Run, error) {
 	_, run, err := readRunBound(ctx, runs, id)
 	return run, err

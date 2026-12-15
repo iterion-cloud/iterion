@@ -5,6 +5,11 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/bundle"
+	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/queue"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -13,8 +18,11 @@ import (
 // before any admission effect.
 //
 //   - phase 0, freezeLaunchBirth: the launch document, its store-minted
-//     fields and its admission outputs left out, frozen by
-//     store.FreezeRunLaunch;
+//     fields and its admission outputs left out, stamped with what the
+//     runner's engine stamps from the queue message (the launch facts of
+//     runtime.QueuedLaunchOptions, the budget ask, the public contract, the
+//     bundle of the frozen snapshot) through runtime.QueuedLaunchPreimage,
+//     the one projection the runner builds its engine with;
 //   - phase 1, admit: the admission outputs join the preimage once each:
 //     the execution context, the pinned providers, the credential stamp,
 //     the content boundary, the launch map as the admission's injections
@@ -47,18 +55,23 @@ func (p *Publisher) launchBirthsExact(ctx context.Context) (bool, error) {
 }
 
 // freezeLaunchBirth is phase 0 of an Exact launch: r is the launch document
-// as the publisher built it so far. The copy it freezes leaves out the fields
-// the store mints (format, instants, version) and the execution context, an
-// admission output that joins in phase 1; r is left untouched. A submission
-// key records the launch's queued attempt as its submission attempt.
-func freezeLaunchBirth(ctx context.Context, r *store.Run, submission bool) (*launchBirth, error) {
+// as the publisher built it so far, facts the queue message's launch facts as
+// phase 0 knows them (queuedLaunchFacts), b the bundle of the launch's frozen
+// snapshot (launchBundle). The copy it freezes leaves out the fields the store
+// mints (format, instants, version) and the execution context, an admission
+// output that joins in phase 1, and is stamped as the engine a runner builds
+// for the message stamps its run (runtime.QueuedLaunchPreimage): the post-birth
+// stamp of that engine finds the birth equal. r is left untouched. A
+// submission key records the launch's queued attempt as its submission
+// attempt.
+func freezeLaunchBirth(ctx context.Context, wf *ir.Workflow, runs store.RunStore, r *store.Run, facts *queue.RunMessage, b *bundle.Bundle, submission bool) (*launchBirth, error) {
 	launch := *r
 	launch.FormatVersion = 0
 	launch.CreatedAt, launch.UpdatedAt = time.Time{}, time.Time{}
 	launch.QueuedAt, launch.SubmissionAttemptAt = nil, nil
 	launch.CASVersion = 0
 	launch.ExecutionContext = nil
-	preimage, err := store.FreezeRunLaunch(ctx, &launch)
+	preimage, err := runtime.QueuedLaunchPreimage(ctx, wf, runs, launch, facts, b)
 	if err != nil {
 		return nil, fmt.Errorf("cloudpublisher: freeze the launch of run %s: %w", r.ID, err)
 	}
@@ -68,6 +81,49 @@ func freezeLaunchBirth(ctx context.Context, r *store.Run, submission bool) (*lau
 		}
 	}
 	return &launchBirth{preimage: preimage}, nil
+}
+
+// queuedLaunchFacts is the queue message of a fresh launch as phase 0 knows
+// it: the launch facts the runner's engine stamps from the message
+// (runtime.QueuedLaunchOptions) and the launch's budget ask. Every field holds
+// the value SubmitLaunch's message carries, from the same source: hash and
+// runnerPool as resolved, sandboxImage as read once (effectiveSandboxImage),
+// the rest from spec. The message's budget is that ask as a donor's allowance
+// clamps it at admission (clampBudgetToGrant): a cap the runner's engine
+// tightens below the birth budget, never above it. The content boundary and
+// the execution context are admission outputs, which join the preimage in
+// phase 1 (admit).
+func queuedLaunchFacts(hash, runnerPool, sandboxImage string, spec runview.LaunchSpec) *queue.RunMessage {
+	return &queue.RunMessage{
+		WorkflowHash:    hash,
+		RunnerPool:      runnerPool,
+		BotSourceTier:   spec.BotSourceTier,
+		Trust:           spec.Trust,
+		RepoSHAExpected: spec.RepoSHAExpected,
+		SandboxImage:    sandboxImage,
+		Permission:      spec.Permission,
+		Codemode:        spec.Codemode,
+		CodemodeBounds:  spec.CodemodeBounds,
+		Budget:          budgetForWire(spec.Budget),
+	}
+}
+
+// launchBundle is the bundle a runner materializes from the snapshot the
+// launch froze (spec.BotBundle), opened as the runner opens its own
+// materialization: the launch's materialization of the same snapshot
+// (spec.BundleDir) at its entry (spec.BundleEntry). nil for a launch that
+// froze no snapshot or holds no materialization of it: its birth states no
+// bundle, and a bundle the runner resolves from its own image is the pod's.
+func launchBundle(spec runview.LaunchSpec) (*bundle.Bundle, error) {
+	ref := spec.BotBundle
+	if ref == nil || (ref.SnapshotDigest == "" && len(ref.Snapshot) == 0) || spec.BundleDir == "" {
+		return nil, nil
+	}
+	b, err := bundle.OpenDirEntry(spec.BundleDir, spec.BundleEntry)
+	if err != nil {
+		return nil, fmt.Errorf("cloudpublisher: open the bundle of bot %s the launch froze: %w", ref.Slug, err)
+	}
+	return b, nil
 }
 
 // admit is phase 1 of an Exact launch: the admission outputs r carries join

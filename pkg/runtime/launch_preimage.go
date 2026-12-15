@@ -298,7 +298,11 @@ type bornExactStart struct {
 // immutable launch projection, and every execution fact the stamp writes. It
 // writes nothing.
 //
-//   - Equal: the run was born from this engine's options (LaunchPreimage).
+//   - Equal: the run was born from this engine's options (LaunchPreimage),
+//     or from the queue message that delivers it (QueuedLaunchPreimage).
+//   - A host-stated launch field the birth leaves unstated
+//     (hostStatedLaunchFields): the host's value is neither compared nor
+//     written, and the run keeps its birth's.
 //   - The engine's budget caps (Budget's execution sub-fields) differ from
 //     the run's effective budget, none looser than the birth's
 //     (Run.BirthBudget, never the effective budget an earlier start or a
@@ -330,6 +334,7 @@ func (e *Engine) compareBornExact(ctx context.Context, run *store.Run, inputs ma
 	var refused error
 	for _, d := range diffs {
 		switch {
+		case unstatedHostFact(d.Field, run):
 		case d.Launch:
 			return bornExactStart{}, &LaunchContradictionError{RunID: run.ID, Field: d.Field, Launch: true}
 		case refused != nil:
@@ -347,6 +352,32 @@ func (e *Engine) compareBornExact(ctx context.Context, run *store.Run, inputs ma
 		return bornExactStart{}, refused
 	}
 	return start, nil
+}
+
+// hostStatedLaunchFields are the launch fields an engine's options may state
+// from the host it runs on rather than from the launch, each with whether a
+// run states it: the sandbox override a runner's configuration sets, and the
+// bundle a runner materializes, or resolves from its own image, with its
+// pod-local path. A launch that states one (a local launch's --sandbox, its
+// bundle) freezes it in its birth, compared as every launch field is. A birth
+// that leaves one unstated (a cloud launch, whose runner's pod is not its
+// launcher) leaves it to the host: the post-birth stamp neither compares it
+// nor writes it (unstatedHostFact, ADR-181 D3).
+var hostStatedLaunchFields = map[string]func(*store.Run) bool{
+	"SandboxOverride":   func(r *store.Run) bool { return r.SandboxOverride != "" },
+	"BundleHash":        func(r *store.Run) bool { return r.BundleHash != "" },
+	"BundlePath":        func(r *store.Run) bool { return r.BundlePath != "" },
+	"BundleName":        func(r *store.Run) bool { return r.BundleName != "" },
+	"BundleVersion":     func(r *store.Run) bool { return r.BundleVersion != "" },
+	"BundleWorkflow":    func(r *store.Run) bool { return r.BundleWorkflow != "" },
+	"BundleDisplayName": func(r *store.Run) bool { return r.BundleDisplayName != "" },
+}
+
+// unstatedHostFact reports whether field is a host-stated launch field
+// (hostStatedLaunchFields) the birth born leaves unstated.
+func unstatedHostFact(field string, born *store.Run) bool {
+	stated, ok := hostStatedLaunchFields[field]
+	return ok && !stated(born)
 }
 
 // stampBornExact makes the one write of an Exact start compareBornExact

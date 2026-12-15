@@ -137,18 +137,24 @@ Birth runs in four phases. Each phase states the effects it is allowed to have.
 - Only the admission park (`SaveParkedLaunchRun`) shares the insert.
 - A refusal runs Phase 1's compensations.
 - The cloud launch births through this port (`store.PersistLaunchBirth`, P8a) when its store's policy is exact; a legacy launch keeps its whole-document save.
+- Its preimage is the one projection of the queue message the runner builds its engine with (`runtime.QueuedLaunchPreimage`, P8d #4290): the launch facts the runner's engine stamps from the message (`runtime.QueuedLaunchOptions`), the workflow's budget under the message's ask, its public contract and the identity of the bundle the launch froze. The runner's post-birth stamp finds that birth equal.
 
 **Phase 3 — post-birth.**
 - This phase covers attachment promotion, retry arming, the pickup claim, the pod's effective budget snapshot and the reconciliation of `ExecutionContext.Workspace`.
 - Each is persisted by its existing granular writer, **never by saving the preimage again**.
 - The engine's post-birth stamp compares only the **immutable launch projection**, and finds it equal: zero saves.
-- The runner does not start a run bound Exact × Incarnation yet: its delivery reads the run through `PrepareRunInvocation`, which loads it without its data binding and so refuses a protocol-1 run (#4290). Once it reads one, its pickup starts on the inputs read with the run, in their exact value class, never on the queue message's JSON-decoded vars (`pickupLaunchVars`).
-- Today the publisher's resume (`SubmitResume`) loads the prior run with a bare `LoadRun`, which refuses a protocol-1 run: it refuses a parked Exact cloud launch.
+- The runner starts a run bound Exact × Incarnation (P8d, #4290). Its delivery installs the data binding its pickup observed once, before any write (`bindPickedDelivery`): the runner's build stamp, `PrepareRunInvocation` and the engine's pickup transition reach that birth or none. A protocol-0 run's writes stay unbound. Its pickup starts on the inputs read with the run, in their exact value class, never on the queue message's JSON-decoded vars (`pickupLaunchVars`).
+- A parked Exact cloud launch wakes under its binding (#4305, PR #4395): the retry sweeper's claim and the publisher's resume (`SubmitResume`) read a run a bare read refuses for want of its binding again through the door, and keep that binding for its writes; a protocol-0 run is read and written unbound, as before. The store-side slot reconcile, which still reads an Exact holder bare, and the other bare readers a parked Exact run meets are #4394.
 
 **Field classification.** A reflection test classifies every `store.Run` field,
 down to sub-fields where a field mixes phases:
 - `ExecutionContext.Workspace` is execution; the rest of `ExecutionContext` is launch.
-- `Budget` is split the same way.
+- `Budget` is split the same way: its caps are execution, its warning threshold (`WarnTokens`) is launch, and the caps the birth granted (`BirthBudget`) are launch.
+
+**Host facts** (P8d, #4290). The engine that starts a run states some facts from its host, not from the launch:
+- The caps a pod's platform ceiling or a donor's allowance tightens are execution sub-fields of `Budget`: the start writes them through `SetRunBudgetSnapshot`, never looser than `BirthBudget`.
+- The sandbox override of a runner's configuration (`SandboxOverride`) and the bundle a runner materializes, or resolves from its own image (`BundleHash`, `BundleName`, `BundleVersion`, `BundleWorkflow`, `BundleDisplayName`, and `BundlePath`, its pod-local directory), stay launch fields: a local launch states them (`--sandbox`, its bundle) and its resume reads them.
+- The post-birth stamp compares those only where the birth states them (`hostStatedLaunchFields`). A cloud birth states the identity of the bundle its launch froze, and no path and no sandbox override: a pod's value is then neither compared nor written.
 
 **Replay invariant (Mongo `LaunchPersistenceGuard`).** The guard's callbacks are
 replayable (`pkg/store/launch_persistence.go:31`). Therefore:
@@ -159,7 +165,7 @@ replayable (`pkg/store/launch_persistence.go:31`). Therefore:
 The states that follow:
 - **After an abort:** no row, and the caller's state is unchanged.
 - **After an uncertain commit:** the launch is reported as not persisted, as today.
-- **After a commit:** the cloud launch adopts the receipt at once. A later failure, a request cancelled past the commit included, is its rollback's to end (`LAUNCH_FAILED`), under the birth's binding without the request's cancellation.
+- **After a commit:** the cloud launch adopts the receipt at once. A later failure, a request cancelled past the commit included, is its rollback's to end (`LAUNCH_FAILED`), under the birth's binding without the request's cancellation. A parked launch's phase 3 is made without the request's cancellation, so a request cancelled past its birth leaves the park standing with its retry armed, as a legacy park (#4305, PR #4395); the deadline that phase lacks is #4394.
 
 `PrepareRunInvocation` refuses a reserved sub-bot birth under a guard, because
 `Publish` consumes the reservation on entry (`pkg/store/mongo/run_birth.go:85`).
@@ -366,6 +372,7 @@ under a named code mutation and runs the D9 lane, tagged and untagged.
 | P8a | Publisher exclusive birth (`PersistLaunchBirth`) | P4 |
 | P8b | Acknowledged replay: no write, pinned | P8a |
 | P8c | Conditional completion that preserves the incarnation (D3) | P8a |
+| P8d | Runner starts a cloud-born Exact run: the delivery binds the protocol-1 execution; the publisher births through the runner's stamp projection; host facts (D3) | P8a, P5c |
 | P9 | Runtime numeric contract from the bound format | P5b, P6, P7a |
 | P9b | Backend and sandbox value transport + class guard + four-path parity (D8) | P3 |
 | P10 | Remaining protocol-1 gates, one PR each: rewind, Mongo query and index paths, cleanup, signed URLs, stream selection | P1, D7 |
