@@ -31,6 +31,7 @@ const (
 	cliReproduceRecipe = "../../scripts/ci/reproduce-cli.sh"
 	cliVerifyScript    = "../../scripts/ci/verify-cli.sh"
 	cliFetchGoScript   = "../../scripts/ci/fetch-go.sh"
+	cliFetchNodeScript = "../../scripts/ci/fetch-node.sh"
 	cliDryRunWorkflow  = "../../.github/workflows/reproducibility.yml"
 	cliNodeVersion     = "../../.node-version"
 
@@ -46,23 +47,67 @@ const (
 	// on the PATH of the job's later steps: the jobs that compare, sign and
 	// attach run `go version -m` with it, never with actions/setup-go's.
 	cliGoInstallRun = "set -euo pipefail\nbash scripts/ci/fetch-go.sh \"$RELEASE_GO\" \"$RUNNER_TEMP/go-dist\"\necho \"$RUNNER_TEMP/go-dist/go/bin\" >> \"$GITHUB_PATH\"\n"
+	// cliNodeInstallRun installs the Node .node-version pins from nodejs.org
+	// for the rebuild, which reads it as REPRODUCE_NODEROOT (cliNodeRoot):
+	// nothing reaches the job's PATH.
+	cliNodeInstallRun = `bash scripts/ci/fetch-node.sh "$(cat .node-version)" "$RUNNER_TEMP/node-dist"`
+	cliNodeRoot       = "${{ runner.temp }}/node-dist/node"
+	cliGoInstallName  = "Install the release's Go from go.dev"
+	// cliLatestRun is the release job's latest predicate, byte for byte: it
+	// runs before the probe and the digest check, in the job that attaches.
+	cliLatestRun = `set -euo pipefail
+VERSION="${TAG#v}"
+export VERSION
+# The checkout persists no credential: this listing alone gets the
+# token, through the environment.
+if [ -n "${GH_TOKEN:-}" ]; then
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader"
+  GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+  export GIT_CONFIG_VALUE_0
+fi
+tags="$(git ls-remote --tags --refs origin 'v*')"
+printf '%s\n' "$tags" | bash scripts/ci/release-line-latest.sh >> "$GITHUB_OUTPUT"
+`
 	// cliHostedRunner is the runner of the jobs that rebuild and compare: a
 	// GitHub-hosted image, fresh for each job, named literally.
 	cliHostedRunner = "ubuntu-latest"
 )
 
-// cliStep is a step as these guards read it.
+// cliStep is a step as these guards read it: every key GitHub honours on a
+// step. A key beside them is kept in Unknown, never dropped unread.
 type cliStep struct {
 	ID               string            `yaml:"id"`
 	Name             string            `yaml:"name"`
 	Uses             string            `yaml:"uses"`
 	If               string            `yaml:"if"`
 	ContinueOnError  string            `yaml:"continue-on-error"`
+	TimeoutMinutes   string            `yaml:"timeout-minutes"`
 	Shell            string            `yaml:"shell"`
 	WorkingDirectory string            `yaml:"working-directory"`
 	With             map[string]string `yaml:"with"`
 	Env              map[string]string `yaml:"env"`
 	Run              string            `yaml:"run"`
+	Unknown          []string          `yaml:"-"`
+}
+
+// cliStepKeys are the step keys cliStep reads.
+var cliStepKeys = []string{"id", "name", "uses", "if", "continue-on-error", "timeout-minutes", "shell", "working-directory", "with", "env", "run"}
+
+func (s *cliStep) UnmarshalYAML(n *yaml.Node) error {
+	type plain cliStep
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		return err
+	}
+	*s = cliStep(p)
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if k := n.Content[i].Value; !slices.Contains(cliStepKeys, k) {
+				s.Unknown = append(s.Unknown, k)
+			}
+		}
+	}
+	return nil
 }
 
 func (s cliStep) label() string {
@@ -72,10 +117,89 @@ func (s cliStep) label() string {
 	return s.Uses
 }
 
-// key is what a step does, its name and its action's pinned SHA aside.
+// key writes every field of a step, for a message.
 func (s cliStep) key() string {
-	uses, _, _ := strings.Cut(s.Uses, "@")
-	return fmt.Sprintf("uses=%s id=%s if=%s continue-on-error=%s shell=%s working-directory=%s with=%v env=%v run=%q", uses, s.ID, s.If, s.ContinueOnError, s.Shell, s.WorkingDirectory, s.With, s.Env, s.Run)
+	return fmt.Sprintf("name=%q uses=%s id=%s if=%s continue-on-error=%s timeout-minutes=%s shell=%s working-directory=%s with=%v env=%v run=%q unknown=%v", s.Name, s.Uses, s.ID, s.If, s.ContinueOnError, s.TimeoutMinutes, s.Shell, s.WorkingDirectory, s.With, s.Env, s.Run, s.Unknown)
+}
+
+// cliUsesKey is a step's uses as GitHub resolves it: the owner and the
+// repository case-insensitively, the path inside it and the ref as written.
+func cliUsesKey(uses string) string {
+	action, ref, hasRef := strings.Cut(uses, "@")
+	parts := strings.SplitN(action, "/", 3)
+	for i := 0; i < len(parts) && i < 2; i++ {
+		parts[i] = strings.ToLower(parts[i])
+	}
+	key := strings.Join(parts, "/")
+	if hasRef {
+		key += "@" + ref
+	}
+	return key
+}
+
+// cliUses reports whether a step uses the action (`owner/repo@`, or a
+// prefix of it), its owner and repository compared as GitHub resolves them.
+func cliUses(s cliStep, action string) bool {
+	return exactUsesAny(s.Uses, []string{action})
+}
+
+// cliCommitSHA is a ref that names one commit: a tag or a branch can move.
+var cliCommitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// cliStepDiff compares a step with its pin, field by field, and lists every
+// field that differs. A pin whose uses ends in "@" holds the action at a
+// full commit sha, any one: which sha is the Renovate bump's and the
+// review's; any other uses is compared whole.
+func cliStepDiff(got, want cliStep) []string {
+	var diffs []string
+	field := func(name, g, w string) {
+		if g != w {
+			diffs = append(diffs, fmt.Sprintf("%s %q, want %q", name, g, w))
+		}
+	}
+	gotUses, wantUses := cliUsesKey(got.Uses), cliUsesKey(want.Uses)
+	if strings.HasSuffix(wantUses, "@") {
+		if action, ref, ok := strings.Cut(gotUses, "@"); ok {
+			if !cliCommitSHA.MatchString(ref) {
+				diffs = append(diffs, fmt.Sprintf("uses %q at %q, want a full 40-character commit sha", action, ref))
+			}
+			gotUses = action + "@"
+		}
+	}
+	field("id", got.ID, want.ID)
+	field("name", got.Name, want.Name)
+	field("uses", gotUses, wantUses)
+	field("if", got.If, want.If)
+	field("continue-on-error", got.ContinueOnError, want.ContinueOnError)
+	field("timeout-minutes", got.TimeoutMinutes, want.TimeoutMinutes)
+	field("shell", got.Shell, want.Shell)
+	field("working-directory", got.WorkingDirectory, want.WorkingDirectory)
+	field("run", got.Run, want.Run)
+	if !maps.Equal(got.With, want.With) {
+		diffs = append(diffs, fmt.Sprintf("with %v, want %v", got.With, want.With))
+	}
+	if !maps.Equal(got.Env, want.Env) {
+		diffs = append(diffs, fmt.Sprintf("env %v, want %v", got.Env, want.Env))
+	}
+	if len(got.Unknown) != 0 || len(want.Unknown) != 0 {
+		diffs = append(diffs, fmt.Sprintf("keys %v beside the ones this guard reads, want %v", got.Unknown, want.Unknown))
+	}
+	return diffs
+}
+
+// cliPinFindings holds a job's steps to their pins, step for step: the same
+// number of steps, each equal to its pin in every field (cliStepDiff).
+func cliPinFindings(where string, got, want []cliStep) []string {
+	var findings []string
+	if len(got) != len(want) {
+		findings = append(findings, fmt.Sprintf("%s runs %d steps, want exactly %d: no step may be added or dropped", where, len(got), len(want)))
+	}
+	for i := range min(len(got), len(want)) {
+		if diffs := cliStepDiff(got[i], want[i]); len(diffs) != 0 {
+			findings = append(findings, fmt.Sprintf("%s step %d (%q) is not its pin: %s", where, i, got[i].label(), strings.Join(diffs, "; ")))
+		}
+	}
+	return findings
 }
 
 type cliJob struct {
@@ -85,6 +209,10 @@ type cliJob struct {
 	RunsOn          any               `yaml:"runs-on"`
 	Outputs         map[string]string `yaml:"outputs"`
 	Permissions     map[string]string `yaml:"permissions"`
+	Env             map[string]string `yaml:"env"`
+	Defaults        yaml.Node         `yaml:"defaults"`
+	Container       yaml.Node         `yaml:"container"`
+	Services        yaml.Node         `yaml:"services"`
 	Strategy        struct {
 		Matrix struct {
 			Include []map[string]string `yaml:"include"`
@@ -96,6 +224,8 @@ type cliJob struct {
 type cliWorkflow struct {
 	On          map[string]yaml.Node `yaml:"on"`
 	Permissions map[string]string    `yaml:"permissions"`
+	Env         map[string]string    `yaml:"env"`
+	Defaults    yaml.Node            `yaml:"defaults"`
 	Jobs        map[string]cliJob    `yaml:"jobs"`
 }
 
@@ -146,7 +276,7 @@ func cliExpandMatrix(s string, leg map[string]string) string {
 // cliIsGoInstall reports whether s is exactly the go.dev install of the
 // toolchain job's Go that puts it on the job's PATH.
 func cliIsGoInstall(s cliStep) bool {
-	return s.Run == cliGoInstallRun && maps.Equal(s.Env, map[string]string{"RELEASE_GO": cliToolchainGo}) && s.Uses == "" && s.If == "" && s.ContinueOnError == "" && s.Shell == "" && s.WorkingDirectory == "" && len(s.With) == 0
+	return s.Run == cliGoInstallRun && maps.Equal(s.Env, map[string]string{"RELEASE_GO": cliToolchainGo}) && s.Uses == "" && s.If == "" && s.ContinueOnError == "" && s.Shell == "" && s.WorkingDirectory == "" && s.TimeoutMinutes == "" && len(s.Unknown) == 0 && len(s.With) == 0
 }
 
 // cliGoPathFindings refuses, in every job of a workflow, a step writing
@@ -170,7 +300,7 @@ func cliSetupGoFindings(path string, wf cliWorkflow, jobs ...string) []string {
 	var findings []string
 	for _, name := range jobs {
 		for _, st := range wf.Jobs[name].Steps {
-			if strings.HasPrefix(st.Uses, "actions/setup-go@") {
+			if cliUses(st, "actions/setup-go@") {
 				findings = append(findings, fmt.Sprintf("%s job %s installs Go through actions/setup-go, the build legs' channel: it fetches the toolchain job's Go from go.dev", path, name))
 			}
 		}
@@ -188,6 +318,106 @@ func cliHostedFindings(path string, wf cliWorkflow, jobs ...string) []string {
 			findings = append(findings, fmt.Sprintf("%s job %s runs on %v, want the literal %s", path, name, got, cliHostedRunner))
 		}
 	}
+	return findings
+}
+
+// cliRebuildNodeFindings holds a workflow's reproduce job to its own Node:
+// no actions/setup-node at any ref (the frontend job's channel), one plain
+// step running fetch-node.sh before the rebuild, and the rebuild reading the
+// Node it unpacked as REPRODUCE_NODEROOT.
+func cliRebuildNodeFindings(path string, wf cliWorkflow) []string {
+	var findings []string
+	job := wf.Jobs["reproduce"]
+	fetch, rebuild := -1, -1
+	for i, st := range job.Steps {
+		if cliUses(st, "actions/setup-node") {
+			findings = append(findings, fmt.Sprintf("%s job reproduce step %q installs Node through actions/setup-node, the frontend job's channel: the rebuild fetches its Node from nodejs.org", path, st.label()))
+		}
+		if strings.Contains(st.Run, "fetch-node.sh") {
+			if fetch >= 0 || st.Run != cliNodeInstallRun || st.Uses != "" || st.If != "" || st.ContinueOnError != "" || st.Shell != "" || st.WorkingDirectory != "" || st.TimeoutMinutes != "" || len(st.Unknown) != 0 || len(st.With) != 0 || len(st.Env) != 0 {
+				findings = append(findings, fmt.Sprintf("%s job reproduce step %q is not the one plain nodejs.org install %q", path, st.label(), cliNodeInstallRun))
+			}
+			fetch = i
+		}
+		if st.ID == "rebuild" {
+			rebuild = i
+			if st.Env["REPRODUCE_NODEROOT"] != cliNodeRoot {
+				findings = append(findings, fmt.Sprintf("%s job reproduce step %q builds with REPRODUCE_NODEROOT %q, want the Node fetch-node.sh unpacked, %s", path, st.label(), st.Env["REPRODUCE_NODEROOT"], cliNodeRoot))
+			}
+		}
+	}
+	if fetch < 0 || rebuild < 0 || fetch > rebuild {
+		findings = append(findings, fmt.Sprintf("%s job reproduce does not install its Node from nodejs.org (step %d) before it rebuilds (step %d)", path, fetch, rebuild))
+	}
+	return findings
+}
+
+// cliShellEnvKey reports whether an environment key changes how bash runs
+// every `run:` it reaches: a file it sources first (BASH_ENV, ENV), a
+// function it imports in place of a command (BASH_FUNC_*), options it starts
+// with (SHELLOPTS, BASHOPTS).
+func cliShellEnvKey(k string) bool {
+	return k == "BASH_ENV" || k == "ENV" || k == "SHELLOPTS" || k == "BASHOPTS" || strings.HasPrefix(k, "BASH_FUNC_")
+}
+
+// cliExecutionFindings holds a CLI workflow to an allowlist of what reaches
+// its steps: nothing but what each step names. It refuses `env:` and
+// `defaults:` at the workflow level; on each CLI job (jobs), `env:`,
+// `defaults:`, `container:` and `services:`; on each step of a CLI job, a
+// `shell:` other than bash, a `working-directory:` and any key cliStep does
+// not read; on any step of the workflow, a shell-start environment key
+// (cliShellEnvKey) and, on an exact-tag probe step (exactProbeRun), any
+// `env:`. Each step's own env is held by its pin (cliPinFindings) where the
+// job is pinned step for step.
+func cliExecutionFindings(path string, wf cliWorkflow, jobs ...string) []string {
+	var findings []string
+	if wf.Defaults.Kind != 0 {
+		findings = append(findings, fmt.Sprintf("%s sets defaults: at the workflow level: a default shell or working directory changes how every pinned run: executes", path))
+	}
+	if len(wf.Env) != 0 {
+		findings = append(findings, fmt.Sprintf("%s sets env %v at the workflow level: it reaches every step of every job, actions included; a step names its own env", path, slices.Sorted(maps.Keys(wf.Env))))
+	}
+	for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
+		for _, st := range wf.Jobs[jobName].Steps {
+			where := fmt.Sprintf("%s job %s step %q", path, jobName, st.label())
+			for _, k := range slices.Sorted(maps.Keys(st.Env)) {
+				if cliShellEnvKey(k) {
+					findings = append(findings, fmt.Sprintf("%s sets env %s, which bash reads before every command it runs", where, k))
+				}
+			}
+			if exactProbeRun(st.Run) != nil && len(st.Env) != 0 {
+				findings = append(findings, fmt.Sprintf("%s probes with env %v: a probe step carries no env:", where, slices.Sorted(maps.Keys(st.Env))))
+			}
+		}
+	}
+	for _, name := range jobs {
+		job, ok := wf.Jobs[name]
+		if !ok {
+			findings = append(findings, fmt.Sprintf("%s has no %s job", path, name))
+			continue
+		}
+		if len(job.Env) != 0 {
+			findings = append(findings, fmt.Sprintf("%s job %s sets env %v at the job level: it reaches every step of the job, actions included; a step names its own env", path, name, slices.Sorted(maps.Keys(job.Env))))
+		}
+		for key, node := range map[string]yaml.Node{"defaults": job.Defaults, "container": job.Container, "services": job.Services} {
+			if node.Kind != 0 {
+				findings = append(findings, fmt.Sprintf("%s job %s sets %s:, which changes where or how its pinned steps run", path, name, key))
+			}
+		}
+		for _, st := range job.Steps {
+			where := fmt.Sprintf("%s job %s step %q", path, name, st.label())
+			if st.Shell != "" && st.Shell != "bash" {
+				findings = append(findings, fmt.Sprintf("%s runs in shell %q: a CLI step runs in the runner's bash, shell absent or exactly bash", where, st.Shell))
+			}
+			if st.WorkingDirectory != "" {
+				findings = append(findings, fmt.Sprintf("%s sets working-directory %q: a CLI step runs in the checkout", where, st.WorkingDirectory))
+			}
+			if len(st.Unknown) != 0 {
+				findings = append(findings, fmt.Sprintf("%s sets %v, keys this guard does not read", where, st.Unknown))
+			}
+		}
+	}
+	slices.Sort(findings)
 	return findings
 }
 
@@ -225,7 +455,7 @@ func cliArtifactFindings(t *testing.T, path string, wf cliWorkflow) []string {
 			legs = []map[string]string{{}}
 		}
 		for _, st := range job.Steps {
-			if !strings.HasPrefix(st.Uses, "actions/upload-artifact@") {
+			if !cliUses(st, "actions/upload-artifact@") {
 				continue
 			}
 			if !strings.HasSuffix(st.With["name"], cliAttempt) {
@@ -238,7 +468,7 @@ func cliArtifactFindings(t *testing.T, path string, wf cliWorkflow) []string {
 	}
 	for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
 		for _, st := range wf.Jobs[jobName].Steps {
-			if !strings.HasPrefix(st.Uses, "actions/download-artifact@") {
+			if !cliUses(st, "actions/download-artifact@") {
 				continue
 			}
 			name := st.With["name"]
@@ -286,18 +516,84 @@ func cliSigningSequence(targets []string) []cliStep {
 		fmt.Fprintf(&bins, " %s", bin)
 		fmt.Fprintf(&sign, "cosign sign-blob --yes %s --output-signature=%s.sig --output-certificate=%s.pem\n", bin, bin, bin)
 	}
-	sbom := func(format, out string) cliStep {
-		return cliStep{Uses: "anchore/sbom-action@", With: map[string]string{"file": "set/iterion-linux-amd64", "format": format, "output-file": out, "upload-artifact": "false", "upload-release-assets": "false"}}
+	sbom := func(name, format, out string) cliStep {
+		return cliStep{Name: name, Uses: "anchore/sbom-action@", With: map[string]string{"file": "set/iterion-linux-amd64", "format": format, "output-file": out, "upload-artifact": "false", "upload-release-assets": "false"}}
 	}
 	return []cliStep{
-		sbom("spdx-json", "set/iterion-sbom.spdx.json"),
-		sbom("cyclonedx-json", "set/iterion-sbom.cdx.json"),
-		{Uses: "sigstore/cosign-installer@"},
-		{Shell: "bash", Run: "sh scripts/ci/exact-tag-probe.sh --payload" + bins.String()},
-		{Env: map[string]string{"REBUILD_SUMS": cliRebuildSums}, Run: sign.String()},
-		{ID: "set", Run: `bash scripts/ci/verify-cli.sh check-set set >> "$GITHUB_OUTPUT"`},
-		{Shell: "bash", Run: "sh scripts/ci/exact-tag-probe.sh --payload set/*"},
+		sbom("Generate SBOM (syft, SPDX + CycloneDX)", "spdx-json", "set/iterion-sbom.spdx.json"),
+		sbom("Generate SBOM (CycloneDX flavour)", "cyclonedx-json", "set/iterion-sbom.cdx.json"),
+		{Name: "Install cosign", Uses: "sigstore/cosign-installer@"},
+		{Name: "Probe the binaries before signing them", Shell: "bash", Run: "sh scripts/ci/exact-tag-probe.sh --payload" + bins.String()},
+		{Name: "Sign binaries (cosign keyless OIDC)", Env: map[string]string{"REBUILD_SUMS": cliRebuildSums}, Run: sign.String()},
+		{Name: "Check the signed set", ID: "set", Run: `bash scripts/ci/verify-cli.sh check-set set >> "$GITHUB_OUTPUT"`},
+		{Name: "Probe what the artifact uploads", Shell: "bash", Run: "sh scripts/ci/exact-tag-probe.sh --payload set/*"},
 		{Uses: "actions/upload-artifact@", With: map[string]string{"name": "cli-signed" + cliAttempt, "path": "set/*", "if-no-files-found": "error"}},
+	}
+}
+
+// cliComparingSequence is verify-and-sign's steps up to and including its
+// comparison, step for step: the checkout, the go.dev Go, one download per
+// target in verify-cli.sh's order, the comparison. Nothing else runs in the
+// job that holds the signing token before it compares.
+func cliComparingSequence(targets []string) []cliStep {
+	seq := []cliStep{
+		{Uses: "actions/checkout@", With: map[string]string{"persist-credentials": "false"}},
+		{Name: cliGoInstallName, Env: map[string]string{"RELEASE_GO": cliToolchainGo}, Run: cliGoInstallRun},
+	}
+	for _, target := range targets {
+		goos, goarch, _ := strings.Cut(target, "/")
+		seq = append(seq, cliStep{Uses: "actions/download-artifact@", With: map[string]string{"name": "cli-unsigned-" + goos + "-" + goarch + cliAttempt, "path": "candidate/" + goos + "-" + goarch}})
+	}
+	return append(seq, cliStep{Name: "Compare every binary with its rebuild from the tag", Env: map[string]string{"FRONTEND_TREE": cliFrontendTree, "REBUILD_SUMS": cliRebuildSums, "REBUILD_FRONTEND": cliRebuildFront}, Run: cliCompareRun})
+}
+
+// cliToolchainSteps is the toolchain job's steps, step for step: the
+// checkout, go.mod's minor, setup-go's newest patch of it, the exact version
+// it outputs. Nothing else, no env on any of them, reaches the Go it
+// resolves.
+func cliToolchainSteps() []cliStep {
+	return []cliStep{
+		{Uses: "actions/checkout@", With: map[string]string{"persist-credentials": "false"}},
+		{Name: "Go minor from go.mod", ID: "go-minor", Shell: "bash", Run: `echo "version=$(awk '$1 == "go" { split($2, v, "."); print v[1] "." v[2]; exit }' go.mod)" >> "$GITHUB_OUTPUT"`},
+		{Uses: "actions/setup-go@", With: map[string]string{"go-version": "${{ steps.go-minor.outputs.version }}", "check-latest": "true", "cache": "false"}},
+		{Name: "The exact Go every build installs", ID: "go", Shell: "bash", Run: "set -euo pipefail\n" +
+			`have="$(go env GOVERSION)"` + "\n" +
+			`printf '%s\n' "$have" | grep -Eqx 'go[0-9]+\.[0-9]+\.[0-9]+'` + "\n" +
+			`echo "version=${have#go}" >> "$GITHUB_OUTPUT"` + "\n"},
+	}
+}
+
+// cliReproduceSteps is the reproduce job's steps, step for step: the
+// checkout, the go.dev Go, the nodejs.org Node, the rebuild of every target
+// with exactly its env map. version is the release's version expression, or
+// the dry run's.
+func cliReproduceSteps(targets []string, version string) []cliStep {
+	return []cliStep{
+		{Uses: "actions/checkout@", With: map[string]string{"persist-credentials": "false"}},
+		{Name: cliGoInstallName, Env: map[string]string{"RELEASE_GO": cliToolchainGo}, Run: `bash scripts/ci/fetch-go.sh "$RELEASE_GO" "$RUNNER_TEMP/go-dist"`},
+		{Name: "Install the release's Node from nodejs.org", Run: cliNodeInstallRun},
+		{Name: "Rebuild every binary from the tag", ID: "rebuild", Env: map[string]string{
+			"RELEASE_VERSION":    version,
+			"RELEASE_SHA":        "${{ github.sha }}",
+			"RELEASE_GO":         cliToolchainGo,
+			"REPRODUCE_GOROOT":   "${{ runner.temp }}/go-dist/go",
+			"REPRODUCE_NODEROOT": cliNodeRoot,
+		}, Run: cliReproduceRun + strings.Join(targets, " ") + "\n" + `cat "$RUNNER_TEMP/rebuild/outputs" >> "$GITHUB_OUTPUT"` + "\n"},
+	}
+}
+
+// cliReleaseSteps is the release job's steps, step for step: main's
+// checkout, the go.dev Go, the signed set alone, the latest predicate, the
+// probe, the digest check last before the attach, the attach.
+func cliReleaseSteps() []cliStep {
+	return []cliStep{
+		{Uses: "actions/checkout@", With: map[string]string{"ref": "main", "persist-credentials": "false"}},
+		{Name: cliGoInstallName, Env: map[string]string{"RELEASE_GO": cliToolchainGo}, Run: cliGoInstallRun},
+		{Uses: "actions/download-artifact@", With: map[string]string{"name": "cli-signed" + cliAttempt, "path": "artifacts"}},
+		{Name: "Is this tag the latest release?", ID: "line", Env: map[string]string{"GH_TOKEN": "${{ github.token }}", "TAG": "v${{ needs.ref.outputs.version }}"}, Run: cliLatestRun},
+		{Name: "Probe what the release attaches", Shell: "bash", Run: "sh scripts/ci/exact-tag-probe.sh --payload artifacts/*"},
+		{Name: "Check the release set", Env: map[string]string{"SET_DIGESTS": cliSignedSet}, Run: "bash scripts/ci/verify-cli.sh check-digests artifacts"},
+		{Name: "Create GitHub release", Uses: "softprops/action-gh-release@", With: map[string]string{"make_latest": "${{ steps.line.outputs.latest }}", "files": "artifacts/*", "overwrite_files": "false", "token": "${{ github.token }}"}},
 	}
 }
 
@@ -327,7 +623,19 @@ func cliSigningSequence(targets []string) []cliStep {
 // in verify-and-sign and in the release job; reproduce's runs-on made an
 // expression and verify-and-sign's a self-hosted list; a step inserted
 // between the release's digest check and its attach; the digest check moved
-// before the probe; a second step writing GITHUB_PATH.
+// before the probe; a second step writing GITHUB_PATH; actions/setup-node
+// back in place of the reproduce job's nodejs.org install; `defaults: run:
+// shell: bash` at the workflow level; a step inserted before verify-and-sign's
+// comparison; `container:` on build-binaries; a `BASH_FUNC_go%%` env on the
+// reproduce job; an `env:` on the signing probe; the release job's runs-on
+// made an expression; build-binaries back on `${{ matrix.runner }}` with its
+// darwin legs on macos-latest; a job-level `NODE_OPTIONS` on verify-and-sign;
+// an env on the release's attach step; `shell: bash --noprofile --norc {0}`
+// and a `GIT_CONFIG_COUNT` env on the rebuild step; an extra step in
+// reproduce; a `sed -i` line in the release's latest predicate;
+// `Actions/Setup-Node@…` in reproduce; `GOTOOLCHAIN: go1.25.0` on the
+// toolchain's version step; a probe step with an env and a leading blank line
+// in its run.
 func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 	wf := readCLIWorkflow(t, tagReleaseWorkflowPath)
 	for _, name := range []string{"ref", "toolchain", "frontend", "build-binaries", "reproduce", "verify-and-sign", "release"} {
@@ -353,7 +661,7 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 		}
 		downloads := map[string]string{}
 		for _, st := range verify.Steps {
-			if strings.HasPrefix(st.Uses, "actions/download-artifact@") {
+			if cliUses(st, "actions/download-artifact@") {
 				downloads[st.With["name"]] = st.With["path"]
 			}
 		}
@@ -375,7 +683,7 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 		}
 		for name, job := range wf.Jobs {
 			for _, st := range job.Steps {
-				if strings.HasPrefix(st.Uses, "actions/upload-artifact@") && strings.Contains(st.With["name"], "rebuild") {
+				if cliUses(st, "actions/upload-artifact@") && strings.Contains(st.With["name"], "rebuild") {
 					t.Errorf("release.yml's %s job uploads the rebuild as an artifact (%s): another job of the run could replace it", name, st.With["name"])
 				}
 			}
@@ -400,7 +708,7 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 		}
 		for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
 			for _, st := range wf.Jobs[jobName].Steps {
-				if !strings.HasPrefix(st.Uses, "actions/setup-go@") {
+				if !cliUses(st, "actions/setup-go@") {
 					continue
 				}
 				switch jobName {
@@ -452,7 +760,7 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 		}
 	})
 
-	t.Run("one frontend per release, one Node", func(t *testing.T) {
+	t.Run("one frontend per release, one Node, and the rebuild's own", func(t *testing.T) {
 		frontend := wf.Jobs["frontend"]
 		if frontend.Outputs["tree"] != "${{ steps.frontend.outputs.tree }}" {
 			t.Errorf("the frontend job outputs %v, want tree from its frontend step", frontend.Outputs)
@@ -467,10 +775,13 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 		}
 		for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
 			for _, st := range wf.Jobs[jobName].Steps {
-				if strings.HasPrefix(st.Uses, "actions/setup-node@") && (st.With["node-version-file"] != ".node-version" || st.With["node-version"] != "") {
+				if cliUses(st, "actions/setup-node@") && (st.With["node-version-file"] != ".node-version" || st.With["node-version"] != "") {
 					t.Errorf("release.yml's %s job installs Node %v, want node-version-file .node-version alone", jobName, st.With)
 				}
 			}
+		}
+		for _, f := range cliRebuildNodeFindings(tagReleaseWorkflowPath, wf) {
+			t.Error(f)
 		}
 	})
 
@@ -484,22 +795,20 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 		if st.If != "" || st.ContinueOnError != "" {
 			t.Errorf("the comparison runs under `if: %s`, continue-on-error %q", st.If, st.ContinueOnError)
 		}
-		for i, st := range verify.Steps[:compare] {
-			if strings.HasPrefix(st.Uses, "anchore/sbom-action@") || strings.HasPrefix(st.Uses, "sigstore/cosign-installer@") || strings.Contains(st.Run, "cosign") || strings.Contains(st.Run, "sha256") || strings.HasPrefix(st.Uses, "actions/upload-artifact@") {
-				t.Errorf("verify-and-sign's step %d (%q) signs, hashes, writes an SBOM or uploads before the comparison", i, st.label())
-			}
+		for _, f := range cliPinFindings(tagReleaseWorkflowPath+" job verify-and-sign up to its comparison", verify.Steps[:compare+1], cliComparingSequence(targets)) {
+			t.Error(f)
 		}
-		want := cliSigningSequence(targets)
-		got := verify.Steps[compare+1:]
-		for i := range max(len(got), len(want)) {
-			switch {
-			case i >= len(got):
-				t.Errorf("verify-and-sign's signing sequence lacks step %d: %s", i, want[i].key())
-			case i >= len(want):
-				t.Errorf("verify-and-sign runs step %q after its signing sequence: nothing may touch the compared set", got[i].label())
-			case got[i].key() != want[i].key():
-				t.Errorf("verify-and-sign's step %d after the comparison (%q) is\n%s\nwant\n%s", i, got[i].label(), got[i].key(), want[i].key())
-			}
+		for _, f := range cliPinFindings(tagReleaseWorkflowPath+" job verify-and-sign after its comparison", verify.Steps[compare+1:], cliSigningSequence(targets)) {
+			t.Error(f)
+		}
+	})
+
+	t.Run("the toolchain and reproduce jobs run their pinned steps alone", func(t *testing.T) {
+		for _, f := range cliPinFindings(tagReleaseWorkflowPath+" job toolchain", wf.Jobs["toolchain"].Steps, cliToolchainSteps()) {
+			t.Error(f)
+		}
+		for _, f := range cliPinFindings(tagReleaseWorkflowPath+" job reproduce", reproduce.Steps, cliReproduceSteps(targets, "${{ needs.ref.outputs.version }}")) {
+			t.Error(f)
 		}
 	})
 
@@ -513,7 +822,7 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 				continue
 			}
 			for _, st := range job.Steps {
-				if strings.Contains(st.Run, "sign-blob") || strings.HasPrefix(st.Uses, "anchore/sbom-action@") || (jobName != "publish-chart" && strings.HasPrefix(st.Uses, "sigstore/cosign-installer@")) {
+				if strings.Contains(st.Run, "sign-blob") || cliUses(st, "anchore/sbom-action@") || (jobName != "publish-chart" && cliUses(st, "sigstore/cosign-installer@")) {
 					t.Errorf("release.yml's %s job step %q signs a blob or writes an SBOM: verify-and-sign alone does, after its comparison", jobName, st.label())
 				}
 			}
@@ -524,42 +833,21 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 		if needs := needsOf(t, release.Needs); !slices.Contains(needs, "verify-and-sign") || slices.Contains(needs, "build-binaries") {
 			t.Errorf("the release job needs %v, want verify-and-sign and not build-binaries", needs)
 		}
-		want := []struct {
-			what string
-			ok   func(cliStep) bool
-		}{
-			{"main checked out with no credential", func(s cliStep) bool {
-				return strings.HasPrefix(s.Uses, "actions/checkout@") && maps.Equal(s.With, map[string]string{"ref": "main", "persist-credentials": "false"})
-			}},
-			{"the toolchain job's Go from go.dev, on the PATH", cliIsGoInstall},
-			{"the signed set downloaded alone", func(s cliStep) bool {
-				return strings.HasPrefix(s.Uses, "actions/download-artifact@") && maps.Equal(s.With, map[string]string{"name": "cli-signed" + cliAttempt, "path": "artifacts"})
-			}},
-			{"the latest predicate", func(s cliStep) bool { return s.ID == "line" && s.Uses == "" }},
-			{"the probe", func(s cliStep) bool {
-				return s.Run == "sh scripts/ci/exact-tag-probe.sh --payload artifacts/*" && s.Shell == "bash"
-			}},
-			// Last before the attach, nothing between them: what the release
-			// attaches is the set verify-and-sign signed.
-			{"the set checked against verify-and-sign's digests", func(s cliStep) bool {
-				return s.Run == "bash scripts/ci/verify-cli.sh check-digests artifacts" && maps.Equal(s.Env, map[string]string{"SET_DIGESTS": cliSignedSet}) && s.Uses == "" && s.Shell == "" && s.WorkingDirectory == ""
-			}},
-			{"the attach", func(s cliStep) bool {
-				return strings.HasPrefix(s.Uses, "softprops/action-gh-release@") && s.With["files"] == "artifacts/*"
-			}},
-		}
-		if len(release.Steps) != len(want) {
-			t.Errorf("the release job runs %d steps, want exactly %d: nothing may touch the set between its check and the attach", len(release.Steps), len(want))
-		}
-		for i, w := range want {
-			if i >= len(release.Steps) || !w.ok(release.Steps[i]) || release.Steps[i].If != "" || release.Steps[i].ContinueOnError != "" {
-				t.Errorf("the release job's step %d is not %s", i, w.what)
-			}
+		// The digest check is last before the attach, nothing between them:
+		// what the release attaches is the set verify-and-sign signed.
+		for _, f := range cliPinFindings(tagReleaseWorkflowPath+" job release", release.Steps, cliReleaseSteps()) {
+			t.Error(f)
 		}
 	})
 
-	t.Run("the jobs that rebuild and compare run on a hosted runner", func(t *testing.T) {
-		for _, f := range cliHostedFindings(tagReleaseWorkflowPath, wf, "reproduce", "verify-and-sign") {
+	t.Run("the jobs that build, rebuild, compare and attach run on a hosted runner", func(t *testing.T) {
+		for _, f := range cliHostedFindings(tagReleaseWorkflowPath, wf, "build-binaries", "reproduce", "verify-and-sign", "release") {
+			t.Error(f)
+		}
+	})
+
+	t.Run("every pinned step executes as written", func(t *testing.T) {
+		for _, f := range cliExecutionFindings(tagReleaseWorkflowPath, wf, "ref", "toolchain", "frontend", "build-binaries", "reproduce", "verify-and-sign", "release") {
 			t.Error(f)
 		}
 	})
@@ -591,16 +879,18 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 // its paths; `continue-on-error: true` on its comparison; a
 // `pull_request_target` trigger added; `studio/**` dropped from the push
 // paths; `if: github.event_name == 'workflow_dispatch'` on the reproduce job;
-// the verify job's runs-on made an expression.
+// the verify job's runs-on made an expression; a workflow-level env.
 func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 	release := readCLIWorkflow(t, tagReleaseWorkflowPath)
 	dry := readCLIWorkflow(t, cliDryRunWorkflow)
+	// same compares every field of a step (cliStepDiff, the action's ref
+	// included), the version aside.
 	same := func(a, b cliStep) bool {
 		ea, eb := maps.Clone(a.Env), maps.Clone(b.Env)
 		delete(ea, "RELEASE_VERSION")
 		delete(eb, "RELEASE_VERSION")
 		a.Env, b.Env = ea, eb
-		return a.key() == b.key() && a.Name == b.Name
+		return len(cliStepDiff(a, b)) == 0
 	}
 	for _, name := range []string{"toolchain", "frontend", "build-binaries", "reproduce"} {
 		r, d := release.Jobs[name], dry.Jobs[name]
@@ -634,7 +924,19 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 	for _, f := range cliGoPathFindings(cliDryRunWorkflow, dry) {
 		t.Error(f)
 	}
-	for _, f := range cliHostedFindings(cliDryRunWorkflow, dry, "reproduce", "verify") {
+	for _, f := range cliHostedFindings(cliDryRunWorkflow, dry, "build-binaries", "reproduce", "verify") {
+		t.Error(f)
+	}
+	for _, f := range cliRebuildNodeFindings(cliDryRunWorkflow, dry) {
+		t.Error(f)
+	}
+	for _, f := range cliExecutionFindings(cliDryRunWorkflow, dry, "toolchain", "frontend", "build-binaries", "reproduce", "verify") {
+		t.Error(f)
+	}
+	for _, f := range cliPinFindings(cliDryRunWorkflow+" job toolchain", dry.Jobs["toolchain"].Steps, cliToolchainSteps()) {
+		t.Error(f)
+	}
+	for _, f := range cliPinFindings(cliDryRunWorkflow+" job reproduce", dry.Jobs["reproduce"].Steps, cliReproduceSteps(cliTargets(t), "0.0.0")) {
 		t.Error(f)
 	}
 	altered := verify.Steps[compare+1]
@@ -674,7 +976,7 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 	if err := cmpDecode(dry.On["push"], &push); err != nil {
 		t.Fatalf("the dry run's push trigger: %v", err)
 	}
-	required := []string{"scripts/ci/build-cli.sh", "scripts/ci/reproduce-cli.sh", "scripts/ci/verify-cli.sh", "scripts/ci/fetch-go.sh", "studio/vite.config.ts", ".node-version", "go.mod", "vendor/**", "pnpm-lock.yaml", ".github/workflows/release.yml", ".github/workflows/reproducibility.yml"}
+	required := []string{"scripts/ci/build-cli.sh", "scripts/ci/reproduce-cli.sh", "scripts/ci/verify-cli.sh", "scripts/ci/fetch-go.sh", "scripts/ci/fetch-node.sh", "studio/vite.config.ts", ".node-version", "go.mod", "vendor/**", "pnpm-lock.yaml", ".github/workflows/release.yml", ".github/workflows/reproducibility.yml"}
 	for _, want := range required {
 		if !slices.Contains(pr.Paths, want) {
 			t.Errorf("the dry run does not run on a pull request changing %s (paths: %v)", want, pr.Paths)
@@ -1095,10 +1397,16 @@ func cmpOr(a, b string) string {
 // writes a fixed studio/dist.
 func cliStubs(t *testing.T, node string) string {
 	t.Helper()
+	return cliStubsWith(t, node, "")
+}
+
+// cliStubsWith is cliStubs whose corepack first runs prelude, a sh snippet.
+func cliStubsWith(t *testing.T, node, prelude string) string {
+	t.Helper()
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"node": "#!/bin/sh\nprintf 'v%s\\n' '" + node + "'\n",
-		"corepack": `#!/bin/sh
+		"corepack": "#!/bin/sh\n" + prelude + `
 case "$*" in
 "pnpm install"*) exit 0 ;;
 "pnpm exec vite build")
@@ -1116,6 +1424,20 @@ esac
 		}
 	}
 	return dir
+}
+
+// cliNodeRootOf lays out a Node root whose bin is dir, as fetch-node.sh
+// unpacks one, and returns it.
+func cliNodeRootOf(t *testing.T, dir string) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "node")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, filepath.Join(root, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	return root
 }
 
 // cliFixtureRepo commits a repository laid out like this one for the CLI
@@ -1215,7 +1537,11 @@ func cliRunStep(t *testing.T, st cliStep, dir, runnerTemp, path string, exprs ma
 // rebuild records vcs.modified=true and fails its own assertion, as every
 // release did; the same OUT with the refusal kept — refused, "lies inside the
 // checkout"; build-cli.sh's commit made `${RELEASE_SHA:0:8}` — the
-// comparison refuses every binary.
+// comparison refuses every binary; reproduce-cli.sh's node check reading the
+// PATH's node — "node is v0.0.1"; its frontend build without
+// REPRODUCE_NODEROOT's bin first on PATH — the PATH's corepack runs and fails;
+// reproduce-cli.sh's re-exec under `env -i` removed — the hostile rebuild
+// writes the git-config-env and bash-env-function markers.
 func TestTheReleaseRecipesRunAsTheJobsInvokeThem(t *testing.T) {
 	t.Parallel()
 	goBin, err := exec.LookPath("go")
@@ -1289,7 +1615,9 @@ func TestTheReleaseRecipesRunAsTheJobsInvokeThem(t *testing.T) {
 		writeFiles(t, verifyDir, map[string]string{filepath.Join("candidate", leg["goos"]+"-"+leg["goarch"], name): built[i]})
 	}
 
-	// reproduce, with the Go its fetch step would have unpacked
+	// reproduce, with the Go and the Node its fetch steps would have
+	// unpacked, and on its PATH a node and a corepack that would fail the
+	// rebuild: it builds the frontend with REPRODUCE_NODEROOT's alone.
 	reTemp := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(reTemp, "go-dist"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1297,8 +1625,24 @@ func TestTheReleaseRecipesRunAsTheJobsInvokeThem(t *testing.T) {
 	if err := os.Symlink(strings.TrimSpace(string(goroot)), filepath.Join(reTemp, "go-dist", "go")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(reTemp, "node-dist", "node"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(stubs, filepath.Join(reTemp, "node-dist", "node", "bin")); err != nil {
+		t.Fatal(err)
+	}
+	decoy := t.TempDir()
+	writeFiles(t, decoy, map[string]string{
+		"node":     "#!/bin/sh\nprintf 'v0.0.1\\n'\n",
+		"corepack": "#!/bin/sh\necho 'the PATH corepack ran, not the rebuild Node root one' >&2\nexit 3\n",
+	})
+	for _, f := range []string{"node", "corepack"} {
+		if err := os.Chmod(filepath.Join(decoy, f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rebuildStep := step("reproduce", "rebuild", func(s cliStep) bool { return s.ID == "rebuild" })
-	outs, failure = cliRunStep(t, rebuildStep, cliClone(t, repo), reTemp, path, exprs)
+	outs, failure = cliRunStep(t, rebuildStep, cliClone(t, repo), reTemp, decoy+string(os.PathListSeparator)+path, exprs)
 	if failure != "" {
 		t.Fatal(failure)
 	}
@@ -1319,13 +1663,130 @@ func TestTheReleaseRecipesRunAsTheJobsInvokeThem(t *testing.T) {
 		}
 	}
 
+	t.Run("the rebuild is immune to its environment", func(t *testing.T) {
+		cliHostileRebuild(t, rebuildStep, repo, goroot, decoy+string(os.PathListSeparator)+path, exprs)
+	})
+
 	// A rebuild into its own checkout is refused before it builds.
 	inside := cliClone(t, repo)
 	cmd := exec.Command("bash", "scripts/ci/reproduce-cli.sh", "rebuild", "linux/amd64")
 	cmd.Dir = inside
-	cmd.Env = []string{"PATH=" + path, "HOME=" + exactGoHome(t), "TMPDIR=" + t.TempDir(), "RELEASE_VERSION=7.99.0", "RELEASE_SHA=" + sha, "RELEASE_GO=" + exprs["needs.toolchain.outputs.go"], "REPRODUCE_GOROOT=" + strings.TrimSpace(string(goroot)), "LC_ALL=C"}
+	cmd.Env = []string{"PATH=" + path, "HOME=" + exactGoHome(t), "TMPDIR=" + t.TempDir(), "RELEASE_VERSION=7.99.0", "RELEASE_SHA=" + sha, "RELEASE_GO=" + exprs["needs.toolchain.outputs.go"], "REPRODUCE_GOROOT=" + strings.TrimSpace(string(goroot)), "REPRODUCE_NODEROOT=" + cliNodeRootOf(t, stubs), "LC_ALL=C"}
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "lies inside the checkout") {
 		t.Errorf("reproduce-cli.sh into its checkout: %v, want a refusal:\n%s", err, out)
+	}
+}
+
+// cliHostileRebuild runs the reproduce job's rebuild step again, over a fresh
+// clone, under an environment that would reach git and the frontend build if
+// the recipe let it: a GIT_CONFIG_COUNT entry, a HOME .gitconfig and an
+// XDG_CONFIG_HOME git config each setting core.fsmonitor to a command that
+// writes a marker (git status runs it), a BASH_ENV defining a git function
+// that writes one, and NODE_OPTIONS, npm_config_node_options and a HOME
+// .npmrc that the stub corepack, standing for node and pnpm, turns into a
+// marker when it sees them. No marker may be written, the outputs must be the
+// clean rebuild's (exprs), and the corepack must see only the variables the
+// recipe writes. BASH_ENV is sourced by the step's shell and by the recipe's
+// first bash before any line of it runs; what it defines must not reach the
+// re-executed recipe.
+func cliHostileRebuild(t *testing.T, rebuildStep cliStep, repo string, goroot []byte, path string, exprs map[string]string) {
+	t.Helper()
+	markers := t.TempDir()
+	dump := filepath.Join(t.TempDir(), "corepack.env")
+	fsmonitor := func(marker string) string { return "touch '" + filepath.Join(markers, marker) + "'" }
+	stubs := cliStubsWith(t, "1.2.3", "env > '"+dump+"'\n"+
+		`case "${NODE_OPTIONS:-}" in *--import*) : > '`+filepath.Join(markers, "node-options")+`' ;; esac`+"\n"+
+		`[ -z "${npm_config_node_options:-}" ] || : > '`+filepath.Join(markers, "npm-config-node-options")+`'`+"\n"+
+		`[ ! -e "$HOME/.npmrc" ] || : > '`+filepath.Join(markers, "home-npmrc")+`'`+"\n")
+	home, xdg, bashEnv := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "bash_env")
+	writeFiles(t, home, map[string]string{
+		".gitconfig": "[core]\n\tfsmonitor = " + fsmonitor("home-gitconfig") + "\n",
+		".npmrc":     "node-options=--import=data:text/javascript,process.exit(0)\n",
+	})
+	writeFiles(t, xdg, map[string]string{"git/config": "[core]\n\tfsmonitor = " + fsmonitor("xdg-gitconfig") + "\n"})
+	writeFiles(t, filepath.Dir(bashEnv), map[string]string{"bash_env": "git() { : > '" + filepath.Join(markers, "bash-env-function") + "'; command git \"$@\"; }\nexport NODE_OPTIONS=--import=data:text/javascript,process.exit\n"})
+	hostile := rebuildStep
+	hostile.Env = maps.Clone(rebuildStep.Env)
+	maps.Copy(hostile.Env, map[string]string{
+		"GIT_CONFIG_COUNT":        "1",
+		"GIT_CONFIG_KEY_0":        "core.fsmonitor",
+		"GIT_CONFIG_VALUE_0":      fsmonitor("git-config-env"),
+		"HOME":                    home,
+		"XDG_CONFIG_HOME":         xdg,
+		"BASH_ENV":                bashEnv,
+		"NODE_OPTIONS":            "--import=data:text/javascript,process.exit(0)",
+		"npm_config_node_options": "--import=data:text/javascript,process.exit(0)",
+	})
+	temp := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(temp, "go-dist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(strings.TrimSpace(string(goroot)), filepath.Join(temp, "go-dist", "go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(temp, "node-dist", "node"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(stubs, filepath.Join(temp, "node-dist", "node", "bin")); err != nil {
+		t.Fatal(err)
+	}
+	outs, failure := cliRunStep(t, hostile, cliClone(t, repo), temp, path, maps.Clone(exprs))
+	written, err := os.ReadDir(markers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range written {
+		t.Errorf("the rebuild under a hostile environment wrote the marker %s: the caller's environment reached git or the frontend build", m.Name())
+	}
+	if failure != "" {
+		t.Fatal(failure)
+	}
+	if outs["sums"] != exprs["needs.reproduce.outputs.sums"] || outs["frontend"] != exprs["needs.reproduce.outputs.frontend"] {
+		t.Errorf("the rebuild under a hostile environment outputs %v, the clean rebuild sums=%s frontend=%s", outs, exprs["needs.reproduce.outputs.sums"], exprs["needs.reproduce.outputs.frontend"])
+	}
+	allowed := []string{"PATH", "TMPDIR", "RELEASE_VERSION", "RELEASE_SHA", "RELEASE_GO", "REPRODUCE_GOROOT", "REPRODUCE_NODEROOT", "HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "NODE_OPTIONS", "REPRODUCE_CLI_CLEAN", "PWD", "OLDPWD", "SHLVL", "_"}
+	seen := map[string]string{}
+	for _, l := range strings.Split(strings.TrimSpace(string(mustRead(t, dump))), "\n") {
+		k, v, _ := strings.Cut(l, "=")
+		seen[k] = v
+		if !slices.Contains(allowed, k) {
+			t.Errorf("the frontend build saw %s in its environment, which the recipe does not write", k)
+		}
+	}
+	if seen["NODE_OPTIONS"] != "--max-old-space-size=4096" || seen["HOME"] == home || seen["GIT_CONFIG_GLOBAL"] != "/dev/null" || seen["GIT_CONFIG_NOSYSTEM"] != "1" {
+		t.Errorf("the frontend build saw NODE_OPTIONS=%q HOME=%q GIT_CONFIG_GLOBAL=%q GIT_CONFIG_NOSYSTEM=%q, want the recipe's own", seen["NODE_OPTIONS"], seen["HOME"], seen["GIT_CONFIG_GLOBAL"], seen["GIT_CONFIG_NOSYSTEM"])
+	}
+
+	// The re-executed recipe, entered with its marker and anything it does
+	// not write itself, refuses to run before git does: one case per check.
+	globalConfig := filepath.Join(t.TempDir(), "gitconfig")
+	writeFiles(t, filepath.Dir(globalConfig), map[string]string{"gitconfig": "[core]\n\tfsmonitor = " + fsmonitor("sentinel-global") + "\n"})
+	usedHome := t.TempDir()
+	writeFiles(t, usedHome, map[string]string{".gitconfig": "[core]\n\tfsmonitor = " + fsmonitor("sentinel-home") + "\n"})
+	for _, c := range []struct {
+		name, refusal string
+		set           map[string]string
+	}{
+		{"another variable", "the environment carries GIT_CONFIG_", map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": fsmonitor("sentinel")}},
+		{"an exported function", "the shell holds functions it did not define", map[string]string{"BASH_FUNC_git%%": "() { : > '" + filepath.Join(markers, "sentinel-function") + "'; command git \"$@\"; }"}},
+		{"another git configuration", "is not the value this script writes", map[string]string{"GIT_CONFIG_GLOBAL": globalConfig}},
+		{"a used HOME", "is no empty directory", map[string]string{"HOME": usedHome}},
+	} {
+		env := map[string]string{"PATH": path, "HOME": t.TempDir(), "REPRODUCE_CLI_CLEAN": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "NODE_OPTIONS": "--max-old-space-size=4096"}
+		maps.Copy(env, c.set)
+		cmd := exec.Command("bash", "scripts/ci/reproduce-cli.sh", filepath.Join(t.TempDir(), "rebuild"), "linux/amd64")
+		cmd.Dir = cliClone(t, repo)
+		for k, v := range env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), c.refusal) {
+			t.Errorf("reproduce-cli.sh entered with REPRODUCE_CLI_CLEAN and %s: %v, want a refusal naming %q:\n%s", c.name, err, c.refusal, out)
+		}
+	}
+	for _, m := range []string{"sentinel", "sentinel-function", "sentinel-global", "sentinel-home"} {
+		if _, err := os.Stat(filepath.Join(markers, m)); err == nil {
+			t.Errorf("reproduce-cli.sh entered with REPRODUCE_CLI_CLEAN ran git with the caller's configuration (marker %s)", m)
+		}
 	}
 }
 
@@ -1415,6 +1876,127 @@ esac
 	}
 }
 
+// TestFetchNodeInstallsOnlyThePublishedArchive runs scripts/ci/fetch-node.sh
+// over a stub curl serving a nodejs.org release's SHASUMS256.txt and its
+// linux-x64 archive: it unpacks the archive into DEST/node only when its
+// sha256 is the one line SHASUMS256.txt lists for that file and it holds an
+// executable bin/node and bin/corepack, and refuses a malformed version and a
+// DEST that already exists before it downloads.
+//
+// Mutations seen red (fetch-node.sh): the sha256 comparison made
+// `[ -n "$have" ]` — "an archive nodejs.org does not list" passed; the
+// executable check of bin/node and bin/corepack dropped — "an archive
+// without an executable bin/corepack" passed.
+func TestFetchNodeInstallsOnlyThePublishedArchive(t *testing.T) {
+	exactRequireTools(t, "tar", "xz", "sha256sum", "awk")
+	const version = "24.24.0"
+	dir := "node-v" + version + "-linux-x64"
+	file := dir + ".tar.xz"
+	served := t.TempDir()
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{dir + "/bin/node": "#!/bin/sh\necho v" + version + "\n", dir + "/bin/corepack": "#!/bin/sh\nexit 0\n"})
+	for _, f := range []string{"node", "corepack"} {
+		if err := os.Chmod(filepath.Join(root, dir, "bin", f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive := filepath.Join(served, file)
+	if b, err := exec.Command("tar", "-cJf", archive, "-C", root, dir).CombinedOutput(); err != nil {
+		t.Fatalf("tar: %v\n%s", err, b)
+	}
+	good := cliSum(t, archive)
+	// The same release, its bin/corepack not executable, served elsewhere
+	// under the same name with its own published digest.
+	if err := os.Chmod(filepath.Join(root, dir, "bin", "corepack"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	servedNoCorepack := t.TempDir()
+	noCorepack := filepath.Join(servedNoCorepack, file)
+	if b, err := exec.Command("tar", "-cJf", noCorepack, "-C", root, dir).CombinedOutput(); err != nil {
+		t.Fatalf("tar: %v\n%s", err, b)
+	}
+	stubs := t.TempDir()
+	writeFiles(t, stubs, map[string]string{"curl": `#!/bin/sh
+out=; url=
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	-o) out="$2"; shift 2 ;;
+	-*) shift ;;
+	*) url="$1"; shift ;;
+	esac
+done
+echo "$url" >> "$SERVED/requests"
+case "$url" in
+"https://nodejs.org/dist/v` + version + `/SHASUMS256.txt") cp "$SERVED/SHASUMS256.txt" "$out" ;;
+"https://nodejs.org/dist/v` + version + `/` + file + `") cp "$SERVED/` + file + `" "$out" ;;
+*) echo "curl stub: unexpected $url" >&2; exit 22 ;;
+esac
+`})
+	if err := os.Chmod(filepath.Join(stubs, "curl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := func(sum, name string) string { return sum + "  " + name + "\n" }
+	other := line(strings.Repeat("1", 64), "node-v"+version+"-linux-arm64.tar.xz") + line(strings.Repeat("2", 64), dir+".tar.gz")
+	for _, tc := range []struct {
+		name, sums, version string
+		existing            bool
+		served              string
+		want                string
+	}{
+		{name: "the published archive is unpacked", sums: other + line(good, file)},
+		{name: "an archive without an executable bin/corepack", sums: other + line(cliSum(t, noCorepack), file), served: servedNoCorepack, want: "unpacked no executable " + dir + "/bin/corepack"},
+		{name: "an archive nodejs.org does not list", sums: other + line(strings.Repeat("0", 64), file), want: "nodejs.org publishes"},
+		{name: "no line for the file", sums: other, want: "lists 0 lines for " + file},
+		{name: "two lines for the file", sums: line(good, file) + other + line(good, file), want: "lists 2 lines for " + file},
+		{name: "a version that is no X.Y.Z", sums: line(good, file), version: "24.24.0\n1.0.0", want: "want X.Y.Z"},
+		{name: "a version naming another path", sums: line(good, file), version: "../24.24.0", want: "want X.Y.Z"},
+		{name: "a DEST that already exists", sums: line(good, file), existing: true, want: "already exists"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			served := cmpOr(tc.served, served)
+			writeFiles(t, served, map[string]string{"SHASUMS256.txt": tc.sums, "requests": ""})
+			dest := filepath.Join(t.TempDir(), "node-dist")
+			if tc.existing {
+				writeFiles(t, dest, map[string]string{"planted": "x"})
+			}
+			script, err := filepath.Abs(cliFetchNodeScript)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", script, cmpOr(tc.version, version), dest)
+			cmd.Env = append(scriptEnv(t), "TMPDIR="+t.TempDir(), "SERVED="+served)
+			for i, kv := range cmd.Env {
+				if strings.HasPrefix(kv, "PATH=") {
+					cmd.Env[i] = "PATH=" + stubs + string(os.PathListSeparator) + strings.TrimPrefix(kv, "PATH=")
+				}
+			}
+			out, err := cmd.CombinedOutput()
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("fetch-node.sh refused the published archive: %v\n%s", err, out)
+				}
+				for _, f := range []string{"node", "corepack"} {
+					if fi, err := os.Stat(filepath.Join(dest, "node", "bin", f)); err != nil || fi.Mode()&0o111 == 0 {
+						t.Fatalf("no executable node/bin/%s unpacked: %v", f, err)
+					}
+				}
+				return
+			}
+			if err == nil || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("fetch-node.sh: %v, want a refusal naming %q:\n%s", err, tc.want, out)
+			}
+			if _, err := os.Stat(filepath.Join(dest, "node")); err == nil {
+				t.Errorf("a refused archive was unpacked")
+			}
+			if tc.version != "" || tc.existing {
+				if requests := string(mustRead(t, filepath.Join(served, "requests"))); requests != "" {
+					t.Errorf("fetch-node.sh downloaded before it refused its arguments: %s", requests)
+				}
+			}
+		})
+	}
+}
+
 // TestTheRecipesRefuseATreeBeyondItsCommit runs each recipe over a fixture
 // clone in the states a build must not read: an untracked file a repository
 // setting hides from `git status`, a tracked file changed under a
@@ -1445,7 +2027,7 @@ func TestTheRecipesRefuseATreeBeyondItsCommit(t *testing.T) {
 		cmd.Env = append([]string{
 			"PATH=" + path, "HOME=" + exactGoHome(t), "TMPDIR=" + t.TempDir(), "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1",
 			"TARGET=linux/amd64", "RELEASE_VERSION=7.99.0", "RELEASE_SHA=" + sha, "RELEASE_GO=1.26.12",
-			"FRONTEND_TREE=" + strings.Repeat("ab", 32), "REPRODUCE_GOROOT=" + strings.TrimSpace(string(goroot)),
+			"FRONTEND_TREE=" + strings.Repeat("ab", 32), "REPRODUCE_GOROOT=" + strings.TrimSpace(string(goroot)), "REPRODUCE_NODEROOT=" + cliNodeRootOf(t, stubs),
 		}, extra...)
 		out, err := cmd.CombinedOutput()
 		return string(out), err

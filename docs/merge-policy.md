@@ -907,10 +907,10 @@ newest patch of the tag's `go.mod` minor) and every build installs exactly
 it; `frontend` builds the studio once (Node from `.node-version`, source
 maps without `sourcesContent`) and hands it on with its tree hash;
 `build-binaries` builds the six binaries unsigned, with no OIDC token,
-through `scripts/ci/build-cli.sh`; `reproduce` rebuilds all six from a
-depth-1 clone of the tag on its own runner, with a Go it installs from
-go.dev itself, through `scripts/ci/reproduce-cli.sh` (`go build` under
-`env -i`) and hands on only their sha256 and the frontend's, as job outputs;
+through `scripts/ci/build-cli.sh`, every leg on `ubuntu-latest`; `reproduce`
+rebuilds all six from a depth-1 clone of the tag on its own runner, with a
+Go it installs from go.dev and a Node from nodejs.org itself, through `scripts/ci/reproduce-cli.sh` (which re-executes itself under
+`env -i`, each `go build` under its own) and hands on only their sha256 and the frontend's, as job outputs;
 `verify-and-sign`, the only job that signs a CLI binary, runs
 `scripts/ci/verify-cli.sh compare` against those outputs first — a missing,
 extra or differing file fails the release before anything is signed —
@@ -920,7 +920,9 @@ and uploads the one signed set, its digests as its output; `release`
 downloads that set alone, probes it, checks its file list and every digest
 against that output (`verify-cli.sh check-digests`, the last step before the
 attach) and attaches it. `reproduce`, `verify-and-sign` and `release` take
-their Go from go.dev (`scripts/ci/fetch-go.sh`), never `actions/setup-go`. Every artifact name
+their Go from go.dev (`scripts/ci/fetch-go.sh`), never `actions/setup-go`;
+`reproduce` its Node from nodejs.org (`scripts/ci/fetch-node.sh`), never
+`actions/setup-node` ([the flow, step by step](agents/workflow/release-binaries.md)). Every artifact name
 carries the run attempt and each job reads only its own attempt's: a
 re-run is *Re-run all jobs*, and a partial one fails for want of its
 artifacts. A mismatch on a tag is a failed release: the run keeps both

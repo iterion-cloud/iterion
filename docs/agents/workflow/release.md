@@ -60,8 +60,7 @@ ships or reviews one ([merge and gate](review-and-merge.md)).
   The sweep rejects literal symbolic test floors too (`"next"`, `">= next"`),
   unless `floortest:exempt next` explains a test of the symbolic contract
   itself. `Below(t, "next")` derives a numeric probe below the uncut floor.
-  Also,
-  `TestEveryShippedBundleDeclaresAFloorThatReachesWhatItNeeds` (pkg/bundle)
+  Also, `TestEveryShippedBundleDeclaresAFloorThatReachesWhatItNeeds` (pkg/bundle)
   walks the 41 shipped `bots/*/` and `examples/*/` manifests and refuses one
   whose `requires.iterion` no longer reaches what its own sources need —
   where `iterion validate` only warns (C252 is a warning, exit 0) while the
@@ -99,7 +98,7 @@ ships or reviews one ([merge and gate](review-and-merge.md)).
   and cut again. While the major hold stops automatic cuts, nothing re-pins:
   after about ten days without a cut the check falls under its 75 % floor on
   every pull request. One pull request running `task corpus:reading --
-  --write` re-pins the corpus; a moved reading still needs `--accept-moved`.
+  --write` re-pins the corpus.
   What the golden cannot see — a reader change that moves only the reading
   of files the same pull request edits — the `A reader change names itself`
   step of `test-unit` does (#3979): it reads those files with the base's
@@ -120,7 +119,7 @@ ships or reviews one ([merge and gate](review-and-merge.md)).
   messages from git history, so no check of the tree can decide it
   ([the rule](../../migrations/v8.md#the-rule-for-a-breaking-change)).
 - **tests.yml** — on push/PR: gofmt, go vet, unit tests, e2e tests
-- **release.yml** — dispatched by version.yml on a release tag (v*): multi-platform builds, assets attached to the release; its `ref` job refuses any other ref.
+- **release.yml** — dispatched by version.yml on a release tag (v*): multi-platform builds ([how they ship](release-binaries.md)), assets attached to the release; its `ref` job refuses any other ref.
 - **No shipped artifact carries `iterion_exact`** ([ADR-181](../../adr/181-exact-runs-are-born-behind-a-compiled-capability-and-the-v8-cut-is-the-drain.md) D1). The guarantee is a probe at every shipping boundary, whatever built the binary: in release.yml and desktop-release.yml, every step that signs, uploads or releases is immediately preceded by [scripts/ci/exact-tag-probe.sh](../../../scripts/ci/exact-tag-probe.sh) `--payload` over the paths it ships (it opens the zip, AppImage, .deb, tarball and NSIS packages and the gzip, xz, zstd and bzip2 streams, a package inside a package included, and reads every Go binary's buildinfo, a universal binary slice by slice; it refuses what it cannot read, a UPX-packed executable among them); every Dockerfile an image workflow builds ends with an `exact-tag-probe` stage that reads every Go binary of the image and gates the last stage (it reads the image's final filesystem, not its layers: a tagged binary a later instruction deletes or overwrites still ships in a lower layer). internal/ciguard's `exact_release_*` tests (a best-effort tripwire over the shipping markers they recognise, not a proof against a step written to hide its upload) pin each probe step and stage, fail on a shipping workflow nobody classified or a step shipping through a route the probe does not read (a repository file or Taskfile task the step runs, read transitively; in a binary workflow, an execution the guard cannot read or an unknown action), and trip on the tag's name in a build source of what ships.
 - **version.yml** — release-it proposes the version and section in an
   untrusted job; `scripts/ci/releaseflow` bounds them, derives the commit and

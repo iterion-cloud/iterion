@@ -832,21 +832,24 @@ var exactEnvWrites = map[string]string{
 }
 
 // exactProbeSeals are the steps that may stand between a probe step and the
-// step that ships, run script byte for byte, each with why: a check that
-// reads the probed files and writes none, so what ships is still what the
-// probe read. Its env holds only its listed variables, and it runs under no
-// condition, in no other shell or directory.
+// step that ships, run script byte for byte, each with the one workflow and
+// job it may run in and why: a check that reads the probed files and writes
+// none, so what ships is still what the probe read. Its env holds only its
+// listed variables, and it runs under no condition, in no other shell or
+// directory. Anywhere else, the same step is refused.
 var exactProbeSeals = map[string]struct {
-	env []string
-	why string
+	workflow, job string
+	env           []string
+	why           string
 }{
-	"bash scripts/ci/verify-cli.sh check-digests artifacts": {[]string{"SET_DIGESTS"}, "release.yml: the release set's digests against verify-and-sign's set output, last before the attach; it hashes the files and writes none"},
+	"bash scripts/ci/verify-cli.sh check-digests artifacts": {"release.yml", "release", []string{"SET_DIGESTS"}, "release.yml: the release set's digests against verify-and-sign's set output, last before the attach; it hashes the files and writes none"},
 }
 
-// exactIsProbeSeal reports whether step is one of exactProbeSeals, exactly.
-func exactIsProbeSeal(step exactStep) bool {
+// exactIsProbeSeal reports whether step, in workflow's job, is one of
+// exactProbeSeals, exactly and where that seal may run.
+func exactIsProbeSeal(workflow, job string, step exactStep) bool {
 	seal, ok := exactProbeSeals[step.Run]
-	if !ok || step.Uses != "" || step.If != "" || step.Shell != "" || step.WorkingDirectory != "" || step.ContinueOnError.Value != "" || len(step.With) != 0 {
+	if !ok || seal.workflow != workflow || seal.job != job || step.Uses != "" || step.If != "" || step.Shell != "" || step.WorkingDirectory != "" || step.ContinueOnError.Value != "" || len(step.With) != 0 {
 		return false
 	}
 	return slices.Equal(slices.Sorted(maps.Keys(step.Env)), seal.env)
@@ -1641,6 +1644,18 @@ func exactRunShipsOnly(run string, re *regexp.Regexp, pushes bool) bool {
 	return true
 }
 
+// exactProbeRun matches a run script that is the probe call alone, its
+// comments and blank lines aside, and returns exactProbeCall's submatches:
+// the one definition of what runs the probe, for every guard that selects
+// probe steps.
+func exactProbeRun(run string) []string {
+	code := exactCode(run)
+	if len(code) != 1 {
+		return nil
+	}
+	return exactProbeCall.FindStringSubmatch(exactNormalize(code[0]))
+}
+
 // exactProbeArgs returns the paths a probe step names, or why the step is no
 // probe step: the probe under sh over literal words, in bash, with no
 // working directory and nothing that lets the step pass when the probe
@@ -1650,7 +1665,7 @@ func exactProbeArgs(step exactStep) ([]string, string) {
 	if step.Uses != "" || len(code) != 1 {
 		return nil, "it does not run the probe alone"
 	}
-	m := exactProbeCall.FindStringSubmatch(exactNormalize(code[0]))
+	m := exactProbeRun(step.Run)
 	if m == nil {
 		return nil, fmt.Sprintf("its run %q is not `sh %s --payload PATH...` over literal paths", strings.TrimSpace(code[0]), exactProbeScript)
 	}
@@ -1798,6 +1813,11 @@ func (tree exactTree) exactBinaryWorkflowFindings(name string) []string {
 		if job.Defaults.Run.WorkingDirectory != "" {
 			findings = append(findings, fmt.Sprintf("%s/%s job %s: [probe] defaults.run.working-directory moves every probe away from the paths its shipping step names", exactWorkflowDir, name, jobName))
 		}
+		for _, step := range job.Steps {
+			if seal, ok := exactProbeSeals[step.Run]; ok && (seal.workflow != name || seal.job != jobName) {
+				findings = append(findings, fmt.Sprintf("%s/%s job %s step %q: [probe] runs the probe seal %q, which only %s's %s job may run", exactWorkflowDir, name, jobName, cmp.Or(step.Name, step.Uses), step.Run, seal.workflow, seal.job))
+			}
+		}
 		for i, step := range job.Steps {
 			if len(tree.exactAllShipMarkers(wf, job, step, true, false)) == 0 {
 				continue
@@ -1812,7 +1832,7 @@ func (tree exactTree) exactBinaryWorkflowFindings(name string) []string {
 				continue
 			}
 			probe := job.Steps[i-1]
-			if exactIsProbeSeal(probe) && i >= 2 {
+			if exactIsProbeSeal(name, jobName, probe) && i >= 2 {
 				probe = job.Steps[i-2]
 			}
 			args, why := exactProbeArgs(probe)
@@ -2280,7 +2300,7 @@ func TestNoReleaseShipsUnprobed(t *testing.T) {
 		"Dockerfile", "Dockerfile.runner-devbox", "sandbox/finalize/Dockerfile", "ci/arc-runner/Dockerfile",
 		"Taskfile.yml", "cmd/iterion-desktop/wails.json", "scripts/build.sh",
 		"scripts/ci/releaseflow/github.go",
-		".github/workflows/reproducibility.yml", "scripts/ci/build-cli.sh", "scripts/ci/reproduce-cli.sh", "scripts/ci/verify-cli.sh", "scripts/ci/fetch-go.sh",
+		".github/workflows/reproducibility.yml", "scripts/ci/build-cli.sh", "scripts/ci/reproduce-cli.sh", "scripts/ci/verify-cli.sh", "scripts/ci/fetch-go.sh", "scripts/ci/fetch-node.sh",
 	} {
 		if covered[want] == "" {
 			t.Errorf("the guard did not cover %s, a build source of what ships: the derivation from the workflows broke", want)
@@ -2352,7 +2372,9 @@ func exactEdit(t *testing.T, root, rel, old, replacement string) {
 // dropped from exactExecuted — "a recipe's go build given a variable no list
 // names" passed; its stale check made false — "a listed build variable no
 // recipe writes" passed; exactIsProbeSeal's env check made true — "the
-// release's set check given another variable" passed.
+// release's set check given another variable" passed; exactProbeSeals'
+// placement check made false — "the release set check run in
+// verify-and-sign" passed.
 func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 	const (
 		release = exactWorkflowDir + "/release.yml"
@@ -2384,6 +2406,9 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 		{"a step between the release's probe and its set check", func(t *testing.T, root string) {
 			exactEdit(t, root, release, "      - name: Check the release set\n", "      - name: Touch the set\n        run: touch artifacts/x\n\n      - name: Check the release set\n")
 		}, `release.yml job release step "Create GitHub release": [probe] ships and the step before it ("Touch the set") is no probe step`},
+		{"the release set check run in verify-and-sign", func(t *testing.T, root string) {
+			exactEdit(t, root, release, uploadProbe, uploadProbe+"      - name: Check the release set\n        env:\n          SET_DIGESTS: ${{ steps.set.outputs.digests }}\n        run: bash scripts/ci/verify-cli.sh check-digests artifacts\n\n")
+		}, `release.yml job verify-and-sign step "Check the release set": [probe] runs the probe seal "bash scripts/ci/verify-cli.sh check-digests artifacts", which only release.yml's release job may run`},
 		{"the release's set check given another variable", func(t *testing.T, root string) {
 			exactEdit(t, root, release, "          SET_DIGESTS: ${{ needs.verify-and-sign.outputs.set }}\n", "          SET_DIGESTS: ${{ needs.verify-and-sign.outputs.set }}\n          BASH_FUNC_x: y\n")
 		}, `release.yml job release step "Create GitHub release": [probe] ships and the step before it ("Check the release set") is no probe step`},

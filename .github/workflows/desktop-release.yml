@@ -78,7 +78,7 @@ jobs:
           # cross-compile both slices via Wails' `-platform
           # darwin/universal`. The resulting .app is ~30 MB heavier but
           # works on every supported Mac (and Apple Silicon is the
-          # majority Mac in 2025+). macos-latest, as release.yml uses:
+          # majority Mac in 2025+). macos-latest, not a pinned image:
           # GitHub retired the pinned macos-14 image, which cancelled
           # the leg at start ("configuration … is not supported").
           - os: macos-latest
