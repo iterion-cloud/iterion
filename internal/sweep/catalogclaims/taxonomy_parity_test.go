@@ -30,9 +30,10 @@ func TestBotTaxonomyVocabularyParity(t *testing.T) {
 }
 
 // TestStudioCategoryParityReadsEverySlug: the parity check reads every
-// slug the BOT_CATEGORIES declaration carries, whatever its spelling — an
-// entry the capture skipped (a hyphen, a digit, an empty slug) would let a
-// longer studio set compare equal to the Go one.
+// entry the BOT_CATEGORIES declaration carries — an entry the capture
+// skipped (a hyphen, a digit, an empty slug, a single-quoted or
+// backquoted slug, a quoted key, a spread) would let a longer studio set
+// compare equal to the Go one. A line it cannot read as one entry fails.
 func TestStudioCategoryParityReadsEverySlug(t *testing.T) {
 	want := []string{"build", "verify"}
 	decl := func(entries ...string) string {
@@ -43,6 +44,11 @@ func TestStudioCategoryParityReadsEverySlug(t *testing.T) {
 		}
 		b.WriteString("];\n")
 		return b.String()
+	}
+	// withLine appends raw lines to the build/verify declaration.
+	withLine := func(lines string) string {
+		d := decl("build", "verify")
+		return strings.TrimSuffix(d, "];\n") + "  " + lines + "\n];\n"
 	}
 	uncategorized := "export const UNCATEGORIZED = {\n  slug: \"\",\n  title: \"Uncategorized\",\n} satisfies BotCategory;\n"
 	for _, tc := range []struct {
@@ -57,6 +63,14 @@ func TestStudioCategoryParityReadsEverySlug(t *testing.T) {
 		{"a hyphenated slug in place of one", decl("build", "ver-ify"), false},
 		{"the order swapped", decl("verify", "build"), false},
 		{"no declaration", uncategorized, false},
+		{"an extra single-quoted slug", withLine(`{ slug: 'legacy', title: "T", tagline: "t" },`), false},
+		{"an extra backquoted slug", withLine("{ slug: `legacy`, title: \"T\", tagline: \"t\" },"), false},
+		{"an extra quoted key", withLine(`{ "slug": "legacy", title: "T", tagline: "t" },`), false},
+		{"an extra slug with no space", withLine(`{ slug:"legacy", title: "T", tagline: "t" },`), false},
+		{"an extra spread", withLine(`...LEGACY_CATEGORIES,`), false},
+		{"two entries on one line", withLine(`{ slug: "legacy", title: "T", tagline: "t" }, { slug: "old", title: "T", tagline: "t" },`), false},
+		{"an entry over several lines", withLine("{\n    slug: \"legacy\",\n    title: \"T\",\n    tagline: \"t\",\n  },"), false},
+		{"a comment line and a blank line", withLine("// a comment\n"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := studioCategoriesMatch(tc.src, want)
@@ -78,17 +92,31 @@ func goCategorySlugs() []string {
 	return slugs
 }
 
-// studioCategoriesMatch reads every quoted slug of the studio's
-// BOT_CATEGORIES declaration and holds the list to want, set AND order
-// (the canonical ORDER is part of the contract). The UNCATEGORIZED entry
-// sits outside the declaration and is not read.
+// studioCategoryEntry is the one line shape a BOT_CATEGORIES entry may
+// take: one object on one line, its slug first, double-quoted.
+var studioCategoryEntry = regexp.MustCompile(`^\{ slug: "([^"]*)",[^{}]*\},?$`)
+
+// studioCategoriesMatch reads every entry of the studio's BOT_CATEGORIES
+// declaration and holds the slugs to want, set AND order (the canonical
+// ORDER is part of the contract). Each line of the declaration is blank, a
+// `//` comment, or one entry of the studioCategoryEntry shape; any other
+// line fails, so no spelling of an extra entry compares equal. The
+// UNCATEGORIZED entry sits outside the declaration and is not read.
 func studioCategoriesMatch(src string, want []string) error {
 	decl := regexp.MustCompile(`(?s)export const BOT_CATEGORIES: readonly BotCategory\[\] = \[(.*?)\];`).FindStringSubmatch(src)
 	if decl == nil {
 		return fmt.Errorf("studio/src/lib/botTaxonomy.ts declares no `export const BOT_CATEGORIES: readonly BotCategory[] = [...];`")
 	}
 	var got []string
-	for _, m := range regexp.MustCompile(`slug: "([^"]*)"`).FindAllStringSubmatch(decl[1], -1) {
+	for _, line := range strings.Split(decl[1], "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "//") {
+			continue
+		}
+		m := studioCategoryEntry.FindStringSubmatch(line)
+		if m == nil {
+			return fmt.Errorf("studio BOT_CATEGORIES line %q is not one entry `{ slug: \"…\", … },` on one line: the parity check reads no other shape", line)
+		}
 		got = append(got, m[1])
 	}
 	if !slices.Equal(got, want) {
