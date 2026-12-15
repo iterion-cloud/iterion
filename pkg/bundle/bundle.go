@@ -89,20 +89,47 @@ const (
 // skills. A skills/ or presets/ directory also marks the bundle, without a
 // manifest. Both manifest spellings count, as the loader reads both: a marker the
 // loader reads but the promotion ignored gave the file and the directory
-// forms of the same bundle two verdicts. A manifest that decodes as
-// iterion's but carries only generic keys (a foreign `name`+`version`
-// file) marks too — as it did before any of this, and harmlessly: the
-// loader accepts it and there is nothing beside it to merge.
+// forms of the same bundle two verdicts. A manifest made only of generic
+// keys (a foreign `name`+`version` file) marks too: nothing in its shape
+// tells it from a minimal manifest of ours. That is not free — beside a
+// main.bot the loader reads it as the bundle's manifest, and an open that
+// refuses one of its values (`enabled: maybe`) fails the main.bot; in
+// discovery it claims its directory, so the .bot files beneath it are no
+// longer listed as bots of their own. The one generic key whose value set
+// is closed, `tier`, keeps such a file foreign when its value is none ours
+// can carry (manifestVerdict).
 var dirMarkers = []string{DirSkills, DirPresets, ManifestFile, ManifestFileAlt}
 
 // genericManifestKeys are the Manifest's top-level keys every tool's
 // manifest may carry too: their presence says nothing about whose file it
-// is. Pinned by TestManifestKeysAreDerivedFromTheStruct — widening it
-// would silently stop marking bundles.
+// is. `tier`, `category` and `tags` are iterion's in meaning but common
+// words in other tools' manifests (a service's tier, a package's category,
+// an image's tags): beside a foreign key they say nothing. Only the tier's
+// values are a closed set, so only a tier's value can be foreign evidence
+// (tierValueIsOurs); any category string and any tag list are ours. Pinned by
+// TestManifestKeysAreDerivedFromTheStruct — widening it would silently
+// stop marking bundles.
 var genericManifestKeys = map[string]bool{
 	"name": true, "version": true, "description": true, "author": true,
 	"icon": true, "enabled": true, "triggers": true, "repo": true,
-	"tier": true,
+	"tier": true, "category": true, "tags": true,
+}
+
+// tierValueIsOurs reports whether v, the decoded value of a top-level
+// `tier:`, is one an iterion manifest can carry: none, or a string the
+// decoder accepts — empty once normalized, or a tier of the closed set.
+// Any other value (`backend`, `premium`, a number) is refused by every
+// iterion decoder, so it is evidence the file is another tool's.
+func tierValueIsOurs(v any) bool {
+	if v == nil {
+		return true
+	}
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	t := normalizeBotTier(s)
+	return t == "" || IsKnownBotTier(t)
 }
 
 // manifestStructKeys are the Manifest's top-level yaml keys, derived from
@@ -163,8 +190,9 @@ const maxManifestProbe = 1 << 20
 
 // manifestVerdict reads whether path is an iterion manifest off its
 // SHAPE, never its values (whether it then opens is the loader's verdict,
-// which must stay loud): a document whose top-level keys are all keys of
-// ours is ours — a valid manifest may carry only generic ones,
+// which must stay loud), with one exception below: a document whose
+// top-level keys are all keys of ours is ours — a valid manifest may carry
+// only generic ones,
 // `schema_version` included since the loader defaults it; a broken one
 // whose only defect is a value (an over-long icon, a bad `enabled`) is
 // still ours and must still mark its bundle, so the open fails by name
@@ -177,6 +205,18 @@ const maxManifestProbe = 1 << 20
 // marks nothing (Helm, an extension, a compose file, a CI workflow — all
 // carry keys of their own), and only a foreign file whose every key
 // happens to be one of ours is refused, with the remedy in the message.
+//
+// The exception is `tier`: a generic word whose values are a closed set,
+// so a value no iterion decoder accepts (tierValueIsOurs) counts as
+// foreign evidence like a foreign key. Without it `name`/`version`/
+// `tier: backend` — a service's manifest — would mark its directory and
+// then fail to open, refusing the loose main.bot beside it and hiding the
+// bots beneath it from discovery. The price: an iterion manifest made only
+// of generic keys whose tier is a typo (`tier: betta`) is read as foreign
+// too — its main.bot runs loose, and the reason (C223) names the tier
+// value and the closed set, so the typo is one glance away. Beside a key
+// only ours have, a bad tier still marks and the open refuses it by name.
+//
 // The reason is "" when the file is absent, and names what kept a present
 // file from marking otherwise — a typo in the only distinctive key would
 // else drop a bundle in silence (ForeignManifestBeside surfaces it).
@@ -231,21 +271,41 @@ func manifestVerdict(path string) (ok bool, reason string, err error) {
 		return false, "is not YAML this parser reads (" + strings.SplitN(err.Error(), "\n", 2)[0] + ") and carries no key only an iterion manifest has", nil
 	}
 	var unknown []string
+	foreignTier := false
 	ours := 0
 	for k := range doc {
 		switch {
 		case iterionOnlyKeys[k]:
 			ours++
+		case k == keyTier && !tierValueIsOurs(doc[k]):
+			foreignTier = true
 		case manifestStructKeys[k]:
 		default:
 			unknown = append(unknown, k)
 		}
 	}
-	if len(unknown) == 0 || ours > 0 {
+	if (len(unknown) == 0 && !foreignTier) || ours > 0 {
 		return true, "", nil
 	}
 	sort.Strings(unknown)
-	return false, "carries top-level keys no iterion manifest has (" + strings.Join(unknown, ", ") + ") and none only ours have", nil
+	if !foreignTier {
+		return false, "carries top-level keys no iterion manifest has (" + strings.Join(unknown, ", ") + ") and none only ours have", nil
+	}
+	var evidence []string
+	if len(unknown) > 0 {
+		evidence = append(evidence, "top-level keys no iterion manifest has ("+strings.Join(unknown, ", ")+")")
+	}
+	evidence = append(evidence, "tier: "+tierValueText(doc[keyTier])+", a value no iterion manifest can declare (a bot tier is one of "+KnownBotTiersJoined()+")")
+	return false, "carries " + strings.Join(evidence, " and ") + ", and no key only an iterion manifest has", nil
+}
+
+// tierValueText renders a decoded `tier:` value for a reason: a string
+// quoted, anything else as YAML read it.
+func tierValueText(v any) string {
+	if s, ok := v.(string); ok {
+		return fmt.Sprintf("%q", s)
+	}
+	return fmt.Sprintf("%v", v)
 }
 
 // absentEntry reports whether err, from an open or a stat of a bundle

@@ -517,7 +517,7 @@ func TestDirForMainBot_MarkersAreLayoutConstants(t *testing.T) {
 // the documented one — a widened generic list would silently stop marking
 // bundles, a stale entry would name a key the struct no longer has.
 func TestManifestKeysAreDerivedFromTheStruct(t *testing.T) {
-	wantGeneric := []string{"author", "description", "enabled", "icon", "name", "repo", "tier", "triggers", "version"}
+	wantGeneric := []string{"author", "category", "description", "enabled", "icon", "name", "repo", "tags", "tier", "triggers", "version"}
 	var gotGeneric []string
 	for k := range genericManifestKeys {
 		gotGeneric = append(gotGeneric, k)
@@ -559,6 +559,10 @@ func TestForeignManifestBeside(t *testing.T) {
 		{"templated foreign", "name: {{ .Chart.Name }}\n{{- range .Values.x }}\n", "is not YAML"},
 		{"marks", "name: my-bot\ndisplay_name: Beep\n", ""},
 		{"generic only marks", "name: my-bot\n", ""},
+		// A tier no iterion manifest can declare names the value and the
+		// closed set — never "tier" as a key no iterion manifest has.
+		{"a tier not ours", "name: my-service\nversion: 1.2.0\ntier: backend\n", `carries tier: "backend", a value no iterion manifest can declare (a bot tier is one of stable, beta, alpha, internal), and no key only an iterion manifest has`},
+		{"a tier not ours beside a foreign key", "name: s\ntier: backend\nreplicas: 3\n", `carries top-level keys no iterion manifest has (replicas) and tier: "backend", a value`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -621,6 +625,23 @@ func TestDirForMainBot_ManifestMustBeIterions(t *testing.T) {
 		// does it at line start of a file the parser cannot read.
 		{"foreign manifest with tier", ManifestFile, "name: my-service\nversion: 1.2.0\ntier: backend\nreplicas: 3\n", false},
 		{"unparsable foreign with tier", ManifestFile, "tier: backend\njobs:\n\tbuild: {}\n", false},
+		// Beside generic keys alone, a tier no iterion decoder accepts is
+		// the foreign evidence: a service's manifest, not a broken one of
+		// ours. A tier ours can carry keeps the file ours.
+		{"foreign generic keys with a tier not ours", ManifestFile, "name: my-service\nversion: 1.2.0\ntier: backend\n", false},
+		{"foreign tier alone", ManifestFile, "tier: premium\n", false},
+		{"foreign tier, mixed case", ManifestFile, "name: n\ndescription: d\ntier: Gold\n", false},
+		{"foreign tier, a number", ManifestFile, "name: n\ntier: 2\n", false},
+		{"generic keys with a known tier", ManifestFile, "name: x\nversion: 0.1.0\ntier: Beta \n", true},
+		{"generic keys with an empty tier", ManifestFile, "name: x\ntier:\n", true},
+		// Beside a key only ours have, a bad tier is a typo of ours: it
+		// marks, and the open refuses it by name.
+		{"ours with a typo in tier", ManifestFile, "display_name: X\ntier: betta\n", true},
+		// `category:` and `tags:` are generic words too: beside a foreign
+		// key they say nothing; alone with generic keys they are ours.
+		{"foreign manifest with category", ManifestFile, "name: my-service\ncategory: backend\nreplicas: 3\n", false},
+		{"foreign manifest with tags", ManifestFile, "name: my-image\ntags:\n  - web\nregistry: ghcr.io\n", false},
+		{"generic keys with category and tags", ManifestFile, "name: x\ncategory: build\ntags: [security]\n", true},
 		{"iterion manifest.yml", ManifestFileAlt, "schema_version: 1\nname: x\n", true},
 		// A valid manifest may carry only generic keys: the loader defaults
 		// schema_version, so its shape is ours and it marks.

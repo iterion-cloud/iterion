@@ -45,6 +45,11 @@ func TestDirClaimMatrix(t *testing.T) {
 		{"generic-keys manifest and main.bot", map[string]string{"manifest.yaml": generic, "main.bot": "workflow w {}\n"}, true, true},
 		{"foreign manifest and main.bot", map[string]string{"manifest.yaml": foreign, "main.bot": "workflow w {}\n"}, false, false},
 		{"foreign manifest.yml and main.bot", map[string]string{"manifest.yml": foreign, "main.bot": "workflow w {}\n"}, false, false},
+		// A service's manifest of generic keys and a tier no iterion
+		// manifest can declare claims nothing: the bots beneath it stay
+		// discoverable on their own.
+		{"generic keys with a foreign tier, a bot beneath", map[string]string{"manifest.yaml": "name: my-service\nversion: 1.2.0\ntier: backend\n", "tools/helper.bot": "workflow w {}\n"}, false, false},
+		{"generic keys with a known tier, no main.bot", map[string]string{"manifest.yaml": "name: my-bot\ntier: beta\n"}, true, false},
 		{"empty directory", map[string]string{}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
