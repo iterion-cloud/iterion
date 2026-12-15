@@ -151,9 +151,11 @@ func (s *Step) planIn(p rowPlan, dir, floor string) (rowPlan, error) {
 
 	// The floor each bundle moved to profile 2 needs, read off the sources
 	// as the rewrite leaves them — the decision `iterion fix --to v8`
-	// takes before it writes.
+	// takes before it writes. The manifest's own keys raise it further
+	// where it is written (raiseFloor).
 	dirs := slices.Sorted(maps.Keys(moved))
 	need := map[string]string{}
+	syntaxOf := map[string]bundle.SyntaxRequirements{}
 	for _, d := range dirs {
 		staged := map[string]string{}
 		for _, f := range fixes {
@@ -175,7 +177,7 @@ func (s *Step) planIn(p rowPlan, dir, floor string) (rowPlan, error) {
 				bundleFloor = req
 			}
 		}
-		need[d] = bundleFloor
+		need[d], syntaxOf[d] = bundleFloor, syntax
 	}
 
 	// The diagnostics of every unit as the row stands, before the rewrite
@@ -231,7 +233,7 @@ func (s *Step) planIn(p rowPlan, dir, floor string) (rowPlan, error) {
 		if sf, ok := sides[mp]; ok {
 			body = sf.Content
 		}
-		raised, from, to, err := raiseFloor(mp, body, need[d])
+		raised, from, to, err := raiseFloor(mp, body, need[d], syntaxOf[d])
 		if err != nil {
 			p.profileOne = profileOneFiles(p.row.Files)
 			return p.refuse("%s: %v", rel, err), nil
@@ -459,13 +461,22 @@ func floorGap(files map[string]string) string {
 }
 
 // raiseFloor is the manifest at mp, whose bytes are body, made to require
-// at least floor, as `iterion fix --to v8` raises it: nil when its floor
-// is at or above already. from and to are the requirement before and
-// after.
-func raiseFloor(mp string, body []byte, floor string) (out []byte, from, to string, err error) {
+// at least floor, as `iterion fix --to v8` raises it, and at least what
+// the whole rewritten bundle needs — its sources' syntax and the keys the
+// manifest itself declares (bundle.RequiredReleaseOf), the floor the
+// server's admission reads (floorGap) — so a raise never writes a floor
+// below one a manifest key already asks for. It is nil when the declared
+// floor is at or above that already. from and to are the requirement
+// before and after.
+func raiseFloor(mp string, body []byte, floor string, syntax bundle.SyntaxRequirements) (out []byte, from, to string, err error) {
 	_, m, err := bundle.PatchManifest(mp, body, bundle.ManifestPatch{})
 	if err != nil {
 		return nil, "", "", err
+	}
+	if need, _ := bundle.RequiredReleaseOf(bundle.SubjectOf(m, syntax)); need != "" {
+		if c, ok := bundle.CompareVersions(need, floor); !ok || c > 0 {
+			floor = need
+		}
 	}
 	if m != nil && m.Requires != nil {
 		from = m.Requires.Iterion

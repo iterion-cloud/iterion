@@ -12,20 +12,28 @@
 // server's syntax-floor admission accepts the floor it declares when it
 // accepted the row's, and every unit re-parses and compiles to the
 // diagnostics it had minus the ones the fixer says its rewrites remove.
-// The floor a rewrite declares is the release its rewritten sources need
-// (bundle.RequiredRelease, read from the release that first reads profile
-// 2), never the version of the build that runs the migration: a build
-// below that one which reads the sources keeps launching the bot. A row
-// that passes is
-// written through the store's own versioned writer, its version as the
-// if-match, so a concurrent edit is reported and never overwritten. What
-// the fixer leaves to the author is reported, never rewritten.
+// The floor is raised from the sources' syntax only, as `iterion fix --to
+// v8` raises it: only on a bundle the rewrite moves to profile 2. There it
+// is raised to the release the rewritten bundle needs — read from the
+// release that first reads profile 2, raised to what its sources use and
+// to what the keys its manifest declares ask (bundle.RequiredReleaseOf,
+// the floor the server's admission reads), never below the floor the
+// manifest declares — and never to the version of the build that runs the
+// migration: a build below that one which reads the sources keeps
+// launching the bot. A bundle the rewrite does not move keeps its
+// manifest's floor as it is: a manifest key that already needs a higher
+// floor than it declares keeps that gap. A row that passes is written
+// through the store's own versioned writer, its version as the if-match,
+// so a concurrent edit is reported and never overwritten. What the fixer
+// leaves to the author is reported, never rewritten.
 package dslv8
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/iterion-cloud/iterion/pkg/botsource"
 	"github.com/iterion-cloud/iterion/pkg/dsl/fix"
@@ -53,6 +61,9 @@ type Step struct {
 	Store func(dst migrate.Target) botsource.Store
 	// fixFile rewrites one file; nil is fix.ToV8.
 	fixFile func(name string, src []byte, opts fix.Options) (*fix.TargetResult, error)
+	// runs reads the runs a rewrite strands; nil reads the run store
+	// through the census's handle.
+	runs func(ctx context.Context, src migrate.Source) (map[botKey][]strandedRun, error)
 }
 
 // ID implements migrate.Step.
@@ -93,14 +104,19 @@ func (s *Step) store(dst migrate.Target) botsource.Store {
 
 // Census implements migrate.Step: it plans every live row and writes
 // nothing. The fingerprint folds each row's id, tenant, version and
-// content, the build that plans them (its fixer decides the rewrite) and
-// the floor a rewrite starts from; the count is the rows to rewrite; the
-// notes are the report (docs/migrations/v8.md).
+// content and what its plan decides — the verdict and the files a rewrite
+// writes — with the build that plans them and the floor a rewrite starts
+// from: two builds whose fixers rewrite a row otherwise fingerprint it
+// otherwise, so a census by one does not authorise the other's apply. The
+// count is the rows to rewrite; the notes are the report
+// (docs/migrations/v8.md), with the runs each rewrite strands, read from
+// the run store and never folded into the fingerprint: the apply writes
+// bot sources, never a run.
 func (s *Step) Census(ctx context.Context, src migrate.Source) (migrate.Census, error) {
 	if src.Backend != migrate.BackendMongo || src.Mongo == nil {
 		return migrate.Census{}, fmt.Errorf("dslv8: the census reads the Mongo store, got a %s source", src.Backend)
 	}
-	rows, err := botsource.ScanRows(ctx, src.Mongo.Collection(botsource.CollectionName))
+	sv, err := s.survey(ctx, scanOf(src.Mongo.Collection(botsource.CollectionName)))
 	if err != nil {
 		return migrate.Census{}, err
 	}
@@ -111,48 +127,92 @@ func (s *Step) Census(ctx context.Context, src migrate.Source) (migrate.Census, 
 	}); err != nil {
 		return migrate.Census{}, err
 	}
-	sv, err := s.survey(ctx, rows)
+	stranded, err := s.strandedRuns(ctx, src)
 	if err != nil {
 		return migrate.Census{}, err
 	}
-	return migrate.Census{Fingerprint: sv.fingerprint, Count: sv.count, Notes: sv.report(history)}, nil
+	return migrate.Census{Fingerprint: sv.fingerprint, Count: sv.count, Notes: sv.report(history, stranded)}, nil
 }
 
 // Apply implements migrate.Step: it plans every live row again, refuses a
-// count the census did not authorise, and writes each row to rewrite with
-// its version as the if-match. A row written or deleted since it was read
-// is reported and left as it is; the others are still written, and the
-// apply then fails naming them, so --resume reads them again.
+// count the census did not authorise, then reads the rows once more and
+// writes each row the first read pinned to rewrite, at the version it was
+// read at, with that version as the if-match. A row written or deleted
+// since it was read is reported and left as it is; the others are still
+// written, and the apply then fails naming them, so --resume reads them
+// again.
 func (s *Step) Apply(ctx context.Context, dst migrate.Target, expected int64) (int64, error) {
 	if dst.Backend != migrate.BackendMongo || dst.Mongo == nil {
 		return 0, fmt.Errorf("dslv8: the apply writes the Mongo store, got a %s target", dst.Backend)
 	}
-	rows, err := botsource.ScanRows(ctx, dst.Mongo.Collection(botsource.CollectionName))
-	if err != nil {
-		return 0, err
-	}
-	sv, err := s.survey(ctx, rows)
+	each := scanOf(dst.Mongo.Collection(botsource.CollectionName))
+	sv, err := s.survey(ctx, each)
 	if err != nil {
 		return 0, err
 	}
 	if sv.count != expected {
 		return 0, &migrate.CountMismatchError{StepID: StepID, Expected: expected, Live: sv.count}
 	}
-	return s.write(ctx, s.store(dst), sv.plans)
+	return s.write(ctx, s.store(dst), each, sv.pins)
 }
 
-// write writes every row to rewrite through st, each under its version.
-func (s *Step) write(ctx context.Context, st botsource.Store, plans []rowPlan) (int64, error) {
+// AppliedNotes is what an apply that rewrote sources tells the operator
+// (the runner joins it to the apply's report): a rewrite changes the
+// bot's program, so a run of it waiting on a human or a resume resumes
+// only forced.
+func (*Step) AppliedNotes(changed int64) []string {
+	return []string{fmt.Sprintf("%d source(s) rewritten: a run of one of them that was %s or %s before the rewrite is refused on resume (the workflow source changed) unless the resume is forced (iterion resume --force); the census names them in its %s lines",
+		changed, store.RunStatusPausedWaitingHuman, store.RunStatusFailedResumable, strandsKind)}
+}
+
+// rowScan visits the live rows in id order, one at a time.
+type rowScan func(ctx context.Context, visit func(botsource.BotSource) error) error
+
+// scanOf is the scan of the bot-source collection rows.
+func scanOf(rows botsource.Finder) rowScan {
+	return func(ctx context.Context, visit func(botsource.BotSource) error) error {
+		return botsource.EachRow(ctx, rows, visit)
+	}
+}
+
+// pin is what the survey read of a row to rewrite: its version and the
+// digest of the files its plan writes. The write takes the row only as
+// pinned.
+type pin struct {
+	version int
+	planned string
+}
+
+// write reads the rows through each and writes every row pins names
+// through st, planned again at the version pinned and under that version.
+// A pinned row read at another version, or not read at all, moved since
+// the survey: it is reported and left as it is.
+func (s *Step) write(ctx context.Context, st botsource.Store, each rowScan, pins map[string]pin) (int64, error) {
+	floor := engineFloor()
 	var changed int64
 	var moved []error
-	for _, p := range plans {
-		if p.verdict != verdictRewrite {
-			continue
+	seen := map[string]bool{}
+	err := each(ctx, func(row botsource.BotSource) error {
+		pinned, ok := pins[row.ID]
+		if !ok {
+			return nil
 		}
+		seen[row.ID] = true
 		if err := ctx.Err(); err != nil {
-			return changed, err
+			return err
 		}
-		_, err := st.Update(store.WithTenant(ctx, p.row.TenantID), botsource.BotSource{
+		if row.Version != pinned.version {
+			moved = append(moved, fmt.Errorf("%s/%s (%s) is at version %d where this apply planned version %d: left as it is: %w", row.TenantID, row.Slug, row.ID, row.Version, pinned.version, botsource.ErrVersionConflict))
+			return nil
+		}
+		p, err := s.plan(row, floor)
+		if err != nil {
+			return err
+		}
+		if p.verdict != verdictRewrite || botsource.Digest(p.files) != pinned.planned {
+			return fmt.Errorf("dslv8: %s plans otherwise on a second read of the same version: nothing of it is written", p.source())
+		}
+		_, err = st.Update(store.WithTenant(ctx, p.row.TenantID), botsource.BotSource{
 			ID:        p.row.ID,
 			TenantID:  p.row.TenantID,
 			Slug:      p.row.Slug,
@@ -165,9 +225,18 @@ func (s *Step) write(ctx context.Context, st botsource.Store, plans []rowPlan) (
 		case errors.Is(err, botsource.ErrVersionConflict), errors.Is(err, botsource.ErrNotFound):
 			moved = append(moved, fmt.Errorf("%s was written or deleted since this apply read it at version %d: left as it is: %w", p.source(), p.row.Version, err))
 		case err != nil:
-			return changed, fmt.Errorf("dslv8: write %s: %w", p.source(), err)
+			return fmt.Errorf("dslv8: write %s: %w", p.source(), err)
 		default:
 			changed++
+		}
+		return nil
+	})
+	if err != nil {
+		return changed, err
+	}
+	for _, id := range slices.Sorted(maps.Keys(pins)) {
+		if !seen[id] {
+			moved = append(moved, fmt.Errorf("%s was deleted since this apply read it at version %d: %w", id, pins[id].version, botsource.ErrNotFound))
 		}
 	}
 	if len(moved) > 0 {
@@ -181,45 +250,54 @@ func (s *Step) Verify(ctx context.Context, src migrate.Source) (int64, error) {
 	if src.Backend != migrate.BackendMongo || src.Mongo == nil {
 		return 0, fmt.Errorf("dslv8: the verify reads the Mongo store, got a %s source", src.Backend)
 	}
-	rows, err := botsource.ScanRows(ctx, src.Mongo.Collection(botsource.CollectionName))
-	if err != nil {
-		return 0, err
-	}
-	sv, err := s.survey(ctx, rows)
+	sv, err := s.survey(ctx, scanOf(src.Mongo.Collection(botsource.CollectionName)))
 	if err != nil {
 		return 0, err
 	}
 	return sv.count, nil
 }
 
-// survey is every live row planned.
+// survey is every live row planned. Its plans keep what the report says
+// of each row and none of its files: a row's files and its rewrite are
+// released once it is planned, so a survey holds the rows it reads one at
+// a time.
 type survey struct {
 	plans       []rowPlan
 	count       int64
 	fingerprint string
+	// pins are the rows to rewrite, by id.
+	pins map[string]pin
 }
 
 // survey plans each row, in the order read (by id), from the engine
 // floor of profile 2.
-func (s *Step) survey(ctx context.Context, rows []botsource.BotSource) (survey, error) {
+func (s *Step) survey(ctx context.Context, each rowScan) (survey, error) {
 	floor := engineFloor()
 	fp := migrate.NewFingerprint(StepID)
 	fp.Add("build", appinfo.Version)
 	fp.Add("floor", floor)
-	sv := survey{plans: make([]rowPlan, 0, len(rows))}
-	for _, row := range rows {
+	sv := survey{pins: map[string]pin{}}
+	err := each(ctx, func(row botsource.BotSource) error {
 		if err := ctx.Err(); err != nil {
-			return survey{}, err
+			return err
 		}
 		fp.Add(row.ID, row.TenantID, fmt.Sprint(row.Version), botsource.Digest(row.Files))
 		p, err := s.plan(row, floor)
 		if err != nil {
-			return survey{}, err
+			return err
 		}
+		planned := botsource.Digest(p.files)
+		fp.Add("plan", fmt.Sprint(p.verdict), planned)
 		if p.verdict == verdictRewrite {
 			sv.count++
+			sv.pins[row.ID] = pin{version: row.Version, planned: planned}
 		}
+		p.row.Files, p.files = nil, nil
 		sv.plans = append(sv.plans, p)
+		return nil
+	})
+	if err != nil {
+		return survey{}, err
 	}
 	sv.fingerprint = fp.Sum()
 	return sv, nil

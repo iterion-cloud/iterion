@@ -130,6 +130,55 @@ func TestMongoEachVersionHoldsOneSnapshotAtATime(t *testing.T) {
 	}
 }
 
+// A scan of the live rows holds the row it visits and the cursor's batch,
+// never the store whole: rows that each carry a large file are visited
+// with the heap grown by far less than those rows weigh.
+func TestMongoEachRowHoldsOneRowAtATime(t *testing.T) {
+	st, ctx, t1, _ := newMongoStoreForTest(t)
+	const rows, fileBytes = 64, 1 << 20
+	for i := range rows {
+		src := validSource("team-1", fmt.Sprintf("heavy-%02d", i))
+		src.Files["prompts/big.md"] = randomHex(t, fileBytes)
+		if _, err := st.Create(t1, src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		return int64(ms.HeapAlloc)
+	}
+	base, peak, visited := heap(), int64(0), 0
+	if err := EachRow(ctx, st.coll, func(BotSource) error {
+		visited++
+		peak = max(peak, heap())
+		return nil
+	}); err != nil {
+		t.Fatalf("EachRow: %v", err)
+	}
+	if visited != rows {
+		t.Fatalf("visited %d rows, want %d", visited, rows)
+	}
+	whole := int64(rows * fileBytes)
+	grown := peak - base
+	t.Logf("rows %d MiB, heap grown by %d MiB at most during the scan", whole>>20, grown>>20)
+	if grown > whole/2 {
+		t.Fatalf("the heap grew by %d MiB during the scan of %d MiB of rows: the scan holds the rows whole", grown>>20, whole>>20)
+	}
+}
+
+// randomHex is n bytes of random hex text.
+func randomHex(t *testing.T, n int) string {
+	t.Helper()
+	b := make([]byte, n/2)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(b)
+}
+
 // seedHeavyHistory writes one row versions times, each version carrying
 // a distinct random file of fileBytes, so its history holds versions
 // snapshots.

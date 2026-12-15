@@ -19,19 +19,45 @@ type Finder interface {
 }
 
 // ScanRows reads every live row the CollectionName collection rows holds,
-// across every tenant — the platform's included — sorted by id. It is the
-// read of a data migration of the stored sources (`iterion migrate
-// epoch`); a request reads one tenant's rows through the Store.
+// across every tenant — the platform's included — sorted by id, all held
+// at once. A data migration of the stored sources (`iterion migrate
+// epoch`) visits them one at a time with EachRow instead; a request reads
+// one tenant's rows through the Store.
 func ScanRows(ctx context.Context, rows Finder) ([]BotSource, error) {
-	cur, err := rows.Find(ctx, bson.D{}, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
-	if err != nil {
-		return nil, fmt.Errorf("botsource: scan rows: %w", err)
-	}
 	var out []BotSource
-	if err := cur.All(ctx, &out); err != nil {
-		return nil, fmt.Errorf("botsource: scan rows: decode: %w", err)
+	if err := EachRow(ctx, rows, func(row BotSource) error {
+		out = append(out, row)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// EachRow visits every live row the CollectionName collection rows holds,
+// across every tenant — the platform's included — sorted by id. It decodes
+// one row at a time and holds none once visit returns, so a scan holds the
+// cursor's batch and the row it visits, never the store whole. An error
+// visit returns stops the scan and is returned as it is.
+func EachRow(ctx context.Context, rows Finder, visit func(BotSource) error) error {
+	cur, err := rows.Find(ctx, bson.D{}, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return fmt.Errorf("botsource: scan rows: %w", err)
+	}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		var row BotSource
+		if err := cur.Decode(&row); err != nil {
+			return fmt.Errorf("botsource: scan rows: decode: %w", err)
+		}
+		if err := visit(row); err != nil {
+			return err
+		}
+	}
+	if err := cur.Err(); err != nil {
+		return fmt.Errorf("botsource: scan rows: %w", err)
+	}
+	return nil
 }
 
 // EachVersion visits every snapshot the VersionsCollectionName collection

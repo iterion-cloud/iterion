@@ -10,6 +10,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/iterion-cloud/iterion/pkg/botsource"
 	"github.com/iterion-cloud/iterion/pkg/dsl/parser"
@@ -214,6 +217,7 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 	native := seedRow(t, env, botsource.PlatformTenantID, "native", v7Files())
 	clean := seedRow(t, env, "team-b", "clean", map[string]string{"main.bot": storedCleanBot, "manifest.yaml": "name: clean\nschema_version: 1\n"})
 	loose := seedRow(t, env, "team-b", "loose", map[string]string{"main.bot": storedV7Bot})
+	seedRuns(t, env)
 	before := state(t, env)
 	r := dslv8Runner(t, env, &dslv8.Step{})
 
@@ -229,7 +233,9 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 		"rewrite team-a/every (" + every.ID + " v2): main.bot [",
 		"rewrite platform:/native (" + native.ID + " v1): main.bot [",
 		"held team-b/loose (" + loose.ID + " v1): ",
-		"left team-b/clean (" + clean.ID + " v1): main.bot:9 node gen [tool.permission]",
+		"left team-b/clean (" + clean.ID + " v1): [tool.permission] remedy: ",
+		"at 1 place(s): main.bot:9 node gen ",
+		"strands team-a/every (" + every.ID + " v2): 2 run(s) launched from the source as it stands — run-paused (paused_waiting_human), run-resumable (failed_resumable) — are refused on resume",
 		"history team-a/every (" + every.ID + "): v1, v2 hold a .bot in profile 1",
 	} {
 		if !strings.Contains(notes, want) {
@@ -239,10 +245,21 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 	if got := state(t, env); fmt.Sprint(got) != fmt.Sprint(before) {
 		t.Fatalf("the census wrote rows:\n got %v\nwant %v", got, before)
 	}
+	for _, unnamed := range []string{"run-deleted", "run-running", "run-unhashed", "run-other-tenant"} {
+		if strings.Contains(notes, unnamed) {
+			t.Errorf("the census names %s, a run no rewrite strands:\n%s", unnamed, notes)
+		}
+	}
+	if !strings.HasSuffix(reps[0].Notes[0], "; 2 run(s) of a source to rewrite resume only forced once it is") {
+		t.Errorf("summary = %q, want the two stranded runs counted", reps[0].Notes[0])
+	}
 
 	reps, err = r.Apply(ctx, nil, migrate.ApplyOptions{})
 	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 2 {
 		t.Fatalf("apply: %+v %v, want 2 rows rewritten", reps, err)
+	}
+	if applyNotes := strings.Join(reps[0].Notes, "\n"); !strings.Contains(applyNotes, "2 source(s) rewritten") || !strings.Contains(applyNotes, "unless the resume is forced (iterion resume --force)") {
+		t.Fatalf("the apply's notes = %q, want the stranded runs said to resume only forced", applyNotes)
 	}
 	rows := stored(t, env)
 	st := botsource.NewMongoStore(env.Handles.Target().Mongo)
@@ -286,6 +303,41 @@ func TestDSLV8StepRewritesTheStoredSourcesOnMongo(t *testing.T) {
 	}
 	if got := state(t, env); fmt.Sprint(got) != fmt.Sprint(applied) {
 		t.Fatalf("the second pass wrote rows:\n got %v\nwant %v", got, applied)
+	}
+}
+
+// seedRuns writes run documents as the run store writes them (store.Run
+// and its bson tags) into the database's runs collection: two runs of
+// team-a/every a rewrite strands, and runs it does not — deleted, still
+// running, without a workflow hash (they resume on any source), of a
+// same-slug bot of another tenant.
+func seedRuns(t *testing.T, env migratetest.Env) {
+	t.Helper()
+	deleted := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	runs := []store.Run{
+		{ID: "run-paused", Status: store.RunStatusPausedWaitingHuman},
+		{ID: "run-resumable", Status: store.RunStatusFailedResumable},
+		{ID: "run-deleted", Status: store.RunStatusPausedWaitingHuman, DeletedAt: &deleted},
+		{ID: "run-running", Status: store.RunStatusRunning},
+		{ID: "run-unhashed", Status: store.RunStatusPausedWaitingHuman},
+		{ID: "run-other-tenant", Status: store.RunStatusPausedWaitingHuman},
+	}
+	coll := env.Handles.Target().Mongo.Collection("runs")
+	for _, r := range runs {
+		r.WorkflowName, r.BotID, r.BotSourceTenant, r.TenantID, r.WorkflowHash = "stored", "every", "team-a", "team-a", "sha256:launched"
+		switch r.ID {
+		case "run-unhashed":
+			r.WorkflowHash = ""
+		case "run-other-tenant":
+			r.BotSourceTenant, r.TenantID = "team-z", "team-z"
+		}
+		doc, err := bson.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := coll.InsertOne(context.Background(), bson.Raw(doc)); err != nil {
+			t.Fatalf("seed run %s: %v", r.ID, err)
+		}
 	}
 }
 

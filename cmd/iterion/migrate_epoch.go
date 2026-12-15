@@ -235,21 +235,38 @@ func printMigrateEpoch(p *cli.Printer, res migrateEpochResult, registered int) {
 		rows := make([][]string, 0, len(res.Steps))
 		for _, r := range res.Steps {
 			detail := r.Fingerprint
-			if len(r.Notes) > 0 {
-				detail = strings.Join(r.Notes, "; ")
-			}
 			if r.Error != "" {
 				detail = r.Error
+			}
+			if len(r.Notes) > 0 {
+				detail = strings.TrimSpace(fmt.Sprintf("%s (%d note(s) below)", detail, len(r.Notes)))
 			}
 			rows = append(rows, []string{r.StepID, string(r.Outcome), string(r.State), fmt.Sprint(r.Count), detail})
 		}
 		p.Table([]string{"STEP", "OUTCOME", "STATE", count, "DETAIL"}, rows)
+		printMigrateEpochNotes(p, res.Steps)
 	}
 	if res.Preflight != nil {
 		printMigrateEpochPreflight(p, *res.Preflight)
 	}
 	for _, u := range res.Unknown {
 		p.Line("! the ledger records step %s (%s), which this binary does not know", u.StepID, u.recorded)
+	}
+}
+
+// printMigrateEpochNotes prints each step's notes after the table, one
+// line per note and whole: a table cell is cut for the terminal, and a
+// census's notes are its report.
+func printMigrateEpochNotes(p *cli.Printer, steps []migrate.Report) {
+	for _, r := range steps {
+		if len(r.Notes) == 0 {
+			continue
+		}
+		p.Blank()
+		p.Header(r.StepID + " notes")
+		for _, n := range r.Notes {
+			p.Line("  %s", n)
+		}
 	}
 }
 
