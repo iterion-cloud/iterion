@@ -166,7 +166,10 @@ func stageTreeWork(dir string, entries []treenoise.Entry, workPaths []string) er
 	}
 	if len(mirrorWork) == 0 {
 		args := []string{"add", "-A", "--", ":/"}
-		return runGitInDir(dir, append(args, stagingExclusions(dir, entries)...)...)
+		if err := runGitInDir(dir, append(args, stagingExclusions(dir, entries)...)...); err != nil {
+			return err
+		}
+		return unstageMirrorReplacedKinds(dir)
 	}
 	kept := make([]treenoise.Entry, 0, len(entries))
 	for _, e := range entries {
@@ -213,6 +216,35 @@ func stageTreeWork(dir string, entries []treenoise.Entry, workPaths []string) er
 		return nil
 	}
 	return runGitInDir(dir, append([]string{"add", "-f", "-A", "--"}, add...)...)
+}
+
+// unstageMirrorReplacedKinds takes back out of the index every tracked
+// `.claude/<kind>` the mirror replaced by a directory of its own
+// (replaceNonDirMirrorKinds) whose ` D` still reads as the engine's act
+// (mirrorTrackedEditIsWork). The whole-tree `git add -A` stages that
+// deletion where the repository ignores the WHOLE `.claude` directory: the
+// mirror exclusion is then left unspelled (stagingExclusions), and a tracked
+// path under an ignored directory rides the gesture. Banking it — worse,
+// merging the commit-and-finalize that carries it — deletes the
+// repository's own tracked link. A pathspec matching nothing leaves
+// `git reset` at exit 0, so a kind the add did not stage costs nothing.
+func unstageMirrorReplacedKinds(dir string) error {
+	m := loadMirrorManifest(dir)
+	if m == nil {
+		return nil
+	}
+	var paths []string
+	for _, kind := range mirrorKindDirs {
+		p := treenoise.MirrorPath + "/" + kind
+		if m.Files[filepath.Join(dir, p)] != mirrorManifestReplacedByDir || mirrorTrackedEditIsWork(dir, p) {
+			continue
+		}
+		paths = append(paths, ":(top,literal)"+p)
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	return runGitInDir(dir, append([]string{"reset", "-q", "--"}, paths...)...)
 }
 
 // pathOnDiskOrInHead reports whether a staging gesture can name the
