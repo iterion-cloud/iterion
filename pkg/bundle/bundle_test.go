@@ -563,6 +563,9 @@ func TestForeignManifestBeside(t *testing.T) {
 		// closed set — never "tier" as a key no iterion manifest has.
 		{"a tier not ours", "name: my-service\nversion: 1.2.0\ntier: backend\n", `carries tier: "backend", a value no iterion manifest can declare (a bot tier is one of stable, beta, alpha, internal), and no key only an iterion manifest has`},
 		{"a tier not ours beside a foreign key", "name: s\ntier: backend\nreplicas: 3\n", `carries top-level keys no iterion manifest has (replicas) and tier: "backend", a value`},
+		// A tier that is no string is named as Go formats the decoded value.
+		{"a mapping tier", "name: s\ntier: {a: b}\n", "carries tier: map[a:b], a value"},
+		{"a hexadecimal tier", "name: s\ntier: 0x0\n", "carries tier: 0, a value"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -634,6 +637,8 @@ func TestDirForMainBot_ManifestMustBeIterions(t *testing.T) {
 		{"foreign tier, a number", ManifestFile, "name: n\ntier: 2\n", false},
 		{"generic keys with a known tier", ManifestFile, "name: x\nversion: 0.1.0\ntier: Beta \n", true},
 		{"generic keys with an empty tier", ManifestFile, "name: x\ntier:\n", true},
+		{"generic keys with an empty string tier", ManifestFile, "name: x\ntier: \"\"\n", true},
+		{"generic keys with a blank string tier", ManifestFile, "name: x\ntier: \"  \"\n", true},
 		// Beside a key only ours have, a bad tier is a typo of ours: it
 		// marks, and the open refuses it by name.
 		{"ours with a typo in tier", ManifestFile, "display_name: X\ntier: betta\n", true},
@@ -747,5 +752,33 @@ func TestDirForMainBot_ManifestMustBeIterions(t *testing.T) {
 	}
 	if got := DirForMainBot(filepath.Join(dir, MainBotFile)); got != "" {
 		t.Errorf("a directory named manifest.yaml marked a bundle: %q", got)
+	}
+}
+
+// TestTierVerdictAgreesWithTheDecoder: beside generic keys alone, the
+// shape verdict reads a `tier:` value as ours exactly when the manifest
+// decoder accepts it. A value the decoder accepts but the verdict refuses
+// would turn a valid manifest of ours foreign (its main.bot runs loose,
+// without its prompts and skills); one the verdict accepts but the decoder
+// refuses would mark a service's directory and fail its open.
+func TestTierVerdictAgreesWithTheDecoder(t *testing.T) {
+	for _, tier := range []string{
+		"", `""`, `"  "`, "~", "stable", " Beta ", "INTERNAL", `"alpha"`,
+		"backend", "betta", "2", "0x0", "true", "[beta]", "{a: b}",
+	} {
+		t.Run(tier, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ManifestFile)
+			if err := os.WriteFile(path, []byte("name: x\nversion: 0.1.0\ntier: "+tier+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ours, reason, err := manifestVerdict(path)
+			if err != nil {
+				t.Fatalf("manifestVerdict: %v", err)
+			}
+			_, loadErr := LoadManifest(path)
+			if ours != (loadErr == nil) {
+				t.Fatalf("tier: %s — verdict ours=%v (reason %q), decoder error %v: the two must agree", tier, ours, reason, loadErr)
+			}
+		})
 	}
 }

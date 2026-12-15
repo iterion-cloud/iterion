@@ -300,7 +300,8 @@ func manifestVerdict(path string) (ok bool, reason string, err error) {
 }
 
 // tierValueText renders a decoded `tier:` value for a reason: a string
-// quoted, anything else as YAML read it.
+// quoted, anything else as Go's %v formats the decoded value (`0x0`
+// reads 0, a mapping map[a:b]).
 func tierValueText(v any) string {
 	if s, ok := v.(string); ok {
 		return fmt.Sprintf("%q", s)
@@ -419,7 +420,8 @@ func directoryClaim(dir string) (claimed bool, reason string, err error) {
 // main.bot that DirForMainBot did NOT read as the bundle's manifest, and
 // why — the one outcome that would otherwise be silent: a typo in the only
 // distinctive key, a file the parser cannot read, one over the size
-// bound. The file then compiles alone, without the prompts, presets and
+// bound, a `tier:` value no iterion manifest can declare beside generic
+// keys only. The file then compiles alone, without the prompts, presets and
 // skills beside it; validate says so. ("", "") when no such file exists,
 // or when the sibling does mark.
 func ForeignManifestBeside(mainBot string) (manifest, reason string) {
