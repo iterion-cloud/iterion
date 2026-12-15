@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
-	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -25,8 +24,8 @@ const (
 	// StuckComplete: the run finished its workflow — file the card as
 	// completed (the same move a live finish worker would have made).
 	StuckComplete
-	// StuckFail: the run failed terminally, or is resumable on a code no
-	// resume can cure with no continuation left — file the card as failed.
+	// StuckFail: the run failed terminally, or is resumable on a fleet
+	// verdict with no continuation left — file the card as failed.
 	StuckFail
 	// StuckRepark: the run is terminal-resumable with no platform
 	// continuation armed — release the claim and leave the card for the
@@ -144,10 +143,10 @@ func ShouldFileStuckCard(cardState, runningState, target string, launchStates []
 //	                                   acting now races it)
 //	finished              → Complete
 //	failed (terminal)     → Fail
-//	failed_resumable,     → Fail      (a deterministic code, continuation
-//	  settled                          final: a resume or a relaunch meets
-//	                                   the same verdict —
-//	                                   settledOnDeterministicCode)
+//	failed_resumable,     → Fail      (a fleet verdict, continuation
+//	  settled                          final: a resume or a relaunch on
+//	                                   this fleet meets the same refusal —
+//	                                   settledOnFleetVerdict)
 //	failed_resumable      → Repark    (the ordinary retry machinery
 //	                                   resumes the recorded run)
 //	anything else         → Keep      (open-world: an unknown status is
@@ -192,7 +191,10 @@ func DecideStuckCard(run *store.Run, runErr error, card StuckCard) StuckDecision
 		// the pool's reach. Parked somewhere deliberate (awaiting_input,
 		// review, a hold whose whole brake is the retained claim) it is not
 		// waiting to be re-dispatched, and releasing lifts a brake somebody
-		// set on purpose.
+		// set on purpose. The brake holds only a Repark: a filing row
+		// (Complete, Fail) returns nothing to the pool, the filing declines
+		// a card moved out of the running column (ShouldFileStuckCard), and
+		// the claim is released.
 		if parkedOutOfPool(card) {
 			return StuckDecision{StuckKeep, fmt.Sprintf(
 				"run %s is %s, but the card sits in %q — parked outside the dispatch pool, so there is nothing to return it to",
@@ -310,21 +312,37 @@ type StuckCard struct {
 	StampWindowOpen bool
 }
 
-// settledOnDeterministicCode: the run is failed_resumable, its writer
-// stated that no platform continuation owns it (final — an unknown
-// continuation is never read as final), and its code is one the shared
-// classification (pkg/retrypolicy) calls deterministic. Reparking such a
-// card only buys another refusal: the local retry machinery resumes the
-// recorded run into the same verdict, and the cloud repark launches a
-// fresh run the same fleet refuses (an engine floor, an IR the image
-// cannot load). The live local owner gives up on the same predicate
-// (finishRun's deterministic arm), so the watchdog files what that owner
-// would have filed. A bot-defined code is not in the classification: the
-// live owner retries it, and so does the repark.
-func settledOnDeterministicCode(run *store.Run) bool {
+// fleetVerdictCodes are the refusals the runner's image and the bot's
+// bundle decide before the engine runs: an engine floor above the
+// runner's build, an IR the image cannot load. A resume and a fresh launch
+// on the same fleet meet the same refusal; only a fleet or bundle change
+// cures it.
+var fleetVerdictCodes = []store.FailureCode{
+	store.FailureBotRequiresNewerEngine,
+	store.FailureIRUnloadable,
+}
+
+// settledOnFleetVerdict: the run is failed_resumable, its writer stated
+// that no platform continuation owns it (final — an unknown continuation
+// is never read as final), and its code is a fleet verdict
+// (fleetVerdictCodes). Reparking such a card only buys another refusal:
+// the cloud repark launches a fresh run the same fleet refuses, and a
+// resume meets the same verdict. An operator resumes the run once the
+// fleet or the bundle changes.
+//
+// The row is narrower than the shared deterministic classification
+// (pkg/retrypolicy) on purpose: "deterministic" there means the same step
+// against the same checkpoint fails again, not that a fresh launch does,
+// and some deterministic codes are cured by a resume — a DLQ_PARKED run
+// tells its operator to resume it, an admission mismatch is expected
+// during a mixed-fleet rollout. Those keep the repark. The local engine
+// records its failures with an unknown continuation, so the local
+// watchdog reparks them; the local live owner (finishRun) gives up on a
+// deterministic code itself when the board has a failed column.
+func settledOnFleetVerdict(run *store.Run) bool {
 	return run.Status == store.RunStatusFailedResumable &&
 		run.ContinuationState == store.ContinuationFinal &&
-		retrypolicy.IsDeterministic(run.FailureCode)
+		slices.Contains(fleetVerdictCodes, run.FailureCode)
 }
 
 func decideByStatus(run *store.Run) StuckDecision {
@@ -341,9 +359,9 @@ func decideByStatus(run *store.Run) StuckDecision {
 		return StuckDecision{StuckComplete, fmt.Sprintf("run %s finished — filing the card the way its dead worker would have", run.ID)}
 	case run.Status.IsFinalFailure():
 		return StuckDecision{StuckFail, fmt.Sprintf("run %s failed terminally (%s)", run.ID, run.FailureCode)}
-	case settledOnDeterministicCode(run):
+	case settledOnFleetVerdict(run):
 		return StuckDecision{StuckFail, fmt.Sprintf(
-			"run %s is %s on the deterministic code %s with no continuation — a resume or a relaunch meets the same verdict, so the card is filed failed",
+			"run %s is %s on the fleet verdict %s with no continuation — a resume or a relaunch on this fleet meets the same refusal, so the card is filed failed",
 			run.ID, run.Status, run.FailureCode)}
 	case run.Status.IsTerminalResumable():
 		return StuckDecision{StuckRepark, fmt.Sprintf("run %s is resumable with no continuation armed — back to the retry machinery", run.ID)}
