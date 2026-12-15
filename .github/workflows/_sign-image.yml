@@ -1,0 +1,348 @@
+# Reusable image signer — the workflow meant to be the only one whose jobs
+# sign an image. Its certificate identity, `.github/workflows/_sign-image.yml@<ref>`,
+# is the identity the release verifications are to require once the release
+# path goes through it (#4360): a build job that holds an OIDC token for
+# another reason (the amd64 leg's buildd route auth) signs under its own
+# workflow's identity, which such a verifier refuses. release-qualification.yml
+# runs it against a scratch package first.
+#
+# This repository is public, so any repository can call this workflow.
+# Fulcio writes `job_workflow_ref` (this file at the called ref) into the
+# certificate's SAN and Build Signer URI whoever the caller is; the rest
+# comes from the caller's claims: the repository, its id and owner, the ref
+# and sha, the Build Config URI (the caller's workflow_ref) and the Run
+# Invocation URI. What stops a foreign caller's signature from verifying is
+# the repository pin every verifier carries. Every job also starts by
+# refusing a run whose repository name and id are not iterion-cloud/iterion's
+# (the id survives a rename and refuses a name squatter), before any token is
+# used. That gate is defence in depth: its text is this repository's at the
+# called ref, but it runs on whatever runner `ubuntu-latest` resolves to for
+# the caller, and a foreign organisation may route that label to a runner of
+# its own.
+#
+# It publishes by promotion. The caller pushes a candidate index under a
+# staging tag and hands over its digest; the sign job checks the candidate is
+# exactly the expected multi-arch index, signs and attests THAT digest,
+# verifies what it just wrote under its own identity, and only then points
+# the final tags at that digest and reads every one of them back. A failure
+# before the promotion moves no final tag. The promotion pushes the tags one
+# by one, so a failure during it can leave some final tags moved, every one
+# of them at the verified digest.
+#
+# The SBOM is written by a job of its own that holds no id-token and reads
+# packages only, because syft parses the candidate's bytes. syft comes from
+# its release archive, pinned by version and sha256: no install script and
+# no unpinned code runs in that job. A run step never receives the Actions
+# runtime token (only JavaScript and container actions do: here the pinned
+# docker/login-action and upload-artifact, which can write Actions cache
+# entries in the run's ref scope). syft runs under `env -i` with PATH, its
+# own HOME and a Docker config written for it alone, which keeps the GHCR
+# token and the job's variables out of its environment. That is no boundary
+# against code syft itself would execute: what stands is the sha256 pin of
+# the binary.
+# The sign job attests the SBOM file only once its sha256 equals the one the
+# SBOM job output.
+#
+# It checks out nothing and receives no secret: GITHUB_TOKEN for the
+# registry and the OIDC token for Fulcio are all it holds. The steps are
+# pinned one by one in internal/ciguard (image_signer_test.go).
+name: sign-image (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: "Image repository, lowercase, without tag or digest (ghcr.io/<owner>/<name>)."
+        required: true
+        type: string
+      digest:
+        description: "The candidate index digest (sha256:<64 hex>), from the job that pushed it."
+        required: true
+        type: string
+      tags:
+        description: "The final references to promote, one <image>:<tag> per line."
+        required: true
+        type: string
+      version:
+        description: "The version the signature annotates (the ref name of the build)."
+        required: true
+        type: string
+      commit:
+        description: "The commit the image was built from: the signature annotates it and its certificate must name it."
+        required: true
+        type: string
+
+jobs:
+  sbom:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read
+    outputs:
+      sha256: ${{ steps.sbom-sum.outputs.sha256 }}
+      artifact: ${{ steps.sbom-name.outputs.name }}
+    steps:
+      - name: Refuse a caller outside iterion-cloud/iterion
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REPOSITORY == iterion-cloud/iterion && $GITHUB_REPOSITORY_ID == 1187131318 ]] || { echo "::error::this workflow runs for iterion-cloud/iterion (id 1187131318) only, not for ${GITHUB_REPOSITORY} (id ${GITHUB_REPOSITORY_ID})"; exit 1; }
+
+      - name: Login to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # syft parses only a candidate that passed the sign job's own check.
+      - name: Check the candidate index
+        env:
+          IMAGE: ${{ inputs.image }}
+          DIGEST: ${{ inputs.digest }}
+          TAGS: ${{ inputs.tags }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          image_re="^ghcr\\.io/${owner}/[a-z0-9]+([._-][a-z0-9]+)*\$"
+          [[ $IMAGE =~ $image_re ]] || { echo "::error::image '${IMAGE}' is no package of ghcr.io/${owner}"; exit 1; }
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::candidate digest '${DIGEST}' is not a full sha256 digest"; exit 1; }
+          [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit '${COMMIT}' is not a full commit sha"; exit 1; }
+          count=0
+          while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            case "$ref" in
+              "${IMAGE}":*) ;;
+              *) echo "::error::final reference '${ref}' is not a tag of ${IMAGE}"; exit 1 ;;
+            esac
+            tag="${ref#"${IMAGE}":}"
+            [[ $tag =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || { echo "::error::final reference '${ref}' has no valid tag"; exit 1; }
+            [[ $tag != sha256-* ]] || { echo "::error::final reference '${ref}' is in cosign's sha256-* tag space"; exit 1; }
+            count=$((count + 1))
+          done <<< "$TAGS"
+          [ "$count" -gt 0 ] || { echo "::error::no final tag to promote"; exit 1; }
+          raw="$RUNNER_TEMP/candidate-index.json"
+          docker buildx imagetools inspect --raw "${IMAGE}@${DIGEST}" > "$raw"
+          got="sha256:$(sha256sum "$raw" | cut -d' ' -f1)"
+          [ "$got" = "$DIGEST" ] || { echo "::error::the registry served ${got} for ${IMAGE}@${DIGEST}"; exit 1; }
+          jq -e '.mediaType == "application/vnd.oci.image.index.v1+json" or .mediaType == "application/vnd.docker.distribution.manifest.list.v2+json"' "$raw" > /dev/null || { echo "::error::${IMAGE}@${DIGEST} is not an image index"; exit 1; }
+          platforms="$(jq -r '[.manifests[] | select(.annotations["vnd.docker.reference.type"] != "attestation-manifest") | .platform | "\(.os)/\(.architecture)\(if (.variant // "") == "" or (.architecture == "arm64" and .variant == "v8") then "" else "/" + .variant end)"] | sort | join(" ")' "$raw")"
+          [ "$platforms" = "linux/amd64 linux/arm64" ] || { echo "::error::${IMAGE}@${DIGEST} holds platforms '${platforms}', want exactly 'linux/amd64 linux/arm64'"; exit 1; }
+          jq -e 'all(.manifests[] | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest"); .platform.os == "unknown" and .platform.architecture == "unknown")' "$raw" > /dev/null || { echo "::error::${IMAGE}@${DIGEST} holds an attestation manifest that names a platform, want unknown/unknown"; exit 1; }
+          jq -e '[.manifests[] | select(.annotations["vnd.docker.reference.type"] != "attestation-manifest") | .digest] as $images | all(.manifests[] | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest"); .annotations["vnd.docker.reference.digest"] as $d | any($images[]; . == $d))' "$raw" > /dev/null || { echo "::error::${IMAGE}@${DIGEST} holds an attestation manifest bound to no platform manifest of the index"; exit 1; }
+          echo "candidate ${IMAGE}@${DIGEST}: ${platforms}, ${count} final tag(s)"
+
+      # One run can call this workflow once per image it releases, so the
+      # artifact is named for the candidate digest and the run attempt; the
+      # sign job downloads the name this job outputs.
+      - name: Name the SBOM artifact
+        id: sbom-name
+        env:
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::candidate digest '${DIGEST}' is not a full sha256 digest"; exit 1; }
+          [[ $GITHUB_RUN_ATTEMPT =~ ^[0-9]+$ ]] || { echo "::error::run attempt '${GITHUB_RUN_ATTEMPT}' is not a number"; exit 1; }
+          echo "name=image-sbom-${DIGEST#sha256:}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      # syft is its release archive, checked against a sha256 written here.
+      # That sha256 is the one syft_1.57.2_checksums.txt, published with the
+      # v1.57.2 release, lists for syft_1.57.2_linux_amd64.tar.gz. The file
+      # carries a Sigstore bundle whose certificate names anchore/syft's
+      # .github/workflows/release.yaml at refs/heads/main, commit
+      # 1a72047fd46c72e0a12ee77e24b23d2316753d08, and the bundle verifies
+      # under that identity (cosign v2.5.2 verify-blob). The digest trusts what
+      # anchore's release workflow built at that commit; nothing fetched at
+      # run time can change the bytes that run. A bump changes the version
+      # and the sha256 together, once `cosign verify-blob --bundle
+      # syft_<v>_checksums.txt.sigstore.json --certificate-identity
+      # https://github.com/anchore/syft/.github/workflows/release.yaml@refs/heads/main
+      # --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      # --certificate-github-workflow-repository anchore/syft
+      # syft_<v>_checksums.txt` has verified the new checksums file.
+      - name: Install syft (pinned release, sha256-checked)
+        env:
+          SYFT_VERSION: "1.57.2"
+          SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+        run: |
+          set -euo pipefail
+          [[ $SYFT_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::syft version '${SYFT_VERSION}' is not a release version"; exit 1; }
+          [[ $SYFT_SHA256 =~ ^[0-9a-f]{64}$ ]] || { echo "::error::syft sha256 '${SYFT_SHA256}' is not a sha256"; exit 1; }
+          dir="$RUNNER_TEMP/syft"
+          mkdir -p "$dir"
+          archive="$dir/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl -sSfL --proto '=https' -o "$archive" "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          got="$(sha256sum "$archive" | cut -d' ' -f1)"
+          [ "$got" = "$SYFT_SHA256" ] || { echo "::error::syft ${SYFT_VERSION} archive hashes to ${got}, want ${SYFT_SHA256}"; exit 1; }
+          tar -xzf "$archive" -C "$dir" syft
+
+      # syft runs with an environment of its own: PATH, a HOME of its own and
+      # a Docker config that `docker login` writes for it alone. No GitHub
+      # token and no other variable of the job is in its environment. This
+      # keeps credentials out of syft's reach by environment only; it does
+      # not isolate code syft would execute.
+      - name: Generate SBOM (syft) for the candidate index
+        env:
+          IMAGE: ${{ inputs.image }}
+          DIGEST: ${{ inputs.digest }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth="$RUNNER_TEMP/syft-docker"
+          home="$RUNNER_TEMP/syft-home"
+          mkdir -p "$auth" "$home"
+          DOCKER_CONFIG="$auth" docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GHCR_TOKEN" > /dev/null
+          env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME="$home" DOCKER_CONFIG="$auth" SYFT_CHECK_FOR_APP_UPDATE=false "$RUNNER_TEMP/syft/syft" scan --from registry --platform linux/amd64 --output spdx-json=image.spdx.json "${IMAGE}@${DIGEST}"
+
+      - name: Hash the SBOM
+        id: sbom-sum
+        run: |
+          set -euo pipefail
+          echo "sha256=$(sha256sum image.spdx.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.sbom-name.outputs.name }}
+          path: image.spdx.json
+          if-no-files-found: error
+
+  sign:
+    needs: sbom
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      id-token: write # cosign keyless: this job's identity is the one verifiers require
+    steps:
+      - name: Refuse a caller outside iterion-cloud/iterion
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REPOSITORY == iterion-cloud/iterion && $GITHUB_REPOSITORY_ID == 1187131318 ]] || { echo "::error::this workflow runs for iterion-cloud/iterion (id 1187131318) only, not for ${GITHUB_REPOSITORY} (id ${GITHUB_REPOSITORY_ID})"; exit 1; }
+
+      - name: Login to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+
+      # The candidate is the index the caller pushed, byte for byte: its raw
+      # manifest hashes to the digest handed over, it is an index, and its
+      # platform manifests are exactly linux/amd64 and linux/arm64 (BuildKit's
+      # attestation manifests aside, each on platform unknown/unknown and
+      # bound to one of them). No final tag is in cosign's sha256-* space.
+      - name: Check the candidate index
+        env:
+          IMAGE: ${{ inputs.image }}
+          DIGEST: ${{ inputs.digest }}
+          TAGS: ${{ inputs.tags }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          image_re="^ghcr\\.io/${owner}/[a-z0-9]+([._-][a-z0-9]+)*\$"
+          [[ $IMAGE =~ $image_re ]] || { echo "::error::image '${IMAGE}' is no package of ghcr.io/${owner}"; exit 1; }
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::candidate digest '${DIGEST}' is not a full sha256 digest"; exit 1; }
+          [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit '${COMMIT}' is not a full commit sha"; exit 1; }
+          count=0
+          while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            case "$ref" in
+              "${IMAGE}":*) ;;
+              *) echo "::error::final reference '${ref}' is not a tag of ${IMAGE}"; exit 1 ;;
+            esac
+            tag="${ref#"${IMAGE}":}"
+            [[ $tag =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || { echo "::error::final reference '${ref}' has no valid tag"; exit 1; }
+            [[ $tag != sha256-* ]] || { echo "::error::final reference '${ref}' is in cosign's sha256-* tag space"; exit 1; }
+            count=$((count + 1))
+          done <<< "$TAGS"
+          [ "$count" -gt 0 ] || { echo "::error::no final tag to promote"; exit 1; }
+          raw="$RUNNER_TEMP/candidate-index.json"
+          docker buildx imagetools inspect --raw "${IMAGE}@${DIGEST}" > "$raw"
+          got="sha256:$(sha256sum "$raw" | cut -d' ' -f1)"
+          [ "$got" = "$DIGEST" ] || { echo "::error::the registry served ${got} for ${IMAGE}@${DIGEST}"; exit 1; }
+          jq -e '.mediaType == "application/vnd.oci.image.index.v1+json" or .mediaType == "application/vnd.docker.distribution.manifest.list.v2+json"' "$raw" > /dev/null || { echo "::error::${IMAGE}@${DIGEST} is not an image index"; exit 1; }
+          platforms="$(jq -r '[.manifests[] | select(.annotations["vnd.docker.reference.type"] != "attestation-manifest") | .platform | "\(.os)/\(.architecture)\(if (.variant // "") == "" or (.architecture == "arm64" and .variant == "v8") then "" else "/" + .variant end)"] | sort | join(" ")' "$raw")"
+          [ "$platforms" = "linux/amd64 linux/arm64" ] || { echo "::error::${IMAGE}@${DIGEST} holds platforms '${platforms}', want exactly 'linux/amd64 linux/arm64'"; exit 1; }
+          jq -e 'all(.manifests[] | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest"); .platform.os == "unknown" and .platform.architecture == "unknown")' "$raw" > /dev/null || { echo "::error::${IMAGE}@${DIGEST} holds an attestation manifest that names a platform, want unknown/unknown"; exit 1; }
+          jq -e '[.manifests[] | select(.annotations["vnd.docker.reference.type"] != "attestation-manifest") | .digest] as $images | all(.manifests[] | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest"); .annotations["vnd.docker.reference.digest"] as $d | any($images[]; . == $d))' "$raw" > /dev/null || { echo "::error::${IMAGE}@${DIGEST} holds an attestation manifest bound to no platform manifest of the index"; exit 1; }
+          echo "candidate ${IMAGE}@${DIGEST}: ${platforms}, ${count} final tag(s)"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.sbom.outputs.artifact }}
+          path: sbom
+
+      # The file attested is the one the SBOM job hashed: the artifact holds
+      # the bytes its job output names.
+      - name: Check the SBOM is the SBOM job's
+        env:
+          SBOM_SHA256: ${{ needs.sbom.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ $SBOM_SHA256 =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the SBOM job output sha256 '${SBOM_SHA256}', not a sha256"; exit 1; }
+          got="$(sha256sum sbom/image.spdx.json | cut -d' ' -f1)"
+          [ "$got" = "$SBOM_SHA256" ] || { echo "::error::the downloaded SBOM hashes to ${got}, the SBOM job wrote ${SBOM_SHA256}"; exit 1; }
+
+      - name: Sign and attest the candidate digest (cosign keyless OIDC)
+        env:
+          IMAGE: ${{ inputs.image }}
+          DIGEST: ${{ inputs.digest }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          # Fulcio and Rekor intermittently rate-limit or time out; retry with backoff.
+          retry() { for a in 1 2 3 4 5; do "$@" && return 0; echo "::warning::cosign attempt $a failed (Sigstore transient?); retry in $((a*10))s"; sleep $((a*10)); done; return 1; }
+          retry cosign sign --yes -a "version=${VERSION}" -a "commit=${COMMIT}" "${IMAGE}@${DIGEST}" || { echo "::error::cosign sign failed"; exit 1; }
+          retry cosign attest --yes --predicate sbom/image.spdx.json --type spdx "${IMAGE}@${DIGEST}" || { echo "::error::cosign attest failed"; exit 1; }
+
+      # The verification every consumer runs, here first: the certificate
+      # names this workflow at the run's ref, this repository and the build
+      # commit. A nesting that changed the certificate's workflow identity
+      # fails here, before any final tag moves.
+      - name: Verify the signature under the signer identity
+        env:
+          IMAGE: ${{ inputs.image }}
+          DIGEST: ${{ inputs.digest }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/_sign-image.yml@${GITHUB_REF}"
+          issuer="https://token.actions.githubusercontent.com"
+          retry() { for a in 1 2 3; do "$@" && return 0; echo "::warning::cosign verify attempt $a failed; retry in $((a*10))s"; sleep $((a*10)); done; return 1; }
+          retry cosign verify "${IMAGE}@${DIGEST}" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" --certificate-github-workflow-repository "$GITHUB_REPOSITORY" --certificate-github-workflow-sha "$COMMIT" -a "version=${VERSION}" -a "commit=${COMMIT}" > /dev/null || { echo "::error::${IMAGE}@${DIGEST} carries no signature of ${identity} for ${GITHUB_REPOSITORY} at ${COMMIT}"; exit 1; }
+          retry cosign verify-attestation "${IMAGE}@${DIGEST}" --type spdx --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" --certificate-github-workflow-repository "$GITHUB_REPOSITORY" --certificate-github-workflow-sha "$COMMIT" > /dev/null || { echo "::error::${IMAGE}@${DIGEST} carries no SBOM attestation of ${identity} for ${GITHUB_REPOSITORY} at ${COMMIT}"; exit 1; }
+          echo "verified ${IMAGE}@${DIGEST} under ${identity}"
+
+      # imagetools create from one index source pushes that index's own
+      # bytes (buildx util/imagetools/create.go, "on single source, return
+      # original bytes"): the final tags name the signed digest. The read-back
+      # below holds that, whatever the installed buildx does.
+      - name: Promote the final tags to the signed digest
+        env:
+          IMAGE: ${{ inputs.image }}
+          DIGEST: ${{ inputs.digest }}
+          TAGS: ${{ inputs.tags }}
+        run: |
+          set -euo pipefail
+          tflags=()
+          while IFS= read -r ref; do
+            [ -n "$ref" ] && tflags+=(--tag "$ref")
+          done <<< "$TAGS"
+          docker buildx imagetools create "${tflags[@]}" "${IMAGE}@${DIGEST}"
+
+      - name: Read every final tag back
+        env:
+          DIGEST: ${{ inputs.digest }}
+          TAGS: ${{ inputs.tags }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            got="sha256:$(docker buildx imagetools inspect --raw "$ref" | sha256sum | cut -d' ' -f1)"
+            [ "$got" = "$DIGEST" ] || { echo "::error::${ref} is at ${got}, not the signed ${DIGEST}"; exit 1; }
+            echo "${ref} -> ${DIGEST}"
+          done <<< "$TAGS"

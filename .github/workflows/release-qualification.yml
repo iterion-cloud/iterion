@@ -1,0 +1,59 @@
+name: 🔏 Release qualification
+
+# Qualifies the image release path against a real registry and the real
+# Sigstore (Fulcio, Rekor): a scratch image is built, pushed as a candidate
+# index, signed by _sign-image.yml, verified and promoted, all in the
+# ghcr.io/<owner>/iterion-qualification package — never a released image's
+# name. _qualify-image.yml holds the jobs, so the signer runs nested exactly
+# as in a release (image.yml → _build-image.yml → _sign-image.yml): the
+# certificate identity it proves is the one a release carries.
+#
+# Two scenarios, one per dispatch:
+#   promote           the run is green, and its verdict job has proved that
+#                     the certificate names _sign-image.yml (and neither of
+#                     its callers nor _build-image.yml), and that every final
+#                     tag names the candidate digest: promotion kept the index.
+#   failed-signature  the signer is handed a commit its certificate cannot
+#                     name, so its verification fails: the run is RED by
+#                     construction, at the signer's verify step, and its
+#                     verdict job is GREEN once it has proved that no final
+#                     tag exists.
+#
+# A release signs at a tag: dispatch each scenario once from a branch and
+# once from a tag that does not match `v*` (so no release workflow starts),
+# since the certificate identity of a tag run, `_sign-image.yml@refs/tags/…`,
+# is the one a release carries. _qualify-image.yml refuses a v* tag: there
+# it would sign the scratch image under a release's identity and commit.
+#
+# Dispatch only: no pull_request, push or schedule trigger reaches its
+# id-token and packages grants. S1a (#4361) extends it to the signing
+# algorithms. Tracked by #4360.
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "promote (green run) or failed-signature (red run, green verdict job). Dispatch each once from a non-v* tag too: releases sign at a tag."
+        required: true
+        type: choice
+        options:
+          - promote
+          - failed-signature
+        default: promote
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      actions: read # the verdict job reads the run's jobs through the API
+    uses: ./.github/workflows/_qualify-image.yml
+    with:
+      scenario: ${{ inputs.scenario }}
