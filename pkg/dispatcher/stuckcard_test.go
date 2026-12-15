@@ -45,6 +45,35 @@ func TestDecideStuckCard(t *testing.T) {
 		{"finished completes the card", run(store.RunStatusFinished), nil, StuckComplete},
 		{"terminal failure files the card", run(store.RunStatusFailed), nil, StuckFail},
 		{"resumable goes back to the retry machinery", run(store.RunStatusFailedResumable), nil, StuckRepark},
+		// A run parked failed_resumable on a code the shared
+		// classification calls deterministic, with no continuation: a
+		// resume or a relaunch meets the same verdict, so the card is
+		// filed failed — never returned to the pool to be refused again.
+		{"engine-floor refusal with no continuation files the card", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureBotRequiresNewerEngine
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckFail},
+		{"unloadable IR with no continuation files the card", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureIRUnloadable
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckFail},
+		// Controls: the filing needs BOTH a deterministic code and a
+		// continuation known to be final.
+		{"deterministic code with an unknown continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureBotRequiresNewerEngine
+		}), nil, StuckRepark},
+		{"transient code with no continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureNetworkTransient
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckRepark},
+		{"re-executable code with no continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureSchemaValidation
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckRepark},
+		{"bot-defined code with no continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureCode("BUDGET_GUARD")
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckRepark},
 		{"unknown status conserved never guessed", run(store.RunStatus("weird_future_state")), nil, StuckKeep},
 	}
 	for _, tc := range cases {

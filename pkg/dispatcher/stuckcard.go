@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/tracker"
+	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -24,7 +25,8 @@ const (
 	// StuckComplete: the run finished its workflow — file the card as
 	// completed (the same move a live finish worker would have made).
 	StuckComplete
-	// StuckFail: the run failed terminally — file the card as failed.
+	// StuckFail: the run failed terminally, or is resumable on a code no
+	// resume can cure with no continuation left — file the card as failed.
 	StuckFail
 	// StuckRepark: the run is terminal-resumable with no platform
 	// continuation armed — release the claim and leave the card for the
@@ -142,6 +144,10 @@ func ShouldFileStuckCard(cardState, runningState, target string, launchStates []
 //	                                   acting now races it)
 //	finished              → Complete
 //	failed (terminal)     → Fail
+//	failed_resumable,     → Fail      (a deterministic code, continuation
+//	  settled                          final: a resume or a relaunch meets
+//	                                   the same verdict —
+//	                                   settledOnDeterministicCode)
 //	failed_resumable      → Repark    (the ordinary retry machinery
 //	                                   resumes the recorded run)
 //	anything else         → Keep      (open-world: an unknown status is
@@ -304,6 +310,23 @@ type StuckCard struct {
 	StampWindowOpen bool
 }
 
+// settledOnDeterministicCode: the run is failed_resumable, its writer
+// stated that no platform continuation owns it (final — an unknown
+// continuation is never read as final), and its code is one the shared
+// classification (pkg/retrypolicy) calls deterministic. Reparking such a
+// card only buys another refusal: the local retry machinery resumes the
+// recorded run into the same verdict, and the cloud repark launches a
+// fresh run the same fleet refuses (an engine floor, an IR the image
+// cannot load). The live local owner gives up on the same predicate
+// (finishRun's deterministic arm), so the watchdog files what that owner
+// would have filed. A bot-defined code is not in the classification: the
+// live owner retries it, and so does the repark.
+func settledOnDeterministicCode(run *store.Run) bool {
+	return run.Status == store.RunStatusFailedResumable &&
+		run.ContinuationState == store.ContinuationFinal &&
+		retrypolicy.IsDeterministic(run.FailureCode)
+}
+
 func decideByStatus(run *store.Run) StuckDecision {
 	switch {
 	case run.Status == store.RunStatusRunning || run.Status.IsQueued():
@@ -318,6 +341,10 @@ func decideByStatus(run *store.Run) StuckDecision {
 		return StuckDecision{StuckComplete, fmt.Sprintf("run %s finished — filing the card the way its dead worker would have", run.ID)}
 	case run.Status.IsFinalFailure():
 		return StuckDecision{StuckFail, fmt.Sprintf("run %s failed terminally (%s)", run.ID, run.FailureCode)}
+	case settledOnDeterministicCode(run):
+		return StuckDecision{StuckFail, fmt.Sprintf(
+			"run %s is %s on the deterministic code %s with no continuation — a resume or a relaunch meets the same verdict, so the card is filed failed",
+			run.ID, run.Status, run.FailureCode)}
 	case run.Status.IsTerminalResumable():
 		return StuckDecision{StuckRepark, fmt.Sprintf("run %s is resumable with no continuation armed — back to the retry machinery", run.ID)}
 	default:
