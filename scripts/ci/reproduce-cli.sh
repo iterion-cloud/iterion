@@ -29,8 +29,8 @@
 # a git configuration, a Node, npm or corepack setting or an exported
 # function — reaches git or the frontend build. The first bash still reads
 # a BASH_ENV file: the workflow guards refuse BASH_ENV. The second run,
-# marked by REPRODUCE_CLI_CLEAN, refuses any other exported variable named
-# as a shell identifier (the ones compgen -e lists) and any function. Each go
+# marked by REPRODUCE_CLI_CLEAN, refuses any other entry of its environment
+# (what `env -0` lists, an identifier or not) and any function. Each go
 # command then runs under its own `env -i`, with only the variables written
 # on its command — no GOFLAGS or GOEXPERIMENT among them, and a fresh HOME,
 # so no go env -w file reaches it either. The toolchain's own go.env could
@@ -48,13 +48,18 @@ if [ -z "${REPRODUCE_CLI_CLEAN:-}" ]; then
 	clean_home="$(mktemp -d)"
 	exec env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" RELEASE_VERSION="${RELEASE_VERSION:-}" RELEASE_SHA="${RELEASE_SHA:-}" RELEASE_GO="${RELEASE_GO:-}" REPRODUCE_GOROOT="${REPRODUCE_GOROOT:-}" REPRODUCE_NODEROOT="${REPRODUCE_NODEROOT:-}" HOME="$clean_home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null NODE_OPTIONS="$clean_node_options" REPRODUCE_CLI_CLEAN=1 bash "$(dirname "$0")/reproduce-cli.sh" "$@"
 else
-	# PWD, OLDPWD and SHLVL are bash's own.
-	for name in $(compgen -e); do
+	# PWD, OLDPWD, SHLVL and _ are bash's own. env -0 lists what a child of this
+	# shell inherits, in any bash build: compgen is absent from a bash built
+	# without programmable completion (nixpkgs' non-interactive bash).
+	while IFS= read -r -d '' entry; do
+		name=${entry%%=*}
 		case "$name" in
-		PATH | TMPDIR | RELEASE_VERSION | RELEASE_SHA | RELEASE_GO | REPRODUCE_GOROOT | REPRODUCE_NODEROOT | HOME | GIT_CONFIG_NOSYSTEM | GIT_CONFIG_GLOBAL | NODE_OPTIONS | REPRODUCE_CLI_CLEAN | PWD | OLDPWD | SHLVL) ;;
+		PATH | TMPDIR | RELEASE_VERSION | RELEASE_SHA | RELEASE_GO | REPRODUCE_GOROOT | REPRODUCE_NODEROOT | HOME | GIT_CONFIG_NOSYSTEM | GIT_CONFIG_GLOBAL | NODE_OPTIONS | REPRODUCE_CLI_CLEAN | PWD | OLDPWD | SHLVL | _) ;;
+		# An exported function travels as BASH_FUNC_<name>%%, imported by this shell or not.
+		BASH_FUNC_*) fail "REPRODUCE_CLI_CLEAN is set and the shell holds functions it did not define: $name" ;;
 		*) fail "REPRODUCE_CLI_CLEAN is set and the environment carries $name: the rebuild runs only in the environment it writes itself" ;;
 		esac
-	done
+	done < <(env -0)
 	[ "$(declare -F)" = "declare -f fail" ] || fail "REPRODUCE_CLI_CLEAN is set and the shell holds functions it did not define: $(declare -F)"
 	[ "${GIT_CONFIG_NOSYSTEM:-}" = 1 ] && [ "${GIT_CONFIG_GLOBAL:-}" = /dev/null ] && [ "${NODE_OPTIONS:-}" = "$clean_node_options" ] || fail "REPRODUCE_CLI_CLEAN is set and GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL or NODE_OPTIONS is not the value this script writes"
 	[ -d "${HOME:-}" ] && [ -z "$(ls -A "$HOME")" ] || fail "REPRODUCE_CLI_CLEAN is set and HOME \"${HOME:-}\" is no empty directory"
