@@ -177,5 +177,6 @@ jobs:
     with:
       owner_lc: ${{ needs.prep.outputs.owner_lc }}
       iterion_tag: edge
+      iterion_image: ghcr.io/${{ needs.prep.outputs.owner_lc }}/iterion:edge
       is-pr: ${{ github.event_name == 'pull_request' }}
       multiarch: false

@@ -1,6 +1,8 @@
 # Reusable image build — buildkit-operator composite (amd64 on the in-house
 # buildkit-operator daemon, arm64 on a native GitHub arm runner, merged into one
-# multi-arch index and cosign-signed). Called once per image by image.yml.
+# multi-arch candidate index that _sign-image.yml signs, then promotes to the
+# final tags). Called once per image by image.yml, runner-image.yml,
+# sandbox-images.yml, release-images.yml and _finalize.yml.
 #
 # Why composite: the in-house buildkit-operator (Ministères Sociaux, gateway
 # bkd.fabrique.social.gouv.fr) currently has a single amd64 node, so arm64 can't
@@ -11,6 +13,16 @@
 # PR builds DON'T touch the operator: fork PRs get no secrets (mTLS material is
 # withheld), so a PR validates with a plain local buildx --load (amd64 only),
 # exactly like the pre-migration workflow.
+#
+# No job of this workflow signs. A multiarch build publishes by promotion: the
+# merge job pushes the index under a candidate tag only and hands its digest
+# to the sign job, which calls _sign-image.yml; the signer moves the final
+# tags only once that digest is signed and verified under its identity. The
+# build jobs hold `packages: write`, so this flow does not decide which tags
+# exist: it decides which digests a verifier accepts, those the signer signed
+# for this repository, commit and ref (docs/agents/workflow/release-images.md).
+# The single-arch fast path publishes branch and `:edge` tags unsigned, and
+# refuses a tag shaped like a release.
 name: build-image (reusable)
 
 on:
@@ -42,7 +54,7 @@ on:
         required: true
         type: boolean
       multiarch:
-        description: "Build arm64 + sign + SBOM (true on main/tags). False on feature-branch pushes = amd64-only fast path."
+        description: "Build arm64, then publish through _sign-image.yml (candidate index, SBOM, signature, promotion). False = amd64-only fast path, unsigned."
         required: false
         type: boolean
         default: false
@@ -174,7 +186,7 @@ jobs:
           # attestation export ~35s measured on a 2-COPY finalize build).
           provenance: ${{ inputs.multiarch && 'mode=max' || '' }}
           sbom: ${{ inputs.multiarch }}
-          sign: false # the published index is signed once in the merge job
+          sign: false # only _sign-image.yml signs, the candidate index, in the sign job
 
       # Single-arch fast path: on non-release builds there is no arm64 leg to
       # stitch, so the final tags are published right here from the just-pushed
@@ -199,12 +211,21 @@ jobs:
           TAGS: ${{ steps.fasttags.outputs.tags }}
           SHA: ${{ github.sha }}
           BUILD_RUN_ID: ${{ github.run_id }}
+        # A branch named like a release (v7.0.0, 7.0, latest) would write a
+        # release-shaped tag unsigned: refused, a release goes through merge
+        # and the signer.
         run: |
-          set -eux
-          tflags=""
-          for t in $TAGS; do tflags="$tflags -t $t"; done
-          # shellcheck disable=SC2086
-          docker buildx imagetools create $tflags "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-amd64"
+          set -euxo pipefail
+          tflags=()
+          for t in $TAGS; do
+            tag="${t##*:}"
+            if [[ $tag =~ ^v?[0-9]+(\.[0-9]+)+ || $tag == latest ]]; then
+              echo "::error::the single-arch fast path refuses ${t}: a release-shaped tag is published by the signer only"
+              exit 1
+            fi
+            tflags+=(-t "$t")
+          done
+          docker buildx imagetools create "${tflags[@]}" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-amd64"
 
   # --------------------------------------------------------------------------
   # arm64 — native build on a GitHub arm runner (no QEMU), pushed to a per-arch
@@ -262,10 +283,12 @@ jobs:
             type=gha,mode=max,scope=${{ inputs.image-name }}-arm64
 
   # --------------------------------------------------------------------------
-  # merge — stitch the two per-arch staging manifests into the published
-  # multi-arch index (final tags), then cosign-sign + SBOM-attest the index.
-  # Release (multiarch) builds only: single-arch builds publish their final
-  # tags inside the amd64 job (fast path above) and skip this runner entirely.
+  # merge — stitch the two per-arch staging manifests into the candidate
+  # multi-arch index, under its staging tag only, and compute the final tags.
+  # It writes no final tag and holds no OIDC token: the sign job below signs
+  # the candidate digest and promotes the final tags to it. Release
+  # (multiarch) builds only: single-arch builds publish their final tags inside
+  # the amd64 job (fast path above) and skip this runner entirely.
   # --------------------------------------------------------------------------
   merge:
     # always() prevents auto-skip on needs edge cases; the explicit guards then
@@ -276,7 +299,10 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write # cosign keyless
+    outputs:
+      image: ${{ steps.index.outputs.image }}
+      digest: ${{ steps.index.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
       - name: Compute lowercase image ref
         run: echo "IMAGE_REF=$(echo '${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ inputs.image-name }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
@@ -339,50 +365,39 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The candidate tag follows the staging scheme: this run's SHA and run
+      # id, never another run's manifests (TestImageStagingCannotMixWorkflowRuns).
       - name: Create multi-arch index from per-arch staging manifests
         id: index
         env:
-          TAGS: ${{ steps.meta.outputs.tags }}
           SHA: ${{ github.sha }}
           BUILD_RUN_ID: ${{ github.run_id }}
-          MULTIARCH: ${{ inputs.multiarch }}
         run: |
-          set -eux
-          tflags=""
-          for t in $TAGS; do tflags="$tflags -t $t"; done
-          # amd64 always; arm64 only when this is a multiarch (main/tag) build.
-          sources="${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-amd64"
-          [ "$MULTIARCH" = "true" ] && sources="$sources ${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-arm64"
-          # shellcheck disable=SC2086
-          docker buildx imagetools create $tflags $sources
-          # The index digest is the authoritative address we sign + attest (the
-          # per-arch staging tags stay — the index references their manifests).
-          first_tag="$(printf '%s\n' $TAGS | head -n1)"
-          digest="$(docker buildx imagetools inspect "$first_tag" --format '{{.Manifest.Digest}}')"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          candidate="${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-candidate"
+          docker buildx imagetools create -t "$candidate" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-amd64" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-arm64"
+          digest="$(docker buildx imagetools inspect "$candidate" --format '{{.Manifest.Digest}}')"
+          printf '%s\n' "$digest" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "::error::${candidate} resolved to '${digest}', not a sha256 digest"; exit 1; }
+          echo "image=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
-      # Sign + SBOM only for published multi-arch (main/tags) images. Feature-branch
-      # builds skip them for speed — they're ephemeral branch tags, not releases.
-      - name: Install cosign
-        if: ${{ inputs.multiarch }}
-        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
-
-      - name: Generate SBOM (syft) for the index
-        if: ${{ inputs.multiarch }}
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          image: ${{ env.IMAGE_REF }}@${{ steps.index.outputs.digest }}
-          format: spdx-json
-          output-file: image.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-
-      - name: Sign index + attest SBOM (cosign keyless OIDC)
-        if: ${{ inputs.multiarch }}
-        env:
-          DIGEST: ${{ steps.index.outputs.digest }}
-        run: |
-          # Fulcio + Rekor intermittently rate-limit/time out; retry with backoff.
-          sign() { for a in 1 2 3 4 5; do "$@" && return 0; echo "::warning::cosign attempt $a failed (Sigstore transient?); retry in $((a*10))s"; sleep $((a*10)); done; return 1; }
-          sign cosign sign --yes "${IMAGE_REF}@${DIGEST}" || { echo "::error::cosign sign failed"; exit 1; }
-          sign cosign attest --yes --predicate image.spdx.json --type spdx "${IMAGE_REF}@${DIGEST}" || { echo "::error::cosign attest failed"; exit 1; }
+  # --------------------------------------------------------------------------
+  # sign — the candidate digest, through the dedicated signer: its identity
+  # (_sign-image.yml) is the one verifiers require, and it promotes the final
+  # tags only once the signature verifies. A nested reusable workflow keeps
+  # the digest inside this call: _finalize.yml's matrix calls this workflow
+  # once per variant, and a matrix job's outputs do not aggregate per leg.
+  # --------------------------------------------------------------------------
+  sign:
+    if: ${{ !inputs.is-pr && inputs.multiarch && needs.merge.result == 'success' }}
+    needs: merge
+    permissions:
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/_sign-image.yml
+    with:
+      image: ${{ needs.merge.outputs.image }}
+      digest: ${{ needs.merge.outputs.digest }}
+      tags: ${{ needs.merge.outputs.tags }}
+      version: ${{ github.ref_name }}
+      commit: ${{ github.sha }}

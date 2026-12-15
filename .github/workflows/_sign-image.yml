@@ -1,10 +1,16 @@
-# Reusable image signer — the workflow meant to be the only one whose jobs
-# sign an image. Its certificate identity, `.github/workflows/_sign-image.yml@<ref>`,
-# is the identity the release verifications are to require once the release
-# path goes through it (#4360): a build job that holds an OIDC token for
-# another reason (the amd64 leg's buildd route auth) signs under its own
-# workflow's identity, which such a verifier refuses. release-qualification.yml
-# runs it against a scratch package first.
+# Reusable image signer — the one workflow whose jobs sign an image. Its
+# certificate identity, `.github/workflows/_sign-image.yml@<ref>`, is the
+# identity every verification requires for a tag whose _build-image.yml
+# calls this workflow (the rule is the tag's tree, not its version;
+# scripts/ci/verify-release-image.sh reads it):
+# release-images.yml's await-server, and that script, which
+# docs/cloud-deployment.md runs and which also pins the repository, the
+# tag's commit and the tag ref. A build job that holds an OIDC token for another reason
+# (the amd64 leg's buildd route auth) signs under its own workflow's
+# identity, which these verifiers refuse.
+# _build-image.yml calls it from its nested `sign` job on every multiarch
+# build (docs/agents/workflow/release-images.md); release-qualification.yml
+# runs it against a scratch package.
 #
 # This repository is public, so any repository can call this workflow.
 # Fulcio writes `job_workflow_ref` (this file at the called ref) into the

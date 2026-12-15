@@ -821,22 +821,69 @@ its class images: with `runner.sandbox.enabled`, the operator pins
 `env.ITERION_SANDBOX_DEFAULT_IMAGE`) the same way and replaces every other
 source [sandbox § Default image](sandbox.md#default-image) lists.
 
+Before a release image is pinned, its digest is verified: from a checkout
+of this repository, with `gh` authenticated (`gh auth login`; the repository
+is public, but an unauthenticated API read errors, and the script refuses
+it), `docker` and `cosign` on the PATH:
+
 ```sh
-# resolve a tag to the digest it points at — the signed release tag for prod,
-# the moving tag for a dev install
-gh api /orgs/iterion-cloud/packages/container/iterion/versions \
-  --jq '[.[]|select(.metadata.container.tags|index("v4.7.1"))][0].name'
-# the release tags are cosign-signed (keyless, SBOM attested): verify the
-# digest you are about to commit against the workflow identity that built
-# it — the identity is the reusable workflow AT a release tag ref, so a
-# signature the same workflow issued on another ref does not pass. The
-# registry path is lowercase; the identity is the repository's own,
-# case-sensitive spelling
-cosign verify ghcr.io/iterion-cloud/iterion@sha256:… \
-  --certificate-identity-regexp \
-    '^https://github\.com/iterion-cloud/iterion/\.github/workflows/_build-image\.yml@refs/tags/v[0-9]' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+# the same command serves each package: iterion, iterion-runner-devbox,
+# iterion-sandbox-slim|full|sec|browser|rgaa
+TAG=vX.Y.Z
+PACKAGE=iterion
+# prints ghcr.io/iterion-cloud/${PACKAGE}@sha256:… once cosign has verified
+# that digest: the values pin THAT digest, never the tag
+scripts/ci/verify-release-image.sh "$TAG" "$PACKAGE"
 ```
+
+[`verify-release-image.sh`](../scripts/ci/verify-release-image.sh) resolves
+the tag to the digest the registry serves (`docker buildx imagetools
+inspect`) and to its commit (an annotated tag peeled), reads
+`_build-image.yml` at that commit, and runs one `cosign verify` of that
+digest. Every verify pins the issuer, the certificate's repository
+(`iterion-cloud/iterion`), workflow SHA (the tag's commit) and workflow ref
+(`refs/tags/<tag>`): a public reusable workflow can be called from another
+repository, and the identity alone does not name the caller. Every read
+that fails (gh unauthenticated, an API error or rate limit, a base64 error,
+a value that is not a full digest or sha) stops the script before cosign
+runs: a failed read is never taken as an answer, and no pin is ever empty.
+
+**Which identity a release's images carry is decided by its tag's tree, not
+by its version number**, and the script decides it, never the operator:
+
+- `_build-image.yml` at the tag has a `uses:` line calling
+  `./.github/workflows/_sign-image.yml`: only the signer's identity,
+  `_sign-image.yml@refs/tags/<tag>`, is valid for that tag's images. A
+  signature issued on another ref, or by any other workflow of the
+  repository, does not pass.
+- `_build-image.yml` exists and does not call the signer: the release
+  predates it (v7.56.3, for example) and its images were signed by the build
+  workflow itself, under the `_build-image.yml` identity, for that tag
+  alone, with every pin. That identity needs positive evidence: a workflow
+  with a top-level `jobs:` key that never names `_sign-image`. A file that
+  names the signer without a `uses:` line the script reads as its call, or
+  that it cannot read as a workflow, is refused.
+- `_build-image.yml` is missing (v0.1.0 to v0.24.0, signed in `image.yml`):
+  the script refuses the tag; it does not verify those releases. Any other
+  failed read of the file, another 404 included, is refused too.
+
+The script refuses the releases built under SocialGouv, v7.55.0 and
+before: their certificates name the repository as it was then,
+`SocialGouv/iterion`, and the repository pin refuses them.
+
+The `_build-image.yml` identity is valid only for a tag whose
+`_build-image.yml` does not call the signer, never for a later tag, whatever
+fails: any job of that workflow can request it, the amd64 build leg
+included, which is why the signer exists. A release whose build calls the
+signer and whose image does not verify is not deployed; it is an incident,
+not a reason to fall back.
+
+What this flow guarantees is what this verify accepts, not which tags exist:
+the build jobs can write tags, and `_sign-image.yml` moves the final tags
+only once it has signed and verified the candidate digest
+([release-images](agents/workflow/release-images.md)). A digest that passes
+the script is one the signer signed for this repository, at this tag and its
+commit; a tag that names another digest fails it.
 
 The trade-off is real and yours: a digest turns each deploy into an explicit
 bump instead of a `rollout restart`. That bump is the deploy gesture of

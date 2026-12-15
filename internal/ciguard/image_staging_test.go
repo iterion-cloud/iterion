@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -114,13 +115,23 @@ esac
 				t.Fatal(err)
 			}
 			lines := strings.Fields(string(args))
-			var sources []string
+			var sources, targets []string
 			for i := 0; i < len(lines); i++ {
 				if lines[i] == "-t" {
 					i++
+					if i < len(lines) {
+						targets = append(targets, lines[i])
+					}
 					continue
 				}
 				sources = append(sources, lines[i])
+			}
+			// A multiarch build writes this run's candidate index only: the
+			// final tags are _sign-image.yml's, once the digest is signed.
+			if mode != "single-arch" {
+				if want := []string{image + ":same-source-sha-" + want.run + "-candidate"}; !slices.Equal(targets, want) {
+					t.Errorf("the merge writes %v, want only this run's candidate %v", targets, want)
+				}
 			}
 			expected := 2
 			if mode == "single-arch" {

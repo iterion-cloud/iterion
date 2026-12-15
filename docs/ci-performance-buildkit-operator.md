@@ -14,7 +14,7 @@ are measured from real GitHub Actions runs on `iterion-cloud/iterion`.
 | amd64 | `docker buildx` on the GH runner | buildkit-operator warm daemon (persistent cache mounts + S3 cold cache, GitHub-OIDC mTLS) |
 | arm64 | **QEMU emulation** on the amd64 GH runner | **native** `ubuntu-24.04-arm` runner |
 | cache | GitHub Actions cache (`type=gha`), layers only | daemon PVC: layers **+** `RUN --mount=type=cache` mounts + S3 cold cache |
-| supply chain | cosign + syft per image | provenance/SBOM per-arch (operator), cosign-signed index once at merge |
+| supply chain | cosign + syft per image | provenance/SBOM per-arch (operator); on a release, the merged candidate index signed by `_sign-image.yml`, then promoted |
 
 The Dockerfiles also gained `RUN --mount=type=cache` mounts (pnpm store, go-build,
 npm, apt, pip, go module cache) — warm on the operator daemon.
