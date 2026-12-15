@@ -4,10 +4,12 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -155,5 +157,65 @@ func TestCompletionSurvivesInheritedShellOptions(t *testing.T) {
 				t.Fatalf("SHELLOPTS=%s: ended=%v status=%d, want the command's own 5 (%q)", opts, ended, status, out)
 			}
 		})
+	}
+}
+
+// laggingStdoutRun runs the real sweep program here, at once, and hands its
+// whole stdout — its running line first — to the client lag late: a driver
+// whose stream trails a program that has already signalled.
+type laggingStdoutRun struct{ lag time.Duration }
+
+func (r *laggingStdoutRun) Driver() string { return "lagging-stdout" }
+func (r *laggingStdoutRun) Command(ctx context.Context, argv []string, _ ExecOpts) *exec.Cmd {
+	lagging := `"$@" | { sleep ` + strconv.FormatFloat(r.lag.Seconds(), 'f', -1, 64) + `; cat; }`
+	return exec.CommandContext(ctx, "sh", append([]string{"-c", lagging, "sweep"}, argv...)...)
+}
+func (r *laggingStdoutRun) Exec(context.Context, []string, ExecOpts) (ExecResult, error) {
+	return ExecResult{}, nil
+}
+func (r *laggingStdoutRun) Cleanup(context.Context) error { return nil }
+
+// A sweep whose program signals the command's session within its budget, and
+// whose stdout reaches the client after that budget but within the line's
+// grace, proves the command stopped: the late line lifts the cut, and the
+// program's report arrives whole (#4321).
+func TestSweepWithALaggingStdoutProvesTheCommandStopped(t *testing.T) {
+	requireSetsid(t)
+	c := NewCompletion("t")
+	wrapped := c.Wrap([]string{"sleep", "30"})
+	cmd := exec.Command(wrapped[0], wrapped[1:]...)
+	key, value := c.SessionEnv()
+	cmd.Env = append(os.Environ(), key+"="+value)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(ended)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-ended
+	})
+	// The command's session runs: its wrapper has dated it.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, err := os.Stat(c.sinceFile()); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the wrapped command did not date its session within 5s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	const budget, lag = 500 * time.Millisecond, time.Second
+	o := c.Sweep(&laggingStdoutRun{lag: lag}, budget)
+	if !o.Stopped() || len(o.Report.Stopped) == 0 {
+		t.Fatalf("a sweep whose stdout lagged %s past a %s budget: ran=%v stopped=%v report=%+v err=%v, want the command's session proven stopped", lag, budget, o.Ran, o.Stopped(), o.Report, o.Err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the command the sweep proved stopped still runs 5s later")
 	}
 }
