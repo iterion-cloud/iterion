@@ -8,6 +8,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
 // The tests of this file hold the process-wide exact-births grant: none calls
@@ -29,7 +30,7 @@ func TestAnExactParkedLaunchWakesOnceItsSlotFrees(t *testing.T) {
 	if _, err := s.LoadRun(f.ctx, "parked"); !errors.Is(err, store.ErrRunDataBindingRequired) {
 		t.Fatalf("a bare read of the parked launch: %v, want ErrRunDataBindingRequired", err)
 	}
-	woken := w.requireWoken(t, w.wake(p))
+	woken := w.requireWoken(t, w.wake(p), "parked")
 	if woken.BirthID != parked.BirthID || woken.DataProtocol != parked.DataProtocol {
 		t.Fatalf("the woken run is birth %q protocol %d, want the parked launch's birth %q protocol %d", woken.BirthID, woken.DataProtocol, parked.BirthID, parked.DataProtocol)
 	}
@@ -60,6 +61,11 @@ func TestAnExactParkedLaunchIsCancelledUnderItsBinding(t *testing.T) {
 // is refused before any effect: the completion is a whole-document save of a
 // launch document, never an update of the incarnation it read, and the row
 // stays as its launch left it.
+//
+// This is the publisher's own judgement (SubmitLaunch). Its one production
+// caller, runview.Service.Launch, answers a keyed submission first
+// (answerSubmission), and that read is bare: it refuses a run born Exact ×
+// Incarnation (store.ErrRunDataBindingRequired) before the publisher is asked.
 func TestAnExactKeyedSubmissionIsJudgedOnItsIncarnation(t *testing.T) {
 	f, s := exactCappedFixture(t, 2)
 	p := exactPublisher(f, s)
@@ -104,4 +110,49 @@ func TestAnExactKeyedSubmissionIsJudgedOnItsIncarnation(t *testing.T) {
 	if got := f.published.ids(); len(got) != 1 || got[0] != id {
 		t.Fatalf("published %v, want the keyed launch's one message", got)
 	}
+}
+
+// exactBehindALegacyHolder is a scenario on a filesystem store whose birth
+// policy turns exact once the holder is launched (launchHolder): the holder is
+// born legacy, as a run born before the switch, and every later launch is
+// born Exact × Incarnation.
+func exactBehindALegacyHolder(t *testing.T) (parkedLaunchWake, *Publisher) {
+	t.Helper()
+	f, s := exactCappedFixture(t, 1)
+	w := parkedLaunchWake{ctx: f.ctx, runs: s, published: f.published, keyID: f.keyID}
+	p := exactPublisher(f, s)
+	storetest.SetExactBirthsLedger(t, f.spy.RunStore, store.ExactBirthsAbsent)
+	w.launchHolder(t, p)
+	storetest.SetExactBirthsLedger(t, f.spy.RunStore, store.ExactBirthsApplied)
+	_, holder := w.observe(t, "holder")
+	requireBornLegacy(t, holder)
+	return w, p
+}
+
+// TestAnExactParkedLaunchWakesOnceALegacyHolderEnds is
+// TestALegacyParkedLaunchWakesOnceItsHolderEnds with the parked launch born
+// Exact × Incarnation behind a legacy holder: its resume, bound to the parked
+// run, asks for the slot without that binding, so its admission's reconcile
+// reads the ended holder and evicts it, and the run is published.
+func TestAnExactParkedLaunchWakesOnceALegacyHolderEnds(t *testing.T) {
+	w, p := exactBehindALegacyHolder(t)
+	w.parkThenEndHolder(t, p)
+	_, parked := w.observe(t, "parked")
+	requireBornExact(t, parked)
+	woken := w.requireWoken(t, w.wake(p), "holder", "parked")
+	if woken.BirthID != parked.BirthID {
+		t.Fatalf("the woken run is birth %q, want the parked launch's %q", woken.BirthID, parked.BirthID)
+	}
+}
+
+// TestAnExactLaunchTakesALostSlotBackFromALegacyHolder is
+// TestALegacyLaunchTakesALostSlotBackFromAnEndedHolder with the launch born
+// Exact × Incarnation behind a legacy holder: its re-assertion before
+// publishing runs bound to its birth, and asks for the lost slot without that
+// binding, so the reconcile evicts the ended holder.
+func TestAnExactLaunchTakesALostSlotBackFromALegacyHolder(t *testing.T) {
+	w, p := exactBehindALegacyHolder(t)
+	w.endHolder(t)
+	sub, err := w.launchPastALostSlot(t, p)
+	requireBornExact(t, w.requireLaunchedPastALostSlot(t, sub, err))
 }

@@ -36,11 +36,28 @@ func TestALegacyParkedLaunchWakesOnceItsSlotFreesMongo(t *testing.T) {
 		t.Fatalf("run parked is born protocol %d, want the legacy protocol 0", parked.DataProtocol)
 	}
 	requireRetryArmed(t, parked)
-	w.requireWoken(t, w.wake(p))
+	w.requireWoken(t, w.wake(p), "parked")
 }
 
 func TestALegacyParkedLaunchIsCancelledMongo(t *testing.T) {
 	w, p := legacyMongoWake(t)
 	w.parkBehindAHolder(t, p)
 	w.cancelParked(t, p)
+}
+
+func TestALegacyParkedLaunchWakesOnceItsHolderEndsMongo(t *testing.T) {
+	w, p := legacyMongoWake(t)
+	w.launchHolder(t, p)
+	w.parkThenEndHolder(t, p)
+	_, parked := w.observe(t, "parked")
+	requireBornLegacy(t, parked)
+	w.requireWoken(t, w.wake(p), "holder", "parked")
+}
+
+func TestALegacyLaunchTakesALostSlotBackFromAnEndedHolderMongo(t *testing.T) {
+	w, p := legacyMongoWake(t)
+	w.launchHolder(t, p)
+	w.endHolder(t)
+	sub, err := w.launchPastALostSlot(t, p)
+	requireBornLegacy(t, w.requireLaunchedPastALostSlot(t, sub, err))
 }
