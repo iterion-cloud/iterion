@@ -26,7 +26,8 @@ import (
 // and the auto-resume looped on a verdict that could never change.
 //
 // The runner now reads the bundle's declared engine floor before any node
-// executes, and refuses terminally.
+// executes, and refuses: terminally for a launch with nothing behind it,
+// resumable for a run with a checkpoint (floor_refusal_settlement_test.go).
 
 // bundleRequiring writes a minimal bundle dir whose manifest carries the
 // given `requires:` block (empty = none) and opens it.
@@ -73,8 +74,9 @@ func requirementRun(t *testing.T, id string) store.RunStore {
 }
 
 // A bundle whose manifest names an engine floor above this build is refused
-// before any node executes, with the typed TERMINAL verdict on the run — not
-// a generic execution failure a redelivery would replay.
+// before any node executes, with the typed verdict on the run — TERMINAL for
+// this launch, which has nothing to resume — not a generic execution failure
+// a redelivery would replay.
 func TestGuardEngineRequirement_RefusesABundleRequiringANewerEngine(t *testing.T) {
 	pinEngineBuild(t, "v3.112.7+abc123def456")
 	st := requirementRun(t, "run-req")
@@ -92,7 +94,7 @@ func TestGuardEngineRequirement_RefusesABundleRequiringANewerEngine(t *testing.T
 
 	run, _ := st.LoadRun(ctx, "run-req")
 	if run.Status != store.RunStatusFailed {
-		t.Fatalf("status = %q, want failed (NOT failed_resumable: an automatic resume re-queues onto the same fleet and re-reads the same manifest)", run.Status)
+		t.Fatalf("status = %q, want failed (NOT failed_resumable: a launch refused before its first node has no checkpoint to resume)", run.Status)
 	}
 	if run.FailureCode != store.FailureBotRequiresNewerEngine {
 		t.Fatalf("failure code = %q, want BOT_REQUIRES_NEWER_ENGINE", run.FailureCode)

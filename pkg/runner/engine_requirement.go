@@ -52,8 +52,8 @@ const unorderedBuildRemedy = "run a released image (docs/cloud-deployment.md § 
 //
 // Unwrap returns ErrBotRequiresNewerEngine: the cure is the same (a build the
 // floor can be checked against), and so is the delivery decision — every pod
-// of the image reaches the same verdict, so the message is acked with the
-// same terminal BOT_REQUIRES_NEWER_ENGINE code.
+// of the image reaches the same verdict, so the message is acked on the same
+// deterministic BOT_REQUIRES_NEWER_ENGINE code.
 type EngineBuildUnorderableError struct{}
 
 func (EngineBuildUnorderableError) Error() string {
@@ -134,9 +134,10 @@ func (r *Runner) engineRequirementRefusal(runID, botID, build string, b *bundle.
 // guardEngineRequirement holds a run's OWN bundle — stored (a `bot_bundle`
 // ref rebuilt from the DB) or baked (the runner image's own catalog) — to the
 // decision above and, when this build is below its floor or cannot be ordered
-// against it, writes the terminal verdict on the run and returns the typed
-// error. A subbot child's own bundle takes the same decision where the child
-// is opened (subbotRunnerUnder), which has no run of its own to write on.
+// against it, writes the verdict on the run (failBotRequiresNewerEngine) and
+// returns the typed error. A subbot child's own bundle takes the same decision
+// where the child is opened (subbotRunnerUnder), which has no run of its own
+// to write on.
 func (r *Runner) guardEngineRequirement(ctx context.Context, msg *queue.RunMessage, b *bundle.Bundle) error {
 	build := engineBuild()
 	err := r.engineRequirementRefusal(msg.RunID, msg.BotID, build, b)
@@ -146,32 +147,91 @@ func (r *Runner) guardEngineRequirement(ctx context.Context, msg *queue.RunMessa
 	return err
 }
 
-// failBotRequiresNewerEngine records the refusal on the run: a TERMINAL failed
-// with the typed code, plus a run_failed event carrying the pair an operator
-// needs to act — what the bot asked for, and what this pod is — and the
-// remedy the cause calls for. An unorderable build (ErrEngineBuildUnorderable)
-// names its own cure in its text, a released image or the dev escape hatch, so
-// its hint adds only what that text leaves out: that bumping the image changes
-// nothing. A build below the floor names none, so its hint does: a newer image
-// or a relaxed requirement.
+// failBotRequiresNewerEngine records the refusal on the run, in the status
+// floorRefusalStatus settles it on, with the typed code and a final
+// continuation, plus a run_failed event carrying the pair an operator needs to
+// act — what the bot asked for, and what this pod is — and the remedy the
+// cause calls for. An unorderable build (ErrEngineBuildUnorderable) names its
+// own cure in its text, a released image or the dev escape hatch, so its hint
+// adds only what that text leaves out: that bumping the image changes nothing.
+// A build below the floor names none, so its hint does: a newer image or a
+// relaxed requirement.
 //
-// Terminal rather than failed_resumable, unlike the IR-unloadable sibling: a
-// resume re-queues onto the same fleet and re-reads the same manifest, so the
-// only cures are a deploy or a bot edit, and after either the run is
-// RE-LAUNCHED (the fixed bot's IR is not the one this run would resume with).
+// The settlement reads the run as it stands when the refusal is written: the
+// checkpoint it carries is the evidence that it executed, whatever shape the
+// delivery has. A resume still queued is left to releaseRefusedResume, which
+// puts it back to the status it was resumed from: the recorder skips a queued
+// run then (LeaveQueued), and the release writes no run_failed.
 func (r *Runner) failBotRequiresNewerEngine(ctx context.Context, msg *queue.RunMessage, m *bundle.Manifest, build string, cause error) {
 	required := ""
 	if m.Requires != nil {
 		required = m.Requires.Iterion
 	}
 	orderable := !errors.Is(cause, ErrEngineBuildUnorderable)
-	hint := "the bundle declares requires.iterion above this runner's build; bump the runner image (docs/cloud-deployment.md § pinning), or relax the bot's requirement — then RE-LAUNCH (a resume lands on the same fleet)"
-	if !orderable {
-		hint = "bumping the runner image changes nothing while this build carries no orderable version — RE-LAUNCH the run on a released image, or with " + AllowUnorderedBuildEnv + "=1 set on the dev runner (a resume lands on the same fleet)"
-	}
+	run := r.floorRefusedRun(ctx, msg.RunID)
+	settled := floorRefusalStatus(msg, run)
 	r.recordPreEngineRefusal(ctx, msg, cause, preEngineVerdict{
-		Phase: "engine_requirement", Code: store.FailureBotRequiresNewerEngine, Disposition: store.PreEngineFinalVerdict, FinalStatus: store.RunStatusFailed, RunnerVersion: build,
-		Hint:    hint,
+		Phase: "engine_requirement", Code: store.FailureBotRequiresNewerEngine, Disposition: store.PreEngineFinalVerdict, FinalStatus: settled, RunnerVersion: build,
+		Hint:    floorRefusalHint(settled, orderable, run != nil && run.Checkpoint != nil),
 		Details: map[string]any{"bot": msg.BotID, "required": required, "build_orderable": orderable},
 	})
+}
+
+// floorRefusedRun reads the run a floor refusal settles, under the binding its
+// delivery picked up. A read that fails returns nil, logged: the settlement
+// then cannot see whether the run executed.
+func (r *Runner) floorRefusedRun(ctx context.Context, runID string) *store.Run {
+	if r.cfg.Store == nil {
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), parkStoreOpTimeout)
+	defer cancel()
+	run, err := readRun(rctx, r.cfg.Store, runID)
+	if err != nil || run == nil {
+		r.cfg.Logger.Warn("runner: run %s: engine-floor refusal could not read the run it settles (%v) — settling it failed_resumable, the status that loses no checkpoint", runID, err)
+		return nil
+	}
+	return run
+}
+
+// floorRefusalStatus is the one settlement of an engine-floor refusal: the
+// status it leaves a run in once nothing else moves it. A run that executed
+// keeps resumable: failed_resumable, whatever state the delivery meets it in.
+// It executed when its delivery resumes it — a resume, or a launch the
+// admission converted (dispositionForStatus: a checkpoint on a queued run, a
+// failed_resumable park, an orphan adopted from running) — or when it carries
+// a checkpoint a launch was not converted on (a running doc no lease authority
+// can adopt, or whose adoption's write failed). A run that could not be read
+// (nil) settles failed_resumable too: that status loses no checkpoint, and
+// the resume of a run without one restarts from its entry. The cure (a
+// deploy, a bot edit, the escape hatch) is then followed by a resume, never a
+// re-launch that would re-run every node. Its code, BOT_REQUIRES_NEWER_ENGINE,
+// is one the shared classification calls deterministic (pkg/retrypolicy), and
+// its continuation is final: a redelivery of the same message is dropped on
+// it (queue.Admit) and no automation resumes it onto the fleet that refused
+// it. Only a launch the admission did not convert, whose run carries no
+// checkpoint, ends terminal failed.
+func floorRefusalStatus(msg *queue.RunMessage, run *store.Run) store.RunStatus {
+	if msg.Resume != nil || run == nil || run.Checkpoint != nil {
+		return store.RunStatusFailedResumable
+	}
+	return store.RunStatusFailed
+}
+
+// floorRefusalHint is the remedy a floor refusal names: the cure its cause
+// calls for, then the resume of a run left resumable or the re-launch of a
+// terminal one. That the checkpoint is kept is said only of a run read with
+// one.
+func floorRefusalHint(settled store.RunStatus, orderable, checkpointed bool) string {
+	next, why := "RE-LAUNCH", ": nothing executed, so there is nothing to resume"
+	if settled == store.RunStatusFailedResumable {
+		next, why = "resume", ""
+		if checkpointed {
+			why = ": the checkpoint is kept"
+		}
+	}
+	if orderable {
+		return "the bundle declares requires.iterion above this runner's build; bump the runner image (docs/cloud-deployment.md § pinning), or relax the bot's requirement — then " + next + why
+	}
+	return "bumping the runner image changes nothing while this build carries no orderable version — " + next + " the run on a released image, or with " + AllowUnorderedBuildEnv + "=1 set on the dev runner" + why
 }
