@@ -193,7 +193,8 @@ closes.
 The 23 open epics, their mark, and where the detail lives. Counts are board
 items (closed + open) carrying the epic's `Epic` value, the epic issue
 excluded, as of 2026-11-23 — the day the board went from 34 epics to 23; a
-closed epic's items keep its option and are not counted here.
+closed epic's items keep its option and are not counted here. An epic opened
+since then is counted on the day it opened, which its row names.
 
 | epic | mark | items | what it is |
 |---|---|---|---|
@@ -208,6 +209,7 @@ closed epic's items keep its option and are not counted here.
 | 📦 [Sandbox](https://github.com/iterion-cloud/iterion/issues/1405) | 🟠 | 96 | isolation and the permission gate |
 | 🎨 [Studio](https://github.com/iterion-cloud/iterion/issues/1412) | 🟠 | 76 | editor, board, run console, desktop (absorbed Assistant: Copi & Nexie) |
 | 📡 [Vigie](https://github.com/iterion-cloud/iterion/issues/1397) | 🟠 | 2 | the watch feed in production |
+| 🪟 [Windows](https://github.com/iterion-cloud/iterion/issues/4326) | 🟠 | 8 | the CLI and the desktop as a ported platform: every package with Windows-specific code runs its full suite on `windows-latest`, without a known-red list — opened 2026-12-15 out of CI health, the [ratchet](development.md#the-windows-lane) in place, nine packages not ported yet |
 | 🔄 [Automation](https://github.com/iterion-cloud/iterion/issues/1413) | 🟡 | 45 | board, dispatcher, triggers, schedules, [event sources](event-sources.md) — pushed and polled ([#3269](https://github.com/iterion-cloud/iterion/issues/3269), gaps in [#3396](https://github.com/iterion-cloud/iterion/issues/3396)); connectors and MCP (absorbed Connectors) |
 | 🤖 [Bot catalogue](https://github.com/iterion-cloud/iterion/issues/1399) | 🟡 | 52 | bundles, shapes, `dsl: 2`, dogfood, pruning (absorbed Goldy, Argus, Acci) |
 | ☁️ [Cloud plane](https://github.com/iterion-cloud/iterion/issues/1407) | 🟡 | 84 | tenancy, replicas, persistence |
