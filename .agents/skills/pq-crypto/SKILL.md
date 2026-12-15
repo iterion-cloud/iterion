@@ -137,6 +137,14 @@ not refuse. A downgrade is explicit and written down (code comment, ADR, PR text
 - **Git and release signing**:
   - OpenPGP RSA-4096 or P-384 until GnuPG signs post-quantum.
   - SSH signing with `ssh-mldsa44-ed25519` (L2) where every verifier runs OpenSSH ≥ 10.6.
+- **WebAuthn/passkeys**: the relying party picks the algorithms (`pubKeyCredParams`), so they
+  are not imposed.
+  - Offer ES384 (COSE -35) and ES512 (-36) first, and ML-DSA-87 (-50) where authenticators ship
+    it.
+  - Accept RS256 (-257) only with a key of ≥ 3072 bits, checked at registration.
+  - ES256 (-7) and EdDSA (-8) are a downgrade: many platform authenticators sign ES256 only, so
+    refusing them excludes those users. Refuse them by default; accepting them is the
+    operator's recorded choice.
 - **JWT**:
   - `ML-DSA-87`/`ML-DSA-65` when issuer and verifiers support RFC 9964.
   - Otherwise `PS384`/`ES384` on RSA-3072+/P-384.
@@ -231,7 +239,7 @@ Quantum gives at most a quadratic speed-up here; the cost parameters dominate.
    - never change a wire format or key type silently: propose the migration (accept both,
      then switch).
 2. **Protocol-imposed choices**:
-   - which: WebAuthn/passkeys (ES256, EdDSA); Web Push, whose VAPID and RFC 8291 payload
+   - which: Web Push, whose VAPID and RFC 8291 payload
      encryption are both ECDH/ECDSA P-256 (put only an opaque id in the payload); a forge's
      App JWT (RS256); mobile push; TOTP/HOTP (HMAC-SHA-1, which authenticator apps expect);
    - what to do: say so, isolate them behind one function, track them, and migrate when the
