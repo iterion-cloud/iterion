@@ -28,6 +28,10 @@ import (
 // trust stores (system + NODE_EXTRA_CA_CERTS) so in-container clients
 // accept the minted leaves. The private key NEVER leaves the host
 // process.
+//
+// The CA and its leaves use ECDSA P-384: the 2026-12-01 NSA advisory
+// flags ECDSA on every curve other than P-384/P-521, and a CA key is the
+// trust anchor a forged leaf would hang from.
 type EphemeralCA struct {
 	cert    *x509.Certificate
 	key     *ecdsa.PrivateKey
@@ -39,7 +43,7 @@ type EphemeralCA struct {
 
 // NewEphemeralCA generates a fresh in-memory CA.
 func NewEphemeralCA() (*EphemeralCA, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("netproxy: generate CA key: %w", err)
 	}
@@ -101,7 +105,7 @@ func (ca *EphemeralCA) leafFor(host string) (*tls.Certificate, error) {
 		return leaf, nil
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("netproxy: generate leaf key: %w", err)
 	}
