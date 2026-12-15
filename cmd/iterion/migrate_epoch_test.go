@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/iterion-cloud/iterion/pkg/cli"
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/preflight"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -200,4 +202,28 @@ func runRemoteAPI(t *testing.T, args []string) ([]poolRequest, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	return append([]poolRequest(nil), requests...), err
+}
+
+// The human report prints every note of a step whole, one line each, after
+// the table: a census's notes are its report, and a table cell is cut for
+// the terminal, so a note past the cut would vanish from it.
+func TestMigrateEpochPrintsEveryStepNoteWhole(t *testing.T) {
+	var notes []string
+	for i := range 40 {
+		notes = append(notes, fmt.Sprintf("held team/bot-%02d (row-%02d v1): %s; nothing is written", i, i, strings.Repeat("why ", 30)))
+	}
+	var buf strings.Builder
+	p := &cli.Printer{W: &buf, Format: cli.OutputHuman}
+	printMigrateEpoch(p, migrateEpochResult{Mode: "census", Backend: migrate.BackendMongo, Location: "db", Steps: []migrate.Report{
+		{StepID: "bot-sources-dsl-v8", Outcome: migrate.OutcomeCensused, State: migrate.StateCensused, Count: 0, Fingerprint: "sha256:fp", Notes: notes},
+	}}, 1)
+	out := buf.String()
+	for _, n := range notes {
+		if !strings.Contains(out, "  "+n+"\n") {
+			t.Fatalf("the report lacks the whole note %q:\n%s", n, out)
+		}
+	}
+	if !strings.Contains(out, "sha256:fp (40 note(s) below)") {
+		t.Fatalf("the table row does not point at the notes:\n%s", out)
+	}
 }

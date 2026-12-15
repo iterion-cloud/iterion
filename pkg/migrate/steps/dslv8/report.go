@@ -11,8 +11,10 @@ import (
 // report is the census notes: a summary line, then each row's lines in
 // the order the rows were read, then each row's history still in profile
 // 1. Every line opens with its kind; docs/migrations/v8.md documents them.
-func (sv survey) report(history []snapshot) []string {
-	var rewrite, held, refused, unchanged, left, profileOne int
+// A row to rewrite whose bot has runs waiting on a human or a resume
+// names them (stranded, by bot).
+func (sv survey) report(history []snapshot, stranded map[botKey][]strandedRun) []string {
+	var rewrite, held, refused, unchanged, left, profileOne, strands int
 	var lines []string
 	for _, p := range sv.plans {
 		src := p.source()
@@ -22,6 +24,15 @@ func (sv survey) report(history []snapshot) []string {
 			lines = append(lines, fmt.Sprintf("rewrite %s: %s", src, strings.Join(p.changes, "; ")))
 			for _, pr := range p.prompts {
 				lines = append(lines, fmt.Sprintf("prompt %s: %s", src, pr))
+			}
+			if runs := stranded[botKey{tenant: p.row.TenantID, slug: p.row.Slug}]; len(runs) > 0 {
+				strands += len(runs)
+				names := make([]string, len(runs))
+				for i, r := range runs {
+					names[i] = fmt.Sprintf("%s (%s)", r.id, r.status)
+				}
+				lines = append(lines, fmt.Sprintf("%s %s: %d run(s) launched from the source as it stands — %s — are refused on resume once it is rewritten (the workflow source changed) unless the resume is forced; answer or resume them before --apply",
+					strandsKind, src, len(runs), strings.Join(names, ", ")))
 			}
 		case verdictHeld:
 			held++
@@ -35,8 +46,36 @@ func (sv survey) report(history []snapshot) []string {
 		for _, n := range p.notes {
 			lines = append(lines, fmt.Sprintf("note %s: %s", src, n))
 		}
-		for _, l := range p.left {
-			left++
+		left += len(p.left)
+		lines = append(lines, leftLines(src, p.left)...)
+		if len(p.profileOne) > 0 {
+			profileOne++
+			lines = append(lines, fmt.Sprintf("profile-1 %s: v8 reads profile 2 only, and these stay in profile 1: %s", src, strings.Join(p.profileOne, ", ")))
+		}
+	}
+	past := historyLines(sv.plans, history)
+	summary := fmt.Sprintf("%d source(s): %d to rewrite, %d held, %d refused, %d unchanged; %d construct(s) left to their author; %d source(s) keep a .bot in profile 1; %d past version(s) hold one; %d run(s) of a source to rewrite resume only forced once it is",
+		len(sv.plans), rewrite, held, refused, unchanged, left, profileOne, past.versions, strands)
+	return append(append([]string{summary}, lines...), past.lines...)
+}
+
+// leftLines names what the fixer leaves to the author in one row: one
+// line per construct, in the order each first appears, its remedy and
+// link said once, then every place it is left at with why.
+func leftLines(src string, left []leftover) []string {
+	var order []string
+	byConstruct := map[string][]leftover{}
+	for _, l := range left {
+		if _, ok := byConstruct[l.Construct]; !ok {
+			order = append(order, l.Construct)
+		}
+		byConstruct[l.Construct] = append(byConstruct[l.Construct], l)
+	}
+	lines := make([]string, 0, len(order))
+	for _, c := range order {
+		ls := byConstruct[c]
+		places := make([]string, len(ls))
+		for i, l := range ls {
 			where := l.file
 			if l.Line > 0 {
 				where = fmt.Sprintf("%s:%d", l.file, l.Line)
@@ -44,17 +83,11 @@ func (sv survey) report(history []snapshot) []string {
 			if l.Node != "" {
 				where += " node " + l.Node
 			}
-			lines = append(lines, fmt.Sprintf("left %s: %s [%s] %s — remedy: %s (%s)", src, where, l.Construct, l.Why, l.Remedy, l.Link))
+			places[i] = where + " " + l.Why
 		}
-		if len(p.profileOne) > 0 {
-			profileOne++
-			lines = append(lines, fmt.Sprintf("profile-1 %s: v8 reads profile 2 only, and these stay in profile 1: %s", src, strings.Join(p.profileOne, ", ")))
-		}
+		lines = append(lines, fmt.Sprintf("left %s: [%s] remedy: %s (%s) — at %d place(s): %s", src, c, ls[0].Remedy, ls[0].Link, len(ls), strings.Join(places, "; ")))
 	}
-	past := historyLines(sv.plans, history)
-	summary := fmt.Sprintf("%d source(s): %d to rewrite, %d held, %d refused, %d unchanged; %d construct(s) left to their author; %d source(s) keep a .bot in profile 1; %d past version(s) hold one",
-		len(sv.plans), rewrite, held, refused, unchanged, left, profileOne, past.versions)
-	return append(append([]string{summary}, lines...), past.lines...)
+	return lines
 }
 
 // snapshot is what the report keeps of one retained version of a row:

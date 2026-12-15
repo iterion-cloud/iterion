@@ -29,7 +29,8 @@ func LedgerContract(t *testing.T, newLedger func(t *testing.T) migrate.Ledger) {
 				{Kind: migrate.EventCensus, At: at, Actor: "census-actor", Count: 7, Fingerprint: "sha256:aa"},
 				{Kind: migrate.EventApplyFailed, At: at.Add(time.Minute), Actor: "apply-actor", Error: "boom"},
 			},
-			UpdatedAt: at.Add(3 * time.Minute),
+			FailuresDropped: 2,
+			UpdatedAt:       at.Add(3 * time.Minute),
 		}
 	}
 	censused := func(id, fp string) migrate.Entry {

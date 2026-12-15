@@ -311,7 +311,7 @@ func (r *Runner) censusStep(ctx context.Context, s Step) (Report, error) {
 		next.State = StateCensused
 		rep.Outcome = OutcomeCensused
 	}
-	next.History = append(next.History, Event{Kind: EventCensus, At: at, Actor: r.Actor, Count: c.Count, Fingerprint: c.Fingerprint})
+	next.record(Event{Kind: EventCensus, At: at, Actor: r.Actor, Count: c.Count, Fingerprint: c.Fingerprint})
 	next.UpdatedAt = at
 	stored, err := r.swap(ctx, prev, next)
 	if err != nil {
@@ -377,13 +377,13 @@ func (r *Runner) applyStep(ctx context.Context, s Step, resume bool) (Report, er
 		StartedAt:    at,
 		Actor:        r.Actor,
 	}
-	next.History = append(next.History, Event{Kind: EventApplyStart, At: at, Actor: r.Actor, Count: prev.Census.Count, Fingerprint: prev.Census.Fingerprint})
+	next.record(Event{Kind: EventApplyStart, At: at, Actor: r.Actor, Count: prev.Census.Count, Fingerprint: prev.Census.Fingerprint})
 	next.UpdatedAt = at
 	cur, err := r.swap(ctx, prev, next)
 	if err != nil {
 		return rep, err
 	}
-	return r.run(ctx, s, cur, prev.Census.Count, rep)
+	return r.run(ctx, s, cur, prev.Census.Count, prev.Census.Fingerprint, rep)
 }
 
 // resumeStep continues an interrupted apply: a fresh census of what is
@@ -404,13 +404,13 @@ func (r *Runner) resumeStep(ctx context.Context, s Step, prev Entry, rep Report)
 	next := prev.Clone()
 	next.Apply.Token = token
 	next.Apply.Actor = r.Actor
-	next.History = append(next.History, Event{Kind: EventResume, At: at, Actor: r.Actor, Count: live.Count, Fingerprint: live.Fingerprint})
+	next.record(Event{Kind: EventResume, At: at, Actor: r.Actor, Count: live.Count, Fingerprint: live.Fingerprint})
 	next.UpdatedAt = at
 	cur, err := r.swap(ctx, prev, next)
 	if err != nil {
 		return rep, err
 	}
-	return r.run(ctx, s, cur, live.Count, rep)
+	return r.run(ctx, s, cur, live.Count, live.Fingerprint, rep)
 }
 
 // replayStep is Apply on an applied step: nothing to change is a no-op
@@ -427,7 +427,7 @@ func (r *Runner) replayStep(ctx context.Context, s Step, prev Entry, rep Report)
 	}
 	at := r.now()
 	next := prev.Clone()
-	next.History = append(next.History, Event{Kind: EventApplyNoop, At: at, Actor: r.Actor, Fingerprint: live.Fingerprint})
+	next.record(Event{Kind: EventApplyNoop, At: at, Actor: r.Actor, Fingerprint: live.Fingerprint})
 	next.UpdatedAt = at
 	stored, err := r.swap(ctx, prev, next)
 	if err != nil {
@@ -437,11 +437,22 @@ func (r *Runner) replayStep(ctx context.Context, s Step, prev Entry, rep Report)
 	return rep, nil
 }
 
-// run applies the step under the apply cur records, verifies, and
-// records the outcome. A failure leaves the entry applying, so --resume
-// continues it.
-func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, rep Report) (Report, error) {
-	changed, err := s.Apply(ctx, r.Handles.Target(), expected)
+// run applies the step under the apply cur records, the census that
+// authorised it counting expected records and fingerprinted fingerprint,
+// verifies, and records the outcome. A failure leaves the entry applying,
+// so --resume continues it. The notes of a step that changed records
+// join the report whether the apply then fails or not.
+func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, fingerprint string, rep Report) (Report, error) {
+	var changed int64
+	var err error
+	if cb, ok := s.(censusBound); ok {
+		changed, err = cb.ApplyCensused(ctx, r.Handles.Target(), expected, fingerprint)
+	} else {
+		changed, err = s.Apply(ctx, r.Handles.Target(), expected)
+	}
+	if n, ok := s.(appliedNoter); ok && changed > 0 {
+		rep.Notes = append(rep.Notes, n.AppliedNotes(changed)...)
+	}
 	if err != nil {
 		return rep, r.recordFailure(ctx, cur, fmt.Errorf("migrate: step %s: apply: %w", s.ID(), err))
 	}
@@ -457,7 +468,7 @@ func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, rep
 	if remaining != 0 {
 		incomplete := fmt.Errorf("%w: step %s: apply changed %d records and verify still counts %d; run --resume",
 			ErrIncomplete, s.ID(), changed, remaining)
-		next.History = append(next.History, Event{Kind: EventApplyFailed, At: at, Actor: r.Actor, Count: remaining, Error: recordedError(incomplete)})
+		next.record(Event{Kind: EventApplyFailed, At: at, Actor: r.Actor, Count: remaining, Error: recordedError(incomplete)})
 		if _, err := r.swap(ctx, cur, next); err != nil {
 			return rep, errors.Join(incomplete, err)
 		}
@@ -465,7 +476,7 @@ func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, rep
 	}
 	next.State = StateApplied
 	next.Apply.FinishedAt = at
-	next.History = append(next.History, Event{Kind: EventApplyDone, At: at, Actor: r.Actor, Count: changed, Fingerprint: cur.Apply.Fingerprint})
+	next.record(Event{Kind: EventApplyDone, At: at, Actor: r.Actor, Count: changed, Fingerprint: cur.Apply.Fingerprint})
 	stored, err := r.swap(ctx, cur, next)
 	if err != nil {
 		return rep, fmt.Errorf("migrate: step %s: the records are migrated but the ledger refused to record it (did another runner resume the step?): %w", s.ID(), err)
@@ -481,7 +492,7 @@ func (r *Runner) recordFailure(ctx context.Context, cur Entry, failure error) er
 	defer cancel()
 	at := r.now()
 	next := cur.Clone()
-	next.History = append(next.History, Event{Kind: EventApplyFailed, At: at, Actor: r.Actor, Error: recordedError(failure)})
+	next.record(Event{Kind: EventApplyFailed, At: at, Actor: r.Actor, Error: recordedError(failure)})
 	next.UpdatedAt = at
 	if _, err := r.swap(rctx, cur, next); err != nil {
 		return errors.Join(failure, err)
@@ -521,7 +532,7 @@ func (r *Runner) verifyStep(ctx context.Context, s Step) (Report, error) {
 	at := r.now()
 	next := prev.Clone()
 	next.Verify = &VerifyRecord{Remaining: remaining, At: at, Actor: r.Actor}
-	next.History = append(next.History, Event{Kind: EventVerify, At: at, Actor: r.Actor, Count: remaining})
+	next.record(Event{Kind: EventVerify, At: at, Actor: r.Actor, Count: remaining})
 	next.UpdatedAt = at
 	stored, err := r.swap(ctx, prev, next)
 	if err != nil {
