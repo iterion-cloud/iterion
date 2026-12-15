@@ -716,6 +716,14 @@ func TestWindowsLaneCompilesEveryWindowsFile(t *testing.T) {
 			t.Errorf("%s: the paths filter %v omits %s", windowsWorkflowPath, pr, want)
 		}
 	}
+	// A package not ported yet is a dependency of the lane's test binaries,
+	// and pkg/claw/internal/tools's TestMain exits through the claw test
+	// helper: a change to either reaches what the lane runs.
+	for _, dir := range append(slices.Sorted(maps.Keys(windowsLaneNotPorted)), "pkg/claw/internal/testutil") {
+		if !pathsFilterMatches(pr, dir+"/x.go") {
+			t.Errorf("%s: no `paths` entry of %v matches a change under %s/, which the lane's test binaries depend on", windowsWorkflowPath, pr, dir)
+		}
+	}
 	for _, r := range runs {
 		for _, p := range r.patterns {
 			dir := strings.TrimSuffix(p, "/...")
