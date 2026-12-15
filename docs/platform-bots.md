@@ -273,11 +273,14 @@ the floor they produce.
 is never silent: the response carries the overridden requirement as a warning.
 
 If the push lands anyway (forced, or the guard could not decide), the **runner
-refuses at launch**: the run ends `failed` — not `failed_resumable` — with
-`BOT_REQUIRES_NEWER_ENGINE`, and the delivery is acked so no redelivery
-repeats the same arithmetic. `iterion validate` reports the same thing locally
-as **C250** (unmet) / **C251** (this build has no orderable version, so the
-check could not run). Full contract: [docs/bundles.md](bundles.md#requires--the-engine-contract).
+refuses at launch**: a launch with nothing behind it ends `failed` with
+`BOT_REQUIRES_NEWER_ENGINE`; a delivery whose run already executed — a
+resume, or a launch whose run already parked or carries a checkpoint —
+leaves it `failed_resumable` with that code (a resume still `queued` is
+released back to the status it came from), to resume after the cure. The
+delivery is acked so no redelivery repeats the same arithmetic.
+`iterion validate` reports the same thing locally as **C250** (unmet) /
+**C251** (this build has no orderable version, so the check could not run). Full contract: [docs/bundles.md](bundles.md#requires--the-engine-contract).
 
 ## Trust model
 

@@ -283,17 +283,17 @@ const (
 	// bundle and the build are what disagree, and neither changes by
 	// re-running on the same fleet: what clears it is a deploy, a bot edit
 	// or, on a dev runner, the runner's escape hatch. Three writers:
-	//   - A launch refused on its own bundle (the engine's launch gate, the
-	//     cloud runner's ahead of it) ends TERMINAL failed; after the cure
-	//     the caller RE-LAUNCHES (a fixed bot's IR is not the one the run
-	//     would resume with). On a first delivery the refusal is written
-	//     before any node of the run executes, so nothing half-done is lost.
-	//     A cloud delivery, a resume included, that meets its run
-	//     failed_resumable or running is written TERMINAL failed too: a
-	//     launch redelivered after a drain parked the run failed_resumable,
-	//     which the runner reads as a resume, is one. Nodes have run there;
-	//     the checkpoint is kept, yet the run is no longer resumable, and the
-	//     cure is a re-launch as well.
+	//   - A launch refused on its own bundle with nothing behind it (the
+	//     engine's launch gate, the cloud runner's ahead of it) ends TERMINAL
+	//     failed; after the cure the caller RE-LAUNCHES. The refusal is
+	//     written before any node of the run executes, so nothing half-done
+	//     is lost. A cloud delivery whose run already executed — a resume, a
+	//     launch the runner reads as one (redelivered after a drain parked
+	//     it failed_resumable, an orphan adopted from running), or a launch
+	//     that meets its run carrying a checkpoint — and that meets its run
+	//     failed_resumable or running leaves it failed_resumable with this
+	//     code and a final continuation, its checkpoint kept when it has
+	//     one: after the cure, a resume re-enters where the nodes stopped.
 	//   - A cloud resume refused on the same gate while its run is still
 	//     queued is released, before any claim, back to the status it was
 	//     resumed from; back to failed_resumable it carries this code.
