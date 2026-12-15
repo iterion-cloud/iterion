@@ -684,6 +684,22 @@ type ResumeSpec struct {
 	// UnlimitedWorkflow can also be activated between conversational turns;
 	// once active, subsequent resumes preserve that choice.
 	Budget *ir.BudgetOverrides
+
+	// OnOutcome, when set, is invoked once with the error the in-process
+	// resume's run goroutine ended on (nil on success,
+	// runtime.ErrRunPaused/ErrRunPausedOperator when the resumed run pauses
+	// again), just before LaunchResult.Done closes. It runs on the run
+	// goroutine while Resume may still be waiting on that goroutine, so it
+	// must not block on Resume's return: buffer or hand the outcome off, or
+	// Resume never returns. It is the channel a refusal the
+	// engine makes after Resume answered "started" travels on: past the
+	// admission, Resume holds its caller resumeRefusalGrace at most, and a
+	// refusal at the claim (the claim's fresh read of a run replaced under
+	// the ID) can land after it. A refusal Resume returns itself is handed
+	// here first, the same error, before Resume returns it. Never invoked
+	// when Resume fails before it spawns the run; not honoured on the
+	// cloud-queue or detached paths.
+	OnOutcome func(error)
 }
 
 // CodemodeResumeQuota extracts only a resume request's explicit scratch quota

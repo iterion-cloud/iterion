@@ -14,6 +14,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -324,11 +325,22 @@ func (fx *originFixture) armReplacement(method string) func() runPicture {
 // armReplacementFrom is armReplacement on the next call to method a frame of
 // caller makes.
 func (fx *originFixture) armReplacementFrom(method, caller string) func() runPicture {
+	return fx.armReplacementAfter(method, caller, nil)
+}
+
+// armReplacementAfter is armReplacementFrom whose hook first waits for wait
+// (nil waits for nothing) and fails with its error.
+func (fx *originFixture) armReplacementAfter(method, caller string, wait func() error) func() runPicture {
 	var (
 		mu  sync.Mutex
 		pic runPicture
 	)
 	fx.st.armFrom(method, caller, func() error {
+		if wait != nil {
+			if err := wait(); err != nil {
+				return err
+			}
+		}
 		if err := fx.replace(); err != nil {
 			return err
 		}
@@ -347,6 +359,44 @@ func (fx *originFixture) armReplacementFrom(method, caller string) func() runPic
 		return pic
 	}
 }
+
+// resumeOutcome is resume that also returns the run's outcome — the error
+// its run goroutine ended on, handed to ResumeSpec.OnOutcome — and calls
+// returned once Resume came back, before the wait for the run's end. A
+// resume Resume refused before it spawned the run has no outcome:
+// errNoOutcome.
+func (fx *originFixture) resumeOutcome(ctx context.Context, spec ResumeSpec, returned func()) (err, outcome error) {
+	spec.RunID, spec.FilePath = originRunID, fx.path
+	outcomes := make(chan error, 1)
+	spec.OnOutcome = func(err error) { outcomes <- err }
+	res, err := fx.svc.Resume(ctx, spec)
+	if returned != nil {
+		returned()
+	}
+	if err != nil {
+		// OnOutcome runs before a refusal the claim returns reaches Resume's
+		// caller: an empty channel here is a refusal made before the spawn.
+		select {
+		case outcome = <-outcomes:
+			return err, outcome
+		default:
+			return err, errNoOutcome
+		}
+	}
+	select {
+	case <-res.Done:
+	case <-time.After(60 * time.Second):
+		return nil, errors.New("the resumed run never ended")
+	}
+	select {
+	case outcome = <-outcomes:
+		return nil, outcome
+	default:
+		return nil, errors.New("the resumed run ended without an outcome")
+	}
+}
+
+var errNoOutcome = errors.New("refused before the spawn: no run outcome")
 
 func (fx *originFixture) resume(ctx context.Context, spec ResumeSpec) error {
 	spec.RunID, spec.FilePath = originRunID, fx.path
@@ -454,28 +504,48 @@ func TestResumeExpectOriginUnderTheSpawnLock(t *testing.T) {
 
 // W8e: a checked resume whose run is replaced after the spawn lock's check —
 // on entry of the engine's own load — is refused by the engine, which checks
-// the run it loads against the origin: ErrRunDataIdentityChanged, and the
-// successor's status, checkpoint and events are as it was seeded. Replaced
-// on entry of the claim's read instead, after the engine's load, the claim
-// anchored to the run the engine loaded refuses it. Control: the zero
-// ActionOrigin resumes the successor replaced at the engine's load.
+// the run it loads against the origin: ErrRunDataIdentityChanged, returned
+// by Resume (the engine refuses before its admission), and the successor's
+// status, checkpoint and events are as it was seeded. Replaced on entry of
+// the claim's read instead, after the engine's load, the claim anchored to
+// the run the engine loaded refuses it: ErrAdmissionStopped. That refusal
+// comes past the admission, after which Resume holds its caller
+// resumeRefusalGrace at most, so it is the run's outcome (OnOutcome) in
+// every interleaving, and Resume's own error only when it lands within the
+// grace: claim-read-late forces the other order, the replacement held until
+// Resume has answered "started". Control: the zero ActionOrigin resumes the
+// successor replaced at the engine's load.
 func TestResumeExpectOriginAtTheEngineLoad(t *testing.T) {
 	for _, tc := range []struct {
-		name, caller string
-		checked      bool
+		name, caller  string
+		checked, late bool
+		refusal       error
 	}{
-		{"engine-load", engineResumeLoad, true},
-		{"claim-read", engineClaimLoad, true},
-		{"engine-load-unchecked", engineResumeLoad, false},
+		{"engine-load", engineResumeLoad, true, false, store.ErrRunDataIdentityChanged},
+		{"claim-read", engineClaimLoad, true, false, runtime.ErrAdmissionStopped},
+		{"claim-read-late", engineClaimLoad, true, true, runtime.ErrAdmissionStopped},
+		{"engine-load-unchecked", engineResumeLoad, false, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := newOriginFixture(t)
-			successor := fx.armReplacementFrom("LoadRun", tc.caller)
+			returned := make(chan struct{})
+			var wait func() error
+			if tc.late {
+				wait = func() error {
+					select {
+					case <-returned:
+						return nil
+					case <-time.After(60 * time.Second):
+						return errors.New("Resume did not answer while the claim's read was held")
+					}
+				}
+			}
+			successor := fx.armReplacementAfter("LoadRun", tc.caller, wait)
 			spec := ResumeSpec{}
 			if tc.checked {
 				spec.ExpectOrigin = ExpectRunOrigin(fx.origin)
 			}
-			err := fx.resume(context.Background(), spec)
+			err, outcome := fx.resumeOutcome(context.Background(), spec, func() { close(returned) })
 			if herr := fx.st.failure(); herr != nil {
 				t.Fatalf("the replacement failed: %v", herr)
 			}
@@ -485,13 +555,21 @@ func TestResumeExpectOriginAtTheEngineLoad(t *testing.T) {
 			}
 			after := fx.picture(t)
 			if !tc.checked {
-				if err != nil || after.status == before.status {
-					t.Fatalf("unchecked resume of the successor: err=%v, status %s → %s, want it resumed", err, before.status, after.status)
+				if err != nil || outcome != nil || after.status == before.status {
+					t.Fatalf("unchecked resume of the successor: err=%v, outcome=%v, status %s → %s, want it resumed", err, outcome, before.status, after.status)
 				}
 				return
 			}
-			if err == nil || tc.caller == engineResumeLoad && !errors.Is(err, store.ErrRunDataIdentityChanged) {
-				t.Fatalf("checked resume of a run replaced at %s: %v, want a refusal", tc.name, err)
+			if !errors.Is(outcome, tc.refusal) {
+				t.Fatalf("checked resume of a run replaced at %s: run outcome %v, want a refusal (%v)", tc.name, outcome, tc.refusal)
+			}
+			switch {
+			case tc.caller == engineResumeLoad && !errors.Is(err, tc.refusal):
+				t.Fatalf("checked resume of a run replaced at %s: Resume returned %v, want the refusal (%v)", tc.name, err, tc.refusal)
+			case tc.late && err != nil:
+				t.Fatalf("checked resume of a run replaced at %s after Resume answered: Resume returned %v, want it answered started", tc.name, err)
+			case err != nil && !errors.Is(err, tc.refusal):
+				t.Fatalf("checked resume of a run replaced at %s: Resume returned %v, want nil or the refusal (%v)", tc.name, err, tc.refusal)
 			}
 			if after != before {
 				t.Fatalf("the checked resume of the admitted run changed the successor:\nbefore %+v\nafter  %+v", before, after)
