@@ -278,3 +278,45 @@ func TestALegacyLaunchBirthRecordsWhatTheLegacyBirthRecords(t *testing.T) {
 		})
 	}
 }
+
+// TestSealLaunchBirthRefusesInexactInputsOnlyOutsideTheLegacyFormat holds the
+// seal's check (#3953) to the format the born run is encoded in, as
+// NormalizeValueFormat reads it: a launch whose inputs the exact codec
+// refused seals as a legacy birth (format 1, or 0, which reads legacy), and
+// is refused, typed and unsealed, as a birth in the exact format or in a
+// format no build reads. A launch the codec copies seals in any format.
+func TestSealLaunchBirthRefusesInexactInputsOnlyOutsideTheLegacyFormat(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert := func(context.Context, []byte) error { return nil }
+	for _, tc := range []struct {
+		format  int
+		inputs  map[string]any
+		refused bool
+	}{
+		{1, inexactLaunchInputs(), false},
+		{0, inexactLaunchInputs(), false},
+		{2, inexactLaunchInputs(), true},
+		{99, inexactLaunchInputs(), true},
+		{2, map[string]any{"target": "main"}, false},
+	} {
+		p, err := FreezeRunLaunch(ctx, &Run{ID: "sealed", WorkflowName: "wf", Inputs: tc.inputs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := ResolveLaunchBirth(ctx, s, p, RunStatusRunning)
+		if err != nil {
+			t.Fatal(err)
+		}
+		born := res.Mint(time.Now().UTC())
+		born.FormatVersion = tc.format
+		_, err = SealLaunchBirth(p, res, born, []byte("{}"), insert)
+		if refused := err != nil; refused != tc.refused || (refused && (!errors.Is(err, ErrRunLaunchPreimage) || p.sealed)) {
+			t.Errorf("the seal in format %d of inputs %v = %v (sealed %v), want refused %v, typed and unsealed", tc.format, tc.inputs, err, p.sealed, tc.refused)
+		}
+	}
+}

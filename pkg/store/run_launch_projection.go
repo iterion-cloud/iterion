@@ -173,13 +173,13 @@ func (l runFieldLeaf) only(v reflect.Value) *Run {
 	return out
 }
 
-// sameRunEncoding reports whether the exact run codec encodes a and b alike.
 // sharesInputs reports whether a and b hold one inputs map: the same
 // non-nil map, which is equal to itself whatever it holds.
 func sharesInputs(a, b *Run) bool {
 	return a.Inputs != nil && reflect.ValueOf(a.Inputs).UnsafePointer() == reflect.ValueOf(b.Inputs).UnsafePointer()
 }
 
+// sameRunEncoding reports whether the exact run codec encodes a and b alike.
 func sameRunEncoding(ctx context.Context, codec recordcodec.Codec, a, b *Run) (bool, error) {
 	ea, err := codec.EncodeJSON(ctx, a)
 	if err != nil {

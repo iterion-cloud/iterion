@@ -562,8 +562,10 @@ func SealLaunchBirth(p *RunLaunchPreimage, res *LaunchResolution, born *Run, enc
 	if born.ID != res.spec.ID || born.BirthID == "" || born.ExecutionEpoch == "" || born.CASVersion != 1 || born.CreatedAt.IsZero() {
 		return nil, fmt.Errorf("%w: run %s: the seal holds no minted birth", ErrRunLaunchPreimage, res.spec.ID)
 	}
-	if p.inexact != nil && ValueFormat(born.FormatVersion) != LegacyValueFormat {
-		return nil, fmt.Errorf("%w, and its birth in format %d × protocol %d records them exactly", p.inexact, born.FormatVersion, born.DataProtocol)
+	if p.inexact != nil {
+		if format, err := NormalizeValueFormat(born.FormatVersion); err != nil || format != LegacyValueFormat {
+			return nil, fmt.Errorf("%w, and its birth in format %d × protocol %d records them exactly", p.inexact, born.FormatVersion, born.DataProtocol)
+		}
 	}
 	p.sealed = true
 	return &sealedLaunchBirth{run: *born, encoding: slices.Clone(encoding), insert: insert}, nil
