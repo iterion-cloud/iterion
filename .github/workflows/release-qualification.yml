@@ -27,7 +27,8 @@ name: 🔏 Release qualification
 #
 # Dispatch only: no pull_request, push or schedule trigger reaches its
 # id-token and packages grants. S1a (#4361) extends it to the signing
-# algorithms. Tracked by #4360.
+# algorithms. The release path it qualifies:
+# docs/agents/workflow/release-images.md.
 
 on:
   workflow_dispatch:

@@ -22,13 +22,16 @@ import (
 // image, `_sign-image.yml`, and an image reaches its final tags only once
 // that workflow has signed, verified and promoted the candidate digest.
 // These tests hold the signer step for step, run its shell over fixture
-// registries, and keep the qualification workflow on its scratch package.
-// The release path goes through the signer in a follow-up change (#4360).
+// registries, and hold every workflow around it to that route
+// (docs/agents/workflow/release-images.md).
 
 const (
 	signImageWorkflow     = "_sign-image.yml"
 	qualifyImageWorkflow  = "_qualify-image.yml"
 	qualificationWorkflow = "release-qualification.yml"
+	// signerIdentityLine is how every verifier in a workflow spells the
+	// signer's certificate identity: the run's repository and ref.
+	signerIdentityLine = `identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/_sign-image.yml@${GITHUB_REF}"`
 	// qualificationPackage is the one package the qualification pushes to.
 	qualificationPackage = "iterion-qualification"
 )
@@ -215,6 +218,141 @@ func signerSteps() []cliStep {
 		{Name: "Verify the signature under the signer identity", Env: signerImageEnv("IMAGE", "DIGEST", "VERSION", "COMMIT"), Run: signerVerifyRun},
 		{Name: "Promote the final tags to the signed digest", Env: signerImageEnv("IMAGE", "DIGEST", "TAGS"), Run: signerPromoteRun},
 		{Name: "Read every final tag back", Env: signerImageEnv("DIGEST", "TAGS"), Run: signerReadBackRun},
+	}
+}
+
+// imageSignCommand is a command that writes a signature or an attestation.
+var imageSignCommand = regexp.MustCompile(`\bcosign\s+(?:sign|attest)\b|\bsign-blob\b`)
+
+// cosignWord is any occurrence of the word cosign, and cosignLiteral what
+// must follow it: whitespace, then a literal lowercase subcommand ending at
+// whitespace, `;` or the end of the line. Anything else may hide the
+// subcommand from imageSignCommand: `cosign "$verb"`, `cosign $VERB`,
+// `cosign --flag sign`, `"$(command -v cosign)" sign`,
+// `${COSIGN:-cosign} sign`. Both read a line after shellQuoteRemoval.
+var (
+	cosignWord    = regexp.MustCompile(`\bcosign\b`)
+	cosignLiteral = regexp.MustCompile(`^\s+[a-z][a-z-]*(?:[;\s]|$)`)
+)
+
+// shellQuoteRemoval drops every quote and backslash of a line of shell, as
+// bash's quote removal drops the unescaped ones from a word: `co""sign`,
+// `c"o"sign`, `co\sign` and `"cosign" sign` all run cosign, and read as
+// `cosign` here. Dropping an escaped quote too only joins text, so a line
+// reads as at least the commands bash would run. A prose possessive
+// `cosign's` reads as `cosigns`, which runs no cosign.
+func shellQuoteRemoval(line string) string {
+	return strings.NewReplacer(`'`, "", `"`, "", `\`, "").Replace(line)
+}
+
+// cosignVerbFindings lists the occurrences of cosign in code that are not
+// followed by a literal subcommand.
+func cosignVerbFindings(where, code string) []string {
+	var findings []string
+	for _, line := range exactCode(code) {
+		line = shellQuoteRemoval(line)
+		for _, loc := range cosignWord.FindAllStringIndex(line, -1) {
+			if rest := line[loc[1]:]; !cosignLiteral.MatchString(rest) {
+				findings = append(findings, fmt.Sprintf("%s names cosign followed by %q: every cosign in code is a call that names its subcommand as a literal word (%q)", where, rest[:min(len(rest), 24)], strings.TrimSpace(line)))
+			}
+		}
+	}
+	return findings
+}
+
+// TestOnlyTheImageSignerSigns: no workflow but _sign-image.yml writes a
+// cosign signature or attestation, and no script under scripts/ does;
+// release.yml's CLI and chart signers are out of this guard's scope
+// (reproducible_cli_test.go holds the CLI's). This guard does not stop a
+// build job from signing: the amd64 leg holds `id-token: write`, and code
+// it runs could still sign, under the `_build-image.yml` identity, which
+// every verifier refuses. Every occurrence of cosign in every workflow's
+// run steps and string inputs, and in every script, is followed by a
+// literal subcommand (cosignVerbFindings), the form imageSignCommand
+// reads. Every buildkit-operator call passes `sign: false`: the action can
+// sign the image it pushes, from the build job.
+//
+// Both checks read each line after shellQuoteRemoval, so a name split by
+// quotes (`co""sign sign`) is the cosign it runs.
+//
+// Mutations seen red: a `cosign sign --yes "$candidate"` line in
+// _build-image.yml's merge step; `sign: true` on its amd64 build;
+// `verb=sign; cosign "$verb" --yes "$candidate"` in the merge step;
+// `"$(command -v cosign)" sign --yes "$candidate"` in the merge step;
+// `co""sign sign --yes "$candidate"` and the same with single quotes in
+// the amd64 job.
+func TestOnlyTheImageSignerSigns(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join(workflowDir, "*.y*ml"))
+	if err != nil || len(paths) < 10 {
+		t.Fatalf("read %d workflows from %s (err %v): the guard would hold nothing", len(paths), workflowDir, err)
+	}
+	operatorCalls, cosignSteps := 0, 0
+	for _, path := range paths {
+		name := filepath.Base(path)
+		text := string(mustRead(t, path))
+		if name != signImageWorkflow && name != "release.yml" {
+			for _, line := range exactCode(text) {
+				if m := imageSignCommand.FindString(shellQuoteRemoval(line)); m != "" {
+					t.Errorf("%s runs %q: only %s signs an image (%q)", name, m, signImageWorkflow, strings.TrimSpace(line))
+				}
+			}
+		}
+		var wf struct {
+			Jobs map[string]struct {
+				Steps []exactStep `yaml:"steps"`
+			} `yaml:"jobs"`
+		}
+		if err := yamlSingle([]byte(text), &wf); err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
+			for _, st := range wf.Jobs[jobName].Steps {
+				where := fmt.Sprintf("%s job %s step %q", name, jobName, cmpOr(st.Name, st.Uses))
+				if strings.Contains(st.Run, "cosign") {
+					cosignSteps++
+				}
+				for _, f := range cosignVerbFindings(where, st.Run) {
+					t.Error(f)
+				}
+				for _, key := range slices.Sorted(maps.Keys(st.With)) {
+					if input, ok := st.With[key].(string); ok {
+						for _, f := range cosignVerbFindings(where+" input "+key, input) {
+							t.Error(f)
+						}
+					}
+				}
+				if !exactUsesAny(st.Uses, []string{buildkitOperatorAction}) {
+					continue
+				}
+				operatorCalls++
+				if fmt.Sprint(st.With["sign"]) != "false" {
+					t.Errorf("%s calls %s with sign %v: a build job never signs, pass `sign: false`", where, st.Uses, st.With["sign"])
+				}
+			}
+		}
+	}
+	if operatorCalls == 0 || cosignSteps == 0 {
+		t.Fatalf("%d buildkit-operator calls, %d steps calling cosign: the guard reads nothing", operatorCalls, cosignSteps)
+	}
+	scripts := 0
+	err = filepath.WalkDir("../../scripts", func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.Contains(path, "/testdata/") {
+			return err
+		}
+		scripts++
+		code := string(mustRead(t, path))
+		for _, line := range exactCode(code) {
+			if m := imageSignCommand.FindString(shellQuoteRemoval(line)); m != "" {
+				t.Errorf("%s runs %q: only %s signs an image", path, m, signImageWorkflow)
+			}
+		}
+		for _, f := range cosignVerbFindings(path, code) {
+			t.Error(f)
+		}
+		return nil
+	})
+	if err != nil || scripts == 0 {
+		t.Fatalf("walk scripts/: %d files, %v", scripts, err)
 	}
 }
 
@@ -945,9 +1083,30 @@ type imageJob struct {
 }
 
 type imageWorkflow struct {
-	On          map[string]yaml.Node `yaml:"on"`
-	Permissions yaml.Node            `yaml:"permissions"`
-	Jobs        map[string]imageJob  `yaml:"jobs"`
+	On          yaml.Node           `yaml:"on"`
+	Permissions yaml.Node           `yaml:"permissions"`
+	Jobs        map[string]imageJob `yaml:"jobs"`
+}
+
+// triggers lists, sorted, the events of an `on:` in each form GitHub
+// accepts: a scalar (`on: push`), a sequence (`on: [push, pull_request]`)
+// or a mapping of events to their filters.
+func (wf imageWorkflow) triggers() []string {
+	var events []string
+	switch wf.On.Kind {
+	case yaml.ScalarNode:
+		events = append(events, wf.On.Value)
+	case yaml.SequenceNode:
+		for _, n := range wf.On.Content {
+			events = append(events, n.Value)
+		}
+	case yaml.MappingNode:
+		for i := 0; i < len(wf.On.Content); i += 2 {
+			events = append(events, wf.On.Content[i].Value)
+		}
+	}
+	slices.Sort(events)
+	return events
 }
 
 func readImageWorkflow(t *testing.T, name string) imageWorkflow {
@@ -962,6 +1121,720 @@ func readImageWorkflow(t *testing.T, name string) imageWorkflow {
 // imageRefWrite matches a command that writes a tag: a push, an index
 // creation, a build that pushes.
 var imageRefWrite = regexp.MustCompile(`\bimagetools\s+create\b|\bdocker\s+(?:image\s+)?push\b|--push\b`)
+
+// buildImageJobs are _build-image.yml's jobs and the permissions each holds:
+// amd64 holds id-token for buildd's route auth, sign for the signer's
+// keyless signature; no other job holds one.
+var buildImageJobs = map[string]map[string]string{
+	"pr-validate": {"contents": "read", "packages": "read"},
+	"amd64":       {"contents": "read", "packages": "write", "id-token": "write"},
+	"arm64":       {"contents": "read", "packages": "write"},
+	"merge":       {"contents": "read", "packages": "write"},
+	"sign":        {"packages": "write", "id-token": "write"},
+}
+
+// buildImageWriteLines are the only write commands a run step of
+// _build-image.yml runs, by job and step: the fast path's final tags, the
+// merge's candidate index, and the PR validation's bake, which loads into
+// the local daemon.
+var buildImageWriteLines = map[string]map[string]string{
+	"pr-validate": {"Qualify finalizer with candidate app (no push)": `docker buildx bake -f "$RUNNER_TEMP/finalizer-candidate.json" final`},
+	"amd64":       {"Publish final tags (single-arch fast path)": `docker buildx imagetools create "${tflags[@]}" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-amd64"`},
+	"merge":       {"Create multi-arch index from per-arch staging manifests": `docker buildx imagetools create -t "$candidate" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-amd64" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-arm64"`},
+}
+
+// buildImageStagingTags are the tags the build actions of _build-image.yml
+// push: each architecture's staging tag; the PR validation pushes nothing.
+var buildImageStagingTags = map[string]string{
+	"amd64": "${{ env.IMAGE_REF }}:${{ github.sha }}-${{ github.run_id }}-amd64",
+	"arm64": "${{ env.IMAGE_REF }}:${{ github.sha }}-${{ github.run_id }}-arm64",
+}
+
+// fastPathTags are the single-arch fast path's metadata-action tags: the
+// branch, and `:edge` on main. No semver or tag type: a release tag is the
+// signer's.
+const fastPathTags = "type=ref,event=branch\ntype=raw,value=edge,enable=${{ github.ref == format('refs/heads/{0}', 'main') }}\n"
+
+// permissionRank orders a permission level: a nested reusable workflow's
+// job gets at most what its calling job grants.
+var permissionRank = map[string]int{"none": 0, "read": 1, "write": 2}
+
+// TestAMultiarchBuildPublishesOnlyThroughTheSigner holds _build-image.yml's
+// release path. Its jobs are exactly buildImageJobs, each with exactly its
+// permissions, none at the workflow level, and the sign job grants what
+// _sign-image.yml's jobs request. Every step of every job is read for
+// writes (stepShipMarkers and imageRefWrite): the build actions push their
+// staging tag only (the PR validation pushes nothing), and a run step's
+// one write is its buildImageWriteLines line, the fast path's under
+// `if: ${{ !inputs.multiarch }}`, reading the fasttags step's branch and
+// `:edge` tags alone. Merge holds no OIDC token, writes one tag, this run's
+// candidate, and hands the candidate's image and digest and the final tags
+// on as job outputs; the sign job calls _sign-image.yml with exactly those,
+// the build commit and the ref name, whenever merge ran.
+//
+// Mutations seen red: `id-token: write` back on merge, and on arm64; the
+// merge step's `-t "$candidate"` replaced by the final tags; the sign job's
+// digest input read from `needs.merge.outputs.tags`; the fast path's `if:`
+// dropped; a `publish-latest` job that runs `docker buildx imagetools
+// create -t "${IMAGE_REF}:latest" "${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-candidate"`;
+// `type=semver,pattern={{version}}` added to the fast-path tags.
+func TestAMultiarchBuildPublishesOnlyThroughTheSigner(t *testing.T) {
+	const name = "_build-image.yml"
+	wf := readImageWorkflow(t, name)
+	var findings []string
+	if keys := slices.Sorted(maps.Keys(wf.Jobs)); !slices.Equal(keys, slices.Sorted(maps.Keys(buildImageJobs))) {
+		findings = append(findings, fmt.Sprintf("%s has jobs %v, want exactly %v: a new job is read here first", name, keys, slices.Sorted(maps.Keys(buildImageJobs))))
+	}
+	if wf.Permissions.Kind != 0 {
+		findings = append(findings, fmt.Sprintf("%s grants permissions at the workflow level: each job names its own", name))
+	}
+	for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
+		job := wf.Jobs[jobName]
+		if want := buildImageJobs[jobName]; !maps.Equal(job.Permissions, want) {
+			findings = append(findings, fmt.Sprintf("%s job %s holds %v, want exactly %v", name, jobName, job.Permissions, want))
+		}
+		if job.Uses != "" && jobName != "sign" {
+			findings = append(findings, fmt.Sprintf("%s job %s calls %s: only the sign job calls a workflow, the signer", name, jobName, job.Uses))
+		}
+		for _, st := range job.Steps {
+			where := fmt.Sprintf("%s job %s step %q", name, jobName, cmpOr(st.Name, st.Uses))
+			markers := stepShipMarkers(st)
+			var writes []string
+			for _, line := range exactCode(st.Run) {
+				if exactShipCommand.MatchString(line) || imageRefWrite.MatchString(line) || (exactImageBuild.MatchString(line) && exactBuildPushes.MatchString(line)) {
+					writes = append(writes, strings.TrimSpace(line))
+				}
+			}
+			if len(markers) == 0 && len(writes) == 0 {
+				continue
+			}
+			if exactUsesAny(st.Uses, exactDockerfileBuildActions) {
+				tags, _ := st.With["tags"].(string)
+				push := fmt.Sprint(st.With["push"])
+				staging, pushes := buildImageStagingTags[jobName]
+				switch {
+				case len(markers) != 1:
+					findings = append(findings, fmt.Sprintf("%s ships %v: a build action ships through its push alone", where, markers))
+				case pushes && (push != "true" || tags != staging):
+					findings = append(findings, fmt.Sprintf("%s pushes %q (push %s), want its staging tag %q only", where, tags, push, staging))
+				case !pushes && (push != "false" || tags != ""):
+					findings = append(findings, fmt.Sprintf("%s pushes %q (push %s): this job pushes nothing", where, tags, push))
+				}
+				continue
+			}
+			want := buildImageWriteLines[jobName][st.Name]
+			if want == "" || st.Uses != "" || len(writes) != 1 || writes[0] != want || len(markers) != 1 {
+				findings = append(findings, fmt.Sprintf("%s writes %q (%v): a step of %s writes only its staging tag, the merge's candidate or the fast path's branch tags", where, writes, markers, name))
+			}
+		}
+	}
+
+	amd64 := wf.Jobs["amd64"]
+	var fastTags, fastPublish *exactStep
+	for i := range amd64.Steps {
+		switch amd64.Steps[i].Name {
+		case "Compute final tags (single-arch fast path)":
+			fastTags = &amd64.Steps[i]
+		case "Publish final tags (single-arch fast path)":
+			fastPublish = &amd64.Steps[i]
+		}
+	}
+	if fastTags == nil || fastPublish == nil {
+		t.Fatalf("%s job amd64 has no fast-path tags or publish step", name)
+	}
+	wantTagsWith := map[string]any{"images": "${{ env.IMAGE_REF }}", "tags": fastPathTags}
+	if fastTags.If != "${{ !inputs.multiarch }}" || !exactUsesAny(fastTags.Uses, []string{"docker/metadata-action@"}) || !maps.Equal(fastTags.With, wantTagsWith) {
+		findings = append(findings, fmt.Sprintf("%s fast-path tags run under `if: %s` with %v, want the metadata-action with exactly %v", name, fastTags.If, fastTags.With, wantTagsWith))
+	}
+	wantPublishEnv := map[string]any{"TAGS": "${{ steps.fasttags.outputs.tags }}", "SHA": "${{ github.sha }}", "BUILD_RUN_ID": "${{ github.run_id }}"}
+	if fastPublish.If != "${{ !inputs.multiarch }}" || !maps.Equal(fastPublish.Env, wantPublishEnv) {
+		findings = append(findings, fmt.Sprintf("%s fast-path publish runs under `if: %s` with env %v, want `if: ${{ !inputs.multiarch }}` and exactly %v", name, fastPublish.If, fastPublish.Env, wantPublishEnv))
+	}
+
+	merge := wf.Jobs["merge"]
+	if !strings.Contains(merge.If, "inputs.multiarch") {
+		findings = append(findings, fmt.Sprintf("%s job merge runs under `if: %s`, which does not require inputs.multiarch", name, merge.If))
+	}
+	wantOutputs := map[string]string{"image": "${{ steps.index.outputs.image }}", "digest": "${{ steps.index.outputs.digest }}", "tags": "${{ steps.meta.outputs.tags }}"}
+	if !maps.Equal(merge.Outputs, wantOutputs) {
+		findings = append(findings, fmt.Sprintf("%s job merge outputs %v, want %v", name, merge.Outputs, wantOutputs))
+	}
+	for _, st := range merge.Steps {
+		for k, v := range st.Env {
+			if strings.Contains(fmt.Sprint(v), "steps.meta.outputs.tags") {
+				findings = append(findings, fmt.Sprintf("%s job merge step %q reads the final tags into %s: merge writes the candidate tag only", name, st.Name, k))
+			}
+		}
+		if strings.Contains(st.Run, "steps.meta.outputs.tags") {
+			findings = append(findings, fmt.Sprintf("%s job merge step %q reaches the final tags", name, st.Name))
+		}
+		if regexp.MustCompile(`(?m)^\s*candidate=`).MatchString(st.Run) && !strings.Contains(st.Run, `candidate="${IMAGE_REF}:${SHA}-${BUILD_RUN_ID}-candidate"`) {
+			findings = append(findings, fmt.Sprintf("%s job merge step %q names its candidate otherwise than <sha>-<run_id>-candidate", name, st.Name))
+		}
+	}
+	sign := wf.Jobs["sign"]
+	wantWith := map[string]string{
+		"image":   "${{ needs.merge.outputs.image }}",
+		"digest":  "${{ needs.merge.outputs.digest }}",
+		"tags":    "${{ needs.merge.outputs.tags }}",
+		"version": "${{ github.ref_name }}",
+		"commit":  "${{ github.sha }}",
+	}
+	switch {
+	case sign.Uses != "./.github/workflows/"+signImageWorkflow:
+		findings = append(findings, fmt.Sprintf("%s job sign uses %q, want ./.github/workflows/%s", name, sign.Uses, signImageWorkflow))
+	case !maps.Equal(sign.With, wantWith):
+		findings = append(findings, fmt.Sprintf("%s job sign passes %v, want %v", name, sign.With, wantWith))
+	case sign.If != "${{ !inputs.is-pr && inputs.multiarch && needs.merge.result == 'success' }}" || !slices.Equal(needsOf(t, sign.Needs), []string{"merge"}):
+		findings = append(findings, fmt.Sprintf("%s job sign runs under `if: %s` after %v: it runs whenever merge succeeded", name, sign.If, needsOf(t, sign.Needs)))
+	}
+	signer := readCLIWorkflow(t, filepath.Join(workflowDir, signImageWorkflow))
+	for _, jobName := range slices.Sorted(maps.Keys(signer.Jobs)) {
+		for scope, level := range signer.Jobs[jobName].Permissions {
+			if granted, ok := sign.Permissions[scope]; !ok || permissionRank[granted] < permissionRank[level] {
+				findings = append(findings, fmt.Sprintf("%s job %s requests %s: %s, which %s job sign grants as %q: a nested call gets at most its caller's grant", signImageWorkflow, jobName, scope, level, name, granted))
+			}
+		}
+	}
+	for _, f := range findings {
+		t.Error(f)
+	}
+}
+
+// TestTheFastPathRefusesAReleaseShapedTag runs the single-arch fast path's
+// publish step: a branch named like a release would hand it `:vX.Y.Z`,
+// `:X.Y` or `:latest`, which it refuses before any write; a branch or
+// `:edge` tag goes through.
+//
+// Mutation seen red: the refusal's `if` removed from the step.
+func TestTheFastPathRefusesAReleaseShapedTag(t *testing.T) {
+	wf := readImageWorkflow(t, "_build-image.yml")
+	var run string
+	for _, st := range wf.Jobs["amd64"].Steps {
+		if st.Name == "Publish final tags (single-arch fast path)" {
+			run = st.Run
+		}
+	}
+	if run == "" {
+		t.Fatal("_build-image.yml job amd64 has no fast-path publish step")
+	}
+	const image = "ghcr.io/iterion-cloud/iterion"
+	for _, tc := range []struct {
+		tags   string
+		refuse bool
+	}{
+		{tags: image + ":feature-x", refuse: false},
+		{tags: image + ":main " + image + ":edge", refuse: false},
+		{tags: image + ":release-v7.0.0", refuse: false},
+		{tags: image + ":v7.99.0", refuse: true},
+		{tags: image + ":v7.99.0-rc.1", refuse: true},
+		{tags: image + ":7.99", refuse: true},
+		{tags: image + ":latest", refuse: true},
+		{tags: image + ":main " + image + ":v1.2.3", refuse: true},
+	} {
+		t.Run(tc.tags, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			capture := filepath.Join(dir, "docker-args")
+			testfs.WriteExecutable(t, filepath.Join(bin, "docker"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n"))
+			r := runStepText(t, run, dir, map[string]string{
+				"PATH":         bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"TAGS":         tc.tags,
+				"SHA":          "0123456789abcdef0123456789abcdef01234567",
+				"BUILD_RUN_ID": "42",
+				"IMAGE_REF":    image,
+				"CAPTURE":      capture,
+			})
+			_, statErr := os.Stat(capture)
+			wrote := statErr == nil
+			if tc.refuse {
+				if r.code == 0 || wrote || !strings.Contains(r.log, "refuses") {
+					t.Fatalf("exit %d, docker ran %v: want a refusal before any write\n%s", r.code, wrote, r.log)
+				}
+				return
+			}
+			if r.code != 0 || !wrote {
+				t.Fatalf("exit %d, docker ran %v: want the tags published\n%s", r.code, wrote, r.log)
+			}
+			var want []string
+			want = append(want, "buildx", "imagetools", "create")
+			for _, tag := range strings.Fields(tc.tags) {
+				want = append(want, "-t", tag)
+			}
+			want = append(want, image+":0123456789abcdef0123456789abcdef01234567-42-amd64")
+			if got := strings.Fields(string(mustRead(t, capture))); !slices.Equal(got, want) {
+				t.Fatalf("docker ran %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// imageBuildCallers are the workflows that publish images through
+// _build-image.yml (directly or through _finalize.yml).
+var imageBuildCallers = []string{"_finalize.yml", "image.yml", "release-images.yml", "runner-image.yml", "sandbox-images.yml"}
+
+// imageBuildMultiarch is the `multiarch` input of every job that calls
+// _build-image.yml or _finalize.yml, by workflow and job: true goes through
+// the signer, false takes the unsigned fast path (branch and `:edge` tags).
+// The server is multiarch on a tag, the release runner and finalizes and
+// the sandbox bases always; the main runner and the nightly finalizes are
+// `:edge`.
+var imageBuildMultiarch = map[string]map[string]string{
+	"_finalize.yml":      {"finalize": "${{ inputs.multiarch }}"},
+	"image.yml":          {"build": "${{ startsWith(github.ref, 'refs/tags/v') }}"},
+	"release-images.yml": {"build-runner-devbox": "true", "finalize": "true"},
+	"runner-image.yml":   {"build-runner-devbox": "false"},
+	"sandbox-images.yml": {"base-slim": "true", "base-full": "true", "base-sec": "true", "base-browser": "true", "base-rgaa": "true", "finalize": "false"},
+}
+
+// releasePackageWriters are the steps that may write to a release package,
+// by workflow, job and step name: _build-image.yml's, which
+// TestAMultiarchBuildPublishesOnlyThroughTheSigner pins job by job, and
+// the signer's promotion. "*" stands for every job or step.
+var releasePackageWriters = map[string]map[string]string{
+	"_build-image.yml": {"*": "*"},
+	signImageWorkflow:  {"sign": "Promote the final tags to the signed digest"},
+}
+
+var (
+	// imageWriteCommand is a command that writes to a registry.
+	imageWriteCommand = regexp.MustCompile(`(?i)\b(?:imagetools\s+create|docker\s+(?:image\s+|manifest\s+)?push|(?:podman|buildah)\s+(?:image\s+|manifest\s+)?push|buildx\s+bake|buildctl\b.*\bpush=true|crane\s+(?:push|copy|cp|append|mutate|tag)|skopeo\s+(?:copy|sync)|oras\s+(?:push|cp|copy|tag)|regctl\s+(?:image\s+(?:copy|import)|tag)|cosign\s+copy|ko\s+(?:build|publish|resolve|apply))\b|--push\b|\bpush=true\b`)
+	// imageWriteActions write to a registry.
+	imageWriteActions = []string{"docker/build-push-action@", "docker/bake-action@", "iterion-cloud/buildkit-operator@", "redhat-actions/push-to-registry@"}
+	// releasePackageWord is a word that names a package: a release
+	// package when it is iterion, iterion-runner-devbox, iterion-sandbox-*
+	// or a name an expansion completes (`iterion-${VARIANT}`).
+	releasePackageWord = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.-])(iterion[A-Za-z0-9_.-]*)(\$?)`)
+	// repositoryAsPackage is the repository's name in a registry path,
+	// which names the iterion package.
+	repositoryAsPackage = regexp.MustCompile(`(?i)ghcr\.io/["']?\$\{*\s*(?:github\.repository|GITHUB_REPOSITORY)\s*\}*(?:[^A-Za-z0-9_]|$)`)
+	// repositoryName is the repository's own name outside a registry path:
+	// a gate or an identity, no package.
+	repositoryName = regexp.MustCompile(`(?i)iterion-cloud/iterion\b`)
+)
+
+// releasePackagesNamed lists the release packages text names.
+func releasePackagesNamed(text string) []string {
+	text = strings.NewReplacer("ghcr.io/iterion-cloud/iterion", "ghcr.io/OWNER/iterion", "GHCR.IO/ITERION-CLOUD/ITERION", "ghcr.io/OWNER/iterion").Replace(text)
+	text = repositoryName.ReplaceAllString(text, "REPOSITORY")
+	var named []string
+	for _, m := range releasePackageWord.FindAllStringSubmatch(text, -1) {
+		word := strings.ToLower(strings.TrimRight(m[1], "."))
+		if word == "iterion" || word == "iterion-runner-devbox" || strings.HasPrefix(word, "iterion-sandbox-") || (strings.HasSuffix(word, "-") && m[2] == "$") {
+			named = append(named, word)
+		}
+	}
+	for _, m := range repositoryAsPackage.FindAllString(text, -1) {
+		named = append(named, strings.TrimSpace(m))
+	}
+	return named
+}
+
+// TestEveryReleaseImagePathGoesThroughTheSigner: the workflows that build
+// images through _build-image.yml are exactly imageBuildCallers, they pass
+// `multiarch` as imageBuildMultiarch pins it, and they publish through it
+// alone: none of their own steps writes a tag or ships (stepShipMarkers),
+// so every multiarch publication is the nested sign job
+// TestAMultiarchBuildPublishesOnlyThroughTheSigner holds. Across every
+// workflow, classified or not, a step that writes to a registry in a
+// workflow whose code names a release package (iterion,
+// iterion-runner-devbox, iterion-sandbox-*, or the repository as a
+// registry path) is one of releasePackageWriters; a reusable workflow
+// other than these that writes to a registry takes its package from its
+// caller, so it is refused too, the qualification's scratch leg aside
+// (TestTheQualificationStaysOnItsScratchPackage pins its package). `on:`
+// is read in every form GitHub accepts (imageWorkflow.triggers), so a
+// legal `on: push` parses and a scalar `on: workflow_call` is reusable.
+//
+// The release-package check is a name heuristic over the workflow's text:
+// a package name the shell assembles (`${GITHUB_REPOSITORY#*/}`,
+// `iter""ion`) escapes it. It narrows who writes a release tag; it does not
+// decide which digest is accepted. That guarantee is the verifiers'
+// repository, identity, commit and ref pins (TestAwaitServerVerifiesTheSignedDigest,
+// TestTheDocumentedVerifyNamesTheSigner): a tag a stray write moves names a
+// digest they refuse.
+//
+// Mutations seen red: a release-images.yml job that runs `docker buildx
+// imagetools create -t …/iterion-runner-devbox:vX.Y.Z` itself;
+// `multiarch: false` on release-images.yml's runner build; a new
+// retag.yml, added to exactImageWorkflows, that runs `docker buildx
+// imagetools create -t "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/iterion:latest" …`;
+// a new `_retag-probe.yml` on `on: workflow_call` (scalar) whose step runs
+// `docker buildx imagetools create -t "ghcr.io/x/y:latest" …`. And green
+// where the map decoding was red: a11y-advisory.yml's `on:` written
+// `on: workflow_dispatch`.
+func TestEveryReleaseImagePathGoesThroughTheSigner(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join(workflowDir, "*.y*ml"))
+	if err != nil || len(paths) < 10 {
+		t.Fatalf("read %d workflows (err %v)", len(paths), err)
+	}
+	var callers []string
+	writers := 0
+	for _, path := range paths {
+		name := filepath.Base(path)
+		wf := readImageWorkflow(t, name)
+		text := strings.Join(exactCode(string(mustRead(t, path))), "\n")
+		named := releasePackagesNamed(text)
+		reusable := slices.Contains(wf.triggers(), "workflow_call")
+		for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
+			for _, st := range wf.Jobs[jobName].Steps {
+				writes := exactUsesAny(st.Uses, imageWriteActions)
+				for _, line := range exactCode(st.Run) {
+					writes = writes || imageWriteCommand.MatchString(line)
+				}
+				for _, v := range st.With {
+					if s, ok := v.(string); ok && imageWriteCommand.MatchString(s) {
+						writes = true
+					}
+				}
+				if !writes {
+					continue
+				}
+				writers++
+				allowed := releasePackageWriters[name]
+				if allowed["*"] == "*" || (allowed[jobName] != "" && allowed[jobName] == st.Name) {
+					continue
+				}
+				where := fmt.Sprintf("%s job %s step %q", name, jobName, cmpOr(st.Name, st.Uses))
+				switch {
+				case len(named) > 0:
+					t.Errorf("%s writes to a registry in a workflow that names release packages %v: a release package is written by _build-image.yml and the signer's promotion alone", where, named)
+				case reusable && name != qualifyImageWorkflow:
+					t.Errorf("%s writes to a registry from a reusable workflow, whose package its caller chooses: a release package is written by _build-image.yml and the signer's promotion alone", where)
+				}
+			}
+		}
+		calls := false
+		for _, job := range wf.Jobs {
+			if job.Uses == "./.github/workflows/_build-image.yml" || job.Uses == "./.github/workflows/_finalize.yml" {
+				calls = true
+			}
+		}
+		if !calls {
+			continue
+		}
+		callers = append(callers, name)
+		for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
+			job := wf.Jobs[jobName]
+			if job.Uses == "./.github/workflows/_build-image.yml" || job.Uses == "./.github/workflows/_finalize.yml" {
+				want, pinned := imageBuildMultiarch[name][jobName]
+				if got := job.With["multiarch"]; !pinned || got != want {
+					t.Errorf("%s job %s calls %s with multiarch %q, want %q (pinned %v): a release build goes through the signer", name, jobName, job.Uses, got, want, pinned)
+				}
+			}
+			for _, st := range job.Steps {
+				markers := stepShipMarkers(st)
+				for _, line := range exactCode(st.Run) {
+					if imageRefWrite.MatchString(line) {
+						markers = append(markers, "writes "+strings.TrimSpace(line))
+					}
+				}
+				if len(markers) > 0 {
+					t.Errorf("%s job %s step %q ships itself (%s): a caller of _build-image.yml publishes through it, and its signer", name, jobName, cmpOr(st.Name, st.Uses), strings.Join(markers, ", "))
+				}
+			}
+		}
+	}
+	slices.Sort(callers)
+	if !slices.Equal(callers, imageBuildCallers) {
+		t.Errorf("the workflows calling _build-image.yml or _finalize.yml are %v, want %v: a new caller is read here first", callers, imageBuildCallers)
+	}
+	if writers == 0 {
+		t.Fatal("no workflow step writes to a registry: the release-package check reads nothing")
+	}
+	for name, jobs := range imageBuildMultiarch {
+		wf := readImageWorkflow(t, name)
+		for jobName := range jobs {
+			if _, ok := wf.Jobs[jobName]; !ok {
+				t.Errorf("imageBuildMultiarch pins %s job %s, which does not exist", name, jobName)
+			}
+		}
+	}
+}
+
+// fakeAwait stands in for docker and cosign in await-server's step.
+// `imagetools inspect --format` fails while $SERVED is unset; once set, it
+// prints $SERVED_DIGEST on its first call and $MOVED_DIGEST on every later
+// one (a counter file), the tag moved after the first read. cosign records
+// its arguments, one per line, then a line awaitCallEnd closing the call,
+// and exits $COSIGN_EXIT; sleep returns at once.
+const fakeAwaitDocker = `#!/bin/sh
+[ "$1 $2 $3" = "buildx imagetools inspect" ] || exit 90
+[ -n "${SERVED:-}" ] || exit 1
+n=$(cat "$COUNTER" 2>/dev/null || echo 0)
+echo $((n + 1)) > "$COUNTER"
+if [ "$n" -eq 0 ]; then printf '%s\n' "$SERVED_DIGEST"; else printf '%s\n' "$MOVED_DIGEST"; fi
+`
+const fakeAwaitCosign = `#!/bin/sh
+printf '%s\n' "$@" "` + awaitCallEnd + `" >> "$CAPTURE"
+exit "$COSIGN_EXIT"
+`
+
+// awaitCallEnd closes one cosign call in fakeAwaitCosign's capture.
+const awaitCallEnd = "<end of call>"
+
+// TestAwaitServerVerifiesTheSignedDigest runs release-images.yml's
+// await-server step with a stand-in registry and cosign: it outputs the
+// digest the tag resolved to only once `cosign verify` of that digest
+// passes under the signer's identity for this repository, ref and commit,
+// every cosign call being exactly that verify, argument for argument (an
+// appended `--certificate-identity-regexp`, tried before the exact
+// identity, or a repeated pin, whose last value wins, would widen it), and
+// it outputs that digest even when the tag moves after the read; it
+// refuses a tag whose digest does not verify, and times out on an absent
+// tag. The runner and the five finalizes build from that output.
+//
+// Mutations seen red: the step back to an existence check (the cosign call
+// replaced by `true`); the identity's `_sign-image.yml` spelled
+// `_build-image.yml`; the runner's ITERION_IMAGE back on
+// `iterion:${{ needs.prep.outputs.base_tag }}`; the tag resolved again
+// after the verify, its new digest output; the repository pin dropped;
+// `--certificate-identity-regexp "^https://"
+// --certificate-github-workflow-repository ""` appended to the verify.
+func TestAwaitServerVerifiesTheSignedDigest(t *testing.T) {
+	const name = "release-images.yml"
+	wf := readImageWorkflow(t, name)
+	var findings []string
+	await := wf.Jobs["await-server"]
+	if want := map[string]string{"digest": "${{ steps.verified.outputs.digest }}"}; !maps.Equal(await.Outputs, want) {
+		findings = append(findings, fmt.Sprintf("%s job await-server outputs %v, want %v", name, await.Outputs, want))
+	}
+	if want := map[string]string{"packages": "read"}; !maps.Equal(await.Permissions, want) {
+		findings = append(findings, fmt.Sprintf("%s job await-server holds %v, want exactly %v: it reads and verifies", name, await.Permissions, want))
+	}
+	var step *exactStep
+	for i := range await.Steps {
+		if await.Steps[i].Name == "Wait for a signed iterion:<tag> (published by image.yml)" {
+			step = &await.Steps[i]
+		}
+	}
+	if step == nil {
+		t.Fatalf("%s job await-server has no step `Wait for a signed iterion:<tag> (published by image.yml)`", name)
+	}
+	if !strings.Contains(step.Run, signerIdentityLine) {
+		findings = append(findings, fmt.Sprintf("%s job await-server does not spell the signer identity %s", name, signerIdentityLine))
+	}
+	const digestRef = "ghcr.io/${{ needs.prep.outputs.owner_lc }}/iterion@${{ needs.await-server.outputs.digest }}"
+	if got := wf.Jobs["build-runner-devbox"].With["build-args"]; got != "ITERION_IMAGE="+digestRef {
+		findings = append(findings, fmt.Sprintf("%s job build-runner-devbox builds with %q, want ITERION_IMAGE=%s", name, got, digestRef))
+	}
+	if got := wf.Jobs["finalize"].With["iterion_image"]; got != digestRef {
+		findings = append(findings, fmt.Sprintf("%s job finalize bakes %q, want %s", name, got, digestRef))
+	}
+	for _, job := range []string{"build-runner-devbox", "finalize"} {
+		if !slices.Contains(needsOf(t, wf.Jobs[job].Needs), "await-server") {
+			findings = append(findings, fmt.Sprintf("%s job %s does not need await-server", name, job))
+		}
+	}
+	finalize := readImageWorkflow(t, "_finalize.yml")
+	if got := finalize.Jobs["finalize"].With["build-args"]; !strings.Contains(got, "ITERION_IMAGE=${{ inputs.iterion_image }}") {
+		findings = append(findings, fmt.Sprintf("_finalize.yml builds with %q: ITERION_IMAGE is the caller's iterion_image", got))
+	}
+	for _, f := range findings {
+		t.Error(f)
+	}
+
+	const (
+		image  = "ghcr.io/iterion-cloud/iterion"
+		ref    = "refs/tags/v9.9.9"
+		commit = "0123456789abcdef0123456789abcdef01234567"
+	)
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	moved := "sha256:" + strings.Repeat("cd", 32)
+	identity := "https://github.com/iterion-cloud/iterion/.github/workflows/_sign-image.yml@" + ref
+	for _, tc := range []struct {
+		name          string
+		served        bool
+		cosignExit    string
+		wantCode      int
+		wantOutput    bool
+		wantLogSubstr string
+	}{
+		{name: "a signed tag", served: true, cosignExit: "0", wantOutput: true},
+		{name: "a tag that does not verify", served: true, cosignExit: "1", wantCode: 1, wantLogSubstr: "carries no signature of " + identity},
+		{name: "no tag", cosignExit: "0", wantCode: 1, wantLogSubstr: "timed out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testfs.WriteExecutable(t, filepath.Join(bin, "docker"), []byte(fakeAwaitDocker))
+			testfs.WriteExecutable(t, filepath.Join(bin, "cosign"), []byte(fakeAwaitCosign))
+			testfs.WriteExecutable(t, filepath.Join(bin, "sleep"), []byte("#!/bin/sh\n"))
+			capture := filepath.Join(dir, "cosign-args")
+			env := map[string]string{
+				"PATH":              bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"IMAGE":             image,
+				"TAG":               "v9.9.9",
+				"GITHUB_REPOSITORY": "iterion-cloud/iterion",
+				"GITHUB_REF":        ref,
+				"GITHUB_SHA":        commit,
+				"SERVED_DIGEST":     digest,
+				"MOVED_DIGEST":      moved,
+				"COUNTER":           filepath.Join(dir, "inspect-count"),
+				"COSIGN_EXIT":       tc.cosignExit,
+				"CAPTURE":           capture,
+			}
+			if tc.served {
+				env["SERVED"] = "1"
+			}
+			for k := range step.Env {
+				if _, ok := env[k]; !ok {
+					t.Fatalf("the step reads %s, which the test does not set", k)
+				}
+			}
+			r := runStepText(t, step.Run, dir, env)
+			if r.code != tc.wantCode || !strings.Contains(r.log, tc.wantLogSubstr) {
+				t.Fatalf("exit %d, want %d naming %q:\n%s", r.code, tc.wantCode, tc.wantLogSubstr, r.log)
+			}
+			if got := r.output["digest"]; (got == digest) != tc.wantOutput || (!tc.wantOutput && got != "") {
+				t.Fatalf("digest output %q, want %q only for a verified tag: the digest verified, not what the tag names afterwards", got, digest)
+			}
+			if !tc.served {
+				return
+			}
+			want := []string{"verify", image + "@" + digest, "--certificate-identity", identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", "--certificate-github-workflow-repository", "iterion-cloud/iterion", "--certificate-github-workflow-sha", commit}
+			lines := strings.Split(strings.TrimSuffix(string(mustRead(t, capture)), "\n"), "\n")
+			calls := 0
+			for len(lines) > 0 {
+				end := slices.Index(lines, awaitCallEnd)
+				if end < 0 {
+					t.Fatalf("cosign capture %q does not close its last call", lines)
+				}
+				if args := lines[:end]; !slices.Equal(args, want) {
+					t.Fatalf("cosign call %d ran %q, want exactly %q", calls+1, args, want)
+				}
+				lines = lines[end+1:]
+				calls++
+			}
+			if calls == 0 {
+				t.Fatal("the step never ran cosign")
+			}
+		})
+	}
+}
+
+// documentedVerify is a cosign verify command of a document: the verb and
+// its image argument, then its flags, on one logical line.
+var documentedVerify = regexp.MustCompile(`\bcosign\s+verify(?:-attestation)?\s+\S+`)
+
+// The runbook's verification: the script call it gives, the identity a
+// prose verify may name and the pins each carries.
+const (
+	// runbookScriptCall is how the runbook verifies a release image: the
+	// script decides the identity from the tag's tree and pins everything.
+	runbookScriptCall = `scripts/ci/verify-release-image.sh "$TAG" "$PACKAGE"`
+	runbookSigner     = "https://github.com/iterion-cloud/iterion/.github/workflows/_sign-image.yml@refs/tags/${TAG}"
+	// runbookRule is the rule the runbook states for the former identity.
+	runbookRule = "never for a later tag, whatever fails"
+	// runbookFormerRepository is what the runbook states about the releases
+	// built before the move to iterion-cloud.
+	runbookFormerRepository = "The script refuses the releases built under SocialGouv, v7.55.0 and before"
+)
+
+// runbookIdentityWorkflow is a workflow whose name, in the runbook's code
+// outside a pinned verify, would decide an identity in prose.
+var runbookIdentityWorkflow = regexp.MustCompile(`_(?:sign|build)-image\.yml`)
+
+var runbookPins = map[string]string{
+	"--certificate-oidc-issuer":                "https://token.actions.githubusercontent.com",
+	"--certificate-github-workflow-repository": "iterion-cloud/iterion",
+	"--certificate-github-workflow-sha":        "${COMMIT}",
+	"--certificate-github-workflow-ref":        "refs/tags/${TAG}",
+}
+
+// runbookCode lists the logical lines of a markdown text's code blocks.
+func runbookCode(text string) []string {
+	var code, block []string
+	inCode := false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			if inCode {
+				code = append(code, exactCode(strings.Join(block, "\n"))...)
+				block = nil
+			}
+			inCode = !inCode
+		} else if inCode {
+			block = append(block, line)
+		}
+	}
+	return code
+}
+
+// TestTheDocumentedVerifyNamesTheSigner: the deployment runbook verifies a
+// release image by running scripts/ci/verify-release-image.sh
+// (runbookScriptCall), which decides the identity from the tag's tree and
+// pins every value (TestTheReleaseImageVerifyScriptDecidesFromTheTagsTree
+// runs it). The runbook's code decides no identity itself: no line names
+// `_sign-image.yml` or `_build-image.yml` but a `cosign verify`, and every
+// `cosign verify` it still shows names exactly the signer's identity (no
+// identity regexp) and pins the issuer, repository, workflow SHA and
+// workflow ref. The rule that the former identity is never for a later tag
+// stays stated (runbookRule), and so does the refusal of the releases built
+// under SocialGouv (runbookFormerRepository).
+//
+// Mutations seen red: the script call removed; the former
+// `gh api …/_build-image.yml?ref=${TAG} --jq .content | base64 -d | grep -q
+// '_sign-image.yml'` block put back; a `cosign verify
+// ghcr.io/iterion-cloud/iterion@${DIGEST} --certificate-identity <signer>`
+// block without pins; the same block naming `_build-image.yml` with every
+// pin; the sentence on the releases built under SocialGouv removed.
+func TestTheDocumentedVerifyNamesTheSigner(t *testing.T) {
+	const path = "../../docs/cloud-deployment.md"
+	text := string(mustRead(t, path))
+	code := runbookCode(text)
+	if !slices.Contains(code, runbookScriptCall) {
+		t.Errorf("%s does not verify with %s: the script decides the identity and pins every value", path, runbookScriptCall)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(text), " "), runbookRule) {
+		t.Errorf("%s does not state that the former identity is valid %q", path, runbookRule)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(text), " "), runbookFormerRepository) {
+		t.Errorf("%s does not state %q: the repository pin refuses them, and an operator reading the runbook must know it", path, runbookFormerRepository)
+	}
+	verifies := 0
+	for _, line := range code {
+		if !documentedVerify.MatchString(line) {
+			if m := runbookIdentityWorkflow.FindString(line); m != "" {
+				t.Errorf("%s names %s in code outside a pinned verify: the identity is the script's decision, not the runbook's (%q)", path, m, line)
+			}
+			continue
+		}
+		verifies++
+		words := strings.Fields(line)
+		flags := map[string][]string{}
+		for j := 0; j < len(words); j++ {
+			w := words[j]
+			if !strings.HasPrefix(w, "-") {
+				continue
+			}
+			key, value, inline := strings.Cut(w, "=")
+			if !inline && j+1 < len(words) && !strings.HasPrefix(words[j+1], "-") {
+				j++
+				value = words[j]
+			}
+			flags[key] = append(flags[key], exactUnquote(value))
+		}
+		for key := range flags {
+			if strings.Contains(key, "regexp") {
+				t.Errorf("%s verify %d passes %s: a documented verify names exact values (%q)", path, verifies, key, line)
+			}
+		}
+		for key, want := range runbookPins {
+			if got := flags[key]; !slices.Equal(got, []string{want}) {
+				t.Errorf("%s verify %d pins %s %v, want %q (%q)", path, verifies, key, got, want, line)
+			}
+		}
+		if got := flags["--certificate-identity"]; !slices.Equal(got, []string{runbookSigner}) {
+			t.Errorf("%s verify %d names identities %v, want exactly the signer's %q: any other is the script's decision (%q)", path, verifies, got, runbookSigner, line)
+		}
+	}
+}
 
 // usesWorkflow is a workflow file as GitHub decodes it: the uses of every
 // job and of every step.
@@ -990,7 +1863,7 @@ type usesWorkflow struct {
 func TestTheQualificationStaysOnItsScratchPackage(t *testing.T) {
 	dispatch := readImageWorkflow(t, qualificationWorkflow)
 	var findings []string
-	if keys := slices.Sorted(maps.Keys(dispatch.On)); !slices.Equal(keys, []string{"workflow_dispatch"}) {
+	if keys := dispatch.triggers(); !slices.Equal(keys, []string{"workflow_dispatch"}) {
 		findings = append(findings, fmt.Sprintf("%s is triggered by %v, want workflow_dispatch alone", qualificationWorkflow, keys))
 	}
 	if dispatch.Permissions.Kind != yaml.MappingNode || len(dispatch.Permissions.Content) != 0 {
@@ -1002,7 +1875,7 @@ func TestTheQualificationStaysOnItsScratchPackage(t *testing.T) {
 		}
 	}
 	leg := readImageWorkflow(t, qualifyImageWorkflow)
-	if keys := slices.Sorted(maps.Keys(leg.On)); !slices.Equal(keys, []string{"workflow_call"}) {
+	if keys := leg.triggers(); !slices.Equal(keys, []string{"workflow_call"}) {
 		findings = append(findings, fmt.Sprintf("%s is triggered by %v, want workflow_call alone", qualifyImageWorkflow, keys))
 	}
 	paths, err := filepath.Glob(filepath.Join(workflowDir, "*.y*ml"))
@@ -1262,10 +2135,8 @@ var verdictVerifyOrder = []string{"_sign-image.yml", "_qualify-image.yml", "rele
 // its arguments, not from a substring of them: the subcommand is verify;
 // the one positional argument is the candidate by digest; the flags are
 // exactly the identity, the issuer, the repository and the commit, each
-// given once with its exact value (pflag keeps the last of a repeated flag,
-// and cosign tries --certificate-identity-regexp before the exact identity,
-// so a second or a regexp flag would neutralise a pin); and the identities
-// follow verdictVerifyOrder from its start.
+// given once with its exact value (cosignVerifyArgFindings); and the
+// identities follow verdictVerifyOrder from its start.
 func verdictCosignCallFindings(calls [][]string, ref, repository, gitRef, sha string) []string {
 	var findings []string
 	if len(calls) == 0 {
@@ -1288,46 +2159,60 @@ func verdictCosignCallFindings(calls [][]string, ref, repository, gitRef, sha st
 			"--certificate-github-workflow-repository": repository,
 			"--certificate-github-workflow-sha":        sha,
 		}
-		flags := map[string]string{}
-		var positional []string
-		args := call[1:]
-		for j := 0; j < len(args); j++ {
-			a := args[j]
-			if !strings.HasPrefix(a, "-") {
-				positional = append(positional, a)
-				continue
-			}
-			name, value, inline := strings.Cut(a, "=")
-			if !inline {
-				if j+1 >= len(args) {
-					findings = append(findings, fmt.Sprintf("%s: flag %s has no value", where, name))
-					break
-				}
-				j++
-				value = args[j]
-			}
-			if strings.Contains(name, "regexp") {
-				findings = append(findings, fmt.Sprintf("%s: %s is a regexp flag: cosign tries it before the exact identity", where, name))
-			}
-			if _, seen := flags[name]; seen {
-				findings = append(findings, fmt.Sprintf("%s: %s is given twice: pflag keeps the last value", where, name))
-			}
-			flags[name] = value
+		findings = append(findings, cosignVerifyArgFindings(where, call[1:], ref, want)...)
+	}
+	return findings
+}
+
+// cosignVerifyArgFindings checks the arguments of one cosign verify call,
+// after its subcommand: the one positional argument is ref, and the flags
+// are exactly want, each given once with its exact value (pflag keeps the
+// last of a repeated flag, and cosign tries --certificate-identity-regexp
+// before the exact identity, so a second or a regexp flag would neutralise
+// a pin; cosign reads an empty pin as no pin).
+func cosignVerifyArgFindings(where string, args []string, ref string, want map[string]string) []string {
+	var findings []string
+	flags := map[string]string{}
+	var positional []string
+	for j := 0; j < len(args); j++ {
+		a := args[j]
+		if !strings.HasPrefix(a, "-") {
+			positional = append(positional, a)
+			continue
 		}
-		if !slices.Equal(positional, []string{ref}) {
-			findings = append(findings, fmt.Sprintf("%s: positional arguments %q, want exactly %q", where, positional, ref))
-		}
-		for _, name := range slices.Sorted(maps.Keys(flags)) {
-			if w, ok := want[name]; !ok {
-				findings = append(findings, fmt.Sprintf("%s: flag %s is not one the verdict pins", where, name))
-			} else if flags[name] != w {
-				findings = append(findings, fmt.Sprintf("%s: %s %q, want %q", where, name, flags[name], w))
+		name, value, inline := strings.Cut(a, "=")
+		if !inline {
+			if j+1 >= len(args) {
+				findings = append(findings, fmt.Sprintf("%s: flag %s has no value", where, name))
+				break
 			}
+			j++
+			value = args[j]
 		}
-		for _, name := range slices.Sorted(maps.Keys(want)) {
-			if _, ok := flags[name]; !ok {
-				findings = append(findings, fmt.Sprintf("%s: %s is missing", where, name))
-			}
+		if strings.Contains(name, "regexp") {
+			findings = append(findings, fmt.Sprintf("%s: %s is a regexp flag: cosign tries it before the exact identity", where, name))
+		}
+		if _, seen := flags[name]; seen {
+			findings = append(findings, fmt.Sprintf("%s: %s is given twice: pflag keeps the last value", where, name))
+		}
+		if value == "" {
+			findings = append(findings, fmt.Sprintf("%s: %s is empty: cosign reads an empty pin as no pin", where, name))
+		}
+		flags[name] = value
+	}
+	if !slices.Equal(positional, []string{ref}) {
+		findings = append(findings, fmt.Sprintf("%s: positional arguments %q, want exactly %q", where, positional, ref))
+	}
+	for _, name := range slices.Sorted(maps.Keys(flags)) {
+		if w, ok := want[name]; !ok {
+			findings = append(findings, fmt.Sprintf("%s: flag %s is not one the caller pins", where, name))
+		} else if flags[name] != w {
+			findings = append(findings, fmt.Sprintf("%s: %s %q, want %q", where, name, flags[name], w))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if _, ok := flags[name]; !ok {
+			findings = append(findings, fmt.Sprintf("%s: %s is missing", where, name))
 		}
 	}
 	return findings
@@ -1379,7 +2264,7 @@ func TestVerdictCosignCallCheckRefusesALooseVerify(t *testing.T) {
 		{name: "a regexp identity appended", call: with("--certificate-identity-regexp", "^https://"), want: "is a regexp flag"},
 		{name: "the repository pin repeated empty", call: with("--certificate-github-workflow-repository", ""), want: "is given twice"},
 		{name: "the repository pin dropped", call: good[:len(good)-4], want: "--certificate-github-workflow-repository is missing"},
-		{name: "an extra flag", call: with("--insecure-ignore-tlog", "true"), want: "is not one the verdict pins"},
+		{name: "an extra flag", call: with("--insecure-ignore-tlog", "true"), want: "is not one the caller pins"},
 		{name: "a second positional", call: with("ghcr.io/other@sha256:aa"), want: "positional arguments"},
 		{name: "another subcommand", call: append([]string{"verify-blob"}, good[1:]...), want: "want cosign verify"},
 		{name: "another identity value", call: []string{"verify", ref, "--certificate-identity", identity + "x", "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", "--certificate-github-workflow-repository", repo, "--certificate-github-workflow-sha", sha}, want: "--certificate-identity"},

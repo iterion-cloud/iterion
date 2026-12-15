@@ -88,8 +88,9 @@ A dispatched `image.yml` completion fires `runner-image.yml` like a push one;
   `image.yml` no longer builds on a tag. It runs on the tag — a tag push, or
   version.yml's dispatch at the tag — so `github.ref` is the tag → correct
   checkout + semver tag naming, and its
-  `await-server` job polls until `image.yml` has published `iterion:vX.Y.Z`
-  before it `COPY`s the binary — so the two workflows never race to publish
+  `await-server` job polls until `image.yml` has published `iterion:vX.Y.Z`,
+  verifies its signature under `_sign-image.yml`'s identity and hands the
+  verified digest on, before the runner and the finalizes `COPY` the binary — so the two workflows never race to publish
   the server tag.
 
 ### Staging manifests belong to one workflow run
