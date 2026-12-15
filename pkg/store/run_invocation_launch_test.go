@@ -10,8 +10,11 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // TestLaunchBirthInvocationOwnsItsLegacyBirth: on a store whose policy births
@@ -319,4 +322,43 @@ func TestSealLaunchBirthRefusesInexactInputsOnlyOutsideTheLegacyFormat(t *testin
 			t.Errorf("the seal in format %d of inputs %v = %v (sealed %v), want refused %v, typed and unsealed", tc.format, tc.inputs, err, p.sealed, tc.refused)
 		}
 	}
+}
+
+// TestARefusalOfLaunchInputsStatesItsRunOnce: a refusal of a launch's inputs
+// states the sentinel and the run once, typed as the codec's refusal, both
+// when phase 0 refuses an input no legacy record holds either and when the
+// seal refuses an exact birth of an input the exact codec refused.
+func TestARefusalOfLaunchInputsStatesItsRunOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	once := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrRunLaunchPreimage) || !errors.Is(err, valuecodec.ErrUnsupportedValue) {
+			t.Fatalf("%s = %v, want ErrRunLaunchPreimage and valuecodec.ErrUnsupportedValue", what, err)
+		}
+		for _, part := range []string{ErrRunLaunchPreimage.Error(), "run refused:"} {
+			if n := strings.Count(err.Error(), part); n != 1 {
+				t.Errorf("%s = %q states %q %d times, want once", what, err, part, n)
+			}
+		}
+	}
+	_, err := FreezeRunLaunch(ctx, &Run{ID: "refused", WorkflowName: "wf", Inputs: map[string]any{"c": complex(1, 2)}})
+	once("phase 0 of an input no record holds", err)
+
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := FreezeRunLaunch(ctx, &Run{ID: "refused", WorkflowName: "wf", Inputs: map[string]any{"bad": "\xff"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := ResolveLaunchBirth(ctx, s, p, RunStatusRunning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	born := res.Mint(time.Now().UTC())
+	born.FormatVersion = int(ExactValueFormat)
+	_, err = SealLaunchBirth(p, res, born, []byte("{}"), func(context.Context, []byte) error { return nil })
+	once("the exact seal of an input the codec refused", err)
 }

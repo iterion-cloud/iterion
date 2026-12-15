@@ -231,15 +231,20 @@ type launchReading struct {
 // only values the codec owns (checkLaunchValues), so its refusal of the
 // launch is theirs.
 //
-// An input the codec copies keeps its exact value on a legacy birth too:
-// encoding/json writes the copy as it writes the input, so the legacy record
-// is the same, and a legacy BSON record keeps the input's numeric kind.
+// When the codec copies the inputs, a legacy birth records that copy:
+// encoding/json writes it as it writes the inputs, and BSON gives each
+// number the kind it gives the input. When the codec refuses one input,
+// every input is read back: a legacy JSON record is still the one the
+// inputs give, but a legacy BSON record holds the reading (a number written
+// as an integer text is a 64-bit integer, any other a double; a time.Time is
+// its RFC 3339 text) until a legacy start's save writes the launcher's own
+// inputs.
 func readLaunch(ctx context.Context, launch *Run) (launchReading, error) {
 	frozen, err := copyLaunchExact(ctx, launch)
 	if err == nil || !errors.Is(err, valuecodec.ErrUnsupportedValue) {
 		return launchReading{run: frozen}, err
 	}
-	inexact := fmt.Errorf("%w: run %s: the exact codec refuses its launch inputs: %w", ErrRunLaunchPreimage, launch.ID, err)
+	inexact := err
 	inputs, err := legacyLaunchInputs(launch.Inputs)
 	if err != nil {
 		return launchReading{}, fmt.Errorf("%w; a legacy record cannot hold them either: %w", inexact, err)

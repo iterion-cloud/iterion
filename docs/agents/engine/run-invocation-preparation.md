@@ -43,13 +43,16 @@ separate disposable store, and its run is born under that store's birth policy
 simulation, not a fabricated persisted run.
 
 A launch preimage reads the launch's inputs once, at phase 0
-(`store.FreezeRunLaunch`). Inputs the exact codec refuses (a string or a name
-that is no UTF-8, a `time.Time`, a `json.RawMessage`, a struct) are held as the
-legacy JSON record reads them back, so a legacy birth records what
-`NewLegacyRunInvocation` recorded; only a birth in the exact format refuses
-them, at its seal (`store.SealLaunchBirth`, typed `ErrRunLaunchPreimage`). The
-launcher hands the engine and the executor its inputs as given, a `--var`'s
-argv bytes included, and a legacy start saves those, as before the port.
+(`store.FreezeRunLaunch`). When the exact codec refuses one of them (a string
+or a name that is no UTF-8, a `time.Time`, a `json.RawMessage`, a struct), all
+are held as the legacy JSON record reads them back. A legacy birth on the
+filesystem then records what `NewLegacyRunInvocation` recorded; on Mongo it
+records that reading (an integer text as a 64-bit integer, any other number as
+a double, a time as its RFC 3339 text) until the legacy start's save. Only a
+birth in the exact format refuses them, at its seal (`store.SealLaunchBirth`,
+typed `ErrRunLaunchPreimage`). The launcher hands the engine and the executor
+its inputs as given, a `--var`'s argv bytes included, and a legacy start saves
+those, as before the port, `Engine.Run`'s direct birth included.
 
 A format refusal stops failure recording, automatic retry and completion
 projections about the successor. Service completion callbacks still return the
