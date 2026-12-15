@@ -463,6 +463,13 @@ func routeSchemas() map[string]routeOp {
 		// a token of the launch contract: POST /api/runs takes it back as
 		// expect_source_sha256, and a client that cannot see it launches
 		// unpinned.
+		// The bot list is typed: an entry's catalogue fields — `tier` (the
+		// manifest's closed maturity set, read-only), category, tags —
+		// reach a generated client only through the spec.
+		"GET /api/v1/bots": {
+			response:    botsListResponse{},
+			description: "The discovered bots: the catalog overlaid with the deployment's platform overrides and, with an active team, the team's bots (team > platform > catalog), disabled ones included (enabled=false), each with its vars schema, origin and manifest metadata. `tier` is the manifest's declared maturity (stable, beta, alpha, internal), read-only, absent when the manifest declares none. discovery_errors names each skipped bot source and why.",
+		},
 		"GET /api/v1/bots/{name}/launch-source": {
 			response:    botLaunchSourceResponse{},
 			description: "The program a launch naming this bot runs, as the caller's active team resolves it (team row, then platform override, then baked catalog — the launch's own resolution and materialization): the canonical bot id, the tier that serves, the entry source and its parsed document, the preset set the launch applies (the program's presets block overlaid by the bundle's presets/<name>.md), and sha256 — the identity of the WHOLE program the launch compiles (entry source, bundle prompts and presets, fragments, included files: the workflow_hash a run records). A launch form renders its fields from it and, in cloud, pins its launch to that program by posting bot_id with expect_source_sha256 = sha256 to POST /api/runs, which runs that program or refuses 409 bot_source_changed; outside cloud a pin is refused (400 launch_pin_unsupported). The identity does not cover a child bot's program, the skills, the manifest or the bundle's other files. A team's own row is readable by those who may edit the team's bots; a platform override and the baked catalog are readable by any authenticated caller with an active team — nothing confidential belongs in a platform override — except where one is built on a team's own row, which a caller who may not edit that team's bots is refused.",

@@ -29,6 +29,7 @@ func floorProbes() []FloorSubject {
 		{Keys: ManifestKeys{keyDependenciesSkills: true}},
 		{Keys: ManifestKeys{keyInvocationForgeLabels: true}},
 		{Keys: ManifestKeys{keyForgeLabels: true}},
+		{Keys: ManifestKeys{keyTier: true}},
 	}
 }
 

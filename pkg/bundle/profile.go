@@ -626,6 +626,14 @@ var syntaxFloors = []syntaxFloor{
 			return CatalogTaxonomySince, "top-level `category`/`tags`", s.Keys.Declares(keyCategory, keyTags)
 		},
 	},
+	{
+		pins:          map[string]string{"bundle.TierSince": TierSince},
+		onManifestKey: true,
+		consequence:   "a build older than the release that reads it decodes the manifest strictly, knows no such field and refuses the whole document",
+		need: func(s FloorSubject) (string, string, bool) {
+			return TierSince, "top-level `tier`", s.Keys.Declares(keyTier)
+		},
+	},
 	// The two label keys share one pin and keep an entry each: a refusal
 	// names the key the manifest spells, and a manifest that declares both
 	// is told both.

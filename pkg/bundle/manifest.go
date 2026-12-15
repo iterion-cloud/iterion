@@ -139,6 +139,13 @@ type Manifest struct {
 	// error. Normalized to lowercase-trimmed, deduped form at parse.
 	Tags []string `yaml:"tags,omitempty"`
 
+	// Tier is the bot's maturity in the CLOSED set BotTiers (stable, beta,
+	// alpha, internal) — the one seat every roster, filter and catalogue
+	// badge reads it from. An unknown value is refused at decode
+	// (UnknownTierError); an absent one loads, and bundlelint warns (C275).
+	// Normalized to lowercase-trimmed form at parse.
+	Tier string `yaml:"tier,omitempty"`
+
 	// DispatchVars maps the issue into THIS bot's input vars when the
 	// dispatcher runs it (e.g. {"feature_prompt": "{{issue.title}}\n\n
 	// {{issue.body}}"} for feature-dev, {"scope_notes": "…"} for a
@@ -1710,6 +1717,13 @@ func decodeManifest(body []byte, srcLabel string) (*Manifest, error) {
 	// Uncategorized group to name — never blanked, never rejected here.
 	m.Category = normalizeBotCategory(m.Category)
 	m.Tags = normalizeBotTagList(m.Tags)
+	// The tier is a CLOSED set read by every roster: an unknown value is
+	// refused here, at the one door every manifest load goes through,
+	// rather than moving the bot between rosters in silence.
+	m.Tier = normalizeBotTier(m.Tier)
+	if err := validateBotTier(m.Tier); err != nil {
+		return nil, fmt.Errorf("bundle: manifest %s: %w", srcLabel, err)
+	}
 	// Every attachment value is later joined to the bundle's attachments/
 	// directory and opened as a file by the runtime. Reject absolute or
 	// "../"-escaping values at parse time so a hostile bundle can't turn

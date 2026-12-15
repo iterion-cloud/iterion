@@ -47,6 +47,7 @@ import {
   BOT_CATEGORIES,
   groupBotsByCategory,
   presetDisplayName,
+  tierBadge,
   type BotCategory,
 } from "@/lib/botTaxonomy";
 import { useBotsStore } from "@/store/bots";
@@ -741,6 +742,7 @@ function BotCard({
   const kinds = [...new Set((bot.invocations ?? []).map((i) => i.kind))];
   const presetEntries = bot.presets?.entries ?? [];
   const presetCount = presetEntries.length;
+  const tier = tierBadge(bot.tier);
   return (
     <li
       className="relative flex h-full flex-col rounded-[var(--radius-lg)] border border-border-default bg-surface-1 shadow-[var(--shadow-sm)] transition-[box-shadow,border-color,transform] duration-[var(--motion-fast)] ease-[var(--motion-ease)] hover:-translate-y-0.5 hover:border-border-strong hover:shadow-[var(--shadow-md)] focus-within:border-border-strong"
@@ -804,6 +806,11 @@ function BotCard({
         </span>
         <span className="flex flex-wrap items-center gap-1">
           {chip && <SetupChipBadge chip={chip} />}
+          {tier && (
+            <Badge variant={tier.variant} title={tier.title}>
+              {tier.label}
+            </Badge>
+          )}
           <Badge variant={enabled ? "success" : "neutral"}>
             {enabled ? "Enabled" : "Disabled"}
           </Badge>

@@ -77,7 +77,7 @@ func (s *Server) handleBotsList(w http.ResponseWriter, r *http.Request) {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "bots: %v", err)
 		return
 	}
-	resp := map[string]any{"bots": entries}
+	resp := botsListResponse{Bots: entries}
 	if len(diags) > 0 {
 		diags = redactAbsoluteDiscoveryPaths(diags)
 		// Headless deployments have no operator watching the CLI stderr or
@@ -88,9 +88,16 @@ func (s *Server) handleBotsList(w http.ResponseWriter, r *http.Request) {
 				s.logger.Warn("bots: skipping %s: %s", d.Path, d.Error)
 			}
 		}
-		resp["discovery_errors"] = diags
+		resp.DiscoveryErrors = diags
 	}
 	s.writeJSONFor(w, r, resp)
+}
+
+// botsListResponse is the GET /api/v1/bots body, typed so the OpenAPI spec
+// publishes each entry's fields — its read-only `tier` among them.
+type botsListResponse struct {
+	Bots            []botEntryView               `json:"bots"`
+	DiscoveryErrors []botregistry.DiscoveryError `json:"discovery_errors,omitempty"`
 }
 
 // redactAbsoluteDiscoveryPaths is the HTTP-boundary fallback for a catalog

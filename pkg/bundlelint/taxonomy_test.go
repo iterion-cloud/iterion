@@ -28,19 +28,19 @@ func TestCheckBotTaxonomy_WarnsOnUnknownCategoryAndTags(t *testing.T) {
 		}
 	}
 	if cat == nil {
-		t.Fatalf("no C270 for unknown category %q; got %+v", m.Category, diags)
+		t.Fatalf("no C272 for unknown category %q; got %+v", m.Category, diags)
 	}
 	if cat.Severity != SeverityWarning {
-		t.Errorf("C270 severity = %v, want warning (an unknown choice is never a rejection)", cat.Severity)
+		t.Errorf("C272 severity = %v, want warning (an unknown choice is never a rejection)", cat.Severity)
 	}
 	if !strings.Contains(cat.Hint, "build") || !strings.Contains(cat.Hint, "steer") {
-		t.Errorf("C270 hint = %q, want it to name the known slugs", cat.Hint)
+		t.Errorf("C272 hint = %q, want it to name the known slugs", cat.Hint)
 	}
 	if tag == nil {
-		t.Fatalf("no C271 for unknown tag; got %+v", diags)
+		t.Fatalf("no C273 for unknown tag; got %+v", diags)
 	}
 	if tag.Severity != SeverityWarning {
-		t.Errorf("C271 severity = %v, want warning", tag.Severity)
+		t.Errorf("C273 severity = %v, want warning", tag.Severity)
 	}
 	// The known tag must NOT be flagged: one warning per unknown tag only.
 	for _, d := range diags {
@@ -69,6 +69,49 @@ func TestCheckBotTaxonomy_SilentWithoutCategory(t *testing.T) {
 	for _, d := range CheckConsistency(Input{Manifest: m}) {
 		if d.Code == DiagBotCategoryUnknown {
 			t.Errorf("empty category flagged: %+v", d)
+		}
+	}
+}
+
+// A manifest that declares no tier loads (the decoder accepts it) and is
+// warned once, naming every tier of the closed set; one that declares any
+// tier of the set is not.
+func TestCheckBotTaxonomy_WarnsOnMissingTier(t *testing.T) {
+	m, err := bundle.DecodeManifest([]byte("name: untiered\ncategory: verify\n"), "manifest.yaml")
+	if err != nil {
+		t.Fatalf("a manifest without tier must load: %v", err)
+	}
+	var missing []Diag
+	for _, d := range CheckConsistency(Input{Manifest: m}) {
+		if d.Code == DiagBotTierMissing {
+			missing = append(missing, d)
+		}
+	}
+	if len(missing) != 1 {
+		t.Fatalf("got %d C275 on a manifest without tier, want 1: %+v", len(missing), missing)
+	}
+	d := missing[0]
+	if d.Severity != SeverityWarning {
+		t.Errorf("C275 severity = %v, want warning (the bundle loads and runs)", d.Severity)
+	}
+	if d.Field != "tier" {
+		t.Errorf("C275 field = %q, want tier", d.Field)
+	}
+	for _, tier := range bundle.BotTiers {
+		if !strings.Contains(d.Hint, tier) {
+			t.Errorf("C275 hint = %q, want it to name the tier %q", d.Hint, tier)
+		}
+	}
+
+	for _, tier := range bundle.BotTiers {
+		m, err := bundle.DecodeManifest([]byte("name: tiered\ntier: "+tier+"\n"), "manifest.yaml")
+		if err != nil {
+			t.Fatalf("tier %q: %v", tier, err)
+		}
+		for _, d := range CheckConsistency(Input{Manifest: m}) {
+			if d.Code == DiagBotTierMissing {
+				t.Errorf("tier %q declared, still warned: %+v", tier, d)
+			}
 		}
 	}
 }

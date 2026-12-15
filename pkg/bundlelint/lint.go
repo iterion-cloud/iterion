@@ -184,9 +184,9 @@ const (
 	// the push admission refuses it (bundle.SyntaxRequirements.Short).
 	DiagProfileSourceShort Code = "C256"
 
-	// Bot navigation vocabulary (C270–C271 — the C2xx bands below 270 are
-	// claimed by ir and by the manifest/workflow checks above; these start
-	// the next free band). Both are warnings, never errors: a category or
+	// Bot navigation vocabulary (C272–C273 — C270 and C271 are ir's, and
+	// the C2xx bands below them are claimed by ir and by the
+	// manifest/workflow checks above). Both are warnings, never errors: a category or
 	// tag this build does not know stays declared and the bot stays
 	// visible (grouped under Uncategorized) — the spine is curated, but an
 	// operator's explicit choice is never silently replaced. What the lint
@@ -200,6 +200,13 @@ const (
 	// seed (bundle.KnownBotTags). The set is open on purpose; the warning
 	// exists so a new facet is a deliberate act, not a drift.
 	DiagBotTagUnknown Code = "C273"
+
+	// DiagBotTierMissing: the manifest declares no `tier:`. A warning, never
+	// an error: the bundle loads and runs, but every roster, filter and
+	// catalogue badge reads the bot's maturity from that one key, so a bot
+	// without it is in none of them. An UNKNOWN tier never reaches the lint:
+	// the manifest decoder refuses it (bundle.UnknownTierError).
+	DiagBotTierMissing Code = "C275"
 
 	// Durable memory (C274). A warning, never an error: a skill teaching a
 	// write the bundle cannot perform is an authoring gap, and `iterion
@@ -384,10 +391,20 @@ func CheckConsistency(in Input) []Diag {
 }
 
 // checkBotTaxonomy holds the manifest's declared category and tags against
-// the navigation vocabulary (C270, C271). Warnings only: an unknown value
-// stays declared and the bot stays visible — the check names the known set
-// so the fix is a one-glance edit, never a silent rewrite.
+// the navigation vocabulary (C272, C273), and asks for the tier (C275).
+// Warnings only: an unknown category or tag stays declared and the bot stays
+// visible — the check names the known set so the fix is a one-glance edit,
+// never a silent rewrite.
 func checkBotTaxonomy(diags *[]Diag, m *bundle.Manifest) {
+	if m.Tier == "" {
+		*diags = append(*diags, Diag{
+			Code:     DiagBotTierMissing,
+			Severity: SeverityWarning,
+			Field:    "tier",
+			Message:  "the manifest declares no tier — the bot is in no tier's roster, filter or badge",
+			Hint:     "declare `tier:` — one of " + bundle.KnownBotTiersJoined(),
+		})
+	}
 	if m.Category != "" {
 		if _, ok := bundle.BotCategoryBySlug(m.Category); !ok {
 			*diags = append(*diags, Diag{

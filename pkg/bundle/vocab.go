@@ -1,6 +1,8 @@
 package bundle
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -197,4 +199,69 @@ var KnownBotTags = []string{
 	"triage",
 	"human-in-the-loop",
 	"programme",
+}
+
+// Bot tiers — the CLOSED maturity set a manifest `tier:` declares (D19a).
+// Unlike the category, an unknown tier is REFUSED at decode
+// (UnknownTierError): the tier is the one seat every roster, filter and
+// catalogue badge reads the bot's maturity from, so a typo would silently
+// move a bot between rosters. A manifest declaring no tier still loads;
+// bundlelint warns (C275).
+const (
+	// TierStable is a proven product bot: validated live runs, on the
+	// curated roster.
+	TierStable = "stable"
+	// TierBeta is a working product bot not yet proven live.
+	TierBeta = "beta"
+	// TierAlpha is an experimental or unproven bot.
+	TierAlpha = "alpha"
+	// TierInternal is a bot that exists for the operations of the
+	// repository that ships it, not as a product.
+	TierInternal = "internal"
+)
+
+// BotTiers is the closed tier set, from the most to the least mature
+// product tier, internal last.
+var BotTiers = []string{TierStable, TierBeta, TierAlpha, TierInternal}
+
+// IsKnownBotTier reports whether the tier is in the closed set.
+func IsKnownBotTier(tier string) bool {
+	return slices.Contains(BotTiers, tier)
+}
+
+// KnownBotTiersJoined joins the closed tier set for errors and lint hints.
+func KnownBotTiersJoined() string {
+	return strings.Join(BotTiers, ", ")
+}
+
+// normalizeBotTier normalizes the FORM of a declared tier (trim +
+// lowercase); validateBotTier then holds the value to the closed set.
+func normalizeBotTier(tier string) string {
+	return strings.ToLower(strings.TrimSpace(tier))
+}
+
+// ErrUnknownBotTier is the sentinel every UnknownTierError matches.
+var ErrUnknownBotTier = errors.New("unknown bot tier")
+
+// UnknownTierError is the decode refusal of a `tier:` outside the closed
+// set. It names the declared value and every allowed one, so the fix is a
+// one-glance edit.
+type UnknownTierError struct {
+	Tier    string
+	Allowed []string
+}
+
+func (e *UnknownTierError) Error() string {
+	return fmt.Sprintf("tier %q is not a bot tier — allowed: %s", e.Tier, strings.Join(e.Allowed, ", "))
+}
+
+func (e *UnknownTierError) Is(target error) bool { return target == ErrUnknownBotTier }
+
+// validateBotTier refuses a declared tier outside the closed set. An empty
+// tier is no declaration: the manifest loads and bundlelint warns (C275).
+func validateBotTier(tier string) error {
+	if tier == "" || IsKnownBotTier(tier) {
+		return nil
+	}
+	return &UnknownTierError{Tier: tier, Allowed: slices.Clone(BotTiers)}
 }

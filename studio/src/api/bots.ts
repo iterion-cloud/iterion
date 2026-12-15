@@ -39,6 +39,10 @@ export interface BotEntry {
   /** Orthogonal facets (manifest `tags`, governed vocabulary). Power the
    *  by-tag views. Editable in the Bot metadata panel. */
   tags?: string[];
+  /** Maturity (manifest `tier`): one of the closed set in
+   *  lib/botTaxonomy.ts (stable, beta, alpha, internal). Read-only — no
+   *  metadata edit writes it. Absent when the manifest declares none. */
+  tier?: string;
   /** Resolved catalog visibility: manifest `enabled` default composed
    *  with the workspace overlay. `false` = hidden from Nexie + the board
    *  picker (but still listed in the Catalog manager to flip back on).

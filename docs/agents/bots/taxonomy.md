@@ -32,7 +32,7 @@ decide) and is part of the contract — every grouped surface renders it in
 this order. Adding a seventh slug is a **product decision** documented
 here and in the vocabulary file, never an opportunistic manifest edit.
 An unknown value is never rejected or rewritten: the bot lands in the
-visible **Uncategorized** group, last, and bundlelint emits C270 (a
+visible **Uncategorized** group, last, and bundlelint emits C272 (a
 warning) naming the known slugs. Absence is different: a SHIPPED bot
 without a category is a catalog regression —
 `bots/catalog_taxonomy_test.go` fails the build on it.
@@ -43,7 +43,7 @@ without a category is a catalog regression —
 categories; `iterion bots list --tag a --tag b` ANDs them, the studio
 chips narrow the gallery, and `?tag=…` on `/bots` is a shareable view.
 Governance is the label-vocabulary lesson: **reuse before inventing**.
-An unseeded tag stays declared (never a load error) and emits C271
+An unseeded tag stays declared (never a load error) and emits C273
 (warning) — but the shipped-catalog consistency gate
 (`internal/sweep/catalogcorpus/bundle_consistency_test.go`) holds the fleet to zero warnings, so
 a new tag on a catalog bot means seeding `vocab.go` in the same change.
@@ -61,8 +61,28 @@ the board and no commit exists); `read-only` = the run writes nothing
 anywhere. A conversational or board-only bot (Nexie, Copi, Right Direction)
 targets no repository and legitimately carries neither.
 
-Two things to know:
+**`tier` is a CLOSED maturity set** — `stable` (a proven product bot),
+`beta` (working, not yet proven live), `alpha` (experimental or
+unproven), `internal` (runs the operations of the repository that ships
+it), in `vocab.go` (`BotTiers`), mirrored by `BOT_TIERS` in
+`studio/src/lib/botTaxonomy.ts`. Unlike the category, an unknown value is
+**refused at decode** (`bundle.UnknownTierError`, naming the four): the
+tier is the one seat rosters, filters and badges read maturity from.
+An absent tier loads and draws C275 (a warning); a shipped bot without
+one fails `bots/catalog_taxonomy_test.go`. The key owes its release
+floor (`bundle.TierSince`, C252). Read-only on every surface: the bots
+API, `iterion bots list` and the studio badge show it, no edit writes it.
 
+Three things to know:
+
+- **Until the release that reads `tier` is cut, a build stamped with
+  `package.json`'s version refuses every shipped bot.** The shipped
+  manifests pin `requires.iterion: ">= next"` (the key's floor), and
+  `next` orders above every numeric version: a binary built with
+  `task build`'s LDFLAGS, stamped `v7.56.1`, fails `iterion validate
+  bots/<bot>` with C250 on every shipped bot, while an unstamped `go build`
+  (`dev+<sha>`) carries no orderable version and passes with C251. The
+  cut's release-floors hook writes the released number in each manifest.
 - **Strict decoding makes the two keys load-breaking for older builds**
   (house policy since `launch:`/`chat:`/`retry:`): a runner older than
   the feature refuses the whole bundle at admission rather than dropping

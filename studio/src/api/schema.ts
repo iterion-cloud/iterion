@@ -6564,7 +6564,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /api/v1/bots */
+        /**
+         * GET /api/v1/bots
+         * @description The discovered bots: the catalog overlaid with the deployment's platform overrides and, with an active team, the team's bots (team > platform > catalog), disabled ones included (enabled=false), each with its vars schema, origin and manifest metadata. `tier` is the manifest's declared maturity (stable, beta, alpha, internal), read-only, absent when the manifest declares none. discovery_errors names each skipped bot source and why.
+         */
         get: operations["getV1Bots"];
         put?: never;
         /** POST /api/v1/bots */
@@ -7832,6 +7835,13 @@ export interface components {
             expires_at?: string;
             user: components["schemas"]["UserView"];
         };
+        AuthoringEditableFile: {
+            path: string;
+            scope: string;
+        };
+        AuthoringSpec: {
+            editable_files?: components["schemas"]["AuthoringEditableFile"][];
+        };
         BackendStatus: {
             auth: string;
             available: boolean;
@@ -8039,6 +8049,63 @@ export interface components {
             refreshed?: boolean;
             resolved_default_backend?: string;
         };
+        ChatBudgetSurface: {
+            unlimited_workflow_when?: components["schemas"]["ChatStateMatch"];
+        };
+        ChatEditorSurface: {
+            context?: boolean;
+            proposals?: boolean;
+        };
+        ChatHistorySurface: {
+            field: string;
+            max_estimated_tokens?: number;
+            max_messages?: number;
+        };
+        ChatLauncher: {
+            allow_other?: boolean;
+            description?: string;
+            presets?: components["schemas"]["ChatSeedPreset"][];
+            prompt?: string;
+            submit_label?: string;
+        };
+        ChatLauncherVar: {
+            default_from?: string;
+            label?: string;
+            name: string;
+        };
+        ChatNode: {
+            approved_field?: string;
+            history?: components["schemas"]["ChatHistorySurface"];
+            host_event_field?: string;
+            kind: string;
+            label?: string;
+            prompt?: string;
+            summary_field?: string;
+            text_field?: string;
+        };
+        ChatSeedPreset: {
+            description?: string;
+            label?: string;
+            value: string;
+        };
+        ChatStateMatch: {
+            equals: string[];
+            launch_var: string;
+            state_field: string;
+            state_node: string;
+        };
+        ChatSurface: {
+            budget?: components["schemas"]["ChatBudgetSurface"];
+            description?: string;
+            editor?: components["schemas"]["ChatEditorSurface"];
+            label?: string;
+            launcher?: components["schemas"]["ChatLauncher"];
+            launcher_vars?: components["schemas"]["ChatLauncherVar"][];
+            nodes?: {
+                [key: string]: components["schemas"]["ChatNode"];
+            };
+            seed_var?: string;
+        };
         Checkpoint: {
             artifact_owners?: {
                 [key: string]: string;
@@ -8163,6 +8230,19 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             id: string;
+        };
+        ConfigShareSpec: {
+            config_path: string;
+            editable_paths: string[];
+            editor_description?: string;
+            editor_title?: string;
+            visible_paths?: string[];
+        };
+        ConsumedArtifact: {
+            from?: string;
+            kind: string;
+            scope?: string;
+            var: string;
         };
         ContextRef: {
             id: string;
@@ -8340,6 +8420,11 @@ export interface components {
             run_id: string;
             status: string;
             version: number;
+        };
+        DiscoveryError: {
+            error: string;
+            kind: string;
+            path: string;
         };
         DrawLimits: {
             max_runs_per_day?: number;
@@ -8529,6 +8614,26 @@ export interface components {
             updated_at: string;
             webhook_base_url?: string;
         };
+        ForgeRequirements: {
+            Events: string[];
+            Labels: string[];
+            Push: string;
+            Rationale: string;
+            ReviewBots: string[];
+            Secret: string;
+            TokenScopes: {
+                [key: string]: string;
+            };
+            Webhook?: components["schemas"]["ForgeWebhookHints"];
+        };
+        ForgeWebhookHints: {
+            AuthorAllowlist: string[];
+            AuthorScope: string;
+            LaunchVars: {
+                [key: string]: string;
+            };
+            MinReplierRole: string;
+        };
         FundingStep: {
             credential_label?: string;
             credential_tier?: string;
@@ -8564,6 +8669,61 @@ export interface components {
         InvalidSpec: {
             reason: string;
             spec: string;
+        };
+        Invocation: {
+            args_var?: string;
+            board?: components["schemas"]["InvocationBoard"];
+            command?: components["schemas"]["InvocationCommand"];
+            connector?: components["schemas"]["InvocationConnector"];
+            context_vars?: {
+                [key: string]: string;
+            };
+            forge?: components["schemas"]["InvocationForge"];
+            keepalive?: components["schemas"]["InvocationKeepalive"];
+            kind: string;
+            mode?: string;
+            schedule?: components["schemas"]["InvocationSchedule"];
+        };
+        InvocationBoard: {
+            all_labels?: string[];
+            consume_labels?: boolean;
+            on?: string[];
+            to_states?: string[];
+        };
+        InvocationCommand: {
+            aliases?: string[];
+            disambiguator?: string;
+            min_replier_role?: string;
+            name: string;
+            opens_mr?: boolean;
+            scope?: string;
+        };
+        InvocationConnector: {
+            filters?: {
+                [key: string]: string[];
+            };
+            trigger: string;
+            vars?: {
+                [key: string]: string;
+            };
+        };
+        InvocationForge: {
+            actions?: string[];
+            event: string;
+            labels?: string[];
+        };
+        InvocationKeepalive: {
+            default_vars?: {
+                [key: string]: string;
+            };
+            interval: string;
+            stale_after?: string;
+        };
+        InvocationSchedule: {
+            default_vars?: {
+                [key: string]: string;
+            };
+            suggested_cron?: string;
         };
         InvocationUsageRoute: {
             backend?: string;
@@ -8618,6 +8778,10 @@ export interface components {
             title: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        LaunchHints: {
+            hidden?: string[];
+            primary?: string[];
         };
         LaunchRefusal: {
             attempts: number;
@@ -8956,6 +9120,12 @@ export interface components {
             refreshed_at: string;
             spec: components["schemas"]["Spec"];
         };
+        ProducedArtifact: {
+            anchor_node?: string;
+            fallback_nodes?: string[];
+            kind: string;
+            node: string;
+        };
         ProjectSyncConflict: {
             /** Format: date-time */
             at?: string;
@@ -8977,6 +9147,13 @@ export interface components {
             version: number;
             webhook_id: string;
             webhook_version: number;
+        };
+        RepoRequirement: {
+            allow_create?: boolean;
+            default_branch?: string;
+            mode: string;
+            purpose?: string;
+            visibility?: string;
         };
         RepoSummary: {
             can_admin: boolean;
@@ -9590,6 +9767,16 @@ export interface components {
             status: string;
             updated_at?: string;
         };
+        VarField: {
+            default?: components["schemas"]["Literal"];
+            enum?: string[];
+            matching?: string;
+            name?: string;
+            type?: string;
+        };
+        VarsBlock: {
+            fields?: components["schemas"]["VarField"][];
+        };
         WarmHold: {
             interaction_id?: string;
             node_id: string;
@@ -9839,6 +10026,45 @@ export interface components {
             secret_id?: string;
             secret_name_for_workflow?: string;
         };
+        botEntryView: {
+            author?: string;
+            authoring?: components["schemas"]["AuthoringSpec"];
+            capabilities?: string[];
+            catalog_error?: string;
+            category?: string;
+            chat?: components["schemas"]["ChatSurface"];
+            config_share?: components["schemas"]["ConfigShareSpec"];
+            consumes?: components["schemas"]["ConsumedArtifact"][];
+            description: string;
+            dispatch_vars?: {
+                [key: string]: string;
+            };
+            display_name?: string;
+            editable: boolean;
+            enabled: boolean;
+            forge?: components["schemas"]["ForgeRequirements"];
+            icon?: string;
+            installed?: boolean;
+            invocation_warnings?: string[];
+            invocations?: components["schemas"]["Invocation"][];
+            is_bundle?: boolean;
+            launch?: components["schemas"]["LaunchHints"];
+            manifest_enabled: boolean;
+            name: string;
+            origin: string;
+            path: string;
+            presets?: components["schemas"]["PresetsBlock"];
+            produces?: components["schemas"]["ProducedArtifact"][];
+            rel_path?: string;
+            repo?: components["schemas"]["RepoRequirement"];
+            schema_error?: string;
+            tags?: string[];
+            tier?: string;
+            triggers?: string[];
+            vars?: components["schemas"]["VarsBlock"];
+            version?: string;
+            when_to_use?: string;
+        };
         botLaunchSourceResponse: {
             bindable: boolean;
             bot_id: string;
@@ -9937,6 +10163,10 @@ export interface components {
             runs: components["schemas"]["RunSummary"][];
             target: string;
             team_id: string;
+        };
+        botsListResponse: {
+            bots: components["schemas"]["botEntryView"][];
+            discovery_errors?: components["schemas"]["DiscoveryError"][];
         };
         changeMyPasswordReq: {
             current_password: string;
@@ -22300,12 +22530,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Response */
-            default: {
+            /** @description OK */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["botsListResponse"];
+                };
             };
         };
     };
