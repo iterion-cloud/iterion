@@ -335,3 +335,80 @@ func TestTheHistoryKeepsTheLastFailedAppliesAndCountsTheRest(t *testing.T) {
 		t.Fatalf("history kinds %v: an action other than a failed apply was dropped", kinds)
 	}
 }
+
+// boundStep is a census-bound step whose store reads as fingerprint
+// sha256:<version>: it records the fingerprint each apply is given, and
+// its first apply changes a record and then fails.
+type boundStep struct {
+	version int
+	given   []string
+	plain   int
+}
+
+func (*boundStep) ID() string                         { return "census-bound" }
+func (*boundStep) Summary() string                    { return "an apply held to its census" }
+func (*boundStep) Requirements() migrate.Requirements { return migrate.Requirements{} }
+func (s *boundStep) Census(context.Context, migrate.Source) (migrate.Census, error) {
+	return migrate.Census{Fingerprint: fmt.Sprintf("sha256:%d", s.version), Count: 1}, nil
+}
+func (s *boundStep) Apply(context.Context, migrate.Target, int64) (int64, error) {
+	s.plain++
+	return 0, errors.New("the runner called Apply on a census-bound step")
+}
+func (s *boundStep) ApplyCensused(_ context.Context, _ migrate.Target, _ int64, fingerprint string) (int64, error) {
+	s.given = append(s.given, fingerprint)
+	if len(s.given) == 1 {
+		return 1, errors.New("one record changed, then the apply fails")
+	}
+	return 1, nil
+}
+func (s *boundStep) Verify(context.Context, migrate.Source) (int64, error) {
+	if len(s.given) < 2 {
+		return 1, nil
+	}
+	return 0, nil
+}
+func (*boundStep) AppliedNotes(changed int64) []string {
+	return []string{fmt.Sprintf("%d record(s) changed", changed)}
+}
+
+// The runner hands a census-bound step the fingerprint of the census
+// that authorised its apply — the one the ledger recorded on --apply, the
+// live one on --resume — and never calls its plain Apply; an apply that
+// changed records and then failed still reports the step's notes.
+func TestTheRunnerHoldsACensusBoundApplyToItsCensus(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	h, err := migrate.OpenFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	step := &boundStep{version: 1}
+	reg, err := migrate.NewRegistry(step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &migrate.Runner{Registry: reg, Ledger: migrate.NewFSLedger(root), Handles: h, Capabilities: migrate.NewCapabilities(), Actor: "bound-test"}
+	if _, err := r.Census(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	reps, err := r.Apply(ctx, nil, migrate.ApplyOptions{})
+	if err == nil {
+		t.Fatal("the failing apply succeeded")
+	}
+	if fmt.Sprint(step.given) != "[sha256:1]" || step.plain != 0 {
+		t.Fatalf("the apply was given %v and Apply was called %d time(s), want the recorded census's fingerprint and never", step.given, step.plain)
+	}
+	if notes := strings.Join(reps[0].Notes, "\n"); reps[0].Outcome != migrate.OutcomeFailed || !strings.Contains(notes, "1 record(s) changed") {
+		t.Fatalf("the failed apply's report = %+v, want the step's notes for the record it changed", reps[0])
+	}
+	step.version = 2
+	reps, err = r.Apply(ctx, nil, migrate.ApplyOptions{Resume: true})
+	if err != nil || reps[0].Outcome != migrate.OutcomeApplied {
+		t.Fatalf("resume: %+v %v, want applied", reps, err)
+	}
+	if want := []string{"sha256:1", "sha256:2"}; fmt.Sprint(step.given) != fmt.Sprint(want) || step.plain != 0 {
+		t.Fatalf("the applies were given %v and Apply was called %d time(s), want %v and never", step.given, step.plain, want)
+	}
+}

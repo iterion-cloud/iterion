@@ -3,6 +3,7 @@ package dslv8
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -25,17 +26,36 @@ type botKey struct {
 	tenant, slug string
 }
 
-// strandedRun is a run a rewrite of its bot strands: it waits on a human
-// or on a resume under the workflow hash of the source as it stands, and a
-// resume compares that hash with the rewritten source's.
+// strandedRun is a run a rewrite of its bot strands: its status admits a
+// resume, under the workflow hash of the source as it stands, and a resume
+// compares that hash with the rewritten source's.
 type strandedRun struct {
 	id     string
 	status store.RunStatus
 }
 
-// strandingStatuses are the statuses of a run that waits to be resumed on
-// the program it was launched with.
-var strandingStatuses = []store.RunStatus{store.RunStatusPausedWaitingHuman, store.RunStatusFailedResumable}
+// strandingStatuses are the statuses a run is resumed from, the store's
+// own predicate (store.RunStatus.IsResumable) over its status vocabulary:
+// the engine checks the workflow hash on every resume, whatever the status
+// it resumes from.
+var strandingStatuses = func() []store.RunStatus {
+	var out []store.RunStatus
+	for _, st := range store.AllRunStatuses {
+		if st.IsResumable() {
+			out = append(out, st)
+		}
+	}
+	return out
+}()
+
+// strandingStatusList is strandingStatuses as a report says them.
+func strandingStatusList() string {
+	names := make([]string, len(strandingStatuses))
+	for i, st := range strandingStatuses {
+		names[i] = string(st)
+	}
+	return strings.Join(names, ", ")
+}
 
 // runDoc is what the census reads of one run document.
 type runDoc struct {
@@ -46,7 +66,7 @@ type runDoc struct {
 }
 
 // strandedRuns reads, through the census's read-only handle, the live runs
-// of a stored bot that wait on a human or a resume and carry a workflow
+// of a stored bot whose status admits a resume and that carry a workflow
 // hash (a run without one resumes on any source), by the bot they launched
 // from, each bot's in id order. A database without a runs collection reads
 // as no run.

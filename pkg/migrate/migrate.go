@@ -95,9 +95,21 @@ type Scoped interface {
 // appliedNoter is a Step whose apply leaves the operator something to act
 // on once it has changed records: a step that has an AppliedNotes method
 // sees the notes it returns for the records changed join the apply's
-// report. A step without one reports an apply by its count alone.
+// report, a failed apply's included. A step without one reports an apply
+// by its count alone.
 type appliedNoter interface {
 	AppliedNotes(changed int64) []string
+}
+
+// censusBound is a Step whose apply writes only what the census that
+// authorised it read: the runner calls ApplyCensused in place of Apply,
+// with that census's fingerprint — the one the ledger recorded on an
+// apply, the live census it takes on a --resume — and the step refuses a
+// store it fingerprints otherwise with ErrSnapshotMoved, before any write.
+// A step without one is held, past the runner's own fingerprint check, to
+// the census's count alone.
+type censusBound interface {
+	ApplyCensused(ctx context.Context, dst Target, expected int64, fingerprint string) (int64, error)
 }
 
 // appliesTo is the runner's reading of Scoped: whether s applies to b, and

@@ -383,7 +383,7 @@ func (r *Runner) applyStep(ctx context.Context, s Step, resume bool) (Report, er
 	if err != nil {
 		return rep, err
 	}
-	return r.run(ctx, s, cur, prev.Census.Count, rep)
+	return r.run(ctx, s, cur, prev.Census.Count, prev.Census.Fingerprint, rep)
 }
 
 // resumeStep continues an interrupted apply: a fresh census of what is
@@ -410,7 +410,7 @@ func (r *Runner) resumeStep(ctx context.Context, s Step, prev Entry, rep Report)
 	if err != nil {
 		return rep, err
 	}
-	return r.run(ctx, s, cur, live.Count, rep)
+	return r.run(ctx, s, cur, live.Count, live.Fingerprint, rep)
 }
 
 // replayStep is Apply on an applied step: nothing to change is a no-op
@@ -437,20 +437,28 @@ func (r *Runner) replayStep(ctx context.Context, s Step, prev Entry, rep Report)
 	return rep, nil
 }
 
-// run applies the step under the apply cur records, verifies, and
-// records the outcome. A failure leaves the entry applying, so --resume
-// continues it.
-func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, rep Report) (Report, error) {
-	changed, err := s.Apply(ctx, r.Handles.Target(), expected)
+// run applies the step under the apply cur records, the census that
+// authorised it counting expected records and fingerprinted fingerprint,
+// verifies, and records the outcome. A failure leaves the entry applying,
+// so --resume continues it. The notes of a step that changed records
+// join the report whether the apply then fails or not.
+func (r *Runner) run(ctx context.Context, s Step, cur Entry, expected int64, fingerprint string, rep Report) (Report, error) {
+	var changed int64
+	var err error
+	if cb, ok := s.(censusBound); ok {
+		changed, err = cb.ApplyCensused(ctx, r.Handles.Target(), expected, fingerprint)
+	} else {
+		changed, err = s.Apply(ctx, r.Handles.Target(), expected)
+	}
+	if n, ok := s.(appliedNoter); ok && changed > 0 {
+		rep.Notes = append(rep.Notes, n.AppliedNotes(changed)...)
+	}
 	if err != nil {
 		return rep, r.recordFailure(ctx, cur, fmt.Errorf("migrate: step %s: apply: %w", s.ID(), err))
 	}
 	remaining, err := s.Verify(ctx, r.Handles.Source())
 	if err != nil {
 		return rep, r.recordFailure(ctx, cur, fmt.Errorf("migrate: step %s: verify after apply: %w", s.ID(), err))
-	}
-	if n, ok := s.(appliedNoter); ok && changed > 0 {
-		rep.Notes = append(rep.Notes, n.AppliedNotes(changed)...)
 	}
 	at := r.now()
 	next := cur.Clone()

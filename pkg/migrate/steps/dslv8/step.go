@@ -140,8 +140,22 @@ func (s *Step) Census(ctx context.Context, src migrate.Source) (migrate.Census, 
 // read at, with that version as the if-match. A row written or deleted
 // since it was read is reported and left as it is; the others are still
 // written, and the apply then fails naming them, so --resume reads them
-// again.
+// again. The runner calls ApplyCensused instead, which also holds the
+// first read to the census's fingerprint.
 func (s *Step) Apply(ctx context.Context, dst migrate.Target, expected int64) (int64, error) {
+	return s.apply(ctx, dst, expected, nil)
+}
+
+// ApplyCensused is the census-bound apply the runner calls: Apply, whose first read
+// must fingerprint as the census that authorised it did — a row edited,
+// added or deleted since that census is refused with
+// migrate.ErrSnapshotMoved before any write — so every row it writes is
+// at the version that census read.
+func (s *Step) ApplyCensused(ctx context.Context, dst migrate.Target, expected int64, fingerprint string) (int64, error) {
+	return s.apply(ctx, dst, expected, &fingerprint)
+}
+
+func (s *Step) apply(ctx context.Context, dst migrate.Target, expected int64, fingerprint *string) (int64, error) {
 	if dst.Backend != migrate.BackendMongo || dst.Mongo == nil {
 		return 0, fmt.Errorf("dslv8: the apply writes the Mongo store, got a %s target", dst.Backend)
 	}
@@ -149,6 +163,9 @@ func (s *Step) Apply(ctx context.Context, dst migrate.Target, expected int64) (i
 	sv, err := s.survey(ctx, each)
 	if err != nil {
 		return 0, err
+	}
+	if fingerprint != nil && sv.fingerprint != *fingerprint {
+		return 0, fmt.Errorf("dslv8: the census that authorised this apply recorded %s and the store now reads %s: nothing is written; --resume censuses it again: %w", *fingerprint, sv.fingerprint, migrate.ErrSnapshotMoved)
 	}
 	if sv.count != expected {
 		return 0, &migrate.CountMismatchError{StepID: StepID, Expected: expected, Live: sv.count}
@@ -158,11 +175,11 @@ func (s *Step) Apply(ctx context.Context, dst migrate.Target, expected int64) (i
 
 // AppliedNotes is what an apply that rewrote sources tells the operator
 // (the runner joins it to the apply's report): a rewrite changes the
-// bot's program, so a run of it waiting on a human or a resume resumes
+// bot's program, so a run of it in a status that admits a resume resumes
 // only forced.
 func (*Step) AppliedNotes(changed int64) []string {
-	return []string{fmt.Sprintf("%d source(s) rewritten: a run of one of them that was %s or %s before the rewrite is refused on resume (the workflow source changed) unless the resume is forced (iterion resume --force); the census names them in its %s lines",
-		changed, store.RunStatusPausedWaitingHuman, store.RunStatusFailedResumable, strandsKind)}
+	return []string{fmt.Sprintf("%d source(s) rewritten: a run of one of them that was in a status a resume starts from (%s) before the rewrite is refused on resume (the workflow source changed) unless the resume is forced (iterion resume --force); the census names them in its %s lines",
+		changed, strandingStatusList(), strandsKind)}
 }
 
 // rowScan visits the live rows in id order, one at a time.
