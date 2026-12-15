@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,6 +76,16 @@ func TestDrainRecordsAnUnprovenSweepAsAnUndecidedEffect(t *testing.T) {
 		t.Fatal(err)
 	}
 	ex := model.NewClawExecutor(model.NewRegistry(), &ir.Workflow{}, model.WithWorkDir(t.TempDir()))
+	// The executor closes once the node has returned, as a run host closes it
+	// after the engine's verdict: its held marks end with the test, on a
+	// failure too. Cleanups run last-registered first, so this one runs after
+	// the wait for the node below.
+	closeEx := sync.OnceValue(ex.Close)
+	t.Cleanup(func() {
+		if err := closeEx(); err != nil {
+			t.Errorf("closing the executor: %v", err)
+		}
+	})
 	const drain, hold = 2 * time.Second, 2700 * time.Millisecond
 	ex.SetSandbox(&heldSweepRun{dir: t.TempDir(), hold: hold})
 	execErr := make(chan error, 1)
@@ -152,5 +163,15 @@ func TestDrainRecordsAnUnprovenSweepAsAnUndecidedEffect(t *testing.T) {
 	}
 	if r.FailureCode != store.FailureAmbiguousEffect {
 		t.Fatalf("after the engine's verdict: status=%s code=%s, want AMBIGUOUS_EFFECT", r.Status, r.FailureCode)
+	}
+	// The unproven mark outlives the node and ends with its executor.
+	if got := model.UnprovenSandboxedCommands(id); !slices.Equal(got, []string{"swept"}) {
+		t.Fatalf("after the node returned, before its executor closed: unproven nodes %v, want [swept]", got)
+	}
+	if err := closeEx(); err != nil {
+		t.Fatalf("closing the executor: %v", err)
+	}
+	if got := model.UnprovenSandboxedCommands(id); got != nil {
+		t.Fatalf("after the executor closed: unproven nodes %v, want none", got)
 	}
 }

@@ -336,6 +336,40 @@ exec sleep 300
 	}
 }
 
+// unstartableClawRun is a sandbox whose exec client cannot start: every
+// command it builds names an executable that does not exist.
+type unstartableClawRun struct{ dir string }
+
+func (r *unstartableClawRun) Driver() string { return "docker" }
+
+func (r *unstartableClawRun) Command(ctx context.Context, _ []string, _ sandbox.ExecOpts) *exec.Cmd {
+	return exec.CommandContext(ctx, filepath.Join(r.dir, "no-such-exec-client"))
+}
+
+func (r *unstartableClawRun) Exec(ctx context.Context, argv []string, opts sandbox.ExecOpts) (sandbox.ExecResult, error) {
+	out, err := r.Command(ctx, argv, opts).Output()
+	return sandbox.ExecResult{Stdout: out}, err
+}
+
+func (r *unstartableClawRun) Cleanup(context.Context) error { return nil }
+
+// A sandboxed claw runner whose exec client fails to start leaves no
+// unproven mark under its run: nothing runs in the container, and a later
+// drain of the run must not read an undecided effect from it.
+func TestUnstartedClawRunnerLeavesNoUnprovenMark(t *testing.T) {
+	w := newClawSessionWorld(t)
+	b := NewClawBackend(NewRegistry(), EventHooks{}, RetryPolicy{MaxAttempts: 1})
+	task := delegate.Task{NodeID: "agent", Model: "anthropic/test-model", UserPrompt: "work", WorkDir: t.TempDir(), Sandbox: &unstartableClawRun{dir: t.TempDir()}, Hooks: w.hooks()}
+	const runID = "unstarted-claw-runner"
+	_, err := b.Execute(WithRunID(context.Background(), runID), task)
+	if err == nil || !strings.Contains(err.Error(), "spawn runner") {
+		t.Fatalf("Execute over an exec client that cannot start returned %v, want a spawn runner error", err)
+	}
+	if got := UnprovenSandboxedCommands(runID); got != nil {
+		t.Fatalf("a claw runner that never started left unproven nodes %v under run %s, want none", got, runID)
+	}
+}
+
 func clawProcessRuns(pid int) bool {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
