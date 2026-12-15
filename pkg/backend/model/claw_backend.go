@@ -2316,7 +2316,14 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 	// soon as it is overridden.
 	drainBound := proc.SetWaitDelay(cmd, clawRunnerWaitDelay)
 
+	// The runner is unproven from its start until its session is ended: an
+	// aborted exec client leaves it running in the container until then, so
+	// a drain that ends the run in between records an undecided effect
+	// (UnprovenSandboxedCommands), never an interruption a resume would
+	// re-execute beside it.
+	settled := beginUnprovenSandboxedCommand(ctx, task.NodeID)
 	if err := cmd.Start(); err != nil {
+		settled()
 		// No reaper exists yet — ownership means releasing the ends here
 		// too, not leaving them to the finalizers.
 		_ = stdinR.Close()
@@ -2325,7 +2332,10 @@ func (b *ClawBackend) executeViaSandboxRunner(ctx context.Context, task delegate
 		_ = stdoutW.Close()
 		return delegate.Result{}, fmt.Errorf("claw backend: spawn runner: %w", err)
 	}
-	defer endSession()
+	defer func() {
+		endSession()
+		settled()
+	}()
 
 	// cmd.Wait runs BESIDE the multiplexer's read now, on this goroutine,
 	// and the dispatch joins it wherever it used to call Wait. An owned pipe
