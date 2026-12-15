@@ -822,9 +822,10 @@ its class images: with `runner.sandbox.enabled`, the operator pins
 source [sandbox § Default image](sandbox.md#default-image) lists.
 
 Before a release image is pinned, its digest is verified: from a checkout
-of this repository, with `gh` authenticated (`gh auth login`; the repository
-is public, but an unauthenticated API read errors, and the script refuses
-it), `docker` and `cosign` on the PATH:
+of this repository, with `gh` 2.57 or later authenticated (`gh auth login`;
+the repository is public, but an unauthenticated API read errors, and the
+script refuses it; an older `gh` refuses `auth status --active`, and the
+script prints what it said), `docker` and `cosign` on the PATH:
 
 ```sh
 # the same command serves each package: iterion, iterion-runner-devbox,
@@ -844,8 +845,9 @@ digest. Every verify pins the issuer, the certificate's repository
 (`iterion-cloud/iterion`), workflow SHA (the tag's commit) and workflow ref
 (`refs/tags/<tag>`): a public reusable workflow can be called from another
 repository, and the identity alone does not name the caller. Every read
-that fails (gh unauthenticated, an API error or rate limit, a base64 error,
-a value that is not a full digest or sha) stops the script before cosign
+that fails (gh unauthenticated, an API error or rate limit, a content
+outside the base64 alphabet or a base64 error, a value that is not a full
+digest or sha) stops the script before cosign
 runs: a failed read is never taken as an answer, and no pin is ever empty.
 
 **Which identity a release's images carry is decided by its tag's tree, not
@@ -860,9 +862,12 @@ by its version number**, and the script decides it, never the operator:
   predates it (v7.56.3, for example) and its images were signed by the build
   workflow itself, under the `_build-image.yml` identity, for that tag
   alone, with every pin. That identity needs positive evidence: a workflow
-  with a top-level `jobs:` key that never names `_sign-image`. A file that
-  names the signer without a `uses:` line the script reads as its call, or
-  that it cannot read as a workflow, is refused.
+  with a top-level `jobs:` key that never names `_sign-image` and runs
+  `cosign sign ` itself, outside a comment (v7.55.0 to v7.56.3 do). A file
+  that names the signer without a `uses:` line the script reads as its call,
+  that calls it in a form YAML decodes but the script does not spell out (an
+  escaped path, an alias, a nested workflow) without signing itself, or that
+  it cannot read as a workflow, is refused.
 - `_build-image.yml` is missing (v0.1.0 to v0.24.0, signed in `image.yml`):
   the script refuses the tag; it does not verify those releases. Any other
   failed read of the file, another 404 included, is refused too.
