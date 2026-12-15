@@ -53,10 +53,12 @@ func TestDecideStuckCard(t *testing.T) {
 			r.FailureCode = store.FailureBotRequiresNewerEngine
 			r.ContinuationState = store.ContinuationFinal
 		}), nil, StuckFail},
-		{"unloadable IR with no continuation files the card", run(store.RunStatusFailedResumable, func(r *store.Run) {
+		// IR_UNLOADABLE is no fleet verdict: a resume re-resolves the
+		// program and cures its digest-mismatch and legacy-ref causes.
+		{"unloadable IR with no continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
 			r.FailureCode = store.FailureIRUnloadable
 			r.ContinuationState = store.ContinuationFinal
-		}), nil, StuckFail},
+		}), nil, StuckRepark},
 		// Controls: the filing needs BOTH a fleet verdict and a
 		// continuation known to be final.
 		{"deterministic code with an unknown continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {

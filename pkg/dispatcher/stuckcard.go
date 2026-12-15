@@ -314,12 +314,13 @@ type StuckCard struct {
 
 // fleetVerdictCodes are the refusals the runner's image and the bot's
 // bundle decide before the engine runs: an engine floor above the
-// runner's build, an IR the image cannot load. A resume and a fresh launch
-// on the same fleet meet the same refusal; only a fleet or bundle change
-// cures it.
+// runner's build. A resume and a fresh launch on the same fleet meet the
+// same refusal; only a fleet or bundle change cures it. IR_UNLOADABLE is
+// not one: two of its runner causes (an IR digest mismatch, a legacy bot
+// bundle ref; pkg/runner/loop.go) are cured by a resume, which re-resolves
+// the program, so such a card goes back to the retry machinery.
 var fleetVerdictCodes = []store.FailureCode{
 	store.FailureBotRequiresNewerEngine,
-	store.FailureIRUnloadable,
 }
 
 // settledOnFleetVerdict: the run is failed_resumable, its writer stated
