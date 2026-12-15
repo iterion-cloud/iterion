@@ -935,10 +935,12 @@ func ClearMirroredTierMarkers(workDir string, pass *mirrorPass, logger *iterlog.
 	return nil
 }
 
-// replaceNonDirMirrorKinds removes every `.claude/<kind>` (mirrorKindDirs)
-// that exists and is not a real directory. Both the probe and the removal go
-// through the workspace handle and act on the entry itself: Lstat answers a
-// link as a link, and RemoveAll unlinks a link without following it. An
+// replaceNonDirMirrorKinds replaces every `.claude/<kind>` (mirrorKindDirs)
+// that exists and is not a real directory by an empty directory, and records
+// the replacement in the mirror manifest (mirrorManifestReplacedByDir). Both
+// the probe and the removal go through the workspace handle and act on the
+// entry itself: Lstat answers a link as a link, and RemoveAll unlinks a link
+// without following it. An
 // absent kind is left for the tier that first writes it; a workspace-less
 // pass has nothing to replace.
 func replaceNonDirMirrorKinds(workDir string, pass *mirrorPass, logger *iterlog.Logger) error {
@@ -963,6 +965,13 @@ func replaceNonDirMirrorKinds(workDir string, pass *mirrorPass, logger *iterlog.
 		if err := wr.RemoveAll(kindDir); err != nil {
 			return fmt.Errorf("runtime/mirror: replace the workspace's non-directory %s (%s): %w", kindDir, fi.Mode().Type(), err)
 		}
+		if err := wr.MkdirAll(kindDir, 0o755); err != nil {
+			return fmt.Errorf("runtime/mirror: replace the workspace's non-directory %s (%s): %w", kindDir, fi.Mode().Type(), err)
+		}
+		// The entry may be tracked: its ` D` is the engine's own act, and the
+		// finalize probes read it as noise through this record, never as the
+		// run's work to bank.
+		recordMirrorReplacedByDir(wr, mirrorManifestPath(workDir), kindDir, logger)
 		if logger != nil {
 			logger.Warn("runtime/mirror: the untrusted workspace's %s was not a directory (%s) — removed, the mirror writes its own", kindDir, fi.Mode().Type())
 		}

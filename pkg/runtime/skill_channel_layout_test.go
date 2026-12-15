@@ -3,7 +3,9 @@ package runtime
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -208,9 +210,7 @@ func TestClearMirroredTierMarkers_NonDirKindByTrust(t *testing.T) {
 		if err := ClearMirroredTierMarkers(workDir, pass, nil); err != nil {
 			t.Fatalf("ClearMirroredTierMarkers: %v", err)
 		}
-		if _, err := os.Lstat(filepath.Join(workDir, ".claude", "skills")); !os.IsNotExist(err) {
-			t.Errorf("the planted file survived: %v", err)
-		}
+		assertRealDir(t, filepath.Join(workDir, ".claude", "skills"))
 	})
 	t.Run("trusted link", func(t *testing.T) {
 		workDir := t.TempDir()
@@ -233,18 +233,16 @@ func TestClearMirroredTierMarkers_NonDirKindByTrust(t *testing.T) {
 	})
 }
 
-// A non-directory kind that cannot be removed fails the sequence: the head of
-// the mirror returns the error, and a real call site (the resume restore)
-// stops before any tier writes. The failure is injected through the
-// filesystem: `.claude` is read-only, so unlinking the planted link is
-// refused. The link survives, never followed.
+// A non-directory kind that cannot be removed fails the head of the mirror
+// sequence, naming the path, and the link survives, never followed. The
+// failure is injected through the filesystem: `.claude` is read-only, so
+// unlinking the planted link is refused. The call sites' handling is
+// TestFailedReplace_EverySiteStopsBeforeATierWrites.
 func TestClearMirroredTierMarkers_FailedReplaceIsFatal(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions; the injected failure needs an unprivileged user")
 	}
 	workDir := t.TempDir()
-	bundleSkills := t.TempDir()
-	writeSkill(t, bundleSkills, "review/SKILL.md", "BUNDLE review\n")
 	link := plantKindLink(t, workDir, "skills")
 	claudeDir := filepath.Join(workDir, ".claude")
 	if err := os.Chmod(claudeDir, 0o555); err != nil {
@@ -263,13 +261,187 @@ func TestClearMirroredTierMarkers_FailedReplaceIsFatal(t *testing.T) {
 	if fi, lerr := os.Lstat(link); lerr != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("the planted link changed: (%v, %v)", fi, lerr)
 	}
+}
 
-	e := &Engine{executor: &recordingChannelExecutor{}, workDir: workDir, trust: store.RunTrustFork, workflow: &ir.Workflow{}, bundle: &bundle.Bundle{SkillsDir: bundleSkills}}
-	rerr := e.restoreResumeWorkspace(context.Background(), &store.Run{ID: "run-1", WorkDir: workDir})
-	if rerr == nil || !strings.Contains(rerr.Error(), "workspace mirror layout") {
-		t.Fatalf("restoreResumeWorkspace = %v, want the layout failure", rerr)
+// layoutGit runs git in dir with a throw-away identity, no signing and no
+// hooks.
+func layoutGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	full := append([]string{"-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)
+	cmd := exec.Command("git", full...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
-	if entries, _ := os.ReadDir(filepath.Join(claudeDir, skillChannelDirName, ".claude", "skills")); len(entries) != 0 {
-		t.Errorf("a tier wrote through the planted link after the failure: %v", entries)
+	return string(out)
+}
+
+// layoutEngine builds an untrusted engine over a fresh store.
+func layoutEngine(t *testing.T, exec NodeExecutor, opts ...EngineOption) (*Engine, *store.FilesystemRunStore) {
+	t.Helper()
+	t.Setenv("ITERION_HOME", t.TempDir())
+	s, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := &ir.Workflow{Name: "layout", Nodes: map[string]ir.Node{}}
+	return New(wf, s, exec, append([]EngineOption{WithTrust(store.RunTrustFork, "")}, opts...)...), s
+}
+
+// A repository that TRACKS a mirrored kind as a symlink or a file: the
+// untrusted mirror replaces it by a directory of its own, and that
+// replacement is the engine's act — the finalize probes find no run work in
+// a run that produced nothing, and the wip bank stages nothing. A link
+// planted there again afterwards is somebody's write and reads as work.
+func TestUntrustedMirror_TrackedNonDirKindIsNotRunWork(t *testing.T) {
+	cases := []struct {
+		name  string
+		kind  string
+		plant func(t *testing.T, workDir string)
+	}{
+		{"skills link inside .claude", "skills", func(t *testing.T, workDir string) {
+			writeSkill(t, workDir, ".claude/shared-skills/mine/SKILL.md", "REPO mine\n")
+			if err := os.Symlink("shared-skills", filepath.Join(workDir, ".claude", "skills")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"skills link out of .claude", "skills", func(t *testing.T, workDir string) {
+			writeSkill(t, workDir, ".agents/skills/mine/SKILL.md", "REPO mine\n")
+			if err := os.MkdirAll(filepath.Join(workDir, ".claude"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../.agents/skills", filepath.Join(workDir, ".claude", "skills")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"commands file", "commands", func(t *testing.T, workDir string) {
+			writeSkill(t, workDir, ".claude/commands", "a tracked file\n")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			layoutGit(t, workDir, "init", "-q", "-b", "main", ".")
+			tc.plant(t, workDir)
+			writeSkill(t, workDir, "README.md", "repo\n")
+			layoutGit(t, workDir, "add", "-A")
+			layoutGit(t, workDir, "commit", "-q", "-m", "init")
+
+			bundleSkills := t.TempDir()
+			writeSkill(t, bundleSkills, "review/SKILL.md", "BUNDLE review\n")
+			rec := &recordingChannelExecutor{}
+			e, _ := layoutEngine(t, rec, WithBundle(&bundle.Bundle{SkillsDir: bundleSkills}),
+				WithContributions(&Contributions{Library: []LibrarySkillFile{{Name: "format", Content: []byte("LIBRARY format\n")}}}))
+			if err := e.restoreResumeWorkspace(context.Background(), &store.Run{ID: "r1", WorkDir: workDir}); err != nil {
+				t.Fatalf("restoreResumeWorkspace: %v", err)
+			}
+			if got := readPin(t, rec.allowlist, "review"); got != "BUNDLE review\n" {
+				t.Errorf("pin review = %q", got)
+			}
+			kindDir := filepath.Join(workDir, ".claude", tc.kind)
+			assertRealDir(t, kindDir)
+
+			porcelain := layoutGit(t, workDir, "status", "--porcelain", "-z")
+			if !strings.Contains(porcelain, " D .claude/"+tc.kind) {
+				t.Fatalf("porcelain %q lacks the tracked entry's deletion — the scenario does not exercise the record", porcelain)
+			}
+			if work := runOutputPaths(workDir, porcelain); len(work) != 0 {
+				t.Errorf("runOutputPaths = %v, want none: the engine's own replace reads as the run's work", work)
+			}
+			if work := commitWorkPaths(workDir, porcelain); len(work) != 0 {
+				t.Errorf("commitWorkPaths = %v, want none", work)
+			}
+			if err := stageRunWork(workDir, runOutputPaths(workDir, porcelain)); err != nil {
+				t.Fatalf("stageRunWork: %v", err)
+			}
+			if staged := layoutGit(t, workDir, "diff", "--cached", "--name-status"); staged != "" {
+				t.Errorf("the wip bank stages %q for a run that produced nothing", staged)
+			}
+
+			// A link planted there again is not the engine's.
+			if err := os.Rename(kindDir, kindDir+".moved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("elsewhere", kindDir); err != nil {
+				t.Fatal(err)
+			}
+			porcelain = layoutGit(t, workDir, "status", "--porcelain", "-z")
+			if work := runOutputPaths(workDir, porcelain); !slices.Contains(work, ".claude/"+tc.kind) {
+				t.Errorf("runOutputPaths = %v, want the re-planted .claude/%s read as work", work, tc.kind)
+			}
+		})
+	}
+}
+
+// failedReplaceFixture lays the shape where the replace fails yet a tier
+// could still write: `.claude/commands` links to a writable directory
+// outside `.claude`, and `.claude` is read-only so the link cannot be
+// unlinked. It returns the workspace and the link's target directory.
+func failedReplaceFixture(t *testing.T) (string, string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions; the injected failure needs an unprivileged user")
+	}
+	workDir := t.TempDir()
+	cmds := filepath.Join(workDir, "cmds")
+	if err := os.MkdirAll(cmds, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	claudeDir := filepath.Join(workDir, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../cmds", filepath.Join(claudeDir, "commands")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(claudeDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(claudeDir, 0o755) })
+	return workDir, cmds
+}
+
+// Every mirror sequence fails on a replace that cannot happen, BEFORE any
+// tier writes through the planted link: the launch (runPersistWorkspace),
+// the pause resume (resumeRebuildState) and the failure resume
+// (restoreResumeWorkspace). The plugin tier has a command to write, so a
+// site that ignored the error would land it in the link's target.
+func TestFailedReplace_EverySiteStopsBeforeATierWrites(t *testing.T) {
+	plugin := WithContributions(&Contributions{Plugin: []ContributionFile{{Kind: "commands", Name: "tool.md", Content: []byte("PLUGIN tool\n")}}})
+	sites := map[string]func(t *testing.T, workDir string) error{
+		"launch": func(t *testing.T, workDir string) error {
+			e, s := layoutEngine(t, nil, WithWorkDir(workDir), plugin)
+			run, err := s.CreateRun(context.Background(), "launch-run", "layout", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return e.runPersistWorkspace(context.Background(), "launch-run", run, false, worktreeContext{})
+		},
+		"pause resume": func(t *testing.T, workDir string) error {
+			e, _ := layoutEngine(t, newStubExecutor(), plugin)
+			r := &store.Run{ID: "pause-run", WorkDir: workDir}
+			_, cleanup, err := e.resumeRebuildState(context.Background(), r, &store.Checkpoint{NodeID: "n"}, map[string]map[string]any{}, map[string]int{}, map[string]store.ArtifactRevisionRef{}, map[string]string{}, map[string]map[string]any{})
+			if cleanup != nil {
+				cleanup()
+			}
+			return err
+		},
+		"failure resume": func(t *testing.T, workDir string) error {
+			e, _ := layoutEngine(t, nil, plugin)
+			return e.restoreResumeWorkspace(context.Background(), &store.Run{ID: "failed-run", WorkDir: workDir})
+		},
+	}
+	for name, site := range sites {
+		t.Run(name, func(t *testing.T) {
+			workDir, cmds := failedReplaceFixture(t)
+			err := site(t, workDir)
+			if err == nil || !strings.Contains(err.Error(), "workspace mirror layout") {
+				t.Errorf("%s = %v, want the layout failure", name, err)
+			}
+			if entries, _ := os.ReadDir(cmds); len(entries) != 0 {
+				t.Errorf("%s: a tier wrote through the planted link after the failure: %v", name, entries)
+			}
+		})
 	}
 }
