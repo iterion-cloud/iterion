@@ -160,9 +160,9 @@ concurrency:
 # SUCCESS, and a pull request nothing tested would be green. They learn it
 # from PR_CI, `refused` or `run`, rendered from the same literal. `brand`
 # runs on every pull request as before: it is the tap skip's verifier, and
-# nothing skips it. `vendor-check` and `golangci` (required) and `fmt-check`
-# (staged: ruleset 18857412 requires test, vendor-check, golangci,
-# revi/review and brand), skipped on a refusal, `needs: brand`: a skipped job reports SUCCESS the
+# nothing skips it. `vendor-check`, `golangci`, `fmt-check` and `helm-lint`
+# (required by ruleset 29414654 with test and brand), skipped on a refusal,
+# `needs: brand`: a skipped job reports SUCCESS the
 # moment it is created, and `test` is created only when its legs concluded,
 # so a skipped required job created first would be the newest — green —
 # check of its name before the refusal exists. Behind brand they are created
@@ -238,7 +238,7 @@ concurrency:
 # (internal/ciguard's tap tests rewrite them); running them would spend ~57
 # minutes of compute on each pass (measured on #2314). So the gated legs (`test-unit`, `test-e2e`, `studio`,
 # `test-native-exec`, `race-shard`), the aggregators `test` and `race` that
-# speak for them, `golangci`, `vendor-check` and `fmt-check` skip it.
+# speak for them, `golangci`, `vendor-check`, `fmt-check` and `helm-lint` skip it.
 # (`mongo-conformance` carries the heavy literal alone: no light run reaches
 # it.) A title is only a claim, and a
 # skipped job reports SUCCESS: `brand` — required, never skipped, and a
@@ -628,6 +628,14 @@ jobs:
             sh scripts/chart-check-deps.sh charts/iterion
           fi
 
+      - name: Populate the dispatcher catalogue (task templates:dispatch-bots)
+        # `task templates:dispatch-bots` verbatim (.github/ci-gate-map.yaml
+        # inlines it), the dependency `task test` runs first: pkg/cli's
+        # catalogue tests judge the embedded dispatcher bots, and on the
+        # empty committed catalogue they would have nothing to judge (under
+        # CI they fail rather than skip). The copies are untracked, so the
+        # catalogue still ships empty in git (the shard-2 check above).
+        run: bash scripts/ci/dispatch-bots-sync.sh
       - name: Unit tests
         # `./...` includes the e2e package, which has its own job (test-e2e)
         # with its own budget; running it here too doubled the wall-clock AND

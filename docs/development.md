@@ -68,7 +68,7 @@ in through ldflags from `package.json` and git.
 Useful narrower gates:
 
 ```bash
-task check:fast           # the fast inner-iteration layer: fmt + vet + golangci --fast-only + bot fmt + dsl + map + positioning (a red here is worth fixing first; the CI runs `task check` as the gate)
+task check:fast           # the fast inner-iteration layer: fmt + vet + golangci --fast-only + bot fmt + dsl + map + positioning (a red here is worth fixing first; the CI runs `task check`'s commands as the gate, `brand:check` aside)
 task test:race
 task test:bundle
 task test:live:compile     # compile every -tags=live test in the whole repo (`./...`, so any live-tagged file outside ./e2e is covered too) without running/cost; also runs in CI as a step of the required `test` job, so a refactor that breaks the live layer's compilation reddens the PR

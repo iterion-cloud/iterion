@@ -75,8 +75,9 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   — local gate and train, CI as witness.
 - **`main`'s ruleset** (29414654, from the first release written by the
   release app; ADR-187's amendment of 2026-12-14): squash-only pull
-  requests, and `test`, `vendor-check`, `golangci` and `brand` required,
-  each pinned to GitHub Actions (integration 15368), so a status posted by
+  requests, and `test`, `vendor-check`, `golangci`, `brand`, `fmt-check` and
+  `helm-lint` required (the last two since 2026-12-15, ADR-189 D1), each
+  pinned to GitHub Actions (integration 15368), so a status posted by
   hand through the statuses API does not count. Two bypass actors: the
   release app `iterion-cloud-release`, for the release commit, and the admin
   role in `pull_request` mode — an admin still merges a pull request
@@ -161,10 +162,10 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   `gatedJobs` enforces: a leg any other condition skips reports Success
   while its work never ran, and a leg without the skip spends the heavy
   minutes the skip exists to save. The one exception is the heavy legs, which
-  also skip a light run ([below](#light-runs-heavy-main)). `fmt-check` is
-  STAGED: it reports on the pull request and on `main`, so the context is
-  already there the day the ruleset names it, and `internal/ciguard`'s
-  `requiredChecks` carries it. Editing that ruleset from the API needs
+  also skip a light run ([below](#light-runs-heavy-main)). `fmt-check` and
+  `helm-lint` became required on 2026-12-15 (ADR-189 D1); both reported on
+  every pull request before, so their contexts existed the day the ruleset
+  named them, and `internal/ciguard`'s `requiredChecks` carries them. Editing that ruleset from the API needs
   `PUT /repos/{owner}/{repo}/rulesets/{id}` with the **complete** representation
   (`name`, `target`, `enforcement`, `bypass_actors`, `conditions`, `rules`); a
   `PATCH`, or a `PUT` missing any of those, answers `404` — which reads exactly
@@ -177,14 +178,14 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   Homebrew tap update ([below](#the-one-verified-skip-the-homebrew-tap-update))
   — which the two aggregators carry combined with their `!cancelled()` clause.
 
-  > **Promoting a check to required is a two-file change.** The seven advisory
-  > jobs — `nats-conformance`, `helm-lint`, `govulncheck`,
+  > **Promoting a check to required is a two-file change.** The six advisory
+  > jobs — `nats-conformance`, `govulncheck`,
   > `desktop-vet-linux`, `desktop-vet-cross`, `docs-links`, `docs-build` — carry
   > the light literal alone as their `if:` in `.github/workflows/tests.yml`,
   > and the heavy `cloud-e2e` and `mongo-conformance` the heavy literal too,
-  > which skips a light pull request. (`fmt-check` already carries the
-  > required side's condition: it is STAGED to become required — named in
-  > `internal/ciguard`'s `requiredChecks`, not yet in the ruleset.) Adding a
+  > which skips a light pull request. (`fmt-check` and `helm-lint` took the
+  > required side's condition, `needs: [brand]` included, when they became
+  > required on 2026-12-15.) Adding a
   > job to this ruleset **without giving it that condition** is worse than a
   > stalled merge: a job skipped by a job-level `if:` reports **Success**, so
   > the required check is satisfied by a job that never ran — a heavy job's
@@ -247,9 +248,8 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   outside this guard and stay on `arc-runners`. `arc-canary` probes
   `arc-runners` only: once a class variable is set, a dead scale set behind
   it stalls that class unpaged — for `CI_SMALL_RUNNER`, the required `test`,
-  `vendor-check` and `brand` (and
-  the unrequired `fmt-check`), and with `brand` the `golangci` and
-  `fmt-check` that wait behind it (#3738); for `CI_LARGE_RUNNER`, the
+  `vendor-check`, `brand` and `helm-lint`, and with `brand` the `golangci`,
+  `fmt-check` and `helm-lint` that wait behind it (#3738); for `CI_LARGE_RUNNER`, the
   required `golangci` and, through its legs, `test` — and every merge waits
   on them; for `CI_HEAVY_RUNNER` the required `test` of every pull request
   that asked for CI (through `test-e2e`, #4102), and a `ci:full` pull
@@ -289,7 +289,7 @@ layer gates where it pays:
 
 | layer | pull request | light push to `main` | heavy push, nightly, dispatch |
 | --- | --- | --- | --- |
-| `test-unit`, `studio`, `test-native-exec`, `vendor-check`, `golangci`, `fmt-check` | [on demand](#pull-request-ci-on-demand): runs when labelled `ci:run` or `ci:full`, or opened by a bot or from a fork | runs | runs |
+| `test-unit`, `studio`, `test-native-exec`, `vendor-check`, `golangci`, `fmt-check`, `helm-lint` | [on demand](#pull-request-ci-on-demand): runs when labelled `ci:run` or `ci:full`, or opened by a bot or from a fork | runs | runs |
 | `brand` | runs | runs | runs |
 | `test-e2e` (leg of `test`) | on demand, like the light layer | skipped | runs |
 | `race-shard` (heavy leg) | skipped, unless labelled `ci:full` | skipped | runs |
@@ -451,13 +451,13 @@ minutes, push, or remove and re-add the label. To judge a run by hand,
 dispatch `pr-ci-heal` with its `run_id`; a dispatch is a dry run unless
 `dry_run` is off.
 
-`vendor-check`, `golangci` and `fmt-check` wait for `brand`. On a refused
+`vendor-check`, `golangci`, `fmt-check` and `helm-lint` wait for `brand`. On a refused
 pull request they skip, and a skipped job reports success the moment it is
 created; created at the run's start, before `test` — which is created only
 once its legs concluded — they would for that instant be the newest, green,
 checks of their names over the run before. Behind `brand`, whose check is
 pending from the run's start, they are created after `test`. "Re-run failed
-jobs" on a red `brand` therefore reruns the three jobs behind it too.
+jobs" on a red `brand` therefore reruns the four jobs behind it too.
 
 A push to `main`, the nightly and a dispatch keep their layers. What a requested run runs is the whole light layer. `task
 ci:affected` (#3739) selects the tests a diff can reach, but as an
@@ -609,8 +609,8 @@ queue, where the entry held one of the three build slots for ~25 minutes
 So the gated legs (`test-unit`, `test-e2e`, `studio`, `test-native-exec`,
 `race-shard`; the heavy two combine it with the light-run clause), the
 aggregators `test` and `race` that speak for them (combined with their
-`!cancelled()` clause), `golangci`, `vendor-check` and `fmt-check` carry one
-condition, the only `if:` a required check may carry
+`!cancelled()` clause), `golangci`, `vendor-check`, `fmt-check` and
+`helm-lint` carry one condition, the only `if:` a required check may carry
 here: they skip a pull request whose title starts with `chore(brew): update
 tap to ` (the compare link titles the pull request with it, and the tap
 commit's subject carries it too). A title is
@@ -698,7 +698,8 @@ gate.** What it owes:
 
 1. **The other required checks green, read as a SET** — `gh pr checks`, not
    the one you are waiting on. The required set is exactly `test`,
-   `vendor-check`, `golangci`, `brand` and `revi/review` (ruleset 18857412),
+   `vendor-check`, `golangci`, `brand`, `fmt-check` and `helm-lint` (ruleset
+   29414654),
    and the bypass owes the held `race` and `mongo-conformance` green too, as
    it did before the [experimental delivery mode](adr/173-experimental-delivery-mode.md)
    held them out; the legs behind the two aggregators (`test-unit (n)`,
@@ -707,8 +708,8 @@ gate.** What it owes:
    success: a job skipped by a job-level `if:` reports SUCCESS, so a required
    check that never ran satisfies the gate
    ([tests.yml](../.github/workflows/tests.yml) says so of the Homebrew-tap
-   skip, which `test`, `race`, `vendor-check`, `golangci` and `fmt-check`
-   carry). On a [light pull request](#light-runs-heavy-main) `race` turns
+   skip, which `test`, `race`, `vendor-check`, `golangci`, `fmt-check` and
+   `helm-lint` carry). On a [light pull request](#light-runs-heavy-main) `race` turns
    green with `race-shard` skipped and `mongo-conformance` skipped: before the admin merge the pull request carries the `ci:full`
    label — labelling it starts the heavy run, no push needed
    ([on demand](#pull-request-ci-on-demand)) — and every `race-shard (n)`,
@@ -795,7 +796,7 @@ green with `race-shard` skipped, and an incident fix does not
 wait for the heavy run on `main` to prove it: every `race-shard (n)`,
 `test-e2e (n)` and `mongo-conformance` reads `success` on the head, not
 `skipped`, beside every required check (`test`, `vendor-check`, `golangci`,
-`brand`, `revi/review`) and the held `race`. And the operator runs
+`brand`, `fmt-check`, `helm-lint`) and the held `race`. And the operator runs
 `task ci:gate` on the fix rebased onto current `main`, the integrated tree no
 pull request run tested: without it, a small fix is still reasonable, a wide
 refactor reckless, since nothing rebuilds it on `main` before it lands.

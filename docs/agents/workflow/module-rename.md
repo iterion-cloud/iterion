@@ -182,7 +182,7 @@ four tags, for your own `GOOS`: a merge can bring back a dropped import there, a
 `dev`, `dockerlive`, `forgelive`, `goldens_record`), nor the files built only for another `GOOS`
 (`windows`, `darwin`). If the branch touches one of those, vet it with its tag or its `GOOS`, for
 example `GOOS=windows CGO_ENABLED=0 go vet -tags desktop ./cmd/iterion-desktop/`. The gate is
-the CI's run of `task check`; it does not compile those files either, and CI's `desktop-vet`
+the CI's run of `task check`'s commands; it does not compile those files either, and CI's `desktop-vet`
 jobs compile the desktop ones for Linux, Windows and macOS.
 
 Commits are re-signed by your usual git configuration (`commit.gpgsign`). Push the branch with
