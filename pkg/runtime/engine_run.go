@@ -482,9 +482,6 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 		default:
 			return nil, nil, fmt.Errorf("runtime: run %s already in status %s, refusing to restart", runID, existing.Status)
 		}
-		if len(inputs) > 0 && !exact {
-			existing.Inputs = inputs
-		}
 		run = existing
 	} else if !errors.Is(loadErr, store.ErrRunNotFound) {
 		return nil, nil, fmt.Errorf("runtime: load run: %w", loadErr)
@@ -554,6 +551,16 @@ func (e *Engine) runResolveDoc(ctx context.Context, runID string, inputs map[str
 			}
 		}
 		run = created
+	}
+	// A legacy start judges and saves the launcher's own inputs, the ones its
+	// run state executes (runInitState), never the record's reading of them:
+	// a launch birth records the inputs the exact codec refuses as a legacy
+	// record reads them back (store.FreezeRunLaunch), and the var gate and
+	// the stamp's save below read run.Inputs. An Exact start's run holds
+	// them through stampBornExact, once compareBornExact has compared them
+	// with its born inputs.
+	if len(inputs) > 0 && !exact {
+		run.Inputs = inputs
 	}
 	// A legacy start infers the bot origin no option stated (settleBotOrigin)
 	// for its stamp. An Exact start does not: compareBornExact has compared

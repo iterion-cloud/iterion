@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -132,6 +134,61 @@ func TestDirectBirthOfGoTypedInputsKeepsTheLegacyRecord(t *testing.T) {
 		t.Fatalf("the direct birth reads when %v huge %v, want them as a legacy record reads them back", got.Inputs["when"], got.Inputs["huge"])
 	}
 	storetest.RequireSameRunRecord(t, start(false), got)
+}
+
+// inputSavingStore is a filesystem run store that keeps the inputs of every
+// whole-document save, in order.
+type inputSavingStore struct {
+	*store.FilesystemRunStore
+	mu    sync.Mutex
+	saved []map[string]any
+}
+
+func (s *inputSavingStore) SaveRun(ctx context.Context, r *store.Run) error {
+	s.mu.Lock()
+	s.saved = append(s.saved, r.Inputs)
+	s.mu.Unlock()
+	return s.FilesystemRunStore.SaveRun(ctx, r)
+}
+
+// firstSave returns the inputs of the first whole-document save.
+func (s *inputSavingStore) firstSave(t *testing.T) map[string]any {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.saved) == 0 {
+		t.Fatal("the start saved no run document")
+	}
+	return s.saved[0]
+}
+
+// TestDirectLegacyStartSavesTheLaunchersOwnInputs: a direct legacy
+// Engine.Run starts on the launcher's own inputs, as the creation spec's
+// legacy birth did, never on the birth record's reading of the ones the
+// exact codec refuses: the run runResolveDoc returns holds them, and so does
+// the stamp's first save, the record the var gate then re-reads
+// (runPromoteAttachments).
+func TestDirectLegacyStartSavesTheLaunchersOwnInputs(t *testing.T) {
+	ctx := context.Background()
+	fs, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &inputSavingStore{FilesystemRunStore: fs}
+	e := New(stampWorkflow(nil), s, newStubExecutor(), WithLogger(iterlog.Nop()), WithFilePath("x.bot"))
+	_, run, err := e.runResolveDoc(ctx, "run", goTypedInputs())
+	if err != nil {
+		t.Fatalf("runResolveDoc: %v", err)
+	}
+	if bornExact(run) {
+		t.Fatalf("fixture: run born format %d × protocol %d, want a legacy birth", run.FormatVersion, run.DataProtocol)
+	}
+	if !reflect.DeepEqual(run.Inputs, goTypedInputs()) {
+		t.Fatalf("the started run holds inputs %#v, want the launcher's %#v", run.Inputs, goTypedInputs())
+	}
+	if saved := s.firstSave(t); !reflect.DeepEqual(saved, goTypedInputs()) {
+		t.Fatalf("the stamp's first save holds inputs %#v, want the launcher's %#v", saved, goTypedInputs())
+	}
 }
 
 // TestDirectBirthOfAChildNamingAnUnreadableParentIsRefused: a direct child
