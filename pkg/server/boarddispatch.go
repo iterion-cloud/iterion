@@ -1382,7 +1382,18 @@ func (d *boardDispatcher) reapOne(ctx context.Context, cand boardmongo.ExpiredCa
 	case dispatcher.StuckComplete:
 		filed = d.fileReapedCard(ctx, cand, card, d.doneState, tok, tracker.ReasonRunFinished)
 	case dispatcher.StuckFail:
-		filed = d.fileReapedCard(ctx, cand, card, d.blockedState, tok, tracker.ReasonRunFailed)
+		// A terminal failure carries the run's descriptive verdict: the
+		// living owner would have filed it blocked, so its chain fires. A
+		// failed_resumable run (settled on a fleet verdict) is filed by the
+		// machine alone — the living owner files nothing for it (the
+		// continuable arm) and the fork-adoption sweep files it under the
+		// watchdog reason — so "" (the reaper marker derives watchdog): no
+		// downstream chain fires on this filing.
+		reason := tracker.ReasonRunFailed
+		if run.Status == store.RunStatusFailedResumable {
+			reason = ""
+		}
+		filed = d.fileReapedCard(ctx, cand, card, d.blockedState, tok, reason)
 	case dispatcher.StuckGiveUp:
 		filed = d.giveUpReapedCard(ctx, cand, card, tok, dec.Reason)
 	case dispatcher.StuckRepark, dispatcher.StuckReleaseOnly:
