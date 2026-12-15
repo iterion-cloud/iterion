@@ -4850,6 +4850,7 @@ func (p *Publisher) priorSubmission(ctx context.Context, runID, tenantID, key st
 		return nil, fmt.Errorf("cloudpublisher: run id %q is not the one submission key %q derives in tenant %q (%q)", runID, key, tenantID, want)
 	}
 	r, err := p.store.LoadRun(ctx, runID)
+	_, r, err = observeIncarnation(ctx, p.store, runID, r, err)
 	switch {
 	case errors.Is(err, store.ErrRunNotFound):
 		return nil, nil
@@ -4862,7 +4863,32 @@ func (p *Publisher) priorSubmission(ctx context.Context, runID, tenantID, key st
 	if err != nil {
 		return nil, err
 	}
-	return &priorRun{run: r, acknowledged: verdict == runview.SubmissionAcknowledged}, nil
+	acknowledged := verdict == runview.SubmissionAcknowledged
+	if !acknowledged && r.DataProtocol == store.IncarnationRunData {
+		// The completion replaces the run with a whole-document save of a
+		// launch document, which carries no incarnation: a run born Exact ×
+		// Incarnation is completed by an update of the incarnation it read
+		// (ADR-181 D3), which this publisher does not make. Refused here,
+		// before the completion seals or reserves anything.
+		return nil, fmt.Errorf("cloudpublisher: submission run %s is born Exact × Incarnation (birth %s) and still queued by its own launch: its completion is not served, and the run is left as it is", runID, r.BirthID)
+	}
+	return &priorRun{run: r, acknowledged: acknowledged}, nil
+}
+
+// observeIncarnation answers a bare read of run id (r, err) that a run born
+// Exact × Incarnation refused for want of its binding
+// (store.ErrRunDataBindingRequired): the run is read again through the door
+// (store.ObserveRunFrom), and ctx comes back bound to the incarnation the door
+// observed, for every later read and write of that run on the caller's path.
+// Any other answer of the bare read is returned as it is, ctx unchanged: a
+// protocol-0 run is read and written as it always was, unbound. A build
+// without the iterion_exact tag refuses a protocol-1 run's payload either way
+// (store.ErrRunDataCapability), and that refusal is returned as it is too.
+func observeIncarnation(ctx context.Context, runs store.RunStore, id string, r *store.Run, err error) (context.Context, *store.Run, error) {
+	if !errors.Is(err, store.ErrRunDataBindingRequired) {
+		return ctx, r, err
+	}
+	return store.ObserveRunFrom(ctx, runs, id)
 }
 
 // CancelRun flips the Mongo doc to cancelled. Two effects:
@@ -4903,9 +4929,13 @@ func (p *Publisher) CancelRunWithReason(ctx context.Context, runID string, reaso
 	// A checked caller (runview.Service.CancelCtx) hands a context bound to
 	// the run it admitted; the bypass keeps that binding, so the load and
 	// the flip below refuse a successor recreated under the ID — and the
-	// NATS cancel, keyed by run ID, follows only a flip that landed.
+	// NATS cancel, keyed by run ID, follows only a flip that landed. An
+	// unchecked caller's run born Exact × Incarnation is read through the
+	// door, and its flip and re-read are made under the binding read
+	// (observeIncarnation).
 	ctx = store.WithoutTenantFilter(ctx)
 	r, err := p.store.LoadRun(ctx, runID)
+	ctx, r, err = observeIncarnation(ctx, p.store, runID, r, err)
 	if err != nil {
 		return fmt.Errorf("cloudpublisher: load run %s: %w", runID, err)
 	}
@@ -5033,7 +5063,13 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 	// resumable state if publish fails — the user could be resuming
 	// from paused_waiting_human, paused_operator, failed_resumable, or
 	// cancelled.
+	//
+	// A run born Exact × Incarnation is read through the door, and the resume
+	// goes on under ctx bound to the incarnation it read (observeIncarnation):
+	// its claim, its stamps, its publication and its rollback reach that
+	// incarnation or none. A protocol-0 run keeps the unbound ctx.
 	prior, loadErr := p.store.LoadRun(ctx, spec.RunID)
+	ctx, prior, loadErr = observeIncarnation(ctx, p.store, spec.RunID, prior, loadErr)
 	if loadErr != nil {
 		return fmt.Errorf("cloudpublisher: load prior run %s: %w", spec.RunID, loadErr)
 	}
@@ -5121,7 +5157,8 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 	// verified: the flip compares the birth in its own write (the FS lock,
 	// Mongo's bound metadata predicate), so a successor recreated since the
 	// check is refused, not queued. Everything after the claim — credentials,
-	// stamps, the publication, the rollback — keeps the unbound ctx.
+	// stamps, the publication, the rollback — keeps ctx: unbound on a
+	// protocol-0 run, bound to the incarnation read above on a protocol-1 run.
 	claimCtx, bindErr := spec.ExpectOrigin.Bind(ctx, p.store)
 	if bindErr != nil {
 		return fmt.Errorf("cloudpublisher: claim resume %s: %w", spec.RunID, bindErr)
