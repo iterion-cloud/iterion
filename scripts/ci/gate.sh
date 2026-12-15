@@ -240,7 +240,7 @@ mapfile -t UNCOVERED < <(yq -r '
 # printing these is what stops that from being read as "CI can find nothing
 # the gate missed".
 #
-# They are named for what they ARE: four of the five are `required: no` legs
+# They are named for what they ARE: four of the six are `required: no` legs
 # that an aggregator speaks for, not required contexts — `requiredChecks` does
 # not hold them, and calling them required here would be exactly the kind of
 # prose this file exists to refuse.

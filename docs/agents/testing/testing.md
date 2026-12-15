@@ -25,8 +25,8 @@ stays affordable because it is rare and targeted.
 
 ### What a session owes, by what it touched
 
-1. **Always** — `devbox run -- task check` (lint + the free layer). Not
-   negotiable, not a judgement call.
+1. **Always** — test your change; CI runs `task check`,
+   [the gate](../../merge-policy.md#the-ci-is-the-gate).
 2. **Touched a core surface** — add or adjust the **deterministic** row first.
    A capability reachable without a credential belongs in the free layer;
    moving it to `live` because that was quicker to write is how a suite

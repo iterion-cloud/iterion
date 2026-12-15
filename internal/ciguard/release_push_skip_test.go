@@ -82,8 +82,8 @@ func TestTheReleaseCommitCreatesNoTestsRun(t *testing.T) {
 
 	// (0) FIRST, because it is the only direction that breaks a merge rather
 	// than a convenience: a path filter on the events that produce the
-	// REQUIRED checks. `test`, `vendor-check`, `golangci` and `brand` are
-	// required by ruleset 18857412, and GitHub's
+	// REQUIRED checks. `test`, `vendor-check`, `golangci`, `brand`, `fmt-check`
+	// and `helm-lint` are required by ruleset 29414654, and GitHub's
 	// own workflow-syntax page says it outright — "You should not use path or
 	// branch filtering to skip workflow runs if the workflow is required to
 	// pass before merging", because a skipped run never reports and the check

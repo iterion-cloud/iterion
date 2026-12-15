@@ -15,9 +15,9 @@ import (
 // when a member joins the `check` closure (the entry is stale) or leaves the
 // reached gate rows (the entry is dead).
 var beyondTaskCheck = map[string]string{
-	// AGENTS.md names `race` among the checks CI runs beyond `task check`:
-	// minutes of runtime, its flakes are triaged against the CI runner.
-	"test:race": "CI-only by AGENTS.md: minutes of runtime, and its shards and timeout are CI's",
+	// `race` runs in CI's heavy layer, beyond `task check`: minutes of
+	// runtime, its flakes are triaged against the CI runner.
+	"test:race": "CI-only (the heavy layer): minutes of runtime, and its shards and timeout are CI's",
 	// ci:vendor-check REWRITES go.mod, go.sum and vendor/: a gate that
 	// mutates the tree it judges would punish whoever shares the worktree.
 	"ci:vendor-check": "rewrites go.mod, go.sum and vendor/ — `check` must not mutate the tree it judges",
@@ -316,9 +316,9 @@ func TestTaskCheckRunsEveryRequiredMemberOrSaysWhy(t *testing.T) {
 
 // TestTheFastLayerJudgesNothingTaskCheckSkips holds the documented relation
 // between the two layers: `check:fast` is a fast inner-iteration SUBSET of
-// `task check`, which stays owed before every push. A check the fast layer
-// judges and the owed gate skips would let a red tree reach CI dressed in a
-// green fast layer.
+// `task check`, which the CI runs as the gate (ADR-189). A check the fast
+// layer judges and `task check` skips would let a red tree reach CI dressed
+// in a green fast layer.
 //
 // The witness: remove `- task: fmt:check` from `check:` and this names it —
 // the fast layer judged what the owed gate skipped, which is precisely how
