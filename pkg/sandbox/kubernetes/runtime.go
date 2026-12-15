@@ -192,23 +192,39 @@ func (k Kubectl) applyManifestUID(ctx context.Context, logger *iterlog.Logger, n
 	return uid, nil
 }
 
-// secretFieldManager is the server-side-apply field manager every per-run
-// Secret write names. Stable across runner versions so a later write owns
-// the fields an earlier one set and prunes the ones it drops.
-const secretFieldManager = "iterion-sandbox"
+// secretFieldManagerPrefix names the server-side-apply field manager of a
+// per-run Secret write; [secretFieldManager] appends the sandbox pod's UID.
+const secretFieldManagerPrefix = "iterion-sandbox-"
 
-// secretApplyArgs is the server-side apply the per-run Secrets are written
-// with. A client-side `kubectl apply` GETs the object first to compute its
-// patch; a server-side apply is ONE PATCH the apiserver creates or merges,
-// so the runner's Role needs only create + patch on secrets — no get, list
-// or watch, which RBAC cannot scope by label and which would read every
-// Secret of the namespace. A PATCH still answers with the whole object, so
-// patch alone reaches any Secret the write is admitted to touch: the chart's
-// ValidatingAdmissionPolicy confines it to the run's own per-run Secrets
+// secretFieldManager is the field manager of every write one sandbox
+// attempt makes to its per-run Secrets: one manager per pod UID. Under
+// server-side apply a manager owns each entry of the ownerReferences list
+// (a map-list keyed by uid) it applied, and an apply removes only the
+// entries its own manager owns and omits. A stale attempt's write, under
+// its own manager, therefore adds its dead owner beside the live attempt's
+// instead of replacing it; the garbage collector keeps an object while
+// any owner exists and strips the dangling reference. Under one shared
+// manager, that write would replace the live owner and the collector
+// would delete the live attempt's Secret under its running pod.
+func secretFieldManager(podUID string) string {
+	return secretFieldManagerPrefix + podUID
+}
+
+// secretApplyArgs is the server-side apply the per-run Secrets of the
+// sandbox pod podUID are written with. A client-side `kubectl apply` GETs
+// the object first to compute its patch; a server-side apply is ONE PATCH
+// the apiserver creates or merges, so the runner's Role needs only create
+// + patch on secrets — no get, list or watch, which RBAC cannot scope by
+// label and which would read every Secret of the namespace. A PATCH still
+// answers with the whole object, so patch alone reaches any Secret the
+// write is admitted to touch: the chart's ValidatingAdmissionPolicy
+// confines it to the run's own per-run Secrets
 // (charts/iterion/templates/runner-admission-policy.yaml).
-// --force-conflicts takes the fields over from any other manager: the
-// per-run Secret is the driver's alone.
-var secretApplyArgs = []string{"--server-side", "--force-conflicts", "--field-manager=" + secretFieldManager}
+// --force-conflicts takes the data fields over from any other manager:
+// the per-run Secret is the driver's alone.
+func secretApplyArgs(podUID string) []string {
+	return []string{"--server-side", "--force-conflicts", "--field-manager=" + secretFieldManager(podUID)}
+}
 
 // livePodUID returns the metadata.uid of the named pod as the apiserver
 // holds it now, "" when no such pod exists. Bounded like
@@ -227,10 +243,15 @@ func (k Kubectl) livePodUID(ctx context.Context, namespace, name string) (string
 	return strings.TrimSpace(out.String()), nil
 }
 
-// applySecret writes a per-run Secret by server-side apply, under the same
-// phase bound as [Kubectl.applyManifest].
-func (k Kubectl) applySecret(ctx context.Context, logger *iterlog.Logger, namespace, phase string, manifest []byte) error {
-	_, err := k.boundedApply(ctx, logger, namespace, phase, manifest, secretApplyArgs...)
+// applySecret writes a per-run Secret of the sandbox pod podUID by
+// server-side apply, under that attempt's field manager and the same phase
+// bound as [Kubectl.applyManifest]. An empty podUID is refused: the write
+// would carry no attempt's manager.
+func (k Kubectl) applySecret(ctx context.Context, logger *iterlog.Logger, namespace, phase, podUID string, manifest []byte) error {
+	if podUID == "" {
+		return fmt.Errorf("kubectl apply (%s): no sandbox pod UID to name the field manager after", phase)
+	}
+	_, err := k.boundedApply(ctx, logger, namespace, phase, manifest, secretApplyArgs(podUID)...)
 	return err
 }
 

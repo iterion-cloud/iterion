@@ -180,9 +180,19 @@ is the smaller grant once the read verbs are the cost, so it is now the shape:
   they exist, so the pod never starts without them. A failure after the pod
   exists deletes the pod and both Secrets by name.
 - **Write.** Secrets are written by server-side apply only (`kubectl apply
-  --server-side --force-conflicts --field-manager=iterion-sandbox`): one PATCH
-  the apiserver creates or merges, no GET. The mid-run refresh uses the same
-  call and the same sandbox-pod ownerReference.
+  --server-side --force-conflicts --field-manager=iterion-sandbox-<pod UID>`):
+  one PATCH the apiserver creates or merges, no GET. The mid-run refresh uses
+  the same call, the same sandbox-pod ownerReference and the same field
+  manager. The manager is per attempt (#4315): the refresh reads the live
+  pod's UID first, but a resume can replace the pod between that read and the
+  write. Server-side apply removes only the `ownerReferences` entries (a map
+  list keyed by `uid`) the writing manager owns, so a stale attempt's write
+  adds its dead owner beside the live one instead of replacing it, and the
+  garbage collector deletes an object only when ALL its owners are gone,
+  stripping a dangling reference while a live owner remains. Under one
+  shared manager the stale write replaced the live owner, and the collector
+  deleted the live attempt's Secret (measured on kind: ~12 s after a stale
+  refresh). The stale write can still overwrite the data keys it sets.
 - **Resume.** A resume reuses the pod name: `Start` deletes the stale pod and
   the stale Secrets by name before creating the new pod, so the garbage
   collector of the stale pod cannot delete a Secret this attempt re-owned.

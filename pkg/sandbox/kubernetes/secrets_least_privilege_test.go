@@ -70,23 +70,35 @@ func manifestName(m map[string]any) string {
 }
 
 // wantSandboxPodOwner asserts a Secret manifest is owned by the sandbox pod
-// and nothing else.
-func wantSandboxPodOwner(t *testing.T, secret map[string]any, podName string) {
+// podUID and nothing else.
+func wantSandboxPodOwner(t *testing.T, secret map[string]any, podName, podUID string) {
 	t.Helper()
 	meta, _ := secret["metadata"].(map[string]any)
 	got := meta["ownerReferences"]
-	want := []any{map[string]any{"apiVersion": "v1", "kind": "Pod", "name": podName, "uid": shimPodUID}}
+	want := []any{map[string]any{"apiVersion": "v1", "kind": "Pod", "name": podName, "uid": podUID}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Secret %s ownerReferences = %v, want exactly the sandbox pod %v", manifestName(secret), got, want)
 	}
 }
 
 // wantServerSideApply asserts an apply argv is the server-side apply the
-// Secrets need: one PATCH, no GET.
-func wantServerSideApply(t *testing.T, argv string) {
+// Secrets need — one PATCH, no GET — under the field manager of the sandbox
+// attempt podUID. The manager is spelled out, not derived from the code
+// under test: a manager shared by every attempt would let a stale write
+// replace the live attempt's ownerReference (#4315).
+func wantServerSideApply(t *testing.T, argv, podUID string) {
 	t.Helper()
 	fields := strings.Fields(argv)
-	for _, flag := range []string{"apply", "--server-side", "--force-conflicts", "--field-manager=" + secretFieldManager} {
+	managers := 0
+	for _, f := range fields {
+		if strings.HasPrefix(f, "--field-manager") {
+			managers++
+		}
+	}
+	if managers != 1 {
+		t.Fatalf("Secret apply argv %q names %d field managers, want exactly one", argv, managers)
+	}
+	for _, flag := range []string{"apply", "--server-side", "--force-conflicts", "--field-manager=iterion-sandbox-" + podUID} {
 		found := false
 		for _, f := range fields {
 			if f == flag {
@@ -94,7 +106,7 @@ func wantServerSideApply(t *testing.T, argv string) {
 			}
 		}
 		if !found {
-			t.Fatalf("Secret apply argv %q lacks %s — a client-side apply GETs the Secret first, which the runner's Role does not grant", argv, flag)
+			t.Fatalf("Secret apply argv %q lacks %s — a Secret is written by one server-side apply (a client-side apply GETs it first, which the runner's Role does not grant), under its own sandbox attempt's field manager", argv, flag)
 		}
 	}
 }
@@ -140,8 +152,8 @@ func TestStartWritesItsSecretsAfterThePodOwnedByIt(t *testing.T) {
 			if podAt < 0 {
 				t.Fatalf("Secret %s applied before the pod — its owner does not exist yet", manifestName(c.manifest))
 			}
-			wantServerSideApply(t, c.argv)
-			wantSandboxPodOwner(t, c.manifest, podName)
+			wantServerSideApply(t, c.argv, shimPodUID)
+			wantSandboxPodOwner(t, c.manifest, podName, shimPodUID)
 			secrets[manifestName(c.manifest)] = c
 		}
 	}
@@ -196,8 +208,102 @@ func TestStartWritesItsSecretsAfterThePodOwnedByIt(t *testing.T) {
 	if len(refresh) != 1 || refresh[0].manifest["kind"] != "Secret" {
 		t.Fatalf("the refresh must apply exactly the file-secrets Secret, got %d applies", len(refresh))
 	}
-	wantServerSideApply(t, refresh[0].argv)
-	wantSandboxPodOwner(t, refresh[0].manifest, podName)
+	wantServerSideApply(t, refresh[0].argv, shimPodUID)
+	wantSandboxPodOwner(t, refresh[0].manifest, podName, shimPodUID)
+}
+
+// A resume reuses the pod name but gets a new pod UID: the new attempt
+// writes its Secrets, and refreshes them, under ITS OWN field manager, so
+// a write the previous attempt's handle still makes cannot drop the new
+// attempt's ownerReference (server-side apply removes only the list
+// entries the writing manager owns).
+func TestResumedAttemptWritesItsSecretsUnderItsOwnFieldManager(t *testing.T) {
+	capture := kubectlCaptureShim(t)
+	sched, err := schedulingFromEnv(envOf(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Driver{namespace: "ns", kubectl: "kubectl", logger: iterlog.New(iterlog.LevelInfo, io.Discard), sched: sched}
+	prepared := &Prepared{spec: sandbox.Spec{
+		Image:       "img",
+		User:        "1000:1000",
+		SecretFiles: []sandbox.SecretFileMount{{Name: "forge_token", MountPath: "/run/iterion/secrets/forge_token", Value: []byte("token-v1")}},
+	}, workspace: "/workspace"}
+	info := sandbox.RunInfo{RunID: "01a0-run", ProxyCACert: testCAPEM(t)}
+	podName := podNameFor("01a0-run")
+	resetCapture := func() {
+		t.Helper()
+		for _, f := range []string{capture, capture + ".apply"} {
+			if err := os.Remove(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	const firstUID, resumedUID = "aaaa0001-first-attempt", "bbbb0002-resumed-attempt"
+	t.Setenv("ITERION_TEST_APPLY_POD_UID", firstUID)
+	first, err := d.Start(context.Background(), prepared, info)
+	if err != nil {
+		t.Fatalf("Start (first attempt): %v", err)
+	}
+	for _, c := range appliedCalls(t, capture) {
+		if c.manifest["kind"] == "Secret" {
+			wantServerSideApply(t, c.argv, firstUID)
+		}
+	}
+	resetCapture()
+
+	t.Setenv("ITERION_TEST_APPLY_POD_UID", resumedUID)
+	resumed, err := d.Start(context.Background(), prepared, info)
+	if err != nil {
+		t.Fatalf("Start (resumed attempt): %v", err)
+	}
+	secrets := 0
+	for _, c := range appliedCalls(t, capture) {
+		if c.manifest["kind"] == "Secret" {
+			secrets++
+			wantServerSideApply(t, c.argv, resumedUID)
+			wantSandboxPodOwner(t, c.manifest, podName, resumedUID)
+		}
+	}
+	if secrets != 2 {
+		t.Fatalf("the resumed Start wrote %d Secrets, want the file-secrets and the CA Secret", secrets)
+	}
+	resetCapture()
+
+	// The resumed pod is the live one: its handle refreshes under its own
+	// manager, the first attempt's handle is refused before any write.
+	t.Setenv("ITERION_TEST_LIVE_POD_UID", resumedUID)
+	if err := resumed.(*Run).RefreshSecretFile(context.Background(), "forge_token", []byte("token-v2")); err != nil {
+		t.Fatalf("RefreshSecretFile (resumed attempt): %v", err)
+	}
+	refresh := appliedCalls(t, capture)
+	if len(refresh) != 1 {
+		t.Fatalf("the refresh must apply exactly the file-secrets Secret, got %d applies", len(refresh))
+	}
+	wantServerSideApply(t, refresh[0].argv, resumedUID)
+	wantSandboxPodOwner(t, refresh[0].manifest, podName, resumedUID)
+	resetCapture()
+
+	if err := first.(*Run).RefreshSecretFile(context.Background(), "forge_token", []byte("token-v3")); err == nil {
+		t.Fatal("the first attempt's handle refreshed the resumed attempt's Secret")
+	}
+	if _, err := os.Stat(capture + ".apply"); !os.IsNotExist(err) {
+		t.Fatalf("the first attempt's handle applied a Secret (stat: %v)", err)
+	}
+}
+
+// A Secret write names its attempt's field manager, so one with no pod UID
+// is refused before kubectl runs rather than written under a bare prefix.
+func TestApplySecretRefusesWithoutAPodUID(t *testing.T) {
+	capture := kubectlCaptureShim(t)
+	err := Kubectl("kubectl").applySecret(context.Background(), iterlog.Nop(), "ns", "refresh file-secret", "", []byte(`{"kind":"Secret"}`))
+	if err == nil || !strings.Contains(err.Error(), "no sandbox pod UID") {
+		t.Fatalf("a Secret apply with no pod UID must be refused, got %v", err)
+	}
+	if _, statErr := os.Stat(capture + ".apply"); !os.IsNotExist(statErr) {
+		t.Fatalf("a Secret apply with no pod UID reached kubectl (stat: %v)", statErr)
+	}
 }
 
 // A pod apply that reads back no UID leaves nothing to own the Secrets:

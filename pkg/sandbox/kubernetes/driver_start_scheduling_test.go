@@ -19,8 +19,9 @@ const shimPodUID = "0f0e0d0c-shim-pod-uid"
 
 // shimUIDReply is the shell fragment a fake kubectl's apply branch runs to
 // answer `-o jsonpath={.metadata.uid}` the way the apiserver does: the
-// sandbox pod's UID on stdout. Start refuses a pod apply that returns none.
-const shimUIDReply = "case \"$*\" in *\"jsonpath={.metadata.uid}\"*) printf '%s' '" + shimPodUID + "' ;; esac; "
+// sandbox pod's UID on stdout: the one in ITERION_TEST_APPLY_POD_UID,
+// shimPodUID when that is unset. Start refuses a pod apply that returns none.
+const shimUIDReply = "case \"$*\" in *\"jsonpath={.metadata.uid}\"*) printf '%s' \"${ITERION_TEST_APPLY_POD_UID-" + shimPodUID + "}\" ;; esac; "
 
 // shimLivePodReply is the case arm a fake kubectl answers the refresh's
 // live-pod read with: the UID in ITERION_TEST_LIVE_POD_UID, shimPodUID when
