@@ -43,7 +43,7 @@ func TestCompletionSweepPreservesDriverEnvironment(t *testing.T) {
 	// Execute a harmless remote-script stand-in through the real sweep caller;
 	// never run a /proc sweep on the test host.
 	script := "printf '%s' \"$" + completionDriverEnvKey + "\" > " + shellquote.Quote(capture) + "\nprintf 'iterion-node-session done\\n'\n"
-	outcome, reached := NewCompletion("env-witness").sweepOnce(run, script, time.Now().Add(5*time.Second))
+	outcome, reached := NewCompletion("env-witness").sweepOnce(run, script, time.Now().Add(5*time.Second), SweepAttemptBound)
 	if outcome.Err != nil || !outcome.Ran || !reached {
 		t.Fatalf("sweep did not finish: %+v reached=%v", outcome, reached)
 	}
