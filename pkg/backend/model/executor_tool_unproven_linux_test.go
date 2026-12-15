@@ -4,12 +4,15 @@ package model
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
+	"github.com/iterion-cloud/iterion/pkg/sandbox"
 )
 
 // A sandboxed command is unproven, under the run its node's context names,
@@ -48,7 +51,7 @@ func TestSandboxedToolCommandIsUnprovenUntilItsSweepEnds(t *testing.T) {
 				done <- err
 			}()
 			waitForHeartbeat(t, heart)
-			if got := UnprovenToolCommands(runID); !slices.Equal(got, []string{"swept"}) {
+			if got := UnprovenSandboxedCommands(runID); !slices.Equal(got, []string{"swept"}) {
 				t.Fatalf("a running sandboxed command of run %s: unproven nodes %v, want [swept]", runID, got)
 			}
 			cancel()
@@ -67,7 +70,7 @@ func TestSandboxedToolCommandIsUnprovenUntilItsSweepEnds(t *testing.T) {
 					returned = true
 					settledAt = time.Now()
 				case <-tick.C:
-					if len(UnprovenToolCommands(runID)) == 0 {
+					if len(UnprovenSandboxedCommands(runID)) == 0 {
 						settledAt = time.Now()
 					}
 				case <-ceiling.C:
@@ -84,9 +87,70 @@ func TestSandboxedToolCommandIsUnprovenUntilItsSweepEnds(t *testing.T) {
 					t.Fatal("Execute did not return within 10s of its command's settling")
 				}
 			}
-			if got := UnprovenToolCommands(runID); got != nil {
+			if got := UnprovenSandboxedCommands(runID); got != nil {
 				t.Fatalf("a returned node left unproven commands %v", got)
 			}
+		})
+	}
+}
+
+// A sandboxed command whose sweep ended without proving its end stays
+// unproven past its node's return, until the run's executor closes: the
+// engine records the undecided effect only later — a fan-out waits for its
+// siblings or their cancel grace — and a drain in between must not call the
+// run interrupted. A sweep that proved the end releases the command at once,
+// and a closed executor, whose engine has returned, holds nothing.
+func TestSandboxedToolCommandWithAnUndecidedEndStaysUnprovenUntilClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		sweepFails  bool
+		budget      time.Duration
+		closedFirst bool
+		heldAfter   bool
+	}{
+		{"the sweep failed", true, 200 * time.Millisecond, false, true},
+		{"the sweep finished", false, toolSweepBudget, false, false},
+		{"the sweep failed on a closed executor", true, 200 * time.Millisecond, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			requireSetsid(t)
+			dir := t.TempDir()
+			heart := filepath.Join(dir, "heartbeat")
+			e := newTestClawExecutor(NewRegistry(), &ir.Workflow{}, WithWorkDir(dir))
+			e.sweepBudget = tc.budget
+			e.SetSandbox(&execClientRun{client: "lost", dir: dir, running: heart, sweepFails: tc.sweepFails})
+			if tc.closedFirst {
+				if err := e.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+			}
+			runID := "undecided-" + strings.ReplaceAll(tc.name, " ", "-")
+			// A short heartbeat: when the sweep fails nothing stops it, and it
+			// ends on its own before the temp dir goes.
+			_, err := e.Execute(WithRunID(context.Background(), runID), &ir.ToolNode{
+				BaseNode: ir.BaseNode{ID: "gate"},
+				Command:  `i=0; while [ "$i" -lt 15 ]; do printf 't\n' >> ` + shellQuoteForTest(heart) + `; i=$((i+1)); sleep 0.1; done`,
+			}, map[string]any{})
+			var unknown *sandbox.ExecStatusUnknownError
+			if !errors.As(err, &unknown) || unknown.AmbiguousEffect() != tc.sweepFails {
+				t.Fatalf("scenario broken: want an unknown end, ambiguous = %v: %v", tc.sweepFails, err)
+			}
+			got := UnprovenSandboxedCommands(runID)
+			if tc.heldAfter && !slices.Equal(got, []string{"gate"}) {
+				t.Fatalf("a returned node whose sweep did not prove its command's end: unproven nodes %v, want [gate] until the executor closes", got)
+			}
+			if !tc.heldAfter && got != nil {
+				t.Fatalf("a returned node left unproven commands %v", got)
+			}
+			if err := e.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if got := UnprovenSandboxedCommands(runID); got != nil {
+				t.Fatalf("a closed executor left unproven commands %v", got)
+			}
+			waitHeartbeatStill(t, heart)
 		})
 	}
 }

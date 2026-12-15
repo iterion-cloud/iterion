@@ -811,9 +811,11 @@ func (s *Server) startOperatorAlerts() {
 // run-console drain may consume; the remainder is reserved for the HTTP
 // shutdown so in-flight requests keep a real window. The drain's window
 // after the cancel is therefore two thirds of ITERION_SHUTDOWN_TEARDOWN:
-// a cancelled sandboxed node's sweep that outlasts it leaves the run
-// AMBIGUOUS_EFFECT (runview's markDrained), and a teardown of two minutes
-// lets the longest one, 74 s, record its own verdict.
+// a sandboxed node command's sweep that outlasts it leaves the run
+// AMBIGUOUS_EFFECT (runview's markDrained). A teardown of two minutes lets a
+// sweep that starts on the cancelled node, 74 s at the default
+// ITERION_PROC_WAIT_DELAY, record its own verdict; a sweep a live node
+// started before the cancel keeps its three-minute budget (ADR-127).
 const drainBudgetShare = 2.0 / 3.0
 
 // drainBudget derives a context holding drainBudgetShare of ctx's
@@ -873,7 +875,7 @@ func (s *Server) beginDrain(ctx context.Context) {
 // run to failed_resumable and emits EventRunInterrupted so the next
 // boot can offer one-click resume and clients can distinguish
 // shutdown-induced termination from user-initiated cancel. A run whose
-// sandboxed tool command has not proven its end by the drain's deadline
+// sandboxed node command has not proven its end by the drain's deadline
 // is recorded AMBIGUOUS_EFFECT instead, never offered a resume that would
 // run the command again beside it.
 func (s *Server) Shutdown(ctx context.Context) error {

@@ -47,6 +47,9 @@ type ClawExecutor struct {
 	// command's sweep is retried after its end went unproven (zero: the
 	// defaults, toolSweepBudget and toolSweepBudgetOnCancel).
 	sweepBudget, sweepBudgetOnCancel time.Duration
+	// heldUnproven keeps, until Close, the marks of the sandboxed commands
+	// whose sweep could not prove their end (UnprovenSandboxedCommands).
+	heldUnproven heldUnprovenCommands
 
 	registry        *Registry
 	backendRegistry *delegate.Registry // backend registry (claw, claude_code, codex)
@@ -1254,9 +1257,12 @@ func WithRunFilesGrant(grant store.RunFilesGrant) ClawExecutorOption {
 func (e *ClawExecutor) RunFilesGrant() store.RunFilesGrant { return e.runFilesGrant }
 
 // Close releases resources held by the executor, including MCP server
-// connections and the per-run host secret-file tempdir (host runs only —
-// sandbox runs never populate it).
+// connections, the per-run host secret-file tempdir (host runs only —
+// sandbox runs never populate it), and the marks of the sandboxed commands
+// whose end its nodes could not prove: the engine has recorded the run's
+// verdict by now.
 func (e *ClawExecutor) Close() error {
+	e.heldUnproven.releaseAll()
 	var errs []error
 	if e.mcpManager != nil {
 		errs = append(errs, e.mcpManager.Close())

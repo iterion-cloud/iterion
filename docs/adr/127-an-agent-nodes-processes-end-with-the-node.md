@@ -310,18 +310,29 @@ The existing `AMBIGUOUS_EFFECT` classification reaches these boundaries too:
   Increasing the grace can let the sweep settle; expiry never proves it did.
   The service's drain also preserves the engine's recorded failure rather
   than replacing its code with `INTERRUPTED`, and records none itself while
-  the end of a run's sandboxed tool command is unproven — its client still
-  runs, or its sweep is still proving what the command left: that run ends
-  `AMBIGUOUS_EFFECT` (`model.UnprovenToolCommands`, read by runview's
-  `markDrained`), so no resume runs the command a second time beside it. A
-  cancelled node's sweep can take those 72 seconds after its command's client
-  has gone, itself bounded by two seconds: 74 seconds after the cancel. The
-  drain's window after the cancel is two thirds of
+  the end of a run's sandboxed node command — a tool node's command, a claw
+  agent node's runner — is unproven: its client still runs, its sweep is
+  still proving what the command left, or the sweep ended without that
+  proof and the run's executor has not closed yet, the engine's own verdict
+  still to come (a fan-out waits for its siblings or their grace). That run
+  ends `AMBIGUOUS_EFFECT` (`model.UnprovenSandboxedCommands`, read by
+  runview's `markDrained`), so no resume runs the command a second time
+  beside it. A sweep that starts on a cancelled node takes up to those 72
+  seconds after its command's client has gone, itself bounded by two
+  seconds: 74 seconds after the cancel. A claw agent node's session sweep
+  takes up to one minute plus two seconds after its runner's client, itself
+  bounded by two seconds, has gone. `ITERION_PROC_WAIT_DELAY` raises every
+  two-second bound. A sweep that started on a live node, before the cancel,
+  keeps its three-minute retry budget plus its one-minute attempt: no
+  default teardown outlasts it, and the drain records its run
+  `AMBIGUOUS_EFFECT`. The drain's window after the cancel is two thirds of
   `ITERION_SHUTDOWN_TEARDOWN`, after `ITERION_SHUTDOWN_DELAY`: 20 seconds at
   cloud's default of 30, 40 at the studio's 60. A teardown of two minutes (an
-  80-second window) lets the longest sweep settle and the engine record its
-  own verdict; the pod's `terminationGracePeriodSeconds` then covers the
-  delay plus that teardown.
+  80-second window) lets a sweep that starts after the cancel settle, at the
+  default wait delay, and the engine record its own verdict; the pod's
+  `terminationGracePeriodSeconds` must then cover the preStop delay, the
+  shutdown delay and that teardown — 125 seconds with the chart's defaults,
+  against its 60.
 - **A subbot read from its run document** keeps its `FailureCode` in a
   `RuntimeError`. `IsAmbiguousEffect` reads the persisted code as well as
   the original cause, including ordinary wrappers, joined errors and the

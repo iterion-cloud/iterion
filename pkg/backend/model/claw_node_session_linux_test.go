@@ -249,6 +249,93 @@ printf '%s\n' '{"type":"result","data":{"output":{"text":"ok"},"backend_name":"c
 	}
 }
 
+// slowSessionEndRun is clawLocalRun whose exec ending a node's spawn — the
+// session sweep — starts its script only after delay, as a crowded
+// container's scans do.
+type slowSessionEndRun struct {
+	*clawLocalRun
+	delay time.Duration
+}
+
+func (r *slowSessionEndRun) Command(ctx context.Context, argv []string, opts sandbox.ExecOpts) *exec.Cmd {
+	if len(argv) == 3 && argv[0] == "sh" && argv[1] == "-c" {
+		argv = []string{"sh", "-c", "sleep " + strconv.FormatFloat(r.delay.Seconds(), 'f', -1, 64) + "\n" + argv[2]}
+	}
+	return r.clawLocalRun.Command(ctx, argv, opts)
+}
+
+// A sandboxed claw agent node's runner is unproven, under its run, from its
+// start until its node session has been ended: an aborted exec client leaves
+// the runner running in the container until the session's sweep stops it, so
+// a drain ending the run meanwhile must not call it interrupted.
+func TestSandboxedClawRunnerIsUnprovenUntilItsSessionEnds(t *testing.T) {
+	w := newClawSessionWorld(t)
+	bin := t.TempDir()
+	heart := filepath.Join(t.TempDir(), "heartbeat")
+	runner := `#!/bin/sh
+[ "$1" = __claw-runner ] || exit 2
+while read -r line; do
+	case "$line" in *'"type":"task"'*) break ;; esac
+done
+echo $$ >> "$NODE_SESSION_TEST_PIDS"
+echo up > ` + shellQuoteForTest(heart) + `
+exec sleep 300
+`
+	if err := os.WriteFile(filepath.Join(bin, "iterion"), []byte(runner), 0o755); err != nil { // #nosec G306 — the stand-in must be executable
+		t.Fatal(err)
+	}
+	const sweepDelay = 3 * time.Second
+	run := &slowSessionEndRun{clawLocalRun: &clawLocalRun{path: bin}, delay: sweepDelay}
+	b := NewClawBackend(NewRegistry(), EventHooks{}, RetryPolicy{MaxAttempts: 1})
+	task := delegate.Task{NodeID: "agent", Model: "anthropic/test-model", UserPrompt: "work", WorkDir: t.TempDir(), Sandbox: run, Hooks: w.hooks()}
+	const runID = "unproven-claw-runner"
+	ctx, cancel := context.WithCancel(WithRunID(context.Background(), runID))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.Execute(ctx, task)
+		done <- err
+	}()
+	waitForHeartbeat(t, heart)
+	if got := UnprovenSandboxedCommands(runID); !slices.Equal(got, []string{"agent"}) {
+		t.Fatalf("a running claw runner of run %s: unproven nodes %v, want [agent]", runID, got)
+	}
+	cancel()
+	cancelled := time.Now()
+	var settledAt time.Time
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	ceiling := time.NewTimer(sweepDelay + time.Minute)
+	defer ceiling.Stop()
+	returned := false
+	for settledAt.IsZero() {
+		select {
+		case <-done:
+			returned = true
+			settledAt = time.Now()
+		case <-tick.C:
+			if len(UnprovenSandboxedCommands(runID)) == 0 {
+				settledAt = time.Now()
+			}
+		case <-ceiling.C:
+			t.Fatalf("the runner stayed unproven %s past its cancel", sweepDelay+time.Minute)
+		}
+	}
+	if early := settledAt.Sub(cancelled); early < sweepDelay {
+		t.Fatalf("the runner was settled %s after its cancel, before its session sweep of at least %s ended", early, sweepDelay)
+	}
+	if !returned {
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Execute did not return within 10s of its runner's settling")
+		}
+	}
+	if got := UnprovenSandboxedCommands(runID); got != nil {
+		t.Fatalf("a returned node left unproven commands %v", got)
+	}
+}
+
 func clawProcessRuns(pid int) bool {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {

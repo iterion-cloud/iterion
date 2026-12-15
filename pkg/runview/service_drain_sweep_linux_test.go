@@ -104,7 +104,7 @@ func TestDrainRecordsAnUnprovenSweepAsAnUndecidedEffect(t *testing.T) {
 		execErr <- err
 	}()
 	started := time.Now().Add(10 * time.Second)
-	for !slices.Equal(model.UnprovenToolCommands(id), []string{"swept"}) {
+	for !slices.Equal(model.UnprovenSandboxedCommands(id), []string{"swept"}) {
 		if time.Now().After(started) {
 			t.Fatal("the node's sandboxed command did not start within 10s")
 		}

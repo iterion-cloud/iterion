@@ -606,9 +606,9 @@ func (s *Service) Stop(ctx context.Context) {
 //     atomically writes failed_resumable with reason "server drained" and
 //     emits EventRunInterrupted. A verdict the engine already recorded — in
 //     particular an undecided effect — keeps its own classification, and a
-//     run with a sandboxed tool command whose end is still unproven — its
-//     sweep outlasting the drain — is recorded as an undecided effect
-//     (markDrained).
+//     run with a sandboxed node command whose end is still unproven — its
+//     sweep outlasting the drain, or ended without proving it — is recorded
+//     as an undecided effect (markDrained).
 //
 // The live event streams end last, on both return paths: a stream of a
 // drained run first gets up to liveEventsDrainGrace (within ctx) to end on its
@@ -667,16 +667,19 @@ func (s *Service) markRemainingDrained(handles []HandleSnapshot) {
 }
 
 // markDrained records how the drain ended a run that recorded no verdict of
-// its own. A run one of whose sandboxed tool commands has not proven its end
-// — its exec still runs, or the sweep of its session is still proving what
-// it left (ADR-127) — ends as an undecided effect: the command may still run
-// in the container, and the drain's interruption would let a resume, the
-// runner's included, execute the node a second time beside it. A cancelled
-// node's sweep can take ten seconds, plus one minute once its program proved
-// it runs, plus two for its client: longer than a drain of the default
-// ITERION_SHUTDOWN_TEARDOWN. Any other run is interrupted.
+// its own. A run one of whose sandboxed node commands — a tool node's
+// command, a claw agent node's runner — has not proven its end ends as an
+// undecided effect: its exec still runs, the sweep of its session is still
+// proving what it left, or that sweep ended without the proof and the engine
+// has not recorded its verdict yet (model.UnprovenSandboxedCommands,
+// ADR-127). The command may still run in the container, and the drain's
+// interruption would let a resume, the runner's included, execute the node a
+// second time beside it. Such a sweep can outlast a drain of the default
+// ITERION_SHUTDOWN_TEARDOWN: one started on a cancelled node takes up to ten
+// seconds, plus one minute once its program proved it runs, plus two for its
+// client. Any other run is interrupted.
 func (s *Service) markDrained(runID string) {
-	if nodes := model.UnprovenToolCommands(runID); len(nodes) > 0 {
+	if nodes := model.UnprovenSandboxedCommands(runID); len(nodes) > 0 {
 		s.markUndecided(runID, nodes)
 		return
 	}
@@ -738,14 +741,14 @@ func (s *Service) markInterrupted(runID string) {
 }
 
 // markUndecided flips a running or locally cancelled run to failed_resumable
-// with AMBIGUOUS_EFFECT, naming the tool nodes whose command's end was still
+// with AMBIGUOUS_EFFECT, naming the nodes whose sandboxed command's end was still
 // unproven when the drain ran out, then emits run_failed with that code if
 // changed. A verdict the engine already recorded keeps its own code, and an
 // engine verdict written after this one — its sweep settled while the process
 // was still up — replaces it, as a failure replaces an interruption. Errors
 // are logged at warn level, as markInterrupted's.
 func (s *Service) markUndecided(runID string, nodes []string) {
-	reason := fmt.Sprintf("server drained before the sandboxed command of tool node %s proved its end: the command may still be running; reconcile its effect before resuming", strings.Join(nodes, ", "))
+	reason := fmt.Sprintf("server drained before the sandboxed command of node %s proved its end: the command may still be running; reconcile its effect before resuming", strings.Join(nodes, ", "))
 	ctx := store.WithoutTenantFilter(context.Background())
 	changed, err := s.store.UpdateRunStatusIfCoded(ctx, runID, store.RunStatusFailedResumable, reason, store.FailureAmbiguousEffect,
 		[]store.RunStatus{store.RunStatusRunning, store.RunStatusCancelled})

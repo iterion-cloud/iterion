@@ -2968,14 +2968,22 @@ Architecture:
   that does not lift the cut — and
   fails the node with `ExecStatusUnknownError`; when no sweep settles it, the
   failure is recorded as `AMBIGUOUS_EFFECT`, which recovery never retries and
-  the runner never redelivers. A cancelled node's sweep can so take 72 s
-  (ten seconds, one minute, two for its client) after its command's client
-  has gone, 74 s after the cancel: longer than the server's run drain, two
-  thirds of `ITERION_SHUTDOWN_TEARDOWN` (20 s at cloud's 30 s default). A run
-  whose sandboxed command is still unproven when the drain runs out is
-  recorded `AMBIGUOUS_EFFECT` by the drain, never `INTERRUPTED`; an
-  `ITERION_SHUTDOWN_TEARDOWN` of `2m` lets the longest sweep settle and
-  record its own verdict. The classification survives parent and branch
+  the runner never redelivers. A sweep that starts on a cancelled node can
+  so take 72 s (ten seconds, one minute, two for its client) after its
+  command's client has gone, 74 s after the cancel; one that started on a
+  live node keeps its three-minute budget past a later cancel. Either is
+  longer than the server's run drain, two thirds of
+  `ITERION_SHUTDOWN_TEARDOWN` (20 s at cloud's 30 s default). A run whose
+  sandboxed command — a tool node's, or a claw agent node's runner — is
+  still unproven when the drain runs out, or whose sweep ended without the
+  proof before the engine recorded its verdict, is recorded
+  `AMBIGUOUS_EFFECT` by the drain, never `INTERRUPTED`. An
+  `ITERION_SHUTDOWN_TEARDOWN` of `2m` lets a sweep that starts after the
+  cancel settle (at the default `ITERION_PROC_WAIT_DELAY`, which raises its
+  two-second bounds) and record its own verdict, once
+  `server.terminationGracePeriodSeconds` covers the preStop delay,
+  `ITERION_SHUTDOWN_DELAY` and that teardown: 125 s with the chart's
+  defaults. The classification survives parent and branch
   cancellation in every fan-out form, a child read from its run document, and
   an operator cancel racing the cloud failure write. A branch abandoned after
   cancellation grace is also undecided. Other engine execs remain inventoried

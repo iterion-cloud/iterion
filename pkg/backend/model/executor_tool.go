@@ -24,6 +24,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/backend/toolcatalog"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/dsl/secretsink"
+	"github.com/iterion-cloud/iterion/pkg/errtrack"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 	"github.com/iterion-cloud/iterion/pkg/sandbox"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -501,12 +502,14 @@ func (e *ClawExecutor) runToolNodeCore(
 
 	// A sandboxed command is unproven from its start until it is settled:
 	// its line read, or its session swept. A drain that ends the run in
-	// between reads it (UnprovenToolCommands) and records an undecided
+	// between reads it (UnprovenSandboxedCommands) and records an undecided
 	// effect, never an interruption a resume would re-execute.
 	settled := func() {}
 	if tc.completion != nil {
-		settled = beginUnprovenToolCommand(ctx, node.ID)
-		defer settled()
+		settled = beginUnprovenSandboxedCommand(ctx, node.ID)
+		// A closure: a command held past the node's return (below) leaves
+		// nothing for this call to release.
+		defer func() { settled() }()
 	}
 	start := time.Now()
 	// Separate stdout (for structured JSON parsing) from stderr (for
@@ -559,6 +562,13 @@ func (e *ClawExecutor) runToolNodeCore(
 	// error is the whole story, and there is no session to sweep.
 	if tc.completion != nil && tc.cmd.Process != nil {
 		stdoutBytes, runErr = e.settleSandboxedRun(ctx, node.ID, tc.completion, stdoutBytes, runErr)
+	}
+	if errtrack.IsAmbiguousEffect(runErr) {
+		// The sweep did not prove the command's end: the mark stays until
+		// the executor closes, past the engine's recording of the undecided
+		// effect, so a drain in between does not call the run interrupted.
+		e.heldUnproven.holdUntilClose(settled)
+		settled = func() {}
 	}
 	settled()
 	outputStr := string(stdoutBytes)
