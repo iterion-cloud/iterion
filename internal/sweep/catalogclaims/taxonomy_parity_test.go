@@ -33,7 +33,10 @@ func TestBotTaxonomyVocabularyParity(t *testing.T) {
 // entry the BOT_CATEGORIES declaration carries — an entry the capture
 // skipped (a hyphen, a digit, an empty slug, a single-quoted or
 // backquoted slug, a quoted key, a spread) would let a longer studio set
-// compare equal to the Go one. A line it cannot read as one entry fails.
+// compare equal to the Go one. A line it cannot read as one entry fails,
+// and so do the spellings that hide a line from the reader while the TS
+// runtime keeps it: a template literal or a block comment opened on an
+// entry line, and a commented-out declaration ahead of the live one.
 func TestStudioCategoryParityReadsEverySlug(t *testing.T) {
 	want := []string{"build", "verify"}
 	decl := func(entries ...string) string {
@@ -50,6 +53,9 @@ func TestStudioCategoryParityReadsEverySlug(t *testing.T) {
 		d := decl("build", "verify")
 		return strings.TrimSuffix(d, "];\n") + "  " + lines + "\n];\n"
 	}
+	// head opens the declaration with its build entry, for the rows that
+	// spell the verify entry themselves.
+	head := "export const BOT_CATEGORIES: readonly BotCategory[] = [\n  { slug: \"build\", title: \"T\", tagline: \"t\" },\n"
 	uncategorized := "export const UNCATEGORIZED = {\n  slug: \"\",\n  title: \"Uncategorized\",\n} satisfies BotCategory;\n"
 	for _, tc := range []struct {
 		name  string
@@ -71,6 +77,10 @@ func TestStudioCategoryParityReadsEverySlug(t *testing.T) {
 		{"two entries on one line", withLine(`{ slug: "legacy", title: "T", tagline: "t" }, { slug: "old", title: "T", tagline: "t" },`), false},
 		{"an entry over several lines", withLine("{\n    slug: \"legacy\",\n    title: \"T\",\n    tagline: \"t\",\n  },"), false},
 		{"a comment line and a blank line", withLine("// a comment\n"), true},
+		{"an extra slug after a template literal", head + "  { slug: \"verify\", title: \"T\", tagline: `t },\n  // ` }, { slug: \"legacy\", title: \"T\", tagline: \"t\" },\n];\n", false},
+		{"an extra slug after a block comment", head + "  { slug: \"verify\", title: \"T\", tagline: \"t\" /* },\n  // */ }, { slug: \"legacy\", title: \"T\", tagline: \"t\" },\n];\n", false},
+		{"a slug inside a block comment", "export const BOT_CATEGORIES: readonly BotCategory[] = [\n  { slug: \"build\", title: \"T\", tagline: \"t\" /* },\n  { slug: \"verify\", title: \"T\", tagline: \"t\" */ },\n];\n", false},
+		{"a commented-out declaration before the live one", "/*\n" + decl("build", "verify") + "*/\n" + decl("build", "verify", "legacy"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := studioCategoriesMatch(tc.src, want)
@@ -93,22 +103,29 @@ func goCategorySlugs() []string {
 }
 
 // studioCategoryEntry is the one line shape a BOT_CATEGORIES entry may
-// take: one object on one line, its slug first, double-quoted.
-var studioCategoryEntry = regexp.MustCompile(`^\{ slug: "([^"]*)",[^{}]*\},?$`)
+// take: one object on one line, its slug first, double-quoted. Its tail
+// carries no backquote and no '*': a template literal or a block comment
+// opened there would hide the next line from this reader while the TS
+// runtime still reads it.
+var studioCategoryEntry = regexp.MustCompile("^\\{ slug: \"([^\"]*)\",[^{}*`]*\\},?$")
+
+// studioCategoryDecl captures the body of the BOT_CATEGORIES declaration.
+var studioCategoryDecl = regexp.MustCompile(`(?s)export const BOT_CATEGORIES: readonly BotCategory\[\] = \[(.*?)\];`)
 
 // studioCategoriesMatch reads every entry of the studio's BOT_CATEGORIES
 // declaration and holds the slugs to want, set AND order (the canonical
 // ORDER is part of the contract). Each line of the declaration is blank, a
 // `//` comment, or one entry of the studioCategoryEntry shape; any other
-// line fails, so no spelling of an extra entry compares equal. The
+// line fails. The source carries exactly one declaration, so a
+// commented-out copy is never read in place of the live one. The
 // UNCATEGORIZED entry sits outside the declaration and is not read.
 func studioCategoriesMatch(src string, want []string) error {
-	decl := regexp.MustCompile(`(?s)export const BOT_CATEGORIES: readonly BotCategory\[\] = \[(.*?)\];`).FindStringSubmatch(src)
-	if decl == nil {
-		return fmt.Errorf("studio/src/lib/botTaxonomy.ts declares no `export const BOT_CATEGORIES: readonly BotCategory[] = [...];`")
+	decls := studioCategoryDecl.FindAllStringSubmatch(src, -1)
+	if len(decls) != 1 {
+		return fmt.Errorf("studio/src/lib/botTaxonomy.ts carries %d `export const BOT_CATEGORIES: readonly BotCategory[] = [...];` declarations, want exactly 1", len(decls))
 	}
 	var got []string
-	for _, line := range strings.Split(decl[1], "\n") {
+	for _, line := range strings.Split(decls[0][1], "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "//") {
 			continue
