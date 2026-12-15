@@ -413,7 +413,7 @@ func TestCapacityPickup_AnUnheldParkTheStoreRefusedIsCheckedAgain(t *testing.T) 
 				t.Fatalf("delivery 2: proceed %v, %+v; want the refused park re-offered", proceed, out)
 			}
 			// loop.go: a delivery the queue redelivers.
-			g.endUnlessRedelivered(true)
+			g.endUnlessRedelivered(context.Background(), true)
 
 			_, out, proceed = f.r.capacityAtPickup(context.Background(), f.msg, f.load(t), 3, iterlog.Nop())
 			if proceed {
@@ -561,7 +561,7 @@ func TestCapacityPickup_AnUnheldReofferWaitsOutItsTransit(t *testing.T) {
 				t.Fatalf("delivery 2: proceed %v, %+v; want a re-offer", proceed, out)
 			}
 			if g != nil {
-				g.endUnlessRedelivered(true)
+				g.endUnlessRedelivered(context.Background(), true)
 			}
 			run := f.load(t)
 			if run.HoldsCapacity(time.Now()) {
@@ -609,7 +609,7 @@ func TestCapacityPickup_AnUnheldReofferLeavesTheRunToTheQueue(t *testing.T) {
 	f.msg.Capacity = &queue.CapacityAdmission{}
 	f.r.cfg.Store = &transitFaults{parkingStore: f.park, parkFails: 1}
 	g, _, _ := f.r.capacityAtPickup(context.Background(), f.msg, f.load(t), 2, iterlog.Nop())
-	g.endUnlessRedelivered(true)
+	g.endUnlessRedelivered(context.Background(), true)
 	run := f.load(t)
 	if run.ContinuationState != store.ContinuationRedeliveryPending || run.HoldsCapacity(time.Now()) {
 		t.Fatalf("after the re-offer the run reads %s, continuation %q until %v; want redelivery_pending holding nothing", run.Status, run.ContinuationState, run.ContinuationUntil)

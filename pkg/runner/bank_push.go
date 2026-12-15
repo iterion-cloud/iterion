@@ -85,7 +85,7 @@ func (r *Runner) pushBankWithRetry(ctx context.Context, msg *queue.RunMessage, w
 		}
 		data := bankPushErrorData(branch, head, pushErr)
 		data["attempt"], data["max_attempts"], data["delay_ms"] = attempt, maxAttempts, delay.Milliseconds()
-		r.recordBankEvent(msg, store.EventRunBankRetry, data)
+		r.recordBankEvent(ctx, msg, store.EventRunBankRetry, data)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -122,8 +122,16 @@ func bankPushErrorData(branch, head string, err error) map[string]any {
 	return data
 }
 
-func (r *Runner) recordBankEvent(msg *queue.RunMessage, kind store.EventType, data map[string]any) {
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+// recordBankEvent puts a bank outcome on the run's timeline, detached from
+// ctx's cancellation and under the binding its delivery picked up
+// (detachedRunContext).
+func (r *Runner) recordBankEvent(ctx context.Context, msg *queue.RunMessage, kind store.EventType, data map[string]any) {
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit %s: %v", msg.RunID, kind, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	if _, err := r.cfg.Store.AppendEvent(idCtx, msg.RunID, store.Event{Type: kind, Data: data}); err != nil {

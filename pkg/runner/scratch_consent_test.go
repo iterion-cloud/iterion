@@ -398,7 +398,7 @@ func TestPublishedCodemodeQuotaResumeFencesLeaseAndReceipt(t *testing.T) {
 				r.recordPreEngineRefusal(ctx, &delivery, cause, preEngineVerdict{
 					Phase: "workflow", Code: store.FailureExecutionFailed, Disposition: store.PreEngineRetryPending,
 				})
-				if released := r.releaseRefusedResume(&delivery, cause, iterlog.Nop()); released != "" {
+				if released := r.releaseRefusedResume(context.Background(), &delivery, cause, iterlog.Nop()); released != "" {
 					t.Errorf("old refusal released the new attempt to %s", released)
 				}
 			}

@@ -565,7 +565,7 @@ func TestRecordRedeliveryDeferred_PutsThePhaseTimeoutOnTheTimeline(t *testing.T)
 	execErr := fmt.Errorf("runtime: sandbox: %w", errors.Join(sandbox.ErrPhaseTimeout, errors.New("workspace copy stalled")))
 	out := classifyExecResult(execErr, id)
 
-	r.recordRedeliveryDeferred(msg, out, execErr, 3, 8)
+	r.recordRedeliveryDeferred(context.Background(), msg, out, execErr, 3, 8)
 
 	events, err := st.LoadEvents(ctx, id)
 	if err != nil {

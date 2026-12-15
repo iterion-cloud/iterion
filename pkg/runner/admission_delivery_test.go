@@ -212,12 +212,12 @@ func TestProcessOneAdmissionCASStops(t *testing.T) {
 				t.Logf("real CAS conflicts=%d; status=%s; pending=%d; callbacks=%d events=%d; lease closed=%v", wrapped.conflicts, target, pending, callbacks.Load(), bus.published.Load(), len(leases) > 0 && leases[0].Closed)
 				// Positive observer controls run after the no-outcome assertions.
 				if target == store.RunStatusFinished {
-					r.fireCompletionNotifier(msg)
+					r.fireCompletionNotifier(context.Background(), msg)
 					if callbacks.Load() != 1 {
 						t.Fatal("completion callback oracle was inert")
 					}
 				}
-				r.fireOutcomeEvent(msg, nil)
+				r.fireOutcomeEvent(context.Background(), msg, nil)
 				if bus.published.Load() != 1 {
 					t.Fatal("event oracle was inert")
 				}

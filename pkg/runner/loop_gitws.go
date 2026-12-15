@@ -65,10 +65,16 @@ func (r *Runner) recordRunGitMeta(ctx context.Context, msg *queue.RunMessage, wo
 		}
 		return
 	}
-	// Flush on a background ctx carrying the run's tenant identity — NOT the
-	// run ctx — so a cancelled/timed-out run still persists its final view
-	// (mirrors the run-log writer's flush-ctx rationale).
-	idCtx := store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID)
+	// Flush on a background ctx carrying the run's tenant identity and the
+	// binding its delivery picked up (detachedRunContext) — NOT the run ctx —
+	// so a cancelled/timed-out run still persists its final view (mirrors the
+	// run-log writer's flush-ctx rationale).
+	flushCtx, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: persist git meta: %v", msg.RunID, err)
+		return
+	}
+	idCtx := store.WithIdentity(flushCtx, msg.TenantID, msg.OwnerID)
 	// An empty range never overwrites a recorded one. A resumed attempt runs
 	// on a FRESH pod that clones at RepoSHA, so its base is that clone's HEAD
 	// and its range is empty until it commits something of its own — and the
@@ -1031,7 +1037,7 @@ func (r *Runner) bankAttemptRef(parent context.Context, msg *queue.RunMessage, w
 	head, refusal := r.resolveBankHead(ctx, msg.RunID, workDir, base, integ)
 	if refusal != "" {
 		r.cfg.Logger.Error("runner: run %s: attempt ref not parked (%s): %s", msg.RunID, cause, refusal)
-		r.recordBankAttempt(msg, map[string]any{"cause": cause, "error": refusal})
+		r.recordBankAttempt(ctx, msg, map[string]any{"cause": cause, "error": refusal})
 		return
 	}
 	if head == "" {
@@ -1041,7 +1047,7 @@ func (r *Runner) bankAttemptRef(parent context.Context, msg *queue.RunMessage, w
 		// refusals land on FinalBranchError, a field this path never
 		// touches.)
 		if _, err := gitlib.RevParseHead(workDir); err != nil {
-			r.recordBankAttempt(msg, map[string]any{"cause": cause,
+			r.recordBankAttempt(ctx, msg, map[string]any{"cause": cause,
 				"error": "workspace HEAD unreadable — nothing parked, the work stays in the git-meta snapshot: " + err.Error()})
 		}
 		return
@@ -1077,14 +1083,14 @@ func (r *Runner) bankAttemptRef(parent context.Context, msg *queue.RunMessage, w
 			return
 		}
 		if !onPickedBirth(lerr) {
-			record = func(msg *queue.RunMessage, data map[string]any) {
+			record = func(_ context.Context, msg *queue.RunMessage, data map[string]any) {
 				r.cfg.Logger.Warn("runner: run %s: run_bank_attempt %v NOT recorded on the run's timeline: %v", msg.RunID, data, lerr)
 			}
 		}
 	}
 	if lerr == nil && run != nil && run.Status == store.RunStatusCancelled {
 		r.cfg.Logger.Warn("runner: run %s: NOT parking (%s) — the run doc reads cancelled; the operator refused the work.", msg.RunID, cause)
-		record(msg, map[string]any{"cause": cause, "head": head,
+		record(ctx, msg, map[string]any{"cause": cause, "head": head,
 			"error": "not parked — the run doc reads cancelled (the work stays in the git-meta snapshot)"})
 		return
 	}
@@ -1093,11 +1099,11 @@ func (r *Runner) bankAttemptRef(parent context.Context, msg *queue.RunMessage, w
 	// park's fresh deadline, carrying only the picked run.
 	if err := r.runGitAuthEnv(ctx, workDir, hostGitToken(parent), msg.RepoURL, nil, "push", "origin", head+":refs/heads/"+ref); err != nil {
 		r.cfg.Logger.Error("runner: run %s: attempt ref push %s FAILED — the work exists only in this pod's clone and the git-meta snapshot: %v", msg.RunID, ref, err)
-		record(msg, map[string]any{"cause": cause, "error": fmt.Sprintf("push %s: %v", ref, err)})
+		record(ctx, msg, map[string]any{"cause": cause, "error": fmt.Sprintf("push %s: %v", ref, err)})
 		return
 	}
 	r.cfg.Logger.Info("runner: run %s: attempt work parked at %s @ %.12s (%s)", msg.RunID, ref, head, cause)
-	record(msg, map[string]any{"cause": cause, "ref": ref, "head": head})
+	record(ctx, msg, map[string]any{"cause": cause, "ref": ref, "head": head})
 }
 
 // attemptBankBudget bounds the park's GIT work end to end; each store
@@ -1146,9 +1152,16 @@ const parkDocReadTimeout = 10 * time.Second
 // starves the save, and a save that dies after the push loses the
 // merge truth the pair exists to record (proven: 28s load, 3s save
 // that would have fit its own bound, branch orphaned on the forge).
-func bankStoreCtx(ctx context.Context, msg *queue.RunMessage) (context.Context, context.CancelFunc) {
-	wctx, cancel := context.WithTimeout(carryPickedRun(context.Background(), ctx), bankDocOpTimeout)
-	return store.WithIdentity(wctx, msg.TenantID, msg.OwnerID), cancel
+//
+// It carries the binding ctx's delivery picked up (detachedRunContext): the
+// load reads that birth, and the save of a protocol-1 run reaches it or none.
+func bankStoreCtx(ctx context.Context, msg *queue.RunMessage) (context.Context, context.CancelFunc, error) {
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	wctx, cancel := context.WithTimeout(base, bankDocOpTimeout)
+	return store.WithIdentity(wctx, msg.TenantID, msg.OwnerID), cancel, nil
 }
 
 // attemptBankContext builds the park's detached context — ALWAYS
@@ -1170,8 +1183,13 @@ func attemptBankContext() (context.Context, context.CancelFunc) {
 // rides its OWN detached short bound, not the park budget: the event
 // must land precisely when the push just died on that budget, and a
 // wedged store must not pin the pod either way.
-func (r *Runner) recordBankAttempt(msg *queue.RunMessage, data map[string]any) {
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+func (r *Runner) recordBankAttempt(ctx context.Context, msg *queue.RunMessage, data map[string]any) {
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit run_bank_attempt: %v", msg.RunID, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	if _, err := r.cfg.Store.AppendEvent(idCtx, msg.RunID, store.Event{
@@ -1208,8 +1226,11 @@ func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, h
 	// this point that leaves the pushed branch unrecorded goes on the
 	// timeline: the doc is what `runs merge` trusts, and a branch the
 	// doc does not name is invisible everywhere but the pod log.
-	lctx, lcancel := bankStoreCtx(ctx, msg)
-	run, lerr := readRun(lctx, r.cfg.Store, msg.RunID)
+	var run *store.Run
+	lctx, lcancel, lerr := bankStoreCtx(ctx, msg)
+	if lerr == nil {
+		run, lerr = readRun(lctx, r.cfg.Store, msg.RunID)
+	}
 	lcancel()
 	if identityRefused(lerr) {
 		// Recorded, as a read failure, only on the birth this delivery
@@ -1224,7 +1245,7 @@ func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, h
 		r.cfg.Logger.Error("runner: run %s: bank: load run to record branch: %v", msg.RunID, lerr)
 		data := bankExitData(branch, head, "doc_load_failed", pushErr)
 		data["error"] = fmt.Sprintf("the doc read died, nothing recorded: %v", lerr)
-		r.recordBankRefused(msg, data)
+		r.recordBankRefused(ctx, msg, data)
 		return
 	}
 	// Re-read just before the write: an operator cancel that landed while
@@ -1234,7 +1255,7 @@ func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, h
 	// work.
 	if run.Status == store.RunStatusCancelled {
 		r.cfg.Logger.Warn("runner: run %s: bank: run was cancelled while banking — leaving FinalBranch unset (branch %s pushed but not recorded)", msg.RunID, branch)
-		r.recordBankRefused(msg, bankExitData(branch, head, "cancelled_while_banking", pushErr))
+		r.recordBankRefused(ctx, msg, bankExitData(branch, head, "cancelled_while_banking", pushErr))
 		return
 	}
 	// The three fields must stay mutually consistent ACROSS ATTEMPTS. A
@@ -1254,7 +1275,7 @@ func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, h
 		// branch that exists.
 		if run.FinalBranch != "" {
 			r.cfg.Logger.Error("runner: run %s: bank push %s FAILED — keeping the earlier attempt's banked pair (%s @ %.12s): %v", msg.RunID, branch, run.FinalBranch, run.FinalCommit, pushErr)
-			r.recordBankRefused(msg, map[string]any{
+			r.recordBankRefused(ctx, msg, map[string]any{
 				"branch":    branch,
 				"kept_head": run.FinalCommit,
 				"reason":    "push_failed",
@@ -1274,21 +1295,23 @@ func (r *Runner) pushBank(ctx context.Context, msg *queue.RunMessage, workDir, h
 		run.FinalBranchError = ""
 		r.cfg.Logger.Info("runner: run %s banked: %s @ %.12s", msg.RunID, branch, head)
 	}
-	sctx, scancel := bankStoreCtx(ctx, msg)
+	sctx, scancel, saveErr := bankStoreCtx(ctx, msg)
 	defer scancel()
-	saveErr := r.cfg.Store.SaveRun(sctx, run)
+	if saveErr == nil {
+		saveErr = r.cfg.Store.SaveRun(sctx, run)
+	}
 	if saveErr != nil {
 		r.cfg.Logger.Error("runner: run %s: bank: persist FinalBranch: %v", msg.RunID, saveErr)
 		data := bankExitData(branch, head, "doc_save_failed", pushErr)
 		data["error"] = saveErr.Error()
-		r.recordBankRefused(msg, data)
+		r.recordBankRefused(ctx, msg, data)
 	}
 	if pushErr != nil {
 		data := bankPushErrorData(branch, head, pushErr)
 		data["bank_state"] = string(store.BankStateFailed)
 		data["attempts"] = attempts
 		data["recorded"] = saveErr == nil
-		r.recordBankEvent(msg, store.EventRunBankFailed, data)
+		r.recordBankEvent(ctx, msg, store.EventRunBankFailed, data)
 	}
 
 }
@@ -1385,7 +1408,7 @@ func (r *Runner) preserveSupersededChain(ctx context.Context, msg *queue.RunMess
 	// — both need the object locally.
 	if err := r.runGitAuthEnv(ctx, workDir, tok, msg.RepoURL, nil, "fetch", "origin", oldHead); err != nil {
 		r.cfg.Logger.Error("runner: run %s: bank: cannot fetch superseded head %.12s to archive it — the finished push drops it from %s (still recoverable from the git-meta snapshot): %v", msg.RunID, oldHead, branch, err)
-		r.recordBankSuperseded(msg, branch, oldHead, head, "", "fetch superseded head: "+err.Error())
+		r.recordBankSuperseded(ctx, msg, branch, oldHead, head, "", "fetch superseded head: "+err.Error())
 		return
 	}
 	if r.runGit(ctx, workDir, "", "merge-base", "--is-ancestor", oldHead, head) == nil {
@@ -1394,11 +1417,11 @@ func (r *Runner) preserveSupersededChain(ctx context.Context, msg *queue.RunMess
 	archive := branch + "-attempt-" + shortSHA(oldHead)
 	if err := r.runGitAuthEnv(ctx, workDir, tok, msg.RepoURL, nil, "push", "origin", oldHead+":refs/heads/"+archive); err != nil {
 		r.cfg.Logger.Error("runner: run %s: bank: archive push %s FAILED — the finished push drops %.12s from %s (still recoverable from the git-meta snapshot): %v", msg.RunID, archive, oldHead, branch, err)
-		r.recordBankSuperseded(msg, branch, oldHead, head, "", "archive push: "+err.Error())
+		r.recordBankSuperseded(ctx, msg, branch, oldHead, head, "", "archive push: "+err.Error())
 		return
 	}
 	r.cfg.Logger.Info("runner: run %s: bank: superseded chain archived at %s @ %.12s", msg.RunID, archive, oldHead)
-	r.recordBankSuperseded(msg, branch, oldHead, head, archive, "")
+	r.recordBankSuperseded(ctx, msg, branch, oldHead, head, archive, "")
 }
 
 // shortSHA is the 12-hex abbreviation used in archive ref names —
@@ -1414,7 +1437,7 @@ func shortSHA(sha string) string {
 // recordBankSuperseded puts a finished outcome's takeover of an earlier
 // attempt's diverging banked chain on the run's timeline. Exactly one of
 // archivedRef / archiveErr is non-empty.
-func (r *Runner) recordBankSuperseded(msg *queue.RunMessage, branch, oldHead, newHead, archivedRef, archiveErr string) {
+func (r *Runner) recordBankSuperseded(ctx context.Context, msg *queue.RunMessage, branch, oldHead, newHead, archivedRef, archiveErr string) {
 	data := map[string]any{
 		"branch":          branch,
 		"superseded_head": oldHead,
@@ -1428,7 +1451,12 @@ func (r *Runner) recordBankSuperseded(msg *queue.RunMessage, branch, oldHead, ne
 	}
 	// Bounded like every best-effort timeline write on a teardown path
 	// (parkStoreOpTimeout): a wedged store must not pin the pod.
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit run_bank_superseded: %v", msg.RunID, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	if _, err := r.cfg.Store.AppendEvent(idCtx, msg.RunID, store.Event{
@@ -1471,7 +1499,7 @@ func (r *Runner) bankSupersedes(ctx context.Context, msg *queue.RunMessage, work
 	}
 	r.cfg.Logger.Warn("runner: run %s: bank REFUSED: an earlier attempt banked a richer chain at %s (%.12s, %d exclusive commits) than this outcome carries (%.12s, %d) — keeping the richer branch",
 		runID, branch, oldHead, oldCount, head, newCount)
-	r.recordBankRefused(msg, map[string]any{
+	r.recordBankRefused(ctx, msg, map[string]any{
 		"branch":          branch,
 		"kept_head":       oldHead,
 		"kept_commits":    oldCount,
@@ -1499,8 +1527,8 @@ func (r *Runner) bankSupersedes(ctx context.Context, msg *queue.RunMessage, work
 // Best-effort, on the identity ctx rather than the run ctx (which may
 // already be dead): a store that refuses the append must never change
 // the run's outcome.
-func (r *Runner) recordBankRefused(msg *queue.RunMessage, data map[string]any) {
-	r.recordBankEvent(msg, store.EventRunBankRefused, data)
+func (r *Runner) recordBankRefused(ctx context.Context, msg *queue.RunMessage, data map[string]any) {
+	r.recordBankEvent(ctx, msg, store.EventRunBankRefused, data)
 }
 
 // recordBankFailure persists why a run's work could NOT be banked into
@@ -1520,8 +1548,11 @@ func (r *Runner) recordBankRefused(msg *queue.RunMessage, data map[string]any) {
 // recorded, on the timeline, exactly like a refused chain comparison.
 func (r *Runner) recordBankFailure(ctx context.Context, msg *queue.RunMessage, cause string) {
 	r.cfg.Logger.Error("runner: run %s: %s", msg.RunID, cause)
-	lctx, lcancel := bankStoreCtx(ctx, msg)
-	run, lerr := readRun(lctx, r.cfg.Store, msg.RunID)
+	var run *store.Run
+	lctx, lcancel, lerr := bankStoreCtx(ctx, msg)
+	if lerr == nil {
+		run, lerr = readRun(lctx, r.cfg.Store, msg.RunID)
+	}
 	lcancel()
 	if identityRefused(lerr) {
 		// Recorded, as a read failure, only on the birth this delivery
@@ -1537,7 +1568,7 @@ func (r *Runner) recordBankFailure(ctx context.Context, msg *queue.RunMessage, c
 		// export mismatch has no branch) — a dead doc read must not
 		// erase it; the timeline carries it instead.
 		r.cfg.Logger.Error("runner: run %s: bank: load run to record refusal: %v", msg.RunID, lerr)
-		r.recordBankRefused(msg, map[string]any{
+		r.recordBankRefused(ctx, msg, map[string]any{
 			"cause":  cause,
 			"reason": "doc_load_failed",
 			"error":  fmt.Sprintf("%v", lerr),
@@ -1547,7 +1578,7 @@ func (r *Runner) recordBankFailure(ctx context.Context, msg *queue.RunMessage, c
 	if run.FinalBranch != "" {
 		r.cfg.Logger.Error("runner: run %s: bank refused for THIS attempt while the doc keeps an earlier attempt's branch %s @ %.12s — not overwriting a valid pair with this refusal: %s",
 			msg.RunID, run.FinalBranch, run.FinalCommit, cause)
-		r.recordBankRefused(msg, map[string]any{
+		r.recordBankRefused(ctx, msg, map[string]any{
 			"branch":    run.FinalBranch,
 			"kept_head": run.FinalCommit,
 			"cause":     cause,
@@ -1555,18 +1586,20 @@ func (r *Runner) recordBankFailure(ctx context.Context, msg *queue.RunMessage, c
 		return
 	}
 	run.FinalBranchError = cause
-	sctx, scancel := bankStoreCtx(ctx, msg)
+	sctx, scancel, saveErr := bankStoreCtx(ctx, msg)
 	defer scancel()
-	saveErr := r.cfg.Store.SaveRun(sctx, run)
+	if saveErr == nil {
+		saveErr = r.cfg.Store.SaveRun(sctx, run)
+	}
 	if saveErr != nil {
 		r.cfg.Logger.Error("runner: run %s: bank: persist FinalBranchError: %v", msg.RunID, saveErr)
-		r.recordBankRefused(msg, map[string]any{
+		r.recordBankRefused(ctx, msg, map[string]any{
 			"cause":  cause,
 			"reason": "doc_save_failed",
 			"error":  saveErr.Error(),
 		})
 	}
-	r.recordBankEvent(msg, store.EventRunBankFailed, map[string]any{
+	r.recordBankEvent(ctx, msg, store.EventRunBankFailed, map[string]any{
 		"bank_state": string(store.BankStateFailed), "reason": "bank_refused",
 		"error": cause, "recorded": saveErr == nil,
 	})

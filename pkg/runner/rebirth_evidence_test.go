@@ -207,10 +207,11 @@ func TestAnIdentityRefusalNothingConfirmsIsNeverAcked(t *testing.T) {
 	engineErr := errors.New("engine: refused as superseded")
 	type faultCase struct {
 		bound, unbound bool
-		// historicalEvents is the number of events the case appends to a
-		// protocol-0 run's timeline: a read failure some sites record, on the
-		// same birth. A protocol-1 run refuses that unbound append.
-		historicalEvents int
+		// events is the number of events the case appends to the run's
+		// timeline: a read failure some sites record, on the same birth. A
+		// protocol-1 run's append is made under the binding its delivery
+		// picked up (detachedRunContext).
+		events int
 		// stamped: the case may stamp the runner build on the run's record
 		// (recordRunnerBuild), an observation, never an outcome.
 		stamped bool
@@ -310,13 +311,13 @@ func TestAnIdentityRefusalNothingConfirmsIsNeverAcked(t *testing.T) {
 		}},
 		// A refusal a bank cannot record on the doc goes on the run's
 		// timeline, as any read failure does: the run is the same birth.
-		"recordBankFailure": {bound: true, historicalEvents: 1, run: func(t *testing.T, r *Runner, ctx context.Context, msg *queue.RunMessage, _ preconditionOutcome) {
+		"recordBankFailure": {bound: true, events: 1, run: func(t *testing.T, r *Runner, ctx context.Context, msg *queue.RunMessage, _ preconditionOutcome) {
 			r.recordBankFailure(ctx, msg, "bank refused: probe")
 		}},
 		// A bank branch pushed, and an attempt ref parked, on a run the bank
 		// cannot read to record it: the read failure goes on the run's
 		// timeline, the push stays done.
-		"pushBank": {bound: true, historicalEvents: 1, run: func(t *testing.T, r *Runner, ctx context.Context, msg *queue.RunMessage, _ preconditionOutcome) {
+		"pushBank": {bound: true, events: 1, run: func(t *testing.T, r *Runner, ctx context.Context, msg *queue.RunMessage, _ preconditionOutcome) {
 			origin, work, _, head := bankOrigin(t)
 			msg.RepoURL = origin
 			r.pushBank(ctx, msg, work, head, "finished")
@@ -325,7 +326,7 @@ func TestAnIdentityRefusalNothingConfirmsIsNeverAcked(t *testing.T) {
 				t.Fatalf("pushBank left %s at %q, want the delivery's head %s", branch, got, head)
 			}
 		}},
-		"bankAttemptRef": {bound: true, historicalEvents: 1, run: func(t *testing.T, r *Runner, ctx context.Context, msg *queue.RunMessage, _ preconditionOutcome) {
+		"bankAttemptRef": {bound: true, events: 1, run: func(t *testing.T, r *Runner, ctx context.Context, msg *queue.RunMessage, _ preconditionOutcome) {
 			origin, work, base, head := bankOrigin(t)
 			msg.RepoURL = origin
 			r.bankAttemptRef(ctx, msg, work, base, runtime.WorkspaceIntegrity{}, "interrupted")
@@ -359,10 +360,7 @@ func TestAnIdentityRefusalNothingConfirmsIsNeverAcked(t *testing.T) {
 				if !bytes.Equal(before, after) {
 					t.Fatalf("a delivery whose read faulted wrote on its run:\nbefore %s\nafter  %s", before, after)
 				}
-				want := 0
-				if protocol == store.HistoricalRunData {
-					want = c.historicalEvents
-				}
+				want := c.events
 				if again := successorEvents(t, fs, id); again != events+want {
 					t.Fatalf("a delivery whose read faulted left %d new event(s) on its run's timeline, want %d", again-events, want)
 				}

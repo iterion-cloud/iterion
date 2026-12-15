@@ -123,7 +123,7 @@ func TestCapacityPickup_ARefusedUnheldParkKeepsItsPlacesForTheRedelivery(t *test
 		t.Fatalf("delivery 2: proceed %v, %+v; want it re-offered after the refused park", proceed1, out1)
 	}
 	if g1 != nil {
-		g1.endUnlessRedelivered(true)
+		g1.endUnlessRedelivered(context.Background(), true)
 	}
 	if re, err := ledger.ReassertCredSlot(ctx, capFP, f.msg.RunID, f.token); err != nil || !re.Held {
 		t.Fatalf("after the re-offer the place on %s is held %v (%v), want it kept for the redelivery", capFP, re.Held, err)

@@ -258,6 +258,9 @@ type cloudExactCase struct {
 	// runner edits the runner pod's configuration, env its environment.
 	runner func(*Config)
 	env    map[string]string
+	// podEnv is the runner pod's environment where it differs from the
+	// launcher's: set once the run is born, before its pickup.
+	podEnv map[string]string
 	// stamp is what the post-birth stamp writes, by method: nothing unless
 	// set.
 	stamp map[string]int
@@ -326,6 +329,17 @@ func TestACloudBornExactRunStartsOnTheRunner(t *testing.T) {
 			t.Fatalf("born budget %+v, birth budget %+v, want both %+v: the workflow's budget under the launch's ask", born.Budget, born.BirthBudget, want)
 		}
 	}
+	// envDuration reads its max_duration from the environment: the launcher
+	// expands it at the birth, the runner pod's environment may expand it
+	// otherwise.
+	const envDurationVar = "P8D_TEST_MAX_DURATION"
+	const envDuration = "workflow main:\n  entry: done\n  budget:\n    max_duration: \"${" + envDurationVar + ":-30m}\"\n"
+	bornDuration := func(t *testing.T, born, after *store.Run, want string) {
+		t.Helper()
+		if born.BirthBudget == nil || born.BirthBudget.MaxDuration != want || after.Budget == nil || after.Budget.MaxDuration != want {
+			t.Fatalf("born birth budget %+v, budget after the start %+v, want both at the launcher's expansion %q: the run executes on its birth's duration", born.BirthBudget, after.Budget, want)
+		}
+	}
 	cases := []cloudExactCase{
 		{name: "plain", source: plain, check: func(t *testing.T, born, _ *store.Run) {
 			if born.BirthBudget == nil || *born.BirthBudget != (store.RunBudget{}) {
@@ -345,6 +359,15 @@ func TestACloudBornExactRunStartsOnTheRunner(t *testing.T) {
 					t.Fatalf("after the start the budget reads %+v, birth budget %+v, want the ceiling's 1000 tokens within the unchanged birth budget", after.Budget, after.BirthBudget)
 				}
 			}},
+		{name: "an env-read duration the pod expands looser", source: envDuration,
+			env: map[string]string{envDurationVar: "10m"}, podEnv: map[string]string{envDurationVar: "2h"},
+			check: func(t *testing.T, born, after *store.Run) { bornDuration(t, born, after, "10m") }},
+		{name: "an env-read duration the pod leaves to its default", source: envDuration,
+			env: map[string]string{envDurationVar: "10m"}, podEnv: map[string]string{envDurationVar: ""},
+			check: func(t *testing.T, born, after *store.Run) { bornDuration(t, born, after, "10m") }},
+		{name: "an env-read duration the pod expands tighter", source: envDuration,
+			podEnv: map[string]string{envDurationVar: "10m"},
+			check:  func(t *testing.T, born, after *store.Run) { bornDuration(t, born, after, "30m") }},
 		{name: "sandboxed", source: "workflow main:\n  sandbox: auto\n  entry: done\n", sandboxImage: image,
 			runner: func(c *Config) { c.SandboxOverride = "none" },
 			check: func(t *testing.T, born, after *store.Run) {
@@ -419,6 +442,9 @@ func startsOnTheRunner(t *testing.T, st stampWritesStore, tc cloudExactCase) {
 	format, protocol := store.ExactBirths.Binding()
 	if store.ValueFormat(born.FormatVersion) != format || born.DataProtocol != protocol || born.Status != store.RunStatusQueued {
 		t.Fatalf("fixture: run born %s, format %d × protocol %d, want queued Exact × Incarnation", born.Status, born.FormatVersion, born.DataProtocol)
+	}
+	for k, v := range tc.podEnv {
+		t.Setenv(k, v)
 	}
 
 	rcfg := Config{Store: st, WorkDir: t.TempDir(), HeartbeatInterval: time.Minute, Logger: iterlog.Nop()}

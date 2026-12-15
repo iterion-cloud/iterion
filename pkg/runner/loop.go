@@ -2275,7 +2275,10 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	if !pre.proceed {
 		finalStatus = pre.finalStatus
 		if pre.skippedRetry != "" {
-			r.recordRetrySkipped(msg, pre.skippedRetry, pre.skippedCause, nil, "")
+			// The delivery is dropped unexecuted; its record lands on the
+			// run the pickup observed, under that binding
+			// (detachedRunContext).
+			r.recordRetrySkipped(withPickedRun(runCtx, pre.picked), msg, pre.skippedRetry, pre.skippedCause, nil, "")
 		}
 		r.dispatchPickup(msg, delivery, pre, logger)
 		return
@@ -2360,7 +2363,7 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	capacity, capacityOut, capacityProceeds := r.capacityAtPickup(runCtx, msg, pre.preRun, delivery.NumDelivered(), logger)
 	if capacity != nil {
 		defer func() {
-			capacity.endUnlessRedelivered(rec.nakked && r.maxDeliver() > 0 && delivery.NumDelivered() < r.maxDeliver())
+			capacity.endUnlessRedelivered(runCtx, rec.nakked && r.maxDeliver() > 0 && delivery.NumDelivered() < r.maxDeliver())
 		}()
 		runCtx = withCapacityGuard(runCtx, capacity)
 	}
@@ -2448,8 +2451,8 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	outcome := classifyExecResult(err, msg.RunID)
 	fireOutcome := func() {
 		if !errors.Is(err, runtime.ErrRunInterrupted) {
-			r.fireCompletionNotifier(msg)
-			r.fireOutcomeEvent(msg, err)
+			r.fireCompletionNotifier(runCtx, msg)
+			r.fireOutcomeEvent(runCtx, msg, err)
 		}
 	}
 
@@ -2487,7 +2490,7 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 		return
 	}
 
-	if handled, dlqStatus := r.parkOnDLQOnFinalDelivery(err, delivery, msg, logger); handled {
+	if handled, dlqStatus := r.parkOnDLQOnFinalDelivery(runCtx, err, delivery, msg, logger); handled {
 		r.reportDeliveryPoolSpend(runCtx, msg, usage, err, false)
 		fireOutcome()
 		finalStatus = dlqStatus
@@ -2507,7 +2510,7 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	// as it was: no outcome happened to announce.
 	var released store.RunStatus
 	if !isNakAction(outcome.action) {
-		released = r.releaseRefusedResume(msg, err, logger)
+		released = r.releaseRefusedResume(runCtx, msg, err, logger)
 	}
 	if releasedOutcomeFires(err, outcome.action, released) {
 		fireOutcome()
@@ -2541,10 +2544,10 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 		// nothing on its timeline between two attempts: say why, and for
 		// how long, where the operator reads.
 		if outcome.action == actionNakDelayed {
-			r.recordRedeliveryDeferred(msg, outcome, err, delivery.NumDelivered(), r.cfg.NATS.MaxDeliver())
+			r.recordRedeliveryDeferred(runCtx, msg, outcome, err, delivery.NumDelivered(), r.cfg.NATS.MaxDeliver())
 		}
 	}
-	r.recordDeliveryEnd(msg, err, outcome.finalStatus, released)
+	r.recordDeliveryEnd(runCtx, msg, err, outcome.finalStatus, released)
 	logAt(logger, outcome.level, outcome.logFmt, outcome.logArgs...)
 	finalStatus = outcome.finalStatus
 	dispatchExecOutcome(logger, rec, outcome, msg.RunID)
@@ -2555,7 +2558,7 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 // failed_resumable and when the next pod picks it up. Best-effort and
 // bounded like every teardown-path timeline write: a wedged store must
 // not pin the pod, and a missed event never changes the disposition.
-func (r *Runner) recordRedeliveryDeferred(msg *queue.RunMessage, outcome execOutcome, execErr error, delivered, maxDeliver int) {
+func (r *Runner) recordRedeliveryDeferred(ctx context.Context, msg *queue.RunMessage, outcome execOutcome, execErr error, delivered, maxDeliver int) {
 	if r.cfg.Store == nil {
 		return
 	}
@@ -2568,7 +2571,12 @@ func (r *Runner) recordRedeliveryDeferred(msg *queue.RunMessage, outcome execOut
 	if execErr != nil {
 		data["error"] = execErr.Error()
 	}
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit run_redelivery_deferred: %v", msg.RunID, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	if _, err := r.cfg.Store.AppendEvent(idCtx, msg.RunID, store.Event{
@@ -2664,11 +2672,16 @@ func (r *Runner) announceWithdrawnMCP(ctx context.Context, msg *queue.RunMessage
 	}
 }
 
-func (r *Runner) recordRetrySkipped(msg *queue.RunMessage, code store.FailureCode, cause string, refusal error, released store.RunStatus) {
+func (r *Runner) recordRetrySkipped(ctx context.Context, msg *queue.RunMessage, code store.FailureCode, cause string, refusal error, released store.RunStatus) {
 	if r.cfg.Store == nil {
 		return
 	}
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit run_retry_skipped: %v", msg.RunID, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	remedy := runtime.RemedyOf(refusal)
@@ -2715,11 +2728,11 @@ func (r *Runner) recordRetrySkipped(msg *queue.RunMessage, code store.FailureCod
 // recordDeliveryEnd puts an executed delivery's end on the run's timeline
 // when no further attempt follows (recordsRetrySkipped), with the error that
 // decided it: its code, its words and its remedy.
-func (r *Runner) recordDeliveryEnd(msg *queue.RunMessage, execErr error, finalStatus string, released store.RunStatus) {
+func (r *Runner) recordDeliveryEnd(ctx context.Context, msg *queue.RunMessage, execErr error, finalStatus string, released store.RunStatus) {
 	if !recordsRetrySkipped(finalStatus, released) {
 		return
 	}
-	r.recordRetrySkipped(msg, refusalCode(execErr), execErr.Error(), execErr, released)
+	r.recordRetrySkipped(ctx, msg, refusalCode(execErr), execErr.Error(), execErr, released)
 }
 
 // recordsRetrySkipped reports that a delivery's end is put on the run's
@@ -2741,7 +2754,7 @@ func recordsRetrySkipped(finalStatus string, released store.RunStatus) bool {
 // never the error: only this attempt, and only while nobody claimed it — a
 // run the engine claimed is no longer queued, and a newer resume carries a
 // newer QueuedAt.
-func (r *Runner) releaseRefusedResume(msg *queue.RunMessage, execErr error, logger *iterlog.Logger) store.RunStatus {
+func (r *Runner) releaseRefusedResume(ctx context.Context, msg *queue.RunMessage, execErr error, logger *iterlog.Logger) store.RunStatus {
 	if msg == nil || msg.Resume == nil || execErr == nil || r.cfg.Store == nil {
 		return ""
 	}
@@ -2766,9 +2779,14 @@ func (r *Runner) releaseRefusedResume(msg *queue.RunMessage, execErr error, logg
 	case !to.IsPaused():
 		meta.Continuation = store.ContinuationFinal
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		logger.Warn("runner: run %s: could not put the refused resume back to %s — the run stays queued: %v", msg.RunID, to, err)
+		return ""
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
-	sctx := store.WithIdentity(ctx, msg.TenantID, msg.OwnerID)
+	sctx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	changed, err := rel.ReleaseQueuedRunIfAttempt(sctx, msg.RunID, to, runtime.OperatorMessage(execErr), publishedAt, meta)
 	switch {
 	case err != nil:
@@ -2865,12 +2883,18 @@ func (r *Runner) startProcessSpan(parent context.Context, delivery *natsq.Delive
 // resume that actually terminates fires it then; a run whose retry is
 // abandoned never resumes, and the sweeper's settlement fires it instead.
 // Mirrors runview.spawnRun's in-process fire (same shouldNotify
-// authority) so cloud and local behave identically.
-func (r *Runner) fireCompletionNotifier(msg *queue.RunMessage) {
+// authority) so cloud and local behave identically. The re-read is made
+// under the binding ctx's delivery picked up (detachedRunContext).
+func (r *Runner) fireCompletionNotifier(ctx context.Context, msg *queue.RunMessage) {
 	if r.completionNotifier == nil {
 		return
 	}
-	nctx := store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: completion webhook not fired: %v", msg.RunID, err)
+		return
+	}
+	nctx := store.WithIdentity(base, msg.TenantID, msg.OwnerID)
 	r.completionNotifier.FireForRun(nctx, r.cfg.Store, msg.RunID)
 }
 
@@ -2879,12 +2903,19 @@ func (r *Runner) fireCompletionNotifier(msg *queue.RunMessage) {
 // trigger.BuildRunOutcome authority. Fired after the execution attempt with
 // the checkpoint already persisted, so a human-input pause carries its
 // pending interaction_id. Best-effort: a publish failure is logged, never
-// fails the delivery (the usernotify sweep reconciles missed episodes).
-func (r *Runner) fireOutcomeEvent(msg *queue.RunMessage, execErr error) {
+// fails the delivery (the usernotify sweep reconciles missed episodes). The
+// run is read under the binding ctx's delivery picked up
+// (detachedRunContext).
+func (r *Runner) fireOutcomeEvent(ctx context.Context, msg *queue.RunMessage, execErr error) {
 	if r.cfg.Events == nil {
 		return
 	}
-	ectx := store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID)
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: outcome trigger event not published: %v", msg.RunID, err)
+		return
+	}
+	ectx := store.WithIdentity(base, msg.TenantID, msg.OwnerID)
 	ev := trigger.BuildRunOutcome(ectx, r.cfg.Store, msg.RunID, execErr)
 	if err := r.cfg.Events.Publish(ectx, ev); err != nil {
 		r.cfg.Logger.Warn("runner: publish %s trigger event for run %s: %v", ev.Kind, msg.RunID, err)
@@ -2901,11 +2932,38 @@ func (r *Runner) fireOutcomeEvent(msg *queue.RunMessage, execErr error) {
 // would run on the workflow's defaults. Every other run starts on the
 // message's vars.
 func pickupLaunchVars(run *store.Run, vars map[string]any) map[string]any {
-	format, protocol := store.ExactBirths.Binding()
-	if run != nil && store.ValueFormat(run.FormatVersion) == format && run.DataProtocol == protocol {
+	if bornExactRun(run) {
 		return run.Inputs
 	}
 	return vars
+}
+
+// pickupBudgetDuration sets the max_duration wf reads from the environment
+// (`${NAME:-30m}`) to its birth's expansion, for a run bound Exact ×
+// Incarnation whose record carries its birth budget (Run.BirthBudget). The
+// launcher expanded it in its own environment when it birthed the run, and
+// the engine's post-birth stamp refuses a cap looser than the birth's: a pod
+// whose environment expands it looser would refuse every start of the run.
+// The birth's value is a launch fact, which the launch's budget ask and the
+// pod's ceiling then apply to as to any declared cap (applyBudgetOverrides,
+// applyCloudBudgetCeiling). Every other run, and a max_duration that reads
+// no environment, expands on this pod.
+func pickupBudgetDuration(wf *ir.Workflow, run *store.Run, logger *iterlog.Logger) {
+	if wf == nil || wf.Budget == nil || !strings.Contains(wf.Budget.MaxDuration, "${") || !bornExactRun(run) || run.BirthBudget == nil {
+		return
+	}
+	born := run.BirthBudget.MaxDuration
+	if here := ir.ExpandEnvWithDefault(wf.Budget.MaxDuration); here != born {
+		logger.Info("runner: run %s: max_duration %q expands to %q on this pod; the run executes on its birth's %q", run.ID, wf.Budget.MaxDuration, here, born)
+	}
+	wf.Budget.MaxDuration = born
+}
+
+// bornExactRun reports whether run is bound Exact × Incarnation, the pair an
+// exact birth policy births (store.ExactBirths).
+func bornExactRun(run *store.Run) bool {
+	format, protocol := store.ExactBirths.Binding()
+	return run != nil && store.ValueFormat(run.FormatVersion) == format && run.DataProtocol == protocol
 }
 
 // executeRun hydrates the IR from the message, builds the runtime
@@ -2978,6 +3036,10 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	if bundleErr != nil {
 		return r.refuseBeforeEngine(ctx, msg, "bundle", bundleErr)
 	}
+
+	// An Exact run's environment-read max_duration is its birth's, the
+	// expansion its launcher's environment gave (pickupBudgetDuration).
+	pickupBudgetDuration(wf, invocation.Run, r.cfg.Logger)
 
 	// Launch-time budget overrides (studio Launch modal / API `budget`
 	// object). Applied BEFORE the cloud ceiling below so a tenant's
@@ -3266,7 +3328,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	}
 	// The attempt that follows a pull answers its credential window's probe
 	// (probe_answer.go), from the record read before the engine runs.
-	r.armProbeAnswer(msg, usage, finalizationRun, runLogger)
+	r.armProbeAnswer(ctx, msg, usage, finalizationRun, runLogger)
 	defer usage.waitProbeAnswer()
 
 	// The launch facts the message states, through the one projection the

@@ -310,8 +310,8 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 		if !payloadParked {
 			r.cfg.CredPool.ReleaseCaptured(context.Background(), poolRelease)
 		}
-		r.fireCompletionNotifier(outcomeMsg)
-		r.fireOutcomeEvent(outcomeMsg, mismatchErr)
+		r.fireCompletionNotifier(context.Background(), outcomeMsg)
+		r.fireOutcomeEvent(context.Background(), outcomeMsg, mismatchErr)
 	}
 }
 
@@ -339,14 +339,16 @@ func parksOnDLQ(err error, runID string) bool {
 // `defer cancel()`. Returns (true, finalStatus) when the caller must
 // stop processing the delivery (DLQ dispatch already issued);
 // (false, "") otherwise to fall through to classifyExecResult.
-func (r *Runner) parkOnDLQOnFinalDelivery(err error, delivery *natsq.Delivery, msg *queue.RunMessage, logger *iterlog.Logger) (bool, string) {
+func (r *Runner) parkOnDLQOnFinalDelivery(ctx context.Context, err error, delivery *natsq.Delivery, msg *queue.RunMessage, logger *iterlog.Logger) (bool, string) {
 	if !parksOnDLQ(err, msg.RunID) || r.cfg.NATS == nil || delivery.NumDelivered() < r.cfg.NATS.MaxDeliver() {
 		return false, ""
 	}
 	logger.Error("runner: run %s failed on final delivery %d/%d — parking on DLQ: %v",
 		msg.RunID, delivery.NumDelivered(), r.cfg.NATS.MaxDeliver(), err)
 	r.referenceParkedIRCopy(msg, logger)
-	bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// One window for the publish and the status flip that follows it.
+	deadline := time.Now().Add(10 * time.Second)
+	bg, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	if perr := r.cfg.NATS.PublishDLQ(bg, delivery, err.Error()); perr != nil {
 		// DLQ unavailable: keep the JetStream redelivery as
@@ -355,13 +357,29 @@ func (r *Runner) parkOnDLQOnFinalDelivery(err error, delivery *natsq.Delivery, m
 		nakTerminal(logger, delivery, "nak-dlq-failed", msg.RunID)
 		return true, "dlq"
 	}
-	sctx := store.WithIdentity(bg, msg.TenantID, msg.OwnerID)
-	// failed_resumable is in the expected set because on the NOMINAL
-	// path the engine has already written it before this park runs —
-	// a CAS from [running, queued] alone could never land, and the
-	// DLQ_PARKED cause died silently (adversarial gate F4). The
-	// abstention is logged: a filter miss here means the document's
-	// story and the queue's diverged.
+	r.markDLQParked(ctx, msg, err, deadline, logger)
+	termTerminal(logger, delivery, "term-dlq-parked", msg.RunID)
+	return true, "dlq"
+}
+
+// markDLQParked writes the DLQ park on the run its delivery parked: the run
+// is failed_resumable with the DLQ_PARKED code and a final continuation. The
+// write is detached from ctx's cancellation, bounded by deadline, and carries
+// the binding its delivery picked up (detachedRunContext). failed_resumable is in the
+// expected set because on the NOMINAL path the engine has already written it
+// before this park runs — a CAS from [running, queued] alone could never
+// land, and the DLQ_PARKED cause died silently (adversarial gate F4). The
+// abstention is logged: a filter miss here means the document's story and
+// the queue's diverged.
+func (r *Runner) markDLQParked(ctx context.Context, msg *queue.RunMessage, err error, deadline time.Time, logger *iterlog.Logger) {
+	base, berr := detachedRunContext(ctx, msg.RunID)
+	if berr != nil {
+		logger.Warn("runner: DLQ status flip for %s: %v", msg.RunID, berr)
+		return
+	}
+	wctx, cancel := context.WithDeadline(base, deadline)
+	defer cancel()
+	sctx := store.WithIdentity(wctx, msg.TenantID, msg.OwnerID)
 	if changed, serr := r.cfg.Store.UpdateRunOutcome(sctx, msg.RunID, store.RunStatusFailedResumable,
 		fmt.Sprintf("max deliveries exhausted: %v (parked on DLQ — resume the run to retry it; a replay of the parked copy is refused)", err),
 		store.RunOutcomeMeta{Code: store.FailureDLQParked, Continuation: store.ContinuationFinal, ExactQueuedAt: codemodeQuotaQueuedAt(msg)},
@@ -370,8 +388,6 @@ func (r *Runner) parkOnDLQOnFinalDelivery(err error, delivery *natsq.Delivery, m
 	} else if !changed {
 		logger.Warn("runner: DLQ status flip for %s declined (status drifted) — the document does not carry DLQ_PARKED", msg.RunID)
 	}
-	termTerminal(logger, delivery, "term-dlq-parked", msg.RunID)
-	return true, "dlq"
 }
 
 // pollPending samples the JetStream consumer info on a fixed cadence

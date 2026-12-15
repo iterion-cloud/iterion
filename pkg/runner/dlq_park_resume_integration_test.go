@@ -74,7 +74,7 @@ func TestDLQPark_aParkedRunIsResumedNotReplayed(t *testing.T) {
 	if !ok {
 		t.Fatal("decode 2")
 	}
-	if handled, _ := r.parkOnDLQOnFinalDelivery(errors.New("engine: provider 500"), d2, msg2, iterlog.Nop()); !handled {
+	if handled, _ := r.parkOnDLQOnFinalDelivery(context.Background(), errors.New("engine: provider 500"), d2, msg2, iterlog.Nop()); !handled {
 		t.Fatal("the final delivery was not parked")
 	}
 	parked, err := fs.LoadRun(sctx, runID)

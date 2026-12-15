@@ -54,7 +54,7 @@ func TestReleaseRefusedResume_putsTheRunBackWhereItCameFrom(t *testing.T) {
 		t.Run(string(from), func(t *testing.T) {
 			st, msg := queuedResume(t, from, from)
 			r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
-			if got := r.releaseRefusedResume(msg, refusal(), iterlog.Nop()); got != from {
+			if got := r.releaseRefusedResume(context.Background(), msg, refusal(), iterlog.Nop()); got != from {
 				t.Fatalf("released to %q, want %q", got, from)
 			}
 			run, err := st.LoadRun(context.Background(), msg.RunID)
@@ -83,7 +83,7 @@ func TestReleaseRefusedResume_putsTheRunBackWhereItCameFrom(t *testing.T) {
 func TestReleaseRefusedResume_anOlderPublisherSaysNothing(t *testing.T) {
 	st, msg := queuedResume(t, store.RunStatusPausedOperator, "")
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
-	if got := r.releaseRefusedResume(msg, refusal(), iterlog.Nop()); got != store.RunStatusFailedResumable {
+	if got := r.releaseRefusedResume(context.Background(), msg, refusal(), iterlog.Nop()); got != store.RunStatusFailedResumable {
 		t.Fatalf("released to %q, want failed_resumable", got)
 	}
 }
@@ -98,7 +98,7 @@ func TestReleaseRefusedResume_leavesWhatItDoesNotOwn(t *testing.T) {
 			t.Fatalf("claim: ok=%v err=%v", ok, err)
 		}
 		r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
-		if got := r.releaseRefusedResume(msg, refusal(), iterlog.Nop()); got != "" {
+		if got := r.releaseRefusedResume(context.Background(), msg, refusal(), iterlog.Nop()); got != "" {
 			t.Fatalf("a claimed run was released to %q", got)
 		}
 		if run, _ := st.LoadRun(ctx, msg.RunID); run.Status != store.RunStatusRunning {
@@ -109,7 +109,7 @@ func TestReleaseRefusedResume_leavesWhatItDoesNotOwn(t *testing.T) {
 		st, msg := queuedResume(t, store.RunStatusFailedResumable, store.RunStatusFailedResumable)
 		msg.PublishedAtRFC = time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
 		r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
-		if got := r.releaseRefusedResume(msg, refusal(), iterlog.Nop()); got != "" {
+		if got := r.releaseRefusedResume(context.Background(), msg, refusal(), iterlog.Nop()); got != "" {
 			t.Fatalf("an older delivery released a newer attempt to %q", got)
 		}
 		if run, _ := st.LoadRun(ctx, msg.RunID); run.Status != store.RunStatusQueued {
@@ -120,7 +120,7 @@ func TestReleaseRefusedResume_leavesWhatItDoesNotOwn(t *testing.T) {
 		st, msg := queuedResume(t, store.RunStatusFailedResumable, store.RunStatusFailedResumable)
 		msg.Resume = nil
 		r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
-		if got := r.releaseRefusedResume(msg, refusal(), iterlog.Nop()); got != "" {
+		if got := r.releaseRefusedResume(context.Background(), msg, refusal(), iterlog.Nop()); got != "" {
 			t.Fatalf("a launch was released to %q", got)
 		}
 	})
@@ -155,7 +155,7 @@ func TestRunnerVerdicts_leaveAResumeToTheRelease(t *testing.T) {
 			if n := runFailedEvents(t, st, msg.RunID); n != 0 {
 				t.Fatalf("the verdict writer announced %d failure(s) for a resume left to the release", n)
 			}
-			if got := r.releaseRefusedResume(msg, tc.err, iterlog.Nop()); got != store.RunStatusPausedWaitingHuman {
+			if got := r.releaseRefusedResume(context.Background(), msg, tc.err, iterlog.Nop()); got != store.RunStatusPausedWaitingHuman {
 				t.Fatalf("released to %q, want paused_waiting_human", got)
 			}
 			if run, _ := st.LoadRun(ctx, msg.RunID); run.Checkpoint == nil || run.Checkpoint.InteractionID == "" {
@@ -165,7 +165,7 @@ func TestRunnerVerdicts_leaveAResumeToTheRelease(t *testing.T) {
 			st, msg = queuedResume(t, store.RunStatusFailedResumable, store.RunStatusFailedResumable)
 			r = &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
 			tc.write(r, msg, tc.err)
-			if got := r.releaseRefusedResume(msg, tc.err, iterlog.Nop()); got != store.RunStatusFailedResumable {
+			if got := r.releaseRefusedResume(context.Background(), msg, tc.err, iterlog.Nop()); got != store.RunStatusFailedResumable {
 				t.Fatalf("released to %q, want failed_resumable", got)
 			}
 			if run, _ := st.LoadRun(ctx, msg.RunID); run.FailureCode != tc.code {
@@ -194,7 +194,7 @@ func TestRunnerVerdicts_leaveAResumeToTheRelease(t *testing.T) {
 			}
 			r = &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
 			tc.write(r, msg, tc.err)
-			if got := r.releaseRefusedResume(msg, tc.err, iterlog.Nop()); got != "" {
+			if got := r.releaseRefusedResume(context.Background(), msg, tc.err, iterlog.Nop()); got != "" {
 				t.Fatalf("released a run the queue no longer holds to %q", got)
 			}
 			if run, _ := st.LoadRun(ctx, msg.RunID); run.FailureCode != tc.code || run.ContinuationState != store.ContinuationFinal {
@@ -276,7 +276,7 @@ func TestRecordRetrySkipped_aReleasedRunnerVerdictSaysWhatCuresIt(t *testing.T) 
 	} {
 		st, msg := queuedResume(t, store.RunStatusPausedWaitingHuman, store.RunStatusPausedWaitingHuman)
 		r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
-		r.recordRetrySkipped(msg, tc.code, "refused", nil, store.RunStatusPausedWaitingHuman)
+		r.recordRetrySkipped(context.Background(), msg, tc.code, "refused", nil, store.RunStatusPausedWaitingHuman)
 		evs, err := st.LoadEvents(context.Background(), msg.RunID)
 		if err != nil {
 			t.Fatal(err)
@@ -337,9 +337,9 @@ func TestRefusedResume_aGateRefusedBeforeItsClaimWaitsAgainWithItsRefusal(t *tes
 	outcome := classifyExecResult(execErr, runID)
 	var released store.RunStatus
 	if !isNakAction(outcome.action) {
-		released = r.releaseRefusedResume(msg, execErr, iterlog.Nop())
+		released = r.releaseRefusedResume(context.Background(), msg, execErr, iterlog.Nop())
 	}
-	r.recordDeliveryEnd(msg, execErr, outcome.finalStatus, released)
+	r.recordDeliveryEnd(context.Background(), msg, execErr, outcome.finalStatus, released)
 	doc, err := st.LoadRun(ctx, runID)
 	if err != nil {
 		t.Fatal(err)

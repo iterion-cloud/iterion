@@ -309,7 +309,7 @@ func TestGuardEngineRequirement_UnorderableBuildReleasesARefusedResume(t *testin
 			if n := runFailedEvents(t, st, msg.RunID); n != 0 {
 				t.Fatalf("the guard announced %d failure(s) for a resume left to the release", n)
 			}
-			if got := r.releaseRefusedResume(msg, err, iterlog.Nop()); got != from {
+			if got := r.releaseRefusedResume(context.Background(), msg, err, iterlog.Nop()); got != from {
 				t.Fatalf("released to %q, want %q", got, from)
 			}
 			run, _ := st.LoadRun(ctx, msg.RunID)
@@ -319,7 +319,7 @@ func TestGuardEngineRequirement_UnorderableBuildReleasesARefusedResume(t *testin
 			if from == store.RunStatusFailedResumable && run.FailureCode != store.FailureBotRequiresNewerEngine {
 				t.Fatalf("released failure code = %q, want BOT_REQUIRES_NEWER_ENGINE", run.FailureCode)
 			}
-			r.recordDeliveryEnd(msg, err, classifyExecResult(err, msg.RunID).finalStatus, from)
+			r.recordDeliveryEnd(context.Background(), msg, err, classifyExecResult(err, msg.RunID).finalStatus, from)
 			evs, _ := st.LoadEvents(ctx, msg.RunID)
 			var skipped bool
 			for _, ev := range evs {
@@ -488,11 +488,11 @@ func TestGuardEngineRequirement_ARefusedResumeNamesTheRemedyItsBuildCallsFor(t *
 				outcome := classifyExecResult(execErr, msg.RunID)
 				var logged strings.Builder
 				logAt(iterlog.New(iterlog.LevelError, &logged), outcome.level, outcome.logFmt, outcome.logArgs...)
-				released := r.releaseRefusedResume(msg, execErr, iterlog.Nop())
+				released := r.releaseRefusedResume(context.Background(), msg, execErr, iterlog.Nop())
 				if released != from {
 					t.Fatalf("released to %q, want %q", released, from)
 				}
-				r.recordDeliveryEnd(msg, execErr, outcome.finalStatus, released)
+				r.recordDeliveryEnd(context.Background(), msg, execErr, outcome.finalStatus, released)
 
 				ctx := store.WithIdentity(context.Background(), "team-1", "u1")
 				run, err := st.LoadRun(ctx, msg.RunID)

@@ -360,7 +360,7 @@ func TestPodEngine_SettlesARefusedChildOnTheParent(t *testing.T) {
 			}
 			// A failed_resumable parent on an acked delivery otherwise reads like
 			// one whose next attempt is in flight.
-			r.recordDeliveryEnd(msg, runErr, outcome.finalStatus, "")
+			r.recordDeliveryEnd(context.Background(), msg, runErr, outcome.finalStatus, "")
 			events, err := st.LoadEvents(ctx, msg.RunID)
 			if err != nil {
 				t.Fatal(err)

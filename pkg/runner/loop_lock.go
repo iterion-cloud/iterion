@@ -53,7 +53,7 @@ func (r *Runner) acquireRunLock(runCtx context.Context, msg *queue.RunMessage, d
 			logger.Error("runner: lock %s: %v", msg.RunID, err)
 		}
 		if max := r.maxDeliver(); max > 0 && delivery.NumDelivered() >= max {
-			r.archiveLockFailure(msg, delivery, logger, err, held)
+			r.archiveLockFailure(runCtx, msg, delivery, logger, err, held)
 		} else {
 			delay := natsq.DefaultLockTTL
 			if r.cfg.NATS != nil {
@@ -296,7 +296,9 @@ func (r *Runner) heartbeat(ctx context.Context, runCancel context.CancelCauseFun
 
 // archiveLockFailure retains an exhausted delivery, not a failed execution.
 // Without the lock no writer may change the run's outcome or continuation.
-func (r *Runner) archiveLockFailure(msg *queue.RunMessage, delivery jsDelivery, logger *iterlog.Logger, lockErr error, held bool) {
+// Its audit event is written under the binding ctx's delivery picked up
+// (detachedRunContext).
+func (r *Runner) archiveLockFailure(ctx context.Context, msg *queue.RunMessage, delivery jsDelivery, logger *iterlog.Logger, lockErr error, held bool) {
 	// The operator triaging this DLQ entry decides between replay (which
 	// duplicates a live run) and discard (which destroys the last copy), so
 	// the reason must never claim more than the lock store proved. Only
@@ -339,11 +341,15 @@ func (r *Runner) archiveLockFailure(msg *queue.RunMessage, delivery jsDelivery, 
 	// alert.OpsDispatcher consumes trigger.Events off the bus, filtered to
 	// KindRunFailed, which a store event never becomes. Wiring a cloud event
 	// source into the Manager would make this row a false liveness signal.
-	auditCtx, auditCancel := context.WithTimeout(context.Background(), archiveWriteTimeout)
-	defer auditCancel()
-	if _, auditErr := r.cfg.Store.AppendEvent(store.WithIdentity(auditCtx, msg.TenantID, msg.OwnerID), msg.RunID,
-		store.Event{Type: store.EventRunDeliveryExhausted, Data: data}); auditErr != nil {
+	if auditBase, auditErr := detachedRunContext(ctx, msg.RunID); auditErr != nil {
 		logger.Error("runner: record exhausted lock delivery for %s: %v", msg.RunID, auditErr)
+	} else {
+		auditCtx, auditCancel := context.WithTimeout(auditBase, archiveWriteTimeout)
+		defer auditCancel()
+		if _, auditErr := r.cfg.Store.AppendEvent(store.WithIdentity(auditCtx, msg.TenantID, msg.OwnerID), msg.RunID,
+			store.Event{Type: store.EventRunDeliveryExhausted, Data: data}); auditErr != nil {
+			logger.Error("runner: record exhausted lock delivery for %s: %v", msg.RunID, auditErr)
+		}
 	}
 	termTerminal(logger, delivery, "term-lock-exhausted", msg.RunID)
 }

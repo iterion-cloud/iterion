@@ -92,8 +92,9 @@ func (m *metricsEmitter) waitProbeAnswer() {
 // .AnnouncedProbeFrom) — a credential window's canary, or a run released on
 // its answer — and the store records answers. The write goes through
 // store.RunProbeAnswerStore, detached from the run's context: an answer the
-// attempt got is the window's even when the attempt is cancelled next.
-func (r *Runner) armProbeAnswer(msg *queue.RunMessage, usage *metricsEmitter, run *store.Run, logger *iterlog.Logger) {
+// attempt got is the window's even when the attempt is cancelled next. It
+// carries the binding ctx's delivery picked up (detachedRunContext).
+func (r *Runner) armProbeAnswer(ctx context.Context, msg *queue.RunMessage, usage *metricsEmitter, run *store.Run, logger *iterlog.Logger) {
 	if usage == nil || run == nil {
 		return
 	}
@@ -106,9 +107,7 @@ func (r *Runner) armProbeAnswer(msg *queue.RunMessage, usage *metricsEmitter, ru
 		return
 	}
 	usage.watchProbeAnswer(rs.WallCredentials, func(at time.Time) {
-		ctx, cancel := context.WithTimeout(store.WithIdentity(context.Background(), msg.TenantID, msg.OwnerID), usageRetryStoreTimeout)
-		defer cancel()
-		answered, err := answerer.AnswerRunProbe(ctx, msg.RunID, at)
+		answered, err := answerProbe(ctx, answerer, msg, at)
 		switch {
 		case err != nil:
 			logger.Warn("runner: run %s: a call on its wall's credentials was served at %s, and the probe's answer could not be recorded (%v) — its credential window releases nobody on it and is probed again",
@@ -118,4 +117,18 @@ func (r *Runner) armProbeAnswer(msg *queue.RunMessage, usage *metricsEmitter, ru
 				msg.RunID, at.Format(time.RFC3339))
 		}
 	})
+}
+
+// answerProbe records, on msg's run, that a call on its wall's credentials was
+// served at at (store.RunProbeAnswerStore): detached from ctx's cancellation,
+// bounded by usageRetryStoreTimeout, under the binding ctx's delivery picked
+// up (detachedRunContext). It reports whether the run's probe took the answer.
+func answerProbe(ctx context.Context, answerer store.RunProbeAnswerStore, msg *queue.RunMessage, at time.Time) (bool, error) {
+	base, err := detachedRunContext(ctx, msg.RunID)
+	if err != nil {
+		return false, err
+	}
+	wctx, cancel := context.WithTimeout(store.WithIdentity(base, msg.TenantID, msg.OwnerID), usageRetryStoreTimeout)
+	defer cancel()
+	return answerer.AnswerRunProbe(wctx, msg.RunID, at)
 }

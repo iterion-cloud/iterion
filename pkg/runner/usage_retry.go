@@ -576,7 +576,7 @@ func (r *Runner) finishUnappliedQuotaUsageRefusal(ctx context.Context, msg *queu
 			store.RunOutcomeMeta{Code: code, Continuation: store.ContinuationFinal, ExactQueuedAt: marker})
 		err = releaseErr
 		if err == nil && changed {
-			r.recordRetrySkipped(msg, code, refusal.Error(), &runtime.RuntimeError{Hint: "submit a new resume with the requested quota when the usage limit allows it"}, to)
+			r.recordRetrySkipped(ctx, msg, code, refusal.Error(), &runtime.RuntimeError{Hint: "submit a new resume with the requested quota when the usage limit allows it"}, to)
 			ackTerminal(logger, delivery, "ack-unapplied-quota-usage-refusal", msg.RunID)
 			return "quota_not_applied", false
 		}
