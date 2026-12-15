@@ -190,7 +190,7 @@ closes.
 
 ## The chantier map
 
-The 23 open epics, their mark, and where the detail lives. Counts are board
+The 24 open epics, their mark, and where the detail lives. Counts are board
 items (closed + open) carrying the epic's `Epic` value, the epic issue
 excluded, as of 2026-11-23 — the day the board went from 34 epics to 23; a
 closed epic's items keep its option and are not counted here. An epic opened
