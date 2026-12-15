@@ -112,4 +112,4 @@ requires:
   ## form and refuses the FILE as a parse error rather than the bundle as
   ## an unmet requirement. C252 asks for it; `cmd/release-floors` moves it
   ## at the cut.
-  iterion: ">= next"
+  iterion: ">= 7.57.0"

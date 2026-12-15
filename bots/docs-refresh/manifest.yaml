@@ -430,4 +430,4 @@ requires:
   ## (the campaign node's llm_backend) shipped with v3.168.0; on an
   ## older runner the bundle would admit and die at its first
   ## delegation. The 3.141 floor predates this feature.
-  iterion: ">= next"
+  iterion: ">= 7.57.0"

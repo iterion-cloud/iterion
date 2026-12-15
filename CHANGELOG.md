@@ -3,6 +3,120 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.57.0](https://github.com/iterion-cloud/iterion/compare/v7.56.3...v7.57.0) (2026-12-15)
+
+### Features
+
+* **bundle:** a manifest declares its bot's tier (stable, beta, alpha, internal) ([#4304](https://github.com/iterion-cloud/iterion/issues/4304)) ([d3fb956](https://github.com/iterion-cloud/iterion/commit/d3fb956d29f19990d1f808e10219b0b8c83a3e19)), references [#3576](https://github.com/iterion-cloud/iterion/issues/3576) [#3527](https://github.com/iterion-cloud/iterion/issues/3527)
+
+    <details><summary>why</summary>
+
+    A bundle manifest declares `tier:` in the closed set stable, beta, alpha, internal (D19a). The value is normalized (trim + lowercase); any other value is refused at decode with a typed bundle.UnknownTierError (errors.Is ErrUnknownBotTier) naming the declared value and the four allowed ones. A manifest without `tier:` loads, and bundlelint warns with C275, documented with its remedy in docs/references/diagnostics.md.
+
+    </details>
+* **cloudpublisher:** an Exact cloud launch is born once through PersistLaunchBirth (Exact P8a) ([#4306](https://github.com/iterion-cloud/iterion/issues/4306)) ([e476b68](https://github.com/iterion-cloud/iterion/commit/e476b68fbae5112e5039034ebefb1dab085be378)), references [#3957](https://github.com/iterion-cloud/iterion/issues/3957) [#3527](https://github.com/iterion-cloud/iterion/issues/3527) [#4290](https://github.com/iterion-cloud/iterion/issues/4290)
+
+    <details><summary>why</summary>
+
+    ADR-181 D3, Exact P8a, dormant in v7.x: no release build holds the exact-births token, so every release build still births Legacy exactly as before.
+
+    </details>
+* **migrate:** a runner step rewrites the stored cloud .bot sources with iterion fix --to v8 ([#4300](https://github.com/iterion-cloud/iterion/issues/4300)) ([6355cce](https://github.com/iterion-cloud/iterion/commit/6355cceca151b328b8c055c2b421c0e4b9a9de5b)), references [#4216](https://github.com/iterion-cloud/iterion/issues/4216) [#3527](https://github.com/iterion-cloud/iterion/issues/3527)
+
+    <details><summary>why</summary>
+
+    The epoch's first step, bot-sources-dsl-v8 (pkg/migrate/steps/dslv8): v8 reads DSL profile 2 only, so every bot source the cloud store holds is rewritten while 7.x reads both (v8 L4-14, amendment A6). Phase 1 of v8, nothing removed: the step is not Boot and asks no capability, so the boot floor still passes an empty or missing ledger, and only an operator's `iterion migrate epoch` runs it.
+
+    </details>
+
+### Bug Fixes
+
+* **bundle:** a foreign manifest of generic keys plus a tier not ours marks no bundle, and the tier example draws no C275 ([#4392](https://github.com/iterion-cloud/iterion/issues/4392)) ([5974442](https://github.com/iterion-cloud/iterion/commit/5974442a4c820736076f36698cc507c98ff8200c)), references [#4303](https://github.com/iterion-cloud/iterion/issues/4303) [#3527](https://github.com/iterion-cloud/iterion/issues/3527)
+
+    <details><summary>why</summary>
+
+    A manifest.yaml made only of generic keys and a `tier:` no iterion decoder accepts (`name: my-service` / `version: 1.2.0` / `tier: backend`) marked its directory as a bundle, which then failed to open: validate and run refused the loose main.bot beside it, and discovery hid the bots beneath it. manifestVerdict now counts such a tier as foreign evidence (tierValueIsOurs: none, or a string whose normalized form is empty or a known tier), and the C223 reason names the tier value and the closed set…
+
+    </details>
+* **ci:** list the clean rebuild's environment with env -0, which every bash build has ([#4358](https://github.com/iterion-cloud/iterion/issues/4358)) ([48cad0c](https://github.com/iterion-cloud/iterion/commit/48cad0c743f957b3bdef848d9083da10dc9c8ade)), references [#4324](https://github.com/iterion-cloud/iterion/issues/4324)
+
+    <details><summary>why</summary>
+
+    reproduce-cli.sh's clean run listed its exported variables with compgen -e. A bash built without programmable completion has no compgen: nixpkgs' non-interactive bash, the one devbox puts first on PATH. There the loop read an empty list after "compgen: command not found", so the check refused nothing, and internal/ciguard TestTheReleaseRecipesRunAsTheJobsInvokeThem/the_rebuild_is_immune_to_its_environment went red in every local task check on main since 311e36a53 (#4324): "compgen: command not…
+
+    </details>
+* **dispatcher,runner:** a floor-refused run files its card failed, and the texts state the new settlement ([#4386](https://github.com/iterion-cloud/iterion/issues/4386)) ([a8fd7b6](https://github.com/iterion-cloud/iterion/commit/a8fd7b6dbcbdbd93e6d92588295518da8a7c1f96)), references [#4301](https://github.com/iterion-cloud/iterion/issues/4301) [#3527](https://github.com/iterion-cloud/iterion/issues/3527)
+
+    <details><summary>why</summary>
+
+    The watchdog's decision table filed a card failed only on a terminal `failed` run. A run left `failed_resumable` with a final continuation and a code the shared classification calls deterministic (an engine-floor refusal, BOT_REQUIRES_NEWER_ENGINE, now settles that way; IR_UNLOADABLE already did) fell into the repark arm: the cloud board watchdog relaunched it, the same fleet refused the fresh run, and the card was filed failed only on a later pass.
+
+    </details>
+* **migrate:** the bot-sources-dsl-v8 census pins the fixer's output, keeps the floor, and names the runs a rewrite strands ([#4376](https://github.com/iterion-cloud/iterion/issues/4376)) ([18553d1](https://github.com/iterion-cloud/iterion/commit/18553d130f91b89c784d0e48e496794ce9f52d94)), references [#4299](https://github.com/iterion-cloud/iterion/issues/4299) [#4216](https://github.com/iterion-cloud/iterion/issues/4216)
+
+    <details><summary>why</summary>
+
+    An entry's History grew by one apply-failed event, up to 16 KiB of error, per failed apply, so an apply failing again and again passed what one Mongo document holds after about a thousand failures. The entry now lists the last HistoryFailuresKept (64) failed applies and counts the older ones in failures_dropped; every other action stays listed. Both ledger twins round-trip the new field (LedgerContract).
+
+    </details>
+* **model,runview:** a run drained under an unproven sandboxed command is recorded AMBIGUOUS_EFFECT, not INTERRUPTED ([#4383](https://github.com/iterion-cloud/iterion/issues/4383)) ([26e2edf](https://github.com/iterion-cloud/iterion/commit/26e2edfc057f306e2426bcd8700c95ee073c1b34)), references [#4319](https://github.com/iterion-cloud/iterion/issues/4319) [#4088](https://github.com/iterion-cloud/iterion/issues/4088) [#4321](https://github.com/iterion-cloud/iterion/issues/4321)
+
+    <details><summary>why</summary>
+
+    A cancelled sandboxed tool node whose sweep has proven it runs is no longer cut by its ten second budget (#4319): it runs to its own end within SweepAttemptBound, 72 s after its command's client has gone, 74 s after the cancel. The server's run drain after the cancel is two thirds of ITERION_SHUTDOWN_TEARDOWN, 20 s at cloud's default: past it, the drain recorded the run failed_resumable INTERRUPTED, and a resume, the runner's included, would run the tool node a second time beside a command that…
+
+    </details>
+* **netproxy:** the sandbox TLS-inspection CA and its leaves use ECDSA P-384 ([#4374](https://github.com/iterion-cloud/iterion/issues/4374)) ([374ba74](https://github.com/iterion-cloud/iterion/commit/374ba7439428e07cf738ac99d142c8f0fb71a6c3)), references [#4349](https://github.com/iterion-cloud/iterion/issues/4349) [#4350](https://github.com/iterion-cloud/iterion/issues/4350)
+
+    <details><summary>why</summary>
+
+    The per-run CA that the egress proxy uses to terminate a sandboxed agent's TLS, and every leaf it mints, were generated on P-256. The NSA advisory of 2026-12-01 flags ECDSA on every curve other than P-384/P-521, and the CA key is the trust anchor a forged leaf would hang from. Both now use P-384, so the certificates are signed ECDSA-SHA384. Every TLS client a sandbox runs (Go, OpenSSL/curl, Node, Python) verifies P-384 chains.
+
+    </details>
+* **runner:** an engine-floor refusal releases a resumable run instead of writing it failed ([#4302](https://github.com/iterion-cloud/iterion/issues/4302)) ([5ef37d5](https://github.com/iterion-cloud/iterion/commit/5ef37d517ccabac700a888d3acbb265cb3cc880a)), references [#4241](https://github.com/iterion-cloud/iterion/issues/4241) [#4240](https://github.com/iterion-cloud/iterion/issues/4240)
+
+    <details><summary>why</summary>
+
+    An engine-floor refusal (BOT_REQUIRES_NEWER_ENGINE) of a cloud delivery that met its run failed_resumable or running wrote it terminal failed: a launch redelivered after a drain, or a resume whose run already left queued, lost its resumability, and after the cure (a deploy, a bot edit, the hatch) only a re-launch that re-runs every node helped.
+
+    </details>
+* **runtime:** an identical tool failure states the tool's words once ([#4352](https://github.com/iterion-cloud/iterion/issues/4352)) ([5fb6498](https://github.com/iterion-cloud/iterion/commit/5fb6498936b04dd9c63a17db7754f94685983283)), references [#4291](https://github.com/iterion-cloud/iterion/issues/4291) [#4292](https://github.com/iterion-cloud/iterion/issues/4292)
+
+    <details><summary>why</summary>
+
+    The RuntimeError of an identical tool failure quotes the node's failure in its Message (`node "t" execution failed: <failure>`, the text every terminal execution failure of a node is recorded under) and carries as its Cause the IdenticalToolFailure verdict, which wraps that same failure. Error() printed the verdict's whole text after the node, so the tool's words came twice: `... execution failed: exit status 1: TOOLWORDS (node: t): the same failure 3 times in a row: exit status 1: TOOLWORDS`.…
+
+    </details>
+* **runtime:** the skill channel pins a plugin or library skill under its directory's name ([#4384](https://github.com/iterion-cloud/iterion/issues/4384)) ([e7a068b](https://github.com/iterion-cloud/iterion/commit/e7a068b8cd9e0143b86310ea0d33148991a95ab1)), closes [#4368](https://github.com/iterion-cloud/iterion/issues/4368)
+
+    <details><summary>why</summary>
+
+    On a run whose workspace the operator does not control, the skill channel re-carries the skills the mirror owns and pins them by name. The plugin and library tiers own the FILE <name>/SKILL.md, not its directory, and the channel named a file entry after its base name: every such skill became "SKILL", the first one landed at the channel root as SKILL.md, and the others were dropped. Claw refuses an unpinned name, and claude_code discovers only the directory form, so on those runs the operator's…
+
+    </details>
+* **safepath,runview,bundle:** resolve the root before comparing a link with it, and cut the bot:// and snapshot-source refusals ([#4355](https://github.com/iterion-cloud/iterion/issues/4355)) ([6321ee3](https://github.com/iterion-cloud/iterion/commit/6321ee3d811330c305ba7d51815c633f60249873)), references [#4295](https://github.com/iterion-cloud/iterion/issues/4295)
+
+    <details><summary>why</summary>
+
+    AssertNoEscapingSymlink compared EvalSymlinks(cur) with a root it never resolved, and Landing read the resolved landing relative to that same unresolved root. Under a symlinked ancestor (macOS /var -> /private/var, a data dir mounted through a link) every link of the tree read as escaping: a bundle's in-bundle export link (l.bot -> workflows/child.bot) refused the bundle when opened through srv/, and accepted it through the real path; a sandbox export into such a workspace refused each member…
+
+    </details>
+* **sandbox:** let a started sweep finish past a cancelled node budget under load ([#4319](https://github.com/iterion-cloud/iterion/issues/4319)) ([aaacec8](https://github.com/iterion-cloud/iterion/commit/aaacec8b27237d59b02a6d78c39ddc69fb76cb28)), references [#4088](https://github.com/iterion-cloud/iterion/issues/4088)
+
+    <details><summary>why</summary>
+
+    A cancelled sandboxed tool node sweeps its command's session with a ten second budget (toolSweepBudgetOnCancel), and Completion.sweepOnce killed the sweep's exec at min(budget, 60 s). On a loaded machine the sweep's program, scanning a crowded /proc, outran ten seconds: its exec was killed mid-run ("the exec that sweeps session ... failed: signal: killed"), and the node ended as an unproven, ambiguous end for a command the sweep was stopping. That bound is production behaviour, not a test one;…
+
+    </details>
+* **sandbox:** one server-side-apply field manager per sandbox attempt ([#4329](https://github.com/iterion-cloud/iterion/issues/4329)) ([8b853ee](https://github.com/iterion-cloud/iterion/commit/8b853eebf3a9f1295d64ff28d82420540f3ee816)), references [#4315](https://github.com/iterion-cloud/iterion/issues/4315)
+
+    <details><summary>why</summary>
+
+    Each sandbox attempt writes its per-run Secrets under field manager iterion-sandbox-<podUID>, so a stale refresh racing a resume can add its dead owner reference but never replace the live one: the garbage collector keeps the Secret while the live pod exists.
+
+    </details>
+* **sandbox:** say exactly what a listed cloud mount opens and what the allowlist accepts ([#4325](https://github.com/iterion-cloud/iterion/issues/4325)) ([a1a10ee](https://github.com/iterion-cloud/iterion/commit/a1a10eef0567974645db8cb5a555845adba198e6)), references [#4317](https://github.com/iterion-cloud/iterion/issues/4317)
+
 ## [7.56.3](https://github.com/iterion-cloud/iterion/compare/v7.56.2...v7.56.3) (2026-12-15)
 
 ### Bug Fixes
