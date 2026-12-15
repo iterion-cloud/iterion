@@ -302,3 +302,17 @@ func TestMountRefusalRemedyNamesOnlyAListablePair(t *testing.T) {
 		}
 	}
 }
+
+// A refusal for a source that is no Kubernetes object name does not call it
+// a cluster object: the message and its remedy agree that no listing can
+// admit it.
+func TestMountRefusalErrorDoesNotCallAnInvalidSourceAnObject(t *testing.T) {
+	bad := (&MountRefusal{Mount: "type=secret,source=Db_Creds,target=/s", Type: MountTypeSecret, Source: "Db_Creds"}).Error()
+	if strings.Contains(bad, "the cluster object") || !strings.Contains(bad, `"Db_Creds", which is no Kubernetes object name`) {
+		t.Errorf("refusal for an invalid source: %s", bad)
+	}
+	good := (&MountRefusal{Mount: "type=secret,source=db-creds,target=/s", Type: MountTypeSecret, Source: "db-creds"}).Error()
+	if !strings.Contains(good, `the cluster object "db-creds"`) {
+		t.Errorf("refusal for a valid source no longer names the object: %s", good)
+	}
+}
