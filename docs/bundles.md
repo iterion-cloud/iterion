@@ -381,7 +381,8 @@ description: One-liner.
 author: Your Name <you@example.com>
 schema_version: 1         # required; iterion refuses unknown versions
 # tier: beta              # stable | beta | alpha | internal — needs a
-                          # requires.iterion floor at bundle.TierSince (see below)
+                          # requires.iterion floor at bundle.TierSince
+                          # (see `tier:` below for a manifest that declares it)
 
 # Optional: the engine this bundle needs (see below)
 requires:
@@ -413,8 +414,29 @@ when the manifest is read, with an error naming the four. A manifest without
 from iterion's release `bundle.TierSince`: a build below it refuses the whole
 manifest, so a bundle that declares it states that floor in `requires:`
 (C252). That is why the example above leaves it commented out: beside
-its `">= 3.112.14"` floor, `tier:` would draw C252. The tier is read-only everywhere it is shown — the bots API
+its `">= 3.112.14"` floor, `tier:` would draw C252. A manifest that declares
+its tier carries the floor with it:
+
+```yaml
+name: my-bot
+schema_version: 1
+tier: beta
+requires:
+  iterion: ">= next"      # bundle.TierSince — "next" until the release that
+                          # reads tier is cut, that release's number after
+```
+
+The tier is read-only everywhere it is shown — the bots API
 (`GET /api/v1/bots`), `iterion bots list` and the studio's bot cards.
+
+A `tier:` value outside the four also tells a manifest of another tool from
+ours: a `manifest.yaml` that carries only keys every tool's manifest may
+have (`name`, `version`, `description`, `category`, `tags`, …) and a tier no
+iterion manifest can declare (`tier: backend`) is not read as this bundle's
+manifest — the `main.bot` beside it runs alone, and `iterion validate` says
+why (C223, naming the tier value). The same tier beside a key only iterion
+manifests have (`display_name`, `requires`, …) is a typo of ours: the
+manifest is refused by name.
 
 ### `requires:` — the engine contract
 
