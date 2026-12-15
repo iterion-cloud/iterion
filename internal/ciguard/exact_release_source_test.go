@@ -94,13 +94,16 @@ var (
 	// exactImageWorkflows build and push images: every Dockerfile they build
 	// ends with the exact-tag-probe stage.
 	exactImageWorkflows = map[string]string{
-		"_build-image.yml":    "the reusable image build every image workflow calls",
-		"_finalize.yml":       "the sandbox finalize images",
-		"image.yml":           "the iterion server image",
-		"runner-image.yml":    "the devbox runner image",
-		"release-images.yml":  "the release runner and sandbox images",
-		"sandbox-images.yml":  "the sandbox base and finalize images",
-		"ci-runner-image.yml": "the ARC CI runner image, handed between its jobs as an artifact",
+		"_build-image.yml":          "the reusable image build every image workflow calls",
+		"_finalize.yml":             "the sandbox finalize images",
+		"image.yml":                 "the iterion server image",
+		"runner-image.yml":          "the devbox runner image",
+		"release-images.yml":        "the release runner and sandbox images",
+		"sandbox-images.yml":        "the sandbox base and finalize images",
+		"ci-runner-image.yml":       "the ARC CI runner image, handed between its jobs as an artifact",
+		"_sign-image.yml":           "the image signer: promotes the final tags to a signed candidate digest, builds nothing",
+		"_qualify-image.yml":        "the release qualification's scratch image, in the iterion-qualification package only",
+		"release-qualification.yml": "the dispatch of the release qualification, through _qualify-image.yml",
 	}
 	// exactNonBinaryUploads upload run artifacts or pages that are no release
 	// and no image: they may carry no other ship marker.
@@ -2297,7 +2300,7 @@ func TestNoReleaseShipsUnprobed(t *testing.T) {
 	for _, want := range []string{
 		".github/workflows/release.yml", ".github/workflows/desktop-release.yml",
 		".github/workflows/image.yml", ".github/workflows/_build-image.yml",
-		"Dockerfile", "Dockerfile.runner-devbox", "sandbox/finalize/Dockerfile", "ci/arc-runner/Dockerfile",
+		"Dockerfile", "Dockerfile.runner-devbox", "sandbox/finalize/Dockerfile", "ci/arc-runner/Dockerfile", "ci/release-qualification/Dockerfile",
 		"Taskfile.yml", "cmd/iterion-desktop/wails.json", "scripts/build.sh",
 		"scripts/ci/releaseflow/github.go",
 		".github/workflows/reproducibility.yml", "scripts/ci/build-cli.sh", "scripts/ci/reproduce-cli.sh", "scripts/ci/verify-cli.sh", "scripts/ci/fetch-go.sh", "scripts/ci/fetch-node.sh",
