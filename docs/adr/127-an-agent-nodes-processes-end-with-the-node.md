@@ -309,7 +309,19 @@ The existing `AMBIGUOUS_EFFECT` classification reaches these boundaries too:
   attempt whose program proved it runs, plus two for its client.
   Increasing the grace can let the sweep settle; expiry never proves it did.
   The service's drain also preserves the engine's recorded failure rather
-  than replacing its code with `INTERRUPTED`.
+  than replacing its code with `INTERRUPTED`, and records none itself while
+  the end of a run's sandboxed tool command is unproven — its client still
+  runs, or its sweep is still proving what the command left: that run ends
+  `AMBIGUOUS_EFFECT` (`model.UnprovenToolCommands`, read by runview's
+  `markDrained`), so no resume runs the command a second time beside it. A
+  cancelled node's sweep can take those 72 seconds after its command's client
+  has gone, itself bounded by two seconds: 74 seconds after the cancel. The
+  drain's window after the cancel is two thirds of
+  `ITERION_SHUTDOWN_TEARDOWN`, after `ITERION_SHUTDOWN_DELAY`: 20 seconds at
+  cloud's default of 30, 40 at the studio's 60. A teardown of two minutes (an
+  80-second window) lets the longest sweep settle and the engine record its
+  own verdict; the pod's `terminationGracePeriodSeconds` then covers the
+  delay plus that teardown.
 - **A subbot read from its run document** keeps its `FailureCode` in a
   `RuntimeError`. `IsAmbiguousEffect` reads the persisted code as well as
   the original cause, including ordinary wrappers, joined errors and the

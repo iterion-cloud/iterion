@@ -809,7 +809,11 @@ func (s *Server) startOperatorAlerts() {
 
 // drainBudgetShare is the fraction of the caller's shutdown deadline the
 // run-console drain may consume; the remainder is reserved for the HTTP
-// shutdown so in-flight requests keep a real window.
+// shutdown so in-flight requests keep a real window. The drain's window
+// after the cancel is therefore two thirds of ITERION_SHUTDOWN_TEARDOWN:
+// a cancelled sandboxed node's sweep that outlasts it leaves the run
+// AMBIGUOUS_EFFECT (runview's markDrained), and a teardown of two minutes
+// lets the longest one, 74 s, record its own verdict.
 const drainBudgetShare = 2.0 / 3.0
 
 // drainBudget derives a context holding drainBudgetShare of ctx's
@@ -868,7 +872,10 @@ func (s *Server) beginDrain(ctx context.Context) {
 // Drain (rather than Stop) is intentional: it flips each in-flight
 // run to failed_resumable and emits EventRunInterrupted so the next
 // boot can offer one-click resume and clients can distinguish
-// shutdown-induced termination from user-initiated cancel.
+// shutdown-induced termination from user-initiated cancel. A run whose
+// sandboxed tool command has not proven its end by the drain's deadline
+// is recorded AMBIGUOUS_EFFECT instead, never offered a resume that would
+// run the command again beside it.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.beginDrain(ctx)
 	if s.runs != nil {

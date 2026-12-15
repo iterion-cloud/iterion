@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/model"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 	dockersandbox "github.com/iterion-cloud/iterion/pkg/sandbox/docker"
 	k8ssandbox "github.com/iterion-cloud/iterion/pkg/sandbox/kubernetes"
@@ -603,7 +605,10 @@ func (s *Service) Stop(ctx context.Context) {
 //  4. For each snapshot run still running or cancelled by the local stop,
 //     atomically writes failed_resumable with reason "server drained" and
 //     emits EventRunInterrupted. A verdict the engine already recorded — in
-//     particular an undecided effect — keeps its own classification.
+//     particular an undecided effect — keeps its own classification, and a
+//     run with a sandboxed tool command whose end is still unproven — its
+//     sweep outlasting the drain — is recorded as an undecided effect
+//     (markDrained).
 //
 // The live event streams end last, on both return paths: a stream of a
 // drained run first gets up to liveEventsDrainGrace (within ctx) to end on its
@@ -637,15 +642,13 @@ func (s *Service) Drain(ctx context.Context) {
 		case <-h.Done:
 		case <-ctx.Done():
 			// Out of time — record what's still live then bail out.
-			s.markRemainingInterrupted(handles)
+			s.markRemainingDrained(handles)
 			return
 		}
 	}
 
 	// All goroutines drained within budget. Flip statuses + emit events.
-	for _, h := range handles {
-		s.markInterrupted(h.RunID)
-	}
+	s.markRemainingDrained(handles)
 }
 
 // liveEventsDrainGrace bounds how long Drain lets the event streams of the
@@ -653,14 +656,31 @@ func (s *Service) Drain(ctx context.Context) {
 // widen it past any machine's load.
 var liveEventsDrainGrace = 2 * time.Second
 
-// markRemainingInterrupted marks every snapshot handle as interrupted.
-// Used on the deadline-exceeded path where we can't tell which
-// individual handles are still live without re-snapshotting. The same CAS
-// preserves a verdict that arrived while shutdown waited.
-func (s *Service) markRemainingInterrupted(handles []HandleSnapshot) {
+// markRemainingDrained records the drain's verdict on every snapshot
+// handle: on the deadline-exceeded path we can't tell which individual
+// handles are still live without re-snapshotting. The same CAS preserves a
+// verdict that arrived while shutdown waited.
+func (s *Service) markRemainingDrained(handles []HandleSnapshot) {
 	for _, h := range handles {
-		s.markInterrupted(h.RunID)
+		s.markDrained(h.RunID)
 	}
+}
+
+// markDrained records how the drain ended a run that recorded no verdict of
+// its own. A run one of whose sandboxed tool commands has not proven its end
+// — its exec still runs, or the sweep of its session is still proving what
+// it left (ADR-127) — ends as an undecided effect: the command may still run
+// in the container, and the drain's interruption would let a resume, the
+// runner's included, execute the node a second time beside it. A cancelled
+// node's sweep can take ten seconds, plus one minute once its program proved
+// it runs, plus two for its client: longer than a drain of the default
+// ITERION_SHUTDOWN_TEARDOWN. Any other run is interrupted.
+func (s *Service) markDrained(runID string) {
+	if nodes := model.UnprovenToolCommands(runID); len(nodes) > 0 {
+		s.markUndecided(runID, nodes)
+		return
+	}
+	s.markInterrupted(runID)
 }
 
 // ReasonServerDrained and ReasonProcessOrphaned are the two failure
@@ -714,6 +734,38 @@ func (s *Service) markInterrupted(runID string) {
 		Data:  map[string]any{"reason": reason},
 	}); err != nil {
 		s.logger.Warn("runview: drain: append run_interrupted for %s: %v", runID, err)
+	}
+}
+
+// markUndecided flips a running or locally cancelled run to failed_resumable
+// with AMBIGUOUS_EFFECT, naming the tool nodes whose command's end was still
+// unproven when the drain ran out, then emits run_failed with that code if
+// changed. A verdict the engine already recorded keeps its own code, and an
+// engine verdict written after this one — its sweep settled while the process
+// was still up — replaces it, as a failure replaces an interruption. Errors
+// are logged at warn level, as markInterrupted's.
+func (s *Service) markUndecided(runID string, nodes []string) {
+	reason := fmt.Sprintf("server drained before the sandboxed command of tool node %s proved its end: the command may still be running; reconcile its effect before resuming", strings.Join(nodes, ", "))
+	ctx := store.WithoutTenantFilter(context.Background())
+	changed, err := s.store.UpdateRunStatusIfCoded(ctx, runID, store.RunStatusFailedResumable, reason, store.FailureAmbiguousEffect,
+		[]store.RunStatus{store.RunStatusRunning, store.RunStatusCancelled})
+	if err != nil {
+		s.logger.Warn("runview: drain: update status for %s: %v", runID, err)
+		return
+	}
+	if !changed {
+		return
+	}
+	if _, err := s.store.AppendEvent(ctx, runID, store.Event{
+		Type:  store.EventRunFailed,
+		RunID: runID,
+		Data: map[string]any{
+			"error":     reason,
+			"code":      string(store.FailureAmbiguousEffect),
+			"resumable": false,
+		},
+	}); err != nil {
+		s.logger.Warn("runview: drain: append run_failed for %s: %v", runID, err)
 	}
 }
 

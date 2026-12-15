@@ -499,6 +499,15 @@ func (e *ClawExecutor) runToolNodeCore(
 
 	e.emitToolNodeStarted(node.ID, toolName, len(resolved))
 
+	// A sandboxed command is unproven from its start until it is settled:
+	// its line read, or its session swept. A drain that ends the run in
+	// between reads it (UnprovenToolCommands) and records an undecided
+	// effect, never an interruption a resume would re-execute.
+	settled := func() {}
+	if tc.completion != nil {
+		settled = beginUnprovenToolCommand(ctx, node.ID)
+		defer settled()
+	}
 	start := time.Now()
 	// Separate stdout (for structured JSON parsing) from stderr (for
 	// diagnostic logging). Tools that emit a JSON result on stdout MUST be
@@ -551,6 +560,7 @@ func (e *ClawExecutor) runToolNodeCore(
 	if tc.completion != nil && tc.cmd.Process != nil {
 		stdoutBytes, runErr = e.settleSandboxedRun(ctx, node.ID, tc.completion, stdoutBytes, runErr)
 	}
+	settled()
 	outputStr := string(stdoutBytes)
 
 	deliveryErr := e.emitToolNodeFinish(node.ID, toolName, resolved, outputStr, stderrStr, duration, runErr)
