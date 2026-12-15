@@ -2,8 +2,11 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math/big"
 	"testing"
+	"time"
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -74,6 +77,61 @@ func TestDirectBirthKeepsTheLegacyRecord(t *testing.T) {
 			storetest.RequireSameRunRecord(t, start(false), start(true))
 		})
 	}
+}
+
+// goTypedInputs are direct-birth inputs a Go caller hands Engine.Run that
+// the exact codec refuses: values with a JSON or text codec of their own (a
+// time.Time, a json.RawMessage, a *big.Int) and a struct.
+func goTypedInputs() map[string]any {
+	huge, _ := new(big.Int).SetString("123456789012345678901234567890", 10)
+	return map[string]any{
+		"target": "main",
+		"when":   time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC),
+		"raw":    json.RawMessage(`{"a": [1, 2]}`),
+		"huge":   huge,
+		"point": struct {
+			X int `json:"x"`
+		}{X: 1},
+	}
+}
+
+// TestDirectBirthOfGoTypedInputsKeepsTheLegacyRecord: on a store whose
+// policy births legacy, a direct Engine.Run whose inputs the exact codec
+// refuses births its run (#3953), and the run it starts is the record the
+// historical path gave, field by field: the creation spec's legacy birth of
+// the same inputs, then the engine's start on it. Each such input reads as
+// the legacy JSON record reads it back.
+func TestDirectBirthOfGoTypedInputsKeepsTheLegacyRecord(t *testing.T) {
+	ctx := context.Background()
+	start := func(direct bool) *store.Run {
+		t.Helper()
+		s := newCountingRunStore(t)
+		e := New(stampWorkflow(launchBudget()), s, newStubExecutor(), rootStampOptions()...)
+		runCtx := ctx
+		if !direct {
+			invocation, err := store.PrepareRunInvocation(ctx, s, store.NewLegacyRunInvocation{Spec: store.RunCreateSpec{ID: "run", WorkflowName: e.workflow.Name, Inputs: goTypedInputs()}})
+			if err != nil {
+				t.Fatalf("the creation spec's legacy birth: %v", err)
+			}
+			runCtx = invocation.Context
+		}
+		if _, _, err := e.runResolveDoc(runCtx, "run", goTypedInputs()); err != nil {
+			t.Fatalf("runResolveDoc (direct %v): %v", direct, err)
+		}
+		_, r, err := store.ObserveRun(ctx, s, "run")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bornExact(r) {
+			t.Fatalf("fixture: run born format %d × protocol %d, want a legacy birth", r.FormatVersion, r.DataProtocol)
+		}
+		return r
+	}
+	got := start(true)
+	if got.Inputs["when"] != "2024-01-02T03:04:05Z" || got.Inputs["huge"] != 1.2345678901234568e+29 {
+		t.Fatalf("the direct birth reads when %v huge %v, want them as a legacy record reads them back", got.Inputs["when"], got.Inputs["huge"])
+	}
+	storetest.RequireSameRunRecord(t, start(false), got)
 }
 
 // TestDirectBirthOfAChildNamingAnUnreadableParentIsRefused: a direct child

@@ -1,10 +1,17 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"math/big"
+	"os"
+	"reflect"
+	"slices"
 	"testing"
+	"time"
 )
 
 // TestLaunchBirthInvocationOwnsItsLegacyBirth: on a store whose policy births
@@ -154,5 +161,120 @@ func TestLaunchBirthInvocationOnAStoreThatBirthsNoPreimage(t *testing.T) {
 	}
 	if _, err := fsStore.LoadRun(ctx, "admitted"); !errors.Is(err, ErrRunNotFound) {
 		t.Fatalf("the refused birth wrote: %v", err)
+	}
+}
+
+// inexactLaunchInputs are launch inputs the exact codec refuses and a legacy
+// birth stores: a string and a name that are no UTF-8, a name that reads as
+// another one once JSON reads it back, values with a JSON or text codec of
+// their own (a time.Time, a json.RawMessage, a *big.Int), a struct, beside an
+// integer past the range a float64 holds exactly.
+func inexactLaunchInputs() map[string]any {
+	huge, _ := new(big.Int).SetString("123456789012345678901234567890", 10)
+	return map[string]any{
+		"latin":   "caf\xe9\xe9",
+		"k\xe9":   "var",
+		"k\uFFFD": "preset",
+		"when":    time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC),
+		"raw":     json.RawMessage(`{"a": [1, 2.50]}`),
+		"huge":    huge,
+		"point": struct {
+			X int `json:"x"`
+		}{X: 1},
+		"n": int64(9007199254740993),
+	}
+}
+
+// recordedInputs reads the inputs of run id's run.json on s as written, each
+// number kept as its text, and the run through the read door.
+func recordedInputs(t *testing.T, s *FilesystemRunStore, id string) (*Run, map[string]any) {
+	t.Helper()
+	raw, err := os.ReadFile(s.runJSONPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Inputs json.RawMessage `json:"inputs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(doc.Inputs))
+	dec.UseNumber()
+	var inputs map[string]any
+	if err := dec.Decode(&inputs); err != nil {
+		t.Fatalf("decode the recorded inputs %s: %v", doc.Inputs, err)
+	}
+	_, r, err := ObserveRun(t.Context(), s, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, inputs
+}
+
+// TestALegacyLaunchBirthRecordsWhatTheLegacyBirthRecords is the one reading
+// of a launch's inputs (FreezeRunLaunch, #3953): phase 0 refuses no input a
+// legacy birth stores, and on a store whose policy births legacy the run a
+// launch preimage births records the inputs the creation spec's legacy birth
+// records (NewLegacyRunInvocation, every local launcher's birth before the
+// port): its run.json inputs read alike, number texts included, and the two
+// runs differ on what each birth mints alone. Both the birth of a launch
+// creator and the creation spec a store that births no preimage births.
+func TestALegacyLaunchBirthRecordsWhatTheLegacyBirthRecords(t *testing.T) {
+	t.Parallel()
+	minted := []string{"BirthID", "ExecutionEpoch", "CreatedAt", "UpdatedAt"}
+	for name, wrap := range map[string]func(*FilesystemRunStore) RunStore{
+		"launch creator": func(s *FilesystemRunStore) RunStore { return s },
+		"creation spec":  func(s *FilesystemRunStore) RunStore { return launchCreatorHidden{s} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			legacy, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := PrepareRunInvocation(ctx, legacy, NewLegacyRunInvocation{Spec: RunCreateSpec{ID: "run", WorkflowName: "wf", Inputs: inexactLaunchInputs()}}); err != nil {
+				t.Fatalf("the creation spec's legacy birth: %v", err)
+			}
+			launched, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := FreezeRunLaunch(ctx, &Run{ID: "run", WorkflowName: "wf", Inputs: inexactLaunchInputs()})
+			if err != nil {
+				t.Fatalf("phase 0 of a launch whose inputs a legacy birth stores: %v", err)
+			}
+			if _, err := PrepareRunInvocation(ctx, wrap(launched), LaunchBirthInvocation{Preimage: p}); err != nil {
+				t.Fatalf("the launch preimage's birth on a legacy store: %v", err)
+			}
+
+			want, wantInputs := recordedInputs(t, legacy, "run")
+			got, gotInputs := recordedInputs(t, launched, "run")
+			if !reflect.DeepEqual(gotInputs, wantInputs) {
+				t.Fatalf("the launch records inputs %#v, the legacy birth %#v", gotInputs, wantInputs)
+			}
+			read := map[string]any{
+				"latin":   "caf\uFFFD\uFFFD",
+				"k\uFFFD": "preset",
+				"when":    "2024-01-02T03:04:05Z",
+				"raw":     map[string]any{"a": []any{json.Number("1"), json.Number("2.50")}},
+				"huge":    json.Number("123456789012345678901234567890"),
+				"point":   map[string]any{"x": json.Number("1")},
+				"n":       json.Number("9007199254740993"),
+			}
+			if !reflect.DeepEqual(gotInputs, read) {
+				t.Fatalf("the launch records inputs %#v, want them as a legacy record reads them back %#v", gotInputs, read)
+			}
+			diffs, err := RunFieldDifferences(ctx, want, got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range diffs {
+				if !slices.Contains(minted, d.Field) {
+					t.Errorf("the launch's run differs from the legacy birth's on %s", d.Field)
+				}
+			}
+		})
 	}
 }

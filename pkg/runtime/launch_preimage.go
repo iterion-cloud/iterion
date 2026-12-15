@@ -36,6 +36,12 @@ import (
 // engine whose options state another trust is refused at the start of an
 // Exact run (compareBornExact), while a legacy start stamps it and saves, as
 // it always has.
+//
+// The launch's inputs are read by store.FreezeRunLaunch alone, never by the
+// comparisons above: a legacy birth records them as its legacy record reads
+// them back, and only a birth that records them exactly refuses what the
+// exact codec refuses. The engine that starts the run is handed the
+// launcher's own inputs, as before the port.
 func (e *Engine) LaunchPreimage(ctx context.Context, launch store.Run) (*store.RunLaunchPreimage, error) {
 	if e.workflow == nil {
 		return nil, fmt.Errorf("runtime: launch preimage of run %s: the engine has no workflow", launch.ID)
@@ -140,12 +146,17 @@ func birthBudget(b *store.RunBudget) *store.RunBudget {
 
 // refuseOverwrittenLaunch refuses a stamp that changed a field the launch
 // set: the launcher and the engine's options state two values of one fact.
+// The stamp writes no input (stampRunMetadata), so every run compared here
+// holds the launch's own inputs map, which store.RunFieldDifferences never
+// reads: the launch's inputs are read once, by store.FreezeRunLaunch, which
+// holds for a legacy birth what the exact codec refuses.
 func refuseOverwrittenLaunch(ctx context.Context, launch, stamped *store.Run) error {
 	changed, err := store.RunFieldDifferences(ctx, stamped, launch)
 	if err != nil || len(changed) == 0 {
 		return err
 	}
-	set, err := store.RunFieldDifferences(ctx, &store.Run{}, launch)
+	inputs := launch.Inputs
+	set, err := store.RunFieldDifferences(ctx, &store.Run{Inputs: inputs}, launch)
 	if err != nil {
 		return err
 	}

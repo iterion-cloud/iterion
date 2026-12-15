@@ -4,9 +4,11 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // The tests of this file hold the process-wide exact-births grant: none calls
@@ -50,5 +52,24 @@ func TestDirectBirthIsExactAndItsStartSavesNothing(t *testing.T) {
 				t.Fatalf("the born run reads birth budget %+v name %q inputs %v, want its preimage's", stored.BirthBudget, stored.Name, stored.Inputs)
 			}
 		})
+	}
+}
+
+// TestDirectExactBirthRefusesGoTypedInputs keeps the exact contract of the
+// direct birth (#3953): on a store whose policy births exact, an Engine.Run
+// whose inputs the exact codec refuses is refused at the birth's seal, typed
+// (store.ErrRunLaunchPreimage, the codec's ErrUnsupportedValue), and births
+// nothing; a legacy store births the same launch
+// (TestDirectBirthOfGoTypedInputsKeepsTheLegacyRecord).
+func TestDirectExactBirthRefusesGoTypedInputs(t *testing.T) {
+	s := exactCountingStore(t)
+	ctx := context.Background()
+	e := New(stampWorkflow(launchBudget()), s, newStubExecutor(), rootStampOptions()...)
+	_, _, err := e.runResolveDoc(ctx, "run", goTypedInputs())
+	if !errors.Is(err, store.ErrRunLaunchPreimage) || !errors.Is(err, valuecodec.ErrUnsupportedValue) {
+		t.Fatalf("the exact direct birth of Go-typed inputs = %v, want refused at the seal, typed", err)
+	}
+	if _, _, err := store.ObserveRun(ctx, s, "run"); !errors.Is(err, store.ErrRunNotFound) {
+		t.Fatalf("the refused exact birth left a run: %v", err)
 	}
 }

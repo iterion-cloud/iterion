@@ -27,6 +27,12 @@ type RunFieldDifference struct {
 // compares equal to the value it was born from. A field JSON omits compares
 // with reflect.DeepEqual. A nil split field reads as its zero sub-fields.
 //
+// Two runs that hold one inputs map (the same map, not two equal ones) hold
+// equal inputs, which are then never encoded: a launch compared with the
+// engine's stamp of it (runtime's LaunchPreimage) reads no input, so the
+// launch's inputs are read at phase 0 alone (FreezeRunLaunch), the one
+// reading that knows a legacy birth stores what the exact codec refuses.
+//
 // It is the comparison the engine's post-birth stamp of an Exact run makes
 // (pkg/runtime), over the classification this package owns.
 func RunFieldDifferences(ctx context.Context, a, b *Run) ([]RunFieldDifference, error) {
@@ -45,23 +51,30 @@ func RunFieldDifferences(ctx context.Context, a, b *Run) ([]RunFieldDifference, 
 		return nil, err
 	}
 	va, vb := reflect.ValueOf(a).Elem(), reflect.ValueOf(b).Elem()
-	same, err := sameRunEncoding(ctx, codec, a, b)
-	if err != nil {
-		return nil, fmt.Errorf("compare run %s: %w", a.ID, err)
-	}
-	if same {
-		for _, leaf := range leaves {
-			if leaf.unencoded && !reflect.DeepEqual(va.Field(leaf.index).Interface(), vb.Field(leaf.index).Interface()) {
-				same = false
-				break
-			}
+	shared := sharesInputs(a, b)
+	if !shared {
+		same, err := sameRunEncoding(ctx, codec, a, b)
+		if err != nil {
+			return nil, fmt.Errorf("compare run %s: %w", a.ID, err)
 		}
 		if same {
-			return nil, nil
+			for _, leaf := range leaves {
+				if leaf.unencoded && !reflect.DeepEqual(va.Field(leaf.index).Interface(), vb.Field(leaf.index).Interface()) {
+					same = false
+					break
+				}
+			}
+			if same {
+				return nil, nil
+			}
 		}
 	}
 	var out []RunFieldDifference
 	for _, leaf := range leaves {
+		var same bool
+		if shared && leaf.name == "Inputs" {
+			continue
+		}
 		if leaf.unencoded {
 			same = reflect.DeepEqual(va.Field(leaf.index).Interface(), vb.Field(leaf.index).Interface())
 		} else if same, err = sameRunEncoding(ctx, codec, leaf.only(va), leaf.only(vb)); err != nil {
@@ -161,6 +174,12 @@ func (l runFieldLeaf) only(v reflect.Value) *Run {
 }
 
 // sameRunEncoding reports whether the exact run codec encodes a and b alike.
+// sharesInputs reports whether a and b hold one inputs map: the same
+// non-nil map, which is equal to itself whatever it holds.
+func sharesInputs(a, b *Run) bool {
+	return a.Inputs != nil && reflect.ValueOf(a.Inputs).UnsafePointer() == reflect.ValueOf(b.Inputs).UnsafePointer()
+}
+
 func sameRunEncoding(ctx context.Context, codec recordcodec.Codec, a, b *Run) (bool, error) {
 	ea, err := codec.EncodeJSON(ctx, a)
 	if err != nil {

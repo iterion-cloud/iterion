@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"errors"
+	"io"
 	"path/filepath"
 	"testing"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/storetest"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // The tests of this file hold the process-wide exact-births grant and ledger
@@ -72,5 +75,27 @@ func TestDryRunPassIsBornExact(t *testing.T) {
 		if pass.Status != string(store.RunStatusFinished) || pass.Failure != "" {
 			t.Fatalf("pass (bias %v) reads status %q failure %q, want finished", pass.Bias, pass.Status, pass.Failure)
 		}
+	}
+}
+
+// TestCLIExactBirthRefusesAVarThatIsNoUTF8: on a store whose policy births
+// exact, a fresh `iterion run` whose --var holds a byte that starts no UTF-8
+// sequence is refused at its birth's seal, typed (store.ErrRunLaunchPreimage,
+// the codec's ErrUnsupportedValue), and births nothing: an Exact run records
+// its inputs exactly, and argv bytes that are no text have no exact value. A
+// legacy store births the same launch (TestCLIFreshRunReadsAVarAsItsLegacyRecord).
+func TestCLIExactBirthRefusesAVarThatIsNoUTF8(t *testing.T) {
+	exactEverywhere(t)
+	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.bot")
+	writeFile(t, path, cliBirthSource)
+	state := filepath.Join(dir, "state")
+	err := RunRun(t.Context(), RunOptions{File: path, RunID: "run", StoreDir: state, NoInteractive: true, Sandbox: "none", Executor: &contextLaunchCloser{}, Vars: map[string]string{"target": "caf\xe9"}}, &Printer{W: io.Discard, Format: OutputJSON})
+	if !errors.Is(err, store.ErrRunLaunchPreimage) || !errors.Is(err, valuecodec.ErrUnsupportedValue) {
+		t.Fatalf("RunRun of a --var that is no UTF-8 on an exact store = %v, want refused at the seal, typed", err)
+	}
+	if _, _, err := store.ObserveRun(t.Context(), store.Open(state), "run"); !errors.Is(err, store.ErrRunNotFound) {
+		t.Fatalf("the refused exact birth left a run: %v", err)
 	}
 }

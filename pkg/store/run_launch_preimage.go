@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/internal/appinfo"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // ErrRunLaunchPreimage refuses a preimage a phase cannot take: a field the
@@ -24,8 +27,9 @@ var ErrRunLaunchPreimage = errors.New("store: invalid run launch preimage")
 //
 //   - phase 0, FreezeRunLaunch: the caller's launch values are copied,
 //     stamped with what phase 0 records of the launcher (stampLaunchFacts)
-//     and validated with the exact codec. It is the only refusal that may
-//     claim "before any effect";
+//     and read once (readLaunch): exactly, or, where the exact codec refuses
+//     the inputs, as a legacy record reads them back. It is the only refusal
+//     that may claim "before any effect";
 //   - phase 1, Admit: the admission outputs join the preimage: the stamps
 //     the credentials derive, the pinned providers, the injected inputs, the
 //     resolved execution context and, for a parked launch, the park. Each
@@ -33,8 +37,10 @@ var ErrRunLaunchPreimage = errors.New("store: invalid run launch preimage")
 //   - phase 2, a RunLaunchCreator's SealRunLaunch: the store reads its birth
 //     policy and the parent, mints the birth identity, the execution epoch,
 //     the timestamps and the binding (format and data protocol), and encodes
-//     the document once. The sealed birth's Insert writes those bytes in one
-//     insert, the park's retry armed by the same write;
+//     the document once; a birth that records its inputs exactly refuses
+//     inputs the exact codec refused at phase 0 (SealLaunchBirth). The sealed
+//     birth's Insert writes those bytes in one insert, the park's retry armed
+//     by the same write;
 //   - phase 3: the post-birth fields (attachment promotion, retry arming, the
 //     pickup claim, the effective budget, the workspace reconciliation) go
 //     through their granular writers, never through a second save of this
@@ -47,7 +53,12 @@ type RunLaunchPreimage struct {
 	park   *CapacityPark
 	// exact says phase 0 copied the launch through the exact codec, so the
 	// preimage owns every value it holds.
-	exact      bool
+	exact bool
+	// inexact is the exact codec's refusal of the launch's inputs, nil when
+	// it copies them: launch then holds the inputs as a legacy record reads
+	// them back (readLaunch), and a birth that records its inputs exactly is
+	// refused with it (SealLaunchBirth).
+	inexact    error
 	submission bool
 	sealed     bool
 	// injected names the inputs an admission injected: a later admission
@@ -57,15 +68,24 @@ type RunLaunchPreimage struct {
 	admitted bool
 }
 
-// FreezeRunLaunch is phase 0: it copies launch, validated by the exact
-// record codec, into a new preimage, stamped with what phase 0 records of
-// its launcher (stampLaunchFacts) as FreezeRunCreateSpec stamps it; the
-// caller's launch is left untouched. The store mints the binding (ADR-181
-// D2, D4): a child shares its parent's, which ctx carries as it carries a
-// NewRunInvocation child's; a root's ctx carries none. launch must leave
-// every field the store mints at its zero value (runFieldPhases), carry no
-// checkpoint, pause handoff or frozen program (a resume is not a birth), and
-// not be a listing projection.
+// FreezeRunLaunch is phase 0: it copies launch, read once (readLaunch), into
+// a new preimage, stamped with what phase 0 records of its launcher
+// (stampLaunchFacts) as FreezeRunCreateSpec stamps it; the caller's launch is
+// left untouched. The store mints the binding (ADR-181 D2, D4): a child
+// shares its parent's, which ctx carries as it carries a NewRunInvocation
+// child's; a root's ctx carries none. launch must leave every field the store
+// mints at its zero value (runFieldPhases), carry no checkpoint, pause
+// handoff or frozen program (a resume is not a birth), and not be a listing
+// projection.
+//
+// The binding is read at the seal, so phase 0 refuses no input a legacy
+// birth stores: inputs the exact codec refuses (a string or a name that is
+// no UTF-8, a value with its own JSON or text codec such as a time.Time or a
+// json.RawMessage, a struct) are held as the legacy record reads them back,
+// and only a birth that records its inputs exactly refuses them, at its seal
+// (SealLaunchBirth). Inputs neither the exact codec nor encoding/json holds
+// (a non-finite number, a cycle) are refused here, as a legacy birth refuses
+// them.
 func FreezeRunLaunch(ctx context.Context, launch *Run) (*RunLaunchPreimage, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
@@ -88,11 +108,11 @@ func FreezeRunLaunch(ctx context.Context, launch *Run) (*RunLaunchPreimage, erro
 	}
 	stamped := *launch
 	stampLaunchFacts(ctx, &stamped)
-	frozen, err := copyLaunchExact(ctx, &stamped)
+	read, err := readLaunch(ctx, &stamped)
 	if err != nil {
 		return nil, err
 	}
-	return &RunLaunchPreimage{spec: spec, launch: frozen, exact: true}, nil
+	return &RunLaunchPreimage{spec: spec, launch: read.run, exact: true, inexact: read.inexact}, nil
 }
 
 // FreezeRunCreateSpec is phase 0 of a RunCreateSpec birth, the creators'
@@ -191,6 +211,67 @@ func setMintedFields(launch *Run) []string {
 	}
 	slices.Sort(set)
 	return set
+}
+
+// launchReading is phase 0's reading of a launch (readLaunch).
+type launchReading struct {
+	// run is the launch, copied.
+	run Run
+	// inexact is the exact codec's refusal of the launch's inputs, nil when
+	// run holds their exact copy.
+	inexact error
+}
+
+// readLaunch is phase 0's one reading of a launch's inputs (ADR-181 D3). It
+// copies launch through the exact codec (copyLaunchExact) when the codec
+// copies the inputs. Otherwise it copies launch with its inputs as a legacy
+// record reads them back (legacyLaunchInputs), and keeps the codec's
+// refusal: a legacy birth stores those inputs, a birth that records its
+// inputs exactly refuses them (SealLaunchBirth). A launch's inputs are the
+// only values the codec owns (checkLaunchValues), so its refusal of the
+// launch is theirs.
+//
+// An input the codec copies keeps its exact value on a legacy birth too:
+// encoding/json writes the copy as it writes the input, so the legacy record
+// is the same, and a legacy BSON record keeps the input's numeric kind.
+func readLaunch(ctx context.Context, launch *Run) (launchReading, error) {
+	frozen, err := copyLaunchExact(ctx, launch)
+	if err == nil || !errors.Is(err, valuecodec.ErrUnsupportedValue) {
+		return launchReading{run: frozen}, err
+	}
+	inexact := fmt.Errorf("%w: run %s: the exact codec refuses its launch inputs: %w", ErrRunLaunchPreimage, launch.ID, err)
+	inputs, err := legacyLaunchInputs(launch.Inputs)
+	if err != nil {
+		return launchReading{}, fmt.Errorf("%w; a legacy record cannot hold them either: %w", inexact, err)
+	}
+	read := *launch
+	read.Inputs = inputs
+	if frozen, err = copyLaunchExact(ctx, &read); err != nil {
+		return launchReading{}, err
+	}
+	return launchReading{run: frozen, inexact: inexact}, nil
+}
+
+// legacyLaunchInputs is inputs as a legacy record reads them back: written by
+// encoding/json, as the legacy record codec writes a run
+// (EncodeValueRecordJSON), and read back with each number kept as the text
+// it was written as (json.Number), so that encoding/json writes the reading
+// as it wrote inputs. A name or a string that is no UTF-8 reads one U+FFFD
+// per byte that starts no UTF-8 sequence; two names that read the same read
+// as the one encoding/json writes last, the later in byte order of the names
+// as given.
+func legacyLaunchInputs(inputs map[string]any) (map[string]any, error) {
+	raw, err := json.Marshal(inputs)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var read map[string]any
+	if err := dec.Decode(&read); err != nil {
+		return nil, err
+	}
+	return read, nil
 }
 
 // copyLaunchExact copies launch through the exact run codec: the round trip
@@ -469,12 +550,20 @@ type sealedLaunchBirth struct {
 // run res minted, encoding its document's one encoding, and insert the
 // store's database operations, which receive a copy of encoding on every
 // call and call res.Verify first. Sealing p ends its admission.
+//
+// A birth in a format other than the legacy one records its inputs exactly:
+// it is refused when the exact codec refused the launch's inputs at phase 0
+// (readLaunch), whose reading the store would otherwise record in their
+// place. The preimage stays unsealed, and nothing was written.
 func SealLaunchBirth(p *RunLaunchPreimage, res *LaunchResolution, born *Run, encoding []byte, insert func(context.Context, []byte) error) (RunLaunchBirth, error) {
 	if p == nil || res == nil || born == nil || insert == nil || len(encoding) == 0 {
 		return nil, fmt.Errorf("%w: an incomplete seal", ErrRunLaunchPreimage)
 	}
 	if born.ID != res.spec.ID || born.BirthID == "" || born.ExecutionEpoch == "" || born.CASVersion != 1 || born.CreatedAt.IsZero() {
 		return nil, fmt.Errorf("%w: run %s: the seal holds no minted birth", ErrRunLaunchPreimage, res.spec.ID)
+	}
+	if p.inexact != nil && ValueFormat(born.FormatVersion) != LegacyValueFormat {
+		return nil, fmt.Errorf("%w, and its birth in format %d × protocol %d records them exactly", p.inexact, born.FormatVersion, born.DataProtocol)
 	}
 	p.sealed = true
 	return &sealedLaunchBirth{run: *born, encoding: slices.Clone(encoding), insert: insert}, nil
