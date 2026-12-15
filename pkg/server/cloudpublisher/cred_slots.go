@@ -145,7 +145,7 @@ func (p *Publisher) admitCredSlots(ctx context.Context, runID string, wants []cr
 	}
 	var held []heldCredSlot
 	for _, w := range wants {
-		adm, err := ledger.ReserveCredSlot(ctx, w.fingerprint, runID, w.max)
+		adm, err := reserveCredSlot(ctx, ledger, w, runID)
 		if err != nil {
 			p.releaseCredSlots(ctx, runID, held)
 			return nil, nil, fmt.Errorf("cloudpublisher: run %s: reserve a slot of api-key(%s) %q: %w", runID, w.provider, w.name, err)
@@ -157,6 +157,19 @@ func (p *Publisher) admitCredSlots(ctx context.Context, runID string, wants []cr
 		held = append(held, heldCredSlot{credSlotWant: w, token: adm.At, at: adm.At})
 	}
 	return held, nil, nil
+}
+
+// reserveCredSlot asks ledger for one slot of w's key for runID
+// (store.CredSlotStore.ReserveCredSlot) without the run data binding ctx
+// carries. On a full key the reservation's reconcile reads the run document
+// of each holder and evicts the ones that no longer spend the key
+// (store.CredSlotHolderStale); bound to the asking run (a launch born Exact ×
+// Incarnation, past its birth; the resume of such a run), each read of
+// another run is refused, a refused read keeps its holder, and a key full of
+// ended runs refuses the asking run. The reservation writes the ledger alone,
+// never a run document.
+func reserveCredSlot(ctx context.Context, ledger store.CredSlotStore, w credSlotWant, runID string) (store.CredSlotAdmission, error) {
+	return ledger.ReserveCredSlot(store.WithoutRunDataBinding(ctx), w.fingerprint, runID, w.max)
 }
 
 // releaseCredSlots gives back the slots held for runID — the undo of an
@@ -303,7 +316,7 @@ func (p *Publisher) reassertLaunchSlots(ctx context.Context, runID string, held 
 			out[i].at = re.At
 			continue
 		}
-		adm, err := ledger.ReserveCredSlot(ctx, h.fingerprint, runID, h.max)
+		adm, err := reserveCredSlot(ctx, ledger, h.credSlotWant, runID)
 		if err != nil {
 			p.countLaunchReassert(metrics.CapacityLaunchError)
 			return slices.Delete(out, i, i+1), nil, fmt.Errorf("cloudpublisher: run %s: reserve again the slot of api-key(%s) %q lost before publishing: %w", runID, h.provider, h.name, err)

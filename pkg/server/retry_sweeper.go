@@ -134,8 +134,10 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 
 	// Claim first, act second. The CAS is what makes this safe to run on
 	// every replica: the loser simply moves on, and an operator who resumed
-	// the run in the meantime has already invalidated the claim.
-	won, err := retryStore.ClaimRunRetry(runCtx, ref.ID, ref.RetryAfter())
+	// the run in the meantime has already invalidated the claim. A run born
+	// Exact × Incarnation is claimed under its binding, which the rest of the
+	// pass keeps (claimRunRetry).
+	runCtx, won, err := s.claimRunRetry(runCtx, retryStore, ref)
 	if err != nil {
 		s.warnf("retry sweeper: claim %s: %v", ref.ID, err)
 		return
@@ -457,6 +459,27 @@ func (s *Server) resumeDueRetry(ctx context.Context, retryStore store.RunRetrySt
 	})
 	s.infof("retry sweeper: run %s (tenant %s) resumed after its provider quota window reopened (attempt %d)",
 		ref.ID, ref.TenantID, retryAttempts(ref))
+}
+
+// claimRunRetry claims ref's due retry (store.RunRetryStore.ClaimRunRetry)
+// and returns the context the pass goes on under. A run born Exact ×
+// Incarnation refuses a claim made without its binding
+// (store.ErrRunDataBindingRequired), and the refused claim wrote nothing: the
+// run is read through the door (store.ObserveRun) and claimed again under the
+// binding the door returns, which the rest of the pass keeps for its reads of
+// the run, its writes to it and the resume it hands it to. A protocol-0 run is
+// claimed and handled under ctx, unbound, as it always was.
+func (s *Server) claimRunRetry(ctx context.Context, retryStore store.RunRetryStore, ref mongostore.RetryDueRef) (context.Context, bool, error) {
+	won, err := retryStore.ClaimRunRetry(ctx, ref.ID, ref.RetryAfter())
+	if !errors.Is(err, store.ErrRunDataBindingRequired) {
+		return ctx, won, err
+	}
+	bound, _, observeErr := store.ObserveRun(ctx, s.cfg.Store, ref.ID)
+	if observeErr != nil {
+		return ctx, false, fmt.Errorf("%w, and the run could not be read through its binding: %w", err, observeErr)
+	}
+	won, err = retryStore.ClaimRunRetry(bound, ref.ID, ref.RetryAfter())
+	return bound, won, err
 }
 
 // The frozen-program annotations of iterion_runs_retry_resumed_total, counted

@@ -106,16 +106,27 @@ func (b *launchBirth) birth(ctx context.Context, runs store.RunStore, runID stri
 }
 
 // bornContexts are ctx bound to the run a birth committed (bornContext):
-// bound keeps ctx's cancellation, for the launch's later writes; rollback is
-// the same binding over ctx without its cancellation, for the rollback that
-// ends the committed row once a later step failed. A request cancelled after
-// the commit refuses bound (the binding reads ctx.Err()) and never rollback,
-// so the rollback still reaches the row. Both carry ctx's values, so any
-// other refusal is the same for both: rollback is bound first, and on its
-// refusal neither is returned.
-func bornContexts(ctx context.Context, born *store.Run) (bound, rollback context.Context, err error) {
+// bound, for the launch's later writes (phase 3), and rollback, the same
+// binding over ctx without its cancellation, for the rollback that ends the
+// committed row once a later step failed. Both carry ctx's values, so any
+// refusal other than ctx's own cancellation is the same for both: rollback
+// is bound first, and on its refusal neither is returned.
+//
+// A queued launch's bound keeps ctx's cancellation: its publication observes
+// the request, as a legacy launch's does. A request cancelled after the commit
+// refuses that bound (the binding reads ctx.Err()) and never rollback, so the
+// rollback still reaches the row. A park's bound is rollback: a park needs no
+// request past its commit (a legacy launch persists its park in that commit),
+// so a request cancelled after the commit refuses none of the park's own
+// writes (the attachments' promotion, and on a store without a capacity park
+// the status write and the retry's arming), and the park stands with its
+// retry armed.
+func bornContexts(ctx context.Context, born *store.Run, park bool) (bound, rollback context.Context, err error) {
 	if rollback, err = bornContext(context.WithoutCancel(ctx), born); err != nil {
 		return nil, nil, err
+	}
+	if park {
+		return rollback, rollback, nil
 	}
 	if bound, err = bornContext(ctx, born); err != nil {
 		return nil, rollback, err
