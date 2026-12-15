@@ -160,3 +160,38 @@ func TestChannelBuildErrorArmsEmpty(t *testing.T) {
 		t.Errorf("a failed channel still advertises a root %q — a backend would --add-dir a hole", rec.channelRoot)
 	}
 }
+
+// The plugin and library tiers report the FILE <name>/SKILL.md as owned, not
+// its directory. Each such skill pins under its directory's name: two of them
+// must not collapse onto one "SKILL" entry.
+func TestMirrorSkillChannel_DirectoryFormFilesPinUnderTheirDirectory(t *testing.T) {
+	workDir := t.TempDir()
+	mirrored := filepath.Join(workDir, ".claude", "skills")
+	alpha := writeSkill(t, mirrored, "alpha/SKILL.md", "---\ndescription: alpha\n---\nAlpha body.\n")
+	beta := writeSkill(t, mirrored, "beta/SKILL.md", "---\ndescription: beta\n---\nBeta body.\n")
+	// A file the checkout planted beside an owned SKILL.md: the owned entry is
+	// the file, so the channel must not carry its directory.
+	writeSkill(t, mirrored, "alpha/planted.md", "planted\n")
+
+	root, allowlist, err := mirrorSkillChannel(workDir, []string{alpha, beta}, testMirrorPass(t, workDir, store.RunTrustFork), nil)
+	if err != nil {
+		t.Fatalf("mirrorSkillChannel: %v", err)
+	}
+	if len(allowlist) != 2 {
+		t.Fatalf("allowlist = %v, want alpha and beta", allowlist)
+	}
+	for name, body := range map[string]string{"alpha": "Alpha body.", "beta": "Beta body."} {
+		want := filepath.Join(root, ".claude", "skills", name, "SKILL.md")
+		if got := allowlist[name]; got != want {
+			t.Errorf("allowlist[%s] = %q, want %q", name, got, want)
+			continue
+		}
+		got, err := os.ReadFile(want)
+		if err != nil || !strings.Contains(string(got), body) {
+			t.Errorf("pinned %s = (%q, %v), want the owned bytes", name, got, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude", "skills", "alpha", "planted.md")); !os.IsNotExist(err) {
+		t.Errorf("the channel carried the checkout's planted file beside an owned SKILL.md: %v", err)
+	}
+}

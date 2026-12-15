@@ -95,10 +95,20 @@ func mirrorSkillChannel(workDir string, owned []string, pass *mirrorPass, logger
 			continue
 		}
 		stem := strings.TrimSuffix(name, filepath.Ext(name))
+		dst := filepath.Join(dest, name)
+		if strings.EqualFold(name, "SKILL.md") {
+			// The plugin and library tiers own the FILE <name>/SKILL.md (its
+			// directory may hold what the checkout planted): the skill is
+			// named after that directory, and only the file is carried.
+			stem = filepath.Base(filepath.Dir(ownedPath))
+			dst = filepath.Join(dest, stem, "SKILL.md")
+		}
 		if _, taken := allowlist[stem]; taken {
 			continue
 		}
-		dst := filepath.Join(dest, name)
+		if err := wr.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return "", nil, fmt.Errorf("runtime: skill channel: create %q: %w", stem, err)
+		}
 		if err := wr.CopyWithin(ownedPath, dst); err != nil {
 			return "", nil, fmt.Errorf("runtime: skill channel: copy %q: %w", name, err)
 		}
