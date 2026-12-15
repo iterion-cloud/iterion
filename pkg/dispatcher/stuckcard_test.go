@@ -45,6 +45,48 @@ func TestDecideStuckCard(t *testing.T) {
 		{"finished completes the card", run(store.RunStatusFinished), nil, StuckComplete},
 		{"terminal failure files the card", run(store.RunStatusFailed), nil, StuckFail},
 		{"resumable goes back to the retry machinery", run(store.RunStatusFailedResumable), nil, StuckRepark},
+		// A run parked failed_resumable on a fleet verdict, with no
+		// continuation: a resume or a relaunch on this fleet meets the
+		// same refusal, so the card is filed failed — never returned to
+		// the pool to be refused again.
+		{"engine-floor refusal with no continuation files the card", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureBotRequiresNewerEngine
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckFail},
+		// IR_UNLOADABLE is no fleet verdict: a resume re-resolves the
+		// program and cures its digest-mismatch and legacy-ref causes.
+		{"unloadable IR with no continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureIRUnloadable
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckRepark},
+		// Controls: the filing needs BOTH a fleet verdict and a
+		// continuation known to be final.
+		{"deterministic code with an unknown continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureBotRequiresNewerEngine
+		}), nil, StuckRepark},
+		{"transient code with no continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureNetworkTransient
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckRepark},
+		{"re-executable code with no continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureSchemaValidation
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckRepark},
+		// Deterministic codes a resume cures keep the repark: the shared
+		// classification says the same step fails again, not that the
+		// run is beyond a resume.
+		{"DLQ-parked run with no continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureDLQParked
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckRepark},
+		{"admission schema mismatch with no continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureQueueSchemaMismatch
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckRepark},
+		{"bot-defined code with no continuation reparks", run(store.RunStatusFailedResumable, func(r *store.Run) {
+			r.FailureCode = store.FailureCode("BUDGET_GUARD")
+			r.ContinuationState = store.ContinuationFinal
+		}), nil, StuckRepark},
 		{"unknown status conserved never guessed", run(store.RunStatus("weird_future_state")), nil, StuckKeep},
 	}
 	for _, tc := range cases {
@@ -93,6 +135,14 @@ func TestDecideStuckCard_CardContext(t *testing.T) {
 	}
 	if got := DecideStuckCard(resumable, nil, inRunning); got.Action != StuckRepark {
 		t.Fatalf("resumable + running card = %s, want repark", got.Action)
+	}
+	// The brake holds only a repark: a run settled on a fleet verdict is
+	// a filing row, which declines the parked card and frees its claim
+	// (ShouldFileStuckCard), the way a terminal failure does.
+	floorSettled := &store.Run{ID: "r1", Status: store.RunStatusFailedResumable,
+		FailureCode: store.FailureBotRequiresNewerEngine, ContinuationState: store.ContinuationFinal}
+	if got := DecideStuckCard(floorSettled, nil, parked); got.Action != StuckFail {
+		t.Fatalf("fleet-verdict run + parked card = %s (%s), want fail", got.Action, got.Reason)
 	}
 	// ...and the conservative row EXPIRES: once no stamp can credibly be
 	// in flight any more, holding the card only hides it.

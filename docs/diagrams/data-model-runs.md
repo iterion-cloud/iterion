@@ -428,7 +428,6 @@ stateDiagram-v2
     paused_waiting_human --> cancelled: operator cancel, or a rewind or restore claim
     paused_operator --> cancelled: operator cancel, or a rewind or restore claim
     failed_resumable --> cancelled: operator cancel, or a rewind or restore claim
-    failed_resumable --> failed: the runner's engine-floor refusal - BOT_REQUIRES_NEWER_ENGINE
     failed_resumable --> queued: cloud resume
     cancelled --> queued: cloud operator resume
 %% a local resume has no queue: it CASes to running from the four resumable statuses

@@ -200,17 +200,18 @@ func (r *Runner) floorRefusedRun(ctx context.Context, runID string) *store.Run {
 // It executed when its delivery resumes it — a resume, or a launch the
 // admission converted (dispositionForStatus: a checkpoint on a queued run, a
 // failed_resumable park, an orphan adopted from running) — or when it carries
-// a checkpoint a launch was not converted on (a running doc no lease authority
-// can adopt, or whose adoption's write failed). A run that could not be read
-// (nil) settles failed_resumable too: that status loses no checkpoint, and
-// the resume of a run without one restarts from its entry. The cure (a
-// deploy, a bot edit, the escape hatch) is then followed by a resume, never a
-// re-launch that would re-run every node. Its code, BOT_REQUIRES_NEWER_ENGINE,
-// is one the shared classification calls deterministic (pkg/retrypolicy), and
-// its continuation is final: a redelivery of the same message is dropped on
-// it (queue.Admit) and no automation resumes it onto the fleet that refused
-// it. Only a launch the admission did not convert, whose run carries no
-// checkpoint, ends terminal failed.
+// a checkpoint a launch was not converted on (a running orphan whose
+// adoption's write failed). A run that could not be read (nil) settles
+// failed_resumable too — that status loses no checkpoint, and the resume of a
+// run without one restarts from its entry — unless it is a resume still
+// queued, which is released back to the status it was resumed from
+// (releaseRefusedResume). The cure (a deploy, a bot edit, the escape hatch) is
+// then followed by a resume, never a re-launch that would re-run every node.
+// Its code, BOT_REQUIRES_NEWER_ENGINE, is one the shared classification calls
+// deterministic (pkg/retrypolicy), and its continuation is final: a redelivery
+// of the same message is dropped on it (queue.Admit) and no automation
+// resumes it onto the fleet that refused it. Only a launch the admission did
+// not convert, whose run carries no checkpoint, ends terminal failed.
 func floorRefusalStatus(msg *queue.RunMessage, run *store.Run) store.RunStatus {
 	if msg.Resume != nil || run == nil || run.Checkpoint != nil {
 		return store.RunStatusFailedResumable
