@@ -55,9 +55,13 @@ type Entry struct {
 	Apply *ApplyRecord `json:"apply,omitempty" bson:"apply,omitempty"`
 	// Verify is the last verification.
 	Verify *VerifyRecord `json:"verify,omitempty" bson:"verify,omitempty"`
-	// History lists every action taken on the step, oldest first.
-	History   []Event   `json:"history,omitempty" bson:"history,omitempty"`
-	UpdatedAt time.Time `json:"updated_at" bson:"updated_at"`
+	// History lists the actions taken on the step, oldest first: every
+	// one but the failed applies older than the last HistoryFailuresKept,
+	// which FailuresDropped counts.
+	History []Event `json:"history,omitempty" bson:"history,omitempty"`
+	// FailuresDropped counts the failed applies History no longer lists.
+	FailuresDropped int64     `json:"failures_dropped,omitempty" bson:"failures_dropped,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at" bson:"updated_at"`
 }
 
 // Recorded names what the ledger records of the step, as the boot floor's
@@ -128,6 +132,34 @@ type Event struct {
 	Count       int64     `json:"count" bson:"count"`
 	Fingerprint string    `json:"fingerprint,omitempty" bson:"fingerprint,omitempty"`
 	Error       string    `json:"error,omitempty" bson:"error,omitempty"`
+}
+
+// HistoryFailuresKept is how many failed applies an entry's History lists:
+// the most recent ones. Each records an error of up to RecordedErrorBytes,
+// and an apply that fails again and again would otherwise grow the entry
+// past what one Mongo document holds (16 MiB) after about a thousand
+// failures; the command's error carries each failure whole.
+const HistoryFailuresKept = 64
+
+// record appends ev to the entry's History; past HistoryFailuresKept
+// failed applies, the oldest is taken out and counted in FailuresDropped.
+func (e *Entry) record(ev Event) {
+	e.History = append(e.History, ev)
+	failures := 0
+	for _, h := range e.History {
+		if h.Kind == EventApplyFailed {
+			failures++
+		}
+	}
+	for i := 0; failures > HistoryFailuresKept && i < len(e.History); {
+		if e.History[i].Kind != EventApplyFailed {
+			i++
+			continue
+		}
+		e.History = slices.Delete(e.History, i, i+1)
+		e.FailuresDropped++
+		failures--
+	}
 }
 
 // CensusFingerprint is the fingerprint of the entry's census, empty when

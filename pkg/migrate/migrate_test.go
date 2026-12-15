@@ -3,6 +3,7 @@ package migrate_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -264,3 +265,73 @@ func (f *fixedCensus) Census(context.Context, migrate.Source) (migrate.Census, e
 	return f.c, nil
 }
 func (f *fixedCensus) Apply(context.Context, migrate.Target, int64) (int64, error) { return 0, nil }
+
+// failingStep is a step whose every apply fails, naming its attempt.
+type failingStep struct{ attempts int }
+
+func (*failingStep) ID() string                         { return "always-fails" }
+func (*failingStep) Summary() string                    { return "an apply that always fails" }
+func (*failingStep) Requirements() migrate.Requirements { return migrate.Requirements{} }
+func (*failingStep) Census(context.Context, migrate.Source) (migrate.Census, error) {
+	return migrate.Census{Fingerprint: "sha256:fixed", Count: 1}, nil
+}
+func (s *failingStep) Apply(context.Context, migrate.Target, int64) (int64, error) {
+	s.attempts++
+	return 0, fmt.Errorf("attempt %d fails", s.attempts)
+}
+func (*failingStep) Verify(context.Context, migrate.Source) (int64, error) { return 1, nil }
+
+// An apply that fails again and again keeps the last HistoryFailuresKept
+// failures in its entry's history and counts the ones before them: one
+// failure past the cap drops the oldest, and every other action stays.
+func TestTheHistoryKeepsTheLastFailedAppliesAndCountsTheRest(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	h, err := migrate.OpenFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	step := &failingStep{}
+	reg, err := migrate.NewRegistry(step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := migrate.NewFSLedger(root)
+	r := &migrate.Runner{Registry: reg, Ledger: ledger, Handles: h, Capabilities: migrate.NewCapabilities(), Actor: "history-test"}
+	if _, err := r.Census(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Apply(ctx, nil, migrate.ApplyOptions{}); err == nil {
+		t.Fatal("the failing apply succeeded")
+	}
+	for range migrate.HistoryFailuresKept {
+		if _, err := r.Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); err == nil {
+			t.Fatal("the failing resume succeeded")
+		}
+	}
+	e, ok, err := ledger.Entry(ctx, step.ID())
+	if err != nil || !ok {
+		t.Fatalf("entry: ok %v err %v", ok, err)
+	}
+	kinds := map[migrate.EventKind]int{}
+	var failures []string
+	for _, ev := range e.History {
+		kinds[ev.Kind]++
+		if ev.Kind == migrate.EventApplyFailed {
+			failures = append(failures, ev.Error)
+		}
+	}
+	if step.attempts != migrate.HistoryFailuresKept+1 {
+		t.Fatalf("%d attempts, want %d", step.attempts, migrate.HistoryFailuresKept+1)
+	}
+	if len(failures) != migrate.HistoryFailuresKept || e.FailuresDropped != 1 {
+		t.Fatalf("history lists %d failed applies and counts %d dropped, want %d listed and 1 dropped", len(failures), e.FailuresDropped, migrate.HistoryFailuresKept)
+	}
+	if strings.Contains(failures[0], "attempt 1 fails") || !strings.Contains(failures[len(failures)-1], fmt.Sprintf("attempt %d fails", step.attempts)) {
+		t.Fatalf("failures kept run from %q to %q, want the oldest dropped and the last kept", failures[0], failures[len(failures)-1])
+	}
+	if kinds[migrate.EventCensus] != 1 || kinds[migrate.EventApplyStart] != 1 || kinds[migrate.EventResume] != migrate.HistoryFailuresKept {
+		t.Fatalf("history kinds %v: an action other than a failed apply was dropped", kinds)
+	}
+}

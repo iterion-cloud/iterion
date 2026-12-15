@@ -25,7 +25,9 @@
 // second Apply of a done step is a no-op recorded as such, and a step
 // that needs a compiled capability refuses to apply on a binary that
 // lacks it. A step whose records only some stores hold implements Scoped:
-// on another store it is reported not applicable and recorded nowhere.
+// on another store it is reported not applicable and recorded nowhere. A
+// step with an AppliedNotes(changed int64) []string method adds its notes
+// to the report of an apply that changed records.
 //
 // A census item (CensusItem) is a count with no apply: it reads the same
 // read-only Source, the runner reports it beside the steps' censuses
@@ -88,6 +90,14 @@ type Scoped interface {
 	// migrates; when it does not, reason says why and names where the
 	// records live instead.
 	AppliesTo(b Backend) (applies bool, reason string)
+}
+
+// appliedNoter is a Step whose apply leaves the operator something to act
+// on once it has changed records: a step that has an AppliedNotes method
+// sees the notes it returns for the records changed join the apply's
+// report. A step without one reports an apply by its count alone.
+type appliedNoter interface {
+	AppliedNotes(changed int64) []string
 }
 
 // appliesTo is the runner's reading of Scoped: whether s applies to b, and
