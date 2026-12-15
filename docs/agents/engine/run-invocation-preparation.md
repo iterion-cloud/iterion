@@ -6,8 +6,12 @@ The staged store API is in [run birth](run-birth.md).
 
 Before executor construction, `store.PrepareRunInvocation` selects one mode:
 `ExistingRunInvocation` loads an existing run; `NewLegacyRunInvocation` creates
-exclusively; `ReservedRunInvocation` consumes an explicit birth reservation.
-Missing pickups never become births, and duplicate births are never adopted.
+exclusively; `ReservedRunInvocation` consumes an explicit birth reservation;
+`LaunchBirthInvocation` births a launch preimage (`store.PersistLaunchBirth`)
+under the store's birth policy. The local launchers birth through it: `iterion
+run`, the dry run of `iterion validate --exec`, the dispatcher's engine runner,
+the runview in-process launch, botreplay's `Record` and `Engine.Run`'s direct
+birth. Missing pickups never become births, and duplicate births are never adopted.
 The reserved mode retains a validated receipt even with a publication error,
 for retirement only. Invalid receipts grant no cleanup ownership. `OwnedBirth`
 is an accounting fact, not execution permission. Normal exact births remain
@@ -34,8 +38,18 @@ has a separate prepared ID after the parent operations. Its launcher requires
 the parent's existing binding before choosing the child's ID and format
 intention; absent parent binding cannot silently downgrade an exact parent. A parent with exact format is typed-refused by
 the currently legacy-only child birth path. A dryrun pass instead owns a
-separate disposable legacy store; cancellation before birth is still reported
-as a timed-out simulation, not a fabricated persisted run.
+separate disposable store, and its run is born under that store's birth policy
+(ADR-181 D5c); cancellation before birth is still reported as a timed-out
+simulation, not a fabricated persisted run.
+
+A launch preimage reads the launch's inputs once, at phase 0
+(`store.FreezeRunLaunch`). Inputs the exact codec refuses (a string or a name
+that is no UTF-8, a `time.Time`, a `json.RawMessage`, a struct) are held as the
+legacy JSON record reads them back, so a legacy birth records what
+`NewLegacyRunInvocation` recorded; only a birth in the exact format refuses
+them, at its seal (`store.SealLaunchBirth`, typed `ErrRunLaunchPreimage`). The
+launcher hands the engine and the executor its inputs as given, a `--var`'s
+argv bytes included, and a legacy start saves those, as before the port.
 
 A format refusal stops failure recording, automatic retry and completion
 projections about the successor. Service completion callbacks still return the
