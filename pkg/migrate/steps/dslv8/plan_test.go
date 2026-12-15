@@ -487,9 +487,11 @@ func TestACensusPinsTheFixersOutput(t *testing.T) {
 // admission then accepts the rewritten bundle (floorGap). A declared floor
 // above it is kept.
 func TestTheFloorARewriteWritesKeepsWhatTheManifestAsks(t *testing.T) {
+	// floortest:exempt CatalogTaxonomySince — the key's floor is compared with the sources' own need, never assumed above it: the case holds whatever order the release cut gives the two.
+	keyFloor := laterRelease(t, bundle.CatalogTaxonomySince, sourcesNeed(t, looseV7Bot))
 	for name, c := range map[string]struct{ requires, want string }{
-		"no requires":            {"", ">= " + bundle.CatalogTaxonomySince},
-		"requires below the key": {"requires:\n  iterion: \">= 3.0.0\"\n", ">= " + bundle.CatalogTaxonomySince},
+		"no requires":            {"", ">= " + keyFloor},
+		"requires below the key": {"requires:\n  iterion: \">= 3.0.0\"\n", ">= " + keyFloor},
 		"requires above the key": {"requires:\n  iterion: \">= 99.0.0\"\n", ">= 99.0.0"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -587,4 +589,31 @@ func TestTheReportSaysEachRemedyOncePerConstruct(t *testing.T) {
 		}
 	}
 	t.Fatalf("no left line for %s", first.Construct)
+}
+
+// sourcesNeed is the release the rewrite of src alone needs, its manifest
+// aside.
+func sourcesNeed(t *testing.T, src string) string {
+	t.Helper()
+	p := planOf(t, &Step{}, botsource.BotSource{ID: "row-src", TenantID: "team-v", Slug: "src", Version: 2, Origin: "tenant",
+		Files: map[string]string{"main.bot": src}})
+	need, _ := bundle.RequiredRelease(bundle.MaxSyntaxRequirements(map[string]string{"main.bot": p.files["main.bot"]}))
+	return need
+}
+
+// laterRelease is the later of two releases; an empty one (no floor) is
+// below any.
+func laterRelease(t *testing.T, a, b string) string {
+	t.Helper()
+	if a == "" || b == "" {
+		return a + b
+	}
+	c, ok := bundle.CompareVersions(a, b)
+	if !ok {
+		t.Fatalf("releases %q and %q do not compare", a, b)
+	}
+	if c < 0 {
+		return b
+	}
+	return a
 }
