@@ -38,6 +38,8 @@ func decodedSecretValues(t *testing.T, manifest []byte) map[string]bool {
 func TestRenderRefreshedSecret(t *testing.T) {
 	r := &Run{
 		namespace:             "ns",
+		podName:               "iterion-run-x",
+		podUID:                "pod-uid-x",
 		secretFilesSecretName: "iterion-run-x-secret-files",
 		info:                  sandbox.RunInfo{RunID: "x", FriendlyName: "friendly"},
 		secretFiles: []sandbox.SecretFileMount{

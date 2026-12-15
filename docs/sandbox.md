@@ -2941,7 +2941,12 @@ Architecture:
   on `HostCloud` is `kubernetes → noop`.
 - For each iterion run, the driver renders a Pod manifest from
   the resolved `sandbox.Spec` (image, env, user, workspaceFolder,
-  postCreate) and applies it via `kubectl apply -f -`.
+  postCreate) and applies it via `kubectl apply -f -`. The per-run
+  Secrets (the `as: file` secrets and the egress CA) are written right
+  after, by server-side apply (`kubectl apply --server-side
+  --field-manager=iterion-sandbox`), owned by that pod: the kubelet holds
+  the pod's start until their mount resolves, and deleting the pod deletes
+  them.
 - The pod's PID 1 is `sleep infinity`; subsequent `claw`, `claude_code`, pi,
   Kimi, Grok, and direct tool-node commands reach in via `kubectl exec`.
   Codex is the exception: its pinned SDK cannot use Iterion's outer
@@ -3013,16 +3018,17 @@ Architecture:
 SIGKILLed / OOM-killed / node-evicted mid-run never runs it, so its
 sandbox pod, both Secrets — including the one holding **plaintext BYOK/
 forge credentials** — and the NetworkPolicy would otherwise leak with no
-TTL. Three cooperating mechanisms GC them without relying on `Cleanup`:
+TTL. Four cooperating mechanisms GC them without relying on `Cleanup`:
 
 - **`spec.activeDeadlineSeconds`** on the sandbox pod, derived from the
   run's `max_duration` + a 30-minute margin. A leaked pod self-fails once
   it passes the deadline instead of idling on `sleep infinity` forever.
   Runs with no `max_duration` budget get no deadline (the reaper is the
   backstop there).
-- **`ownerReference` → the runner pod** on every per-run resource (pod,
-  both Secrets, NetworkPolicy), read best-effort from the downward-API env
-  vars `ITERION_RUNNER_POD_NAME` / `ITERION_RUNNER_POD_UID`. When a runner
+- **`ownerReference` → the runner pod** on the sandbox pod and its
+  NetworkPolicy (the Secrets follow the sandbox pod), read best-effort
+  from the downward-API env vars `ITERION_RUNNER_POD_NAME` /
+  `ITERION_RUNNER_POD_UID`. When a runner
   pod is removed (rollout, drain, scale-down) the cluster cascade-GCs its
   whole sandbox footprint — closing the plaintext-credential-at-rest
   window — with no reaper round-trip. Wire them in the Helm chart via:
@@ -3036,12 +3042,21 @@ TTL. Three cooperating mechanisms GC them without relying on `Cleanup`:
   ```
 
   When unset, the pod keeps `activeDeadlineSeconds` + the reaper only.
+- **`ownerReference` → the sandbox pod** on both per-run Secrets: the
+  driver applies the pod first, reads back its UID, then writes the
+  Secrets owned by it. Whatever deletes the pod — `Cleanup`, the reaper,
+  the runner-pod cascade — deletes its Secrets through the garbage
+  collector, so a Secret the driver writes does not outlive its pod. A
+  mid-run refresh re-owns the Secret to its run's pod, so it is refused
+  once that pod is gone or replaced (a resume) and after `Cleanup`.
 - **A labelled-resource reaper** (`ReapOrphanResources`, the kubernetes
-  peer of the docker `ReapOrphanContainers`) sweeps managed pods, Secrets
-  and NetworkPolicies whose owning run is terminal/absent, at boot and on
-  a periodic tick. It targets all three kinds explicitly because they are
-  owned by the runner pod, not the sandbox pod (so deleting the pod does
-  not cascade the Secrets/NetworkPolicy). It is liveness-first, so it never
+  peer of the docker `ReapOrphanContainers`) sweeps managed pods and
+  NetworkPolicies whose owning run is terminal/absent, at boot and on a
+  periodic tick, and deletes each reaped pod's Secrets by the names it
+  derives from the pod (`<pod>-secret-files`, `<pod>-ca`). It lists no
+  Secret: the runner's Role holds no `get`, `list` or `watch` on secrets
+  (see RBAC below), and the Secrets follow their pod anyway. The NetworkPolicy is owned by
+  the runner pod, so the sweep lists it. It is liveness-first, so it never
   reaps a live run's sandbox, and runs in **two homes**:
   - **Self-hosted (filesystem store in k8s)** — in the `runview.Service`
     at boot + reconcile tick, gated on cross-process-lock authority (the
@@ -3154,22 +3169,101 @@ Security defaults applied to every sibling pod:
 | container `capabilities.drop`    | `[ALL]`                            |
 | `runAsUser` / `runAsGroup`       | from `sandbox.user` (numeric form) |
 
-RBAC: the chart provisions a `Role` (namespace-scoped, NOT
+#### Kubernetes RBAC
+
+The chart provisions a `Role` (namespace-scoped, NOT
 ClusterRole) granting the runner `pods:get/list/watch/create/delete`,
-`pods/exec:create/get`, `pods/log:get/list`, `pods/status:get`, plus
-`secrets` and `networkpolicies` (`networking.k8s.io`)
-`get/list/create/delete` (create/delete for the per-run CA + file-secrets
-Secrets and NetworkPolicy; **`list` is required by the orphan reaper** —
-see "Orphan garbage collection" above). Enable via:
+`pods/exec:create/get`, `pods/status:get`,
+`networkpolicies` (`networking.k8s.io`) `get/list/create/delete`, and
+`secrets:create/patch/delete` — **no `get`, `list`, `watch` or `update` on
+secrets, and no `pods/log`** (a log read is a GET no admission policy sees:
+granted, it would read the logs of every pod of the namespace). A Role cannot scope a verb by label or name, so a read verb on
+secrets would read every Secret of the namespace (the auth ring, the
+platform's LLM keys). The driver needs none: it writes the per-run Secrets by
+server-side apply (one PATCH: create + patch), they are owned by their
+sandbox pod, and the orphan reaper deletes them by name (see "Orphan garbage
+collection" above). The server pod shares the ServiceAccount and mounts no
+token (`automountServiceAccountToken: false`): it never calls the Kubernetes
+API.
+
+The missing read verbs do not make the account blind. A write or a delete
+answers with the object it touched — a PATCH (a server-side apply,
+`--dry-run=server` included) and a DELETE (a dry-run one with
+`propagationPolicy: Foreground` included) return the whole Secret, data and
+all — so `patch` and `delete` reach any Secret whose name is known (names
+show in pod specs); `create` admits a `kubernetes.io/service-account-token`
+Secret the token controller fills with a non-expiring token; `pods: create`
+mounts any Secret into a pod the account then execs into; and `pods/exec`
+reaches every pod of the namespace, the server's environment included. The
+chart therefore renders, with the Role, a **ValidatingAdmissionPolicy**
+(`templates/runner-admission-policy.yaml`: one policy for secrets, one for
+pods and their CONNECT subresources, each bound with `validationActions:
+[Deny]` to the release namespace and matched on the sandbox ServiceAccount's
+username, so no other identity is evaluated). Each validation closes one
+reach and names it in its refusal:
+
+| Request by the sandbox ServiceAccount | Admitted only when |
+| --- | --- |
+| any Secret request | it is not a dry-run (the driver sends none; a dry-run echoes the object and leaves nothing behind) |
+| Secret create, update, delete | the name is `iterion-run-<id>-secret-files` or `iterion-run-<id>-ca` |
+| Secret create, update | type `Opaque`; `ownerReferences` names the v1 Pod the Secret is named after; label `iterion.io/managed=true` |
+| Secret update, delete | the existing Secret already carries `iterion.io/managed=true` |
+| pod create, delete | the pod is named `iterion-run-*` |
+| pod delete | the pod carries `iterion.io/component=sandbox-run` |
+| pod create | no host namespace (`hostPID`, `hostIPC`, `hostNetwork`); every container and init container runs non-root (`runAsNonRoot`), unprivileged, with `allowPrivilegeEscalation: false`, capabilities `drop: [ALL]` and none added — the shape the driver renders; a pod sharing the node's PID namespace, or privileged, would read every process's environment and mounted Secrets on its node through `/proc` |
+| pod create | every volume is an emptyDir, the pod's own `<pod>-secret-files` / `<pod>-ca`, or a source listed in `runner.sandbox.admissionPolicy.listedVolumeSources`; no container or init container takes env from a Secret or ConfigMap (`valueFrom.secretKeyRef`, `valueFrom.configMapKeyRef`, `envFrom`); `automountServiceAccountToken: false` |
+| exec, attach, port-forward, proxy | into an `iterion-run-*` pod |
+
+The pods a run may mount beyond its own Secrets are the operator's list:
+`runner.sandbox.admissionPolicy.listedVolumeSources` takes `type:name` pairs
+(`pvc`, `configmap`, `secret`), the same pairs the runner's
+`ITERION_SANDBOX_CLOUD_MOUNT_SOURCES` lists for `sandbox.mounts`; a malformed
+pair fails the render. `imagePullSecrets` stay open: they belong on the
+namespace's ServiceAccount, whose admission plugin injects them.
+
+What the policy leaves is the runs' own material: every runner of a release
+shares the one account, so the account still writes to (and reads back, by a
+non-dry-run write the Secret's managed fields record) any run's per-run
+Secret, as it still execs into any sandbox pod. No platform Secret is
+reachable.
+
+The policy needs `admissionregistration.k8s.io/v1`, served from Kubernetes
+1.30. On an older cluster set `runner.sandbox.admissionPolicy.enabled: false`
+— the chart detects nothing, so the render stays the same offline — and the
+account keeps the reach above over **every Secret of the namespace**, read
+by name. Enable via:
 
 ```yaml
 # values-prod.yaml
 runner:
   sandbox:
     enabled: true
+    admissionPolicy:
+      enabled: true          # default; false only on Kubernetes < 1.30
+      listedVolumeSources: [] # e.g. ["pvc:shared-cache", "configmap:tool-config"]
 ```
 
-V1 limitations (deferred to V2):
+#### Upgrading a sandbox Role
+
+- **A Role bound by hand** (`serviceAccount.create: false`, the account named
+  in `serviceAccount.name`) needs `patch` on `secrets` beside `create` and
+  `delete`: the driver writes its per-run Secrets by server-side apply.
+  Without it every Start that mounts file secrets or the egress CA fails
+  `Forbidden`. `get`, `list`, `watch` and `update` on secrets can go. The
+  chart renders its admission policy only with its own ServiceAccount: an
+  operator binding the Role by hand brings the policy too (render
+  `templates/runner-admission-policy.yaml` with `serviceAccount.create=true`
+  and the account's name, or write the equivalent), or keeps the reach the
+  RBAC section above describes.
+- **Per-run Secrets an older runner wrote** carry no owner, and the reaper
+  lists no Secret any more, so nothing sweeps them. Delete them as a cluster
+  admin once, while no run is active (every per-run Secret is then stale):
+
+  ```sh
+  kubectl -n <namespace> delete secret -l iterion.io/managed=true,iterion.io/component=sandbox-run
+  ```
+
+#### V1 limitations (deferred to V2)
 
 - **Per-run NetworkPolicy** is synthesised (V2-5) **when the run's
   proxy runs** — a non-open `network:` policy, a Layer 2 rewriter
