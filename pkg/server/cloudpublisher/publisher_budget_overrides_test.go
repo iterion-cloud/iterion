@@ -322,6 +322,65 @@ func TestSubmitResumeThisResumeBudgetBeatsDocReplay(t *testing.T) {
 	if published.Budget.MaxDuration != "4h" {
 		t.Fatalf("resume wire duration = %q, want 4h — the this-resume override was silently ignored and the resumed run will die at 2h30m again (#652 part 2)", published.Budget.MaxDuration)
 	}
+	if published.Resume == nil || published.Resume.DurationReplayed {
+		t.Fatalf("resume wire spec %+v, want no duration_replayed: the resume asked its own max_duration", published.Resume)
+	}
+}
+
+// TestSubmitResumeMarksAReplayedDuration is the wire marker a resume's
+// max_duration carries (queue.ResumeSpec.DurationReplayed): set when the
+// duration on the wire is the run record's ask replayed, this resume asking
+// none, so the runner can tell it from a resume that asks the same string.
+func TestSubmitResumeMarksAReplayedDuration(t *testing.T) {
+	const launchAsk = "${S4411_PUBLISHER_TEST_DURATION:-30m}"
+	cases := []struct {
+		name     string
+		record   *store.RunBudgetOverrides
+		ask      *ir.BudgetOverrides
+		duration string
+		replayed bool
+	}{
+		{name: "a resume that asks nothing", record: &store.RunBudgetOverrides{MaxDuration: launchAsk},
+			duration: launchAsk, replayed: true},
+		{name: "a resume that asks another cap", record: &store.RunBudgetOverrides{MaxDuration: launchAsk},
+			ask: &ir.BudgetOverrides{MaxCostUSD: 5}, duration: launchAsk, replayed: true},
+		{name: "a resume that asks the launch's string again", record: &store.RunBudgetOverrides{MaxDuration: launchAsk},
+			ask: &ir.BudgetOverrides{MaxDuration: launchAsk}, duration: launchAsk},
+		{name: "a resume that asks its own duration", record: &store.RunBudgetOverrides{MaxDuration: launchAsk},
+			ask: &ir.BudgetOverrides{MaxDuration: "2h"}, duration: "2h"},
+		{name: "a record that asks no duration", record: &store.RunBudgetOverrides{MaxCostUSD: 50}},
+		{name: "a record that asks nothing"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := store.New(t.TempDir())
+			if err != nil {
+				t.Fatalf("store.New: %v", err)
+			}
+			ctx := store.WithIdentity(context.Background(), "team-a", "u1")
+			const runID = "run-replayed-duration"
+			if err := st.SaveRun(ctx, &store.Run{ID: runID, TenantID: "team-a", OwnerID: "u1",
+				Status: store.RunStatusFailedResumable, BudgetOverrides: tc.record}); err != nil {
+				t.Fatalf("seed run: %v", err)
+			}
+			var published *queue.RunMessage
+			p := &Publisher{store: st, publishRun: func(_ context.Context, m *queue.RunMessage) error { published = m; return nil }}
+			spec := runview.ResumeSpec{RunID: runID, FilePath: "wf.bot", Source: "workflow wf:\n  entry: done\n", Budget: tc.ask}
+			if err := p.SubmitResume(ctx, spec, &ir.Workflow{Name: "wf"}, &runview.CompiledSource{Hash: "hash"}); err != nil {
+				t.Fatalf("SubmitResume: %v", err)
+			}
+			if published == nil || published.Resume == nil {
+				t.Fatalf("published %+v, want a resume", published)
+			}
+			var duration string
+			if published.Budget != nil {
+				duration = published.Budget.MaxDuration
+			}
+			if duration != tc.duration || published.Resume.DurationReplayed != tc.replayed {
+				t.Fatalf("wire max_duration %q, duration_replayed %v; want %q, %v", duration, published.Resume.DurationReplayed, tc.duration, tc.replayed)
+			}
+		})
+	}
 }
 
 func TestSubmitResumeReplaysTheLaunchBudgetAsk(t *testing.T) {
@@ -360,6 +419,9 @@ func TestSubmitResumeReplaysTheLaunchBudgetAsk(t *testing.T) {
 	}
 	if published.Budget == nil || published.Budget.MaxDuration != "8h" || published.Budget.MaxCostUSD != 120 {
 		t.Fatalf("resume wire budget = %+v, want the launch ask replayed from the run doc (a nil here is the measured death at 14407s/14400s under a doc showing 8h)", published.Budget)
+	}
+	if published.Resume == nil || !published.Resume.DurationReplayed {
+		t.Fatalf("resume wire spec %+v, want duration_replayed: the max_duration is the run doc's ask replayed", published.Resume)
 	}
 }
 

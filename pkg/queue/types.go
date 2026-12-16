@@ -873,6 +873,17 @@ type ResumeSpec struct {
 	// orphaned run. Its budget ask is then the launch's, the one its birth
 	// applied, not a resume's own.
 	FromLaunch bool `json:"-"`
+	// DurationReplayed is set by the publisher when the message's
+	// RunMessage.Budget max_duration is the run record's ask replayed
+	// (Run.BudgetOverrides, runtime.ResumeReplaysDuration): this resume
+	// asks no max_duration of its own. An Exact run then executes an
+	// env-read max_duration on its birth's value, as its launch does; a
+	// resume that asks one expands it on the pod. It carries no operator
+	// choice, so it rides without a schema bump: a runner that ignores it,
+	// and a message from a publisher that does not set it, expand the
+	// replayed ask on the pod, as they did before the field, which only an
+	// Exact run (an iterion_exact build's birth) reads otherwise.
+	DurationReplayed bool `json:"duration_replayed,omitempty"`
 	// AcceptScratchLoss is the operator's consent to resume although the
 	// run's scratch does not travel — Force never gives it. It is spent by
 	// the claim of this publication: a runner applies it only while the run

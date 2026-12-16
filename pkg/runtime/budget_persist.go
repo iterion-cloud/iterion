@@ -151,6 +151,15 @@ func MergeResumeBudgetAsk(fromSpec *ir.BudgetOverrides, fromDoc *store.RunBudget
 	return base
 }
 
+// ResumeReplaysDuration reports whether the max_duration MergeResumeBudgetAsk
+// returns for fromSpec over fromDoc is the record's ask replayed: the record
+// carries one and this resume asks none. The record's ask is the launch's,
+// or an earlier resume's that asked its own (a resume persists its merged
+// ask); the record keeps no trace of which.
+func ResumeReplaysDuration(fromSpec *ir.BudgetOverrides, fromDoc *store.RunBudgetOverrides) bool {
+	return fromDoc != nil && fromDoc.MaxDuration != "" && (fromSpec == nil || fromSpec.MaxDuration == "")
+}
+
 // EffectiveBudgetSnapshot projects what a run's caps become once ask is
 // applied over the workflow's declared budget — the same "non-zero
 // wins, zero inherits" merge ApplyBudgetOverrides performs on the
