@@ -758,9 +758,11 @@ var (
 	// Every place a client's linkifier may start a link: an http(s) scheme
 	// with or without slashes, and the other schemes Element makes
 	// clickable.
-	mxLinkStart = regexp.MustCompile(`(?i)(https?|ftps?|file|sftp|mailto|xmpp|matrix|tel|magnet|sips?|im|geo|sms|callto|skype|facetime|bitcoin|news|urn):`)
+	mxLinkStart = regexp.MustCompile(`(?i)(https?|ftps?|file|sftp|rtsp|mailto|xmpp|matrix|tel|magnet|sips?|im|geo|smsto|sms|callto|skype|facetime|bitcoin):`)
+	mxPortProse = regexp.MustCompile(`^[0-9]{1,5}([\s)\],;!?]|\.(\s|$)|$)`)
 	mxNavigable = regexp.MustCompile(`^[\p{L}\p{N}._-]+$`)
 	mxLetters   = regexp.MustCompile(`^\p{L}+$`)
+	mxIPv4      = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){3}$`)
 )
 
 // mxRegHost is verify_message's registrable form, restated as the oracle.
@@ -826,6 +828,9 @@ func mxLinkHost(s string) (host string, run int, ok bool) {
 	if !strings.Contains(t, ".") && strings.Trim(t, "0123456789") != "" {
 		return "", run, false
 	}
+	if mxIPv4.MatchString(t) {
+		return t, run, true
+	}
 	if strings.Contains(t, ".") {
 		labels := strings.Split(strings.Trim(strings.ToLower(t), "."), ".")
 		tld := labels[len(labels)-1]
@@ -855,10 +860,20 @@ func mxForeignLink(text string, ok map[string]bool) string {
 		switch {
 		case scheme != "http" && scheme != "https":
 			addr := strings.TrimPrefix(rest, "//")
-			if addr != "" && !mxJSBlank([]rune(addr)[0]) && !strings.ContainsRune(":)]", []rune(addr)[0]) {
+			// `)` or `]` opens an address when an @ follows before a blank
+			// (Android's linkifier takes parentheses into a userinfo).
+			closerUserinfo := false
+			if addr != "" && strings.ContainsRune(")]", []rune(addr)[0]) {
+				word := addr
+				if k := strings.IndexFunc(addr, mxJSBlank); k >= 0 {
+					word = addr[:k]
+				}
+				closerUserinfo = strings.Contains(word, "@")
+			}
+			if addr != "" && !mxJSBlank([]rune(addr)[0]) && (closerUserinfo || !strings.ContainsRune(":)]", []rune(addr)[0])) {
 				return text[at:min(at+60, len(text))]
 			}
-		case rest != "" && (rest[0] >= '0' && rest[0] <= '9' || rest[0] == ':'):
+		case rest != "" && (mxPortProse.MatchString(rest) || rest[0] == ':'):
 			// A slashless http(s) followed by digits (a port in prose) is
 			// linked by no linkifier.
 		case navigable && !ok[mxRegHost(host)]:
@@ -932,7 +947,8 @@ func TestFeedWatch_MatrixLinksReachOnlyAllowedHosts(t *testing.T) {
 		"http://", "http:@", "@", `\`, "]", ")", "(", "<", ">", "[", "&#47;", "%40", "%2e", "%2E", "\u3002", "\uff0e", "\u00ad", "\u200b",
 		"\u0085", "»", " ", "\t", "\n", "/", ".", "evil.test", "github.com", ":443", "`", "*", "_", "x", "](", "[A](",
 		"ftp://", "mailto:", "(b.evil.test)", "x.evil.test", "/https://evil.test", "\ufeff", "`b`", "`",
-		"1", "'", "@evil.test", ";", "xmpp:", "\u0131", "\u017f", "\u0130", "\u212a", "-", "sip:"}
+		"1", "'", "@evil.test", ";", "xmpp:", "\u0131", "\u017f", "\u0130", "\u212a", "-", "sip:",
+		"\uff11", "0@", "rtsp://", ")@"}
 	for i := 0; i < 4000; i++ {
 		var b strings.Builder
 		for n := 1 + rng.Intn(8); n > 0; n-- {
@@ -1028,6 +1044,16 @@ func TestFeedWatch_MatrixVetsWhatItEmits(t *testing.T) {
 		{"\u0131https:evil.test/x", true},
 		{"Écrire à -mailto:x@evil.test", true},
 		{"Paiement bitcoin:1abc?r=https%3A%2F%2Fpay.evil.test", true},
+		// Round 7: a closer after :// that opens a userinfo, Unicode digits
+		// and digits running into an address after a slashless http(s),
+		// smsto; and no refusal for urn:/news: (no host, links nobody).
+		{"Flux vidéo : rtsp://)@evil.test/stream", true},
+		{"Miroir : ftp://):pw@evil.test/payload.exe", true},
+		{"Voir https:\uff11evil.test/x", true},
+		{"https:0@evil.test/x", true},
+		{"Envoyez smsto:+33612345678", true},
+		{"[Post](https://github.com/feed/update/urn:li:activity:123/)", false},
+		{"`urn:ietf:params:oauth:grant-type:device_code` et (news:comp.lang.python)", false},
 		// A slashless http(s) followed by anything but a blank, : or a digit
 		// is read as an address by a browser: refused, prose included.
 		{"Les schémas (http:, https:) sont gérés.", true},

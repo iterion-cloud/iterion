@@ -57,7 +57,8 @@ Authorization: Bearer <token>
   no other link start nested in it — and no text the room shows holds a
   link start a client could act on: any `scheme://` followed by an
   address, `mailto:`-like schemes, a slashless `https:` followed by
-  anything but a blank, `:` or a digit, a control character — code
+  anything but a blank, `:` or a short ASCII port number, a control
+  character — code
   included. A link labelled with its own address shows that address.
   Refused, the queue is kept and the next digest is written anew.
 - **The body is that rendering's text**, not the markdown: each link's

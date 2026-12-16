@@ -1728,10 +1728,15 @@ tool notify:
     ## backtick, quote or `>` there can open a userinfo, and the host
     ## follows. The digit exemption is http(s)'s alone — `http:80` is a port
     ## in prose — while `mailto:0day@…` is a link.)
-    MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]])'
-                    r'|(?-i:(?<![A-Za-z0-9]))(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime'
-                    r'|bitcoin|news|urn|openpgp4fpr):(?=[^\s:])'
-                    r'|(?-i:(?<![A-Za-z0-9]))https?:(?=[^\s:\d])')
+    ## (A `)` or `]` after :// is prose only when no @ follows before a
+    ## blank: Android's linkifier takes parentheses into a userinfo. The
+    ## slashless http(s) exemption is an ASCII number of 1-5 digits ended
+    ## by a blank or punctuation — a port in prose, 0.0.0.0/8 to a browser —
+    ## never Unicode digits, never digits running into an address.)
+    MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]]|[)\]]\S*@)'
+                    r'|(?-i:(?<![A-Za-z0-9]))(?:mailto|xmpp|tel|sms|smsto|magnet|matrix|im|sips?|geo|callto|skype'
+                    r'|facetime|bitcoin):(?=[^\s:])'
+                    r'|(?-i:(?<![A-Za-z0-9]))https?:(?=[^\s:])(?![0-9]{1,5}(?:[\s)\],;!?]|\.(?!\S)|$))')
 
     def mx_ascii(url):
         """The href for a URL: everything outside printable ASCII (and the
@@ -2552,10 +2557,15 @@ tool notify_silence:
     ## backtick, quote or `>` there can open a userinfo, and the host
     ## follows. The digit exemption is http(s)'s alone — `http:80` is a port
     ## in prose — while `mailto:0day@…` is a link.)
-    MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]])'
-                    r'|(?-i:(?<![A-Za-z0-9]))(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime'
-                    r'|bitcoin|news|urn|openpgp4fpr):(?=[^\s:])'
-                    r'|(?-i:(?<![A-Za-z0-9]))https?:(?=[^\s:\d])')
+    ## (A `)` or `]` after :// is prose only when no @ follows before a
+    ## blank: Android's linkifier takes parentheses into a userinfo. The
+    ## slashless http(s) exemption is an ASCII number of 1-5 digits ended
+    ## by a blank or punctuation — a port in prose, 0.0.0.0/8 to a browser —
+    ## never Unicode digits, never digits running into an address.)
+    MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]]|[)\]]\S*@)'
+                    r'|(?-i:(?<![A-Za-z0-9]))(?:mailto|xmpp|tel|sms|smsto|magnet|matrix|im|sips?|geo|callto|skype'
+                    r'|facetime|bitcoin):(?=[^\s:])'
+                    r'|(?-i:(?<![A-Za-z0-9]))https?:(?=[^\s:])(?![0-9]{1,5}(?:[\s)\],;!?]|\.(?!\S)|$))')
 
     def mx_ascii(url):
         """The href for a URL: everything outside printable ASCII (and the
