@@ -16,7 +16,6 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/store/blob"
 	"github.com/iterion-cloud/iterion/pkg/store/storetest"
-	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 // The tests of this file hold the process-wide exact-births grant: none calls
@@ -86,15 +85,9 @@ func TestMongoExactStartStampSavesNothing(t *testing.T) {
 	if got := s.fromStamp(); len(got) != 0 {
 		t.Fatalf("the start stamp of an Exact run wrote %v, want nothing", got)
 	}
-	// The row's status and birth, read raw: the record of a finished Exact
-	// run does not decode back on this store yet (its checkpoint misses the
-	// interaction_questions payload the exact codec requires).
-	var done struct {
-		Status  store.RunStatus `bson:"status"`
-		BirthID string          `bson:"birth_id"`
-	}
-	if err := base.runs.FindOne(ctx, bson.M{"_id": "mongo-exact"}).Decode(&done); err != nil {
-		t.Fatal(err)
+	_, done, err := store.ObserveRun(ctx, s, "mongo-exact")
+	if err != nil {
+		t.Fatalf("ObserveRun of the finished run: %v", err)
 	}
 	if done.Status != store.RunStatusFinished || done.BirthID != born.BirthID {
 		t.Fatalf("run status %s birth %q, want finished under birth %q", done.Status, done.BirthID, born.BirthID)
@@ -104,7 +97,7 @@ func TestMongoExactStartStampSavesNothing(t *testing.T) {
 	if queued.Status != store.RunStatusQueued {
 		t.Fatalf("fixture: run born %s, want queued", queued.Status)
 	}
-	err := runtime.New(stampLaunchWorkflow(), s, &queuedMongoExecutor{}, stampLaunchOptions(t, "on")...).Run(restated, "mongo-restated", inputs())
+	err = runtime.New(stampLaunchWorkflow(), s, &queuedMongoExecutor{}, stampLaunchOptions(t, "on")...).Run(restated, "mongo-restated", inputs())
 	var refusal *runtime.LaunchContradictionError
 	if !errors.As(err, &refusal) || refusal.Field != "CodemodeOverride" || !refusal.Launch {
 		t.Fatalf("Run with a re-stated codemode = %v, want the stamp's refusal naming CodemodeOverride", err)
@@ -142,14 +135,9 @@ func TestMongoExactLaunchContextHoldsThroughItsFirstExecution(t *testing.T) {
 	if err := runtime.New(stampLaunchWorkflow(), s, &queuedMongoExecutor{}, stampLaunchOptions(t, "off")...).Run(bound, "mongo-context", inputs); err != nil {
 		t.Fatalf("Run of an Exact run born with a launch-stated context: %v", err)
 	}
-	// Read raw, as TestMongoExactStartStampSavesNothing reads a finished
-	// Exact run.
-	var done struct {
-		Status           store.RunStatus         `bson:"status"`
-		ExecutionContext *store.ExecutionContext `bson:"execution_context"`
-	}
-	if err := base.runs.FindOne(ctx, bson.M{"_id": "mongo-context"}).Decode(&done); err != nil {
-		t.Fatal(err)
+	_, done, err := store.ObserveRun(ctx, s, "mongo-context")
+	if err != nil {
+		t.Fatalf("ObserveRun of the finished run: %v", err)
 	}
 	if done.Status != store.RunStatusFinished || done.ExecutionContext == nil || done.ExecutionContext.Workspace.Mode == "" {
 		t.Fatalf("fixture: the run reads status %s context %+v, want finished with its workspace reconciled", done.Status, done.ExecutionContext)
@@ -204,19 +192,15 @@ func bornMongoLaunchOf(t *testing.T, ctx context.Context, s store.RunStore, wf f
 	return bound, born
 }
 
-// rawBudgets reads the effective and birth budgets of run id raw, as
-// TestMongoExactStartStampSavesNothing reads a finished Exact run.
-func rawBudgets(t *testing.T, ctx context.Context, base *Store, id string) (status store.RunStatus, budget, birth *store.RunBudget) {
+// observedBudgets reads the status, the effective and the birth budgets of
+// run id back through store.ObserveRun.
+func observedBudgets(t *testing.T, ctx context.Context, s store.RunStore, id string) (status store.RunStatus, budget, birth *store.RunBudget) {
 	t.Helper()
-	var doc struct {
-		Status      store.RunStatus  `bson:"status"`
-		Budget      *store.RunBudget `bson:"budget"`
-		BirthBudget *store.RunBudget `bson:"birth_budget"`
+	_, r, err := store.ObserveRun(ctx, s, id)
+	if err != nil {
+		t.Fatalf("ObserveRun of %s: %v", id, err)
 	}
-	if err := base.runs.FindOne(ctx, bson.M{"_id": id}).Decode(&doc); err != nil {
-		t.Fatal(err)
-	}
-	return doc.Status, doc.Budget, doc.BirthBudget
+	return r.Status, r.Budget, r.BirthBudget
 }
 
 // TestMongoExactRestartWritesItsOwnCapsWithinTheBirth is the Mongo twin of
@@ -233,7 +217,7 @@ func TestMongoExactRestartWritesItsOwnCapsWithinTheBirth(t *testing.T) {
 	if born.FormatVersion != int(store.ExactValueFormat) || born.DataProtocol != store.IncarnationRunData {
 		t.Fatalf("fixture: run born format %d × protocol %d, want Exact × Incarnation", born.FormatVersion, born.DataProtocol)
 	}
-	if _, budget, birth := rawBudgets(t, ctx, base, "mongo-restart"); budget == nil || budget.MaxTokens != 900 || birth == nil || *birth != *budget {
+	if _, budget, birth := observedBudgets(t, ctx, base, "mongo-restart"); budget == nil || budget.MaxTokens != 900 || birth == nil || *birth != *budget {
 		t.Fatalf("the born document reads budget %+v and birth budget %+v, want both at 900 tokens", budget, birth)
 	}
 	clamped := *born.Budget
@@ -251,7 +235,7 @@ func TestMongoExactRestartWritesItsOwnCapsWithinTheBirth(t *testing.T) {
 	if got := s.fromStamp(); got["SetRunBudgetSnapshot"] != 1 || len(got) != 1 {
 		t.Fatalf("the restart's stamp wrote %v, want one SetRunBudgetSnapshot and no save", got)
 	}
-	status, budget, birth := rawBudgets(t, ctx, base, "mongo-restart")
+	status, budget, birth := observedBudgets(t, ctx, base, "mongo-restart")
 	if status != store.RunStatusFinished || budget == nil || budget.MaxTokens != 900 || birth == nil || *birth != *born.BirthBudget {
 		t.Fatalf("the restarted run reads status %s budget %+v birth budget %+v, want finished at the restart's 900 tokens, the birth budget %+v unchanged", status, budget, birth, born.BirthBudget)
 	}

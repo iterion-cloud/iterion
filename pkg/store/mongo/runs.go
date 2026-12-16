@@ -1611,15 +1611,24 @@ func statusTransitionSet(status store.RunStatus, runErr string, meta store.RunOu
 		set["end_reason"] = "$$REMOVE"
 	}
 	// The pause pointer is a consumable (store.CarriesPausePointer):
-	// strip it off the SURVIVING checkpoint via $unsetField, guarded on
-	// the checkpoint being a document (a dotted write on a null parent
-	// would materialize an empty object; an absent field evaluates to
-	// missing and stays absent).
+	// strip it off the SURVIVING checkpoint, guarded on the checkpoint
+	// being a document (a dotted write on a null parent would
+	// materialize an empty object; an absent field evaluates to missing
+	// and stays absent). interaction_id goes, and interaction_questions
+	// takes the shape the record's value format gives a checkpoint with
+	// no questions: absent from a legacy record (omitempty), the codec's
+	// empty payload in an exact one (exactConsumedInteractionQuestions),
+	// as checkpointValueDocuments and the FS twin write it.
 	if !status.CarriesPausePointer() {
+		withoutID := bson.M{"$unsetField": bson.M{"field": "interaction_id", "input": "$checkpoint"}}
 		set["checkpoint"] = bson.M{"$cond": bson.A{
 			bson.M{"$eq": bson.A{bson.M{"$type": "$checkpoint"}, "object"}},
-			bson.M{"$unsetField": bson.M{"field": "interaction_questions",
-				"input": bson.M{"$unsetField": bson.M{"field": "interaction_id", "input": "$checkpoint"}}}},
+			bson.M{"$cond": bson.A{
+				valueFormatExpr(store.ExactValueFormat),
+				bson.M{"$setField": bson.M{"field": "interaction_questions", "input": withoutID,
+					"value": bson.M{"$literal": exactConsumedInteractionQuestions}}},
+				bson.M{"$unsetField": bson.M{"field": "interaction_questions", "input": withoutID}},
+			}},
 			"$checkpoint",
 		}}
 	}

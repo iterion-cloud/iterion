@@ -187,6 +187,36 @@ func (s *Store) publishValueEvent(ctx context.Context, runID string, doc bson.M)
 
 var errValuePublicationNoop = errors.New("value publication unchanged")
 
+// An exact record carries every payload of its codec, an empty one included:
+// the reader refuses a record missing one. A server-side write that empties a
+// payload of an exact record writes the codec's empty payload, where it
+// removes the element from a legacy record (omitempty).
+var (
+	// exactConsumedInteractionQuestions is the interaction_questions of an
+	// exact checkpoint whose pause pointer a status transition consumes
+	// (statusTransitionSet).
+	exactConsumedInteractionQuestions = exactEmptyPayload(store.ExactCheckpoint, &store.Checkpoint{}, "interaction_questions")
+	// exactDeletedInputs is the inputs of an exact run's tombstone
+	// (beginValueDeletion).
+	exactDeletedInputs = exactEmptyPayload(store.ExactRun, &store.Run{}, "inputs")
+)
+
+// exactEmptyPayload is the value field holds in the exact encoding of empty,
+// a zero record of kind. It is a constant of the codec, computed once at
+// start: a codec that cannot encode a zero record is a defect of the build,
+// reported as regexp.MustCompile reports one.
+func exactEmptyPayload(kind store.ExactRecordKind, empty any, field string) bson.RawValue {
+	raw, err := store.EncodeValueRecordBSON(context.Background(), store.ExactValueFormat, kind, empty)
+	var value bson.RawValue
+	if err == nil {
+		value, err = bson.Raw(raw).LookupErr(field)
+	}
+	if err != nil {
+		panic(fmt.Errorf("store/mongo: the exact %s codec encodes no empty %s payload: %w", kind, field, err))
+	}
+	return value
+}
+
 func checkpointValueDocuments(ctx context.Context, f store.ValueFormat, cp *store.Checkpoint) (any, any, error) {
 	if cp == nil {
 		return nil, nil, ctx.Err()
