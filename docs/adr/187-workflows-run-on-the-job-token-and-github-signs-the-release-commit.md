@@ -698,9 +698,10 @@ release, and two things made that re-derivation diverge from the cut:
    which floorsalign and the shape both skip) holding a release literal is
    a registry pin, and every pin is named `*Since` (two tests). A release
    line is derived over main's registry, so a `*Since` pin the line alone
-   carries is claimed by the shape and not realigned by the cut: that
-   release would be cut, then refused at verify-tag (latent while no
-   `release/vN` line exists). The shape runs neither the aligner,
+   carries is claimed by the shape and not realigned by the cut; publish
+   judges its own derivation by the shape before writing anything, so such
+   a cut — like any cut the shape would refuse — is refused at the cut,
+   never cut, tagged, then refused at verify-tag. The shape runs neither the aligner,
    the corpus reader nor the changelog header, so a later change to them
    refuses nothing. Decided by jo on 2026-12-16 after the review below.
 

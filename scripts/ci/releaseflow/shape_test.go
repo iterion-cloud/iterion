@@ -526,3 +526,35 @@ func TestEveryPackageSinceIsAFloorPin(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestACutTheShapeWouldRefuseIsNeverWritten: a release line carries a
+// syntax-floor pin of its own (a hotfix's syntax at `next`) that main's
+// registry does not name; main's aligner derives the line over main's
+// registry and leaves it, while the shape claims it. publish judges its own
+// derivation by the shape before writing anything, so the cut is refused —
+// not cut, tagged and marked done, then never published (#4402 sister,
+// round 2's medium).
+//
+// Mutation seen red: publish's releaseShape check dropped (the line's
+// release cut and tagged).
+func TestACutTheShapeWouldRefuseIsNeverWritten(t *testing.T) {
+	w := newWorld(t)
+	f, log := mustFlow(t, w)
+	line := filepath.Join(t.TempDir(), "line")
+	gittest.Run(t, filepath.Dir(line), "clone", "-q", w.origin, line)
+	if err := os.WriteFile(filepath.Join(line, "pkg/parser/hotfix.go"), []byte("package parser\n\n// HotfixSince is the line's own floor pin.\nconst HotfixSince = \"next\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, line, "add", "pkg/parser/hotfix.go")
+	gittest.Run(t, line, "commit", "-q", "-m", "fix(parser): the line's hotfix syntax, pinned at next")
+	gittest.Run(t, line, "push", "-q", "origin", "HEAD:refs/heads/release/v1")
+	head := gittest.Run(t, line, "rev-parse", "HEAD")
+	w.prepare("1.1.0", punctuated, nil)
+	err := w.publish(f, collectCut(t, w, f), "release/v1", "workflow_dispatch", "minor", "", head)
+	if err == nil || !strings.Contains(err.Error(), "refusing to write") || !strings.Contains(err.Error(), "pkg/parser/hotfix.go") {
+		t.Fatalf("publish = %v\n%s", err, log)
+	}
+	if len(w.gh.commits) != 0 || w.originRef("refs/tags/v1.1.0") != "" || refAt(w, pendingRef("1.1.0")) != "" || refAt(w, doneRef("1.1.0")) != "" {
+		t.Errorf("the refused cut wrote something: commits %d, tag %q, pending %q, done %q", len(w.gh.commits), w.originRef("refs/tags/v1.1.0"), refAt(w, pendingRef("1.1.0")), refAt(w, doneRef("1.1.0")))
+	}
+}
