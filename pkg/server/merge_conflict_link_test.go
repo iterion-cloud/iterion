@@ -21,7 +21,9 @@ import (
 // whose target branch points the link p at a file of the server and whose
 // storage branch moves p elsewhere, then GET /merge/conflicts. The response
 // lists p with the refusal of a symbolic link and never carries the bytes of
-// the server's file.
+// the server's file. The forge is named by the loopback address it listens
+// on: the merge's resolver is not reachable from this package, and a host
+// may answer localhost with ::1 first.
 func TestRepoTargetedMergeConflictRouteServesNoFileALinkNames(t *testing.T) {
 	for _, k := range []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "ftp_proxy", "FTP_PROXY", "all_proxy", "ALL_PROXY"} {
 		t.Setenv(k, "")
@@ -81,7 +83,7 @@ func TestRepoTargetedMergeConflictRouteServesNoFileALinkNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Status = store.RunStatusFinished
-	r.RepoURL = "https://localhost:" + gitproxytest.Port(t, origin) + "/forge.git"
+	r.RepoURL = "https://127.0.0.1:" + gitproxytest.Port(t, origin) + "/forge.git"
 	r.RepoSHA = "trunk"
 	r.FinalBranch = "iterion/run/x"
 	r.FinalCommit = storageSHA

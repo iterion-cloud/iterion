@@ -40,12 +40,15 @@ func servedForge(t *testing.T, uri string, useTLS bool) (srvPort, path, storageB
 // the merge's clone reaches it only through the merge's proxy, whose
 // allowlist holds the forge's host alone, so the other host receives no
 // connection. The forge is named localhost, which the system resolver also
-// answers, so a clone that skipped the proxy would still reach it.
+// answers, so a clone that skipped the proxy would still reach it; the
+// merge's own resolver maps the name to the loopback address the forge
+// listens on, since a host may answer localhost with ::1 first.
 func TestRepoTargetedMerge_PackfileURIsReachOnlyTheForgeHost(t *testing.T) {
 	mergeEgressFixture(t)
 	addr, conns := gitproxytest.TCPCanary(t)
 	port, path, branch, sha, injected := servedForge(t, "http://"+addr+"/x.pack", false)
 	svc, runID := seedRepoTargetedRun(t, t.TempDir(), "http://localhost:"+port+path, branch, sha)
+	svc.mergeResolver = gitproxytest.Resolver{"localhost": "127.0.0.1"}
 
 	_, err := svc.PerformMergeCtx(context.Background(), runID, MergeRequest{Strategy: store.MergeStrategyMerge})
 	if injected() == 0 {
@@ -131,15 +134,17 @@ func TestRepoTargetedMerge_CloudRefusesANonHTTPSForge(t *testing.T) {
 // askpass program the server's environment names never runs, and neither
 // does a credential helper or extra header the environment hands git as
 // config. The forge asks for credentials, so any of them would be used if
-// it were reachable.
+// it were reachable. The forge is named by a host no DNS carries, which only
+// the merge's resolver answers.
 func TestRepoTargetedMerge_OffersNoHostCredential(t *testing.T) {
+	const forgeHost = "git.merge.test"
 	mergeEgressFixture(t)
 	cases := []struct {
 		name  string
 		setup func(t *testing.T) (ran string)
 	}{
 		{"netrc", func(t *testing.T) string {
-			t.Setenv("HOME", gitproxytest.NetrcHome(t, "localhost"))
+			t.Setenv("HOME", gitproxytest.NetrcHome(t, forgeHost))
 			return ""
 		}},
 		{"GIT_ASKPASS", func(t *testing.T) string {
@@ -159,7 +164,8 @@ func TestRepoTargetedMerge_OffersNoHostCredential(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ran := tc.setup(t)
 			srv, requests, authorized := gitproxytest.ChallengeOrigin(t, false)
-			svc, runID := seedRepoTargetedRun(t, t.TempDir(), "http://localhost:"+gitproxytest.Port(t, srv)+"/o/r.git", "iterion/run-test", strings.Repeat("a", 40))
+			svc, runID := seedRepoTargetedRun(t, t.TempDir(), "http://"+forgeHost+":"+gitproxytest.Port(t, srv)+"/o/r.git", "iterion/run-test", strings.Repeat("a", 40))
+			svc.mergeResolver = gitproxytest.Resolver{forgeHost: "127.0.0.1"}
 			_, err := svc.PerformMergeCtx(context.Background(), runID, MergeRequest{Strategy: store.MergeStrategyMerge})
 			if requests.Load() == 0 {
 				t.Fatalf("the forge was never reached (%v): the test proves nothing", err)
