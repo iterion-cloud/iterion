@@ -867,6 +867,12 @@ type ResumeSpec struct {
 	// names anything — it is the earlier attempt's — and an empty Cause
 	// leaves the claim to decide.
 	CauseFromRun bool `json:"-"`
+	// FromLaunch is set by the runner when the delivery's message is a
+	// launch (it carries no ResumeSpec) that the runner admits as a resume:
+	// a redelivery that reads its run executed since, or an adoption of its
+	// orphaned run. Its budget ask is then the launch's, the one its birth
+	// applied, not a resume's own.
+	FromLaunch bool `json:"-"`
 	// AcceptScratchLoss is the operator's consent to resume although the
 	// run's scratch does not travel — Force never gives it. It is spent by
 	// the claim of this publication: a runner applies it only while the run

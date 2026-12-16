@@ -504,7 +504,7 @@ func dispositionForStatus(msg *queue.RunMessage, run *store.Run) preconditionOut
 		}
 	}
 	if admission.AsResume {
-		msg.Resume = &queue.ResumeSpec{Cause: redeliveryCause(run), CauseFromRun: true}
+		msg.Resume = &queue.ResumeSpec{Cause: redeliveryCause(run), CauseFromRun: true, FromLaunch: true}
 		if run.Status.IsQueued() {
 			// Evidence, when identity is unavailable (a publication with no
 			// usable published_at) or the message is the current attempt's:
@@ -2957,9 +2957,11 @@ func pickupBudget(wf *ir.Workflow, run *store.Run, msg *queue.RunMessage, logger
 // the ask is refused as no duration (applyBudgetOverrides).
 //
 // The birth expanded the workflow's own max_duration, which wf holds before
-// the ask is applied, and a launch's ask. The delivery tells which ask msg
-// carries (msg.Resume): a launch's message carries the ask its birth
-// applied, and its env-read max_duration is replaced in the returned copy;
+// the ask is applied, and a launch's ask. The delivery's message tells which
+// ask msg carries: a launch's message carries the ask its birth applied —
+// also when the runner admits it as a resume, a redelivery after the run
+// executed or an adoption of its orphan (ResumeSpec.FromLaunch) — and its
+// env-read max_duration is replaced in the returned copy;
 // a resume's carries its own ask merged over the launch's
 // (runtime.MergeResumeBudgetAsk), which is returned as is. A resume's
 // max_duration, the launch's replayed included, then expands on this pod,
@@ -2989,7 +2991,7 @@ func pickupBudgetDuration(wf *ir.Workflow, run *store.Run, msg *queue.RunMessage
 	if ask == nil || !strings.ContainsRune(ask.MaxDuration, '$') {
 		return ask
 	}
-	if msg.Resume != nil {
+	if msg.Resume != nil && !msg.Resume.FromLaunch {
 		logger.Info("runner: run %s: the resume's budget ask max_duration %q is no template its birth expanded; it expands on this pod", run.ID, ask.MaxDuration)
 		return ask
 	}
@@ -4619,9 +4621,10 @@ func attemptSincePublication(msg *queue.RunMessage, run *store.Run) bool {
 }
 
 // redeliveredResume is spec for a delivery whose cause its run named: a copy
-// (the message is the queue's), its trigger's cause replaced.
+// (the message is the queue's), its trigger's cause replaced. A nil spec is a
+// launch message's, which the copy records (ResumeSpec.FromLaunch).
 func redeliveredResume(spec *queue.ResumeSpec, cause store.AttemptCauseKind) *queue.ResumeSpec {
-	out := queue.ResumeSpec{}
+	out := queue.ResumeSpec{FromLaunch: true}
 	if spec != nil {
 		out = *spec
 	}
