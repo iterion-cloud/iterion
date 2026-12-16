@@ -421,6 +421,18 @@ start the server rather than read as the default.
 | `ITERION_CONNECTOR_INTAKE_MAX_ATTEMPTS` · `_BACKOFF` · `_BACKOFF_MAX` · `_CLAIM_TTL` | The same policy for matching an intake against its subscriptions. | see `intake.DefaultPolicy` |
 | `ITERION_CONNECTOR_INTAKE_RETENTION` | How long an intake row is kept (Go duration) — the window in which a vendor's redelivery is absorbed. `0` keeps rows. | `720h` (30 days) |
 
+## Plugin sources and context bindings (server)
+
+| Variable | Effect | Default |
+|---|---|---|
+| `ITERION_PLUGIN_SOURCE_ALLOW_PRIVATE` | `1` admits a [plugin source](plugins.md) or a bot context binding whose `git_url` host is not public — loopback, private (RFC 1918 / ULA), link-local, shared, a cloud metadata address, or a name no public host carries — for a self-hosted forge on the server's own network. Without it the server's fetch refuses such a host, or a host spelled as numbers (`127.1`, `0x7f.1`), before any credential is resolved and before git runs; every git connect of the fetch then goes through a loopback proxy that admits that host alone and judges its address again at connect time (an ssh connect is outside the proxy: the pre-check alone guards it). With it the guard is non-strict at both points; the proxy still admits the source's host alone. The proxy dials the forge itself: an egress proxy the operator sets (`HTTPS_PROXY`, `ALL_PROXY`) is not used, as for [outbound callbacks](outbound-callbacks.md). Read per fetch, inherited only: a value a project `.env` planted does not lift the guard, and the refusal says so. | unset (public hosts only) |
+
+## Marketplace (server, cloud)
+
+| Variable | Effect | Default |
+|---|---|---|
+| `ITERION_MARKETPLACE_ALLOW_PRIVATE` | `1` admits a cloud [marketplace](cloud-rest-api.md) submission or download whose `repo_url` host is not public — loopback, private, link-local, shared, a cloud metadata address, or a name no public host carries — for a marketplace fed from a forge on the server's own network. Without it the cloud clone refuses such a host before git runs. The clone takes `https://` sources only, follows no redirect, reads none of the server's git config, and goes through a loopback proxy that admits the submitted host alone and judges its address again at connect time; the hatch makes that judgement non-strict and keeps the one-host proxy. The proxy dials the forge itself: an egress proxy the operator sets (`HTTPS_PROXY`, `ALL_PROXY`) is not used, as for [outbound callbacks](outbound-callbacks.md). Read per clone, inherited only: a value a project `.env` planted does not lift the guard. | unset (public hosts only) |
+
 ## Merge gate (server)
 
 The cadence of the [merge-gate sweep](merge-gate.md#two-triggers-because-one-event-is-not-a-guarantee),

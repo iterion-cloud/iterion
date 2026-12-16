@@ -18,6 +18,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/queue"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
 	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -280,16 +281,21 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, msg *queue.RunMessage
 			r.cfg.Logger.Warn("runner: SSRF IP-pin skipped for %s→%s (%v); the clone-guard proxy is the connect-time control", host, pinnedIP, perr)
 		}
 	}
-	// git honours HTTPS_PROXY for http(s) transports only; ssh remotes keep
-	// the pre-check + hosts pin + pod egress policy as their guard.
+	// The clone-guard proxy (gitproxy.Start) is the connect-time control: it
+	// admits the repo host alone and dials only the address the SSRF guard
+	// admits at the moment of the connect, so a DNS-rebinding answer between
+	// the pre-check and git's connect meets the guard again, on non-root pods
+	// too (kubelet-owned hosts file). git honours the proxy variables for
+	// http(s) transports only; ssh remotes keep the pre-check + hosts pin +
+	// pod egress policy as their guard.
 	var gitEnv []string
 	if hostErr == nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(msg.RepoURL)), "https://") {
-		endpoint, stopProxy, perr := startCloneGuardProxy(host, !cloneAllowPrivate())
+		endpoint, stopProxy, perr := gitproxy.Start(host, gitproxy.Options{Strict: !cloneAllowPrivate()})
 		if perr != nil {
 			return "", "", fmt.Errorf("runner: %w", perr)
 		}
 		defer stopProxy()
-		gitEnv = cloneGuardEnv(endpoint)
+		gitEnv = gitproxy.Env(endpoint)
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return "", "", fmt.Errorf("clean repo dir: %w", err)
@@ -583,7 +589,7 @@ func validateRepoTarget(ctx context.Context, repoURL, repoSHA string) (net.IP, e
 	// spawns, and feed the resolved IP to the /etc/hosts pin. On its own this
 	// would be TOCTOU-incomplete (git re-resolves the hostname at connect
 	// time); the enforcing layer is the clone-guard CONNECT proxy
-	// (startCloneGuardProxy) prepareRepoWorkspace routes https git through,
+	// (gitproxy.Start) prepareRepoWorkspace routes https git through,
 	// which re-validates and pins the resolved IP at the moment of the dial.
 	// ssh remotes are not proxied — for them this pre-check, the hosts pin and
 	// the pod egress policy remain the guard.

@@ -95,6 +95,8 @@ func serveGitOverHTTP(t *testing.T, root string) *httptest.Server {
 }
 
 func TestPluginSource_RegistrationVerifiesTheManifest(t *testing.T) {
+	// The git server is on loopback: the operator's hatch admits it.
+	t.Setenv(pluginsource.AllowPrivateHostsEnv, "1")
 	root := t.TempDir()
 	git := serveGitOverHTTP(t, root)
 	bareOriginWithManifest(t, root, "deploy.git")

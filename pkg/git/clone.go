@@ -40,11 +40,16 @@ func ShallowClone(ctx context.Context, url, ref, dest string) error {
 // It also refuses git's local transport (protocol.file.allow=never): an
 // scp-like source that names an existing path of this host is a local clone
 // to git, and ValidateCloneSource cannot see that from the string alone.
-func ShallowCloneWithoutLinks(ctx context.Context, url, ref, dest string) error {
+//
+// env is appended to the environment of every git invocation of the clone:
+// a caller's connect-time guard (pkg/secure/gitproxy.CloneUntrusted) routes
+// the clone through its proxy and isolates it from this host's git config
+// there. This function judges no host itself.
+func ShallowCloneWithoutLinks(ctx context.Context, url, ref, dest string, env ...string) error {
 	if err := ValidateCloneSource(url); err != nil {
 		return err
 	}
-	return shallowClone(ctx, url, ref, dest, untrustedCloneConfig()...)
+	return shallowCloneEnv(ctx, env, url, ref, dest, untrustedCloneConfig()...)
 }
 
 // linkFreeCloneConfig checks a link out as a plain file holding its text.
@@ -60,15 +65,21 @@ func untrustedCloneConfig() []string {
 
 // shallowClone runs the clone of an already validated url.
 func shallowClone(ctx context.Context, url, ref, dest string, cloneConfig ...string) error {
-	if fullCommitSHA.MatchString(ref) {
-		return shallowCloneCommit(ctx, url, ref, dest, cloneConfig...)
-	}
-	return shallowCloneNamedRef(ctx, url, ref, dest, cloneConfig...)
+	return shallowCloneEnv(ctx, nil, url, ref, dest, cloneConfig...)
 }
 
-func shallowCloneNamedRef(ctx context.Context, url, ref, dest string, cloneConfig ...string) error {
+// shallowCloneEnv is shallowClone with env appended to the environment of
+// every git invocation of the clone.
+func shallowCloneEnv(ctx context.Context, env []string, url, ref, dest string, cloneConfig ...string) error {
+	if fullCommitSHA.MatchString(ref) {
+		return shallowCloneCommit(ctx, env, url, ref, dest, cloneConfig...)
+	}
+	return shallowCloneNamedRef(ctx, env, url, ref, dest, cloneConfig...)
+}
+
+func shallowCloneNamedRef(ctx context.Context, env []string, url, ref, dest string, cloneConfig ...string) error {
 	args := namedRefCloneArgs(url, ref, dest, cloneConfig...)
-	if err := runCloneGit(ctx, args...); err != nil {
+	if err := runCloneGit(ctx, env, args...); err != nil {
 		return fmt.Errorf("git clone %s: %w", url, err)
 	}
 	return nil
@@ -87,20 +98,20 @@ func namedRefCloneArgs(url, ref, dest string, cloneConfig ...string) []string {
 // object pin, detaches at it and proves that HEAD is byte-for-byte the pin.
 // Git hosts that disallow fetching reachable SHA wants report the fetch error;
 // silently falling back to a default branch would violate the lock contract.
-func shallowCloneCommit(ctx context.Context, url, ref, dest string, cloneConfig ...string) error {
+func shallowCloneCommit(ctx context.Context, env []string, url, ref, dest string, cloneConfig ...string) error {
 	if !fullCommitSHA.MatchString(ref) {
 		return fmt.Errorf("commit ref must be a lowercase 40-character SHA")
 	}
-	if err := runCloneGit(ctx, commitCloneArgs(url, dest, cloneConfig...)...); err != nil {
+	if err := runCloneGit(ctx, env, commitCloneArgs(url, dest, cloneConfig...)...); err != nil {
 		return fmt.Errorf("git clone %s: %w", url, err)
 	}
-	if err := runCloneGit(ctx, "-C", dest, "fetch", "--depth", "1", "origin", ref); err != nil {
+	if err := runCloneGit(ctx, env, "-C", dest, "fetch", "--depth", "1", "origin", ref); err != nil {
 		return fmt.Errorf("git fetch exact commit %s from %s: %w", ref, url, err)
 	}
-	if err := runCloneGit(ctx, "-C", dest, "checkout", "--detach", "--quiet", ref); err != nil {
+	if err := runCloneGit(ctx, env, "-C", dest, "checkout", "--detach", "--quiet", ref); err != nil {
 		return fmt.Errorf("git checkout exact commit %s: %w", ref, err)
 	}
-	head, err := cloneGitOutput(ctx, "-C", dest, "rev-parse", "HEAD")
+	head, err := cloneGitOutput(ctx, env, "-C", dest, "rev-parse", "HEAD")
 	if err != nil {
 		return fmt.Errorf("git verify exact commit %s: %w", ref, err)
 	}
@@ -114,14 +125,16 @@ func commitCloneArgs(url, dest string, cloneConfig ...string) []string {
 	return append(append([]string{"clone"}, cloneConfig...), "--depth", "1", "--single-branch", "--no-checkout", "--", url, dest)
 }
 
-func runCloneGit(ctx context.Context, args ...string) error {
-	_, err := cloneGitOutput(ctx, args...)
+func runCloneGit(ctx context.Context, env []string, args ...string) error {
+	_, err := cloneGitOutput(ctx, env, args...)
 	return err
 }
 
-func cloneGitOutput(ctx context.Context, args ...string) (string, error) {
+// cloneGitOutput runs git with env appended to its environment; a later
+// entry of a key wins over an inherited one.
+func cloneGitOutput(ctx context.Context, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", NoRunHooks(args...)...)
-	cmd.Env = gitEnv()
+	cmd.Env = append(gitEnv(), env...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	var stdout strings.Builder

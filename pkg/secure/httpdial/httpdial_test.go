@@ -25,7 +25,14 @@ func TestIsPublicUnicast(t *testing.T) {
 		{"169.254.1.2", false},     // link-local
 		{"100.100.100.200", false}, // Alibaba metadata
 		{"0.0.0.0", false},         // unspecified
-		{"224.0.0.1", false},       // multicast
+		// "This network" 0.0.0.0/8 (RFC 6890 §2.2.2) holds no Internet
+		// host. Both edges refused, the public neighbour not.
+		{"0.0.0.1", false},
+		{"0.1.2.3", false},
+		{"0.255.255.255", false},
+		{"::ffff:0.0.0.1", false},
+		{"1.0.0.0", true},
+		{"224.0.0.1", false}, // multicast
 		{"::1", false},
 		{"fe80::1", false},
 		{"fd00::1", false}, // ULA
@@ -563,6 +570,17 @@ func TestReservedBlocks_RefusedLiteralAdmittedAsAnAnswer(t *testing.T) {
 		"255.255.255.255", "64:ff9b::f0f0:5", "2002:c612:5::", "::ffff:0:f0f0:5", "100.64.0.1", "10.0.0.1"} {
 		if _, err := ResolvePublicHostWith(ctx, answering(addr), "api.openai.com", true); !errors.Is(err, ErrNotPublic) {
 			t.Errorf("strict: api.openai.com answered %s = %v, want refused as not public", addr, err)
+		}
+	}
+}
+
+// A name answering inside 0.0.0.0/8 is refused under strict like the
+// literal: the answer is judged as the address a dial would reach.
+func TestResolvePublicHostWith_ThisNetworkAnswerRefused(t *testing.T) {
+	for _, addr := range []string{"0.0.0.1", "0.10.0.1"} {
+		_, err := ResolvePublicHostWith(context.Background(), answering(addr), "gw.example.test", true)
+		if !errors.Is(err, ErrNotPublic) {
+			t.Errorf("answer %s: err = %v, want a refusal wrapping ErrNotPublic", addr, err)
 		}
 	}
 }

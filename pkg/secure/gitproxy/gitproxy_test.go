@@ -1,4 +1,4 @@
-package runner
+package gitproxy
 
 import (
 	"bufio"
@@ -80,9 +80,9 @@ func connectStatus(t *testing.T, conn net.Conn, target, token string, withAuth b
 // provide on non-root pods.
 func TestCloneGuardProxyStrictRefusesNonPublicDial(t *testing.T) {
 	echoAddr := startEchoListener(t)
-	endpoint, shutdown, err := startCloneGuardProxy("127.0.0.1", true)
+	endpoint, shutdown, err := Start("127.0.0.1", Options{Strict: true})
 	if err != nil {
-		t.Fatalf("startCloneGuardProxy: %v", err)
+		t.Fatalf("Start: %v", err)
 	}
 	defer shutdown()
 
@@ -96,9 +96,9 @@ func TestCloneGuardProxyStrictRefusesNonPublicDial(t *testing.T) {
 // Off-host CONNECTs are refused by the single-host allowlist regardless of
 // where they resolve — the redirect / alternate-URL vector.
 func TestCloneGuardProxyRefusesOffHostConnect(t *testing.T) {
-	endpoint, shutdown, err := startCloneGuardProxy("repo.example.com", true)
+	endpoint, shutdown, err := Start("repo.example.com", Options{Strict: true})
 	if err != nil {
-		t.Fatalf("startCloneGuardProxy: %v", err)
+		t.Fatalf("Start: %v", err)
 	}
 	defer shutdown()
 
@@ -113,9 +113,9 @@ func TestCloneGuardProxyRefusesOffHostConnect(t *testing.T) {
 // forge stays reachable and bytes tunnel through.
 func TestCloneGuardProxyAllowPrivateTunnels(t *testing.T) {
 	echoAddr := startEchoListener(t)
-	endpoint, shutdown, err := startCloneGuardProxy("127.0.0.1", false)
+	endpoint, shutdown, err := Start("127.0.0.1", Options{Strict: false})
 	if err != nil {
-		t.Fatalf("startCloneGuardProxy: %v", err)
+		t.Fatalf("Start: %v", err)
 	}
 	defer shutdown()
 
@@ -143,9 +143,9 @@ func TestCloneGuardProxyAllowPrivateTunnels(t *testing.T) {
 // The per-clone token gates the proxy: a client without it gets 407, so
 // another process on the pod cannot ride the guard's allowlist.
 func TestCloneGuardProxyRequiresAuth(t *testing.T) {
-	endpoint, shutdown, err := startCloneGuardProxy("repo.example.com", true)
+	endpoint, shutdown, err := Start("repo.example.com", Options{Strict: true})
 	if err != nil {
-		t.Fatalf("startCloneGuardProxy: %v", err)
+		t.Fatalf("Start: %v", err)
 	}
 	defer shutdown()
 
@@ -156,16 +156,18 @@ func TestCloneGuardProxyRequiresAuth(t *testing.T) {
 	}
 }
 
-func TestCloneGuardEnv(t *testing.T) {
-	env := cloneGuardEnv("http://t:tok@127.0.0.1:9")
-	want := map[string]bool{
-		"HTTPS_PROXY=http://t:tok@127.0.0.1:9": false,
-		"https_proxy=http://t:tok@127.0.0.1:9": false,
-		"HTTP_PROXY=http://t:tok@127.0.0.1:9":  false,
-		"http_proxy=http://t:tok@127.0.0.1:9":  false,
-		"NO_PROXY=":                            false,
-		"no_proxy=":                            false,
+// Env routes every protocol curl reaches through a proxy variable — http,
+// https, ftp and the catch-all — in both spellings, and clears NO_PROXY.
+func TestEnv(t *testing.T) {
+	const ep = "http://t:tok@127.0.0.1:9"
+	env := Env(ep)
+	want := map[string]bool{}
+	for _, k := range []string{"https_proxy", "http_proxy", "ftp_proxy", "all_proxy"} {
+		want[k+"="+ep] = false
+		want[strings.ToUpper(k)+"="+ep] = false
 	}
+	want["NO_PROXY="] = false
+	want["no_proxy="] = false
 	for _, e := range env {
 		if _, ok := want[e]; !ok {
 			t.Fatalf("unexpected env entry %q", e)
@@ -176,5 +178,56 @@ func TestCloneGuardEnv(t *testing.T) {
 		if !seen {
 			t.Fatalf("missing env entry %q", k)
 		}
+	}
+}
+
+// An IPv6 literal is admitted in any of its spellings: ParseHTTP returns
+// the canonical form, which is the one curl names the proxy, so the
+// allowlist Start compiles from it admits curl's CONNECT. The private-host
+// hatch is open (the origin is on loopback).
+func TestParseHTTP_IPv6LiteralMatchesTheProxyAllowlist(t *testing.T) {
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	_ = ln.Close()
+	echoAddr := func() string {
+		l, err := net.Listen("tcp", "[::1]:0")
+		if err != nil {
+			t.Fatalf("listen [::1]: %v", err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		go func() {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			_, _ = c.Write([]byte(line))
+		}()
+		return l.Addr().String()
+	}
+	for _, spelling := range []string{"::1", "0:0:0:0:0:0:0:1", "0::1", "::0001", "0000:0000::0001"} {
+		t.Run(spelling, func(t *testing.T) {
+			addr := echoAddr()
+			_, port, _ := net.SplitHostPort(addr)
+			u, host, err := ParseHTTP("http://[" + spelling + "]:" + port + "/p.git")
+			if err != nil {
+				t.Fatalf("ParseHTTP: %v", err)
+			}
+			if host != "::1" || u.Host != "[::1]:"+port {
+				t.Fatalf("ParseHTTP host = %q, URL host = %q; want ::1 and [::1]:%s", host, u.Host, port)
+			}
+			endpoint, shutdown, err := Start(host, Options{Strict: false})
+			if err != nil {
+				t.Fatalf("Start(%q): %v", host, err)
+			}
+			defer shutdown()
+			conn, token := dialProxy(t, endpoint)
+			if status, _ := connectStatus(t, conn, addr, token, true); !strings.Contains(status, "200") {
+				t.Fatalf("CONNECT %s through the proxy for %q: status = %q, want 200", addr, host, status)
+			}
+		})
 	}
 }

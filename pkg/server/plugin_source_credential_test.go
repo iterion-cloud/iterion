@@ -113,6 +113,9 @@ func TestBotBinding_ContextCreateRefusesAManagedSecretForAnotherOrigin(t *testin
 // again at the fetch: the server's fetcher refuses to hand the managed
 // secret to git for another origin, and the origin receives no credential.
 func TestPluginSource_FetchRefusesAManagedSecretForAnotherOrigin(t *testing.T) {
+	// The other origin is on loopback: the operator's hatch admits the host,
+	// so the credential binding is the guard this scenario reaches.
+	t.Setenv(pluginsource.AllowPrivateHostsEnv, "1")
 	srv := pluginCredServer(t)
 	sink := &credentialSink{}
 	other := httptest.NewServer(sink)

@@ -71,7 +71,9 @@ func IsPublicUnicast(ip net.IP) bool {
 }
 
 // nonPublicPrefixes are refused whole, literal or answer, beside net.IP's own
-// predicates. The shared address space serves carrier NAT, overlay networks
+// predicates. "This network" 0.0.0.0/8 holds no Internet host; a dial to
+// 0.0.0.0 reaches the host's own sockets, and the rest of the block is no
+// destination either. The shared address space serves carrier NAT, overlay networks
 // and cluster pod ranges. The IETF protocol assignments hold no Internet host
 // (RFC 6890), and a cloud has put its metadata there (192.0.0.192). The
 // deprecated site-local block is a site's own space. The two IPv4-carrying
@@ -81,6 +83,7 @@ func IsPublicUnicast(ip net.IP) bool {
 // prefix, whose operator picks the prefix length and so where the IPv4
 // address sits.
 var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),      // "this network" (RFC 6890 §2.2.2)
 	netip.MustParsePrefix("100.64.0.0/10"),  // shared address space, CGNAT (RFC 6598)
 	netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments (RFC 6890 §2.2.2)
 	netip.MustParsePrefix("fec0::/10"),      // site-local (RFC 3879, deprecated)
