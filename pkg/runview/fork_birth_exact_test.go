@@ -214,7 +214,7 @@ func forkChildOf(t *testing.T, ctx context.Context, st store.RunStore) (*store.R
 // launch environment and version phase 0 stamps of its launcher, the forking
 // process (store.FreezeRunLaunch); its retained artifacts are copied under its
 // own binding. The fixture parent has a tenant: the child of a parent with
-// none is TestExactForkOfATenantlessParentTakesTheForkersTenant's.
+// none is TestExactForkOfATenantlessParentKeepsItsEmptyTenant's.
 func forkExactParentScenario(t *testing.T, open forkStores) {
 	storetest.RequireIncarnation(t)
 	storetest.GrantExactBirths(t)
@@ -278,13 +278,15 @@ func TestForkOfAnExactParentIsBornExact_Mongo(t *testing.T) {
 	forkExactParentScenario(t, mongoForkStores)
 }
 
-// TestExactForkOfATenantlessParentTakesTheForkersTenant: forked under an
-// identity, a parent with no tenant and no owner gives a legacy child its
-// empty ones, which the fork copies and saves, and an Exact child the
-// forker's, which its launch preimage stamps from the context into an empty
-// tenant (store.FreezeRunLaunch). Every other field compares as
+// TestExactForkOfATenantlessParentKeepsItsEmptyTenant: a fork never moves a
+// run into the forker's tenant. Forked under an identity, a parent with no
+// tenant and no owner gives its child its empty ones, on a store that births
+// Exact as on one that births legacy: the Exact child's launch is frozen
+// without the forker's identity (forkLaunchContext), which phase 0 would
+// otherwise stamp into its empty tenant (store.FreezeRunLaunch). The two
+// children compare field by field, tenant and owner included, as
 // forkExactParentScenario compares the children of a parent with a tenant.
-func TestExactForkOfATenantlessParentTakesTheForkersTenant(t *testing.T) {
+func TestExactForkOfATenantlessParentKeepsItsEmptyTenant(t *testing.T) {
 	storetest.RequireIncarnation(t)
 	storetest.GrantExactBirths(t)
 	tenantless := func(r *store.Run) {
@@ -315,12 +317,12 @@ func TestExactForkOfATenantlessParentTakesTheForkersTenant(t *testing.T) {
 	birthExactForkParent(t, ctx, st, tenantless, true)
 	child, _ := forkChildOf(t, forker(ctx), st)
 
-	if legacy.TenantID != "" || legacy.OwnerID != "" || child.TenantID != "team-b" || child.OwnerID != "owner-b" {
-		t.Fatalf("children of a tenantless parent forked by team-b/owner-b: legacy %q/%q, Exact %q/%q; want the legacy child tenantless and the Exact child the forker's", legacy.TenantID, legacy.OwnerID, child.TenantID, child.OwnerID)
+	if legacy.TenantID != "" || legacy.OwnerID != "" || child.TenantID != legacy.TenantID || child.OwnerID != legacy.OwnerID {
+		t.Fatalf("children of a tenantless parent forked by team-b/owner-b: legacy %q/%q, Exact %q/%q; want both their parent's empty tenant and owner", legacy.TenantID, legacy.OwnerID, child.TenantID, child.OwnerID)
 	}
 	// The inputs and the checkpoint compare by their JSON text, as in
 	// forkExactParentScenario.
-	storetest.RequireSameRunRecord(t, legacy, child, "ID", "FormatVersion", "DataProtocol", "LaunchEnv", "IterionVersion", "Inputs", "Checkpoint", "TenantID", "OwnerID")
+	storetest.RequireSameRunRecord(t, legacy, child, "ID", "FormatVersion", "DataProtocol", "LaunchEnv", "IterionVersion", "Inputs", "Checkpoint")
 	for _, pair := range []struct {
 		field         string
 		legacy, exact any
@@ -398,7 +400,10 @@ func TestForkOfALegacyParentOnAnExactStoreIsRefused_Mongo(t *testing.T) {
 // at its birth (store.ChildTrustFromParent), and the fork carries them onto
 // the re-cloning arm only. A pinned Exact parent whose fork re-executes
 // without a clone is refused before any effect, never born with a pin no
-// clone certifies.
+// clone certifies: the typed refusal ErrForkWithoutClone, returned bare, with
+// the relaunch the HTTP handler's witness (pkg/server
+// TestForkOfAPinnedRunOnANonCloningArmAnswersConflictWithTheRelaunch)
+// asserts on its 409.
 func TestForkOfAPinnedExactParentOnANonCloningArmIsRefused(t *testing.T) {
 	storetest.RequireIncarnation(t)
 	storetest.GrantExactBirths(t)
@@ -411,8 +416,9 @@ func TestForkOfAPinnedExactParentOnANonCloningArmIsRefused(t *testing.T) {
 	}
 	before := snapshotStoreFiles(t, st.Root())
 	res, err := svc.Fork(ctx, ForkSpec{RunID: forkParentID, NodeID: "step2", TurnIndex: 3})
-	if err == nil || !strings.Contains(err.Error(), "without cloning its repository") {
-		t.Fatalf("Fork of a pinned Exact parent on its local arm = %+v, %v; want the refusal of a pin no clone certifies", res, err)
+	const relaunch = "relaunch it instead of forking it"
+	if !errors.Is(err, ErrForkWithoutClone) || !strings.HasPrefix(err.Error(), ErrForkWithoutClone.Error()) || !strings.Contains(err.Error(), "without cloning its repository") || !strings.Contains(err.Error(), relaunch) {
+		t.Fatalf("Fork of a pinned Exact parent on its local arm = %+v, %v; want ErrForkWithoutClone, unwrapped, the refusal of a pin no clone certifies that says to %s", res, err, relaunch)
 	}
 	if writes := normalizeForkWrites(t, st.Root(), "\x00", before, snapshotStoreFiles(t, st.Root())); writes != "" {
 		t.Fatalf("the refused fork wrote to the store:\n%s", writes)

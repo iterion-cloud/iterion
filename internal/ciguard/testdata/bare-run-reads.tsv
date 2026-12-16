@@ -269,7 +269,6 @@ pkg/server/runs_commits.go	(*Server).handleListRunCommits	LoadRunCtx	1	P5e: an A
 pkg/server/runs_control.go	(*Server).handleCancelRun	LoadRunCtx	2	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/runs_control.go	(*Server).handlePauseRun	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/runs_control.go	(*Server).handleRewindRun	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_control.go	(*Server).shareForkGrant	LoadRun	1	P5e: an API or background reader
 pkg/server/runs_detail.go	(*Server).handleGetRunWorkflow	LoadWireWorkflowAttemptCtx	1	P5e: an API or background reader, through (*Service).LoadWireWorkflowAttemptCtx (pkg/runview/workflow_export.go)
 pkg/server/runs_detail.go	(*Server).handleGetRunWorkflow	LoadWireWorkflowFromStoreCtx	1	P5e: an API or background reader, through (*Service).LoadWireWorkflowFromStoreCtx (pkg/runview/workflow_export.go)
 pkg/server/runs_detail.go	(*Server).handleListPlans	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)

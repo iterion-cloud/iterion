@@ -315,9 +315,12 @@ func ChildTrustFromParent(child, parent *Run) {
 // without the other: a child reading untrusted with no subject is refused on
 // every gated resume (no author to meter) and skips the runner's second
 // charge on every ungated one. Every constructor of a run from a parent run
-// calls it — CreateChildRun through ChildTrustFromParent, and runview's Fork,
-// which places the commit pin itself (only the arm that re-clones has a fetch
-// for the pin to certify).
+// calls it — CreateChildRun through ChildTrustFromParent, and runview's Fork.
+// The commit pin is not its: on a store that births legacy the Fork places
+// it on the arm that re-clones (the only one with a fetch for the pin to
+// certify); on a store that births Exact the store gives the child its
+// parent's pin at the birth (ChildTrustFromParent), and the Fork refuses a
+// pinned parent whose fork re-executes without a clone.
 func InheritTrustAndAuthor(child, parent *Run) {
 	if child == nil || parent == nil {
 		return

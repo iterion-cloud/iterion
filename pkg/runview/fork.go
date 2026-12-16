@@ -80,6 +80,16 @@ type ForkResult struct {
 // the run's workflow instead.
 var ErrForkOfLegacyRun = errors.New("runview: a legacy run is not forked on a store that births Exact runs")
 
+// ErrForkWithoutClone refuses, on a store whose birth policy births Exact
+// runs, the fork of a parent carrying a commit pin, a push allowance or a
+// forge provider whose fork re-executes without cloning its repository (the
+// worktree and local arms): an Exact child takes that clone provenance from
+// its parent at its birth (store.ChildTrustFromParent), and a pin with no
+// clone to certify is one the runner refuses. The run's state, not a server
+// fault: the refusal comes before any write, and the operator relaunches the
+// run instead.
+var ErrForkWithoutClone = errors.New("runview: a run whose child inherits its clone provenance is not forked onto a workspace that does not clone")
+
 // Fork mints a new run id, copies the parent's persisted state up to
 // (NodeID, TurnIndex), and writes a synthetic Checkpoint anchored
 // there. The child run lands in the `cancelled` status so the
@@ -100,11 +110,18 @@ var ErrForkOfLegacyRun = errors.New("runview: a legacy run is not forked on a st
 //     granular writers, never through a save of the born document. A legacy
 //     parent is refused there (ErrForkOfLegacyRun), and so is a parent whose
 //     clone provenance its child would inherit on a workspace that does not
-//     clone (exactForkRefusal).
+//     clone (ErrForkWithoutClone).
 //
 // Returns ForkResult on success. A refusal comes before any persistence, and
 // a failure after the birth retires the child it made (store.DeleteRun), so
-// a failed Fork leaves the parent untouched and no child run listed.
+// a failed Fork leaves the parent untouched and no child run listed. On the
+// filesystem store the retired Exact child leaves what DeleteRun leaves of
+// any Exact run: its tombstone (runs/<child>/.deleted, reaped by `iterion
+// runs prune`) and its incarnation namespace under .run-data-v1, the
+// retained artifacts the fork copied into it included, which stay on disk
+// with no run to list them. DeleteRun empties the run's directory alone, and
+// no store API removes an incarnation namespace or an artifact; the fork
+// removes no path of the store itself.
 func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) {
 	if spec.RunID == "" {
 		return nil, errors.New("runview: fork: run_id is required")
@@ -424,8 +441,13 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 		// The facts the fork carries are the child's launch: it is born with
 		// them, Exact × Incarnation, its binding its parent's, which
 		// parentCtx carries into the port (ADR-181 D4). Nothing re-saves the
-		// born document.
-		preimage, err := store.FreezeRunLaunch(parentCtx, child)
+		// born document. The launch is frozen without the forker's identity
+		// (forkLaunchContext): the child keeps its parent's tenant and owner.
+		launchCtx, err := forkLaunchContext(parentCtx, parent.ID)
+		if err != nil {
+			return nil, fmt.Errorf("runview: fork: launch of run %s: %w", childID, err)
+		}
+		preimage, err := store.FreezeRunLaunch(launchCtx, child)
 		if err != nil {
 			return nil, fmt.Errorf("runview: fork: launch preimage of run %s: %w", childID, err)
 		}
@@ -506,7 +528,8 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 // exactForkRefusal is what a store that births Exact refuses of a fork,
 // before any effect: a legacy parent (ErrForkOfLegacyRun, D5b), and a parent
 // carrying a commit pin, a push allowance or a forge provider whose fork
-// re-executes without cloning its repository (the worktree and local arms).
+// re-executes without cloning its repository (the worktree and local arms,
+// ErrForkWithoutClone).
 // An Exact child takes that clone provenance from its parent at its birth
 // (store.ChildTrustFromParent), and the fork carries it onto the re-clone
 // arm only: a pin with no clone to certify is one the runner refuses.
@@ -516,9 +539,46 @@ func exactForkRefusal(parent *store.Run) error {
 		return fmt.Errorf("%w: run %s is bound format %d × protocol %d, and this store births format %d × protocol %d only: relaunch its workflow instead of forking it: %w", ErrForkOfLegacyRun, parent.ID, parent.FormatVersion, parent.DataProtocol, format, protocol, store.ErrBirthRefused)
 	}
 	if (parent.Worktree || parent.RepoURL == "") && (parent.RepoSHAExpected != "" || parent.GitPush != nil || parent.CloneForgeProvider != "") {
-		return fmt.Errorf("runview: fork: run %s carries a commit pin, a push allowance or a forge provider, which an Exact child inherits from its parent, and its fork re-executes without cloning its repository: relaunch it instead of forking it", parent.ID)
+		return fmt.Errorf("%w: run %s carries a commit pin, a push allowance or a forge provider, which an Exact child inherits from its parent, and its fork re-executes without cloning its repository (only a repo-targeted run, its repository cloned again at the child's resume, forks with them): relaunch it instead of forking it", ErrForkWithoutClone, parent.ID)
 	}
 	return nil
+}
+
+// forkLaunchContext is the context an Exact fork child's launch is frozen
+// under: the run data binding and the value format parentCtx carries for the
+// parent, which the child shares (ADR-181 D4), and nothing else. Phase 0
+// stamps a launch that names no tenant with the principal of its context
+// (store.FreezeRunLaunch): under the forker's identity, the child of a
+// tenantless parent would be born into the forker's tenant, under the
+// forker's ownership. A fork never moves a run: the child's launch names its
+// parent's tenant and owner, empty ones included, as the legacy child's save
+// does; a store that stamps an empty tenant at its insert (Mongo) stamps the
+// two children alike. The freeze reads values only, so the context keeps no
+// deadline; parentCtx's own is checked here.
+func forkLaunchContext(parentCtx context.Context, parentID string) (context.Context, error) {
+	if err := parentCtx.Err(); err != nil {
+		return nil, err
+	}
+	binding, bound := store.RunDataBindingFrom(parentCtx)
+	if !bound {
+		return nil, fmt.Errorf("the read of parent %s bound no run data binding: %w", parentID, store.ErrRunDataBindingRequired)
+	}
+	if err := store.RequireRunValueFormat(parentCtx, parentID); err != nil {
+		return nil, fmt.Errorf("the read of parent %s bound no value format: %w", parentID, err)
+	}
+	format, err := store.ValueFormatForWrite(parentCtx, parentID)
+	if err != nil {
+		return nil, fmt.Errorf("the value format of parent %s: %w", parentID, err)
+	}
+	ctx, err := store.WithRunDataBinding(context.Background(), binding)
+	if err != nil {
+		return nil, fmt.Errorf("bind the data binding of parent %s: %w", parentID, err)
+	}
+	ctx, err = store.WithRunValueFormat(ctx, store.RunValueFormat{RunID: parentID, Format: format})
+	if err != nil {
+		return nil, fmt.Errorf("bind the value format of parent %s: %w", parentID, err)
+	}
+	return ctx, nil
 }
 
 // forkCheckpoint is the child's synthetic checkpoint, anchoring the engine at
