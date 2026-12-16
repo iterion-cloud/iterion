@@ -239,3 +239,26 @@ func TestValidate_AGitURLMustNameARemote(t *testing.T) {
 		}
 	}
 }
+
+// A ref is the team's text, never an option of the fetch: registration
+// refuses one that starts with '-', and the fetch passes it after
+// --end-of-options, so an option-shaped ref that reached the store runs
+// nothing.
+func TestFetcher_AnOptionShapedRefRunsNothing(t *testing.T) {
+	origin := gitOrigin(t, "v1.0.0")
+	canary := filepath.Join(t.TempDir(), "ran")
+	ref := "--upload-pack=touch " + canary + ";git-upload-pack"
+
+	s := validSource()
+	s.Ref = ref
+	if err := s.Validate(); err == nil {
+		t.Fatalf("ref %q was accepted", ref)
+	}
+
+	f := &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
+	s.GitURL = origin
+	_, _ = f.Fetch(context.Background(), s)
+	if _, err := os.Stat(canary); err == nil {
+		t.Fatal("an option-shaped ref ran a program of its choosing")
+	}
+}

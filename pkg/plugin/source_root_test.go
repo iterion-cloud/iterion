@@ -368,3 +368,20 @@ func TestInstallWith_ARefusedUpgradeKeepsTheInstalledVersion(t *testing.T) {
 		t.Fatalf("installed v1 after a refused upgrade = %q, %v; want it intact", body, err)
 	}
 }
+
+// A skill library holding a nested clone installs: the walk skips its .git
+// rather than failing on it, and nothing under it is listed.
+func TestSynthesizeSkillsManifest_SkipsANestedGitDir(t *testing.T) {
+	dir := t.TempDir()
+	writeFileT(t, filepath.Join(dir, "skills", "pack", "deploy.md"), "# deploy\n")
+	writeFileT(t, filepath.Join(dir, "skills", "pack", ".git", "HEAD"), "ref: refs/heads/main\n")
+	writeFileT(t, filepath.Join(dir, "skills", "pack", ".git", "notes.md"), "# not a skill\n")
+
+	m, err := SynthesizeSkillsManifest("my-skills", dir)
+	if err != nil {
+		t.Fatalf("SynthesizeSkillsManifest: %v", err)
+	}
+	if got := strings.Join(m.Contributes.Skills, ","); got != "skills/pack/deploy.md" {
+		t.Fatalf("skills = %q, want only skills/pack/deploy.md", got)
+	}
+}

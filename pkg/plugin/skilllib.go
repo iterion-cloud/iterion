@@ -58,6 +58,12 @@ func collectSkillFiles(fsys fs.FS, label string) ([]string, error) {
 			if err != nil {
 				return err
 			}
+			if isGitMetadata(d.Name()) {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 			if d.IsDir() || !strings.EqualFold(path.Ext(p), ".md") {
 				return nil
 			}

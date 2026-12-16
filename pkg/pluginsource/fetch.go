@@ -109,7 +109,9 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	if err := f.git(ctx, staging, cred, "remote", "add", "origin", s.GitURL); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, "fetch", "--depth", "1", "origin", s.Ref); err != nil {
+	// --end-of-options: the ref is the team's text, never an option of the
+	// fetch (`--upload-pack=<cmd>` would name a program to run).
+	if err := f.git(ctx, staging, cred, "fetch", "--depth", "1", "--end-of-options", "origin", s.Ref); err != nil {
 		return "", err
 	}
 	if err := f.git(ctx, staging, cred, "checkout", "--force", "FETCH_HEAD"); err != nil {

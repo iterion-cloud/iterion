@@ -95,6 +95,8 @@ func TestValidateFetchURL(t *testing.T) {
 	for _, ok := range []string{
 		"https://github.com/org/repo.git", "http://git.example/org/repo.git",
 		"ssh://git@github.com/org/repo.git", "git@github.com:org/repo.git",
+		"https://[2001:db8::1]/org/repo.git", "ssh://git@[2001:db8::1]:22/org/repo.git",
+		"git+ssh://git@host/org/repo.git",
 	} {
 		if err := ValidateFetchURL(ok); err != nil {
 			t.Errorf("ValidateFetchURL(%q) = %v, want nil", ok, err)

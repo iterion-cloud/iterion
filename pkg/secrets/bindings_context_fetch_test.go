@@ -35,13 +35,13 @@ func TestContextBoundAtAnInRepoLinkDeliversItsTarget(t *testing.T) {
 	}
 	origin := t.TempDir()
 	contextGit(t, origin, "init", "--quiet", "-b", "main")
-	if err := os.MkdirAll(filepath.Join(origin, "docs"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(origin, "runbooks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(origin, "docs", "runbook-v3.md"), []byte("# Runbook v3\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(origin, "runbooks", "runbook-v3.md"), []byte("# Runbook v3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("runbook-v3.md", filepath.Join(origin, "docs", "current.md")); err != nil {
+	if err := os.Symlink("runbook-v3.md", filepath.Join(origin, "runbooks", "current.md")); err != nil {
 		t.Fatal(err)
 	}
 	contextGit(t, origin, "add", "-A")
@@ -55,7 +55,7 @@ func TestContextBoundAtAnInRepoLinkDeliversItsTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
-	got, err := readContextFile(dir, "docs/current.md", DefaultMaxContextBytes)
+	got, err := readContextFile(dir, "runbooks/current.md", DefaultMaxContextBytes)
 	if err != nil || string(got) != "# Runbook v3\n" {
 		t.Fatalf("context bound at an in-repo link = %q, %v; want the linked document", got, err)
 	}
@@ -75,8 +75,17 @@ func TestContextBindingValidateRefusesARepositoryOfThisHost(t *testing.T) {
 		}
 	}
 	b := BotSecretBinding{Kind: BindingKindContext, SecretNameForWorkflow: "runbook",
-		Context: &ContextSource{GitURL: "https://git.example/org/docs.git", Ref: "v1", Path: "a.md"}}
+		Context: &ContextSource{GitURL: "https://git.example/org/runbooks.git", Ref: "v1", Path: "a.md"}}
 	if err := b.Validate(); err != nil {
 		t.Fatalf("a remote context source was refused: %v", err)
+	}
+}
+
+// A context ref is never an option of the fetch.
+func TestContextBindingValidateRefusesAnOptionShapedRef(t *testing.T) {
+	b := BotSecretBinding{Kind: BindingKindContext, SecretNameForWorkflow: "runbook",
+		Context: &ContextSource{GitURL: "https://git.example/org/runbooks.git", Ref: "--upload-pack=id", Path: "a.md"}}
+	if err := b.Validate(); err == nil {
+		t.Fatal("an option-shaped context.ref was accepted")
 	}
 }

@@ -194,6 +194,9 @@ func (b BotSecretBinding) Validate() error {
 		if err := git.ValidateFetchURL(b.Context.GitURL); err != nil {
 			return fmt.Errorf("secrets: a %s binding's context.git_url: %w", BindingKindContext, err)
 		}
+		if strings.HasPrefix(strings.TrimSpace(b.Context.Ref), "-") {
+			return fmt.Errorf("secrets: a %s binding's context.ref %q must not start with '-' (it would read as a git option)", BindingKindContext, b.Context.Ref)
+		}
 	default:
 		return fmt.Errorf("%w %q (known: %s, %s)", ErrBindingKindUnknown, kind, BindingKindSecret, BindingKindContext)
 	}

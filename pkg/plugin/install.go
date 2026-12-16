@@ -175,7 +175,7 @@ func planTree(fsys fs.FS) ([]treeEntry, error) {
 		if p == "." {
 			return nil
 		}
-		if strings.EqualFold(d.Name(), ".git") {
+		if isGitMetadata(d.Name()) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}

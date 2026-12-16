@@ -111,6 +111,9 @@ func (s *PluginSource) Validate() error {
 	if s.Ref == "" {
 		return fmt.Errorf("pluginsource: ref is required (pin a tag or sha)")
 	}
+	if strings.HasPrefix(s.Ref, "-") {
+		return fmt.Errorf("pluginsource: ref %q must not start with '-' (it would read as a git option)", s.Ref)
+	}
 	return nil
 }
 

@@ -26,10 +26,16 @@ type dirFS string
 
 var errGitMetadata = errors.New("git metadata is not part of the plugin")
 
+// isGitMetadata reports whether one path element names git metadata. Every
+// walker of a plugin tree skips such an element, and dirFS refuses it.
+func isGitMetadata(elem string) bool {
+	return strings.EqualFold(elem, ".git")
+}
+
 // checkName refuses a name that reaches into git metadata.
 func checkName(op, name string) error {
 	for _, part := range strings.Split(name, "/") {
-		if strings.EqualFold(part, ".git") {
+		if isGitMetadata(part) {
 			return &fs.PathError{Op: op, Path: name, Err: errGitMetadata}
 		}
 	}

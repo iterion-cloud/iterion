@@ -155,13 +155,15 @@ func ValidateCloneSource(src string) error {
 func ValidateFetchURL(raw string) error {
 	s := strings.TrimSpace(raw)
 	if i := strings.Index(s, "://"); i >= 0 {
+		// git picks a remote helper only for `<helper>::` BEFORE any "://",
+		// which the scheme switch refuses; a "::" after it is an IPv6 host.
 		switch strings.ToLower(s[:i]) {
-		case "http", "https", "ssh":
+		case "http", "https", "ssh", "git+ssh", "ssh+git":
 		default:
 			return fmt.Errorf("git: %q must be an http(s) or ssh git URL", raw)
 		}
 		u, err := url.Parse(s)
-		if err != nil || u.Host == "" || strings.Contains(s, "::") || strings.ContainsRune(s, 0) {
+		if err != nil || u.Host == "" || strings.ContainsRune(s, 0) {
 			return fmt.Errorf("git: %q must be an http(s) or ssh git URL with a host", raw)
 		}
 		return nil
