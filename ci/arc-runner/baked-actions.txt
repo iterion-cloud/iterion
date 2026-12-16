@@ -9,7 +9,6 @@ actions/setup-node 48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e .
 actions/upload-artifact 043fb46d1a93c77aae656e7c1c64a875d1fc6a0a .
 actions/upload-artifact ea165f8d65b6e75b540449e92b4886f43607fa02 .
 actions/upload-pages-artifact 7b1f4a764d45c48632c6b24a0339c27f5614fb0b .
-anchore/sbom-action e22c389904149dbc22b58101806040fa8d37a610 .
 aquasecurity/trivy-action ed142fd0673e97e23eac54620cfb913e5ce36c25 .
 docker/build-push-action 53b7df96c91f9c12dcc8a07bcb9ccacbed38856a .
 docker/login-action dbcb813823bdd20940b903addbd779551569679f .

@@ -154,6 +154,7 @@ func TestEveryReleasePublicationWaitsOnTheTagCheck(t *testing.T) {
 		"frontend":        {"contents": "read"},
 		"build-binaries":  {"contents": "read"},
 		"reproduce":       {"contents": "read"},
+		"sbom":            {"contents": "read"},
 		"verify-and-sign": {"contents": "read", "id-token": "write"},
 		"release":         {"contents": "write"},
 		"publish-chart":   {"contents": "read", "packages": "write", "id-token": "write"},

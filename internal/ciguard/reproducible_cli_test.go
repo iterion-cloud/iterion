@@ -516,18 +516,34 @@ func cliSigningSequence(targets []string) []cliStep {
 		fmt.Fprintf(&bins, " %s", bin)
 		fmt.Fprintf(&sign, "cosign sign-blob --yes %s --output-signature=%s.sig --output-certificate=%s.pem\n", bin, bin, bin)
 	}
-	sbom := func(name, format, out string) cliStep {
-		return cliStep{Name: name, Uses: "anchore/sbom-action@", With: map[string]string{"file": "set/iterion-linux-amd64", "format": format, "output-file": out, "upload-artifact": "false", "upload-release-assets": "false"}}
-	}
 	return []cliStep{
-		sbom("Generate SBOM (syft, SPDX + CycloneDX)", "spdx-json", "set/iterion-sbom.spdx.json"),
-		sbom("Generate SBOM (CycloneDX flavour)", "cyclonedx-json", "set/iterion-sbom.cdx.json"),
+		{Uses: "actions/download-artifact@", With: map[string]string{"name": "cli-sbom" + cliAttempt, "path": "sbom"}},
+		{Name: "Take the SBOMs of the compared binary", Env: map[string]string{"SBOM_SUMS": "${{ needs.sbom.outputs.sums }}"}, Run: "bash scripts/ci/verify-cli.sh sbom sbom set"},
 		{Name: "Install cosign", Uses: "sigstore/cosign-installer@"},
 		{Name: "Probe the binaries before signing them", Shell: "bash", Run: "sh scripts/ci/exact-tag-probe.sh --payload" + bins.String()},
 		{Name: "Sign binaries (cosign keyless OIDC)", Env: map[string]string{"REBUILD_SUMS": cliRebuildSums}, Run: sign.String()},
 		{Name: "Check the signed set", ID: "set", Run: `bash scripts/ci/verify-cli.sh check-set set >> "$GITHUB_OUTPUT"`},
 		{Name: "Probe what the artifact uploads", Shell: "bash", Run: "sh scripts/ci/exact-tag-probe.sh --payload set/*"},
 		{Uses: "actions/upload-artifact@", With: map[string]string{"name": "cli-signed" + cliAttempt, "path": "set/*", "if-no-files-found": "error"}},
+	}
+}
+
+// cliSBOMSteps is the sbom job's steps, step for step: the checkout, syft
+// installed by the very step _sign-image.yml runs (one pin, one verification
+// of it), the linux/amd64 candidate, the SBOMs written through cli-sbom.sh,
+// their sums and the binary's as the job's output, the probe, the upload.
+func cliSBOMSteps(t *testing.T) []cliStep {
+	t.Helper()
+	signer := readCLIWorkflow(t, filepath.Join(workflowDir, signImageWorkflow))
+	_, install := cliStepWith(t, signer.Jobs["sbom"], "the syft install", func(s cliStep) bool { return s.Name == "Install syft (pinned release, sha256-checked)" })
+	return []cliStep{
+		{Uses: "actions/checkout@", With: map[string]string{"persist-credentials": "false"}},
+		install,
+		{Uses: "actions/download-artifact@", With: map[string]string{"name": "cli-unsigned-linux-amd64" + cliAttempt, "path": "candidate/linux-amd64"}},
+		{Name: "Generate the SBOMs (syft, SPDX + CycloneDX)", Run: `bash scripts/ci/cli-sbom.sh "$RUNNER_TEMP/syft/syft" candidate/linux-amd64/iterion-linux-amd64 sbom`},
+		{Name: "Hash the binary and its SBOMs", ID: "sums", Run: `bash scripts/ci/verify-cli.sh sbom-sums candidate/linux-amd64 sbom >> "$GITHUB_OUTPUT"`},
+		{Name: "Probe what the artifact uploads", Shell: "bash", Run: "sh scripts/ci/exact-tag-probe.sh --payload sbom/*"},
+		{Uses: "actions/upload-artifact@", With: map[string]string{"name": "cli-sbom" + cliAttempt, "path": "sbom/*", "if-no-files-found": "error"}},
 	}
 }
 
@@ -600,11 +616,13 @@ func cliReleaseSteps() []cliStep {
 // TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals holds release.yml to
 // ADR-188's job graph: one Go and one frontend per release, every build
 // target rebuilt by the reproduce job with a Go it fetches itself, the
-// trusted side bound through job outputs, verify-and-sign comparing before
-// it writes a sidecar, an SBOM or a signature and running exactly the
-// signing sequence after it, no other job signing a CLI binary or holding the
-// token to, and the release attaching the signed set alone, checked against
-// verify-and-sign's digests, through exactly its own steps.
+// trusted side bound through job outputs, the SBOMs written by an sbom job
+// that holds no token and taken only for the compared binary,
+// verify-and-sign comparing before it writes a sidecar, takes an SBOM or
+// signs and running exactly the signing sequence after it, no other job
+// signing a CLI binary or holding the token to, and the release attaching
+// the signed set alone, checked against verify-and-sign's digests, through
+// exactly its own steps.
 //
 // Mutations seen red (each on release.yml or verify-cli.sh, restored after):
 // the windows/arm64 leg dropped from the reproduce step; darwin/amd64
@@ -635,10 +653,10 @@ func cliReleaseSteps() []cliStep {
 // reproduce; a `sed -i` line in the release's latest predicate;
 // `Actions/Setup-Node@…` in reproduce; `GOTOOLCHAIN: go1.25.0` on the
 // toolchain's version step; a probe step with an env and a leading blank line
-// in its run.
+// in its run; `sbom` dropped from verify-and-sign's needs.
 func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 	wf := readCLIWorkflow(t, tagReleaseWorkflowPath)
-	for _, name := range []string{"ref", "toolchain", "frontend", "build-binaries", "reproduce", "verify-and-sign", "release"} {
+	for _, name := range []string{"ref", "toolchain", "frontend", "build-binaries", "reproduce", "sbom", "verify-and-sign", "release"} {
 		if _, ok := wf.Jobs[name]; !ok {
 			t.Fatalf("release.yml has no %s job", name)
 		}
@@ -672,8 +690,11 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 				t.Errorf("verify-and-sign does not download %s into candidate/%s-%s (downloads: %v)", name, goos, goarch, downloads)
 			}
 		}
-		if len(downloads) != len(targets) {
-			t.Errorf("verify-and-sign downloads %d artifacts, want one per target and nothing else: %v", len(downloads), downloads)
+		if downloads["cli-sbom"+cliAttempt] != "sbom" {
+			t.Errorf("verify-and-sign does not download the sbom job's SBOMs into sbom/, apart from the set (downloads: %v)", downloads)
+		}
+		if len(downloads) != len(targets)+1 {
+			t.Errorf("verify-and-sign downloads %d artifacts, want one per target and the SBOMs, nothing else: %v", len(downloads), downloads)
 		}
 	})
 
@@ -803,6 +824,25 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 		}
 	})
 
+	t.Run("the SBOMs are written outside the signing job, by the pinned syft", func(t *testing.T) {
+		sbom := wf.Jobs["sbom"]
+		if !maps.Equal(sbom.Permissions, map[string]string{"contents": "read"}) {
+			t.Errorf("the sbom job grants %v, want exactly contents: read: syft parses the candidate's bytes next to no token that signs or writes", sbom.Permissions)
+		}
+		if needs := needsOf(t, sbom.Needs); !slices.Equal(needs, []string{"build-binaries"}) {
+			t.Errorf("the sbom job needs %v, want build-binaries alone", needs)
+		}
+		if !maps.Equal(sbom.Outputs, map[string]string{"sums": "${{ steps.sums.outputs.sums }}"}) {
+			t.Errorf("the sbom job outputs %v, want sums from its sums step", sbom.Outputs)
+		}
+		if !slices.Contains(needsOf(t, verify.Needs), "sbom") {
+			t.Errorf("verify-and-sign does not need the sbom job: its SBOM_SUMS would be empty")
+		}
+		for _, f := range cliPinFindings(tagReleaseWorkflowPath+" job sbom", sbom.Steps, cliSBOMSteps(t)) {
+			t.Error(f)
+		}
+	})
+
 	t.Run("the toolchain and reproduce jobs run their pinned steps alone", func(t *testing.T) {
 		for _, f := range cliPinFindings(tagReleaseWorkflowPath+" job toolchain", wf.Jobs["toolchain"].Steps, cliToolchainSteps()) {
 			t.Error(f)
@@ -841,19 +881,19 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 	})
 
 	t.Run("the jobs that build, rebuild, compare and attach run on a hosted runner", func(t *testing.T) {
-		for _, f := range cliHostedFindings(tagReleaseWorkflowPath, wf, "build-binaries", "reproduce", "verify-and-sign", "release") {
+		for _, f := range cliHostedFindings(tagReleaseWorkflowPath, wf, "build-binaries", "reproduce", "sbom", "verify-and-sign", "release") {
 			t.Error(f)
 		}
 	})
 
 	t.Run("every pinned step executes as written", func(t *testing.T) {
-		for _, f := range cliExecutionFindings(tagReleaseWorkflowPath, wf, "ref", "toolchain", "frontend", "build-binaries", "reproduce", "verify-and-sign", "release") {
+		for _, f := range cliExecutionFindings(tagReleaseWorkflowPath, wf, "ref", "toolchain", "frontend", "build-binaries", "reproduce", "sbom", "verify-and-sign", "release") {
 			t.Error(f)
 		}
 	})
 
 	t.Run("nothing runs past a refusal", func(t *testing.T) {
-		for _, f := range cliNoEscape(tagReleaseWorkflowPath, wf, "frontend", "build-binaries", "reproduce", "verify-and-sign", "release") {
+		for _, f := range cliNoEscape(tagReleaseWorkflowPath, wf, "frontend", "build-binaries", "reproduce", "sbom", "verify-and-sign", "release") {
 			t.Error(f)
 		}
 	})
@@ -866,8 +906,9 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 }
 
 // TestTheDryRunRunsTheReleaseRecipes holds reproducibility.yml to
-// release.yml: its toolchain, frontend, build-binaries and reproduce jobs run
-// release.yml's steps (the version aside, which no release carries), its
+// release.yml: its toolchain, frontend, build-binaries, reproduce and sbom
+// jobs run release.yml's steps (the version aside, which no release
+// carries), its
 // verify job release.yml's comparison and then an altered candidate that the
 // comparison must refuse; it signs, attaches and publishes nothing, every
 // job on contents: read alone and under no condition, on a pull request
@@ -879,7 +920,8 @@ func TestTheCLIReleaseSignsOnlyWhatItsRebuildEquals(t *testing.T) {
 // its paths; `continue-on-error: true` on its comparison; a
 // `pull_request_target` trigger added; `studio/**` dropped from the push
 // paths; `if: github.event_name == 'workflow_dispatch'` on the reproduce job;
-// the verify job's runs-on made an expression; a workflow-level env.
+// the verify job's runs-on made an expression; a workflow-level env; the
+// probe dropped from the dry run's sbom job.
 func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 	release := readCLIWorkflow(t, tagReleaseWorkflowPath)
 	dry := readCLIWorkflow(t, cliDryRunWorkflow)
@@ -892,7 +934,7 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 		a.Env, b.Env = ea, eb
 		return len(cliStepDiff(a, b)) == 0
 	}
-	for _, name := range []string{"toolchain", "frontend", "build-binaries", "reproduce"} {
+	for _, name := range []string{"toolchain", "frontend", "build-binaries", "reproduce", "sbom"} {
 		r, d := release.Jobs[name], dry.Jobs[name]
 		if len(r.Steps) != len(d.Steps) || fmt.Sprint(r.RunsOn) != fmt.Sprint(d.RunsOn) || fmt.Sprint(r.Strategy) != fmt.Sprint(d.Strategy) || !maps.Equal(r.Outputs, d.Outputs) {
 			t.Errorf("the dry run's %s job (%d steps, on %v, outputs %v) is not release.yml's (%d steps, on %v, outputs %v)", name, len(d.Steps), d.RunsOn, d.Outputs, len(r.Steps), r.RunsOn, r.Outputs)
@@ -903,6 +945,9 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 				t.Errorf("the dry run's %s step %d differs from release.yml's:\n%s\n%s", name, i, d.Steps[i].key(), r.Steps[i].key())
 			}
 		}
+		if rn, dn := slices.DeleteFunc(needsOf(t, r.Needs), func(n string) bool { return n == "ref" }), needsOf(t, d.Needs); !slices.Equal(rn, dn) {
+			t.Errorf("the dry run's %s job needs %v, release.yml's needs %v (ref aside, which the dry run has not)", name, dn, rn)
+		}
 	}
 	verify, ok := dry.Jobs["verify"]
 	if !ok {
@@ -910,10 +955,16 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 	}
 	signing := release.Jobs["verify-and-sign"].Steps
 	compare := slices.IndexFunc(signing, func(s cliStep) bool { return s.Run == cliCompareRun })
-	if compare < 0 || len(verify.Steps) != compare+2 {
-		t.Fatalf("the dry run's verify job has %d steps, want release.yml's %d up to its comparison and the altered candidate", len(verify.Steps), compare+1)
+	// After the comparison, verify-and-sign's next two steps take the sbom
+	// job's SBOMs; the dry run runs them too, then the altered candidate.
+	const takeSBOM = 2
+	if compare < 0 || len(verify.Steps) != compare+1+takeSBOM+1 {
+		t.Fatalf("the dry run's verify job has %d steps, want release.yml's %d up to its comparison, its %d that take the SBOMs, and the altered candidate", len(verify.Steps), compare+1, takeSBOM)
 	}
-	for i := 0; i <= compare; i++ {
+	if !slices.Contains(needsOf(t, verify.Needs), "sbom") {
+		t.Errorf("the dry run's verify job does not need its sbom job: its SBOM_SUMS would be empty")
+	}
+	for i := 0; i <= compare+takeSBOM; i++ {
 		if !same(signing[i], verify.Steps[i]) {
 			t.Errorf("the dry run's verify step %d differs from release.yml's verify-and-sign:\n%s\n%s", i, verify.Steps[i].key(), signing[i].key())
 		}
@@ -924,13 +975,13 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 	for _, f := range cliGoPathFindings(cliDryRunWorkflow, dry) {
 		t.Error(f)
 	}
-	for _, f := range cliHostedFindings(cliDryRunWorkflow, dry, "build-binaries", "reproduce", "verify") {
+	for _, f := range cliHostedFindings(cliDryRunWorkflow, dry, "build-binaries", "reproduce", "sbom", "verify") {
 		t.Error(f)
 	}
 	for _, f := range cliRebuildNodeFindings(cliDryRunWorkflow, dry) {
 		t.Error(f)
 	}
-	for _, f := range cliExecutionFindings(cliDryRunWorkflow, dry, "toolchain", "frontend", "build-binaries", "reproduce", "verify") {
+	for _, f := range cliExecutionFindings(cliDryRunWorkflow, dry, "toolchain", "frontend", "build-binaries", "reproduce", "sbom", "verify") {
 		t.Error(f)
 	}
 	for _, f := range cliPinFindings(cliDryRunWorkflow+" job toolchain", dry.Jobs["toolchain"].Steps, cliToolchainSteps()) {
@@ -939,7 +990,7 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 	for _, f := range cliPinFindings(cliDryRunWorkflow+" job reproduce", dry.Jobs["reproduce"].Steps, cliReproduceSteps(cliTargets(t), "0.0.0")) {
 		t.Error(f)
 	}
-	altered := verify.Steps[compare+1]
+	altered := verify.Steps[len(verify.Steps)-1]
 	if altered.If != "" || altered.ContinueOnError != "" || !strings.Contains(altered.Run, "\nif bash scripts/ci/verify-cli.sh compare altered altered-set; then\n") || !strings.Contains(altered.Run, "\n  exit 1\n") || !strings.Contains(altered.Run, ">> altered/") || !maps.Equal(altered.Env, signing[compare].Env) {
 		t.Errorf("the dry run's last step does not require the comparison to refuse an altered candidate:\n%s", altered.Run)
 	}
@@ -977,6 +1028,18 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 		t.Fatalf("the dry run's push trigger: %v", err)
 	}
 	required := []string{"scripts/ci/build-cli.sh", "scripts/ci/reproduce-cli.sh", "scripts/ci/verify-cli.sh", "scripts/ci/fetch-go.sh", "scripts/ci/fetch-node.sh", "studio/vite.config.ts", ".node-version", "go.mod", "vendor/**", "pnpm-lock.yaml", ".github/workflows/release.yml", ".github/workflows/reproducibility.yml"}
+	// Every script a step of the dry run runs is a change that can move what
+	// the release does: it is on both path lists too.
+	scriptRef := regexp.MustCompile(`scripts/ci/[A-Za-z0-9_.-]+\.sh`)
+	for _, name := range slices.Sorted(maps.Keys(dry.Jobs)) {
+		for _, st := range dry.Jobs[name].Steps {
+			for _, ref := range scriptRef.FindAllString(st.Run, -1) {
+				if !slices.Contains(required, ref) {
+					required = append(required, ref)
+				}
+			}
+		}
+	}
 	for _, want := range required {
 		if !slices.Contains(pr.Paths, want) {
 			t.Errorf("the dry run does not run on a pull request changing %s (paths: %v)", want, pr.Paths)
