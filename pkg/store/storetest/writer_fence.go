@@ -56,25 +56,17 @@ var WriterFenceExempt = map[string]string{
 	"DeleteIRCopyObject": "deletes one offloaded IR copy at its canonical ir/ key once no message can name it (ADR-186); the run's document, events and frozen program are not written",
 }
 
-// WriterFenceMongoGaps are Mongo mutators that update the run document under
-// a filter that never reads the data protocol, so a run whose binding claims
-// protocol 1 is written. Each entry must stay true (the method still does not
-// reach the fence) and is removed with the fix; the runtime twin reports what
-// they write.
-var WriterFenceMongoGaps = map[string]string{
-	"ClaimToolApprovalResume":  "status/version/claim CAS on the run document without a data-header read",
-	"GrantOwnedToolPermission": "permission_grants $set on the run document without a data-header read",
-	"SpendToolApproval":        "spent_tool_approvals $addToSet on the run document without a data-header read",
-}
-
 // WriterFenceNotRunScoped are the methods NotRunScopedMethods answers: the
 // exported non-observer methods of the pkg/store interfaces that
 // FilesystemRunStore or mongo.Store declare and that name no run, so the
 // derivation cannot tell whether they write run data. Each entry says what
 // the method touches. A method missing here fails the writer-fence test, and
 // an entry NotRunScopedMethods no longer answers fails as stale. The entries
-// that write a protocol-1 run today are recorded per store beside their
-// runtime twin (fsWriterFenceCrossRunGaps, mongoWriterFenceCrossRunGaps).
+// that reach a run's data and hold the writer fence on a protocol-1 run are
+// shown by their runtime twin per store (fsWriterFenceCrossRunWriters,
+// mongoWriterFenceCrossRunWriters); those that write a protocol-1 run today
+// are recorded beside theirs (fsWriterFenceCrossRunGaps,
+// mongoWriterFenceCrossRunGaps).
 var WriterFenceNotRunScoped = map[string]string{
 	"AtomicExactBirth":      "answers the store's platform capability for an exact birth (BirthPolicyOf); writes nothing",
 	"AdoptIRCopies":         "lists the IR key space once and records the copies written before the ledger, keyed by content id (ADR-186); writes no run data",
@@ -86,8 +78,8 @@ var WriterFenceNotRunScoped = map[string]string{
 	"EnsureRouterWatermark": "writes the deployment-wide router activation instant once, keyed by no run",
 	"HasCredSlotHolders":    "reads the credential-slot ledger keyed by fingerprint: whether its row names a holder; writes nothing",
 	"IRBlobBackend":         "names the IR blob backend; writes nothing",
-	"PruneDeletionMarkers":  "reaps every tombstone older than its cutoff; the filesystem reap checks an unbound header by value format only (checkDeletionHeaderLocked), so it removes a protocol-1 run whose run.json survived beside its marker",
-	"PutIRBlob":             "writes ir/<logicalID>.json, and logicalID is the run ID or one of its -bundle- IDs (IRBlobStore), so it writes the named run's legacy IR key space; mongo.Store reads no data header first, and FreezeProgram calls it for a started run, so it writes a protocol-1 run's IR",
+	"PruneDeletionMarkers":  "reaps every tombstone older than its cutoff; the reap of a tombstone that kept its run header meets the writer fence (filesystem checkDeletionHeaderLocked, Mongo decodeRunFormatRecord), so a protocol-1 tombstone refuses the call before it is reaped",
+	"PutIRBlob":             "writes ir/<logicalID>.json, and logicalID is the run ID or one of its -bundle- IDs (IRBlobStore), so it writes the named run's legacy IR key space; mongo.Store holds every run the key belongs to to the writer fence first (fenceIRBlobOwners), so a protocol-1 owner is refused before the ledger record and the object",
 	"ReapStagedUploads":     "removes the pre-launch staged uploads older than its cutoff; their records name no run",
 	"ReattributeRunNotes":   "the erasure rewrites the matching author in the notes of every run, whatever its data protocol, so it rewrites a protocol-1 run's notes on both stores",
 	"RecordRetrySuccess":    "resets the retry circuit keyed by its circuit key",

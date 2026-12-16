@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -262,7 +263,7 @@ func (s *FilesystemRunStore) pruneDeletionMarker(ctx context.Context, id string,
 		return false, nil
 	}
 	if err := s.checkDeletionHeaderLocked(ctx, id); err != nil {
-		return false, err
+		return false, fmt.Errorf("store: reap tombstone %s: %w", id, err)
 	}
 	// Empty the directory before its marker goes: a lock file whose removal
 	// an open handle refuses keeps the tombstone whole (the marker still
@@ -284,10 +285,13 @@ func (s *FilesystemRunStore) pruneDeletionMarker(ctx context.Context, id string,
 // A failed cleanup can retain run.json beside its marker. Validate its raw
 // header even though ordinary loadRunRaw refuses tombstones. Completed
 // tombstones can retain only the marker, without run.json.
-// Unbound callers (the prune, the CLI, internal deletes) check the format
-// only: the strict header parser refuses shapes the format read accepts. A
-// context carrying a run data binding is compared with the run it would
-// remove, under the same locks (checkBoundDeletionLocked).
+// Unbound callers (the prune, the CLI, internal deletes) read the format and
+// meet the writer fence of an unbound run.json read (requireRunJSONStorage):
+// a run.json without a data-protocol header keeps every shape the format
+// read accepts, which the strict header parser would refuse, and one that
+// claims protocol 1 is refused before the tombstone or the reap. A context
+// carrying a run data binding is compared with the run it would remove,
+// under the same locks (checkBoundDeletionLocked).
 func (s *FilesystemRunStore) checkDeletionHeaderLocked(ctx context.Context, id string) error {
 	if ctx == nil {
 		return ErrInvalidValueFormat
@@ -300,8 +304,12 @@ func (s *FilesystemRunStore) checkDeletionHeaderLocked(ctx context.Context, id s
 	format := LegacyValueFormat
 	if err == nil {
 		format, err = RunValueFormatFromJSON(ctx, raw)
-		if err == nil && bound {
+		switch {
+		case err != nil:
+		case bound:
 			err = checkBoundDeletionLocked(ctx, id, raw)
+		default:
+			err = requireRunJSONStorage(ctx, id, raw)
 		}
 	} else if os.IsNotExist(err) {
 		err = nil
@@ -336,6 +344,80 @@ func checkBoundDeletionLocked(ctx context.Context, id string, raw []byte) error 
 		return err
 	}
 	return checkRunJSONObservation(ctx, raw)
+}
+
+// requireRunJSONStorage is the writer fence of a writer that reads run.json
+// without loading the run: the unbound delete and the prune
+// (checkDeletionHeaderLocked). A run.json that carries no data-protocol
+// header is a protocol-0 run and passes, in whatever shape the format read
+// accepts. One that carries a header under any spelling the strict parser
+// folds to data_protocol meets the fence a load meets (loadRunRawContext):
+// the strict header, RequireRunDataStorage, the run's identity and the
+// context's binding. A protocol-1 run is refused with the answer an unbound
+// load gets in this build, before the writer's first effect.
+func requireRunJSONStorage(ctx context.Context, id string, raw []byte) error {
+	claimed, err := runJSONClaimsDataProtocol(ctx, raw)
+	if err != nil {
+		return runJSONUndecodable(id, raw, err)
+	}
+	if !claimed {
+		return nil
+	}
+	header, err := RunDataHeaderFromJSON(ctx, raw)
+	if err != nil {
+		return runJSONUndecodable(id, raw, err)
+	}
+	if err := RequireRunDataStorage(header.Protocol); err != nil {
+		return err
+	}
+	if header.RunID != id {
+		return ErrRunDataIdentityChanged
+	}
+	return CheckRunDataBinding(ctx, header)
+}
+
+// runJSONClaimsDataProtocol reports whether the run.json bytes raw carry a
+// top-level key that RunDataHeaderFromJSON folds to data_protocol
+// (canonicalRunDataHeaderKey), whatever its spelling or value. It reads keys
+// only and refuses bytes that are not one JSON object.
+func runJSONClaimsDataProtocol(ctx context.Context, raw []byte) (bool, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	token, err := d.Token()
+	if err != nil {
+		return false, err
+	}
+	if token != json.Delim('{') {
+		return false, fmt.Errorf("%w: run object required", ErrInvalidRunDataIdentity)
+	}
+	for d.More() {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if token, err = d.Token(); err != nil {
+			return false, err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return false, ErrInvalidRunDataIdentity
+		}
+		if canonicalRunDataHeaderKey(key, "id") == "data_protocol" {
+			return true, nil
+		}
+		var value json.RawMessage
+		if err := d.Decode(&value); err != nil {
+			return false, err
+		}
+	}
+	if _, err := d.Token(); err != nil {
+		return false, err
+	}
+	if _, err := d.Token(); err != io.EOF {
+		if err == nil {
+			err = ErrInvalidRunDataIdentity
+		}
+		return false, err
+	}
+	return false, ctx.Err()
 }
 
 // boundDeletionAbsence answers a bound delete of a run without run.json what a

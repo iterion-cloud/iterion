@@ -330,6 +330,38 @@ func (s *Store) readRunFormatParentShown(ctx context.Context, id string) (*store
 	return parent, clause, nil
 }
 
+// runWriteFence is the writer fence of a run-document write whose own filter
+// reads nothing of the run, the tool-approval compare-and-set writers: the
+// read every fenced writer crosses (readRunFormatMetadata) refuses, before
+// the write, a run whose data protocol this binary cannot store or whose
+// binding the context does not carry. A tombstone and an absent run pass, so
+// the write's own filter answers them as before. The clauses it returns hold
+// the write to the run that read saw, as runMetadataFormat.filter holds a
+// metadata write: its value format, and under a binding its birth, so a
+// successor born under the same ID in between matches nothing. They are nil
+// for an absent run.
+func (s *Store) runWriteFence(ctx context.Context, id string) (bson.A, error) {
+	parent, _, err := s.readRunFormatMetadata(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var clauses bson.A
+	if parent != nil {
+		format, err := store.NormalizeValueFormat(parent.FormatVersion)
+		if err != nil {
+			return nil, err
+		}
+		clauses = bson.A{canonicalValueFormatPredicate(format)}
+		if _, bound := store.RunDataBindingFrom(ctx); bound {
+			clauses = append(clauses, canonicalBirthPredicate(parent.BirthID))
+		}
+	}
+	if s.afterRunMetadataPrepare != nil {
+		s.afterRunMetadataPrepare(id)
+	}
+	return clauses, nil
+}
+
 // runDeletionClauseOf is runDeletionClause for the record a
 // runFormatMetadataProjection read returned as raw.
 func runDeletionClauseOf(raw bson.Raw) (bson.M, error) {

@@ -61,9 +61,8 @@ var mongoWriterFenceTaggedBirths = map[string]string{
 // protocol 1, is refused and leaves every document of every collection, every
 // blob and the runner scratch tree byte-identical (so collection counts too).
 // The refusal is the one each build gives (storetest.UnboundProtocolOneRefusal,
-// and mongoWriterFenceTaggedRefusals under iterion_exact). The recorded gaps
-// (storetest.WriterFenceMongoGaps) are logged and fail once they hold. Gated
-// on ITERION_TEST_MONGO_URI like the conformance suite.
+// and mongoWriterFenceTaggedRefusals under iterion_exact). Gated on
+// ITERION_TEST_MONGO_URI like the conformance suite.
 func TestWriterFenceMongoRefusesProtocolOne(t *testing.T) {
 	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
 		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
@@ -115,14 +114,6 @@ func TestWriterFenceMongoRefusesProtocolOne(t *testing.T) {
 				requireMongoTaggedBirth(t, ctx, s, row.Name, birth, err, changed)
 				return
 			}
-			held := match(err) && len(changed) == 0
-			if gap, ok := storetest.WriterFenceMongoGaps[row.Name]; ok {
-				if held {
-					t.Fatalf("%s now refuses the protocol-1 run: remove the recorded gap (%s)", row.Name, gap)
-				}
-				t.Logf("recorded gap %s: err=%v, changed %v (%s)", row.Name, err, changed, gap)
-				return
-			}
 			if len(changed) > 0 {
 				t.Errorf("%s changed the store before or despite the fence (err=%v):\n  %s", row.Name, err, strings.Join(changed, "\n  "))
 			}
@@ -158,111 +149,284 @@ func requireMongoTaggedBirth(t *testing.T, ctx context.Context, s *Store, name, 
 	}
 }
 
-// TestWriterFenceMongoToolApprovalGapWritesProtocolOne makes the recorded
-// gaps concrete: on a protocol-1 run whose document matches their filters,
-// the three tool-approval writers update the document. It fails once a gap
-// closes, with the entry to remove.
-func TestWriterFenceMongoToolApprovalGapWritesProtocolOne(t *testing.T) {
+// writerFenceApprovalClaim is the claim the tool-approval twins stage.
+var writerFenceApprovalClaim = store.ToolApprovalClaim{InteractionID: "approval", Token: "token"}
+
+// writerFenceApprovalWriters are the tool-approval compare-and-set writers,
+// each with the document state its filter matches.
+var writerFenceApprovalWriters = []struct {
+	name  string
+	state bson.M
+	call  func(ctx context.Context, s *Store, id string) (bool, error)
+}{
+	{"ClaimToolApprovalResume", bson.M{"status": store.RunStatusPausedWaitingHuman, "version": int64(7), "checkpoint.interaction_id": writerFenceApprovalClaim.InteractionID},
+		func(ctx context.Context, s *Store, id string) (bool, error) {
+			return s.ClaimToolApprovalResume(ctx, id, writerFenceApprovalClaim, store.RunStatusPausedWaitingHuman, 7)
+		}},
+	{"GrantOwnedToolPermission", bson.M{"status": store.RunStatusRunning, "tool_approval_claim": writerFenceApprovalClaim},
+		func(ctx context.Context, s *Store, id string) (bool, error) {
+			return s.GrantOwnedToolPermission(ctx, id, writerFenceApprovalClaim, map[string][]string{"tool": {"x"}})
+		}},
+	{"SpendToolApproval", bson.M{"status": store.RunStatusRunning, "tool_approval_claim": writerFenceApprovalClaim},
+		func(ctx context.Context, s *Store, id string) (bool, error) {
+			return s.SpendToolApproval(ctx, id, writerFenceApprovalClaim)
+		}},
+}
+
+// writerFenceLegacyRun is the protocol-0 run a twin seeds beside the
+// protocol-1 fixture.
+const writerFenceLegacyRun = "legacy-beside"
+
+// TestWriterFenceMongoToolApprovalRefusesProtocolOne: the tool-approval
+// writers, on a document whose state their filter matches, write a
+// protocol-0 run and refuse a protocol-1 one with the refusal each build
+// gives an unbound context, every document, blob and scratch path unchanged.
+// The protocol-0 leg shows the staged state reaches the write, so the
+// refusal is the fence's (runWriteFence), not a filter miss.
+func TestWriterFenceMongoToolApprovalRefusesProtocolOne(t *testing.T) {
 	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
 		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
 	}
-	claim := store.ToolApprovalClaim{InteractionID: "approval", Token: "token"}
-	for _, tc := range []struct {
-		name  string
-		state bson.M
-		call  func(ctx context.Context, s *Store) (bool, error)
-	}{
-		{"ClaimToolApprovalResume", bson.M{"status": store.RunStatusPausedWaitingHuman, "version": int64(7), "checkpoint.interaction_id": claim.InteractionID},
-			func(ctx context.Context, s *Store) (bool, error) {
-				return s.ClaimToolApprovalResume(ctx, storetest.FenceRun, claim, store.RunStatusPausedWaitingHuman, 7)
-			}},
-		{"GrantOwnedToolPermission", bson.M{"status": store.RunStatusRunning, "tool_approval_claim": claim},
-			func(ctx context.Context, s *Store) (bool, error) {
-				return s.GrantOwnedToolPermission(ctx, storetest.FenceRun, claim, map[string][]string{"tool": {"x"}})
-			}},
-		{"SpendToolApproval", bson.M{"status": store.RunStatusRunning, "tool_approval_claim": claim},
-			func(ctx context.Context, s *Store) (bool, error) {
-				return s.SpendToolApproval(ctx, storetest.FenceRun, claim)
-			}},
-	} {
+	for _, tc := range writerFenceApprovalWriters {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if _, ok := storetest.WriterFenceMongoGaps[tc.name]; !ok {
-				t.Fatalf("%s is not a recorded gap: delete this row", tc.name)
-			}
 			s, ctx := protocolOneMongoRun(t)
-			if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": storetest.FenceRun}, bson.M{"$set": tc.state}); err != nil {
+			if _, err := s.CreateRun(ctx, writerFenceLegacyRun, "wf", nil); err != nil {
 				t.Fatal(err)
 			}
+			for _, id := range []string{writerFenceLegacyRun, storetest.FenceRun} {
+				if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": tc.state}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			before := mongoDigest(t, s)
-			wrote, err := tc.call(ctx, s)
+			wrote, err := tc.call(ctx, s, writerFenceLegacyRun)
 			changed := diffMongoDigest(before, mongoDigest(t, s))
-			if errors.Is(err, storetest.UnboundProtocolOneRefusal) && len(changed) == 0 {
-				t.Fatalf("%s now refuses the protocol-1 run: remove it from storetest.WriterFenceMongoGaps", tc.name)
+			if want := []string{fmt.Sprintf("changed runs %q", writerFenceLegacyRun)}; err != nil || !wrote || !slices.Equal(changed, want) {
+				t.Fatalf("%s on the protocol-0 run: wrote=%v err=%v changed=%v; want a write of %v", tc.name, wrote, err, changed, want)
 			}
-			if err != nil || !wrote || len(changed) == 0 {
-				t.Fatalf("%s gap fixture did not reach the write: wrote=%v err=%v changed=%v", tc.name, wrote, err, changed)
+			before = mongoDigest(t, s)
+			wrote, err = tc.call(ctx, s, storetest.FenceRun)
+			changed = diffMongoDigest(before, mongoDigest(t, s))
+			if !errors.Is(err, storetest.UnboundProtocolOneRefusal) || wrote || len(changed) > 0 {
+				t.Fatalf("%s on the protocol-1 run: wrote=%v err=%v changed=%v; want %v and no change", tc.name, wrote, err, changed, storetest.UnboundProtocolOneRefusal)
 			}
-			t.Logf("recorded gap %s wrote the protocol-1 run: %v", tc.name, changed)
 		})
 	}
 }
 
+// TestWriterFenceMongoToolApprovalWriteHoldsTheRunItRead: a tool-approval
+// write is held to the run its fence read (runWriteFence). A successor that
+// takes the run's ID between that read and the write, in the very state the
+// writer's filter matches, is not written: unbound, a protocol-1 successor of
+// the Exact value format; bound, a successor of another birth.
+func TestWriterFenceMongoToolApprovalWriteHoldsTheRunItRead(t *testing.T) {
+	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
+	}
+	for _, tc := range writerFenceApprovalWriters {
+		for _, bound := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/bound=%t", tc.name, bound), func(t *testing.T) {
+				t.Parallel()
+				s, ctx := valueFormatMongo(t, false)
+				const id = "held"
+				if _, err := s.CreateRun(ctx, id, "wf", nil); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": tc.state}); err != nil {
+					t.Fatal(err)
+				}
+				call := ctx
+				successor := bson.M{"format_version": 2, "data_protocol": 1, "birth_id": "successor"}
+				if bound {
+					call, _ = bindMongoRun(t, s, ctx, id)
+					successor = bson.M{"birth_id": "successor"}
+				}
+				var swapped bson.Raw
+				s.afterRunMetadataPrepare = func(runID string) {
+					if runID != id || swapped != nil {
+						return
+					}
+					if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": successor}); err != nil {
+						t.Error(err)
+					}
+					swapped = rawRun(t, s, ctx, id)
+				}
+				wrote, err := tc.call(call, s, id)
+				s.afterRunMetadataPrepare = nil
+				if swapped == nil {
+					t.Fatal("the seam never ran between the fence read and the write: the row is vacuous")
+				}
+				if after := rawRun(t, s, ctx, id); wrote || err != nil || !bytes.Equal(after, swapped) {
+					t.Fatalf("%s wrote the successor %v: wrote=%v err=%v, document changed=%t", tc.name, successor, wrote, err, !bytes.Equal(after, swapped))
+				}
+			})
+		}
+	}
+}
+
+// TestWriterFenceMongoIRBlobPutReadsEachOwner: PutIRBlob reads every run its
+// key belongs to (fenceIRBlobOwners). A put bound to its protocol-0 run, as
+// the publisher binds every launch it births, writes its key: the whole
+// logical id, which the read mediation tries as an owner first, names
+// another run and is read without that binding. A protocol-1 owner of
+// another tenant is refused, the store unchanged: the IR key space is not
+// partitioned by tenant.
+func TestWriterFenceMongoIRBlobPutReadsEachOwner(t *testing.T) {
+	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
+	}
+	t.Run("bound protocol-0 owner", func(t *testing.T) {
+		t.Parallel()
+		s, ctx := valueFormatMongo(t, false)
+		if _, err := s.CreateRun(ctx, writerFenceLegacyRun, "wf", nil); err != nil {
+			t.Fatal(err)
+		}
+		bound, _ := bindMongoRun(t, s, ctx, writerFenceLegacyRun)
+		before := mongoDigest(t, s)
+		key, err := s.PutIRBlob(bound, blob.FrozenProgramLogicalKey(writerFenceLegacyRun, "d"), []byte("x"))
+		changed := diffMongoDigest(before, mongoDigest(t, s))
+		want := "ir/" + writerFenceLegacyRun + "-bundle-program-d.json"
+		if err != nil || key != want || !slices.Equal(changed, []string{"added blob/" + want}) {
+			t.Fatalf("bound PutIRBlob = %q, %v, changed %v; want %s written", key, err, changed, want)
+		}
+	})
+	t.Run("protocol-1 owner of another tenant", func(t *testing.T) {
+		t.Parallel()
+		s, _ := protocolOneMongoRun(t)
+		other := store.WithIdentity(t.Context(), "other-tenant", "tester")
+		before := mongoDigest(t, s)
+		_, err := s.PutIRBlob(other, blob.FrozenProgramLogicalKey(storetest.FenceRun, "d"), []byte("x"))
+		if changed := diffMongoDigest(before, mongoDigest(t, s)); !errors.Is(err, storetest.UnboundProtocolOneRefusal) || len(changed) > 0 {
+			t.Fatalf("PutIRBlob from another tenant = %v, changed %v; want %v and no change", err, changed, storetest.UnboundProtocolOneRefusal)
+		}
+	})
+}
+
 // writerFenceNoteAuthor is the author of the note the protocol-1 fixture seeds.
 const writerFenceNoteAuthor = "alice"
+
+// mongoWriterFenceCrossRunWriters are the methods of
+// storetest.WriterFenceNotRunScoped that reach a run's data on the Mongo
+// store and hold the writer fence on a protocol-1 run.
+// TestWriterFenceMongoCrossRunWritersHoldProtocolOne gives each its runtime
+// twin.
+var mongoWriterFenceCrossRunWriters = map[string]string{
+	"PruneDeletionMarkers": "the reap of an aged tombstone reads its record through decodeRunFormatRecord: a protocol-1 tombstone refuses the call before it is reaped",
+	"PutIRBlob":            "every run the key belongs to meets the writer fence first (fenceIRBlobOwners): a protocol-1 owner is refused before the ledger record and the object, for each shape of the run's IR family",
+}
+
+// TestWriterFenceMongoCrossRunWritersHoldProtocolOne gives each fenced Mongo
+// cross-run writer its runtime twin on the protocol-1 fixture: the call
+// answers the refusal an unbound read gets in this build
+// (storetest.UnboundProtocolOneRefusal) and leaves every document, blob and
+// scratch path unchanged.
+func TestWriterFenceMongoCrossRunWritersHoldProtocolOne(t *testing.T) {
+	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
+	}
+	// named is whether the refusal names the protocol-1 run.
+	type twin struct {
+		writer string
+		setup  func(ctx context.Context, s *Store) error
+		call   func(ctx context.Context, s *Store) (int64, error)
+		named  bool
+	}
+	putIR := func(logicalID func() (string, error)) func(ctx context.Context, s *Store) (int64, error) {
+		return func(ctx context.Context, s *Store) (int64, error) {
+			id, err := logicalID()
+			if err != nil {
+				return 0, err
+			}
+			_, err = s.PutIRBlob(ctx, id, []byte("x"))
+			return 0, err
+		}
+	}
+	digest := strings.Repeat("d", 64)
+	cases := map[string]twin{
+		"PruneDeletionMarkers": {
+			writer: "PruneDeletionMarkers",
+			setup: func(ctx context.Context, s *Store) error {
+				_, err := s.runs.UpdateOne(ctx, bson.M{"_id": storetest.FenceRun}, bson.M{"$set": bson.M{"deleted_at": time.Now().Add(-48 * time.Hour)}})
+				return err
+			},
+			call: func(ctx context.Context, s *Store) (int64, error) {
+				n, err := s.PruneDeletionMarkers(ctx, time.Now())
+				return int64(n), err
+			},
+		},
+		"PutIRBlob/frozen program": {writer: "PutIRBlob", named: true, call: putIR(func() (string, error) {
+			return blob.FrozenProgramLogicalKey(storetest.FenceRun, "d"), nil
+		})},
+		"PutIRBlob/bundle snapshot": {writer: "PutIRBlob", named: true, call: putIR(func() (string, error) {
+			return storetest.FenceRun + store.IRBlobFamilyInfix + digest, nil
+		})},
+		"PutIRBlob/compiled IR": {writer: "PutIRBlob", named: true, call: putIR(func() (string, error) {
+			return store.IRContentLogicalID(storetest.FenceRun, digest, bytes.NewReader(make([]byte, 16)))
+		})},
+		"PutIRBlob/run id": {writer: "PutIRBlob", named: true, call: putIR(func() (string, error) {
+			return storetest.FenceRun, nil
+		})},
+	}
+	covered := map[string]bool{}
+	for _, tc := range cases {
+		covered[tc.writer] = true
+	}
+	for name := range mongoWriterFenceCrossRunWriters {
+		if _, ok := storetest.WriterFenceNotRunScoped[name]; !ok {
+			t.Errorf("%s is a cross-run writer but not in storetest.WriterFenceNotRunScoped", name)
+		}
+		if !covered[name] {
+			t.Errorf("cross-run writer %s has no runtime twin", name)
+		}
+		if _, ok := mongoWriterFenceCrossRunGaps[name]; ok {
+			t.Errorf("%s is both a fenced cross-run writer and a recorded gap", name)
+		}
+	}
+	for name, tc := range cases {
+		if _, ok := mongoWriterFenceCrossRunWriters[tc.writer]; !ok {
+			t.Errorf("twin %s names %s, which is not a cross-run writer", name, tc.writer)
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, ctx := protocolOneMongoRun(t)
+			if tc.setup != nil {
+				if err := tc.setup(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := mongoDigest(t, s)
+			n, err := tc.call(ctx, s)
+			changed := diffMongoDigest(before, mongoDigest(t, s))
+			if !errors.Is(err, storetest.UnboundProtocolOneRefusal) || (tc.named && !strings.Contains(fmt.Sprint(err), storetest.FenceRun)) {
+				t.Errorf("%s on the protocol-1 run = %v, want %v (naming %s: %t)", name, err, storetest.UnboundProtocolOneRefusal, storetest.FenceRun, tc.named)
+			}
+			if n != 0 || len(changed) > 0 {
+				t.Errorf("%s = %d, changed %v; want 0 and no change (%s)", name, n, changed, mongoWriterFenceCrossRunWriters[tc.writer])
+			}
+		})
+	}
+}
 
 // mongoWriterFenceCrossRunGaps are the methods of
 // storetest.WriterFenceNotRunScoped that write the Mongo protocol-1 run today.
 // TestWriterFenceMongoCrossRunWritersWriteProtocolOne shows each one writing
 // and fails once it stops, so the record cannot outlive the gap.
 var mongoWriterFenceCrossRunGaps = map[string]string{
-	"PutIRBlob":           "writes ir/<logicalID>.json in the run's legacy IR key space with no data-header read, for the run ID and its -bundle- IDs",
 	"ReattributeRunNotes": "the erasure rewrites the matching author in both note domains with no run filter, a protocol-1 run's notes included",
 }
 
 // TestWriterFenceMongoCrossRunWritersWriteProtocolOne gives each Mongo
-// cross-run gap its runtime twin on the protocol-1 fixture. PruneDeletionMarkers
-// is not a Mongo gap: its reap of an aged tombstone of the protocol-1 run is
-// refused unchanged, with the refusal each build gives an unbound context
-// (storetest.UnboundProtocolOneRefusal).
+// cross-run gap its runtime twin on the protocol-1 fixture.
 func TestWriterFenceMongoCrossRunWritersWriteProtocolOne(t *testing.T) {
 	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
 		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
 	}
-	// changed, when set, is the exact digest change a recorded gap makes.
-	type twin struct {
-		setup   func(ctx context.Context, s *Store) error
-		call    func(ctx context.Context, s *Store) error
-		changed []string
-	}
-	cases := map[string]twin{
-		"PruneDeletionMarkers": {
-			setup: func(ctx context.Context, s *Store) error {
-				_, err := s.runs.UpdateOne(ctx, bson.M{"_id": storetest.FenceRun}, bson.M{"$set": bson.M{"deleted_at": time.Now().Add(-48 * time.Hour)}})
-				return err
-			},
-			call: func(ctx context.Context, s *Store) error {
-				n, err := s.PruneDeletionMarkers(ctx, time.Now())
-				t.Logf("PruneDeletionMarkers reaped %d", n)
-				return err
-			},
-		},
-		"PutIRBlob": {
-			call: func(ctx context.Context, s *Store) error {
-				key, err := s.PutIRBlob(ctx, blob.FrozenProgramLogicalKey(storetest.FenceRun, "d"), []byte("x"))
-				if want := "ir/" + storetest.FenceRun + "-bundle-program-d.json"; err == nil && key != want {
-					return fmt.Errorf("PutIRBlob key = %q, want %q", key, want)
-				}
-				return err
-			},
-			changed: []string{"added blob/ir/" + storetest.FenceRun + "-bundle-program-d.json"},
-		},
-		"ReattributeRunNotes": {
-			call: func(ctx context.Context, s *Store) error {
-				n, err := s.ReattributeRunNotes(ctx, writerFenceNoteAuthor, "erased")
-				t.Logf("ReattributeRunNotes rewrote %d", n)
-				return err
-			},
+	cases := map[string]func(ctx context.Context, s *Store) error{
+		"ReattributeRunNotes": func(ctx context.Context, s *Store) error {
+			n, err := s.ReattributeRunNotes(ctx, writerFenceNoteAuthor, "erased")
+			t.Logf("ReattributeRunNotes rewrote %d", n)
+			return err
 		},
 	}
 	for name := range mongoWriterFenceCrossRunGaps {
@@ -273,32 +437,20 @@ func TestWriterFenceMongoCrossRunWritersWriteProtocolOne(t *testing.T) {
 			t.Errorf("cross-run gap %s has no runtime twin", name)
 		}
 	}
-	for name, tc := range cases {
+	for name, call := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, ctx := protocolOneMongoRun(t)
-			if tc.setup != nil {
-				if err := tc.setup(ctx, s); err != nil {
-					t.Fatal(err)
-				}
-			}
 			before := mongoDigest(t, s)
-			err := tc.call(ctx, s)
+			err := call(ctx, s)
 			changed := diffMongoDigest(before, mongoDigest(t, s))
-			gap, recorded := mongoWriterFenceCrossRunGaps[name]
 			switch {
-			case !recorded:
-				if len(changed) > 0 || !errors.Is(err, storetest.UnboundProtocolOneRefusal) {
-					t.Fatalf("%s on the protocol-1 run = %v, changed %v; want %v and no change", name, err, changed, storetest.UnboundProtocolOneRefusal)
-				}
 			case len(changed) == 0:
 				t.Fatalf("%s no longer writes the protocol-1 run (err=%v): remove it from mongoWriterFenceCrossRunGaps", name, err)
 			case err != nil:
 				t.Fatalf("%s wrote the protocol-1 run and failed: %v (%v)", name, err, changed)
-			case tc.changed != nil && !slices.Equal(changed, tc.changed):
-				t.Fatalf("%s changed %v on the protocol-1 run, want %v", name, changed, tc.changed)
 			default:
-				t.Logf("recorded gap %s wrote the protocol-1 run (%s): %v", name, gap, changed)
+				t.Logf("recorded gap %s wrote the protocol-1 run (%s): %v", name, mongoWriterFenceCrossRunGaps[name], changed)
 			}
 		})
 	}

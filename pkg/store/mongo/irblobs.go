@@ -27,10 +27,17 @@ var _ store.IRBlobStore = (*Store)(nil)
 // IR copy ledger BEFORE its object is written, and a failed record fails the
 // put: every copy written can be reclaimed once no message can name it
 // (ADR-186), and none is written that the reaper would never see.
+//
+// Every run the key belongs to meets the writer fence first
+// (fenceIRBlobOwners): a protocol-1 owner is refused before the ledger
+// record and the object.
 func (s *Store) PutIRBlob(ctx context.Context, logicalID string, body []byte) (string, error) {
 	key, err := blob.IRBlobKey(logicalID)
 	if err != nil {
 		return "", err
+	}
+	if err := s.fenceIRBlobOwners(ctx, logicalID); err != nil {
+		return "", fmt.Errorf("store/mongo: put IR blob %s: %w", logicalID, err)
 	}
 	if runID, ok := store.IRContentRunID(logicalID); ok {
 		c := store.IRCopy{ID: logicalID, RunID: runID, StorageKey: key, ReferencedAt: time.Now().UTC().Truncate(time.Millisecond)}
@@ -42,6 +49,41 @@ func (s *Store) PutIRBlob(ctx context.Context, logicalID string, body []byte) (s
 		return "", fmt.Errorf("store/mongo: put IR blob %s: %w", logicalID, err)
 	}
 	return key, nil
+}
+
+// irBlobOwnerRuns are the runs an IR read's tenant mediation (GetIRBlob) can
+// resolve the key of logicalID to: the run the whole id names, and the run
+// before its last store.IRBlobFamilyInfix when it carries one.
+func irBlobOwnerRuns(logicalID string) []string {
+	owners := []string{logicalID}
+	if i := strings.LastIndex(logicalID, store.IRBlobFamilyInfix); i > 0 {
+		owners = append(owners, logicalID[:i])
+	}
+	return owners
+}
+
+// fenceIRBlobOwners holds an IR put to the writer fence of every run its key
+// belongs to (irBlobOwnerRuns), through the read every fenced writer crosses
+// (readRunFormatMetadata): a protocol-1 owner is refused unless the context
+// carries that run's binding. The binding names one run, so every other
+// owner is read without it. The IR key space is not partitioned by tenant,
+// so the read finds an owner whatever tenant the caller holds
+// (store.TeamBlind); it answers only a refusal. An absent owner and a
+// tombstone pass, as before the fence: it refuses a data protocol, not an
+// absence or a deletion.
+func (s *Store) fenceIRBlobOwners(ctx context.Context, logicalID string) error {
+	blind := store.TeamBlind(ctx)
+	b, bound := store.RunDataBindingFrom(ctx)
+	for _, id := range irBlobOwnerRuns(logicalID) {
+		read := blind
+		if !bound || b.Header().RunID != id {
+			read = store.WithoutRunDataBinding(blind)
+		}
+		if _, _, err := s.readRunFormatMetadata(read, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // GetIRBlob implements store.IRBlobStore: fetch the IR bytes addressed by
