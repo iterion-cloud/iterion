@@ -49,10 +49,10 @@ func linkedOrigin(t *testing.T) (origin, target, canary string) {
 	return origin, target, canary
 }
 
-// The cache holds no link: a symbolic link of the source is checked out as a
-// plain file holding the link's text, so no reader of the cache can follow it.
-func TestFetcher_ChecksOutALinkAsItsText(t *testing.T) {
-	origin, target, canary := linkedOrigin(t)
+// The published tree carries no git metadata: .git is an empty file (the
+// publish marker), so nothing of the server's clone is readable through it.
+func TestFetcher_PublishesNoGitMetadata(t *testing.T) {
+	origin := gitOrigin(t, "v1.0.0")
 	f := &Fetcher{CacheDir: t.TempDir()}
 	s := validSource()
 	s.GitURL, s.Ref = origin, "v1.0.0"
@@ -61,20 +61,137 @@ func TestFetcher_ChecksOutALinkAsItsText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
-	leak := filepath.Join(dir, "skills", "leak.md")
-	fi, err := os.Lstat(leak)
-	if err != nil {
+	fi, err := os.Lstat(filepath.Join(dir, ".git"))
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
+		t.Fatalf(".git in the published tree = %v, %v; want an empty regular file", fi, err)
+	}
+	if _, err := os.ReadFile(filepath.Join(dir, ".git", "config")); err == nil {
+		t.Fatal("the clone's config is readable in the published tree")
+	}
+	again, err := f.Fetch(context.Background(), s)
+	if err != nil || again != dir {
+		t.Fatalf("pinned re-fetch = %q, %v; want the cached %q", again, err, dir)
+	}
+}
+
+// A link that stays in the repository is checked out as a link and reads as
+// its target through the plugin loader.
+func TestMaterialize_AnInRepoLinkShipsItsTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs a privilege the Windows lane does not hold")
+	}
+	origin := t.TempDir()
+	gitRun(t, origin, "init", "--quiet", "-b", "main")
+	if err := os.MkdirAll(filepath.Join(origin, "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !fi.Mode().IsRegular() {
-		t.Fatalf("checkout of a linked file has mode %v, want a regular file", fi.Mode())
-	}
-	body, err := os.ReadFile(leak)
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(origin, "skills", "real.md"), []byte("# real body\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(body), canary) || string(body) != target {
-		t.Fatalf("linked file reads %q, want the link's text %q", body, target)
+	if err := os.Symlink("real.md", filepath.Join(origin, "skills", "alias.md")); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, origin, "add", "-A")
+	gitRun(t, origin, "commit", "-m", "init")
+	gitRun(t, origin, "tag", "v1.0.0")
+	s := validSource()
+	s.GitURL, s.Ref = origin, "v1.0.0"
+
+	files, err := Materialize(context.Background(), &Fetcher{CacheDir: t.TempDir()}, s)
+	if err != nil {
+		t.Fatalf("materialise: %v", err)
+	}
+	got := map[string]string{}
+	for _, f := range files {
+		got[f.Name] = string(f.Content)
+	}
+	if got["alias.md"] != "# real body\n" {
+		t.Fatalf("in-repo link shipped %q, want its target's body", got["alias.md"])
+	}
+}
+
+// A link into git metadata, or a manifest naming a path under it, ships
+// nothing of the server's clone.
+func TestMaterialize_ShipsNothingOfTheClone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs a privilege the Windows lane does not hold")
+	}
+	for _, tc := range []struct {
+		name     string
+		manifest string
+		link     bool
+	}{
+		{"in-repo link into .git", "", true},
+		{"manifest naming .git", "name: deploy-k8s-msociaux\nversion: 1.0.0\ncontributes:\n  skills:\n    - skills/ok.md\n    - .git/config\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origin := t.TempDir()
+			gitRun(t, origin, "init", "--quiet", "-b", "main")
+			if err := os.MkdirAll(filepath.Join(origin, "skills"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(origin, "skills", "ok.md"), []byte("# ok\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.link {
+				if err := os.Symlink(filepath.Join("..", ".git", "config"), filepath.Join(origin, "skills", "meta.md")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.manifest != "" {
+				if err := os.WriteFile(filepath.Join(origin, "plugin.yaml"), []byte(tc.manifest), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gitRun(t, origin, "add", "-A")
+			gitRun(t, origin, "commit", "-m", "init")
+			gitRun(t, origin, "tag", "v1.0.0")
+			s := validSource()
+			s.GitURL, s.Ref = origin, "v1.0.0"
+
+			files, err := Materialize(context.Background(), &Fetcher{CacheDir: t.TempDir()}, s)
+			if err == nil {
+				t.Fatalf("git metadata was materialised: %d files", len(files))
+			}
+			for _, f := range files {
+				if strings.Contains(string(f.Content), "[remote") || strings.Contains(string(f.Content), "[core]") {
+					t.Fatalf("%s ships the clone's config: %q", f.Name, f.Content)
+				}
+			}
+		})
+	}
+}
+
+// A pinned tree is served from the cache without the network or the
+// credential, so it answers only the team and the credential that fetched
+// it: another team naming the same repository and ref, or the same team
+// under another secret, fetches for itself.
+func TestFetcher_ACachedTreeAnswersOnlyItsTeamAndSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		other func(*PluginSource)
+	}{
+		{"another team", func(s *PluginSource) { s.TenantID = "team-2" }},
+		{"another secret", func(s *PluginSource) { s.SecretID = "secret-2" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origin := gitOrigin(t, "v1.0.0")
+			f := &Fetcher{CacheDir: t.TempDir()}
+			owner := validSource()
+			owner.GitURL, owner.Ref, owner.SecretID = origin, "v1.0.0", "secret-1"
+			if _, err := f.Fetch(context.Background(), owner); err != nil {
+				t.Fatalf("owner fetch: %v", err)
+			}
+			// The repository moves away: only the cache could answer now.
+			if err := os.Rename(origin, origin+".gone"); err != nil {
+				t.Fatal(err)
+			}
+			other := owner
+			tc.other(&other)
+			if dir, err := f.Fetch(context.Background(), other); err == nil {
+				t.Fatalf("%s was served the owner's cached tree at %s", tc.name, dir)
+			}
+		})
 	}
 }
 

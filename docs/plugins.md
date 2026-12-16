@@ -56,9 +56,12 @@ A single plugin may contribute several kinds (repo-falcon ships `mcp_servers` +
   the plugin (or, for an install, in the source repository) reads as that
   file, and an install copies it as a regular file; a link that leads out —
   an absolute target, or a relative one climbing past the root — is refused
-  with `path escapes from parent`. A git-hosted plugin source and a
-  marketplace submission are checked out without links: a link there is a
-  plain file holding the link's text.
+  with `path escapes from parent`. Git metadata is not part of a plugin: a
+  path under `.git` is refused, and a fetched or cloned tree is read without
+  its `.git`. A marketplace submission is inspected from a clone without
+  links (a link there is a plain file holding the link's text).
+- **A plugin name is one path element** — it names the install directory, so
+  `/`, `\` and `..` are refused.
 - **Enable/disable state** is persisted in `~/.iterion/plugins.yaml`; the
   default for a plugin with no recorded preference is its manifest
   `default_enabled`. (`$ITERION_HOME` overrides the home dir.)

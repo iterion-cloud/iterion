@@ -191,7 +191,7 @@ func TestEntryFromPlugin(t *testing.T) {
 }
 
 func TestSplitSourceRef(t *testing.T) {
-	url, ref := splitSourceRef("https://example.com/repo.git#dev")
+	url, ref := splitSourceRef("https://example.com/repo.git#dev", true)
 	if url != "https://example.com/repo.git" || ref != "dev" {
 		t.Errorf("split = (%q, %q)", url, ref)
 	}
@@ -202,12 +202,29 @@ func TestSplitSourceRef(t *testing.T) {
 	if err := os.MkdirAll(local, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	url, ref = splitSourceRef(local + "#dev")
+	url, ref = splitSourceRef(local + "#dev", true)
 	if url != local+"#dev" || ref != "" {
 		t.Errorf("split = (%q, %q), want (%q, %q)", url, ref, local+"#dev", "")
 	}
-	url, ref = splitSourceRef("plain-source")
+	url, ref = splitSourceRef("plain-source", true)
 	if url != "plain-source" || ref != "" {
 		t.Errorf("split = (%q, %q)", url, ref)
+	}
+}
+
+// The remote inspector looks at no server path: the refusal of a path that
+// exists reads exactly like the refusal of one that does not.
+func TestInspectRemoteSource_SaysNothingOfServerPaths(t *testing.T) {
+	existing := t.TempDir()
+	missing := existing + "-missing"
+	_, errExisting := InspectRemoteSource(context.Background(), existing+"#main", "", "")
+	_, errMissing := InspectRemoteSource(context.Background(), missing+"#main", "", "")
+	if errExisting == nil || errMissing == nil {
+		t.Fatalf("a server path was inspected: existing=%v missing=%v", errExisting, errMissing)
+	}
+	a := strings.ReplaceAll(errExisting.Error(), existing, "<path>")
+	b := strings.ReplaceAll(errMissing.Error(), missing, "<path>")
+	if a != b {
+		t.Fatalf("the refusal tells an existing server path from a missing one:\n existing: %s\n missing:  %s", a, b)
 	}
 }

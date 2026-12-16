@@ -302,3 +302,69 @@ func TestInstallWith_ALinkInsideTheSourceInstallsItsTarget(t *testing.T) {
 		t.Fatalf("installed alias = %q, want the linked file's body", b)
 	}
 }
+
+// Git metadata is not part of a plugin: a manifest naming a path under .git
+// is refused at the read, link or no link.
+func TestLoadDir_GitMetadataIsNotPartOfThePlugin(t *testing.T) {
+	_, canary := hostFile(t, "unused", "CANARY")
+	dir := t.TempDir()
+	writeFileT(t, filepath.Join(dir, ".git", "config"), "[remote \"origin\"]\n\turl = https://"+canary+"@example.invalid/p.git\n")
+	writeFileT(t, filepath.Join(dir, ManifestFile),
+		"name: demo\nversion: 1.0.0\ncontributes:\n  skills:\n    - skills/ok.md\n    - .git/config\n")
+	writeFileT(t, filepath.Join(dir, "skills", "ok.md"), "# ok\n")
+
+	p, err := LoadDir("demo", dir)
+	if err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+	got, err := mirrorAll(t, p)
+	if err == nil {
+		t.Fatalf("git metadata was read as a contribution: %q", got)
+	}
+	assertNoCanary(t, canary, got, err.Error())
+}
+
+// A plugin name is one path element of the iterion home: a manifest whose
+// name climbs out is refused before anything is written.
+func TestInstallWith_ANameOutsideThePluginsDirIsRefused(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	t.Setenv("ITERION_HOME", home)
+	src := t.TempDir()
+	writeFileT(t, filepath.Join(src, ManifestFile),
+		"name: ../../escaped\nversion: 1.0.0\ncontributes:\n  skills:\n    - skills/ok.md\n")
+	writeFileT(t, filepath.Join(src, "skills", "ok.md"), "# ok\n")
+
+	if name, err := InstallWith(context.Background(), InstallOptions{Source: src}); err == nil {
+		t.Fatalf("a plugin named %q was installed", name)
+	}
+	if _, err := os.Stat(filepath.Join(base, "escaped")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("an install wrote outside the plugins directory: %v", err)
+	}
+}
+
+// An upgrade that cannot land leaves the installed version in place.
+func TestInstallWith_ARefusedUpgradeKeepsTheInstalledVersion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ITERION_HOME", home)
+	manifest := "name: demo\nversion: %s\ncontributes:\n  skills:\n    - skills/ok.md\n"
+	v1 := t.TempDir()
+	writeFileT(t, filepath.Join(v1, ManifestFile), strings.Replace(manifest, "%s", "1.0.0", 1))
+	writeFileT(t, filepath.Join(v1, "skills", "ok.md"), "# v1\n")
+	if _, err := InstallWith(context.Background(), InstallOptions{Source: v1}); err != nil {
+		t.Fatalf("install v1: %v", err)
+	}
+	outside, _ := hostFile(t, "outside", "CANARY")
+	v2 := t.TempDir()
+	writeFileT(t, filepath.Join(v2, ManifestFile), strings.Replace(manifest, "%s", "2.0.0", 1))
+	writeFileT(t, filepath.Join(v2, "skills", "ok.md"), "# v2\n")
+	symlinkT(t, outside, filepath.Join(v2, "skills", "zz-leak.md"))
+
+	if _, err := InstallWith(context.Background(), InstallOptions{Source: v2}); err == nil {
+		t.Fatal("an upgrade carrying a link out of its source was installed")
+	}
+	body, err := os.ReadFile(filepath.Join(home, pluginsSubdir, "demo", "skills", "ok.md"))
+	if err != nil || string(body) != "# v1\n" {
+		t.Fatalf("installed v1 after a refused upgrade = %q, %v; want it intact", body, err)
+	}
+}

@@ -39,7 +39,7 @@ func Install(ctx context.Context, src string) (string, error) {
 // install dir.
 //
 // InstallWith only places files — it never executes plugin code; the cloned
-// repo's .git metadata is stripped (see copyTree).
+// repo's .git metadata is stripped (see planTree).
 func InstallWith(ctx context.Context, opts InstallOptions) (string, error) {
 	reg, err := Load()
 	if err != nil {
@@ -60,6 +60,13 @@ func InstallWith(ctx context.Context, opts InstallOptions) (string, error) {
 		dest := filepath.Join(parent, "src")
 		if cerr := git.ShallowClone(ctx, src, opts.Ref, dest); cerr != nil {
 			return "", cerr
+		}
+		// The clone's .git is this host's (its config, a reflog naming this
+		// user and host): it goes before anything of the source is read, so
+		// no link in the source can lead the install to it. Only this path,
+		// inside the temp dir this function created.
+		if rerr := os.RemoveAll(filepath.Join(dest, ".git")); rerr != nil {
+			return "", rerr
 		}
 		srcDir = dest
 	} else if opts.Ref != "" {
@@ -105,6 +112,12 @@ func InstallWith(ctx context.Context, opts InstallOptions) (string, error) {
 		return "", fmt.Errorf("plugin: read %s in %q: %w", ManifestFile, src, rerr)
 	}
 
+	// The whole source is resolved before an installed version is removed:
+	// an upgrade that cannot land leaves the previous version in place.
+	entries, err := planTree(fsys)
+	if err != nil {
+		return "", fmt.Errorf("plugin: install %q: %w", m.Name, err)
+	}
 	dest := reg.InstallDir(m.Name)
 	if _, ok := reg.Get(m.Name); ok {
 		// Overwrite an existing installed plugin (upgrade); builtins of the
@@ -114,7 +127,7 @@ func InstallWith(ctx context.Context, opts InstallOptions) (string, error) {
 			return "", rmErr
 		}
 	}
-	if err := copyTree(fsys, dest); err != nil {
+	if err := writeTree(fsys, entries, dest); err != nil {
 		return "", fmt.Errorf("plugin: install %q: %w", m.Name, err)
 	}
 	// Persist the synthesized manifest into the install dir (the source had
@@ -142,34 +155,70 @@ func isGitURL(s string) bool {
 		strings.HasPrefix(s, "git@") || strings.HasSuffix(s, ".git")
 }
 
-// copyTree copies the plugin tree fsys into dstDir (files + dirs), skipping a
-// nested .git so a cloned plugin doesn't carry its repo metadata. Files are
-// read through fsys: a link inside the source is copied as the file it names,
-// and one that leads out of the source fails the copy.
-func copyTree(fsys fs.FS, dstDir string) error {
-	return fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+// treeEntry is one slash-separated path of a plugin tree an install copies.
+type treeEntry struct {
+	path string
+	dir  bool
+}
+
+// planTree lists the plugin tree fsys an install copies (files and dirs,
+// minus a nested .git so a cloned plugin doesn't carry its repo metadata) and
+// resolves every file through fsys before anything is written or removed. A
+// link inside the source is planned as the file it names; one that leads out
+// of the source, or a link to a directory, fails the plan.
+func planTree(fsys fs.FS) ([]treeEntry, error) {
+	var out []treeEntry
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if p != "." && d.Name() == ".git" {
+		if p == "." {
+			return nil
+		}
+		if strings.EqualFold(d.Name(), ".git") {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		dst := filepath.Join(dstDir, filepath.FromSlash(p))
 		if d.IsDir() {
-			return os.MkdirAll(dst, 0o755)
+			out = append(out, treeEntry{path: p, dir: true})
+			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			if fi, serr := fs.Stat(fsys, p); serr == nil && fi.IsDir() {
-				return fmt.Errorf("%s links to a directory: an install copies files, so place the directory itself in the plugin", p)
-			}
-		}
-		data, err := fs.ReadFile(fsys, p)
+		fi, err := fs.Stat(fsys, p)
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(dst, data, 0o644)
+		if fi.IsDir() {
+			return fmt.Errorf("%s links to a directory: an install copies files, so place the directory itself in the plugin", p)
+		}
+		out = append(out, treeEntry{path: p})
+		return nil
 	})
+	return out, err
+}
+
+// writeTree writes the planned entries into dstDir, reading each file through
+// fsys.
+func writeTree(fsys fs.FS, entries []treeEntry, dstDir string) error {
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		dst := filepath.Join(dstDir, filepath.FromSlash(e.path))
+		if e.dir {
+			if err := os.MkdirAll(dst, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		data, err := fs.ReadFile(fsys, e.path)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }

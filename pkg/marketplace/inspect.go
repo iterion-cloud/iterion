@@ -54,7 +54,7 @@ func inspectSource(ctx context.Context, source, ref, path string, allowLocal boo
 	if strings.TrimSpace(source) == "" {
 		return nil, fmt.Errorf("marketplace: a git URL or local path is required")
 	}
-	url, srcRef := splitSourceRef(source)
+	url, srcRef := splitSourceRef(source, allowLocal)
 	if ref == "" {
 		ref = srcRef
 	}
@@ -116,11 +116,15 @@ func EntryFromPlugin(info *plugin.InspectInfo, repoURL, ref, path string) Entry 
 	}
 }
 
-// splitSourceRef splits "url#ref" into (url, ref), mirroring botinstall:
-// a '#' whose prefix is an existing local path is part of the path, not a
-// ref marker.
-func splitSourceRef(src string) (url, ref string) {
+// splitSourceRef splits "url#ref" into (url, ref), mirroring botinstall.
+// When statLocal, a '#' whose prefix is an existing local path is part of
+// the path, not a ref marker; without it no server path is looked at, so the
+// split says nothing about what exists on this host.
+func splitSourceRef(src string, statLocal bool) (url, ref string) {
 	if i := strings.LastIndex(src, "#"); i > 0 {
+		if !statLocal {
+			return src[:i], src[i+1:]
+		}
 		if _, err := os.Stat(src[:i]); err != nil {
 			return src[:i], src[i+1:]
 		}
