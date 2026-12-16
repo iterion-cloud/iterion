@@ -180,9 +180,20 @@ The states that follow:
 ### D4 — Children inherit the full binding, derived inside the port
 
 A sub-bot, a pipeline child or a heartbeat child inherits the parent's format,
-protocol and `BirthID` link. Today the sub-bot path copies the format only
-(`pkg/runview/subbot_invocation.go:24`). The port derives the binding from the
-context; no caller sets `Format` or `DataProtocol`.
+protocol and `BirthID` link. The port derives the binding from the context; no
+caller sets `Format` or `DataProtocol`.
+
+From P7a, a sub-bot child of each of the four launchers (the runview service,
+`iterion run`, the cloud runner and the dispatcher, through its heartbeat
+decorator) is born from the launch preimage of the engine that runs it, under
+its lease's reservation (`store.LaunchBirthInvocation.Reservation`,
+`RunLaunchReservation.PublishLaunch`). Its preimage captures the parent's
+binding from the launcher's context. The store reads that parent inside the
+birth and gives the child its binding, or refuses it. The child's prepared
+context carries the child's binding and drops the parent's, so the child's
+writes reach its own birth. A child whose parent is bound otherwise than its
+store births now is refused before any effect (`runview.ErrSubbotLineageRefused`,
+D5b).
 
 ### D5 — Creation is fenced at the store boundary, and the AST guard backs it
 
@@ -217,6 +228,12 @@ births Exact it reads the parent through the read door and births the child
 Exact × Incarnation from a launch preimage (`store.FreezeRunLaunch`) of every
 fact it carries, its binding the parent's (D4); its status and checkpoint then
 go through the granular writers, never a save of the born document.
+
+From P7a, these births leave the inventory too:
+- The sub-bot children (D4).
+- A pipeline root parked over the concurrency cap. On a store that births exact, it is born queued from the preimage of the engine its scheduled start builds; that start reads it through the read door. On a store that births legacy, it keeps its queued record, in one insert.
+- The operator MCP's local run, on a store that births legacy. Its run is executed by a detached `iterion run --background` whose engine options that server does not build, so on a store that births exact it is refused, typed (`operatormcp.ErrLocalRunNotBornExact`).
+- The heartbeat decorator, which no longer forwards a creation of its own. A reservation's preimage publication (`PublishLaunch`) joins the creation paths the store's guard holds.
 
 **(c) Disposable stores.** `dryrun`, `botreplay` and `storetest` follow the real
 store's policy.
@@ -376,7 +393,7 @@ under a named code mutation and runs the D9 lane, tagged and untagged.
 | P5d | Listings capture per-record observations | P5b |
 | P5e | API and background readers, by census, one package group per PR | P5b |
 | P6 | Local launchers through the port | P5 |
-| P7a | Sub-bots, pipeline, operatormcp, heartbeat through the port | P6, L5-16 |
+| P7a | Sub-bots, pipeline, operatormcp, heartbeat through the port. The operator MCP's detached local run is refused, typed, on an exact store | P6, L5-16 |
 | P7b | Fork: Exact parent → Exact child; legacy parent → typed refusal (D5b) | P6 |
 | P7c | `migrate to-cloud` import port (D5b) | P15a |
 | P8a | Publisher exclusive birth (`PersistLaunchBirth`) | P4 |

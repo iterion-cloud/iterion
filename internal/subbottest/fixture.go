@@ -1,5 +1,11 @@
-// Package subbottest shares source-level bundle fixtures across the four
-// launch surfaces. Assertions run real shell tools, not a simulated mirror.
+// Package subbottest shares source-level bundle fixtures and the sub-bot
+// birth scenarios across the four launch surfaces (runview, cli, runner,
+// dispatcher). Assertions run real shell tools, not a simulated mirror.
+//
+// It is a non-test package because a _test.go helper cannot be imported
+// across packages, and a copy would certify a twin
+// (internal/sweep/sweepguard refuses such twins). pkg/runview's internal
+// tests import it, so it must not import pkg/runview.
 package subbottest
 
 import (

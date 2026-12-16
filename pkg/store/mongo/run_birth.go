@@ -3,6 +3,7 @@ package mongo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -82,7 +83,48 @@ func (s *Store) BeginRunBirth(ctx context.Context, id string) (store.RunBirthRes
 	return b, nil
 }
 
+var _ store.RunLaunchReservation = (*runBirth)(nil)
+
 func (b *runBirth) Publish(ctx context.Context, spec store.RunCreateSpec) (*store.Run, error) {
+	return b.publish(ctx, func(ctx context.Context) error {
+		normalized, err := spec.Normalize(ctx)
+		if err != nil {
+			return err
+		}
+		if normalized.ID != b.id || normalized.Format != b.format {
+			return store.ErrValueFormatChanged
+		}
+		spec = normalized
+		return nil
+	}, func(ctx context.Context) (*store.Run, error) {
+		return b.store.CreateRunWithValueFormat(ctx, spec)
+	})
+}
+
+// PublishLaunch publishes p, the launch preimage of the reserved run, as
+// Publish publishes a creation spec: one sealed insert in the store's own
+// transaction (store.PersistLaunchBirth, which no guard reaches here), under
+// the lease's expiry. A preimage in another format than the reservation's is
+// refused before any read (store.CheckReservedLaunch).
+func (b *runBirth) PublishLaunch(ctx context.Context, p *store.RunLaunchPreimage) (*store.Run, error) {
+	return b.publish(ctx, func(context.Context) error {
+		return store.CheckReservedLaunch(p, b.id, b.format)
+	}, func(ctx context.Context) (*store.Run, error) {
+		r, err := store.PersistLaunchBirth(ctx, b.store, p)
+		if err != nil || r == nil {
+			return r, err
+		}
+		// Committed: the receipt stays with the refusal, for its retirement.
+		if format, ferr := store.NormalizeValueFormat(r.FormatVersion); ferr != nil || format != b.format {
+			return r, fmt.Errorf("%w: run %s was reserved in format %d and is born in format %d", store.ErrValueFormatChanged, b.id, b.format, r.FormatVersion)
+		}
+		return r, nil
+	})
+}
+
+// publish is the reservation's one publication: check runs once the
+// reservation is spent, create inserts the run under the lease's expiry.
+func (b *runBirth) publish(ctx context.Context, check func(context.Context) error, create func(context.Context) (*store.Run, error)) (*store.Run, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.released || b.used {
@@ -92,12 +134,8 @@ func (b *runBirth) Publish(ctx context.Context, spec store.RunCreateSpec) (*stor
 		return nil, err
 	}
 	b.used = true
-	spec, err := spec.Normalize(ctx)
-	if err != nil {
+	if err := check(ctx); err != nil {
 		return nil, err
-	}
-	if spec.ID != b.id || spec.Format != b.format {
-		return nil, store.ErrValueFormatChanged
 	}
 	if b.lost || !b.expiry.IsZero() && !time.Now().Before(b.expiry) {
 		return nil, store.ErrRunBirthExpired
@@ -107,7 +145,7 @@ func (b *runBirth) Publish(ctx context.Context, spec store.RunCreateSpec) (*stor
 		ctx, cancel = context.WithDeadline(ctx, b.expiry)
 		defer cancel()
 	}
-	r, err := b.store.CreateRunWithValueFormat(ctx, spec)
+	r, err := create(ctx)
 	// Retain a successful exclusive-create receipt even if cancellation/lease
 	// expiry arrives immediately after the transaction commits. No effects may
 	// start on an expired acknowledgement; the complete row can be retired.

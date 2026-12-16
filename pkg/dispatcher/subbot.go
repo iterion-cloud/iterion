@@ -88,7 +88,7 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		}
 		// Only a fresh child needs a birth capability; existing-child reads
 		// remain available to an exact parent with its original binding.
-		if _, err := runview.CheckSubbotBirthInvocation(ctx, req.ParentRunID); err != nil {
+		if _, err := runview.CheckSubbotBirthInvocation(ctx, s, req.ParentRunID); err != nil {
 			return nil, err
 		}
 
@@ -118,6 +118,83 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		} else if !errors.Is(err, store.ErrRunNotFound) {
 			return nil, err
 		}
+
+		// A subbot is a run of its own, with its own guard: BuildExecutor
+		// installs it on the handle it is given, so the child owes a fork —
+		// on the parent's handle the child's matcher would replace the
+		// parent's, which holds other values (iterion#2822).
+		childLogger := logger.WithOwnRedactor()
+		// Capture what the child emits — the terminal-node output (the last
+		// node before Done) a contractless subbot returns, plus the per-node
+		// outputs a contract's projection reads (#1280). The callback fires
+		// concurrently when the child fans out parallel branches, so the
+		// capture is mutex-guarded.
+		var capture runview.SubbotOutputCapture
+		opts := []runtime.EngineOption{
+			runtime.WithLogger(childLogger),
+			runtime.WithWorkflowHash(hash),
+			runtime.WithBundle(childBundle),
+			runtime.WithFilePath(childPath),
+			runtime.WithParentRunID(req.ParentRunID),
+			runtime.WithParentNodeID(req.NodeID),
+			// The node's `isolated:` assertion: the child keeps a worktree of
+			// its own instead of working in the tree this request lends it.
+			runtime.WithIsolatedChild(req.Isolated),
+			// The node's landing intent: the child's run doc records it at
+			// creation (the same block the resume replay reads), and the
+			// child's own worktree finalization performs the landing. The
+			// in-place shapes are refused above, so a recorded intent always
+			// has a finalization to fire it.
+			runtime.WithAutoMerge(req.AutoMerge),
+			runtime.WithMergeInto(req.MergeInto),
+			runtime.WithMergeStrategy(req.MergeStrategy),
+			// Recursive wiring so a child that itself declares subbot nodes can
+			// run them (grandchild sources resolve relative to the CHILD's
+			// dir); the ctx-carried depth keeps the recursion bounded.
+			runtime.WithSubbotRunner(subbotRunnerForDispatch(childPath, storeDir, childWorkDir, s, sealer, dailyCap, childLogger, projectEnv)),
+			// Le parent a six reprises à repli exponentiel sur un incident
+			// transitoire (timeout http2, 429, DNS) ; sans ça l'enfant mourrait
+			// définitivement au premier, et comme `ReattachSubbotChild` repart
+			// de zéro sur un enfant `failed`, la reprise du dispatcher repaierait
+			// tout son travail déjà fait.
+			runtime.WithRecoveryDispatch(recovery.Dispatch(recovery.DefaultRecipes())),
+			runtime.WithOnNodeFinished(func(_ context.Context, _, nodeID string, out map[string]any) {
+				capture.Record(nodeID, out)
+			}),
+		}
+		if len(projectEnv) > 0 {
+			opts = append(opts, runtime.WithRunEnv(projectEnv))
+		}
+		if childWorkDir != "" {
+			opts = append(opts, runtime.WithWorkDir(childWorkDir))
+		}
+		// Un run imbriqué ne marque plus l'espace qu'on lui prête, donc ses
+		// portes humaines s'ancrent par le versionnage d'espace de travail et
+		// non par des refs git (`markReviewGate` → `markReviewGateWorkspace`).
+		// Sans traqueur cet ancrage ne fait rien : l'opérateur qui répond à la
+		// porte de l'enfant lit « this run captured no workspace snapshots at
+		// all » au lieu du diff de ce que l'enfant vient de produire — et
+		// `iterion rewind` ne saurait pas davantage restaurer sa production.
+		// Même câblage que `iterion run` donne à son propre moteur.
+		if tracker := runview.WorkspaceTrackerFor(storeDir); tracker != nil {
+			opts = append(opts, runtime.WithWorkspaceTracker(tracker))
+		}
+		// Le plafond de dépense quotidien : le parent l'a, l'enfant ne l'avait
+		// pas. Or le subbot est précisément là où l'on délègue le travail
+		// agentique coûteux — un bot qui pousse ses nœuds LLM dans ses enfants
+		// dépassait donc `limits.max_cost_per_day_usd` sans jamais le déclencher,
+		// et le registre partagé ne voyait pas l'essentiel de la dépense.
+		if dailyCap != nil {
+			opts = append(opts, runtime.WithDailyCap(dailyCap))
+		}
+		// The child is born from the launch preimage of the engine built
+		// below with these options (ADR-181 D3), its binding its parent's
+		// (D4): an Exact parent's child starts on a birth its stamp finds
+		// equal, a legacy child stamps and saves as it always has.
+		childLaunch, err := runtime.LaunchPreimageOf(ctx, childWf, s, store.Run{ID: childRunID, ParentRunID: req.ParentRunID, Inputs: req.Vars, Status: store.RunStatusRunning}, opts...)
+		if err != nil {
+			return nil, fmt.Errorf("subbot %q: launch preimage of child run %s: %w", req.Source, childRunID, err)
+		}
 		// Record the child on the parent BEFORE running it, so a restart while
 		// parked below re-attaches instead of spawning fresh.
 		lease, err := runview.AcquireSubbotLease(ctx, s, req.ParentRunID, childRunID, runview.SubbotLeaseOptions{})
@@ -125,7 +202,7 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 			return nil, err
 		}
 		defer func() { _ = lease.Release() }()
-		childInvocation, err := lease.PrepareInvocation(lease.Context, s, store.RunCreateSpec{ID: childRunID, WorkflowName: childWf.Name, Inputs: req.Vars, Status: store.RunStatusRunning})
+		childInvocation, err := lease.PrepareInvocation(lease.Context, s, childLaunch)
 		childValueCtx := ctx
 		if childInvocation.Context != nil {
 			childValueCtx = childInvocation.Context
@@ -149,11 +226,6 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 		releaseLock := func() { _ = lease.Release() }
 
 		childBotID, _ := runview.SubbotChildBotIdentity(childPath, childBundle)
-		// A subbot is a run of its own, with its own guard: BuildExecutor
-		// installs it on the handle it is given, so the child owes a fork —
-		// on the parent's handle the child's matcher would replace the
-		// parent's, which holds other values (iterion#2822).
-		childLogger := logger.WithOwnRedactor()
 		execSpec := runview.ExecutorSpec{
 			Ctx:      childValueCtx,
 			Workflow: childWf,
@@ -219,69 +291,6 @@ func subbotRunnerForDispatch(parentPath, storeDir, workDir string, s store.RunSt
 
 		childExec.SetRunExtraEnv(projectEnv)
 
-		// Capture what the child emits — the terminal-node output (the last
-		// node before Done) a contractless subbot returns, plus the per-node
-		// outputs a contract's projection reads (#1280). The callback fires
-		// concurrently when the child fans out parallel branches, so the
-		// capture is mutex-guarded.
-		var capture runview.SubbotOutputCapture
-		opts := []runtime.EngineOption{
-			runtime.WithLogger(childLogger),
-			runtime.WithWorkflowHash(hash),
-			runtime.WithBundle(childBundle),
-			runtime.WithFilePath(childPath),
-			runtime.WithParentRunID(req.ParentRunID),
-			runtime.WithParentNodeID(req.NodeID),
-			// The node's `isolated:` assertion: the child keeps a worktree of
-			// its own instead of working in the tree this request lends it.
-			runtime.WithIsolatedChild(req.Isolated),
-			// The node's landing intent: the child's run doc records it at
-			// creation (the same block the resume replay reads), and the
-			// child's own worktree finalization performs the landing. The
-			// in-place shapes are refused above, so a recorded intent always
-			// has a finalization to fire it.
-			runtime.WithAutoMerge(req.AutoMerge),
-			runtime.WithMergeInto(req.MergeInto),
-			runtime.WithMergeStrategy(req.MergeStrategy),
-			// Recursive wiring so a child that itself declares subbot nodes can
-			// run them (grandchild sources resolve relative to the CHILD's
-			// dir); the ctx-carried depth keeps the recursion bounded.
-			runtime.WithSubbotRunner(subbotRunnerForDispatch(childPath, storeDir, childWorkDir, s, sealer, dailyCap, childLogger, projectEnv)),
-			// Le parent a six reprises à repli exponentiel sur un incident
-			// transitoire (timeout http2, 429, DNS) ; sans ça l'enfant mourrait
-			// définitivement au premier, et comme `ReattachSubbotChild` repart
-			// de zéro sur un enfant `failed`, la reprise du dispatcher repaierait
-			// tout son travail déjà fait.
-			runtime.WithRecoveryDispatch(recovery.Dispatch(recovery.DefaultRecipes())),
-			runtime.WithOnNodeFinished(func(_ context.Context, _, nodeID string, out map[string]any) {
-				capture.Record(nodeID, out)
-			}),
-		}
-		if len(projectEnv) > 0 {
-			opts = append(opts, runtime.WithRunEnv(projectEnv))
-		}
-		if childWorkDir != "" {
-			opts = append(opts, runtime.WithWorkDir(childWorkDir))
-		}
-		// Un run imbriqué ne marque plus l'espace qu'on lui prête, donc ses
-		// portes humaines s'ancrent par le versionnage d'espace de travail et
-		// non par des refs git (`markReviewGate` → `markReviewGateWorkspace`).
-		// Sans traqueur cet ancrage ne fait rien : l'opérateur qui répond à la
-		// porte de l'enfant lit « this run captured no workspace snapshots at
-		// all » au lieu du diff de ce que l'enfant vient de produire — et
-		// `iterion rewind` ne saurait pas davantage restaurer sa production.
-		// Même câblage que `iterion run` donne à son propre moteur.
-		if tracker := runview.WorkspaceTrackerFor(storeDir); tracker != nil {
-			opts = append(opts, runtime.WithWorkspaceTracker(tracker))
-		}
-		// Le plafond de dépense quotidien : le parent l'a, l'enfant ne l'avait
-		// pas. Or le subbot est précisément là où l'on délègue le travail
-		// agentique coûteux — un bot qui pousse ses nœuds LLM dans ses enfants
-		// dépassait donc `limits.max_cost_per_day_usd` sans jamais le déclencher,
-		// et le registre partagé ne voyait pas l'essentiel de la dépense.
-		if dailyCap != nil {
-			opts = append(opts, runtime.WithDailyCap(dailyCap))
-		}
 		childEng := runtime.New(childWf, s, childExec, opts...)
 		childCtx := context.WithValue(childValueCtx, subbotDepthKey{}, depth+1)
 		engineHandoff = true

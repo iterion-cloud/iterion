@@ -24,6 +24,13 @@ import (
 // sidecars and turn snapshots silently degrade to inline-only. The store
 // package's As* probes look through it (Unwrap) for every capability it
 // does not carry itself.
+//
+// It births no run of its own (ADR-181 D3, D5): a dispatched subbot child is
+// born through the birth port of the store it decorates, which the port's
+// probes reach through Unwrap — the reservation (store.AsRunBirthStore) and
+// the sealed launch birth (store.AsRunLaunchCreator) — so the child shares
+// its parent's binding under that store's birth policy (D4), as every other
+// launcher's child does.
 type heartbeatStore struct {
 	store.RunStore
 	onEvent func(name string)
@@ -80,29 +87,6 @@ func (h *heartbeatStore) SetRunOutputCorrection(ctx context.Context, runID, ledg
 		return corrections.SetRunOutputCorrection(ctx, runID, ledgerKey, episode)
 	}
 	return fmt.Errorf("dispatcher: wrapped store does not support output correction ledgers")
-}
-
-// CreateChildRun forwards to the wrapped store IF it implements the
-// optional store.ParentedRunCreator capability. The engine probes the
-// store it is handed with store.AsParentedRunCreator, and an embedded
-// interface promotes only the RunStore methods — so without this
-// forward every subbot child a dispatched bot spawns is created by
-// CreateRun with no ParentRunID, and only the engine's later stamping
-// write links it to its parent. In that window the child reads as a
-// top-level run to the orphan reconciler and to any run listing.
-func (h *heartbeatStore) CreateChildRun(ctx context.Context, id, workflowName, parentRunID string, inputs map[string]any) (*store.Run, error) {
-	if pc := store.AsParentedRunCreator(h.RunStore); pc != nil {
-		return pc.CreateChildRun(ctx, id, workflowName, parentRunID, inputs)
-	}
-	r, err := h.CreateRun(ctx, id, workflowName, inputs)
-	if err != nil {
-		return nil, err
-	}
-	r.ParentRunID = parentRunID
-	if err := h.SaveRun(ctx, r); err != nil {
-		return nil, err
-	}
-	return r, nil
 }
 
 // WriteAttachment forwards to the wrapped store IF it implements the

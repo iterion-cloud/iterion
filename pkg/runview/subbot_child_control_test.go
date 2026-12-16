@@ -345,7 +345,11 @@ func TestSubbotBirthDefaultAndExplicitState(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			prepared, e := PrepareSubbotInvocation(ctx, s, "parent", store.RunCreateSpec{ID: "child", WorkflowName: "child", Status: row.ask})
+			var prepared store.PreparedRunInvocation
+			launch, e := store.FreezeRunLaunch(ctx, &store.Run{ID: "child", WorkflowName: "child", ParentRunID: "parent", Status: row.ask})
+			if e == nil {
+				prepared, e = PrepareSubbotInvocation(ctx, s, "parent", launch)
+			}
 			if row.refuse {
 				if e == nil {
 					t.Fatal("terminal birth accepted")
