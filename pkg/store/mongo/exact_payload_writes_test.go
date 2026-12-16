@@ -273,10 +273,11 @@ func TestLegacyCheckpointTransitionKeepsItsShape(t *testing.T) {
 }
 
 // TestDeletedRunReadsAsDeleted: a run deleted on the Mongo store reads back
-// as deleted, as its filesystem twin does. An exact tombstone keeps the empty
-// inputs payload the exact codec requires, so it decodes instead of reading as
-// undecodable. A legacy tombstone holds no inputs and no checkpoint, and every
-// element the deletion does not write stays as the run held it.
+// as deleted, as its filesystem twin does. An exact tombstone's inputs are the
+// exact codec's empty payload, which the codec requires present, so it decodes
+// instead of reading as undecodable, and the run's inputs are gone; a legacy
+// tombstone holds no inputs. Neither holds a checkpoint, and every element the
+// deletion does not write stays as the run held it.
 func TestDeletedRunReadsAsDeleted(t *testing.T) {
 	for _, p := range runDataProtocols {
 		for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
@@ -320,25 +321,25 @@ func TestDeletedRunReadsAsDeleted(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				written := map[string]bool{"deleted_at": true, "status": true, "updated_at": true, valueCleanupPendingField: true, "version": true}
 				if f == store.ExactValueFormat {
-					if after.Lookup("inputs").Type == 0 {
-						t.Fatalf("the exact tombstone carries no inputs payload: %v", after)
+					if got := after.Lookup("inputs"); !got.Equal(exactDeletedInputs) {
+						t.Fatalf("the exact tombstone's inputs are %v, want the codec's empty payload %v", got, exactDeletedInputs)
 					}
-					return
+					written["inputs"] = true
+				} else if after.Lookup("inputs").Type != 0 {
+					t.Fatalf("the legacy tombstone carries inputs: %v", after)
 				}
-				for _, key := range []string{"inputs", "checkpoint"} {
-					if after.Lookup(key).Type != 0 {
-						t.Fatalf("the legacy tombstone carries %s: %v", key, after)
-					}
+				if after.Lookup("checkpoint").Type != 0 {
+					t.Fatalf("the f%d tombstone carries checkpoint: %v", f, after)
 				}
 				elems, err := after.Elements()
 				if err != nil {
 					t.Fatal(err)
 				}
-				written := map[string]bool{"deleted_at": true, "status": true, "updated_at": true, valueCleanupPendingField: true, "version": true}
 				for _, e := range elems {
 					if key := e.Key(); !written[key] && !e.Value().Equal(before.Lookup(key)) {
-						t.Fatalf("the legacy tombstone rewrote %s: %v, the run held %v", key, e.Value(), before.Lookup(key))
+						t.Fatalf("the f%d tombstone rewrote %s: %v, the run held %v", f, key, e.Value(), before.Lookup(key))
 					}
 				}
 			})
