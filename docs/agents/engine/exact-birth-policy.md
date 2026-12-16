@@ -29,7 +29,7 @@ protocol 1), never format 2 × protocol 0.
 
 **The creation boundary.** `store.ResolveBirth` is the seam of every spec
 birth: it reads the policy and the parent and returns the binding the store
-mints. `store.ResolveLaunchBirth` (`pkg/store/birth_policy.go`) calls it for a
+mints. `store.ResolveLaunchBirth` calls it for a
 launch preimage: FS `newRunFromSpec`, under the store lock, and under the
 per-ID reservation in a reserved `Publish`; Mongo `resolveLaunch`, in a
 transaction on the primary, which `CreateRunWithValueFormat`,
@@ -51,13 +51,11 @@ primitive holders that birth no run are exempt by name. It reads syntax: a
 path held in a variable, an upsert option or insert model built in another
 declaration, and a write through a helper it does not name escape it.
 
-**Open windows.** D2 reads the policy inside the birth's lock or
-transaction. Mongo `saveRun` reads it outside its write, before its
-insert-only upsert, in no transaction. The FS store lock is in-process: a
+**Open windows.** Mongo `saveRun` reads the policy outside its write, before
+its insert-only upsert, in no transaction. The FS store lock is in-process: a
 ledger transition another process makes between the re-read and the write
-is not excluded. Outside a tagged test every store reads the ledger absent
-before P15, so neither window opens; they are P15a's to close, the unit that
-gives the ledger its states.
+is not excluded. Outside a tagged test the ledger reads absent, so neither
+window opens; they are P15a's to close.
 
 **Two kinds of birth.** `store.NewRunInvocation` leaves the binding to the
 store. Its caller sets neither format nor protocol; a child's context carries
@@ -68,6 +66,11 @@ births legacy; once it births exact, only Exact × Incarnation is born. The
 `CreateRunWithValueFormat` fallback for a store without
 `RunValueFormatCreator` births protocol 0 only and refuses any other protocol
 with `ErrRunDataCapability`.
+
+**Fork** (P7b): legacy, a root `NewRunInvocation`, then its save; Exact, a
+`FreezeRunLaunch` birth parked before its checkpoint (a Mongo transition
+unsets keys an Exact checkpoint needs); a legacy parent:
+`runview.ErrForkOfLegacyRun`.
 
 ## The launch preimage
 

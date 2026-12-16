@@ -34,9 +34,12 @@ func TestForkWorktreeRunsNoRepositoryHook(t *testing.T) {
 	}
 
 	parent := &store.Run{ID: "run_parent", RepoRoot: repo, Worktree: true}
-	wt, err := forkWorktree(parent, ForkSpec{RunID: parent.ID, NodeID: "n"}, nil, t.TempDir(), "run_child")
+	wt, err := forkWorktreePath(parent, t.TempDir(), "run_child")
 	if err != nil {
-		t.Fatalf("forkWorktree: %v", err)
+		t.Fatalf("forkWorktreePath: %v", err)
+	}
+	if err := addForkWorktree(parent, ForkSpec{RunID: parent.ID, NodeID: "n"}, nil, wt); err != nil {
+		t.Fatalf("addForkWorktree: %v", err)
 	}
 	t.Cleanup(func() { _, _ = gittest.Try(repo, "worktree", "remove", "--force", wt) })
 	got, err := os.ReadFile(filepath.Join(wt, ".modernize", "plan.yaml"))

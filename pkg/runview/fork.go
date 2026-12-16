@@ -73,6 +73,13 @@ type ForkResult struct {
 	Notes []string `json:"notes,omitempty"`
 }
 
+// ErrForkOfLegacyRun refuses the fork of a legacy run on a store whose birth
+// policy births Exact runs (ADR-181 D5b): a fork child shares its parent's
+// binding, and that store births no legacy run. The refusal also wraps
+// store.ErrBirthRefused and comes before any write: the operator relaunches
+// the run's workflow instead.
+var ErrForkOfLegacyRun = errors.New("runview: a legacy run is not forked on a store that births Exact runs")
+
 // Fork mints a new run id, copies the parent's persisted state up to
 // (NodeID, TurnIndex), and writes a synthetic Checkpoint anchored
 // there. The child run lands in the `cancelled` status so the
@@ -80,8 +87,24 @@ type ForkResult struct {
 // caller (CLI / HTTP) calls Resume separately when ready to actually
 // execute the fork.
 //
-// Returns ForkResult on success. Errors short-circuit before any
-// persistence so a failed Fork leaves the parent untouched.
+// The child is born through the birth port, under the store's birth policy
+// read before any effect (ADR-181 D4, D5b):
+//   - on a store that births legacy (every release build) the child is born
+//     a legacy root, as CreateRun births it, and the fork then saves the
+//     whole child document, its parent link included;
+//   - on a store that births Exact the parent is read through the read door
+//     (store.ObserveRun) and the child is born Exact × Incarnation from its
+//     launch preimage, every fact the fork carries stated there and its
+//     binding the parent's, derived inside the port. The checkpoint, the
+//     retained artifacts and the parked status reach it through their
+//     granular writers, never through a save of the born document. A legacy
+//     parent is refused there (ErrForkOfLegacyRun), and so is a parent whose
+//     clone provenance its child would inherit on a workspace that does not
+//     clone (exactForkRefusal).
+//
+// Returns ForkResult on success. A refusal comes before any persistence, and
+// a failure after the birth retires the child it made, so a failed Fork
+// leaves the parent untouched and no child behind.
 func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) {
 	if spec.RunID == "" {
 		return nil, errors.New("runview: fork: run_id is required")
@@ -89,12 +112,33 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 	if spec.NodeID == "" {
 		return nil, errors.New("runview: fork: node_id is required")
 	}
-	parent, err := s.store.LoadRun(ctx, spec.RunID)
+	policy, err := store.BirthPolicyOf(ctx, s.store)
+	if err != nil {
+		return nil, fmt.Errorf("runview: fork: %w", err)
+	}
+	exact := policy == store.ExactBirths
+	// Every read of the parent is made under parentCtx: on a store that
+	// births Exact, bound to the binding the read door observed, which the
+	// child's birth inherits, the record read without the parent's write
+	// lock since the fork writes nothing to it; elsewhere the caller's own,
+	// as the fork has always read a legacy parent.
+	parentCtx := ctx
+	var parent *store.Run
+	if exact {
+		parentCtx, parent, err = store.ObserveRun(store.WithoutRunDataBinding(ctx), s.store, spec.RunID, store.LockFreeObservation())
+	} else {
+		parent, err = s.store.LoadRun(ctx, spec.RunID)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("load parent run: %w", err)
 	}
 	if err := spec.SourceExpectOrigin.Verify(parent); err != nil {
 		return nil, fmt.Errorf("runview: fork: %w", err)
+	}
+	if exact {
+		if err := exactForkRefusal(parent); err != nil {
+			return nil, err
+		}
 	}
 	turnStore := store.AsTurnStore(s.store)
 	if turnStore == nil {
@@ -102,13 +146,13 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 	}
 	var turn *store.TurnCheckpoint
 	if spec.TurnIndex < 0 {
-		turn, err = turnStore.LatestTurn(ctx, spec.RunID, spec.NodeID)
+		turn, err = turnStore.LatestTurn(parentCtx, spec.RunID, spec.NodeID)
 	} else {
 		// Resolve the turn at TurnIndex on the highest loop iteration that has
 		// one. A node inside a loop may only have a checkpoint at this turn on
 		// iter > 0, so the old hardcoded loop_iter=0 spuriously failed with
 		// ErrTurnNotFound for any forked-at-explicit-turn looped node.
-		turn, err = turnStore.LoadTurnAtIndex(ctx, spec.RunID, spec.NodeID, spec.TurnIndex)
+		turn, err = turnStore.LoadTurnAtIndex(parentCtx, spec.RunID, spec.NodeID, spec.TurnIndex)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load turn checkpoint: %w", err)
@@ -121,7 +165,7 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 		return nil, fmt.Errorf("generate child run id: %w", err)
 	}
 	// The var-constraint gate, on the ONE surface that writes operator var
-	// values into a run without entering Engine.Run. Before CreateRun, so a
+	// values into a run without entering Engine.Run. Before the birth, so a
 	// refusal leaves nothing behind and the atomic contract is untouched: the
 	// caller receives no child id, still nothing behind. The child inherits
 	// the parent's publish grant from the record; a value sent under that
@@ -138,37 +182,63 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	childInputs := map[string]any{}
+	inputs := map[string]any{}
 	for k, v := range parent.Inputs {
-		childInputs[k] = v
+		inputs[k] = v
 	}
 	for k, v := range spec.NewInputs {
-		childInputs[k] = v
+		inputs[k] = v
 	}
-	child, err := s.store.CreateRun(ctx, childID, parent.WorkflowName, childInputs)
-	if err != nil {
-		return nil, fmt.Errorf("create child run: %w", err)
-	}
-	// From this point on, every error must undo the provisional child. Fork's
+	child := &store.Run{ID: childID, WorkflowName: parent.WorkflowName, Inputs: inputs}
+	// childCtx is the context every access to the child is made under: the
+	// caller's own for a legacy child, as the fork has always written it
+	// (an unchecked request makes no bound store access); the one its birth
+	// bound to it for an Exact child.
+	childCtx := ctx
+	born, worktreeAdded, forkComplete := false, false, false
+	// From the birth on, every error must undo the provisional child. Fork's
 	// public contract is atomic: callers receive no child id on failure, so a
 	// running run or linked worktree left behind would be unreachable garbage.
 	// DeleteRun is deliberately called at the store layer because this is an
 	// internal rollback of a not-yet-published run, not an operator deletion.
-	forkComplete := false
 	defer func() {
-		if forkComplete {
+		if forkComplete || !born {
 			return
 		}
-		cleanupCtx := context.WithoutCancel(ctx)
-		if child.Worktree && child.WorkDir != "" && child.RepoRoot != "" {
+		cleanupCtx := context.WithoutCancel(childCtx)
+		if worktreeAdded {
 			wtCtx, cancel := context.WithTimeout(cleanupCtx, 30*time.Second)
 			cmd := exec.CommandContext(wtCtx, "git", gitlib.NoRunHooks("-C", child.RepoRoot, "worktree", "remove", "--force", child.WorkDir)...)
 			cmd.Env = gitlib.SanitizeEnv(os.Environ())
 			_, _ = cmd.CombinedOutput()
 			cancel()
 		}
-		_ = s.store.DeleteRun(cleanupCtx, child.ID)
+		_ = s.store.DeleteRun(cleanupCtx, childID)
 	}()
+	if !exact {
+		// A legacy child is born first, a root as CreateRun births it, the
+		// binding the store's policy gives (store.NewRunInvocation): the
+		// fork's facts, its parent link included, reach it through the save
+		// below. Born as a child, it would take the parent's commit pin from
+		// the store, which keeps a pin once written, on arms that do not
+		// clone.
+		invocation, err := store.PrepareRunInvocation(ctx, s.store, store.NewRunInvocation{Spec: store.RunCreateSpec{ID: childID, WorkflowName: parent.WorkflowName, Inputs: inputs}})
+		if invocation.OwnedBirth {
+			born, child = true, invocation.Run
+		}
+		if err != nil {
+			return nil, fmt.Errorf("create child run: %w", err)
+		}
+		if format, protocol := store.LegacyBirths.Binding(); store.ValueFormat(child.FormatVersion) != format || child.DataProtocol != protocol {
+			// Retired under the binding it was born with.
+			childCtx = invocation.Context
+			return nil, fmt.Errorf("runview: fork: child run %s was born format %d × protocol %d: the store's birth policy moved since the fork read it legacy: %w", childID, child.FormatVersion, child.DataProtocol, store.ErrBirthRefused)
+		}
+	}
+	// Every fact the fork carries is stated on child here, which is the born
+	// legacy child, or the Exact child's launch, born below. Nothing here
+	// writes: the worktree itself is added once the child is born
+	// (addForkWorktree).
 	// Mirror the parent's launch-time metadata so resume can pick up
 	// the workflow source + bundle without re-supplying.
 	child.FilePath = parent.FilePath
@@ -300,13 +370,9 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 	// SAME bound the parent's launch entered.
 	store.InheritTrustAndAuthor(child, parent)
 	if parent.Worktree {
-		// A fork materialises a checkout without entering Engine.Run, so it
-		// must ask the same shared-pool bound itself before growing the pool.
-		// Cleanup remains best-effort and can never fail the requested fork.
-		runtime.EnforceWorktreePoolBound(ctx, s.store.Root(), s.logger)
-		newWtPath, wterr := forkWorktree(parent, spec, turn, s.store.Root(), child.ID)
-		if wterr != nil {
-			return nil, fmt.Errorf("fork worktree: %w", wterr)
+		newWtPath, err := forkWorktreePath(parent, s.store.Root(), child.ID)
+		if err != nil {
+			return nil, fmt.Errorf("fork worktree: %w", err)
 		}
 		child.Worktree = true
 		child.WorkDir = newWtPath
@@ -350,12 +416,119 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 		// spec.RewindCode silently.
 		child.WorkDir = parent.WorkDir
 	}
-	// Synthetic checkpoint anchoring the engine at NodeID. The engine's
-	// resumeFromFailure path re-executes NodeID first, then walks
-	// downstream.
+	checkpoint, err := forkCheckpoint(parentCtx, turnStore, parent, spec, turn)
+	if err != nil {
+		return nil, err
+	}
+	if exact {
+		// The facts the fork carries are the child's launch: it is born with
+		// them, Exact × Incarnation, its binding its parent's, which
+		// parentCtx carries into the port (ADR-181 D4). Nothing re-saves the
+		// born document.
+		preimage, err := store.FreezeRunLaunch(parentCtx, child)
+		if err != nil {
+			return nil, fmt.Errorf("runview: fork: launch preimage of run %s: %w", childID, err)
+		}
+		invocation, err := store.PrepareRunInvocation(parentCtx, s.store, store.LaunchBirthInvocation{Preimage: preimage})
+		if invocation.OwnedBirth {
+			born, child, childCtx = true, invocation.Run, invocation.Context
+		}
+		if err != nil {
+			return nil, fmt.Errorf("create child run: %w", err)
+		}
+	}
+	if child.Worktree {
+		// A fork materialises a checkout without entering Engine.Run, so it
+		// must ask the same shared-pool bound itself before growing the pool.
+		// Cleanup remains best-effort and can never fail the requested fork.
+		runtime.EnforceWorktreePoolBound(ctx, s.store.Root(), s.logger)
+		if err := addForkWorktree(parent, spec, turn, child.WorkDir); err != nil {
+			return nil, fmt.Errorf("fork worktree: %w", err)
+		}
+		worktreeAdded = true
+	}
+	// Provenance is useful only while it remains resolvable in the child's
+	// run namespace. Copy every retained exact revision and its transitive
+	// contract dependencies before the child is parked for resume.
+	exactArtifacts, inferredArtifacts := forkArtifactRevisions(checkpoint)
+	if err := copyForkArtifacts(parentCtx, childCtx, s.store, parent.ID, child.ID, exactArtifacts, inferredArtifacts); err != nil {
+		return nil, fmt.Errorf("copy retained artifacts: %w", err)
+	}
+	if exact {
+		if err := s.parkExactForkChild(childCtx, child, checkpoint); err != nil {
+			return nil, err
+		}
+	} else {
+		// WriteArtifact maintains the child run's artifact index and advances
+		// its CAS version. Refresh both fields before the full-document save
+		// so the fork cannot overwrite that index or conflict with its own
+		// artifact copy.
+		persistedChild, err := s.store.LoadRun(childCtx, child.ID)
+		if err != nil {
+			return nil, fmt.Errorf("reload child after copying retained artifacts: %w", err)
+		}
+		child.CASVersion = persistedChild.CASVersion
+		child.ArtifactIndex = maps.Clone(persistedChild.ArtifactIndex)
+		child.Checkpoint = checkpoint
+		// Park the child as "cancelled" so the existing resumeFromFailure
+		// dispatch picks it up unchanged. Caller posts /resume separately.
+		child.Status = store.RunStatusCancelled
+		child.UpdatedAt = time.Now().UTC()
+		if err := s.store.SaveRun(childCtx, child); err != nil {
+			return nil, fmt.Errorf("save child run: %w", err)
+		}
+		if err := s.store.SaveCheckpoint(childCtx, child.ID, child.Checkpoint); err != nil {
+			return nil, fmt.Errorf("save child checkpoint: %w", err)
+		}
+	}
+	forkComplete = true
+	result := &ForkResult{
+		NewRunID:    child.ID,
+		ParentRunID: parent.ID,
+		ForkAnchor:  child.ForkAnchor,
+	}
+	if note != "" {
+		result.Notes = []string{note}
+		if s.logger != nil {
+			s.logger.Warn("runview: fork %s of %s admitted unverifiable new_inputs: %s", child.ID, parent.ID, note)
+			s.logger.Warn("runview: fork %s records ForkSuppliedInputs=%v — the child's first resume judges them against the var constraints", child.ID, child.ForkSuppliedInputs)
+		}
+	}
+	for _, dropped := range droppedPins {
+		result.Notes = append(result.Notes, dropped)
+		if s.logger != nil {
+			s.logger.Warn("runview: fork %s of %s: %s", child.ID, parent.ID, dropped)
+		}
+	}
+	return result, nil
+}
+
+// exactForkRefusal is what a store that births Exact refuses of a fork,
+// before any effect: a legacy parent (ErrForkOfLegacyRun, D5b), and a parent
+// carrying a commit pin, a push allowance or a forge provider whose fork
+// re-executes without cloning its repository (the worktree and local arms).
+// An Exact child takes that clone provenance from its parent at its birth
+// (store.ChildTrustFromParent), and the fork carries it onto the re-clone
+// arm only: a pin with no clone to certify is one the runner refuses.
+func exactForkRefusal(parent *store.Run) error {
+	format, protocol := store.ExactBirths.Binding()
+	if store.ValueFormat(parent.FormatVersion) != format || parent.DataProtocol != protocol {
+		return fmt.Errorf("%w: run %s is bound format %d × protocol %d, and this store births format %d × protocol %d only: relaunch its workflow instead of forking it: %w", ErrForkOfLegacyRun, parent.ID, parent.FormatVersion, parent.DataProtocol, format, protocol, store.ErrBirthRefused)
+	}
+	if (parent.Worktree || parent.RepoURL == "") && (parent.RepoSHAExpected != "" || parent.GitPush != nil || parent.CloneForgeProvider != "") {
+		return fmt.Errorf("runview: fork: run %s carries a commit pin, a push allowance or a forge provider, which an Exact child inherits from its parent, and its fork re-executes without cloning its repository: relaunch it instead of forking it", parent.ID)
+	}
+	return nil
+}
+
+// forkCheckpoint is the child's synthetic checkpoint, anchoring the engine at
+// spec.NodeID: the engine's resumeFromFailure path re-executes NodeID first,
+// then walks downstream. It reads the parent's turn messages and its pause
+// node's latest turn under ctx, and writes nothing.
+func forkCheckpoint(ctx context.Context, turnStore store.TurnStore, parent *store.Run, spec ForkSpec, turn *store.TurnCheckpoint) (*store.Checkpoint, error) {
 	artifactRevisionsKnown := parent.Checkpoint != nil && parent.Checkpoint.ArtifactRevisionsKnown
 	artifactsKnown := parent.Checkpoint != nil && parent.Checkpoint.ArtifactsKnown
-	child.Checkpoint = &store.Checkpoint{
+	cp := &store.Checkpoint{
 		NodeID:                 spec.NodeID,
 		Outputs:                copyOutputs(parent.Checkpoint),
 		LoopCounters:           copyLoopCounters(parent.Checkpoint, spec.NodeID, turn.LoopIter),
@@ -388,7 +561,7 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 		if mErr != nil {
 			return nil, fmt.Errorf("load turn messages for claw rehydration: %w", mErr)
 		}
-		child.Checkpoint.BackendConversation = msgBytes
+		cp.BackendConversation = msgBytes
 		// The stranding fact travels with the conversation (#2461): when the
 		// parent's pause checkpoint says these turns are a stranded crossing's
 		// own, the child's resumed crossing keeps its captures out of the
@@ -408,7 +581,7 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 				return nil, anchorsErr
 			}
 			if anchorsCrossing {
-				child.Checkpoint.BackendSessionStranded = true
+				cp.BackendSessionStranded = true
 			}
 		}
 	}
@@ -419,55 +592,34 @@ func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) 
 	// ambiguous when another node returned the same value, but retaining it is
 	// unsafe: the checkpoint would make stale anchor work authoritative and a
 	// later resume could assign it to the peer. Invalidate conservatively.
-	invalidateForkAnchorArtifacts(child.Checkpoint, spec.NodeID)
-	runtime.CompactCheckpointArtifactValues(child.Checkpoint)
-	// Provenance is useful only while it remains resolvable in the child's
-	// run namespace. Copy every retained exact revision and its transitive
-	// contract dependencies before the child is parked for resume.
-	exactArtifacts, inferredArtifacts := forkArtifactRevisions(child.Checkpoint)
-	if err := copyForkArtifacts(ctx, s.store, parent.ID, child.ID, exactArtifacts, inferredArtifacts); err != nil {
-		return nil, fmt.Errorf("copy retained artifacts: %w", err)
-	}
-	// WriteArtifact maintains the child run's artifact index and advances its
-	// CAS version. Refresh both fields before the full-document save so the
-	// fork cannot overwrite that index or conflict with its own artifact copy.
-	persistedChild, err := s.store.LoadRun(ctx, child.ID)
+	invalidateForkAnchorArtifacts(cp, spec.NodeID)
+	runtime.CompactCheckpointArtifactValues(cp)
+	return cp, nil
+}
+
+// parkExactForkChild parks an Exact fork child for its resume through the
+// granular writers, under ctx, the child's birth binding: its status, from
+// the status it was born with to cancelled, which the existing
+// resumeFromFailure dispatch picks up unchanged, then its checkpoint. The
+// order is load-bearing: a transition to a status that carries no pause
+// pointer strips the pointer off the checkpoint it finds
+// (store.RunStatus.CarriesPausePointer), and on Mongo that strip unsets the
+// checkpoint's interaction_questions, a payload key every Exact checkpoint
+// record carries, leaving a record no read decodes. Parked first, the child
+// holds no checkpoint to strip. The born document is never saved whole: its
+// launch is immutable (ADR-181 D3).
+func (s *Service) parkExactForkChild(ctx context.Context, child *store.Run, checkpoint *store.Checkpoint) error {
+	parked, err := s.store.UpdateRunStatusIf(ctx, child.ID, store.RunStatusCancelled, "", []store.RunStatus{child.Status})
 	if err != nil {
-		return nil, fmt.Errorf("reload child after copying retained artifacts: %w", err)
+		return fmt.Errorf("park child run: %w", err)
 	}
-	child.CASVersion = persistedChild.CASVersion
-	child.ArtifactIndex = maps.Clone(persistedChild.ArtifactIndex)
-	// Park the child as "cancelled" so the existing resumeFromFailure
-	// dispatch picks it up unchanged. Caller posts /resume separately.
-	child.Status = store.RunStatusCancelled
-	now := time.Now().UTC()
-	child.UpdatedAt = now
-	if err := s.store.SaveRun(ctx, child); err != nil {
-		return nil, fmt.Errorf("save child run: %w", err)
+	if !parked {
+		return fmt.Errorf("runview: fork: child run %s left its birth status %s before the fork parked it", child.ID, child.Status)
 	}
-	if err := s.store.SaveCheckpoint(ctx, child.ID, child.Checkpoint); err != nil {
-		return nil, fmt.Errorf("save child checkpoint: %w", err)
+	if err := s.store.SaveCheckpoint(ctx, child.ID, checkpoint); err != nil {
+		return fmt.Errorf("save child checkpoint: %w", err)
 	}
-	forkComplete = true
-	result := &ForkResult{
-		NewRunID:    child.ID,
-		ParentRunID: parent.ID,
-		ForkAnchor:  child.ForkAnchor,
-	}
-	if note != "" {
-		result.Notes = []string{note}
-		if s.logger != nil {
-			s.logger.Warn("runview: fork %s of %s admitted unverifiable new_inputs: %s", child.ID, parent.ID, note)
-			s.logger.Warn("runview: fork %s records ForkSuppliedInputs=%v — the child's first resume judges them against the var constraints", child.ID, child.ForkSuppliedInputs)
-		}
-	}
-	for _, dropped := range droppedPins {
-		result.Notes = append(result.Notes, dropped)
-		if s.logger != nil {
-			s.logger.Warn("runview: fork %s of %s: %s", child.ID, parent.ID, dropped)
-		}
-	}
-	return result, nil
+	return nil
 }
 
 // dropSweptKeyPins applies the credential sweep's rule to the key pins a fork
@@ -537,13 +689,9 @@ func invalidateForkAnchorArtifacts(cp *store.Checkpoint, nodeID string) {
 	delete(cp.Outputs, nodeID)
 }
 
-// forkWorktree materialises the child run's worktree. With
-// RewindCode=true the worktree is created at the per-node snapshot
-// ref; otherwise it's created at the parent's current HEAD (inherit
-// current files). A missing snapshot ref produces a clean
-// `git worktree add` error — callers see it instead of a silent
-// HEAD fallback.
-func forkWorktree(parent *store.Run, spec ForkSpec, turn *store.TurnCheckpoint, storeRoot, childID string) (string, error) {
+// forkWorktreePath is where the child run's worktree is added: under the
+// store, named for the child. The parent must record its repository root.
+func forkWorktreePath(parent *store.Run, storeRoot, childID string) (string, error) {
 	if parent.RepoRoot == "" {
 		return "", fmt.Errorf("parent run has no repo root recorded — cannot fork worktree")
 	}
@@ -551,6 +699,16 @@ func forkWorktree(parent *store.Run, spec ForkSpec, turn *store.TurnCheckpoint, 
 	if err != nil {
 		return "", fmt.Errorf("resolve new worktree path: %w", err)
 	}
+	return newWtPath, nil
+}
+
+// addForkWorktree materialises the child run's worktree at newWtPath. With
+// RewindCode=true the worktree is created at the per-node snapshot
+// ref; otherwise it's created at the parent's current HEAD (inherit
+// current files). A missing snapshot ref produces a clean
+// `git worktree add` error — callers see it instead of a silent
+// HEAD fallback.
+func addForkWorktree(parent *store.Run, spec ForkSpec, turn *store.TurnCheckpoint, newWtPath string) error {
 	target := "HEAD"
 	if spec.RewindCode {
 		target = store.NodeSnapshotRef(parent.ID, spec.NodeID, turn.LoopIter)
@@ -568,11 +726,11 @@ func forkWorktree(parent *store.Run, spec ForkSpec, turn *store.TurnCheckpoint, 
 	out, err := wtCmd.CombinedOutput()
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
-			return "", fmt.Errorf("git worktree add %s %s: timed out", newWtPath, target)
+			return fmt.Errorf("git worktree add %s %s: timed out", newWtPath, target)
 		}
-		return "", fmt.Errorf("git worktree add %s %s: %w\noutput: %s", newWtPath, target, err, out)
+		return fmt.Errorf("git worktree add %s %s: %w\noutput: %s", newWtPath, target, err, out)
 	}
-	return newWtPath, nil
+	return nil
 }
 
 func copyOutputs(cp *store.Checkpoint) map[string]map[string]any {
@@ -680,7 +838,10 @@ func forkArtifactRevisions(cp *store.Checkpoint) (exact, inferred []store.Artifa
 
 var errInferredForkArtifactUnavailable = errors.New("inferred fork artifact unavailable")
 
-func copyForkArtifacts(ctx context.Context, runStore store.RunStore, parentRunID, childRunID string, exact, inferred []store.ArtifactRevisionRef) error {
+// copyForkArtifacts copies each retained revision and its required
+// dependencies from the parent, read under readCtx, to the child, written
+// under writeCtx: each run's reads and writes under its own binding.
+func copyForkArtifacts(readCtx, writeCtx context.Context, runStore store.RunStore, parentRunID, childRunID string, exact, inferred []store.ArtifactRevisionRef) error {
 	if runStore == nil || len(exact)+len(inferred) == 0 {
 		return nil
 	}
@@ -705,7 +866,7 @@ func copyForkArtifacts(ctx context.Context, runStore store.RunStore, parentRunID
 			return nil
 		}
 		seen[key] = true
-		artifact, err := runStore.LoadArtifact(ctx, parentRunID, key.nodeID, key.version)
+		artifact, err := runStore.LoadArtifact(readCtx, parentRunID, key.nodeID, key.version)
 		if err != nil {
 			if optionalRoot {
 				delete(seen, key)
@@ -778,7 +939,7 @@ func copyForkArtifacts(ctx context.Context, runStore store.RunStore, parentRunID
 	for _, key := range keys {
 		clone := *artifacts[key]
 		clone.RunID = childRunID
-		if err := runStore.WriteArtifact(ctx, &clone); err != nil {
+		if err := runStore.WriteArtifact(writeCtx, &clone); err != nil {
 			return fmt.Errorf("write %s/%d to child: %w", key.nodeID, key.version, err)
 		}
 	}

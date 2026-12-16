@@ -42,7 +42,7 @@ func TestForkKeepsTheLegacyRecordOnALegacyStore(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			seedLegacyForkParent(t, ctx, st, arm == "repo")
+			seedLegacyForkParent(t, ctx, st, arm == "repo", true)
 			svc, err := NewService(dir, WithLogger(logger))
 			if err != nil {
 				t.Fatal(err)
@@ -72,7 +72,7 @@ const forkParentID = "run-fork-parent"
 // seedLegacyForkParent births on st a legacy parent stating every fact the
 // fork carries (stateForkParentFacts), parks it cancelled on
 // forkParentCheckpoint and writes its payload (writeForkParentPayload).
-func seedLegacyForkParent(t *testing.T, ctx context.Context, st store.RunStore, repoTargeted bool) {
+func seedLegacyForkParent(t *testing.T, ctx context.Context, st store.RunStore, repoTargeted, pinned bool) {
 	t.Helper()
 	if _, err := st.CreateRun(ctx, forkParentID, "wf", forkParentInputs()); err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func seedLegacyForkParent(t *testing.T, ctx context.Context, st store.RunStore, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateForkParentFacts(parent, repoTargeted)
+	stateForkParentFacts(parent, repoTargeted, pinned)
 	parent.Status = store.RunStatusCancelled
 	parent.Checkpoint = forkParentCheckpoint()
 	if err := st.SaveRun(ctx, parent); err != nil {
@@ -95,12 +95,12 @@ func forkParentInputs() map[string]any { return map[string]any{"x": 1, "label": 
 
 // stateForkParentFacts states on r every fact the fork carries: the launch
 // metadata, the bot and bundle, the credential frame, the run-level
-// overrides, the issue provenance, the trust, its commit pin, push allowance
-// and forge provider, the unjudged fork keys and the work directory.
-// repoTargeted gives it a repository to clone: the fork's repo-targeted arm,
-// the one arm onto which the fork carries the pin, the allowance and the
-// provider; otherwise its local arm.
-func stateForkParentFacts(r *store.Run, repoTargeted bool) {
+// overrides, the issue provenance, the trust, the unjudged fork keys and the
+// work directory. pinned adds its commit pin, push allowance and forge
+// provider; repoTargeted gives it a repository to clone: the fork's
+// repo-targeted arm, the one arm onto which the fork carries the pin, the
+// allowance and the provider; otherwise its local arm.
+func stateForkParentFacts(r *store.Run, repoTargeted, pinned bool) {
 	r.Name = "parent-run"
 	r.FilePath = "bots/fixture.bot"
 	r.WorkflowHash = "hash-abc"
@@ -129,9 +129,11 @@ func stateForkParentFacts(r *store.Run, repoTargeted bool) {
 	r.Source = &store.RunSource{Kind: store.RunSourceKindDispatcher, IssueID: "native:issue-1", IssueIdentifier: "issue-1", IssueTitle: "Ship it", ScheduleID: "nightly", ScheduleName: "Nightly"}
 	r.Trust = store.RunTrustFork
 	r.ForkAuthorSubject = "author-1"
-	r.RepoSHAExpected = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
-	r.GitPush = &store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/deps/bump", DefaultBranch: "main"}
-	r.CloneForgeProvider = "gitlab"
+	if pinned {
+		r.RepoSHAExpected = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+		r.GitPush = &store.RunGitPush{Mode: "pr_head", Ref: "refs/heads/deps/bump", DefaultBranch: "main"}
+		r.CloneForgeProvider = "gitlab"
+	}
 	r.ForkSuppliedInputs = []string{"label"}
 	r.WorkDir = "/fixture/work"
 	if repoTargeted {

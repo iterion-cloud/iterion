@@ -408,7 +408,7 @@ func TestCopyForkArtifactsWritesEachNodeInVersionOrder(t *testing.T) {
 		}
 	}
 	recording := &recordingArtifactStore{RunStore: st, childRunID: childID}
-	if err := copyForkArtifacts(ctx, recording, parentID, childID, []store.ArtifactRevisionRef{
+	if err := copyForkArtifacts(ctx, ctx, recording, parentID, childID, []store.ArtifactRevisionRef{
 		{NodeID: "a", Version: 1},
 		{NodeID: "z", Version: 0},
 	}, nil); err != nil {
@@ -458,7 +458,7 @@ func TestCopyForkArtifactsResolvesLogicalOnlyDependency(t *testing.T) {
 		"report": {NodeID: "writer", Version: 0},
 	}}
 	exact, inferred := forkArtifactRevisions(cp)
-	if err := copyForkArtifacts(ctx, st, parentID, childID, exact, inferred); err != nil {
+	if err := copyForkArtifacts(ctx, ctx, st, parentID, childID, exact, inferred); err != nil {
 		t.Fatalf("logical-only dependency was not resolved: %v", err)
 	}
 	if _, err := st.LoadArtifact(ctx, childID, "planner", 0); err != nil {
@@ -480,10 +480,10 @@ func TestCopyForkArtifactsTreatsOnlyInferredRootsAsOptional(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := []store.ArtifactRevisionRef{{NodeID: "legacy", Version: 0}}
-	if err := copyForkArtifacts(ctx, st, parentID, childID, nil, missing); err != nil {
+	if err := copyForkArtifacts(ctx, ctx, st, parentID, childID, nil, missing); err != nil {
 		t.Fatalf("inferred legacy root should fall back to checkpoint outputs: %v", err)
 	}
-	if err := copyForkArtifacts(ctx, st, parentID, childID, missing, nil); err == nil {
+	if err := copyForkArtifacts(ctx, ctx, st, parentID, childID, missing, nil); err == nil {
 		t.Fatal("exact checkpoint revision unexpectedly became optional")
 	}
 }
@@ -574,7 +574,7 @@ func TestCopyForkArtifactsDoesNotCacheFailedOptionalRoot(t *testing.T) {
 		{NodeID: "missing", Version: 0},
 		{NodeID: "consumer", Version: 0},
 	}
-	if err := copyForkArtifacts(ctx, st, parentID, childID, nil, inferred); err == nil {
+	if err := copyForkArtifacts(ctx, ctx, st, parentID, childID, nil, inferred); err == nil {
 		t.Fatal("consumer was copied after its previously skipped required dependency remained unavailable")
 	}
 	if _, err := st.LoadArtifact(ctx, childID, "consumer", 0); err == nil {
