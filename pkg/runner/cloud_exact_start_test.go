@@ -261,6 +261,9 @@ type cloudExactCase struct {
 	// podEnv is the runner pod's environment where it differs from the
 	// launcher's: set once the run is born, before its pickup.
 	podEnv map[string]string
+	// delivery edits the queue message the runner picks up, once the run is
+	// born: the shape a resume's message takes over the same birth.
+	delivery func(*queue.RunMessage)
 	// stamp is what the post-birth stamp writes, by method: nothing unless
 	// set.
 	stamp map[string]int
@@ -333,6 +336,8 @@ func TestACloudBornExactRunStartsOnTheRunner(t *testing.T) {
 	// expands it at the birth, the runner pod's environment may expand it
 	// otherwise.
 	const envDurationVar = "P8D_TEST_MAX_DURATION"
+	// resumeDurationVar is read by a resume's ask alone, unset everywhere.
+	const resumeDurationVar = "P8D_TEST_RESUME_MAX_DURATION"
 	const envDuration = "workflow main:\n  entry: done\n  budget:\n    max_duration: \"${" + envDurationVar + ":-30m}\"\n"
 	// bareEnvDuration reads it in the bare form ir.ExpandEnvWithDefault
 	// expands as the braced one; unsetEnvDuration with no default, which a
@@ -388,6 +393,20 @@ func TestACloudBornExactRunStartsOnTheRunner(t *testing.T) {
 			},
 			env: map[string]string{envDurationVar: "10m"}, podEnv: map[string]string{envDurationVar: "3h"},
 			check: func(t *testing.T, born, after *store.Run) { bornDuration(t, born, after, "10m") }},
+		// A resume's message carries its own ask merged over the launch's
+		// (runtime.MergeResumeBudgetAsk): an env-read duration the birth never
+		// saw expands on the pod, a tightening the start writes, never the
+		// birth's looser value.
+		{name: "an env-read resume ask tighter than the birth", source: envDuration,
+			delivery: func(m *queue.RunMessage) {
+				m.Budget = &queue.BudgetOverrides{MaxDuration: "${" + resumeDurationVar + ":-10m}"}
+			},
+			stamp: map[string]int{"SetRunBudgetSnapshot": 1},
+			check: func(t *testing.T, born, after *store.Run) {
+				if born.BirthBudget == nil || born.BirthBudget.MaxDuration != "30m" || after.Budget == nil || after.Budget.MaxDuration != "10m" {
+					t.Fatalf("born birth budget %+v, budget after the start %+v, want 30m born and the resume ask's 10m after", born.BirthBudget, after.Budget)
+				}
+			}},
 		// A launcher that leaves a default-less read unset expands it to no
 		// duration: the birth records the template, a cap it does not bound,
 		// and the pod's expansion tightens it through the effective budget's
@@ -478,6 +497,9 @@ func startsOnTheRunner(t *testing.T, st stampWritesStore, tc cloudExactCase) {
 	}
 	for k, v := range tc.podEnv {
 		t.Setenv(k, v)
+	}
+	if tc.delivery != nil {
+		tc.delivery(&delivery)
 	}
 
 	rcfg := Config{Store: st, WorkDir: t.TempDir(), HeartbeatInterval: time.Minute, Logger: iterlog.Nop()}

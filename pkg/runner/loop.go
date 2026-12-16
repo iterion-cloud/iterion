@@ -2942,19 +2942,29 @@ func pickupLaunchVars(run *store.Run, vars map[string]any) map[string]any {
 // any `$` form ir.ExpandEnvWithDefault expands: `${NAME:-30m}`, `${NAME}`, a
 // bare `$NAME` — to its birth's value, for a run bound Exact × Incarnation
 // whose record carries its birth budget (Run.BirthBudget). It runs on wf
-// once the launch's budget ask is applied (applyBudgetOverrides), so an ask
-// that reads the environment is replaced as a declared cap is, and before
-// the pod's ceiling (applyCloudBudgetCeiling), which then tightens the
-// birth's value as any cap. The launcher expanded it in its own environment
-// when it birthed the run, and the engine's post-birth stamp refuses a cap
-// looser than the birth's: a pod whose environment expands it looser would
-// refuse every start of the run. The birth records the template as written
-// when its launcher's expansion is no duration (`${NAME}` left unset):
-// that template is set back, and this pod expands it, a cap the birth did
-// not bound (runtime.SnapshotBudgetForPersist). Every other run, and a
-// max_duration that reads no environment, expands on this pod.
-func pickupBudgetDuration(wf *ir.Workflow, run *store.Run, logger *iterlog.Logger) {
+// once the message's budget ask is applied (applyBudgetOverrides), and
+// before the pod's ceiling (applyCloudBudgetCeiling), which then tightens
+// the birth's value as any cap. The launcher expanded it in its own
+// environment when it birthed the run, and the engine's post-birth stamp
+// refuses a cap looser than the birth's: a pod whose environment expands it
+// looser would refuse every start of the run.
+//
+// It sets only the template the birth expanded (birthDurationTemplate): the
+// launch's ask the run persists (Run.BudgetOverrides), or, with none,
+// declared, the workflow's own max_duration before the message's ask. A
+// resume's own ask, merged over the launch's (runtime.MergeResumeBudgetAsk),
+// is no template the birth saw: it expands on this pod, and the stamp takes
+// it as any cap, a tightening or a refusal. The birth records the template
+// as written when its launcher's expansion is no duration (`${NAME}` left
+// unset): that template is set back, and this pod expands it, a cap the
+// birth did not bound (runtime.SnapshotBudgetForPersist). Every other run,
+// and a max_duration that reads no environment, expands on this pod.
+func pickupBudgetDuration(wf *ir.Workflow, run *store.Run, declared string, logger *iterlog.Logger) {
 	if wf == nil || wf.Budget == nil || !strings.ContainsRune(wf.Budget.MaxDuration, '$') || !bornExactRun(run) || run.BirthBudget == nil {
+		return
+	}
+	if template := birthDurationTemplate(run, declared); wf.Budget.MaxDuration != template {
+		logger.Info("runner: run %s: max_duration %q is not the %q its birth expanded; it expands on this pod", run.ID, wf.Budget.MaxDuration, template)
 		return
 	}
 	born := run.BirthBudget.MaxDuration
@@ -2962,6 +2972,16 @@ func pickupBudgetDuration(wf *ir.Workflow, run *store.Run, logger *iterlog.Logge
 		logger.Info("runner: run %s: max_duration %q expands to %q on this pod; the run executes on its birth's %q", run.ID, wf.Budget.MaxDuration, here, born)
 	}
 	wf.Budget.MaxDuration = born
+}
+
+// birthDurationTemplate is the max_duration the birth of run expanded: its
+// launch's ask (Run.BudgetOverrides) when that states one, declared, the
+// workflow's own, otherwise.
+func birthDurationTemplate(run *store.Run, declared string) string {
+	if run.BudgetOverrides != nil && run.BudgetOverrides.MaxDuration != "" {
+		return run.BudgetOverrides.MaxDuration
+	}
+	return declared
 }
 
 // bornExactRun reports whether run is bound Exact × Incarnation, the pair an
@@ -3042,6 +3062,14 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		return r.refuseBeforeEngine(ctx, msg, "bundle", bundleErr)
 	}
 
+	// The workflow's own max_duration, before the message's ask: the
+	// template an Exact run's birth expanded when its launch asked none
+	// (pickupBudgetDuration).
+	var declaredDuration string
+	if wf.Budget != nil {
+		declaredDuration = wf.Budget.MaxDuration
+	}
+
 	// Launch-time budget overrides (studio Launch modal / API `budget`
 	// object). Applied BEFORE the cloud ceiling below so a tenant's
 	// override can only lower the effective caps, never pierce the
@@ -3053,7 +3081,7 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	// An Exact run's environment-read max_duration, the workflow's or the
 	// launch ask's, is its birth's: the expansion its launcher's environment
 	// gave (pickupBudgetDuration).
-	pickupBudgetDuration(wf, invocation.Run, r.cfg.Logger)
+	pickupBudgetDuration(wf, invocation.Run, declaredDuration, r.cfg.Logger)
 
 	// Multitenant safeguard: clamp the workflow budget to the platform's hard
 	// ceiling so a tenant's bot — however large its declared budget, and
