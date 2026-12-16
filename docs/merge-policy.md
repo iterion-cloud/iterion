@@ -959,8 +959,8 @@ Go it installs from go.dev and a Node from nodejs.org itself, through `scripts/c
 `verify-and-sign`, the only job that signs a CLI binary, runs
 `scripts/ci/verify-cli.sh compare` against those outputs first — a missing,
 extra or differing file fails the release before anything is signed —
-then, from the compared copies, writes the `.sha256` sidecars and the
-SBOMs, probes, checks the binaries again as it signs with cosign keyless,
+then, from the compared copies, writes the `.sha256` sidecars, takes the
+`sbom` job's SBOMs once they describe the compared binary, probes, checks the binaries again as it signs with cosign keyless,
 and uploads the one signed set, its digests as its output; `release`
 downloads that set alone, probes it, checks its file list and every digest
 against that output (`verify-cli.sh check-digests`, the last step before the

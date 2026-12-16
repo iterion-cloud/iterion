@@ -1052,6 +1052,7 @@ var exactOpaqueRuns = map[string]string{
 	"scripts/desktop/build-appimage.sh: $OLDPWD/$APPIMAGE_FILE":                 "the AppImage linuxdeploy just built, run with --appimage-extract to unpack it",
 	"scripts/desktop/build-appimage.sh: $APPIMAGETOOL":                          "appimagetool, which the script downloads and runs to pack the cleaned AppDir",
 	"scripts/desktop/sign-release.sh: $OPENSSL":                                 "openssl, from PATH or Homebrew's openssl@3, writing the signature beside the file",
+	"scripts/ci/cli-sbom.sh: $syft":                                             "syft, the sha256-pinned release archive the sbom job installs, writing the two SBOMs its next probe step reads",
 	`scripts/desktop/build-appimage.sh: export PATH="$LINUXDEPLOY_CACHE:$PATH"`: "the directory the script downloads linuxdeploy and its plugins into, ahead of PATH for linuxdeploy's plugin lookup",
 	`task desktop:build:linux:amd64: export PATH="/usr/bin:$PATH"`:              "the system directory ahead of PATH, so the system pkg-config and toolchain answer the webkit build",
 	`task desktop:build:linux:arm64: export PATH="/usr/bin:$PATH"`:              "the system directory ahead of PATH, so the system pkg-config and toolchain answer the webkit build",
@@ -2548,7 +2549,7 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 			exactEdit(t, root, release, "\n  # Needs only the ref check — chart packaging", "\n      - uses: shogo82148/actions-upload-release-asset@v1\n        with:\n          asset_path: build/iterion-exact\n\n  # Needs only the ref check — chart packaging")
 		}, "[route] uses shogo82148/actions-upload-release-asset@v1, which is neither a ship action this guard reads nor a known quiet one"},
 		{"SBOM action uploading to the release", func(t *testing.T, root string) {
-			exactEdit(t, root, release, "          output-file: set/iterion-sbom.cdx.json\n          upload-artifact: false\n          upload-release-assets: false\n", "          output-file: set/iterion-sbom.cdx.json\n          upload-artifact: false\n          upload-release-assets: true\n")
+			exactEdit(t, root, release, "\n  # Needs only the ref check — chart packaging", "\n      - name: SBOM through the action\n        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610\n        with:\n          file: set/iterion-linux-amd64\n          upload-artifact: false\n          upload-release-assets: true\n\n  # Needs only the ref check — chart packaging")
 		}, "[route] sets upload-release-assets to true, not false"},
 		{"tag in a desktop build task called with a flag", func(t *testing.T, root string) {
 			exactEdit(t, root, desktop, "linux/amd64)      task desktop:build:linux:amd64 ;;", "linux/amd64)      task --silent desktop:build:linux:amd64 ;;")

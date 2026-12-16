@@ -250,15 +250,74 @@ jobs:
           bash scripts/ci/reproduce-cli.sh "$RUNNER_TEMP/rebuild" linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
           cat "$RUNNER_TEMP/rebuild/outputs" >> "$GITHUB_OUTPUT"
 
+  # The SBOMs of what ships, written by a job that holds no id-token: syft
+  # parses the candidate's bytes. They describe the linux/amd64 binary's Go
+  # modules, read from its buildinfo, one pair per release. syft is the
+  # release archive _sign-image.yml installs, the same step word for word
+  # (its comment says how the pin was verified), and runs under `env -i`
+  # through scripts/ci/cli-sbom.sh. The job hands the binary's sha256 and
+  # the SBOMs' on as its `sums` output; verify-and-sign takes the SBOMs only
+  # if that binary is its compared one and the files are the ones hashed.
+  sbom:
+    needs: [build-binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install syft (pinned release, sha256-checked)
+        env:
+          SYFT_VERSION: "1.57.2"
+          SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+        run: |
+          set -euo pipefail
+          [[ $SYFT_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::syft version '${SYFT_VERSION}' is not a release version"; exit 1; }
+          [[ $SYFT_SHA256 =~ ^[0-9a-f]{64}$ ]] || { echo "::error::syft sha256 '${SYFT_SHA256}' is not a sha256"; exit 1; }
+          dir="$RUNNER_TEMP/syft"
+          mkdir -p "$dir"
+          archive="$dir/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl -sSfL --proto '=https' -o "$archive" "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          got="$(sha256sum "$archive" | cut -d' ' -f1)"
+          [ "$got" = "$SYFT_SHA256" ] || { echo "::error::syft ${SYFT_VERSION} archive hashes to ${got}, want ${SYFT_SHA256}"; exit 1; }
+          tar -xzf "$archive" -C "$dir" syft
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-unsigned-linux-amd64-${{ github.run_attempt }}
+          path: candidate/linux-amd64
+
+      - name: Generate the SBOMs (syft, SPDX + CycloneDX)
+        run: bash scripts/ci/cli-sbom.sh "$RUNNER_TEMP/syft/syft" candidate/linux-amd64/iterion-linux-amd64 sbom
+
+      - name: Hash the binary and its SBOMs
+        id: sums
+        run: bash scripts/ci/verify-cli.sh sbom-sums candidate/linux-amd64 sbom >> "$GITHUB_OUTPUT"
+
+      - name: Probe what the artifact uploads
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload sbom/*
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cli-sbom-${{ github.run_attempt }}
+          path: sbom/*
+          if-no-files-found: error
+
   # The only job that signs the CLI binaries. It compares first: every
   # binary build-binaries uploaded must equal its rebuild from the tag (the
   # reproduce job's outputs), and the frontend they embed the one the rebuild
-  # built. Then, from the compared copies only, it writes the sidecars and
-  # the SBOMs, checks the binaries against the rebuild again as it signs, and
-  # uploads the one signed set the release attaches, whose digests it hands
-  # on as its `set` output.
+  # built. Then, from the compared copies only, it writes the sidecars, takes
+  # the sbom job's SBOMs once they describe the compared linux/amd64 binary,
+  # checks the binaries against the rebuild again as it signs, and uploads
+  # the one signed set the release attaches, whose digests it hands on as its
+  # `set` output. No SBOM tool runs here: this job holds the signing token.
   verify-and-sign:
-    needs: [ref, toolchain, frontend, build-binaries, reproduce]
+    needs: [ref, toolchain, frontend, build-binaries, reproduce, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -325,25 +384,18 @@ jobs:
           REBUILD_FRONTEND: ${{ needs.reproduce.outputs.frontend }}
         run: bash scripts/ci/verify-cli.sh compare candidate set
 
-      # SBOMs of what ships: the compared linux/amd64 binary's Go modules,
-      # read from its buildinfo. One per release, not one per target.
-      - name: Generate SBOM (syft, SPDX + CycloneDX)
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+      # The sbom job's SBOMs, read into a directory of their own: they reach
+      # the set only through the check below, which holds them to the sbom
+      # job's sums and that job's binary to the compared one.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          file: set/iterion-linux-amd64
-          format: spdx-json
-          output-file: set/iterion-sbom.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
+          name: cli-sbom-${{ github.run_attempt }}
+          path: sbom
 
-      - name: Generate SBOM (CycloneDX flavour)
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          file: set/iterion-linux-amd64
-          format: cyclonedx-json
-          output-file: set/iterion-sbom.cdx.json
-          upload-artifact: false
-          upload-release-assets: false
+      - name: Take the SBOMs of the compared binary
+        env:
+          SBOM_SUMS: ${{ needs.sbom.outputs.sums }}
+        run: bash scripts/ci/verify-cli.sh sbom sbom set
 
       - name: Install cosign
         uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1

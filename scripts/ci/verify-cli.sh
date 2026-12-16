@@ -11,6 +11,9 @@
 #   FRONTEND_TREE     the frontend job's `tree`, the frontend every binary embeds
 #   SET_DIGESTS       verify-and-sign's `set`: `<sha256>  <file>` entries joined
 #                     by commas, one per file of the signed set
+#   SBOM_SUMS         the sbom job's `sums`: `<sha256>  <file>` entries joined by
+#                     commas, for the linux/amd64 binary syft read and the two
+#                     SBOMs it wrote
 #
 # Usage:
 #   verify-cli.sh compare CANDIDATE SET
@@ -29,6 +32,13 @@
 #       binary's sha256. Prints `digests=<entries>` on stdout, for SET_DIGESTS.
 #   verify-cli.sh check-digests DIR
 #       check-set, and every file of DIR has exactly its SET_DIGESTS digest.
+#   verify-cli.sh sbom-sums BINARY_DIR SBOM_DIR
+#       BINARY_DIR holds the linux/amd64 binary alone, SBOM_DIR the two SBOMs
+#       alone. Prints `sums=<entries>` on stdout, for SBOM_SUMS.
+#   verify-cli.sh sbom SBOM_DIR SET
+#       SBOM_DIR holds the two SBOMs alone, each with its SBOM_SUMS digest, and
+#       the binary SBOM_SUMS names is SET's compared linux/amd64 binary, byte
+#       for byte. Only then are the SBOMs copied into SET, which holds none yet.
 #
 # The targets are the release's six; internal/ciguard holds release.yml's
 # build matrix and reproduce job to this list.
@@ -176,6 +186,56 @@ $want"
 	printf 'verify-cli: %s holds the release CLI set\n' "$set_dir" >&2
 }
 
+sbom_binary="iterion-linux-amd64"
+sbom_files="iterion-sbom.cdx.json iterion-sbom.spdx.json"
+
+# sbom_sums prints the comma-joined `<sha256>  <file>` entries of the binary
+# syft read and the SBOMs it wrote, refusing a directory that holds anything
+# else.
+sbom_sums() {
+	binary_dir="$1"
+	sbom_dir="$2"
+	[ "$(entries "$binary_dir")" = "./$sbom_binary" ] || fail "$binary_dir is not the linux/amd64 binary alone:
+$(entries "$binary_dir")"
+	[ "$(entries "$sbom_dir")" = "$(printf './%s\n' $sbom_files)" ] || fail "$sbom_dir is not the two SBOMs alone:
+$(entries "$sbom_dir")"
+	{
+		(cd "$binary_dir" && sha256 "$sbom_binary") || exit 1
+		for f in $sbom_files; do
+			(cd "$sbom_dir" && sha256 "$f") || exit 1
+		done
+	} | paste -sd, -
+}
+
+# sbom checks SBOM_DIR against SBOM_SUMS and SET's compared binary, then
+# copies the SBOMs into SET.
+sbom() {
+	sbom_dir="$1"
+	set_dir="$2"
+	[[ ${SBOM_SUMS:-} != *$'\n'* ]] || fail "SBOM_SUMS holds a newline: one line of comma-joined entries, as the sbom job outputs it"
+	lines="$(entry_lines "${SBOM_SUMS:-}")"
+	want_names="$(printf '%s\n' "$sbom_binary" $sbom_files | LC_ALL=C sort)"
+	if grep -Evx '[0-9a-f]{64}  [a-z0-9.-]+' <<<"$lines" >/dev/null; then
+		fail "SBOM_SUMS holds an entry that is no <sha256>  <file>: ${SBOM_SUMS:-}"
+	fi
+	[ "$(awk '{print $2}' <<<"$lines" | LC_ALL=C sort)" = "$want_names" ] || fail "SBOM_SUMS names $(awk '{print $2}' <<<"$lines" | paste -sd' ' -), want $(paste -sd' ' - <<<"$want_names") once each"
+	[ "$(entries "$sbom_dir")" = "$(printf './%s\n' $sbom_files)" ] || fail "$sbom_dir is not the two SBOMs alone:
+$(entries "$sbom_dir")"
+	have="$(sha256 "$set_dir/$sbom_binary" | awk '{print $1}')" || fail "hashing $set_dir/$sbom_binary failed"
+	want="$(digest_of "$sbom_binary" "$SBOM_SUMS")"
+	[ "$have" = "$want" ] || fail "the SBOMs describe a $sbom_binary of sha256 $want, the compared one is $have: nothing is signed"
+	for f in $sbom_files; do
+		have="$(sha256 "$sbom_dir/$f" | awk '{print $1}')" || fail "hashing $sbom_dir/$f failed"
+		want="$(digest_of "$f" "$SBOM_SUMS")"
+		[ "$have" = "$want" ] || fail "$f hashes to $have, the sbom job wrote $want"
+		[ ! -e "$set_dir/$f" ] || fail "$set_dir already holds $f: the set's SBOMs are the sbom job's alone"
+	done
+	for f in $sbom_files; do
+		cp "$sbom_dir/$f" "$set_dir/$f"
+	done
+	printf 'verify-cli: the SBOMs are the sbom job'"'"'s, of the compared %s\n' "$sbom_binary" >&2
+}
+
 # set_digests prints the comma-joined `<sha256>  <file>` entries of DIR.
 set_digests() {
 	(cd "$1" && find . -type f | LC_ALL=C sort | sed 's|^\./||' | while IFS= read -r f; do
@@ -210,7 +270,16 @@ want:
 $(entry_lines "$SET_DIGESTS")"
 	printf 'verify-cli: every file of %s is the one verify-and-sign signed\n' "$2" >&2
 	;;
+sbom-sums)
+	[ "$#" -eq 3 ] || fail "usage: verify-cli.sh sbom-sums BINARY_DIR SBOM_DIR"
+	sums="$(sbom_sums "$2" "$3")" || exit 1
+	printf 'sums=%s\n' "$sums"
+	;;
+sbom)
+	[ "$#" -eq 3 ] || fail "usage: verify-cli.sh sbom SBOM_DIR SET"
+	sbom "$2" "$3"
+	;;
 *)
-	fail "usage: verify-cli.sh compare CANDIDATE SET | recheck SET | check-set DIR | check-digests DIR"
+	fail "usage: verify-cli.sh compare CANDIDATE SET | recheck SET | check-set DIR | check-digests DIR | sbom-sums BINARY_DIR SBOM_DIR | sbom SBOM_DIR SET"
 	;;
 esac
