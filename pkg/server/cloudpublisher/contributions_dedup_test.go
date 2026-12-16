@@ -98,7 +98,7 @@ func TestResolveContributionsFor_DedupsMultipleTeamSourcesSharingAName(t *testin
 		{ID: "s-a", TenantID: "team-a", Name: "team-a-deploy", GitURL: originA, Ref: "v0.1.0", Enabled: true},
 		{ID: "s-b", TenantID: "team-a", Name: "team-a-deploy-v2", GitURL: originB, Ref: "v0.1.0", Enabled: true},
 	}}
-	resolver := &pluginsource.Resolver{Store: store, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir()}}
+	resolver := &pluginsource.Resolver{Store: store, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}}
 
 	var buf bytes.Buffer
 	logger := iterlog.New(iterlog.LevelWarn, &buf)
@@ -160,7 +160,7 @@ func TestResolveContributionsFor_LocalPluginStillShadowsTeamSource(t *testing.T)
 	store := &twoSourceStore{srcs: []pluginsource.PluginSource{
 		{ID: "s", TenantID: "team-a", Name: "team-deploy", GitURL: origin, Ref: "v0.1.0", Enabled: true},
 	}}
-	resolver := &pluginsource.Resolver{Store: store, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir()}}
+	resolver := &pluginsource.Resolver{Store: store, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}}
 
 	logger := iterlog.New(iterlog.LevelError, io.Discard)
 	got, err := resolveContributionsFor(context.Background(), nil, t.TempDir(), "team-a", "run-1", resolver, logger)
@@ -202,7 +202,7 @@ func TestResolveContributionsFor_DedupsEvenWhenTeamSourceContentIsIdentical(t *t
 		{ID: "s-a", TenantID: "team-a", Name: "team-a-deploy", GitURL: originA, Ref: "v0.1.0", Enabled: true},
 		{ID: "s-b", TenantID: "team-a", Name: "team-a-deploy-v2", GitURL: originB, Ref: "v0.1.0", Enabled: true},
 	}}
-	resolver := &pluginsource.Resolver{Store: store, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir()}}
+	resolver := &pluginsource.Resolver{Store: store, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}}
 	got, err := resolveContributionsFor(context.Background(), nil, t.TempDir(), "team-a", "run-1", resolver, nil)
 	if err != nil {
 		t.Fatalf("resolveContributionsFor: %v", err)
@@ -248,7 +248,7 @@ func TestResolveContributionsFor_TeamSourcesAreSortedByCreatedAtBeforeDedup(t *t
 		{ID: "s-new", TenantID: "team-a", Name: "team-a-deploy-v2", GitURL: originNew, Ref: "v0.1.0", Enabled: true, CreatedAt: newTime},
 		{ID: "s-old", TenantID: "team-a", Name: "team-a-deploy", GitURL: originOld, Ref: "v0.1.0", Enabled: true, CreatedAt: oldTime},
 	}}
-	resolver := &pluginsource.Resolver{Store: store, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir()}}
+	resolver := &pluginsource.Resolver{Store: store, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}}
 
 	got, err := resolveContributionsFor(context.Background(), nil, t.TempDir(), "team-a", "run-1", resolver, nil)
 	if err != nil {
@@ -310,7 +310,7 @@ func TestResolveContributionsFor_ResolverSortsACopyNotTheStoreSlice(t *testing.T
 	wantOrder := []string{stored[0].ID, stored[1].ID}
 
 	store := &sharedSourcesStore{slice: stored}
-	resolver := &pluginsource.Resolver{Store: store, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir()}}
+	resolver := &pluginsource.Resolver{Store: store, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}}
 
 	if _, err := resolveContributionsFor(context.Background(), nil, t.TempDir(), "team-a", "run-1", resolver, nil); err != nil {
 		t.Fatalf("resolveContributionsFor: %v", err)

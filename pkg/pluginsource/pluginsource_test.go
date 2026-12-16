@@ -170,7 +170,7 @@ func TestFetcher_FetchesAndCachesPinnedRef(t *testing.T) {
 	run(origin, "commit", "-m", "init")
 	run(origin, "tag", "v1.0.0")
 
-	f := &Fetcher{CacheDir: t.TempDir()}
+	f := &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	s := validSource()
 	s.GitURL = origin
 	s.Ref = "v1.0.0"
@@ -208,7 +208,7 @@ func TestFetcher_ConcurrentFetchesAllSeeCompleteTree(t *testing.T) {
 	}
 	origin := gitOrigin(t, "v1.0.0")
 
-	f := &Fetcher{CacheDir: t.TempDir()}
+	f := &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	s := validSource()
 	s.GitURL, s.Ref = origin, "v1.0.0"
 
@@ -274,7 +274,7 @@ func TestFetcher_SeparateFetchersSharingACacheDirNeverSeeAPartialTree(t *testing
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			f := &Fetcher{CacheDir: cache} // a distinct fetcher: no shared gate
+			f := &Fetcher{CacheDir: cache, AllowFileTransport: true} // a distinct fetcher: no shared gate
 			<-start
 			paths[i], errs[i] = f.Fetch(context.Background(), s)
 		}()
@@ -297,7 +297,7 @@ func TestFetcher_SeparateFetchersSharingACacheDirNeverSeeAPartialTree(t *testing
 // a queue of waiters on a hung remote burns it once per waiter — and the launch
 // that wanted the plugin may be long gone.
 func TestFetcher_WaiterHonoursCancellation(t *testing.T) {
-	f := &Fetcher{CacheDir: t.TempDir()}
+	f := &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	release, err := f.lockKey(context.Background(), "some-key")
 	if err != nil {
 		t.Fatal(err)
@@ -334,7 +334,7 @@ func TestFetcher_MovingRefSwapsInTheNewTree(t *testing.T) {
 	}
 	origin := gitOrigin(t, "")
 
-	f := &Fetcher{CacheDir: t.TempDir()}
+	f := &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	s := validSource()
 	s.GitURL, s.Ref = origin, "main"
 
@@ -396,7 +396,7 @@ func TestFetcher_MissingRefFailsLoudly(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	f := &Fetcher{CacheDir: t.TempDir()}
+	f := &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	s := validSource()
 	s.GitURL = t.TempDir() // a real dir, but not a git repo
 	s.Ref = "v9.9.9"
@@ -451,7 +451,7 @@ func TestResolver_ResolvesTeamSourcesFromGit(t *testing.T) {
 	other.TenantID, other.GitURL = "team-2", origin
 	seed(t, st, other)
 
-	r := &Resolver{Store: st, Fetcher: &Fetcher{CacheDir: t.TempDir()}}
+	r := &Resolver{Store: st, Fetcher: &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}}
 	files, skipped, err := r.Resolve(ctx, "team-1")
 	if err != nil || len(skipped) != 0 {
 		t.Fatalf("resolve: %v (skipped %d)", err, len(skipped))
@@ -513,7 +513,7 @@ func TestResolver_BrokenManifestIsQuarantinedNotFatal(t *testing.T) {
 	broken.Name, broken.GitURL, broken.Ref = "deploy-onyxia", brokenManifestOrigin(t), "v0.1.0"
 	broken = seed(t, st, broken)
 
-	r := &Resolver{Store: st, Fetcher: &Fetcher{CacheDir: t.TempDir()}}
+	r := &Resolver{Store: st, Fetcher: &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}}
 	files, skipped, err := r.Resolve(ctx, "team-1")
 	if err != nil {
 		t.Fatalf("one broken source failed the whole resolution: %v", err)
@@ -562,7 +562,7 @@ func TestResolver_UnfetchableSourceIsSkippedAndFlagged(t *testing.T) {
 	s := validSource()
 	s.GitURL, s.Ref = t.TempDir(), "v1.0.0" // not a git repo
 	s = seed(t, st, s)
-	r := &Resolver{Store: st, Fetcher: &Fetcher{CacheDir: t.TempDir()}}
+	r := &Resolver{Store: st, Fetcher: &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}}
 	files, skipped, err := r.Resolve(ctx, "team-1")
 	if err != nil {
 		t.Fatalf("an unfetchable source must not fail the launch: %v", err)
@@ -579,7 +579,7 @@ func TestResolver_UnfetchableSourceIsSkippedAndFlagged(t *testing.T) {
 // healthy team from one whose sources are all lost, so that still fails the
 // launch with the cause.
 func TestResolver_UnlistableStoreIsAnError(t *testing.T) {
-	r := &Resolver{Store: unlistableStore{}, Fetcher: &Fetcher{CacheDir: t.TempDir()}}
+	r := &Resolver{Store: unlistableStore{}, Fetcher: &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}}
 	if _, _, err := r.Resolve(context.Background(), "team-1"); err == nil {
 		t.Fatal("a store that cannot list the team's sources must fail the resolution explicitly")
 	}

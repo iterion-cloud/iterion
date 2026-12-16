@@ -63,7 +63,7 @@ func pluginCredServer(t *testing.T) *Server {
 	}
 	srv.pluginSources = pluginsource.NewMemoryStore()
 	srv.botBindings = secrets.NewMemoryBotSecretBindingStore()
-	srv.pluginSourceFetcher = srv.installPluginSourceCredential(&pluginsource.Fetcher{CacheDir: t.TempDir()})
+	srv.pluginSourceFetcher = srv.installPluginSourceCredential(&pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true})
 	return srv
 }
 

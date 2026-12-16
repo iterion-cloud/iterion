@@ -111,7 +111,7 @@ func TestSubmitLaunch_BrokenPluginSourceIsSkippedNotFatal(t *testing.T) {
 			published = msg
 			return nil
 		},
-		pluginSources: &pluginsource.Resolver{Store: sources, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir()}},
+		pluginSources: &pluginsource.Resolver{Store: sources, Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}},
 	}
 	ctx := store.WithIdentity(context.Background(), "team-a", "u1")
 	if _, err := p.SubmitLaunch(ctx, "run-quarantine", runview.LaunchSpec{FilePath: "wf.bot", Source: "workflow wf:\n  start -> done\n"}, &ir.Workflow{Name: "wf"}, &runview.CompiledSource{Hash: "hash"}); err != nil {

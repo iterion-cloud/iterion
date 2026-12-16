@@ -181,7 +181,16 @@ func (s *Server) handleMarketplaceSubmit(w http.ResponseWriter, r *http.Request)
 		s.httpErrorFor(w, r, http.StatusBadRequest, "marketplace: icon exceeds %d bytes", marketplaceIconMaxBytes)
 		return
 	}
-	info, err := marketplace.InspectSource(r.Context(), req.RepoURL, req.Ref, req.Path)
+	// A cloud submitter does not own this host: the source is a repository,
+	// never a server path, and it is read without its links.
+	inspect := s.marketplaceInspect
+	if inspect == nil {
+		inspect = marketplace.InspectSource
+		if cloud {
+			inspect = marketplace.InspectRemoteSource
+		}
+	}
+	info, err := inspect(r.Context(), req.RepoURL, req.Ref, req.Path)
 	if err != nil {
 		s.httpErrorFor(w, r, http.StatusBadRequest, "marketplace: inspect: %v", err)
 		return
@@ -244,6 +253,13 @@ func (s *Server) handleMarketplaceSubmit(w http.ResponseWriter, r *http.Request)
 	}
 	if exists && marketplace.EffectiveKind(*existing) != marketplace.EffectiveKind(entry) {
 		s.httpErrorFor(w, r, http.StatusConflict, "marketplace: slug %q already exists as a %s entry", slug, marketplace.EffectiveKind(*existing))
+		return
+	}
+	// A cloud re-submit updates the submitter's own entry: an entry another
+	// account submitted, or one the host seeded, is not replaced by whoever
+	// names the same slug (a super-admin still can).
+	if cloud && exists && existing.SubmittedBy != submitter.UserID && !submitter.IsSuperAdmin {
+		s.httpErrorFor(w, r, http.StatusConflict, "marketplace: slug %q belongs to another submitter", slug)
 		return
 	}
 	if err := s.marketplace.Upsert(r.Context(), entry); err != nil {

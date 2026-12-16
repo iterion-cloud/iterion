@@ -38,6 +38,11 @@ func mpCacheDir() (string, error) {
 	return mpCacheRoot, mpCacheErr
 }
 
+// mpArchiveLayout versions how an archive is built, so an archive packed
+// under an older rule is never served from the cache. v2: a cloud git entry
+// is cloned remote-only (botinstall.Options.RemoteOnly).
+const mpArchiveLayout = "v2"
+
 func mpKeyLock(key string) *sync.Mutex {
 	m, _ := mpKeyLocks.LoadOrStore(key, &sync.Mutex{})
 	return m.(*sync.Mutex)
@@ -119,7 +124,7 @@ func (s *Server) handleMarketplaceDownload(w http.ResponseWriter, r *http.Reques
 func (s *Server) materializeArchive(r *http.Request, entry marketplace.Entry, filename string) (string, error) {
 	isPlugin := marketplace.EffectiveKind(entry) == marketplace.KindPlugin
 	cacheable := strings.TrimSpace(entry.Version) != ""
-	keyRaw := strings.Join([]string{entry.Slug, entry.Version, entry.RepoURL, entry.Ref, entry.Subpath}, "\x00")
+	keyRaw := strings.Join([]string{mpArchiveLayout, entry.Slug, entry.Version, entry.RepoURL, entry.Ref, entry.Subpath}, "\x00")
 	sum := sha256.Sum256([]byte(keyRaw))
 	key := hex.EncodeToString(sum[:])
 
@@ -147,10 +152,16 @@ func (s *Server) materializeArchive(r *http.Request, entry marketplace.Entry, fi
 	if isPlugin {
 		fetch = botinstall.FetchRaw
 	}
+	// A cloud git entry was named by its submitter, who does not own this
+	// host: it is cloned without links or local transport and never read in
+	// place, whatever its RepoURL says. Only the host's own builtin catalog
+	// entries are read from a path.
+	remoteOnly := s.cfg.Mode == "cloud" && marketplace.EffectiveSource(entry) != marketplace.SourceBuiltin
 	dir, cleanup, err := fetch(r.Context(), botinstall.Options{
-		Source: entry.RepoURL,
-		Ref:    entry.Ref,
-		Path:   entry.Subpath,
+		Source:     entry.RepoURL,
+		Ref:        entry.Ref,
+		Path:       entry.Subpath,
+		RemoteOnly: remoteOnly,
 	})
 	if err != nil {
 		return "", err

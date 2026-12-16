@@ -52,6 +52,16 @@ A single plugin may contribute several kinds (repo-falcon ships `mcp_servers` +
   (`rtk`, `graphify`, `repo-falcon`, `codeindex`, `firecrawl`).
 - **Installed** plugins live under `~/.iterion/plugins/<name>/` (a directory
   with a `plugin.yaml`). `iterion plugin install <path|git-url>` puts them there.
+- **Every read stays inside the plugin.** A symbolic link whose target is in
+  the plugin (or, for an install, in the source repository) reads as that
+  file, and an install copies it as a regular file; a link that leads out —
+  an absolute target, or a relative one climbing past the root — is refused
+  with `path escapes from parent`. Git metadata is not part of a plugin: a
+  path under `.git` is refused, and a fetched or cloned tree is read without
+  its `.git`. A marketplace submission is inspected from a clone without
+  links (a link there is a plain file holding the link's text).
+- **A plugin name is one path element** — it names the install directory, so
+  `/`, `\` and `..` are refused.
 - **Enable/disable state** is persisted in `~/.iterion/plugins.yaml`; the
   default for a plugin with no recorded preference is its manifest
   `default_enabled`. (`$ITERION_HOME` overrides the home dir.)
@@ -181,7 +191,11 @@ POST /api/teams/{id}/plugin-sources
 ```
 
 The repo may carry a full `plugin.yaml` or be a bare `skills/` library (a
-skills-only manifest is synthesized, as with `iterion plugin install`). The
+skills-only manifest is synthesized, as with `iterion plugin install`).
+`git_url` names a remote — `http(s)://`, `ssh://` or `user@host:path` — and
+the fetch refuses git's local transport, so a path or `file://` URL of the
+server is never read. The checkout is cached per team and credential, and
+published without its `.git`. The
 credential is consumed **by reference** — passed to git through an askpass
 helper, never argv, never the URL, and redacted from output.
 
