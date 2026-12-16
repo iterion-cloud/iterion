@@ -15,8 +15,10 @@ import (
 
 var updateSubbotLegacyGolden = flag.Bool("update-subbot-legacy-golden", false, "rewrite testdata/subbot_legacy_child.golden from this tree")
 
-// subbotBirthRequest is the subbot node the sub-bot birth tests run: child.bot
-// of the dispatcher, through its heartbeat store (subbotRunnerForDispatch), recorded under its reattach key, on a var of its own.
+// subbotBirthRequest is the subbot node the sub-bot birth tests run:
+// child.bot of the dispatcher, through its heartbeat store
+// (subbotRunnerForDispatch), recorded under its reattach key, on a var of
+// its own.
 func subbotBirthRequest(dir string) runtime.SubbotRequest {
 	return runtime.SubbotRequest{Source: "child.bot", ParentRunID: "parent", NodeID: "child", ReattachKey: "child", WorkDir: dir, Vars: map[string]any{"target": "prod"}}
 }
@@ -42,12 +44,13 @@ func onlyChildOf(t *testing.T, ctx context.Context, st store.RunStore) string {
 
 // TestSubbotChildKeepsTheLegacyRecord is the legacy-equivalence witness of
 // the sub-bot birth's move to the birth port (ADR-181 D3, Exact P7a): on a
-// store whose policy births legacy, a child the dispatcher, through its heartbeat store (subbotRunnerForDispatch) births from its launch
-// preimage through the lease seam leaves the run directory, record, events
-// and record writes (cas_version) the reserved creation-spec birth left, and
-// its parent the same writes: testdata/subbot_legacy_child.golden, generated
-// with -update-subbot-legacy-golden on the tree before the move, byte for
-// byte once a birth's minted values are masked (storetest.NormalizedRunFiles).
+// store whose policy births legacy, a child the dispatcher, through its
+// heartbeat store (subbotRunnerForDispatch) births from its launch preimage
+// through the lease seam leaves the run directory, record, events and record
+// writes (cas_version) the reserved creation-spec birth left, and its parent
+// the same writes: testdata/subbot_legacy_child.golden, generated with
+// -update-subbot-legacy-golden on the tree before the move, byte for byte
+// once a birth's minted values are masked (storetest.NormalizedRunFiles).
 func TestSubbotChildKeepsTheLegacyRecord(t *testing.T) {
 	// Resolved before the adapter moves the working directory.
 	golden, err := filepath.Abs(filepath.Join("testdata", "subbot_legacy_child.golden"))

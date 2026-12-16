@@ -15,11 +15,11 @@ import (
 // t.Parallel (storetest.GrantExactBirths).
 
 // TestSubbotChildOfAnExactParentIsBornExact (ADR-181 D4, Exact P7a): on a
-// store whose policy births exact, the child the runview service births for an Exact ×
-// Incarnation parent is born Exact × Incarnation from its launch preimage,
-// its binding derived by the store from its parent, and runs to its end: its
-// start finds the birth equal to its stamp, and its writes reach its own
-// birth, never its parent's.
+// store whose policy births exact, the child the runview service births for
+// an Exact × Incarnation parent is born Exact × Incarnation from its launch
+// preimage, its binding derived by the store from its parent, and runs to
+// its end: its start finds the birth equal to its stamp, and its writes
+// reach its own birth, never its parent's.
 func TestSubbotChildOfAnExactParentIsBornExact(t *testing.T) {
 	storetest.RequireIncarnation(t)
 	storetest.GrantExactBirths(t)
@@ -48,9 +48,9 @@ func TestSubbotChildOfAnExactParentIsBornExact(t *testing.T) {
 }
 
 // TestSubbotChildOfALegacyParentOnAnExactStoreIsRefused (ADR-181 D5b): on a
-// store whose policy births exact, the child the runview service would birth for a
-// legacy parent is refused, typed (runview.ErrSubbotLineageRefused), before
-// any effect: no child run is born.
+// store whose policy births exact, the child the runview service would birth
+// for a legacy parent is refused, typed (runview.ErrSubbotLineageRefused),
+// before any effect: no child run is born.
 func TestSubbotChildOfALegacyParentOnAnExactStoreIsRefused(t *testing.T) {
 	storetest.GrantExactBirths(t)
 	st, run, dir := reviewParentAdapter(t)
