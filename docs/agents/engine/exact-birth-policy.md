@@ -1,9 +1,9 @@
 # Exact birth policy
 
-Which data format and protocol a new run is born with, and who decides it.
-The lane that qualifies the `iterion_exact` build is
+Which format and protocol a new run is born with, and who decides it.
+The `iterion_exact` build's lane is
 [the qualification lane](exact-qualification-lane.md); a birth's identity and
-publication are in [run birth](run-birth.md).
+publication, [run birth](run-birth.md).
 
 ADR-181 D2, D4 and D5a (`pkg/store/birth_policy.go`). `store.BirthPolicyOf` is
 token ∧ ledger state ∧ platform capability, read inside each birth's lock or
@@ -21,7 +21,7 @@ protocol 1), never format 2 × protocol 0.
   test grant `storetest.GrantExactBirths(t)`. The grant is tag-only, refused
   outside a test binary, revoked in `t.Cleanup` and process-wide: a granted
   test is not parallel.
-- **Ledger state**: no store records the step before P15, so every store reads
+- **Ledger state**: no store records the step before P15: every store reads
   absent. Under the tag, `storetest.SetExactBirthsLedger(t, s, state)` sets the
   state of one handle.
 - **Platform**: atomic no-replace publication on FS (Linux, macOS); a blob
@@ -48,7 +48,7 @@ or one that writes a run document through a birth primitive: the FS exclusive
 create, a file write naming `run.json`, a rename or link onto it or onto the
 run directory, an insert or an upsert on the Mongo runs collection. Three
 primitive holders that birth no run are exempt by name. It reads syntax: a
-path held in a variable, an upsert option or insert model built in another
+path in a variable, an upsert option or insert model built in another
 declaration, and a write through a helper it does not name escape it.
 
 **Open windows.** Mongo `saveRun` reads the policy outside its write, before
@@ -58,7 +58,7 @@ is not excluded. Outside a tagged test the ledger reads absent, so neither
 window opens; they are P15a's to close.
 
 **Two kinds of birth.** `store.NewRunInvocation` and a launch preimage (a
-sub-bot's under its lease's reservation too) leave the binding to the store.
+sub-bot's through its lease) leave the binding to the store.
 Their caller sets neither format nor protocol; a child's context carries its
 parent's binding, and the child shares the parent's format, protocol and
 observed birth (D4) or is refused. An explicit binding (the legacy creators,
@@ -89,7 +89,7 @@ the guard, hands the guard the birth's `Insert` (database operations on the
 sealed bytes only), and returns the born run only once the guard returned
 nil: a sealed birth (`store.RunLaunchBirth`) hands out no receipt of its
 own, since its `Insert` may run in a transaction the caller still aborts. A
-replayed transaction inserts the same bytes under the same birth ID. After an
+replayed transaction inserts the same bytes, same birth ID. After an
 abort there is no row and no receipt, and an uncertain commit is reported as
 not persisted. A park shares the insert: on Mongo an insert-only upsert whose
 second stage is `SaveParkedLaunchRun`'s arming; the FS store, hosting no park,
@@ -189,4 +189,4 @@ reserved FS `Publish` is held the same way between its read and its rename
 the protocol-1 storage layout #3507 shipped, one row per domain. Its cells
 are held by `TestExactLayoutAppendix*` in `pkg/store`, `pkg/store/mongo`
 (collections, keys, indexes, TTLs) and `pkg/store/blob` (S3 keys). A layout
-change edits the appendix in review.
+change edits it in review.
