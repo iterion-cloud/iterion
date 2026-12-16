@@ -180,3 +180,54 @@ func TestEnv(t *testing.T) {
 		}
 	}
 }
+
+// An IPv6 literal is admitted in any of its spellings: ParseHTTP returns
+// the canonical form, which is the one curl names the proxy, so the
+// allowlist Start compiles from it admits curl's CONNECT. The private-host
+// hatch is open (the origin is on loopback).
+func TestParseHTTP_IPv6LiteralMatchesTheProxyAllowlist(t *testing.T) {
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	_ = ln.Close()
+	echoAddr := func() string {
+		l, err := net.Listen("tcp", "[::1]:0")
+		if err != nil {
+			t.Fatalf("listen [::1]: %v", err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		go func() {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			_, _ = c.Write([]byte(line))
+		}()
+		return l.Addr().String()
+	}
+	for _, spelling := range []string{"::1", "0:0:0:0:0:0:0:1", "0::1", "::0001", "0000:0000::0001"} {
+		t.Run(spelling, func(t *testing.T) {
+			addr := echoAddr()
+			_, port, _ := net.SplitHostPort(addr)
+			u, host, err := ParseHTTP("http://[" + spelling + "]:" + port + "/p.git")
+			if err != nil {
+				t.Fatalf("ParseHTTP: %v", err)
+			}
+			if host != "::1" || u.Host != "[::1]:"+port {
+				t.Fatalf("ParseHTTP host = %q, URL host = %q; want ::1 and [::1]:%s", host, u.Host, port)
+			}
+			endpoint, shutdown, err := Start(host, Options{Strict: false})
+			if err != nil {
+				t.Fatalf("Start(%q): %v", host, err)
+			}
+			defer shutdown()
+			conn, token := dialProxy(t, endpoint)
+			if status, _ := connectStatus(t, conn, addr, token, true); !strings.Contains(status, "200") {
+				t.Fatalf("CONNECT %s through the proxy for %q: status = %q, want 200", addr, host, status)
+			}
+		})
+	}
+}

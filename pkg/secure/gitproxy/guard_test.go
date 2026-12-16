@@ -1,7 +1,6 @@
 package gitproxy
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -20,19 +19,9 @@ import (
 	"time"
 
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy/gitproxytest"
 	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
-
-// fakeResolver answers the names it lists, with or without the root dot,
-// and fails every other name as DNS would.
-type fakeResolver map[string]string
-
-func (r fakeResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
-	if ip, ok := r[strings.TrimSuffix(host, ".")]; ok {
-		return []net.IPAddr{{IP: net.ParseIP(ip)}}, nil
-	}
-	return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
-}
 
 // clearProxies keeps a test's own connects direct, whatever proxy the test's
 // environment names.
@@ -41,34 +30,6 @@ func clearProxies(t *testing.T) {
 	for _, k := range []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "ftp_proxy", "FTP_PROXY", "all_proxy", "ALL_PROXY"} {
 		t.Setenv(k, "")
 	}
-}
-
-// tcpCanary is a loopback listener standing for a service of the server's
-// own network. It counts the connections it accepts and answers each an
-// FTP-style refusal, so a client of any of curl's protocols gets a reply.
-func tcpCanary(t *testing.T) (addr string, conns *atomic.Int32) {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.Close() })
-	conns = new(atomic.Int32)
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			conns.Add(1)
-			go func(c net.Conn) {
-				defer c.Close()
-				_, _ = fmt.Fprintf(c, "530 canary\r\n")
-				_, _ = bufio.NewReader(c).ReadString('\n')
-			}(c)
-		}
-	}()
-	return l.Addr().String(), conns
 }
 
 func TestCheckHost(t *testing.T) {
@@ -84,13 +45,6 @@ func TestCheckHost(t *testing.T) {
 	}
 }
 
-// dnsFailure answers every lookup with err.
-type dnsFailure struct{ err error }
-
-func (r dnsFailure) LookupIPAddr(context.Context, string) ([]net.IPAddr, error) {
-	return nil, r.err
-}
-
 // A lookup failure names neither the DNS server nor this host's address.
 func TestResolve_DNSFailureNamesNoAddress(t *testing.T) {
 	for _, tc := range []struct {
@@ -101,7 +55,7 @@ func TestResolve_DNSFailureNamesNoAddress(t *testing.T) {
 		{&net.DNSError{Err: "read udp 10.1.2.3:41000->10.96.0.10:53: i/o timeout", Name: "git.gone.test.", Server: "10.96.0.10:53", IsTimeout: true}, "lookup failed"},
 	} {
 		for _, strict := range []bool{true, false} {
-			_, err := Resolve(context.Background(), dnsFailure{tc.err}, "git.gone.test", strict)
+			_, err := Resolve(context.Background(), gitproxytest.DNSFailure{Err: tc.err}, "git.gone.test", strict)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("strict=%v: err = %v, want it to say %q", strict, err, tc.want)
 			}
@@ -116,7 +70,7 @@ func TestResolve_DNSFailureNamesNoAddress(t *testing.T) {
 
 // A refusal that the address is not public still wraps httpdial.ErrNotPublic.
 func TestResolve_NotPublicStaysRecognisable(t *testing.T) {
-	_, err := Resolve(context.Background(), fakeResolver{"git.loop.test": "127.0.0.1"}, "git.loop.test", true)
+	_, err := Resolve(context.Background(), gitproxytest.Resolver{"git.loop.test": "127.0.0.1"}, "git.loop.test", true)
 	if !errors.Is(err, httpdial.ErrNotPublic) {
 		t.Fatalf("err = %v, want a refusal wrapping httpdial.ErrNotPublic", err)
 	}
@@ -139,10 +93,10 @@ func TestStart_RefusesAPatternHost(t *testing.T) {
 // only the proxy stands between git and the canary.
 func TestEnv_KeepsANumericSpellingOffItsAddress(t *testing.T) {
 	clearProxies(t)
-	addr, conns := tcpCanary(t)
+	addr, conns := gitproxytest.TCPCanary(t)
 	_, port, _ := net.SplitHostPort(addr)
 	for _, host := range []string{"127.1", "0x7f.1", "2130706433"} {
-		endpoint, stop, err := Start(host, Options{Strict: true, Resolver: fakeResolver{host: "203.0.113.7"}})
+		endpoint, stop, err := Start(host, Options{Strict: true, Resolver: gitproxytest.Resolver{host: "203.0.113.7"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,7 +218,7 @@ func TestCloneUntrusted_ClonesThroughTheProxy(t *testing.T) {
 	root, name := originRepo(t)
 	srv, _ := tlsOrigin(t, root, "")
 	src := "https://git.origin.test:" + srvPort(t, srv) + "/" + name
-	res := fakeResolver{"git.origin.test": "127.0.0.1"}
+	res := gitproxytest.Resolver{"git.origin.test": "127.0.0.1"}
 	cmd := exec.Command("git", gitlib.NoAutoMaintenance("--git-dir", filepath.Join(root, name), "rev-parse", "main")...)
 	out, err := cmd.Output()
 	if err != nil {
@@ -294,11 +248,11 @@ func TestCloneUntrusted_PackfileURIsReachOnlyTheSourceHost(t *testing.T) {
 	untrustedFixture(t)
 	for _, scheme := range []string{"http", "https", "ftp", "ftps"} {
 		t.Run(scheme, func(t *testing.T) {
-			addr, conns := tcpCanary(t)
+			addr, conns := gitproxytest.TCPCanary(t)
 			root, name := originRepo(t)
 			srv, injected := tlsOrigin(t, root, scheme+"://"+addr+"/x.pack")
 			src := "https://localhost:" + srvPort(t, srv) + "/" + name
-			err := cloneUntrusted(t.Context(), fakeResolver{"localhost": "127.0.0.1"}, src, "main", filepath.Join(t.TempDir(), "repo"))
+			err := cloneUntrusted(t.Context(), gitproxytest.Resolver{"localhost": "127.0.0.1"}, src, "main", filepath.Join(t.TempDir(), "repo"))
 			if injected.Load() == 0 {
 				t.Fatalf("the origin never served a packfile-uris section (%v): the test proves nothing", err)
 			}
@@ -330,7 +284,7 @@ func TestCloneUntrusted_FollowsNoRedirect(t *testing.T) {
 	}))
 	t.Cleanup(origin.Close)
 	src := "https://git.origin.test:" + srvPort(t, origin) + "/x.git"
-	err := cloneUntrusted(t.Context(), fakeResolver{"git.origin.test": "127.0.0.1"}, src, "", filepath.Join(t.TempDir(), "repo"))
+	err := cloneUntrusted(t.Context(), gitproxytest.Resolver{"git.origin.test": "127.0.0.1"}, src, "", filepath.Join(t.TempDir(), "repo"))
 	if err == nil {
 		t.Fatal("the clone of a redirecting origin succeeded")
 	}
@@ -347,7 +301,7 @@ func TestCloneUntrusted_FollowsNoRedirect(t *testing.T) {
 // applied.
 func TestCloneUntrusted_IgnoresTheHostsGitConfig(t *testing.T) {
 	untrustedFixture(t)
-	addr, conns := tcpCanary(t)
+	addr, conns := gitproxytest.TCPCanary(t)
 	root, name := originRepo(t)
 	srv, _ := tlsOrigin(t, root, "")
 	src := "https://git.origin.test:" + srvPort(t, srv) + "/" + name
@@ -357,7 +311,7 @@ func TestCloneUntrusted_IgnoresTheHostsGitConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
-	if err := cloneUntrusted(t.Context(), fakeResolver{"git.origin.test": "127.0.0.1"}, src, "main", filepath.Join(t.TempDir(), "repo")); err != nil {
+	if err := cloneUntrusted(t.Context(), gitproxytest.Resolver{"git.origin.test": "127.0.0.1"}, src, "main", filepath.Join(t.TempDir(), "repo")); err != nil {
 		t.Fatalf("clone: %v", err)
 	}
 	if n := conns.Load(); n != 0 {
@@ -370,9 +324,9 @@ func TestCloneUntrusted_IgnoresTheHostsGitConfig(t *testing.T) {
 func TestCloneUntrusted_Refusals(t *testing.T) {
 	clearProxies(t)
 	t.Setenv(UntrustedCloneAllowPrivateEnv, "")
-	addr, conns := tcpCanary(t)
+	addr, conns := gitproxytest.TCPCanary(t)
 	_, port, _ := net.SplitHostPort(addr)
-	err := cloneUntrusted(t.Context(), fakeResolver{"git.loop.test": "127.0.0.1"}, "https://git.loop.test:"+port+"/x.git", "", filepath.Join(t.TempDir(), "repo"))
+	err := cloneUntrusted(t.Context(), gitproxytest.Resolver{"git.loop.test": "127.0.0.1"}, "https://git.loop.test:"+port+"/x.git", "", filepath.Join(t.TempDir(), "repo"))
 	if !errors.Is(err, httpdial.ErrNotPublic) || !strings.Contains(err.Error(), UntrustedCloneAllowPrivateEnv) {
 		t.Fatalf("err = %v, want a refusal wrapping httpdial.ErrNotPublic naming the hatch", err)
 	}
@@ -380,8 +334,24 @@ func TestCloneUntrusted_Refusals(t *testing.T) {
 		t.Fatalf("the loopback canary received %d connection(s)", n)
 	}
 	for _, src := range []string{"ssh://git@git.example.com/x.git", "git@git.example.com:x.git", "SSH://git.example.com/x.git"} {
-		if err := cloneUntrusted(t.Context(), fakeResolver{}, src, "", filepath.Join(t.TempDir(), "repo")); !errors.Is(err, ErrHTTPSOnly) {
+		if err := cloneUntrusted(t.Context(), gitproxytest.Resolver{}, src, "", filepath.Join(t.TempDir(), "repo")); !errors.Is(err, ErrHTTPSOnly) {
 			t.Errorf("%s: err = %v, want a refusal wrapping ErrHTTPSOnly", src, err)
 		}
+	}
+}
+
+// A refusal that the address is not public names the host, never the
+// address it resolved to: the proxy answers a refused connect with this
+// text, and git hands it on to whoever named the host.
+func TestResolve_NotPublicNamesNoAddress(t *testing.T) {
+	_, err := Resolve(context.Background(), gitproxytest.Resolver{"git.private.test": "10.20.30.40"}, "git.private.test", true)
+	if !errors.Is(err, httpdial.ErrNotPublic) {
+		t.Fatalf("err = %v, want a refusal wrapping httpdial.ErrNotPublic", err)
+	}
+	if strings.Contains(err.Error(), "10.20.30.40") {
+		t.Fatalf("err = %q names the address the host resolved to", err)
+	}
+	if !strings.Contains(err.Error(), `"git.private.test"`) {
+		t.Fatalf("err = %q does not name the host", err)
 	}
 }

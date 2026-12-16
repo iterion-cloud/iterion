@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"sync/atomic"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy/gitproxytest"
 )
 
 // A fetch never follows a redirect: the read credential was checked against
@@ -39,7 +41,7 @@ func TestFetch_DoesNotFollowARedirectToAnotherOrigin(t *testing.T) {
 	f := &Fetcher{
 		CacheDir:      t.TempDir(),
 		CredentialFor: func(context.Context, PluginSource) (string, error) { return "read-token", nil },
-		resolver:      fakeResolver{"git.redirect.test": "127.0.0.1"},
+		resolver:      gitproxytest.Resolver{"git.redirect.test": "127.0.0.1"},
 	}
 	_, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: "http://git.redirect.test:" + port(t, source) + "/p.git", Ref: "v1.0.0", SecretID: "sec"})
 	if err == nil {

@@ -1,9 +1,7 @@
 package pluginsource
 
 import (
-	"bufio"
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -18,35 +16,8 @@ import (
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy/gitproxytest"
 )
-
-// tcpCanary is a loopback listener standing for a service of the server's
-// own network. It counts the connections it accepts and answers each one an
-// FTP-style refusal, so a client of any of curl's protocols gets a reply.
-func tcpCanary(t *testing.T) (addr string, conns *atomic.Int32) {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = l.Close() })
-	conns = new(atomic.Int32)
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			conns.Add(1)
-			go func(c net.Conn) {
-				defer c.Close()
-				_, _ = fmt.Fprintf(c, "530 canary\r\n")
-				_, _ = bufio.NewReader(c).ReadString('\n')
-			}(c)
-		}
-	}()
-	return l.Addr().String(), conns
-}
 
 // pktLine frames s as one git pkt-line.
 func pktLine(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
@@ -113,9 +84,9 @@ func TestFetch_PackfileURIsReachOnlyTheSourceHost(t *testing.T) {
 	noProxy(t)
 	for _, scheme := range []string{"http", "https", "ftp", "ftps"} {
 		t.Run(scheme, func(t *testing.T) {
-			addr, conns := tcpCanary(t)
+			addr, conns := gitproxytest.TCPCanary(t)
 			srv, repo, injected := packfileURIOrigin(t, scheme+"://"+addr+"/x.pack")
-			f := &Fetcher{CacheDir: t.TempDir(), resolver: fakeResolver{"localhost": "127.0.0.1"}}
+			f := &Fetcher{CacheDir: t.TempDir(), resolver: gitproxytest.Resolver{"localhost": "127.0.0.1"}}
 			_, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: "http://localhost:" + port(t, srv) + repo, Ref: "v1.0.0"})
 			if injected.Load() == 0 {
 				t.Fatalf("the origin never served a packfile-uris section (%v): the test proves nothing", err)
@@ -139,7 +110,7 @@ func TestFetch_RefusesANumericHostSpelling(t *testing.T) {
 	for _, host := range []string{"0x7f.1", "127.1", "0177.0.0.1", "2130706433", "0x7f000001"} {
 		t.Run(host, func(t *testing.T) {
 			srv, hits := countingServer(t)
-			f := &Fetcher{CacheDir: t.TempDir(), resolver: fakeResolver{host: "203.0.113.7"}}
+			f := &Fetcher{CacheDir: t.TempDir(), resolver: gitproxytest.Resolver{host: "203.0.113.7"}}
 			_, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: "http://" + host + ":" + port(t, srv) + "/p.git", Ref: "v1.0.0"})
 			if n := hits.Load(); n != 0 {
 				t.Fatalf("the loopback canary received %d request(s)", n)
@@ -149,14 +120,6 @@ func TestFetch_RefusesANumericHostSpelling(t *testing.T) {
 			}
 		})
 	}
-}
-
-// dnsFailure answers every lookup with the error a resolver gives, naming
-// the DNS server and the pod's own address the way the Go resolver does.
-type dnsFailure struct{ err *net.DNSError }
-
-func (r dnsFailure) LookupIPAddr(context.Context, string) ([]net.IPAddr, error) {
-	return nil, r.err
 }
 
 // A lookup failure is reported without an address: neither the DNS server
@@ -172,7 +135,7 @@ func TestFetch_DNSFailureNamesNoAddress(t *testing.T) {
 		{"transport", &net.DNSError{Err: "read udp 10.1.2.3:41000->10.96.0.10:53: i/o timeout", Name: "git.gone.test.", Server: "10.96.0.10:53", IsTimeout: true}, "lookup failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &Fetcher{CacheDir: t.TempDir(), resolver: dnsFailure{tc.err}}
+			f := &Fetcher{CacheDir: t.TempDir(), resolver: gitproxytest.DNSFailure{Err: tc.err}}
 			_, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: "https://git.gone.test/p.git", Ref: "v1.0.0"})
 			if err == nil {
 				t.Fatal("a host that does not resolve was admitted")
@@ -184,6 +147,34 @@ func TestFetch_DNSFailureNamesNoAddress(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %q, want it to say %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The pre-check sees a public answer and the proxy's connect-time lookup a
+// private one. The refusal reaches the error a team reads (git prints the
+// proxy's answer), and it names the host, never the private address.
+func TestFetch_ConnectTimeRefusalNamesNoAddress(t *testing.T) {
+	strictGuard(t)
+	noProxy(t)
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			res := &gitproxytest.Sequence{Answers: []string{"203.0.113.7", "10.20.30.40"}}
+			f := &Fetcher{CacheDir: t.TempDir(), resolver: res}
+			_, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: scheme + "://git.rebind.test/p.git", Ref: "v1.0.0"})
+			if err == nil {
+				t.Fatal("a host answering a private address at connect time was fetched")
+			}
+			if n := res.Lookups(); n < 2 {
+				t.Fatalf("the resolver answered %d lookup(s): the connect-time lookup never ran (%v)", n, err)
+			}
+			if strings.Contains(err.Error(), "10.20.30.40") {
+				t.Fatalf("err = %q names the address the host resolved to at connect time", err)
+			}
+			// Over http git prints the proxy's answer: the refusal reaches the team.
+			if scheme == "http" && !strings.Contains(err.Error(), `"git.rebind.test" is not a public destination`) {
+				t.Fatalf("err = %q, want the proxy's refusal naming the host", err)
 			}
 		})
 	}

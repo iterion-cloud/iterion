@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -71,10 +72,12 @@ func numericLabel(label string) bool {
 
 // Resolve judges host for a git connect: CheckHost, then
 // httpdial.ResolvePublicHostWith (strict: public unicast only). A refusal
-// that the address is not public wraps httpdial.ErrNotPublic. A lookup
-// failure is reported without the DNS server's or this host's address: it
-// says the name does not resolve, or that the lookup failed. A nil res is
-// the system resolver.
+// that the address is not public wraps httpdial.ErrNotPublic and names the
+// host alone, never the address it resolved to: the proxy answers a refused
+// connect with this text, and git hands it on to whoever named the host. A
+// lookup failure is reported without the DNS server's or this host's
+// address: it says the name does not resolve, or that the lookup failed. A
+// nil res is the system resolver.
 func Resolve(ctx context.Context, res httpdial.HostResolver, host string, strict bool) (net.IP, error) {
 	if err := CheckHost(host); err != nil {
 		return nil, err
@@ -90,13 +93,18 @@ func Resolve(ctx context.Context, res httpdial.HostResolver, host string, strict
 		}
 		return nil, fmt.Errorf("gitproxy: host %q: lookup failed", host)
 	}
+	if errors.Is(err, httpdial.ErrNotPublic) {
+		return nil, fmt.Errorf("gitproxy: host %q is not a public destination: %w", host, httpdial.ErrNotPublic)
+	}
 	return ip, err
 }
 
 // ParseHTTP reads an http(s) remote URL for the guard: the host is the one
 // the guard judges and the proxy admits, lower-cased and without its
-// trailing dot, and the returned URL carries exactly that host, so curl
-// names the proxy the host that was judged. A non-ASCII host is refused
+// trailing dot, an IP literal in its canonical form (curl names the proxy
+// an IPv6 literal that way, whatever its spelling in the URL), and the
+// returned URL carries exactly that host, so curl names the proxy the host
+// that was judged. A non-ASCII host is refused
 // (curl would connect to its punycode form, which no one judged), and so is
 // an IPv6 zone.
 func ParseHTTP(raw string) (*url.URL, string, error) {
@@ -114,6 +122,9 @@ func ParseHTTP(raw string) (*url.URL, string, error) {
 		}
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.String()
+	}
 	switch {
 	case u.Port() != "":
 		u.Host = net.JoinHostPort(host, u.Port())

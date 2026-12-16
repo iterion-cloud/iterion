@@ -200,8 +200,10 @@ public host carries, or a host spelled as numbers) before the credential is
 resolved, and runs git through a loopback proxy that admits that host alone
 and judges its address again at connect time, so neither a redirect nor a
 packfile URI the remote names reaches another host (an ssh connect is
-outside the proxy); an operator whose forge sits on a private network
-exports `ITERION_PLUGIN_SOURCE_ALLOW_PRIVATE=1`
+outside the proxy). The proxy dials the forge itself: an egress proxy the
+operator sets (`HTTPS_PROXY`, `ALL_PROXY`) is not used, as for
+[outbound callbacks](outbound-callbacks.md). An operator whose forge sits
+on a private network exports `ITERION_PLUGIN_SOURCE_ALLOW_PRIVATE=1`
 ([environment variables](environment-variables.md#plugin-sources-and-context-bindings-server)).
 The checkout is cached per team and credential, and
 published without its `.git`. The

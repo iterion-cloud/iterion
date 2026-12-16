@@ -16,19 +16,9 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy/gitproxytest"
 	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
-
-// fakeResolver answers the guard's lookup for the names it lists, with or
-// without the root dot, and fails every other name as DNS would.
-type fakeResolver map[string]string
-
-func (r fakeResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
-	if ip, ok := r[strings.TrimSuffix(host, ".")]; ok {
-		return []net.IPAddr{{IP: net.ParseIP(ip)}}, nil
-	}
-	return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
-}
 
 // strictGuard leaves the private-host hatch closed for the test, whatever the
 // operator's environment says.
@@ -151,7 +141,7 @@ func TestFetch_RefusesANameResolvingToLoopback(t *testing.T) {
 	strictGuard(t)
 	noProxy(t)
 	srv, hits := countingServer(t)
-	f := &Fetcher{CacheDir: t.TempDir(), resolver: fakeResolver{"git.loop.test": "127.0.0.1"}}
+	f := &Fetcher{CacheDir: t.TempDir(), resolver: gitproxytest.Resolver{"git.loop.test": "127.0.0.1"}}
 	_, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: "http://git.loop.test:" + port(t, srv) + "/p.git", Ref: "v1.0.0"})
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("the loopback address received %d request(s)", n)
@@ -174,7 +164,7 @@ func TestFetch_ConnectsToTheAddressItChecked(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, repo, hits := gitHTTPOrigin(t, tc.listen)
-			f := &Fetcher{CacheDir: t.TempDir(), resolver: fakeResolver{tc.name: tc.answer}}
+			f := &Fetcher{CacheDir: t.TempDir(), resolver: gitproxytest.Resolver{tc.name: tc.answer}}
 			dir, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: "http://" + tc.name + ":" + port(t, srv) + repo, Ref: "v1.0.0"})
 			if err != nil {
 				t.Fatalf("fetch through the guarded address: %v", err)
