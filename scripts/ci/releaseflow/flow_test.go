@@ -1121,8 +1121,8 @@ func TestPublishWritesNothingWithoutTheReleaseAppsToken(t *testing.T) {
 // pending marker on the base and a GitHub-signed bot commit through
 // createCommitOnBranch, no pull request — a release commit carrying files,
 // naming the live run, which recorded the TRUE derivation of v1.1.0 as its
-// intent: what the second token writes is then judged by the derivation
-// guards behind the intent.
+// intent: what the second token writes is then held to the change that
+// intent recorded.
 func forgeRelease(t *testing.T, w *world, files map[string]string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -1162,7 +1162,8 @@ func keysOf(m map[string]string) func(func(string) bool) {
 // TestReconcileActsOnMarkersOnly: no commit message is a trust anchor (C1,
 // H1, H2), and a marker is not either: under one, a commit is adopted only
 // when GitHub signed it, no pull request carries it, and its change is the
-// derivation of an admissible version (P1, H2, probe P11). A marker whose
+// one its run derived and recorded, at an admissible version (P1, H2, probe
+// P11). A marker whose
 // attempt never landed is deleted; a ref that merely looks like a marker is
 // skipped (L1, probes P10, P13).
 func TestReconcileActsOnMarkersOnly(t *testing.T) {

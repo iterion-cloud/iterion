@@ -252,6 +252,37 @@ func TestAModeChangeIsNoDerivation(t *testing.T) {
 	}
 }
 
+// TestAGitlinkHiddenBySubmoduleConfigIsNoRelease (low): main's checkout,
+// where verify-tag and reconcile read a release, may carry a .gitmodules
+// that ignores a path (`ignore = all`), which git diff obeys by default. A
+// release commit adding a gitlink there, beside the exact recorded change,
+// is still read and refused: the change reader asks for every submodule.
+//
+// Mutation seen red: --ignore-submodules=none dropped from rawChanges (the
+// release adopted, its done marker written).
+func TestAGitlinkHiddenBySubmoduleConfigIsNoRelease(t *testing.T) {
+	w := newWorld(t)
+	w.baseSHA = landOnMain(t, w, "chore: declare the tools submodule", map[string]string{
+		".gitmodules": "[submodule \"tools\"]\n\tpath = tools\n\turl = https://example.invalid/tools.git\n\tignore = all\n",
+	})
+	gittest.Run(t, w.work, "pull", "-q", "--ff-only")
+	f, _ := mustFlow(t, w)
+	derived, err := f.derive(w.baseSHA, "main", "1.1.0", punctuated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"tools": "a gitlink's target"}
+	for p, b := range derived {
+		files[p] = string(b)
+	}
+	w.gh.modes = map[string]string{"tools": "160000"}
+	forgeRelease(t, w, files)
+	w.gh.modes = nil
+	if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "changes tools as A") || refAt(w, doneRef("1.1.0")) != "" {
+		t.Errorf("reconcile = %v", err)
+	}
+}
+
 // TestVerifyTagProvesAPendingReleasesProvenance (low): on the pending
 // path, the publication gate asks GitHub for the signature too.
 func TestVerifyTagProvesAPendingReleasesProvenance(t *testing.T) {

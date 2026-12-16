@@ -688,11 +688,13 @@ second writer forged — and the recorded intent, which no other token can
 add to the run, answers it.
 
 **What stays exposed.** The recovery of a run that lost its intent ("Re-run
-all jobs") re-derives with main's helper of its moment: a change on main
-since the cut to a floor pin's name, the aligner, the corpus reader or the
-changelog header refuses that recovery, and the release falls to an
-operator. A pin added on main is the common case; run the recovery before
-one lands.
+all jobs") re-derives with main's helper of its moment. A floor pin added,
+renamed or removed on main since the cut makes that re-derivation fail:
+every later reconcile reports that the check could not run, and retries. A
+changed aligner, corpus reader or changelog header makes it differ:
+reconcile reports the honest commit as one its run could not have written
+("never publishes it"). Either way the release falls to an operator reading
+the run's logs; run the recovery before main moves.
 
 ## Options considered
 
