@@ -60,8 +60,9 @@ func syftRunsIn(st cliStep) bool {
 // documentation, tests, test data and vendored code: a file that names syft
 // is in syftFiles, a "comment" file names it in comment lines alone, a
 // "runs" script is named by a "steps" workflow alone, no line `uses:` an
-// anchore or syft action or image, no syft configuration is tracked (syft
-// reads one from the directory it runs in), and no listed file has stopped
+// anchore or syft action or image, no .syft.yaml, .syft.yml or
+// .syft/config.yaml is tracked as a file (syft reads a configuration from the
+// directory it runs in), and no listed file has stopped
 // naming syft. A script or a task that runs syft out of a workflow's sight is
 // refused here, before the step that calls it.
 //
@@ -161,20 +162,8 @@ func TestSyftRunsFromItsPinnedArchiveNextToNoSigningToken(t *testing.T) {
 			continue
 		}
 		path := filepath.Join(workflowDir, e.Name())
-		raw := string(mustRead(t, path))
-		src := strings.ToLower(raw)
-		if strings.Contains(src, "anchore/sbom-action") {
+		if src := strings.ToLower(string(mustRead(t, path))); strings.Contains(src, "anchore/sbom-action") {
 			t.Errorf("%s names anchore/sbom-action: it runs syft's install script from syft's main branch with the job's whole environment", path)
-		}
-		// Only a workflow that names syft, an anchore action or a script
-		// that runs syft can run it: the others stay out of this parser,
-		// whose permissions are maps, not GitHub's scalar read-all.
-		touches := strings.Contains(src, "syft") || strings.Contains(src, "anchore/")
-		for rel, role := range syftFiles {
-			touches = touches || (role == "runs" && strings.Contains(raw, rel))
-		}
-		if !touches {
-			continue
 		}
 		wf := readCLIWorkflow(t, path)
 		for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
