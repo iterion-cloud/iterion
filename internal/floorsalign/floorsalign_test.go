@@ -241,20 +241,23 @@ func TestResolvePinsFollowsTheDeclarations(t *testing.T) {
 	write("pkg/bundle/floors.go", "package bundle\n\nconst FixtureSince = \"3.180.0\"\n")
 	write("pkg/other/unrelated.go", "package other\n\nconst FixtureSinceOther = \"3.0.0\"\n")
 
-	pins, err := ResolvePins(root, map[string]string{"bundle.FixtureSince": "3.180.0"})
+	pins, err := ResolvePins(root, []string{"bundle.FixtureSince"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pins) != 1 || pins[0].File != filepath.Join("pkg", "bundle", "floors.go") {
+	if len(pins) != 1 || pins[0].File != filepath.Join("pkg", "bundle", "floors.go") || pins[0].Value != "3.180.0" {
 		t.Fatalf("resolved %+v", pins)
 	}
 
-	if _, err := ResolvePins(root, map[string]string{"bundle.MissingSince": "3.180.0"}); err == nil {
+	if _, err := ResolvePins(root, []string{"bundle.MissingSince"}); err == nil {
 		t.Fatal("a pin that declares nowhere resolved silently")
+	}
+	if _, err := ResolvePins(root, []string{"bundle.FixtureSince", "bundle.FixtureSince"}); err == nil || !strings.Contains(err.Error(), "named twice") {
+		t.Fatalf("a pin named twice resolved, and the cut would plan its rewrite twice: %v", err)
 	}
 
 	write("pkg/bundle/twin.go", "package bundle\n\nconst FixtureSince2 = \"3.0.0\"\nconst FixtureSince = \"3.181.0\"\n")
-	if _, err := ResolvePins(root, map[string]string{"bundle.FixtureSince": "3.180.0"}); err == nil {
+	if _, err := ResolvePins(root, []string{"bundle.FixtureSince"}); err == nil {
 		t.Fatal("a pin declared twice resolved to one file")
 	}
 }
@@ -282,24 +285,26 @@ func TestResolvePinsReadsDeclarationsNotText(t *testing.T) {
 	write("pkg/decoy/prefix.go", "package decoy\n\nconst FixtureSinceOther = \"3.0.0\"\n")
 	write("pkg/decoy/local.go", "package decoy\n\nfunc f() string {\n\tconst FixtureSince = \"3.0.0\"\n\treturn FixtureSince\n}\n")
 
-	pins, err := ResolvePins(root, map[string]string{"bundle.FixtureSince": "3.180.0"})
+	pins, err := ResolvePins(root, []string{"bundle.FixtureSince"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pins) != 1 || pins[0].File != filepath.Join("pkg", "bundle", "floors.go") {
-		t.Fatalf("resolved %+v, want the const block in pkg/bundle/floors.go alone", pins)
+	if len(pins) != 1 || pins[0].File != filepath.Join("pkg", "bundle", "floors.go") || pins[0].Value != "3.180.0" {
+		t.Fatalf("resolved %+v, want the const block in pkg/bundle/floors.go alone, at its 3.180.0", pins)
 	}
 }
 
 // The real tree keeps the resolver honest: every registry pin resolves to
 // the one file that declares it, its value is a release number, and the
-// marker table knows it.
+// marker table knows it. This build is compiled from the tree it reads,
+// so each pin the source declares is the registry's own value: the literal
+// reader agrees with the compiler on every real declaration.
 func TestTheRealRegistryResolvesAgainstThisRepo(t *testing.T) {
 	floors := bundle.SyntaxFloors()
 	if len(floors) < 4 {
 		t.Fatalf("the registry carries %d pins — the four syntax floors at least", len(floors))
 	}
-	pins, err := ResolvePins(filepath.Join("..", ".."), floors)
+	pins, err := ResolvePins(filepath.Join("..", ".."), registryNames(floors))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +312,9 @@ func TestTheRealRegistryResolvesAgainstThisRepo(t *testing.T) {
 		t.Fatalf("resolved %d pins of %d registry entries", len(pins), len(floors))
 	}
 	for _, p := range pins {
+		if p.Value != floors[p.Name] {
+			t.Errorf("%s: the source at %s declares %q, the compiled registry %q", p.Name, p.File, p.Value, floors[p.Name])
+		}
 		if _, ok := bundle.CompareVersions(p.Value, p.Value); !ok {
 			t.Errorf("%s = %q is not an orderable version", p.Name, p.Value)
 		}

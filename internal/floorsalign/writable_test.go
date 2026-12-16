@@ -19,7 +19,9 @@ import (
 // file of the package. And every file Run rewrites is one it names.
 //
 // Mutations seen red: the manifests' `next` filter dropped ("bots/numeric"
-// listed); the unreadable-manifest filter dropped ("bots/broken/" listed).
+// listed); the unreadable-manifest filter dropped ("bots/broken/" listed);
+// a pin valued from the registry instead of the tree (the moved build lists
+// pkg/parser/released.go and drops pkg/parser/floors.go).
 func TestWritablePathsNameWhatTheCutCanChange(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
@@ -42,14 +44,20 @@ func TestWritablePathsNameWhatTheCutCanChange(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	floors := func() map[string]string {
-		return map[string]string{"parser.ContractSince": "next", "parser.ImportSince": "0.9.0"}
-	}
-	got, err := WritablePaths(root, floors)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"bots/probe/manifest.yaml", "pkg/parser/floors.go"}; !slices.Equal(got, want) {
-		t.Errorf("WritablePaths = %v, want %v", got, want)
+	// The registry names the pins; their values are the tree's. The tree's
+	// own registry, and a build's whose values disagree with this tree both
+	// ways — the cut's pin already realigned (a build of the release commit:
+	// releaseflow's verify-tag), a released pin read ahead — list the same.
+	for name, registry := range map[string]map[string]string{
+		"the tree's own registry":       {"parser.ContractSince": "next", "parser.ImportSince": "0.9.0"},
+		"another build's, values moved": {"parser.ContractSince": "1.1.0", "parser.ImportSince": "1.2.0"},
+	} {
+		got, err := WritablePaths(root, func() map[string]string { return registry })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"bots/probe/manifest.yaml", "pkg/parser/floors.go"}; !slices.Equal(got, want) {
+			t.Errorf("%s: WritablePaths = %v, want %v", name, got, want)
+		}
 	}
 }

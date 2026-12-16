@@ -911,7 +911,12 @@ release; the job that runs release-it is untrusted by design. Four jobs:
   main's header and the section stays within its bounds, and **derives**
   the release commit in a worktree of the base: the version in
   `package.json` and `Chart.yaml`, the section, main's floors aligner,
-  main's corpus re-pin. It records that decision — run, event, input,
+  main's corpus re-pin. The aligner reads each pin's release from the
+  base's source; the build's registry only names the pins. `verify-tag`
+  and `reconcile` re-derive the commit with a build of the release commit,
+  whose pins the cut already rewrote: valued from that build, a pin the cut
+  claimed reads as released and the rewrite drops out of the derivation
+  (#4402). It records that decision — run, event, input,
   branch, base, version, recommendation, the derived change's digest — as
   the run's `release-intent` artifact, and refuses to write unless the run
   carries exactly that intent. Then it writes, each stage reading the

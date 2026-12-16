@@ -1575,3 +1575,42 @@ func recordTrueIntent(t *testing.T, w *world, version, section string) {
 	in := intent{Run: fakeRunID, Event: "workflow_dispatch", Branch: "main", Base: w.baseSHA, Version: version, Recommended: version, Change: changeDigest(derived)}
 	w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, in.encode())
 }
+
+// TestABuildOfTheReleaseCommitDerivesWhatItsCutDerived: release.yml's
+// verify-tag runs the tag's own build, and reconcile a main that already
+// carries the release commit: both builds' floor registries carry the
+// number the cut wrote into the pin. Their re-derivation over the base still
+// finds the change the cut derived, so the release is published and adopted
+// (#4402). The world's flow is the cut's build; a
+// second flow over the same world is the later one.
+func TestABuildOfTheReleaseCommitDerivesWhatItsCutDerived(t *testing.T) {
+	releasedBuild := func() map[string]string { return map[string]string{"parser.ContractSince": "1.1.0"} }
+	t.Run("verify-tag", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		w.prepare("1.1.0", punctuated, nil)
+		if err := publishMain(w, f, collectCut(t, w, f)); err != nil {
+			t.Fatalf("publish: %v\n%s", err, log)
+		}
+		g, later := mustFlow(t, w)
+		g.floors = releasedBuild
+		var out bytes.Buffer
+		if err := g.verifyTag(context.Background(), "refs/tags/v1.1.0", w.originRef("refs/tags/v1.1.0^{commit}"), &out); err != nil || out.String() != "version=1.1.0\n" {
+			t.Fatalf("verify-tag under the tag's own build: %v (stdout %q)\n%s", err, out.String(), later)
+		}
+	})
+	t.Run("reconcile", func(t *testing.T) {
+		w := newWorld(t)
+		f, _ := mustFlow(t, w)
+		w.prepare("1.1.0", punctuated, nil)
+		pendingCommit(t, w, f)
+		g, later := mustFlow(t, w)
+		g.floors = releasedBuild
+		if err := g.reconcile(context.Background()); err != nil {
+			t.Fatalf("reconcile under a build of the release commit: %v\n%s", err, later)
+		}
+		if refAt(w, doneRef("1.1.0")) == "" || refAt(w, pendingRef("1.1.0")) != "" {
+			t.Errorf("the pending release was not adopted: done %q pending %q\n%s", refAt(w, doneRef("1.1.0")), refAt(w, pendingRef("1.1.0")), later)
+		}
+	})
+}

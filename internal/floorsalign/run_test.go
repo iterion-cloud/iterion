@@ -148,7 +148,8 @@ func TestTheCutRealignsTwoPinsDeclaredInOneFile(t *testing.T) {
 // rewritten before parser.*: a run that wrote as it went would leave the
 // alias floor on the cut and the contract floor on its old number, a split
 // no later cut can read — the alias one would then name a release nobody
-// cut.
+// cut. The pin's value is read from its literal, so the refusal comes when
+// the pins are resolved, before any is planned.
 func TestALiteralTheCutCannotLocateLeavesEveryFileUntouched(t *testing.T) {
 	root := fixtureRepo(t, "3.180.0", "3.141.0", "3.178.0", "3.180.0")
 	writeFile(t, root, "pkg/dsl/parser/floors.go", "package parser\n\nconst prefix = \"3.180\"\nconst ContractSince = prefix + \".0\"\n")
@@ -160,8 +161,8 @@ func TestALiteralTheCutCannotLocateLeavesEveryFileUntouched(t *testing.T) {
 	if err == nil {
 		t.Fatal("a pin whose literal cannot be located did not refuse the release")
 	}
-	if !strings.Contains(err.Error(), "refusing the release") || !strings.Contains(err.Error(), "never an expression") {
-		t.Fatalf("the refusal does not name the shape: %v", err)
+	if !strings.Contains(err.Error(), "parser.ContractSince") || !strings.Contains(err.Error(), "never an expression") {
+		t.Fatalf("the refusal does not name the pin and its shape: %v", err)
 	}
 	requireUntouched(t, floorFiles(root), before)
 }
@@ -285,6 +286,27 @@ func TestAReleasedPinStaysUntouched(t *testing.T) {
 	requireUntouched(t, floorFiles(root), before)
 	if strings.Count(out.String(), "is released; the release test holds it") != 4 {
 		t.Fatalf("the report does not say all four pins stay:\n%s", out.String())
+	}
+}
+
+// The cut aligns the tree it is given, whatever build runs it: a build of
+// the release commit carries the realigned number in its registry (that is
+// what releaseflow's verify-tag re-derives the release with), and the
+// aligner still reads the tree's pin, claims it and rewrites it — the
+// change the cut first derived. Valued from the registry, the pin reads as
+// the release being cut, holds, and the file stays (#4402).
+func TestTheCutRealignsTheTreesPinWhateverTheBuildsRegistrySays(t *testing.T) {
+	root := fixtureRepo(t, "3.180.0", "3.141.0", "3.178.0", "3.179.0")
+	bump(t, root, "3.179.1", "### Bug Fixes\n\n* **dsl:** the contract gallery template, read at last")
+	var out bytes.Buffer
+	if err := Run(Options{Root: root, Apply: true, Floors: fixtureFloors("3.179.1", "3.141.0", "3.178.0", "3.179.0"), Stdout: &out}); err != nil {
+		t.Fatalf("the cut refused: %v", err)
+	}
+	if got, want := string(readFile(t, floorFiles(root)[0])), "package parser\n\n// ContractSince pins the contract syntax.\nconst ContractSince = \"3.179.1\"\n"; got != want {
+		t.Fatalf("the tree's pin was not realigned under a build that already carries the cut:\n got %q\nwant %q\n%s", got, want, out.String())
+	}
+	if !strings.Contains(out.String(), "parser.ContractSince = 3.180.0 → 3.179.1") {
+		t.Fatalf("the report does not name the tree's pin:\n%s", out.String())
 	}
 }
 

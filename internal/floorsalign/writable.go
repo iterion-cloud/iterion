@@ -13,12 +13,13 @@ import (
 // version — and each shipped bundle manifest whose `requires.iterion` is
 // `next`. A released pin and a numeric manifest floor are never rewritten,
 // so their files are not listed. scripts/ci/releaseflow cross-checks the
-// tree it derives against this list. floors is nil for bundle.SyntaxFloors.
+// tree it derives against this list. floors is nil for bundle.SyntaxFloors;
+// only its names are read, each pin's value is the tree's (ResolvePins).
 func WritablePaths(root string, floors func() map[string]string) ([]string, error) {
 	if floors == nil {
 		floors = bundle.SyntaxFloors
 	}
-	pins, err := ResolvePins(root, floors())
+	pins, err := ResolvePins(root, registryNames(floors()))
 	if err != nil {
 		return nil, err
 	}

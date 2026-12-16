@@ -34,10 +34,11 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -53,7 +54,8 @@ type Pin struct {
 	Ident string
 	// Index is the map key of a map-literal pin, -1 on a scalar.
 	Index int
-	// Value is the pinned release, from the registry.
+	// Value is the release the tree's declaration pins ("next" or a
+	// number), read from the source — never the registry's (ResolvePins).
 	Value string
 	// File is the declaring file, relative to the repo root.
 	File string
@@ -78,30 +80,39 @@ func ParsePinName(name string) (prefix, ident string, index int, err error) {
 }
 
 // ResolvePins walks <root>/pkg for the non-test .go file declaring each
-// pin's identifier. The registry (bundle.SyntaxFloors) is the one list of
-// pins; the walk is what keeps a file list out of this package, so a floor
-// that moves files is followed, and a registry entry whose identifier
-// nowhere declares itself is an error, never a silent skip.
+// named pin's identifier, and reads the release that declaration pins. The
+// registry (bundle.SyntaxFloors) is the one list of pin NAMES; the walk is
+// what keeps a file list out of this package, so a floor that moves files
+// is followed, and a name whose identifier nowhere declares itself is an
+// error, never a silent skip.
+//
+// A pin's value is the tree's, never the registry's: the registry a build
+// carries is the tree it was compiled from, and a release is derived over
+// another one — releaseflow cuts a base with main's build, and re-derives
+// the release at every publication with the tag's build, whose pins the
+// cut already rewrote. Valued from the registry, a pin the cut realigned
+// from `next` reads as already released, and the re-derivation drops the
+// rewrite the release commit carries.
 //
 // A declaration is read from the file's syntax tree, never from its text: a
 // comment quoting the pin, a string literal naming it, or a `const (…)`
 // block all read correctly, where matching source bytes answers one of the
-// three wrongly.
-func ResolvePins(root string, floors map[string]string) ([]Pin, error) {
-	names := make([]string, 0, len(floors))
-	for name := range floors {
-		names = append(names, name)
-	}
-	sort.Strings(names) // map order is not a fact: the report reads the same twice
+// three wrongly. A declaration whose value is not a quoted release is an
+// error, as it is to the cut that would rewrite it.
+func ResolvePins(root string, names []string) ([]Pin, error) {
+	names = slices.Sorted(slices.Values(names)) // the report reads the same twice
 
 	pins := make([]Pin, 0, len(names))
 	byIdent := map[string]bool{}
-	for _, name := range names {
+	for i, name := range names {
+		if i > 0 && names[i-1] == name {
+			return nil, fmt.Errorf("floor pin %s is named twice", name)
+		}
 		_, ident, index, err := ParsePinName(name)
 		if err != nil {
 			return nil, err
 		}
-		pins = append(pins, Pin{Name: name, Ident: ident, Index: index, Value: floors[name]})
+		pins = append(pins, Pin{Name: name, Ident: ident, Index: index})
 		byIdent[ident] = true
 	}
 
@@ -167,8 +178,25 @@ func ResolvePins(root string, floors map[string]string) ([]Pin, error) {
 		default:
 			return nil, fmt.Errorf("%s: %s is declared in %d files (%s) — the registry cannot tell which one pins it", pins[i].Name, pins[i].Ident, len(files), strings.Join(files, ", "))
 		}
+		src, err := os.ReadFile(filepath.Join(root, pins[i].File))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", pins[i].Name, err)
+		}
+		_, lit, err := pinLiteral(src, pins[i])
+		if err != nil {
+			return nil, err
+		}
+		if pins[i].Value, err = strconv.Unquote(lit.Value); err != nil {
+			return nil, fmt.Errorf("%s: %s = %s is not a readable string literal: %v", pins[i].Name, pins[i].Ident, lit.Value, err)
+		}
 	}
 	return pins, nil
+}
+
+// registryNames is a registry's pin names: what a run resolves. Its values
+// are its build's, and ResolvePins reads each pin's from the tree instead.
+func registryNames(registry map[string]string) []string {
+	return slices.Collect(maps.Keys(registry))
 }
 
 // declaredNames is the set of package-level const and var names a file
@@ -357,6 +385,24 @@ func ApplyPin(src []byte, p Pin, to string) ([]byte, error) {
 		out, _, err := bundle.PatchManifest(p.File, src, bundle.ManifestPatch{Requires: &bundle.Requires{Iterion: ">= " + to}})
 		return out, err
 	}
+	fset, lit, err := pinLiteral(src, p)
+	if err != nil {
+		return nil, err
+	}
+	start, end := fset.Position(lit.Pos()).Offset, fset.Position(lit.End()).Offset
+	quoted := strconv.Quote(to)
+	out := make([]byte, 0, len(src)-(end-start)+len(quoted))
+	out = append(out, src[:start]...)
+	out = append(out, quoted...)
+	out = append(out, src[end:]...)
+	return out, nil
+}
+
+// pinLiteral locates, in a Go file's source, the quoted release p's
+// declaration pins: through the syntax tree, the one declaration the
+// registry names, the plain literal under its key on a map pin. ResolvePins
+// reads the pin's value from it, and ApplyPin rewrites it.
+func pinLiteral(src []byte, p Pin) (*token.FileSet, *ast.BasicLit, error) {
 	fset := token.NewFileSet()
 	name := p.File
 	if name == "" {
@@ -364,7 +410,7 @@ func ApplyPin(src []byte, p Pin, to string) ([]byte, error) {
 	}
 	file, err := parser.ParseFile(fset, name, src, 0)
 	if err != nil {
-		return nil, fmt.Errorf("%s: parsing %s: %w", p.Name, name, err)
+		return nil, nil, fmt.Errorf("%s: parsing %s: %w", p.Name, name, err)
 	}
 	var specs []*ast.ValueSpec
 	for _, d := range file.Decls {
@@ -385,7 +431,7 @@ func ApplyPin(src []byte, p Pin, to string) ([]byte, error) {
 		}
 	}
 	if len(specs) != 1 {
-		return nil, fmt.Errorf("%s: %s is declared %d times in %s (want exactly once) — the file and the registry disagree", p.Name, p.Ident, len(specs), name)
+		return nil, nil, fmt.Errorf("%s: %s is declared %d times in %s (want exactly once) — the file and the registry disagree", p.Name, p.Ident, len(specs), name)
 	}
 	spec := specs[0]
 	index := 0
@@ -395,19 +441,13 @@ func ApplyPin(src []byte, p Pin, to string) ([]byte, error) {
 		}
 	}
 	if index >= len(spec.Values) {
-		return nil, fmt.Errorf("%s: %s in %s has no value to rewrite — a floor pin is a release literal", p.Name, p.Ident, name)
+		return nil, nil, fmt.Errorf("%s: %s in %s has no value to rewrite — a floor pin is a release literal", p.Name, p.Ident, name)
 	}
 	lit, err := releaseLiteral(spec.Values[index], p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	start, end := fset.Position(lit.Pos()).Offset, fset.Position(lit.End()).Offset
-	quoted := strconv.Quote(to)
-	out := make([]byte, 0, len(src)-(end-start)+len(quoted))
-	out = append(out, src[:start]...)
-	out = append(out, quoted...)
-	out = append(out, src[end:]...)
-	return out, nil
+	return fset, lit, nil
 }
 
 var releaseLiteralRe = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
