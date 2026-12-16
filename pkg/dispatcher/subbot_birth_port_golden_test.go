@@ -1,15 +1,18 @@
-files: .lock artifact_files attempts events.jsonl run.json
+package dispatcher
+
+// subbotLegacyChildGolden is what TestSubbotChildKeepsTheLegacyRecord reads
+// on the tree before the sub-bot birth moved to the birth port (4c28e5e0b),
+// written there with -update-subbot-legacy-golden=<path> and pasted here.
+const subbotLegacyChildGolden = `files: .lock artifact_files attempts events.jsonl run.json workspace
 run.json:
 {
   "admission": {
     "checked_at": "\u003cminted\u003e",
-    "code": "context_match",
-    "context_version": 1,
+    "code": "legacy_context",
     "decision": "allowed",
     "phase": "pre_model",
     "policy": "legacy",
-    "reason": "resolved execution context matches the run record",
-    "workflow_revision": "a848a2888e7d6fb2eca58be273524c3de14bb4d6717d1eeb0e163ecedbc5b989"
+    "reason": "run predates the versioned execution-context contract"
   },
   "attempts": [
     {
@@ -43,32 +46,6 @@ run.json:
     "vars": {}
   },
   "created_at": "\u003cminted\u003e",
-  "execution_context": {
-    "launch_surface": "runner-subbot",
-    "lineage": {
-      "parent_node_id": "child",
-      "parent_run_id": "parent",
-      "root_run_id": "parent"
-    },
-    "policy": "legacy",
-    "run_store": {
-      "id": "\u003cminted\u003e",
-      "kind": "filesystem",
-      "namespace": "<dir>/state",
-      "required": true
-    },
-    "version": 1,
-    "workflow": {
-      "workflow_revision": "a848a2888e7d6fb2eca58be273524c3de14bb4d6717d1eeb0e163ecedbc5b989",
-      "workflow_root": "<dir>/child.bot"
-    },
-    "workspace": {
-      "declared_mode": "none",
-      "declared_root": "<dir>",
-      "mode": "inherited",
-      "workspace_id": "\u003cminted\u003e"
-    }
-  },
   "execution_epoch": "\u003cminted\u003e",
   "file_path": "<dir>/child.bot",
   "finished_at": "\u003cminted\u003e",
@@ -81,12 +58,9 @@ run.json:
   "merge_claimed_at": "0001-01-01T00:00:00Z",
   "name": "\u003cminted\u003e",
   "outcome_seq": 1,
-  "owner_id": "synthetic-owner",
   "parent_node_id": "child",
   "parent_run_id": "parent",
-  "sandbox_override": "none",
   "status": "finished",
-  "tenant_id": "synthetic-tenant",
   "updated_at": "\u003cminted\u003e",
   "work_dir": "<dir>",
   "workflow_hash": "a848a2888e7d6fb2eca58be273524c3de14bb4d6717d1eeb0e163ecedbc5b989",
@@ -117,3 +91,4 @@ run.json:
   "workflow_name": "parent"
 }
 events.jsonl:
+`

@@ -1,4 +1,9 @@
-files: .lock artifact_files attempts events.jsonl run.json workspace
+package runview
+
+// subbotLegacyChildGolden is what TestSubbotChildKeepsTheLegacyRecord reads
+// on the tree before the sub-bot birth moved to the birth port (4c28e5e0b),
+// written there with -update-subbot-legacy-golden=<path> and pasted here.
+const subbotLegacyChildGolden = `files: .lock artifact_files attempts events.jsonl run.json workspace
 run.json:
 {
   "admission": {
@@ -114,3 +119,4 @@ run.json:
   "workflow_name": "parent"
 }
 events.jsonl:
+`

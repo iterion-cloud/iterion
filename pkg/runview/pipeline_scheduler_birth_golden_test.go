@@ -1,4 +1,10 @@
-queued:
+package runview
+
+// pipelineLegacyQueuedGolden is what TestPipelineQueuedRootKeepsTheLegacyRecord
+// reads on the tree before the pipeline queue moved to the birth port
+// (4c28e5e0b), written there with -update-pipeline-legacy-golden=<path> and
+// pasted here.
+const pipelineLegacyQueuedGolden = `queued:
 files: run.json
 run.json:
 {
@@ -186,3 +192,4 @@ events.jsonl:
 {"data":{"iteration":0},"node_id":"done","run_id":"queued","seq":4,"timestamp":"\u003cminted\u003e","type":"node_started"}
 {"data":{"_in_sandbox":false,"_on_cycle":false},"node_id":"done","run_id":"queued","seq":5,"timestamp":"\u003cminted\u003e","type":"node_finished"}
 {"run_id":"queued","seq":6,"timestamp":"\u003cminted\u003e","type":"run_finished"}
+`

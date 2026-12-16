@@ -13,7 +13,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store/storetest"
 )
 
-var updatePipelineLegacyGolden = flag.Bool("update-pipeline-legacy-golden", false, "rewrite testdata/pipeline_legacy_queued.golden from this tree")
+var updatePipelineLegacyGolden = flag.String("update-pipeline-legacy-golden", "", "write the parked root's normalized files to this path instead of comparing them with pipelineLegacyQueuedGolden")
 
 // queuedBirthService is a service on its own store whose pipeline queue
 // holds one slot, taken by another root: the next root it launches is parked
@@ -61,17 +61,13 @@ func startParkedRoot(t *testing.T, svc *Service, id string, observe func() *stor
 // P7a): on a store whose policy births legacy, a root the concurrency cap
 // parks is persisted queued with the record this path has always written,
 // and its start leaves the record, events and files it always left:
-// testdata/pipeline_legacy_queued.golden, generated with
+// pipelineLegacyQueuedGolden, generated with
 // -update-pipeline-legacy-golden on the tree before the move, byte for byte
 // once a birth's minted values are masked (storetest.NormalizedRunFiles).
 // The queued record is compared bar its record writes (cas_version): the
 // port births it in one insert where the creation spec and its save took
 // two.
 func TestPipelineQueuedRootKeepsTheLegacyRecord(t *testing.T) {
-	golden, err := filepath.Abs(filepath.Join("testdata", "pipeline_legacy_queued.golden"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	svc, bot, state, workDir := queuedBirthService(t)
 	res, err := svc.Launch(context.Background(), serviceBirthSpec(bot, "queued", ""))
 	if err != nil {
@@ -84,21 +80,14 @@ func TestPipelineQueuedRootKeepsTheLegacyRecord(t *testing.T) {
 	queued := withoutRecordWrites(storetest.NormalizedRunFiles(t, state, "queued", dir, "<dir>", workDir, "<workdir>"))
 	startParkedRoot(t, svc, "queued", func() *store.Run { return observeServiceRun(t, state, "queued") })
 	got := "queued:\n" + queued + "started:\n" + withoutRecordWrites(storetest.NormalizedRunFiles(t, state, "queued", dir, "<dir>", workDir, "<workdir>"))
-	if *updatePipelineLegacyGolden {
-		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+	if *updatePipelineLegacyGolden != "" {
+		if err := os.WriteFile(*updatePipelineLegacyGolden, []byte(got), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
-	want, err := os.ReadFile(golden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != string(want) {
-		t.Fatalf("the parked root's files differ from the legacy queue's (%s):\n--- got\n%s\n--- want\n%s", golden, got, want)
+	if got != pipelineLegacyQueuedGolden {
+		t.Fatalf("the parked root's files differ from the legacy queue's (pipelineLegacyQueuedGolden):\n--- got\n%s\n--- want\n%s", got, pipelineLegacyQueuedGolden)
 	}
 }
 
