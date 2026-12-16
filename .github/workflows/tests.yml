@@ -1864,6 +1864,8 @@ jobs:
     # carries the full argument.
     #
     # It is cheap: shell, grep and sha256, no toolchain, no service, ~40 s.
+    # A tap update adds the formula check: cosign, and the release's four
+    # CLI binaries (~600 MB) downloaded and verified.
     #
     # It is also the one required job a Homebrew tap update runs, so the
     # check that keeps the tap skip honest (the header) lives here, where
@@ -1874,9 +1876,10 @@ jobs:
     # needs magick/pngquant/oxipng from devbox and is a different cost.
     runs-on: ${{ (vars.CI_SELF_HOSTED == 'off' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || endsWith(github.event.pull_request.user.login, 'renovate[bot]') || github.event.pull_request.user.login == 'dependabot[bot]'))) && 'ubuntu-latest' || vars.CI_SMALL_RUNNER || 'arc-runners' }}
     # The other required jobs carry a timeout budget; brand is the one
-    # required job without one. Two shell scripts, ~40 s: 10 minutes is ~15x
-    # headroom, and a hung script fails the check instead of holding the
-    # pull request.
+    # required job without one. Shell scripts, ~40 s (a tap update's formula
+    # check, a download and four cosign verifications, adds a few minutes at
+    # most): 10 minutes is headroom, and a hung script fails the check
+    # instead of holding the pull request.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1898,6 +1901,28 @@ jobs:
           # check runs; the step's own value wins.
           BASH_ENV: ""
         run: ./scripts/ci/tap-entry-check.sh
+      # cosign as release.yml installs it, pinned to the same commit, for the
+      # formula check below; a tap update alone needs it. A condition that
+      # drifted from the predicate fails closed: the check finds no cosign.
+      # internal/ciguard pins this step and the next together.
+      - name: Install cosign
+        if: "${{ startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - name: A Homebrew tap update's formula carries signed binaries
+        # The step above proves the tap update moves only version and sha256
+        # values; this one proves the values: the formula's four sha256 are
+        # those scripts/ci/verify-release-cli.sh prints for the release's
+        # binaries signed by release.yml at the tag (ADR-188, T0.2).
+        # Unconditional like the step above, and fed the same predicate.
+        env:
+          TAP_ONLY: "${{ startsWith(github.event.pull_request.title, 'chore(brew): update tap to ') }}"
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # gh downloads the release's binaries, and the verifier reads the
+          # tag's commit through it.
+          GH_TOKEN: ${{ github.token }}
+          BASH_ENV: ""
+        run: ./scripts/ci/tap-formula-check.sh
       - name: Positioning
         run: ./scripts/brand/positioning-check.sh
       - name: Setup prompt parity

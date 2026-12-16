@@ -481,7 +481,7 @@ legs:
     why: golangci-lint run over the module, then the dead-code gate (scripts/ci/deadcode, judged against its allowlist.tsv and baseline.tsv)
   brand:
     paths: ["assets/brand/**", "scripts/brand/**", scripts/prompt-parity.sh, README.md, CLAUDE.md, charts/iterion/README.md, charts/iterion/Chart.yaml, docs/cloud-overview.md, docs/index.md, docs/getting-started.md, docs/scripts/og-card.html, "docs/public/og.png*", docs/.vitepress/config.ts, studio/index.html, studio/public/manifest.json, "studio/src/views/CloudHome/**", "Cask/**", "Formula/**", build/linux/iterion.desktop, build/windows/info.json, cmd/iterion-desktop/wails.json, cmd/iterion/main.go]
-    why: positioning-check, prompt-parity and og-check read these surfaces; tap-entry-check is under scripts/ci (global)
+    why: positioning-check, prompt-parity and og-check read these surfaces; tap-entry-check and tap-formula-check are under scripts/ci (global)
   fmt-check:
     paths: ["bots/**", "examples/**", .fmt-refused]
     reach: [cmd/iterion]

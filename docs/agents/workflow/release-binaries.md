@@ -84,7 +84,7 @@ swapped name is a refusal of service, never unsigned bytes.
   passes over a release whose binaries lack their `.sig` or `.pem`. The run's
   later steps run main's scripts, never an open tap PR's branch copies. The
   cask's ZIP has no `release.yml` signature: its hash is the downloaded
-  bytes' (#4364). The tap PR's `brand` check reads its diff's shape, not its
+  bytes' (#4364). The tap PR's `brand` check re-verifies the formula's
   hashes.
 - Not yet: the public `install.sh` still compares the sidecar (#4423).
 - The images and the desktop packages call it once their slices consume the

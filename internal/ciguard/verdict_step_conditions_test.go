@@ -18,9 +18,10 @@ import (
 // worse: the job reads `success`, not `skipped`, so no forgiveness rule is
 // even consulted. The conditions pinned here pick a shard (the freshness gate,
 // gofmt, vet, the live compile and the capability census run once, on shard
-// 2), check a pull request's own diff on a pull request alone, note the
-// runner, or collect diagnostics after a failure; none skips a verdict's work
-// on an event where that work applies.
+// 2), check a pull request's own diff on a pull request alone, install a
+// tool for the one event its check uses it on, note the runner, or collect
+// diagnostics after a failure; none skips a verdict's work on an event where
+// that work applies.
 var verdictStepIfs = map[string]map[string]string{
 	"test-unit": {
 		"Go came from the runner image":             "runner.environment == 'self-hosted'",
@@ -39,6 +40,12 @@ var verdictStepIfs = map[string]map[string]string{
 	},
 	"mongo-conformance": {
 		"Mongo diagnostics on failure": "failure()",
+	},
+	// cosign serves the tap formula check alone, which needs it on a tap
+	// update only and verifies nothing on any other event; a condition that
+	// skipped it on a tap update fails that check closed, without cosign.
+	"brand": {
+		"Install cosign": "${{ " + tapUpdate + " }}",
 	},
 }
 
