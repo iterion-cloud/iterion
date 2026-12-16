@@ -243,6 +243,10 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 	// store context.
 	var outcomeMsg *queue.RunMessage
 	var poolRelease *credpool.ReleaseGuard
+	// parked carries the binding of the run the park observed
+	// (observeParkedRun): the flip and the announcements of a run under the
+	// incarnation data protocol are made under it (detachedRunContext).
+	parked := context.Background()
 	switch {
 	case envErr != nil:
 		// Already logged above.
@@ -261,11 +265,17 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 			logger.Warn("runner: store cannot compare queue attempts for run %s — run document not flipped", env.RunID)
 			break
 		}
+		parked = r.observeParkedRun(env, logger)
+		flipBase, bindErr := detachedRunContext(parked, env.RunID)
+		if bindErr != nil {
+			logger.Warn("runner: %s admission-rejection status flip for %s made unbound: %v", plan.reason, env.RunID, bindErr)
+			flipBase = context.Background()
+		}
 		// PublishDLQ is bounded by its context alone and can consume the full
 		// park deadline during a broker outage. The status flip is the only
 		// actionable trail when that happens, so it needs an independent
 		// deadline rather than inheriting an already-expired parkCtx.
-		flipCtx, flipCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		flipCtx, flipCancel := context.WithTimeout(flipBase, 10*time.Second)
 		sctx := store.WithIdentity(flipCtx, env.TenantID, env.OwnerID)
 		if !payloadParked {
 			// With no replayable payload, this sealed bundle will never run.
@@ -310,8 +320,8 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 		if !payloadParked {
 			r.cfg.CredPool.ReleaseCaptured(context.Background(), poolRelease)
 		}
-		r.fireCompletionNotifier(context.Background(), outcomeMsg)
-		r.fireOutcomeEvent(context.Background(), outcomeMsg, mismatchErr)
+		r.fireCompletionNotifier(parked, outcomeMsg)
+		r.fireOutcomeEvent(parked, outcomeMsg, mismatchErr)
 	}
 }
 

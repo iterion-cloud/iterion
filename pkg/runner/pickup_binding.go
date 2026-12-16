@@ -90,6 +90,28 @@ func detachedRunContext(src context.Context, runID string) (context.Context, err
 	return ctx, nil
 }
 
+// observeParkedRun observes the run an admission park flips, under the
+// message's identity and a deadline of its own, and returns
+// context.Background() carrying the binding the observation bound
+// (withPickedRun): the park's flip and its announcements build their contexts
+// on it (detachedRunContext), so a run under the incarnation data protocol is
+// written and read on the birth observed here, and a protocol-0 run's stay
+// unbound. The delivery never reached a pickup, so nothing else observed the
+// run. An observation that fails is logged and returns context.Background():
+// the flip is then attempted unbound, which a protocol-0 run takes and a
+// protocol-1 run's store refuses (store.ErrRunDataBindingRequired): the park
+// of a protocol-0 run depends on no read.
+func (r *Runner) observeParkedRun(env queue.Envelope, logger *iterlog.Logger) context.Context {
+	octx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+	defer cancel()
+	observed, _, err := r.observePickup(store.WithIdentity(octx, env.TenantID, env.OwnerID), env.RunID)
+	if err != nil {
+		logger.Warn("runner: admission park of run %s: observe the run: %v — its status flip is attempted unbound", env.RunID, err)
+		return context.Background()
+	}
+	return withPickedRun(context.Background(), observed)
+}
+
 // withPickedRun returns ctx carrying b, the binding of the run its delivery
 // picked up.
 func withPickedRun(ctx context.Context, b store.RunDataBinding) context.Context {

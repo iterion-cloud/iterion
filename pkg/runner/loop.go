@@ -2938,18 +2938,23 @@ func pickupLaunchVars(run *store.Run, vars map[string]any) map[string]any {
 	return vars
 }
 
-// pickupBudgetDuration sets the max_duration wf reads from the environment
-// (`${NAME:-30m}`) to its birth's expansion, for a run bound Exact ×
-// Incarnation whose record carries its birth budget (Run.BirthBudget). The
-// launcher expanded it in its own environment when it birthed the run, and
-// the engine's post-birth stamp refuses a cap looser than the birth's: a pod
-// whose environment expands it looser would refuse every start of the run.
-// The birth's value is a launch fact, which the launch's budget ask and the
-// pod's ceiling then apply to as to any declared cap (applyBudgetOverrides,
-// applyCloudBudgetCeiling). Every other run, and a max_duration that reads
-// no environment, expands on this pod.
+// pickupBudgetDuration sets the max_duration that reads the environment —
+// any `$` form ir.ExpandEnvWithDefault expands: `${NAME:-30m}`, `${NAME}`, a
+// bare `$NAME` — to its birth's value, for a run bound Exact × Incarnation
+// whose record carries its birth budget (Run.BirthBudget). It runs on wf
+// once the launch's budget ask is applied (applyBudgetOverrides), so an ask
+// that reads the environment is replaced as a declared cap is, and before
+// the pod's ceiling (applyCloudBudgetCeiling), which then tightens the
+// birth's value as any cap. The launcher expanded it in its own environment
+// when it birthed the run, and the engine's post-birth stamp refuses a cap
+// looser than the birth's: a pod whose environment expands it looser would
+// refuse every start of the run. The birth records the template as written
+// when its launcher's expansion is no duration (`${NAME}` left unset):
+// that template is set back, and this pod expands it, a cap the birth did
+// not bound (runtime.SnapshotBudgetForPersist). Every other run, and a
+// max_duration that reads no environment, expands on this pod.
 func pickupBudgetDuration(wf *ir.Workflow, run *store.Run, logger *iterlog.Logger) {
-	if wf == nil || wf.Budget == nil || !strings.Contains(wf.Budget.MaxDuration, "${") || !bornExactRun(run) || run.BirthBudget == nil {
+	if wf == nil || wf.Budget == nil || !strings.ContainsRune(wf.Budget.MaxDuration, '$') || !bornExactRun(run) || run.BirthBudget == nil {
 		return
 	}
 	born := run.BirthBudget.MaxDuration
@@ -3037,10 +3042,6 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 		return r.refuseBeforeEngine(ctx, msg, "bundle", bundleErr)
 	}
 
-	// An Exact run's environment-read max_duration is its birth's, the
-	// expansion its launcher's environment gave (pickupBudgetDuration).
-	pickupBudgetDuration(wf, invocation.Run, r.cfg.Logger)
-
 	// Launch-time budget overrides (studio Launch modal / API `budget`
 	// object). Applied BEFORE the cloud ceiling below so a tenant's
 	// override can only lower the effective caps, never pierce the
@@ -3048,6 +3049,11 @@ func (r *Runner) executeRun(ctx context.Context, msg *queue.RunMessage, usageOut
 	if err := applyBudgetOverrides(wf, msg.Budget, r.cfg.Logger); err != nil {
 		return r.refuseBeforeEngine(ctx, msg, "budget", err)
 	}
+
+	// An Exact run's environment-read max_duration, the workflow's or the
+	// launch ask's, is its birth's: the expansion its launcher's environment
+	// gave (pickupBudgetDuration).
+	pickupBudgetDuration(wf, invocation.Run, r.cfg.Logger)
 
 	// Multitenant safeguard: clamp the workflow budget to the platform's hard
 	// ceiling so a tenant's bot — however large its declared budget, and

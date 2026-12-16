@@ -334,6 +334,11 @@ func TestACloudBornExactRunStartsOnTheRunner(t *testing.T) {
 	// otherwise.
 	const envDurationVar = "P8D_TEST_MAX_DURATION"
 	const envDuration = "workflow main:\n  entry: done\n  budget:\n    max_duration: \"${" + envDurationVar + ":-30m}\"\n"
+	// bareEnvDuration reads it in the bare form ir.ExpandEnvWithDefault
+	// expands as the braced one; unsetEnvDuration with no default, which a
+	// launcher that leaves it unset expands to no duration.
+	const bareEnvDuration = "workflow main:\n  entry: done\n  budget:\n    max_duration: \"$" + envDurationVar + "\"\n"
+	const unsetEnvDuration = "workflow main:\n  entry: done\n  budget:\n    max_duration: \"${" + envDurationVar + "}\"\n"
 	bornDuration := func(t *testing.T, born, after *store.Run, want string) {
 		t.Helper()
 		if born.BirthBudget == nil || born.BirthBudget.MaxDuration != want || after.Budget == nil || after.Budget.MaxDuration != want {
@@ -368,6 +373,34 @@ func TestACloudBornExactRunStartsOnTheRunner(t *testing.T) {
 		{name: "an env-read duration the pod expands tighter", source: envDuration,
 			podEnv: map[string]string{envDurationVar: "10m"},
 			check:  func(t *testing.T, born, after *store.Run) { bornDuration(t, born, after, "30m") }},
+		{name: "a bare env-read duration the pod expands looser", source: bareEnvDuration,
+			env: map[string]string{envDurationVar: "10m"}, podEnv: map[string]string{envDurationVar: "2h"},
+			check: func(t *testing.T, born, after *store.Run) { bornDuration(t, born, after, "10m") }},
+		{name: "an env-read launch ask the pod expands looser", source: plain,
+			spec: func(_ *testing.T, s *runview.LaunchSpec) {
+				s.Budget = &ir.BudgetOverrides{MaxDuration: "${" + envDurationVar + ":-1h}"}
+			},
+			env: map[string]string{envDurationVar: "10m"}, podEnv: map[string]string{envDurationVar: "3h"},
+			check: func(t *testing.T, born, after *store.Run) { bornDuration(t, born, after, "10m") }},
+		{name: "an env-read launch ask over an env-read duration", source: envDuration,
+			spec: func(_ *testing.T, s *runview.LaunchSpec) {
+				s.Budget = &ir.BudgetOverrides{MaxDuration: "${" + envDurationVar + ":-1h}"}
+			},
+			env: map[string]string{envDurationVar: "10m"}, podEnv: map[string]string{envDurationVar: "3h"},
+			check: func(t *testing.T, born, after *store.Run) { bornDuration(t, born, after, "10m") }},
+		// A launcher that leaves a default-less read unset expands it to no
+		// duration: the birth records the template, a cap it does not bound,
+		// and the pod's expansion tightens it through the effective budget's
+		// granular writer.
+		{name: "an env-read duration the launcher leaves unset", source: unsetEnvDuration,
+			env: map[string]string{envDurationVar: ""}, podEnv: map[string]string{envDurationVar: "2h"},
+			stamp: map[string]int{"SetRunBudgetSnapshot": 1},
+			check: func(t *testing.T, born, after *store.Run) {
+				template := "${" + envDurationVar + "}"
+				if born.BirthBudget == nil || born.BirthBudget.MaxDuration != template || after.Budget == nil || after.Budget.MaxDuration != "2h" || !reflect.DeepEqual(after.BirthBudget, born.BirthBudget) {
+					t.Fatalf("born birth budget %+v, budget after the start %+v, birth budget after %+v, want the template %q born and the pod's 2h after, within the unchanged birth budget", born.BirthBudget, after.Budget, after.BirthBudget, template)
+				}
+			}},
 		{name: "sandboxed", source: "workflow main:\n  sandbox: auto\n  entry: done\n", sandboxImage: image,
 			runner: func(c *Config) { c.SandboxOverride = "none" },
 			check: func(t *testing.T, born, after *store.Run) {
