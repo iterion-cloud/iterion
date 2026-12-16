@@ -88,12 +88,12 @@ func runnerEpochAccepted(selfEpoch, messageEpoch uint64) bool {
 //     rolling. Parked messages replay verbatim once the fleet speaks their
 //     version (see docs/cloud-queue-schema-rollout.md).
 func (r *Runner) handleSchemaMismatch(delivery *natsq.Delivery, decodeErr error) {
-	r.handleAdmissionMismatch(delivery, admissionMismatchSchema, decodeErr, r.cfg.SchemaMismatchDelay)
+	r.handleAdmissionMismatch(context.Background(), delivery, admissionMismatchSchema, decodeErr, r.cfg.SchemaMismatchDelay)
 }
 
 func (r *Runner) handleEpochMismatch(delivery *natsq.Delivery, msg *queue.RunMessage) {
 	err := fmt.Errorf("message epoch %d is newer than runner epoch %d", msg.RunnerEpoch, r.cfg.RunnerEpoch)
-	r.handleAdmissionMismatch(delivery, admissionMismatchFutureEpoch, err, r.cfg.EpochMismatchDelay)
+	r.handleAdmissionMismatch(context.Background(), delivery, admissionMismatchFutureEpoch, err, r.cfg.EpochMismatchDelay)
 }
 
 type admissionMismatchKind string
@@ -192,7 +192,10 @@ func admissionParkOutcome(kind admissionMismatchKind, payloadParked bool) store.
 // handleAdmissionMismatch is the common recoverable disposition for schema
 // and generation fences. Both conditions are expected during a mixed-fleet
 // rollout and both become explicit, resumable failures if MaxDeliver is spent.
-func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissionMismatchKind, mismatchErr error, delay time.Duration) {
+// src carries the binding of the run its delivery's pickup observed
+// (withPickedRun), and none when the delivery parks before any pickup: the
+// park takes the binding alone (parkedRunContext), never src's cancellation.
+func (r *Runner) handleAdmissionMismatch(src context.Context, delivery *natsq.Delivery, kind admissionMismatchKind, mismatchErr error, delay time.Duration) {
 	logger := r.cfg.Logger
 	env, envErr := delivery.Envelope()
 	maxDeliver := 0
@@ -243,6 +246,11 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 	// store context.
 	var outcomeMsg *queue.RunMessage
 	var poolRelease *credpool.ReleaseGuard
+	// parked carries the binding of the run the park flips, its pickup's
+	// or its own observation's (parkedRunContext): the flip and the
+	// announcements of a run under the incarnation data protocol are made
+	// under it (detachedRunContext).
+	parked := context.Background()
 	switch {
 	case envErr != nil:
 		// Already logged above.
@@ -261,11 +269,17 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 			logger.Warn("runner: store cannot compare queue attempts for run %s — run document not flipped", env.RunID)
 			break
 		}
+		parked = r.parkedRunContext(src, env, logger)
+		flipBase, bindErr := detachedRunContext(parked, env.RunID)
+		if bindErr != nil {
+			logger.Warn("runner: %s admission-rejection status flip for %s made unbound: %v", plan.reason, env.RunID, bindErr)
+			flipBase = context.Background()
+		}
 		// PublishDLQ is bounded by its context alone and can consume the full
 		// park deadline during a broker outage. The status flip is the only
 		// actionable trail when that happens, so it needs an independent
 		// deadline rather than inheriting an already-expired parkCtx.
-		flipCtx, flipCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		flipCtx, flipCancel := context.WithTimeout(flipBase, 10*time.Second)
 		sctx := store.WithIdentity(flipCtx, env.TenantID, env.OwnerID)
 		if !payloadParked {
 			// With no replayable payload, this sealed bundle will never run.
@@ -310,8 +324,8 @@ func (r *Runner) handleAdmissionMismatch(delivery *natsq.Delivery, kind admissio
 		if !payloadParked {
 			r.cfg.CredPool.ReleaseCaptured(context.Background(), poolRelease)
 		}
-		r.fireCompletionNotifier(context.Background(), outcomeMsg)
-		r.fireOutcomeEvent(context.Background(), outcomeMsg, mismatchErr)
+		r.fireCompletionNotifier(parked, outcomeMsg)
+		r.fireOutcomeEvent(parked, outcomeMsg, mismatchErr)
 	}
 }
 
