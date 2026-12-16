@@ -27,7 +27,20 @@ f="$RELEASES/$3"
 cat "$f"
 `
 
-var completeCLI = []string{"iterion-darwin-arm64", "iterion-darwin-amd64", "iterion-linux-arm64", "iterion-linux-amd64"}
+// cliBinaries are the four CLI binaries the formula points at.
+var cliBinaries = []string{"iterion-darwin-arm64", "iterion-darwin-amd64", "iterion-linux-arm64", "iterion-linux-amd64"}
+
+// completeCLI is a release's complete CLI assets for the tap: each binary
+// with the .sig and .pem update-brew-tap.sh authenticates it by.
+var completeCLI = signedCLI(cliBinaries...)
+
+func signedCLI(binaries ...string) []string {
+	var assets []string
+	for _, b := range binaries {
+		assets = append(assets, b, b+".sig", b+".pem")
+	}
+	return assets
+}
 
 type tapRelease struct {
 	tag    string
@@ -118,6 +131,28 @@ func TestTapResolvePassesOverATagStillBuilding(t *testing.T) {
 		tapRelease{"v1.1.0", completeCLI},
 		tapRelease{"v1.2.0", []string{"iterion-linux-amd64"}},
 	), "v1.1.0")
+}
+
+// A release whose binaries are attached without a signature or a
+// certificate cannot be authenticated: it is passed over like a tag still
+// building, rather than failing the tap run.
+func TestTapResolvePassesOverATagWithoutItsSignatures(t *testing.T) {
+	for _, drop := range []string{"iterion-linux-arm64.sig", "iterion-darwin-amd64.pem"} {
+		var assets []string
+		for _, a := range completeCLI {
+			if a != drop {
+				assets = append(assets, a)
+			}
+		}
+		r := resolveTap(t, "1.0.0", "1.0.0", "",
+			tapRelease{"v1.1.0", completeCLI},
+			tapRelease{"v1.2.0", assets},
+		)
+		expectTapped(t, r, "v1.1.0")
+		if !strings.Contains(r.out, "v1.2.0: CLI artefacts incomplete (missing: "+drop+")") {
+			t.Errorf("passing v1.2.0 over does not name %s:\n%s", drop, r.out)
+		}
+	}
 }
 
 func TestTapResolveReadsVersionsNotStrings(t *testing.T) {

@@ -12,7 +12,8 @@ name: 🍺 Brew Tap Update
 # each tap commit re-running the group behind it.
 #
 # A run resolves the NEWEST v* tag, at or above what the tap formula carries,
-# whose release holds the four CLI binaries (intermediate releases never need
+# whose release holds the four CLI binaries, each with its .sig and .pem
+# (intermediate releases never need
 # tap entries — the formula points at the latest). A tag whose release lacks
 # them is passed over rather than stalling the tap. The skip only fires
 # when BOTH the formula and the cask already carry the tag: a cask left
@@ -44,7 +45,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to tap (e.g. v0.5.0). Empty = the newest tag, at or above the tap's version, whose release holds the CLI binaries."
+        description: "Release tag to tap (e.g. v0.5.0). Empty = the newest tag, at or above the tap's version, whose release holds the CLI binaries and their signatures."
         required: false
         type: string
 
@@ -105,9 +106,9 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           mkdir -p artifacts
-          # CLI binaries ship with .sha256 sidecars (see release.yml).
-          # The desktop ZIP does not — update-brew-tap.sh computes the
-          # hash locally when the sidecar is missing.
+          # Each CLI binary comes with the .sig and .pem update-brew-tap.sh
+          # authenticates it by; the .sha256 sidecars come along and are
+          # never read.
           # A pattern no asset matches is no error while another one matches
           # (Release's pass runs before the desktop ZIP exists, a desktop-only
           # release has no CLI binaries). gh fails when an asset fails to
@@ -122,9 +123,21 @@ jobs:
             --pattern 'iterion-desktop-darwin-universal.zip'
           ls -la artifacts/
 
+      # cosign as release.yml installs it, pinned to the same commit. It
+      # takes no token input; like any action it can reach the job's token,
+      # and it is trusted at its pinned commit, as release.yml trusts it.
+      - name: Install cosign
+        if: steps.tag.outputs.skip != '1'
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+
       - name: Update tap
+        # update-brew-tap.sh writes the formula's hashes only from what
+        # scripts/ci/verify-release-cli.sh verified: each binary signed by
+        # release.yml at the tag itself (ADR-188, T0.2). The verifier reads
+        # the tag's commit through gh, hence the token.
         if: steps.tag.outputs.skip != '1'
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           VERSION="${TAG#v}"

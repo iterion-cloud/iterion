@@ -408,9 +408,10 @@ jobs:
         # Keyless mode uses the GH Actions OIDC token issued under
         # `id-token: write` (granted to this job alone), so no private key is
         # needed and the certificate is logged to the public Rekor
-        # transparency log. Brew + AUR consumers can verify with
-        # `cosign verify-blob --certificate <pem> --signature <sig>
-        # --certificate-identity-regexp ...`. The outputs are written
+        # transparency log. A consumer authenticates a binary through
+        # scripts/ci/verify-release-cli.sh, which runs `cosign verify-blob`
+        # with release.yml's exact identity at the tag and every pin, never
+        # with a `.sha256` sidecar (ADR-188, T0.2). The outputs are written
         # --flag=PATH: the probe step above names every other word the
         # signing commands take. The step first checks each binary against
         # the rebuild again: what it signs is what was compared.

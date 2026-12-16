@@ -38,7 +38,11 @@ func tapRemote(t *testing.T, onMain, onBranch tapVersions) (clone, origin string
 	t.Helper()
 	seed := t.TempDir()
 	gittest.InitRepo(t, seed)
-	commit(t, seed, "base", tapVersions{"1.0.0", "1.0.0"}.files())
+	base := tapVersions{"1.0.0", "1.0.0"}.files()
+	for rel, body := range tapMainScripts {
+		base[rel] = body
+	}
+	commit(t, seed, "base", base)
 	gittest.Run(t, seed, "checkout", "-q", "-b", tapBranch)
 	commit(t, seed, "chore(brew): update tap to v1.1.0", onBranch.files())
 	gittest.Run(t, seed, "checkout", "-q", "main")

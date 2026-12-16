@@ -5,13 +5,18 @@
 #
 # <version>       semver without the leading 'v' (e.g. 0.4.1)
 # <artifacts-dir> directory containing the release artefacts:
-#                   iterion-darwin-arm64, iterion-darwin-arm64.sha256, ...
-#                   iterion-desktop-darwin-universal.zip[.sha256]
+#                   iterion-darwin-arm64 with its .sig and .pem, ...
+#                   iterion-desktop-darwin-universal.zip
 #
-# Sidecar .sha256 files are preferred (they ship from the CLI release
-# pipeline, see .github/workflows/release.yml). If absent, the script
-# computes the hash from the binary directly — used for the desktop ZIP
-# whose pipeline does not emit a .sha256 sidecar today.
+# The formula's four hashes come from scripts/ci/verify-release-cli.sh
+# alone: it authenticates each CLI binary by its cosign signature, release.yml
+# at the tag v<version> (ADR-188, T0.2), and prints the sha256 of the bytes
+# it verified. A binary it refuses stops the script before anything is
+# written. No `.sha256` file is ever read: a sidecar is not signed, and
+# whoever can replace a release asset can replace it with the binary. The
+# desktop ZIP carries no signature of release.yml; its hash is computed from
+# the downloaded bytes (authenticating it is the desktop slice's, #4364).
+# The verifier reads the tag through gh, so GH_TOKEN must reach this script.
 #
 # Missing artefacts are tolerated: e.g. running with only CLI binaries
 # present updates Formula/ and leaves Cask/ untouched, and vice-versa.
@@ -47,14 +52,10 @@ older_than() {
     [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n1)" = "$current" ]
 }
 
-# Read sha from <file>.sha256 if present, otherwise compute from <file>.
-# Echoes the 64-char hex digest, or empty string if neither is available.
-resolve_sha() {
-  local path="$1"
-  if [ -f "${path}.sha256" ]; then
-    awk '{print $1; exit}' "${path}.sha256"
-  elif [ -f "$path" ]; then
-    sha256sum "$path" | awk '{print $1}'
+# The sha256 of the bytes at <file>, or an empty string without the file.
+bytes_sha() {
+  if [ -f "$1" ]; then
+    sha256sum < "$1" | awk '{print $1}'
   else
     echo ""
   fi
@@ -62,20 +63,60 @@ resolve_sha() {
 
 # --- CLI formula ---------------------------------------------------------
 
+CLI_BINARIES=(iterion-darwin-arm64 iterion-darwin-amd64 iterion-linux-arm64 iterion-linux-amd64)
+
 if [ -f "$FORMULA" ] && older_than "$FORMULA"; then
   echo "skipped Formula/iterion.rb (it carries a version above ${VERSION}; the tap never walks back)"
 elif [ -f "$FORMULA" ]; then
-  SHA_DARWIN_ARM64="$(resolve_sha "$ARTIFACTS/iterion-darwin-arm64")"
-  SHA_DARWIN_AMD64="$(resolve_sha "$ARTIFACTS/iterion-darwin-amd64")"
-  SHA_LINUX_ARM64="$(resolve_sha "$ARTIFACTS/iterion-linux-arm64")"
-  SHA_LINUX_AMD64="$(resolve_sha "$ARTIFACTS/iterion-linux-amd64")"
+  SHA_DARWIN_ARM64=""
+  SHA_DARWIN_AMD64=""
+  SHA_LINUX_ARM64=""
+  SHA_LINUX_AMD64=""
+  # A binary counts with its .sig and .pem, the rule brew-tap-resolve.sh
+  # applies: without them there is nothing to authenticate it by, and the
+  # formula is skipped like a partial set while the cask still moves.
+  present=0
+  for name in "${CLI_BINARIES[@]}"; do
+    if [ -f "$ARTIFACTS/$name" ] && [ -f "$ARTIFACTS/$name.sig" ] && [ -f "$ARTIFACTS/$name.pem" ]; then
+      present=$((present + 1))
+    fi
+  done
+  if [ "$present" -eq "${#CLI_BINARIES[@]}" ]; then
+    if ! sums="$(bash "$REPO_ROOT/scripts/ci/verify-release-cli.sh" "v${VERSION}" "$ARTIFACTS" "${CLI_BINARIES[@]}")"; then
+      echo "error: the CLI binaries in $ARTIFACTS do not verify as release.yml's at v${VERSION}; nothing is tapped" >&2
+      exit 1
+    fi
+    while read -r sum name; do
+      case "$name" in
+      iterion-darwin-arm64) slot=SHA_DARWIN_ARM64 ;;
+      iterion-darwin-amd64) slot=SHA_DARWIN_AMD64 ;;
+      iterion-linux-arm64) slot=SHA_LINUX_ARM64 ;;
+      iterion-linux-amd64) slot=SHA_LINUX_AMD64 ;;
+      *)
+        echo "error: verify-release-cli.sh printed a line for '${name}', which it was not asked to verify" >&2
+        exit 1
+        ;;
+      esac
+      if [ -n "${!slot}" ]; then
+        echo "error: verify-release-cli.sh printed two lines for ${name}" >&2
+        exit 1
+      fi
+      printf -v "$slot" '%s' "$sum"
+    done <<<"$sums"
+    for sum in "$SHA_DARWIN_ARM64" "$SHA_DARWIN_AMD64" "$SHA_LINUX_ARM64" "$SHA_LINUX_AMD64"; do
+      if ! [[ $sum =~ ^[0-9a-f]{64}$ ]]; then
+        echo "error: verify-release-cli.sh exited 0 without a sha256 for each of the four CLI binaries:" >&2
+        printf '%s\n' "$sums" >&2
+        exit 1
+      fi
+    done
+  fi
 
   # ALL OR NOTHING: the formula advances only when the four platform
-  # hashes resolved. A partial set (a download failure mid-way — the
-  # workflow's artifact download is best-effort) must not advance the
-  # version with the PREVIOUS release's hashes filling the gaps: brew
-  # would download the new binaries and verify them against stale
-  # checksums, on every platform but the one that landed. The next
+  # hashes resolved. A partial set (a download failure mid-way) must not
+  # advance the version with the PREVIOUS release's hashes filling the
+  # gaps: brew would download the new binaries and verify them against
+  # stale checksums, on every platform but the one that landed. The next
   # complete run updates the formula then.
   if [ -n "$SHA_DARWIN_ARM64" ] && [ -n "$SHA_DARWIN_AMD64" ] && [ -n "$SHA_LINUX_ARM64" ] && [ -n "$SHA_LINUX_AMD64" ]; then
     tmp="$(mktemp)"
@@ -116,7 +157,7 @@ elif [ -f "$FORMULA" ]; then
     mv "$tmp" "$FORMULA"
     echo "updated Formula/iterion.rb to v${VERSION}"
   else
-    echo "skipped Formula/iterion.rb (missing or incomplete CLI artefacts in $ARTIFACTS — all four platform hashes are required, all or nothing)"
+    echo "skipped Formula/iterion.rb (missing or incomplete CLI artefacts in $ARTIFACTS — all four binaries with their .sig and .pem are required, all or nothing)"
   fi
 fi
 
@@ -125,7 +166,7 @@ fi
 if [ -f "$CASK" ] && older_than "$CASK"; then
   echo "skipped Cask/iterion-desktop.rb (it carries a version above ${VERSION}; the tap never walks back)"
 elif [ -f "$CASK" ]; then
-  SHA_DESKTOP="$(resolve_sha "$ARTIFACTS/iterion-desktop-darwin-universal.zip")"
+  SHA_DESKTOP="$(bytes_sha "$ARTIFACTS/iterion-desktop-darwin-universal.zip")"
 
   if [ -n "$SHA_DESKTOP" ]; then
     tmp="$(mktemp)"
