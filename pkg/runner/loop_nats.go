@@ -35,9 +35,11 @@ func (r *Runner) decodeOrTerm(delivery *natsq.Delivery) (*queue.RunMessage, bool
 		// into this build's RunMessage (a bump may change a field's JSON
 		// type), so the version is also peeked from the raw envelope —
 		// otherwise such a message takes the malformed branch below and
-		// is Termed away, which is exactly the loss #481 closes.
-		if env, envErr := delivery.Envelope(); envErr == nil && env.V > 0 && (env.V < queue.MinSchemaVersion || env.V > queue.SchemaVersion) {
-			r.handleSchemaMismatch(delivery, fmt.Errorf("%w: %d unsupported (want %d–%d)", queue.ErrSchemaVersion, env.V, queue.MinSchemaVersion, queue.SchemaVersion))
+		// is Termed away, which is exactly the loss #481 closes. The window
+		// is the consumer's, [MinSchemaVersion, MaxSchemaVersion]: a
+		// release build refuses an ExactSchemaVersion message here too.
+		if env, envErr := delivery.Envelope(); envErr == nil && env.V > 0 && (env.V < queue.MinSchemaVersion || env.V > queue.MaxSchemaVersion) {
+			r.handleSchemaMismatch(delivery, fmt.Errorf("%w: %d unsupported (want %d–%d)", queue.ErrSchemaVersion, env.V, queue.MinSchemaVersion, queue.MaxSchemaVersion))
 			return nil, false
 		}
 		r.cfg.Logger.Error("runner: decode delivery: %v", err)
@@ -59,6 +61,27 @@ func (r *Runner) decodeOrTerm(delivery *natsq.Delivery) (*queue.RunMessage, bool
 
 func runnerEpochAccepted(selfEpoch, messageEpoch uint64) bool {
 	return messageEpoch <= selfEpoch
+}
+
+// deliveryRunContext returns ctx carrying the binding msg's run data header
+// names (queue.RunMessage.RunDataBinding) as the binding of the run the
+// delivery picks up (withPickedRun): the pickup observes the run under it and
+// compares, never replaces it (resolveDeliveryPreconditions). Every delivery
+// of an ExactSchemaVersion message, redeliveries included, then reaches the
+// birth its publication named, and a successor born under the same ID is
+// refused at the pickup. A message that names no header (below
+// queue.ExactSchemaVersion) returns ctx as is: its pickup observes the ID
+// afresh. msg is a message decodeOrTerm returned, whose header Validate
+// accepted; a header the store cannot bind is an error.
+func deliveryRunContext(ctx context.Context, msg *queue.RunMessage) (context.Context, error) {
+	b, ok, err := msg.RunDataBinding()
+	if err != nil {
+		return nil, fmt.Errorf("runner: run %s: bind the delivery to its message's run data header: %w", msg.RunID, err)
+	}
+	if !ok {
+		return ctx, nil
+	}
+	return withPickedRun(ctx, b), nil
 }
 
 // handleSchemaMismatch answers a delivery whose schema version this build

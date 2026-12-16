@@ -26,9 +26,10 @@ import (
 
 // SchemaVersion is incremented at every breaking change to the wire
 // payload. Producers always set RunMessage.V = SchemaVersion; consumers
-// reject any V outside [MinSchemaVersion, SchemaVersion] in both directions,
-// so a rolling upgrade has to choose which side rolls first — see the
-// ordering bullet below.
+// reject any V outside [MinSchemaVersion, MaxSchemaVersion] in both
+// directions (MaxSchemaVersion is SchemaVersion in every release build), so a
+// rolling upgrade has to choose which side rolls first — see the ordering
+// bullet below.
 //
 // Wire compatibility policy (enforced — see docs/cloud-queue-schema-rollout.md):
 //   - Deploy the server (producer) first by default. Both orders can park a
@@ -299,7 +300,20 @@ import (
 // store_bytes and the explicit resume quota patch (CM-11/12). Old runners
 // cannot enforce the run bank's quotas.
 // Roll runners first; v27–v34 messages without these fields remain readable.
+// v=36 is ExactSchemaVersion: defined and consumed under the iterion_exact
+// tag only (MaxSchemaVersion), never emitted before the switch.
 const SchemaVersion = 35
+
+// ExactSchemaVersion is the wire version of a message that names its run's
+// data header (RunMessage.RunData: value format, data protocol, birth) and
+// carries Vars and the resume's Answers and HostInputs as exact-value frames
+// (ExactRunMessageCodec), so their numbers keep their lexemes (ADR-181 D8).
+// A consumer built with the iterion_exact tag reads it (MaxSchemaVersion); a
+// release build refuses it with ErrSchemaVersion and parks it like any
+// version it does not speak. No producer emits it: SchemaVersion stays below
+// it until the switch (ADR-181 P11b, inside P17), and PublishRun refuses a
+// version above SchemaVersion.
+const ExactSchemaVersion = 36
 
 const codemodeStoreSchemaVersion = 35
 
@@ -323,7 +337,8 @@ const ContentBoundaryProducerSchemaVersion = 30
 // name the author whose bound it spends, and Validate parks it.
 const ForkAuthorSubjectSchemaVersion = 29
 
-// MinSchemaVersion is the oldest wire version a consumer still accepts.
+// MinSchemaVersion is the oldest wire version a consumer still accepts; the
+// newest is MaxSchemaVersion, which the build's tags decide.
 // Pre-v27 messages cannot prove an absolute donor ceiling. Resume republishes
 // them with a fresh grant and its explicit amount; replaying old bytes cannot.
 // v27, v28 and v29 stay acceptable beside v30 (see the v28, v29 and v30
@@ -342,6 +357,14 @@ type RunMessage struct {
 	RunID        string `json:"run_id"`
 	WorkflowName string `json:"workflow_name"`
 	WorkflowHash string `json:"workflow_hash"`
+	// RunData is the data header of the run RunID names, as the publication
+	// observed it: value format, data protocol and birth (ADR-181 D8). Every
+	// ExactSchemaVersion message carries it and no older one does
+	// (Validate). It is the binding a delivery of the message, a redelivery
+	// included, takes to its pickup (RunDataBinding): the pickup compares its
+	// observation with it and never replaces it, so a successor born under
+	// the same ID is refused.
+	RunData *RunDataHeader `json:"run_data,omitempty"`
 	// ExecutionContext is the launcher's resolved, versioned context
 	// contract. The queued run document also carries it; the wire copy lets a
 	// runner fail closed even when it has not yet loaded the document.
@@ -604,6 +627,30 @@ type RunMessage struct {
 	CallbackURL        string `json:"callback_url,omitempty"`
 	CallbackToken      string `json:"callback_token,omitempty"`
 	CallbackAnswerNode string `json:"callback_answer_node,omitempty"`
+}
+
+// RunDataHeader is the wire form of store.RunDataHeader, the run ID aside:
+// the message's RunID names the run.
+type RunDataHeader struct {
+	Format   store.ValueFormat     `json:"format"`
+	Protocol store.RunDataProtocol `json:"protocol"`
+	BirthID  string                `json:"birth_id,omitempty"`
+}
+
+// RunDataBinding returns the binding m's run data header names, captured as
+// a header-only observation (store.CaptureRunDataBinding), and false when m
+// names no header: a message below ExactSchemaVersion. A header the store
+// cannot bind (an unknown format or protocol, an incarnation without a
+// birth) is an error.
+func (m *RunMessage) RunDataBinding() (store.RunDataBinding, bool, error) {
+	if m == nil || m.RunData == nil {
+		return store.RunDataBinding{}, false, nil
+	}
+	b, err := store.CaptureRunDataBinding(store.RunDataHeader{RunID: m.RunID, Format: m.RunData.Format, Protocol: m.RunData.Protocol, BirthID: m.RunData.BirthID})
+	if err != nil {
+		return store.RunDataBinding{}, false, fmt.Errorf("queue: run %s: run data header: %w", m.RunID, err)
+	}
+	return b, true, nil
 }
 
 // BotBundleRef is the wire mirror of runview.BotBundleRef (kept local so
@@ -914,6 +961,15 @@ type TraceContext struct {
 // in one pod's logs. Observed in production during exactly such a rollout.
 var ErrSchemaVersion = errors.New("queue: schema version")
 
+// checkSchemaWindow refuses a wire version outside the window this build's
+// consumer reads, [MinSchemaVersion, MaxSchemaVersion], with ErrSchemaVersion.
+func checkSchemaWindow(v int) error {
+	if v < MinSchemaVersion || v > MaxSchemaVersion {
+		return fmt.Errorf("%w: %d unsupported (want %d–%d)", ErrSchemaVersion, v, MinSchemaVersion, MaxSchemaVersion)
+	}
+	return nil
+}
+
 // StaleProducerError is the version mismatch of a message whose version this
 // consumer accepts but whose publisher predates a decision the message needs
 // (ForkAuthorSubjectSchemaVersion, ContentBoundaryProducerSchemaVersion): a
@@ -954,19 +1010,34 @@ func staleProducer(v int, rules []staleRule) error {
 
 // Validate enforces the invariants a runner must rely on before
 // touching the workflow:
-//   - schema version matches (rolling-upgrade safety)
+//   - schema version inside [MinSchemaVersion, MaxSchemaVersion]
+//     (rolling-upgrade safety)
 //   - mandatory identifiers present
+//   - a run data header the store can bind on an ExactSchemaVersion message,
+//     and none below it
 //   - exactly one of IRCompiled / IRRef is set (J-IR-too-large fallback),
 //     and an IRRef digest, when set, is a lowercase hex SHA-256
 func (m *RunMessage) Validate() error {
 	if m == nil {
 		return fmt.Errorf("queue: nil RunMessage")
 	}
-	if m.V < MinSchemaVersion || m.V > SchemaVersion {
-		return fmt.Errorf("%w: %d unsupported (want %d–%d)", ErrSchemaVersion, m.V, MinSchemaVersion, SchemaVersion)
+	if err := checkSchemaWindow(m.V); err != nil {
+		return err
 	}
 	if m.RunID == "" {
 		return fmt.Errorf("queue: RunID required")
+	}
+	// The header is the message's own statement of its run's birth: a v36
+	// message without one, or with one the store refuses to bind, is a
+	// corrupt publication, and an older version has no header to carry.
+	switch {
+	case m.V >= ExactSchemaVersion && m.RunData == nil:
+		return fmt.Errorf("queue: a v%d message names its run's data header (run_data), and this one names none", m.V)
+	case m.V < ExactSchemaVersion && m.RunData != nil:
+		return fmt.Errorf("queue: a v%d message carries a run data header, which only v%d defines", m.V, ExactSchemaVersion)
+	}
+	if _, _, err := m.RunDataBinding(); err != nil {
+		return err
 	}
 	// The stale-producer rules, every one judged: a message breaking two
 	// is parked under both, and its remedy names the later producer.

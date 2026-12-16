@@ -27,8 +27,10 @@ for the dated super-admin API, existing-run resume exemption and local
 ## Wire compatibility policy
 
 - **Explicit compatibility window.** A consumer accepts only
-  `[MinSchemaVersion, SchemaVersion]` and rejects anything outside it in both
-  directions. The current v32 consumer accepts v27 through v32: a v27
+  `[MinSchemaVersion, MaxSchemaVersion]` and rejects anything outside it in
+  both directions. `MaxSchemaVersion` is `SchemaVersion` in every release
+  build; only an `iterion_exact` build reads one version further (see v36
+  below). The current v32 consumer accepts v27 through v32: a v27
   message predates the wire-carried `bot_source_tier`, and the run document
   its publisher persisted already carries the stamp — the runner re-reads the
   tier from there, so the #1959 floor never silently drops; a v28 message
@@ -559,6 +561,47 @@ per-gateway bound moves to `enforce` requires every runner upgraded and the
 `iterion:capacity_reassert_legacy:increase24h`, an event a fresh runner pod
 counted before its first scrape included (a relabel change, or an outage
 longer than 24 h, counts a series' lifetime value once).
+
+## v36: an Exact run's message, read under `iterion_exact`, never emitted
+
+**What it is.** `queue.ExactSchemaVersion` (ADR-181 D8, P11a). A v36 message
+names the data header of its run in `run_data`: its value format, its data
+protocol and its birth (`birth_id`). It carries `vars`, `resume.answers` and
+`resume.host_inputs` as exact-value frames (`iterion.exact-values/1`), so
+their numbers keep the lexemes they were written with (`9007199254740993`,
+`1.10`). Every other field is ordinary JSON: the identity envelope a
+rejecting consumer parks a message by reads from a v36 payload as from any
+other.
+
+**Who reads it.** A consumer reads `[MinSchemaVersion, MaxSchemaVersion]`.
+In a release build `MaxSchemaVersion` is `SchemaVersion`: a v36 message is
+the ordinary mismatch described above, refused before any of its fields is
+read, re-offered with a delayed Nak, parked verbatim on the DLQ on its final
+delivery, its run `failed_resumable` with `DLQ_PARKED`. It is never decoded.
+Only a build with the `iterion_exact` tag, which the qualification lane alone
+compiles (`task test:exact`), sets `MaxSchemaVersion` to `ExactSchemaVersion`
+and reads it (`queue.DecodeRunMessage`). Such a consumer treats as malformed,
+and Terms like any payload no consumer can decode:
+
+- a v36 message without `run_data`;
+- a v36 header the store cannot bind (an incarnation without a birth, an
+  unknown format or protocol);
+- a v36 payload that is not an exact-value frame;
+- a message below v36 that carries `run_data`.
+
+A v36 message whose header names the legacy value format delivers its
+payload values in the class encoding/json gives them, the values every older
+version delivers: a legacy run executes what it always did.
+
+**Who emits it.** Nobody. Every producer emits `SchemaVersion`, and
+`PublishRun` refuses a message above it. The emission ships with the switch
+(ADR-181 P11b, inside P17), with the reseed that raises the minimum to the
+maximum (L6-04), and its rollout entry goes with it. Before it, every reader
+of a parked payload moves to `queue.DecodeRunMessage`: the DLQ admin view's
+redaction and the DLQ replay's admission (`pkg/server/queue_sweeper.go`)
+decode a parked payload with encoding/json, which cannot read a frame.
+
+**Order.** None in v7: no release build reads or emits v36.
 
 ## Rollout procedure for a schema bump vN → vN+1
 

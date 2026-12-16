@@ -142,7 +142,7 @@ func TestPlanAdmissionMismatch_AStaleProducerParkNamesTheServerRemedy(t *testing
 	both := base(queue.ForkAuthorSubjectSchemaVersion - 1)
 	both.Trust = store.RunTrustFork
 	both.ContentBoundary = &store.RunContentBoundary{Kind: store.ContentBoundaryTeamGateway}
-	future := base(queue.SchemaVersion + 1)
+	future := base(queue.MaxSchemaVersion + 1)
 	for _, row := range []struct {
 		name      string
 		msg       queue.RunMessage
