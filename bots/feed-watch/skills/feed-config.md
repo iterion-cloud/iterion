@@ -63,8 +63,8 @@ Per category:
 
   A **Matrix room** (Tchap) is a sink whose `webhooks` entry is a
   Matrix object (below) and which names the room by its id — the
-  `!opaque:server` form shown in the room settings (Advanced tab), not
-  a `#alias`. `channel`, `username` and `icon_emoji` do not apply: the
+  `!opaque:server` form shown in the room settings (Advanced tab), or
+  `!opaque` for a room of version 12 and later — not a `#alias`. `channel`, `username` and `icon_emoji` do not apply: the
   identity is the bot account's, and `plan` refuses a sink carrying
   both `room` and `channel`:
 

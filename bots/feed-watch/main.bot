@@ -552,8 +552,8 @@ else:
         room = s.get('room')
         if room is None:
             continue
-        if not isinstance(room, str) or not room.startswith('!') or ':' not in room or any(ch.isspace() for ch in room):
-            raise SystemExit('feed-watch: category ' + repr(category) + ' sink ' + str(n) + ': room ' + repr(room) + ' is not a Matrix room id (!opaque:server) -- a #alias is not accepted; the id is in the room settings, Advanced tab')
+        if not isinstance(room, str) or not room.startswith('!') or len(room) < 2 or room[1] == ':' or any(ch.isspace() for ch in room):
+            raise SystemExit('feed-watch: category ' + repr(category) + ' sink ' + str(n) + ': room ' + repr(room) + ' is not a Matrix room id (!opaque:server, or !opaque since room version 12) -- a #alias is not accepted; the id is in the room settings, Advanced tab')
         if s.get('channel'):
             raise SystemExit('feed-watch: category ' + repr(category) + ' sink ' + str(n) + ' names both a Matrix room and a channel -- a sink delivers to one of them')
 print(json.dumps({'collect': collect, 'digest': not collect, 'category': category, 'targets': targets, 'editorial': editorial, 'digest_title': title, 'sinks': sinks, 'silence_message': silence_message}, ensure_ascii=False))
@@ -1501,7 +1501,7 @@ tool load_pending:
 tool verify_message:
   script: |
     import json, re
-    from urllib.parse import urlsplit
+    from urllib.parse import unquote, urlsplit
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     message = {{input.message_markdown}} or ''
     items = {{input.items}} or []
@@ -1535,13 +1535,41 @@ tool verify_message:
             if r:
                 allowed.add(r)
 
+    # A control character can hide a URL from this scan and be dropped or
+    # mapped away by a renderer downstream (a NUL inside `https`); a digest
+    # never needs one.
+    ctrl = re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', message)
+    if ctrl:
+        raise SystemExit('feed-watch: digest REJECTED -- it carries the control character ' +
+                         repr(ctrl.group(0)) + ' at offset ' + str(ctrl.start()))
+
+    # The host is read the way a browser reads the href a renderer emits
+    # (the WHATWG URL rules), never with a URL library of its own: after a
+    # special scheme it skips every / and backslash, the authority ends at
+    # the first / ? # or backslash, and an @ in it makes everything ahead
+    # userinfo — the link goes to what FOLLOWS the @. Every scheme
+    # occurrence counts, in any case and with any slashes: a renderer or a
+    # chat client may link any of them, wherever a narrower scan would stop.
     seen, bad = set(), []
-    for u in re.findall(r'https?://[^\s)\]<>]+', message):
-        u = u.rstrip('.,;')
-        if u in seen:
+    for m in re.finditer(r'(?i)https?:[/\\]*', message):
+        rest = message[m.end():]
+        u = (message[m.start():m.end()] + re.match(r'[^\s)\]<>]*', rest).group(0)).rstrip('.,;')
+        authority = re.match(r'[^/?#\\\s]*', rest).group(0)
+        # A browser percent-decodes the host before reading it.
+        hostpart = unquote(authority)
+        if '@' in hostpart:
+            bad.append(u + ' (userinfo before the host)')
+            continue
+        if hostpart.startswith('['):
+            bad.append(u + ' (IP literal host)')
+            continue
+        host = re.match(r'[\w.-]*', hostpart).group(0)
+        if not host or u in seen:
+            # No host at all ("https://" named in prose) is nothing a link
+            # can reach.
             continue
         seen.add(u)
-        if reg(urlsplit(u).hostname or '') not in allowed:
+        if reg(host) not in allowed:
             bad.append(u)
     if bad:
         raise SystemExit('feed-watch: digest REJECTED -- ' + str(len(bad)) +
@@ -1600,9 +1628,6 @@ tool notify:
     ## derived from the run, so a retried PUT — or a resumed run replaying a
     ## part — is deduplicated by the homeserver instead of posted twice.
     import hashlib, html, time, urllib.error, urllib.parse, uuid
-    ## Seconds between two Matrix calls. Escape hatch for a homeserver with
-    ## other limits (and for the tests): FEED_WATCH_MATRIX_PACE_SECS.
-    MX_PACE = max(float(os.environ.get('FEED_WATCH_MATRIX_PACE_SECS', '1') or 0), 0.0)
     ## Matrix caps an event at 64 KiB; the content keeps room for the
     ## envelope the homeserver adds.
     MX_MAX_BYTES = 60000
@@ -1613,11 +1638,26 @@ tool notify:
         'M_NOT_FOUND': 'no such room on this homeserver -- check the sink room id',
         'M_LIMIT_EXCEEDED': 'still rate-limited by the homeserver after the retries',
         'M_TOO_LARGE': 'the event is over the homeserver size limit -- lower the sink max_chars',
+        'ORG_MATRIX_EXPIRED_ACCOUNT': 'the bot account expired -- renew it from the renewal email sent to its address',
     }
     _mx_last = [0.0]
 
     class MxError(Exception):
         pass
+
+    def mx_pace():
+        """Seconds between two Matrix calls; FEED_WATCH_MATRIX_PACE_SECS is
+        the escape hatch for a homeserver with other limits (and for the
+        tests). Read at the first Matrix call only, so a bad value cannot
+        reach a category that posts to webhooks alone."""
+        raw = os.environ.get('FEED_WATCH_MATRIX_PACE_SECS', '1').strip() or '1'
+        try:
+            pace = float(raw)
+        except ValueError:
+            pace = float('nan')
+        if not 0 <= pace < 3600:
+            raise MxError('FEED_WATCH_MATRIX_PACE_SECS=' + repr(raw) + ' is not a number of seconds in [0, 3600)')
+        return pace
 
     def mx_target(name, entry, room):
         """The Matrix destination of a sink, or None for a webhook-URL entry.
@@ -1628,12 +1668,21 @@ tool notify:
                                  ' -- an entry is a URL or an object with "type": "matrix", "homeserver" and "access_token"')
             hs = str(entry.get('homeserver') or '').strip().rstrip('/')
             token = entry.get('access_token')
-            if not re.match(r'https?://[^/\s]+', hs) or not isinstance(token, str) or not token.strip():
+            token = token.strip() if isinstance(token, str) else ''
+            if not re.match(r'https?://[^/\s]+', hs) or not token:
                 raise SystemExit('feed-watch: webhooks entry ' + repr(name) +
                                  ' needs a homeserver URL (https://...) and a non-empty access_token')
+            if not re.fullmatch(r'[A-Za-z0-9._~+/=-]+', token):
+                # The token itself is never echoed, malformed or not.
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) + ' has an access_token outside the '
+                                 'bearer-token alphabet (a line break or a space?) -- copy it again')
+            if not (hs.startswith('https://') or re.fullmatch(r'http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?', hs)
+                    or os.environ.get('FEED_WATCH_MATRIX_ALLOW_HTTP', '') == '1'):
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) + ' would send its token over plain http '
+                                 '-- use https://, or set FEED_WATCH_MATRIX_ALLOW_HTTP=1 on a trusted network')
             if not room:
                 raise SystemExit('feed-watch: sink ' + repr(name) + ' uses a Matrix entry but names no room -- add "room": "!id:server" to the sink')
-            return {'hs': hs, 'token': token.strip(), 'room': room}
+            return {'hs': hs, 'token': token, 'room': room}
         if room:
             raise SystemExit('feed-watch: sink ' + repr(name) + ' names a Matrix room but its webhooks entry is a URL -- '
                              'make the entry a Matrix object or drop "room" from the sink')
@@ -1651,8 +1700,9 @@ tool notify:
     def mx_inline(s):
         """Inline markdown to HTML: code spans, links, bare URLs, bold,
         italic. Everything else is text, escaped: no raw HTML passes."""
-        # NUL is the placeholder delimiter below; a digest never needs one.
-        s = s.replace(chr(0), '')
+        # NUL is the placeholder delimiter below. It is REPLACED, never
+        # dropped: dropping it would splice what surrounds it (h<NUL>ttps).
+        s = s.replace(chr(0), '\ufffd')
         keep = []
         def stash(frag):
             keep.append(frag)
@@ -1668,8 +1718,14 @@ tool notify:
                 url, trail = url[:-1], url[-1] + trail
             return stash('<a href="' + html.escape(url, quote=True) + '">' + mx_text(url) + '</a>') + trail
         s = re.sub(r'`([^`]+)`', lambda m: stash('<code>' + mx_text(m.group(1)) + '</code>'), s)
-        s = re.sub(r'\[([^\]]+)\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)', link, s)
-        s = re.sub(r'https?://[^\s<>' + chr(0) + r']+', bare, s)
+        # Only a URL a browser reads the way the link firewall did becomes a
+        # link: a plain host (no userinfo, no backslash, no percent), an
+        # optional port, then a path without the characters that end a URL
+        # for one parser and not for another. Anything else stays text.
+        char = r'[^\s()<>\[\]\\"' + chr(0) + r']'
+        url = r'https?://[\w.-]+(?::\d+)?(?:[/?#](?:' + char + r'|\(' + char + r'*\))*)?'
+        s = re.sub(r'\[([^\]]+)\]\((' + url + r')\)', link, s)
+        s = re.sub(r'https?://[\w.-]+(?::\d+)?(?:[/?#]' + char + r'*)?', bare, s)
         return restore(mx_emph(mx_text(s)))
 
     def mx_html(md):
@@ -1677,18 +1733,20 @@ tool notify:
         (single newlines as <br>), bullet and numbered lists, quotes, rules
         and fenced code — the subset a digest is written in."""
         out, para, items, quote = [], [], [], []
-        kind = ['']
+        kind, start = [''], ['']
         def flush():
             if para:
                 out.append('<p>' + '<br>'.join(mx_inline(x) for x in para) + '</p>')
             if items:
-                out.append('<' + kind[0] + '>' + ''.join('<li>' + mx_inline(x) + '</li>' for x in items) +
+                out.append('<' + kind[0] + start[0] + '>' + ''.join('<li>' + mx_inline(x) + '</li>' for x in items) +
                            '</' + kind[0] + '>')
             if quote:
                 out.append('<blockquote>' + mx_html(chr(10).join(quote)) + '</blockquote>')
             del para[:], items[:], quote[:]
-            kind[0] = ''
-        lines = (md or '').split(chr(10))
+            kind[0], start[0] = '', ''
+        # Replaced once here so a fenced block carries none either (see
+        # mx_inline for why never dropped).
+        lines = (md or '').replace(chr(0), '\ufffd').split(chr(10))
         i = 0
         while i < len(lines):
             line = lines[i].rstrip()
@@ -1715,19 +1773,25 @@ tool notify:
                 flush()
                 out.append('<hr>')
                 continue
-            m = re.match(r'>\s?(.*)', line)
+            # Nested quotes fold into one level: chat renders them flat, and
+            # one recursion per level would let a deep digest crash here.
+            m = re.match(r'(?:>\s?)+(.*)', line)
             if m:
                 if para or items:
                     flush()
                 quote.append(m.group(1))
                 continue
-            m = re.match(r'\s*[-*+]\s+(.*)', line) or re.match(r'\s*\d+[.)]\s+(.*)', line)
-            if m:
-                k = 'ul' if re.match(r'\s*[-*+]\s', line) else 'ol'
+            mb = re.match(r'\s*[-*+]\s+(.*)', line)
+            mo = None if mb else re.match(r'\s*(\d+)[.)]\s+(.*)', line)
+            if mb or mo:
+                k = 'ul' if mb else 'ol'
                 if para or quote or (items and kind[0] != k):
                     flush()
+                if not items and mo and int(mo.group(1)) != 1:
+                    # A list continued from an earlier part keeps its numbers.
+                    start[0] = ' start="' + str(int(mo.group(1))) + '"'
                 kind[0] = k
-                items.append(m.group(1))
+                items.append(mb.group(1) if mb else mo.group(2))
                 continue
             if items and line[:1] in (' ', chr(9)):
                 items[-1] = items[-1] + ' ' + line.strip()
@@ -1741,8 +1805,10 @@ tool notify:
     def mx_event(md, tail_html, what):
         """The m.room.message for one message, as the bytes to PUT. Over the
         event budget fails loudly BEFORE anything is sent: nothing is cut."""
+        # An empty m.mentions: text in a digest (a member's display name,
+        # @room) never pings anyone (Matrix intentional mentions).
         content = {'msgtype': 'm.text', 'body': md, 'format': 'org.matrix.custom.html',
-                   'formatted_body': mx_html(md) + tail_html}
+                   'formatted_body': mx_html(md) + tail_html, 'm.mentions': dict()}
         data = json.dumps(content, ensure_ascii=False).encode('utf-8')
         if len(data) > MX_MAX_BYTES:
             raise SystemExit('feed-watch: ' + what + ' is ' + str(len(data)) + ' bytes as a Matrix event, over the ' +
@@ -1765,18 +1831,23 @@ tool notify:
         url = (target['hs'] + '/_matrix/client/v3/rooms/' + urllib.parse.quote(target['room'], safe='') +
                '/send/m.room.message/' + urllib.parse.quote(txn, safe=''))
         limited, transient = 0, 0
+        pace = mx_pace()
         while True:
-            wait = _mx_last[0] + MX_PACE - time.monotonic()
+            # The pace runs from the END of the previous call, so the
+            # homeserver never sees two calls closer than it.
+            wait = _mx_last[0] + pace - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
-            _mx_last[0] = time.monotonic()
             req = urllib.request.Request(url, data=data, method='PUT', headers={
                 'Authorization': 'Bearer ' + target['token'],
                 'Content-Type': 'application/json',
                 'User-Agent': 'feed-watch (iterion)'})
             try:
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    raw = resp.read()
+                try:
+                    with urllib.request.urlopen(req, timeout=20) as resp:
+                        raw = resp.read()
+                finally:
+                    _mx_last[0] = time.monotonic()
                 # The homeserver accepted the event: an unreadable answer
                 # only costs its id, never the delivery.
                 try:
@@ -1793,11 +1864,19 @@ tool notify:
                 code = str(err.get('errcode') or '')
                 if e.code == 429 and limited < 3:
                     limited += 1
+                    # retry_after_ms first, then the Retry-After header that
+                    # newer homeservers send instead (seconds; an HTTP date
+                    # falls back to one second).
                     try:
-                        delay = float(err.get('retry_after_ms') or 1000) / 1000.0
+                        if err.get('retry_after_ms') is not None:
+                            delay = float(err.get('retry_after_ms')) / 1000.0
+                        else:
+                            delay = float(e.headers.get('Retry-After') or 1)
                     except (TypeError, ValueError):
                         delay = 1.0
-                    time.sleep(min(max(delay, 0.0), 30.0))
+                    if not delay >= 0:
+                        delay = 1.0
+                    time.sleep(min(delay, 30.0))
                     continue
                 if e.code >= 500 and transient < 1:
                     transient += 1
@@ -2207,9 +2286,6 @@ tool notify_silence:
     ## derived from the run, so a retried PUT — or a resumed run replaying a
     ## part — is deduplicated by the homeserver instead of posted twice.
     import hashlib, html, time, urllib.error, urllib.parse, uuid
-    ## Seconds between two Matrix calls. Escape hatch for a homeserver with
-    ## other limits (and for the tests): FEED_WATCH_MATRIX_PACE_SECS.
-    MX_PACE = max(float(os.environ.get('FEED_WATCH_MATRIX_PACE_SECS', '1') or 0), 0.0)
     ## Matrix caps an event at 64 KiB; the content keeps room for the
     ## envelope the homeserver adds.
     MX_MAX_BYTES = 60000
@@ -2220,11 +2296,26 @@ tool notify_silence:
         'M_NOT_FOUND': 'no such room on this homeserver -- check the sink room id',
         'M_LIMIT_EXCEEDED': 'still rate-limited by the homeserver after the retries',
         'M_TOO_LARGE': 'the event is over the homeserver size limit -- lower the sink max_chars',
+        'ORG_MATRIX_EXPIRED_ACCOUNT': 'the bot account expired -- renew it from the renewal email sent to its address',
     }
     _mx_last = [0.0]
 
     class MxError(Exception):
         pass
+
+    def mx_pace():
+        """Seconds between two Matrix calls; FEED_WATCH_MATRIX_PACE_SECS is
+        the escape hatch for a homeserver with other limits (and for the
+        tests). Read at the first Matrix call only, so a bad value cannot
+        reach a category that posts to webhooks alone."""
+        raw = os.environ.get('FEED_WATCH_MATRIX_PACE_SECS', '1').strip() or '1'
+        try:
+            pace = float(raw)
+        except ValueError:
+            pace = float('nan')
+        if not 0 <= pace < 3600:
+            raise MxError('FEED_WATCH_MATRIX_PACE_SECS=' + repr(raw) + ' is not a number of seconds in [0, 3600)')
+        return pace
 
     def mx_target(name, entry, room):
         """The Matrix destination of a sink, or None for a webhook-URL entry.
@@ -2235,12 +2326,21 @@ tool notify_silence:
                                  ' -- an entry is a URL or an object with "type": "matrix", "homeserver" and "access_token"')
             hs = str(entry.get('homeserver') or '').strip().rstrip('/')
             token = entry.get('access_token')
-            if not re.match(r'https?://[^/\s]+', hs) or not isinstance(token, str) or not token.strip():
+            token = token.strip() if isinstance(token, str) else ''
+            if not re.match(r'https?://[^/\s]+', hs) or not token:
                 raise SystemExit('feed-watch: webhooks entry ' + repr(name) +
                                  ' needs a homeserver URL (https://...) and a non-empty access_token')
+            if not re.fullmatch(r'[A-Za-z0-9._~+/=-]+', token):
+                # The token itself is never echoed, malformed or not.
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) + ' has an access_token outside the '
+                                 'bearer-token alphabet (a line break or a space?) -- copy it again')
+            if not (hs.startswith('https://') or re.fullmatch(r'http://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?', hs)
+                    or os.environ.get('FEED_WATCH_MATRIX_ALLOW_HTTP', '') == '1'):
+                raise SystemExit('feed-watch: webhooks entry ' + repr(name) + ' would send its token over plain http '
+                                 '-- use https://, or set FEED_WATCH_MATRIX_ALLOW_HTTP=1 on a trusted network')
             if not room:
                 raise SystemExit('feed-watch: sink ' + repr(name) + ' uses a Matrix entry but names no room -- add "room": "!id:server" to the sink')
-            return {'hs': hs, 'token': token.strip(), 'room': room}
+            return {'hs': hs, 'token': token, 'room': room}
         if room:
             raise SystemExit('feed-watch: sink ' + repr(name) + ' names a Matrix room but its webhooks entry is a URL -- '
                              'make the entry a Matrix object or drop "room" from the sink')
@@ -2258,8 +2358,9 @@ tool notify_silence:
     def mx_inline(s):
         """Inline markdown to HTML: code spans, links, bare URLs, bold,
         italic. Everything else is text, escaped: no raw HTML passes."""
-        # NUL is the placeholder delimiter below; a digest never needs one.
-        s = s.replace(chr(0), '')
+        # NUL is the placeholder delimiter below. It is REPLACED, never
+        # dropped: dropping it would splice what surrounds it (h<NUL>ttps).
+        s = s.replace(chr(0), '\ufffd')
         keep = []
         def stash(frag):
             keep.append(frag)
@@ -2275,8 +2376,14 @@ tool notify_silence:
                 url, trail = url[:-1], url[-1] + trail
             return stash('<a href="' + html.escape(url, quote=True) + '">' + mx_text(url) + '</a>') + trail
         s = re.sub(r'`([^`]+)`', lambda m: stash('<code>' + mx_text(m.group(1)) + '</code>'), s)
-        s = re.sub(r'\[([^\]]+)\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)', link, s)
-        s = re.sub(r'https?://[^\s<>' + chr(0) + r']+', bare, s)
+        # Only a URL a browser reads the way the link firewall did becomes a
+        # link: a plain host (no userinfo, no backslash, no percent), an
+        # optional port, then a path without the characters that end a URL
+        # for one parser and not for another. Anything else stays text.
+        char = r'[^\s()<>\[\]\\"' + chr(0) + r']'
+        url = r'https?://[\w.-]+(?::\d+)?(?:[/?#](?:' + char + r'|\(' + char + r'*\))*)?'
+        s = re.sub(r'\[([^\]]+)\]\((' + url + r')\)', link, s)
+        s = re.sub(r'https?://[\w.-]+(?::\d+)?(?:[/?#]' + char + r'*)?', bare, s)
         return restore(mx_emph(mx_text(s)))
 
     def mx_html(md):
@@ -2284,18 +2391,20 @@ tool notify_silence:
         (single newlines as <br>), bullet and numbered lists, quotes, rules
         and fenced code — the subset a digest is written in."""
         out, para, items, quote = [], [], [], []
-        kind = ['']
+        kind, start = [''], ['']
         def flush():
             if para:
                 out.append('<p>' + '<br>'.join(mx_inline(x) for x in para) + '</p>')
             if items:
-                out.append('<' + kind[0] + '>' + ''.join('<li>' + mx_inline(x) + '</li>' for x in items) +
+                out.append('<' + kind[0] + start[0] + '>' + ''.join('<li>' + mx_inline(x) + '</li>' for x in items) +
                            '</' + kind[0] + '>')
             if quote:
                 out.append('<blockquote>' + mx_html(chr(10).join(quote)) + '</blockquote>')
             del para[:], items[:], quote[:]
-            kind[0] = ''
-        lines = (md or '').split(chr(10))
+            kind[0], start[0] = '', ''
+        # Replaced once here so a fenced block carries none either (see
+        # mx_inline for why never dropped).
+        lines = (md or '').replace(chr(0), '\ufffd').split(chr(10))
         i = 0
         while i < len(lines):
             line = lines[i].rstrip()
@@ -2322,19 +2431,25 @@ tool notify_silence:
                 flush()
                 out.append('<hr>')
                 continue
-            m = re.match(r'>\s?(.*)', line)
+            # Nested quotes fold into one level: chat renders them flat, and
+            # one recursion per level would let a deep digest crash here.
+            m = re.match(r'(?:>\s?)+(.*)', line)
             if m:
                 if para or items:
                     flush()
                 quote.append(m.group(1))
                 continue
-            m = re.match(r'\s*[-*+]\s+(.*)', line) or re.match(r'\s*\d+[.)]\s+(.*)', line)
-            if m:
-                k = 'ul' if re.match(r'\s*[-*+]\s', line) else 'ol'
+            mb = re.match(r'\s*[-*+]\s+(.*)', line)
+            mo = None if mb else re.match(r'\s*(\d+)[.)]\s+(.*)', line)
+            if mb or mo:
+                k = 'ul' if mb else 'ol'
                 if para or quote or (items and kind[0] != k):
                     flush()
+                if not items and mo and int(mo.group(1)) != 1:
+                    # A list continued from an earlier part keeps its numbers.
+                    start[0] = ' start="' + str(int(mo.group(1))) + '"'
                 kind[0] = k
-                items.append(m.group(1))
+                items.append(mb.group(1) if mb else mo.group(2))
                 continue
             if items and line[:1] in (' ', chr(9)):
                 items[-1] = items[-1] + ' ' + line.strip()
@@ -2348,8 +2463,10 @@ tool notify_silence:
     def mx_event(md, tail_html, what):
         """The m.room.message for one message, as the bytes to PUT. Over the
         event budget fails loudly BEFORE anything is sent: nothing is cut."""
+        # An empty m.mentions: text in a digest (a member's display name,
+        # @room) never pings anyone (Matrix intentional mentions).
         content = {'msgtype': 'm.text', 'body': md, 'format': 'org.matrix.custom.html',
-                   'formatted_body': mx_html(md) + tail_html}
+                   'formatted_body': mx_html(md) + tail_html, 'm.mentions': dict()}
         data = json.dumps(content, ensure_ascii=False).encode('utf-8')
         if len(data) > MX_MAX_BYTES:
             raise SystemExit('feed-watch: ' + what + ' is ' + str(len(data)) + ' bytes as a Matrix event, over the ' +
@@ -2372,18 +2489,23 @@ tool notify_silence:
         url = (target['hs'] + '/_matrix/client/v3/rooms/' + urllib.parse.quote(target['room'], safe='') +
                '/send/m.room.message/' + urllib.parse.quote(txn, safe=''))
         limited, transient = 0, 0
+        pace = mx_pace()
         while True:
-            wait = _mx_last[0] + MX_PACE - time.monotonic()
+            # The pace runs from the END of the previous call, so the
+            # homeserver never sees two calls closer than it.
+            wait = _mx_last[0] + pace - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
-            _mx_last[0] = time.monotonic()
             req = urllib.request.Request(url, data=data, method='PUT', headers={
                 'Authorization': 'Bearer ' + target['token'],
                 'Content-Type': 'application/json',
                 'User-Agent': 'feed-watch (iterion)'})
             try:
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    raw = resp.read()
+                try:
+                    with urllib.request.urlopen(req, timeout=20) as resp:
+                        raw = resp.read()
+                finally:
+                    _mx_last[0] = time.monotonic()
                 # The homeserver accepted the event: an unreadable answer
                 # only costs its id, never the delivery.
                 try:
@@ -2400,11 +2522,19 @@ tool notify_silence:
                 code = str(err.get('errcode') or '')
                 if e.code == 429 and limited < 3:
                     limited += 1
+                    # retry_after_ms first, then the Retry-After header that
+                    # newer homeservers send instead (seconds; an HTTP date
+                    # falls back to one second).
                     try:
-                        delay = float(err.get('retry_after_ms') or 1000) / 1000.0
+                        if err.get('retry_after_ms') is not None:
+                            delay = float(err.get('retry_after_ms')) / 1000.0
+                        else:
+                            delay = float(e.headers.get('Retry-After') or 1)
                     except (TypeError, ValueError):
                         delay = 1.0
-                    time.sleep(min(max(delay, 0.0), 30.0))
+                    if not delay >= 0:
+                        delay = 1.0
+                    time.sleep(min(delay, 30.0))
                     continue
                 if e.code >= 500 and transient < 1:
                     transient += 1
@@ -2697,17 +2827,21 @@ tool notify_silence:
     if webhooks_file and os.path.exists(webhooks_file):
         with open(webhooks_file, encoding='utf-8') as fh:
             whmap = json.load(fh)
-    delivered, failures, targets = 0, [], []
-    for n, (name, p, room) in enumerate(payloads):
+    # A sink that contradicts its secret entry fails the node before any
+    # post, as in notify: it is a configuration error, not a delivery one.
+    routes = []
+    for name, p, room in payloads:
         entry = whmap.get(name)
+        target = mx_target(name, entry, room) if entry else None
+        routes.append((entry, target, mx_event(text, '', name + ' silence alert') if target else None))
+    delivered, failures, targets = 0, [], []
+    for n, ((name, p, room), (entry, target, event)) in enumerate(zip(payloads, routes)):
         if not entry:
             failures.append(name + ': not in the bound webhooks secret')
             continue
         try:
-            target = mx_target(name, entry, room)
             if target:
-                mx_put(target, mx_txn(raw_id, 'silence', category, str(n), room, text),
-                       mx_event(text, '', name + ' silence alert'))
+                mx_put(target, mx_txn(raw_id, 'silence', category, str(n), room, text), event)
             else:
                 req = urllib.request.Request(entry, data=json.dumps(p).encode('utf-8'),
                                              headers={'Content-Type': 'application/json',
@@ -2716,7 +2850,7 @@ tool notify_silence:
                     pass
             delivered += 1
             targets.append(name + '->' + (room or p['channel'] or 'default'))
-        except (SystemExit, Exception) as e:
+        except Exception as e:
             failures.append(name + ': ' + type(e).__name__ + ': ' + str(e)[:200])
     # Stamp the window even when every post failed: retrying the same
     # unreachable webhook every morning adds noise, not information, and

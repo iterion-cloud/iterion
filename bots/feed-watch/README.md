@@ -36,7 +36,8 @@ mode=digest — one LLM step + deterministic delivery
   synthesize   (agent) group same-story items, web_fetch the top articles,
                        rank, write ONE digest (permission-gated, WebFetch only)
   verify_message (tool) link firewall — hard-fail if any digest URL is not
-                       drawn from the collected items
+                       drawn from the collected items (each host read
+                       the way a browser reads it)
   notify       (tool)  post to the configured sinks (webhook or Matrix
                        room); never an LLM
   commit_state (tool)  clear exactly the digested items, archive the digest

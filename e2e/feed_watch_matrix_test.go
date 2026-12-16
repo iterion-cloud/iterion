@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -31,7 +32,8 @@ const (
 type mxReq struct {
 	Method, EscapedPath, Room, Txn, Auth string
 	Content                              map[string]any
-	At                                   time.Time
+	// At is the request's arrival, Done the moment its answer was sent.
+	At, Done time.Time
 }
 
 // mxHomeserver records every send and answers each one through `answer`
@@ -40,6 +42,10 @@ type mxHomeserver struct {
 	mu     sync.Mutex
 	reqs   []mxReq
 	answer func(n int) (int, string)
+	// retryAfter, when set, rides every 429 as the Retry-After header.
+	retryAfter string
+	// delay holds every answer back, as a busy homeserver does.
+	delay time.Duration
 }
 
 func (h *mxHomeserver) handler(t *testing.T) http.HandlerFunc {
@@ -65,15 +71,25 @@ func (h *mxHomeserver) handler(t *testing.T) http.HandlerFunc {
 			Auth: r.Header.Get("Authorization"), Content: content, At: time.Now(),
 		})
 		n := len(h.reqs)
-		answer := h.answer
+		answer, delay := h.answer, h.delay
 		h.mu.Unlock()
+		time.Sleep(delay)
 		code, payload := http.StatusOK, fmt.Sprintf(`{"event_id":"$ev%d"}`, n)
 		if answer != nil {
 			code, payload = answer(n)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if code == http.StatusTooManyRequests && h.retryAfter != "" {
+			w.Header().Set("Retry-After", h.retryAfter)
+		}
 		w.WriteHeader(code)
 		fmt.Fprint(w, payload)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		h.mu.Lock()
+		h.reqs[n-1].Done = time.Now()
+		h.mu.Unlock()
 	}
 }
 
@@ -158,6 +174,9 @@ func TestFeedWatch_NotifyMatrixSink(t *testing.T) {
 		}
 		if r.Content["msgtype"] != "m.text" || r.Content["format"] != "org.matrix.custom.html" {
 			t.Fatalf("want an m.text with org.matrix.custom.html, got %v", r.Content)
+		}
+		if m, ok := r.Content["m.mentions"].(map[string]any); !ok || len(m) != 0 {
+			t.Fatalf("an empty m.mentions must switch implicit mentions off, got %v", r.Content["m.mentions"])
 		}
 		if !strings.HasPrefix(plainBody(r), msg) {
 			t.Fatalf("the plain body must carry the markdown as written: %q", tail(plainBody(r)))
@@ -352,9 +371,68 @@ func TestFeedWatch_NotifyMatrixSink(t *testing.T) {
 		}
 	})
 
+	t.Run("a 429 with only a Retry-After header waits what it says", func(t *testing.T) {
+		t.Parallel()
+		hs := &mxHomeserver{retryAfter: "0", answer: func(n int) (int, string) {
+			if n == 1 {
+				return http.StatusTooManyRequests, `{"errcode":"M_LIMIT_EXCEEDED"}`
+			}
+			return http.StatusOK, `{"event_id":"$ok"}`
+		}}
+		srv := httptest.NewServer(hs.handler(t))
+		defer srv.Close()
+		if _, logs, err := notifyMatrix(t, "Headline", []any{mxSink()}, 14000, mxSecret(t, srv.URL, nil), nil); err != nil {
+			t.Fatalf("a rate-limited send must be retried: %v\n%s", err, logs)
+		}
+		got := hs.received()
+		if len(got) != 2 {
+			t.Fatalf("want one retry, got %d sends", len(got))
+		}
+		// Retry-After: 0 — the one-second fallback would show here.
+		if gap := got[1].At.Sub(got[0].At); gap > 600*time.Millisecond {
+			t.Fatalf("the retry waited %v: the Retry-After header was ignored", gap)
+		}
+	})
+
+	t.Run("an expired bot account names the renewal", func(t *testing.T) {
+		t.Parallel()
+		hs := &mxHomeserver{answer: func(int) (int, string) {
+			return http.StatusForbidden, `{"errcode":"ORG_MATRIX_EXPIRED_ACCOUNT","error":"User account has expired"}`
+		}}
+		srv := httptest.NewServer(hs.handler(t))
+		defer srv.Close()
+		_, logs, err := notifyMatrix(t, "Headline", []any{mxSink()}, 14000, mxSecret(t, srv.URL, nil), nil)
+		if err == nil || !strings.Contains(logs, "renew it from the renewal email") {
+			t.Fatalf("an expired account must fail naming the renewal: err=%v\n%s", err, logs)
+		}
+	})
+
+	t.Run("a bad pace knob fails the Matrix sink, never a webhook-only category", func(t *testing.T) {
+		t.Parallel()
+		mm := newNotifySink()
+		mmSrv := httptest.NewServer(mm.handler())
+		defer mmSrv.Close()
+		hs := &mxHomeserver{}
+		srv := httptest.NewServer(hs.handler(t))
+		defer srv.Close()
+		secret := mxSecret(t, srv.URL, map[string]string{"w1": mmSrv.URL})
+		out, logs, err := notifyMatrix(t, "Headline", []any{map[string]any{"webhook": "w1", "channel": "#ok"}}, 14000, secret, nil,
+			"FEED_WATCH_MATRIX_PACE_SECS=1s")
+		if err != nil || out["posted"] != true {
+			t.Fatalf("a webhook-only category must not read the Matrix pace: err=%v out=%v\n%s", err, out, logs)
+		}
+		_, logs, err = notifyMatrix(t, "Headline", []any{mxSink()}, 14000, secret, nil, "FEED_WATCH_MATRIX_PACE_SECS=nan")
+		if err == nil || !strings.Contains(logs, "FEED_WATCH_MATRIX_PACE_SECS") || len(hs.received()) != 0 {
+			t.Fatalf("a bad pace must fail the Matrix sink naming the knob, sending nothing: err=%v sends=%d\n%s", err, len(hs.received()), logs)
+		}
+	})
+
+	// The pace runs from the END of a call: with a homeserver that takes
+	// 200 ms to answer, the next call still waits the whole pace after the
+	// answer (a pace counted from the start would leave ~0.1 s).
 	t.Run("calls are paced", func(t *testing.T) {
 		t.Parallel()
-		hs := &mxHomeserver{}
+		hs := &mxHomeserver{delay: 200 * time.Millisecond}
 		srv := httptest.NewServer(hs.handler(t))
 		defer srv.Close()
 		if _, logs, err := notifyMatrix(t, longDigest(8), []any{mxSink()}, 1200, mxSecret(t, srv.URL, nil), nil,
@@ -366,8 +444,8 @@ func TestFeedWatch_NotifyMatrixSink(t *testing.T) {
 			t.Fatalf("want a split digest, got %d events", len(got))
 		}
 		for i := 1; i < len(got); i++ {
-			if gap := got[i].At.Sub(got[i-1].At); gap < 250*time.Millisecond {
-				t.Fatalf("events %d and %d came %v apart, under the 0.3s pace", i, i+1, gap)
+			if gap := got[i].At.Sub(got[i-1].Done); gap < 250*time.Millisecond {
+				t.Fatalf("event %d came %v after event %d was answered, under the 0.3s pace", i+1, gap, i)
 			}
 		}
 	})
@@ -406,6 +484,151 @@ func TestFeedWatch_NotifyMatrixContract(t *testing.T) {
 			}
 			if n := len(hs.received()) + len(mm.texts("#ok")); n != 0 {
 				t.Fatalf("nothing may be sent when a sink is misconfigured, got %d sends", n)
+			}
+		})
+	}
+}
+
+// A Matrix entry whose token could not travel as one header line, or whose
+// homeserver would receive it in clear, fails before any request — and the
+// token never reaches the output.
+func TestFeedWatch_NotifyMatrixEntryChecks(t *testing.T) {
+	t.Parallel()
+	write := func(t *testing.T, entry map[string]any) string {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"mx": entry})
+		p := filepath.Join(t.TempDir(), "webhooks.json")
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	hs := &mxHomeserver{}
+	srv := httptest.NewServer(hs.handler(t))
+	defer srv.Close()
+
+	t.Run("a token with a line break", func(t *testing.T) {
+		tok := "syt_FIRSTHALF\nsyt_SECONDHALF"
+		_, logs, err := notifyMatrix(t, "Headline", []any{mxSink()}, 14000,
+			write(t, map[string]any{"type": "matrix", "homeserver": srv.URL, "access_token": tok}), nil)
+		if err == nil || !strings.Contains(logs, "bearer-token alphabet") {
+			t.Fatalf("want a refusal naming the alphabet, got err=%v\n%s", err, logs)
+		}
+		if strings.Contains(logs, "FIRSTHALF") || strings.Contains(logs, "SECONDHALF") {
+			t.Fatal("a malformed token was echoed")
+		}
+	})
+	t.Run("a plain-http homeserver off loopback", func(t *testing.T) {
+		_, logs, err := notifyMatrix(t, "Headline", []any{mxSink()}, 14000,
+			write(t, map[string]any{"type": "matrix", "homeserver": "http://matrix.example.org", "access_token": mxToken}), nil)
+		if err == nil || !strings.Contains(logs, "plain http") {
+			t.Fatalf("want a refusal of clear-text http, got err=%v\n%s", err, logs)
+		}
+	})
+	if n := len(hs.received()); n != 0 {
+		t.Fatalf("a refused entry must send nothing, got %d sends", n)
+	}
+
+	t.Run("plain http is the operator's to allow", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.2:0")
+		if err != nil {
+			t.Skipf("no 127.0.0.2 here: %v", err)
+		}
+		hs2 := &mxHomeserver{}
+		srv2 := httptest.NewUnstartedServer(hs2.handler(t))
+		srv2.Listener.Close()
+		srv2.Listener = ln
+		srv2.Start()
+		defer srv2.Close()
+		secret := write(t, map[string]any{"type": "matrix", "homeserver": srv2.URL, "access_token": mxToken})
+		if _, _, err := notifyMatrix(t, "Headline", []any{mxSink()}, 14000, secret, nil); err == nil {
+			t.Fatal("127.0.0.2 is not the loopback the default admits")
+		}
+		// NO_PROXY: an egress proxy in the environment would otherwise take
+		// the call to 127.0.0.2 (urllib only bypasses it for 127.0.0.1).
+		if _, logs, err := notifyMatrix(t, "Headline", []any{mxSink()}, 14000, secret, nil,
+			"FEED_WATCH_MATRIX_ALLOW_HTTP=1", "NO_PROXY=127.0.0.2", "no_proxy=127.0.0.2"); err != nil || len(hs2.received()) != 1 {
+			t.Fatalf("FEED_WATCH_MATRIX_ALLOW_HTTP=1 must admit plain http: err=%v sends=%d\n%s", err, len(hs2.received()), logs)
+		}
+	})
+}
+
+// The silence alert refuses a sink that contradicts its secret entry before
+// anything is posted, as notify does.
+func TestFeedWatch_SilenceAlertMatrixContract(t *testing.T) {
+	t.Parallel()
+	mm := newNotifySink()
+	mmSrv := httptest.NewServer(mm.handler())
+	defer mmSrv.Close()
+	hs := &mxHomeserver{}
+	srv := httptest.NewServer(hs.handler(t))
+	defer srv.Close()
+	wf := compileFixture(t, "feed-watch/main.bot")
+	script := feedWatchTool(t, wf, "notify_silence").Script
+	_, logs, err := runPyEnv(t, t.TempDir(), subScript(t, script, map[string]any{
+		"category": "demo", "digest_title": "Demo Watch",
+		"sinks":        []any{map[string]any{"webhook": "w1", "channel": "#ok"}, map[string]any{"webhook": "mx", "channel": "#x"}},
+		"silence_days": 3, "silence_window": 3, "silence_message": "",
+		"dry_run": false, "workspace": t.TempDir(), "state_dir": "state",
+		"state_commit": false,
+	}, mxSecret(t, srv.URL, map[string]string{"w1": mmSrv.URL})), []string{"FEED_WATCH_MATRIX_PACE_SECS=0"})
+	if err == nil || !strings.Contains(logs, "names no room") {
+		t.Fatalf("want the contradiction refused, got err=%v\n%s", err, logs)
+	}
+	if n := len(mm.texts("#ok")) + len(hs.received()); n != 0 {
+		t.Fatalf("nothing may be posted when a sink is misconfigured, got %d", n)
+	}
+}
+
+// The link firewall reads every link's host the way a browser reads the
+// href a renderer emits: userinfo, backslashes, percent-encoding, any
+// scheme case or slash count, control characters. Each REJECT case lands a
+// link on evil.test in a browser; each PASS case is a shape real digests
+// carry.
+func TestFeedWatch_VerifyMessageReadsTheBrowserHost(t *testing.T) {
+	t.Parallel()
+	wf := compileFixture(t, "feed-watch/main.bot")
+	script := feedWatchTool(t, wf, "verify_message").Script
+	items := []any{map[string]any{"url": "https://example.org/a"}}
+	verify := func(t *testing.T, msg string) (map[string]any, string, error) {
+		t.Helper()
+		return runPy(t, t.TempDir(), subScript(t, script, map[string]any{"message_markdown": msg, "items": items}, ""))
+	}
+	for _, msg := range []string{
+		"[Advisory](https://github.com]@evil.test/phish)",
+		"[Advisory](https://evil.test\\@github.com/advisories)",
+		"[Advisory](https://github.com>@evil.test/phish)",
+		"[Advisory](https://github.com<@evil.test/phish)",
+		"[Advisory](https://github.com:(x)@evil.test/phish)",
+		"[Story](https://example.org]@evil.test/)",
+		"bare https://github.com)@evil.test/x",
+		"[Avis](h\x00ttps://evil.test/phish)",
+		"[Avis](HTTPS://evil.test/phish)",
+		"[Avis](https:///evil.test/phish)",
+		"[Avis](https:evil.test/phish)",
+		"[Avis](https:\\\\evil.test/phish)",
+		"[Avis](https://%65vil.test/phish)",
+		"[Avis](https://[2001:db8::1]/phish)",
+	} {
+		t.Run("REJECT "+msg, func(t *testing.T) {
+			if _, stderr, err := verify(t, msg); err == nil || !strings.Contains(stderr, "REJECTED") {
+				t.Fatalf("the firewall let through a link a browser sends to evil.test: err=%v %s", err, stderr)
+			}
+		})
+	}
+	for _, msg := range []string{
+		"**[A](https://example.org/a)** — takeaway",
+		"[A](https://example.org)",
+		"see https://example.org/a.",
+		"[A](https://example.org:8443/p?q=1&r=2#frag)",
+		"[A](https://example.org/wiki/A_(b))",
+		"[cve](https://github.com/advisories/x), [B](https://www.example.org/b)",
+		"Le schéma `https://` reste obligatoire.",
+		"[A](https://example.org/a),[B](https://example.org/b)",
+	} {
+		t.Run("PASS "+msg, func(t *testing.T) {
+			if out, stderr, err := verify(t, msg); err != nil || out["message_markdown"] != msg {
+				t.Fatalf("a legitimate digest was rejected or altered: err=%v %s", err, stderr)
 			}
 		})
 	}
@@ -475,13 +698,24 @@ func TestFeedWatch_PlanValidatesMatrixRoom(t *testing.T) {
 		want string
 	}{
 		{"an alias is not a room id", map[string]any{"webhook": "mx", "room": "#veille:hs.test"}, "is not a Matrix room id"},
-		{"a room id without a server", map[string]any{"webhook": "mx", "room": "!opaque"}, "is not a Matrix room id"},
+		{"a bare sigil", map[string]any{"webhook": "mx", "room": "!"}, "is not a Matrix room id"},
+		{"a room id with an empty opaque part", map[string]any{"webhook": "mx", "room": "!:hs.test"}, "is not a Matrix room id"},
+		{"a room id with a space", map[string]any{"webhook": "mx", "room": "!a b:hs.test"}, "is not a Matrix room id"},
 		{"a room and a channel", map[string]any{"webhook": "mx", "room": mxRoom, "channel": "#x"}, "names both a Matrix room and a channel"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := planWith(t, []any{tc.sink})
 			if err == nil || !strings.Contains(out, tc.want) {
 				t.Fatalf("want plan to refuse with %q, got err=%v: %s", tc.want, err, out)
+			}
+		})
+	}
+	// Room version 12 ids carry no server part; ports and IPv6 servers are
+	// ordinary room ids too.
+	for _, id := range []string{"!31hneApxJ_1o-63DmFrpeqnkFfWppnzWso1JvH3ogLM", "!abc:example.org:8448", "!abc:[2001:db8::1]:8448"} {
+		t.Run("accepts "+id, func(t *testing.T) {
+			if out, err := planWith(t, []any{map[string]any{"webhook": "mx", "room": id}}); err != nil {
+				t.Fatalf("a valid room id was refused: %v %s", err, out)
 			}
 		})
 	}
@@ -540,7 +774,8 @@ func TestFeedWatch_MatrixMarkdownToHTML(t *testing.T) {
 		{"1. a\n2. b", "<ol><li>a</li><li>b</li></ol>"},
 		{"`x<y`", "<p><code>x&lt;y</code></p>"},
 		{"<script>alert(1)</script>", "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>"},
-		{`[t](https://e.x/a"b)`, `<p><a href="https://e.x/a&quot;b">t</a></p>`},
+		// A quote never enters an href: the link stops before it.
+		{`[t](https://e.x/a"b)`, `<p>[t](<a href="https://e.x/a">https://e.x/a</a>"b)</p>`},
 		{"[t](javascript:alert(1))", "<p>[t](javascript:alert(1))</p>"},
 		{"see https://e.x/a_b_c.", `<p>see <a href="https://e.x/a_b_c">https://e.x/a_b_c</a>.</p>`},
 		{"[W](https://e.x/A_(b))", `<p><a href="https://e.x/A_(b)">W</a></p>`},
@@ -552,8 +787,23 @@ func TestFeedWatch_MatrixMarkdownToHTML(t *testing.T) {
 		{"_(1/3)_", "<p><em>(1/3)</em></p>"},
 		{"```\n<b>raw</b>\n```", "<pre><code>&lt;b&gt;raw&lt;/b&gt;</code></pre>"},
 		// NUL delimits the converter's own placeholders: a digest carrying
-		// one must neither crash it nor reach a stashed fragment.
-		{"a\x000\x00b", "<p>a0b</p>"},
+		// one must neither crash it, nor reach a stashed fragment, nor —
+		// dropped — splice a scheme back together.
+		{"a\x000\x00b", "<p>a\ufffd0\ufffdb</p>"},
+		{"[x](h\x00ttps://evil.test/p)", "<p>[x](h\ufffdttps://evil.test/p)</p>"},
+		{"```\na\x00b\n```", "<pre><code>a\ufffdb</code></pre>"},
+		// A URL another parser reads differently is never a link target:
+		// the link stops where the firewall's host stops.
+		{"[A](https://github.com]@evil.test/x)", `<p>[A](<a href="https://github.com">https://github.com</a>]@evil.test/x)</p>`},
+		{"https://github.com)@evil.test/x", `<p><a href="https://github.com">https://github.com</a>)@evil.test/x</p>`},
+		{"[A](https://a.org/x\\y)", `<p>[A](<a href="https://a.org/x">https://a.org/x</a>\y)</p>`},
+		{"[A](https://%65vil.test/x)", "<p>[A](https://%65vil.test/x)</p>"},
+		{"[A](https://a.org:8443/p?q=1&r=2#f)", `<p><a href="https://a.org:8443/p?q=1&amp;r=2#f">A</a></p>`},
+		// A numbered list continued from an earlier part keeps its numbers.
+		{"6. a\n7. b", `<ol start="6"><li>a</li><li>b</li></ol>`},
+		// Nested quotes fold into one level instead of one recursion each.
+		{"> > deep", "<blockquote><p>deep</p></blockquote>"},
+		{strings.Repeat(">", 1200) + " x", "<blockquote><p>x</p></blockquote>"},
 	}
 	var mds []string
 	for _, c := range cases {

@@ -22,13 +22,13 @@ ordinary account (its email prefixed `bot-`, renewed by email like any
 other) whose access token posts through the Matrix Client-Server API.
 A sink whose `webhooks` entry is
 `{"type": "matrix", "homeserver": URL, "access_token": TOKEN}` and
-which names a room id (`"room": "!opaque:server"`) gets one
-`m.room.message` per message:
+which names a room id (`"room": "!opaque:server"`, or `"!opaque"` for a
+room of version 12 and later) gets one `m.room.message` per message:
 
 ```
 PUT {homeserver}/_matrix/client/v3/rooms/{room}/send/m.room.message/{txnId}
 Authorization: Bearer <token>
-{"msgtype": "m.text", "body": "<markdown>", "format": "org.matrix.custom.html", "formatted_body": "<html>"}
+{"msgtype": "m.text", "body": "<markdown>", "format": "org.matrix.custom.html", "formatted_body": "<html>", "m.mentions": {} }
 ```
 
 - **The room is unencrypted.** The bot holds no end-to-end keys; on
@@ -37,17 +37,28 @@ Authorization: Bearer <token>
   joined the room (invite it, then join).
 - **One token, reused.** Obtained once by logging the bot account in
   (its own device); logging that device out revokes it. Tchap asks
-  bots never to log in per call.
+  bots never to log in per call. A token outside the bearer-token
+  alphabet (a pasted line break) is refused without being printed.
+- **https only.** A plain-http homeserver is refused, since the token
+  would travel in clear; loopback (`127.0.0.1`, `localhost`, `[::1]`)
+  is admitted, and `FEED_WATCH_MATRIX_ALLOW_HTTP=1` admits any on a
+  trusted network.
 - **HTML** is converted from the digest markdown (headings, paragraphs,
-  lists, bold, italic, code, links, quotes, rules), every piece of text
-  escaped: no raw HTML from a digest reaches the room. The markdown
-  stays in `body` for clients without HTML.
+  lists — a numbered one keeps its first number —, bold, italic, code,
+  links, quotes folded to one level, rules), every piece of text
+  escaped: no raw HTML from a digest reaches the room. Only a URL with
+  a plain host (no userinfo, no backslash, no percent-encoding) becomes
+  a link, so the href is the host the link firewall checked. The
+  markdown stays in `body` for clients without HTML.
+- **No mentions.** The event carries an empty `m.mentions`: a member's
+  display name or `@room` in a digest pings nobody.
 - **Provenance** rides a `<details>` fold in the last message's HTML
   (Matrix has no Blocks); the run link stays in the text.
-- **Pacing and retries** — one call per second
-  (`FEED_WATCH_MATRIX_PACE_SECS` overrides it); a 429 waits the
-  advertised `retry_after_ms` (at most 3 times, 30 s each), a 5xx or a
-  network error is retried once. Every retry reuses the message's
+- **Pacing and retries** — one call per second, counted from the end
+  of the previous call (`FEED_WATCH_MATRIX_PACE_SECS` overrides it,
+  read only when a Matrix sink posts); a 429 waits the advertised
+  `retry_after_ms`, else the `Retry-After` header (at most 3 times,
+  30 s each), a 5xx or a network error is retried once. Every retry reuses the message's
   transaction id, which is derived from the run, so the homeserver
   drops a duplicate instead of posting it twice — a resumed run that
   replays a part is deduplicated the same way.
@@ -136,7 +147,9 @@ ends green having permanently dropped what it never delivered.
    expired: log the bot account in again and replace `access_token` in
    the `webhooks` entry. `M_FORBIDDEN` — the bot is not a member of the
    room (invite it and have it join) or may not send there.
-   `M_NOT_FOUND` — the room id is wrong. The token is never printed;
+   `M_NOT_FOUND` — the room id is wrong. `ORG_MATRIX_EXPIRED_ACCOUNT`
+   — the bot account expired (Tchap renews accounts by email): renew
+   it from the email sent to its address. The token is never printed;
    the error names the errcode and the remedy.
 6. The digest itself is always recoverable from the run artifacts
    (`synthesize` output) and `<state_dir>/<category>/digests/*.md`.
