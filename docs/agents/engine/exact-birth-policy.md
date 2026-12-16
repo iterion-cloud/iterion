@@ -57,9 +57,10 @@ ledger transition another process makes between the re-read and the write
 is not excluded. Outside a tagged test the ledger reads absent, so neither
 window opens; they are P15a's to close.
 
-**Two kinds of birth.** `store.NewRunInvocation` leaves the binding to the
-store. Its caller sets neither format nor protocol; a child's context carries
-its parent's binding, and the child shares the parent's format, protocol and
+**Two kinds of birth.** `store.NewRunInvocation` and a launch preimage (a
+sub-bot's under its lease's reservation too) leave the binding to the store.
+Their caller sets neither format nor protocol; a child's context carries its
+parent's binding, and the child shares the parent's format, protocol and
 observed birth (D4) or is refused. An explicit binding (the legacy creators,
 `NewLegacyRunInvocation`, the value-format suites) is honoured while the store
 births legacy; once it births exact, only Exact × Incarnation is born. The

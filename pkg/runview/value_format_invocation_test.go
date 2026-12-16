@@ -120,9 +120,11 @@ func TestPrepareSubbotInvocationPreservesParentAndRefusesDowngrade(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			inv, err := PrepareSubbotInvocation(ctx, s, "parent", store.RunCreateSpec{ID: "child", Inputs: map[string]any{"a": "b"}})
+			inv, err := PrepareSubbotInvocation(ctx, s, "parent", subbotTestLaunch(t, ctx, "child", "parent", "", "", map[string]any{"a": "b"}))
 			if format == 2 {
-				if !errors.Is(err, store.ErrValueFormatCapability) {
+				// An Exact-format parent on a store that births legacy: the
+				// child would share a binding its store does not birth.
+				if !errors.Is(err, ErrSubbotLineageRefused) || !errors.Is(err, store.ErrBirthRefused) {
 					t.Fatal(err)
 				}
 				if _, e := s.LoadRun(t.Context(), "child"); !errors.Is(e, store.ErrRunNotFound) {

@@ -10,6 +10,18 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
+// subbotTestLaunch freezes the launch preimage of sub-bot child id under ctx,
+// which carries the binding of its parent parentID: the launch
+// a launcher builds with runtime.LaunchPreimageOf, with no engine option.
+func subbotTestLaunch(t testing.TB, ctx context.Context, id, parentID, workflow string, status store.RunStatus, inputs map[string]any) *store.RunLaunchPreimage {
+	t.Helper()
+	p, err := store.FreezeRunLaunch(ctx, &store.Run{ID: id, WorkflowName: workflow, ParentRunID: parentID, Status: status, Inputs: inputs})
+	if err != nil {
+		t.Fatalf("freeze the launch of child %s: %v", id, err)
+	}
+	return p
+}
+
 func TestPrepareSubbotInvocationRequiresOriginalParentBinding(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -19,7 +31,7 @@ func TestPrepareSubbotInvocationRequiresOriginalParentBinding(t *testing.T) {
 		want    error
 	}{
 		{"legacy bound", 1, "parent", false, nil},
-		{"exact bound", 2, "parent", false, store.ErrValueFormatCapability},
+		{"exact bound", 2, "parent", false, ErrSubbotLineageRefused},
 		{"foreign binding", 1, "foreign", false, store.ErrValueFormatChanged},
 		{"canceled legacy", 1, "parent", true, context.Canceled},
 		{"unbound exact parent", 2, "", false, store.ErrValueFormatCapability},
@@ -47,7 +59,13 @@ func TestPrepareSubbotInvocationRequiresOriginalParentBinding(t *testing.T) {
 			if tc.cancel {
 				cancel()
 			}
-			inv, e := PrepareSubbotInvocation(ctx, st, "parent", store.RunCreateSpec{ID: "child", Inputs: map[string]any{"x": "child"}})
+			// The launch is frozen under the parent's binding, as a launcher
+			// freezes it; the seam judges the binding ctx carries.
+			bound, e := store.WithRunValueFormat(t.Context(), store.RunValueFormat{RunID: "parent", Format: tc.format})
+			if e != nil {
+				t.Fatal(e)
+			}
+			inv, e := PrepareSubbotInvocation(ctx, st, "parent", subbotTestLaunch(t, bound, "child", "parent", "", "", map[string]any{"x": "child"}))
 			t.Logf("error=%v ownedBirth=%v", e, inv.OwnedBirth)
 			if tc.want != nil {
 				if !errors.Is(e, tc.want) {

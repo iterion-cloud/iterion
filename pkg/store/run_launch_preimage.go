@@ -481,11 +481,57 @@ func (p *RunLaunchPreimage) Admit(ctx context.Context, a RunLaunchAdmission) err
 // path. A preimage holding what no creation spec states (an admission
 // output, a park, a submission attempt, a birth status) has none.
 func (p *RunLaunchPreimage) creationSpec() (RunCreateSpec, error) {
-	if p.admitted || p.park != nil || p.submission || p.spec.Status != "" {
-		return RunCreateSpec{}, fmt.Errorf("%w: run %s holds an admission output, a park, a submission attempt or a birth status, which no creation spec states", ErrRunLaunchPreimage, p.spec.ID)
+	if p.spec.Status != "" {
+		return RunCreateSpec{}, fmt.Errorf("%w: run %s holds a birth status, which no creation spec states", ErrRunLaunchPreimage, p.spec.ID)
+	}
+	return p.reservedCreationSpec()
+}
+
+// reservedCreationSpec is creationSpec with the birth status the launch
+// states, which a reservation's Publish takes (LaunchBirthInvocation with a
+// reservation that publishes no preimage).
+func (p *RunLaunchPreimage) reservedCreationSpec() (RunCreateSpec, error) {
+	if p.admitted || p.park != nil || p.submission {
+		return RunCreateSpec{}, fmt.Errorf("%w: run %s holds an admission output, a park or a submission attempt, which no creation spec states", ErrRunLaunchPreimage, p.spec.ID)
 	}
 	inputs := p.launch.Inputs
-	return RunCreateSpec{ID: p.spec.ID, WorkflowName: p.spec.WorkflowName, ParentRunID: p.spec.ParentRunID, BotID: p.spec.BotID, Inputs: inputs}, nil
+	return RunCreateSpec{ID: p.spec.ID, WorkflowName: p.spec.WorkflowName, ParentRunID: p.spec.ParentRunID, BotID: p.spec.BotID, Inputs: inputs, Status: p.spec.Status}, nil
+}
+
+// RunID is the ID of the run p births.
+func (p *RunLaunchPreimage) RunID() string { return p.spec.ID }
+
+// ParentRunID is the parent p's run names, empty for a root.
+func (p *RunLaunchPreimage) ParentRunID() string { return p.spec.ParentRunID }
+
+// CheckReservedLaunch is a RunLaunchReservation's check of p before it reads
+// anything: p is the launch of the run id the reservation holds, and a birth
+// the reservation can publish. A child shares its parent's format (ADR-181
+// D4), which its preimage captured, so a child whose parent is in another
+// format than the reservation's is refused here; any other birth is held to
+// format by the store's own check of what it minted. A park parks a queued
+// launch, never a reserved one, which executes at once.
+func CheckReservedLaunch(p *RunLaunchPreimage, id string, format ValueFormat) error {
+	if p == nil {
+		return fmt.Errorf("%w: no preimage", ErrRunLaunchPreimage)
+	}
+	if p.spec.ID != id {
+		return fmt.Errorf("%w: the reservation holds run %s, and the preimage is run %s's", ErrValueFormatChanged, id, p.spec.ID)
+	}
+	if p.park != nil || p.submission {
+		return fmt.Errorf("%w: run %s is reserved for an execution that starts at once, and its preimage parks or records a queued submission", ErrRunLaunchPreimage, id)
+	}
+	inherited := p.spec.Format
+	if p.spec.storeBinding {
+		if p.spec.ParentRunID == "" {
+			return nil
+		}
+		inherited = p.spec.parentFormat.Format
+	}
+	if inherited != format {
+		return fmt.Errorf("%w: run %s was reserved in format %d, and its preimage is born in format %d", ErrValueFormatChanged, id, format, inherited)
+	}
+	return nil
 }
 
 // RecordSubmissionAttempt makes the birth record its queued attempt as the

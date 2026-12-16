@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -50,7 +51,17 @@ func (NewRunInvocation) runInvocationPreparation() {}
 // The engine's start then stamps and saves the rest of the launch, as every
 // legacy start does. A preimage carrying an admission output, a park or a
 // submission attempt has no such spec, and is refused there.
-type LaunchBirthInvocation struct{ Preimage *RunLaunchPreimage }
+//
+// Reservation, when set, publishes the birth through the reservation its
+// launcher took before preparing it (a sub-bot child's lease, RunBirthStore):
+// a RunLaunchReservation publishes the preimage; any other reservation
+// publishes its creation spec, legacy only, as a ReservedRunInvocation does.
+// As for a ReservedRunInvocation, a receipt the publication returns beside an
+// error is owned and returned with it, for the caller to retire.
+type LaunchBirthInvocation struct {
+	Preimage    *RunLaunchPreimage
+	Reservation RunBirthReservation
+}
 
 func (LaunchBirthInvocation) runInvocationPreparation() {}
 
@@ -65,6 +76,7 @@ type PreparedRunInvocation struct {
 	birthIdentity string
 	birthID       string
 	birthFormat   ValueFormat
+	birthProtocol RunDataProtocol
 	birthEpoch    string
 	birthVersion  int64
 	birthStatus   RunStatus
@@ -129,7 +141,7 @@ func prepareLegacyRunInvocation(ctx context.Context, runs RunStore, spec RunCrea
 // ownedBirth is the prepared invocation of a birth this caller created: the
 // receipt r, its original format and the context bound to it.
 func ownedBirth(ctx context.Context, r *Run, format ValueFormat) PreparedRunInvocation {
-	result := PreparedRunInvocation{Context: ctx, Run: r, OwnedBirth: true, birthIdentity: r.BirthID, birthID: r.ID, birthFormat: format, birthEpoch: r.ExecutionEpoch, birthVersion: r.CASVersion, birthStatus: r.Status}
+	result := PreparedRunInvocation{Context: ctx, Run: r, OwnedBirth: true, birthIdentity: r.BirthID, birthID: r.ID, birthFormat: format, birthProtocol: r.DataProtocol, birthEpoch: r.ExecutionEpoch, birthVersion: r.CASVersion, birthStatus: r.Status}
 	if r.QueuedAt != nil {
 		copy := *r.QueuedAt
 		result.birthQueuedAt = &copy
@@ -203,6 +215,9 @@ func prepareLaunchBirthInvocation(ctx context.Context, runs RunStore, p LaunchBi
 	if p.Preimage == nil {
 		return PreparedRunInvocation{}, fmt.Errorf("%w: no preimage", ErrRunLaunchPreimage)
 	}
+	if p.Reservation != nil {
+		return prepareReservedLaunchBirth(ctx, p.Preimage, p.Reservation)
+	}
 	if AsRunLaunchCreator(runs) == nil {
 		spec, err := p.Preimage.creationSpec()
 		if err != nil {
@@ -218,25 +233,90 @@ func prepareLaunchBirthInvocation(ctx context.Context, runs RunStore, p LaunchBi
 	if r == nil || r.ID != id || r.ParentRunID != parentID {
 		return PreparedRunInvocation{}, fmt.Errorf("%w: born run differs from %q", ErrValueFormatChanged, id)
 	}
-	format, err := NormalizeValueFormat(r.FormatVersion)
+	bound, format, err := bindBornRun(ctx, r)
 	if err != nil {
 		return PreparedRunInvocation{}, err
 	}
-	birth := WithoutRunDataBinding(ctx)
-	bound, err := WithRunValueFormat(birth, RunValueFormat{RunID: r.ID, Format: format})
+	return ownedBirth(bound, r, format), bound.Err()
+}
+
+// bindBornRun binds ctx to the run r a launch birth returned, and to no other
+// run (ADR-181 D4): the binding ctx carries for another run, a child's
+// parent's, is dropped, and the born run's own is installed. A run born
+// Exact × Incarnation is bound by its format and its data binding, birth
+// identity included; a run born legacy by its format alone, as a
+// NewLegacyRunInvocation is. Every write of the born run made under the
+// returned context then reaches its birth, never the parent's.
+func bindBornRun(ctx context.Context, r *Run) (context.Context, ValueFormat, error) {
+	format, err := NormalizeValueFormat(r.FormatVersion)
 	if err != nil {
-		return PreparedRunInvocation{}, err
+		return nil, 0, err
+	}
+	bound, err := WithRunValueFormat(WithoutRunDataBinding(ctx), RunValueFormat{RunID: r.ID, Format: format})
+	if err != nil {
+		return nil, 0, err
 	}
 	if r.DataProtocol != HistoricalRunData {
 		binding, err := CaptureRunDataBinding(RunDataHeader{RunID: r.ID, Format: format, Protocol: r.DataProtocol, BirthID: r.BirthID})
 		if err != nil {
-			return PreparedRunInvocation{}, err
+			return nil, 0, err
 		}
 		if bound, err = WithRunDataBinding(bound, binding); err != nil {
-			return PreparedRunInvocation{}, err
+			return nil, 0, err
 		}
 	}
-	return ownedBirth(bound, r, format), birth.Err()
+	return bound, format, nil
+}
+
+// prepareReservedLaunchBirth publishes p through the reservation its launcher
+// holds (LaunchBirthInvocation.Reservation) and binds the prepared context to
+// the receipt (bindBornRun). A publication that returns its receipt beside an
+// error keeps the ownership a ReservedRunInvocation keeps: a validated receipt
+// is owned and returned with the error, a pure cancellation classified
+// (IsRunBirthPublicationCancellation), and the caller retires it.
+func prepareReservedLaunchBirth(ctx context.Context, p *RunLaunchPreimage, reservation RunBirthReservation) (PreparedRunInvocation, error) {
+	id, parentID := p.spec.ID, p.spec.ParentRunID
+	var r *Run
+	var publishErr error
+	if publisher, ok := reservation.(RunLaunchReservation); ok {
+		r, publishErr = publisher.PublishLaunch(ctx, p)
+	} else {
+		// A reservation that publishes no preimage publishes the creation
+		// spec, in the historical format, under the store's birth policy.
+		spec, err := p.reservedCreationSpec()
+		if err != nil {
+			return PreparedRunInvocation{}, fmt.Errorf("%w: %T publishes no launch preimage (RunLaunchReservation)", err, reservation)
+		}
+		spec.Format = LegacyValueFormat
+		legacy, err := WithRunValueFormat(WithoutRunDataBinding(ctx), RunValueFormat{RunID: id, Format: LegacyValueFormat})
+		if err != nil {
+			return PreparedRunInvocation{}, err
+		}
+		r, publishErr = reservation.Publish(legacy, spec)
+	}
+	if r == nil {
+		if publishErr != nil {
+			return PreparedRunInvocation{}, publishErr
+		}
+		return PreparedRunInvocation{}, fmt.Errorf("%w: publication returned no receipt", ErrValueFormatCapability)
+	}
+	// Validate the receipt even when acknowledgement failed: an invalid or
+	// foreign receipt never manufactures cleanup ownership.
+	if r.ID != id || r.ParentRunID != parentID || r.BirthID == "" || r.ExecutionEpoch == "" || r.CASVersion < 1 || !r.Status.CanStartExecution() || p.spec.Status != "" && r.Status != p.spec.Status {
+		return PreparedRunInvocation{}, errors.Join(publishErr, fmt.Errorf("%w: publication receipt differs from declared birth", ErrValueFormatChanged))
+	}
+	bound, format, err := bindBornRun(ctx, r)
+	if err != nil {
+		return PreparedRunInvocation{}, errors.Join(publishErr, err)
+	}
+	result := ownedBirth(bound, r, format)
+	if publishErr == nil {
+		publishErr = bound.Err()
+	}
+	if publishErr != nil {
+		return result, &runBirthPublicationFailure{cause: publishErr, cancellation: pureBirthCancellation(publishErr, bound.Err())}
+	}
+	return result, nil
 }
 
 // RequireRunValueFormat distinguishes a captured legacy invocation from an
@@ -264,6 +344,23 @@ func (p PreparedRunInvocation) OriginalBirth() (RunValueFormat, RunExecutionExpe
 		expected.QueuedAt = &copy
 	}
 	return RunValueFormat{RunID: p.birthID, Format: p.birthFormat}, expected, true
+}
+
+// BindOriginalBirth returns ctx bound to the run this invocation's caller
+// birthed, and to no other run: the binding ctx carries for another run (a
+// sub-bot parent's) is dropped, and the birth's own is installed from the
+// original receipt, as bindBornRun binds a prepared context. A context of
+// ctx's lifetime that reads or writes the born run apart from the prepared
+// context (a parent parked on its child) is built with it.
+func (p PreparedRunInvocation) BindOriginalBirth(ctx context.Context) (context.Context, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
+	}
+	if _, _, ok := p.OriginalBirth(); !ok {
+		return nil, fmt.Errorf("%w: the invocation holds no original birth", ErrValueFormatCapability)
+	}
+	bound, _, err := bindBornRun(ctx, &Run{ID: p.birthID, FormatVersion: int(p.birthFormat), DataProtocol: p.birthProtocol, BirthID: p.birthIdentity})
+	return bound, err
 }
 
 // CheckLegacyRunInvocationFormat checks only the format supported by the

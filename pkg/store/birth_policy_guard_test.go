@@ -32,11 +32,14 @@ var birthPolicyConsults = map[string]bool{"ResolveBirth": true, "RequireLegacyBi
 
 // birthCreationNames name the declarations that birth a run: a method or
 // function so named, outside tests, is a creation path. Publish counts when
-// one of its parameters is a RunCreateSpec.
-var birthCreationNames = map[string]bool{"CreateRun": true, "CreateChildRun": true, "CreateQueuedRun": true, "CreateRunWithValueFormat": true, "SaveRun": true, "SaveParkedLaunchRun": true, "Publish": true, "SealRunLaunch": true, "PersistLaunchBirth": true}
+// one of its parameters is a RunCreateSpec; PublishLaunch is a reservation's
+// publication of a launch preimage (RunLaunchReservation).
+var birthCreationNames = map[string]bool{"CreateRun": true, "CreateChildRun": true, "CreateQueuedRun": true, "CreateRunWithValueFormat": true, "SaveRun": true, "SaveParkedLaunchRun": true, "Publish": true, "PublishLaunch": true, "SealRunLaunch": true, "PersistLaunchBirth": true}
 
 const (
 	fsCreate      = "pkg/store/run_create_fs.go FilesystemRunStore.CreateRunWithValueFormat"
+	fsPublish     = "pkg/store/run_birth_fs.go filesystemRunBirth.publish"
+	launchPersist = "pkg/store/launch_persistence.go PersistLaunchBirth"
 	fsNewRun      = "pkg/store/run_create_fs.go FilesystemRunStore.newRunFromSpec"
 	fsSeal        = "pkg/store/run_create_fs.go FilesystemRunStore.SealRunLaunch"
 	fsWriteLocked = "pkg/store/store_run.go FilesystemRunStore.writeRunLockedContext"
@@ -56,14 +59,16 @@ var birthPaths = map[string]birthHop{
 	"pkg/store/store_run.go FilesystemRunStore.CreateRun":       {call: "CreateRunWithValueFormat", next: fsCreate},
 	"pkg/store/store_run.go FilesystemRunStore.CreateChildRun":  {call: "CreateRunWithValueFormat", next: fsCreate},
 	"pkg/store/store_run.go FilesystemRunStore.CreateQueuedRun": {call: "CreateRunWithValueFormat", next: fsCreate},
-	fsCreate: {call: "SealRunLaunch", next: fsSeal},
-	"pkg/store/launch_persistence.go PersistLaunchBirth": {call: "SealRunLaunch", decorates: true},
+	fsCreate:      {call: "SealRunLaunch", next: fsSeal},
+	launchPersist: {call: "SealRunLaunch", decorates: true},
 	fsSeal:        {call: "Verify", next: launchVerify},
 	fsNewRun:      {call: "ResolveLaunchBirth", next: launchResolve},
 	launchResolve: {call: "ResolveBirth"},
 	launchVerify:  {call: "ResolveBirth"},
-	"pkg/store/run_birth_fs.go filesystemRunBirth.Publish": {call: "newRunFromSpec", next: fsNewRun},
-	"pkg/store/store_run.go FilesystemRunStore.SaveRun":    {call: "writeRunLockedContext", next: fsWriteLocked},
+	"pkg/store/run_birth_fs.go filesystemRunBirth.Publish":       {call: "publish", next: fsPublish},
+	"pkg/store/run_birth_fs.go filesystemRunBirth.PublishLaunch": {call: "publish", next: fsPublish},
+	fsPublish: {call: "newRunFromSpec", next: fsNewRun},
+	"pkg/store/store_run.go FilesystemRunStore.SaveRun": {call: "writeRunLockedContext", next: fsWriteLocked},
 	fsWriteLocked: {call: "writeRunLockedWithNextEpoch", next: fsWriteTail},
 	fsWriteTail:   {call: "RequireLegacyBirth"},
 	"pkg/store/run_create.go CreateRunWithValueFormat": {call: "RequireLegacyBirth"},
@@ -71,13 +76,13 @@ var birthPaths = map[string]birthHop{
 	"pkg/store/mongo/runs.go Store.CreateChildRun":     {call: "CreateRunWithValueFormat", next: mongoCreate},
 	mongoCreate:  {call: "resolveLaunch", next: mongoResolve},
 	mongoResolve: {call: "ResolveLaunchBirth", next: launchResolve},
-	"pkg/store/mongo/run_create.go Store.SealRunLaunch":               {call: "resolveLaunch", next: mongoResolve},
-	"pkg/store/mongo/run_create.go Store.insertRunLaunchIn":           {call: "Verify", next: launchVerify},
-	"pkg/store/mongo/run_birth.go runBirth.Publish":                   {call: "CreateRunWithValueFormat", next: mongoCreate},
-	"pkg/store/mongo/runs.go Store.SaveRun":                           {call: "saveRun", next: mongoSave},
-	mongoSave:                                                         {call: "RequireLegacyBirth"},
-	"pkg/store/mongo/capacity_transit.go Store.SaveParkedLaunchRun":   {call: "saveRun", next: mongoSave},
-	"pkg/dispatcher/heartbeat_store.go heartbeatStore.CreateChildRun": {call: "CreateChildRun", decorates: true},
+	"pkg/store/mongo/run_create.go Store.SealRunLaunch":             {call: "resolveLaunch", next: mongoResolve},
+	"pkg/store/mongo/run_create.go Store.insertRunLaunchIn":         {call: "Verify", next: launchVerify},
+	"pkg/store/mongo/run_birth.go runBirth.Publish":                 {call: "CreateRunWithValueFormat", next: mongoCreate},
+	"pkg/store/mongo/run_birth.go runBirth.PublishLaunch":           {call: "PersistLaunchBirth", next: launchPersist},
+	"pkg/store/mongo/runs.go Store.SaveRun":                         {call: "saveRun", next: mongoSave},
+	mongoSave:                                                       {call: "RequireLegacyBirth"},
+	"pkg/store/mongo/capacity_transit.go Store.SaveParkedLaunchRun": {call: "saveRun", next: mongoSave},
 }
 
 // birthPrimitiveExempt names the declarations that write a run document
@@ -265,16 +270,16 @@ const birthStoreImport = "github.com/iterion-cloud/iterion/pkg/store"
 // botreplay's record (pkg/botreplay) and the engine's own direct birth
 // (pkg/runtime/engine_run.go). Nor does the fork (Exact P7b,
 // pkg/runview/fork.go): a legacy child through store.NewRunInvocation, an
-// Exact one from its launch preimage. A denied name at any of them is red.
+// Exact one from its launch preimage. Neither do the sub-bot children of the
+// four sub-bot launchers, through the lease seam
+// (pkg/runview/subbot_invocation.go), the pipeline-queued root
+// (pkg/runview/pipeline_scheduler.go), the operator MCP's local run
+// (pkg/operatormcp/tools_local.go) and the dispatcher's heartbeat decorator,
+// which births nothing of its own (Exact P7a). A denied name at any of them is
+// red.
 var birthSites = map[string]birthSite{
-	"pkg/runview/subbot_invocation.go PrepareSubbotInvocation NewLegacyRunInvocation":      {count: 1, arm: "P7a #3954", policy: "a sub-bot child births legacy through its creation spec: under an exact policy the store refuses its explicit binding (ResolveBirth), and an exact parent is refused before (CheckSubbotBirthInvocation)"},
-	"pkg/runview/subbot_invocation.go SubbotLease.PrepareInvocation ReservedRunInvocation": {count: 1, arm: "P7a #3954", policy: "a reserved sub-bot child births legacy through its creation spec, refused as PrepareSubbotInvocation's is"},
-	"pkg/runview/pipeline_scheduler.go Service.enqueuePipeline CreateQueuedRun":            {count: 1, arm: "P7a #3954", policy: "a pipeline-queued root births legacy through CreateQueuedRun, refused under an exact policy (ResolveBirth)"},
-	"pkg/operatormcp/tools_local.go handleLocalRun CreateRun":                              {count: 1, arm: "P7a #3954", policy: "the operator MCP's local launch births legacy through CreateRun, refused under an exact policy (ResolveBirth)"},
-	"pkg/dispatcher/heartbeat_store.go heartbeatStore.CreateChildRun CreateChildRun":       {count: 1, arm: "P7a #3954", policy: "the heartbeat decorator forwards a child birth to the wrapped store's creation, which the store's birth inventory holds (birthPaths)"},
-	"pkg/dispatcher/heartbeat_store.go heartbeatStore.CreateChildRun CreateRun":            {count: 1, arm: "P7a #3954", policy: "the heartbeat decorator forwards a child birth to the wrapped store's creation, which the store's birth inventory holds (birthPaths)"},
-	"pkg/runview/detached.go Service.launchDetached CreateRun":                             {count: 1, arm: "detached launcher (no unit yet)", policy: "the detached launch births legacy through CreateRun for its `iterion run --background` subprocess, which holds the engine, refused under an exact policy (ResolveBirth)"},
-	"pkg/server/cloudpublisher/publisher.go Publisher.SubmitLaunch SaveParkedLaunchRun":    {count: 1, arm: "P8a #3957", policy: "the publisher's parked launch saves a whole document, refused under an exact policy (RequireLegacyBirth)"},
+	"pkg/runview/detached.go Service.launchDetached CreateRun":                          {count: 1, arm: "detached launcher (no unit yet)", policy: "the detached launch births legacy through CreateRun for its `iterion run --background` subprocess, which holds the engine, refused under an exact policy (ResolveBirth)"},
+	"pkg/server/cloudpublisher/publisher.go Publisher.SubmitLaunch SaveParkedLaunchRun": {count: 1, arm: "P8a #3957", policy: "the publisher's parked launch saves a whole document, refused under an exact policy (RequireLegacyBirth)"},
 }
 
 // TestEveryBirthSiteIsInventoried is the AST guard of ADR-181 D5(b). It

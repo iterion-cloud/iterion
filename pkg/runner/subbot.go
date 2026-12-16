@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -245,7 +246,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		}
 		// Only a fresh child needs a birth capability; existing-child reads
 		// remain available to an exact parent with its original binding.
-		if _, err := runview.CheckSubbotBirthInvocation(ctx, req.ParentRunID); err != nil {
+		if _, err := runview.CheckSubbotBirthInvocation(ctx, r.cfg.Store, req.ParentRunID); err != nil {
 			return nil, err
 		}
 
@@ -446,7 +447,8 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 
 		// The parent's original format stays the child's lease context: the
 		// read is bound (readRun), the context it returns is not handed on —
-		// the child's birth and writes carry no data binding of the parent's.
+		// the child's birth and writes carry no data binding of the parent's:
+		// the child's prepared context carries its own (PrepareInvocation).
 		if parent, err := readRun(ctx, r.cfg.Store, req.ParentRunID); err == nil {
 			parentCtx, berr := store.BindRunValueFormat(ctx, parent)
 			if berr != nil {
@@ -455,6 +457,111 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 			ctx = parentCtx
 		} else if !errors.Is(err, store.ErrRunNotFound) {
 			return nil, err
+		}
+
+		// Capture what the child emits — the terminal-node output a
+		// contractless subbot returns, plus the per-node outputs a contract's
+		// projection reads (#1280). The callback fires concurrently when the
+		// child fans out parallel branches, so the capture is mutex-guarded.
+		var capture runview.SubbotOutputCapture
+		// The options the child's birth states: its launch preimage is built
+		// from them, and so is the engine that executes it below, which adds
+		// the options of what only exists once the child is born (its log, its
+		// executor's usage, its sandbox observer, its own children's runner).
+		launchOpts := []runtime.EngineOption{
+			runtime.WithWorkflowHash(hash),
+			runtime.WithExecutionContext(childContext),
+			runtime.WithFilePath(childPath),
+			runtime.WithWorkDir(childWorkDir),
+			runtime.WithSandboxDefault(r.cfg.SandboxDefault),
+			runtime.WithSandboxDefaultImage(msg.SandboxImage),
+			runtime.WithSandboxHostStateDefault(r.cfg.SandboxHostState),
+			runtime.WithSandboxOverride(r.cfg.SandboxOverride),
+			runtime.WithLoopBudgetGuard(msg.LoopBudgetGuard),
+			runtime.WithRecoveryDispatch(recovery.Dispatch(recovery.DefaultRecipes())),
+			runtime.WithParentRunID(req.ParentRunID),
+			// The wire carries these (child := *msg); the DOCUMENT is built
+			// from a named field list and would otherwise read as trusted.
+			runtime.WithTrust(child.Trust, child.RepoSHAExpected),
+			// The tier the parent's launch resolved (#1959): the child
+			// message is a struct copy of the parent's, so the fact already
+			// rides the wire — this stamps the child's DOCUMENT, whose named
+			// field list would otherwise read as the operator's own and
+			// disarm the floor for exactly the nested launches a team bot
+			// controls the text of.
+			runtime.WithBotSourceTier(child.BotSourceTier),
+			// Same trap for the frozen pool stamp: the child's document must
+			// name the pool its message claims. Nothing compares the pair
+			// YET — D4's admission guard will, and a doc left unmapped would
+			// fail every subbot node of a pool-team run the day it ships.
+			// (The runner MAIN loop will need the same option then.)
+			runtime.WithRunnerPool(child.RunnerPool),
+			// Same carriage for the frozen gateway stamp: the child's
+			// document must name the credential that funds it, replayed from
+			// the wire, never re-derived at the child.
+			runtime.WithContentBoundary(child.ContentBoundary),
+			runtime.WithParentNodeID(req.NodeID),
+			// The node's `isolated:` assertion: the child keeps a worktree of
+			// its own instead of working in the tree this request lends it.
+			runtime.WithIsolatedChild(req.Isolated),
+			// The node's landing intent: the child's run doc records it at
+			// creation (the same block the resume replay reads), and the
+			// child's own worktree finalization performs the landing. The
+			// in-place shapes are refused above (the child's own
+			// `worktree: none`, an adopted parent sandbox, a store with no
+			// filesystem root): no child ever runs here without a worktree
+			// of its own, so a recorded intent always has a finalization to
+			// fire it.
+			runtime.WithAutoMerge(req.AutoMerge),
+			runtime.WithMergeInto(req.MergeInto),
+			runtime.WithMergeStrategy(req.MergeStrategy),
+			runtime.WithOnNodeFinished(func(_ context.Context, runID, nodeID string, out map[string]any) {
+				capture.Record(nodeID, out)
+			}),
+		}
+		// The child executes in the PARENT's sandbox when the parent has one:
+		// on a copy-based driver a pod of its own would be a second copy of
+		// the workspace, and its commits would die with that pod.
+		if req.ParentSandbox != nil {
+			launchOpts = append(launchOpts, runtime.WithSharedSandbox(req.ParentSandbox))
+		}
+		// The child runs on the parent's sealed credentials, its push
+		// allowance included: the sandbox it adopts refuses it when that
+		// allowance is wider than the parent sandbox's, whose git gateway is
+		// the one its git reaches.
+		if creds, ok := secrets.CredentialsFromContext(ctx); ok {
+			launchOpts = append(launchOpts, runtime.WithGitPushAllowance(creds.PushAllowance()))
+		}
+		// The sandboxed host-MCP transport (#2632): a child with a sandbox of
+		// its own gets the listener; a child sharing the parent's sandbox
+		// inherits the endpoint through WithSharedSandbox. The per-node token
+		// comes from buildExecutor's BoardRegister (executorSpec), pinned to
+		// the child's tenant via its message copy. Scoped WITHOUT the
+		// connector facade, like the main loop's engine: the pod's mux
+		// serves board + runs only.
+		if r.boardMCP != nil {
+			launchOpts = append(launchOpts, runtime.WithBoardMCPScoped(r.boardMCP, false))
+		}
+		// The child's document stamps the rows it runs with, as a launch's
+		// does: the studio shows them and a resume of the child replays them.
+		if len(childRows) > 0 {
+			launchOpts = append(launchOpts, runtime.WithModelOverrides(runview.RunModelOverrides(childRows)))
+		}
+		// …and what the root froze: a resume of the child on its own replays
+		// the root's providers allowlist and seals under the root's policy, as
+		// the child's first pass ran under the root's message, and the
+		// child's own children fold the root's snapshot and launch rows when
+		// the resumed child is the top of their tree.
+		launchOpts = append(launchOpts, runtime.WithLLMRoutePolicy(root.policy), runtime.WithLaunchModelOverrides(root.launchRows))
+		// One bundle identity: the engine receives exactly what compiled.
+		launchOpts = append(launchOpts, runtime.WithBundle(childBundle))
+		// The child is born from the launch preimage of the engine built
+		// below (ADR-181 D3), its binding its parent's (D4): an Exact
+		// parent's child starts on a birth its stamp finds equal, a legacy
+		// child stamps and saves as it always has.
+		childLaunch, err := runtime.LaunchPreimageOf(ctx, childWf, r.cfg.Store, store.Run{ID: childRunID, ParentRunID: req.ParentRunID, Inputs: req.Vars, Status: store.RunStatusRunning}, launchOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("subbot %q: launch preimage of child run %s: %w", req.Source, childRunID, err)
 		}
 		lease, err := runview.AcquireSubbotLease(ctx, r.cfg.Store, req.ParentRunID, childRunID, runview.SubbotLeaseOptions{HeartbeatInterval: r.cfg.HeartbeatInterval, OnRefreshError: func(err error) {
 			if r.cfg.Metrics != nil {
@@ -466,7 +573,7 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 			return nil, err
 		}
 		defer func() { _ = lease.Release() }()
-		invocation, err := lease.PrepareInvocation(lease.Context, r.cfg.Store, store.RunCreateSpec{ID: childRunID, WorkflowName: childWf.Name, Inputs: req.Vars, Status: store.RunStatusRunning})
+		invocation, err := lease.PrepareInvocation(lease.Context, r.cfg.Store, childLaunch)
 		childValueCtx := ctx
 		if invocation.Context != nil {
 			childValueCtx = invocation.Context
@@ -531,11 +638,6 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 
 		defer r.recordOrgSpend(childValueCtx, &child, childUsage)
 
-		// Capture what the child emits — the terminal-node output a
-		// contractless subbot returns, plus the per-node outputs a contract's
-		// projection reads (#1280). The callback fires concurrently when the
-		// child fans out parallel branches, so the capture is mutex-guarded.
-		var capture runview.SubbotOutputCapture
 		// Sandbox-run observer: the mid-run credential refreshers write
 		// rotated tokens THROUGH into the child's container, and file
 		// secrets refresh — a child that outlives a token (a per-lot child
@@ -545,12 +647,8 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 		defer stopSbObs()
 		defer r.unregisterSandboxRun(childRunID)
 
-		opts := []runtime.EngineOption{
+		opts := append(slices.Clone(launchOpts),
 			runtime.WithLogger(childLogger),
-			runtime.WithWorkflowHash(hash),
-			runtime.WithExecutionContext(childContext),
-			runtime.WithFilePath(childPath),
-			runtime.WithWorkDir(childWorkDir),
 			runtime.WithSandboxRunObserver(r.sandboxRunObserver(sbObsCtx, sandboxObserverOpts{
 				runID: childRunID, tenantID: msg.TenantID, ownerID: msg.OwnerID,
 				secretRefs:  r.sandboxFileSecretRefs(ctx, childWf),
@@ -560,92 +658,11 @@ func (r *Runner) subbotRunnerUnder(tree *subbotRoot, msg *queue.RunMessage, pare
 				// parent's sandbox, and the parent's loop already preserves
 				// the one workspace they both work in.
 			})),
-			runtime.WithSandboxDefault(r.cfg.SandboxDefault),
-			runtime.WithSandboxDefaultImage(msg.SandboxImage),
-			runtime.WithSandboxHostStateDefault(r.cfg.SandboxHostState),
-			runtime.WithSandboxOverride(r.cfg.SandboxOverride),
-			runtime.WithLoopBudgetGuard(msg.LoopBudgetGuard),
-			runtime.WithRecoveryDispatch(recovery.Dispatch(recovery.DefaultRecipes())),
-			runtime.WithParentRunID(req.ParentRunID),
-			// The wire carries these (child := *msg); the DOCUMENT is built
-			// from a named field list and would otherwise read as trusted.
-			runtime.WithTrust(child.Trust, child.RepoSHAExpected),
-			// The tier the parent's launch resolved (#1959): the child
-			// message is a struct copy of the parent's, so the fact already
-			// rides the wire — this stamps the child's DOCUMENT, whose named
-			// field list would otherwise read as the operator's own and
-			// disarm the floor for exactly the nested launches a team bot
-			// controls the text of.
-			runtime.WithBotSourceTier(child.BotSourceTier),
-			// Same trap for the frozen pool stamp: the child's document must
-			// name the pool its message claims. Nothing compares the pair
-			// YET — D4's admission guard will, and a doc left unmapped would
-			// fail every subbot node of a pool-team run the day it ships.
-			// (The runner MAIN loop will need the same option then.)
-			runtime.WithRunnerPool(child.RunnerPool),
-			// Same carriage for the frozen gateway stamp: the child's
-			// document must name the credential that funds it, replayed from
-			// the wire, never re-derived at the child.
-			runtime.WithContentBoundary(child.ContentBoundary),
-			runtime.WithParentNodeID(req.NodeID),
-			// The node's `isolated:` assertion: the child keeps a worktree of
-			// its own instead of working in the tree this request lends it.
-			runtime.WithIsolatedChild(req.Isolated),
-			// The node's landing intent: the child's run doc records it at
-			// creation (the same block the resume replay reads), and the
-			// child's own worktree finalization performs the landing. The
-			// in-place shapes are refused above (the child's own
-			// `worktree: none`, an adopted parent sandbox, a store with no
-			// filesystem root): no child ever runs here without a worktree
-			// of its own, so a recorded intent always has a finalization to
-			// fire it.
-			runtime.WithAutoMerge(req.AutoMerge),
-			runtime.WithMergeInto(req.MergeInto),
-			runtime.WithMergeStrategy(req.MergeStrategy),
 			// Recursive wiring: a child that declares subbot nodes resolves
 			// its own children relative to ITS directory.
 			runtime.WithSubbotRunner(r.subbotRunnerUnder(root, &child, filepath.Dir(childPath), childWorkDir, childLogger, snapshotRoot...)),
 			runtime.WithEventObserver(childUsage.observe),
-			runtime.WithOnNodeFinished(func(_ context.Context, runID, nodeID string, out map[string]any) {
-				capture.Record(nodeID, out)
-			}),
-		}
-		// The child executes in the PARENT's sandbox when the parent has one:
-		// on a copy-based driver a pod of its own would be a second copy of
-		// the workspace, and its commits would die with that pod.
-		if req.ParentSandbox != nil {
-			opts = append(opts, runtime.WithSharedSandbox(req.ParentSandbox))
-		}
-		// The child runs on the parent's sealed credentials, its push
-		// allowance included: the sandbox it adopts refuses it when that
-		// allowance is wider than the parent sandbox's, whose git gateway is
-		// the one its git reaches.
-		if creds, ok := secrets.CredentialsFromContext(ctx); ok {
-			opts = append(opts, runtime.WithGitPushAllowance(creds.PushAllowance()))
-		}
-		// The sandboxed host-MCP transport (#2632): a child with a sandbox of
-		// its own gets the listener; a child sharing the parent's sandbox
-		// inherits the endpoint through WithSharedSandbox. The per-node token
-		// comes from buildExecutor's BoardRegister (executorSpec), pinned to
-		// the child's tenant via its message copy. Scoped WITHOUT the
-		// connector facade, like the main loop's engine: the pod's mux
-		// serves board + runs only.
-		if r.boardMCP != nil {
-			opts = append(opts, runtime.WithBoardMCPScoped(r.boardMCP, false))
-		}
-		// The child's document stamps the rows it runs with, as a launch's
-		// does: the studio shows them and a resume of the child replays them.
-		if len(childRows) > 0 {
-			opts = append(opts, runtime.WithModelOverrides(runview.RunModelOverrides(childRows)))
-		}
-		// …and what the root froze: a resume of the child on its own replays
-		// the root's providers allowlist and seals under the root's policy, as
-		// the child's first pass ran under the root's message, and the
-		// child's own children fold the root's snapshot and launch rows when
-		// the resumed child is the top of their tree.
-		opts = append(opts, runtime.WithLLMRoutePolicy(root.policy), runtime.WithLaunchModelOverrides(root.launchRows))
-		// One bundle identity: the engine receives exactly what compiled.
-		opts = append(opts, runtime.WithBundle(childBundle))
+		)
 		// Plugin/library skills the LAUNCHING instance resolved: the pod's
 		// iterion home is empty, so without the payload the child would
 		// silently find only the compiled-in builtins. A missing payload is an

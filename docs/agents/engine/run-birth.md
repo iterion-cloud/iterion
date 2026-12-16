@@ -51,14 +51,14 @@ Cancellation or sync failure after rename cannot turn an owned birth into an
 absent run. Conversely, an ambiguous remote commit without a receipt does not
 prove absence: reconciliation must tolerate a committed row without a receipt.
 
-All four subbot hosts reserve before preparation. The runview manager may refuse
-without publishing a directory. The lease's `PrepareInvocation` consumes the
-reservation and retains validated receipts through publication errors. Hosts
-publish before recording the parent link, retaining the reservation until
-handoff or park. The runview, runner, dispatcher and CLI subbot hosts run their
-owned executor cleanup before releasing or parking the lease. Release remains
-deferred if cleanup panics; this orders ownership release without promising
-that every internal closer completes after a panic.
+All four subbot hosts reserve before preparation; the runview manager may
+refuse without publishing a directory. The lease's `PrepareInvocation`
+publishes the child's launch preimage (`PublishLaunch`), its binding its
+parent's (ADR-181 D4), its prepared context bound to the child alone, and
+keeps validated receipts through publication errors. Hosts publish before
+recording the parent link, keep the reservation until handoff or park, and
+run their owned executor cleanup before releasing or parking it. Release
+stays deferred if cleanup panics, not promising every closer completes.
 
 Parent links remain historical best-effort writes. Strong references must make
 link publication authoritative before Engine handoff, validate original parent

@@ -74,38 +74,70 @@ func TestHeartbeatStoreTurnWriteNoopWithoutCapability(t *testing.T) {
 	}
 }
 
-// TestHeartbeatStoreForwardsCreateChildRun: the engine probes the store it
-// is handed with store.AsParentedRunCreator to create a subbot child WITH
-// its parent link in the create write. An embedded interface promotes only
-// the RunStore methods, so without an explicit forward the wrapper hides
-// the capability and every dispatched child is created parentless, linked
-// only by the engine's later stamping write.
-func TestHeartbeatStoreForwardsCreateChildRun(t *testing.T) {
+// TestHeartbeatStoreBirthsThroughThePortOfTheStoreItDecorates: the heartbeat
+// wrapper births no run of its own (ADR-181 D3, D5). A dispatched subbot
+// child is born through the birth port of the store it decorates, reached
+// through Unwrap: the reservation and the sealed launch birth are the base
+// store's, and a child born through them on the wrapper carries its parent
+// link in its create write and the parent's binding (D4).
+func TestHeartbeatStoreBirthsThroughThePortOfTheStoreItDecorates(t *testing.T) {
 	fs, err := store.New(t.TempDir(), store.WithLogger(iterlog.Nop()))
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}
 	hb := newHeartbeatStore(fs, func(string) {})
+	for name, creation := range map[string]bool{
+		"ParentedRunCreator":    isParentedRunCreator(hb),
+		"RunValueFormatCreator": isRunValueFormatCreator(hb),
+		"RunLaunchCreator":      isRunLaunchCreator(hb),
+	} {
+		if creation {
+			t.Errorf("*heartbeatStore declares a %s of its own: a birth through it bypasses the port of the store it decorates", name)
+		}
+	}
+	if store.AsRunLaunchCreator(hb) != store.AsRunLaunchCreator(fs) || store.AsRunBirthStore(hb) != store.AsRunBirthStore(fs) {
+		t.Fatal("the birth port through *heartbeatStore is not the decorated store's")
+	}
 	storetest.SeedParentRun(t, fs, "parent")
-	pc := store.AsParentedRunCreator(hb)
-	if pc == nil {
-		t.Fatal("*heartbeatStore hides CreateChildRun; a dispatched subbot child is created with no ParentRunID")
-	}
-	ctx := context.Background()
-	r, err := pc.CreateChildRun(ctx, "child", "wf", "parent", nil)
+	ctx, err := store.WithRunValueFormat(context.Background(), store.RunValueFormat{RunID: "parent", Format: store.LegacyValueFormat})
 	if err != nil {
-		t.Fatalf("CreateChildRun: %v", err)
+		t.Fatal(err)
 	}
-	if r.ParentRunID != "parent" {
-		t.Fatalf("returned run parent = %q, want parent", r.ParentRunID)
+	launch, err := store.FreezeRunLaunch(ctx, &store.Run{ID: "child", WorkflowName: "wf", ParentRunID: "parent", Status: store.RunStatusRunning})
+	if err != nil {
+		t.Fatal(err)
 	}
-	loaded, err := fs.LoadRun(ctx, "child")
+	reservation, err := store.AsRunBirthStore(hb).BeginRunBirth(mustRunValueFormat(t, ctx, "child"), "child")
+	if err != nil {
+		t.Fatalf("BeginRunBirth through the wrapper: %v", err)
+	}
+	defer func() { _ = reservation.Unlock() }()
+	prepared, err := store.PrepareRunInvocation(ctx, hb, store.LaunchBirthInvocation{Preimage: launch, Reservation: reservation})
+	if err != nil {
+		t.Fatalf("a child born through the wrapper's port: %v", err)
+	}
+	loaded, err := fs.LoadRun(prepared.Context, "child")
 	if err != nil {
 		t.Fatalf("LoadRun: %v", err)
 	}
-	if loaded.ParentRunID != "parent" {
-		t.Fatalf("persisted parent = %q, want parent in the create write", loaded.ParentRunID)
+	if loaded.ParentRunID != "parent" || store.ValueFormat(loaded.FormatVersion) != store.LegacyValueFormat || loaded.DataProtocol != store.HistoricalRunData || loaded.Status != store.RunStatusRunning {
+		t.Fatalf("the child reads parent %q, format %d × protocol %d, status %s; want the parent link and its legacy binding in the create write, running", loaded.ParentRunID, loaded.FormatVersion, loaded.DataProtocol, loaded.Status)
 	}
+}
+
+func isParentedRunCreator(s any) bool    { _, ok := s.(store.ParentedRunCreator); return ok }
+func isRunValueFormatCreator(s any) bool { _, ok := s.(store.RunValueFormatCreator); return ok }
+func isRunLaunchCreator(s any) bool      { _, ok := s.(store.RunLaunchCreator); return ok }
+
+// mustRunValueFormat binds ctx to run id's legacy format: the child's intent
+// a reservation is taken under.
+func mustRunValueFormat(t *testing.T, ctx context.Context, id string) context.Context {
+	t.Helper()
+	bound, err := store.WithRunValueFormat(ctx, store.RunValueFormat{RunID: id, Format: store.LegacyValueFormat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bound
 }
 
 func TestHeartbeatStoreForwardsReliabilityCapabilities(t *testing.T) {

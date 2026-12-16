@@ -43,7 +43,7 @@ func AcquireSubbotLease(ctx context.Context, runs store.RunStore, parentID, chil
 	if ctx == nil || runs == nil || !runs.Capabilities().CrossProcessLock {
 		return nil, ErrSubbotLivenessUnavailable
 	}
-	format, err := CheckSubbotBirthInvocation(ctx, parentID)
+	format, err := CheckSubbotBirthInvocation(ctx, runs, parentID)
 	if err != nil {
 		return nil, err
 	}
@@ -190,12 +190,14 @@ func AcquireSubbotLease(ctx context.Context, runs store.RunStore, parentID, chil
 }
 
 // SubbotParkContext preserves the parent's cancellation while borrowing only
-// the immutable child's binding, never the active lease's cancelled lifetime.
+// the immutable child's binding, never the active lease's cancelled lifetime:
+// the parent's binding is dropped and the child's original birth installed
+// (store.PreparedRunInvocation.BindOriginalBirth), its data binding included
+// for a child under the incarnation data protocol.
 func SubbotParkContext(parent context.Context, p store.PreparedRunInvocation) (context.Context, error) {
-	binding, _, ok := p.OriginalBirth()
-	if !ok {
+	if _, _, ok := p.OriginalBirth(); !ok {
 		return nil, fmt.Errorf("%w: subbot park lacks its original birth", store.ErrValueFormatCapability)
 	}
 	parent = model.WithoutOutputCorrectionOwnership(model.WithExecutionUsageCollector(parent, nil))
-	return store.WithRunValueFormat(parent, binding)
+	return p.BindOriginalBirth(parent)
 }

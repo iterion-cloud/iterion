@@ -722,13 +722,29 @@ func foldAndScreenLaunch(wf *ir.Workflow, spec *LaunchSpec, runBackend string) (
 	return append(warnings, unreachedLaunchRowWarnings(wf, rows, launchBotIdentity(spec))...), nil
 }
 
+// queuedBirthKey marks the context of a queued birth (withQueuedBirth).
+type queuedBirthKey struct{}
+
+// withQueuedBirth marks ctx for startInProcess to birth a queued document
+// from the launch preimage of the engine the scheduler's later start builds,
+// and to start nothing: a root the concurrency gate parks on a store whose
+// birth policy births Exact (enqueuePipeline). Its first start then finds the
+// birth equal to its stamp (ADR-181 D3).
+func withQueuedBirth(ctx context.Context) context.Context {
+	return context.WithValue(ctx, queuedBirthKey{}, true)
+}
+
 // startInProcess compiles + builds + spawns a run in this process. It is
-// the shared body of an immediate Launch and the scheduler's start of a
-// previously-queued root. precreate controls doc creation: true mints a
-// fresh running doc (the normal launch path); false starts against an
-// existing queued doc (the engine's runResolveDoc transitions it
-// queued→running), used when the concurrency gate deferred the launch.
+// the shared body of an immediate Launch, the queued birth of a root the
+// concurrency gate parks, and the scheduler's start of a previously-queued
+// root. precreate controls doc creation: true mints a fresh running doc (the
+// normal launch path), or a queued one it does not start under a context
+// marked withQueuedBirth; false starts against an existing queued doc (the
+// engine's runResolveDoc transitions it queued→running), used when the
+// concurrency gate deferred the launch.
 func (s *Service) startInProcess(parent context.Context, runID string, spec LaunchSpec, precreate bool) (result *LaunchResult, returnErr error) {
+	queuedBirth, _ := parent.Value(queuedBirthKey{}).(bool)
+	queuedBirth = queuedBirth && precreate
 	// The in-process engine roots at the effective workdir (the launch's
 	// override, else the service root) — the same directory the plugin
 	// `{{workspace}}` placeholders resolve against at compile time,
@@ -886,7 +902,11 @@ func (s *Service) startInProcess(parent context.Context, runID string, spec Laun
 	birthCtx := parent
 	if precreate {
 		var preimage *store.RunLaunchPreimage
-		birthCtx, preimage, err = s.launchPreimage(parent, runID, spec, wf, inputs, hash, runName, launchBundle, fin, cb, ex)
+		var status store.RunStatus
+		if queuedBirth {
+			status = store.RunStatusQueued
+		}
+		birthCtx, preimage, err = s.launchPreimage(parent, runID, spec, wf, inputs, hash, runName, launchBundle, fin, cb, ex, status)
 		if err != nil {
 			return nil, err
 		}
@@ -905,6 +925,18 @@ func (s *Service) startInProcess(parent context.Context, runID string, spec Laun
 			return nil, &RunPersistedError{RunID: runID, Err: err}
 		}
 		return nil, err
+	}
+	if queuedBirth {
+		// Born queued: the scheduler starts it when a slot frees.
+		return &LaunchResult{RunID: runID}, nil
+	}
+	if !precreate {
+		// A queued run born Exact × Incarnation was born from this launch's
+		// preimage (withQueuedBirth): it carries the launch facts spawnRun
+		// would otherwise write after the birth, and its start compares
+		// them, never saves them. A legacy queued run keeps those writes.
+		format, protocol := store.ExactBirths.Binding()
+		ex.launchBorn = invocation.Run != nil && store.ValueFormat(invocation.Run.FormatVersion) == format && invocation.Run.DataProtocol == protocol
 	}
 	parent = invocation.Context
 	defer func() {
@@ -1025,15 +1057,16 @@ func (s *Service) startInProcess(parent context.Context, runID string, spec Laun
 // launchPreimage is phase 0 of an in-process launch's birth (ADR-181 D3):
 // the launch preimage of the engine spawnRun builds for the run, from the
 // same options (runEngineOptions), on the launch's own facts: its run ID,
-// its inputs, its bot, its parent, and the routing-policy snapshot and pool
-// attachment the launch resolved, which no engine option states. A child's
+// its inputs, its bot, its parent, its birth status (empty: the store's
+// default), and the routing-policy snapshot and pool attachment the launch
+// resolved, which no engine option states. A child's
 // preimage shares its parent's binding, observed through the store's read
 // door; a parent that cannot be read refuses the launch
 // (store.ErrChildParentUnreadable), as the store refuses a child whose
 // parent it cannot read. The returned context is the one the birth is made
 // under.
-func (s *Service) launchPreimage(ctx context.Context, runID string, spec LaunchSpec, wf *ir.Workflow, inputs map[string]any, hash, runName string, launchBundle *bundle.Bundle, fin finalizationOpts, cb callbackOpts, ex launchExtras) (context.Context, *store.RunLaunchPreimage, error) {
-	launch := store.Run{ID: runID, ParentRunID: spec.ParentRunID, Inputs: inputs, BotID: ResolveBotID(spec.BotID, BundleNameForPath(spec.FilePath), spec.FilePath)}
+func (s *Service) launchPreimage(ctx context.Context, runID string, spec LaunchSpec, wf *ir.Workflow, inputs map[string]any, hash, runName string, launchBundle *bundle.Bundle, fin finalizationOpts, cb callbackOpts, ex launchExtras, status store.RunStatus) (context.Context, *store.RunLaunchPreimage, error) {
+	launch := store.Run{ID: runID, ParentRunID: spec.ParentRunID, Inputs: inputs, BotID: ResolveBotID(spec.BotID, BundleNameForPath(spec.FilePath), spec.FilePath), Status: status}
 	if spec.LLMRoutePolicy != nil {
 		lp := *spec.LLMRoutePolicy // copy: never share the caller's pointer
 		launch.LLMRoutePolicy = &lp

@@ -84,7 +84,7 @@ func TestSubbotLeaseOwnsBeforeBirthAndReleasesBeforePark(t *testing.T) {
 		_ = rival.Unlock()
 		t.Fatal("pre-birth lock not held")
 	}
-	p, err := lease.PrepareInvocation(lease.Context, s, store.RunCreateSpec{ID: "child", WorkflowName: "child", Status: store.RunStatusRunning})
+	p, err := lease.PrepareInvocation(lease.Context, s, subbotTestLaunch(t, lease.Context, "child", "parent", "child", store.RunStatusRunning, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestSubbotReservationAbortLeavesNoPublishedShell(t *testing.T) {
 			t.Fatalf("%s published a shell: %v", phase, err)
 		}
 	}
-	prepared, err := lease.PrepareInvocation(ctx, runs, store.RunCreateSpec{ID: "child", Status: store.RunStatusRunning})
+	prepared, err := lease.PrepareInvocation(ctx, runs, subbotTestLaunch(t, ctx, "child", "parent", "", store.RunStatusRunning, nil))
 	if err == nil || prepared.Context != nil {
 		t.Fatalf("released reservation published: %+v %v", prepared, err)
 	}

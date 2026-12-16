@@ -22,6 +22,16 @@ type RunBirthReservation interface {
 	Publish(context.Context, RunCreateSpec) (*Run, error)
 }
 
+// RunLaunchReservation is a reservation that publishes a launch preimage
+// (ADR-181 D3) under the same contract as Publish: single-use, exclusive, a
+// nonnil Run beside an error a publication this reservation made. The store
+// mints the binding (ADR-181 D4): a child shares its parent's, which the
+// preimage captured, and the reservation refuses a birth in another format
+// than the one it was reserved for (CheckReservedLaunch).
+type RunLaunchReservation interface {
+	PublishLaunch(context.Context, *RunLaunchPreimage) (*Run, error)
+}
+
 type RunBirthStore interface {
 	BeginRunBirth(context.Context, string) (RunBirthReservation, error)
 }

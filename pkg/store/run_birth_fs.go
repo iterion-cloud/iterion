@@ -78,7 +78,38 @@ func (s *FilesystemRunStore) BeginRunBirth(ctx context.Context, id string) (RunB
 	return b, nil
 }
 
+var _ RunLaunchReservation = (*filesystemRunBirth)(nil)
+
 func (b *filesystemRunBirth) Publish(ctx context.Context, spec RunCreateSpec) (*Run, error) {
+	return b.publish(ctx, func(ctx context.Context) (*RunLaunchPreimage, error) {
+		spec, err := spec.Normalize(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if spec.ID != b.id || spec.Format != b.format {
+			return nil, ErrValueFormatChanged
+		}
+		return freezeFilesystemSpec(ctx, spec)
+	})
+}
+
+// PublishLaunch publishes p, the launch preimage of the reserved run, as
+// Publish publishes a creation spec: the store mints its binding under the
+// reservation, and refuses one in another format than the reservation's
+// before anything is staged (CheckReservedLaunch).
+func (b *filesystemRunBirth) PublishLaunch(ctx context.Context, p *RunLaunchPreimage) (*Run, error) {
+	return b.publish(ctx, func(context.Context) (*RunLaunchPreimage, error) {
+		if err := CheckReservedLaunch(p, b.id, b.format); err != nil {
+			return nil, err
+		}
+		return p, nil
+	})
+}
+
+// publish is the reservation's one publication: freeze gives the preimage
+// once the reservation is spent, the store mints it under the reservation,
+// stages its run.json and renames the stage into place under the store lock.
+func (b *filesystemRunBirth) publish(ctx context.Context, freeze func(context.Context) (*RunLaunchPreimage, error)) (*Run, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.released || b.used {
@@ -88,20 +119,16 @@ func (b *filesystemRunBirth) Publish(ctx context.Context, spec RunCreateSpec) (*
 		return nil, err
 	}
 	b.used = true
-	spec, err := spec.Normalize(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if spec.ID != b.id || spec.Format != b.format {
-		return nil, ErrValueFormatChanged
-	}
-	p, err := freezeFilesystemSpec(ctx, spec)
+	p, err := freeze(ctx)
 	if err != nil {
 		return nil, err
 	}
 	r, res, err := b.store.newRunFromSpec(ctx, p)
 	if err != nil {
 		return nil, err
+	}
+	if format, ferr := NormalizeValueFormat(r.FormatVersion); ferr != nil || format != b.format {
+		return nil, fmt.Errorf("%w: run %s was reserved in format %d and is born in format %d", ErrValueFormatChanged, b.id, b.format, r.FormatVersion)
 	}
 	data, err := marshalRunValueJSON(ctx, r)
 	if err != nil {

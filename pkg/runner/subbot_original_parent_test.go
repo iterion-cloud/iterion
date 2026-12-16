@@ -11,6 +11,7 @@ import (
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/queue"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
+	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -55,7 +56,7 @@ func TestSubbotOriginalParentBinding(t *testing.T) {
 		{"present-bound-legacy", true, true, false, 1, "parent", nil},
 		{"absent-bound-legacy", false, true, false, 1, "parent", store.ErrChildParentUnreadable},
 		{"absent-unbound-legacy", false, false, false, 1, "", store.ErrValueFormatCapability},
-		{"present-bound-exact", true, true, false, 2, "parent", store.ErrValueFormatCapability},
+		{"present-bound-exact", true, true, false, 2, "parent", runview.ErrSubbotLineageRefused},
 		{"foreign-binding", true, true, false, 1, "foreign", store.ErrValueFormatChanged},
 		{"cancelled-bound-legacy", true, true, true, 1, "parent", context.Canceled},
 		{"empty-parent-unbound", false, false, false, 1, "", store.ErrValueFormatCapability},
