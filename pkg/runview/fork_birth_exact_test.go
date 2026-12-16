@@ -213,7 +213,8 @@ func forkChildOf(t *testing.T, ctx context.Context, st store.RunStore) (*store.R
 // field by field, but for its birth (binding, identity, instants) and the
 // launch environment and version phase 0 stamps of its launcher, the forking
 // process (store.FreezeRunLaunch); its retained artifacts are copied under its
-// own binding.
+// own binding. The fixture parent has a tenant: the child of a parent with
+// none is TestExactForkOfATenantlessParentTakesTheForkersTenant's.
 func forkExactParentScenario(t *testing.T, open forkStores) {
 	storetest.RequireIncarnation(t)
 	storetest.GrantExactBirths(t)
@@ -275,6 +276,61 @@ func TestForkOfAnExactParentIsBornExact(t *testing.T) {
 // TestForkOfAnExactParentIsBornExact_Mongo is its native Mongo twin.
 func TestForkOfAnExactParentIsBornExact_Mongo(t *testing.T) {
 	forkExactParentScenario(t, mongoForkStores)
+}
+
+// TestExactForkOfATenantlessParentTakesTheForkersTenant: forked under an
+// identity, a parent with no tenant and no owner gives a legacy child its
+// empty ones, which the fork copies and saves, and an Exact child the
+// forker's, which its launch preimage stamps from the context into an empty
+// tenant (store.FreezeRunLaunch). Every other field compares as
+// forkExactParentScenario compares the children of a parent with a tenant.
+func TestExactForkOfATenantlessParentTakesTheForkersTenant(t *testing.T) {
+	storetest.RequireIncarnation(t)
+	storetest.GrantExactBirths(t)
+	tenantless := func(r *store.Run) {
+		stateForkParentFacts(r, false, false)
+		r.TenantID, r.OwnerID = "", ""
+	}
+	forker := func(ctx context.Context) context.Context { return store.WithIdentity(ctx, "team-b", "owner-b") }
+
+	legacyStore, legacyCtx := filesystemForkStores(t)
+	if _, err := legacyStore.CreateRun(legacyCtx, forkParentID, "wf", forkParentInputs()); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := legacyStore.LoadRun(legacyCtx, forkParentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantless(parent)
+	parent.Status = store.RunStatusCancelled
+	parent.Checkpoint = forkParentCheckpoint()
+	if err := legacyStore.SaveRun(legacyCtx, parent); err != nil {
+		t.Fatal(err)
+	}
+	writeForkParentPayload(t, legacyCtx, legacyStore)
+	legacy, _ := forkChildOf(t, forker(legacyCtx), legacyStore)
+
+	st, ctx := filesystemForkStores(t)
+	storetest.SetExactBirthsLedger(t, st, store.ExactBirthsApplied)
+	birthExactForkParent(t, ctx, st, tenantless, true)
+	child, _ := forkChildOf(t, forker(ctx), st)
+
+	if legacy.TenantID != "" || legacy.OwnerID != "" || child.TenantID != "team-b" || child.OwnerID != "owner-b" {
+		t.Fatalf("children of a tenantless parent forked by team-b/owner-b: legacy %q/%q, Exact %q/%q; want the legacy child tenantless and the Exact child the forker's", legacy.TenantID, legacy.OwnerID, child.TenantID, child.OwnerID)
+	}
+	// The inputs and the checkpoint compare by their JSON text, as in
+	// forkExactParentScenario.
+	storetest.RequireSameRunRecord(t, legacy, child, "ID", "FormatVersion", "DataProtocol", "LaunchEnv", "IterionVersion", "Inputs", "Checkpoint", "TenantID", "OwnerID")
+	for _, pair := range []struct {
+		field         string
+		legacy, exact any
+	}{{"inputs", legacy.Inputs, child.Inputs}, {"checkpoint", legacy.Checkpoint, child.Checkpoint}} {
+		want, werr := json.Marshal(pair.legacy)
+		got, gerr := json.Marshal(pair.exact)
+		if werr != nil || gerr != nil || string(got) != string(want) {
+			t.Fatalf("the child's %s read %s (%v), want the legacy fork's %s (%v)", pair.field, got, gerr, want, werr)
+		}
+	}
 }
 
 // forkLegacyParentRefusalScenario is ADR-181 D5b on the fork: on a store whose
@@ -394,7 +450,7 @@ func TestForkOfAnExactParentOntoAWorktreeIsBornWithItsCheckout(t *testing.T) {
 
 // TestExactForkFailureRetiresItsChild: a fork that fails after the Exact
 // child is born (here its parent's retained revision is gone, which the copy
-// refuses) retires the child under its birth binding, so the store holds the
+// refuses) retires the child under its birth binding, so the store lists the
 // parent alone and the caller receives no child.
 func TestExactForkFailureRetiresItsChild(t *testing.T) {
 	storetest.RequireIncarnation(t)

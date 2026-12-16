@@ -103,8 +103,8 @@ var ErrForkOfLegacyRun = errors.New("runview: a legacy run is not forked on a st
 //     clone (exactForkRefusal).
 //
 // Returns ForkResult on success. A refusal comes before any persistence, and
-// a failure after the birth retires the child it made, so a failed Fork
-// leaves the parent untouched and no child behind.
+// a failure after the birth retires the child it made (store.DeleteRun), so
+// a failed Fork leaves the parent untouched and no child run listed.
 func (s *Service) Fork(ctx context.Context, spec ForkSpec) (*ForkResult, error) {
 	if spec.RunID == "" {
 		return nil, errors.New("runview: fork: run_id is required")
