@@ -120,9 +120,11 @@ per category; the full recipe (incl. `--tz`) is in
   account: a bot account's token PUTs one HTML-formatted `m.room.message`
   per message into an unencrypted room, paced at one call per second, with
   a run-derived transaction id so a retry or a resumed run is deduplicated
-  by the homeserver. The node builds the HTML itself and links only plain
-  URLs to verify_message's allowed hosts; any other link refuses the digest
-  before anything is sent ([details](skills/notify-webhooks.md#matrix-rooms-tchap)).
+  by the homeserver. The node renders the digest once and vets what it
+  emits: every link a plain URL to verify_message's allowed hosts, no other
+  link start in the text, the plain body derived from that same rendering;
+  anything else refuses the digest before anything is sent
+  ([details](skills/notify-webhooks.md#matrix-rooms-tchap)).
 - **State** — `<state_dir>/<category>/` holds `seen.json` (dedup FIFO),
   `pending.jsonl` (queue), `digests.jsonl` + `digests/*.md` (sent archive, the
   semantic-dedup context). Concurrent collect/digest serialize on an exclusive

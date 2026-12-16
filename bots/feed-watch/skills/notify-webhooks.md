@@ -43,25 +43,25 @@ Authorization: Bearer <token>
   would travel in clear; loopback (`127.0.0.1`, `localhost`, `[::1]`)
   is admitted, and `FEED_WATCH_MATRIX_ALLOW_HTTP=1` admits any on a
   trusted network.
-- **HTML** is converted from the digest markdown (headings, paragraphs,
-  lists — a numbered one keeps its first number —, bold, italic, code,
-  links, quotes folded to one level, rules), every piece of text
-  escaped: no raw HTML from a digest reaches the room. The markdown
-  stays in `body` for clients without HTML.
-- **Links reach only allowed hosts.** The node builds every link
-  itself: a plain ASCII URL (no userinfo, backslash, percent-encoding
-  or IDN mapping, so the browser reads exactly that host) whose host is
-  in the set `verify_message` allowed (item hosts and the static
-  references) or the run footer's own; a URL nested in such a link (an
-  archive URL) is part of its href. The same check covers the raw
-  `body` a client without HTML may linkify. Every other place a link
-  could start — an http(s) scheme in any case, with or without slashes,
-  code included; another scheme a client makes clickable (`ftp://`,
-  `mailto:`, …) — any domain, `@`, backslash or `//` glued to a link,
-  any text glued to a link's bare host, and any control character
-  refuse the digest before anything is sent (`Matrix rendering
-  REFUSED`). Refused, the queue is kept and the next digest is written
-  anew.
+- **One rendering, vetted on its output.** The digest markdown is
+  converted once (headings, paragraphs, lists — a numbered one keeps its
+  first number —, bold, italic, code, links, quotes folded to one level,
+  rules), every piece of text escaped: no raw HTML reaches the room. The
+  node then reads back what it emitted and refuses the digest before
+  anything is sent (`Matrix rendering REFUSED`) unless every link is a
+  plain ASCII URL (non-ASCII percent-encoded, so the browser reads
+  exactly that host) whose host — and the host of any URL nested in it,
+  as in an archive link — is in the set `verify_message` allowed (item
+  hosts, hosts nested in item URLs, the static references) or the run
+  footer's own, and no text the room shows holds a link start a client
+  could act on: any `scheme://` followed by an address, `mailto:`-like
+  schemes, a slashless `https:` followed by an address, a control
+  character — code included. Refused, the queue is kept and the next
+  digest is written anew.
+- **The body is that rendering's text**, not the markdown: each link's
+  address is written out between blanks, so a client without HTML (or a
+  notification) shows the same links and no linkifier can glue anything
+  to them.
 - **No mentions.** The event carries an empty `m.mentions`: a member's
   display name or `@room` in a digest pings nobody.
 - **Provenance** rides a `<details>` fold in the last message's HTML
