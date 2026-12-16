@@ -63,6 +63,35 @@ build and the recipe, builds equal on both sides; that stays the review's.
 those install: anything executing in the job holding the OIDC token can sign
 what it likes. What runs there is kept to a minimum and pinned step for step.
 
+## Consumers: the signature, never the sidecar
+
+A `.sha256` sidecar is not signed: whoever can replace a release asset
+replaces the binary and its sidecar together. A consumer of a CLI binary
+outside `release.yml` authenticates it through
+`scripts/ci/verify-release-cli.sh TAG DIR BINARY...` (T0.2): `cosign
+verify-blob` under `release.yml@refs/tags/<tag>` exactly, the issuer, the
+repository, the tag's commit and ref pinned, on a private copy it hashes;
+gh and cosign run under `env -i`, each with a HOME of its own; a `COSIGN_*`,
+`SIGSTORE_*` or `TUF_*` variable stops it. It prints the sha256 of the bytes it
+verified, and nothing until every binary verified. Signatures stay P-256
+until S1. The identity proves release.yml as committed at the tag: who may
+create a `v*` tag is #4427. A signature binds bytes, not a platform: a
+swapped name is a refusal of service, never unsigned bytes.
+
+- The Homebrew tap: `update-brew-tap.sh` takes the formula's four hashes from
+  it alone and reads no `.sha256`; a binary that does not verify stops the
+  run before anything is written, and `brew-tap-resolve.sh`, choosing a tag,
+  passes over a release whose binaries lack their `.sig` or `.pem`. The run's
+  later steps run main's scripts, never an open tap PR's branch copies. The
+  cask's ZIP has no `release.yml` signature: its hash is the downloaded
+  bytes' (#4364). The tap PR's `brand` check reads its diff's shape, not its
+  hashes.
+- Not yet: the public `install.sh` still compares the sidecar (#4423).
+- The images and the desktop packages call it once their slices consume the
+  CLI; the versioned bundle schema ships with I1, its first consumer.
+- `release_cli_verify_test.go` runs the script over fake gh and cosign (exact
+  argv; a refusal prints nothing); the tap's own tests hold its side.
+
 ## What the guards pin, and which test owns each pin
 
 All in `internal/ciguard`.

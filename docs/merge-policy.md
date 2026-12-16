@@ -651,6 +651,12 @@ A tap update is prepared at most once a day, like the release it follows.
 tag — the moment that tag's CLI binaries are attached — so a release is tapped
 as soon as it can be. It taps the newest tag whose CLI artefacts are complete,
 so a tag whose build failed is passed over;
+the tap's writer takes the formula's hashes only from binaries authenticated
+by their cosign signature, `release.yml` at the tag
+(`scripts/ci/verify-release-cli.sh`), never from a `.sha256` sidecar, and a
+release whose binaries lack their `.sig` or `.pem` is passed over like one
+still building (the tap PR's `brand` check reads the shape of its diff, not
+its hashes);
 a cask left behind is caught up once its release holds the desktop ZIP; and
 nothing walks the tap back — `update-brew-tap.sh` never writes a version
 below the one a file carries, and `brew-tap-pr.sh` prepares a branch only

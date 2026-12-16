@@ -283,7 +283,9 @@ func TestTheTapUpdateFollowsTheReleaseBinaries(t *testing.T) {
 // brew-update.yml to ADR-187: no App token (decision 1) and no pull request
 // a workflow opens or merges (decision D1). The workflow grants exactly
 // contents and pull-requests write, at its top and nowhere else, calls no
-// action but checkout, hands gh the job's own token alone, and
+// action but checkout and, bare, the cosign installer release.yml signs with
+// (no token input; trusted at its pinned commit, as release.yml trusts it),
+// hands gh the job's own token alone, and
 // brew-tap-pr.sh names no `gh pr create`, `gh pr merge` nor `git push` — the
 // tap commit and its refs go through the API, which GitHub signs (the
 // harness's stand-in git refuses a push besides).
@@ -301,13 +303,14 @@ func TestTheTapUpdateRunsOnTheJobTokenAndOpensNoPullRequest(t *testing.T) {
 	if want := map[string]string{"contents": "write", "pull-requests": "write"}; !maps.Equal(brew.Permissions, want) {
 		t.Errorf("brew-update.yml grants %v, want exactly %v: no id-token, no App token to mint", brew.Permissions, want)
 	}
+	installer := releaseCosignInstaller(t)
 	for name, job := range brew.Jobs {
 		if job.Permissions != nil {
 			t.Errorf("brew-update.yml's %q job sets its own permissions %v", name, job.Permissions)
 		}
 		for i, st := range job.Steps {
-			if st.Uses != "" && !strings.HasPrefix(st.Uses, "actions/checkout@") {
-				t.Errorf("brew-update.yml's %q step %d uses %s: the tap update calls checkout alone", name, i, st.Uses)
+			if st.Uses != "" && !strings.HasPrefix(st.Uses, "actions/checkout@") && (st.Uses != installer || st.With != nil || st.Env != nil) {
+				t.Errorf("brew-update.yml's %q step %d uses %s: the tap update calls checkout, and release.yml's cosign installer %s bare, alone", name, i, st.Uses, installer)
 			}
 			if tok, ok := st.With["token"]; ok {
 				t.Errorf("brew-update.yml's %q step %d passes token %v: checkout runs on the job's own token", name, i, tok)

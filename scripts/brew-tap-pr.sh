@@ -139,6 +139,7 @@ branch)
   # so a push made to it after this point is refused rather than overwritten.
   # Without one, the remote-tracking ref a full checkout left goes, so that
   # publish expects the branch absent.
+  start="$(git rev-parse HEAD)"
   open_pr="$(own_open_pr "$branch")"
   tip="$(remote_tip "$branch")"
   if [ -n "$tip" ]; then
@@ -153,6 +154,13 @@ branch)
     git checkout -B "$branch"
     echo "on ${branch}, from $(git rev-parse --short HEAD)"
   fi
+  # The steps after this one run scripts/ from the work tree: the tap's
+  # writer, the CLI verifier it calls, this script's publish. They are the
+  # commit the run checked out, never the tap branch's copies: that branch
+  # takes pushes without review, and one prepared before a change to them
+  # would keep running the old ones. publish commits the tap files alone, so
+  # the restored scripts never reach the branch.
+  git checkout "$start" -- scripts
   ;;
 
 publish)

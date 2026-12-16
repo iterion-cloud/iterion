@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Authenticates CLI binaries of an iterion-cloud/iterion release by their
+# cosign signatures. A consumer outside release.yml that trusts a CLI binary
+# goes through it (ADR-188, T0.2): the Homebrew tap's writer,
+# scripts/update-brew-tap.sh, today; the images and the desktop packages once
+# their slices consume the CLI; the public install.sh still compares the
+# sidecar (#4423). A `.sha256` sidecar is never a proof: it is
+# not signed, and whoever can replace a release asset can replace the binary
+# and its sidecar together. internal/ciguard/release_cli_verify_test.go runs
+# THIS script over fake gh and cosign.
+#
+# Usage: scripts/ci/verify-release-cli.sh TAG DIR BINARY...
+#   TAG     a release tag, vX.Y.Z
+#   DIR     a directory holding each BINARY with BINARY.sig and BINARY.pem,
+#           as the release attaches them
+#   BINARY  a CLI target release.yml signs, each named once:
+#           iterion-linux-amd64, iterion-linux-arm64, iterion-darwin-amd64,
+#           iterion-darwin-arm64, iterion-windows-amd64.exe,
+#           iterion-windows-arm64.exe
+#
+# Requires gh, with GH_TOKEN (or GITHUB_TOKEN) exported, cosign and sha256sum.
+#
+# Each binary must carry a signature by release.yml run at the tag itself:
+# `cosign verify-blob` takes the exact identity
+# `https://github.com/iterion-cloud/iterion/.github/workflows/release.yml@refs/tags/<tag>`
+# and pins the issuer, the repository, the tag's commit and the tag ref;
+# cosign reads an empty pin as no pin, so every pin is checked first. The
+# repository pin refuses the releases built under SocialGouv/iterion,
+# v7.55.0 and before: their certificates name the repository as it was then.
+# The tag's commit is read from the API, a tag object peeled to its commit;
+# a read that fails stops the script, it is never taken as an answer.
+#
+# What cosign verifies is a private copy: each BINARY, .sig and .pem is copied
+# into a directory this script creates and works in, then hashed and verified
+# there by a name relative to it. cosign reads a path its own way (a path
+# shaped as a URL is fetched, `..` is cleaned as text), DIR may change while
+# the script runs, and TMPDIR's entries may be renamed; none of it reaches the
+# copy.
+#
+# The caller's environment never reaches cosign, nor gh, whose answer is the
+# commit pin. Every flag cosign does not
+# receive reads COSIGN_<FLAG> (options.BindViper: a certificate chain, an
+# identity regexp, skipping the transparency log), and its roots read
+# SIGSTORE_* and TUF_*. cosign runs under `env -i`, in the private directory,
+# with PATH, a HOME of its own (its TUF metadata fetched afresh from the root
+# cosign embeds, never a cache the caller seeded) and, when set, the proxy
+# variables alone: a proxy only tunnels TLS, which cosign checks against the
+# system's roots. A TLS root variable (SSL_CERT_FILE, SSL_CERT_DIR) never
+# reaches it: cosign takes Rekor's online answer on the strength of that TLS,
+# and checks a certificate without an embedded SCT against the system roots
+# Go reads, so such a variable changes what it trusts. A COSIGN_*, SIGSTORE_*
+# or TUF_* variable in the caller's environment stops the script rather than
+# being dropped in silence.
+#
+# A signature binds the bytes to release.yml at the tag, not to a platform:
+# every blob release.yml signed at that tag verifies under any of the six
+# names. A swapped name installs a binary that does not run on its platform,
+# a refusal of service like a deleted asset; it never installs bytes
+# release.yml did not sign.
+#
+# Output: one line per BINARY on stdout, in argument order,
+# `<sha256>  <BINARY>` (sha256sum's format): the hash of the copy cosign
+# verified, read before and after the verification and required equal.
+# Nothing reaches stdout until every BINARY verified; everything else goes to
+# stderr. Exit code: 0 once every BINARY verified, 1 otherwise.
+set -euo pipefail
+
+readonly repository=iterion-cloud/iterion
+readonly issuer=https://token.actions.githubusercontent.com
+readonly signer="https://github.com/${repository}/.github/workflows/release.yml"
+readonly cli_target='^iterion-((linux|darwin)-(amd64|arm64)|windows-(amd64|arm64)\.exe)$'
+# What cosign's environment may carry besides PATH and its HOME: the proxy
+# that tunnels its TLS, never a trust root.
+readonly network_vars=(HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy)
+
+die() {
+	echo "verify-release-cli: $*" >&2
+	exit 1
+}
+
+# sha256_of FILE prints FILE's sha256 alone. The hash reads stdin, so no
+# file name reaches sha256sum's output and its escaping.
+sha256_of() {
+	local sum
+	sum=$(sha256sum < "$1") || die "cannot hash $1"
+	sum=${sum%% *}
+	[[ $sum =~ ^[0-9a-f]{64}$ ]] || die "sha256sum printed '${sum}' for $1, not a sha256"
+	printf '%s\n' "$sum"
+}
+
+while IFS= read -r var; do
+	case $var in
+	COSIGN_* | SIGSTORE_* | TUF_*) die "${var} is set: cosign would read it as one of its flags or roots; unset it, a release is verified with this script's pins against the public Sigstore roots" ;;
+	esac
+done < <(compgen -e)
+
+[[ $# -ge 3 ]] || die "usage: verify-release-cli.sh TAG DIR BINARY... (got $# arguments)"
+tag=$1
+dir=$2
+shift 2
+[[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "tag '${tag}' is not a release tag vX.Y.Z"
+[[ -d $dir ]] || die "'${dir}' is not a directory"
+# DIR as an absolute, resolved path: the script works from its private
+# directory below, and copies from DIR the way the kernel resolves it.
+dir=$(cd -P -- "$dir" && pwd -P) || die "cannot resolve the directory '${dir}'"
+
+seen=" "
+for name in "$@"; do
+	[[ $name =~ $cli_target ]] || die "'${name}' is not a CLI binary release.yml signs"
+	[[ $seen != *" ${name} "* ]] || die "${name} is named twice"
+	seen+="${name} "
+	for file in "${dir}/${name}" "${dir}/${name}.sig" "${dir}/${name}.pem"; do
+		[[ -f $file && ! -L $file ]] || die "${file} is missing or not a regular file"
+	done
+done
+
+# The private directory. The script enters it once, checks that it is the
+# empty directory mktemp made and that this account owns it, and from then on
+# reaches it only as its working directory: every copy, hash, gh and cosign
+# run and the cleanup use names relative to it. Whoever can rename entries of
+# TMPDIR cannot swap it under the script, since the working directory is the
+# directory, not its path.
+work=$(mktemp -d "${TMPDIR:-/tmp}/verify-release-cli.XXXXXXXX") || die "cannot create a private directory"
+cd -P -- "$work" || die "cannot enter the private directory ${work}"
+[[ ${PWD##*/} == "${work##*/}" && -O . && -z $(ls -A) ]] || die "the working directory '${PWD}' is not the empty private directory mktemp made (${work})"
+work=$PWD
+
+# cleanup removes, by name, only the files this script copied, then the HOMEs
+# it gave gh and cosign, which hold what they wrote, all relative to the
+# working directory; the directory itself goes only while its path still
+# names it. The list is the script's own: an EXIT trap run from `die` sees
+# die's arguments as "$@".
+copied=()
+cleanup() {
+	local file
+	for file in ${copied[@]+"${copied[@]}"}; do
+		rm -f -- "./${file}"
+	done
+	rm -rf -- ./home ./gh-home
+	if [[ $work -ef . ]]; then
+		cd / && rmdir -- "$work" && return
+	fi
+	echo "verify-release-cli: left ${work} behind" >&2
+}
+trap cleanup EXIT
+mkdir -- home gh-home || die "cannot create gh's and cosign's HOMEs in ${work}"
+
+# gh runs as cosign does, on PATH, a HOME of its own, the token it reads the
+# API with and the proxy variables: the commit it returns is a pin, so no TLS
+# root, configuration (GH_CONFIG_DIR, a config's http_unix_socket or
+# api_host) or other variable of the caller reaches it. Export GH_TOKEN to run
+# this script outside a workflow (`GH_TOKEN=$(gh auth token)`).
+gh_env=(PATH="$PATH" HOME=gh-home)
+cosign_env=(PATH="$PATH" HOME=home)
+for var in "${network_vars[@]}"; do
+	if [[ -n ${!var:-} ]]; then
+		gh_env+=("${var}=${!var}")
+		cosign_env+=("${var}=${!var}")
+	fi
+done
+for var in GH_TOKEN GITHUB_TOKEN; do
+	[[ -z ${!var:-} ]] || gh_env+=("${var}=${!var}")
+done
+api() {
+	env -i "${gh_env[@]}" gh api "$1" --hostname github.com --jq '.object.type + " " + .object.sha'
+}
+
+# The tag's commit: the ref names a commit (lightweight tag) or a tag object
+# (annotated tag), which is peeled until it names a commit.
+answer=$(api "/repos/${repository}/git/ref/tags/${tag}") || die "cannot read the tag ${tag} of ${repository}"
+read -r kind sha <<< "$answer"
+for _ in 1 2 3 4; do
+	[[ ${kind:-} == tag ]] || break
+	[[ ${sha:-} =~ ^[0-9a-f]{40}$ ]] || die "tag ${tag} names the tag object '${sha:-}', not a sha"
+	answer=$(api "/repos/${repository}/git/tags/${sha}") || die "cannot read the tag object ${sha} of ${tag}"
+	read -r kind sha <<< "$answer"
+done
+[[ ${kind:-} == commit ]] || die "tag ${tag} does not peel to a commit (got '${answer}')"
+commit=${sha:-}
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || die "tag ${tag} names the commit '${commit}', not a full sha"
+
+identity="${signer}@refs/tags/${tag}"
+lines=()
+for name in "$@"; do
+	for suffix in "" .sig .pem; do
+		copied+=("${name}${suffix}")
+		cp -- "${dir}/${name}${suffix}" "./${name}${suffix}" || die "cannot copy ${dir}/${name}${suffix}"
+	done
+	file="./${name}"
+	before=$(sha256_of "$file")
+	env -i "${cosign_env[@]}" cosign verify-blob "$file" \
+		--certificate "${file}.pem" \
+		--signature "${file}.sig" \
+		--certificate-identity "$identity" \
+		--certificate-oidc-issuer "$issuer" \
+		--certificate-github-workflow-repository "$repository" \
+		--certificate-github-workflow-sha "$commit" \
+		--certificate-github-workflow-ref "refs/tags/${tag}" >&2 ||
+		die "${name} carries no signature of ${identity} for ${commit}"
+	after=$(sha256_of "$file")
+	[[ $after == "$before" ]] || die "${name} changed while cosign verified it (${before} before, ${after} after)"
+	lines+=("${before}  ${name}")
+	echo "verify-release-cli: ${name}: signed by release.yml at ${tag} (${commit}), sha256 ${before}" >&2
+done
+
+printf '%s\n' "${lines[@]}"

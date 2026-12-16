@@ -200,6 +200,17 @@ type tapWorld struct {
 	branches   []string       // tags whose chore/brew-tap-<tag> origin holds
 	// open PRs whose branch a maintainer pushes to when the run closes them
 	movedOnClose []int
+	// branchScripts, when set, are scripts/ files the open PRs' branches
+	// carry in place of main's (tapMainScripts).
+	branchScripts map[string]string
+}
+
+// tapMainScripts are the scripts/ files main carries in a tap world: the
+// workflow's later steps run them from the work tree.
+var tapMainScripts = map[string]string{
+	"scripts/update-brew-tap.sh":       "# main's update-brew-tap.sh\n",
+	"scripts/ci/verify-release-cli.sh": "# main's verify-release-cli.sh\n",
+	"scripts/brew-tap-pr.sh":           "# main's brew-tap-pr.sh\n",
 }
 
 type tapRun struct {
@@ -211,6 +222,10 @@ type tapRun struct {
 	subject  string            // the subject of the tip of origin's tap branch for the tag
 	origin   string            // the bare origin, as the run left it
 	before   map[string]string // origin's branches and their tips when publish started
+	work     string            // the work tree the run left
+	// afterBranch is what tapMainScripts' paths held in the work tree right
+	// after `branch`: what the update and publish steps then run.
+	afterBranch map[string]string
 }
 
 func (r tapRun) called(prefix string) bool {
@@ -255,7 +270,8 @@ func runTap(t *testing.T, w tapWorld, tag string) tapRun {
 	}
 	gittest.InitRepo(t, work)
 	tapFiles(t, work, w.published)
-	gittest.Run(t, work, "add", "Formula", "Cask")
+	writeFiles(t, work, tapMainScripts)
+	gittest.Run(t, work, "add", "Formula", "Cask", "scripts")
 	gittest.Run(t, work, "commit", "-q", "-m", "tap at "+w.published)
 	gittest.Run(t, work, "remote", "add", "origin", origin)
 	gittest.Run(t, work, "push", "-q", "origin", "main")
@@ -271,7 +287,8 @@ func runTap(t *testing.T, w tapWorld, tag string) tapRun {
 		gittest.Run(t, work, "commit", "-q", "-am", "chore(brew): update tap to "+other)
 		if maintainer {
 			mustWriteFile(t, filepath.Join(work, "NOTES.md"), "a maintainer's fixup on "+head+"\n")
-			gittest.Run(t, work, "add", "NOTES.md")
+			writeFiles(t, work, w.branchScripts)
+			gittest.Run(t, work, "add", "NOTES.md", "scripts")
 			gittest.Run(t, work, "commit", "-q", "-m", "a maintainer's fixup")
 		}
 		gittest.Run(t, work, "push", "-q", "origin", head)
@@ -333,6 +350,12 @@ func runTap(t *testing.T, w tapWorld, tag string) tapRun {
 	if code := step("branch", tag); code != 0 {
 		t.Fatalf("branch %s: exit %d\n%s", tag, code, out.String())
 	}
+	afterBranch := map[string]string{}
+	for rel := range tapMainScripts {
+		if b, err := os.ReadFile(filepath.Join(work, rel)); err == nil {
+			afterBranch[rel] = string(b)
+		}
+	}
 	tapFiles(t, work, strings.TrimPrefix(tag, "v"))
 	before := map[string]string{}
 	for _, line := range strings.Split(gittest.Run(t, origin, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"), "\n") {
@@ -340,7 +363,7 @@ func runTap(t *testing.T, w tapWorld, tag string) tapRun {
 			before[name] = oid
 		}
 	}
-	r := tapRun{code: step("publish", tag), origin: origin, before: before}
+	r := tapRun{code: step("publish", tag), origin: origin, before: before, work: work, afterBranch: afterBranch}
 	r.out = out.String()
 	if b, err := os.ReadFile(ghLog); err == nil {
 		r.gh = strings.Split(strings.TrimSpace(string(b)), "\n")
@@ -523,5 +546,29 @@ func TestBrewTap_ASupersededBranchPushedDuringTheRunIsKept(t *testing.T) {
 				t.Fatalf("exit %d, error line %q: the run must fail naming %s alone\n%s", r.code, named, head, r.out)
 			}
 		})
+	}
+}
+
+// An open tap PR's branch carries its own scripts/: pushed to without review,
+// or prepared before main changed them. Right after `branch` has switched to
+// it — before the update step runs — the work tree's scripts are still
+// main's.
+func TestBrewTap_AnOpenPRsBranchRunsMainsScripts(t *testing.T) {
+	r := runTap(t, tapWorld{
+		published: "3.8.0",
+		open:      map[int]string{11: "chore/brew-tap-v3.9.0"},
+		branchScripts: map[string]string{
+			"scripts/update-brew-tap.sh":       "# the branch's update-brew-tap.sh\n",
+			"scripts/ci/verify-release-cli.sh": "# the branch's verify-release-cli.sh\n",
+			"scripts/brew-tap-pr.sh":           "# the branch's brew-tap-pr.sh\n",
+		},
+	}, "v3.9.0")
+	if r.code != 0 || !strings.Contains(r.out, "on chore/brew-tap-v3.9.0, the branch of open PR #11") {
+		t.Fatalf("exit %d: the run must build on the open PR's branch\n%s", r.code, r.out)
+	}
+	for rel, want := range tapMainScripts {
+		if got := r.afterBranch[rel]; got != want {
+			t.Errorf("the work tree's %s is %q after `branch`, want main's %q: the next steps would run the tap branch's copy", rel, got, want)
+		}
 	}
 }
