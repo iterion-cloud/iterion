@@ -38,9 +38,11 @@ import (
 //
 // Every rule reads the parent and the version; none runs the aligner, the
 // corpus reader or the changelog header, so a later change to them refuses
-// nothing. The writers it recomputes with — setPackageVersion,
-// setChartVersion, bundle.PatchManifest — are main's of the moment: a
-// change on main to the bytes one of them renders would refuse an older
+// nothing. The writers it recomputes with (setPackageVersion,
+// setChartVersion, bundle.PatchManifest) and the readers it judges with
+// (packageVersion, bundle.NextMinor, bundle.DecodeManifest,
+// bundle.ParseEngineConstraint) are main's of the moment: a change on main
+// to the bytes one renders, or to what one accepts, would refuse an older
 // release (ADR-187's residual).
 func checkReleaseShape(parentFile func(string) ([]byte, error), version string, carried map[string][]byte) error {
 	released := ""
@@ -150,7 +152,9 @@ const pinSuffix = "Since"
 // package-level const or var named *Since, rewritten to the quoted version.
 // The tokens find the rewritten literals; the bytes, rebuilt from the base
 // with those literals replaced, must then be got's exactly, so nothing the
-// scanner does not show (a carriage return, a directive) moves either.
+// scanner does not show (whitespace, a carriage return, a byte-order mark)
+// moves either; a directive is a comment token, which the token comparison
+// already holds.
 func pinLiteralsOnly(rel string, base, got []byte, version, prev string) error {
 	before, err := goTokens(rel, base)
 	if err != nil {
@@ -195,7 +199,7 @@ func pinLiteralsOnly(rel string, base, got []byte, version, prev string) error {
 		return fmt.Errorf("the commit changes %s without rewriting a release literal", rel)
 	}
 	if rebuilt = append(rebuilt, base[last:]...); !bytes.Equal(rebuilt, got) {
-		return fmt.Errorf("the commit changes %s beyond its pins' literals, in bytes its tokens do not show (whitespace, a carriage return, a directive)", rel)
+		return fmt.Errorf("the commit changes %s beyond its pins' literals, in bytes its tokens do not show (whitespace, a carriage return, a byte-order mark)", rel)
 	}
 	return nil
 }

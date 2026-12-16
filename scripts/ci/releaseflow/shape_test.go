@@ -18,10 +18,10 @@ import (
 )
 
 // TestAReleaseChangesOnlyDataAndVersionNumbers: whatever an intent records,
-// a release commit changes package.json's and the chart's version, a
-// manifest's engine floor, the release literals of package-level pins, the
-// CHANGELOG and the corpus golden — each the way the cut writes it — and
-// nothing else (ADR-187, amended by #4402).
+// a release commit changes package.json's and the chart's version, the
+// engine floor of a shipped manifest that was `next`, the syntax-floor pins a
+// cut claims, the CHANGELOG and the corpus golden — each the way the cut
+// writes it — and nothing else (ADR-187, amended by #4402).
 //
 // Mutations seen red: the default arm accepting any path (the workflow and
 // the test file); the package.json and chart comparisons dropped (a script
@@ -133,6 +133,110 @@ func TestAPatchCutRealignsANextMinorPin(t *testing.T) {
 	}
 	if err := checkReleaseShape(parent, "1.0.1", carried(strings.Replace(base["pkg/parser/floors.go"], "\"1.2.0\"", "\"1.0.1\"", 1))); err == nil || !strings.Contains(err.Error(), "a release rewrites a pin a cut claims") {
 		t.Fatalf("a pin two minors ahead was realigned: %v", err)
+	}
+}
+
+// TestTheClaimIsMeasuredAgainstTheParentsRelease: the next minor a cut
+// claims is the one above the release it follows, never above the version
+// being cut — a major cut claims a pin at the parent's next minor, which is
+// below the major, and a minor cut does not claim the minor after its own.
+//
+// Mutation seen red: NextMinor(version) for NextMinor(prev) (both cases; a
+// patch cut gives the same minor either way).
+func TestTheClaimIsMeasuredAgainstTheParentsRelease(t *testing.T) {
+	const floors = "package parser\n\nconst ContractSince = \"1.1.0\"\n\nconst ImportSince = \"1.2.0\"\n"
+	parent := func(rel string) ([]byte, error) {
+		return []byte(map[string]string{"package.json": "{\"version\": \"1.0.0\"}\n", "pkg/parser/floors.go": floors}[rel]), nil
+	}
+	cut := func(version, from string) map[string][]byte {
+		return map[string][]byte{
+			"package.json":         []byte("{\"version\": \"" + version + "\"}\n"),
+			"pkg/parser/floors.go": []byte(strings.Replace(floors, "\""+from+"\"", "\""+version+"\"", 1)),
+		}
+	}
+	if err := checkReleaseShape(parent, "2.0.0", cut("2.0.0", "1.1.0")); err != nil {
+		t.Errorf("a major cut refused the pin at the parent's next minor: %v", err)
+	}
+	if err := checkReleaseShape(parent, "1.1.0", cut("1.1.0", "1.2.0")); err == nil || !strings.Contains(err.Error(), "a release rewrites a pin a cut claims") {
+		t.Errorf("a minor cut realigned the minor after its own: %v", err)
+	}
+}
+
+// TestTheShapeHoldsItsEdges: the cases where a weaker shape passes every
+// other test (round 4 of #4402's review): a literal judged at its commit
+// offset after rewrites shifted it, a non-pin named beside a pin in one
+// spec, the shipped-manifest path's anchors and its examples/ arm, and the
+// spellings of a symbolic floor floorsalign realigns.
+//
+// Mutations seen red: the span judged on the commit's offset; any name of
+// the spec; the path regex unanchored, or `.+` for one directory, or
+// bots/ alone; the floor required to read exactly ">= next".
+func TestTheShapeHoldsItsEdges(t *testing.T) {
+	const version = "1.0.1"
+	pkg := []byte("{\"version\": \"1.0.0\"}\n")
+	bumped := []byte("{\"version\": \"1.0.1\"}\n")
+	shape := func(rel, base, got string) error {
+		parent := func(r string) ([]byte, error) {
+			if r == "package.json" {
+				return pkg, nil
+			}
+			return []byte(base), nil
+		}
+		return checkReleaseShape(parent, version, map[string][]byte{"package.json": bumped, rel: []byte(got)})
+	}
+	// Each "next" rewritten to "7.57.1" shifts the commit's bytes by three:
+	// past a dozen pins, a non-pin literal's commit offset lands inside the
+	// parent's span of the pin declared after it.
+	var entries []string
+	for k := 1; k <= 16; k++ {
+		entries = append(entries, fmt.Sprintf("%d: \"next\"", k))
+		shifted := "package parser\n\nvar ProfileSince = map[int]string{" + strings.Join(entries, ", ") + ", 999: \"padding-padding-padding-padding-padding-padding-padding\"}\n\nvar Channel = []string{\"next\"}\n\nconst BSince = \"3.1.0\"\n"
+		parent := func(r string) ([]byte, error) {
+			if r == "package.json" {
+				return []byte("{\"version\": \"7.57.0\"}\n"), nil
+			}
+			return []byte(shifted), nil
+		}
+		carried := map[string][]byte{"package.json": []byte("{\"version\": \"7.57.1\"}\n"), "pkg/parser/floors.go": []byte(strings.ReplaceAll(shifted, "\"next\"", "\"7.57.1\""))}
+		if err := checkReleaseShape(parent, "7.57.1", carried); err == nil {
+			t.Errorf("a non-pin literal after %d rewritten pins was rewritten", k)
+		}
+	}
+	pinned := "package parser\n\nconst ContractSince = \"next\"\n"
+	if err := shape("pkg/parser/floors.go", pinned, "\ufeff"+strings.Replace(pinned, "\"next\"", "\"1.0.1\"", 1)); err == nil || !strings.Contains(err.Error(), "in bytes its tokens do not show") {
+		t.Errorf("a byte-order mark beside a realigned pin: %v", err)
+	}
+	shared := "package parser\n\nvar MinCLIVersion, ContractSince = \"next\", \"next\"\n"
+	if err := shape("pkg/parser/floors.go", shared, strings.Replace(shared, "\"next\"", "\"1.0.1\"", 1)); err == nil {
+		t.Error("a non-pin sharing a spec with a pin was rewritten")
+	}
+	manifest := func(floor string) string {
+		return "schema_version: 1\nname: x\nversion: 1.0.0\nrequires:\n  iterion: \"" + floor + "\"\n"
+	}
+	realigned := func(t *testing.T, rel, base string) string {
+		t.Helper()
+		out, _, err := bundle.PatchManifest(rel, []byte(base), bundle.ManifestPatch{Requires: &bundle.Requires{Iterion: ">= " + version}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	for _, tc := range []struct {
+		rel, floor string
+		ok         bool
+	}{
+		{"examples/x/manifest.yaml", ">= next", true},
+		{"bots/x/manifest.yaml", ">=next", true},
+		{"bots/x/manifest.yaml", "next", true},
+		{"studio/e2e/fixtures/bots/x/manifest.yaml", ">= next", false},
+		{"bots/x/fixtures/y/manifest.yaml", ">= next", false},
+	} {
+		t.Run(tc.rel+" "+tc.floor, func(t *testing.T) {
+			base := manifest(tc.floor)
+			if err := shape(tc.rel, base, realigned(t, tc.rel, base)); (err == nil) != tc.ok {
+				t.Errorf("checkReleaseShape = %v, want accepted=%v", err, tc.ok)
+			}
+		})
 	}
 }
 

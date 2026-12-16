@@ -684,10 +684,10 @@ release, and two things made that re-derivation diverge from the cut:
    intent records (`releaseShape`): package.json's and the chart's version,
    and the engine floor of a shipped bot's or example's manifest whose
    parent floor is `next` — each byte for byte what the cut's writers
-   produce over the parent for the version — the syntax-floor pins a cut
-   claims (`"next"` or the next minor above the parent's release, in the
-   value of a package-level const or var named `*Since`) rewritten to the
-   version with every other byte of their file the parent's, and the
+   produce over the parent for the version — a release literal a cut
+   claims (`"next"` or the next minor above the parent's release) inside
+   the value of a package-level const or var named `*Since`, rewritten to
+   the version with every other byte of its file the parent's, and the
    CHANGELOG and corpus golden, which are data nothing executes; any other
    path, or any other edit, is refused. The shape runs neither the aligner,
    the corpus reader nor the changelog header, so a later change to them
@@ -705,22 +705,27 @@ a planted intent plus a commit by another writer on main or a release line
 — which the rulesets keep to the release app — would publish any in-place
 change the intent named (a rewritten `release.yml`, proven in the
 fixture). The shape keeps that to data and version numbers: what such a
-release builds is the parent's code with the floors a cut would realign set
-to the version. A wrong CHANGELOG text or a re-pinned corpus golden still
+release builds is the parent's code with some of the floors a cut would
+realign set to the version — some, not all: the shape bounds what a release
+changes, not that it realigns every claimed floor, so a planted intent could
+leave a shipped manifest at `next` that its own release then refuses. A wrong CHANGELOG text or a re-pinned corpus golden still
 passes it, and the re-derivation no longer catches a cut whose own code was
 wrong.
 
 **What stays exposed.** The recovery of a run that lost its intent ("Re-run
 all jobs") re-derives with main's helper of its moment. A floor pin added
 or renamed on main since the cut makes that re-derivation fail: every later
-reconcile reports that the check could not run, and retries. A pin removed,
-or a changed aligner, corpus reader or changelog header, makes it differ:
+reconcile reports that the check could not run, and retries. A pin the cut
+realigned, removed since, or a changed aligner, corpus reader or changelog
+header, makes it differ:
 reconcile reports the honest commit as one its run could not have written
 ("never publishes it"). Either way the release falls to an operator reading
 the run's logs; run the recovery before main moves. The shape, on every
 path, recomputes bytes with main's writers of the moment (`setPackageVersion`,
-`setChartVersion`, `bundle.PatchManifest`): a change on main to the bytes
-one of them renders refuses the releases written before it.
+`setChartVersion`, `bundle.PatchManifest`) and judges with its readers
+(`packageVersion`, `bundle.NextMinor`, `bundle.DecodeManifest`,
+`bundle.ParseEngineConstraint`): a change on main to the bytes one renders,
+or to what one accepts, refuses the releases written before it.
 
 ## Options considered
 
