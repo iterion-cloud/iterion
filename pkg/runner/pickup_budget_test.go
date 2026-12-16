@@ -17,7 +17,9 @@ import (
 // (ResumeSpec.DurationReplayed), and the pod's expansion for a resume's own
 // ask, the launch's string asked again included, and for a replay over a
 // birth that bound no duration (none, or a template it recorded): that
-// replay is an earlier resume's own ask. The delivery tells a launch
+// replay is an earlier resume's own ask. A launch's message, the runner
+// admitting it as a resume included (ResumeSpec.FromLaunch), takes the
+// birth's value whatever its birth bound. The delivery tells a launch
 // from a resume (msg.Resume), never the run's record:
 // a resume's publisher persists its merged ask (Run.BudgetOverrides) once its
 // message is published, so the pickup reads the record before or after that
@@ -95,6 +97,14 @@ func TestAPickupBudgetDecidesTheBirthsTemplateByItsDelivery(t *testing.T) {
 			msg:    &queue.RunMessage{Budget: &queue.BudgetOverrides{MaxDuration: "$" + launchVar}},
 			podEnv: map[string]string{launchVar: ""},
 			want:   "10m"},
+		{name: "a launch's env-read ask keeps its birth's value over a birth that bound none",
+			declared: "", run: exact("", &store.RunBudgetOverrides{MaxDuration: launchAsk}),
+			msg:  &queue.RunMessage{Budget: &queue.BudgetOverrides{MaxDuration: launchAsk}},
+			want: ""},
+		{name: "a launch the runner admits as a resume keeps its birth's value over a birth that bound none",
+			declared: "", run: exact("", &store.RunBudgetOverrides{MaxDuration: launchAsk}),
+			msg:  &queue.RunMessage{Resume: &queue.ResumeSpec{FromLaunch: true}, Budget: &queue.BudgetOverrides{MaxDuration: launchAsk}},
+			want: ""},
 		{name: "the workflow's env-read duration the pod expands looser",
 			declared: envDeclared, run: exact("30m", nil),
 			msg:    &queue.RunMessage{},
