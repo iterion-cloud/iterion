@@ -192,8 +192,8 @@ jobs:
         # alone, never from a commit message — and only once main's helper
         # proved its commit carries the change its run derived and recorded,
         # at an admissible version, signed by GitHub, carried by no pull
-        # request. A marker whose attempt landed
-        # on no release line is deleted; a done release is never touched.
+        # request. A marker whose attempt landed on no release line is
+        # deleted; a done release is never touched.
         id: reconcile
         env:
           GH_TOKEN: ${{ github.token }}
