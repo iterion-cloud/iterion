@@ -1331,8 +1331,9 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 			opts = append(opts, runview.WithRecoveryPassive())
 		}
 		// Repo-targeted runs merge in a server-side clone; the service
-		// needs the forge credential lookup to clone and push.
-		opts = append(opts, runview.WithForgeTokenResolver(s.forgeTokenForRun))
+		// needs the forge credential lookup to clone and push, and reaches
+		// a team's forge over https at a public address only.
+		opts = append(opts, runview.WithForgeTokenResolver(s.forgeTokenForRun), runview.WithStrictMergeEgress())
 		// A fork drops a key pin whose key no longer exists — the credential
 		// sweep's rule, on the frame the fork copies (runview.Fork).
 		if s.apiKeys != nil {

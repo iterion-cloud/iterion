@@ -1,14 +1,11 @@
 package gitproxy
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
-	"net/http/cgi"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -102,7 +99,7 @@ func TestEnv_KeepsANumericSpellingOffItsAddress(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance("ls-remote", "http://"+host+":"+port+"/x.git")...)
-		cmd.Env = append(os.Environ(), append(untrustedEnv(), Env(endpoint)...)...)
+		cmd.Env = append(os.Environ(), append(append([]string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_SYSTEM=" + os.DevNull}, untrustedEnv()...), Env(endpoint)...)...)
 		out, err := cmd.CombinedOutput()
 		cancel()
 		stop()
@@ -114,9 +111,6 @@ func TestEnv_KeepsANumericSpellingOffItsAddress(t *testing.T) {
 		t.Fatalf("the canary on the address the spelling reads received %d connection(s)", n)
 	}
 }
-
-// pktLine frames s as one git pkt-line.
-func pktLine(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 
 // originRepo builds a bare one-commit repository holding plugin.md under a
 // fresh project root and returns the root and the repository's name.
@@ -147,49 +141,6 @@ func originRepo(t *testing.T) (root, name string) {
 	return root, "p.git"
 }
 
-// tlsOrigin serves the repositories under root over git's smart HTTP
-// protocol on https. When uri is not empty, every protocol-v2 fetch response
-// carries a packfile-uris section naming it, which the client never asked
-// for; injected counts those responses.
-func tlsOrigin(t *testing.T, root, uri string) (srv *httptest.Server, injected *atomic.Int32) {
-	t.Helper()
-	gitPath, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git not available")
-	}
-	backend := &cgi.Handler{
-		Path: gitPath,
-		Args: []string{"http-backend"},
-		Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null"},
-	}
-	injected = new(atomic.Int32)
-	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if uri == "" || r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
-			backend.ServeHTTP(w, r)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		rec := httptest.NewRecorder()
-		backend.ServeHTTP(rec, r)
-		out := rec.Body.Bytes()
-		marker := []byte(pktLine("packfile\n"))
-		if i := bytes.Index(out, marker); i >= 0 && bytes.Contains(body, []byte("command=fetch")) {
-			section := pktLine("packfile-uris\n") + pktLine(strings.Repeat("0", 40)+" "+uri+"\n") + "0001"
-			out = append(append(append([]byte{}, out[:i]...), section...), out[i:]...)
-			injected.Add(1)
-		}
-		for k, v := range rec.Header() {
-			w.Header()[k] = v
-		}
-		w.Header().Del("Content-Length")
-		w.WriteHeader(rec.Code)
-		_, _ = w.Write(out)
-	}))
-	t.Cleanup(srv.Close)
-	return srv, injected
-}
-
 func srvPort(t *testing.T, srv *httptest.Server) string {
 	t.Helper()
 	_, p, err := net.SplitHostPort(srv.Listener.Addr().String())
@@ -216,7 +167,7 @@ func untrustedFixture(t *testing.T) {
 func TestCloneUntrusted_ClonesThroughTheProxy(t *testing.T) {
 	untrustedFixture(t)
 	root, name := originRepo(t)
-	srv, _ := tlsOrigin(t, root, "")
+	srv, _ := gitproxytest.GitOrigin(t, root, "", true)
 	src := "https://git.origin.test:" + srvPort(t, srv) + "/" + name
 	res := gitproxytest.Resolver{"git.origin.test": "127.0.0.1"}
 	cmd := exec.Command("git", gitlib.NoAutoMaintenance("--git-dir", filepath.Join(root, name), "rev-parse", "main")...)
@@ -250,7 +201,7 @@ func TestCloneUntrusted_PackfileURIsReachOnlyTheSourceHost(t *testing.T) {
 		t.Run(scheme, func(t *testing.T) {
 			addr, conns := gitproxytest.TCPCanary(t)
 			root, name := originRepo(t)
-			srv, injected := tlsOrigin(t, root, scheme+"://"+addr+"/x.pack")
+			srv, injected := gitproxytest.GitOrigin(t, root, scheme+"://"+addr+"/x.pack", true)
 			src := "https://localhost:" + srvPort(t, srv) + "/" + name
 			err := cloneUntrusted(t.Context(), gitproxytest.Resolver{"localhost": "127.0.0.1"}, src, "main", filepath.Join(t.TempDir(), "repo"))
 			if injected.Load() == 0 {
@@ -303,7 +254,7 @@ func TestCloneUntrusted_IgnoresTheHostsGitConfig(t *testing.T) {
 	untrustedFixture(t)
 	addr, conns := gitproxytest.TCPCanary(t)
 	root, name := originRepo(t)
-	srv, _ := tlsOrigin(t, root, "")
+	srv, _ := gitproxytest.GitOrigin(t, root, "", true)
 	src := "https://git.origin.test:" + srvPort(t, srv) + "/" + name
 	global := filepath.Join(t.TempDir(), "gitconfig")
 	cfg := fmt.Sprintf("[url \"http://%s/\"]\n\tinsteadOf = https://git.origin.test:%s/\n", addr, srvPort(t, srv))
@@ -353,5 +304,92 @@ func TestResolve_NotPublicNamesNoAddress(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `"git.private.test"`) {
 		t.Fatalf("err = %q does not name the host", err)
+	}
+}
+
+// A name whose DNS answer is an IPv4-compatible address is refused naming
+// the host alone, at every strictness, and without httpdial.ErrNotPublic:
+// no hatch lifts that refusal, so none may be named on it.
+func TestResolve_IPv4CompatibleAnswerNamesNoAddress(t *testing.T) {
+	for _, strict := range []bool{true, false} {
+		_, err := Resolve(context.Background(), gitproxytest.Resolver{"git.compat.test": "::127.0.0.1"}, "git.compat.test", strict)
+		if err == nil {
+			t.Fatalf("strict=%v: an IPv4-compatible answer was admitted", strict)
+		}
+		if ip := gitproxytest.IPIn(err.Error()); ip != "" {
+			t.Fatalf("strict=%v: err = %q names the address %s", strict, err, ip)
+		}
+		if !strings.Contains(err.Error(), `"git.compat.test"`) {
+			t.Fatalf("strict=%v: err = %q does not name the host", strict, err)
+		}
+		if errors.Is(err, httpdial.ErrNotPublic) {
+			t.Fatalf("strict=%v: err = %v wraps httpdial.ErrNotPublic, which a hatch would be named on", strict, err)
+		}
+	}
+}
+
+// The untrusted clone offers none of this host's credentials: a .netrc in
+// the server's HOME granting the origin's host a login is not read, and an
+// askpass program the server's environment names never runs. The origin
+// asks for credentials, so either would be used if it were reachable.
+func TestCloneUntrusted_OffersNoHostCredential(t *testing.T) {
+	untrustedFixture(t)
+	t.Setenv("HOME", gitproxytest.NetrcHome(t, "git.origin.test"))
+	program, ran := gitproxytest.AskpassCanary(t)
+	t.Setenv("GIT_ASKPASS", program)
+	srv, requests, authorized := gitproxytest.ChallengeOrigin(t, true)
+	src := "https://git.origin.test:" + srvPort(t, srv) + "/x.git"
+	err := cloneUntrusted(t.Context(), gitproxytest.Resolver{"git.origin.test": "127.0.0.1"}, src, "", filepath.Join(t.TempDir(), "repo"))
+	if err == nil {
+		t.Fatal("the clone of an origin that refuses every request succeeded")
+	}
+	if requests.Load() == 0 {
+		t.Fatalf("the origin was never reached (%v): the test proves nothing", err)
+	}
+	if n := authorized.Load(); n != 0 {
+		t.Fatalf("the origin received %d request(s) carrying a credential of this host", n)
+	}
+	if _, serr := os.Stat(ran); serr == nil {
+		t.Fatal("the askpass program of the server's environment ran")
+	}
+}
+
+// A credential the server's environment hands git as config (a credential
+// helper or an extra header, through GIT_CONFIG_COUNT or
+// GIT_CONFIG_PARAMETERS) is never offered to the origin of an untrusted
+// clone, and the helper never runs. The origin asks for credentials, so a
+// helper would be asked if git read it.
+func TestCloneUntrusted_OffersNoAmbientConfigCredential(t *testing.T) {
+	for _, c := range gitproxytest.AmbientConfigCredentials() {
+		t.Run(c.Name, func(t *testing.T) {
+			untrustedFixture(t)
+			ran := c.Set(t)
+			srv, requests, authorized := gitproxytest.ChallengeOrigin(t, true)
+			src := "https://git.origin.test:" + srvPort(t, srv) + "/x.git"
+			err := cloneUntrusted(t.Context(), gitproxytest.Resolver{"git.origin.test": "127.0.0.1"}, src, "", filepath.Join(t.TempDir(), "repo"))
+			if requests.Load() == 0 {
+				t.Fatalf("the origin was never reached (%v): the test proves nothing", err)
+			}
+			if n := authorized.Load(); n != 0 {
+				t.Fatalf("the origin received %d request(s) carrying a credential of this host", n)
+			}
+			if ran != "" {
+				if _, serr := os.Stat(ran); serr == nil {
+					t.Fatal("the credential helper of the server's environment ran")
+				}
+			}
+		})
+	}
+}
+
+// A connect that outlives its context still reports a timeout once its
+// error is reduced to carry no address.
+func TestAddressFree_ContextDeadlineIsATimeout(t *testing.T) {
+	err := &connError{op: "connect to", target: "git.origin.test:443", err: addressFree(fmt.Errorf("dial tcp 203.0.113.7:443: %w", context.DeadlineExceeded))}
+	if !err.Timeout() {
+		t.Fatalf("%v: Timeout() = false, want true", err)
+	}
+	if ip := gitproxytest.IPIn(err.Error()); ip != "" {
+		t.Fatalf("%v names the address %s", err, ip)
 	}
 }

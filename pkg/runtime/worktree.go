@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
@@ -64,8 +65,52 @@ func gitCmd(args ...string) (*exec.Cmd, context.CancelFunc) {
 	cmd := exec.CommandContext(ctx, "git", gitlib.NoRunHooks(args...)...)
 	// Strip what would override the repository this command names for itself.
 	cmd.Env = append(gitlib.SanitizeEnv(os.Environ()), "LC_ALL=C", "LANG=C")
+	if len(args) >= 2 && args[0] == "-C" && hostConfigIsolated(args[1]) {
+		cmd.Env = append(cmd.Env, gitlib.NoHostConfigEnv()...)
+	}
 	proc.DetachProcessGroup(cmd)
 	return cmd, cancel
+}
+
+// hostConfigFree holds the repository roots registered by
+// IsolateFromHostConfig, cleaned.
+var hostConfigFree sync.Map
+
+// IsolateFromHostConfig makes every git command this package runs in root
+// (`-C root` or a directory under it) read no git config of this host:
+// no global or system config file and no config handed through the
+// environment (gitlib.NoHostConfigEnv). The repository's own config still
+// applies. A server-side clone of a repository someone else controls
+// registers here, so a merge driver, filter or other program its
+// attributes select can only be one the clone's own config defines.
+func IsolateFromHostConfig(root string) {
+	if root != "" {
+		hostConfigFree.Store(filepath.Clean(root), struct{}{})
+	}
+}
+
+// ForgetHostConfigIsolation drops root's IsolateFromHostConfig
+// registration, once the repository is gone.
+func ForgetHostConfigIsolation(root string) {
+	if root != "" {
+		hostConfigFree.Delete(filepath.Clean(root))
+	}
+}
+
+// hostConfigIsolated reports whether dir is a registered root or lies
+// under one.
+func hostConfigIsolated(dir string) bool {
+	dir = filepath.Clean(dir)
+	for d := dir; ; {
+		if _, ok := hostConfigFree.Load(d); ok {
+			return true
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return false
+		}
+		d = parent
+	}
 }
 
 // gitCommitMessage runs `git commit` in dir with message fed over STDIN
