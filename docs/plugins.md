@@ -194,7 +194,13 @@ The repo may carry a full `plugin.yaml` or be a bare `skills/` library (a
 skills-only manifest is synthesized, as with `iterion plugin install`).
 `git_url` names a remote — `http(s)://`, `ssh://` or `user@host:path` — and
 the fetch refuses git's local transport, so a path or `file://` URL of the
-server is never read. The checkout is cached per team and credential, and
+server is never read. Its host must be public: the fetch resolves it once,
+refuses a loopback, private, link-local or metadata address (or a name no
+public host carries) before the credential is resolved, and connects an
+http(s) fetch to the address it checked; an operator whose forge sits on a
+private network exports `ITERION_PLUGIN_SOURCE_ALLOW_PRIVATE=1`
+([environment variables](environment-variables.md#plugin-sources-and-context-bindings-server)).
+The checkout is cached per team and credential, and
 published without its `.git`. The
 credential is consumed **by reference** — passed to git through an askpass
 helper, never argv, never the URL, and redacted from output.

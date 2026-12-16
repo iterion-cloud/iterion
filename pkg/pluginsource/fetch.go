@@ -7,6 +7,7 @@ import (
 	"fmt"
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,6 +57,11 @@ type Fetcher struct {
 	// still be renamed aside. Nil in production.
 	beforeRetire func(dest string)
 
+	// resolver answers the lookup of a remote's host before the public-host
+	// guard judges it. Nil is the system resolver; a test answers a name no
+	// DNS carries.
+	resolver httpdial.HostResolver
+
 	mu       sync.Mutex
 	keyGates map[string]chan struct{}
 }
@@ -84,6 +90,12 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	if isPublished(dest) && s.PinnedRef() {
 		return dest, nil
 	}
+	// The host is judged before the credential is resolved: a refused host
+	// is offered nothing, and git never runs against it.
+	rem, err := f.guardRemote(ctx, s)
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(f.CacheDir, 0o700); err != nil {
 		return "", err
 	}
@@ -103,18 +115,18 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	}
 	defer os.RemoveAll(staging) // no-op once the rename has moved it away
 
-	if err := f.git(ctx, staging, cred, "init", "--quiet"); err != nil {
+	if err := f.git(ctx, staging, cred, rem.config, "init", "--quiet"); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, "remote", "add", "origin", s.GitURL); err != nil {
+	if err := f.git(ctx, staging, cred, rem.config, "remote", "add", "origin", rem.url); err != nil {
 		return "", err
 	}
 	// --end-of-options: the ref is the team's text, never an option of the
 	// fetch (`--upload-pack=<cmd>` would name a program to run).
-	if err := f.git(ctx, staging, cred, "fetch", "--depth", "1", "--end-of-options", "origin", s.Ref); err != nil {
+	if err := f.git(ctx, staging, cred, rem.config, "fetch", "--depth", "1", "--end-of-options", "origin", s.Ref); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, "checkout", "--force", "FETCH_HEAD"); err != nil {
+	if err := f.git(ctx, staging, cred, rem.config, "checkout", "--force", "FETCH_HEAD"); err != nil {
 		return "", err
 	}
 	if err := dropGitMetadata(staging); err != nil {
@@ -285,7 +297,10 @@ func (f *Fetcher) lockKey(ctx context.Context, key string) (func(), error) {
 // so it cannot leak into a process listing, git's own logs, or an error
 // message — the same use-by-reference discipline the mounted run secrets
 // follow.
-func (f *Fetcher) git(ctx context.Context, dir, cred string, args ...string) error {
+//
+// config is the remote's pin (guardRemote), passed to every invocation of a
+// fetch so no command of it connects anywhere else.
+func (f *Fetcher) git(ctx context.Context, dir, cred string, config []string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, FetchTimeout)
 	defer cancel()
 
@@ -299,6 +314,7 @@ func (f *Fetcher) git(ctx context.Context, dir, cred string, args ...string) err
 	if !f.AllowFileTransport {
 		pre = append(pre, "-c", "protocol.file.allow=never")
 	}
+	pre = append(pre, config...)
 	cmd := exec.CommandContext(ctx, "git", append(pre, gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)...)
 	// A network fetch forks git-remote-https, which inherits the pipes
 	// CombinedOutput reads. Killing only git leaves that helper running and
@@ -359,7 +375,9 @@ func redact(s, cred string) string {
 // cacheLayout versions what a cached tree holds. Bumped when the published
 // layout changes, so a tree cached under an older layout is never served.
 // v2: the tenant and the secret join the key, and the tree has no .git.
-const cacheLayout = "v2"
+// v3: a tree is fetched only from a host the public-host guard admitted, and
+// a cached tree is served without the guard running again.
+const cacheLayout = "v3"
 
 // cacheKey derives a stable, filesystem-safe directory name for a source's
 // checkout. Hashing the URL keeps credentials-in-URL and path separators out
