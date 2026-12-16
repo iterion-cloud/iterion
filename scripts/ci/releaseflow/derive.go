@@ -332,6 +332,13 @@ func (f *flow) derive(base, branch, version, section string) (map[string][]byte,
 	if err != nil {
 		return nil, lineRemedy(err)
 	}
+	// A release writes regular files, mode 100644, and committedChange
+	// refuses any other: a path the cut may rewrite that has another mode at
+	// the base is refused here, before anything is written, rather than cut
+	// into a release no verify-tag adopts.
+	if err := f.regularAtBase(base, append(slices.Clone(fixedReleasePaths), writable...)); err != nil {
+		return nil, err
+	}
 	if err := edit("package.json", func(b []byte) ([]byte, error) { return setPackageVersion(b, version) }); err != nil {
 		return nil, err
 	}
@@ -382,6 +389,26 @@ func (f *flow) derive(base, branch, version, section string) (map[string][]byte,
 		}
 	}
 	return files, nil
+}
+
+// regularAtBase refuses a path whose mode at base is not 100644, a regular
+// non-executable file; a path the base lacks is left to the writer that
+// reads it.
+func (f *flow) regularAtBase(base string, paths []string) error {
+	out, err := f.git.run(append([]string{"ls-tree", "-z", base, "--"}, paths...)...)
+	if err != nil {
+		return err
+	}
+	for _, entry := range strings.Split(out, "\x00") {
+		meta, rel, ok := strings.Cut(entry, "\t")
+		if !ok {
+			continue
+		}
+		if mode, _, _ := strings.Cut(meta, " "); mode != "100644" {
+			return fmt.Errorf("the base's %s is mode %s: a release writes regular files, mode 100644, and verify-tag would refuse the release this cut writes — restore the mode on the branch, then cut", rel, mode)
+		}
+	}
+	return nil
 }
 
 // readArtifactFile reads one file the prepare job handed over: a regular

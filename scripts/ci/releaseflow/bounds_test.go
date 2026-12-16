@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -402,5 +403,72 @@ func TestAnOversizedReleaseIsPublished(t *testing.T) {
 	body := w.gh.releases["v1.1.0"].Body
 	if len(body) > maxReleaseBodyBytes || !strings.HasSuffix(body, "/raw/v1.1.0/CHANGELOG.md).*\n") || !strings.HasPrefix(section, strings.TrimSuffix(body[:strings.LastIndex(body, "\n*The rest")], "\n")) {
 		t.Errorf("the Release body is %d units and ends %q", len(body), body[max(0, len(body)-120):])
+	}
+}
+
+// landExecutableOnMain lands on origin's main a commit that sets path's
+// executable bit, as another pull request could.
+func landExecutableOnMain(t *testing.T, w *world, path string) string {
+	t.Helper()
+	other := filepath.Join(t.TempDir(), "other")
+	gittest.Run(t, filepath.Dir(other), "clone", "-q", w.origin, other)
+	gittest.Run(t, other, "update-index", "--chmod=+x", path)
+	tree := gittest.Run(t, other, "write-tree")
+	cmd := gittest.Cmd(other, "commit-tree", tree, "-p", "HEAD", "-m", "chore: "+path+" is executable")
+	cmd.Env = append(cmd.Env, "GIT_COMMITTER_NAME=GitHub", "GIT_COMMITTER_EMAIL=noreply@github.com")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("commit-tree: %v", err)
+	}
+	sha := strings.TrimSpace(string(out))
+	gittest.Run(t, other, "push", "-q", "origin", sha+":refs/heads/main")
+	gittest.Run(t, w.work, "pull", "-q", "--ff-only")
+	return sha
+}
+
+// TestACutRefusesAnExecutableFileItWouldRewrite (#4402, round 2): a file
+// the cut would rewrite that is executable at the base is refused before
+// anything is written — rewritten, it would be a release whose change
+// committedChange refuses, cut and tagged but never published.
+//
+// Mutation seen red: regularAtBase's mode check dropped (the release cut,
+// its done marker written).
+func TestACutRefusesAnExecutableFileItWouldRewrite(t *testing.T) {
+	w := newWorld(t)
+	w.baseSHA = landExecutableOnMain(t, w, "pkg/parser/floors.go")
+	f, log := mustFlow(t, w)
+	w.prepare("1.1.0", punctuated, nil)
+	err := publishMain(w, f, collectCut(t, w, f))
+	if err == nil || !strings.Contains(err.Error(), "pkg/parser/floors.go is mode 100755") {
+		t.Fatalf("publish = %v\n%s", err, log)
+	}
+	if refAt(w, pendingRef("1.1.0")) != "" || refAt(w, doneRef("1.1.0")) != "" || w.originRef("refs/tags/v1.1.0") != "" {
+		t.Errorf("the refused cut wrote a marker or a tag")
+	}
+}
+
+// TestAModeLostFromTheBaseIsNoRelease (#4402, round 2): the mode guard holds
+// both sides — a file executable at the base and regular in the commit is a
+// change no release writes, even under an intent recording its digest.
+//
+// Mutation seen red: the OldMode half of committedChange's mode check
+// dropped (the release adopted).
+func TestAModeLostFromTheBaseIsNoRelease(t *testing.T) {
+	w := newWorld(t)
+	f, log := mustFlow(t, w)
+	derived, err := f.derive(w.baseSHA, "main", "1.1.0", punctuated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.baseSHA = landExecutableOnMain(t, w, "package.json")
+	files := map[string]string{}
+	for p, b := range derived {
+		files[p] = string(b)
+	}
+	in := intent{Run: fakeRunID, Event: "workflow_dispatch", Branch: "main", Base: w.baseSHA, Version: "1.1.0", Recommended: "1.1.0", Change: changeDigest(derived)}
+	w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, in.encode())
+	forgeCommit(t, w, files)
+	if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "mode 100755 -> 100644") || refAt(w, doneRef("1.1.0")) != "" {
+		t.Errorf("reconcile = %v\n%s", err, log)
 	}
 }
