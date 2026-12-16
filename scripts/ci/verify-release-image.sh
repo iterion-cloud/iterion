@@ -39,10 +39,23 @@
 # refuses the releases built under SocialGouv/iterion, v7.55.0 and before:
 # their certificates name the repository as it was then.
 #
+# cosign runs on an environment of its own: every flag cosign is not given
+# reads COSIGN_<FLAG> (options.BindViper: a certificate chain, an identity
+# regexp, skipping the transparency log) and its roots read SIGSTORE_* and
+# TUF_*, so a COSIGN_*, SIGSTORE_* or TUF_* variable in the caller's
+# environment stops the script, and cosign runs under `env -i` with PATH, a
+# HOME of its own in a private directory (TUF metadata fetched afresh from
+# the root cosign embeds) and the proxy variables, whose values travel on a
+# file descriptor, never on a command line. No TLS root variable reaches it:
+# cosign checks a certificate without an embedded SCT against the system
+# roots Go reads. The release packages are public, so cosign needs no
+# registry credential.
+#
 # Output: one line on stdout, `ghcr.io/iterion-cloud/<package>@<digest>`,
 # the digest verified, which is the one to pin. Everything else goes to
 # stderr. Exit code: 0 once cosign verified that digest, 1 otherwise.
 set -euo pipefail
+unset CDPATH
 
 readonly repository=iterion-cloud/iterion
 readonly issuer=https://token.actions.githubusercontent.com
@@ -67,6 +80,31 @@ die() {
 	exit 1
 }
 
+while IFS= read -r var; do
+	case $var in
+	COSIGN_* | SIGSTORE_* | TUF_*) die "${var} is set: cosign would read it as one of its flags or roots; unset it, an image is verified with this script's pins against the public Sigstore roots" ;;
+	esac
+done < <(compgen -e)
+
+# What cosign's environment may carry besides PATH and its HOME: the proxy
+# that tunnels its TLS, never a trust root.
+readonly network_vars=(HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy)
+
+# clean_exec NAME=VALUE... -- COMMAND ARG...: runs COMMAND under `env -i`
+# with PATH and the pairs given before `--`. The values travel on file
+# descriptor 3, written by a builtin, never on a command line: every local
+# account can read /proc/PID/cmdline.
+clean_exec() {
+	local kvs=()
+	while [[ $# -gt 0 && $1 != -- ]]; do
+		kvs+=("$1")
+		shift
+	done
+	[[ ${1:-} == -- ]] || die "clean_exec: no -- before the command"
+	shift
+	env -i PATH="$PATH" bash -c 'while IFS= read -r -d "" kv; do [[ -z $kv ]] || export "$kv"; done <&3; exec "$@"' clean-exec "$@" 3< <(printf '%s\0' "${kvs[@]}")
+}
+
 # The regex engine is the platform's (glibc, musl, macOS libc): it must read
 # each form of the call, and refuse a mismatched quote, before its silence
 # is taken as "no call".
@@ -88,8 +126,25 @@ package=$2
 [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "tag '${tag}' is not a release tag vX.Y.Z"
 [[ $package =~ ^(iterion|iterion-runner-devbox|iterion-sandbox-(slim|full|sec|browser|rgaa))$ ]] || die "package '${package}' is not a release package (iterion, iterion-runner-devbox, iterion-sandbox-slim|full|sec|browser|rgaa)"
 
-errfile=$(mktemp)
-trap 'rm -f -- "$errfile"' EXIT
+# The private directory: entered once, checked to be the empty directory
+# mktemp made and this account's, then reached only as the working directory.
+# It holds gh's error file and cosign's HOME; the cleanup removes them by
+# relative name, and the directory only while its path still names it.
+work=$(mktemp -d "${TMPDIR:-/tmp}/verify-release-image.XXXXXXXX") || die "cannot create a private directory"
+cd -P -- "$work" || die "cannot enter the private directory ${work}"
+[[ ${PWD##*/} == "${work##*/}" && -O . && -z $(ls -A) ]] || die "the working directory '${PWD}' is not the empty private directory mktemp made (${work})"
+work=$PWD
+cleanup() {
+	rm -f -- ./err
+	rm -rf -- ./home
+	if [[ $work -ef . ]]; then
+		cd / && rmdir -- "$work" && return
+	fi
+	echo "verify-release-image: left ${work} behind" >&2
+}
+trap cleanup EXIT
+mkdir -- home || die "cannot create cosign's HOME in ${work}"
+errfile=./err
 if ! gh auth status --hostname github.com --active > /dev/null 2> "$errfile"; then
 	die "gh is not authenticated to github.com ($(< "$errfile")): run 'gh auth login' first; this script needs gh 2.57 or later, an older gh refuses --active; the API answers an unauthenticated read with an error, which this script refuses to read as an answer"
 fi
@@ -165,7 +220,11 @@ else
 	echo "verify-release-image: _build-image.yml at ${tag} does not call _sign-image.yml: the release predates the signer, its images carry the _build-image.yml identity" >&2
 fi
 
-cosign verify "${image}@${digest}" \
+cosign_env=(HOME=home)
+for var in "${network_vars[@]}"; do
+	[[ -z ${!var:-} ]] || cosign_env+=("${var}=${!var}")
+done
+clean_exec "${cosign_env[@]}" -- cosign verify "${image}@${digest}" \
 	--certificate-identity "$identity" \
 	--certificate-oidc-issuer "$issuer" \
 	--certificate-github-workflow-repository "$repository" \

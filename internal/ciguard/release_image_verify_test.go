@@ -104,8 +104,15 @@ echo "$DOCKER_DIGEST"
 
 // fakeVerifyCosign logs every call in COSIGN_LOG as fakeVerdictCosign does
 // and verifies, or, when COSIGN_FAIL is set, fails as cosign does on a
-// digest with no matching signature: nothing on stdout, exit 1.
+// digest with no matching signature: nothing on stdout, exit 1. The script
+// runs cosign under ` + "`env -i`" + `, so both come from cosign.ctl beside
+// the fake, which also records on one line of ../cosign.env the names its
+// environment carried, its HOME and its working directory.
 const fakeVerifyCosign = `#!/bin/sh
+COSIGN_FAIL=
+. "${0%/*}/cosign.ctl"
+printf 'home=%s pwd=%s https_proxy=%s names=%s\n' "${HOME-unset}" "$(pwd -P)" "${HTTPS_PROXY-unset}" "$(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ',')" >> "${0%/*}/../cosign.env"
+mkdir -p "$HOME/.sigstore/root" && printf '{}' > "$HOME/.sigstore/root/trusted_root.json"
 for a in "$@"; do printf '%s\n' "$a"; done >> "$COSIGN_LOG"
 printf '%s\n' '` + cosignCallEnd + `' >> "$COSIGN_LOG"
 if [ -n "${COSIGN_FAIL:-}" ]; then
@@ -123,6 +130,9 @@ type verifyRun struct {
 	cosign         [][]string
 	gh             string
 	docker         []string
+	// cosignEnv is the fake cosign's record of its environment, one line per
+	// call.
+	cosignEnv string
 }
 
 // runVerifyReleaseImage runs the script with args over the fakes, env
@@ -160,11 +170,16 @@ func runVerifyScript(t *testing.T, script string, env map[string]string, args ..
 		"REAL_BASE64=" + realBase64,
 		"GH_LOG=" + ghLog,
 		"DOCKER_LOG=" + dockerLog,
-		"COSIGN_LOG=" + cosignLog,
 	}
+	ctl := "COSIGN_LOG='" + cosignLog + "'\n"
 	for k, v := range env {
+		if k == "COSIGN_FAIL" {
+			ctl += k + "='" + v + "'\n"
+			continue
+		}
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
+	testfs.WriteExecutable(t, filepath.Join(bin, "cosign.ctl"), []byte(ctl))
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	r := verifyRun{}
@@ -182,6 +197,9 @@ func runVerifyScript(t *testing.T, script string, env map[string]string, args ..
 	}
 	if raw, err := os.ReadFile(dockerLog); err == nil {
 		r.docker = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "cosign.env")); err == nil {
+		r.cosignEnv = string(raw)
 	}
 	return r
 }
@@ -439,5 +457,74 @@ func TestTheReleaseImageVerifyScriptChecksItsRegexEngine(t *testing.T) {
 	}
 	if r.gh != "" || len(r.docker) != 0 || len(r.cosign) != 0 {
 		t.Errorf("the script ran gh %q, docker %q, cosign %q before its self-test refused: want no call", r.gh, r.docker, r.cosign)
+	}
+}
+
+// imageTestProxy is a proxy with credentials, which must reach cosign.
+const imageTestProxy = "http://user:proxy-password@proxy.invalid:3128"
+
+// imageVerifyOKEnv answers as a release whose tag's _build-image.yml (this
+// tree's file) calls the signer and whose image cosign verifies.
+func imageVerifyOKEnv(t *testing.T) map[string]string {
+	t.Helper()
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	return map[string]string{
+		"GH_REF":              "commit " + commit,
+		"GH_COMMIT":           commit,
+		"GH_CONTENTS_FILE":    buildFileAnswer(t, string(mustRead(t, filepath.Join(workflowDir, "_build-image.yml")))),
+		"DOCKER_DIGEST":       "sha256:" + strings.Repeat("ab", 32),
+		"DOCKER_DIGEST_AGAIN": "sha256:" + strings.Repeat("cd", 32),
+	}
+}
+
+// A variable cosign would read as a flag or a root stops the script before
+// cosign runs, as it stops verify-release-cli.sh.
+func TestTheReleaseImageVerifyScriptRefusesWhatCosignWouldRead(t *testing.T) {
+	for _, name := range cosignReadsFromTheEnvironment {
+		t.Run(name, func(t *testing.T) {
+			env := imageVerifyOKEnv(t)
+			env[name] = "/elsewhere/root"
+			r := runVerifyReleaseImage(t, env, "v9.9.9", "iterion")
+			if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, name+" is set") {
+				t.Errorf("exit %d, stdout %q, want 1, nothing printed and %s named\nstderr: %s", r.code, r.stdout, name, r.stderr)
+			}
+			if len(r.cosign) != 0 {
+				t.Errorf("cosign ran under %s: %q", name, r.cosign)
+			}
+		})
+	}
+}
+
+// cosign runs on an environment of its own: nothing of the caller's but PATH
+// and the proxy variables, a HOME of its own, the private directory as its
+// working directory, which is gone afterwards. A job variable, a token, a TLS
+// root and a Go setting never reach it.
+func TestTheReleaseImageVerifyScriptRunsCosignOnItsOwnEnvironment(t *testing.T) {
+	env := imageVerifyOKEnv(t)
+	for k, v := range map[string]string{"CANARY_JOB_VAR": "1", "GH_TOKEN": "a-token-for-this-test", "HTTPS_PROXY": imageTestProxy, "SSL_CERT_FILE": "/elsewhere/bundle.pem", "SSL_CERT_DIR": "/elsewhere/certs", "GODEBUG": "x509sha1=1"} {
+		env[k] = v
+	}
+	r := runVerifyReleaseImage(t, env, "v9.9.9", "iterion")
+	if r.code != 0 || r.stdout != "ghcr.io/iterion-cloud/iterion@sha256:"+strings.Repeat("ab", 32)+"\n" {
+		t.Fatalf("exit %d, stdout %q, want 0 and the verified digest\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	fields := map[string]string{}
+	for _, f := range strings.Fields(strings.TrimSpace(r.cosignEnv)) {
+		k, v, _ := strings.Cut(f, "=")
+		fields[k] = v
+	}
+	if fields["names"] == "" {
+		t.Fatalf("the fake cosign recorded no environment: %q", r.cosignEnv)
+	}
+	for _, name := range strings.Split(strings.TrimSuffix(fields["names"], ","), ",") {
+		if !cosignEnvironment[name] && !bashAdded[name] {
+			t.Errorf("cosign's environment carried %s: only PATH, its HOME and the proxy variables may reach it (%v)", name, fields)
+		}
+	}
+	if fields["https_proxy"] != imageTestProxy || fields["home"] != "home" || !strings.Contains(fields["pwd"], "/verify-release-image.") {
+		t.Errorf("cosign ran in %q with HOME %q and HTTPS_PROXY %q, want the private directory, its own HOME and the caller's proxy", fields["pwd"], fields["home"], fields["https_proxy"])
+	}
+	if _, err := os.Stat(fields["pwd"]); !os.IsNotExist(err) {
+		t.Errorf("the private directory %s is still there (%v)", fields["pwd"], err)
 	}
 }
