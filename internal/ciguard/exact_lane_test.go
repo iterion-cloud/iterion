@@ -435,6 +435,7 @@ func TestExactBuildCompiles(t *testing.T) {
 	if len(pkgs) == 0 {
 		t.Fatal("no package holds a file only the lane's build compiles: the derivation is broken")
 	}
+	skipSubprocessWitnessUnderRace(t)
 	gobin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("the compile witness runs the go command: %v", err)

@@ -2391,7 +2391,7 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 	uploadProbe := "      - name: Probe what the artifact uploads\n        shell: bash\n        run: sh scripts/ci/exact-tag-probe.sh --payload set/*\n\n"
 	dockerBuild := `run: docker build --pull --tag "$CI_RUNNER_IMAGE" --label "org.opencontainers.image.revision=$GITHUB_SHA" ci/arc-runner`
 	files := exactSourceFiles(t)
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		name   string
 		breach func(t *testing.T, root string)
 		want   string // a substring of the finding; empty: no finding
@@ -2744,6 +2744,7 @@ func TestExactSourceGuardRefusesEachBreach(t *testing.T) {
 		}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			skipPastRaceSample(t, i)
 			// Each case breaks its own copy of the tree.
 			t.Parallel()
 			root := t.TempDir()
@@ -2788,7 +2789,7 @@ func TestExactSourceGuardReadsEveryShipRoute(t *testing.T) {
 	run := func(cmd string) string {
 		return lane("      - run: |\n          " + cmd + "\n")
 	}
-	for _, tc := range []struct{ name, workflow, want string }{
+	for i, tc := range []struct{ name, workflow, want string }{
 		{"pnpm publish", run("cd sdks/js && corepack pnpm publish --no-git-checks"), "runs pnpm publish"},
 		{"yarn npm publish", run("yarn npm publish"), "runs yarn npm publish"},
 		{"docker compose push", run("docker compose -f compose.yml push"), "runs docker compose -f compose.yml push"},
@@ -2807,6 +2808,7 @@ func TestExactSourceGuardReadsEveryShipRoute(t *testing.T) {
 		{"github-script uploadReleaseAsset", lane("      - uses: actions/github-script@v8\n        with:\n          script: |\n            await github.rest.repos.uploadReleaseAsset({ owner: 'o', repo: 'r', release_id: 1, name: 'iterion', data: '' })\n"), "hands its script input uploadReleaseAsset"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			skipPastRaceSample(t, i)
 			t.Parallel()
 			root := t.TempDir()
 			writeFiles(t, root, files)
@@ -2838,7 +2840,7 @@ func TestExactSourceGuardFollowsWhatAStepRuns(t *testing.T) {
 		"  exact:outer:\n    deps: [exact:publish]\n" +
 		"  exact:script:\n    cmds:\n      - ./.github/scripts/up\n"
 	files := exactSourceFiles(t)
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		name  string
 		extra map[string]string
 		run   string
@@ -2924,6 +2926,7 @@ func TestExactSourceGuardFollowsWhatAStepRuns(t *testing.T) {
 		{"case pattern", nil, "|\n          case \"$RUNNER_OS\" in\n            linux/amd64|darwin/arm64) echo unix ;;\n          esac", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			skipPastRaceSample(t, i)
 			t.Parallel()
 			root := t.TempDir()
 			writeFiles(t, root, files)

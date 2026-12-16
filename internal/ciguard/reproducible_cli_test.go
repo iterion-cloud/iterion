@@ -1187,6 +1187,7 @@ func runVerifyCLI(t *testing.T, dir string, env []string, args ...string) (strin
 // changed after the comparison" passed; check-digests' comparison dropped —
 // "a swapped file" passed.
 func TestAnOverlayBuildDoesNotEqualItsCleanRebuild(t *testing.T) {
+	skipSubprocessWitnessUnderRace(t)
 	src := t.TempDir()
 	writeFiles(t, src, map[string]string{
 		"go.mod":  "module overlaywitness\n\ngo 1.22\n",
@@ -1543,6 +1544,7 @@ func cliRunStep(t *testing.T, st cliStep, dir, runnerTemp, path string, exprs ma
 // reproduce-cli.sh's re-exec under `env -i` removed — the hostile rebuild
 // writes the git-config-env and bash-env-function markers.
 func TestTheReleaseRecipesRunAsTheJobsInvokeThem(t *testing.T) {
+	skipSubprocessWitnessUnderRace(t)
 	t.Parallel()
 	goBin, err := exec.LookPath("go")
 	if err != nil {
