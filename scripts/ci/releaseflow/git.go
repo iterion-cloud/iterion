@@ -94,6 +94,40 @@ func (r repo) lsTree(sha, dir string) ([]string, error) {
 	return paths, nil
 }
 
+// releaseCandidates lists, at a commit, the paths a release cut may realign:
+// every bots/<name>/manifest.yaml and examples/<name>/manifest.yaml, and
+// every non-test Go file under pkg/ that carries the word "Since" (a
+// superset of the files declaring a syntax-floor pin, which the shape then
+// parses).
+func (r repo) releaseCandidates(sha string) ([]string, error) {
+	out, err := r.run("ls-tree", "-r", "--name-only", "-z", sha, "--", "bots", "examples")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, p := range strings.Split(out, "\x00") {
+		if shippedManifest.MatchString(p) {
+			paths = append(paths, p)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmd := r.cmd("grep", "-l", "-z", "--fixed-strings", "-e", pinSuffix, sha, "--", "pkg/*.go")
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		// git grep answers 1, with nothing on stdout, when no file matches.
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 || stdout.Len() > 0 {
+			return nil, fmt.Errorf("git grep %s: %w: %s", pinSuffix, err, strings.TrimSpace(stderr.String()))
+		}
+	}
+	for _, p := range strings.Split(stdout.String(), "\x00") {
+		if rel, ok := strings.CutPrefix(p, sha+":"); ok && pinFile(rel) {
+			paths = append(paths, rel)
+		}
+	}
+	return paths, nil
+}
+
 // changedPaths lists the paths a commit changes against its parent.
 func (r repo) changedPaths(parent, sha string) ([]string, error) {
 	out, err := r.run("diff", "--name-only", "--no-renames", "-z", parent, sha)

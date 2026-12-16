@@ -685,11 +685,17 @@ release, and two things made that re-derivation diverge from the cut:
    and the engine floor of a shipped bot's or example's manifest whose
    parent floor is `next` — each byte for byte what the cut's writers
    produce over the parent for the version — a release literal a cut
-   claims (`"next"` or the next minor above the parent's release) inside
-   the value of a package-level const or var named `*Since`, rewritten to
-   the version with every other byte of its file the parent's, and the
-   CHANGELOG and corpus golden, which are data nothing executes; any other
-   path, or any other edit, is refused. The shape runs neither the aligner,
+   claims (`"next"` or the next minor above the parent's release, not the
+   version itself) at a position floorsalign rewrites (the value of a
+   package-level const or var named `*Since`, or an int-keyed entry of its
+   map), rewritten to the version with every other byte of its file the
+   parent's, and the CHANGELOG and corpus golden, which are data nothing
+   executes; any other path, or any other edit, is refused. And all of
+   them: every pin and every shipped manifest a cut claims is realigned, as
+   the cut realigns them at once — a release that leaves one behind ships a
+   floor its own build refuses (#4402's sister PR). Every package-level
+   `*Since` value holding a release literal is a registry pin, and every
+   pin is named `*Since` (two tests). The shape runs neither the aligner,
    the corpus reader nor the changelog header, so a later change to them
    refuses nothing. Decided by jo on 2026-12-16 after the review below.
 
@@ -705,10 +711,8 @@ a planted intent plus a commit by another writer on main or a release line
 — which the rulesets keep to the release app — would publish any in-place
 change the intent named (a rewritten `release.yml`, proven in the
 fixture). The shape keeps that to data and version numbers: what such a
-release builds is the parent's code with some of the floors a cut would
-realign set to the version — some, not all: the shape bounds what a release
-changes, not that it realigns every claimed floor, so a planted intent could
-leave a shipped manifest at `next` that its own release then refuses. A wrong CHANGELOG text or a re-pinned corpus golden still
+release builds is the parent's code with the floors a cut would realign
+set to the version. A wrong CHANGELOG text or a re-pinned corpus golden still
 passes it, and the re-derivation no longer catches a cut whose own code was
 wrong.
 

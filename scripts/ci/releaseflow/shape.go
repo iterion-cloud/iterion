@@ -31,10 +31,15 @@ import (
 //     `requires.iterion: ">= <version>"`, nothing else (bundle.PatchManifest
 //     over the base's bytes);
 //   - a non-test .go file under pkg/: syntax-floor pins a cut claims —
-//     "next", or the next minor above the parent's release — in the value
-//     of a package-level const or var named *Since, rewritten to the
-//     version, every other byte the parent's;
+//     "next", or the next minor above the parent's release, other than the
+//     version itself — at the positions floorsalign rewrites (the value of
+//     a package-level const or var named *Since, or an int-keyed entry of
+//     its map), rewritten to the version, every other byte the parent's;
 //   - CHANGELOG.md and the corpus golden: data, which nothing executes.
+//
+// And all of them: a cut realigns every pin and every shipped manifest it
+// claims at once (floorsalign.Run), so a release that leaves one behind —
+// a manifest its own build then refuses — is refused too.
 //
 // Every rule reads the parent and the version; none runs the aligner, the
 // corpus reader or the changelog header, so a later change to them refuses
@@ -44,28 +49,20 @@ import (
 // bundle.ParseEngineConstraint) are main's of the moment: a change on main
 // to the bytes one renders, or to what one accepts, would refuse an older
 // release (ADR-187's residual).
-func checkReleaseShape(parentFile func(string) ([]byte, error), version string, carried map[string][]byte) error {
-	released := ""
-	parentRelease := func() (string, error) {
-		if released != "" {
-			return released, nil
-		}
-		src, err := parentFile("package.json")
-		if err != nil {
-			return "", err
-		}
-		v, err := packageVersion(src)
-		if err != nil {
-			return "", fmt.Errorf("the parent's package.json: %w", err)
-		}
-		released = v
-		return v, nil
+func checkReleaseShape(parent releaseParent, version string, carried map[string][]byte) error {
+	src, err := parent.file("package.json")
+	if err != nil {
+		return err
+	}
+	prev, err := packageVersion(src)
+	if err != nil {
+		return fmt.Errorf("the parent's package.json: %w", err)
 	}
 	for _, rel := range slices.Sorted(maps.Keys(carried)) {
 		if rel == "CHANGELOG.md" || rel == corpusGolden {
 			continue
 		}
-		base, err := parentFile(rel)
+		base, err := parent.file(rel)
 		if err != nil {
 			return err
 		}
@@ -94,11 +91,7 @@ func checkReleaseShape(parentFile func(string) ([]byte, error), version string, 
 			if !bytes.Equal(got, want) {
 				return fmt.Errorf("the commit changes %s beyond its engine floor: a release writes requires.iterion \">= %s\" there and nothing else", rel, version)
 			}
-		case strings.HasPrefix(rel, "pkg/") && strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go"):
-			prev, err := parentRelease()
-			if err != nil {
-				return err
-			}
+		case pinFile(rel):
 			if err := pinLiteralsOnly(rel, base, got, version, prev); err != nil {
 				return err
 			}
@@ -106,7 +99,49 @@ func checkReleaseShape(parentFile func(string) ([]byte, error), version string, 
 			return fmt.Errorf("the commit changes %s: a release writes only package.json, %s, CHANGELOG.md, %s, manifests' engine floor and the release literals of syntax-floor pins", rel, chartFile, corpusGolden)
 		}
 	}
+	candidates, err := parent.candidates()
+	if err != nil {
+		return err
+	}
+	for _, rel := range candidates {
+		if _, ok := carried[rel]; ok {
+			continue
+		}
+		base, err := parent.file(rel)
+		if err != nil {
+			return err
+		}
+		switch {
+		case shippedManifest.MatchString(rel):
+			if symbolicManifest(rel, base) == nil {
+				return fmt.Errorf("the commit leaves %s at a `next` engine floor: a cut realigns every shipped manifest it claims, and the release's own build would refuse this one", rel)
+			}
+		case pinFile(rel):
+			claimable, err := claimablePins(rel, base, version, prev)
+			if err != nil {
+				return err
+			}
+			if len(claimable) > 0 {
+				return fmt.Errorf("the commit leaves %d syntax-floor pin(s) of %s that a cut of v%s claims unrealigned: a cut realigns every pin it claims", len(claimable), rel, version)
+			}
+		}
+	}
 	return nil
+}
+
+// releaseParent is what the shape reads of a release commit's parent: a
+// file's bytes, and the paths a cut may realign — the shipped manifests and
+// the non-test Go files under pkg/ that name a *Since value (a superset: the
+// shape decides on each).
+type releaseParent struct {
+	file       func(rel string) ([]byte, error)
+	candidates func() ([]string, error)
+}
+
+// pinFile is a path a cut may realign a syntax-floor pin in: a non-test Go
+// file under pkg/, where floorsalign.ResolvePins walks.
+func pinFile(rel string) bool {
+	return strings.HasPrefix(rel, "pkg/") && strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go")
 }
 
 // shippedManifest is where a cut realigns a manifest's engine floor:
@@ -141,20 +176,19 @@ const (
 	chartFile    = "charts/iterion/Chart.yaml"
 )
 
-// pinSuffix ends the name of every syntax-floor pin (bundle.SyntaxFloors;
-// TestEveryFloorPinIsNamedSince holds the convention on the registry).
+// pinSuffix ends the name of every syntax-floor pin, and only theirs among
+// package-level values holding a release literal: TestEveryFloorPinIsNamedSince
+// holds the registry to it, TestEveryPackageSinceIsAFloorPin the source.
 const pinSuffix = "Since"
 
-// pinLiteralsOnly reports whether got is base with syntax-floor pins
-// realigned to the version and nothing else, byte for byte: a string
-// literal whose value a cut claims — "next", or the next minor above prev,
-// the parent's release (floorsalign.Plan's claim) — in the value of a
-// package-level const or var named *Since, rewritten to the quoted version.
-// The tokens find the rewritten literals; the bytes, rebuilt from the base
-// with those literals replaced, must then be got's exactly, so nothing the
-// scanner does not show (whitespace, a carriage return, a byte-order mark)
-// moves either; a directive is a comment token, which the token comparison
-// already holds.
+// pinLiteralsOnly reports whether got is base with every syntax-floor pin
+// a cut claims (claimablePins) rewritten to the quoted version and nothing
+// else, byte for byte. The tokens find the rewritten literals; each must be
+// at a claimed position, and every claimed position must be rewritten; the
+// bytes, rebuilt from the base with those literals replaced, must then be
+// got's exactly, so nothing the scanner does not show (whitespace, a
+// carriage return, a byte-order mark) moves either; a directive is a comment
+// token, which the token comparison already holds.
 func pinLiteralsOnly(rel string, base, got []byte, version, prev string) error {
 	before, err := goTokens(rel, base)
 	if err != nil {
@@ -164,16 +198,12 @@ func pinLiteralsOnly(rel string, base, got []byte, version, prev string) error {
 	if err != nil {
 		return err
 	}
-	pins, err := pinValueSpans(rel, base)
+	claimable, err := claimablePins(rel, base, version, prev)
 	if err != nil {
 		return err
 	}
 	if len(before) != len(after) {
 		return fmt.Errorf("the commit changes %s beyond release literals: a release rewrites syntax-floor pins and nothing else", rel)
-	}
-	claimed := map[string]bool{"next": true}
-	if next, ok := bundle.NextMinor(prev); ok {
-		claimed[next] = true
 	}
 	want := strconv.Quote(version)
 	var rebuilt []byte
@@ -183,12 +213,8 @@ func pinLiteralsOnly(rel string, base, got []byte, version, prev string) error {
 		if b.tok == a.tok && b.lit == a.lit {
 			continue
 		}
-		was, err := strconv.Unquote(b.lit)
-		if b.tok != token.STRING || a.tok != token.STRING || a.lit != want || err != nil || !claimed[was] {
-			return fmt.Errorf("the commit changes %s at offset %d (%q -> %q): a release rewrites a pin a cut claims (\"next\" or the next minor above v%s) to %s and nothing else", rel, b.offset, b.lit, a.lit, prev, want)
-		}
-		if !slices.ContainsFunc(pins, func(s [2]int) bool { return s[0] <= b.offset && b.offset < s[1] }) {
-			return fmt.Errorf("the commit rewrites a literal of %s at offset %d outside the value of a package-level const or var named *%s: a syntax-floor pin is one", rel, b.offset, pinSuffix)
+		if b.tok != token.STRING || a.tok != token.STRING || a.lit != want || !claimable[b.offset] {
+			return fmt.Errorf("the commit changes %s at offset %d (%q -> %q): a release rewrites only the pins a cut claims (\"next\" or the next minor above v%s, as a *%s value or an int-keyed entry of one) to %s", rel, b.offset, b.lit, a.lit, prev, pinSuffix, want)
 		}
 		rebuilt = append(rebuilt, base[last:b.offset]...)
 		rebuilt = append(rebuilt, want...)
@@ -197,6 +223,9 @@ func pinLiteralsOnly(rel string, base, got []byte, version, prev string) error {
 	}
 	if rewritten == 0 {
 		return fmt.Errorf("the commit changes %s without rewriting a release literal", rel)
+	}
+	if rewritten != len(claimable) {
+		return fmt.Errorf("the commit rewrites %d of the %d syntax-floor pins of %s that a cut of v%s claims: a cut realigns every pin it claims", rewritten, len(claimable), rel, version)
 	}
 	if rebuilt = append(rebuilt, base[last:]...); !bytes.Equal(rebuilt, got) {
 		return fmt.Errorf("the commit changes %s beyond its pins' literals, in bytes its tokens do not show (whitespace, a carriage return, a byte-order mark)", rel)
@@ -231,15 +260,35 @@ func goTokens(rel string, src []byte) ([]goToken, error) {
 	return out, nil
 }
 
-// pinValueSpans are the byte ranges of the values a file's package-level
-// const and var declarations give identifiers named *Since.
-func pinValueSpans(rel string, src []byte) ([][2]int, error) {
+// claimablePins are the offsets of the literals a cut of version claims in
+// a file: the pin literals (pinLiterals) holding "next" or the next minor
+// above prev, the parent's release, and not the version itself
+// (floorsalign.Plan: a pin that already names the cut holds).
+func claimablePins(rel string, src []byte, version, prev string) (map[int]bool, error) {
+	claimed := map[string]bool{"next": true}
+	if next, ok := bundle.NextMinor(prev); ok {
+		claimed[next] = true
+	}
+	delete(claimed, version)
+	out := map[int]bool{}
+	err := pinLiterals(rel, src, func(_ string, offset int, value string) {
+		if claimed[value] {
+			out[offset] = true
+		}
+	})
+	return out, err
+}
+
+// pinLiterals visits each string literal at a position floorsalign rewrites
+// (its releaseLiteral): the value of a package-level const or var named
+// *Since, or an int-keyed entry of its map literal — with the declaring
+// identifier, the literal's offset and its unquoted value.
+func pinLiterals(rel string, src []byte, visit func(ident string, offset int, value string)) error {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, rel, src, parser.SkipObjectResolution)
 	if err != nil {
-		return nil, fmt.Errorf("%s does not parse as Go: %w", rel, err)
+		return fmt.Errorf("%s does not parse as Go: %w", rel, err)
 	}
-	var spans [][2]int
 	for _, d := range file.Decls {
 		gen, ok := d.(*ast.GenDecl)
 		if !ok || (gen.Tok != token.CONST && gen.Tok != token.VAR) {
@@ -248,17 +297,42 @@ func pinValueSpans(rel string, src []byte) ([][2]int, error) {
 		for _, spec := range gen.Specs {
 			value := spec.(*ast.ValueSpec)
 			for i, v := range value.Values {
-				if i < len(value.Names) && strings.HasSuffix(value.Names[i].Name, pinSuffix) {
-					spans = append(spans, [2]int{fset.Position(v.Pos()).Offset, fset.Position(v.End()).Offset})
+				if i >= len(value.Names) || !strings.HasSuffix(value.Names[i].Name, pinSuffix) {
+					continue
+				}
+				ident := value.Names[i].Name
+				literal := func(e ast.Expr) {
+					lit, ok := e.(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						return
+					}
+					if unquoted, err := strconv.Unquote(lit.Value); err == nil {
+						visit(ident, fset.Position(lit.Pos()).Offset, unquoted)
+					}
+				}
+				literal(v)
+				if composite, ok := v.(*ast.CompositeLit); ok {
+					for _, element := range composite.Elts {
+						entry, ok := element.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						if key, ok := entry.Key.(*ast.BasicLit); ok && key.Kind == token.INT {
+							literal(entry.Value)
+						}
+					}
 				}
 			}
 		}
 	}
-	return spans, nil
+	return nil
 }
 
 // releaseShape is checkReleaseShape over the commit's parent in this
 // repository.
 func (f *flow) releaseShape(parent, version string, carried map[string][]byte) error {
-	return checkReleaseShape(func(rel string) ([]byte, error) { return f.git.show(parent, rel) }, version, carried)
+	return checkReleaseShape(releaseParent{
+		file:       func(rel string) ([]byte, error) { return f.git.show(parent, rel) },
+		candidates: func() ([]string, error) { return f.git.releaseCandidates(parent) },
+	}, version, carried)
 }
