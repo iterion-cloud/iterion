@@ -190,8 +190,9 @@ jobs:
         # Before any guard that may turn this run away: every release a
         # previous run left pending is finished here, from its pending marker
         # alone, never from a commit message — and only once main's helper
-        # proved its commit is the derivation of an admissible version, signed
-        # by GitHub, carried by no pull request. A marker whose attempt landed
+        # proved its commit carries the change its run derived and recorded,
+        # at an admissible version, signed by GitHub, carried by no pull
+        # request. A marker whose attempt landed
         # on no release line is deleted; a done release is never touched.
         id: reconcile
         env:

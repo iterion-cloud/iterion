@@ -675,8 +675,9 @@ release, and two things made that re-derivation diverge from the cut:
    intent was created in) is proven through the Actions API as before.
 2. The derivation reads each floor pin's release from the base's source;
    the registry of the build that runs it only names the pins. That holds
-   the cut, whose build may be newer than an automatic run's proven base,
-   and the recovery of a run that lost its intent, which still re-derives.
+   a release line's cut, which main's build derives over the line's base,
+   and the recovery of a run that lost its intent, which still re-derives
+   with main's build of its moment.
 3. Admissibility is unchanged: main's hold and bounds judge the facts the
    intent recorded (event, input, the base's release, the recommendation).
 

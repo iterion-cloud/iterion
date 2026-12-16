@@ -87,13 +87,13 @@ func ParsePinName(name string) (prefix, ident string, index int, err error) {
 // error, never a silent skip.
 //
 // A pin's value is the tree's, never the registry's: the registry a build
-// carries is the tree it was compiled from, and a release is derived over
-// another one — releaseflow cuts a base with main's build, and re-derives
-// the release at every publication and reconcile with main's build of that
-// moment, which carries the release commit once it has landed, and with it
-// the pins the cut rewrote. Valued from the registry, a pin the cut
-// realigned from `next` reads as already released, and the re-derivation
-// drops the rewrite the release commit carries.
+// carries is the tree it was compiled from, and releaseflow derives over
+// other trees with main's build — a release line's base at its cut, and a
+// landed release that the recovery of a run that lost its intent
+// re-derives with main's build of its moment, which carries the pins the
+// release commit rewrote. Valued from the registry, a pin the cut realigned
+// from `next` reads as already released, and the re-derivation drops the
+// rewrite the release commit carries.
 //
 // A declaration is read from the file's syntax tree, never from its text: a
 // comment quoting the pin, a string literal naming it, or a `const (…)`
