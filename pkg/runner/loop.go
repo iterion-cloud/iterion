@@ -2972,7 +2972,11 @@ func pickupBudget(wf *ir.Workflow, run *store.Run, msg *queue.RunMessage, logger
 // neither: a resume persists its merged ask (Run.BudgetOverrides) once its
 // message is published, so a pickup reads the launch's ask or the
 // resume's, and a replay of an earlier resume's own ask reads as the
-// launch's.
+// launch's. A replay over a birth that bound no max_duration (none, or a
+// template it recorded) is returned as is: a launch's ask that reads the
+// environment always births a value, its expansion or its own template,
+// so that replay is an earlier resume's own ask, or the launch's template
+// itself.
 //
 // The birth records the template as written when its launcher's expansion
 // is no duration (`${NAME}` left unset, runtime.SnapshotBudgetForPersist):
@@ -2996,6 +3000,10 @@ func pickupBudgetDuration(wf *ir.Workflow, run *store.Run, msg *queue.RunMessage
 	}
 	if msg.Resume != nil && !msg.Resume.FromLaunch && !msg.Resume.DurationReplayed {
 		logger.Info("runner: run %s: the resume's budget ask max_duration %q is no template its birth expanded; it expands on this pod", run.ID, ask.MaxDuration)
+		return ask
+	}
+	if _, err := time.ParseDuration(born); err != nil && msg.Resume != nil && !msg.Resume.FromLaunch {
+		logger.Info("runner: run %s: the replayed budget ask max_duration %q is no template its birth expanded, the birth bound no duration (%q); it expands on this pod", run.ID, ask.MaxDuration, born)
 		return ask
 	}
 	if here := ir.ExpandEnvWithDefault(ask.MaxDuration); here != born {

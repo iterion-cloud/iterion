@@ -15,7 +15,9 @@ import (
 // the birth's value for the templates its birth expanded, the workflow's own
 // and a launch's ask, replayed by a resume that asks no duration included
 // (ResumeSpec.DurationReplayed), and the pod's expansion for a resume's own
-// ask, the launch's string asked again included. The delivery tells a launch
+// ask, the launch's string asked again included, and for a replay over a
+// birth that bound no duration (none, or a template it recorded): that
+// replay is an earlier resume's own ask. The delivery tells a launch
 // from a resume (msg.Resume), never the run's record:
 // a resume's publisher persists its merged ask (Run.BudgetOverrides) once its
 // message is published, so the pickup reads the record before or after that
@@ -67,6 +69,15 @@ func TestAPickupBudgetDecidesTheBirthsTemplateByItsDelivery(t *testing.T) {
 		{name: "a resume that asks no duration replays the launch's bare env-read ask the pod leaves unset",
 			declared: "2h", run: exact("10m", &store.RunBudgetOverrides{MaxDuration: "$" + launchVar}),
 			msg:    &queue.RunMessage{Resume: &queue.ResumeSpec{DurationReplayed: true}, Budget: &queue.BudgetOverrides{MaxDuration: "$" + launchVar}},
+			podEnv: map[string]string{launchVar: ""},
+			want:   "10m"},
+		{name: "a resume that asks no duration replays an earlier resume's env-read ask over a birth that bound none",
+			declared: "", run: exact("", &store.RunBudgetOverrides{MaxDuration: resumeAsk}),
+			msg:  &queue.RunMessage{Resume: &queue.ResumeSpec{DurationReplayed: true}, Budget: &queue.BudgetOverrides{MaxDuration: resumeAsk}},
+			want: "10m"},
+		{name: "a resume that asks no duration replays an earlier resume's env-read ask over a birth that recorded the workflow's unset template",
+			declared: "$" + launchVar, run: exact("$"+launchVar, &store.RunBudgetOverrides{MaxDuration: resumeAsk}),
+			msg:    &queue.RunMessage{Resume: &queue.ResumeSpec{DurationReplayed: true}, Budget: &queue.BudgetOverrides{MaxDuration: resumeAsk}},
 			podEnv: map[string]string{launchVar: ""},
 			want:   "10m"},
 		{name: "a resume that asks the launch's env-read ask again expands it on the pod",
