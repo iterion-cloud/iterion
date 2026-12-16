@@ -1021,8 +1021,9 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 		}
 	})
 	// A commit that is not the derivation is never published, whichever way
-	// it differs: each refusal of sameChange and committedChange is a
-	// verdict, not a check that could not run.
+	// it differs: each refusal of committedChange and sameChange, and a
+	// CHANGELOG.md the commit deletes or leaves as it was, is a verdict, not
+	// a check that could not run.
 	add := func(rel, body string) func(*commitInput) {
 		return func(ci *commitInput) {
 			ci.FileChanges.Additions = append(ci.FileChanges.Additions, fileAddition{Path: rel, Contents: base64.StdEncoding.EncodeToString([]byte(body))})
@@ -1050,6 +1051,13 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 			ci.FileChanges.Deletions = append(ci.FileChanges.Deletions, fileDeletion{Path: "README.md"})
 		}},
 		{"a mode the base does not have", "README.md's mode 100755", "README.md", add("README.md", "changed\n")},
+		{"its CHANGELOG.md deleted", "changes CHANGELOG.md as D", "", func(ci *commitInput) {
+			ci.FileChanges.Additions = slices.DeleteFunc(ci.FileChanges.Additions, func(a fileAddition) bool { return a.Path == "CHANGELOG.md" })
+			ci.FileChanges.Deletions = append(ci.FileChanges.Deletions, fileDeletion{Path: "CHANGELOG.md"})
+		}},
+		{"its CHANGELOG.md left as it was", "does not change CHANGELOG.md", "", func(ci *commitInput) {
+			ci.FileChanges.Additions = slices.DeleteFunc(ci.FileChanges.Additions, func(a fileAddition) bool { return a.Path == "CHANGELOG.md" })
+		}},
 	} {
 		t.Run("a lost intent's commit that is not the derivation: "+tc.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -1068,9 +1076,9 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 			}
 		})
 	}
-	// A read sameChange cannot make (the commit's raw diff against its
+	// A read of the commit's change that fails (its raw diff against its
 	// parent) has judged nothing either.
-	t.Run("a read sameChange cannot make is no verdict", func(t *testing.T) {
+	t.Run("a read of the commit's change that fails is no verdict", func(t *testing.T) {
 		w := newWorld(t)
 		f, log := mustFlow(t, w)
 		r := releaseRunFixture(run)
@@ -1082,7 +1090,7 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 		arm(true)
 		err := f.reconcile(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "could not be checked") || !strings.Contains(err.Error(), "the next reconcile retries") || !strings.Contains(err.Error(), "a read the test breaks") || strings.Contains(err.Error(), "never publishes it") || strings.Contains(err.Error(), "never revert it") {
-			t.Errorf("reconcile when sameChange cannot read = %v\n%s", err, log)
+			t.Errorf("reconcile when the commit's change cannot be read = %v\n%s", err, log)
 		}
 		arm(false)
 		if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {

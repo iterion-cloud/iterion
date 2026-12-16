@@ -653,9 +653,11 @@ func TestAShapeThatCannotReadIsNoVerdict(t *testing.T) {
 }
 
 // TestAGitlinkAtAManifestPathIsNoCandidate: a gitlink at a shipped
-// manifest's path is no file a cut writes, and no read of it ever succeeds:
-// the shape does not take it for a manifest the cut leaves behind, which
-// would refuse every cut as a check that could not run.
+// manifest's path is no file a cut writes (its checkout is an empty
+// directory floorsalign cannot read), and git show cannot read it when its
+// object is absent: the shape does not take it for a manifest the cut
+// leaves behind, which would refuse every cut as a check that could not
+// run.
 //
 // Mutation seen red: releaseCandidates listing every ls-tree entry, blob or
 // not.

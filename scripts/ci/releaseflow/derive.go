@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -468,19 +467,11 @@ func (f *flow) committedChange(base, sha string) (map[string][]byte, error) {
 	return files, nil
 }
 
-// sameChange reports where a commit's change over base differs from the
-// derivation — a path either side has and the other does not, a change
-// committedChange refuses, or different bytes — wrapping errDiffers. A read
-// it could not make is returned as it is: a check that did not run, no
-// verdict.
-func (f *flow) sameChange(base, sha string, derived map[string][]byte) error {
-	carried, err := f.committedChange(base, sha)
-	var refused notInPlace
-	if errors.As(err, &refused) {
-		return fmt.Errorf("%w: %v", errDiffers, err)
-	} else if err != nil {
-		return err
-	}
+// sameChange reports where a commit's change over its parent (carried, as
+// committedChange reads it) differs from the derivation — a path either
+// side has and the other does not, or different bytes — wrapping
+// errDiffers.
+func sameChange(sha string, carried, derived map[string][]byte) error {
 	for _, rel := range slices.Sorted(maps.Keys(carried)) {
 		want, ok := derived[rel]
 		if !ok {

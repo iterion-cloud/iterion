@@ -633,9 +633,18 @@ func (f *flow) derivedWithoutIntent(ctx context.Context, rc releaseCommit, msg s
 	} else if since == "0" {
 		return fmt.Errorf("%w: %s carries nothing since v%s", errDiffers, rc.Parent, current)
 	}
-	newer, err := f.git.show(rc.SHA, "CHANGELOG.md")
-	if err != nil {
+	// The commit's change, read once: a change no release writes is a
+	// verdict, a read that failed is none.
+	carried, err := f.committedChange(rc.Parent, rc.SHA)
+	var refused notInPlace
+	if errors.As(err, &refused) {
+		return fmt.Errorf("%w: %v", errDiffers, err)
+	} else if err != nil {
 		return err
+	}
+	newer, ok := carried["CHANGELOG.md"]
+	if !ok {
+		return fmt.Errorf("%w: %s does not change CHANGELOG.md, which a release does", errDiffers, rc.SHA)
 	}
 	older, err := f.git.show(rc.Parent, "CHANGELOG.md")
 	if err != nil {
@@ -649,14 +658,13 @@ func (f *flow) derivedWithoutIntent(ctx context.Context, rc releaseCommit, msg s
 	if err != nil {
 		return err
 	}
-	if err := f.sameChange(rc.Parent, rc.SHA, derived); err != nil {
+	if err := sameChange(rc.SHA, carried, derived); err != nil {
 		return err
 	}
 	// The derivation is main's of this moment, and its run's cut judged its
 	// own by the shape before recording anything (decide): a change outside
 	// that shape is none the run could have written, whatever derives now.
-	// derived is the commit's change, byte for byte, once sameChange holds.
-	if err := f.releaseShape(rc.Parent, rc.Version, derived); errors.Is(err, errShapeUnread) {
+	if err := f.releaseShape(rc.Parent, rc.Version, carried); errors.Is(err, errShapeUnread) {
 		return err
 	} else if err != nil {
 		return fmt.Errorf("%w: %v", errDiffers, err)

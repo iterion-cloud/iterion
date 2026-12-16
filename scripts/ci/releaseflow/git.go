@@ -96,10 +96,11 @@ func (r repo) lsTree(sha, dir string) ([]string, error) {
 
 // releaseCandidates lists, at a commit, the paths a release cut may realign:
 // every bots/<name>/manifest.yaml and examples/<name>/manifest.yaml file (a
-// blob: a gitlink there is no file a cut writes, and no read of it ever
-// succeeds), and every Go file pinFile admits (non-test, under pkg/, outside
-// testdata/ and vendor/) that carries the word "Since" (a superset of the
-// files declaring a syntax-floor pin, which the shape then parses).
+// blob: a gitlink there is no file a cut writes, its checkout an empty
+// directory floorsalign cannot read), and every Go file pinFile admits
+// (non-test, under pkg/, outside testdata/ and vendor/) that carries the
+// word "Since" (a superset of the files declaring a syntax-floor pin, which
+// the shape then parses).
 func (r repo) releaseCandidates(sha string) ([]string, error) {
 	out, err := r.run("ls-tree", "-r", "-z", sha, "--", "bots", "examples")
 	if err != nil {
