@@ -118,9 +118,12 @@ func TestAnExactMessageOfALegacyRunKeepsTheLegacyValueClass(t *testing.T) {
 }
 
 // TestAnExactMessageWithoutABindableHeaderIsMalformed: an ExactSchemaVersion
-// message that names no header, one the store cannot bind, or a payload that
-// is not an exact-value frame is a corrupt publication: refused, and never
-// as the version mismatch a park retries.
+// message that names no header, one that does not state its value format,
+// one the store cannot bind, or a payload that is not an exact-value frame
+// is a corrupt publication: refused, and never as the version mismatch a
+// park retries. A header that omits its format would otherwise read as a
+// legacy run's and deliver an Exact run's numbers rounded to float64: the
+// payloads below hold only values the legacy class accepts.
 func TestAnExactMessageWithoutABindableHeaderIsMalformed(t *testing.T) {
 	encode := func(edit func(*RunMessage)) []byte {
 		m := exactMessage()
@@ -132,8 +135,15 @@ func TestAnExactMessageWithoutABindableHeaderIsMalformed(t *testing.T) {
 		return body
 	}
 	plainVars := withField(t, encode(func(*RunMessage) {}), "vars", `{"n":1}`)
+	roundable := func(m *RunMessage) {
+		m.Vars = map[string]any{"big": json.Number("9007199254740993"), "lexeme": json.Number("1.10")}
+		m.Resume = nil
+	}
 	for name, payload := range map[string][]byte{
 		"no header":                    encode(func(m *RunMessage) { m.RunData = nil }),
+		"an empty header":              withField(t, encode(roundable), "run_data", `{}`),
+		"a header without its format":  withField(t, encode(roundable), "run_data", `{"protocol":1,"birth_id":"birth-a"}`),
+		"a header of format zero":      encode(func(m *RunMessage) { roundable(m); m.RunData.Format = 0 }),
 		"an incarnation with no birth": encode(func(m *RunMessage) { m.RunData.BirthID = "" }),
 		"an unknown protocol":          encode(func(m *RunMessage) { m.RunData.Protocol = 7 }),
 		"an unknown value format":      encode(func(m *RunMessage) { m.RunData.Format = 9 }),

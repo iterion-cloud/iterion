@@ -584,6 +584,10 @@ and reads it (`queue.DecodeRunMessage`). Such a consumer treats as malformed,
 and Terms like any payload no consumer can decode:
 
 - a v36 message without `run_data`;
+- a v36 header that does not state its value format, `format` 1 or 2 (an
+  empty `run_data`, a header without `format`, a `format` of 0): the zero the
+  store reads as a legacy run's absent header would deliver an Exact run's
+  numbers rounded to float64;
 - a v36 header the store cannot bind (an incarnation without a birth, an
   unknown format or protocol);
 - a v36 payload that is not an exact-value frame;
@@ -596,10 +600,25 @@ version delivers: a legacy run executes what it always did.
 **Who emits it.** Nobody. Every producer emits `SchemaVersion`, and
 `PublishRun` refuses a message above it. The emission ships with the switch
 (ADR-181 P11b, inside P17), with the reseed that raises the minimum to the
-maximum (L6-04), and its rollout entry goes with it. Before it, every reader
-of a parked payload moves to `queue.DecodeRunMessage`: the DLQ admin view's
-redaction and the DLQ replay's admission (`pkg/server/queue_sweeper.go`)
-decode a parked payload with encoding/json, which cannot read a frame.
+maximum (L6-04), and its rollout entry goes with it. Three preconditions
+block it, each a reader or a measure of the v35 wire:
+
+- The DLQ admin view's redaction (`redactDLQPayload`,
+  `pkg/server/queue_sweeper.go`) reads `vars` as a JSON object and, when it
+  is not one, returns the parked payload unredacted. A v36 `vars` is a frame,
+  so a parked v36 message would show its forge publish grant
+  (`forge_publish_token`) in clear. The redaction moves to
+  `queue.DecodeRunMessage`, or withholds a payload whose `vars` it cannot
+  read, before any v36 message can be parked.
+- The DLQ replay's admission (same file) decodes a parked payload with
+  encoding/json, which refuses a frame: a parked v36 message cannot be
+  replayed until it moves to `queue.DecodeRunMessage`.
+- The publisher's payload-size gates (`offloadOversizedIR`,
+  `offloadBundleSnapshot`, `pkg/server/cloudpublisher`) measure
+  `json.Marshal` of the message, while a v36 body is several times larger
+  for the same values (an exact-value frame names each value's kind): a
+  message they judge to fit could exceed NATS `max_payload` at `PublishRun`.
+  They measure `queue.EncodeRunMessage` before v36 is emitted.
 
 **Order.** None in v7: no release build reads or emits v36.
 
