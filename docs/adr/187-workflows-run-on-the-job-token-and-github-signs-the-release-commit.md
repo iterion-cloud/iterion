@@ -693,9 +693,11 @@ release, and two things made that re-derivation diverge from the cut:
    executes; any other path, or any other edit, is refused. And all of
    them: every pin and every shipped manifest a cut claims is realigned, as
    the cut realigns them at once — a release that leaves one behind ships a
-   floor its own build refuses (#4402's sister PR). Every package-level
-   `*Since` value holding a release literal is a registry pin, and every
-   pin is named `*Since` (two tests). The shape runs neither the aligner,
+   floor its own build refuses (#4402's sister PR). On main's tree, every
+   package-level `*Since` value under pkg/ (outside testdata/ and vendor/,
+   which floorsalign and the shape both skip) holding a release literal is
+   a registry pin, and every pin is named `*Since` (two tests; a release
+   line carries its own tree). The shape runs neither the aligner,
    the corpus reader nor the changelog header, so a later change to them
    refuses nothing. Decided by jo on 2026-12-16 after the review below.
 
@@ -733,13 +735,17 @@ or to what one accepts, refuses the releases written before it.
 
 **What a later main keeps reading.** A tag's `ref` job runs main's helper
 with the command line frozen in that tag
-(`TestTheRefJobsCommandLineIsAContract`); an intent is read from its
-90-day artifact in the format it was written
+and environment (`GH_TOKEN`, `REF`; `TestTheRefJobsCommandLineIsAContract`);
+an intent is read from its 90-day artifact in the format it was written
 (`TestTheIntentIsAPersistedFormat`); a release commit and its tag carry the
 Release-Flow line of their day, and every line the flow ever wrote stays
 read (`flowTrailers`, `TestAnOlderFlowTrailerIsStillThisFlows`: read as
 foreign, a pending release's marker would be deleted as an attempt that
-never landed). Changing any of them is a migration that keeps reading the
+never landed); and the names a release already written carries — its
+subject, its Release-Base and Release-Run trailers, its author, the run's
+workflow and job names, the intent's artifact, the markers' prefixes —
+stay read (`TestARealReleaseIsStillReadAsOne`, over v7.57.1's commit and
+tag). Changing any of them is a migration that keeps reading the
 older form, never an edit of the golden.
 
 ## Options considered

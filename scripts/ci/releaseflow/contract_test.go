@@ -23,15 +23,24 @@ const refJobRun = `go run -mod=vendor ./scripts/ci/releaseflow verify-tag -ref "
 // takes its arguments to the API client.
 //
 // Mutations seen red: the verify-tag flag hold-script renamed; the hold
-// script's path moved; desktop-release.yml's step reworded.
+// script's path moved; desktop-release.yml's step reworded; the token read
+// from another variable than GH_TOKEN.
 func TestTheRefJobsCommandLineIsAContract(t *testing.T) {
 	for _, wf := range []string{"release.yml", "desktop-release.yml"} {
 		src, err := os.ReadFile(filepath.Join(repoRoot, workflowsDir, wf))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(src), "run: "+refJobRun+"\n") {
+		i := strings.Index(string(src), "run: "+refJobRun+"\n")
+		if i < 0 {
 			t.Errorf("%s's ref job does not run the frozen command line %q", wf, refJobRun)
+			continue
+		}
+		step := string(src[max(0, i-400):i])
+		for _, env := range []string{"GH_TOKEN: ${{ github.token }}", "REF: ${{ github.ref }}"} {
+			if !strings.Contains(step, env) {
+				t.Errorf("%s's ref step does not set %q, which the frozen line reads", wf, env)
+			}
 		}
 	}
 	command, _, _ := strings.Cut(refJobRun, " >> ")
@@ -56,6 +65,13 @@ func TestTheRefJobsCommandLineIsAContract(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repoRoot, "scripts", "ci", "releaseflow", "main.go")); err != nil {
 		t.Errorf("the package the frozen line runs: %v", err)
+	}
+	// The step's env and the runner's own variables are all the helper gets.
+	for k, v := range map[string]string{"GH_TOKEN": "a-token", "GITHUB_API_URL": "https://api.github.com", "GITHUB_GRAPHQL_URL": "https://api.github.com/graphql", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "iterion-cloud/iterion"} {
+		t.Setenv(k, v)
+	}
+	if _, _, err := newGitHub(); err != nil {
+		t.Errorf("main's helper does not build its client from the frozen job's environment: %v", err)
 	}
 	reached := errors.New("reached the API client")
 	restore := newGitHub

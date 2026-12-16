@@ -131,7 +131,7 @@ func checkReleaseShape(parent releaseParent, version string, carried map[string]
 
 // releaseParent is what the shape reads of a release commit's parent: a
 // file's bytes, and the paths a cut may realign — the shipped manifests and
-// the non-test Go files under pkg/ that name a *Since value (a superset: the
+// the Go files pinFile admits that carry the word "Since" (a superset: the
 // shape decides on each).
 type releaseParent struct {
 	file       func(rel string) ([]byte, error)
@@ -139,9 +139,15 @@ type releaseParent struct {
 }
 
 // pinFile is a path a cut may realign a syntax-floor pin in: a non-test Go
-// file under pkg/, where floorsalign.ResolvePins walks.
+// file under pkg/, outside any testdata/ or vendor/ directory — exactly
+// where floorsalign.ResolvePins walks. A fixture there is never realigned,
+// may not parse, and must not hold a release back.
 func pinFile(rel string) bool {
-	return strings.HasPrefix(rel, "pkg/") && strings.HasSuffix(rel, ".go") && !strings.HasSuffix(rel, "_test.go")
+	if !strings.HasPrefix(rel, "pkg/") || !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
+		return false
+	}
+	dirs := strings.Split(path.Dir(rel), "/")
+	return !slices.Contains(dirs, "testdata") && !slices.Contains(dirs, "vendor")
 }
 
 // shippedManifest is where a cut realigns a manifest's engine floor:

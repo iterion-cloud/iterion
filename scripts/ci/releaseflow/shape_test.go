@@ -164,8 +164,9 @@ func TestAPatchCutRealignsANextMinorPin(t *testing.T) {
 // being cut — a major cut claims a pin at the parent's next minor, which is
 // below the major, and a minor cut does not claim the minor after its own.
 //
-// Mutation seen red: NextMinor(version) for NextMinor(prev) (both cases; a
-// patch cut gives the same minor either way).
+// Mutations seen red: NextMinor(version) for NextMinor(prev) (both cases; a
+// patch cut gives the same minor either way); the version kept among the
+// claimed values (the pin naming the cut).
 func TestTheClaimIsMeasuredAgainstTheParentsRelease(t *testing.T) {
 	const floors = "package parser\n\nconst ContractSince = \"1.1.0\"\n\nconst ImportSince = \"1.2.0\"\n"
 	parent := memParent(map[string]string{"package.json": "{\"version\": \"1.0.0\"}\n", "pkg/parser/floors.go": floors})
@@ -180,6 +181,11 @@ func TestTheClaimIsMeasuredAgainstTheParentsRelease(t *testing.T) {
 	}
 	if err := checkReleaseShape(parent, "1.1.0", cut("1.1.0", "1.2.0")); err == nil || !strings.Contains(err.Error(), "a release rewrites only the pins a cut claims") {
 		t.Errorf("a minor cut realigned the minor after its own: %v", err)
+	}
+	// A pin already naming the version being cut holds (floorsalign.Plan):
+	// the minor cut leaves ContractSince at "1.1.0" and is complete.
+	if err := checkReleaseShape(parent, "1.1.0", map[string][]byte{"package.json": []byte("{\"version\": \"1.1.0\"}\n")}); err != nil {
+		t.Errorf("a pin naming the cut held the release back: %v", err)
 	}
 }
 
@@ -367,6 +373,30 @@ func TestAReleaseRealignsEveryFloorItClaims(t *testing.T) {
 	}
 }
 
+// TestAFixtureUnderTestdataHoldsNoReleaseBack: floorsalign never walks a
+// testdata/ or vendor/ directory, so a cut never realigns a Go file there —
+// one that does not parse, or that pins a *Since at `next` — and the shape
+// must not refuse the release for leaving it (#4402 sister, its round 1:
+// every later release would be cut, tagged, and never published).
+//
+// Mutation seen red: pinFile without its testdata/vendor exclusion (each
+// case refused).
+func TestAFixtureUnderTestdataHoldsNoReleaseBack(t *testing.T) {
+	for _, rel := range []string{"pkg/lint/testdata/src/a/a.go", "pkg/bundle/testdata/floors/floors.go", "pkg/thirdparty/vendor/example.com/x/x.go"} {
+		for name, src := range map[string]string{
+			"unparsable":       "package a\n\nfunc f() { _ = time.Since( }\n",
+			"a *Since at next": "package floors\n\nconst FixtureSince = \"next\"\n",
+		} {
+			t.Run(rel+"/"+name, func(t *testing.T) {
+				parent := memParent(map[string]string{"package.json": "{\"version\": \"1.0.0\"}\n", rel: src})
+				if err := checkReleaseShape(parent, "1.1.0", map[string][]byte{"package.json": []byte("{\"version\": \"1.1.0\"}\n")}); err != nil {
+					t.Fatalf("a fixture the cut never realigns held the release back: %v", err)
+				}
+			})
+		}
+	}
+}
+
 // TestOnlyFloorsalignsPositionsAreClaimed: a cut rewrites a pin's value, or
 // an int-keyed entry of its map, as a plain string literal; a claimed
 // literal elsewhere in a *Since value — a string-keyed entry, a function
@@ -398,18 +428,20 @@ func TestOnlyFloorsalignsPositionsAreClaimed(t *testing.T) {
 // verify-tag, through the repository's own candidates (releaseCandidates:
 // its ls-tree arm and its grep arm).
 //
-// Mutations seen red: the completeness loop dropped (both); the ls-tree arm
-// dropped (the manifest); the grep arm dropped (the pin).
+// Mutations seen red: the completeness loop dropped (all); the ls-tree arm
+// dropped (the manifests); its examples path dropped (the example); the
+// grep arm dropped (the pin).
 func TestAPlantedIntentRealignsEveryClaimedFloor(t *testing.T) {
-	for _, omitted := range []string{"bots/probe-b/manifest.yaml", "pkg/parser/floors.go"} {
+	for _, omitted := range []string{"bots/probe-b/manifest.yaml", "examples/probe-c/manifest.yaml", "pkg/parser/floors.go"} {
 		t.Run(omitted, func(t *testing.T) {
 			w := newWorld(t)
 			man := func(n string) string {
 				return "schema_version: 1\nname: " + n + "\nversion: 1.0.0\nrequires:\n  iterion: \">= next\"\n"
 			}
 			w.baseSHA = landOnMain(t, w, "feat(bots): two bots on the uncut floor", map[string]string{
-				"bots/probe-a/manifest.yaml": man("probe-a"),
-				"bots/probe-b/manifest.yaml": man("probe-b"),
+				"bots/probe-a/manifest.yaml":     man("probe-a"),
+				"bots/probe-b/manifest.yaml":     man("probe-b"),
+				"examples/probe-c/manifest.yaml": man("probe-c"),
 			})
 			gittest.Run(t, w.work, "pull", "-q", "--ff-only")
 			f, log := mustFlow(t, w)

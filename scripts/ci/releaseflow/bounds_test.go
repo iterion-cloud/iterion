@@ -431,19 +431,23 @@ func landExecutableOnMain(t *testing.T, w *world, path string) string {
 // anything is written — rewritten, it would be a release whose change
 // committedChange refuses, cut and tagged but never published.
 //
-// Mutation seen red: regularAtBase's mode check dropped (the release cut,
-// its done marker written).
+// Mutations seen red: regularAtBase's mode check dropped (both); the fixed
+// release paths' check skipped (package.json).
 func TestACutRefusesAnExecutableFileItWouldRewrite(t *testing.T) {
-	w := newWorld(t)
-	w.baseSHA = landExecutableOnMain(t, w, "pkg/parser/floors.go")
-	f, log := mustFlow(t, w)
-	w.prepare("1.1.0", punctuated, nil)
-	err := publishMain(w, f, collectCut(t, w, f))
-	if err == nil || !strings.Contains(err.Error(), "pkg/parser/floors.go is mode 100755") {
-		t.Fatalf("publish = %v\n%s", err, log)
-	}
-	if refAt(w, pendingRef("1.1.0")) != "" || refAt(w, doneRef("1.1.0")) != "" || w.originRef("refs/tags/v1.1.0") != "" {
-		t.Errorf("the refused cut wrote a marker or a tag")
+	for _, rel := range []string{"pkg/parser/floors.go", "package.json"} {
+		t.Run(rel, func(t *testing.T) {
+			w := newWorld(t)
+			w.baseSHA = landExecutableOnMain(t, w, rel)
+			f, log := mustFlow(t, w)
+			w.prepare("1.1.0", punctuated, nil)
+			err := publishMain(w, f, collectCut(t, w, f))
+			if err == nil || !strings.Contains(err.Error(), rel+" is mode 100755") {
+				t.Fatalf("publish = %v\n%s", err, log)
+			}
+			if refAt(w, pendingRef("1.1.0")) != "" || refAt(w, doneRef("1.1.0")) != "" || w.originRef("refs/tags/v1.1.0") != "" {
+				t.Errorf("the refused cut wrote a marker or a tag")
+			}
+		})
 	}
 }
 
