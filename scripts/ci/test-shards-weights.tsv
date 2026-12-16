@@ -1,100 +1,100 @@
 # Weights for scripts/ci/testshards -weights: import-path<TAB>seconds.
-# Rows are `ok`-line durations (s) under -race from merge_group run
-# 45186345093 (2026-11-23) on GitHub-hosted ubuntu-latest, measured under the
-# previous table's packing (e2e, pkg/server and internal/fswatch on one
-# shard), so treat them as relative weights, not walls; refresh when the mix
+# Rows are the mean of two `ok`-line durations (s) under -race on GitHub-hosted
+# ubuntu-latest, 2026-12-16: main's heavy run 49760699350 (8e08599b0) and the
+# ci:full run 49761238327 of #4405 (adfd8485d), two different packings. A
+# package's time depends on what shares its runner (the two readings differ by
+# up to 2x), so treat rows as relative weights, not walls; refresh when the mix
 # drifts. Packages under 10 s are left out: unlisted packages weigh 1, so a
 # stale or missing row only degrades the balance — it never errors.
 # race-shard leaves out e2e (under -race in test-e2e) and pkg/sandbox/kubernetes
 # (under -race in test-native-exec), so neither carries a row here.
-# #3758 moved the whole-tree sweeps of bots, pkg/server, pkg/runtime, pkg/cli and
-# pkg/backend/model into internal/sweep/*. Their rows, and the seconds taken off
-# their source packages' rows, are ESTIMATES until the next CI refresh:
-# - internal/sweep/authorcorpus: the moved benches' 64 s unit duration (#3758's
-#   measurement) scaled by pkg/cli's race/unit ratio (583/116), taken off pkg/cli's row.
-# - internal/sweep/authorreading and mintchokepoint: the unit seconds their tests took
-#   inside pkg/server, scaled by pkg/server's race/unit ratio (1070/518).
-# - internal/sweep/runtime{catalog,seams}: local `ok`-line durations in this build mode.
-# - internal/sweep/{publishedtree,catalogcorpus,e2ematrix,catalogclaims}: local -race
-#   readings (2026-11-26).
-# - the source rows lose those rows: bots 1564 -> 1402, pkg/server 1070 -> 978,
-#   pkg/runtime 745 -> 607. modelseams, itertoken, serversurface, sandboximages and
-#   runtimedocs ran under 2 s each without -race and carry no row.
-# - internal/ciguard: its race-shard (1) `ok` line on run 49749158429 (2026-12-16,
-#   #4403 trimmed what -race cannot read); the 23 s row had let it run 1895-2400+ s (#4393).
-github.com/iterion-cloud/iterion/bots	1402
-github.com/iterion-cloud/iterion/pkg/server	978
-github.com/iterion-cloud/iterion/internal/fswatch	945
-github.com/iterion-cloud/iterion/pkg/runtime	607
-github.com/iterion-cloud/iterion/pkg/auth	607
-github.com/iterion-cloud/iterion/pkg/backend/model	559
-github.com/iterion-cloud/iterion/pkg/backend/delegate	489
-github.com/iterion-cloud/iterion/pkg/runview	407
-github.com/iterion-cloud/iterion/cmd/iterion	403
-github.com/iterion-cloud/iterion/pkg/scripthost	352
-github.com/iterion-cloud/iterion/internal/sweep/authorcorpus	322
-github.com/iterion-cloud/iterion/internal/ciguard	301
-github.com/iterion-cloud/iterion/internal/floortest	271
-github.com/iterion-cloud/iterion/pkg/cli	261
-github.com/iterion-cloud/iterion/internal/docsguard	205
-github.com/iterion-cloud/iterion/pkg/store	158
-github.com/iterion-cloud/iterion/pkg/backend/secretguard	157
-github.com/iterion-cloud/iterion/cmd/iterion-desktop	155
-github.com/iterion-cloud/iterion/pkg/runner	147
-github.com/iterion-cloud/iterion/pkg/git	124
-github.com/iterion-cloud/iterion/internal/isolationenv	116
-github.com/iterion-cloud/iterion/internal/automaintguard	99
-github.com/iterion-cloud/iterion/pkg/dsl/canon	95
-github.com/iterion-cloud/iterion/pkg/dryrun	87
-github.com/iterion-cloud/iterion/pkg/repomap	87
-github.com/iterion-cloud/iterion/pkg/knowledge	81
-github.com/iterion-cloud/iterion/internal/sweep/authorreading	79
-github.com/iterion-cloud/iterion/internal/sweep/runtimeseams	78
-github.com/iterion-cloud/iterion/pkg/dsl/ir	76
-github.com/iterion-cloud/iterion/internal/sweep/publishedtree	76
-github.com/iterion-cloud/iterion/pkg/assistantmission	71
-github.com/iterion-cloud/iterion/pkg/dsl/unit	71
-github.com/iterion-cloud/iterion/internal/sweep/runtimecatalog	60
-github.com/iterion-cloud/iterion/pkg/dsl/author	59
-github.com/iterion-cloud/iterion/scripts/ci/testcaps	58
-github.com/iterion-cloud/iterion/pkg/store/mongo	53
-github.com/iterion-cloud/iterion/internal/sweep/catalogcorpus	50
-github.com/iterion-cloud/iterion/charts/iterion	49
-github.com/iterion-cloud/iterion/pkg/backend/mcp	48
-github.com/iterion-cloud/iterion/pkg/botreplay	48
-github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools	47
-github.com/iterion-cloud/iterion/pkg/dsl/parser	47
+github.com/iterion-cloud/iterion/bots	1089
+github.com/iterion-cloud/iterion/pkg/server	1059
+github.com/iterion-cloud/iterion/pkg/runtime	1014
+github.com/iterion-cloud/iterion/pkg/runview	664
+github.com/iterion-cloud/iterion/internal/ciguard	560
+github.com/iterion-cloud/iterion/pkg/backend/model	537
+github.com/iterion-cloud/iterion/pkg/backend/delegate	461
+github.com/iterion-cloud/iterion/internal/sweep/publishedtree	379
+github.com/iterion-cloud/iterion/pkg/dsl/unit	373
+github.com/iterion-cloud/iterion/pkg/dryrun	356
+github.com/iterion-cloud/iterion/scripts/ci/releaseflow	346
+github.com/iterion-cloud/iterion/internal/floortest	344
+github.com/iterion-cloud/iterion/cmd/iterion	341
+github.com/iterion-cloud/iterion/pkg/scripthost	334
+github.com/iterion-cloud/iterion/pkg/dsl/unparse	299
+github.com/iterion-cloud/iterion/pkg/runner	271
+github.com/iterion-cloud/iterion/internal/sweep/authorcorpus	268
+github.com/iterion-cloud/iterion/pkg/auth	235
+github.com/iterion-cloud/iterion/internal/sweep/authorreading	220
+github.com/iterion-cloud/iterion/internal/sweep/forgeegress	179
+github.com/iterion-cloud/iterion/internal/sweep/runtimeseams	177
+github.com/iterion-cloud/iterion/pkg/cli	175
+github.com/iterion-cloud/iterion/cmd/iterion-desktop	147
+github.com/iterion-cloud/iterion/internal/sweep/catalogcorpus	144
+github.com/iterion-cloud/iterion/pkg/git	141
+github.com/iterion-cloud/iterion/pkg/assistantmission	131
+github.com/iterion-cloud/iterion/scripts/ci/affected	124
+github.com/iterion-cloud/iterion/internal/sweep/e2ematrix	104
+github.com/iterion-cloud/iterion/internal/isolationenv	90
+github.com/iterion-cloud/iterion/internal/automaintguard	86
+github.com/iterion-cloud/iterion/internal/docsguard	86
+github.com/iterion-cloud/iterion/pkg/store	81
+github.com/iterion-cloud/iterion/pkg/backend/secretguard	76
+github.com/iterion-cloud/iterion/pkg/store/mongo	75
+github.com/iterion-cloud/iterion/pkg/backend/mcp	74
+github.com/iterion-cloud/iterion/internal/tenantguard	66
+github.com/iterion-cloud/iterion/internal/sweep/runtimecatalog	64
+github.com/iterion-cloud/iterion/pkg/repomap	63
+github.com/iterion-cloud/iterion/pkg/runtime/recovery	60
+github.com/iterion-cloud/iterion/pkg/bundle	58
+github.com/iterion-cloud/iterion/pkg/dsl/canon	58
+github.com/iterion-cloud/iterion/pkg/knowledge	55
+github.com/iterion-cloud/iterion/pkg/cloud/orgsweep	47
+github.com/iterion-cloud/iterion/pkg/dsl/author	47
 github.com/iterion-cloud/iterion/pkg/claw/internal/tools	44
-github.com/iterion-cloud/iterion/pkg/cloud/orgsweep	44
+github.com/iterion-cloud/iterion/pkg/dsl/parser	44
+github.com/iterion-cloud/iterion/pkg/claw/pkg/api/tools	43
+github.com/iterion-cloud/iterion/scripts/ci/testcaps	41
+github.com/iterion-cloud/iterion/scripts/ci/train	41
+github.com/iterion-cloud/iterion/charts/iterion	40
+github.com/iterion-cloud/iterion/pkg/dsl/ir	38
 github.com/iterion-cloud/iterion/pkg/backend/compatgw	37
-github.com/iterion-cloud/iterion/internal/tenantguard	36
-github.com/iterion-cloud/iterion/internal/mdcode	30
-github.com/iterion-cloud/iterion/pkg/lease	30
-github.com/iterion-cloud/iterion/pkg/reliability	30
-github.com/iterion-cloud/iterion/pkg/runwatch	28
-github.com/iterion-cloud/iterion/internal/layerguard	27
-github.com/iterion-cloud/iterion/pkg/internal/proc	25
-github.com/iterion-cloud/iterion/pkg/dsl/unparse	24
-github.com/iterion-cloud/iterion/pkg/runtime/recovery	24
-github.com/iterion-cloud/iterion/internal/sweep/e2ematrix	23
-github.com/iterion-cloud/iterion/pkg/secrets	21
-github.com/iterion-cloud/iterion/internal/pricingtest	20
+github.com/iterion-cloud/iterion/internal/sweep/catalogclaims	35
+github.com/iterion-cloud/iterion/pkg/sandbox	34
+github.com/iterion-cloud/iterion/internal/fswatch	33
+github.com/iterion-cloud/iterion/internal/envtrust	32
+github.com/iterion-cloud/iterion/pkg/backend/tool	32
+github.com/iterion-cloud/iterion/internal/sweep/sweepguard	30
+github.com/iterion-cloud/iterion/pkg/dsl/workflowfile	28
+github.com/iterion-cloud/iterion/pkg/internal/proc	28
+github.com/iterion-cloud/iterion/pkg/botsource	26
+github.com/iterion-cloud/iterion/pkg/reliability	26
+github.com/iterion-cloud/iterion/pkg/dispatcher	25
+github.com/iterion-cloud/iterion/scripts/ci/testquarantine	25
+github.com/iterion-cloud/iterion/pkg/lease	24
+github.com/iterion-cloud/iterion/pkg/botregistry	22
+github.com/iterion-cloud/iterion/pkg/runwatch	21
+github.com/iterion-cloud/iterion/internal/sweep/mintchokepoint	20
 github.com/iterion-cloud/iterion/pkg/runview/runstream	20
-github.com/iterion-cloud/iterion/pkg/server/cloudpublisher	20
-github.com/iterion-cloud/iterion/internal/envtrust	16
-github.com/iterion-cloud/iterion/pkg/backend/tool	16
-github.com/iterion-cloud/iterion/pkg/connection	16
-github.com/iterion-cloud/iterion/pkg/dsl/spec	16
-github.com/iterion-cloud/iterion/connectors	15
-github.com/iterion-cloud/iterion/internal/clawfold	14
-github.com/iterion-cloud/iterion/pkg/backend/auxllm	13
-github.com/iterion-cloud/iterion/pkg/dispatcher	13
-github.com/iterion-cloud/iterion/internal/sweep/mintchokepoint	13
-github.com/iterion-cloud/iterion/internal/sweep/catalogclaims	13
+github.com/iterion-cloud/iterion/pkg/server/cloudpublisher	19
+github.com/iterion-cloud/iterion/pkg/backend/auxllm	18
+github.com/iterion-cloud/iterion/pkg/secrets	18
+github.com/iterion-cloud/iterion/scripts/ci/readerchange	16
+github.com/iterion-cloud/iterion/internal/layerguard	15
+github.com/iterion-cloud/iterion/internal/pricingtest	15
+github.com/iterion-cloud/iterion/internal/mdcode	14
+github.com/iterion-cloud/iterion/internal/sweep/fortestcallers	14
+github.com/iterion-cloud/iterion/pkg/botreplay	14
+github.com/iterion-cloud/iterion/pkg/dsl/spec	14
+github.com/iterion-cloud/iterion/pkg/gitgateway	13
+github.com/iterion-cloud/iterion/pkg/platformcfg	13
+github.com/iterion-cloud/iterion/connectors	12
+github.com/iterion-cloud/iterion/internal/clawfold	12
+github.com/iterion-cloud/iterion/internal/sweep/serversurface	12
 github.com/iterion-cloud/iterion/pkg/botinstall	12
-github.com/iterion-cloud/iterion/pkg/dsl/workflowfile	12
-github.com/iterion-cloud/iterion/pkg/liveledger	12
-github.com/iterion-cloud/iterion/pkg/botregistry	11
-github.com/iterion-cloud/iterion/pkg/dsl/expr	11
-github.com/iterion-cloud/iterion/pkg/sandbox	11
-github.com/iterion-cloud/iterion/pkg/store/blob	10
+github.com/iterion-cloud/iterion/pkg/connector/exec	12
+github.com/iterion-cloud/iterion/pkg/sandbox/execenv	12
+github.com/iterion-cloud/iterion/internal/sweep/dslprofile	11
+github.com/iterion-cloud/iterion/pkg/pricefeed	10
+github.com/iterion-cloud/iterion/pkg/sandbox/netproxy	10
