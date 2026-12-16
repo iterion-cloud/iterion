@@ -111,6 +111,16 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 		defer stop()
 		proxyEnv = gitproxy.Env(endpoint)
 	}
+	// No command of the fetch reads this host's own git config or
+	// credentials: a .netrc in the server's HOME or an askpass program its
+	// environment names is never offered to the source's host. The team's
+	// credential, when there is one, is the only one git is handed.
+	isolation, cleanup, err := gitproxy.HostIsolation()
+	if err != nil {
+		return "", fmt.Errorf("pluginsource: fetch of %q: %w", s.Name, err)
+	}
+	defer cleanup()
+	gitEnv := append(isolation, proxyEnv...)
 	if err := os.MkdirAll(f.CacheDir, 0o700); err != nil {
 		return "", err
 	}
@@ -130,18 +140,18 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	}
 	defer os.RemoveAll(staging) // no-op once the rename has moved it away
 
-	if err := f.git(ctx, staging, cred, proxyEnv, "init", "--quiet"); err != nil {
+	if err := f.git(ctx, staging, cred, gitEnv, "init", "--quiet"); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, proxyEnv, "remote", "add", "origin", rem.url); err != nil {
+	if err := f.git(ctx, staging, cred, gitEnv, "remote", "add", "origin", rem.url); err != nil {
 		return "", err
 	}
 	// --end-of-options: the ref is the team's text, never an option of the
 	// fetch (`--upload-pack=<cmd>` would name a program to run).
-	if err := f.git(ctx, staging, cred, proxyEnv, "fetch", "--depth", "1", "--end-of-options", "origin", s.Ref); err != nil {
+	if err := f.git(ctx, staging, cred, gitEnv, "fetch", "--depth", "1", "--end-of-options", "origin", s.Ref); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, proxyEnv, "checkout", "--force", "FETCH_HEAD"); err != nil {
+	if err := f.git(ctx, staging, cred, gitEnv, "checkout", "--force", "FETCH_HEAD"); err != nil {
 		return "", err
 	}
 	if err := dropGitMetadata(staging); err != nil {
@@ -313,8 +323,11 @@ func (f *Fetcher) lockKey(ctx context.Context, key string) (func(), error) {
 // message — the same use-by-reference discipline the mounted run secrets
 // follow.
 //
-// env is the fetch's proxy (gitproxy.Env), appended to the environment of
-// every invocation of a fetch so no command of it connects anywhere else.
+// env is the fetch's isolation from this host (gitproxy.HostIsolation) and
+// its proxy (gitproxy.Env), appended to the environment of every invocation
+// of a fetch so no command of it reads this host's credentials or connects
+// anywhere else. The team's credential program, appended after it, is the
+// one GIT_ASKPASS git reads.
 func (f *Fetcher) git(ctx context.Context, dir, cred string, env []string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, FetchTimeout)
 	defer cancel()

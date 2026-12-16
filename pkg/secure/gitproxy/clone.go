@@ -31,7 +31,8 @@ var ErrHTTPSOnly = errors.New("gitproxy: a source named by someone who does not 
 // https URL whose host Resolve admits: strict unless the operator's
 // UntrustedCloneAllowPrivateEnv hatch is open. Every git invocation of the
 // clone then goes through a proxy (Start) that admits that host alone, at
-// the address the connect-time guard admits.
+// the address the connect-time guard admits, and runs off this host's own
+// git config and credentials (HostIsolation).
 func CloneUntrusted(ctx context.Context, source, ref, dest string) error {
 	return cloneUntrusted(ctx, nil, source, ref, dest)
 }
@@ -62,25 +63,23 @@ func cloneUntrusted(ctx context.Context, res httpdial.HostResolver, source, ref,
 		return err
 	}
 	defer stop()
-	return gitlib.ShallowCloneWithoutLinks(ctx, u.String(), ref, dest, append(untrustedEnv(), Env(endpoint)...)...)
+	isolation, cleanup, err := HostIsolation()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	env := append(append(untrustedEnv(), isolation...), Env(endpoint)...)
+	return gitlib.ShallowCloneWithoutLinks(ctx, u.String(), ref, dest, env...)
 }
 
-// untrustedEnv isolates an untrusted clone from this host: no HTTP redirect
-// is followed (http.followRedirects=false, as command-line config every git
-// invocation reads), none of the host's global or system git config applies
-// (no credential helper, proxy or URL rewrite of the host), and no
-// credential is asked for: no terminal prompt, and GIT_ASKPASS set empty,
-// which git reads as "no askpass program" without falling back to
-// core.askPass or SSH_ASKPASS.
+// untrustedEnv is the git config of an untrusted clone: no HTTP redirect is
+// followed (http.followRedirects=false, as command-line config every git
+// invocation reads). HostIsolation keeps the clone off this host's own
+// config and credentials.
 func untrustedEnv() []string {
 	return []string{
 		"GIT_CONFIG_COUNT=1",
 		"GIT_CONFIG_KEY_0=http.followRedirects",
 		"GIT_CONFIG_VALUE_0=false",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ASKPASS=",
 	}
 }

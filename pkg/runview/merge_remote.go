@@ -2,6 +2,7 @@ package runview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,8 +11,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -27,6 +31,78 @@ import (
 // can reach the forge secret store) via WithForgeTokenResolver; nil on
 // local studios, where merges happen in the user's own checkout.
 type ForgeTokenResolver func(ctx context.Context, r *store.Run) (string, error)
+
+// mergeAllowPrivateEnv is the operator's escape hatch for a forge on a
+// private network: "1" lifts the strict merge's address check to
+// non-strict, which still admits the forge's host alone and still resolves
+// it at connect time. It is the runner's hatch for its clone of the same
+// repository, so the two open together. Honoured only when inherited from
+// the operator's environment.
+const mergeAllowPrivateEnv = "ITERION_RUNNER_CLONE_ALLOW_PRIVATE"
+
+// mergeRemote is how a merge's network git commands reach the run's forge:
+// the URL git is handed and the environment that guards every connect.
+type mergeRemote struct {
+	url  string
+	env  []string
+	stop func()
+}
+
+// openMergeRemote prepares the network git commands of a repo-targeted
+// merge (clone, fetch, push). Their environment keeps git off this host's
+// own git config and credentials (gitproxy.HostIsolation): the forge
+// credential the merge supplies (runMergeGit's token) is the only one git
+// is handed. An http(s) forge is reached only through a proxy that admits
+// its host alone and judges its address at connect time (gitproxy.Start):
+// a redirect or a packfile URI the forge names reaches no other host, and a
+// DNS answer that changes after the check meets the guard again. Under
+// WithStrictMergeEgress the forge must be an https URL at a public address
+// (non-strict under the operator's mergeAllowPrivateEnv hatch); otherwise
+// the address check is non-strict and a URL of another transport runs
+// unproxied. The caller calls stop when its commands are done.
+func (s *Service) openMergeRemote(ctx context.Context, repoURL string) (*mergeRemote, error) {
+	raw := strings.TrimSpace(repoURL)
+	scheme := ""
+	if i := strings.Index(raw, "://"); i >= 0 {
+		scheme = strings.ToLower(raw[:i])
+	}
+	if s.strictMergeEgress && scheme != "https" {
+		return nil, fmt.Errorf("runview: the merge reaches a run's forge over https only, and %q is not an https:// URL", repoURL)
+	}
+	isolation, cleanup, err := gitproxy.HostIsolation()
+	if err != nil {
+		return nil, fmt.Errorf("runview: merge clone: %w", err)
+	}
+	if scheme != "https" && scheme != "http" {
+		return &mergeRemote{url: repoURL, env: isolation, stop: cleanup}, nil
+	}
+	u, host, err := gitproxy.ParseHTTP(raw)
+	if err != nil {
+		cleanup()
+		return nil, fmt.Errorf("runview: merge clone: %w", err)
+	}
+	strict := s.strictMergeEgress && strings.TrimSpace(envtrust.Inherited(mergeAllowPrivateEnv)) != "1"
+	if _, err := gitproxy.Resolve(ctx, s.mergeResolver, host, strict); err != nil {
+		cleanup()
+		if errors.Is(err, httpdial.ErrNotPublic) {
+			return nil, fmt.Errorf("runview: forge host %q is not a public destination: %w (a forge on a private network? the operator sets %s=1)", host, httpdial.ErrNotPublic, mergeAllowPrivateEnv)
+		}
+		return nil, fmt.Errorf("runview: forge host refused: %w", err)
+	}
+	endpoint, stopProxy, err := gitproxy.Start(host, gitproxy.Options{Strict: strict, Resolver: s.mergeResolver})
+	if err != nil {
+		cleanup()
+		return nil, fmt.Errorf("runview: merge clone: %w", err)
+	}
+	return &mergeRemote{
+		url: u.String(),
+		env: append(isolation, gitproxy.Env(endpoint)...),
+		stop: func() {
+			stopProxy()
+			cleanup()
+		},
+	}, nil
+}
 
 // mergeGitTimeout bounds each git invocation of the merge clone. Clones and
 // pushes travel over the forge network; a hung remote must not pin the HTTP
@@ -132,17 +208,19 @@ func (s *Service) removeRepoTargetedMergeRoot(runID string) {
 
 // runMergeGit executes one git command for the merge clone, with the
 // forge credential injected for repoURL's origin and the token redacted
-// from any error output.
+// from any error output. env, appended after the inherited environment, is
+// a network command's guard (openMergeRemote); nil for a command that stays
+// in the clone.
 //
 // NoAutoMaintenance keeps the command's lifetime whole: fetch, merge and
 // commit each end by DETACHING a `git maintenance run --auto` that keeps
 // writing under `.git/objects`, and this clone is removed the moment the
 // merge lands (removeRepoTargetedMergeRoot) — a partially removed tree that
 // still has a `.git` reads as a materialised clone to the next request.
-func runMergeGit(ctx context.Context, dir, repoURL, token string, args ...string) (string, error) {
+func runMergeGit(ctx context.Context, dir, repoURL, token string, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, mergeGitTimeout)
 	defer cancel()
-	cmd, err := newMergeGitCmd(ctx, dir, repoURL, token, args...)
+	cmd, err := newMergeGitCmd(ctx, dir, repoURL, token, env, args...)
 	if err != nil {
 		return "", err
 	}
@@ -165,7 +243,7 @@ func runMergeGit(ctx context.Context, dir, repoURL, token string, args ...string
 // world-readable through /proc/<pid>/cmdline — and never the remote URL:
 // this clone can outlive the request (conflict resolution), so no
 // credential may rest in its .git/config.
-func newMergeGitCmd(ctx context.Context, dir, repoURL, token string, args ...string) (*exec.Cmd, error) {
+func newMergeGitCmd(ctx context.Context, dir, repoURL, token string, extra []string, args ...string) (*exec.Cmd, error) {
 	cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)
 	// fetch/push fork git-remote-https, which inherits the pipes
 	// CombinedOutput reads: killing only git leaves the helper holding them
@@ -177,7 +255,8 @@ func newMergeGitCmd(ctx context.Context, dir, repoURL, token string, args ...str
 	}
 	// SanitizeEnv drops GIT_DIR / GIT_COMMON_DIR / GIT_INDEX_FILE so this
 	// clone's cmd.Dir is the repository, not an inherited redirection.
-	env, err := gitlib.AuthEnv(append(gitlib.SanitizeEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0"), repoURL, token)
+	base := append(append(gitlib.SanitizeEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0"), extra...)
+	env, err := gitlib.AuthEnv(base, repoURL, token)
 	if err != nil {
 		return nil, fmt.Errorf("runview: merge clone git %s: %w", strings.Join(args, " "), err)
 	}
@@ -209,11 +288,16 @@ func (s *Service) ensureRepoTargetedMergeRoot(ctx context.Context, r *store.Run,
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return "", fmt.Errorf("prepare merge clone dir: %w", err)
 	}
+	remote, err := s.openMergeRemote(ctx, r.RepoURL)
+	if err != nil {
+		return "", err
+	}
+	defer remote.stop()
 	// Same SSRF hardening as the runner's clone: a redirect off the
 	// validated forge host must not be followed.
-	if _, err := runMergeGit(ctx, "", r.RepoURL, token,
+	if _, err := runMergeGit(ctx, "", remote.url, token, remote.env,
 		"-c", "http.followRedirects=false",
-		"clone", "--no-tags", "--quiet", "--branch", target, r.RepoURL, dir); err != nil {
+		"clone", "--no-tags", "--quiet", "--branch", target, remote.url, dir); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("clone %s at %q for the merge: %w", r.RepoURL, target, err)
 	}
@@ -223,7 +307,7 @@ func (s *Service) ensureRepoTargetedMergeRoot(ctx context.Context, r *store.Run,
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return "", fmt.Errorf("privatise the merge clone: %w", err)
 	}
-	if _, err := runMergeGit(ctx, dir, r.RepoURL, token,
+	if _, err := runMergeGit(ctx, dir, remote.url, token, remote.env,
 		"-c", "http.followRedirects=false",
 		"fetch", "--no-tags", "--quiet", "origin",
 		"+refs/heads/"+r.FinalBranch+":refs/heads/"+r.FinalBranch); err != nil {
@@ -232,11 +316,11 @@ func (s *Service) ensureRepoTargetedMergeRoot(ctx context.Context, r *store.Run,
 	}
 	// The clone has no gitconfig; the merge/squash commit needs an
 	// identity. Neutral bot identity, local to this clone.
-	if _, err := runMergeGit(ctx, dir, "", "", "config", "user.name", "iterion-merge[bot]"); err != nil {
+	if _, err := runMergeGit(ctx, dir, "", "", nil, "config", "user.name", "iterion-merge[bot]"); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
-	if _, err := runMergeGit(ctx, dir, "", "", "config", "user.email", "iterion-merge@bot.iterion.invalid"); err != nil {
+	if _, err := runMergeGit(ctx, dir, "", "", nil, "config", "user.email", "iterion-merge@bot.iterion.invalid"); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
@@ -250,7 +334,12 @@ func (s *Service) pushRepoTargetedMerge(ctx context.Context, root, repoURL, toke
 	if target == "" {
 		return fmt.Errorf("push: empty merge target")
 	}
-	if _, err := runMergeGit(ctx, root, repoURL, token,
+	remote, err := s.openMergeRemote(ctx, repoURL)
+	if err != nil {
+		return err
+	}
+	defer remote.stop()
+	if _, err := runMergeGit(ctx, root, remote.url, token, remote.env,
 		"-c", "http.followRedirects=false",
 		"push", "--quiet", "origin", "refs/heads/"+target+":refs/heads/"+target); err != nil {
 		return err

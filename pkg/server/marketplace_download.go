@@ -40,8 +40,9 @@ func mpCacheDir() (string, error) {
 
 // mpArchiveLayout versions how an archive is built, so an archive packed
 // under an older rule is never served from the cache. v2: a cloud git entry
-// is cloned remote-only (botinstall.Options.RemoteOnly).
-const mpArchiveLayout = "v2"
+// is cloned remote-only (botinstall.Options.RemoteOnly). v3: the clone runs
+// through the connect-time guard (gitproxy.CloneUntrusted).
+const mpArchiveLayout = "v3"
 
 func mpKeyLock(key string) *sync.Mutex {
 	m, _ := mpKeyLocks.LoadOrStore(key, &sync.Mutex{})

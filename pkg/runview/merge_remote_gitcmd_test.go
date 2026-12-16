@@ -27,7 +27,7 @@ func mergeCloneTestHeader() string {
 // forge origin.
 func TestMergeGitCmdCarriesCredentialInEnvNotArgv(t *testing.T) {
 	header := mergeCloneTestHeader()
-	cmd, err := newMergeGitCmd(context.Background(), t.TempDir(), "https://forge.example/o/r.git", mergeCloneTestToken,
+	cmd, err := newMergeGitCmd(context.Background(), t.TempDir(), "https://forge.example/o/r.git", mergeCloneTestToken, nil,
 		"-c", "http.followRedirects=false", "fetch", "--quiet", "origin", "main")
 	if err != nil {
 		t.Fatalf("newMergeGitCmd: %v", err)
@@ -52,7 +52,7 @@ func TestMergeGitCmdCarriesCredentialInEnvNotArgv(t *testing.T) {
 }
 
 func TestMergeGitCmdWithoutTokenAddsNoHeader(t *testing.T) {
-	cmd, err := newMergeGitCmd(context.Background(), "", "https://forge.example/o/r.git", "", "status")
+	cmd, err := newMergeGitCmd(context.Background(), "", "https://forge.example/o/r.git", "", nil, "status")
 	if err != nil {
 		t.Fatalf("newMergeGitCmd: %v", err)
 	}

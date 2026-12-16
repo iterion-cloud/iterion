@@ -1,15 +1,10 @@
 package pluginsource
 
 import (
-	"bytes"
 	"errors"
-	"fmt"
-	"io"
 	"net"
-	"net/http"
-	"net/http/cgi"
 	"net/http/httptest"
-	"os/exec"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -19,9 +14,6 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy/gitproxytest"
 )
 
-// pktLine frames s as one git pkt-line.
-func pktLine(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
-
 // packfileURIOrigin serves a one-commit plugin repository over git's smart
 // HTTP protocol, and adds to every protocol-v2 fetch response a
 // packfile-uris section naming uri, which the client never asked for. It
@@ -29,47 +21,9 @@ func pktLine(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 // carried the section.
 func packfileURIOrigin(t *testing.T, uri string) (*httptest.Server, string, *atomic.Int32) {
 	t.Helper()
-	gitPath, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git not available")
-	}
 	origin := gitOrigin(t, "v1.0.0")
-	backend := &cgi.Handler{
-		Path: gitPath,
-		Args: []string{"http-backend"},
-		Env: []string{
-			"GIT_PROJECT_ROOT=" + filepath.Dir(origin),
-			"GIT_HTTP_EXPORT_ALL=1",
-			"GIT_CONFIG_GLOBAL=/dev/null",
-			"GIT_CONFIG_SYSTEM=/dev/null",
-		},
-	}
-	var injected atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
-			backend.ServeHTTP(w, r)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		rec := httptest.NewRecorder()
-		backend.ServeHTTP(rec, r)
-		out := rec.Body.Bytes()
-		marker := []byte(pktLine("packfile\n"))
-		if i := bytes.Index(out, marker); i >= 0 && bytes.Contains(body, []byte("command=fetch")) {
-			section := pktLine("packfile-uris\n") + pktLine(strings.Repeat("0", 40)+" "+uri+"\n") + "0001"
-			out = append(append(append([]byte{}, out[:i]...), section...), out[i:]...)
-			injected.Add(1)
-		}
-		for k, v := range rec.Header() {
-			w.Header()[k] = v
-		}
-		w.Header().Del("Content-Length")
-		w.WriteHeader(rec.Code)
-		_, _ = w.Write(out)
-	}))
-	t.Cleanup(srv.Close)
-	return srv, "/" + filepath.Base(origin), &injected
+	srv, injected := gitproxytest.GitOrigin(t, filepath.Dir(origin), uri, false)
+	return srv, "/" + filepath.Base(origin), injected
 }
 
 // A packfile URI the origin adds to its fetch response names another host:
@@ -175,6 +129,85 @@ func TestFetch_ConnectTimeRefusalNamesNoAddress(t *testing.T) {
 			// Over http git prints the proxy's answer: the refusal reaches the team.
 			if scheme == "http" && !strings.Contains(err.Error(), `"git.rebind.test" is not a public destination`) {
 				t.Fatalf("err = %q, want the proxy's refusal naming the host", err)
+			}
+		})
+	}
+}
+
+// A connect that fails toward the public address a name resolves to is
+// answered to git with the host and port alone: the address the name
+// resolved to reaches no error a team reads. The resolver answers a TEST-NET
+// address, which nothing routes.
+func TestFetch_FailedConnectNamesNoAddress(t *testing.T) {
+	strictGuard(t)
+	noProxy(t)
+	f := &Fetcher{CacheDir: t.TempDir(), resolver: gitproxytest.Resolver{"git.unreachable.test": "203.0.113.7"}}
+	_, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: "http://git.unreachable.test/p.git", Ref: "v1.0.0"})
+	if err == nil {
+		t.Fatal("a fetch from an unreachable address succeeded")
+	}
+	if ip := gitproxytest.IPIn(err.Error()); ip != "" {
+		t.Fatalf("err = %q names the address %s", err, ip)
+	}
+}
+
+// A source host that accepts the connect and then resets it: the read error
+// the proxy answers git with names no address, neither the source's nor the
+// server's own socket.
+func TestFetch_ResetConnectionNamesNoAddress(t *testing.T) {
+	t.Setenv(AllowPrivateHostsEnv, "1")
+	noProxy(t)
+	addr, conns := gitproxytest.ResetServer(t)
+	_, p, _ := net.SplitHostPort(addr)
+	f := &Fetcher{CacheDir: t.TempDir(), resolver: gitproxytest.Resolver{"git.reset.test": "127.0.0.1"}}
+	_, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: "http://git.reset.test:" + p + "/p.git", Ref: "v1.0.0"})
+	if conns.Load() == 0 {
+		t.Fatalf("the source was never reached (%v): the test proves nothing", err)
+	}
+	if err == nil {
+		t.Fatal("a fetch from a source that resets every connection succeeded")
+	}
+	if ip := gitproxytest.IPIn(err.Error()); ip != "" {
+		t.Fatalf("err = %q names the address %s", err, ip)
+	}
+}
+
+// A fetch without a team credential offers none of this host's: a .netrc in
+// the server's HOME granting the source's host a login is not read, and an
+// askpass program the server's environment names never runs. The source
+// asks for credentials, so either would be used if it were reachable.
+func TestFetch_WithoutCredentialOffersNoHostCredential(t *testing.T) {
+	t.Setenv(AllowPrivateHostsEnv, "1")
+	noProxy(t)
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) (ran string)
+	}{
+		{"netrc", func(t *testing.T) string {
+			t.Setenv("HOME", gitproxytest.NetrcHome(t, "git.origin.test"))
+			return ""
+		}},
+		{"GIT_ASKPASS", func(t *testing.T) string {
+			program, ran := gitproxytest.AskpassCanary(t)
+			t.Setenv("GIT_ASKPASS", program)
+			return ran
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ran := tc.setup(t)
+			srv, requests, authorized := gitproxytest.ChallengeOrigin(t, false)
+			f := &Fetcher{CacheDir: t.TempDir(), resolver: gitproxytest.Resolver{"git.origin.test": "127.0.0.1"}}
+			_, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: "http://git.origin.test:" + port(t, srv) + "/p.git", Ref: "v1.0.0"})
+			if requests.Load() == 0 {
+				t.Fatalf("the source was never reached (%v): the test proves nothing", err)
+			}
+			if n := authorized.Load(); n != 0 {
+				t.Fatalf("the source received %d request(s) carrying a credential of this host", n)
+			}
+			if ran != "" {
+				if _, serr := os.Stat(ran); serr == nil {
+					t.Fatal("the askpass program of the server's environment ran")
+				}
 			}
 		})
 	}

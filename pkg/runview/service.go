@@ -22,6 +22,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/runtime/recovery"
 	"github.com/iterion-cloud/iterion/pkg/runview/runstream"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 	"github.com/iterion-cloud/iterion/pkg/sessionboard"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	"github.com/iterion-cloud/iterion/pkg/trigger"
@@ -1122,6 +1123,12 @@ type Service struct {
 	// WithForgeTokenResolver; nil on local studios, where merges happen
 	// in the user's own checkout.
 	forgeToken ForgeTokenResolver
+	// strictMergeEgress makes the repo-targeted merge's connect-time guard
+	// strict (WithStrictMergeEgress). mergeResolver answers that guard's
+	// lookups; nil is the system resolver, a test answers a name no DNS
+	// carries.
+	strictMergeEgress bool
+	mergeResolver     httpdial.HostResolver
 
 	// forkKeyPinCheck reports whether a key pin's row still exists, so a fork
 	// drops a pin the credential sweep would have cleared (Fork). Installed by
@@ -1396,6 +1403,14 @@ func WithForkKeyPinCheck(fn ForkKeyPinCheck) ServiceOption {
 // repo-targeted runs server-side. See ForgeTokenResolver.
 func WithForgeTokenResolver(fn ForgeTokenResolver) ServiceOption {
 	return func(s *Service) { s.forgeToken = fn }
+}
+
+// WithStrictMergeEgress makes the server-side merge of a repo-targeted run
+// reach its forge as a cloud service must: over https only, at a public
+// address judged at connect time. Set by the cloud server, whose run
+// repositories are named by teams; a local studio leaves it off.
+func WithStrictMergeEgress() ServiceOption {
+	return func(s *Service) { s.strictMergeEgress = true }
 }
 
 // WithMaxConcurrentPipelines caps how many ROOT pipelines run at once on
@@ -1979,6 +1994,11 @@ func (s *Service) asyncAskBinder() model.AsyncAskBinder {
 // handlers can fall back to persisted run.log when the in-memory
 // buffer is gone.
 func (s *Service) StoreDir() string { return s.storeDir }
+
+// StrictMergeEgress reports whether the server-side merge of a
+// repo-targeted run reaches its forge under the strict guard
+// (WithStrictMergeEgress).
+func (s *Service) StrictMergeEgress() bool { return s.strictMergeEgress }
 
 // WorkspaceTracker returns the service's workspace versioning tracker,
 // or nil when versioning is disabled. Used by the review-scope panel to

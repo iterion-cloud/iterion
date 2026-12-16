@@ -19,10 +19,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
@@ -70,22 +74,31 @@ func numericLabel(label string) bool {
 	return true
 }
 
-// Resolve judges host for a git connect: CheckHost, then
-// httpdial.ResolvePublicHostWith (strict: public unicast only). A refusal
-// that the address is not public wraps httpdial.ErrNotPublic and names the
-// host alone, never the address it resolved to: the proxy answers a refused
-// connect with this text, and git hands it on to whoever named the host. A
-// lookup failure is reported without the DNS server's or this host's
-// address: it says the name does not resolve, or that the lookup failed. A
-// nil res is the system resolver.
+// Resolve judges host for a git connect: CheckHost and httpdial.CheckHost
+// (the refusals made before any lookup, which name the host as given), then
+// httpdial.ResolvePublicHostWith (strict: public unicast only). A refusal of
+// a name's answer names the host alone, never the address it resolved to: the proxy
+// answers a refused connect with this text, and git hands it on to whoever
+// named the host. A refusal that the address is not public wraps
+// httpdial.ErrNotPublic; any other refusal of an answer (an
+// IPv4-compatible address, refused at every strictness) does not. A lookup
+// failure is reported without the DNS server's or this host's address: it
+// says the name does not resolve, or that the lookup failed. A nil res is
+// the system resolver.
 func Resolve(ctx context.Context, res httpdial.HostResolver, host string, strict bool) (net.IP, error) {
 	if err := CheckHost(host); err != nil {
+		return nil, err
+	}
+	if err := httpdial.CheckHost(host, strict); err != nil {
 		return nil, err
 	}
 	if res == nil {
 		res = net.DefaultResolver
 	}
 	ip, err := httpdial.ResolvePublicHostWith(ctx, res, host, strict)
+	if err == nil {
+		return ip, nil
+	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		if dnsErr.IsNotFound {
@@ -93,10 +106,13 @@ func Resolve(ctx context.Context, res httpdial.HostResolver, host string, strict
 		}
 		return nil, fmt.Errorf("gitproxy: host %q: lookup failed", host)
 	}
+	if net.ParseIP(host) != nil {
+		return nil, err
+	}
 	if errors.Is(err, httpdial.ErrNotPublic) {
 		return nil, fmt.Errorf("gitproxy: host %q is not a public destination: %w", host, httpdial.ErrNotPublic)
 	}
-	return ip, err
+	return nil, fmt.Errorf("gitproxy: host %q resolves to no address the guard admits", host)
 }
 
 // ParseHTTP reads an http(s) remote URL for the guard: the host is the one
@@ -180,7 +196,11 @@ func Start(host string, opts Options) (endpoint string, shutdown func(), err err
 			if err != nil {
 				return nil, err
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err != nil {
+				return nil, &connError{op: "connect to", target: addr, err: addressFree(err)}
+			}
+			return &addressFreeConn{Conn: conn, target: addr}, nil
 		},
 	})
 	if err != nil {
@@ -195,6 +215,82 @@ func Start(host string, opts Options) (endpoint string, shutdown func(), err err
 		_ = proxy.Shutdown(ctx)
 	}
 	return proxy.Endpoint("127.0.0.1"), shutdown, nil
+}
+
+// connError is a failed connect, read or write of the proxy's upstream
+// connection, naming the target as the caller named it (host and port) and
+// the system error alone. The proxy answers a plain-http request whose
+// upstream fails with this text, and git prints it to whoever named the
+// host: neither the address the name resolved to nor this host's own socket
+// address may reach it.
+type connError struct {
+	op     string
+	target string
+	err    error
+}
+
+func (e *connError) Error() string {
+	return "gitproxy: " + e.op + " " + e.target + ": " + e.err.Error()
+}
+
+func (e *connError) Unwrap() error { return e.err }
+
+// Timeout reports whether the failure was a timeout, as the error it
+// replaces did.
+func (e *connError) Timeout() bool { return errors.Is(e.err, os.ErrDeadlineExceeded) }
+
+// Temporary is false: a failed connect, read or write is not retried.
+func (e *connError) Temporary() bool { return false }
+
+// errConnFailed stands for a failure that carries no system error.
+var errConnFailed = errors.New("connection failed")
+
+// addressFree reduces a network error to the part that carries no address:
+// the system error (connection refused, reset, network unreachable), a
+// deadline, a closed connection or the context's end.
+func addressFree(err error) error {
+	var errno syscall.Errno
+	switch {
+	case errors.As(err, &errno):
+		return errno
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return os.ErrDeadlineExceeded
+	case errors.Is(err, net.ErrClosed):
+		return net.ErrClosed
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return os.ErrDeadlineExceeded
+	}
+	return errConnFailed
+}
+
+// addressFreeConn is an upstream connection whose Read and Write errors are
+// connErrors. io.EOF stays io.EOF: it is the end of the stream, not a
+// failure.
+type addressFreeConn struct {
+	net.Conn
+	target string
+}
+
+func (c *addressFreeConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil && err != io.EOF {
+		err = &connError{op: "read from", target: c.target, err: addressFree(err)}
+	}
+	return n, err
+}
+
+func (c *addressFreeConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if err != nil {
+		err = &connError{op: "write to", target: c.target, err: addressFree(err)}
+	}
+	return n, err
 }
 
 // plainHost reports whether host is an IP literal or a name of letters,
@@ -215,6 +311,36 @@ func plainHost(host string) bool {
 		}
 	}
 	return true
+}
+
+// HostIsolation returns the environment entries that keep a git subprocess,
+// and every helper it forks, off this host's own git configuration and
+// credentials, and a cleanup that removes the HOME it creates. HOME (and
+// XDG_CONFIG_HOME under it) is a new empty directory, so no .netrc, git
+// config or ssh setup of the server's user is read; no global or system git
+// config applies (no credential helper, proxy or URL rewrite of the host);
+// no terminal prompt is opened; and GIT_ASKPASS and SSH_ASKPASS are set
+// empty, which git reads as "no askpass program" without falling back to
+// core.askPass, so no askpass program the server's environment names runs.
+// A caller that supplies its own credential program appends its
+// GIT_ASKPASS after these entries. Appended after the inherited
+// environment, they win.
+func HostIsolation() (env []string, cleanup func(), err error) {
+	home, err := os.MkdirTemp("", "iterion-git-home-")
+	if err != nil {
+		return nil, nil, fmt.Errorf("gitproxy: create an empty HOME for git: %w", err)
+	}
+	env = []string{
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ASKPASS=",
+		"SSH_ASKPASS=",
+	}
+	return env, func() { _ = os.RemoveAll(home) }, nil
 }
 
 // Env is the environment that routes a git subprocess, and every helper it
