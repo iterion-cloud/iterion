@@ -45,8 +45,13 @@ func PrepareSubbotInvocation(ctx context.Context, runs store.RunStore, parentID 
 // child shares that binding (ADR-181 D4), so a parent bound otherwise than
 // runs births now (store.BirthPolicyOf) is refused with
 // ErrSubbotLineageRefused before any effect; the store reads the policy and
-// the parent again inside the birth. Reattachment needs only the original
-// parent intention; call this after it declines to handle.
+// the parent again inside the birth. A parent bound the format runs births,
+// on a store that births a data protocol, whose ctx carries no data binding
+// for it is refused with store.ErrRunDataBindingRequired, a
+// store.ErrBirthRefused and never a value-format refusal, so the parent's
+// node fails as any refused birth fails it: without reading the parent, its
+// protocol is unknown. Reattachment needs only the original parent
+// intention; call this after it declines to handle.
 func CheckSubbotBirthInvocation(ctx context.Context, runs store.RunStore, parentID string) (store.ValueFormat, error) {
 	if err := store.RequireRunValueFormat(ctx, parentID); err != nil {
 		return 0, err
@@ -55,15 +60,19 @@ func CheckSubbotBirthInvocation(ctx context.Context, runs store.RunStore, parent
 	if err != nil {
 		return 0, err
 	}
-	protocol := store.HistoricalRunData
+	protocol, dataBound := store.HistoricalRunData, false
 	if b, ok := store.RunDataBindingFrom(ctx); ok && b.Header().RunID == parentID {
-		protocol = b.Header().Protocol
+		protocol, dataBound = b.Header().Protocol, true
 	}
 	policy, err := store.BirthPolicyOf(ctx, runs)
 	if err != nil {
 		return 0, err
 	}
-	if f, p := policy.Binding(); f != format || p != protocol {
+	f, p := policy.Binding()
+	if !dataBound && format == f && p != store.HistoricalRunData {
+		return 0, fmt.Errorf("%w: %w: parent %s is bound format %d and its context carries no run data binding for it, so the protocol its child would share is unknown; this store births format %d × protocol %d", store.ErrBirthRefused, store.ErrRunDataBindingRequired, parentID, format, f, p)
+	}
+	if f != format || p != protocol {
 		return 0, fmt.Errorf("%w: parent %s is bound format %d × protocol %d, and this store births format %d × protocol %d: relaunch the parent", ErrSubbotLineageRefused, parentID, format, protocol, f, p)
 	}
 	return format, nil
