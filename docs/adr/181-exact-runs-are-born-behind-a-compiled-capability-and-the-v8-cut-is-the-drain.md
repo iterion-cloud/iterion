@@ -172,10 +172,28 @@ The states that follow:
 `PrepareRunInvocation` refuses a reserved sub-bot birth under a guard, because
 `Publish` consumes the reservation on entry (`pkg/store/mongo/run_birth.go:85`).
 
-**A completion never mints.** A cloud submission completion
-(`publisher.go:4188`, `:4679`) updates the existing incarnation:
-- `BirthID`, format, protocol, epoch and `CreatedAt` stay;
-- the expected CAS version is a caller precondition, the one exception to "never the caller".
+**A completion never mints** (P8c, #3959). The next submission of a key whose
+run its own launch persisted and never handed on (`runview.QueuedBySubmission`)
+completes that run as a new attempt (`SubmitLaunch`, judged by
+`priorSubmission`). A run born Exact × Incarnation is completed through
+`store.PersistLaunchCompletion`: phases 0 and 1 freeze and admit the new
+attempt's launch as a birth's do, and phase 2 writes it over the incarnation
+the publisher read, under that incarnation's binding (`RunLaunchCompleter`;
+an unbound write is refused by the protocol fence), never a birth:
+- `BirthID`, format, protocol, epoch and `CreatedAt` stay; the completion mints only its attempt: its queued and submission instants, its update instant, the next version;
+- the expected CAS version is a caller precondition, the one exception to "never the caller": a run written since the read (a claim, a park, another completion) refuses the completion with `store.ErrRunConflict`, and nothing is written (`TestOneOfTwoConcurrentExactCompletionsWins`);
+- a write-once launch field the run holds (`Trust`, `RepoSHAExpected`, `ForkAuthorSubject`, `GitPush`, `CloneForgeProvider`, `RoutingPolicy`), which no whole-document save changes, is restated, or the completion is refused before it is sealed;
+- a park the store hosts shares the write (Mongo), the epoch kept; the filesystem store completes the run queued, then parks it through the granular writers, as a birth there, the park's status write moving the epoch as every status transition does. Either way the parked run keeps its incarnation.
+
+A legacy run's completion keeps its whole-document save at the version read,
+byte for byte (`TestLegacyCloudCompletionPersistsTheGoldenDocument`). A
+submission whose run was handed on (claimed by a runner, parked by its
+admission) is acknowledged and writes nothing: no store write, no sealed
+bundle, no recorded credential use, no queue message (P8b, #3958,
+`TestAnExactAcknowledgedReplayWritesNothing` and its legacy and Mongo twins).
+The run service answers a keyed submission first (`answerSubmission`), with a
+bare read that refuses a run born Exact × Incarnation before the publisher is
+asked.
 
 ### D4 — Children inherit the full binding, derived inside the port
 

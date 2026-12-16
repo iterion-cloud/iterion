@@ -4110,10 +4110,11 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	// A keyed submission is judged again HERE, at the persistence point
 	// (runview/submission.go): the service read the run before compiling, and
 	// a runner may have claimed it since. A run still queued by the launch
-	// path's own attempt is completed as a new attempt — the save below
-	// replaces it under compare-and-swap on the version read here, so a claim
-	// or a flip landing in between refuses the save instead of being
-	// overwritten.
+	// path's own attempt is completed as a new attempt — the write below
+	// replaces it under compare-and-swap on the version read here (a legacy
+	// run's whole-document save, a run born Exact × Incarnation's completion
+	// over its incarnation), so a claim or a flip landing in between refuses
+	// the write instead of being overwritten.
 	prior, err := p.priorSubmission(ctx, runID, tenantID, spec.SubmissionKey)
 	if err != nil {
 		return runview.LaunchSubmission{}, err
@@ -4353,21 +4354,24 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	// birth port (launchBirth): phase 0 freezes the launch here, before the
 	// credential walk seals anything, so a launch the exact codec refuses
 	// has had no effect. A completion updates the run it completes and is
-	// never a birth.
-	var exactBirth *launchBirth
+	// never a birth: the completion of a run born Exact × Incarnation freezes
+	// its launch the same way and writes it over that incarnation
+	// (launchBirth.complete); a legacy run's completion keeps its
+	// whole-document save.
+	exact := prior != nil && prior.run.DataProtocol == store.IncarnationRunData
 	if prior == nil {
-		exact, err := p.launchBirthsExact(ctx)
+		if exact, err = p.launchBirthsExact(ctx); err != nil {
+			return runview.LaunchSubmission{}, err
+		}
+	}
+	var exactBirth *launchBirth
+	if exact {
+		b, err := launchBundle(spec)
 		if err != nil {
 			return runview.LaunchSubmission{}, err
 		}
-		if exact {
-			b, err := launchBundle(spec)
-			if err != nil {
-				return runview.LaunchSubmission{}, err
-			}
-			if exactBirth, err = freezeLaunchBirth(ctx, wf, p.store, r, queuedLaunchFacts(hash, runnerPool, sandboxImage, spec), b, spec.SubmissionKey != ""); err != nil {
-				return runview.LaunchSubmission{}, err
-			}
+		if exactBirth, err = freezeLaunchBirth(ctx, wf, p.store, r, queuedLaunchFacts(hash, runnerPool, sandboxImage, spec), b, spec.SubmissionKey != ""); err != nil {
+			return runview.LaunchSubmission{}, err
 		}
 	}
 	// The pinned set is derived ONCE, here, and stamped on the document
@@ -4586,9 +4590,11 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 	parker := store.AsCapacityParker(p.store)
 	if exactBirth != nil {
 		// The Exact birth: the admission outputs join the preimage, then one
-		// insert under the launch's guard. A park the store hosts is armed by
-		// that insert; on a store without one the run is born queued and
-		// parked below by the granular writers (parkQueuedLaunch).
+		// insert under the launch's guard, or for a completion one write over
+		// the incarnation it completes, conditional on the version read. A
+		// park the store hosts is armed by that write; on a store without one
+		// the run is born, or completed, queued and parked below by the
+		// granular writers (parkQueuedLaunch).
 		var park *store.CapacityPark
 		launchStatus = store.RunStatusQueued
 		if refusal != nil && parker != nil {
@@ -4599,14 +4605,20 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		if err := exactBirth.admit(ctx, r, inputs, creds.stamp(), park); err != nil {
 			return runview.LaunchSubmission{}, err
 		}
-		born, err := exactBirth.birth(ctx, p.store, runID)
+		var born *store.Run
+		if prior == nil {
+			born, err = exactBirth.birth(ctx, p.store, runID)
+		} else {
+			born, err = exactBirth.complete(ctx, p.store, prior.run)
+		}
 		if err != nil {
 			return runview.LaunchSubmission{}, err
 		}
-		// The receipt is adopted as soon as the birth committed: a row
-		// exists, and every later failure is the rollback's to end, a
-		// failure to bind the launch to its birth included. A park's later
-		// writes are bound without the request's cancellation (bornContexts).
+		// The receipt is adopted as soon as the birth, or the completion,
+		// committed: the row stands as this launch wrote it, and every later
+		// failure is the rollback's to end, a failure to bind the launch to
+		// its birth included. A park's later writes are bound without the
+		// request's cancellation (bornContexts).
 		*r, persisted = *born, true
 		bound, rollback, err := bornContexts(ctx, born, refusal != nil)
 		if err != nil {
@@ -4849,7 +4861,10 @@ type priorRun struct {
 // Completing is a new attempt, as a resume is: it re-resolves and re-seals
 // the credentials, and its acquisition supersedes the first attempt's pool
 // lease — that attempt can no longer claim the run. The first attempt's
-// sealed bundle is left to its own expiry.
+// sealed bundle is left to its own expiry. A run born Exact × Incarnation,
+// which a bare read refuses, is read through the door (observeIncarnation),
+// and its completion is written over the incarnation read here
+// (launchBirth.complete).
 func (p *Publisher) priorSubmission(ctx context.Context, runID, tenantID, key string) (*priorRun, error) {
 	if key == "" {
 		return nil, nil
@@ -4871,16 +4886,7 @@ func (p *Publisher) priorSubmission(ctx context.Context, runID, tenantID, key st
 	if err != nil {
 		return nil, err
 	}
-	acknowledged := verdict == runview.SubmissionAcknowledged
-	if !acknowledged && r.DataProtocol == store.IncarnationRunData {
-		// The completion replaces the run with a whole-document save of a
-		// launch document, which carries no incarnation: a run born Exact ×
-		// Incarnation is completed by an update of the incarnation it read
-		// (ADR-181 D3), which this publisher does not make. Refused here,
-		// before the completion seals or reserves anything.
-		return nil, fmt.Errorf("cloudpublisher: submission run %s is born Exact × Incarnation (birth %s) and still queued by its own launch: its completion is not served, and the run is left as it is", runID, r.BirthID)
-	}
-	return &priorRun{run: r, acknowledged: acknowledged}, nil
+	return &priorRun{run: r, acknowledged: verdict == runview.SubmissionAcknowledged}, nil
 }
 
 // observeIncarnation answers a bare read of run id (r, err) that a run born

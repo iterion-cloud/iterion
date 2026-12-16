@@ -2,6 +2,7 @@ package cloudpublisher
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/iterion-cloud/iterion/pkg/runview"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -106,4 +108,62 @@ func TestLegacyCloudLaunchPersistsTheGoldenDocument(t *testing.T) {
 	}
 	f.assertParked(t, parkedID)
 	compareLegacyBirthGolden(t, "legacy_birth_parked.golden.json", legacyBirthRecord(t, root, parkedID, f.keyID))
+}
+
+// TestLegacyCloudCompletionPersistsTheGoldenDocument pins the bytes a legacy
+// cloud completion persists (ADR-181 D3, Exact P8c): a keyed launch still
+// queued by its own attempt, completed queued by the next submission of its
+// key, and one whose completion its admission parks, the key's cap lowered
+// below the runs that hold it. A legacy completion keeps its whole-document
+// save at the version it read, byte for byte; an Exact one is written over
+// the incarnation it read (store.PersistLaunchCompletion).
+func TestLegacyCloudCompletionPersistsTheGoldenDocument(t *testing.T) {
+	f := newCappedFixture(t, 2)
+	root := f.spy.RunStore.(*store.FilesystemRunStore).Root()
+	p := f.publisher()
+	submit := func(key string) (runview.LaunchSubmission, error) {
+		spec := goldenLaunchSpec()
+		spec.SubmissionKey = key
+		spec.KeyOverrides = map[string]string{"anthropic": f.keyID}
+		return p.SubmitLaunch(f.ctx, runview.SubmissionRunID(cappedTeam, key), spec, cappedWorkflow(), &runview.CompiledSource{Hash: "hash"})
+	}
+	queuedID := runview.SubmissionRunID(cappedTeam, "golden-completion")
+	parkedID := runview.SubmissionRunID(cappedTeam, "golden-completion-parked")
+	for _, key := range []string{"golden-completion", "golden-completion-parked"} {
+		if sub, err := submit(key); err != nil || sub.Status != store.RunStatusQueued {
+			t.Fatalf("the keyed launch %q: %+v, %v: want queued", key, sub, err)
+		}
+	}
+	if sub, err := submit("golden-completion"); err != nil || sub.AlreadySubmitted || sub.Status != store.RunStatusQueued {
+		t.Fatalf("the completion of %s: %+v, %v: want it completed queued", queuedID, sub, err)
+	}
+	if r := f.load(t, queuedID); r.CASVersion != 2 {
+		t.Fatalf("the completed run %s is at version %d, want 2", queuedID, r.CASVersion)
+	}
+	compareLegacyBirthGolden(t, "legacy_completion_queued.golden.json", legacyBirthRecord(t, root, queuedID, f.keyID))
+
+	lowerCappedKey(t, f.ctx, f.keys, f.keyID, 1)
+	sub, err := submit("golden-completion-parked")
+	if err != nil || sub.AlreadySubmitted || sub.Status != store.RunStatusFailedResumable || sub.FailureCode != store.FailureCredSlotWait {
+		t.Fatalf("the completion of %s on a key whose cap fell below its holders: %+v, %v: want it parked", parkedID, sub, err)
+	}
+	if armed, ok := f.spy.armedFor(parkedID); !ok || armed.reason != store.RetryReasonCredSlot {
+		t.Fatalf("the parked completion's retry is %+v (%v), want the credential-slot retry armed", armed, ok)
+	}
+	compareLegacyBirthGolden(t, "legacy_completion_parked.golden.json", legacyBirthRecord(t, root, parkedID, f.keyID))
+}
+
+// lowerCappedKey sets the cap of key id to max: the runs already holding its
+// slots keep them, and a holder's re-admission waits like a newcomer's until
+// the row is within max (store.CredSlotStore.ReserveCredSlot).
+func lowerCappedKey(t *testing.T, ctx context.Context, keys *secrets.MemoryApiKeyStore, id string, max int) {
+	t.Helper()
+	k, err := keys.Get(ctx, id)
+	if err != nil {
+		t.Fatalf("read key %s: %v", id, err)
+	}
+	k.MaxConcurrentRuns = max
+	if err := keys.Replace(ctx, k); err != nil {
+		t.Fatalf("lower the cap of key %s to %d: %v", id, max, err)
+	}
 }

@@ -89,9 +89,10 @@ var birthPaths = map[string]birthHop{
 // through a birth primitive (birthPrimitive) and birth no run, each with
 // why. Every other declaration holding a primitive is in birthPaths.
 var birthPrimitiveExempt = map[string]string{
-	"pkg/store/store_run.go FilesystemRunStore.writeRunNewContext": "the exclusive-create primitive itself: its callers are creation paths",
-	"pkg/store/mongo/value_records.go Store.withValueRecordWrite":  "a placeholder inserted and deleted in one transaction: no run is born",
-	"pkg/store/mongo/value_delete.go Store.beginValueDeletion":     "the tombstone of a run with no document: it records a deletion, no live run",
+	"pkg/store/store_run.go FilesystemRunStore.writeRunNewContext":          "the exclusive-create primitive itself: its callers are creation paths",
+	"pkg/store/mongo/value_records.go Store.withValueRecordWrite":           "a placeholder inserted and deleted in one transaction: no run is born",
+	"pkg/store/mongo/value_delete.go Store.beginValueDeletion":              "the tombstone of a run with no document: it records a deletion, no live run",
+	"pkg/store/run_complete_fs.go FilesystemRunStore.writeLaunchCompletion": "a completion rewrites the run.json of a run its lock read at the completion's version: no run is born",
 }
 
 // TestEveryBirthPathConsultsThePolicy is the creation boundary's guard
