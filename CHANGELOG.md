@@ -3,6 +3,49 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.57.2](https://github.com/iterion-cloud/iterion/compare/v7.57.1...v7.57.2) (2026-12-16)
+
+### Features
+
+* **runview:** a fork of an Exact parent births Exact through the port, and a legacy parent on an exact store is a typed refusal (Exact P7b) ([#4417](https://github.com/iterion-cloud/iterion/issues/4417)) ([f579f12](https://github.com/iterion-cloud/iterion/commit/f579f1246210fa9f3e4c51f6a378234df1d87bf9)), references [#3955](https://github.com/iterion-cloud/iterion/issues/3955) [#4186](https://github.com/iterion-cloud/iterion/issues/4186)
+
+    <details><summary>why</summary>
+
+    Exact P7b moves Service.Fork onto the birth port. On a store whose birth policy births legacy (every release build) the fork must keep writing what it writes today. TestForkKeepsTheLegacyRecordOnALegacyStore forks a parent that states every fact the fork carries (launch metadata, bot and bundle, credential frame, run-level overrides, issue provenance, trust with its commit pin, push allowance and forge provider, unjudged fork keys, a checkpoint with retained artifacts, a claw turn) on the local…
+
+    </details>
+
+### Bug Fixes
+
+* **pluginsource,marketplace:** fetch a team's or a submitter's repository through the connect-time guard ([#4422](https://github.com/iterion-cloud/iterion/issues/4422)) ([3890d91](https://github.com/iterion-cloud/iterion/commit/3890d91e3c450503e9ca92a9fece6d96988716ef))
+
+    <details><summary>why</summary>
+
+    The server's plugin-source fetcher (shared by plugin sources and bot context bindings) now judges the git_url host through pkg/secure/httpdial before the credential is resolved and before git runs:
+
+    </details>
+* **release:** a release is proved on its recorded change and its shape, and floor pins are read from the tree ([#4402](https://github.com/iterion-cloud/iterion/issues/4402)) ([#4410](https://github.com/iterion-cloud/iterion/issues/4410)) ([2754997](https://github.com/iterion-cloud/iterion/commit/27549976c7e90da51ddb63aab7e7b5851696c10d))
+
+    <details><summary>why</summary>
+
+    floorsalign.ResolvePins valued every syntax-floor pin from the registry compiled into the running build (bundle.SyntaxFloors). releaseflow derives a release over a worktree of the base, but re-derives it at every publication with another build: verify-tag runs the tag's, reconcile a later main's — builds of the release commit, whose pins the cut already rewrote. Under them a pin the cut realigned from `next` read as the release being cut, held, and the derivation dropped the rewrite the commit…
+
+    </details>
+* **runner:** a cloud-born Exact run's env-read duration in every form is its birth's, and its admission park writes under its binding (P8d follow-ups) ([#4414](https://github.com/iterion-cloud/iterion/issues/4414)) ([35d04ab](https://github.com/iterion-cloud/iterion/commit/35d04ab079736361752b3f372de5e7a0e2037ec4)), references [#4400](https://github.com/iterion-cloud/iterion/issues/4400) [#4290](https://github.com/iterion-cloud/iterion/issues/4290)
+
+    <details><summary>why</summary>
+
+    A cloud-born Exact run's max_duration that reads the environment in a form other than `${NAME…}` in the workflow refused every start on a pod whose environment expands it looser than the launcher did: pickupBudgetDuration recognised only the braced form, and ran before applyBudgetOverrides, so a launch budget ask that reads the environment was expanded by the pod. It now recognises any `$` form ir.ExpandEnvWithDefault expands (a bare `$NAME` included), and runs once the ask is applied and…
+
+    </details>
+* **store,docs:** a legacy birth reads only its refused launch inputs through JSON, and the docs state phase 0 and the Mongo number limit (Exact P6 follow-ups) ([#4413](https://github.com/iterion-cloud/iterion/issues/4413)) ([3034e9c](https://github.com/iterion-cloud/iterion/commit/3034e9cc7cb578ebfa9ac6aa0bd66c027339fd13)), references [#4330](https://github.com/iterion-cloud/iterion/issues/4330)
+
+    <details><summary>why</summary>
+
+    When the exact codec refused one of a launch's inputs, phase 0 (readLaunch) read every input back through encoding/json: on a Mongo legacy birth, adding a time.Time or a json.RawMessage turned an int32 3 and a double 2.0 into json.Number values written as 64-bit integers. legacyLaunchInputs now reads per top-level input: an input the exact codec copies (valuecodec.EncodeValue of that one input, the check the run codec applies to Inputs) is kept as given, and only a refused one is written by…
+
+    </details>
+
 ## [7.57.1](https://github.com/iterion-cloud/iterion/compare/v7.57.0...v7.57.1) (2026-12-16)
 
 ### Features
