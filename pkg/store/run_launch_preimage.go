@@ -55,9 +55,9 @@ type RunLaunchPreimage struct {
 	// preimage owns every value it holds.
 	exact bool
 	// inexact is the exact codec's refusal of the launch's inputs, nil when
-	// it copies them: launch then holds the inputs as a legacy record reads
-	// them back (readLaunch), and a birth that records its inputs exactly is
-	// refused with it (SealLaunchBirth).
+	// it copies them: launch then holds each input it refuses as a legacy
+	// record reads it back (readLaunch), and a birth that records its inputs
+	// exactly is refused with it (SealLaunchBirth).
 	inexact    error
 	submission bool
 	sealed     bool
@@ -224,28 +224,30 @@ type launchReading struct {
 
 // readLaunch is phase 0's one reading of a launch's inputs (ADR-181 D3). It
 // copies launch through the exact codec (copyLaunchExact) when the codec
-// copies the inputs. Otherwise it copies launch with its inputs as a legacy
-// record reads them back (legacyLaunchInputs), and keeps the codec's
-// refusal: a legacy birth stores those inputs, a birth that records its
-// inputs exactly refuses them (SealLaunchBirth). A launch's inputs are the
-// only values the codec owns (checkLaunchValues), so its refusal of the
-// launch is theirs.
+// copies the inputs. Otherwise it copies launch with each input the codec
+// refuses as a legacy record reads it back (legacyLaunchInputs), and keeps
+// the codec's refusal: a legacy birth stores those inputs, a birth that
+// records its inputs exactly refuses them (SealLaunchBirth). A launch's
+// inputs are the only values the codec owns (checkLaunchValues), so its
+// refusal of the launch is theirs.
 //
-// When the codec copies the inputs, a legacy birth records that copy:
-// encoding/json writes it as it writes the inputs, and BSON gives each
-// number the kind it gives the input. When the codec refuses one input,
-// every input is read back: a legacy JSON record is still the one the
-// inputs give, but a legacy BSON record holds the reading (a number written
-// as an integer text is a 64-bit integer, any other a double; a time.Time is
-// its RFC 3339 text) until a legacy start's save writes the launcher's own
-// inputs.
+// A legacy birth records the copy: encoding/json writes each input the codec
+// copies as it writes the input, and BSON gives each of its numbers the kind
+// it gives the input. Only an input the codec refuses is read back, so a
+// legacy JSON record is the one the inputs give, and a legacy BSON record
+// holds that input's reading until a legacy start's save writes the
+// launcher's own inputs: a number written as an integer text within int64 is
+// a 64-bit integer, any other number a double (an integer text past int64
+// loses its digits past a double's precision), a time.Time its RFC 3339 text.
+// A number no double holds (a *big.Int of 10^400, a json.RawMessage of 1e400)
+// is refused by the Mongo seal, naming its input.
 func readLaunch(ctx context.Context, launch *Run) (launchReading, error) {
 	frozen, err := copyLaunchExact(ctx, launch)
 	if err == nil || !errors.Is(err, valuecodec.ErrUnsupportedValue) {
 		return launchReading{run: frozen}, err
 	}
 	inexact := err
-	inputs, err := legacyLaunchInputs(launch.Inputs)
+	inputs, err := legacyLaunchInputs(ctx, launch.Inputs)
 	if err != nil {
 		return launchReading{}, fmt.Errorf("%w; a legacy record cannot hold them either: %w", inexact, err)
 	}
@@ -257,26 +259,60 @@ func readLaunch(ctx context.Context, launch *Run) (launchReading, error) {
 	return launchReading{run: frozen, inexact: inexact}, nil
 }
 
-// legacyLaunchInputs is inputs as a legacy record reads them back: written by
-// encoding/json, as the legacy record codec writes a run
-// (EncodeValueRecordJSON), and read back with each number kept as the text
-// it was written as (json.Number), so that encoding/json writes the reading
-// as it wrote inputs. A name or a string that is no UTF-8 reads one U+FFFD
-// per byte that starts no UTF-8 sequence; two names that read the same read
-// as the one encoding/json writes last, the later in byte order of the names
-// as given.
-func legacyLaunchInputs(inputs map[string]any) (map[string]any, error) {
-	raw, err := json.Marshal(inputs)
+// legacyLaunchInputs is inputs as a legacy record reads them back, read per
+// top-level input: an input the exact codec copies is kept as given, and only
+// one it refuses is written by encoding/json, as the legacy record codec
+// writes a run (EncodeValueRecordJSON), and read back with each number kept
+// as the text it was written as (json.Number), so that encoding/json writes
+// the reading as it wrote the input. A name or a string that is no UTF-8
+// reads one U+FFFD per byte that starts no UTF-8 sequence; two names that
+// read the same read as the one encoding/json writes last, the later in byte
+// order of the names as given.
+func legacyLaunchInputs(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	names := make([]string, 0, len(inputs))
+	for name := range inputs {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	read := make(map[string]any, len(names))
+	for _, name := range names {
+		value := inputs[name]
+		_, err := valuecodec.EncodeValue(ctx, map[string]any{name: value})
+		if err == nil {
+			read[name] = value
+			continue
+		}
+		if !errors.Is(err, valuecodec.ErrUnsupportedValue) {
+			return nil, err
+		}
+		readName, readValue, err := legacyLaunchInput(name, value)
+		if err != nil {
+			return nil, fmt.Errorf("input %q: %w", name, err)
+		}
+		read[readName] = readValue
+	}
+	return read, nil
+}
+
+// legacyLaunchInput is one input as a legacy record reads it back
+// (legacyLaunchInputs): its name and its value.
+func legacyLaunchInput(name string, value any) (string, any, error) {
+	raw, err := json.Marshal(map[string]any{name: value})
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var read map[string]any
 	if err := dec.Decode(&read); err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return read, nil
+	if len(read) == 1 {
+		for readName, readValue := range read {
+			return readName, readValue, nil
+		}
+	}
+	return "", nil, fmt.Errorf("encoding/json read %d inputs back from one", len(read))
 }
 
 // copyLaunchExact copies launch through the exact run codec: the round trip

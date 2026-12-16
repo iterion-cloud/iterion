@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -120,6 +121,9 @@ func (s *Store) sealResolvedLaunch(ctx context.Context, p *store.RunLaunchPreima
 	stampTenant(ctx, born)
 	raw, err := store.EncodeValueRecordBSON(ctx, format, store.ExactRun, born)
 	if err != nil {
+		if legacy, formatErr := store.NormalizeValueFormat(int(format)); formatErr == nil && legacy == store.LegacyValueFormat {
+			return nil, nil, legacyInputsRefusal(born.ID, born.Inputs, err)
+		}
 		return nil, nil, err
 	}
 	var doc bson.M
@@ -152,6 +156,35 @@ func (s *Store) sealResolvedLaunch(ctx context.Context, p *store.RunLaunchPreima
 		return nil, nil, err
 	}
 	return birth, born, nil
+}
+
+// legacyInputsRefusal explains err, the failure of a run's legacy BSON
+// encoding, by the first input, in byte order of the names, the driver fails
+// to encode alone. The driver writes a json.Number as a 64-bit integer when
+// its text is one, otherwise as a double, and fails with strconv's range
+// error on a text no double holds (1e400, an integer of 400 digits): such an
+// input is refused typed ErrRunLaunchPreimage, naming it. Phase 0 reads such
+// a number from an input the exact codec refuses (a *big.Int, a
+// json.RawMessage), and a caller may pass one as given. Any other failure of
+// an input is returned naming it; err is returned when each input encodes.
+func legacyInputsRefusal(id string, inputs map[string]any, err error) error {
+	names := make([]string, 0, len(inputs))
+	for name := range inputs {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		_, inputErr := bson.Marshal(bson.M{name: inputs[name]})
+		if inputErr == nil {
+			continue
+		}
+		var num *strconv.NumError
+		if errors.As(inputErr, &num) && errors.Is(num.Err, strconv.ErrRange) {
+			return fmt.Errorf("%w: run %s: input %q holds the number %s, which a legacy BSON record holds neither as a 64-bit integer nor as a double", store.ErrRunLaunchPreimage, id, name, num.Num)
+		}
+		return fmt.Errorf("store/mongo: run %s: encode input %q: %w", id, name, inputErr)
+	}
+	return err
 }
 
 // runDocumentBytes encodes a run document with its top-level keys in a

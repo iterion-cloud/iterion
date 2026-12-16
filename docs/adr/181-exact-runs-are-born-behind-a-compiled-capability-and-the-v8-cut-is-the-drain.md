@@ -120,8 +120,9 @@ Birth runs in four phases. Each phase states the effects it is allowed to have.
 
 **Phase 0 — freeze.**
 - Copy the caller-supplied values: vars, overrides, contract, source, retry, routing and LLM policies.
-- Validate them with the exact codec.
-- This is the only refusal that may claim "before any effect".
+- Read the inputs once with the exact codec (`readLaunch`). An input it refuses (a string or a name that is no UTF-8, a `time.Time`, a `json.RawMessage`, a struct) is held as a legacy record reads it back, since a legacy birth stores it; its siblings keep their exact copy.
+- Refuse what no birth holds: a field the store mints, a resume's state, an input encoding/json refuses too (a non-finite number, a cycle). This is the only refusal that may claim "before any effect".
+- An Exact birth of an input the exact codec refused is refused later, at the phase-2 seal (`SealLaunchBirth`), after phase 1's admission effects: that refusal runs phase 1's compensations.
 
 **Phase 1 — admission.**
 - This phase covers: credential resolution (which persists a sealed bundle, `pkg/server/cloudpublisher/publisher.go:1909`), pool and door grants, cred-slot admission, and `ExecutionContext` resolution.

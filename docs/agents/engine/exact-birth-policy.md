@@ -76,9 +76,9 @@ frozen `store.RunLaunchPreimage`:
 
 | Phase | Call | What it may do |
 |---|---|---|
-| 0 | `FreezeRunLaunch` | copy the launch through the exact run codec, stamped as a creation spec is (`FreezeRunCreateSpec`): this process's version and launch environment and, for a launch naming no tenant, the context's principal; refuse a field the store mints, a checkpoint, a projection. The only refusal before any effect |
+| 0 | `FreezeRunLaunch` | copy the launch through the exact run codec, stamped as a creation spec is (`stampLaunchFacts`); hold a refused input as legacy reads it back. Refuse a field the store mints, a checkpoint, a projection, an input no record holds: the only refusal before any effect |
 | 1 | `Admit` | join the admission outputs once each: injected inputs, pinned providers, credential stamp, content boundary, execution context, park. An output already set is refused, never overwritten |
-| 2 | `SealRunLaunch` | the store reads its policy and the parent, mints birth ID, epoch, timestamps, format and protocol, and encodes the document once. It writes nothing |
+| 2 | `SealRunLaunch` | the store reads its policy and the parent, mints birth ID, epoch, timestamps, format and protocol, and encodes the document once. It writes nothing. An Exact birth of an input phase 0 read back is refused (`SealLaunchBirth`), after phase 1's effects: compensate them |
 | 3 | granular writers | post-birth fields only, never a second save of the preimage |
 
 `store.PersistLaunchBirth` is the guarded birth P8 calls. It seals before

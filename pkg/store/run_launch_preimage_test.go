@@ -175,6 +175,97 @@ func TestFreezeRunLaunchCopiesThroughTheExactCodec(t *testing.T) {
 	}
 }
 
+// TestALegacyReadingReadsOnlyTheInputsTheExactCodecRefuses: when the exact
+// codec refuses some of a launch's inputs, phase 0 reads only those through
+// encoding/json (#4330); every sibling input keeps the value class it was
+// given, which a legacy BSON record writes as given (an int32 as an int32, a
+// double that holds an integer as a double).
+func TestALegacyReadingReadsOnlyTheInputsTheExactCodecRefuses(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	p, err := FreezeRunLaunch(ctx, &Run{ID: "r", WorkflowName: "wf", Inputs: map[string]any{
+		"n":    int32(3),
+		"f":    2.0,
+		"half": 2.5,
+		"big":  int64(9007199254740993),
+		"list": []any{int32(1), 1.0},
+		"when": when,
+		"raw":  json.RawMessage(`{"a": [1, 2.50]}`),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.inexact == nil {
+		t.Fatal("phase 0 holds no refusal of a time.Time and a json.RawMessage")
+	}
+	want := map[string]any{
+		"n":    int32(3),
+		"f":    2.0,
+		"half": 2.5,
+		"big":  int64(9007199254740993),
+		"list": []any{int32(1), 1.0},
+		"when": "2024-01-02T03:04:05Z",
+		"raw":  map[string]any{"a": []any{json.Number("1"), json.Number("2.50")}},
+	}
+	if !reflect.DeepEqual(p.launch.Inputs, want) {
+		t.Fatalf("phase 0 holds inputs %#v, want only the refused ones read back %#v", p.launch.Inputs, want)
+	}
+}
+
+// TestALegacyReadingKeepsEncodingJSONsNameCollisionOrder: a name that is no
+// UTF-8 reads as a name another input may hold, and the reading keeps the
+// one encoding/json writes last, the later in byte order of the names as
+// given, whichever of the two the exact codec refuses: the codec's copy of
+// an input it accepts when that one is later, the refused input's reading
+// when it is. encoding/json's own reading of the whole map is the oracle.
+func TestALegacyReadingKeepsEncodingJSONsNameCollisionOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name   string
+		inputs map[string]any
+		want   any
+	}{
+		// "k\xe9" < "k\uFFFD" in byte order: the accepted input is written last.
+		{"the accepted input later", map[string]any{"k\xe9": "refused name", "k\uFFFD": int32(7)}, int32(7)},
+		// "k\uFFFD" < "k\xff": the refused input is written last.
+		{"the refused input later", map[string]any{"k\xff": "refused name", "k\uFFFD": int32(7)}, "refused name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw, err := json.Marshal(tc.inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.UseNumber()
+			var oracle map[string]any
+			if err := dec.Decode(&oracle); err != nil {
+				t.Fatal(err)
+			}
+			p, err := FreezeRunLaunch(ctx, &Run{ID: "r", WorkflowName: "wf", Inputs: tc.inputs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotJSON, err := json.Marshal(p.launch.Inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantJSON, err := json.Marshal(oracle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(gotJSON, wantJSON) {
+				t.Fatalf("phase 0 holds inputs written as %s, encoding/json reads the launch's back as %s", gotJSON, wantJSON)
+			}
+			if len(p.launch.Inputs) != len(oracle) || !reflect.DeepEqual(p.launch.Inputs["k\uFFFD"], tc.want) {
+				t.Fatalf("phase 0 holds inputs %#v, want the name encoding/json writes last, %#v, holding %#v", p.launch.Inputs, oracle, tc.want)
+			}
+		})
+	}
+}
+
 // TestAdmitJoinsEachOutputOnceBeforeTheSeal: phase 1 joins the admission
 // outputs, the injected inputs replacing the launch's of their name; an
 // output given twice is refused, as is any admission once the preimage is
