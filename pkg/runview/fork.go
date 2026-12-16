@@ -661,13 +661,11 @@ func forkCheckpoint(ctx context.Context, turnStore store.TurnStore, parent *stor
 // granular writers, under ctx, the child's birth binding: its status, from
 // the status it was born with to cancelled, which the existing
 // resumeFromFailure dispatch picks up unchanged, then its checkpoint. The
-// order is load-bearing: a transition to a status that carries no pause
-// pointer strips the pointer off the checkpoint it finds
-// (store.RunStatus.CarriesPausePointer), and on Mongo that strip unsets the
-// checkpoint's interaction_questions, a payload key every Exact checkpoint
-// record carries, leaving a record no read decodes. Parked first, the child
-// holds no checkpoint to strip. The born document is never saved whole: its
-// launch is immutable (ADR-181 D3).
+// order keeps the checkpoint as the fork built it: a transition to a status
+// that carries no pause pointer strips the pointer off the checkpoint it finds
+// (store.RunStatus.CarriesPausePointer). Parked first, the child holds no
+// checkpoint to strip. The born document is never saved whole: its launch is
+// immutable (ADR-181 D3).
 func (s *Service) parkExactForkChild(ctx context.Context, child *store.Run, checkpoint *store.Checkpoint) error {
 	parked, err := s.store.UpdateRunStatusIf(ctx, child.ID, store.RunStatusCancelled, "", []store.RunStatus{child.Status})
 	if err != nil {

@@ -68,7 +68,7 @@ births legacy; once it births exact, only Exact × Incarnation is born. The
 with `ErrRunDataCapability`.
 
 **Fork** (P7b): legacy, a root `NewRunInvocation` then a save; Exact, a
-`FreezeRunLaunch` birth parked before its checkpoint (#4186); a legacy
+`FreezeRunLaunch` birth parked before its checkpoint; a legacy
 parent: `runview.ErrForkOfLegacyRun`.
 
 ## The launch preimage
