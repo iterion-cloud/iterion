@@ -32,7 +32,8 @@ import (
 //     over the base's bytes);
 //   - a Go file pinFile admits (non-test, under pkg/, outside testdata/ and
 //     vendor/): syntax-floor pins a cut claims —
-//     "next", or the next minor above the parent's release, other than the
+//     "next", or the next minor above the release the parent's CHANGELOG.md
+//     carries below the version, other than the
 //     version itself — at the positions floorsalign rewrites (the value of
 //     a package-level const or var named *Since, or an int-keyed entry of
 //     its map), rewritten to the version, every other byte the parent's;
@@ -46,8 +47,9 @@ import (
 // corpus reader or the changelog header, so a later change to them refuses
 // nothing. The writers it recomputes with (setPackageVersion,
 // setChartVersion, bundle.PatchManifest) and the readers it judges with
-// (packageVersion, bundle.NextMinor, bundle.DecodeManifest,
-// bundle.ParseEngineConstraint) are main's of the moment: a change on main
+// (bundle.NewestChangelogReleaseBelow, bundle.NextMinor,
+// bundle.DecodeManifest, bundle.ParseEngineConstraint) are main's of the
+// moment: a change on main
 // to the bytes one renders, or to what one accepts, would refuse an older
 // release (ADR-187's residual).
 func checkReleaseShape(parent releaseParent, version string, carried map[string][]byte) error {
@@ -269,7 +271,8 @@ func goTokens(rel string, src []byte) ([]goToken, error) {
 
 // claimablePins are the offsets of the literals a cut of version claims in
 // a file: the pin literals (pinLiterals) holding "next" or the next minor
-// above prev, the parent's release, and not the version itself
+// above prev — the release the parent's CHANGELOG.md carries below the
+// version — and not the version itself
 // (floorsalign.Plan: a pin that already names the cut holds).
 func claimablePins(rel string, src []byte, version, prev string) (map[int]bool, error) {
 	claimed := map[string]bool{"next": true}

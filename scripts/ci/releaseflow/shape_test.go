@@ -537,10 +537,11 @@ func TestEveryPackageSinceIsAFloorPin(t *testing.T) {
 // TestACutTheShapeWouldRefuseIsNeverWritten: a release line carries a
 // syntax-floor pin of its own (a hotfix's syntax at `next`) that main's
 // registry does not name; main's aligner derives the line over main's
-// registry and leaves it, while the shape claims it. publish judges its own
-// derivation by the shape before writing anything, so the cut is refused —
-// not cut, tagged and marked done, then never published (#4402 sister,
-// round 2's medium).
+// registry and leaves it, while the shape claims it. The cut judges its own
+// derivation by the shape in decide, before recording its intent or writing
+// anything, so it is refused — not cut, tagged and marked done, its Release
+// published, while its binaries are refused (#4402 sister, round 2's
+// medium).
 //
 // Mutations seen red: decide's releaseShape check dropped (the line's
 // release cut and tagged); the check run in publish instead of decide (an
@@ -587,5 +588,25 @@ func TestTheClaimFollowsTheChangelogsRelease(t *testing.T) {
 	})
 	if err := checkReleaseShape(parent, "1.2.0", map[string][]byte{"package.json": []byte("{\"version\": \"1.2.0\"}\n")}); err != nil {
 		t.Fatalf("a pin the retracted cut realigned held the next release back: %v", err)
+	}
+}
+
+// TestAPatchAfterARetractionClaimsTheRetractedMinor: the release a cut
+// follows is the newest the CHANGELOG carries BELOW the version. After v1.1.0
+// is retracted and package.json set back to 1.0.0, a v1.0.1 patch follows
+// 1.0.0 — its CHANGELOG still carries 1.1.0 above it — and claims the pin
+// the retracted cut left at the next minor, "1.1.0", as floorsalign does.
+//
+// Mutation seen red: the newest release of the CHANGELOG read whatever the
+// version (the pin refused as no claim of the patch).
+func TestAPatchAfterARetractionClaimsTheRetractedMinor(t *testing.T) {
+	parent := memParent(map[string]string{
+		"package.json":         "{\"version\": \"1.0.0\"}\n",
+		"CHANGELOG.md":         "# Changelog\n\n## [1.1.0](x) (2026-12-15)\n\n* **dsl:** the contract syntax\n\n## [1.0.0](x) (2026-12-14)\n\n* first\n",
+		"pkg/parser/floors.go": "package parser\n\nconst ContractSince = \"1.1.0\"\n",
+	})
+	carried := map[string][]byte{"package.json": []byte("{\"version\": \"1.0.1\"}\n"), "pkg/parser/floors.go": []byte("package parser\n\nconst ContractSince = \"1.0.1\"\n")}
+	if err := checkReleaseShape(parent, "1.0.1", carried); err != nil {
+		t.Fatalf("the patch after a retraction is refused: %v", err)
 	}
 }

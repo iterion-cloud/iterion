@@ -685,7 +685,8 @@ release, and two things made that re-derivation diverge from the cut:
    and the engine floor of a shipped bot's or example's manifest whose
    parent floor is `next` — each byte for byte what the cut's writers
    produce over the parent for the version — a release literal a cut
-   claims (`"next"` or the next minor above the parent's release, not the
+   claims (`"next"` or the next minor above the release the parent's
+   CHANGELOG.md carries below the version, not the
    version itself) at a position floorsalign rewrites (the value of a
    package-level const or var named `*Since`, or an int-keyed entry of its
    map), rewritten to the version with every other byte of its file the
@@ -705,8 +706,8 @@ release, and two things made that re-derivation diverge from the cut:
    never cut, tagged, its Release published, then refused at verify-tag.
    The release a cut follows is the newest one the parent's CHANGELOG.md
    carries below the version, as floorsalign reads it. The shape runs neither the aligner,
-   the corpus reader nor the changelog header, so a later change to them
-   refuses nothing. Decided by jo on 2026-12-16 after the review below.
+   the corpus reader nor the changelog header; it shares the aligner's
+   reading of the release a cut follows (a residual below). Decided by jo on 2026-12-16 after the review below.
 
 **What it gives up, and why the shape is there.** The re-derivation was a
 second, independent calculation of the commit's content. Without it, the
@@ -736,9 +737,14 @@ reconcile reports the honest commit as one its run could not have written
 the run's logs; run the recovery before main moves. The shape, on every
 path, recomputes bytes with main's writers of the moment (`setPackageVersion`,
 `setChartVersion`, `bundle.PatchManifest`) and judges with its readers
-(`packageVersion`, `bundle.NextMinor`, `bundle.DecodeManifest`,
-`bundle.ParseEngineConstraint`): a change on main to the bytes one renders,
-or to what one accepts, refuses the releases written before it.
+(`bundle.NewestChangelogReleaseBelow`, `bundle.NextMinor`,
+`bundle.DecodeManifest`, `bundle.ParseEngineConstraint`): a change on main
+to the bytes one renders, or to what one accepts, refuses the releases
+written before it. The CHANGELOG.md a release carries is data the shape
+does not hold, yet the next cut reads from it the release it follows, and
+so which pins it may claim: a planted release's forged heading could let
+the next release realign a pin to its version early (pin values only, as
+floorsalign would read the same file).
 
 **What a later main keeps reading.** A tag's `ref` job runs main's helper
 with the command line frozen in that tag
