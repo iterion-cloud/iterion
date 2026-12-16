@@ -1721,13 +1721,17 @@ tool notify:
     ## (outside its own links, code included): any scheme with ://, the
     ## schemes a Matrix client links without slashes, and a slashless
     ## http(s) followed by an address (a browser reads https:x as https://x).
+    ## (The word-boundary lookbehinds are ASCII and case-sensitive: under the
+    ## global (?i), [a-z] would also match U+0130, U+0131, U+017F, U+212A,
+    ## and a letter glued before `mailto:` would hide it.)
     ## (Only a blank, `)` or `]` after :// leaves a scheme word in prose: a
     ## backtick, quote or `>` there can open a userinfo, and the host
     ## follows. The digit exemption is http(s)'s alone — `http:80` is a port
     ## in prose — while `mailto:0day@…` is a link.)
     MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]])'
-                    r'|(?<![a-z0-9])(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime):(?=[^\s:])'
-                    r'|(?<![a-z0-9])https?:(?=[^\s:\d])')
+                    r'|(?-i:(?<![A-Za-z0-9]))(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime'
+                    r'|bitcoin|news|urn|openpgp4fpr):(?=[^\s:])'
+                    r'|(?-i:(?<![A-Za-z0-9]))https?:(?=[^\s:\d])')
 
     def mx_ascii(url):
         """The href for a URL: everything outside printable ASCII (and the
@@ -2541,13 +2545,17 @@ tool notify_silence:
     ## (outside its own links, code included): any scheme with ://, the
     ## schemes a Matrix client links without slashes, and a slashless
     ## http(s) followed by an address (a browser reads https:x as https://x).
+    ## (The word-boundary lookbehinds are ASCII and case-sensitive: under the
+    ## global (?i), [a-z] would also match U+0130, U+0131, U+017F, U+212A,
+    ## and a letter glued before `mailto:` would hide it.)
     ## (Only a blank, `)` or `]` after :// leaves a scheme word in prose: a
     ## backtick, quote or `>` there can open a userinfo, and the host
     ## follows. The digit exemption is http(s)'s alone — `http:80` is a port
     ## in prose — while `mailto:0day@…` is a link.)
     MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]])'
-                    r'|(?<![a-z0-9])(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime):(?=[^\s:])'
-                    r'|(?<![a-z0-9])https?:(?=[^\s:\d])')
+                    r'|(?-i:(?<![A-Za-z0-9]))(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime'
+                    r'|bitcoin|news|urn|openpgp4fpr):(?=[^\s:])'
+                    r'|(?-i:(?<![A-Za-z0-9]))https?:(?=[^\s:\d])')
 
     def mx_ascii(url):
         """The href for a URL: everything outside printable ASCII (and the

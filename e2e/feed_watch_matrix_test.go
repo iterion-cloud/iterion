@@ -758,7 +758,7 @@ var (
 	// Every place a client's linkifier may start a link: an http(s) scheme
 	// with or without slashes, and the other schemes Element makes
 	// clickable.
-	mxLinkStart = regexp.MustCompile(`(?i)(https?|ftps?|file|sftp|mailto|xmpp|matrix|tel|magnet):`)
+	mxLinkStart = regexp.MustCompile(`(?i)(https?|ftps?|file|sftp|mailto|xmpp|matrix|tel|magnet|sips?|im|geo|sms|callto|skype|facetime|bitcoin|news|urn):`)
 	mxNavigable = regexp.MustCompile(`^[\p{L}\p{N}._-]+$`)
 	mxLetters   = regexp.MustCompile(`^\p{L}+$`)
 )
@@ -932,7 +932,7 @@ func TestFeedWatch_MatrixLinksReachOnlyAllowedHosts(t *testing.T) {
 		"http://", "http:@", "@", `\`, "]", ")", "(", "<", ">", "[", "&#47;", "%40", "%2e", "%2E", "\u3002", "\uff0e", "\u00ad", "\u200b",
 		"\u0085", "»", " ", "\t", "\n", "/", ".", "evil.test", "github.com", ":443", "`", "*", "_", "x", "](", "[A](",
 		"ftp://", "mailto:", "(b.evil.test)", "x.evil.test", "/https://evil.test", "\ufeff", "`b`", "`",
-		"1", "'", "@evil.test", ";", "xmpp:"}
+		"1", "'", "@evil.test", ";", "xmpp:", "\u0131", "\u017f", "\u0130", "\u212a", "-", "sip:"}
 	for i := 0; i < 4000; i++ {
 		var b strings.Builder
 		for n := 1 + rng.Intn(8); n > 0; n-- {
@@ -1018,6 +1018,16 @@ func TestFeedWatch_MatrixVetsWhatItEmits(t *testing.T) {
 		{"Voir https://github.com/x';ftp://evil.test/y", true},
 		{"https://github.com/https://github.com@evil.test/x", true},
 		{"Intel:Arc et `kubectl -n vim:prod`", false},
+		// Round 6: a letter whose case variant is ASCII (dotless i, long s,
+		// dotted I, Kelvin sign) glued before a scheme does not hide it;
+		// nor does an ASCII hyphen.
+		{"Écrire à \u0131mailto:x@evil.test", true},
+		{"Salon \u017fmatrix:r/x:evil.test", true},
+		{"voir \u0130xmpp:x@evil.test", true},
+		{"\u212amailto:x@evil.test", true},
+		{"\u0131https:evil.test/x", true},
+		{"Écrire à -mailto:x@evil.test", true},
+		{"Paiement bitcoin:1abc?r=https%3A%2F%2Fpay.evil.test", true},
 		// A slashless http(s) followed by anything but a blank, : or a digit
 		// is read as an address by a browser: refused, prose included.
 		{"Les schémas (http:, https:) sont gérés.", true},
