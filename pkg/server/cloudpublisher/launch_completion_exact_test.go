@@ -370,6 +370,71 @@ func TestMongoOneOfTwoConcurrentExactCompletionsWins(t *testing.T) {
 	}
 }
 
+// TestAnExactCompletionItsRunRefusesHasNoAdmissionEffect: the submission of a
+// key whose run, still queued by its own attempt, holds another write-once
+// launch value (the lane's forge provider) is refused at phase 0
+// (store.CheckLaunchCompletion), before its admission: no credential sealed
+// or recorded as used, no queue message, nothing the run store holds moved,
+// and the slot the run's first attempt holds of its capped key still held.
+func TestAnExactCompletionItsRunRefusesHasNoAdmissionEffect(t *testing.T) {
+	f, s := exactCappedFixture(t, 1)
+	root := f.spy.RunStore.(*store.FilesystemRunStore).Root()
+	id := runview.SubmissionRunID(cappedTeam, "restated")
+	submit := func(p *Publisher, forge string) (runview.LaunchSubmission, error) {
+		spec := goldenLaunchSpec()
+		spec.SubmissionKey = "restated"
+		spec.KeyOverrides = map[string]string{"anthropic": f.keyID}
+		spec.CloneForgeProvider = forge
+		return p.SubmitLaunch(f.ctx, id, spec, cappedWorkflow(), &runview.CompiledSource{Hash: "hash"})
+	}
+	if sub, err := submit(exactPublisher(f, s), "github"); err != nil || sub.Status != store.RunStatusQueued {
+		t.Fatalf("the keyed launch: %+v, %v: want queued", sub, err)
+	}
+	born := loadExact(t, f, id)
+	requireBornExact(t, born)
+	pastInstant(t, *born.QueuedAt)
+	holders := store.AsCredSlotHoldersReader(s)
+	if holders == nil {
+		t.Fatal("the scenario's store reads no credential-slot holders")
+	}
+	held := func() bool {
+		t.Helper()
+		has, err := holders.HasCredSlotHolders(f.ctx, cappedFP)
+		if err != nil {
+			t.Fatalf("read the holders of the capped key: %v", err)
+		}
+		return has
+	}
+	if !held() {
+		t.Fatal("the keyed launch holds no slot of its capped key")
+	}
+
+	p := exactPublisher(f, s)
+	w := installReplayTripwire(t, p)
+	before, messages := filesystemDigest(t, root)+"\n"+retrySpyDigest(f.spy), len(f.published.ids())
+	w.arm()
+	sub, err := submit(p, "gitlab")
+	seen := w.disarm()
+	if !errors.Is(err, store.ErrRunLaunchPreimage) {
+		t.Fatalf("the submission of %s stating another forge provider than its run holds (%q): %+v, %v: want store.ErrRunLaunchPreimage", id, born.CloneForgeProvider, sub, err)
+	}
+	if !held() {
+		t.Fatalf("the refused completion gave back the slot run %s's first attempt holds, the run still queued", id)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("the refused completion wrote %d times before it was refused: %v", len(seen), seen)
+	}
+	if after := filesystemDigest(t, root) + "\n" + retrySpyDigest(f.spy); after != before {
+		t.Fatalf("the refused completion moved what the run store holds:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if n := len(f.published.ids()); n != messages {
+		t.Fatalf("the refused completion published %d queue messages, want none", n-messages)
+	}
+	if r := loadExact(t, f, id); r.CASVersion != born.CASVersion || !runview.QueuedBySubmission(r) {
+		t.Fatalf("run %s is %s at version %d after the refused completion, want it queued by its first attempt at version %d", id, r.Status, r.CASVersion, born.CASVersion)
+	}
+}
+
 // TestAnExactCompletionThatParksKeepsItsIncarnation on a filesystem store,
 // which hosts no capacity park: the run is completed queued, then parked by
 // the granular writers (parkQueuedLaunch), its status write a transition of

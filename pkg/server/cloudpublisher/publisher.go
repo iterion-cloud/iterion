@@ -4373,6 +4373,16 @@ func (p *Publisher) SubmitLaunch(ctx context.Context, runID string, spec runview
 		if exactBirth, err = freezeLaunchBirth(ctx, wf, p.store, r, queuedLaunchFacts(hash, runnerPool, sandboxImage, spec), b, spec.SubmissionKey != ""); err != nil {
 			return runview.LaunchSubmission{}, err
 		}
+		// A completion its run refuses whatever the admission adds
+		// (store.CheckLaunchCompletion), a write-once launch value the run
+		// holds stated otherwise among them, is refused here, at phase 0: no
+		// credential is sealed, no slot is reserved, and the slots the run's
+		// first attempt holds stay its own.
+		if prior != nil {
+			if err := store.CheckLaunchCompletion(exactBirth.preimage, prior.run); err != nil {
+				return runview.LaunchSubmission{}, fmt.Errorf("cloudpublisher: complete run %s: %w", runID, err)
+			}
+		}
 	}
 	// The pinned set is derived ONCE, here, and stamped on the document
 	// before it is persisted: every later resolution of this run (every

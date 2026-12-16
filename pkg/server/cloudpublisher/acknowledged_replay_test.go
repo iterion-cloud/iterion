@@ -75,7 +75,7 @@ func (w *replayTripwire) hit(what string) {
 		return
 	}
 	w.seen = append(w.seen, what)
-	w.t.Errorf("an acknowledged replay wrote: %s", what)
+	w.t.Errorf("a submission that writes nothing wrote: %s", what)
 }
 
 type tripwireRunSecrets struct {

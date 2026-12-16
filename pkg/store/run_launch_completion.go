@@ -74,11 +74,7 @@ type RunLaunchCompletion interface {
 //   - the birth budget the launch carries only on an Exact × Incarnation
 //     binding, as a birth keeps it (LaunchResolution.Mint).
 //
-// It refuses, before any effect: a launch of another run or another parent,
-// a launch that states another value than prior of a field a run's
-// whole-document save never changes once written (writeOnceLaunchFields),
-// and inputs the exact codec refused at phase 0 for a run that records its
-// inputs exactly (SealLaunchBirth's refusal).
+// It refuses, before any effect, what CheckLaunchCompletion refuses.
 func LaunchCompletionOf(ctx context.Context, p *RunLaunchPreimage, prior *Run, now time.Time) (*Run, *CapacityPark, error) {
 	if ctx == nil {
 		return nil, nil, fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
@@ -86,31 +82,11 @@ func LaunchCompletionOf(ctx context.Context, p *RunLaunchPreimage, prior *Run, n
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	if p == nil || prior == nil {
-		return nil, nil, fmt.Errorf("%w: a completion needs the launch of its attempt and the run it completes", ErrRunLaunchPreimage)
-	}
-	if p.sealed || !p.exact || !p.submission {
-		return nil, nil, fmt.Errorf("%w: run %s: a completion writes an unsealed launch frozen by FreezeRunLaunch that records its submission attempt", ErrRunLaunchPreimage, p.spec.ID)
-	}
-	if p.spec.Status != "" && p.spec.Status != RunStatusQueued {
-		return nil, nil, fmt.Errorf("%w: run %s: a completion is a queued attempt, and this launch is %s", ErrRunLaunchPreimage, p.spec.ID, p.spec.Status)
-	}
-	if prior.ID != p.spec.ID || prior.ParentRunID != p.launch.ParentRunID {
-		return nil, nil, fmt.Errorf("%w: the launch of run %s (parent %q) does not complete run %s (parent %q)", ErrRunLaunchPreimage, p.spec.ID, p.launch.ParentRunID, prior.ID, prior.ParentRunID)
-	}
-	if prior.BirthID == "" || prior.CASVersion <= 0 || prior.CreatedAt.IsZero() {
-		return nil, nil, fmt.Errorf("%w: run %s carries no birth to complete (birth %q, version %d)", ErrRunLaunchPreimage, prior.ID, prior.BirthID, prior.CASVersion)
-	}
-	if p.inexact != nil {
-		if format, err := NormalizeValueFormat(prior.FormatVersion); err != nil || format != LegacyValueFormat {
-			return nil, nil, fmt.Errorf("%w, and run %s in format %d × protocol %d records them exactly", p.inexact, prior.ID, prior.FormatVersion, prior.DataProtocol)
-		}
+	if err := CheckLaunchCompletion(p, prior); err != nil {
+		return nil, nil, err
 	}
 	completed, err := copyLaunchExact(ctx, &p.launch)
 	if err != nil {
-		return nil, nil, err
-	}
-	if err := checkWriteOnceLaunchFields(&completed, prior); err != nil {
 		return nil, nil, err
 	}
 	completed.Status = RunStatusQueued
@@ -133,6 +109,39 @@ func LaunchCompletionOf(ctx context.Context, p *RunLaunchPreimage, prior *Run, n
 		park = &copy
 	}
 	return &completed, park, nil
+}
+
+// CheckLaunchCompletion refuses the completion of prior by p that no
+// admission output changes: a launch of another run or another parent, a run
+// that carries no birth, inputs the exact codec refused at phase 0 for a run
+// that records its inputs exactly (SealLaunchBirth's refusal), and a launch
+// that states another value than prior of a field a run's whole-document save
+// never changes once written (writeOnceLaunchFields). It reads and writes
+// nothing. The admission (Admit) sets none of the fields it judges, so a
+// caller runs it on the frozen launch at phase 0, before any admission
+// effect, and LaunchCompletionOf runs it again at the seal.
+func CheckLaunchCompletion(p *RunLaunchPreimage, prior *Run) error {
+	if p == nil || prior == nil {
+		return fmt.Errorf("%w: a completion needs the launch of its attempt and the run it completes", ErrRunLaunchPreimage)
+	}
+	if p.sealed || !p.exact || !p.submission {
+		return fmt.Errorf("%w: run %s: a completion writes an unsealed launch frozen by FreezeRunLaunch that records its submission attempt", ErrRunLaunchPreimage, p.spec.ID)
+	}
+	if p.spec.Status != "" && p.spec.Status != RunStatusQueued {
+		return fmt.Errorf("%w: run %s: a completion is a queued attempt, and this launch is %s", ErrRunLaunchPreimage, p.spec.ID, p.spec.Status)
+	}
+	if prior.ID != p.spec.ID || prior.ParentRunID != p.launch.ParentRunID {
+		return fmt.Errorf("%w: the launch of run %s (parent %q) does not complete run %s (parent %q)", ErrRunLaunchPreimage, p.spec.ID, p.launch.ParentRunID, prior.ID, prior.ParentRunID)
+	}
+	if prior.BirthID == "" || prior.CASVersion <= 0 || prior.CreatedAt.IsZero() {
+		return fmt.Errorf("%w: run %s carries no birth to complete (birth %q, version %d)", ErrRunLaunchPreimage, prior.ID, prior.BirthID, prior.CASVersion)
+	}
+	if p.inexact != nil {
+		if format, err := NormalizeValueFormat(prior.FormatVersion); err != nil || format != LegacyValueFormat {
+			return fmt.Errorf("%w, and run %s in format %d × protocol %d records them exactly", p.inexact, prior.ID, prior.FormatVersion, prior.DataProtocol)
+		}
+	}
+	return checkWriteOnceLaunchFields(&p.launch, prior)
 }
 
 // writeOnceLaunchFields are the launch fields a run's whole-document save

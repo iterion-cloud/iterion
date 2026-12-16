@@ -9,6 +9,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // The tests of this file hold the process-wide exact-births grant: none calls
@@ -169,9 +171,10 @@ func TestALaunchCompletionIsConditionalOnTheVersionItRead(t *testing.T) {
 // TestALaunchCompletionRefusesAnotherWriteOnceValue: a completion whose
 // launch states another value than the run holds of a launch field a
 // whole-document save never changes once written (the lane's forge
-// provider here, or none) is refused before it is sealed, and the run is
-// left as its birth wrote it; a launch that restates the run's value
-// completes it.
+// provider here, or none) is refused by CheckLaunchCompletion on its frozen,
+// unadmitted launch, then before it is sealed, and the run is left as its
+// birth wrote it; a launch that restates the run's value passes the check
+// and completes it.
 func TestALaunchCompletionRefusesAnotherWriteOnceValue(t *testing.T) {
 	s := exactCompletionStore(t)
 	ctx := t.Context()
@@ -181,12 +184,18 @@ func TestALaunchCompletionRefusesAnotherWriteOnceValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, other := range []string{"gitlab", ""} {
+		if err := CheckLaunchCompletion(keyedLaunch(t, ctx, Run{ID: "keyed", WorkflowName: "wf", CloneForgeProvider: other}), born); !errors.Is(err, ErrRunLaunchPreimage) {
+			t.Fatalf("the check, at phase 0, of a completion stating the forge provider %q over a run born with %q: %v, want ErrRunLaunchPreimage", other, born.CloneForgeProvider, err)
+		}
 		if _, err := PersistLaunchCompletion(bound, s, keyedLaunch(t, ctx, Run{ID: "keyed", WorkflowName: "wf", CloneForgeProvider: other}), born); !errors.Is(err, ErrRunLaunchPreimage) {
 			t.Fatalf("a completion stating the forge provider %q over a run born with %q: %v, want ErrRunLaunchPreimage", other, born.CloneForgeProvider, err)
 		}
 	}
 	if after, err := os.ReadFile(s.runJSONPath("keyed")); err != nil || !bytes.Equal(after, before) {
 		t.Fatalf("the refused completions moved the run (%v):\n%s\nwant:\n%s", err, after, before)
+	}
+	if err := CheckLaunchCompletion(keyedLaunch(t, ctx, Run{ID: "keyed", WorkflowName: "wf", CloneForgeProvider: "github"}), born); err != nil {
+		t.Fatalf("the check, at phase 0, of a completion restating the run's forge provider: %v", err)
 	}
 	if _, err := PersistLaunchCompletion(bound, s, keyedLaunch(t, ctx, Run{ID: "keyed", WorkflowName: "wf", CloneForgeProvider: "github"}), born); err != nil {
 		t.Fatalf("a completion restating the run's forge provider: %v", err)
@@ -196,6 +205,31 @@ func TestALaunchCompletionRefusesAnotherWriteOnceValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCompletionOf(t, completed, born)
+}
+
+// TestALaunchCompletionRefusesInexactInputsOfAnExactRun: a run born Exact ×
+// Incarnation records its inputs exactly, so a completion whose launch holds
+// an input the exact codec refused at phase 0 (a time.Time) is refused by
+// CheckLaunchCompletion on its frozen, unadmitted launch, then before it is
+// sealed, with the codec's refusal, and the run is left as its birth wrote it.
+func TestALaunchCompletionRefusesInexactInputsOfAnExactRun(t *testing.T) {
+	s := exactCompletionStore(t)
+	ctx := t.Context()
+	bound, born := bornKeyed(t, ctx, s, Run{ID: "keyed", WorkflowName: "wf"})
+	before, err := os.ReadFile(s.runJSONPath("keyed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inexact := Run{ID: "keyed", WorkflowName: "wf", Inputs: map[string]any{"at": time.Now()}}
+	if err := CheckLaunchCompletion(keyedLaunch(t, ctx, inexact), born); !errors.Is(err, valuecodec.ErrUnsupportedValue) {
+		t.Fatalf("the check, at phase 0, of a completion with an input the exact codec refused: %v, want valuecodec.ErrUnsupportedValue", err)
+	}
+	if _, err := PersistLaunchCompletion(bound, s, keyedLaunch(t, ctx, inexact), born); !errors.Is(err, valuecodec.ErrUnsupportedValue) {
+		t.Fatalf("a completion with an input the exact codec refused: %v, want valuecodec.ErrUnsupportedValue", err)
+	}
+	if after, err := os.ReadFile(s.runJSONPath("keyed")); err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("the refused completions moved the run (%v)", err)
+	}
 }
 
 // TestAFilesystemLaunchCompletionRefusesAPark: the filesystem store hosts no
