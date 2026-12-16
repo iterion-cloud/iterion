@@ -3,6 +3,7 @@ package mongo
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"math/big"
 	"strings"
 	"testing"
@@ -31,6 +32,8 @@ func TestLegacyInputsRefusalNamesTheInputTheDriverFails(t *testing.T) {
 		{"negative, nested", map[string]any{"deep": map[string]any{"a": []any{json.Number("2"), json.Number("-1e400")}}}, true, `input "deep" holds the number -1e400`},
 		{"behind a pointer", map[string]any{"p": &[]json.Number{json.Number("1e999")}}, true, `input "p" holds the number 1e999`},
 		{"another failure", map[string]any{"a": 1, "nul\x00": 1}, false, `run r: encode input "nul\x00": `},
+		{"a uint64 past int64", map[string]any{"a": 1, "u": uint64(math.MaxUint64)}, false, `run r: encode input "u": 18446744073709551615 overflows int64`},
+		{"a uintptr", map[string]any{"a": 1, "p": uintptr(5)}, false, `run r: encode input "p": no encoder found for uintptr`},
 		{"each encodes", map[string]any{
 			"wide": json.Number("123456789012345678901234567890"),
 			"max":  json.Number("9223372036854775807"),
@@ -58,7 +61,9 @@ func TestLegacyInputsRefusalNamesTheInputTheDriverFails(t *testing.T) {
 // as an int32, a double that holds an integer as a double, an int64 as an
 // int64. An input whose reading holds a number no double holds (a *big.Int of
 // 10^400, a json.RawMessage of 1e400) is refused at the seal, typed and
-// naming the input, and nothing is written.
+// naming the input, and nothing is written. A sibling kept as given that the
+// driver cannot encode (a uint64 past int64) is refused at the seal, naming
+// it, as the same input is with no refused sibling.
 func TestMongoLegacyLaunchBirthRecordsTheInputsItCanHold(t *testing.T) {
 	t.Parallel()
 	s, ctx := valueFormatMongo(t, false)
@@ -110,5 +115,27 @@ func TestMongoLegacyLaunchBirthRecordsTheInputsItCanHold(t *testing.T) {
 			t.Errorf("%s: the legacy birth = %v, want ErrRunLaunchPreimage naming input \"huge\", not the driver's ParseFloat", id, err)
 		}
 		requireNoMongoRun(t, s, id)
+	}
+
+	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	refusals := map[string]string{}
+	for id, in := range map[string]map[string]any{
+		"u64-time":  {"u": uint64(math.MaxUint64), "when": when},
+		"u64-alone": {"u": uint64(math.MaxUint64)},
+	} {
+		p, err := store.FreezeRunLaunch(ctx, &store.Run{ID: id, WorkflowName: "wf", Inputs: in})
+		if err != nil {
+			t.Fatalf("%s: phase 0: %v", id, err)
+		}
+		_, err = store.PrepareRunInvocation(ctx, s, store.LaunchBirthInvocation{Preimage: p})
+		if err == nil || !strings.Contains(err.Error(), `encode input "u": 18446744073709551615 overflows int64`) {
+			t.Errorf("%s: the legacy birth = %v, want the seal's refusal naming input \"u\"", id, err)
+		} else {
+			refusals[id] = strings.Replace(err.Error(), id, "<id>", 1)
+		}
+		requireNoMongoRun(t, s, id)
+	}
+	if a, b := refusals["u64-time"], refusals["u64-alone"]; a != b {
+		t.Errorf("a refused sibling changes the seal's refusal of a uint64 past int64: %q with it, %q without", a, b)
 	}
 }

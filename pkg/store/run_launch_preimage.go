@@ -240,7 +240,12 @@ type launchReading struct {
 // a 64-bit integer, any other number a double (an integer text past int64
 // loses its digits past a double's precision), a time.Time its RFC 3339 text.
 // A number no double holds (a *big.Int of 10^400, a json.RawMessage of 1e400)
-// is refused by the Mongo seal, naming its input.
+// is refused by the Mongo seal, naming its input. An input the codec copies
+// reaches that seal as given, as it does when the codec refuses no input, so
+// one the BSON driver cannot encode (a uint64 past int64, a uintptr) is
+// refused there, naming it, whatever its siblings hold. A name the codec
+// refuses may read as a sibling's name: the reading keeps the one
+// encoding/json writes later (legacyLaunchInputs).
 func readLaunch(ctx context.Context, launch *Run) (launchReading, error) {
 	frozen, err := copyLaunchExact(ctx, launch)
 	if err == nil || !errors.Is(err, valuecodec.ErrUnsupportedValue) {

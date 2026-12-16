@@ -179,7 +179,8 @@ func TestFreezeRunLaunchCopiesThroughTheExactCodec(t *testing.T) {
 // codec refuses some of a launch's inputs, phase 0 reads only those through
 // encoding/json (#4330); every sibling input keeps the value class it was
 // given, which a legacy BSON record writes as given (an int32 as an int32, a
-// double that holds an integer as a double).
+// double that holds an integer as a double), or refuses as it refuses that
+// input with no refused sibling (a uint64 past int64, a uintptr).
 func TestALegacyReadingReadsOnlyTheInputsTheExactCodecRefuses(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -190,6 +191,8 @@ func TestALegacyReadingReadsOnlyTheInputsTheExactCodecRefuses(t *testing.T) {
 		"half": 2.5,
 		"big":  int64(9007199254740993),
 		"list": []any{int32(1), 1.0},
+		"u":    uint64(1 << 63),
+		"ptr":  uintptr(5),
 		"when": when,
 		"raw":  json.RawMessage(`{"a": [1, 2.50]}`),
 	}})
@@ -205,6 +208,8 @@ func TestALegacyReadingReadsOnlyTheInputsTheExactCodecRefuses(t *testing.T) {
 		"half": 2.5,
 		"big":  int64(9007199254740993),
 		"list": []any{int32(1), 1.0},
+		"u":    uint64(1 << 63),
+		"ptr":  uintptr(5),
 		"when": "2024-01-02T03:04:05Z",
 		"raw":  map[string]any{"a": []any{json.Number("1"), json.Number("2.50")}},
 	}
