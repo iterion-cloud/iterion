@@ -165,4 +165,6 @@ pull request merges on its own checks.
 
 The line lives as long as the old major is supported. Delete the branch (and
 keep its tags) once no deployment runs vN; the ruleset stays for the next
-line.
+line. `verify-tag` looks a tag up on the release lines that exist when it
+runs, so a retired line's tags never publish again: re-run release.yml or
+dispatch desktop-release.yml on them before deleting the branch.

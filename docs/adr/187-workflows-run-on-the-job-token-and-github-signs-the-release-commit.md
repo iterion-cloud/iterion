@@ -685,11 +685,22 @@ release, and two things made that re-derivation diverge from the cut:
    and the engine floor of a shipped bot's or example's manifest whose
    parent floor is `next` — each byte for byte what the cut's writers
    produce over the parent for the version — a release literal a cut
-   claims (`"next"` or the next minor above the parent's release) inside
-   the value of a package-level const or var named `*Since`, rewritten to
-   the version with every other byte of its file the parent's, and the
-   CHANGELOG and corpus golden, which are data nothing executes; any other
-   path, or any other edit, is refused. The shape runs neither the aligner,
+   claims (`"next"` or the next minor above the parent's release, not the
+   version itself) at a position floorsalign rewrites (the value of a
+   package-level const or var named `*Since`, or an int-keyed entry of its
+   map), rewritten to the version with every other byte of its file the
+   parent's, and the CHANGELOG and corpus golden, which are data nothing
+   executes; any other path, or any other edit, is refused. And all of
+   them: every pin and every shipped manifest a cut claims is realigned, as
+   the cut realigns them at once — a release that leaves one behind ships a
+   floor its own build refuses (#4402's sister PR). On main's tree, every
+   package-level `*Since` value under pkg/ (outside testdata/ and vendor/,
+   which floorsalign and the shape both skip) holding a release literal is
+   a registry pin, and every pin is named `*Since` (two tests). A release
+   line is derived over main's registry, so a `*Since` pin the line alone
+   carries is claimed by the shape and not realigned by the cut: that
+   release would be cut, then refused at verify-tag (latent while no
+   `release/vN` line exists). The shape runs neither the aligner,
    the corpus reader nor the changelog header, so a later change to them
    refuses nothing. Decided by jo on 2026-12-16 after the review below.
 
@@ -705,10 +716,8 @@ a planted intent plus a commit by another writer on main or a release line
 — which the rulesets keep to the release app — would publish any in-place
 change the intent named (a rewritten `release.yml`, proven in the
 fixture). The shape keeps that to data and version numbers: what such a
-release builds is the parent's code with some of the floors a cut would
-realign set to the version — some, not all: the shape bounds what a release
-changes, not that it realigns every claimed floor, so a planted intent could
-leave a shipped manifest at `next` that its own release then refuses. A wrong CHANGELOG text or a re-pinned corpus golden still
+release builds is the parent's code with the floors a cut would realign
+set to the version. A wrong CHANGELOG text or a re-pinned corpus golden still
 passes it, and the re-derivation no longer catches a cut whose own code was
 wrong.
 
@@ -726,6 +735,21 @@ path, recomputes bytes with main's writers of the moment (`setPackageVersion`,
 (`packageVersion`, `bundle.NextMinor`, `bundle.DecodeManifest`,
 `bundle.ParseEngineConstraint`): a change on main to the bytes one renders,
 or to what one accepts, refuses the releases written before it.
+
+**What a later main keeps reading.** A tag's `ref` job runs main's helper
+with the command line frozen in that tag
+and environment (`GH_TOKEN`, `REF`; `TestTheRefJobsCommandLineIsAContract`);
+an intent is read from its 90-day artifact in the format it was written
+(`TestTheIntentIsAPersistedFormat`); a release commit and its tag carry the
+Release-Flow line of their day, and every line the flow ever wrote stays
+read (`flowTrailers`, `TestAnOlderFlowTrailerIsStillThisFlows`: read as
+foreign, a pending release's marker would be deleted as an attempt that
+never landed); and the names a release already written carries — its
+subject, its Release-Base and Release-Run trailers, its author, the run's
+workflow and job names, the intent's artifact, the markers' prefixes —
+stay read (`TestARealReleaseIsStillReadAsOne`, over v7.57.1's commit and
+tag). Changing any of them is a migration that keeps reading the
+older form, never an edit of the golden.
 
 ## Options considered
 
