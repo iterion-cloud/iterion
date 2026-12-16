@@ -96,9 +96,9 @@ func (r repo) lsTree(sha, dir string) ([]string, error) {
 
 // releaseCandidates lists, at a commit, the paths a release cut may realign:
 // every bots/<name>/manifest.yaml and examples/<name>/manifest.yaml, and
-// every non-test Go file under pkg/ that carries the word "Since" (a
-// superset of the files declaring a syntax-floor pin, which the shape then
-// parses).
+// every Go file pinFile admits (non-test, under pkg/, outside testdata/ and
+// vendor/) that carries the word "Since" (a superset of the files declaring
+// a syntax-floor pin, which the shape then parses).
 func (r repo) releaseCandidates(sha string) ([]string, error) {
 	out, err := r.run("ls-tree", "-r", "--name-only", "-z", sha, "--", "bots", "examples")
 	if err != nil {

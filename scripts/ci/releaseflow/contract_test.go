@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // refJobRun is the step the ref jobs of release.yml and desktop-release.yml
@@ -31,16 +34,31 @@ func TestTheRefJobsCommandLineIsAContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		i := strings.Index(string(src), "run: "+refJobRun+"\n")
-		if i < 0 {
-			t.Errorf("%s's ref job does not run the frozen command line %q", wf, refJobRun)
+		var doc struct {
+			Jobs map[string]struct {
+				Steps []struct {
+					Run string            `yaml:"run"`
+					Env map[string]string `yaml:"env"`
+				} `yaml:"steps"`
+			} `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(src, &doc); err != nil {
+			t.Fatalf("%s: %v", wf, err)
+		}
+		var env map[string]string
+		found := 0
+		for _, step := range doc.Jobs["ref"].Steps {
+			if step.Run == refJobRun {
+				env = step.Env
+				found++
+			}
+		}
+		if found != 1 {
+			t.Errorf("%s's ref job runs the frozen command line %q in %d steps, want exactly one", wf, refJobRun, found)
 			continue
 		}
-		step := string(src[max(0, i-400):i])
-		for _, env := range []string{"GH_TOKEN: ${{ github.token }}", "REF: ${{ github.ref }}"} {
-			if !strings.Contains(step, env) {
-				t.Errorf("%s's ref step does not set %q, which the frozen line reads", wf, env)
-			}
+		if want := map[string]string{"GH_TOKEN": "${{ github.token }}", "REF": "${{ github.ref }}"}; !maps.Equal(env, want) {
+			t.Errorf("%s's ref step sets %v, but the frozen line reads exactly %v", wf, env, want)
 		}
 	}
 	command, _, _ := strings.Cut(refJobRun, " >> ")
@@ -66,7 +84,15 @@ func TestTheRefJobsCommandLineIsAContract(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repoRoot, "scripts", "ci", "releaseflow", "main.go")); err != nil {
 		t.Errorf("the package the frozen line runs: %v", err)
 	}
-	// The step's env and the runner's own variables are all the helper gets.
+	// The step's env and the runner's own variables are all the helper gets:
+	// nothing of this process's environment leaks in.
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		t.Setenv(k, "")
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for k, v := range map[string]string{"GH_TOKEN": "a-token", "GITHUB_API_URL": "https://api.github.com", "GITHUB_GRAPHQL_URL": "https://api.github.com/graphql", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "iterion-cloud/iterion"} {
 		t.Setenv(k, v)
 	}

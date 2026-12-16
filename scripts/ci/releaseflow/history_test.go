@@ -19,7 +19,9 @@ import (
 // renamed; the release app's author dropped.
 func TestARealReleaseIsStillReadAsOne(t *testing.T) {
 	const base = "d630f2bd9f39b1be4e67b03f3522ffdf59369b76"
-	commit := "chore: release v7.57.1\n\n" + skipCI + "\n\nRelease-Flow: releaseflow/1\nRelease-Base: " + base + "\nRelease-Run: 49778280296\n"
+	// The bytes of `git log -1 --format=%B v7.57.1`, literally — never
+	// rebuilt from this program's constants, which may move.
+	commit := "chore: release v7.57.1\n\n[skip ci]\n\nRelease-Flow: releaseflow/1\nRelease-Base: d630f2bd9f39b1be4e67b03f3522ffdf59369b76\nRelease-Run: 49778280296\n"
 	tag := "Release 7.57.1\n\nRelease-Flow: releaseflow/1\n"
 	if !releaseMessage(strings.TrimRight(commit, "\n"), "7.57.1", base) {
 		t.Errorf("v7.57.1's commit message is not read as its release")

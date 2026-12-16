@@ -30,7 +30,8 @@ import (
 //     (the manifests a cut realigns): its engine floor
 //     `requires.iterion: ">= <version>"`, nothing else (bundle.PatchManifest
 //     over the base's bytes);
-//   - a non-test .go file under pkg/: syntax-floor pins a cut claims —
+//   - a Go file pinFile admits (non-test, under pkg/, outside testdata/ and
+//     vendor/): syntax-floor pins a cut claims —
 //     "next", or the next minor above the parent's release, other than the
 //     version itself — at the positions floorsalign rewrites (the value of
 //     a package-level const or var named *Since, or an int-keyed entry of
