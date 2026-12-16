@@ -210,6 +210,14 @@ dry run, botreplay's record and the engine's own direct birth. Each builds the
 preimage of the engine that runs the run and births it with
 `store.LaunchBirthInvocation` (`store.PersistLaunchBirth`).
 
+From P7b, the fork births through the port too, under the policy it reads
+before any effect. On a store that births legacy its child is a root born
+through `store.NewRunInvocation`, then saved whole, as before. On a store that
+births Exact it reads the parent through the read door and births the child
+Exact × Incarnation from a launch preimage (`store.FreezeRunLaunch`) of every
+fact it carries, its binding the parent's (D4); its status and checkpoint then
+go through the granular writers, never a save of the born document.
+
 **(c) Disposable stores.** `dryrun`, `botreplay` and `storetest` follow the real
 store's policy.
 
@@ -220,7 +228,7 @@ store's policy.
 
 On a store where `exact-births` is applied:
 - **Fresh launches and their children** are born Exact × Incarnation.
-- **Resume and fork of a legacy run** are typed refusals: relaunch instead.
+- **Resume and fork of a legacy run** are typed refusals: relaunch instead (the fork's is `runview.ErrForkOfLegacyRun`, P7b).
 - **`migrate to-cloud`** imports only finished runs, as read-only historical records. It refuses resumable or non-terminal runs with a typed error. A re-import replaces the record under `CheckRunFormatReplacement`.
 - **The invariant:** no legacy run is **born or executed** on a migrated store. Historical legacy records may exist.
 

@@ -263,7 +263,9 @@ const birthStoreImport = "github.com/iterion-cloud/iterion/pkg/store"
 // dispatcher's engine runner (pkg/dispatcher/engine_runner.go), the runview
 // in-process launch (pkg/runview/service_launch.go), dryrun (pkg/dryrun),
 // botreplay's record (pkg/botreplay) and the engine's own direct birth
-// (pkg/runtime/engine_run.go). A denied name at any of them is red.
+// (pkg/runtime/engine_run.go). Nor does the fork (Exact P7b,
+// pkg/runview/fork.go): a legacy child through store.NewRunInvocation, an
+// Exact one from its launch preimage. A denied name at any of them is red.
 var birthSites = map[string]birthSite{
 	"pkg/runview/subbot_invocation.go PrepareSubbotInvocation NewLegacyRunInvocation":      {count: 1, arm: "P7a #3954", policy: "a sub-bot child births legacy through its creation spec: under an exact policy the store refuses its explicit binding (ResolveBirth), and an exact parent is refused before (CheckSubbotBirthInvocation)"},
 	"pkg/runview/subbot_invocation.go SubbotLease.PrepareInvocation ReservedRunInvocation": {count: 1, arm: "P7a #3954", policy: "a reserved sub-bot child births legacy through its creation spec, refused as PrepareSubbotInvocation's is"},
@@ -271,7 +273,6 @@ var birthSites = map[string]birthSite{
 	"pkg/operatormcp/tools_local.go handleLocalRun CreateRun":                              {count: 1, arm: "P7a #3954", policy: "the operator MCP's local launch births legacy through CreateRun, refused under an exact policy (ResolveBirth)"},
 	"pkg/dispatcher/heartbeat_store.go heartbeatStore.CreateChildRun CreateChildRun":       {count: 1, arm: "P7a #3954", policy: "the heartbeat decorator forwards a child birth to the wrapped store's creation, which the store's birth inventory holds (birthPaths)"},
 	"pkg/dispatcher/heartbeat_store.go heartbeatStore.CreateChildRun CreateRun":            {count: 1, arm: "P7a #3954", policy: "the heartbeat decorator forwards a child birth to the wrapped store's creation, which the store's birth inventory holds (birthPaths)"},
-	"pkg/runview/fork.go Service.Fork CreateRun":                                           {count: 1, arm: "P7b #3955", policy: "a fork births legacy through CreateRun, refused under an exact policy (ResolveBirth)"},
 	"pkg/runview/detached.go Service.launchDetached CreateRun":                             {count: 1, arm: "detached launcher (no unit yet)", policy: "the detached launch births legacy through CreateRun for its `iterion run --background` subprocess, which holds the engine, refused under an exact policy (ResolveBirth)"},
 	"pkg/server/cloudpublisher/publisher.go Publisher.SubmitLaunch SaveParkedLaunchRun":    {count: 1, arm: "P8a #3957", policy: "the publisher's parked launch saves a whole document, refused under an exact policy (RequireLegacyBirth)"},
 }

@@ -119,6 +119,7 @@ pkg/runview/executor.go	BuildExecutor	LoadRunWithValueFormat	1	P5e: an API or ba
 pkg/runview/executor.go	SourceIssueIDOf	LoadRun	1	P5e: an API or background reader
 pkg/runview/executor.go	recordedMintedSecrets	LoadRun	1	P5e: an API or background reader
 pkg/runview/fork.go	(*Service).Fork	LoadRun	2	P5e: an API or background reader
+pkg/runview/fork.go	(*Service).Fork	PrepareRunInvocation	2	P5e: kept: a birth through the invocation port (NewRunInvocation for a legacy child, LaunchBirthInvocation for an Exact one); PrepareRunInvocation is a relay for its existing-run arm alone, whose read is the port's own line, and this caller takes the birth arms
 pkg/runview/log_origin.go	(*Service).checkLogProducerFailure	LoadRun	1	P5e: an API or background reader
 pkg/runview/log_origin.go	(*Service).resolveLogDecision	LoadRun	1	P5e: an API or background reader
 pkg/runview/node_changes.go	(*Service).NodeChanges	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)

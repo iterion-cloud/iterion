@@ -324,6 +324,13 @@ func (s *Server) handleForkRun(w http.ResponseWriter, r *http.Request) {
 			s.httpErrorFor(w, r, http.StatusBadRequest, "fork: %v", err)
 			return
 		}
+		// A legacy run on a store that births Exact runs is refused by name
+		// (ADR-181 D5b): the run's state, not a server fault, and its message
+		// tells the operator to relaunch, which the 500 arm would redact.
+		if errors.Is(err, runview.ErrForkOfLegacyRun) {
+			s.httpErrorFor(w, r, http.StatusConflict, "fork: %v", err)
+			return
+		}
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "fork: %v", err)
 		return
 	}
