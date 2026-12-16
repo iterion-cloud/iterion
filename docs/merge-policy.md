@@ -627,13 +627,21 @@ where nothing can skip the verification:
   from one value `update-brew-tap.sh` writes to another (a dotted numeric
   version, a 64-hex digest) — a line added, a comment, a `desc`, a Ruby
   interpolation or an empty digest is refused: the pull request's test merge
-  against its base. Any event but a pull request is refused.
+  against its base. Any event but a pull request is refused. A second step,
+  `scripts/ci/tap-formula-check.sh`, fed the same predicate, proves the values:
+  a formula the test merge moves must carry, for each platform, the sha256
+  `verify-release-cli.sh` prints for the release's binary signed by
+  `release.yml` at the tag its version names — downloaded with its `.sig` and
+  `.pem`, under cosign as `release.yml` installs it, the one step between the
+  two, on the predicate alone. Whoever can push to a tap branch can write any
+  digest; brew checks every download against the one that lands.
 - `internal/ciguard` holds the pieces together: the expression byte for byte
   on each job, `brand` without it and without `needs:` (a job whose dependency
   is skipped is skipped too, and passes), the verifier step unconditional (no
   `if:`, `continue-on-error`, `shell:` or `defaults:`) and fed the same
-  predicate, the compare link's title and the tap commit's subject, read from
-  a run of `brew-tap-pr.sh`, starting with it.
+  predicate, the formula check the same way with the job's token, behind
+  `release.yml`'s cosign installer alone, the compare link's title and the tap
+  commit's subject, read from a run of `brew-tap-pr.sh`, starting with it.
 
 The verdict that counts is the pull request's: the verifier judges the test
 merge against the base it was built on, and retargeting a pull request (an
@@ -655,8 +663,8 @@ the tap's writer takes the formula's hashes only from binaries authenticated
 by their cosign signature, `release.yml` at the tag
 (`scripts/ci/verify-release-cli.sh`), never from a `.sha256` sidecar, and a
 release whose binaries lack their `.sig` or `.pem` is passed over like one
-still building (the tap PR's `brand` check reads the shape of its diff, not
-its hashes);
+still building (the tap PR's `brand` check verifies the formula's hashes
+the same way, above);
 a cask left behind is caught up once its release holds the desktop ZIP; and
 nothing walks the tap back — `update-brew-tap.sh` never writes a version
 below the one a file carries, and `brew-tap-pr.sh` prepares a branch only
