@@ -37,8 +37,8 @@ func strictGuard(t *testing.T) {
 	t.Setenv(AllowPrivateHostsEnv, "")
 }
 
-// noProxy keeps git's HTTP connect on the address the fetch pins: a proxy in
-// the test's environment would resolve the name itself.
+// noProxy keeps the test's own connects direct, whatever proxy the test's
+// environment names; a fetch sets its own proxy over it.
 func noProxy(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"} {
@@ -161,10 +161,10 @@ func TestFetch_RefusesANameResolvingToLoopback(t *testing.T) {
 	}
 }
 
-// The fetch connects to the address the guard checked, not to a second
-// lookup of the name: the names below exist in no DNS, so git reaches the
-// origin only through the pinned address. The hatch is open because the
-// pinned address is loopback; the pin is the same at every strictness.
+// The fetch connects to the address the guard's lookup answers, not to a
+// lookup of git's own: the names below exist in no DNS, so git reaches the
+// origin only through the fetch's proxy, which dials the address the guard
+// admits. The hatch is open because that address is loopback.
 func TestFetch_ConnectsToTheAddressItChecked(t *testing.T) {
 	t.Setenv(AllowPrivateHostsEnv, "1")
 	noProxy(t)
@@ -177,7 +177,7 @@ func TestFetch_ConnectsToTheAddressItChecked(t *testing.T) {
 			f := &Fetcher{CacheDir: t.TempDir(), resolver: fakeResolver{tc.name: tc.answer}}
 			dir, err := f.Fetch(t.Context(), PluginSource{TenantID: "t1", Name: "p", GitURL: "http://" + tc.name + ":" + port(t, srv) + repo, Ref: "v1.0.0"})
 			if err != nil {
-				t.Fatalf("fetch through the pinned address: %v", err)
+				t.Fatalf("fetch through the guarded address: %v", err)
 			}
 			if hits.Load() == 0 {
 				t.Fatal("the origin received no request")

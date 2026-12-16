@@ -7,6 +7,7 @@ import (
 	"fmt"
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
 	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 	"os"
 	"os/exec"
@@ -96,6 +97,20 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Every git invocation of a network fetch connects through a proxy that
+	// admits the source's host alone and judges its address at connect time
+	// (gitproxy.Start): a redirect or a packfile URI the remote names never
+	// reaches another host, and a DNS answer that changes after the
+	// pre-check meets the guard again.
+	var proxyEnv []string
+	if rem.host != "" {
+		endpoint, stop, err := gitproxy.Start(rem.host, gitproxy.Options{Strict: rem.strict, Resolver: f.resolver})
+		if err != nil {
+			return "", fmt.Errorf("pluginsource: fetch of %q: %w", s.Name, err)
+		}
+		defer stop()
+		proxyEnv = gitproxy.Env(endpoint)
+	}
 	if err := os.MkdirAll(f.CacheDir, 0o700); err != nil {
 		return "", err
 	}
@@ -115,18 +130,18 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	}
 	defer os.RemoveAll(staging) // no-op once the rename has moved it away
 
-	if err := f.git(ctx, staging, cred, rem.config, "init", "--quiet"); err != nil {
+	if err := f.git(ctx, staging, cred, proxyEnv, "init", "--quiet"); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, rem.config, "remote", "add", "origin", rem.url); err != nil {
+	if err := f.git(ctx, staging, cred, proxyEnv, "remote", "add", "origin", rem.url); err != nil {
 		return "", err
 	}
 	// --end-of-options: the ref is the team's text, never an option of the
 	// fetch (`--upload-pack=<cmd>` would name a program to run).
-	if err := f.git(ctx, staging, cred, rem.config, "fetch", "--depth", "1", "--end-of-options", "origin", s.Ref); err != nil {
+	if err := f.git(ctx, staging, cred, proxyEnv, "fetch", "--depth", "1", "--end-of-options", "origin", s.Ref); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, rem.config, "checkout", "--force", "FETCH_HEAD"); err != nil {
+	if err := f.git(ctx, staging, cred, proxyEnv, "checkout", "--force", "FETCH_HEAD"); err != nil {
 		return "", err
 	}
 	if err := dropGitMetadata(staging); err != nil {
@@ -298,9 +313,9 @@ func (f *Fetcher) lockKey(ctx context.Context, key string) (func(), error) {
 // message — the same use-by-reference discipline the mounted run secrets
 // follow.
 //
-// config is the remote's pin (guardRemote), passed to every invocation of a
-// fetch so no command of it connects anywhere else.
-func (f *Fetcher) git(ctx context.Context, dir, cred string, config []string, args ...string) error {
+// env is the fetch's proxy (gitproxy.Env), appended to the environment of
+// every invocation of a fetch so no command of it connects anywhere else.
+func (f *Fetcher) git(ctx context.Context, dir, cred string, env []string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, FetchTimeout)
 	defer cancel()
 
@@ -314,7 +329,6 @@ func (f *Fetcher) git(ctx context.Context, dir, cred string, config []string, ar
 	if !f.AllowFileTransport {
 		pre = append(pre, "-c", "protocol.file.allow=never")
 	}
-	pre = append(pre, config...)
 	cmd := exec.CommandContext(ctx, "git", append(pre, gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)...)
 	// A network fetch forks git-remote-https, which inherits the pipes
 	// CombinedOutput reads. Killing only git leaves that helper running and
@@ -328,6 +342,7 @@ func (f *Fetcher) git(ctx context.Context, dir, cred string, config []string, ar
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_SYSTEM=/dev/null",
 	)
+	cmd.Env = append(cmd.Env, env...)
 	if cred != "" {
 		helper, cleanup, err := askpassHelper(cred)
 		if err != nil {
@@ -377,7 +392,9 @@ func redact(s, cred string) string {
 // v2: the tenant and the secret join the key, and the tree has no .git.
 // v3: a tree is fetched only from a host the public-host guard admitted, and
 // a cached tree is served without the guard running again.
-const cacheLayout = "v3"
+// v4: every connect of the fetch went through the connect-time proxy, which
+// admits the source's host alone.
+const cacheLayout = "v4"
 
 // cacheKey derives a stable, filesystem-safe directory name for a source's
 // checkout. Hashing the URL keeps credentials-in-URL and path separators out

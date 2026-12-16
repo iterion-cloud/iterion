@@ -67,19 +67,19 @@ func MaterializePin(ctx context.Context, source, pin, dest string) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return fmt.Errorf("git: materialize %s: create %s: %w", pin, dest, err)
 	}
-	if _, err := cloneGitOutput(ctx, "init", "--quiet", dest); err != nil {
+	if _, err := cloneGitOutput(ctx, nil, "init", "--quiet", dest); err != nil {
 		return err
 	}
 	// The pin as the refspec. A host that refuses to serve a reachable object
 	// id reports ITS error here: falling back to a branch would install
 	// something nobody asked for under a name that says otherwise.
-	if _, err := cloneGitOutput(ctx, "-C", dest, "fetch", "--depth", "1", url, pin); err != nil {
+	if _, err := cloneGitOutput(ctx, nil, "-C", dest, "fetch", "--depth", "1", url, pin); err != nil {
 		return err
 	}
-	if _, err := cloneGitOutput(ctx, "-C", dest, "checkout", "--detach", "--quiet", "FETCH_HEAD"); err != nil {
+	if _, err := cloneGitOutput(ctx, nil, "-C", dest, "checkout", "--detach", "--quiet", "FETCH_HEAD"); err != nil {
 		return err
 	}
-	head, err := cloneGitOutput(ctx, "-C", dest, "rev-parse", "HEAD")
+	head, err := cloneGitOutput(ctx, nil, "-C", dest, "rev-parse", "HEAD")
 	if err != nil {
 		return err
 	}

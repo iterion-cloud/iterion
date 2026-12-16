@@ -14,7 +14,9 @@ import (
 // it. The redirect target records every request it receives; it must
 // receive none. The source is named through the resolver seam and admitted
 // by the private-host hatch (both servers are on loopback), and it must be
-// reached: a fetch the host guard refused would prove nothing here.
+// reached: a fetch the host guard refused would prove nothing here. The
+// target sits on the source's own host name, so the fetch's proxy admits it
+// and the redirect rule alone keeps git off it.
 func TestFetch_DoesNotFollowARedirectToAnotherOrigin(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
@@ -30,7 +32,7 @@ func TestFetch_DoesNotFollowARedirectToAnotherOrigin(t *testing.T) {
 	defer target.Close()
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
-		http.Redirect(w, r, target.URL+r.URL.RequestURI(), http.StatusFound)
+		http.Redirect(w, r, "http://git.redirect.test:"+port(t, target)+r.URL.RequestURI(), http.StatusFound)
 	}))
 	defer source.Close()
 

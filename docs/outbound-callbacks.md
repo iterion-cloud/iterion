@@ -125,7 +125,8 @@ attacker-influenced. Before delivering, iterion vets it
 
 - scheme must be `http` or `https`;
 - the host must resolve **exclusively** to public-unicast addresses —
-  loopback, link-local, RFC-1918 private ranges, the shared CGNAT space
+  loopback, link-local, RFC-1918 private ranges, "this network"
+  (`0.0.0.0/8`), the shared CGNAT space
   (`100.64.0.0/10`), the IETF-protocol IPv4 block (`192.0.0.0/24`),
   site-local `fec0::/10`, cloud-metadata endpoints (e.g. `169.254.169.254`,
   Azure's `168.63.129.16`) and the IPv6 transition addresses that carry one

@@ -25,6 +25,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/botregistry"
 	"github.com/iterion-cloud/iterion/pkg/bundle"
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
 )
 
 // Options configures an install.
@@ -58,7 +59,9 @@ type Options struct {
 	// host (a cloud marketplace entry): it is never read in place as a path
 	// of this host, and it is cloned without links and without git's local
 	// transport (gitlib.ShallowCloneWithoutLinks), so no subpath, index entry
-	// or file of the clone can lead a read out of it.
+	// or file of the clone can lead a read out of it. The clone goes through
+	// the connect-time guard (gitproxy.CloneUntrusted): https only, to a
+	// public host, every connect of git admitted to that host alone.
 	RemoteOnly bool
 }
 
@@ -483,7 +486,7 @@ func resolveRepoRoot(ctx context.Context, source, ref string, remoteOnly bool) (
 	cleanup = func() {}
 	clone := gitlib.ShallowClone
 	if remoteOnly {
-		clone = gitlib.ShallowCloneWithoutLinks
+		clone = gitproxy.CloneUntrusted
 	} else if info, statErr := os.Stat(source); statErr == nil && info.IsDir() {
 		abs, e := filepath.Abs(source)
 		if e != nil {

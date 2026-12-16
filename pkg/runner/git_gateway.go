@@ -16,6 +16,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/queue"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/secrets"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
 	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -183,12 +184,12 @@ func (r *Runner) startRunGitGateway(ctx context.Context, msg *queue.RunMessage, 
 		if herr != nil {
 			return nil, fmt.Errorf("runner: git gateway: %w", herr)
 		}
-		endpoint, stop, perr := startCloneGuardProxy(host, strict)
+		endpoint, stop, perr := gitproxy.Start(host, gitproxy.Options{Strict: strict})
 		if perr != nil {
 			return nil, fmt.Errorf("runner: git gateway: %w", perr)
 		}
 		closers = append(closers, stop)
-		gitEnv = cloneGuardEnv(endpoint)
+		gitEnv = gitproxy.Env(endpoint)
 	}
 
 	parent := filepath.Join(r.cfg.WorkDir, "gitgw")

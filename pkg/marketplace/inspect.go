@@ -12,6 +12,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/botregistry"
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/plugin"
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
 )
 
 // SourceInfo is what InspectSource reads out of a submitted source: the
@@ -156,7 +157,13 @@ func materializeSource(ctx context.Context, source, ref string, allowLocal bool)
 		return "", cleanup, terr
 	}
 	dest := filepath.Join(tmp, "repo")
-	if cerr := gitlib.ShallowCloneWithoutLinks(ctx, source, ref, dest); cerr != nil {
+	clone := gitproxy.CloneUntrusted
+	if allowLocal {
+		clone = func(ctx context.Context, source, ref, dest string) error {
+			return gitlib.ShallowCloneWithoutLinks(ctx, source, ref, dest)
+		}
+	}
+	if cerr := clone(ctx, source, ref, dest); cerr != nil {
 		_ = os.RemoveAll(tmp)
 		return "", func() {}, cerr
 	}
