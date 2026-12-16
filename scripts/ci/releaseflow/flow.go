@@ -72,7 +72,7 @@ var excludedTargets = map[string]string{
 // fixedReleasePaths are the files every cut writes, each by its declared
 // writer: release-it's bump, the changelog infile, scripts/sync-chart-version.sh
 // and cmd/corpus-reading --cut.
-var fixedReleasePaths = []string{"package.json", "CHANGELOG.md", "charts/iterion/Chart.yaml", "internal/mdcode/testdata/committed-reading.txt"}
+var fixedReleasePaths = []string{"package.json", "CHANGELOG.md", chartFile, corpusGolden}
 
 var (
 	// releaseVersion is the one shape of a release: X.Y.Z, no prerelease,
@@ -532,11 +532,12 @@ func (f *flow) findRelease(ctx context.Context, version, base, branch string) (r
 	// Any writer with contents: write can create a marker and a signed bot
 	// commit: the commit is adopted only when its change is exactly the
 	// change the run derived and recorded, of a version admissible for that
-	// run's event and input. The commit is held to the recorded digest, not
-	// re-derived: this helper is main's of its own moment, and a change on
-	// main since the cut to what derives — the floor registry's names, the
-	// aligner, the corpus reader, the changelog header — would refuse the
-	// release the cut derived (ADR-187, amended by #4402).
+	// run's event and input, in the shape a release writes (releaseShape).
+	// The commit is held to the recorded digest, not re-derived: this
+	// helper is main's of its own moment, and a change on main since the cut
+	// to what derives — the floor registry's names, the aligner, the corpus
+	// reader, the changelog header — would refuse the release the cut
+	// derived (ADR-187, amended by #4402).
 	if err := f.fetchTags(); err != nil {
 		return rc, false, err
 	}
@@ -549,6 +550,9 @@ func (f *flow) findRelease(ctx context.Context, version, base, branch string) (r
 	}
 	if err := intentMatches(in, rc, run, carried); err != nil {
 		return rc, false, fmt.Errorf("%s is not what its run recorded: not adopted: %w", child, err)
+	}
+	if err := f.releaseShape(base, version, carried); err != nil {
+		return rc, false, fmt.Errorf("%s is not a release's change: not adopted: %w", child, err)
 	}
 	return rc, true, nil
 }

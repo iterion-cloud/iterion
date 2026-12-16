@@ -981,7 +981,12 @@ or the frontend's sources, and on dispatch.
 
 **What is trusted.** No commit message, committer, author, handover or
 marker is: the run's recorded intent (with the digest of the change the
-cut derived) and the run proof are. The first job finishes a pending release — wherever on `main` or its
+cut derived), the run proof, and the shape of a release's change are. The
+intent's origin is proven by time windows against a run whose untrusted
+prepare job holds an artifact token of its own, so the change must also be
+what a release writes, the way it writes it: versions, engine floors and
+pin literals recomputed from the parent, and the CHANGELOG and corpus
+golden as data. The first job finishes a pending release — wherever on `main` or its
 line it landed, even below the tip — and `release.yml`'s `ref` job
 publishes a tag, on the pending and the done path alike, only when the
 commit is GitHub-signed, carried by no pull request, named by a run the

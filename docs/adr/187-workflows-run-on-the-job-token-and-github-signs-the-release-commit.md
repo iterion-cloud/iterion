@@ -680,12 +680,31 @@ release, and two things made that re-derivation diverge from the cut:
    with main's build of its moment.
 3. Admissibility is unchanged: main's hold and bounds judge the facts the
    intent recorded (event, input, the base's release, the recommendation).
+4. The commit's change must have the shape a release writes, whatever the
+   intent records (`releaseShape`): package.json's and the chart's version,
+   a manifest's engine floor, the release literals of package-level pins —
+   each byte for byte what the cut's writers produce over the base for the
+   version — and the CHANGELOG and corpus golden, which are data nothing
+   executes; any other path, or any other edit, is refused. Every rule reads
+   the parent and the version alone, so no later change on main refuses a
+   release it judges. Decided by jo on 2026-12-16 after the review below.
 
-**What it gives up.** The re-derivation was a second, independent
-calculation: it would catch a cut whose own code was wrong and that main
-fixed since. That is not the threat the check answers — a commit or a tag a
-second writer forged — and the recorded intent, which no other token can
-add to the run, answers it.
+**What it gives up, and why the shape is there.** The re-derivation was a
+second, independent calculation of the commit's content. Without it, the
+content rests on the intent artifact, and the intent's origin is proven by
+time windows only: it must be created after the run's prepare job completed
+and inside the publish job's window, but that prepare job, which runs
+release-it and its dependencies and is untrusted by design, holds an
+artifact token of the same run. Whether that token stays usable once its
+job ended is a platform property this record does not rely on: if it does,
+a planted intent plus a commit by another writer on main or a release line
+— which the rulesets keep to the release app — would publish any in-place
+change the intent named (a rewritten `release.yml`, proven in the
+fixture). The
+shape keeps that to data and version numbers: what such a release builds is
+the base's code. A wrong CHANGELOG text or a re-pinned corpus golden still
+passes it, and the re-derivation no longer catches a cut whose own code was
+wrong.
 
 **What stays exposed.** The recovery of a run that lost its intent ("Re-run
 all jobs") re-derives with main's helper of its moment. A floor pin added,

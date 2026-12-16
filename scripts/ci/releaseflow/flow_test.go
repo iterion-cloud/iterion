@@ -1125,8 +1125,16 @@ func TestPublishWritesNothingWithoutTheReleaseAppsToken(t *testing.T) {
 // intent recorded.
 func forgeRelease(t *testing.T, w *world, files map[string]string) string {
 	t.Helper()
-	ctx := context.Background()
 	recordTrueIntent(t, w, "1.1.0", punctuated)
+	return forgeCommit(t, w, files)
+}
+
+// forgeCommit writes what forgeRelease's second token writes — the pending
+// marker on the base and the GitHub-signed bot commit of v1.1.0 carrying
+// files, naming the live run — and records no intent.
+func forgeCommit(t *testing.T, w *world, files map[string]string) string {
+	t.Helper()
+	ctx := context.Background()
 	other := w.gh.client()
 	if err := other.CreateRef(ctx, "refs/"+pendingRef("1.1.0"), w.baseSHA); err != nil {
 		t.Fatal(err)
