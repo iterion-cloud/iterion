@@ -774,19 +774,26 @@ func handleLocalRun(ctx context.Context, s *Server, raw json.RawMessage) (string
 var ErrLocalRunNotBornExact = fmt.Errorf("%w: the operator MCP's local run is executed by a detached runner whose launch it cannot freeze, and this store births Exact runs only: launch it with `iterion run`", store.ErrBirthRefused)
 
 // birthLocalRun births the run doc a local_run pre-creates through the
-// store's birth port (ADR-181 D3) under its birth policy: on a store that
-// births legacy, the doc this tool has always created — its workflow name and
-// inputs, running — which the detached runner's engine claims, stamps and
-// saves as every legacy start does; on a store that births Exact, a typed
-// refusal before any effect (ErrLocalRunNotBornExact). The store reads its
-// policy again inside the birth.
+// store's birth port (ADR-181 D3) under the store's birth policy, read here
+// (birthLocalRunUnder).
 func birthLocalRun(ctx context.Context, st store.RunStore, runID, workflowName string, inputs map[string]any) error {
 	policy, err := store.BirthPolicyOf(ctx, st)
 	if err != nil {
 		return err
 	}
-	if err := refuseExactLocalRun(policy); err != nil {
-		return err
+	return birthLocalRunUnder(ctx, st, policy, runID, workflowName, inputs)
+}
+
+// birthLocalRunUnder births the local_run doc under policy, st's birth
+// policy: on a store that births legacy, the doc this tool has always created
+// — its workflow name and inputs, running — which the detached runner's
+// engine claims, stamps and saves as every legacy start does; under any other
+// policy, a typed refusal before any effect (ErrLocalRunNotBornExact). The
+// refusal is this function's own: the preimage leaves the binding to the
+// store, which births it Exact × Incarnation on a store that births exact.
+func birthLocalRunUnder(ctx context.Context, st store.RunStore, policy store.BirthPolicy, runID, workflowName string, inputs map[string]any) error {
+	if policy != store.LegacyBirths {
+		return ErrLocalRunNotBornExact
 	}
 	launch, err := store.FreezeRunLaunch(ctx, &store.Run{ID: runID, WorkflowName: workflowName, Inputs: inputs})
 	if err != nil {
@@ -794,15 +801,6 @@ func birthLocalRun(ctx context.Context, st store.RunStore, runID, workflowName s
 	}
 	_, err = store.PersistLaunchBirth(ctx, st, launch)
 	return err
-}
-
-// refuseExactLocalRun is ErrLocalRunNotBornExact for a store that births
-// anything but legacy, nil for one that births legacy.
-func refuseExactLocalRun(policy store.BirthPolicy) error {
-	if policy != store.LegacyBirths {
-		return ErrLocalRunNotBornExact
-	}
-	return nil
 }
 
 func handleLocalResume(ctx context.Context, s *Server, raw json.RawMessage) (string, bool, error) {

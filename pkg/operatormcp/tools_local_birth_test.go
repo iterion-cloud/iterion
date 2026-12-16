@@ -35,14 +35,19 @@ func TestLocalRunDocKeepsTheLegacyRecord(t *testing.T) {
 // TestLocalRunRefusesAStoreThatBirthsExact (ADR-181 D3, D5b): local_run
 // cannot birth the launch preimage of the detached `iterion run
 // --background` that executes it, whose engine options this server does not
-// build, so on a store whose policy births exact it is refused, typed
-// (ErrLocalRunNotBornExact, a store.ErrBirthRefused), before birthLocalRun
-// freezes anything; a store that births legacy is let through.
+// build, so under a policy that births exact its birth is refused, typed
+// (ErrLocalRunNotBornExact, a store.ErrBirthRefused), before any effect: no
+// run is born. The store below births legacy, so a birth that ignored the
+// policy it was handed would land in it.
 func TestLocalRunRefusesAStoreThatBirthsExact(t *testing.T) {
-	if err := refuseExactLocalRun(store.ExactBirths); !errors.Is(err, ErrLocalRunNotBornExact) || !errors.Is(err, store.ErrBirthRefused) {
-		t.Fatalf("local_run on a store that births exact: %v, want ErrLocalRunNotBornExact", err)
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := refuseExactLocalRun(store.LegacyBirths); err != nil {
-		t.Fatalf("local_run on a store that births legacy: %v", err)
+	if err := birthLocalRunUnder(t.Context(), st, store.ExactBirths, "refused", "main", map[string]any{"target": "prod"}); !errors.Is(err, ErrLocalRunNotBornExact) || !errors.Is(err, store.ErrBirthRefused) {
+		t.Fatalf("local_run under a policy that births exact: %v, want ErrLocalRunNotBornExact", err)
+	}
+	if ids, err := st.ListRuns(t.Context()); err != nil || len(ids) != 0 {
+		t.Fatalf("the store holds runs %v (%v), want none", ids, err)
 	}
 }
