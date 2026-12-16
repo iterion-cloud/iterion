@@ -2,10 +2,11 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/git"
@@ -64,21 +65,30 @@ func InstallWith(ctx context.Context, opts InstallOptions) (string, error) {
 	} else if opts.Ref != "" {
 		return "", fmt.Errorf("plugin: ref %q given for local source %q (refs apply to git sources only)", opts.Ref, src)
 	}
+	// Every read below goes through the source root: a subpath or a file
+	// that links out of the source fails the install rather than copying a
+	// file of this host into the plugin.
+	var fsys fs.FS = dirFS(srcDir)
 	if opts.Subpath != "" {
 		// The subpath is operator/marketplace input; reject anything that would
 		// escape the source root (absolute paths, ".." traversal).
 		if !filepath.IsLocal(opts.Subpath) {
 			return "", fmt.Errorf("plugin: subpath %q escapes the source root", opts.Subpath)
 		}
+		sub, serr := fs.Sub(fsys, filepath.ToSlash(filepath.Clean(opts.Subpath)))
+		if serr != nil {
+			return "", fmt.Errorf("plugin: subpath %q: %w", opts.Subpath, serr)
+		}
+		fsys = sub
 		srcDir = filepath.Join(srcDir, opts.Subpath)
 	}
 	var m *Manifest
 	synthesized := false
-	if data, rerr := os.ReadFile(filepath.Join(srcDir, ManifestFile)); rerr == nil {
+	if data, rerr := fs.ReadFile(fsys, ManifestFile); rerr == nil {
 		if m, err = ParseManifest(data); err != nil {
 			return "", err
 		}
-	} else if os.IsNotExist(rerr) {
+	} else if errors.Is(rerr, fs.ErrNotExist) {
 		// No plugin.yaml — treat the source as a public skill library: collect
 		// its bare skills and synthesize a skills-only manifest so it becomes a
 		// first-class, enable/disable-able plugin. The name derives from the
@@ -87,7 +97,7 @@ func InstallWith(ctx context.Context, opts InstallOptions) (string, error) {
 		if opts.Subpath != "" {
 			nameSrc = opts.Subpath
 		}
-		if m, err = SynthesizeSkillsManifest(nameSrc, srcDir); err != nil {
+		if m, err = synthesizeSkillsManifest(nameSrc, fsys, srcDir); err != nil {
 			return "", err
 		}
 		synthesized = true
@@ -104,7 +114,7 @@ func InstallWith(ctx context.Context, opts InstallOptions) (string, error) {
 			return "", rmErr
 		}
 	}
-	if err := copyTree(srcDir, dest); err != nil {
+	if err := copyTree(fsys, dest); err != nil {
 		return "", fmt.Errorf("plugin: install %q: %w", m.Name, err)
 	}
 	// Persist the synthesized manifest into the install dir (the source had
@@ -132,37 +142,34 @@ func isGitURL(s string) bool {
 		strings.HasPrefix(s, "git@") || strings.HasSuffix(s, ".git")
 }
 
-// copyTree recursively copies srcDir into dstDir (files + dirs), skipping a
-// nested .git directory so a cloned plugin doesn't carry its repo metadata.
-func copyTree(srcDir, dstDir string) error {
-	entries, err := os.ReadDir(srcDir)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dstDir, 0o755); err != nil {
-		return err
-	}
-	// Stable order for deterministic installs.
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	for _, e := range entries {
-		if e.Name() == ".git" {
-			continue
-		}
-		s := filepath.Join(srcDir, e.Name())
-		d := filepath.Join(dstDir, e.Name())
-		if e.IsDir() {
-			if err := copyTree(s, d); err != nil {
-				return err
-			}
-			continue
-		}
-		data, err := os.ReadFile(s)
+// copyTree copies the plugin tree fsys into dstDir (files + dirs), skipping a
+// nested .git so a cloned plugin doesn't carry its repo metadata. Files are
+// read through fsys: a link inside the source is copied as the file it names,
+// and one that leads out of the source fails the copy.
+func copyTree(fsys fs.FS, dstDir string) error {
+	return fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(d, data, 0o644); err != nil {
+		if p != "." && d.Name() == ".git" {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		dst := filepath.Join(dstDir, filepath.FromSlash(p))
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			if fi, serr := fs.Stat(fsys, p); serr == nil && fi.IsDir() {
+				return fmt.Errorf("%s links to a directory: an install copies files, so place the directory itself in the plugin", p)
+			}
+		}
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
 			return err
 		}
-	}
-	return nil
+		return os.WriteFile(dst, data, 0o644)
+	})
 }

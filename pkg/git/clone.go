@@ -26,22 +26,45 @@ func ShallowClone(ctx context.Context, url, ref, dest string) error {
 	if err := ValidateCloneSource(url); err != nil {
 		return err
 	}
-	if fullCommitSHA.MatchString(ref) {
-		return shallowCloneCommit(ctx, url, ref, dest)
-	}
-	return shallowCloneNamedRef(ctx, url, ref, dest)
+	return shallowClone(ctx, url, ref, dest)
 }
 
-func shallowCloneNamedRef(ctx context.Context, url, ref, dest string) error {
-	args := namedRefCloneArgs(url, ref, dest)
+// ShallowCloneWithoutLinks is ShallowClone for a tree read on behalf of a
+// party who does not own this host — a submission inspected server-side. A
+// symbolic link in the repository is checked out as a plain file holding the
+// link's text (core.symlinks=false, git's own mode where links are
+// unavailable), so no read of the clone can follow one to a file of the host.
+// The setting is written into the clone's config before any checkout, so the
+// commit-pin path's later checkout honours it too.
+func ShallowCloneWithoutLinks(ctx context.Context, url, ref, dest string) error {
+	if err := ValidateCloneSource(url); err != nil {
+		return err
+	}
+	return shallowCloneWithoutLinks(ctx, url, ref, dest)
+}
+
+func shallowCloneWithoutLinks(ctx context.Context, url, ref, dest string) error {
+	return shallowClone(ctx, url, ref, dest, "--config", "core.symlinks=false")
+}
+
+// shallowClone runs the clone of an already validated url.
+func shallowClone(ctx context.Context, url, ref, dest string, cloneConfig ...string) error {
+	if fullCommitSHA.MatchString(ref) {
+		return shallowCloneCommit(ctx, url, ref, dest, cloneConfig...)
+	}
+	return shallowCloneNamedRef(ctx, url, ref, dest, cloneConfig...)
+}
+
+func shallowCloneNamedRef(ctx context.Context, url, ref, dest string, cloneConfig ...string) error {
+	args := namedRefCloneArgs(url, ref, dest, cloneConfig...)
 	if err := runCloneGit(ctx, args...); err != nil {
 		return fmt.Errorf("git clone %s: %w", url, err)
 	}
 	return nil
 }
 
-func namedRefCloneArgs(url, ref, dest string) []string {
-	args := []string{"clone", "--depth", "1", "--single-branch"}
+func namedRefCloneArgs(url, ref, dest string, cloneConfig ...string) []string {
+	args := append(append([]string{"clone"}, cloneConfig...), "--depth", "1", "--single-branch")
 	if ref != "" {
 		args = append(args, "--branch", ref)
 	}
@@ -53,11 +76,11 @@ func namedRefCloneArgs(url, ref, dest string) []string {
 // object pin, detaches at it and proves that HEAD is byte-for-byte the pin.
 // Git hosts that disallow fetching reachable SHA wants report the fetch error;
 // silently falling back to a default branch would violate the lock contract.
-func shallowCloneCommit(ctx context.Context, url, ref, dest string) error {
+func shallowCloneCommit(ctx context.Context, url, ref, dest string, cloneConfig ...string) error {
 	if !fullCommitSHA.MatchString(ref) {
 		return fmt.Errorf("commit ref must be a lowercase 40-character SHA")
 	}
-	if err := runCloneGit(ctx, commitCloneArgs(url, dest)...); err != nil {
+	if err := runCloneGit(ctx, commitCloneArgs(url, dest, cloneConfig...)...); err != nil {
 		return fmt.Errorf("git clone %s: %w", url, err)
 	}
 	if err := runCloneGit(ctx, "-C", dest, "fetch", "--depth", "1", "origin", ref); err != nil {
@@ -76,8 +99,8 @@ func shallowCloneCommit(ctx context.Context, url, ref, dest string) error {
 	return nil
 }
 
-func commitCloneArgs(url, dest string) []string {
-	return []string{"clone", "--depth", "1", "--single-branch", "--no-checkout", "--", url, dest}
+func commitCloneArgs(url, dest string, cloneConfig ...string) []string {
+	return append(append([]string{"clone"}, cloneConfig...), "--depth", "1", "--single-branch", "--no-checkout", "--", url, dest)
 }
 
 func runCloneGit(ctx context.Context, args ...string) error {

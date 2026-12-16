@@ -786,6 +786,11 @@ type Server struct {
 	// MarketplaceEnabled).
 	marketplace marketplace.Store
 
+	// marketplaceInspect overrides how a submission's source is inspected.
+	// nil (production) picks by mode: a cloud submitter is inspected through
+	// marketplace.InspectRemoteSource, a local one through InspectSource.
+	marketplaceInspect func(ctx context.Context, source, ref, path string) (*marketplace.SourceInfo, error)
+
 	// redis is the optional Valkey client backing the distributed state
 	// stores (see Config.Redis).
 	redis *valkey.Client

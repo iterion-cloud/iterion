@@ -24,7 +24,32 @@ func newCloudMarketplaceServer(t *testing.T) *Server {
 		Marketplace: store,
 	}, iterlog.New(iterlog.LevelError, nil))
 	srv.handler = srv.mux
+	// The fixtures are local repositories, which the cloud inspector refuses
+	// (TestMarketplace_CloudSubmitNeverReadsAServerPath): these tests are
+	// about moderation, so they inspect the fixture in place.
+	srv.marketplaceInspect = marketplace.InspectSource
 	return srv
+}
+
+// A cloud submitter names a repository, never a path of the server: a local
+// directory holding a valid bot is refused, and nothing of it is read back.
+func TestMarketplace_CloudSubmitNeverReadsAServerPath(t *testing.T) {
+	repo := t.TempDir()
+	writeFixtureBundle(t, repo, "serverpathbot")
+	srv := newCloudMarketplaceServer(t)
+	srv.marketplaceInspect = nil // production: chosen by mode
+
+	user := &auth.Identity{UserID: "u1", TeamID: "orgA"}
+	rec := doAs(t, srv, user, http.MethodPost, "/api/v1/marketplace/submit", `{"repo_url":"`+repo+`","scope":"public"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("cloud submit of a server path = %d, want 400; %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "serverpathbot") {
+		t.Fatalf("the refusal carries what the server path holds: %s", rec.Body.String())
+	}
+	if _, ok, err := srv.marketplace.Get(t.Context(), "serverpathbot"); err != nil || ok {
+		t.Fatalf("a server path became an entry: ok=%v err=%v", ok, err)
+	}
 }
 
 // doAs issues a request carrying the given identity in its context (the

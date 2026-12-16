@@ -38,6 +38,19 @@ type SourceInfo struct {
 // but malformed plugin.yaml propagates as-is — never silently reread as a
 // bot. When both probes miss, the returned error carries both causes.
 func InspectSource(ctx context.Context, source, ref, path string) (*SourceInfo, error) {
+	return inspectSource(ctx, source, ref, path, true)
+}
+
+// InspectRemoteSource is InspectSource for a submitter who does not own this
+// host: source must be a git URL — a path on the server is never read in
+// place — and the clone holds no symbolic link (see
+// gitlib.ShallowCloneWithoutLinks), so the inspection reads only what the
+// repository itself carries.
+func InspectRemoteSource(ctx context.Context, source, ref, path string) (*SourceInfo, error) {
+	return inspectSource(ctx, source, ref, path, false)
+}
+
+func inspectSource(ctx context.Context, source, ref, path string, allowLocal bool) (*SourceInfo, error) {
 	if strings.TrimSpace(source) == "" {
 		return nil, fmt.Errorf("marketplace: a git URL or local path is required")
 	}
@@ -46,7 +59,7 @@ func InspectSource(ctx context.Context, source, ref, path string) (*SourceInfo, 
 		ref = srcRef
 	}
 
-	root, cleanup, err := materializeSource(ctx, url, ref)
+	root, cleanup, err := materializeSource(ctx, url, ref, allowLocal)
 	if err != nil {
 		return nil, err
 	}
@@ -115,25 +128,31 @@ func splitSourceRef(src string) (url, ref string) {
 	return src, ""
 }
 
-// materializeSource resolves source to a local directory exactly once: a
-// local directory is used in place (cleanup is a no-op); anything else is
-// shallow-cloned into a temp dir (ShallowClone validates the URL via
-// gitlib.ValidateCloneSource before spawning git).
-func materializeSource(ctx context.Context, source, ref string) (root string, cleanup func(), err error) {
+// materializeSource resolves source to a local directory exactly once: when
+// allowLocal, a local directory is used in place (cleanup is a no-op);
+// anything else is shallow-cloned into a temp dir without symbolic links
+// (the clone validates the URL via gitlib.ValidateCloneSource before
+// spawning git). The clone is only inspected, never installed, so a link
+// checked out as its text costs nothing.
+func materializeSource(ctx context.Context, source, ref string, allowLocal bool) (root string, cleanup func(), err error) {
 	cleanup = func() {}
-	if info, statErr := os.Stat(source); statErr == nil && info.IsDir() {
-		abs, aerr := filepath.Abs(source)
-		if aerr != nil {
-			return "", cleanup, aerr
+	// Without allowLocal, not even a stat: whether a server path exists is
+	// the host's to know.
+	if allowLocal {
+		if info, statErr := os.Stat(source); statErr == nil && info.IsDir() {
+			abs, aerr := filepath.Abs(source)
+			if aerr != nil {
+				return "", cleanup, aerr
+			}
+			return abs, cleanup, nil
 		}
-		return abs, cleanup, nil
 	}
 	tmp, terr := os.MkdirTemp("", "iterion-marketplace-inspect-*")
 	if terr != nil {
 		return "", cleanup, terr
 	}
 	dest := filepath.Join(tmp, "repo")
-	if cerr := gitlib.ShallowClone(ctx, source, ref, dest); cerr != nil {
+	if cerr := gitlib.ShallowCloneWithoutLinks(ctx, source, ref, dest); cerr != nil {
 		_ = os.RemoveAll(tmp)
 		return "", func() {}, cerr
 	}

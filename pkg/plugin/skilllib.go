@@ -1,9 +1,11 @@
 package plugin
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,12 +21,18 @@ import (
 // third-party skill pack should be opt-in). Returns an error when no skill
 // files are found, so the caller can report that the repo is not installable.
 func SynthesizeSkillsManifest(name, dir string) (*Manifest, error) {
-	rels, err := collectSkillFiles(dir)
+	return synthesizeSkillsManifest(name, dirFS(dir), dir)
+}
+
+// synthesizeSkillsManifest is SynthesizeSkillsManifest over the plugin's read
+// view; label names the source in errors.
+func synthesizeSkillsManifest(name string, fsys fs.FS, label string) (*Manifest, error) {
+	rels, err := collectSkillFiles(fsys, label)
 	if err != nil {
 		return nil, err
 	}
 	if len(rels) == 0 {
-		return nil, fmt.Errorf("plugin: %q has no plugin.yaml and no skills/ or top-level *.md to install as a skill library", dir)
+		return nil, fmt.Errorf("plugin: %q has no plugin.yaml and no skills/ or top-level *.md to install as a skill library", label)
 	}
 	return &Manifest{
 		Name:          NormalizeName(name),
@@ -37,39 +45,40 @@ func SynthesizeSkillsManifest(name, dir string) (*Manifest, error) {
 	}, nil
 }
 
-// collectSkillFiles returns skill markdown paths relative to dir (slash-form,
-// sorted). Prefers <dir>/skills/**.md; falls back to top-level *.md.
-func collectSkillFiles(dir string) ([]string, error) {
+// collectSkillFiles returns skill markdown paths relative to the plugin root
+// (slash-form, sorted). Prefers skills/**.md; falls back to top-level *.md.
+// Every read goes through fsys, so a skills/ that links out of the plugin is
+// an error rather than a directory of the host.
+func collectSkillFiles(fsys fs.FS, label string) ([]string, error) {
 	var rels []string
-	skillsDir := filepath.Join(dir, "skills")
-	if fi, err := os.Stat(skillsDir); err == nil && fi.IsDir() {
-		walkErr := filepath.WalkDir(skillsDir, func(path string, d fs.DirEntry, err error) error {
+	fi, err := fs.Stat(fsys, "skills")
+	switch {
+	case err == nil && fi.IsDir():
+		walkErr := fs.WalkDir(fsys, "skills", func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() || !strings.EqualFold(filepath.Ext(path), ".md") {
+			if d.IsDir() || !strings.EqualFold(path.Ext(p), ".md") {
 				return nil
 			}
-			rel, rerr := filepath.Rel(dir, path)
-			if rerr != nil {
-				return rerr
-			}
-			rels = append(rels, filepath.ToSlash(rel))
+			rels = append(rels, p)
 			return nil
 		})
 		if walkErr != nil {
-			return nil, fmt.Errorf("plugin: scan skills in %q: %w", dir, walkErr)
+			return nil, fmt.Errorf("plugin: scan skills in %q: %w", label, walkErr)
 		}
 		sort.Strings(rels)
 		return rels, nil
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("plugin: stat skills in %q: %w", label, err)
 	}
 	// Fallback: top-level *.md (e.g. a single SKILL.md at the repo root).
-	entries, err := os.ReadDir(dir)
+	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("plugin: read %q: %w", label, err)
 	}
 	for _, e := range entries {
-		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".md") &&
+		if !e.IsDir() && strings.EqualFold(path.Ext(e.Name()), ".md") &&
 			!strings.EqualFold(e.Name(), "README.md") {
 			rels = append(rels, e.Name())
 		}
@@ -130,19 +139,20 @@ func WriteManifest(dir string, m *Manifest) error {
 // which is the authority for a git-hosted plugin (default_enabled belongs to
 // the artifact, not to the operator's binding).
 func LoadDir(name, dir string) (*Plugin, error) {
+	fsys := dirFS(dir)
 	var m *Manifest
-	data, err := os.ReadFile(filepath.Join(dir, ManifestFile))
+	data, err := fs.ReadFile(fsys, ManifestFile)
 	switch {
 	case err == nil:
 		if m, err = ParseManifest(data); err != nil {
 			return nil, fmt.Errorf("plugin: parse %s in %s: %w", ManifestFile, dir, err)
 		}
-	case os.IsNotExist(err):
-		if m, err = SynthesizeSkillsManifest(name, dir); err != nil {
+	case errors.Is(err, fs.ErrNotExist):
+		if m, err = synthesizeSkillsManifest(name, fsys, dir); err != nil {
 			return nil, err
 		}
 	default:
 		return nil, fmt.Errorf("plugin: read %s in %s: %w", ManifestFile, dir, err)
 	}
-	return &Plugin{Manifest: *m, Dir: dir, fsys: os.DirFS(dir)}, nil
+	return &Plugin{Manifest: *m, Dir: dir, fsys: fsys}, nil
 }

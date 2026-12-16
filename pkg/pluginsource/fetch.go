@@ -107,7 +107,10 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	if err := f.git(ctx, staging, cred, "fetch", "--depth", "1", "origin", s.Ref); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, "checkout", "--force", "FETCH_HEAD"); err != nil {
+	// core.symlinks=false: a symbolic link in the source is checked out as a
+	// plain file holding the link's text, so no reader of the cache — the
+	// plugin loader or any later one — can follow it to a file of this host.
+	if err := f.git(ctx, staging, cred, "-c", "core.symlinks=false", "checkout", "--force", "FETCH_HEAD"); err != nil {
 		return "", err
 	}
 	if f.beforePublish != nil {

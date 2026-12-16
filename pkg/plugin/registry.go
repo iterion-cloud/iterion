@@ -288,7 +288,8 @@ func (r *Registry) loadInstalled() {
 			continue
 		}
 		dir := filepath.Join(base, e.Name())
-		data, err := os.ReadFile(filepath.Join(dir, ManifestFile))
+		fsys := dirFS(dir)
+		data, err := fs.ReadFile(fsys, ManifestFile)
 		if err != nil {
 			r.loadSkips = append(r.loadSkips, fmt.Sprintf("%s: read %s: %v", e.Name(), ManifestFile, err))
 			continue
@@ -304,7 +305,7 @@ func (r *Registry) loadInstalled() {
 			continue
 		}
 		have[m.Name] = true
-		r.plugins = append(r.plugins, &Plugin{Manifest: *m, Dir: dir, fsys: os.DirFS(dir)})
+		r.plugins = append(r.plugins, &Plugin{Manifest: *m, Dir: dir, fsys: fsys})
 	}
 }
 
