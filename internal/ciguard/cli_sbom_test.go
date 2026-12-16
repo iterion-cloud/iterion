@@ -1,7 +1,9 @@
 package ciguard
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -12,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
 )
@@ -41,6 +45,58 @@ var syftWord = regexp.MustCompile(`(?i)(^|[^a-z0-9])syft([^a-z0-9]|$)`)
 // at a step, a job or a composite action, as an action or a docker:// image.
 var syftUses = regexp.MustCompile(`(?i)\buses:\s*['"]?[^\s'"#]*(anchore/|syft)`)
 
+// yamlValues decodes every document of a YAML text and returns its scalars
+// as YAML decodes them (an escaped or folded string reads as GitHub reads
+// it), and the values of every `uses` key; ok is false when the text is no
+// YAML (a Helm template, say).
+func yamlValues(src []byte) (scalars, uses []string, ok bool) {
+	dec := yaml.NewDecoder(bytes.NewReader(src))
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if n.Kind == yaml.ScalarNode {
+			scalars = append(scalars, n.Value)
+		}
+		if n.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				if n.Content[i].Value == "uses" && n.Content[i+1].Kind == yaml.ScalarNode {
+					uses = append(uses, n.Content[i+1].Value)
+				}
+			}
+		}
+		for _, c := range n.Content {
+			walk(c)
+		}
+	}
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return scalars, uses, true
+		}
+		if err != nil {
+			return nil, nil, false
+		}
+		walk(&doc)
+	}
+}
+
+// syftTouched reports whether decoded values name syft, an anchore action
+// or a script that runs syft.
+func syftTouched(values []string) bool {
+	for _, v := range values {
+		low := strings.ToLower(v)
+		if strings.Contains(low, "syft") || strings.Contains(low, "anchore/") {
+			return true
+		}
+		for rel, role := range syftFiles {
+			if role == "runs" && strings.Contains(v, rel) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // syftRunsIn reports whether a step runs or installs syft: its own run
 // script names it, it runs a script that runs syft, or it uses an anchore
 // action.
@@ -60,9 +116,9 @@ func syftRunsIn(st cliStep) bool {
 // documentation, tests, test data and vendored code: a file that names syft
 // is in syftFiles, a "comment" file names it in comment lines alone, a
 // "runs" script is named by a "steps" workflow alone, no line `uses:` an
-// anchore or syft action or image, no .syft.yaml, .syft.yml or
-// .syft/config.yaml is tracked as a file (syft reads a configuration from the
-// directory it runs in), and no listed file has stopped
+// anchore or syft action or image, no path shaped as a syft configuration
+// (.syft.*, .syft/, a symlink included) is tracked, and no listed file has
+// stopped
 // naming syft. A script or a task that runs syft out of a workflow's sight is
 // refused here, before the step that calls it.
 //
@@ -70,7 +126,10 @@ func syftRunsIn(st cliStep) bool {
 // a file syftFiles does not list; a syft call in verify-cli.sh outside a
 // comment; a Taskfile task calling
 // scripts/ci/cli-sbom.sh; `uses: docker://anchore/syft:v1.57.2` in
-// release.yml; a tracked .syft.yaml at the root.
+// release.yml; a tracked .syft.yaml at the root; a YAML-escaped `run:`
+// naming cli-sbom.sh in docs.yml, an escaped `uses:` of sbom-action in
+// release.yml and a folded Taskfile command naming cli-sbom.sh (read as
+// YAML decodes them); a tracked .syft.json and a .syft.yaml symlink.
 func TestNothingButTheListedFilesNamesSyft(t *testing.T) {
 	const root = "../.."
 	for rel, role := range syftFiles {
@@ -85,6 +144,13 @@ func TestNothingButTheListedFilesNamesSyft(t *testing.T) {
 		if rel == "" {
 			continue
 		}
+		// syft merges every configuration it finds where it runs:
+		// .syft.<ext> and .syft/config.<ext>, symlinks followed. A tracked
+		// path of that shape is refused, whatever it is, before the
+		// symlink skip below.
+		if base := path.Base(rel); strings.HasPrefix(base, ".syft.") || base == ".syft" || strings.HasPrefix(rel, ".syft/") || strings.Contains(rel, "/.syft/") {
+			t.Errorf("%s is shaped as a syft configuration: syft reads one from the directory it runs in and changes what it writes", rel)
+		}
 		// A symlink or a submodule is no code of its own: what it points at
 		// is listed by its own path, or is another repository's.
 		if info, err := os.Lstat(filepath.Join(root, rel)); errors.Is(err, fs.ErrNotExist) {
@@ -94,14 +160,36 @@ func TestNothingButTheListedFilesNamesSyft(t *testing.T) {
 		} else if !info.Mode().IsRegular() {
 			continue
 		}
-		if base := path.Base(rel); base == ".syft.yaml" || base == ".syft.yml" || strings.HasSuffix(rel, ".syft/config.yaml") {
-			t.Errorf("%s is a syft configuration: syft reads one from the directory it runs in and changes what it writes", rel)
-		}
 		b, err := os.ReadFile(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
 		files++
+		// A YAML text is read as YAML decodes it too: an escaped or folded
+		// string carries no literal line for the scan below.
+		if ext := path.Ext(rel); ext == ".yml" || ext == ".yaml" {
+			if scalars, uses, ok := yamlValues(b); ok {
+				for _, u := range uses {
+					if syftUses.MatchString("uses: " + u) {
+						t.Errorf("%s uses %q, an anchore or syft action or image: syft comes from its pinned release archive alone", rel, u)
+					}
+				}
+				for _, v := range scalars {
+					for runs, role := range syftFiles {
+						if role == "runs" && rel != runs && strings.Contains(v, runs) && syftFiles[rel] != "steps" {
+							t.Errorf("%s holds a value naming %s, which runs syft: only a workflow whose steps are read may run it", rel, runs)
+						}
+					}
+					if !syftWord.MatchString(v) {
+						continue
+					}
+					seen[rel] = true
+					if role, listed := syftFiles[rel]; !listed || role == "comment" {
+						t.Errorf("%s holds a value naming syft (%q) and syftFiles does not list it as a workflow whose steps are read", rel, strings.TrimSpace(v))
+					}
+				}
+			}
+		}
 		for i, line := range strings.Split(string(b), "\n") {
 			if syftUses.MatchString(line) {
 				t.Errorf("%s:%d uses an anchore or syft action or image: syft comes from its pinned release archive alone: %s", rel, i+1, strings.TrimSpace(line))
@@ -142,10 +230,15 @@ func TestNothingButTheListedFilesNamesSyft(t *testing.T) {
 // every syft install is _sign-image.yml's step, word for word, so one pin
 // and one verification of it serve every job.
 //
+// It reads the workflows whose values, as YAML decodes them, name syft, an
+// anchore action or a "runs" script: an unrelated workflow at the scalar
+// `permissions: read-all` stays out of its parser.
+//
 // Mutations seen red: anchore/sbom-action put back in release.yml's
 // verify-and-sign; `id-token: write` granted to release.yml's sbom job; the
 // sbom job's permissions block dropped; the sha256 of the dry run's syft
-// install changed.
+// install changed; a YAML-escaped `run:` calling cli-sbom.sh from docs.yml's
+// deploy job.
 func TestSyftRunsFromItsPinnedArchiveNextToNoSigningToken(t *testing.T) {
 	signer := readCLIWorkflow(t, filepath.Join(workflowDir, signImageWorkflow))
 	_, pin := cliStepWith(t, signer.Jobs["sbom"], "the syft install", func(s cliStep) bool { return s.Name == "Install syft (pinned release, sha256-checked)" })
@@ -162,8 +255,20 @@ func TestSyftRunsFromItsPinnedArchiveNextToNoSigningToken(t *testing.T) {
 			continue
 		}
 		path := filepath.Join(workflowDir, e.Name())
-		if src := strings.ToLower(string(mustRead(t, path))); strings.Contains(src, "anchore/sbom-action") {
+		src := mustRead(t, path)
+		if strings.Contains(strings.ToLower(string(src)), "anchore/sbom-action") {
 			t.Errorf("%s names anchore/sbom-action: it runs syft's install script from syft's main branch with the job's whole environment", path)
+		}
+		// Read as YAML decodes it, the way GitHub runs it: a workflow none of
+		// whose values names syft, an anchore action or a script that runs
+		// syft cannot run it, and stays out of this parser, whose
+		// permissions are maps, not the scalar read-all.
+		scalars, _, ok := yamlValues(src)
+		if !ok {
+			t.Fatalf("%s is no YAML: GitHub would not run it either", path)
+		}
+		if !syftTouched(scalars) {
+			continue
 		}
 		wf := readCLIWorkflow(t, path)
 		for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
@@ -358,15 +463,17 @@ func TestTheSigningJobTakesTheSBOMsOfItsComparedBinaryAlone(t *testing.T) {
 // TestTheSBOMRecipeHandsSyftNoVariableOfTheJob runs cli-sbom.sh with a stub
 // syft that records its environment and arguments, one record per call,
 // under a job environment holding the Actions runtime token and a GitHub
-// token: syft runs once, sees PATH, a HOME of its own under the script's
-// TMPDIR (not the job's) and its update check off, nothing else, and is
-// asked for the two SBOMs of the binary named. A syft that writes nothing,
+// token: syft runs once, from an empty directory of its own, sees PATH, a
+// HOME of its own under the script's TMPDIR (not the job's) and its update
+// check off, nothing else, and is asked, by absolute paths, for the two
+// SBOMs of the binary named. A syft that writes nothing,
 // and an output directory that already exists, are refused.
 //
 // Mutations seen red: `env -i` dropped from cli-sbom.sh — the stub saw
 // ACTIONS_RUNTIME_TOKEN; a second `"$syft" version` call outside `env -i` —
 // two calls; syft's HOME made the job's; the CycloneDX output dropped from
-// syft's arguments — "syft wrote no iterion-sbom.cdx.json".
+// syft's arguments — "syft wrote no iterion-sbom.cdx.json"; the `cd` into
+// the empty directory dropped — syft ran inside the checkout.
 func TestTheSBOMRecipeHandsSyftNoVariableOfTheJob(t *testing.T) {
 	script, err := filepath.Abs(cliSBOMScript)
 	if err != nil {
@@ -380,7 +487,7 @@ func TestTheSBOMRecipeHandsSyftNoVariableOfTheJob(t *testing.T) {
 			write = `for a in "$@"; do case "$a" in spdx-json=*) printf '{"spdx":1}' > "${a#spdx-json=}" ;; cyclonedx-json=*) printf '{"cdx":1}' > "${a#cyclonedx-json=}" ;; esac; done` + "\n"
 		}
 		syft = filepath.Join(t.TempDir(), "syft")
-		body := "#!/bin/sh\nd=$(mktemp -d '" + filepath.Join(record, "call.XXXXXX") + "') || exit 9\nenv > \"$d/env\"\nprintf '%s\\n' \"$@\" > \"$d/args\"\n" + write
+		body := "#!/bin/sh\nd=$(mktemp -d '" + filepath.Join(record, "call.XXXXXX") + "') || exit 9\nenv > \"$d/env\"\nprintf '%s\\n' \"$@\" > \"$d/args\"\npwd -P > \"$d/cwd\"\nls -A > \"$d/ls\"\n" + write
 		if err := os.WriteFile(syft, []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -437,8 +544,20 @@ func TestTheSBOMRecipeHandsSyftNoVariableOfTheJob(t *testing.T) {
 		if want := []string{"HOME", "PATH", "SYFT_CHECK_FOR_APP_UPDATE"}; !slices.Equal(names, want) {
 			t.Errorf("syft's environment holds %v, want %v", names, want)
 		}
-		if got, want := strings.TrimSpace(string(mustRead(t, filepath.Join(got[0], "args")))), "scan\n--output\nspdx-json=sbom/iterion-sbom.spdx.json\n--output\ncyclonedx-json=sbom/iterion-sbom.cdx.json\nfile:candidate/iterion-linux-amd64"; got != want {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := strings.TrimSpace(string(mustRead(t, filepath.Join(got[0], "args")))), "scan\n--output\nspdx-json="+real+"/sbom/iterion-sbom.spdx.json\n--output\ncyclonedx-json="+real+"/sbom/iterion-sbom.cdx.json\nfile:"+real+"/candidate/iterion-linux-amd64"; got != want {
 			t.Errorf("syft ran with\n%s\nwant\n%s", got, want)
+		}
+		// syft merges every configuration it finds where it runs: it runs
+		// from an empty directory of its own, not the checkout.
+		if cwd := strings.TrimSpace(string(mustRead(t, filepath.Join(got[0], "cwd")))); cwd == real || strings.HasPrefix(cwd, real+string(filepath.Separator)) {
+			t.Errorf("syft ran in %s, inside the checkout %s: a tracked .syft.yaml there would configure it", cwd, real)
+		}
+		if ls := strings.TrimSpace(string(mustRead(t, filepath.Join(got[0], "ls")))); ls != "" {
+			t.Errorf("syft ran in a directory holding %q, want an empty one", ls)
 		}
 		if entries, err := os.ReadDir(filepath.Join(dir, "sbom")); err != nil || len(entries) != 2 {
 			t.Errorf("sbom/ holds %v (%v), want the two SBOMs alone", entries, err)

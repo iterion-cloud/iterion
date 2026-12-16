@@ -1052,7 +1052,7 @@ var exactOpaqueRuns = map[string]string{
 	"scripts/desktop/build-appimage.sh: $OLDPWD/$APPIMAGE_FILE":                 "the AppImage linuxdeploy just built, run with --appimage-extract to unpack it",
 	"scripts/desktop/build-appimage.sh: $APPIMAGETOOL":                          "appimagetool, which the script downloads and runs to pack the cleaned AppDir",
 	"scripts/desktop/sign-release.sh: $OPENSSL":                                 "openssl, from PATH or Homebrew's openssl@3, writing the signature beside the file",
-	"scripts/ci/cli-sbom.sh: $syft":                                             "syft, the sha256-pinned release archive the sbom job installs, writing the two SBOMs its next probe step reads",
+	"scripts/ci/cli-sbom.sh: $syft_abs":                                         "syft, the sha256-pinned release archive the sbom job installs, writing the two SBOMs its next probe step reads",
 	`scripts/desktop/build-appimage.sh: export PATH="$LINUXDEPLOY_CACHE:$PATH"`: "the directory the script downloads linuxdeploy and its plugins into, ahead of PATH for linuxdeploy's plugin lookup",
 	`task desktop:build:linux:amd64: export PATH="/usr/bin:$PATH"`:              "the system directory ahead of PATH, so the system pkg-config and toolchain answer the webkit build",
 	`task desktop:build:linux:arm64: export PATH="/usr/bin:$PATH"`:              "the system directory ahead of PATH, so the system pkg-config and toolchain answer the webkit build",
