@@ -155,3 +155,33 @@ func TestAnExactMessageWithoutABindableHeaderIsMalformed(t *testing.T) {
 		}
 	}
 }
+
+// TestAnExactMessagesHeaderRefusalKeepsItsStoreType: a v36 header the store
+// cannot bind is refused with the store's typed error, the one a store read
+// of the same header returns: a format of zero is an invalid format, any
+// other format outside {1, 2} an unsupported one, a protocol outside the
+// store's an unsupported protocol.
+func TestAnExactMessagesHeaderRefusalKeepsItsStoreType(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(*RunDataHeader)
+		want error
+	}{
+		{"format zero", func(h *RunDataHeader) { h.Format = 0 }, store.ErrInvalidValueFormat},
+		{"format 3", func(h *RunDataHeader) { h.Format = 3 }, store.ErrUnsupportedValueFormat},
+		{"format 9", func(h *RunDataHeader) { h.Format = 9 }, store.ErrUnsupportedValueFormat},
+		{"format -1", func(h *RunDataHeader) { h.Format = -1 }, store.ErrUnsupportedValueFormat},
+		{"protocol 7", func(h *RunDataHeader) { h.Protocol = 7 }, store.ErrUnsupportedRunDataProtocol},
+	} {
+		m := exactMessage()
+		c.edit(m.RunData)
+		body, err := EncodeRunMessage(t.Context(), m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := DecodeRunMessage(t.Context(), body)
+		if msg != nil || !errors.Is(err, c.want) {
+			t.Errorf("%s: decodes as %+v (%v), want a refusal wrapping %v", c.name, msg, err, c.want)
+		}
+	}
+}

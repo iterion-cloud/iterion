@@ -597,28 +597,34 @@ A v36 message whose header names the legacy value format delivers its
 payload values in the class encoding/json gives them, the values every older
 version delivers: a legacy run executes what it always did.
 
+**The binding.** A runner binds each delivery of a v36 message to the
+birth its header names before the pickup observes the run
+(`deliveryRunContext`, from `processOne`): the pickup compares its
+observation with that birth and never replaces it. A redelivery keeps the
+birth, and a run born again under the same ID between two deliveries is
+dropped as `incarnation_changed`, acknowledged, never served. A message
+below v36 names no birth: each of its deliveries observes the ID afresh.
+
 **Who emits it.** Nobody. Every producer emits `SchemaVersion`, and
 `PublishRun` refuses a message above it. The emission ships with the switch
 (ADR-181 P11b, inside P17), with the reseed that raises the minimum to the
-maximum (L6-04), and its rollout entry goes with it. Three preconditions
+maximum (L6-04), and its rollout entry goes with it. Two preconditions
 block it, each a reader or a measure of the v35 wire:
 
-- The DLQ admin view's redaction (`redactDLQPayload`,
-  `pkg/server/queue_sweeper.go`) reads `vars` as a JSON object and, when it
-  is not one, returns the parked payload unredacted. A v36 `vars` is a frame,
-  so a parked v36 message would show its forge publish grant
-  (`forge_publish_token`) in clear. The redaction moves to
-  `queue.DecodeRunMessage`, or withholds a payload whose `vars` it cannot
-  read, before any v36 message can be parked.
-- The DLQ replay's admission (same file) decodes a parked payload with
-  encoding/json, which refuses a frame: a parked v36 message cannot be
-  replayed until it moves to `queue.DecodeRunMessage`.
+- The DLQ replay's admission (`pkg/server/queue_sweeper.go`) decodes a
+  parked payload with encoding/json, which refuses a frame: a parked v36
+  message cannot be replayed until it moves to `queue.DecodeRunMessage`.
 - The publisher's payload-size gates (`offloadOversizedIR`,
   `offloadBundleSnapshot`, `pkg/server/cloudpublisher`) measure
   `json.Marshal` of the message, while a v36 body is several times larger
   for the same values (an exact-value frame names each value's kind): a
   message they judge to fit could exceed NATS `max_payload` at `PublishRun`.
   They measure `queue.EncodeRunMessage` before v36 is emitted.
+
+The DLQ admin view (`redactDLQPayload`, `pkg/server/queue_sweeper.go`) masks the forge publish
+grant in a parked message's `vars` and withholds a payload whose `vars` is
+not a JSON object, a v36 frame included: an admin reads the parked
+message's metadata, never a grant it cannot mask.
 
 **Order.** None in v7: no release build reads or emits v36.
 

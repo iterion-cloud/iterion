@@ -490,16 +490,23 @@ func (s *Server) handleDLQPeek(w http.ResponseWriter, r *http.Request) {
 
 // redactDLQPayload is a parked run message for the admin view: its launch
 // vars carry the run's publish grant in clear, masked here. A payload that is
-// not a run message is withheld — the vars it may hold cannot be told apart.
+// not a run message is withheld — the vars it may hold cannot be told apart —
+// and so is one whose vars are not a JSON object, an exact-value frame among
+// them: the grant inside cannot be masked.
 func redactDLQPayload(payload json.RawMessage) json.RawMessage {
 	var msg map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &msg); err != nil {
 		out, _ := json.Marshal(fmt.Sprintf("payload withheld: %d bytes that are not a run message (%v)", len(payload), err))
 		return out
 	}
-	var vars map[string]json.RawMessage
-	if raw, ok := msg["vars"]; !ok || json.Unmarshal(raw, &vars) != nil {
+	raw, ok := msg["vars"]
+	if !ok {
 		return payload
+	}
+	var vars map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &vars); err != nil {
+		out, _ := json.Marshal(fmt.Sprintf("payload withheld: a run message whose vars are not a JSON object, so a grant in them cannot be masked (%v)", err))
+		return out
 	}
 	masked := false
 	for name, raw := range vars {

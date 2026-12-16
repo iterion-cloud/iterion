@@ -1032,16 +1032,17 @@ func (m *RunMessage) Validate() error {
 	// The header is the message's own statement of its run's birth: a v36
 	// message without one, with one that does not state its value format, or
 	// with one the store refuses to bind, is a corrupt publication, and an
-	// older version has no header to carry. The format is stated, 1 or 2:
-	// the zero the store reads as a legacy run's absent header would decode
-	// an Exact run's values in the legacy value class.
+	// older version has no header to carry. The format is stated: the zero
+	// the store reads as a legacy run's absent header would decode an Exact
+	// run's values in the legacy value class. Any other format the store
+	// refuses is refused by the binding below, with the store's type.
 	switch {
 	case m.V >= ExactSchemaVersion && m.RunData == nil:
 		return fmt.Errorf("queue: a v%d message names its run's data header (run_data), and this one names none", m.V)
 	case m.V < ExactSchemaVersion && m.RunData != nil:
 		return fmt.Errorf("queue: a v%d message carries a run data header, which only v%d defines", m.V, ExactSchemaVersion)
-	case m.V >= ExactSchemaVersion && m.RunData.Format != store.LegacyValueFormat && m.RunData.Format != store.ExactValueFormat:
-		return fmt.Errorf("queue: a v%d message states its run's value format (run_data.format %d or %d), and this one states %d", m.V, store.LegacyValueFormat, store.ExactValueFormat, m.RunData.Format)
+	case m.V >= ExactSchemaVersion && m.RunData.Format == 0:
+		return fmt.Errorf("queue: a v%d message states its run's value format (run_data.format %d or %d), and this one states none: %w", m.V, store.LegacyValueFormat, store.ExactValueFormat, store.ErrInvalidValueFormat)
 	}
 	if _, _, err := m.RunDataBinding(); err != nil {
 		return err

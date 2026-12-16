@@ -95,9 +95,9 @@ start `mongod` and `nats-server` inside the same confined process tree.
 **Placement and status.** `.github/workflows/tests.yml` is frozen until
 2026-12-08, so the lane lives in the Taskfile. Every Exact PR owes its three
 tasks, `test:exact`, `test:exact:race` and `test:exact:mongo`. CI's
-`nats-conformance` job runs `./pkg/runner/...` and `./pkg/queue/...`: the lane
-runs `./pkg/runner` with `ITERION_TEST_NATS_URI` required, and no other package
-of those two trees holds an admission-gated test, so none needs a tagged leg.
+`nats-conformance` job runs `./pkg/runner/...` and `./pkg/queue/...` untagged;
+the lane runs `./pkg/runner`, `./pkg/queue` and `./pkg/queue/nats` tagged,
+`ITERION_TEST_NATS_URI` required.
 A CI job runs the lane afterwards. The lane is
 **advisory** until it is green on main. The suites it un-skips were qualified
 on v7.17, and its reds are the stabilization backlog of #3944. A red is fixed,
