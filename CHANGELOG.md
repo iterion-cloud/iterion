@@ -3,6 +3,49 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.57.1](https://github.com/iterion-cloud/iterion/compare/v7.57.0...v7.57.1) (2026-12-16)
+
+### Features
+
+* **runner:** a cloud-born Exact run starts on the runner, bound once and born through the runner's stamp projection (Exact P8d) ([#4401](https://github.com/iterion-cloud/iterion/issues/4401)) ([4c28e5e](https://github.com/iterion-cloud/iterion/commit/4c28e5e0b88d13aabd362ac6bc02891b5b41a398)), references [#4305](https://github.com/iterion-cloud/iterion/issues/4305) [#4395](https://github.com/iterion-cloud/iterion/issues/4395) [#4394](https://github.com/iterion-cloud/iterion/issues/4394) [#4290](https://github.com/iterion-cloud/iterion/issues/4290)
+
+    <details><summary>why</summary>
+
+    The cloud publisher births an Exact run once through PersistLaunchBirth (P8a), but the runner could not start it: its delivery carried no run data binding, so PrepareRunInvocation and SetRunnerVersion refused the protocol-1 run, and the birth lacked facts the runner's engine stamps, so compareBornExact would have refused the start.
+
+    </details>
+
+### Bug Fixes
+
+* **cloudpublisher,server:** a parked Exact cloud launch wakes under its binding, and a park outlives a request cancelled past its birth ([#4395](https://github.com/iterion-cloud/iterion/issues/4395)) ([8b21548](https://github.com/iterion-cloud/iterion/commit/8b21548a258883f44142b7048e22e89206f5617f)), references [#4305](https://github.com/iterion-cloud/iterion/issues/4305)
+
+    <details><summary>why</summary>
+
+    A launch born Exact × Incarnation and parked on its credential's cap (P8a) never woke: every reader on its wake path loaded it bare, which a protocol-1 run refuses (store.ErrRunDataBindingRequired).
+
+    </details>
+* **plugin:** read plugin and marketplace sources inside their own tree ([#4407](https://github.com/iterion-cloud/iterion/issues/4407)) ([fa839a9](https://github.com/iterion-cloud/iterion/commit/fa839a9ad2ebd463e7f21b39e4cdea64b244948c))
+
+    <details><summary>why</summary>
+
+    A plugin directory that is not embedded (a git-hosted plugin source, an installed plugin, a source being inspected or installed) is now read through an os.Root of that directory: dirFS in pkg/plugin is the one read view behind LoadDir, the installed-plugin loader, Inspect and its README, and InstallWith with its subpath and copy. A symbolic link whose target stays inside reads as before, and an install copies it as a regular file. A link that leads out of the directory is refused ("path escapes…
+
+    </details>
+* **runtime:** a repository ignoring the whole .claude keeps the mirror's kind replace out of the bank and the salvage commit ([#4399](https://github.com/iterion-cloud/iterion/issues/4399)) ([2616b75](https://github.com/iterion-cloud/iterion/commit/2616b756cc302d5bd1825258d2598232ad9c7c0f)), references [#4349](https://github.com/iterion-cloud/iterion/issues/4349) [#4397](https://github.com/iterion-cloud/iterion/issues/4397)
+
+    <details><summary>why</summary>
+
+    On an untrusted pass the mirror replaces a non-directory .claude/{skills,commands,agents} by a directory of its own and records it as mirrorManifestReplacedByDir. Where the repository ignores the WHOLE .claude directory (.claude, .claude/, **/.claude/) the mirror exclusion is left unspelled (stagingExclusions), so the no-mirror-work branch of stageTreeWork ran a whole-tree `git add -A` that staged the engine's own ` D .claude/<kind>` beside the run's real work: into the wip bank and into…
+
+    </details>
+* **runtime:** an in-place child restores the skill channel, and an untrusted pass replaces a linked kind dir ([#4396](https://github.com/iterion-cloud/iterion/issues/4396)) ([09b9e0c](https://github.com/iterion-cloud/iterion/commit/09b9e0c4cb990326aa701e097663f7ff78e354e6)), references [#4349](https://github.com/iterion-cloud/iterion/issues/4349)
+
+    <details><summary>why</summary>
+
+    An in-place child sub-bot on an untrusted run reset the parent's skill channel (.claude/iterion-run-skills) with its own mirror, and the scope's restore did not put it back: childResourcePaths lacked skillChannelDirName, so after the child the parent's claw pins read the child's bytes or nothing. The channel now rides childResourcePaths, so the host snapshot/restore, the copy-sandbox snapshot/reset and the adopted-sandbox write-through all carry it. Mutated: removed skillChannelDirName from the…
+
+    </details>
+
 ## [7.57.0](https://github.com/iterion-cloud/iterion/compare/v7.56.3...v7.57.0) (2026-12-15)
 
 ### Features
