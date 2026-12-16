@@ -1269,8 +1269,10 @@ func (g *capacityGuard) emitCapacityRetryScheduled(ctx context.Context, at time.
 // resumed nothing and the queue will not hand it back: the continuation it
 // replaced put back, its re-asserted holds given back by their newest
 // instants. A claim moved the run out of the transit's filter and is left
-// alone with its places; so is anything else that moved it.
-func (g *capacityGuard) endUnlessRedelivered(redelivered bool) {
+// alone with its places; so is anything else that moved it. Its writes are
+// detached from ctx's cancellation and carry the binding ctx's delivery
+// picked up (detachedRunContext).
+func (g *capacityGuard) endUnlessRedelivered(ctx context.Context, redelivered bool) {
 	owned, restore, held := g.ownedTransit()
 	// A redelivery re-asserts the message's holds inside the transit this
 	// delivery keeps for it. A guard whose message holds nothing has nothing
@@ -1290,7 +1292,12 @@ func (g *capacityGuard) endUnlessRedelivered(redelivered bool) {
 		g.logger.Warn("runner: run %s: %v — its capacity transit lapses at %s", g.msg.RunID, err, owned.Format(time.RFC3339))
 		return
 	}
-	ctx, cancel := g.storeCtx(context.Background())
+	base, err := detachedRunContext(ctx, g.msg.RunID)
+	if err != nil {
+		g.logger.Warn("runner: run %s: end the capacity transit of a delivery that resumed nothing: %v — it lapses at %s", g.msg.RunID, err, owned.Format(time.RFC3339))
+		return
+	}
+	ctx, cancel := g.storeCtx(base)
 	defer cancel()
 	ended, err := transit.EndCapacityTransit(ctx, g.msg.RunID, owned, restore)
 	if err != nil {

@@ -177,7 +177,7 @@ func TestPodEngine_SettlesAStructurallyRefusedChildAsDeterministic(t *testing.T)
 			if !bankableStatus(outcome.finalStatus) {
 				t.Fatalf("finalStatus %q is not bankable: an acked death after nodes have run banks its attempt", outcome.finalStatus)
 			}
-			r.recordDeliveryEnd(msg, runErr, outcome.finalStatus, "")
+			r.recordDeliveryEnd(context.Background(), msg, runErr, outcome.finalStatus, "")
 			events, err := st.LoadEvents(ctx, msg.RunID)
 			if err != nil {
 				t.Fatal(err)

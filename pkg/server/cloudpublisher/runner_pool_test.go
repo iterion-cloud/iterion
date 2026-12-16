@@ -338,10 +338,12 @@ func TestContentBoundaryTravelsBesideThePoolStamp(t *testing.T) {
 			t.Errorf("%s copies the pool stamp without the gateway stamp beside it — a frozen credential fact travels with the run, replayed by every lane, never re-derived", lane.name)
 		}
 	}
-	// The runner MAIN loop replays the stamp beside the pool stamp: its own
-	// comment holds doc ≡ message, and the message carries the field.
-	if !strings.Contains(string(loopSrc), "runtime.WithContentBoundary(msg.ContentBoundary)") {
-		t.Fatal("the runner main loop no longer replays the content boundary beside the pool stamp")
+	// The runner MAIN loop replays the stamp beside the pool stamp, through
+	// the projection of the message's launch facts: its comment holds doc ≡
+	// message, and the message carries the field. The projection stamping
+	// both is pkg/runtime's TestQueuedLaunchOptionsStampTheMessagesLaunchFacts.
+	if !strings.Contains(string(loopSrc), "runtime.QueuedLaunchOptions(msg)") {
+		t.Fatal("the runner main loop no longer builds its engine with the message's launch facts")
 	}
 }
 

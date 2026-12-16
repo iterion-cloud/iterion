@@ -68,9 +68,9 @@ func scratchRefusedDelivery(t *testing.T, scratchRecord map[string]any, runHash,
 	outcome := classifyExecResult(execErr, runID)
 	var released store.RunStatus
 	if !isNakAction(outcome.action) {
-		released = r.releaseRefusedResume(msg, execErr, iterlog.Nop())
+		released = r.releaseRefusedResume(context.Background(), msg, execErr, iterlog.Nop())
 	}
-	r.recordDeliveryEnd(msg, execErr, outcome.finalStatus, released)
+	r.recordDeliveryEnd(context.Background(), msg, execErr, outcome.finalStatus, released)
 	return st, runID
 }
 
@@ -182,7 +182,7 @@ func TestRecordRetrySkipped_aScratchCodeReadBackNeverGetsTheForceAdvice(t *testi
 				t.Fatal(err)
 			}
 			r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
-			r.recordRetrySkipped(&queue.RunMessage{RunID: id, TenantID: "team-1", OwnerID: "u1"}, tc.code, "the document's words", nil, "")
+			r.recordRetrySkipped(context.Background(), &queue.RunMessage{RunID: id, TenantID: "team-1", OwnerID: "u1"}, tc.code, "the document's words", nil, "")
 			skipped := lastEventOf(t, st, id, store.EventRunRetrySkipped)
 			if skipped == nil {
 				t.Fatal("no run_retry_skipped")

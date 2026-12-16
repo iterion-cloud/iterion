@@ -254,9 +254,9 @@ func settleFloorRefusal(t *testing.T, row floorSettlementRow, build string, unor
 	if outcome.action != actionAck || outcome.finalStatus != "bot_requires_newer_engine" {
 		t.Fatalf("classified as %s/%v, want bot_requires_newer_engine/ack: a redelivery reaches the same arithmetic", outcome.finalStatus, outcome.action)
 	}
-	released := r.releaseRefusedResume(&msg, execErr, iterlog.Nop())
+	released := r.releaseRefusedResume(context.Background(), &msg, execErr, iterlog.Nop())
 	fires := releasedOutcomeFires(execErr, outcome.action, released)
-	r.recordDeliveryEnd(&msg, execErr, outcome.finalStatus, released)
+	r.recordDeliveryEnd(context.Background(), &msg, execErr, outcome.finalStatus, released)
 
 	doc, err := fs.LoadRun(ctx, id)
 	if err != nil {

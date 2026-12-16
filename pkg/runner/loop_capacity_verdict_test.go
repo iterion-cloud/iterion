@@ -145,7 +145,7 @@ func TestCapacityParkHook_FollowsTheRunnerOnTheErrorTheEngineReturns(t *testing.
 			if err != nil || adm.Granted == held {
 				t.Fatalf("a newcomer during the delivery's teardown: %+v %v, want granted %v", adm, err, !held)
 			}
-			g.endUnlessRedelivered(false)
+			g.endUnlessRedelivered(context.Background(), false)
 		})
 	}
 }

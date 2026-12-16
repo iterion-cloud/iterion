@@ -160,7 +160,7 @@ func (r *Runner) checkpointWorkspaceOnce(ctx context.Context, o sandboxObserverO
 	if err := r.importCheckpointObjects(cctx, o, run, sha); err != nil {
 		r.cfg.Logger.Warn("runner: run %s: workspace checkpoint: cannot bring %s out of the sandbox: %v — the work is still only inside the pod",
 			o.runID, sha[:min(12, len(sha))], err)
-		r.recordCheckpoint(o, map[string]any{"ref": ref, "error": "copy out of the sandbox: " + err.Error()})
+		r.recordCheckpoint(ctx, o, map[string]any{"ref": ref, "error": "copy out of the sandbox: " + err.Error()})
 		return last
 	}
 	tok := hostGitToken(ctx)
@@ -186,14 +186,14 @@ func (r *Runner) checkpointWorkspaceOnce(ctx context.Context, o sandboxObserverO
 	if perr := r.runGitAuthEnv(cctx, o.hostClone, tok, o.repoURL, nil, "push", "--force", "origin", sha+":refs/heads/"+ref); perr != nil {
 		r.cfg.Logger.Warn("runner: run %s: workspace checkpoint: push of %s to %s FAILED (%v) — the work is still only inside the pod",
 			o.runID, sha[:min(12, len(sha))], ref, perr)
-		r.recordCheckpoint(o, map[string]any{
+		r.recordCheckpoint(ctx, o, map[string]any{
 			"ref":   ref,
 			"error": strutilFirstLine("", perr),
 		})
 		return last
 	}
 	r.cfg.Logger.Info("runner: run %s: workspace checkpoint pushed: %s -> %s", o.runID, sha[:min(12, len(sha))], ref)
-	r.recordCheckpoint(o, map[string]any{"ref": ref, "commit": sha})
+	r.recordCheckpoint(ctx, o, map[string]any{"ref": ref, "commit": sha})
 	return state
 }
 
@@ -287,7 +287,7 @@ func (r *Runner) preserveSupersededCheckpoint(ctx context.Context, o sandboxObse
 	if err != nil {
 		r.cfg.Logger.Warn("runner: run %s: cannot read %s before overwriting it (%v) — pushing anyway, but a previous generation's checkpoint may be lost",
 			o.runID, ref, err)
-		r.recordCheckpoint(o, map[string]any{"ref": ref,
+		r.recordCheckpoint(ctx, o, map[string]any{"ref": ref,
 			"error": "could not read the ref before overwriting it: " + strutilFirstLine("", err)})
 		return
 	}
@@ -307,12 +307,12 @@ func (r *Runner) preserveSupersededCheckpoint(ctx context.Context, o sandboxObse
 	if perr != nil {
 		r.cfg.Logger.Warn("runner: run %s: could NOT preserve %s @ %.12s as %s (%s: %v) — it is about to be overwritten and will survive only as an unreferenced object",
 			o.runID, ref, prev, keep, step, perr)
-		r.recordCheckpoint(o, map[string]any{"ref": keep, "commit": prev,
+		r.recordCheckpoint(ctx, o, map[string]any{"ref": keep, "commit": prev,
 			"error": step + ": " + strutilFirstLine("", perr)})
 		return
 	}
 	r.cfg.Logger.Info("runner: run %s: previous generation's checkpoint preserved: %.12s -> %s", o.runID, prev, keep)
-	r.recordCheckpoint(o, map[string]any{"ref": keep, "commit": prev, "superseded": true})
+	r.recordCheckpoint(ctx, o, map[string]any{"ref": keep, "commit": prev, "superseded": true})
 }
 
 // checkpointState splits the script's answer into what identifies the WORK
@@ -336,9 +336,16 @@ func checkpointState(out string) (string, string) {
 // nobody can see is a safety net nobody trusts — and the operator who has
 // to recover a lost run needs the ref NAME, which lives nowhere else (the
 // run doc is deliberately untouched: a checkpoint is not a bank, and must
-// never make a half-done run look merge-eligible).
-func (r *Runner) recordCheckpoint(o sandboxObserverOpts, data map[string]any) {
-	wctx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
+// never make a half-done run look merge-eligible). The write is detached
+// from ctx's cancellation and carries the binding its delivery picked up
+// (detachedRunContext).
+func (r *Runner) recordCheckpoint(ctx context.Context, o sandboxObserverOpts, data map[string]any) {
+	base, err := detachedRunContext(ctx, o.runID)
+	if err != nil {
+		r.cfg.Logger.Warn("runner: run %s: could not emit run_workspace_checkpoint: %v", o.runID, err)
+		return
+	}
+	wctx, cancel := context.WithTimeout(base, parkStoreOpTimeout)
 	defer cancel()
 	idCtx := store.WithIdentity(wctx, o.tenantID, o.ownerID)
 	if _, err := r.cfg.Store.AppendEvent(idCtx, o.runID, store.Event{

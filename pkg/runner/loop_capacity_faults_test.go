@@ -118,7 +118,7 @@ func (f *guardFixture) deliver(t *testing.T, delivered int) (preconditionOutcome
 	}
 	dispatchPrecondition(iterlog.Nop(), rec, out, f.msg.RunID)
 	if g != nil {
-		g.endUnlessRedelivered(rec.nakked && f.r.maxDeliver() > 0 && delivered < f.r.maxDeliver())
+		g.endUnlessRedelivered(context.Background(), rec.nakked && f.r.maxDeliver() > 0 && delivered < f.r.maxDeliver())
 	}
 	return out, d
 }

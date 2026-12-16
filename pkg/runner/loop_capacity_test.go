@@ -441,11 +441,11 @@ func TestCapacityEnd_RestoresWhatTheTransitReplaced(t *testing.T) {
 			if !proceed {
 				t.Fatal("pickup did not proceed")
 			}
-			g.endUnlessRedelivered(true)
+			g.endUnlessRedelivered(context.Background(), true)
 			if run := f.load(t); !run.InCapacityTransit(time.Now()) {
 				t.Fatal("a delivery handed back to the queue ended its transit")
 			}
-			g.endUnlessRedelivered(false)
+			g.endUnlessRedelivered(context.Background(), false)
 			run := f.load(t)
 			if run.ContinuationState != prior || run.ContinuationUntil != nil {
 				t.Fatalf("after the end: continuation=%q until=%v, want %q and no instant", run.ContinuationState, run.ContinuationUntil, prior)
@@ -505,7 +505,7 @@ func TestCapacityParkHook_StartsTheHoldAtTheEnginePark(t *testing.T) {
 	}
 
 	// The delivery ends without a redelivery: the transit it started ends with it.
-	g.endUnlessRedelivered(false)
+	g.endUnlessRedelivered(context.Background(), false)
 	if run := f.load(t); run.InCapacityTransit(time.Now()) {
 		t.Fatalf("an acked delivery left the run in transit (continuation=%q until=%v)", run.ContinuationState, run.ContinuationUntil)
 	}

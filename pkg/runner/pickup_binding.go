@@ -19,11 +19,16 @@ import (
 // refused with store.ErrRunDataIdentityChanged, never read as the run this
 // delivery picked up.
 //
-// The binding rides the context under a key of this package, not under the
-// store's own binding: the store compares its binding on every write, and the
-// engine's context, its subbot children's included, carries no data binding
-// until the runtime binds its own. Only the runner's reads apply it
-// (runReadContext).
+// The binding rides the context under a key of this package. The runner's
+// reads apply it (runReadContext). The store's own binding, which the store
+// compares on every write, is installed beside it for a run under the
+// incarnation data protocol only (bindPickedDelivery): such a run refuses
+// every unbound write, its pickup transition and the runner's build stamp
+// included, so its delivery's context, and the engine's derived from it,
+// carry the birth the pickup observed. A store call the delivery detaches
+// from its cancellation (a timeline event, a release, a park, the bank's
+// record) builds its context on detachedRunContext, which carries the same
+// binding. A protocol-0 run's writes stay unbound, as they always were.
 //
 // A binding the context already carries when the pickup observes the run —
 // what a queue message carrying its run's header binds — is compared with the
@@ -31,6 +36,59 @@ import (
 // refused at the pickup itself.
 
 type pickedRunKey struct{}
+
+// bindPickedDelivery binds ctx, the delivery's context past its pickup, to the
+// run the pickup observed (pre.picked, read as pre.preRun), once, before any
+// write of the delivery: the picked binding its reads apply, the run's value
+// format, and, for a run under the incarnation data protocol, the store's own
+// data binding. The writes of a protocol-1 run's execution (the runner's
+// build stamp, store.PrepareRunInvocation's read, the engine's pickup
+// transition) then reach that birth or none.
+func bindPickedDelivery(ctx context.Context, pre preconditionOutcome) (context.Context, error) {
+	bound, err := store.BindRunValueFormat(withPickedRun(ctx, pre.picked), pre.preRun)
+	if err != nil {
+		return nil, err
+	}
+	return bindIncarnationWrites(bound, pre.picked)
+}
+
+// bindIncarnationWrites returns ctx carrying the store's data binding b when
+// b's run is under the incarnation data protocol: such a run refuses every
+// unbound write (store.ErrRunDataBindingRequired). A protocol-0 run's ctx is
+// returned as is.
+func bindIncarnationWrites(ctx context.Context, b store.RunDataBinding) (context.Context, error) {
+	if b.Header().Protocol != store.IncarnationRunData {
+		return ctx, nil
+	}
+	return store.WithRunDataBinding(ctx, b)
+}
+
+// detachedRunContext returns the base of a detached store call the delivery
+// src belongs to makes on run runID: context.Background(), so neither src's
+// cancellation nor its deadline, carrying the binding src's delivery picked up
+// (carryPickedRun) and, when runID is that run and the run is under the
+// incarnation data protocol, the run's value format and the store's data
+// binding, as bindPickedDelivery installed them on the delivery. A detached
+// write of a protocol-1 run then reaches the birth the pickup observed or
+// none. A call on another run, or on a protocol-0 run, carries no store
+// binding and no value format: its writes are unbound. The caller adds the
+// identity and the bound of its call.
+func detachedRunContext(src context.Context, runID string) (context.Context, error) {
+	ctx := carryPickedRun(context.Background(), src)
+	picked, ok := pickedRunFrom(ctx)
+	if !ok || picked.Header().RunID != runID || picked.Header().Protocol != store.IncarnationRunData {
+		return ctx, nil
+	}
+	h := picked.Header()
+	ctx, err := store.WithRunValueFormat(ctx, store.RunValueFormat{RunID: h.RunID, Format: h.Format})
+	if err == nil {
+		ctx, err = bindIncarnationWrites(ctx, picked)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("runner: run %s: bind a detached store call to the birth its delivery picked up: %w", runID, err)
+	}
+	return ctx, nil
+}
 
 // withPickedRun returns ctx carrying b, the binding of the run its delivery
 // picked up.
@@ -88,7 +146,8 @@ func carriesAnotherRun(ctx context.Context, id string) bool {
 // readRun reads run id through store.ObserveRun under runReadContext: the run
 // the delivery picked up is read under the binding its pickup observed, any
 // other run is observed afresh. The bound context ObserveRun returns stays
-// here: the runner's writes and the engine's context carry no data binding.
+// here: the runner's writes and the engine's context carry the store's data
+// binding only as bindPickedDelivery installed it.
 func readRun(ctx context.Context, runs store.RunStore, id string) (*store.Run, error) {
 	_, run, err := readRunBound(ctx, runs, id)
 	return run, err

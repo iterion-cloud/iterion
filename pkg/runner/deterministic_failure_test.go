@@ -145,7 +145,7 @@ func TestRecordRetrySkipped_PutsTheDeterministicVerdictOnTheTimeline(t *testing.
 	r := &Runner{cfg: Config{Store: st, Logger: iterlog.Nop()}}
 	msg := &queue.RunMessage{RunID: id, TenantID: "team-1", OwnerID: "u1"}
 
-	r.recordRetrySkipped(msg, store.FailureExpressionFailed,
+	r.recordRetrySkipped(context.Background(), msg, store.FailureExpressionFailed,
 		`compute "delivery_reserve": expr: max() takes 2 arguments, got 3`, nil, "")
 
 	events, err := st.LoadEvents(ctx, id)
