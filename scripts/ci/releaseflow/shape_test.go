@@ -116,8 +116,15 @@ func TestAReleaseChangesOnlyDataAndVersionNumbers(t *testing.T) {
 }
 
 // memParent is a parent held in memory: its files, and as the paths a cut
-// may realign every one releaseCandidates would list among them.
+// may realign every one releaseCandidates would list among them. A fixture
+// without a CHANGELOG.md gets one whose newest release is its package.json's.
 func memParent(files map[string]string) releaseParent {
+	if _, ok := files["CHANGELOG.md"]; !ok {
+		if v, err := packageVersion([]byte(files["package.json"])); err == nil {
+			files = maps.Clone(files)
+			files["CHANGELOG.md"] = "# Changelog\n\n## [" + v + "](x) (2026-12-16)\n\n* the fixture's release\n"
+		}
+	}
 	return releaseParent{
 		file: func(rel string) ([]byte, error) {
 			b, ok := files[rel]
@@ -535,8 +542,9 @@ func TestEveryPackageSinceIsAFloorPin(t *testing.T) {
 // not cut, tagged and marked done, then never published (#4402 sister,
 // round 2's medium).
 //
-// Mutation seen red: publish's releaseShape check dropped (the line's
-// release cut and tagged).
+// Mutations seen red: decide's releaseShape check dropped (the line's
+// release cut and tagged); the check run in publish instead of decide (an
+// intent recorded for the refused cut).
 func TestACutTheShapeWouldRefuseIsNeverWritten(t *testing.T) {
 	w := newWorld(t)
 	f, log := mustFlow(t, w)
@@ -551,10 +559,33 @@ func TestACutTheShapeWouldRefuseIsNeverWritten(t *testing.T) {
 	head := gittest.Run(t, line, "rev-parse", "HEAD")
 	w.prepare("1.1.0", punctuated, nil)
 	err := w.publish(f, collectCut(t, w, f), "release/v1", "workflow_dispatch", "minor", "", head)
-	if err == nil || !strings.Contains(err.Error(), "refusing to write") || !strings.Contains(err.Error(), "pkg/parser/hotfix.go") {
+	if err == nil || !strings.Contains(err.Error(), "refusing to cut") || !strings.Contains(err.Error(), "pkg/parser/hotfix.go") {
 		t.Fatalf("publish = %v\n%s", err, log)
+	}
+	if n := len(w.gh.artifacts[f.runID]); n != 0 {
+		t.Errorf("the refused cut recorded %d intent(s): the intent step decides, and the shape refuses it there", n)
 	}
 	if len(w.gh.commits) != 0 || w.originRef("refs/tags/v1.1.0") != "" || refAt(w, pendingRef("1.1.0")) != "" || refAt(w, doneRef("1.1.0")) != "" {
 		t.Errorf("the refused cut wrote something: commits %d, tag %q, pending %q, done %q", len(w.gh.commits), w.originRef("refs/tags/v1.1.0"), refAt(w, pendingRef("1.1.0")), refAt(w, doneRef("1.1.0")))
+	}
+}
+
+// TestTheClaimFollowsTheChangelogsRelease: the release a cut follows is the
+// newest the parent's CHANGELOG.md carries below the version, as
+// floorsalign.Plan reads it — not package.json, which a retraction's remedy
+// sets back to an older release. After v1.1.0 is retracted and package.json
+// set back to 1.0.0, a pin the retracted cut realigned to "1.1.0" is no
+// claim of the 1.2.0 cut, which floorsalign leaves it at (#4402 sister).
+//
+// Mutation seen red: prev read from package.json (the pin claimed, the
+// release refused for leaving it).
+func TestTheClaimFollowsTheChangelogsRelease(t *testing.T) {
+	parent := memParent(map[string]string{
+		"package.json":         "{\"version\": \"1.0.0\"}\n",
+		"CHANGELOG.md":         "# Changelog\n\n## [1.1.0](x) (2026-12-15)\n\n* **dsl:** the contract syntax\n\n## [1.0.0](x) (2026-12-14)\n\n* first\n",
+		"pkg/parser/floors.go": "package parser\n\nconst ContractSince = \"1.1.0\"\n",
+	})
+	if err := checkReleaseShape(parent, "1.2.0", map[string][]byte{"package.json": []byte("{\"version\": \"1.2.0\"}\n")}); err != nil {
+		t.Fatalf("a pin the retracted cut realigned held the next release back: %v", err)
 	}
 }

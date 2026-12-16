@@ -772,13 +772,6 @@ func (f *flow) publish(ctx context.Context, dir, branch, event, input, proven, b
 		return fmt.Errorf("this run recorded the intent %+v, publish decides %+v: refusing to write", recorded, want)
 	}
 	version := want.Version
-	// The cut is judged, before anything is written, by the rule verify-tag
-	// and reconcile will judge its commit by: a derivation the shape refuses
-	// — a release line carrying a *Since pin main's registry lacks, say —
-	// would otherwise be cut, tagged and marked done, then never published.
-	if err := f.releaseShape(want.Base, version, files); err != nil {
-		return fmt.Errorf("the derived cut of v%s does not have the shape a release writes, refusing to write: %w", version, err)
-	}
 	tag := "v" + version
 	for _, ref := range []string{"tags/" + tag, doneRef(version), pendingRef(version), retractedRef(version)} {
 		if _, found, err := f.gh.Ref(ctx, ref); err != nil {

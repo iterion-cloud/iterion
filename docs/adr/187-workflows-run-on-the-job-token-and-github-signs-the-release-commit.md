@@ -698,10 +698,13 @@ release, and two things made that re-derivation diverge from the cut:
    which floorsalign and the shape both skip) holding a release literal is
    a registry pin, and every pin is named `*Since` (two tests). A release
    line is derived over main's registry, so a `*Since` pin the line alone
-   carries is claimed by the shape and not realigned by the cut; publish
-   judges its own derivation by the shape before writing anything, so such
-   a cut — like any cut the shape would refuse — is refused at the cut,
-   never cut, tagged, then refused at verify-tag. The shape runs neither the aligner,
+   carries is claimed by the shape and not realigned by the cut; the cut
+   judges its own derivation by the shape (in decide, which the intent step
+   and publish both run) before recording its intent or writing anything,
+   so such a cut — like any cut the shape would refuse — is refused there,
+   never cut, tagged, its Release published, then refused at verify-tag.
+   The release a cut follows is the newest one the parent's CHANGELOG.md
+   carries below the version, as floorsalign reads it. The shape runs neither the aligner,
    the corpus reader nor the changelog header, so a later change to them
    refuses nothing. Decided by jo on 2026-12-16 after the review below.
 

@@ -51,14 +51,14 @@ import (
 // to the bytes one renders, or to what one accepts, would refuse an older
 // release (ADR-187's residual).
 func checkReleaseShape(parent releaseParent, version string, carried map[string][]byte) error {
-	src, err := parent.file("package.json")
+	// The release the cut follows, read where floorsalign.Plan reads it: the
+	// newest release the parent's CHANGELOG.md carries below the version
+	// (package.json may name an older one, after a retraction set it back).
+	changelog, err := parent.file("CHANGELOG.md")
 	if err != nil {
 		return err
 	}
-	prev, err := packageVersion(src)
-	if err != nil {
-		return fmt.Errorf("the parent's package.json: %w", err)
-	}
+	prev := bundle.NewestChangelogReleaseBelow(string(changelog), version)
 	for _, rel := range slices.Sorted(maps.Keys(carried)) {
 		if rel == "CHANGELOG.md" || rel == corpusGolden {
 			continue

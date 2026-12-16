@@ -110,6 +110,16 @@ func (f *flow) decide(ctx context.Context, dir, branch, event, input, proven, ba
 	if err != nil {
 		return in, nil, "", err
 	}
+	// The cut is judged by the rule verify-tag and reconcile will judge its
+	// commit by, before the intent step records anything and before publish
+	// writes anything (both decide): a derivation the shape refuses — a
+	// release line carrying a *Since pin main's registry lacks, say — would
+	// otherwise be cut, tagged and marked done, its Release published and
+	// its images dispatched, while release.yml and desktop-release.yml
+	// refuse to build its binaries.
+	if err := f.releaseShape(p.Base, version, files); err != nil {
+		return in, nil, "", fmt.Errorf("the derived cut of v%s does not have the shape a release writes (the rule its commit is judged by), refusing to cut: %w — set the pin back to `next`, or add it to main's syntax-floor registry", version, err)
+	}
 	in = intent{Run: f.runID, Event: event, Input: input, Branch: branch, Base: p.Base, Version: version, Recommended: recommended, Change: changeDigest(files)}
 	return in, files, "", nil
 }
