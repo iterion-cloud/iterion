@@ -10,11 +10,12 @@ version: 1.10.0
 ## the homeserver deduplicates; a sink that contradicts its entry, or an
 ## event over 60000 bytes, fails before anything is sent. plan refuses a
 ## room alias and a sink naming both a room and a channel (a version-12
-## room id without a server part is accepted). Webhook sinks are
-## unchanged, but the link firewall now guards them harder too: it reads
-## every link's host the way a browser does (userinfo, backslash,
-## percent-encoding, any scheme case or slash count) and rejects a digest
-## carrying a control character.
+## room id without a server part is accepted). A Matrix sink links only
+## plain ASCII URLs to the hosts verify_message allowed, which it now
+## hands to notify; any other link start, or a domain, @ or backslash
+## glued to a link, refuses the digest before anything is sent. The
+## firewall also rejects a digest carrying a control character. Webhook
+## sinks are unchanged.
 ## 1.9.0 — the state lives on the branch iterion/state/feed-watch: the
 ## first reader of each mode (dedup_queue, load_pending) loads it, and
 ## every state commit is made on top of what was loaded, in a private

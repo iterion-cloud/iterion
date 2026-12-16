@@ -397,10 +397,16 @@ schema verify_output:
   ## any off-list link, so a value here proves every link is item-derived.
   message_markdown: string
   url_count: int
+  ## The registrable hosts a link may point at (item hosts + the static
+  ## references) — what a link-building renderer checks against.
+  allowed_hosts: string[]
   summary: string
 
 schema notify_input:
   message_markdown: string
+  ## verify_message's allowed registrable hosts: a Matrix sink links only
+  ## these, and refuses a digest carrying any other link.
+  allowed_hosts: json
   sinks: json
   dry_run: bool
   category: string
@@ -1501,7 +1507,7 @@ tool load_pending:
 tool verify_message:
   script: |
     import json, re
-    from urllib.parse import unquote, urlsplit
+    from urllib.parse import urlsplit
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     message = {{input.message_markdown}} or ''
     items = {{input.items}} or []
@@ -1543,39 +1549,23 @@ tool verify_message:
         raise SystemExit('feed-watch: digest REJECTED -- it carries the control character ' +
                          repr(ctrl.group(0)) + ' at offset ' + str(ctrl.start()))
 
-    # The host is read the way a browser reads the href a renderer emits
-    # (the WHATWG URL rules), never with a URL library of its own: after a
-    # special scheme it skips every / and backslash, the authority ends at
-    # the first / ? # or backslash, and an @ in it makes everything ahead
-    # userinfo — the link goes to what FOLLOWS the @. Every scheme
-    # occurrence counts, in any case and with any slashes: a renderer or a
-    # chat client may link any of them, wherever a narrower scan would stop.
     seen, bad = set(), []
-    for m in re.finditer(r'(?i)https?:[/\\]*', message):
-        rest = message[m.end():]
-        u = (message[m.start():m.end()] + re.match(r'[^\s)\]<>]*', rest).group(0)).rstrip('.,;')
-        authority = re.match(r'[^/?#\\\s]*', rest).group(0)
-        # A browser percent-decodes the host before reading it.
-        hostpart = unquote(authority)
-        if '@' in hostpart:
-            bad.append(u + ' (userinfo before the host)')
-            continue
-        if hostpart.startswith('['):
-            bad.append(u + ' (IP literal host)')
-            continue
-        host = re.match(r'[\w.-]*', hostpart).group(0)
-        if not host or u in seen:
-            # No host at all ("https://" named in prose) is nothing a link
-            # can reach.
+    for u in re.findall(r'https?://[^\s)\]<>]+', message):
+        u = u.rstrip('.,;')
+        if u in seen:
             continue
         seen.add(u)
-        if reg(host) not in allowed:
+        if reg(urlsplit(u).hostname or '') not in allowed:
             bad.append(u)
     if bad:
         raise SystemExit('feed-watch: digest REJECTED -- ' + str(len(bad)) +
                          ' link(s) to host(s) not among the collected items: ' +
                          '; '.join(bad[:10]))
+    # The allowed set travels with the verdict: a renderer that builds its
+    # own links (the Matrix sink) checks each one against THIS set instead
+    # of trusting that this scan read the URL the way it will.
     print(json.dumps({'message_markdown': message, 'url_count': len(seen),
+                      'allowed_hosts': sorted(allowed),
                       'summary': 'verified ' + str(len(seen)) + ' link(s), all item-derived'},
                      ensure_ascii=False))
 
@@ -1608,6 +1598,7 @@ tool notify:
     import json, os, re, sys, time, urllib.request
     null = None; true = True; false = False  # JSON-literal shim for missing refs
     message = {{input.message_markdown}}
+    allowed_hosts = {{input.allowed_hosts}} or []
     sinks = {{input.sinks}} or []
     dry_run = {{input.dry_run}}
     category = {{input.category}}
@@ -1691,6 +1682,48 @@ tool notify:
     def mx_text(s):
         return html.escape(s, quote=False)
 
+    def mx_reg(host):
+        """verify_message's registrable form of a host (lowercase, no
+        leading www., last two labels): the allowed set is written in it."""
+        h = (host or '').lower().strip().strip('.')
+        if h.startswith('www.'):
+            h = h[4:]
+        parts = h.split('.')
+        return '.'.join(parts[-2:]) if len(parts) >= 2 else h
+
+    ## A link the converter emits: an http(s) scheme, a plain ASCII host
+    ## (so the browser reads exactly these bytes as the host — no
+    ## userinfo, no backslash, no percent-encoding, no IDNA mapping), an
+    ## optional port, then a path without the characters that end a URL
+    ## for one parser and not for another.
+    MX_CHAR = r'[^\s()<>\[\]\\"' + chr(0) + r']'
+    MX_HOST = r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)'
+    MX_URL = r'(?i:https?)://' + MX_HOST + r'(?::\d{1,5})?(?:[/?#](?:' + MX_CHAR + r'|\(' + MX_CHAR + r'*\))*)?'
+    MX_BARE = r'(?i:https?)://' + MX_HOST + r'(?::\d{1,5})?(?:[/?#]' + MX_CHAR + r'*)?'
+
+    def mx_scan(md, allowed):
+        """Refuse the digest unless every place a link can start — an http(s)
+        scheme followed by a slash or a backslash, in any case — opens a
+        link this converter emits, to a host of the allowed set, cleanly
+        ended. The firewall upstream reads URLs its own way; this check
+        reads them the way THIS renderer links them, so the two cannot
+        disagree about a link that reaches the room."""
+        for m in re.finditer(r'(?i)https?:(?=[/\\])', md):
+            u = re.match(MX_URL, md[m.start():])
+            end = m.start() + u.end() if u else m.start()
+            # What stays glued to the link up to the next blank (or the next
+            # link): a domain-like word, an @ or a backslash there is
+            # something a client's autolinker or a reader takes for part of
+            # the address.
+            glued = re.match(r'\S*', md[end:]).group(0)
+            glued = re.split(r'(?i)https?:', glued)[0]
+            if (not u or re.search(r'\.[^\W\d_]|[@\\]', glued)
+                    or mx_reg(u.group(1)) not in allowed):
+                frag = md[m.start():m.start() + 120].split(chr(10))[0]
+                raise SystemExit('feed-watch: Matrix rendering REFUSED -- the link ' + repr(frag) +
+                                 ' is not a plain link to an allowed host (item hosts: ' +
+                                 ', '.join(sorted(allowed)[:12]) + ')')
+
     def mx_emph(s):
         """Bold and italic over text that is already escaped."""
         s = re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'<strong>\1</strong>', s)
@@ -1711,6 +1744,7 @@ tool notify:
             return re.sub(chr(0) + r'(\d+)' + chr(0), lambda m: keep[int(m.group(1))], t)
         def link(m):
             label = restore(mx_emph(mx_text(m.group(1))))
+            # Group 2 is the whole destination (MX_URL's host is group 3).
             return stash('<a href="' + html.escape(m.group(2), quote=True) + '">' + label + '</a>')
         def bare(m):
             url, trail = m.group(0), ''
@@ -1718,20 +1752,19 @@ tool notify:
                 url, trail = url[:-1], url[-1] + trail
             return stash('<a href="' + html.escape(url, quote=True) + '">' + mx_text(url) + '</a>') + trail
         s = re.sub(r'`([^`]+)`', lambda m: stash('<code>' + mx_text(m.group(1)) + '</code>'), s)
-        # Only a URL a browser reads the way the link firewall did becomes a
-        # link: a plain host (no userinfo, no backslash, no percent), an
-        # optional port, then a path without the characters that end a URL
-        # for one parser and not for another. Anything else stays text.
-        char = r'[^\s()<>\[\]\\"' + chr(0) + r']'
-        url = r'https?://[\w.-]+(?::\d+)?(?:[/?#](?:' + char + r'|\(' + char + r'*\))*)?'
-        s = re.sub(r'\[([^\]]+)\]\((' + url + r')\)', link, s)
-        s = re.sub(r'https?://[\w.-]+(?::\d+)?(?:[/?#]' + char + r'*)?', bare, s)
+        # Only an MX_URL becomes a link; anything else stays text. With an
+        # allowed set, mx_scan has already refused any other link start.
+        s = re.sub(r'\[([^\]]+)\]\((' + MX_URL + r')\)', link, s)
+        s = re.sub(MX_BARE, bare, s)
         return restore(mx_emph(mx_text(s)))
 
-    def mx_html(md):
+    def mx_html(md, allowed=None):
         """Block markdown to org.matrix.custom.html: headings, paragraphs
         (single newlines as <br>), bullet and numbered lists, quotes, rules
-        and fenced code — the subset a digest is written in."""
+        and fenced code — the subset a digest is written in. With an
+        allowed host set (untrusted text), mx_scan vets every link first."""
+        if allowed is not None:
+            mx_scan((md or '').replace(chr(0), '\ufffd'), allowed)
         out, para, items, quote = [], [], [], []
         kind, start = [''], ['']
         def flush():
@@ -1782,7 +1815,7 @@ tool notify:
                 quote.append(m.group(1))
                 continue
             mb = re.match(r'\s*[-*+]\s+(.*)', line)
-            mo = None if mb else re.match(r'\s*(\d+)[.)]\s+(.*)', line)
+            mo = None if mb else re.match(r'\s*(\d{1,9})[.)]\s+(.*)', line)
             if mb or mo:
                 k = 'ul' if mb else 'ol'
                 if para or quote or (items and kind[0] != k):
@@ -1802,13 +1835,14 @@ tool notify:
         flush()
         return chr(10).join(out)
 
-    def mx_event(md, tail_html, what):
+    def mx_event(md, tail_html, what, allowed=None):
         """The m.room.message for one message, as the bytes to PUT. Over the
-        event budget fails loudly BEFORE anything is sent: nothing is cut."""
+        event budget — or, with an allowed set, any link mx_scan refuses —
+        fails loudly BEFORE anything is sent: nothing is cut."""
         # An empty m.mentions: text in a digest (a member's display name,
         # @room) never pings anyone (Matrix intentional mentions).
         content = {'msgtype': 'm.text', 'body': md, 'format': 'org.matrix.custom.html',
-                   'formatted_body': mx_html(md) + tail_html, 'm.mentions': dict()}
+                   'formatted_body': mx_html(md, allowed) + tail_html, 'm.mentions': dict()}
         data = json.dumps(content, ensure_ascii=False).encode('utf-8')
         if len(data) > MX_MAX_BYTES:
             raise SystemExit('feed-watch: ' + what + ' is ' + str(len(data)) + ' bytes as a Matrix event, over the ' +
@@ -1845,11 +1879,15 @@ tool notify:
             try:
                 try:
                     with urllib.request.urlopen(req, timeout=20) as resp:
-                        raw = resp.read()
+                        # Past the status line the homeserver has accepted the
+                        # event: a body cut short or unreadable only costs its
+                        # id, never the delivery.
+                        try:
+                            raw = resp.read()
+                        except Exception:
+                            raw = b''
                 finally:
                     _mx_last[0] = time.monotonic()
-                # The homeserver accepted the event: an unreadable answer
-                # only costs its id, never the delivery.
                 try:
                     answer = json.loads(raw or b'null')
                 except ValueError:
@@ -1872,9 +1910,9 @@ tool notify:
                             delay = float(err.get('retry_after_ms')) / 1000.0
                         else:
                             delay = float(e.headers.get('Retry-After') or 1)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         delay = 1.0
-                    if not delay >= 0:
+                    if not 0 <= delay < float('inf'):
                         delay = 1.0
                     time.sleep(min(delay, 30.0))
                     continue
@@ -2003,6 +2041,11 @@ tool notify:
     # claims a step nobody served.
     footer = sig
     FOOTER_RESERVE = len(nl2 + footer)
+    # The hosts a Matrix sink may link: verify_message's set, plus the
+    # footer's own (iterion and the run link), which this node writes.
+    mx_allowed = set(h for h in allowed_hosts if isinstance(h, str)) | {mx_reg('iterion.cloud')}
+    if run_url:
+        mx_allowed.add(mx_reg(urllib.parse.urlsplit(run_url).hostname or ''))
 
     def out(o):
         print(json.dumps(o, ensure_ascii=False))
@@ -2131,7 +2174,7 @@ tool notify:
                     # The event a Matrix sink would get, measured (and its
                     # budget enforced) without any secret bound.
                     tail_html = provenance_html if i == len(msgs) else ''
-                    size = ' event_bytes=' + str(len(mx_event(text, tail_html, name + ' part ' + str(i))))
+                    size = ' event_bytes=' + str(len(mx_event(text, tail_html, name + ' part ' + str(i), mx_allowed)))
                 print('DRY-RUN -> webhook=' + name + where +
                       ' part=' + str(i) + '/' + str(len(msgs)) + ' chars=' + str(len(text)) + size, file=sys.stderr)
         if provenance_blocks:
@@ -2160,8 +2203,12 @@ tool notify:
         target = mx_target(name, whmap[name], room)
         events = None
         if target:
+            try:
+                mx_pace()
+            except MxError as e:
+                raise SystemExit('feed-watch: ' + str(e))
             events = [mx_event(text, provenance_html if i == len(msgs) else '',
-                               name + ' part ' + str(i) + '/' + str(len(msgs)))
+                               name + ' part ' + str(i) + '/' + str(len(msgs)), mx_allowed)
                       for i, text in enumerate(msgs, 1)]
         routes.append((target, events))
     delivered, posts_ok, failures, targets = 0, 0, [], []
@@ -2349,6 +2396,48 @@ tool notify_silence:
     def mx_text(s):
         return html.escape(s, quote=False)
 
+    def mx_reg(host):
+        """verify_message's registrable form of a host (lowercase, no
+        leading www., last two labels): the allowed set is written in it."""
+        h = (host or '').lower().strip().strip('.')
+        if h.startswith('www.'):
+            h = h[4:]
+        parts = h.split('.')
+        return '.'.join(parts[-2:]) if len(parts) >= 2 else h
+
+    ## A link the converter emits: an http(s) scheme, a plain ASCII host
+    ## (so the browser reads exactly these bytes as the host — no
+    ## userinfo, no backslash, no percent-encoding, no IDNA mapping), an
+    ## optional port, then a path without the characters that end a URL
+    ## for one parser and not for another.
+    MX_CHAR = r'[^\s()<>\[\]\\"' + chr(0) + r']'
+    MX_HOST = r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)'
+    MX_URL = r'(?i:https?)://' + MX_HOST + r'(?::\d{1,5})?(?:[/?#](?:' + MX_CHAR + r'|\(' + MX_CHAR + r'*\))*)?'
+    MX_BARE = r'(?i:https?)://' + MX_HOST + r'(?::\d{1,5})?(?:[/?#]' + MX_CHAR + r'*)?'
+
+    def mx_scan(md, allowed):
+        """Refuse the digest unless every place a link can start — an http(s)
+        scheme followed by a slash or a backslash, in any case — opens a
+        link this converter emits, to a host of the allowed set, cleanly
+        ended. The firewall upstream reads URLs its own way; this check
+        reads them the way THIS renderer links them, so the two cannot
+        disagree about a link that reaches the room."""
+        for m in re.finditer(r'(?i)https?:(?=[/\\])', md):
+            u = re.match(MX_URL, md[m.start():])
+            end = m.start() + u.end() if u else m.start()
+            # What stays glued to the link up to the next blank (or the next
+            # link): a domain-like word, an @ or a backslash there is
+            # something a client's autolinker or a reader takes for part of
+            # the address.
+            glued = re.match(r'\S*', md[end:]).group(0)
+            glued = re.split(r'(?i)https?:', glued)[0]
+            if (not u or re.search(r'\.[^\W\d_]|[@\\]', glued)
+                    or mx_reg(u.group(1)) not in allowed):
+                frag = md[m.start():m.start() + 120].split(chr(10))[0]
+                raise SystemExit('feed-watch: Matrix rendering REFUSED -- the link ' + repr(frag) +
+                                 ' is not a plain link to an allowed host (item hosts: ' +
+                                 ', '.join(sorted(allowed)[:12]) + ')')
+
     def mx_emph(s):
         """Bold and italic over text that is already escaped."""
         s = re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'<strong>\1</strong>', s)
@@ -2369,6 +2458,7 @@ tool notify_silence:
             return re.sub(chr(0) + r'(\d+)' + chr(0), lambda m: keep[int(m.group(1))], t)
         def link(m):
             label = restore(mx_emph(mx_text(m.group(1))))
+            # Group 2 is the whole destination (MX_URL's host is group 3).
             return stash('<a href="' + html.escape(m.group(2), quote=True) + '">' + label + '</a>')
         def bare(m):
             url, trail = m.group(0), ''
@@ -2376,20 +2466,19 @@ tool notify_silence:
                 url, trail = url[:-1], url[-1] + trail
             return stash('<a href="' + html.escape(url, quote=True) + '">' + mx_text(url) + '</a>') + trail
         s = re.sub(r'`([^`]+)`', lambda m: stash('<code>' + mx_text(m.group(1)) + '</code>'), s)
-        # Only a URL a browser reads the way the link firewall did becomes a
-        # link: a plain host (no userinfo, no backslash, no percent), an
-        # optional port, then a path without the characters that end a URL
-        # for one parser and not for another. Anything else stays text.
-        char = r'[^\s()<>\[\]\\"' + chr(0) + r']'
-        url = r'https?://[\w.-]+(?::\d+)?(?:[/?#](?:' + char + r'|\(' + char + r'*\))*)?'
-        s = re.sub(r'\[([^\]]+)\]\((' + url + r')\)', link, s)
-        s = re.sub(r'https?://[\w.-]+(?::\d+)?(?:[/?#]' + char + r'*)?', bare, s)
+        # Only an MX_URL becomes a link; anything else stays text. With an
+        # allowed set, mx_scan has already refused any other link start.
+        s = re.sub(r'\[([^\]]+)\]\((' + MX_URL + r')\)', link, s)
+        s = re.sub(MX_BARE, bare, s)
         return restore(mx_emph(mx_text(s)))
 
-    def mx_html(md):
+    def mx_html(md, allowed=None):
         """Block markdown to org.matrix.custom.html: headings, paragraphs
         (single newlines as <br>), bullet and numbered lists, quotes, rules
-        and fenced code — the subset a digest is written in."""
+        and fenced code — the subset a digest is written in. With an
+        allowed host set (untrusted text), mx_scan vets every link first."""
+        if allowed is not None:
+            mx_scan((md or '').replace(chr(0), '\ufffd'), allowed)
         out, para, items, quote = [], [], [], []
         kind, start = [''], ['']
         def flush():
@@ -2440,7 +2529,7 @@ tool notify_silence:
                 quote.append(m.group(1))
                 continue
             mb = re.match(r'\s*[-*+]\s+(.*)', line)
-            mo = None if mb else re.match(r'\s*(\d+)[.)]\s+(.*)', line)
+            mo = None if mb else re.match(r'\s*(\d{1,9})[.)]\s+(.*)', line)
             if mb or mo:
                 k = 'ul' if mb else 'ol'
                 if para or quote or (items and kind[0] != k):
@@ -2460,13 +2549,14 @@ tool notify_silence:
         flush()
         return chr(10).join(out)
 
-    def mx_event(md, tail_html, what):
+    def mx_event(md, tail_html, what, allowed=None):
         """The m.room.message for one message, as the bytes to PUT. Over the
-        event budget fails loudly BEFORE anything is sent: nothing is cut."""
+        event budget — or, with an allowed set, any link mx_scan refuses —
+        fails loudly BEFORE anything is sent: nothing is cut."""
         # An empty m.mentions: text in a digest (a member's display name,
         # @room) never pings anyone (Matrix intentional mentions).
         content = {'msgtype': 'm.text', 'body': md, 'format': 'org.matrix.custom.html',
-                   'formatted_body': mx_html(md) + tail_html, 'm.mentions': dict()}
+                   'formatted_body': mx_html(md, allowed) + tail_html, 'm.mentions': dict()}
         data = json.dumps(content, ensure_ascii=False).encode('utf-8')
         if len(data) > MX_MAX_BYTES:
             raise SystemExit('feed-watch: ' + what + ' is ' + str(len(data)) + ' bytes as a Matrix event, over the ' +
@@ -2503,11 +2593,15 @@ tool notify_silence:
             try:
                 try:
                     with urllib.request.urlopen(req, timeout=20) as resp:
-                        raw = resp.read()
+                        # Past the status line the homeserver has accepted the
+                        # event: a body cut short or unreadable only costs its
+                        # id, never the delivery.
+                        try:
+                            raw = resp.read()
+                        except Exception:
+                            raw = b''
                 finally:
                     _mx_last[0] = time.monotonic()
-                # The homeserver accepted the event: an unreadable answer
-                # only costs its id, never the delivery.
                 try:
                     answer = json.loads(raw or b'null')
                 except ValueError:
@@ -2530,9 +2624,9 @@ tool notify_silence:
                             delay = float(err.get('retry_after_ms')) / 1000.0
                         else:
                             delay = float(e.headers.get('Retry-After') or 1)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         delay = 1.0
-                    if not delay >= 0:
+                    if not 0 <= delay < float('inf'):
                         delay = 1.0
                     time.sleep(min(delay, 30.0))
                     continue
@@ -2833,6 +2927,13 @@ tool notify_silence:
     for name, p, room in payloads:
         entry = whmap.get(name)
         target = mx_target(name, entry, room) if entry else None
+        if target:
+            try:
+                mx_pace()
+            except MxError as e:
+                raise SystemExit('feed-watch: ' + str(e))
+        # The alert is this node's own text plus the operator's template:
+        # nothing untrusted, so no allowed-host check.
         routes.append((entry, target, mx_event(text, '', name + ' silence alert') if target else None))
     delivered, failures, targets = 0, [], []
     for n, ((name, p, room), (entry, target, event)) in enumerate(zip(payloads, routes)):
@@ -3288,6 +3389,7 @@ workflow feed_watch:
 
   verify_message -> notify with {
     message_markdown: "{{outputs.verify_message.message_markdown}}",
+    allowed_hosts: "{{outputs.verify_message.allowed_hosts}}",
     sinks: "{{outputs.load_pending.sinks}}",
     dry_run: "{{vars.dry_run}}",
     category: "{{outputs.load_pending.category}}",

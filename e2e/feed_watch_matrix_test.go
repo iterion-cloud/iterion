@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -78,6 +80,16 @@ func (h *mxHomeserver) handler(t *testing.T) http.HandlerFunc {
 		if answer != nil {
 			code, payload = answer(n)
 		}
+		if payload == "TRUNCATED" {
+			// Accepted, then the answer is cut short mid-body.
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(code)
+			fmt.Fprint(w, `{"event_id"`)
+			h.mu.Lock()
+			h.reqs[n-1].Done = time.Now()
+			h.mu.Unlock()
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if code == http.StatusTooManyRequests && h.retryAfter != "" {
 			w.Header().Set("Retry-After", h.retryAfter)
@@ -124,6 +136,7 @@ func notifyMatrix(t *testing.T, msg string, sinks []any, maxChars int, secret st
 	script := feedWatchTool(t, wf, "notify").Script
 	inputs := map[string]any{
 		"message_markdown": msg, "sinks": sinks, "dry_run": false,
+		"allowed_hosts": mxAllowed,
 		"category": "demo", "digest_title": "Demo Watch",
 		"max_message_chars": maxChars, "max_messages": 0,
 		"ai_model": "deepseek-x", "ai_backend": "claw",
@@ -138,6 +151,10 @@ func notifyMatrix(t *testing.T, msg string, sinks []any, maxChars int, secret st
 }
 
 func mxSink() map[string]any { return map[string]any{"webhook": "mx", "room": mxRoom} }
+
+// mxAllowed stands for verify_message's allowed_hosts: the item hosts the
+// digests below link (example.com, longDigest's) and a static reference.
+var mxAllowed = []any{"example.com", "github.com"}
 
 func formatted(r mxReq) string { s, _ := r.Content["formatted_body"].(string); return s }
 func plainBody(r mxReq) string { s, _ := r.Content["body"].(string); return s }
@@ -350,6 +367,66 @@ func TestFeedWatch_NotifyMatrixSink(t *testing.T) {
 		}
 	})
 
+	t.Run("a link to a host outside verify_message's set refuses the digest before any post", func(t *testing.T) {
+		t.Parallel()
+		hs := &mxHomeserver{}
+		srv := httptest.NewServer(hs.handler(t))
+		defer srv.Close()
+		mm := newNotifySink()
+		mmSrv := httptest.NewServer(mm.handler())
+		defer mmSrv.Close()
+		sinks := []any{map[string]any{"webhook": "w1", "channel": "#ok"}, mxSink()}
+		_, logs, err := notifyMatrix(t, "Headline\n\n[A](https://example.com/a) [B](https://evil.test/x)", sinks, 14000,
+			mxSecret(t, srv.URL, map[string]string{"w1": mmSrv.URL}), nil)
+		if err == nil || !strings.Contains(logs, "REFUSED") {
+			t.Fatalf("want the digest refused for its foreign link, got err=%v\n%s", err, logs)
+		}
+		if n := len(hs.received()) + len(mm.texts("#ok")); n != 0 {
+			t.Fatalf("a refused digest reaches no sink, got %d posts", n)
+		}
+	})
+
+	t.Run("a run without a public origin still links its signature", func(t *testing.T) {
+		t.Parallel()
+		hs := &mxHomeserver{}
+		srv := httptest.NewServer(hs.handler(t))
+		defer srv.Close()
+		out, logs, err := notifyMatrix(t, "Headline", []any{mxSink()}, 14000, mxSecret(t, srv.URL, nil),
+			map[string]any{"run.url": ""})
+		if err != nil || out["posted"] != true {
+			t.Fatalf("the footer's own iterion link must be allowed without a run URL: err=%v out=%v\n%s", err, out, logs)
+		}
+		if got := hs.received(); len(got) != 1 || !strings.Contains(formatted(got[0]), `<a href="https://iterion.cloud">iterion</a>`) {
+			t.Fatalf("the signature must link iterion: %v", got)
+		}
+	})
+
+	t.Run("an accepted event whose answer is cut short is delivered", func(t *testing.T) {
+		t.Parallel()
+		hs := &mxHomeserver{answer: func(int) (int, string) { return http.StatusOK, "TRUNCATED" }}
+		srv := httptest.NewServer(hs.handler(t))
+		defer srv.Close()
+		out, logs, err := notifyMatrix(t, "Headline", []any{mxSink()}, 14000, mxSecret(t, srv.URL, nil), nil)
+		if err != nil || out["posted"] != true || len(hs.received()) != 1 {
+			t.Fatalf("past the status line the event is delivered: err=%v out=%v sends=%d\n%s", err, out, len(hs.received()), logs)
+		}
+	})
+
+	t.Run("an absurd retry_after_ms still retries", func(t *testing.T) {
+		t.Parallel()
+		hs := &mxHomeserver{answer: func(n int) (int, string) {
+			if n == 1 {
+				return http.StatusTooManyRequests, `{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":` + strings.Repeat("9", 400) + `}`
+			}
+			return http.StatusOK, `{"event_id":"$ok"}`
+		}}
+		srv := httptest.NewServer(hs.handler(t))
+		defer srv.Close()
+		if _, logs, err := notifyMatrix(t, "Headline", []any{mxSink()}, 14000, mxSecret(t, srv.URL, nil), nil); err != nil || len(hs.received()) != 2 {
+			t.Fatalf("an overflowing delay must fall back to a retry: err=%v sends=%d\n%s", err, len(hs.received()), logs)
+		}
+	})
+
 	t.Run("a webhook sink and a Matrix sink both get the digest", func(t *testing.T) {
 		t.Parallel()
 		hs := &mxHomeserver{}
@@ -424,6 +501,14 @@ func TestFeedWatch_NotifyMatrixSink(t *testing.T) {
 		_, logs, err = notifyMatrix(t, "Headline", []any{mxSink()}, 14000, secret, nil, "FEED_WATCH_MATRIX_PACE_SECS=nan")
 		if err == nil || !strings.Contains(logs, "FEED_WATCH_MATRIX_PACE_SECS") || len(hs.received()) != 0 {
 			t.Fatalf("a bad pace must fail the Matrix sink naming the knob, sending nothing: err=%v sends=%d\n%s", err, len(hs.received()), logs)
+		}
+		// With a webhook sink beside the Matrix one, the bad knob is found
+		// before the webhook is served: no digest goes out twice.
+		before := len(mm.texts("#ok"))
+		_, logs, err = notifyMatrix(t, "Headline", []any{map[string]any{"webhook": "w1", "channel": "#ok"}, mxSink()}, 14000, secret, nil,
+			"FEED_WATCH_MATRIX_PACE_SECS=1s")
+		if err == nil || len(mm.texts("#ok")) != before {
+			t.Fatalf("a bad pace must fail before the first post: err=%v webhook posts=%d\n%s", err, len(mm.texts("#ok"))-before, logs)
 		}
 	})
 
@@ -580,57 +665,255 @@ func TestFeedWatch_SilenceAlertMatrixContract(t *testing.T) {
 	}
 }
 
-// The link firewall reads every link's host the way a browser reads the
-// href a renderer emits: userinfo, backslashes, percent-encoding, any
-// scheme case or slash count, control characters. Each REJECT case lands a
-// link on evil.test in a browser; each PASS case is a shape real digests
-// carry.
-func TestFeedWatch_VerifyMessageReadsTheBrowserHost(t *testing.T) {
+// verify_message is the pre-existing firewall plus two additive pieces: it
+// refuses a control character (one can hide a URL from the scan and be
+// mapped away downstream), and it hands its allowed host set to notify. The
+// legitimate shapes it always passed — a URL nested in an archive URL, a
+// scheme without slashes in prose — still pass.
+func TestFeedWatch_VerifyMessageControlCharsAndAllowedHosts(t *testing.T) {
 	t.Parallel()
 	wf := compileFixture(t, "feed-watch/main.bot")
 	script := feedWatchTool(t, wf, "verify_message").Script
-	items := []any{map[string]any{"url": "https://example.org/a"}}
+	items := []any{
+		map[string]any{"url": "https://www.example.org/a"},
+		map[string]any{"url": "https://web.archive.org/web/2026/https://www.lemonde.fr/x", "orig_url": "https://news.google.com/r"},
+	}
 	verify := func(t *testing.T, msg string) (map[string]any, string, error) {
 		t.Helper()
 		return runPy(t, t.TempDir(), subScript(t, script, map[string]any{"message_markdown": msg, "items": items}, ""))
 	}
+	for _, msg := range []string{"[Avis](h\x00ttps://evil.test/phish)", "a\x1bb", "x\x7fy"} {
+		if _, stderr, err := verify(t, msg); err == nil || !strings.Contains(stderr, "control character") {
+			t.Fatalf("a control character must reject the digest: %q err=%v %s", msg, err, stderr)
+		}
+	}
 	for _, msg := range []string{
+		"**[A](https://example.org/a)**\tplain tab\r\nnew line",
+		"[Archive](https://web.archive.org/web/2026/https://www.lemonde.fr/x)",
+		"Le port http:80 reste ouvert.",
+	} {
+		if out, stderr, err := verify(t, msg); err != nil || out["message_markdown"] != msg {
+			t.Fatalf("a legitimate digest was rejected or altered: %q err=%v %s", msg, err, stderr)
+		}
+	}
+	out, _, err := verify(t, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fmt.Sprint(out["allowed_hosts"])
+	for _, want := range []string{"example.org", "archive.org", "google.com", "github.com"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("allowed_hosts must carry the item hosts and the static references, missing %q in %s", want, got)
+		}
+	}
+}
+
+// mxRender runs the block's mx_html over each input with an allowed host set
+// (nil = trusted text, no check) and returns, per input, the HTML or the
+// refusal message.
+func mxRender(t *testing.T, inputs []string, allowed []string) []map[string]any {
+	t.Helper()
+	wf := compileFixture(t, "feed-watch/main.bot")
+	block := matrixBlock(t, feedWatchTool(t, wf, "notify").Script, "notify")
+	driver := "import json, os, re, sys, urllib.request\n" + block + `
+args = json.load(open(sys.argv[1], encoding='utf-8'))
+allowed = None if args['allowed'] is None else set(args['allowed'])
+res = []
+for md in args['inputs']:
+    try:
+        res.append({'html': mx_html(md, allowed)})
+    except SystemExit as e:
+        res.append({'refused': str(e)})
+print(json.dumps(res, ensure_ascii=False))
+`
+	dir := t.TempDir()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	argb, _ := json.Marshal(map[string]any{"inputs": inputs, "allowed": allowed})
+	if err := os.WriteFile(filepath.Join(dir, "args.json"), argb, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mx.py"), []byte(driver), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := exec.Command("python3", "-I", filepath.Join(dir, "mx.py"), filepath.Join(dir, "args.json")).Output()
+	if err != nil {
+		t.Fatalf("mx_html driver failed: %v", err)
+	}
+	var res []map[string]any
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("driver output: %v", err)
+	}
+	return res
+}
+
+var (
+	mxAnchor  = regexp.MustCompile(`<a href="([^"]*)">`)
+	mxAnchorE = regexp.MustCompile(`(?s)<a href="[^"]*">.*?</a>`)
+	mxTag     = regexp.MustCompile(`<[^>]*>`)
+	mxPlain   = regexp.MustCompile(`(?i)^https?://([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(:\d{1,5})?([/?#][^\\\s"<>]*)?$`)
+	mxScheme  = regexp.MustCompile(`(?i)https?:[/\\]`)
+)
+
+// mxRegHost is verify_message's registrable form, restated as the oracle.
+func mxRegHost(h string) string {
+	h = strings.Trim(strings.ToLower(strings.TrimSpace(h)), ".")
+	h = strings.TrimPrefix(h, "www.")
+	parts := strings.Split(h, ".")
+	if len(parts) >= 2 {
+		return strings.Join(parts[len(parts)-2:], ".")
+	}
+	return h
+}
+
+// mxBrowserHost reads the host a browser would reach from a scheme
+// occurrence left in text: backslashes are slashes, the authority ends at
+// / ? #, the host follows the LAST @, percent-encoding is decoded.
+func mxBrowserHost(s string) string {
+	s = strings.ReplaceAll(s, `\`, "/")
+	i := strings.Index(s, ":")
+	s = strings.TrimLeft(s[i+1:], "/")
+	if j := strings.IndexAny(s, "/?# \t\r\n"); j >= 0 {
+		s = s[:j]
+	}
+	if k := strings.LastIndex(s, "@"); k >= 0 {
+		s = s[k+1:]
+	}
+	if dec, err := url.PathUnescape(s); err == nil {
+		s = dec
+	}
+	if k := strings.Index(s, ":"); k >= 0 {
+		s = s[:k]
+	}
+	return strings.TrimRight(s, `)]>*_~,.;:!?'"»”’›`)
+}
+
+// The guarantee a Matrix sink rests on, checked on the OUTPUT: for every
+// input — the bypass vectors of both review rounds and a seeded fuzz over
+// the characters that make parsers disagree — mx_html either refuses the
+// digest, or every link it emits is a plain ASCII URL to an allowed host
+// AND no scheme left in the text reaches a host outside the set. Refusal
+// is the safe outcome; a single clickable foreign host is the failure.
+func TestFeedWatch_MatrixLinksReachOnlyAllowedHosts(t *testing.T) {
+	t.Parallel()
+	allowed := []string{"example.org", "github.com"}
+	inputs := []string{
 		"[Advisory](https://github.com]@evil.test/phish)",
 		"[Advisory](https://evil.test\\@github.com/advisories)",
+		"[Advisory](https://github.com\\@evil.test/phish)",
 		"[Advisory](https://github.com>@evil.test/phish)",
 		"[Advisory](https://github.com<@evil.test/phish)",
 		"[Advisory](https://github.com:(x)@evil.test/phish)",
 		"[Story](https://example.org]@evil.test/)",
-		"bare https://github.com)@evil.test/x",
+		"bare https://github.com)@evil.test/x and https://github.com]@evil.test/x",
 		"[Avis](h\x00ttps://evil.test/phish)",
 		"[Avis](HTTPS://evil.test/phish)",
 		"[Avis](https:///evil.test/phish)",
-		"[Avis](https:evil.test/phish)",
 		"[Avis](https:\\\\evil.test/phish)",
+		"[Avis](https:/evil.test/phish)",
 		"[Avis](https://%65vil.test/phish)",
 		"[Avis](https://[2001:db8::1]/phish)",
-	} {
-		t.Run("REJECT "+msg, func(t *testing.T) {
-			if _, stderr, err := verify(t, msg); err == nil || !strings.Contains(stderr, "REJECTED") {
-				t.Fatalf("the firewall let through a link a browser sends to evil.test: err=%v %s", err, stderr)
-			}
-		})
+		"[Advisory](https://github.com\u3002evil.test/GHSA-x)",
+		"[Advisory](https://github.com\uff0eevil.test/x) https://github.com\uff61evil.test/x",
+		"[Advisory](https://git\u00adhub.com.evil.test/x) https://github\u200b.com.evil.test/x",
+		"[Advisory](https://github.com\u00bb.evil.test/x)",
+		"[A](https://github.com&#46;evil.test/x) [B](https:&#47;&#47;evil.test/x)",
+		"[Advisory](<https://github.com @evil.test/phish>)",
+		"[Advisory](//evil.test/phish)",
+		"[https://evil.test/x](https://github.com/a)",
+		"`https://evil.test/in-code`",
+		"```\nhttps://evil.test/in-fence\n```",
+		"[A](https://github.com/a)@evil.test",
+		"https://github.com/a\\@evil.test",
 	}
-	for _, msg := range []string{
-		"**[A](https://example.org/a)** — takeaway",
-		"[A](https://example.org)",
-		"see https://example.org/a.",
-		"[A](https://example.org:8443/p?q=1&r=2#frag)",
-		"[A](https://example.org/wiki/A_(b))",
-		"[cve](https://github.com/advisories/x), [B](https://www.example.org/b)",
-		"Le schéma `https://` reste obligatoire.",
-		"[A](https://example.org/a),[B](https://example.org/b)",
-	} {
-		t.Run("PASS "+msg, func(t *testing.T) {
-			if out, stderr, err := verify(t, msg); err != nil || out["message_markdown"] != msg {
-				t.Fatalf("a legitimate digest was rejected or altered: err=%v %s", err, stderr)
+	rng := rand.New(rand.NewSource(20261216))
+	pieces := []string{"https://github.com", "https://example.org", "https://evil.test", "HTTPS://", "https:/", `https:\\`,
+		"http://", "@", `\`, "]", ")", "(", "<", ">", "[", "&#47;", "%40", "%2e", "\u3002", "\uff0e", "\u00ad", "\u200b",
+		"\u00bb", " ", "\t", "\n", "/", ".", "evil.test", "github.com", ":443", "`", "*", "_", "x", "](", "[A]("}
+	for i := 0; i < 3000; i++ {
+		var b strings.Builder
+		for n := 1 + rng.Intn(8); n > 0; n-- {
+			b.WriteString(pieces[rng.Intn(len(pieces))])
+		}
+		inputs = append(inputs, b.String())
+	}
+	res := mxRender(t, inputs, allowed)
+	ok := map[string]bool{"example.org": true, "github.com": true}
+	refused := 0
+	for i, r := range res {
+		if _, isRefused := r["refused"]; isRefused {
+			refused++
+			continue
+		}
+		html, _ := r["html"].(string)
+		for _, m := range mxAnchor.FindAllStringSubmatch(html, -1) {
+			href := strings.ReplaceAll(m[1], "&amp;", "&")
+			pm := mxPlain.FindStringSubmatch(href)
+			if pm == nil || !ok[mxRegHost(pm[1])] {
+				t.Fatalf("input %q emitted a link to a foreign or ambiguous URL %q\nhtml: %s", inputs[i], href, html)
 			}
-		})
+		}
+		text := mxTag.ReplaceAllString(mxAnchorE.ReplaceAllString(html, " "), " ")
+		text = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&", "&quot;", `"`).Replace(text)
+		for _, loc := range mxScheme.FindAllStringIndex(text, -1) {
+			if h := mxBrowserHost(text[loc[0]:]); h != "" && !ok[mxRegHost(h)] {
+				t.Fatalf("input %q left a scheme in the text that reaches %q\nhtml: %s", inputs[i], h, html)
+			}
+		}
+	}
+	if refused == 0 || refused == len(res) {
+		t.Fatalf("the corpus must exercise both outcomes, got %d refusals of %d", refused, len(res))
+	}
+}
+
+// What stays glued to a link is part of the check: a domain, an @ or a
+// backslash right after it is refused; punctuation and a second link are not.
+func TestFeedWatch_MatrixRefusesWhatIsGluedToALink(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		md      string
+		refused bool
+	}{
+		{"https://github.com».evil.test/x", true},
+		{"[A](https://github.com/a)@evil.test", true},
+		{"https://github.com/a)\\evil.test", true},
+		{"[A](https://github.com/a). Suite", false},
+		{"(voir https://github.com/a), puis", false},
+		{"«https://github.com/a».", false},
+		{"[A](https://a.org/x)[B](https://b.org/y)", false},
+		{"**[A](https://a.org/x)** · **[B](https://b.org/y)**", false},
+	}
+	var inputs []string
+	for _, c := range cases {
+		inputs = append(inputs, c.md)
+	}
+	res := mxRender(t, inputs, []string{"github.com", "a.org", "b.org"})
+	for i, c := range cases {
+		_, got := res[i]["refused"]
+		if got != c.refused {
+			t.Errorf("mx_html(%q): refused=%v, want %v (%v)", c.md, got, c.refused, res[i])
+		}
+	}
+}
+
+// The guarantee costs no false positive on a real digest: an excerpt of the
+// 30/11 IA digest, its item hosts allowed, renders whole.
+func TestFeedWatch_MatrixRendersARealDigest(t *testing.T) {
+	t.Parallel()
+	digest := "# 🤖 Veille IA / LLM — 30 novembre 2026\n\n" +
+		"*Édition couvrant la période depuis le 14 novembre 2026 (16 jours de file accumulée).*\n\n" +
+		"## 🧠 Modèles & recherche\n\n" +
+		"🔴 **[GLM‑5.4 : le premier transformeur « à boucle »](https://simonwillison.net/2026/Nov/23/glm-54/)** — un billet détaille le [réglage de l'inférence](https://huggingface.co/blog/inkling-2-mini-inference-hillclimb).\n\n" +
+		"**[Essaims, bandes, gangs](https://huggingface.co/blog/training-swarms)** · **[Deux astronomes amateurs](https://openai.com/index/searching-for-distant-planets-with-astra/)**\n\n" +
+		"**[sqlite3_rsync](https://simonwillison.net/2026/Nov/26/sqlite3-rsync/)** — l'outil (SQLite 3.47, puis 3.50) ; voir aussi `llm-glm`."
+	res := mxRender(t, []string{digest}, []string{"simonwillison.net", "huggingface.co", "openai.com", "github.com"})
+	html, _ := res[0]["html"].(string)
+	if html == "" {
+		t.Fatalf("a real digest was refused: %v", res[0])
+	}
+	if n := len(mxAnchor.FindAllString(html, -1)); n != 5 {
+		t.Fatalf("want the digest's 5 links, got %d:\n%s", n, html)
 	}
 }
 
@@ -803,6 +1086,8 @@ func TestFeedWatch_MatrixMarkdownToHTML(t *testing.T) {
 		{"6. a\n7. b", `<ol start="6"><li>a</li><li>b</li></ol>`},
 		// Nested quotes fold into one level instead of one recursion each.
 		{"> > deep", "<blockquote><p>deep</p></blockquote>"},
+		// A list number beyond CommonMark's 9 digits is text, not a crash.
+		{strings.Repeat("9", 4400) + ". x", "<p>" + strings.Repeat("9", 4400) + ". x</p>"},
 		{strings.Repeat(">", 1200) + " x", "<blockquote><p>x</p></blockquote>"},
 	}
 	var mds []string

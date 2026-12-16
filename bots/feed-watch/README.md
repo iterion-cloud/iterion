@@ -36,8 +36,8 @@ mode=digest — one LLM step + deterministic delivery
   synthesize   (agent) group same-story items, web_fetch the top articles,
                        rank, write ONE digest (permission-gated, WebFetch only)
   verify_message (tool) link firewall — hard-fail if any digest URL is not
-                       drawn from the collected items (each host read
-                       the way a browser reads it)
+                       drawn from the collected items (or carries a
+                       control character); hands the allowed hosts on
   notify       (tool)  post to the configured sinks (webhook or Matrix
                        room); never an LLM
   commit_state (tool)  clear exactly the digested items, archive the digest
@@ -120,7 +120,9 @@ per category; the full recipe (incl. `--tz`) is in
   account: a bot account's token PUTs one HTML-formatted `m.room.message`
   per message into an unencrypted room, paced at one call per second, with
   a run-derived transaction id so a retry or a resumed run is deduplicated
-  by the homeserver ([details](skills/notify-webhooks.md#matrix-rooms-tchap)).
+  by the homeserver. The node builds the HTML itself and links only plain
+  URLs to verify_message's allowed hosts; any other link refuses the digest
+  before anything is sent ([details](skills/notify-webhooks.md#matrix-rooms-tchap)).
 - **State** — `<state_dir>/<category>/` holds `seen.json` (dedup FIFO),
   `pending.jsonl` (queue), `digests.jsonl` + `digests/*.md` (sent archive, the
   semantic-dedup context). Concurrent collect/digest serialize on an exclusive

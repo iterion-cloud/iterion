@@ -46,10 +46,18 @@ Authorization: Bearer <token>
 - **HTML** is converted from the digest markdown (headings, paragraphs,
   lists — a numbered one keeps its first number —, bold, italic, code,
   links, quotes folded to one level, rules), every piece of text
-  escaped: no raw HTML from a digest reaches the room. Only a URL with
-  a plain host (no userinfo, no backslash, no percent-encoding) becomes
-  a link, so the href is the host the link firewall checked. The
-  markdown stays in `body` for clients without HTML.
+  escaped: no raw HTML from a digest reaches the room. The markdown
+  stays in `body` for clients without HTML.
+- **Links reach only allowed hosts.** The node builds every link
+  itself: a plain ASCII URL (no userinfo, backslash, percent-encoding
+  or IDN mapping, so the browser reads exactly that host) whose host is
+  in the set `verify_message` allowed (item hosts and the static
+  references) or the run footer's own. Every other place a link could
+  start — an http(s) scheme followed by a slash or backslash, in any
+  case, code included — and any domain, `@` or backslash glued to a
+  link refuse the digest before anything is sent (`Matrix rendering
+  REFUSED`). Refused, the queue is kept and the next digest is written
+  anew.
 - **No mentions.** The event carries an empty `m.mentions`: a member's
   display name or `@room` in a digest pings nobody.
 - **Provenance** rides a `<details>` fold in the last message's HTML
@@ -151,5 +159,10 @@ ends green having permanently dropped what it never delivered.
    — the bot account expired (Tchap renews accounts by email): renew
    it from the email sent to its address. The token is never printed;
    the error names the errcode and the remedy.
-6. The digest itself is always recoverable from the run artifacts
+6. Matrix sink: `Matrix rendering REFUSED -- the link '…'` — the
+   digest carried a link the room would have reached outside the item
+   hosts (or an ambiguous one: userinfo, backslash, a host in another
+   script, a domain glued to a link). Nothing was sent; the next digest
+   is synthesized again from the same queue.
+7. The digest itself is always recoverable from the run artifacts
    (`synthesize` output) and `<state_dir>/<category>/digests/*.md`.
