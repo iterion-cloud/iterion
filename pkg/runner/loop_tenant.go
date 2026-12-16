@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/queue"
@@ -38,12 +39,14 @@ func (r *Runner) verifyTenantOrTerm(pre preconditionOutcome, msg *queue.RunMessa
 // Any disagreement is a corrupted or replayed publish: the delivery goes to
 // the admission-mismatch disposition (park on the run's pool's DLQ + the
 // attempt-safe document flip with the named reason) — never executed under
-// either pool's scope. Red when a leg is dropped or the disposition is
+// either pool's scope. The park is handed the binding the pickup observed
+// (pre.picked): its flip and its announcements are made under it, with no
+// second read of the run. Red when a leg is dropped or the disposition is
 // downgraded to a bare Term.
 func (r *Runner) verifyPoolOrTerm(pre preconditionOutcome, msg *queue.RunMessage, delivery *natsq.Delivery, logger *iterlog.Logger) bool {
 	if reason := poolAdmissionDecision(r.cfg.RunnerPool, msg.RunnerPool, pre.preRun.RunnerPool); reason != "" {
 		logger.Error("runner: pool mismatch for run %s: %s", msg.RunID, reason)
-		r.handleAdmissionMismatch(delivery, admissionMismatchPool, fmt.Errorf("%s", reason), 0)
+		r.handleAdmissionMismatch(withPickedRun(context.Background(), pre.picked), delivery, admissionMismatchPool, fmt.Errorf("%s", reason), 0)
 		return false
 	}
 	return true

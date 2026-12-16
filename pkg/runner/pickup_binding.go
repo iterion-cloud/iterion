@@ -90,6 +90,18 @@ func detachedRunContext(src context.Context, runID string) (context.Context, err
 	return ctx, nil
 }
 
+// parkedRunContext returns the base of an admission park's store calls on
+// the run env names: context.Background() carrying the binding src carries
+// for that run (withPickedRun), what a pool mismatch's pickup observed
+// (verifyPoolOrTerm), and otherwise the binding the park's own observation
+// binds (observeParkedRun). The park keeps none of src's cancellation.
+func (r *Runner) parkedRunContext(src context.Context, env queue.Envelope, logger *iterlog.Logger) context.Context {
+	if picked, ok := pickedRunFrom(src); ok && picked.Header().RunID == env.RunID {
+		return withPickedRun(context.Background(), picked)
+	}
+	return r.observeParkedRun(env, logger)
+}
+
 // observeParkedRun observes the run an admission park flips, under the
 // message's identity and a deadline of its own, and returns
 // context.Background() carrying the binding the observation bound
@@ -97,13 +109,12 @@ func detachedRunContext(src context.Context, runID string) (context.Context, err
 // on it (detachedRunContext), so a run under the incarnation data protocol is
 // written and read on the birth observed here, and a protocol-0 run's stay
 // unbound. A schema or epoch fence parks a delivery before any pickup, so
-// nothing else observed the run. A pool mismatch (verifyPoolOrTerm) parks
-// one past its pickup's observation, and is not handed that binding: its
-// park observes the run again here. An observation that fails is logged and
-// returns context.Background(): the flip is then attempted unbound, which a
-// protocol-0 run takes and a protocol-1 run's store refuses
-// (store.ErrRunDataBindingRequired), even on a pool park whose pickup held
-// the binding: the park of a protocol-0 run depends on no read.
+// nothing else observed the run; a pool mismatch parks one past its pickup,
+// and is handed the binding that pickup observed (parkedRunContext). An
+// observation that fails is logged and returns context.Background(): the
+// flip is then attempted unbound, which a protocol-0 run takes and a
+// protocol-1 run's store refuses (store.ErrRunDataBindingRequired): the park
+// of a protocol-0 run depends on no read.
 func (r *Runner) observeParkedRun(env queue.Envelope, logger *iterlog.Logger) context.Context {
 	octx, cancel := context.WithTimeout(context.Background(), parkStoreOpTimeout)
 	defer cancel()
