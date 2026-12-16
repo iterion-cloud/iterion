@@ -1452,10 +1452,15 @@ func (e *Engine) runInitState(ctx context.Context, run *store.Run, inputs map[st
 	runID := run.ID
 	// Resolve the family root before expanding its scratch variables.
 	e.runScratchOwner = e.resolveRunScratchOwner(ctx, runID, e.parentRunID)
-	rs := e.newRunState(runID, inputs)
+	rs, err := e.startRunState(ctx, run, inputs)
+	if err != nil {
+		if errors.Is(err, ErrExactValueRefused) {
+			st, stCode, ferr := e.markFailedBestEffort(ctx, runID, "read the run's vars", err)
+			return nil, setupErrFrom(st, stCode, ferr)
+		}
+		return nil, err
+	}
 	rs.codemodeState = e.bindCodemodeState(ctx, run)
-	rs.ctx = ctx
-	rs.vars = e.resolveVars(inputs)
 	rs.attachments = e.loadAttachmentInfos(ctx, runID)
 	if _, r, err := store.LoadRunWithValueFormat(ctx, e.store, runID); err == nil && r != nil {
 		rs.isWorktree = r.Worktree

@@ -197,8 +197,18 @@ func (st *evalState) exactBinary(op string, a, b any) (any, error) {
 	return st.numberArithmetic(op, a, b)
 }
 
+// ErrInexactArithmetic refuses, under ExactNumeric, arithmetic whose result
+// cannot stay exact: an integer past int64 or an int64 overflow, an operand
+// that binary64 does not hold exactly (the decimal 0.1, an integer past 2^53)
+// meeting a float, and a float result past the finite range. Decimal
+// arithmetic is not implemented, so a decimal fraction computes only when
+// binary64 holds it exactly. A native binary float is binary64 already: its
+// arithmetic rounds as IEEE 754 does, the domain a declared `float` chose.
+var ErrInexactArithmetic = errors.New("expr: arithmetic cannot stay exact")
+
 // arithmeticOperand chooses the domain before conversion. A decimal fraction
 // stays fractional even if IEEE rounding later makes it an integral float.
+// It enters binary64 only when binary64 holds its exact value.
 func (st *evalState) arithmeticOperand(v any) (int64, float64, bool, error) {
 	n, ok, err := st.readNumber(v)
 	if err != nil {
@@ -212,13 +222,45 @@ func (st *evalState) arithmeticOperand(v any) (int64, float64, bool, error) {
 		return i, 0, false, nil
 	}
 	if !fractional && !n.NativeFloat() {
-		return 0, 0, false, fmt.Errorf("expr: exact integer is outside int64 arithmetic domain")
+		return 0, 0, false, fmt.Errorf("%w: exact integer is outside int64 arithmetic domain", ErrInexactArithmetic)
 	}
 	f, finite := n.Float64()
 	if !finite {
-		return 0, 0, false, fmt.Errorf("expr: number is outside finite IEEE arithmetic domain")
+		return 0, 0, false, fmt.Errorf("%w: number is outside finite IEEE arithmetic domain", ErrInexactArithmetic)
+	}
+	if !n.NativeFloat() {
+		if err := st.requireBinary64(n, f); err != nil {
+			return 0, 0, false, err
+		}
 	}
 	return 0, f, true, nil
+}
+
+// requireBinary64 refuses a decimal whose binary64 reading f is not its
+// exact value: computing on f would approximate it silently.
+func (st *evalState) requireBinary64(n numeric.Number, f float64) error {
+	back, err := numeric.Read(st.numberContext(), f)
+	if err != nil {
+		return err
+	}
+	cmp, err := back.Compare(st.numberContext(), n)
+	if err != nil {
+		return err
+	}
+	if cmp != 0 {
+		return fmt.Errorf("%w: binary64 does not hold the decimal %v, and decimal arithmetic is not implemented", ErrInexactArithmetic, f)
+	}
+	return nil
+}
+
+// binary64Integer is i entering a float computation, refused when binary64
+// does not hold it exactly (past 2^53, i may round).
+func binary64Integer(i int64) (float64, error) {
+	f := float64(i)
+	if f < -0x1p63 || f >= 0x1p63 || int64(f) != i {
+		return 0, fmt.Errorf("%w: binary64 does not hold the integer %d", ErrInexactArithmetic, i)
+	}
+	return f, nil
 }
 
 func (st *evalState) numberArithmetic(op string, a, b any) (any, error) {
@@ -231,13 +273,24 @@ func (st *evalState) numberArithmetic(op string, a, b any) (any, error) {
 		return nil, err
 	}
 	if !aFloat && !bFloat {
-		return arith(op, ai, bi)
+		out, err := arith(op, ai, bi)
+		// arith refuses two integers for a zero divisor or an overflow; the
+		// overflow is the result that cannot stay exact.
+		zeroDivisor := (op == "/" || op == "%") && bi == 0
+		if err != nil && !zeroDivisor {
+			err = fmt.Errorf("%w: %w", ErrInexactArithmetic, err)
+		}
+		return out, err
 	}
 	if !aFloat {
-		af = float64(ai)
+		if af, err = binary64Integer(ai); err != nil {
+			return nil, err
+		}
 	}
 	if !bFloat {
-		bf = float64(bi)
+		if bf, err = binary64Integer(bi); err != nil {
+			return nil, err
+		}
 	}
 	var result float64
 	switch op {
@@ -256,12 +309,31 @@ func (st *evalState) numberArithmetic(op string, a, b any) (any, error) {
 		return nil, fmt.Errorf("expr: %s requires integer operands", op)
 	}
 	if math.IsNaN(result) || math.IsInf(result, 0) {
-		return nil, fmt.Errorf("expr: float arithmetic overflow")
+		return nil, fmt.Errorf("%w: float arithmetic overflow", ErrInexactArithmetic)
 	}
 	return result, nil
 }
 
+// negateNumber negates exactly. A decimal lexeme outside int64 negates by its
+// text, so -0.1 stays the decimal it reads, never the binary64 near it.
 func (st *evalState) negateNumber(v any) (any, error) {
+	if lexeme, ok := v.(json.Number); ok {
+		n, isNumber, err := st.readNumber(lexeme)
+		if err != nil {
+			return nil, err
+		}
+		if !isNumber {
+			return nil, fmt.Errorf("expr: cannot negate %T", v)
+		}
+		i, fits, _ := n.Int64()
+		if !fits {
+			return negateLexeme(lexeme), nil
+		}
+		if i == math.MinInt64 {
+			return nil, fmt.Errorf("%w: integer negation overflow", ErrInexactArithmetic)
+		}
+		return -i, nil
+	}
 	i, f, floating, err := st.arithmeticOperand(v)
 	if err != nil {
 		return nil, err
@@ -270,7 +342,15 @@ func (st *evalState) negateNumber(v any) (any, error) {
 		return -f, nil
 	}
 	if i == math.MinInt64 {
-		return nil, fmt.Errorf("expr: integer negation overflow")
+		return nil, fmt.Errorf("%w: integer negation overflow", ErrInexactArithmetic)
 	}
 	return -i, nil
+}
+
+// negateLexeme flips the sign of a valid JSON number's text.
+func negateLexeme(n json.Number) json.Number {
+	if strings.HasPrefix(string(n), "-") {
+		return n[1:]
+	}
+	return "-" + n
 }

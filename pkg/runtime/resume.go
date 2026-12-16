@@ -1280,7 +1280,10 @@ func (e *Engine) resumeFromPauseWithHostInputs(ctx context.Context, r *store.Run
 	// already supplies correctly-typed values, and the studio coerces in
 	// the form before POSTing — both are left untouched (only strings are
 	// converted).
-	answers = e.coerceAnswersToSchema(humanNodeID, answers)
+	answers, coerceErr := e.coerceAnswersToSchema(ctx, runID, humanNodeID, answers)
+	if coerceErr != nil {
+		return coerceErr
+	}
 	if err := delegate.CheckApprovalAnswer(answers, len(cp.BackendPermissionInput) != 0, cp.InteractionID); err != nil {
 		return fmt.Errorf("runtime: %w", err)
 	}
@@ -1659,7 +1662,10 @@ func (e *Engine) resumeParallelPause(ctx context.Context, r *store.Run, cp *stor
 	runID := r.ID
 	humanNodeID := cp.Parallel.PendingNodeID
 	branchID := cp.Parallel.PendingBranchID
-	answers = e.coerceAnswersToSchema(humanNodeID, answers)
+	answers, coerceErr := e.coerceAnswersToSchema(ctx, runID, humanNodeID, answers)
+	if coerceErr != nil {
+		return coerceErr
+	}
 	e.seedRepoRootForResume(r)
 	e.resolveFileAnswers(ctx, runID, answers)
 
@@ -1857,7 +1863,12 @@ func (e *Engine) materializeHumanArtifact(ctx context.Context, runID, humanNodeI
 	// collector never consumed — which a later resume can refuse over.
 	// Sharing a function is not sharing an answer; both callers now read the
 	// same checkpoint.
+	values, err := runValueContract(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
 	contractState := &runState{
+		values:  values,
 		outputs: outputs, artifacts: artifacts, artifactVersions: artifactVersions,
 		artifactRevisions:  artifactRevisions,
 		selectedIncoming:   cloneIncoming(cp.SelectedIncoming),
@@ -2426,10 +2437,12 @@ func (e *Engine) resumeRebuildState(ctx context.Context, r *store.Run, cp *store
 	e.recordPendingForsake(ctx, runID)
 
 	e.resourcesReady()
-	rs := e.newRunState(runID, r.Inputs)
-	rs.ctx = ctx
+	rs, err := e.startRunState(ctx, r, r.Inputs)
+	if err != nil {
+		sandboxCleanup()
+		return nil, nil, err
+	}
 	rs.codemodeState = e.bindCodemodeState(ctx, r)
-	rs.vars = e.resolveVars(r.Inputs)
 	// Attachments are otherwise loaded only by runInitState, on the LAUNCH
 	// path — leaving {{attachments.<name>}} unresolvable for every node a
 	// resumed run executes. That is fatal for a gate upload, which by
@@ -2732,10 +2745,11 @@ func (e *Engine) resumeFromFailure(ctx context.Context, r *store.Run, prepared .
 	e.recordPendingForsake(ctx, runID)
 
 	e.resourcesReady()
-	rs := e.newRunState(runID, r.Inputs)
-	rs.ctx = ctx
+	rs, err := e.startRunState(ctx, r, r.Inputs)
+	if err != nil {
+		return err
+	}
 	rs.codemodeState = e.bindCodemodeState(ctx, r)
-	rs.vars = e.resolveVars(r.Inputs)
 	// Same reason as the paused-resume path above: without this every
 	// {{attachments.<name>}} reference silently resolves to nothing for
 	// the rest of a resumed run.
@@ -3577,25 +3591,37 @@ func jsonInstructionBlock(v any) string {
 // NO_OUTGOING_EDGE. Only string values are converted; anything already of
 // the right Go type (a JSON --answers-file, or the studio's pre-coerced
 // POST) passes through untouched.
-func (e *Engine) coerceAnswersToSchema(humanNodeID string, answers map[string]any) map[string]any {
+//
+// The reading is the run's value contract's (valueContract.answerValue): an
+// Exact run decodes a `json` answer without rounding its numbers, and
+// refuses one it cannot hold before the resume writes anything.
+func (e *Engine) coerceAnswersToSchema(ctx context.Context, runID, humanNodeID string, answers map[string]any) (map[string]any, error) {
 	hn, ok := e.workflow.Nodes[humanNodeID].(*ir.HumanNode)
 	if !ok || hn.OutputSchema == "" {
-		return answers
+		return answers, nil
 	}
 	schema := e.workflow.Schemas[hn.OutputSchema]
 	if schema == nil {
-		return answers
+		return answers, nil
+	}
+	values, err := runValueContract(ctx, runID)
+	if err != nil {
+		return nil, err
 	}
 	for _, f := range schema.Fields {
 		s, isStr := answers[f.Name].(string)
 		if !isStr {
 			continue
 		}
-		if v, ok := coerceStringToFieldType(s, f.Type); ok {
+		v, ok, err := values.answerValue(ctx, f.Name, s, f.Type)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			answers[f.Name] = v
 		}
 	}
-	return answers
+	return answers, nil
 }
 
 // coerceStringToFieldType parses a CLI-supplied string into the Go value a

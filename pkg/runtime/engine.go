@@ -554,8 +554,13 @@ type runState struct {
 	// where adding ctx to every signature would 80+ call sites with
 	// no semantic gain — the lifetime of rs IS the lifetime of ctx.
 	// Set in Run() before execLoop().
-	ctx           context.Context
-	runID         string
+	ctx   context.Context
+	runID string
+	// values is the numeric contract the run's bound format selects
+	// (runValueContract): every expression, var, decoded collection, answer
+	// and loop cap of this execution reads under it. Set by startRunState;
+	// a fan-out branch inherits it (cloneRunStateForBranch).
+	values        valueContract
 	codemodeState model.CodemodeState
 	runInputs     map[string]any
 	vars          map[string]any
@@ -1082,9 +1087,38 @@ func setupErrFrom(status store.RunStatus, code store.FailureCode, err error) err
 	}
 }
 
-// newRunState builds a runState with all maps allocated. Resume paths
-// then overwrite specific fields (outputs, loop counters, vars, etc.)
-// from the persisted checkpoint.
+// startRunState builds the runState one execution of run walks its graph
+// with — a launch, a pause's resume, a failure's resume: its context, the
+// value contract the run's bound format selects (runValueContract) and the
+// vars read under that contract. A context that binds another format than
+// the run's record is refused, so an Exact run never reads its values
+// through the legacy contract. A value the exact contract cannot hold is
+// refused (ErrExactValueRefused), never read as its raw text.
+func (e *Engine) startRunState(ctx context.Context, run *store.Run, inputs map[string]any) (*runState, error) {
+	values, err := runValueContract(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	recorded, err := store.NormalizeValueFormat(run.FormatVersion)
+	if err != nil {
+		return nil, err
+	}
+	if values.exact != (recorded == store.ExactValueFormat) {
+		return nil, fmt.Errorf("%w: run %s records format %d, its context binds another", store.ErrValueFormatChanged, run.ID, recorded)
+	}
+	rs := e.newRunState(run.ID, inputs)
+	rs.ctx = ctx
+	rs.values = values
+	if rs.vars, err = e.resolveVarsUnder(ctx, values, inputs, e.logger); err != nil {
+		return nil, err
+	}
+	return rs, nil
+}
+
+// newRunState builds a runState with all maps allocated, under the legacy
+// value contract: an execution builds its state with startRunState. Resume
+// paths then overwrite specific fields (outputs, loop counters, etc.) from
+// the persisted checkpoint.
 func (e *Engine) newRunState(runID string, inputs map[string]any) *runState {
 	rs := &runState{
 		runID:              runID,

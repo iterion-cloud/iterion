@@ -190,21 +190,25 @@ func exactSum(st *evalState, args []any) (any, error) {
 		if !floating && !isFloat {
 			n, ok := addCheckedInt64(totalInt, i)
 			if !ok {
-				return nil, fmt.Errorf("expr: sum() integer overflow")
+				return nil, fmt.Errorf("%w: sum() integer overflow", ErrInexactArithmetic)
 			}
 			totalInt = n
 			continue
 		}
 		if !floating {
-			totalFloat = float64(totalInt)
+			if totalFloat, err = binary64Integer(totalInt); err != nil {
+				return nil, err
+			}
 			floating = true
 		}
 		if !isFloat {
-			f = float64(i)
+			if f, err = binary64Integer(i); err != nil {
+				return nil, err
+			}
 		}
 		totalFloat += f
 		if math.IsNaN(totalFloat) || math.IsInf(totalFloat, 0) {
-			return nil, fmt.Errorf("expr: sum() float overflow")
+			return nil, fmt.Errorf("%w: sum() float overflow", ErrInexactArithmetic)
 		}
 	}
 	if floating {

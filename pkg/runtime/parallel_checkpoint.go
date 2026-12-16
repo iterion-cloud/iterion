@@ -378,6 +378,7 @@ func cloneRunStateForBranch(parent *runState) *runState {
 	local := &runState{
 		ctx:                         parent.ctx,
 		runID:                       parent.runID,
+		values:                      parent.values,
 		runInputs:                   parent.runInputs,
 		vars:                        parent.vars,
 		outputs:                     parent.outputs,

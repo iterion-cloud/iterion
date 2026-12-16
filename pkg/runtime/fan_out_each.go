@@ -463,7 +463,7 @@ func (e *Engine) resolveFanOutArray(rn *ir.RouterNode, rs *runState) ([]any, err
 		return nil, fmt.Errorf("fan_out_each router %q has no resolvable 'over' source", rn.ID)
 	}
 	val := e.resolveRef(rn.OverRefs[0], rs.scope())
-	arr, err := coerceToArray(val, rn.ID, rn.Over)
+	arr, err := rs.values.array(rs.ctx, val, rn.ID, rn.Over)
 	if err != nil {
 		// A simulation may know the failure rests on a value it made up: the
 		// simulated collection stands in, so the router fires and the branch

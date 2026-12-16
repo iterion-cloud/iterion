@@ -45,6 +45,54 @@ See [backend compilation and resolution](../../backends.md#compilation-and-targe
 | **Fail** | Terminal: workflow failure |
 
 
+## The numeric contract of an execution
+
+ADR-181 P9 (`pkg/runtime/value_contract.go`). An execution reads its values
+under the contract its run's bound value format selects. `runValueContract`
+reads the format the context binds. `startRunState` builds the run state of
+a launch, a pause's resume and a failure's resume under it, and refuses a
+context that binds another format than the record
+(`store.ErrValueFormatChanged`). A fan-out branch inherits it. No site reads
+the format itself.
+
+| Site | Exact (format 2) | Legacy (format 1) |
+|---|---|---|
+| Expressions: `when`, compute, loop caps, `sized_by` | `expr.ExactNumeric` | `expr.LegacyNumeric` |
+| Vars, at a launch and at a resume | `ir.ResolveVarTextExact` | `ir.ResolveVarText` |
+| A `fan_out_each`/`foreach` collection given as JSON text | `valuecodec.DecodeJSON` | `encoding/json` |
+| A `json` or `string[]` answer given as text | `valuecodec.DecodeJSON` | `encoding/json` |
+| A loop cap given as a decimal lexeme | its exact integer | through binary64 |
+
+So 9007199254740993 stays that lexeme through a var, a branch, a loop, a
+child and a resume, and `n > 9007199254740992` takes the right edge.
+
+**Refusals.** `ErrExactValueRefused` refuses what the exact reading cannot
+hold: a var's text (a repeated key, invalid Unicode, a non-finite number)
+fails the run at its start, an answer refuses the resume before it writes,
+and a fractional or out-of-range cap refuses the crossing. A declared-type
+mismatch keeps its raw value, as in a legacy run. `expr.ErrInexactArithmetic`
+refuses arithmetic that cannot stay exact: an int64 overflow, an integer
+past int64, an operand binary64 does not hold exactly (the decimal 0.1, an
+integer past 2^53) meeting a float, a non-finite result. Decimal arithmetic
+is not implemented: `100 * 0.8` is refused, `100 * 0.5` computes. A native
+float (a declared `float`, `run.cost_usd`) computes in binary64. A decimal
+lexeme negates by its text, so `-0.1` is the decimal.
+
+A declared `float` (var, schema field, answer) is binary64 in both formats,
+and an Exact run compares it with a decimal literal exactly: a `float` 0.1
+is not the literal `0.1`. Declare `json` to keep the lexeme.
+
+**Not yet under the contract.** Backend and sandbox transports (P9b: the
+tool node's stdout, claw's output, delegate IPC), a model route's `when:`
+gate (`ClawExecutor.fallbackWhenActive`), the compute conformance of a
+`float` field (`model.ConformComputeOutput`), the supervisors'
+`Engine.ResolveVars`, queue and HTTP ingress (P11a, P12), and the CLI's
+`--answers-file` read through `encoding/json`.
+
+Witnesses: `TestExactRunKeepsEveryNumberExact` (tagged, a real Exact run on
+the filesystem store), `TestLegacyRunKeepsItsNumericReading` (the legacy
+reading pinned), `TestValueContract*`, `TestExactNumericOperations`.
+
 ## Where the rest went
 
 [DSL quick reference](dsl-quick-reference.md) · [errors, persistence and resume](dsl-errors-resume.md) · [worktree finalization](worktree-finalization.md).

@@ -702,7 +702,15 @@ func (e *Engine) resolveForeachCollection(fe *ir.Foreach, sc resolveScope) []any
 	if len(fe.CollectionRefs) == 0 {
 		return nil
 	}
-	arr, err := coerceToArray(e.resolveRef(fe.CollectionRefs[0], sc), fe.Name, fe.CollectionRaw)
+	var values valueContract
+	ctx := context.Background()
+	if sc.rs != nil {
+		values = sc.rs.values
+		if sc.rs.ctx != nil {
+			ctx = sc.rs.ctx
+		}
+	}
+	arr, err := values.array(ctx, e.resolveRef(fe.CollectionRefs[0], sc), fe.Name, fe.CollectionRaw)
 	if err != nil {
 		// A simulation may know the failure rests on a value it made up: the
 		// simulated collection stands in, so the body is crossed and its
@@ -1027,8 +1035,9 @@ func matchOutputNode(wf *ir.Workflow, outputs map[string]map[string]any, path []
 // resolveVars builds the vars map: every declared default, then the
 // overrides a launch supplied over them.
 //
-// A var's TEXT has ONE reading — ir.ResolveVarText — whether it came from
-// the `.bot` or from `--var` / the HTTP /api/runs payload (#1285). Both
+// A var's TEXT has ONE reading per value contract — ir.ResolveVarText, or
+// ir.ResolveVarTextExact in an Exact run (resolveVarsUnder) — whether it
+// came from the `.bot` or from `--var` / the HTTP /api/runs payload (#1285). Both
 // hosts deliver text, and both owe the author the same two steps in the
 // same order: expand the `${VAR:-default}` forms the DSL honours
 // everywhere else, then narrow to the declared type. Reading them
@@ -1044,7 +1053,9 @@ func matchOutputNode(wf *ir.Workflow, outputs map[string]map[string]any, path []
 // ResolveVars is resolveVars for a caller beside the run: the launch
 // surfaces spawn the declared supervisors there, and a supervisor model's
 // {{vars.…}} refs must see the same values the run's nodes see — the
-// defaults and coercions included, not the raw launch overrides.
+// defaults and coercions included, not the raw launch overrides. It reads
+// under the legacy contract; the run's own vars read under its bound
+// format's (startRunState).
 func (e *Engine) ResolveVars(inputs map[string]any) map[string]any {
 	return e.resolveVars(inputs)
 }
@@ -1058,12 +1069,31 @@ func (e *Engine) resolveVars(inputs map[string]any) map[string]any {
 // launch's credential admission) passes a quiet one, the run's own
 // resolution says it once.
 func (e *Engine) resolveVarsLogging(inputs map[string]any, logger *iterlog.Logger) map[string]any {
+	// The legacy contract refuses no value: a var it cannot coerce keeps its
+	// raw value, said on logger, so resolveVarsUnder returns no error here.
+	vars, _ := e.resolveVarsUnder(context.Background(), valueContract{}, inputs, logger)
+	return vars
+}
+
+// resolveVarsUnder is resolveVarsLogging under a run's value contract
+// (valueContract.readVar). Under the exact contract a value the exact reading
+// refuses for its fidelity (exactRefusal) refuses the run with
+// ErrExactValueRefused, the first var by name; a declared-type mismatch keeps
+// the raw value, as the legacy reading does.
+func (e *Engine) resolveVarsUnder(ctx context.Context, values valueContract, inputs map[string]any, logger *iterlog.Logger) (map[string]any, error) {
 	vars := make(map[string]any)
 	expandFn := e.varExpandFn()
+	var refused error
 	read := func(origin, name string, raw any, vt ir.VarType) any {
-		resolved, err := ir.ResolveVarText(raw, vt, expandFn)
+		resolved, err := values.readVar(ctx, raw, vt, expandFn)
 		if err == nil {
 			return resolved
+		}
+		if values.exact && exactRefusal(err) {
+			if refused == nil {
+				refused = fmt.Errorf("%w: var %q (%s): %w", ErrExactValueRefused, name, origin, err)
+			}
+			return nil
 		}
 		// Fall back to whatever the caller passed, expanded — the engine's
 		// downstream type checks will surface a clear error if the value
@@ -1078,17 +1108,20 @@ func (e *Engine) resolveVarsLogging(inputs map[string]any, logger *iterlog.Logge
 		logger.Warn("runtime: var %q (%s): coerce to %s failed: %v (using raw value)", name, origin, vt, err)
 		return raw
 	}
-	for name, v := range e.workflow.Vars {
-		if v.HasDefault {
+	for _, name := range slices.Sorted(maps.Keys(e.workflow.Vars)) {
+		if v := e.workflow.Vars[name]; v.HasDefault {
 			vars[name] = read("workflow default", name, v.Default, v.Type)
 		}
 	}
-	for k, v := range inputs {
+	for _, k := range slices.Sorted(maps.Keys(inputs)) {
 		decl, isVar := e.workflow.Vars[k]
 		if !isVar {
 			continue
 		}
-		vars[k] = read("launch value", k, v, decl.Type)
+		vars[k] = read("launch value", k, inputs[k], decl.Type)
+	}
+	if refused != nil {
+		return nil, refused
 	}
 
 	// Foot-gun guard: a var explicitly set to the repo root — e.g.
@@ -1114,7 +1147,7 @@ func (e *Engine) resolveVarsLogging(inputs map[string]any, logger *iterlog.Logge
 			}
 		}
 	}
-	return vars
+	return vars, nil
 }
 
 // engineSuppliedVarFns resolves each engine-supplied var name from run

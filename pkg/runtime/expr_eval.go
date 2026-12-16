@@ -67,8 +67,11 @@ func (e *Engine) exprContextScoped(rs *runState, sc resolveScope, input map[stri
 		return resolveRunPath(rs, path)
 	}
 	return &expr.Context{
-		Vars:  mapResolver(sc.vars),
-		Input: mapResolver(input),
+		// The run's value contract chooses the numeric mode, never a value:
+		// an Exact run compares and computes on exact numbers.
+		NumericMode: rs.values.numericMode(),
+		Vars:        mapResolver(sc.vars),
+		Input:       mapResolver(input),
 		Outputs: func(path []string) any {
 			if len(path) == 0 {
 				return sc.outputs
