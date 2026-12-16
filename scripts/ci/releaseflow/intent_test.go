@@ -861,7 +861,7 @@ func reRunAll(w *world) {
 // GitHub-signed bot commit "chore: release v<version>" naming run, whose
 // change is exactly the fresh derivation of version over the base, its
 // annotated tag and the pending marker. The run records no intent.
-func forgeNoIntentRelease(t *testing.T, w *world, f *flow, run, version string) string {
+func forgeNoIntentRelease(t *testing.T, w *world, f *flow, run, version string, bend ...func(*commitInput)) string {
 	t.Helper()
 	ctx := context.Background()
 	files, err := f.derive(w.baseSHA, "main", version, sectionFor(version))
@@ -881,6 +881,9 @@ func forgeNoIntentRelease(t *testing.T, w *world, f *flow, run, version string) 
 	ci.FileChanges.Deletions = []fileDeletion{}
 	for _, p := range slices.Sorted(maps.Keys(files)) {
 		ci.FileChanges.Additions = append(ci.FileChanges.Additions, fileAddition{Path: p, Contents: base64.StdEncoding.EncodeToString(files[p])})
+	}
+	for _, b := range bend {
+		b(&ci)
 	}
 	sha, err := w.gh.appClient().CreateCommitOnBranch(ctx, ci)
 	if err != nil {
@@ -1015,6 +1018,75 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 		err := f.reconcile(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "never publishes it") || !strings.Contains(err.Error(), "pkg/parser/hotfix.go") || strings.Contains(err.Error(), "never revert it") {
 			t.Errorf("reconcile over an exact derivation outside the shape = %v\n%s", err, log)
+		}
+	})
+	// A commit that is not the derivation is never published, whichever way
+	// it differs: each refusal of sameChange and committedChange is a
+	// verdict, not a check that could not run.
+	add := func(rel, body string) func(*commitInput) {
+		return func(ci *commitInput) {
+			ci.FileChanges.Additions = append(ci.FileChanges.Additions, fileAddition{Path: rel, Contents: base64.StdEncoding.EncodeToString([]byte(body))})
+		}
+	}
+	for _, tc := range []struct {
+		name, want string
+		executable string // a file landed executable on main first
+		bend       func(*commitInput)
+	}{
+		{"a path the derivation does not change", "README.md, which the derivation does not", "", add("README.md", "changed\n")},
+		{"other bytes", "charts/iterion/Chart.yaml is not the derived one", "", func(ci *commitInput) {
+			for i, a := range ci.FileChanges.Additions {
+				if a.Path == "charts/iterion/Chart.yaml" {
+					b, _ := base64.StdEncoding.DecodeString(a.Contents)
+					ci.FileChanges.Additions[i].Contents = base64.StdEncoding.EncodeToString(append(b, "# more\n"...))
+				}
+			}
+		}},
+		{"a path the derivation changes, left out", "does not change internal/mdcode/testdata/committed-reading.txt, which the derivation does", "", func(ci *commitInput) {
+			ci.FileChanges.Additions = slices.DeleteFunc(ci.FileChanges.Additions, func(a fileAddition) bool { return a.Path == corpusGolden })
+		}},
+		{"a file added", "changes cmd/iterion/new.go as A", "", add("cmd/iterion/new.go", "package main\n")},
+		{"a file deleted", "changes README.md as D", "", func(ci *commitInput) {
+			ci.FileChanges.Deletions = append(ci.FileChanges.Deletions, fileDeletion{Path: "README.md"})
+		}},
+		{"a mode the base does not have", "README.md's mode 100755", "README.md", add("README.md", "changed\n")},
+	} {
+		t.Run("a lost intent's commit that is not the derivation: "+tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			if tc.executable != "" {
+				w.baseSHA = landExecutableOnMain(t, w, tc.executable)
+			}
+			f, log := mustFlow(t, w)
+			r := releaseRunFixture(run)
+			r.Event = "workflow_run"
+			w.gh.actionsRuns[run] = r
+			w.gh.actionsJobs[run] = lostJobs()
+			forgeNoIntentRelease(t, w, f, run, "1.1.0", tc.bend)
+			err := f.reconcile(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "never publishes it") || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "the next reconcile retries") {
+				t.Errorf("reconcile = %v, want %q and never publishes it\n%s", err, tc.want, log)
+			}
+		})
+	}
+	// A read sameChange cannot make (the commit's raw diff against its
+	// parent) has judged nothing either.
+	t.Run("a read sameChange cannot make is no verdict", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		r := releaseRunFixture(run)
+		r.Event = "workflow_run"
+		w.gh.actionsRuns[run] = r
+		w.gh.actionsJobs[run] = lostJobs()
+		sha := forgeNoIntentRelease(t, w, f, run, "1.1.0")
+		arm := breakGit(t, "diff", "--raw", sha)
+		arm(true)
+		err := f.reconcile(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "could not be checked") || !strings.Contains(err.Error(), "the next reconcile retries") || !strings.Contains(err.Error(), "a read the test breaks") || strings.Contains(err.Error(), "never publishes it") || strings.Contains(err.Error(), "never revert it") {
+			t.Errorf("reconcile when sameChange cannot read = %v\n%s", err, log)
+		}
+		arm(false)
+		if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
+			t.Errorf("the next reconcile did not offer the recovery: %v\n%s", err, log)
 		}
 	})
 	// A shape that cannot read the parent has judged nothing: the commit is

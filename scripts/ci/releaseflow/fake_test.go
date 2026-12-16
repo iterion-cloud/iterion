@@ -979,3 +979,42 @@ func (w *world) publish(f *flow, dir, branch, event, input, proven, base string)
 	w.gh.addArtifact(f.runID, intentArtifact, intentFile, recorded)
 	return f.publish(ctx, dir, branch, event, input, proven, base, out)
 }
+
+// breakGit puts on PATH a git that, while armed, fails every call whose
+// arguments include each of match — exit 128 and a "fatal:" line, as git
+// answers a read it cannot make — and runs the real git otherwise. It
+// returns the switch that arms and disarms it.
+func breakGit(t *testing.T, match ...string) func(armed bool) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	state := filepath.Join(dir, "armed")
+	script := "#!/bin/sh\nif [ \"$(cat '" + state + "')\" = 1 ]; then\n\thit=1\n"
+	for _, m := range append([]string{real, dir}, match...) {
+		if m == "" || strings.ContainsAny(m, "'\"$`\\ \t\n*?[") {
+			t.Fatalf("breakGit cannot quote %q", m)
+		}
+	}
+	for _, m := range match {
+		script += "\tcase \" $* \" in *\" " + m + " \"*) ;; *) hit=0 ;; esac\n"
+	}
+	script += "\tif [ \"$hit\" = 1 ]; then echo 'fatal: a read the test breaks' >&2; exit 128; fi\nfi\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	arm := func(armed bool) {
+		v := "0"
+		if armed {
+			v = "1"
+		}
+		if err := os.WriteFile(state, []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	arm(false)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return arm
+}

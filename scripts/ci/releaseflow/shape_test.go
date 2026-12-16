@@ -573,21 +573,25 @@ func TestACutTheShapeWouldRefuseIsNeverWritten(t *testing.T) {
 }
 
 // TestAShapeThatCannotReadIsNoVerdict: a shape check whose read of the
-// parent fails (a git grep the checkout's config breaks) has judged
-// nothing, and every site says so instead of a refusal of the change: the
-// cut refuses to cut without calling its derivation out of shape, reconcile
-// and verify-tag do not adopt without calling the commit no release's
-// change, and once the read works the next reconcile adopts it (the lost
-// intent's recovery is TestOnlyALostIntentGetsTheRecovery's).
+// parent fails (a git grep the checkout's config breaks, a git show broken
+// on PATH) has judged nothing, and every site says so instead of a refusal
+// of the change: the cut refuses to cut without calling its derivation out
+// of shape, reconcile and verify-tag do not adopt without calling the
+// commit no release's change, and once the read works the next reconcile
+// adopts it (the lost intent's recovery is
+// TestOnlyALostIntentGetsTheRecovery's).
 //
 // Mutations seen red: errShapeUnread unwrapped from the candidates reader
 // (the cut, the commit) or from the file reader (the parent's files); each
 // site's branch dropped (its refusal's wording).
 func TestAShapeThatCannotReadIsNoVerdict(t *testing.T) {
-	unread := func(t *testing.T, err error, want, refusal string) {
+	unread := func(t *testing.T, err error, want, refusal string, cause ...string) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "grep.threads") || strings.Contains(err.Error(), refusal) {
-			t.Errorf("= %v, want %q over the failed read, not %q", err, want, refusal)
+		if len(cause) == 0 {
+			cause = []string{"grep.threads"}
+		}
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), cause[0]) || strings.Contains(err.Error(), refusal) {
+			t.Errorf("= %v, want %q over the failed read (%s), not %q", err, want, cause[0], refusal)
 		}
 	}
 	t.Run("the cut", func(t *testing.T) {
@@ -621,19 +625,62 @@ func TestAShapeThatCannotReadIsNoVerdict(t *testing.T) {
 	})
 	t.Run("the parent's files", func(t *testing.T) {
 		w := newWorld(t)
-		f, _ := mustFlow(t, w)
-		carried := map[string][]byte{"package.json": []byte("{\"version\": \"1.1.0\"}\n")}
-		if err := f.releaseShape(strings.Repeat("0", 40), "1.1.0", carried); !errors.Is(err, errShapeUnread) {
-			t.Errorf("a parent that cannot be read = %v, want errShapeUnread", err)
+		f, log := mustFlow(t, w)
+		rc := stopAfterCommit(t, w, f)
+		if err := f.tagRelease(context.Background(), rc); err != nil {
+			t.Fatal(err)
 		}
-		chart, err := f.git.show(w.baseSHA, chartFile)
+		arm := breakGit(t, "show", rc.Parent+":CHANGELOG.md")
+		arm(true)
+		unread(t, f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &bytes.Buffer{}), "could not be checked against the shape a release writes: not adopted", "is not a release's change", "a read the test breaks")
+		unread(t, f.reconcile(context.Background()), "could not be checked against the shape a release writes: not adopted", "is not a release's change", "a read the test breaks")
+		if refAt(w, doneRef("1.1.0")) != "" {
+			t.Fatalf("the unchecked commit was adopted\n%s", log)
+		}
+		arm(false)
+		if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+			t.Errorf("the next reconcile did not adopt the release: %v\n%s", err, log)
+		}
+		// A refusal over a readable parent is a verdict, not a failed read.
+		chart, err := f.git.show(rc.Parent, chartFile)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.releaseShape(w.baseSHA, "1.1.0", map[string][]byte{chartFile: append(chart, "# more\n"...)}); err == nil || errors.Is(err, errShapeUnread) {
+		if err := f.releaseShape(rc.Parent, "1.1.0", map[string][]byte{chartFile: append(chart, "# more\n"...)}); err == nil || errors.Is(err, errShapeUnread) {
 			t.Errorf("a change out of shape over a readable parent = %v, want a refusal", err)
 		}
 	})
+}
+
+// TestAGitlinkAtAManifestPathIsNoCandidate: a gitlink at a shipped
+// manifest's path is no file a cut writes, and no read of it ever succeeds:
+// the shape does not take it for a manifest the cut leaves behind, which
+// would refuse every cut as a check that could not run.
+//
+// Mutation seen red: releaseCandidates listing every ls-tree entry, blob or
+// not.
+func TestAGitlinkAtAManifestPathIsNoCandidate(t *testing.T) {
+	w := newWorld(t)
+	other := filepath.Join(t.TempDir(), "other")
+	gittest.Run(t, filepath.Dir(other), "clone", "-q", w.origin, other)
+	gittest.Run(t, other, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+",bots/ghost/manifest.yaml")
+	cmd := gittest.Cmd(other, "commit-tree", gittest.Run(t, other, "write-tree"), "-p", "HEAD", "-m", "chore(bots): a ghost gitlink")
+	cmd.Env = append(cmd.Env, "GIT_COMMITTER_NAME=GitHub", "GIT_COMMITTER_EMAIL=noreply@github.com")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("commit-tree: %v", err)
+	}
+	w.baseSHA = strings.TrimSpace(string(out))
+	gittest.Run(t, other, "push", "-q", "origin", w.baseSHA+":refs/heads/main")
+	gittest.Run(t, w.work, "pull", "-q", "--ff-only")
+	f, log := mustFlow(t, w)
+	w.prepare("1.1.0", punctuated, nil)
+	if err := publishMain(w, f, collectCut(t, w, f)); err != nil {
+		t.Fatalf("publish over a gitlink at a manifest's path: %v\n%s", err, log)
+	}
+	if refAt(w, doneRef("1.1.0")) == "" {
+		t.Errorf("the release did not finish\n%s", log)
+	}
 }
 
 // TestTheClaimFollowsTheChangelogsRelease: the release a cut follows is the

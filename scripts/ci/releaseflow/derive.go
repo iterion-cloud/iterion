@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -433,11 +434,18 @@ func readArtifactFile(dir, name string, max int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(fh, max+1))
 }
 
+// notInPlace is a change committedChange refuses, as opposed to a read it
+// could not make.
+type notInPlace string
+
+func (e notInPlace) Error() string { return string(e) }
+
 // committedChange is a commit's change over base, path to bytes, in the
 // one shape a release writes: each path modified in place, a regular
 // non-executable file on both sides (a mode is no part of a change's
-// digest, so it is held here). verify-tag and reconcile hold it to the
-// intent's recorded digest; sameChange to a fresh derivation.
+// digest, so it is held here; a refusal is a notInPlace). verify-tag and
+// reconcile hold it to the intent's recorded digest; sameChange to a fresh
+// derivation.
 func (f *flow) committedChange(base, sha string) (map[string][]byte, error) {
 	changes, err := f.git.rawChanges(base, sha)
 	if err != nil {
@@ -446,10 +454,10 @@ func (f *flow) committedChange(base, sha string) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	for _, c := range changes {
 		if c.Status != 'M' {
-			return nil, fmt.Errorf("%s changes %s as %c: a release only modifies files in place", sha, c.Path, c.Status)
+			return nil, notInPlace(fmt.Sprintf("%s changes %s as %c: a release only modifies files in place", sha, c.Path, c.Status))
 		}
 		if c.OldMode != "100644" || c.NewMode != "100644" {
-			return nil, fmt.Errorf("%s changes %s's mode %s -> %s: a release writes regular files, mode 100644", sha, c.Path, c.OldMode, c.NewMode)
+			return nil, notInPlace(fmt.Sprintf("%s changes %s's mode %s -> %s: a release writes regular files, mode 100644", sha, c.Path, c.OldMode, c.NewMode))
 		}
 		got, err := f.git.show(sha, c.Path)
 		if err != nil {
@@ -461,25 +469,30 @@ func (f *flow) committedChange(base, sha string) (map[string][]byte, error) {
 }
 
 // sameChange reports where a commit's change over base differs from the
-// derivation: a path either side has and the other does not, a shape
-// committedChange refuses, or different bytes.
+// derivation — a path either side has and the other does not, a change
+// committedChange refuses, or different bytes — wrapping errDiffers. A read
+// it could not make is returned as it is: a check that did not run, no
+// verdict.
 func (f *flow) sameChange(base, sha string, derived map[string][]byte) error {
 	carried, err := f.committedChange(base, sha)
-	if err != nil {
+	var refused notInPlace
+	if errors.As(err, &refused) {
+		return fmt.Errorf("%w: %v", errDiffers, err)
+	} else if err != nil {
 		return err
 	}
 	for _, rel := range slices.Sorted(maps.Keys(carried)) {
 		want, ok := derived[rel]
 		if !ok {
-			return fmt.Errorf("%s changes %s, which the derivation does not", sha, rel)
+			return fmt.Errorf("%w: %s changes %s, which the derivation does not", errDiffers, sha, rel)
 		}
 		if !bytes.Equal(carried[rel], want) {
-			return fmt.Errorf("%s's %s is not the derived one", sha, rel)
+			return fmt.Errorf("%w: %s's %s is not the derived one", errDiffers, sha, rel)
 		}
 	}
 	for _, rel := range slices.Sorted(maps.Keys(derived)) {
 		if _, ok := carried[rel]; !ok {
-			return fmt.Errorf("%s does not change %s, which the derivation does", sha, rel)
+			return fmt.Errorf("%w: %s does not change %s, which the derivation does", errDiffers, sha, rel)
 		}
 	}
 	return nil

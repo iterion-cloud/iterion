@@ -650,7 +650,7 @@ func (f *flow) derivedWithoutIntent(ctx context.Context, rc releaseCommit, msg s
 		return err
 	}
 	if err := f.sameChange(rc.Parent, rc.SHA, derived); err != nil {
-		return fmt.Errorf("%w: %v", errDiffers, err)
+		return err
 	}
 	// The derivation is main's of this moment, and its run's cut judged its
 	// own by the shape before recording anything (decide): a change outside

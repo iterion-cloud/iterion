@@ -326,8 +326,8 @@ cask. The last `uses:` of token-bureau goes with it, and so do its entry in
         `docs.yml`'s). The next release cuts above it;
       - any other commit with no intent is not adopted: an operator
         inspects it and never publishes it. A check that could not run (a
-        fetch, the derivation, the shape's read of the parent) says so, and
-        the next reconcile retries.
+        fetch, a read of the commit or its parent, the derivation) says so,
+        and the next reconcile retries.
   - **What a re-run's job listing carries.** `releaseflow` lists a run's
     jobs with `filter=all` (one page of 100, or a refusal): every attempt's
     jobs, each with its `run_attempt`, where `filter=latest` (GitHub's

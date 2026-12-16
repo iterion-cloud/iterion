@@ -95,18 +95,21 @@ func (r repo) lsTree(sha, dir string) ([]string, error) {
 }
 
 // releaseCandidates lists, at a commit, the paths a release cut may realign:
-// every bots/<name>/manifest.yaml and examples/<name>/manifest.yaml, and
-// every Go file pinFile admits (non-test, under pkg/, outside testdata/ and
-// vendor/) that carries the word "Since" (a superset of the files declaring
-// a syntax-floor pin, which the shape then parses).
+// every bots/<name>/manifest.yaml and examples/<name>/manifest.yaml file (a
+// blob: a gitlink there is no file a cut writes, and no read of it ever
+// succeeds), and every Go file pinFile admits (non-test, under pkg/, outside
+// testdata/ and vendor/) that carries the word "Since" (a superset of the
+// files declaring a syntax-floor pin, which the shape then parses).
 func (r repo) releaseCandidates(sha string) ([]string, error) {
-	out, err := r.run("ls-tree", "-r", "--name-only", "-z", sha, "--", "bots", "examples")
+	out, err := r.run("ls-tree", "-r", "-z", sha, "--", "bots", "examples")
 	if err != nil {
 		return nil, err
 	}
 	var paths []string
-	for _, p := range strings.Split(out, "\x00") {
-		if shippedManifest.MatchString(p) {
+	for _, entry := range strings.Split(out, "\x00") {
+		// "<mode> <type> <object>\t<path>"
+		meta, p, ok := strings.Cut(entry, "\t")
+		if fields := strings.Fields(meta); ok && len(fields) == 3 && fields[1] == "blob" && shippedManifest.MatchString(p) {
 			paths = append(paths, p)
 		}
 	}
