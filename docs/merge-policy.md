@@ -911,7 +911,8 @@ release; the job that runs release-it is untrusted by design. Four jobs:
   main's header and the section stays within its bounds, and **derives**
   the release commit in a worktree of the base: the version in
   `package.json` and `Chart.yaml`, the section, main's floors aligner,
-  main's corpus re-pin. It records that decision — run, event, input,
+  main's corpus re-pin. The aligner reads each pin's release from the
+  base's source; the build's registry only names the pins (#4402). It records that decision — run, event, input,
   branch, base, version, recommendation, the derived change's digest — as
   the run's `release-intent` artifact, and refuses to write unless the run
   carries exactly that intent. Then it writes, each stage reading the
@@ -979,8 +980,14 @@ pull request that touches a recipe, the frontend build, `.node-version`,
 or the frontend's sources, and on dispatch.
 
 **What is trusted.** No commit message, committer, author, handover or
-marker is: the run's recorded intent, the derivation and the run proof
-are. The first job finishes a pending release — wherever on `main` or its
+marker is: the run's recorded intent (with the digest of the change the
+cut derived), the run proof, and the shape of a release's change are. The
+intent's origin is proven by time windows against a run whose untrusted
+prepare job holds an artifact token of its own, so the change must also be
+what a release writes, the way it writes it: the versions recomputed from
+the parent, the engine floor of a shipped manifest that was `next`, the
+syntax-floor pins a cut claims, and the CHANGELOG and corpus golden as
+data. The first job finishes a pending release — wherever on `main` or its
 line it landed, even below the tip — and `release.yml`'s `ref` job
 publishes a tag, on the pending and the done path alike, only when the
 commit is GitHub-signed, carried by no pull request, named by a run the
@@ -988,9 +995,16 @@ Actions API proves (main's `version.yml`, its `publish` job running —
 neither skipped nor cancelled — when the commit was written, no other
 `chore: release` commit on `main` or any `release/vN` naming it), and is
 exactly the intent that run recorded while its publish job ran: same base,
-version, branch and event, its change the derivation, at a version
+version, branch and event, its change (each file modified in place, mode
+100644) the one whose digest the intent recorded, at a version
 admissible for that event and input (an automatic run: a patch or minor,
-held on a major; a dispatch: exactly its input). A marker only says a
+held on a major; a dispatch: exactly its input). The commit is not
+derived again: the `ref` job and `reconcile` run main's helper of their
+own moment, and a change on main since the cut to what derives a release
+(a floor pin, the aligner, the corpus reader, the changelog header) would
+refuse the release the cut derived
+([ADR-187, amended](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md#amendment--a-release-is-proved-on-its-recorded-change-not-re-derived-2026-12-16)).
+Only the recovery of a run that lost its intent still re-derives. A marker only says a
 release finished. A marker whose attempt landed nowhere is
 deleted; a marker it cannot finish is reported as an error, the others are
 still finished, and the run fails, so no release is cut over an unfinished

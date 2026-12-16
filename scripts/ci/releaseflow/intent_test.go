@@ -110,7 +110,7 @@ func TestAReleaseIsAdoptedOnlyAsItsRunsIntent(t *testing.T) {
 			in := intent{Run: fakeRunID, Event: "workflow_dispatch", Branch: "main", Base: w.baseSHA, Version: "1.1.0", Recommended: "1.1.0", Change: strings.Repeat("0", 64)}
 			w.gh.artifacts[fakeRunID] = nil
 			w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, in.encode())
-		}, "is not the derivation"},
+		}, "is not the commit's"},
 		{"an intent of another version", func(t *testing.T, w *world, _ releaseCommit) {
 			in := intent{Run: fakeRunID, Event: "workflow_dispatch", Branch: "main", Base: w.baseSHA, Version: "1.0.1", Recommended: "1.0.1"}
 			w.gh.artifacts[fakeRunID] = nil
@@ -963,6 +963,24 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 			}
 		})
 	}
+	// The recovery re-derives the commit with main's helper of its moment,
+	// which carries the pins the release commit rewrote: the derivation
+	// reads each pin's release from the base, so the commit is still the
+	// release its run could have written (#4402).
+	t.Run("a lost intent's minor, under main's realigned pins", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		r := releaseRunFixture(run)
+		r.Event = "workflow_run"
+		w.gh.actionsRuns[run] = r
+		w.gh.actionsJobs[run] = lostJobs()
+		forgeNoIntentRelease(t, w, f, run, "1.1.0")
+		f.floors = func() map[string]string { return map[string]string{"parser.ContractSince": "1.1.0"} }
+		err := f.reconcile(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
+			t.Errorf("the recovery was not offered under main's realigned pins: %v\n%s", err, log)
+		}
+	})
 	t.Run("a check that cannot run is no verdict", func(t *testing.T) {
 		w := newWorld(t)
 		f, log := mustFlow(t, w)

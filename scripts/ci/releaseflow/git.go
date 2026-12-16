@@ -118,7 +118,7 @@ type rawChange struct {
 
 // rawChanges lists the paths b changes against a, `git diff --raw`.
 func (r repo) rawChanges(a, b string) ([]rawChange, error) {
-	out, err := r.run("diff", "--raw", "--no-renames", "-z", a, b, "--")
+	out, err := r.run("diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", a, b, "--")
 	if err != nil {
 		return nil, err
 	}

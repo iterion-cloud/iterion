@@ -646,6 +646,87 @@ token cannot carry the release commit past them.
   posted by hand through the statuses API does not count. The app's bypass
   itself is proven by the first release after the ruleset.
 
+## Amendment — a release is proved on its recorded change, not re-derived (2026-12-16)
+
+Decided by jo on 2026-12-16 (#4402), after v7.57.0 shipped no binary.
+
+**What failed.** `verify-tag` (the `ref` job of `release.yml` and
+`desktop-release.yml`) and `reconcile` adopted a release commit only when a
+fresh derivation over its base had the intent's digest. Both run main's
+helper as of their own run (`ref: main`), not the helper that cut the
+release, and two things made that re-derivation diverge from the cut:
+- the release commit itself. Once it lands on main, main's floor registry
+  carries the numbers the cut wrote into its pins, and the aligner valued a
+  pin from that registry: a pin the cut realigned from `next` read as
+  released and dropped out of the derivation (v7.57.0, `bundle.TierSince`);
+- any change on main since the cut to what derives a release: a floor pin
+  added, renamed or removed, the aligner, the corpus reader, the changelog
+  header. `desktop-release.yml` runs only on dispatch, a `release.yml`
+  re-run re-runs `ref` against main's tip, and `reconcile` always runs on a
+  later main.
+
+**Decision.**
+1. `verify-tag` and `reconcile` hold the release commit to its intent: its
+   change over the base — each path modified in place, a regular
+   non-executable file on both sides (held apart, since no digest covers a
+   mode) — must have the digest the intent recorded, which the cut's own
+   derivation computed. They no longer re-derive it. The intent's provenance
+   (the run the `Release-Run` trailer names, its publish job, the window the
+   intent was created in) is proven through the Actions API as before.
+2. The derivation reads each floor pin's release from the base's source;
+   the registry of the build that runs it only names the pins. That holds
+   a release line's cut, which main's build derives over the line's base,
+   and the recovery of a run that lost its intent, which still re-derives
+   with main's build of its moment.
+3. Admissibility is unchanged: main's hold and bounds judge the facts the
+   intent recorded (event, input, the base's release, the recommendation).
+4. The commit's change must have the shape a release writes, whatever the
+   intent records (`releaseShape`): package.json's and the chart's version,
+   and the engine floor of a shipped bot's or example's manifest whose
+   parent floor is `next` — each byte for byte what the cut's writers
+   produce over the parent for the version — a release literal a cut
+   claims (`"next"` or the next minor above the parent's release) inside
+   the value of a package-level const or var named `*Since`, rewritten to
+   the version with every other byte of its file the parent's, and the
+   CHANGELOG and corpus golden, which are data nothing executes; any other
+   path, or any other edit, is refused. The shape runs neither the aligner,
+   the corpus reader nor the changelog header, so a later change to them
+   refuses nothing. Decided by jo on 2026-12-16 after the review below.
+
+**What it gives up, and why the shape is there.** The re-derivation was a
+second, independent calculation of the commit's content. Without it, the
+content rests on the intent artifact, and the intent's origin is proven by
+time windows only: it must be created after the run's prepare job completed
+and inside the publish job's window, but that prepare job, which runs
+release-it and its dependencies and is untrusted by design, holds an
+artifact token of the same run. Whether that token stays usable once its
+job ended is a platform property this record does not rely on: if it does,
+a planted intent plus a commit by another writer on main or a release line
+— which the rulesets keep to the release app — would publish any in-place
+change the intent named (a rewritten `release.yml`, proven in the
+fixture). The shape keeps that to data and version numbers: what such a
+release builds is the parent's code with some of the floors a cut would
+realign set to the version — some, not all: the shape bounds what a release
+changes, not that it realigns every claimed floor, so a planted intent could
+leave a shipped manifest at `next` that its own release then refuses. A wrong CHANGELOG text or a re-pinned corpus golden still
+passes it, and the re-derivation no longer catches a cut whose own code was
+wrong.
+
+**What stays exposed.** The recovery of a run that lost its intent ("Re-run
+all jobs") re-derives with main's helper of its moment. A floor pin added
+or renamed on main since the cut makes that re-derivation fail: every later
+reconcile reports that the check could not run, and retries. A pin the cut
+realigned, removed since, or a changed aligner, corpus reader or changelog
+header, makes it differ:
+reconcile reports the honest commit as one its run could not have written
+("never publishes it"). Either way the release falls to an operator reading
+the run's logs; run the recovery before main moves. The shape, on every
+path, recomputes bytes with main's writers of the moment (`setPackageVersion`,
+`setChartVersion`, `bundle.PatchManifest`) and judges with its readers
+(`packageVersion`, `bundle.NextMinor`, `bundle.DecodeManifest`,
+`bundle.ParseEngineConstraint`): a change on main to the bytes one renders,
+or to what one accepts, refuses the releases written before it.
+
 ## Options considered
 
 - **An `iterion-cloud` App right away.** A drop-in replacement for the

@@ -110,9 +110,10 @@ var newCommitter = func() (*client, error) {
 // ownerRepo is a repository's OWNER/NAME.
 var ownerRepo = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
 
-// floorsRegistry and corpusCut are the derivation's registry and corpus
-// re-pin; nil is main's (bundle.SyntaxFloors, corpusreading's cut). Tests
-// replace them with their fixture's.
+// floorsRegistry and corpusCut are the derivation's registry (the pins'
+// names; their values are read from the derived tree) and corpus re-pin;
+// nil is main's (bundle.SyntaxFloors, corpusreading's cut). Tests replace
+// them with their fixture's.
 var (
 	floorsRegistry func() map[string]string
 	corpusCut      func(root string) error
