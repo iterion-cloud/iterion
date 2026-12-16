@@ -731,6 +731,17 @@ path, recomputes bytes with main's writers of the moment (`setPackageVersion`,
 `bundle.ParseEngineConstraint`): a change on main to the bytes one renders,
 or to what one accepts, refuses the releases written before it.
 
+**What a later main keeps reading.** A tag's `ref` job runs main's helper
+with the command line frozen in that tag
+(`TestTheRefJobsCommandLineIsAContract`); an intent is read from its
+90-day artifact in the format it was written
+(`TestTheIntentIsAPersistedFormat`); a release commit and its tag carry the
+Release-Flow line of their day, and every line the flow ever wrote stays
+read (`flowTrailers`, `TestAnOlderFlowTrailerIsStillThisFlows`: read as
+foreign, a pending release's marker would be deleted as an attempt that
+never landed). Changing any of them is a migration that keeps reading the
+older form, never an edit of the golden.
+
 ## Options considered
 
 - **An `iterion-cloud` App right away.** A drop-in replacement for the

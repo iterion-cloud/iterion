@@ -22,11 +22,24 @@ import (
 	"time"
 )
 
+// flowTrailers are every Release-Flow line this program ever wrote, oldest
+// first; flowTrailer, the last, is the one it writes. A new version is
+// appended, never substituted: a release commit or tag written under an
+// older line is still this flow's, and read as anything else, a pending
+// release's marker would be deleted as an attempt that never landed, and
+// its tag refused publication (TestAnOlderFlowTrailerIsStillThisFlows).
+var flowTrailers = []string{"Release-Flow: releaseflow/1"}
+
+// flowTrailer is the Release-Flow line this program writes.
+var flowTrailer = flowTrailers[len(flowTrailers)-1]
+
+// isFlowTrailer reports whether a trailer line is one this program wrote.
+func isFlowTrailer(line string) bool { return slices.Contains(flowTrailers, line) }
+
 const (
-	// flowTrailer and baseTrailer close the release commit's message: the
-	// commit is found from its pending marker's base, and its trailers must
-	// say so on lines of their own.
-	flowTrailer = "Release-Flow: releaseflow/1"
+	// A Release-Flow line (flowTrailer) and baseTrailer close the release
+	// commit's message: the commit is found from its pending marker's base,
+	// and its trailers must say so on lines of their own.
 	baseTrailer = "Release-Base: "
 	// runTrailer names the version.yml run whose publish job wrote the
 	// commit: reconcile adopts a commit only once the Actions API proves
@@ -200,7 +213,7 @@ func releaseMessage(msg, version, base string) bool {
 		return false
 	}
 	lines := trailerLines(msg)
-	return slices.Contains(lines, flowTrailer) && slices.Contains(lines, baseTrailer+base)
+	return slices.ContainsFunc(lines, isFlowTrailer) && slices.Contains(lines, baseTrailer+base)
 }
 
 var runID = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
@@ -887,8 +900,8 @@ func (f *flow) ownTag(ctx context.Context, rc releaseCommit) (bool, error) {
 	if to.Object.SHA != rc.SHA {
 		return false, fmt.Errorf("%s points at %s, not at the release commit %s", rc.tag(), to.Object.SHA, rc.SHA)
 	}
-	if !slices.Contains(trailerLines(withoutSignature(to.Message)), flowTrailer) {
-		return false, fmt.Errorf("%s is not this program's tag (its message has no %q line)", rc.tag(), flowTrailer)
+	if !slices.ContainsFunc(trailerLines(withoutSignature(to.Message)), isFlowTrailer) {
+		return false, fmt.Errorf("%s is not this program's tag (its message has none of the Release-Flow lines %q)", rc.tag(), flowTrailers)
 	}
 	return true, nil
 }
