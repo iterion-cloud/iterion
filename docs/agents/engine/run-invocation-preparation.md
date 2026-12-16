@@ -42,6 +42,15 @@ separate disposable store, and its run is born under that store's birth policy
 (ADR-181 D5c); cancellation before birth is still reported as a timed-out
 simulation, not a fabricated persisted run.
 
+A queue runner's delivery of a protocol-1 run installs the data binding its
+pickup observed once, before any write (`bindPickedDelivery` in
+`pkg/runner/pickup_binding.go`): the runner's build stamp,
+`PrepareRunInvocation`'s read of the existing run and the engine's pickup
+transition carry it, so they reach that birth or none. A store call the
+delivery detaches from its cancellation (a timeline event, a release, a park,
+the bank's record) builds its context on `detachedRunContext`, which carries
+the same binding. A protocol-0 delivery's writes stay unbound.
+
 A launch preimage reads the launch's inputs once, at phase 0
 (`store.FreezeRunLaunch`). When the exact codec refuses one of them (a string
 or a name that is no UTF-8, a `time.Time`, a `json.RawMessage`, a struct), all

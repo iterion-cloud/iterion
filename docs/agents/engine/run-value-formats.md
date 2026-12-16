@@ -193,12 +193,3 @@ does not yet replace those paths with private copies or enable exact births.
 
 See [run invocation preparation and termination](run-invocation-preparation.md)
 for prepared bindings, exclusive-birth retirement, and terminal write scopes.
-
-A queue runner's delivery of a protocol-1 run installs the data binding its
-pickup observed once, before any write (`bindPickedDelivery` in
-`pkg/runner/pickup_binding.go`): the runner's build stamp,
-`PrepareRunInvocation`'s read of the existing run and the engine's pickup
-transition carry it, so they reach that birth or none. A store call the
-delivery detaches from its cancellation (a timeline event, a release, a park,
-the bank's record) builds its context on `detachedRunContext`, which carries
-the same binding. A protocol-0 delivery's writes stay unbound.
