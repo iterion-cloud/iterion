@@ -27,6 +27,8 @@ import (
 // implement the indexed questions by scanning) are listed like everyone else.
 var listRunsCallers = map[string]string{
 	"cmd/iterion/migrate.go":             "operator-driven one-off: copies every run from one backend to the other",
+	"internal/subbottest/birth.go":       "test support: a sub-bot birth scenario lists its own throw-away store to find the child it birthed",
+	"internal/subbottest/birth_exact.go": "test support: a sub-bot birth scenario lists its own throw-away store to prove a refusal birthed no child",
 	"pkg/cli/reliability.go":             "operator-driven one-off: the reliability pilot's baseline over the cloud run store (`iterion reliability report --cloud`), taken once before a promotion and once after",
 	"pkg/cli/bench.go":                   "operator-driven benchmark over the whole store",
 	"pkg/cli/inspect.go":                 "operator-driven inspection of a local store",

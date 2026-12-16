@@ -276,10 +276,15 @@ const birthStoreImport = "github.com/iterion-cloud/iterion/pkg/store"
 // (pkg/runview/pipeline_scheduler.go), the operator MCP's local run
 // (pkg/operatormcp/tools_local.go) and the dispatcher's heartbeat decorator,
 // which births nothing of its own (Exact P7a). A denied name at any of them is
-// red.
+// red. The sub-bot birth scenarios the four launchers' tests share
+// (internal/subbottest) birth their fixture parents directly: test support,
+// listed with its arm.
 var birthSites = map[string]birthSite{
-	"pkg/runview/detached.go Service.launchDetached CreateRun":                          {count: 1, arm: "detached launcher (no unit yet)", policy: "the detached launch births legacy through CreateRun for its `iterion run --background` subprocess, which holds the engine, refused under an exact policy (ResolveBirth)"},
-	"pkg/server/cloudpublisher/publisher.go Publisher.SubmitLaunch SaveParkedLaunchRun": {count: 1, arm: "P8a #3957", policy: "the publisher's parked launch saves a whole document, refused under an exact policy (RequireLegacyBirth)"},
+	"internal/subbottest/birth.go ChildKeepsTheLegacyRecord CreateRunWithValueFormat":                         {count: 1, arm: "test support (no launcher)", policy: "the scenario's legacy parent fixture, born on its throw-away store under a legacy policy; compiled into test binaries only"},
+	"internal/subbottest/birth.go OriginalParentBinding CreateRunWithValueFormat":                             {count: 1, arm: "test support (no launcher)", policy: "the scenario's parent fixture, legacy or Exact by format, born on its throw-away store under a legacy policy; compiled into test binaries only"},
+	"internal/subbottest/birth_exact.go ChildOfALegacyParentOnAnExactStoreIsRefused CreateRunWithValueFormat": {count: 1, arm: "test support (no launcher)", policy: "the scenario's legacy parent fixture, born before its store's exact ledger is set; compiled into test binaries only"},
+	"pkg/runview/detached.go Service.launchDetached CreateRun":                                                {count: 1, arm: "detached launcher (no unit yet)", policy: "the detached launch births legacy through CreateRun for its `iterion run --background` subprocess, which holds the engine, refused under an exact policy (ResolveBirth)"},
+	"pkg/server/cloudpublisher/publisher.go Publisher.SubmitLaunch SaveParkedLaunchRun":                       {count: 1, arm: "P8a #3957", policy: "the publisher's parked launch saves a whole document, refused under an exact policy (RequireLegacyBirth)"},
 }
 
 // TestEveryBirthSiteIsInventoried is the AST guard of ADR-181 D5(b). It

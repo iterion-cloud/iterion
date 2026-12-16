@@ -67,7 +67,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `internal/safepath` | turns a name taken from an archive — a string chosen by whoever wrote the archive — into a path that is safe to write under a root. | — |
 | `internal/skillshare` | the sharing primitive for skills a bundle does not own alone. | — |
 | `internal/stdiotest` | captures process stdout/stderr without depending on pipe capacity. | — |
-| `internal/subbottest` | shares source-level bundle fixtures across the four launch surfaces. | — |
+| `internal/subbottest` | shares source-level bundle fixtures and the sub-bot birth scenarios across the four launch surfaces (runview, cli, runner, dispatcher). | — |
 | `internal/sweep/authorcorpus` | holds the corpus benches of the author document (the YAML twin of a .bot): every .bot of the repository converted with `fmt --to yaml` and held to… | — |
 | `internal/sweep/authorreading` | guards that no pkg/server function reads an author document: the YAML decode of pkg/dsl/author is sized for the CLI, and the guard type-checks the… | — |
 | `internal/sweep/catalogclaims` | holds the guards that hold the bot catalogue to texts outside bots/: the doctrine pages its whole-tree staging must match, the pages that may not… | — |
