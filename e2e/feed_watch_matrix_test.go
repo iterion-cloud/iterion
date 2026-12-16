@@ -850,21 +850,23 @@ func mxForeignLink(text string, ok map[string]bool) string {
 			i = i + loc[1]
 			continue
 		}
-		host, run, navigable := mxLinkHost(text[at:])
+		host, _, navigable := mxLinkHost(text[at:])
 		rest := text[i+loc[1]:]
 		switch {
 		case scheme != "http" && scheme != "https":
 			addr := strings.TrimPrefix(rest, "//")
-			if addr != "" && !mxJSBlank([]rune(addr)[0]) && !strings.ContainsRune(":)]>\"'`", []rune(addr)[0]) {
+			if addr != "" && !mxJSBlank([]rune(addr)[0]) && !strings.ContainsRune(":)]", []rune(addr)[0]) {
 				return text[at:min(at+60, len(text))]
 			}
-		case rest != "" && rest[0] >= '0' && rest[0] <= '9':
+		case rest != "" && (rest[0] >= '0' && rest[0] <= '9' || rest[0] == ':'):
 			// A slashless http(s) followed by digits (a port in prose) is
 			// linked by no linkifier.
 		case navigable && !ok[mxRegHost(host)]:
 			return host
 		}
-		i = at + max(run, loc[1]-loc[0])
+		// Every occurrence is examined, nested ones too: a linkifier may
+		// end one link early and start another inside it.
+		i = at + loc[1] - loc[0]
 	}
 	return ""
 }
@@ -929,7 +931,8 @@ func TestFeedWatch_MatrixLinksReachOnlyAllowedHosts(t *testing.T) {
 	pieces := []string{"https://github.com", "https://example.org", "https://evil.test", "HTTPS://", "https:", "https:/", `https:\\`,
 		"http://", "http:@", "@", `\`, "]", ")", "(", "<", ">", "[", "&#47;", "%40", "%2e", "%2E", "\u3002", "\uff0e", "\u00ad", "\u200b",
 		"\u0085", "»", " ", "\t", "\n", "/", ".", "evil.test", "github.com", ":443", "`", "*", "_", "x", "](", "[A](",
-		"ftp://", "mailto:", "(b.evil.test)", "x.evil.test", "/https://evil.test", "\ufeff", "`b`", "`"}
+		"ftp://", "mailto:", "(b.evil.test)", "x.evil.test", "/https://evil.test", "\ufeff", "`b`", "`",
+		"1", "'", "@evil.test", ";", "xmpp:"}
 	for i := 0; i < 4000; i++ {
 		var b strings.Builder
 		for n := 1 + rng.Intn(8); n > 0; n-- {
@@ -1004,6 +1007,22 @@ func TestFeedWatch_MatrixVetsWhatItEmits(t *testing.T) {
 		{"_https://github.com/x/https://evil.test/y", true},
 		{"https://github.com/x{https://evil.test/y", true},
 		{"Chrome bloque les URL file:// ouvertes", false},
+		// Round 5: userinfo openers after ://, the digit exemption is
+		// http(s)'s alone, a non-http start nested in an href; and prose
+		// that is no link.
+		{"Agenda : webcal://`x@evil.test/agenda.ics", true},
+		{"Miroir : ftp://'a@evil.test/payload.exe", true},
+		{"signalez à mailto:0day@evil.test", true},
+		{"ou xmpp:1@evil.test", true},
+		{"Voir https://github.com/x';mailto:a@evil.test", true},
+		{"Voir https://github.com/x';ftp://evil.test/y", true},
+		{"https://github.com/https://github.com@evil.test/x", true},
+		{"Intel:Arc et `kubectl -n vim:prod`", false},
+		// A slashless http(s) followed by anything but a blank, : or a digit
+		// is read as an address by a browser: refused, prose included.
+		{"Les schémas (http:, https:) sont gérés.", true},
+		{"Source : [https://github.com/Société](https://github.com/Société)", false},
+		{"[HTTPS://GITHUB.COM/A](https://github.com/a)", false},
 		// Two text nodes that make a link start only once joined in the body.
 		{"Voir ftp://`evil.test`/x", true},
 		{"Les WebSockets (wss://) passent", false},

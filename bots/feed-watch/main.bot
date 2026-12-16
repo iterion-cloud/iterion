@@ -1721,8 +1721,13 @@ tool notify:
     ## (outside its own links, code included): any scheme with ://, the
     ## schemes a Matrix client links without slashes, and a slashless
     ## http(s) followed by an address (a browser reads https:x as https://x).
-    MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]>"\'`])'
-                    r'|(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime|https?):(?=[^\s:\d])')
+    ## (Only a blank, `)` or `]` after :// leaves a scheme word in prose: a
+    ## backtick, quote or `>` there can open a userinfo, and the host
+    ## follows. The digit exemption is http(s)'s alone — `http:80` is a port
+    ## in prose — while `mailto:0day@…` is a link.)
+    MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]])'
+                    r'|(?<![a-z0-9])(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime):(?=[^\s:])'
+                    r'|(?<![a-z0-9])https?:(?=[^\s:\d])')
 
     def mx_ascii(url):
         """The href for a URL: everything outside printable ASCII (and the
@@ -1798,13 +1803,22 @@ tool notify:
         for href, label in reader.links:
             if not re.fullmatch(MX_HREF, href):
                 mx_refuse(href, 'is not a plain ASCII http(s) link')
+            # Another link start inside the address (`…x';mailto:a@…`): a
+            # linkifier may end the URL before it and link it on its own.
+            for lm in re.finditer(MX_LINKSTART, href):
+                if lm.start() and not re.search(r'(?i)https?://$', lm.group(0)):
+                    mx_refuse(href[lm.start():], 'nests a link start a linkifier could split off')
             # Every scheme in the href, nested ones included (an archive
             # URL): a linkifier that splits the address there must still
             # land on an allowed host.
             for sm in re.finditer(r'(?i)https?://', href):
-                hm = re.match(MX_HREF, href[sm.start():])
-                if not hm or mx_reg(hm.group(1)) not in allowed:
-                    mx_refuse(href[sm.start():], 'links ' + repr(hm.group(1) if hm else href[sm.start():]) +
+                # The WHOLE authority, up to / ? #, must be a plain host (and
+                # port): an @ after the host makes it userinfo, and the real
+                # host follows.
+                auth = re.match(r'[^/?#]*', href[sm.end():]).group(0)
+                am = re.fullmatch(r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d{1,5})?', auth)
+                if not am or mx_reg(am.group(1)) not in allowed:
+                    mx_refuse(href[sm.start():], 'links ' + repr(am.group(1) if am else auth) +
                               ', not one of the ' + str(len(allowed)) + ' allowed hosts')
         for text in reader.texts + [''.join(reader.masked)]:
             lm = re.search(MX_LINKSTART, text)
@@ -1832,6 +1846,11 @@ tool notify:
         def restore(t):
             return re.sub(chr(0) + r'(\d+)' + chr(0), lambda m: keep[int(m.group(1))], t)
         def link(m):
+            if m.group(1).strip().rstrip('/').lower() == m.group(2).rstrip('/').lower():
+                # A link labelled with its own address is a bare link: it
+                # shows the (ASCII) address it goes to.
+                href = mx_ascii(m.group(2))
+                return stash('<a href="' + html.escape(href, quote=True) + '">' + mx_text(href) + '</a>')
             label = restore(mx_emph(mx_text(m.group(1))))
             # Group 2 is the whole destination (MX_URL's host is group 3).
             return stash('<a href="' + html.escape(mx_ascii(m.group(2)), quote=True) + '">' + label + '</a>')
@@ -2522,8 +2541,13 @@ tool notify_silence:
     ## (outside its own links, code included): any scheme with ://, the
     ## schemes a Matrix client links without slashes, and a slashless
     ## http(s) followed by an address (a browser reads https:x as https://x).
-    MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]>"\'`])'
-                    r'|(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime|https?):(?=[^\s:\d])')
+    ## (Only a blank, `)` or `]` after :// leaves a scheme word in prose: a
+    ## backtick, quote or `>` there can open a userinfo, and the host
+    ## follows. The digit exemption is http(s)'s alone — `http:80` is a port
+    ## in prose — while `mailto:0day@…` is a link.)
+    MX_LINKSTART = (r'(?i)[a-z][a-z0-9+.-]*://(?=[^\s)\]])'
+                    r'|(?<![a-z0-9])(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime):(?=[^\s:])'
+                    r'|(?<![a-z0-9])https?:(?=[^\s:\d])')
 
     def mx_ascii(url):
         """The href for a URL: everything outside printable ASCII (and the
@@ -2599,13 +2623,22 @@ tool notify_silence:
         for href, label in reader.links:
             if not re.fullmatch(MX_HREF, href):
                 mx_refuse(href, 'is not a plain ASCII http(s) link')
+            # Another link start inside the address (`…x';mailto:a@…`): a
+            # linkifier may end the URL before it and link it on its own.
+            for lm in re.finditer(MX_LINKSTART, href):
+                if lm.start() and not re.search(r'(?i)https?://$', lm.group(0)):
+                    mx_refuse(href[lm.start():], 'nests a link start a linkifier could split off')
             # Every scheme in the href, nested ones included (an archive
             # URL): a linkifier that splits the address there must still
             # land on an allowed host.
             for sm in re.finditer(r'(?i)https?://', href):
-                hm = re.match(MX_HREF, href[sm.start():])
-                if not hm or mx_reg(hm.group(1)) not in allowed:
-                    mx_refuse(href[sm.start():], 'links ' + repr(hm.group(1) if hm else href[sm.start():]) +
+                # The WHOLE authority, up to / ? #, must be a plain host (and
+                # port): an @ after the host makes it userinfo, and the real
+                # host follows.
+                auth = re.match(r'[^/?#]*', href[sm.end():]).group(0)
+                am = re.fullmatch(r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::\d{1,5})?', auth)
+                if not am or mx_reg(am.group(1)) not in allowed:
+                    mx_refuse(href[sm.start():], 'links ' + repr(am.group(1) if am else auth) +
                               ', not one of the ' + str(len(allowed)) + ' allowed hosts')
         for text in reader.texts + [''.join(reader.masked)]:
             lm = re.search(MX_LINKSTART, text)
@@ -2633,6 +2666,11 @@ tool notify_silence:
         def restore(t):
             return re.sub(chr(0) + r'(\d+)' + chr(0), lambda m: keep[int(m.group(1))], t)
         def link(m):
+            if m.group(1).strip().rstrip('/').lower() == m.group(2).rstrip('/').lower():
+                # A link labelled with its own address is a bare link: it
+                # shows the (ASCII) address it goes to.
+                href = mx_ascii(m.group(2))
+                return stash('<a href="' + html.escape(href, quote=True) + '">' + mx_text(href) + '</a>')
             label = restore(mx_emph(mx_text(m.group(1))))
             # Group 2 is the whole destination (MX_URL's host is group 3).
             return stash('<a href="' + html.escape(mx_ascii(m.group(2)), quote=True) + '">' + label + '</a>')

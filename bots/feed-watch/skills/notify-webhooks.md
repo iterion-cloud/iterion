@@ -53,11 +53,13 @@ Authorization: Bearer <token>
   exactly that host) whose host — and the host of any URL nested in it,
   as in an archive link — is in the set `verify_message` allowed (item
   hosts, hosts nested in item URLs, the static references) or the run
-  footer's own, and no text the room shows holds a link start a client
-  could act on: any `scheme://` followed by an address, `mailto:`-like
-  schemes, a slashless `https:` followed by an address, a control
-  character — code included. Refused, the queue is kept and the next
-  digest is written anew.
+  footer's own — the whole authority of every scheme in it a plain host,
+  no other link start nested in it — and no text the room shows holds a
+  link start a client could act on: any `scheme://` followed by an
+  address, `mailto:`-like schemes, a slashless `https:` followed by
+  anything but a blank, `:` or a digit, a control character — code
+  included. A link labelled with its own address shows that address.
+  Refused, the queue is kept and the next digest is written anew.
 - **The body is that rendering's text**, not the markdown: each link's
   address is written out between blanks, so a client without HTML (or a
   notification) shows the same links and no linkifier can glue anything
