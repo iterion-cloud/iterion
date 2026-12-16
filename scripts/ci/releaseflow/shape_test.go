@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/internal/floorsalign"
+	"github.com/iterion-cloud/iterion/pkg/bundle"
 )
 
 // TestAReleaseChangesOnlyDataAndVersionNumbers: whatever an intent records,
@@ -24,15 +27,17 @@ import (
 // the test file); the package.json and chart comparisons dropped (a script
 // added, a field added); the manifest comparison dropped (a manifest's name
 // changed); the token comparison accepting any literal (a literal rewritten
-// to another value); the package-level span check dropped (a literal in a
-// function body).
+// to another value); the claim rule dropped (a released pin moved); the
+// *Since span check dropped (a literal in a function body, a constant not
+// named *Since); the byte comparison dropped (a carriage return in a
+// comment).
 func TestAReleaseChangesOnlyDataAndVersionNumbers(t *testing.T) {
 	const version = "1.1.0"
 	base := map[string]string{
 		"package.json":                  "{\n  \"name\": \"iterion\",\n  \"version\": \"1.0.0\",\n  \"scripts\": {}\n}\n",
 		chartFile:                       "apiVersion: v2\nname: iterion\nversion: 1.0.0\nappVersion: \"1.0.0\"\n",
 		"bots/review-pr/manifest.yaml":  "schema_version: 1\nname: review-pr\nversion: 1.0.0\nrequires:\n  iterion: \">= next\"\n",
-		"pkg/parser/floors.go":          "package parser\n\n// ContractSince pins the contract syntax.\nconst ContractSince = \"next\"\n\nvar ProfileSince = map[int]string{2: \"0.9.0\", 3: \"next\"}\n\nfunc symbol() string { return \"next\" }\n",
+		"pkg/parser/floors.go":          "package parser\n\n// ContractSince pins the contract syntax.\nconst ContractSince = \"next\"\n\nvar ProfileSince = map[int]string{2: \"0.9.0\", 3: \"next\"}\n\nconst MinCLIVersion = \"next\"\n\nfunc symbol() string { return \"next\" }\n",
 		"pkg/parser/floors_test.go":     "package parser\n\nconst probe = \"next\"\n",
 		".github/workflows/release.yml": "on: push\n",
 		"CHANGELOG.md":                  "# Changelog\n",
@@ -81,28 +86,56 @@ func TestAReleaseChangesOnlyDataAndVersionNumbers(t *testing.T) {
 			"beyond its engine floor"},
 		"code beside a pin": {map[string]string{"pkg/parser/floors.go": release["pkg/parser/floors.go"] + "\nfunc init() { panic(1) }\n"}, "beyond release literals"},
 		"a pin set to another value": {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "ContractSince = \"1.1.0\"", "ContractSince = \"9.9.9\"", 1)},
-			"rewrites a pin's release literal to"},
-		"a released pin moved": {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "2: \"0.9.0\"", "2: \"1.1.0\"", 1)}, ""},
+			"a release rewrites a pin a cut claims"},
+		"a released pin moved": {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "2: \"0.9.0\"", "2: \"1.1.0\"", 1)},
+			"a release rewrites a pin a cut claims"},
+		"a constant not named Since": {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "MinCLIVersion = \"next\"", "MinCLIVersion = \"1.1.0\"", 1)},
+			"outside the value of a package-level const or var named *Since"},
+		"a carriage return in a comment": {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "contract syntax.\n", "contract syntax.\r\n", 1)},
+			"in bytes its tokens do not show"},
 		"a literal in a function body": {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "return \"next\"", "return \"1.1.0\"", 1)},
-			"outside any package-level const or var value"},
-		"a comment changed":          {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "pins the contract syntax", "pins nothing", 1)}, "rewrites a pin's release literal to"},
+			"outside the value of a package-level const or var named *Since"},
+		"a comment changed":          {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "pins the contract syntax", "pins nothing", 1)}, "a release rewrites a pin a cut claims"},
 		"a pin file whitespace only": {map[string]string{"pkg/parser/floors.go": strings.Replace(base["pkg/parser/floors.go"], "\n\nvar", "\n\n\nvar", 1)}, "without rewriting a release literal"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := checkReleaseShape(parent, version, carry(tc.over))
-			if tc.want == "" {
-				// A released pin realigned again is a release number moved to
-				// the version — the shape allows it; the digest the intent
-				// recorded is what holds it to the cut.
-				if err != nil {
-					t.Fatalf("refused: %v", err)
-				}
-				return
-			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("checkReleaseShape = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestAPatchCutRealignsANextMinorPin: a patch cut claims a pin pinned at
+// the next minor above the parent's release and rewrites it to the patch,
+// as floorsalign's cut does; a pin two minors ahead is no claim.
+func TestAPatchCutRealignsANextMinorPin(t *testing.T) {
+	base := map[string]string{
+		"package.json":         "{\"version\": \"1.0.0\"}\n",
+		"pkg/parser/floors.go": "package parser\n\nconst ContractSince = \"1.1.0\"\n\nconst ImportSince = \"1.2.0\"\n",
+	}
+	parent := func(rel string) ([]byte, error) { return []byte(base[rel]), nil }
+	carried := func(floors string) map[string][]byte {
+		return map[string][]byte{"package.json": []byte("{\"version\": \"1.0.1\"}\n"), "pkg/parser/floors.go": []byte(floors)}
+	}
+	if err := checkReleaseShape(parent, "1.0.1", carried(strings.Replace(base["pkg/parser/floors.go"], "\"1.1.0\"", "\"1.0.1\"", 1))); err != nil {
+		t.Fatalf("the next-minor pin's realignment is refused: %v", err)
+	}
+	if err := checkReleaseShape(parent, "1.0.1", carried(strings.Replace(base["pkg/parser/floors.go"], "\"1.2.0\"", "\"1.0.1\"", 1))); err == nil || !strings.Contains(err.Error(), "a release rewrites a pin a cut claims") {
+		t.Fatalf("a pin two minors ahead was realigned: %v", err)
+	}
+}
+
+// TestEveryFloorPinIsNamedSince: the shape knows a syntax-floor pin by its
+// name's suffix; a pin named otherwise would make the release that first
+// realigns it unpublishable, so the registry is held to the convention.
+func TestEveryFloorPinIsNamedSince(t *testing.T) {
+	for name := range bundle.SyntaxFloors() {
+		_, ident, _, err := floorsalign.ParsePinName(name)
+		if err != nil || !strings.HasSuffix(ident, pinSuffix) {
+			t.Errorf("syntax-floor pin %s is not named *%s (%v): releaseShape would refuse the release that realigns it", name, pinSuffix, err)
+		}
 	}
 }
 

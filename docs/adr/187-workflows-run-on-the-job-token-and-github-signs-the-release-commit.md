@@ -682,10 +682,13 @@ release, and two things made that re-derivation diverge from the cut:
    intent recorded (event, input, the base's release, the recommendation).
 4. The commit's change must have the shape a release writes, whatever the
    intent records (`releaseShape`): package.json's and the chart's version,
-   a manifest's engine floor, the release literals of package-level pins —
-   each byte for byte what the cut's writers produce over the base for the
-   version — and the CHANGELOG and corpus golden, which are data nothing
-   executes; any other path, or any other edit, is refused. Every rule reads
+   a manifest's engine floor — each byte for byte what the cut's writers
+   produce over the base for the version — the syntax-floor pins a cut
+   claims (`"next"` or the next minor above the parent's release, in the
+   value of a package-level const or var named `*Since`) rewritten to the
+   version with every other byte of their file the parent's, and the
+   CHANGELOG and corpus golden, which are data nothing executes; any other
+   path, or any other edit, is refused. Every rule reads
    the parent and the version alone, so no later change on main refuses a
    release it judges. Decided by jo on 2026-12-16 after the review below.
 
