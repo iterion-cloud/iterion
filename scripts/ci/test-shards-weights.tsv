@@ -20,6 +20,8 @@
 # - the source rows lose those rows: bots 1564 -> 1402, pkg/server 1070 -> 978,
 #   pkg/runtime 745 -> 607. modelseams, itertoken, serversurface, sandboximages and
 #   runtimedocs ran under 2 s each without -race and carry no row.
+# - internal/ciguard: its race-shard (1) `ok` line on run 49749158429 (2026-12-16,
+#   #4403 trimmed what -race cannot read); the 23 s row had let it run 1895-2400+ s (#4393).
 github.com/iterion-cloud/iterion/bots	1402
 github.com/iterion-cloud/iterion/pkg/server	978
 github.com/iterion-cloud/iterion/internal/fswatch	945
@@ -31,6 +33,7 @@ github.com/iterion-cloud/iterion/pkg/runview	407
 github.com/iterion-cloud/iterion/cmd/iterion	403
 github.com/iterion-cloud/iterion/pkg/scripthost	352
 github.com/iterion-cloud/iterion/internal/sweep/authorcorpus	322
+github.com/iterion-cloud/iterion/internal/ciguard	301
 github.com/iterion-cloud/iterion/internal/floortest	271
 github.com/iterion-cloud/iterion/pkg/cli	261
 github.com/iterion-cloud/iterion/internal/docsguard	205
@@ -73,7 +76,6 @@ github.com/iterion-cloud/iterion/internal/layerguard	27
 github.com/iterion-cloud/iterion/pkg/internal/proc	25
 github.com/iterion-cloud/iterion/pkg/dsl/unparse	24
 github.com/iterion-cloud/iterion/pkg/runtime/recovery	24
-github.com/iterion-cloud/iterion/internal/ciguard	23
 github.com/iterion-cloud/iterion/internal/sweep/e2ematrix	23
 github.com/iterion-cloud/iterion/pkg/secrets	21
 github.com/iterion-cloud/iterion/internal/pricingtest	20
