@@ -64,6 +64,9 @@
 # Nothing reaches stdout until every BINARY verified; everything else goes to
 # stderr. Exit code: 0 once every BINARY verified, 1 otherwise.
 set -euo pipefail
+# An exported CDPATH makes `cd` print where it went, into what a command
+# substitution captures, and resolve a relative DIR against other trees.
+unset CDPATH
 
 readonly repository=iterion-cloud/iterion
 readonly issuer=https://token.actions.githubusercontent.com
@@ -76,6 +79,22 @@ readonly network_vars=(HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no
 die() {
 	echo "verify-release-cli: $*" >&2
 	exit 1
+}
+
+# clean_exec NAME=VALUE... -- COMMAND ARG...: runs COMMAND under `env -i`
+# with PATH and the pairs given before `--`. The values travel on file
+# descriptor 3, written by a builtin, never on a command line: every local
+# account can read /proc/PID/cmdline, where a token or a proxy's credentials
+# would show.
+clean_exec() {
+	local kvs=()
+	while [[ $# -gt 0 && $1 != -- ]]; do
+		kvs+=("$1")
+		shift
+	done
+	[[ ${1:-} == -- ]] || die "clean_exec: no -- before the command"
+	shift
+	env -i PATH="$PATH" bash -c 'while IFS= read -r -d "" kv; do [[ -z $kv ]] || export "$kv"; done <&3; exec "$@"' clean-exec "$@" 3< <(printf '%s\0' "${kvs[@]}")
 }
 
 # sha256_of FILE prints FILE's sha256 alone. The hash reads stdin, so no
@@ -101,7 +120,10 @@ shift 2
 [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "tag '${tag}' is not a release tag vX.Y.Z"
 [[ -d $dir ]] || die "'${dir}' is not a directory"
 # DIR as an absolute, resolved path: the script works from its private
-# directory below, and copies from DIR the way the kernel resolves it.
+# directory below, and copies from DIR the way the kernel resolves it. A
+# relative DIR is taken from the working directory, `./` first, so that a
+# directory named `-` is not `cd`'s previous directory.
+[[ $dir == /* ]] || dir="./${dir}"
 dir=$(cd -P -- "$dir" && pwd -P) || die "cannot resolve the directory '${dir}'"
 
 seen=" "
@@ -150,8 +172,8 @@ mkdir -- home gh-home || die "cannot create gh's and cosign's HOMEs in ${work}"
 # root, configuration (GH_CONFIG_DIR, a config's http_unix_socket or
 # api_host) or other variable of the caller reaches it. Export GH_TOKEN to run
 # this script outside a workflow (`GH_TOKEN=$(gh auth token)`).
-gh_env=(PATH="$PATH" HOME=gh-home)
-cosign_env=(PATH="$PATH" HOME=home)
+gh_env=(HOME=gh-home)
+cosign_env=(HOME=home)
 for var in "${network_vars[@]}"; do
 	if [[ -n ${!var:-} ]]; then
 		gh_env+=("${var}=${!var}")
@@ -162,7 +184,7 @@ for var in GH_TOKEN GITHUB_TOKEN; do
 	[[ -z ${!var:-} ]] || gh_env+=("${var}=${!var}")
 done
 api() {
-	env -i "${gh_env[@]}" gh api "$1" --hostname github.com --jq '.object.type + " " + .object.sha'
+	clean_exec "${gh_env[@]}" -- gh api "$1" --hostname github.com --jq '.object.type + " " + .object.sha'
 }
 
 # The tag's commit: the ref names a commit (lightweight tag) or a tag object
@@ -188,7 +210,7 @@ for name in "$@"; do
 	done
 	file="./${name}"
 	before=$(sha256_of "$file")
-	env -i "${cosign_env[@]}" cosign verify-blob "$file" \
+	clean_exec "${cosign_env[@]}" -- cosign verify-blob "$file" \
 		--certificate "${file}.pem" \
 		--signature "${file}.sig" \
 		--certificate-identity "$identity" \

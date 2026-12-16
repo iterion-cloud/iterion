@@ -131,17 +131,36 @@ func cliVerifyStandInsAt(dir string) cliVerifyStandIns {
 	}
 }
 
+// standInEnv records every command line the script runs through `env` on
+// one line of ../env.argv, its arguments separated by the unit separator,
+// then runs the real env.
+const standInEnv = `#!/bin/sh
+here=${0%/*}
+for a in "$@"; do printf '%s\037' "$a"; done >> "$here/../env.argv"
+printf '\n' >> "$here/../env.argv"
+exec REAL_ENV "$@"
+`
+
 func newCLIVerifyStandIns(t *testing.T, dir string) cliVerifyStandIns {
 	t.Helper()
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Fatalf("jq is required by the stand-in gh; it is declared in devbox.json, so run through `devbox run --`: %v", err)
 	}
+	realEnv, err := exec.LookPath("env")
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := cliVerifyStandInsAt(dir)
-	writeFiles(t, dir, map[string]string{"bin/gh": standInCLIVerifyGH, "bin/cosign": standInCosign, "gh/.keep": "", "tmp/.keep": ""})
+	writeFiles(t, dir, map[string]string{
+		"bin/gh":     standInCLIVerifyGH,
+		"bin/cosign": standInCosign,
+		"bin/env":    strings.Replace(standInEnv, "REAL_ENV", realEnv, 1),
+		"gh/.keep":   "", "tmp/.keep": "",
+	})
 	if err := os.Remove(filepath.Join(s.tmp, ".keep")); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"gh", "cosign"} {
+	for _, name := range []string{"gh", "cosign", "env"} {
 		if err := os.Chmod(filepath.Join(s.bin, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -443,6 +462,10 @@ func recordFields(t *testing.T, path string) map[string]string {
 	return fields
 }
 
+// testProxy is a proxy with credentials, which must reach gh and cosign and
+// never show on a command line.
+const testProxy = "http://user:proxy-password@proxy.invalid:3128"
+
 // hostileCallerEnv is a caller environment full of what must not reach gh or
 // cosign: a job variable, TLS roots, gh's configuration, a Go setting, a
 // HOME seeded with a TUF mirror; with the token gh needs and a proxy.
@@ -453,7 +476,7 @@ func hostileCallerEnv(t *testing.T, s cliVerifyStandIns) []string {
 		".sigstore/root/remote.json": `{"mirror":"https://tuf.attacker.invalid"}`,
 		".config/gh/config.yml":      "http_unix_socket: /elsewhere/gh.sock\n",
 	})
-	return s.env(t, "CANARY_JOB_VAR=1", "GH_TOKEN=a-token-for-this-test", "HTTPS_PROXY=http://proxy.invalid:3128",
+	return s.env(t, "CANARY_JOB_VAR=1", "GH_TOKEN=a-token-for-this-test", "HTTPS_PROXY="+testProxy,
 		"SSL_CERT_FILE=/elsewhere/bundle.pem", "SSL_CERT_DIR=/elsewhere/certs", "GODEBUG=x509sha1=1",
 		"GH_CONFIG_DIR=/elsewhere/gh", "XDG_CONFIG_HOME=/elsewhere/xdg", "HOME="+home)
 }
@@ -485,7 +508,7 @@ func TestVerifyReleaseCLIRunsCosignOnItsOwnEnvironment(t *testing.T) {
 	if fields["canary"] != "unset" || fields["gh_token"] != "unset" {
 		t.Errorf("cosign's environment carried the caller's variables: %v", fields)
 	}
-	if fields["https_proxy"] != "http://proxy.invalid:3128" {
+	if fields["https_proxy"] != testProxy {
 		t.Errorf("cosign's environment lost HTTPS_PROXY, which only tunnels its TLS: %v", fields)
 	}
 	for _, kv := range env {
@@ -546,7 +569,7 @@ func TestVerifyReleaseCLIRunsGhOnItsOwnEnvironment(t *testing.T) {
 			if fields["seeded"] != "no" || !strings.HasPrefix(fields["pwd"], tmp+string(filepath.Separator)+"verify-release-cli.") {
 				t.Errorf("gh ran in %q (a caller's gh configuration seen: %s), want the private directory under %s and none", fields["pwd"], fields["seeded"], tmp)
 			}
-			if fields["https_proxy"] != "http://proxy.invalid:3128" {
+			if fields["https_proxy"] != testProxy {
 				t.Errorf("gh's environment lost HTTPS_PROXY: %v", fields)
 			}
 			for _, kv := range env {
@@ -558,37 +581,96 @@ func TestVerifyReleaseCLIRunsGhOnItsOwnEnvironment(t *testing.T) {
 	}
 }
 
-// The workflow's own call: DIR relative to the caller's working directory
-// (`artifacts`) and TMPDIR unset, as on a hosted runner. The private
-// directory cosign ran in is gone afterwards.
-func TestVerifyReleaseCLIRunsAsTheTapCallsIt(t *testing.T) {
+// The token and a proxy's credentials reach gh and cosign through their
+// environment, never on a command line: every local account can read
+// /proc/PID/cmdline. Every command line the script runs through env is
+// recorded and read for them.
+func TestVerifyReleaseCLIKeepsSecretsOffCommandLines(t *testing.T) {
 	s := newCLIVerifyStandIns(t, t.TempDir())
 	s.lightweightTag(t, "v7.57.2", releaseCLITestCommit)
-	caller := t.TempDir()
-	sum := releaseArtefact(t, filepath.Join(caller, "artifacts"), "iterion-linux-amd64")
-	var env []string
-	for _, kv := range s.env(t) {
-		if !strings.HasPrefix(kv, "TMPDIR=") {
-			env = append(env, kv)
+	dir := t.TempDir()
+	releaseArtefact(t, dir, "iterion-linux-amd64")
+	stdout, stderr, code := runVerifyReleaseCLI(t, hostileCallerEnv(t, s), "v7.57.2", dir, "iterion-linux-amd64")
+	if code != 0 || stdout == "" {
+		t.Fatalf("exit %d, stdout %q, want 0 and a hash line\nstderr: %s", code, stdout, stderr)
+	}
+	argv := string(mustRead(t, filepath.Join(filepath.Dir(s.bin), "env.argv")))
+	if strings.Count(argv, "\n") < 2 {
+		t.Fatalf("env ran %d times, want gh's and cosign's runs at least: the witness proves nothing\n%q", strings.Count(argv, "\n"), argv)
+	}
+	for _, secret := range []string{"a-token-for-this-test", "proxy-password"} {
+		if strings.Contains(argv, secret) {
+			t.Errorf("a command line carried %q:\n%q", secret, argv)
 		}
 	}
-	script, err := filepath.Abs(verifyReleaseCLIScript)
-	if err != nil {
-		t.Fatal(err)
+	if gh := recordFields(t, s.ghEnv); gh["gh_token"] != "a-token-for-this-test" || gh["https_proxy"] != testProxy {
+		t.Errorf("gh did not receive the token and the proxy through its environment: %v", gh)
 	}
-	cmd := exec.Command("bash", "--noprofile", "--norc", scriptUnderTest(t, script), "v7.57.2", "artifacts", "iterion-linux-amd64")
-	cmd.Dir, cmd.Env = caller, env
-	var out, errb strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil || out.String() != sum+"  iterion-linux-amd64\n" {
-		t.Fatalf("exit %v, stdout %q, want 0 and the hash line\nstderr: %s", err, out.String(), errb.String())
+	if cosign := recordFields(t, s.cosignEnv); cosign["https_proxy"] != testProxy {
+		t.Errorf("cosign did not receive the proxy through its environment: %v", cosign)
 	}
-	calls := s.calls(t)
-	if len(calls) != 1 || !strings.HasPrefix(calls[0][0], "/") || !strings.Contains(calls[0][0], "/verify-release-cli.") {
-		t.Fatalf("cosign calls %q, want one, in a private directory under the default TMPDIR", calls)
-	}
-	if _, err := os.Stat(calls[0][0]); !os.IsNotExist(err) {
-		t.Errorf("the private directory %s is still there (%v)", calls[0][0], err)
+}
+
+// The workflow's own call: DIR relative to the caller's working directory
+// (`artifacts`) and TMPDIR unset, as on a hosted runner; also under an
+// exported CDPATH, which makes `cd` print and look elsewhere — for DIR and for
+// a relative TMPDIR — and with a DIR named `-`, which `cd` reads as its
+// previous directory. stdout holds the hash line alone, and the private
+// directory cosign ran in is gone afterwards.
+func TestVerifyReleaseCLIRunsAsTheTapCallsIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, dir string
+		cdpath    bool
+		tmpdir    string // relative to the caller; empty: unset
+	}{
+		{name: "the workflow's call", dir: "artifacts"},
+		{name: "an exported CDPATH", dir: "artifacts", cdpath: true},
+		{name: "a relative TMPDIR under an exported CDPATH", dir: "artifacts", cdpath: true, tmpdir: "tmpd"},
+		{name: "a DIR named -", dir: "-", cdpath: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCLIVerifyStandIns(t, t.TempDir())
+			s.lightweightTag(t, "v7.57.2", releaseCLITestCommit)
+			caller, elsewhere := t.TempDir(), t.TempDir()
+			sum := releaseArtefact(t, filepath.Join(caller, tc.dir), "iterion-linux-amd64")
+			// The same names elsewhere, which CDPATH or OLDPWD would reach.
+			releaseArtefact(t, filepath.Join(elsewhere, tc.dir), "iterion-linux-amd64")
+			var env []string
+			for _, kv := range s.env(t) {
+				if !strings.HasPrefix(kv, "TMPDIR=") {
+					env = append(env, kv)
+				}
+			}
+			if tc.cdpath {
+				env = append(env, "CDPATH="+elsewhere+":.", "OLDPWD="+filepath.Join(elsewhere, tc.dir))
+			}
+			if tc.tmpdir != "" {
+				for _, d := range []string{caller, elsewhere} {
+					if err := os.Mkdir(filepath.Join(d, tc.tmpdir), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				env = append(env, "TMPDIR="+tc.tmpdir)
+			}
+			script, err := filepath.Abs(verifyReleaseCLIScript)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "--noprofile", "--norc", scriptUnderTest(t, script), "v7.57.2", tc.dir, "iterion-linux-amd64")
+			cmd.Dir, cmd.Env = caller, env
+			var out, errb strings.Builder
+			cmd.Stdout, cmd.Stderr = &out, &errb
+			if err := cmd.Run(); err != nil || out.String() != sum+"  iterion-linux-amd64\n" {
+				t.Fatalf("exit %v, stdout %q, want 0 and the hash of %s/%s alone\nstderr: %s", err, out.String(), caller, tc.dir, errb.String())
+			}
+			calls := s.calls(t)
+			if len(calls) != 1 || !strings.HasPrefix(calls[0][0], "/") || !strings.Contains(calls[0][0], "/verify-release-cli.") {
+				t.Fatalf("cosign calls %q, want one, in a private directory under the default TMPDIR", calls)
+			}
+			if _, err := os.Stat(calls[0][0]); !os.IsNotExist(err) {
+				t.Errorf("the private directory %s is still there (%v)", calls[0][0], err)
+			}
+		})
 	}
 }
 
