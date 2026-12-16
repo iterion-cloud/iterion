@@ -15,9 +15,12 @@ import (
 // legacyForkRefusingStore answers the fork's read of its parent with the
 // refusal runview's Fork gives a legacy parent on a store that births Exact
 // runs: ErrForkOfLegacyRun, wrapping store.ErrBirthRefused, naming the
-// relaunch. The default build never takes the fork's Exact arm, so the store
-// stands in for it; runview's TestForkOfALegacyParentOnAnExactStoreIsRefused
-// holds the real fork to that error.
+// relaunch. The default build never takes the fork's Exact arm, and the
+// iterion_exact lane does not compile pkg/server, so the store stands in for
+// it. The handler then reads the refusal under Fork's "load parent run" wrap,
+// where the Exact arm returns it bare, and its mapping reads errors.Is either
+// way; runview's TestForkOfALegacyParentOnAnExactStoreIsRefused holds the real
+// fork to the bare refusal and to the relaunch phrase this test asserts.
 type legacyForkRefusingStore struct{ store.RunStore }
 
 func (legacyForkRefusingStore) LoadRun(_ context.Context, id string) (*store.Run, error) {

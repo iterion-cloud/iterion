@@ -351,8 +351,12 @@ func forkLegacyParentRefusalScenario(t *testing.T, open forkStores, unchanged fu
 	}
 	check := unchanged(t, st, ctx)
 	res, err := svc.Fork(ctx, ForkSpec{RunID: forkParentID, NodeID: "step2", TurnIndex: 3})
-	if !errors.Is(err, ErrForkOfLegacyRun) || !errors.Is(err, store.ErrBirthRefused) || !strings.Contains(err.Error(), "relaunch") {
-		t.Fatalf("Fork of a legacy parent on a store that births Exact = %+v, %v; want ErrForkOfLegacyRun, a birth refusal that says to relaunch", res, err)
+	// The fork returns the refusal bare, never under its "load parent run"
+	// wrap, and with the relaunch phrase the HTTP handler's witness (pkg/server
+	// TestForkOfALegacyRunAnswersConflictWithTheRelaunch) asserts on its 409.
+	const relaunch = "relaunch its workflow instead of forking it"
+	if !errors.Is(err, ErrForkOfLegacyRun) || !errors.Is(err, store.ErrBirthRefused) || !strings.HasPrefix(err.Error(), ErrForkOfLegacyRun.Error()) || !strings.Contains(err.Error(), relaunch) {
+		t.Fatalf("Fork of a legacy parent on a store that births Exact = %+v, %v; want ErrForkOfLegacyRun, unwrapped, a birth refusal that says to %s", res, err, relaunch)
 	}
 	check(t)
 }
