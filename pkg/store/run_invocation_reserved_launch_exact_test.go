@@ -119,3 +119,68 @@ func TestReservedLaunchBirthOfALegacyParentOnAnExactStoreIsRefused(t *testing.T)
 		t.Fatalf("the refused child left a run directory: %v", err)
 	}
 }
+
+// cancelAfterPublish is a reservation whose preimage publication cancels its
+// caller once the child is published.
+type cancelAfterPublish struct {
+	RunBirthReservation
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterPublish) PublishLaunch(ctx context.Context, p *RunLaunchPreimage) (*Run, error) {
+	r, err := c.RunBirthReservation.(RunLaunchReservation).PublishLaunch(ctx, p)
+	c.cancel()
+	return r, err
+}
+
+// TestReservedExactBirthCancelledPastItsPublicationStaysOwned: a reserved
+// Exact × Incarnation child whose context is cancelled once it is published
+// is still its caller's, as a legacy reserved birth is: the prepared
+// invocation owns it, beside a pure publication cancellation, and its context
+// carries the child's data binding, detached from the cancellation, for the
+// caller to retire it. A data binding is refused on a cancelled context, so
+// without that the published child would be owned by no one.
+func TestReservedExactBirthCancelledPastItsPublicationStaysOwned(t *testing.T) {
+	s, parent, reservation := exactParentChild(t)
+	ctx, cancel := context.WithCancel(parent.Context)
+	defer cancel()
+	launch, err := FreezeRunLaunch(ctx, &Run{ID: "child", ParentRunID: "parent", WorkflowName: "child-wf", Status: RunStatusRunning})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareRunInvocation(ctx, s, LaunchBirthInvocation{Preimage: launch, Reservation: cancelAfterPublish{reservation, cancel}})
+	if !IsRunBirthPublicationCancellation(err, context.Canceled) || !prepared.OwnedBirth || prepared.Context == nil {
+		t.Fatalf("invocation %+v error %v, want the owned child beside a pure publication cancellation", prepared, err)
+	}
+	format, protocol := ExactBirths.Binding()
+	data, bound := RunDataBindingFrom(prepared.Context)
+	if !bound || data.Header() != (RunDataHeader{RunID: "child", Format: format, Protocol: protocol, BirthID: prepared.Run.BirthID}) || prepared.Context.Err() != nil {
+		t.Fatalf("the cancelled child's context binds %+v (%v), err %v; want the child's own birth, live for its retirement", data.Header(), bound, prepared.Context.Err())
+	}
+}
+
+// TestExactLaunchBirthCancelledPastItsInsertStaysOwned is the same promise
+// for a launch birth without a reservation (store.PersistLaunchBirth): an
+// Exact × Incarnation birth inserted while its context is being cancelled
+// is owned, its context bound to it, the cancellation beside it.
+func TestExactLaunchBirthCancelledPastItsInsertStaysOwned(t *testing.T) {
+	grantExactBirths(t)
+	fsStore, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	setExactBirthsLedger(t, fsStore, ExactBirthsApplied)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p, err := FreezeRunLaunch(ctx, &Run{ID: "cancelled", WorkflowName: "wf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareRunInvocation(ctx, &cancelAfterInsert{FilesystemRunStore: fsStore, cancel: cancel}, LaunchBirthInvocation{Preimage: p})
+	if !errors.Is(err, context.Canceled) || !prepared.OwnedBirth || prepared.Context == nil {
+		t.Fatalf("invocation %+v error %v, want the owned Exact birth beside the cancellation", prepared, err)
+	}
+	if data, bound := RunDataBindingFrom(prepared.Context); !bound || data.Header().RunID != "cancelled" || data.Header().Protocol != IncarnationRunData {
+		t.Fatalf("the cancelled birth's context binds %+v (%v), want the born run's data binding", data.Header(), bound)
+	}
+}

@@ -234,10 +234,13 @@ func prepareLaunchBirthInvocation(ctx context.Context, runs RunStore, p LaunchBi
 		return PreparedRunInvocation{}, fmt.Errorf("%w: born run differs from %q", ErrValueFormatChanged, id)
 	}
 	bound, format, err := bindBornRun(ctx, r)
-	if err != nil {
+	if bound == nil {
 		return PreparedRunInvocation{}, err
 	}
-	return ownedBirth(bound, r, format), bound.Err()
+	if err == nil {
+		err = ctx.Err()
+	}
+	return ownedBirth(bound, r, format), err
 }
 
 // bindBornRun binds ctx to the run r a launch birth returned, and to no other
@@ -247,7 +250,24 @@ func prepareLaunchBirthInvocation(ctx context.Context, runs RunStore, p LaunchBi
 // identity included; a run born legacy by its format alone, as a
 // NewLegacyRunInvocation is. Every write of the born run made under the
 // returned context then reaches its birth, never the parent's.
+//
+// A data binding is refused on a cancelled context, and the birth was made
+// already: ctx cancelled past the birth binds the born run on ctx without its
+// cancellation, and returns the cancellation beside it, so the caller still
+// owns the birth and retires it. A nil context is returned only when no
+// binding can be made.
 func bindBornRun(ctx context.Context, r *Run) (context.Context, ValueFormat, error) {
+	bound, format, err := bindRun(ctx, r)
+	if err != nil && ctx.Err() != nil {
+		if detached, f, derr := bindRun(context.WithoutCancel(ctx), r); derr == nil {
+			return detached, f, ctx.Err()
+		}
+	}
+	return bound, format, err
+}
+
+// bindRun is bindBornRun's binding of ctx to r.
+func bindRun(ctx context.Context, r *Run) (context.Context, ValueFormat, error) {
 	format, err := NormalizeValueFormat(r.FormatVersion)
 	if err != nil {
 		return nil, 0, err
@@ -305,16 +325,19 @@ func prepareReservedLaunchBirth(ctx context.Context, p *RunLaunchPreimage, reser
 	if r.ID != id || r.ParentRunID != parentID || r.BirthID == "" || r.ExecutionEpoch == "" || r.CASVersion < 1 || !r.Status.CanStartExecution() || p.spec.Status != "" && r.Status != p.spec.Status {
 		return PreparedRunInvocation{}, errors.Join(publishErr, fmt.Errorf("%w: publication receipt differs from declared birth", ErrValueFormatChanged))
 	}
-	bound, format, err := bindBornRun(ctx, r)
-	if err != nil {
-		return PreparedRunInvocation{}, errors.Join(publishErr, err)
+	bound, format, bindErr := bindBornRun(ctx, r)
+	if bound == nil {
+		return PreparedRunInvocation{}, errors.Join(publishErr, bindErr)
 	}
 	result := ownedBirth(bound, r, format)
 	if publishErr == nil {
-		publishErr = bound.Err()
+		publishErr = bindErr
+	}
+	if publishErr == nil {
+		publishErr = ctx.Err()
 	}
 	if publishErr != nil {
-		return result, &runBirthPublicationFailure{cause: publishErr, cancellation: pureBirthCancellation(publishErr, bound.Err())}
+		return result, &runBirthPublicationFailure{cause: publishErr, cancellation: pureBirthCancellation(publishErr, ctx.Err())}
 	}
 	return result, nil
 }
@@ -351,7 +374,9 @@ func (p PreparedRunInvocation) OriginalBirth() (RunValueFormat, RunExecutionExpe
 // sub-bot parent's) is dropped, and the birth's own is installed from the
 // original receipt, as bindBornRun binds a prepared context. A context of
 // ctx's lifetime that reads or writes the born run apart from the prepared
-// context (a parent parked on its child) is built with it.
+// context (a parent parked on its child) is built with it: it keeps ctx's
+// cancellation, and a birth under the incarnation data protocol is not bound
+// on a cancelled ctx.
 func (p PreparedRunInvocation) BindOriginalBirth(ctx context.Context) (context.Context, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
@@ -359,7 +384,7 @@ func (p PreparedRunInvocation) BindOriginalBirth(ctx context.Context) (context.C
 	if _, _, ok := p.OriginalBirth(); !ok {
 		return nil, fmt.Errorf("%w: the invocation holds no original birth", ErrValueFormatCapability)
 	}
-	bound, _, err := bindBornRun(ctx, &Run{ID: p.birthID, FormatVersion: int(p.birthFormat), DataProtocol: p.birthProtocol, BirthID: p.birthIdentity})
+	bound, _, err := bindRun(ctx, &Run{ID: p.birthID, FormatVersion: int(p.birthFormat), DataProtocol: p.birthProtocol, BirthID: p.birthIdentity})
 	return bound, err
 }
 
