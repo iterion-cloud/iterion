@@ -36,9 +36,11 @@
 #       BINARY_DIR holds the linux/amd64 binary alone, SBOM_DIR the two SBOMs
 #       alone. Prints `sums=<entries>` on stdout, for SBOM_SUMS.
 #   verify-cli.sh sbom SBOM_DIR SET
-#       SBOM_DIR holds the two SBOMs alone, each with its SBOM_SUMS digest, and
-#       the binary SBOM_SUMS names is SET's compared linux/amd64 binary, byte
-#       for byte. Only then are the SBOMs copied into SET, which holds none yet.
+#       SBOM_DIR holds the two SBOMs alone, each with its SBOM_SUMS digest and
+#       shaped as JSON text (it opens with `{`, holds no NUL byte and no tar
+#       header), and the binary SBOM_SUMS names is SET's compared linux/amd64
+#       binary, byte for byte. Only then are the SBOMs copied into SET, which
+#       holds none yet.
 #
 # The targets are the release's six; internal/ciguard holds release.yml's
 # build matrix and reproduce job to this list.
@@ -229,6 +231,12 @@ $(entries "$sbom_dir")"
 		want="$(digest_of "$f" "$SBOM_SUMS")"
 		[ "$have" = "$want" ] || fail "$f hashes to $have, the sbom job wrote $want"
 		[ ! -e "$set_dir/$f" ] || fail "$set_dir already holds $f: the set's SBOMs are the sbom job's alone"
+		# The probes after this step pick an unpacker by a file's leading
+		# bytes, in the job that holds the signing token: an SBOM is a JSON
+		# text, never a shape the probe would open as an archive.
+		[ "$(od -An -tx1 -N1 "$sbom_dir/$f" | tr -d ' \n')" = 7b ] || fail "$f does not open with {: an SBOM is a JSON document"
+		! od -An -tx1 -v "$sbom_dir/$f" | grep -q ' 00' || fail "$f holds a NUL byte: an SBOM is text"
+		[ "$(od -An -tx1 -j 257 -N 5 "$sbom_dir/$f" | tr -d ' \n')" != 7573746172 ] || fail "$f carries a tar header: an SBOM is text"
 	done
 	for f in $sbom_files; do
 		cp "$sbom_dir/$f" "$set_dir/$f"

@@ -945,6 +945,9 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 				t.Errorf("the dry run's %s step %d differs from release.yml's:\n%s\n%s", name, i, d.Steps[i].key(), r.Steps[i].key())
 			}
 		}
+		if rn, dn := slices.DeleteFunc(needsOf(t, r.Needs), func(n string) bool { return n == "ref" }), needsOf(t, d.Needs); !slices.Equal(rn, dn) {
+			t.Errorf("the dry run's %s job needs %v, release.yml's needs %v (ref aside, which the dry run has not)", name, dn, rn)
+		}
 	}
 	verify, ok := dry.Jobs["verify"]
 	if !ok {
@@ -952,10 +955,16 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 	}
 	signing := release.Jobs["verify-and-sign"].Steps
 	compare := slices.IndexFunc(signing, func(s cliStep) bool { return s.Run == cliCompareRun })
-	if compare < 0 || len(verify.Steps) != compare+2 {
-		t.Fatalf("the dry run's verify job has %d steps, want release.yml's %d up to its comparison and the altered candidate", len(verify.Steps), compare+1)
+	// After the comparison, verify-and-sign's next two steps take the sbom
+	// job's SBOMs; the dry run runs them too, then the altered candidate.
+	const takeSBOM = 2
+	if compare < 0 || len(verify.Steps) != compare+1+takeSBOM+1 {
+		t.Fatalf("the dry run's verify job has %d steps, want release.yml's %d up to its comparison, its %d that take the SBOMs, and the altered candidate", len(verify.Steps), compare+1, takeSBOM)
 	}
-	for i := 0; i <= compare; i++ {
+	if !slices.Contains(needsOf(t, verify.Needs), "sbom") {
+		t.Errorf("the dry run's verify job does not need its sbom job: its SBOM_SUMS would be empty")
+	}
+	for i := 0; i <= compare+takeSBOM; i++ {
 		if !same(signing[i], verify.Steps[i]) {
 			t.Errorf("the dry run's verify step %d differs from release.yml's verify-and-sign:\n%s\n%s", i, verify.Steps[i].key(), signing[i].key())
 		}
@@ -981,7 +990,7 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 	for _, f := range cliPinFindings(cliDryRunWorkflow+" job reproduce", dry.Jobs["reproduce"].Steps, cliReproduceSteps(cliTargets(t), "0.0.0")) {
 		t.Error(f)
 	}
-	altered := verify.Steps[compare+1]
+	altered := verify.Steps[len(verify.Steps)-1]
 	if altered.If != "" || altered.ContinueOnError != "" || !strings.Contains(altered.Run, "\nif bash scripts/ci/verify-cli.sh compare altered altered-set; then\n") || !strings.Contains(altered.Run, "\n  exit 1\n") || !strings.Contains(altered.Run, ">> altered/") || !maps.Equal(altered.Env, signing[compare].Env) {
 		t.Errorf("the dry run's last step does not require the comparison to refuse an altered candidate:\n%s", altered.Run)
 	}
@@ -1019,6 +1028,18 @@ func TestTheDryRunRunsTheReleaseRecipes(t *testing.T) {
 		t.Fatalf("the dry run's push trigger: %v", err)
 	}
 	required := []string{"scripts/ci/build-cli.sh", "scripts/ci/reproduce-cli.sh", "scripts/ci/verify-cli.sh", "scripts/ci/fetch-go.sh", "scripts/ci/fetch-node.sh", "studio/vite.config.ts", ".node-version", "go.mod", "vendor/**", "pnpm-lock.yaml", ".github/workflows/release.yml", ".github/workflows/reproducibility.yml"}
+	// Every script a step of the dry run runs is a change that can move what
+	// the release does: it is on both path lists too.
+	scriptRef := regexp.MustCompile(`scripts/ci/[A-Za-z0-9_.-]+\.sh`)
+	for _, name := range slices.Sorted(maps.Keys(dry.Jobs)) {
+		for _, st := range dry.Jobs[name].Steps {
+			for _, ref := range scriptRef.FindAllString(st.Run, -1) {
+				if !slices.Contains(required, ref) {
+					required = append(required, ref)
+				}
+			}
+		}
+	}
 	for _, want := range required {
 		if !slices.Contains(pr.Paths, want) {
 			t.Errorf("the dry run does not run on a pull request changing %s (paths: %v)", want, pr.Paths)

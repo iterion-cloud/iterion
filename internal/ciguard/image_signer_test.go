@@ -555,11 +555,6 @@ func TestTheImageSignerRefusesAForeignCaller(t *testing.T) {
 	}
 }
 
-// syftRunsIn reports whether a step runs or installs syft.
-func syftRunsIn(st cliStep) bool {
-	return strings.Contains(st.Run, "syft") || cliUses(st, "anchore/")
-}
-
 // TestTheSBOMIsWrittenWithoutTheSigningToken: syft runs in a job that holds
 // no id-token and writes no package, no anchore action runs anywhere in the
 // signer, and the sign job attests the SBOM only once the downloaded file

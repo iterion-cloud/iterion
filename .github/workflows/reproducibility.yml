@@ -14,6 +14,8 @@ on:
       - scripts/ci/build-cli.sh
       - scripts/ci/reproduce-cli.sh
       - scripts/ci/verify-cli.sh
+      - scripts/ci/cli-sbom.sh
+      - scripts/ci/exact-tag-probe.sh
       - scripts/ci/fetch-go.sh
       - scripts/ci/fetch-node.sh
       - studio/vite.config.ts
@@ -34,6 +36,8 @@ on:
       - scripts/ci/build-cli.sh
       - scripts/ci/reproduce-cli.sh
       - scripts/ci/verify-cli.sh
+      - scripts/ci/cli-sbom.sh
+      - scripts/ci/exact-tag-probe.sh
       - scripts/ci/fetch-go.sh
       - scripts/ci/fetch-node.sh
       - studio/vite.config.ts
@@ -285,7 +289,7 @@ jobs:
           if-no-files-found: error
 
   verify:
-    needs: [toolchain, frontend, build-binaries, reproduce]
+    needs: [toolchain, frontend, build-binaries, reproduce, sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -343,6 +347,18 @@ jobs:
           REBUILD_SUMS: ${{ needs.reproduce.outputs.sums }}
           REBUILD_FRONTEND: ${{ needs.reproduce.outputs.frontend }}
         run: bash scripts/ci/verify-cli.sh compare candidate set
+
+      # verify-and-sign's first steps after its comparison: the sbom job's
+      # SBOMs, taken into the set only for the compared binary.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cli-sbom-${{ github.run_attempt }}
+          path: sbom
+
+      - name: Take the SBOMs of the compared binary
+        env:
+          SBOM_SUMS: ${{ needs.sbom.outputs.sums }}
+        run: bash scripts/ci/verify-cli.sh sbom sbom set
 
       # The comparison refuses what it exists to refuse: one byte more in
       # one binary, the rest of the set untouched.
