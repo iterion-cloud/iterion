@@ -849,6 +849,10 @@ that fails (gh unauthenticated, an API error or rate limit, a content
 outside the base64 alphabet or a base64 error, a value that is not a full
 digest or sha) stops the script before cosign
 runs: a failed read is never taken as an answer, and no pin is ever empty.
+cosign runs on an environment of its own (`env -i`: PATH, a fresh HOME, the
+proxy variables) and pulls anonymously, since the packages are public; a
+`COSIGN_*`, `SIGSTORE_*` or `TUF_*` variable in your shell stops the script,
+because cosign would read it as one of its flags or roots.
 
 **Which identity a release's images carry is decided by its tag's tree, not
 by its version number**, and the script decides it, never the operator:
