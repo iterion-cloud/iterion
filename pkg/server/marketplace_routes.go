@@ -255,6 +255,13 @@ func (s *Server) handleMarketplaceSubmit(w http.ResponseWriter, r *http.Request)
 		s.httpErrorFor(w, r, http.StatusConflict, "marketplace: slug %q already exists as a %s entry", slug, marketplace.EffectiveKind(*existing))
 		return
 	}
+	// A cloud re-submit updates the submitter's own entry: an entry another
+	// account submitted, or one the host seeded, is not replaced by whoever
+	// names the same slug (a super-admin still can).
+	if cloud && exists && existing.SubmittedBy != submitter.UserID && !submitter.IsSuperAdmin {
+		s.httpErrorFor(w, r, http.StatusConflict, "marketplace: slug %q belongs to another submitter", slug)
+		return
+	}
 	if err := s.marketplace.Upsert(r.Context(), entry); err != nil {
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: upsert: %v", err)
 		return

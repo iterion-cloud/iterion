@@ -37,6 +37,11 @@ type Fetcher struct {
 	// secret VALUE, which the fetcher passes to git without logging it.
 	// Nil (or a nil return) means "public repository".
 	CredentialFor func(ctx context.Context, s PluginSource) (string, error)
+	// AllowFileTransport lets a fetch read a repository of this host (a path
+	// or file://). Tests and local fixtures only: false in production, where
+	// a source is a team's and git's local transport is refused outright —
+	// an scp-like URL naming an existing path is a local clone to git.
+	AllowFileTransport bool
 
 	// beforePublish runs after the checkout is staged and before it is moved
 	// onto the cache path. The seam a test uses to let a peer win the publish
@@ -285,7 +290,14 @@ func (f *Fetcher) git(ctx context.Context, dir, cred string, args ...string) err
 	// http.followRedirects=false: a redirect from the source's host would
 	// carry the askpass credential's challenge answer to another origin
 	// than the one the credential was checked against.
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "http.followRedirects=false"}, gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)...)
+	//
+	// protocol.file.allow=never: a source names a remote, never a repository
+	// of this host (another team's checkout, a workspace).
+	pre := []string{"-c", "http.followRedirects=false"}
+	if !f.AllowFileTransport {
+		pre = append(pre, "-c", "protocol.file.allow=never")
+	}
+	cmd := exec.CommandContext(ctx, "git", append(pre, gitlib.NoAutoMaintenance(gitlib.NoRunHooks(args...)...)...)...)
 	// A network fetch forks git-remote-https, which inherits the pipes
 	// CombinedOutput reads. Killing only git leaves that helper running and
 	// the read blocked, so FetchTimeout would bound nothing.

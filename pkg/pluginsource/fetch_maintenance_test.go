@@ -62,7 +62,7 @@ func TestFetch_RunsGitWithoutAutoMaintenance(t *testing.T) {
 	}
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	f := &Fetcher{CacheDir: t.TempDir()}
+	f := &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	if _, err := f.Fetch(context.Background(), PluginSource{
 		ID: "ps-1", TenantID: "team-a", Name: "p", GitURL: origin, Ref: "v0.1.0", Enabled: true,
 	}); err != nil {

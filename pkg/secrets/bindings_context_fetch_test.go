@@ -48,7 +48,7 @@ func TestContextBoundAtAnInRepoLinkDeliversItsTarget(t *testing.T) {
 	contextGit(t, origin, "commit", "-m", "init")
 	contextGit(t, origin, "tag", "v1.0.0")
 
-	f := &pluginsource.Fetcher{CacheDir: t.TempDir()}
+	f := &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	dir, err := f.Fetch(context.Background(), pluginsource.PluginSource{
 		TenantID: "team-1", Name: "botctx-b1", GitURL: origin, Ref: "v1.0.0",
 	})
@@ -61,5 +61,22 @@ func TestContextBoundAtAnInRepoLinkDeliversItsTarget(t *testing.T) {
 	}
 	if got, err := readContextFile(dir, ".git/config", DefaultMaxContextBytes); err == nil {
 		t.Fatalf("a binding read the clone's config: %q", got)
+	}
+}
+
+// A context binding names a remote: a path of this host, or file:// in any
+// dress, is refused at the write, and a remote URL is accepted.
+func TestContextBindingValidateRefusesARepositoryOfThisHost(t *testing.T) {
+	for _, url := range []string{"/srv/other-team-checkout", "file:///srv/x", "file://x@y:1/srv/x"} {
+		b := BotSecretBinding{Kind: BindingKindContext, SecretNameForWorkflow: "runbook",
+			Context: &ContextSource{GitURL: url, Ref: "v1", Path: "a.md"}}
+		if err := b.Validate(); err == nil {
+			t.Errorf("context.git_url %q was accepted", url)
+		}
+	}
+	b := BotSecretBinding{Kind: BindingKindContext, SecretNameForWorkflow: "runbook",
+		Context: &ContextSource{GitURL: "https://git.example/org/docs.git", Ref: "v1", Path: "a.md"}}
+	if err := b.Validate(); err != nil {
+		t.Fatalf("a remote context source was refused: %v", err)
 	}
 }

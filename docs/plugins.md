@@ -191,7 +191,11 @@ POST /api/teams/{id}/plugin-sources
 ```
 
 The repo may carry a full `plugin.yaml` or be a bare `skills/` library (a
-skills-only manifest is synthesized, as with `iterion plugin install`). The
+skills-only manifest is synthesized, as with `iterion plugin install`).
+`git_url` names a remote — `http(s)://`, `ssh://` or `user@host:path` — and
+the fetch refuses git's local transport, so a path or `file://` URL of the
+server is never read. The checkout is cached per team and credential, and
+published without its `.git`. The
 credential is consumed **by reference** — passed to git through an askpass
 helper, never argv, never the URL, and redacted from output.
 

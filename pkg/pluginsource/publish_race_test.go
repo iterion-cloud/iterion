@@ -30,8 +30,8 @@ func TestFetcher_PeerPublishedTheSamePinnedCheckoutFirst(t *testing.T) {
 	s.GitURL, s.Ref = origin, "v1.0.0"
 
 	const peerMark = ".published-by-the-peer"
-	peer := &Fetcher{CacheDir: cache}
-	f := &Fetcher{CacheDir: cache}
+	peer := &Fetcher{CacheDir: cache, AllowFileTransport: true}
+	f := &Fetcher{CacheDir: cache, AllowFileTransport: true}
 	published := false
 	f.beforePublish = func(_, dest string) {
 		if published {

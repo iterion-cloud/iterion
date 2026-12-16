@@ -202,7 +202,7 @@ func TestSplitSourceRef(t *testing.T) {
 	if err := os.MkdirAll(local, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	url, ref = splitSourceRef(local + "#dev", true)
+	url, ref = splitSourceRef(local+"#dev", true)
 	if url != local+"#dev" || ref != "" {
 		t.Errorf("split = (%q, %q), want (%q, %q)", url, ref, local+"#dev", "")
 	}

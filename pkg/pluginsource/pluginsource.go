@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 )
 
 // PluginSource binds a team to a plugin hosted in a git repository.
@@ -141,10 +143,7 @@ func isHex(s string) bool {
 }
 
 func isSupportedGitURL(u string) bool {
-	return strings.HasPrefix(u, "https://") ||
-		strings.HasPrefix(u, "http://") ||
-		strings.HasPrefix(u, "ssh://") ||
-		(strings.Contains(u, "@") && strings.Contains(u, ":"))
+	return gitlib.ValidateFetchURL(u) == nil
 }
 
 // ValidName mirrors the plugin registry's naming rule so a source cannot

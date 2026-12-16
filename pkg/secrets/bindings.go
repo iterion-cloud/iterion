@@ -14,6 +14,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/secrethost"
+	"github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/internal/mongoutil"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -187,6 +188,11 @@ func (b BotSecretBinding) Validate() error {
 		}
 		if strings.TrimSpace(b.Context.GitURL) == "" || strings.TrimSpace(b.Context.Ref) == "" || strings.TrimSpace(b.Context.Path) == "" {
 			return fmt.Errorf("secrets: a %s binding needs context.git_url, context.ref and context.path", BindingKindContext)
+		}
+		// The source is a remote the team names, never a repository of this
+		// host; the fetch refuses git's local transport too.
+		if err := git.ValidateFetchURL(b.Context.GitURL); err != nil {
+			return fmt.Errorf("secrets: a %s binding's context.git_url: %w", BindingKindContext, err)
 		}
 	default:
 		return fmt.Errorf("%w %q (known: %s, %s)", ErrBindingKindUnknown, kind, BindingKindSecret, BindingKindContext)

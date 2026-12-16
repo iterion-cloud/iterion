@@ -192,3 +192,57 @@ func TestMarketplace_CloudModerationFlow(t *testing.T) {
 	assertViewerOnlyKeysPresent(t, "owner detail", decodeOne(doAs(t, srv, user, http.MethodGet, "/api/v1/marketplace/bots/cloudbot", "")), "submitted_by", "reviewed_by", "reviewed_at")
 	assertViewerOnlyKeysPresent(t, "super-admin detail", decodeOne(doAs(t, srv, admin, http.MethodGet, "/api/v1/marketplace/bots/cloudbot", "")), "submitted_by", "reviewed_by", "reviewed_at")
 }
+
+// A cloud re-submit updates the submitter's own entry only: another account
+// naming the same slug is refused, and the entry stays its owner's.
+func TestMarketplace_CloudResubmitKeepsTheOwnersEntry(t *testing.T) {
+	repo := t.TempDir()
+	writeFixtureBundle(t, repo, "ownedbot")
+	srv := newCloudMarketplaceServer(t)
+	owner := &auth.Identity{UserID: "u-owner", TeamID: "orgA"}
+	other := &auth.Identity{UserID: "u-other", TeamID: "orgB"}
+	body := `{"repo_url":"` + repo + `","scope":"public"}`
+
+	if rec := doAs(t, srv, owner, http.MethodPost, "/api/v1/marketplace/submit", body); rec.Code != http.StatusOK {
+		t.Fatalf("owner submit = %d; %s", rec.Code, rec.Body.String())
+	}
+	if rec := doAs(t, srv, other, http.MethodPost, "/api/v1/marketplace/submit", body); rec.Code != http.StatusConflict {
+		t.Fatalf("another account's re-submit = %d, want 409; %s", rec.Code, rec.Body.String())
+	}
+	got, ok, err := srv.marketplace.Get(t.Context(), "ownedbot")
+	if err != nil || !ok || got.SubmittedBy != "u-owner" {
+		t.Fatalf("entry after a refused re-submit = %+v, %v, %v; want the owner's", got, ok, err)
+	}
+	if rec := doAs(t, srv, owner, http.MethodPost, "/api/v1/marketplace/submit", body); rec.Code != http.StatusOK {
+		t.Fatalf("owner re-submit = %d; %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A cloud download reads a submitted (git) entry from its repository only:
+// an entry whose RepoURL is a path of the server is never packed, while the
+// host's own builtin catalog entry still is.
+func TestMarketplace_CloudDownloadNeverPacksAServerPath(t *testing.T) {
+	repo := t.TempDir()
+	writeFixtureBundle(t, repo, "pathbot")
+	srv := newCloudMarketplaceServer(t)
+	owner := &auth.Identity{UserID: "u-owner", TeamID: "orgA"}
+	for _, tc := range []struct {
+		slug   string
+		source marketplace.Source
+		want   int
+	}{
+		{"pathbot", marketplace.SourceGit, http.StatusBadGateway},
+		{"builtinbot", marketplace.SourceBuiltin, http.StatusOK},
+	} {
+		if err := srv.marketplace.Upsert(t.Context(), marketplace.Entry{
+			Slug: tc.slug, Name: tc.slug, RepoURL: repo, Version: "0.1.0", Source: tc.source,
+			Status: marketplace.StatusApproved, Scope: marketplace.ScopePublic, SubmittedBy: "u-owner",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rec := doAs(t, srv, owner, http.MethodGet, "/api/v1/marketplace/bots/"+tc.slug+"/download", "")
+		if rec.Code != tc.want {
+			t.Fatalf("%s download = %d, want %d; %.200s", tc.slug, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+}

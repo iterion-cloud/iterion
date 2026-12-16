@@ -101,7 +101,7 @@ func TestPluginSource_RegistrationVerifiesTheManifest(t *testing.T) {
 
 	s := newOrgTestServer(t)
 	s.pluginSources = pluginsource.NewMemoryStore()
-	s.pluginSourceFetcher = &pluginsource.Fetcher{CacheDir: t.TempDir()}
+	s.pluginSourceFetcher = &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	seedTeam(t, s, "t1", "acme")
 	admin := seedTeamMember(t, s, context.Background(), "ad", identity.RoleAdmin)
 	ctx := auth.WithIdentity(context.Background(), admin)

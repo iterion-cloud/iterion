@@ -36,15 +36,26 @@ func ShallowClone(ctx context.Context, url, ref, dest string) error {
 // unavailable), so no read of the clone can follow one to a file of the host.
 // The setting is written into the clone's config before any checkout, so the
 // commit-pin path's later checkout honours it too.
+//
+// It also refuses git's local transport (protocol.file.allow=never): an
+// scp-like source that names an existing path of this host is a local clone
+// to git, and ValidateCloneSource cannot see that from the string alone.
 func ShallowCloneWithoutLinks(ctx context.Context, url, ref, dest string) error {
 	if err := ValidateCloneSource(url); err != nil {
 		return err
 	}
-	return shallowCloneWithoutLinks(ctx, url, ref, dest)
+	return shallowClone(ctx, url, ref, dest, untrustedCloneConfig()...)
 }
 
-func shallowCloneWithoutLinks(ctx context.Context, url, ref, dest string) error {
-	return shallowClone(ctx, url, ref, dest, "--config", "core.symlinks=false")
+// linkFreeCloneConfig checks a link out as a plain file holding its text.
+var linkFreeCloneConfig = []string{"--config", "core.symlinks=false"}
+
+// remoteOnlyCloneConfig refuses git's local transport, file:// and paths.
+var remoteOnlyCloneConfig = []string{"--config", "protocol.file.allow=never"}
+
+// untrustedCloneConfig is the clone config of ShallowCloneWithoutLinks.
+func untrustedCloneConfig() []string {
+	return append(append([]string{}, linkFreeCloneConfig...), remoteOnlyCloneConfig...)
 }
 
 // shallowClone runs the clone of an already validated url.

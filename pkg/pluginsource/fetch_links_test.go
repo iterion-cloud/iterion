@@ -53,7 +53,7 @@ func linkedOrigin(t *testing.T) (origin, target, canary string) {
 // publish marker), so nothing of the server's clone is readable through it.
 func TestFetcher_PublishesNoGitMetadata(t *testing.T) {
 	origin := gitOrigin(t, "v1.0.0")
-	f := &Fetcher{CacheDir: t.TempDir()}
+	f := &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	s := validSource()
 	s.GitURL, s.Ref = origin, "v1.0.0"
 
@@ -97,7 +97,7 @@ func TestMaterialize_AnInRepoLinkShipsItsTarget(t *testing.T) {
 	s := validSource()
 	s.GitURL, s.Ref = origin, "v1.0.0"
 
-	files, err := Materialize(context.Background(), &Fetcher{CacheDir: t.TempDir()}, s)
+	files, err := Materialize(context.Background(), &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}, s)
 	if err != nil {
 		t.Fatalf("materialise: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestMaterialize_ShipsNothingOfTheClone(t *testing.T) {
 			s := validSource()
 			s.GitURL, s.Ref = origin, "v1.0.0"
 
-			files, err := Materialize(context.Background(), &Fetcher{CacheDir: t.TempDir()}, s)
+			files, err := Materialize(context.Background(), &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}, s)
 			if err == nil {
 				t.Fatalf("git metadata was materialised: %d files", len(files))
 			}
@@ -176,7 +176,7 @@ func TestFetcher_ACachedTreeAnswersOnlyItsTeamAndSecret(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			origin := gitOrigin(t, "v1.0.0")
-			f := &Fetcher{CacheDir: t.TempDir()}
+			f := &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 			owner := validSource()
 			owner.GitURL, owner.Ref, owner.SecretID = origin, "v1.0.0", "secret-1"
 			if _, err := f.Fetch(context.Background(), owner); err != nil {
@@ -198,7 +198,7 @@ func TestFetcher_ACachedTreeAnswersOnlyItsTeamAndSecret(t *testing.T) {
 // What a launch ships never carries a file of the host.
 func TestMaterialize_ShipsNoFileOfTheHost(t *testing.T) {
 	origin, _, canary := linkedOrigin(t)
-	f := &Fetcher{CacheDir: t.TempDir()}
+	f := &Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true}
 	s := validSource()
 	s.GitURL, s.Ref = origin, "v1.0.0"
 
@@ -209,6 +209,33 @@ func TestMaterialize_ShipsNoFileOfTheHost(t *testing.T) {
 	for _, file := range files {
 		if strings.Contains(string(file.Content), canary) {
 			t.Fatalf("%s/%s ships a file of the host: %q", file.Kind, file.Name, file.Content)
+		}
+	}
+}
+
+// A production fetcher never reads a repository of this host: a path or a
+// file:// URL is refused by git's own transport rule, whatever let it through
+// registration.
+func TestFetcher_ARepositoryOfThisHostIsNeverFetched(t *testing.T) {
+	origin := gitOrigin(t, "v1.0.0")
+	for _, url := range []string{origin, "file://" + origin} {
+		f := &Fetcher{CacheDir: t.TempDir()}
+		s := validSource()
+		s.GitURL, s.Ref = url, "v1.0.0"
+		if dir, err := f.Fetch(context.Background(), s); err == nil {
+			t.Fatalf("%s was fetched into %s", url, dir)
+		}
+	}
+}
+
+// Registration refuses what is not a remote: a path, file://, or a file://
+// URL dressed with the '@' and ':' of the scp-like form.
+func TestValidate_AGitURLMustNameARemote(t *testing.T) {
+	for _, url := range []string{"/srv/repo", "file:///srv/repo", "file://x@y:1/srv/repo", "ext::sh -c id"} {
+		s := validSource()
+		s.GitURL = url
+		if err := s.Validate(); err == nil {
+			t.Errorf("git_url %q was accepted", url)
 		}
 	}
 }

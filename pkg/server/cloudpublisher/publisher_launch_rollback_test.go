@@ -48,7 +48,7 @@ func launchRollbackPublisher(t *testing.T, st store.RunStore) *Publisher {
 		publishRun: func(context.Context, *queue.RunMessage) error { return nil },
 		pluginSources: &pluginsource.Resolver{
 			Store:   unlistablePluginSources{},
-			Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir()},
+			Fetcher: &pluginsource.Fetcher{CacheDir: t.TempDir(), AllowFileTransport: true},
 		},
 	}
 }

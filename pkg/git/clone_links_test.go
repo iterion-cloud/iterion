@@ -45,7 +45,7 @@ func TestShallowCloneWithoutLinksChecksOutALinkAsItsText(t *testing.T) {
 
 	for _, ref := range []string{"main", sha} {
 		dest := filepath.Join(t.TempDir(), "checkout")
-		if err := shallowCloneWithoutLinks(context.Background(), url, ref, dest); err != nil {
+		if err := shallowClone(context.Background(), url, ref, dest, linkFreeCloneConfig...); err != nil {
 			t.Fatalf("clone without links at %s: %v", ref, err)
 		}
 		leak := filepath.Join(dest, "leak.md")
@@ -58,6 +58,54 @@ func TestShallowCloneWithoutLinksChecksOutALinkAsItsText(t *testing.T) {
 		}
 		if body := string(readCloneTestFile(t, leak)); body != target {
 			t.Fatalf("at %s, leak.md reads %q, want the link's text %q", ref, body, target)
+		}
+	}
+}
+
+// The untrusted clone refuses git's local transport on both clone paths: a
+// source that git reads as a path of this host (file://, or an scp-like
+// string naming an existing directory) never clones.
+func TestUntrustedCloneRefusesTheLocalTransport(t *testing.T) {
+	source := t.TempDir()
+	gitCloneTest(t, source, "init", "-q", "-b", "main")
+	gitCloneTest(t, source, "config", "user.name", "Clone Test")
+	gitCloneTest(t, source, "config", "user.email", "clone@example.invalid")
+	writeCloneTestFile(t, filepath.Join(source, "ok.md"), "# ok\n")
+	gitCloneTest(t, source, "add", "-A")
+	gitCloneTest(t, source, "commit", "-qm", "init")
+	sha := strings.TrimSpace(gitCloneTest(t, source, "rev-parse", "HEAD"))
+	for _, ref := range []string{"main", sha} {
+		dest := filepath.Join(t.TempDir(), "checkout")
+		if err := shallowClone(context.Background(), "file://"+source, ref, dest, untrustedCloneConfig()...); err == nil {
+			t.Fatalf("at %s, an untrusted clone read a repository of this host", ref)
+		}
+		if _, err := os.Stat(filepath.Join(dest, "ok.md")); err == nil {
+			t.Fatalf("at %s, the local repository was checked out", ref)
+		}
+	}
+	got := strings.Join(untrustedCloneConfig(), " ")
+	for _, want := range [][]string{linkFreeCloneConfig, remoteOnlyCloneConfig} {
+		if !strings.Contains(got, strings.Join(want, " ")) {
+			t.Fatalf("untrusted clone config %q lacks %q", got, want)
+		}
+	}
+}
+
+func TestValidateFetchURL(t *testing.T) {
+	for _, ok := range []string{
+		"https://github.com/org/repo.git", "http://git.example/org/repo.git",
+		"ssh://git@github.com/org/repo.git", "git@github.com:org/repo.git",
+	} {
+		if err := ValidateFetchURL(ok); err != nil {
+			t.Errorf("ValidateFetchURL(%q) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		"/srv/repo", "./repo", "file:///srv/repo", "file://x@y:1/srv/repo",
+		"ext::sh -c id", "https://", "ssh:///srv/repo", "git://host/repo",
+	} {
+		if err := ValidateFetchURL(bad); err == nil {
+			t.Errorf("ValidateFetchURL(%q) = nil, want a refusal", bad)
 		}
 	}
 }

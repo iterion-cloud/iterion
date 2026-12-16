@@ -2,6 +2,7 @@ package git
 
 import (
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 )
@@ -142,6 +143,33 @@ func ValidateCloneSource(src string) error {
 		}
 	}
 	return fmt.Errorf("git: clone source %q is not a supported git transport (only https:// and ssh git URLs are allowed; install a local bundle by its directory path instead)", src)
+}
+
+// ValidateFetchURL accepts the URL of a repository a non-owner names for the
+// server to fetch — a team's plugin source or context binding: http(s) or
+// ssh with a host, or git's scp-like ssh form (user@host:path, as
+// ValidateCloneSource reads it). A path of this host, file://, a remote
+// helper, or a URL whose scheme part hides one is refused. It is the
+// registration-time half; the fetch itself also refuses git's local
+// transport (protocol.file.allow=never).
+func ValidateFetchURL(raw string) error {
+	s := strings.TrimSpace(raw)
+	if i := strings.Index(s, "://"); i >= 0 {
+		switch strings.ToLower(s[:i]) {
+		case "http", "https", "ssh":
+		default:
+			return fmt.Errorf("git: %q must be an http(s) or ssh git URL", raw)
+		}
+		u, err := url.Parse(s)
+		if err != nil || u.Host == "" || strings.Contains(s, "::") || strings.ContainsRune(s, 0) {
+			return fmt.Errorf("git: %q must be an http(s) or ssh git URL with a host", raw)
+		}
+		return nil
+	}
+	if err := ValidateCloneSource(s); err != nil {
+		return fmt.Errorf("git: %q must be an http(s) or ssh git URL (git@host:path)", raw)
+	}
+	return nil
 }
 
 // ValidateBranchName accepts a branch/ref name coming from a user-controlled

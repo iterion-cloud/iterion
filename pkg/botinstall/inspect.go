@@ -61,12 +61,12 @@ func Inspect(ctx context.Context, opts Options) (*Metadata, error) {
 	if strings.TrimSpace(opts.Source) == "" {
 		return nil, fmt.Errorf("a git URL or local path is required")
 	}
-	url, ref := splitSourceRef(opts.Source)
+	url, ref := splitSourceRef(opts.Source, !opts.RemoteOnly)
 	if opts.Ref != "" {
 		ref = opts.Ref
 	}
 
-	repoRoot, cleanup, err := resolveRepoRoot(ctx, url, ref)
+	repoRoot, cleanup, err := resolveRepoRoot(ctx, url, ref, opts.RemoteOnly)
 	if err != nil {
 		return nil, err
 	}
