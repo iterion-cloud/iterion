@@ -12,10 +12,11 @@ version: 1.10.0
 ## room alias and a sink naming both a room and a channel (a version-12
 ## room id without a server part is accepted). A Matrix sink links only
 ## plain ASCII URLs to the hosts verify_message allowed, which it now
-## hands to notify; any other link start, or a domain, @ or backslash
-## glued to a link, refuses the digest before anything is sent. The
-## firewall also rejects a digest carrying a control character. Webhook
-## sinks are unchanged.
+## hands to notify; any other link start (any http(s) scheme, other
+## clickable schemes), anything address-like glued to a link, or a control
+## character refuses the digest before anything is sent — the raw body
+## included. The firewall also rejects a digest carrying a control
+## character. Webhook sinks are unchanged.
 ## 1.9.0 — the state lives on the branch iterion/state/feed-watch: the
 ## first reader of each mode (dedup_queue, load_pending) loads it, and
 ## every state commit is made on top of what was loaded, in a private

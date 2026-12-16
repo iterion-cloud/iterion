@@ -52,10 +52,14 @@ Authorization: Bearer <token>
   itself: a plain ASCII URL (no userinfo, backslash, percent-encoding
   or IDN mapping, so the browser reads exactly that host) whose host is
   in the set `verify_message` allowed (item hosts and the static
-  references) or the run footer's own. Every other place a link could
-  start — an http(s) scheme followed by a slash or backslash, in any
-  case, code included — and any domain, `@` or backslash glued to a
-  link refuse the digest before anything is sent (`Matrix rendering
+  references) or the run footer's own; a URL nested in such a link (an
+  archive URL) is part of its href. The same check covers the raw
+  `body` a client without HTML may linkify. Every other place a link
+  could start — an http(s) scheme in any case, with or without slashes,
+  code included; another scheme a client makes clickable (`ftp://`,
+  `mailto:`, …) — any domain, `@`, backslash or `//` glued to a link,
+  any text glued to a link's bare host, and any control character
+  refuse the digest before anything is sent (`Matrix rendering
   REFUSED`). Refused, the queue is kept and the next digest is written
   anew.
 - **No mentions.** The event carries an empty `m.mentions`: a member's
@@ -109,7 +113,9 @@ never appear in the repo, in prompts, or in logs.
 
 ## Failure semantics (by design)
 
-- **dry_run=true** — payloads printed, nothing posted, run succeeds.
+- **dry_run=true** — payloads printed, nothing posted, run succeeds —
+  except that a Matrix sink still vets its links: a digest it would
+  refuse fails the dry run too, which is the point of trying it.
   The queue is NOT consumed and nothing is archived (only a delivered
   digest reaches commit_state), so the next real digest still sees
   every item.

@@ -378,8 +378,8 @@ func TestFeedWatch_NotifyMatrixSink(t *testing.T) {
 		sinks := []any{map[string]any{"webhook": "w1", "channel": "#ok"}, mxSink()}
 		_, logs, err := notifyMatrix(t, "Headline\n\n[A](https://example.com/a) [B](https://evil.test/x)", sinks, 14000,
 			mxSecret(t, srv.URL, map[string]string{"w1": mmSrv.URL}), nil)
-		if err == nil || !strings.Contains(logs, "REFUSED") {
-			t.Fatalf("want the digest refused for its foreign link, got err=%v\n%s", err, logs)
+		if err == nil || !strings.Contains(logs, "REFUSED") || !strings.Contains(logs, "'evil.test'") {
+			t.Fatalf("want the digest refused naming its foreign host, got err=%v\n%s", err, logs)
 		}
 		if n := len(hs.received()) + len(mm.texts("#ok")); n != 0 {
 			t.Fatalf("a refused digest reaches no sink, got %d posts", n)
@@ -682,7 +682,7 @@ func TestFeedWatch_VerifyMessageControlCharsAndAllowedHosts(t *testing.T) {
 		t.Helper()
 		return runPy(t, t.TempDir(), subScript(t, script, map[string]any{"message_markdown": msg, "items": items}, ""))
 	}
-	for _, msg := range []string{"[Avis](h\x00ttps://evil.test/phish)", "a\x1bb", "x\x7fy"} {
+	for _, msg := range []string{"[Avis](h\x00ttps://evil.test/phish)", "a\x1bb", "x\x7fy", "a\u0085b", "a\u009bb"} {
 		if _, stderr, err := verify(t, msg); err == nil || !strings.Contains(stderr, "control character") {
 			t.Fatalf("a control character must reject the digest: %q err=%v %s", msg, err, stderr)
 		}
@@ -753,7 +753,12 @@ var (
 	mxAnchorE = regexp.MustCompile(`(?s)<a href="[^"]*">.*?</a>`)
 	mxTag     = regexp.MustCompile(`<[^>]*>`)
 	mxPlain   = regexp.MustCompile(`(?i)^https?://([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(:\d{1,5})?([/?#][^\\\s"<>]*)?$`)
-	mxScheme  = regexp.MustCompile(`(?i)https?:[/\\]`)
+	// Every place a client's linkifier may start a link: an http(s) scheme
+	// with or without slashes, and the other schemes Element makes
+	// clickable.
+	mxLinkStart = regexp.MustCompile(`(?i)(https?|ftps?|file|sftp|mailto|xmpp|matrix|tel|magnet):`)
+	mxNavigable = regexp.MustCompile(`^[\p{L}\p{N}._-]+$`)
+	mxLetters   = regexp.MustCompile(`^\p{L}+$`)
 )
 
 // mxRegHost is verify_message's registrable form, restated as the oracle.
@@ -767,39 +772,109 @@ func mxRegHost(h string) string {
 	return h
 }
 
-// mxBrowserHost reads the host a browser would reach from a scheme
-// occurrence left in text: backslashes are slashes, the authority ends at
-// / ? #, the host follows the LAST @, percent-encoding is decoded.
-func mxBrowserHost(s string) string {
-	s = strings.ReplaceAll(s, `\`, "/")
-	i := strings.Index(s, ":")
-	s = strings.TrimLeft(s[i+1:], "/")
-	if j := strings.IndexAny(s, "/?# \t\r\n"); j >= 0 {
-		s = s[:j]
+// mxJSBlank is a blank for a JavaScript linkifier (U+0085 is NOT one).
+func mxJSBlank(r rune) bool {
+	switch r {
+	case '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff':
+		return true
 	}
-	if k := strings.LastIndex(s, "@"); k >= 0 {
-		s = s[k+1:]
-	}
-	if dec, err := url.PathUnescape(s); err == nil {
-		s = dec
-	}
-	if k := strings.Index(s, ":"); k >= 0 {
-		s = s[:k]
-	}
-	return strings.TrimRight(s, `)]>*_~,.;:!?'"»”’›`)
+	return r >= '\u2000' && r <= '\u200a'
 }
 
-// The guarantee a Matrix sink rests on, checked on the OUTPUT: for every
-// input — the bypass vectors of both review rounds and a seeded fuzz over
-// the characters that make parsers disagree — mx_html either refuses the
-// digest, or every link it emits is a plain ASCII URL to an allowed host
-// AND no scheme left in the text reaches a host outside the set. Refusal
-// is the safe outcome; a single clickable foreign host is the failure.
+// mxLinkHost reads, the way a linkifier then a browser would, the host of
+// the link that starts at s: the run up to a JavaScript blank, backslashes
+// as slashes, the authority up to / ? #, the host after the LAST @,
+// percent-decoded, ideographic and full-width dots as dots, a trailing
+// closer dropped. ok=false when no navigable host comes out (a forbidden
+// host character, nothing at all).
+func mxLinkHost(s string) (host string, run int, ok bool) {
+	run = strings.IndexFunc(s, mxJSBlank)
+	if run < 0 {
+		run = len(s)
+	}
+	t := strings.ReplaceAll(s[:run], `\`, "/")
+	t = t[strings.Index(t, ":")+1:]
+	t = strings.TrimLeft(t, "/")
+	if j := strings.IndexAny(t, "/?#"); j >= 0 {
+		t = t[:j]
+	}
+	if k := strings.LastIndex(t, "@"); k >= 0 {
+		t = t[k+1:]
+	}
+	if dec, err := url.PathUnescape(t); err == nil {
+		t = dec
+	}
+	t = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".", "\u00ad", "", "\u200b", "", "\u2060", "", "\ufe0f", "").Replace(t)
+	if k := strings.LastIndex(t, ":"); k >= 0 && strings.Trim(t[k+1:], "0123456789") == "" {
+		t = t[:k]
+	}
+	t = strings.TrimRight(t, ")]>*_~,.;:!?'\"`»”’›…")
+	// Only a name DNS can resolve is somewhere to go: letters (any script),
+	// digits, dots, hyphens. Anything else (a backtick, a parenthesis, a
+	// percent left undecoded) makes the host unreachable, not foreign.
+	if !mxNavigable.MatchString(t) {
+		return "", run, false
+	}
+	// A single label is no internet domain (nothing a linkifier links, no
+	// one's registrable name) — unless it is a number, which a browser
+	// reads as an IPv4 address. Nor is a name whose last label is not a
+	// plausible top-level domain: letters only, two or more, and not the
+	// scheme words http/https (no such TLD exists; a glued scheme lands
+	// there).
+	if !strings.Contains(t, ".") && strings.Trim(t, "0123456789") != "" {
+		return "", run, false
+	}
+	if strings.Contains(t, ".") {
+		labels := strings.Split(strings.Trim(strings.ToLower(t), "."), ".")
+		tld := labels[len(labels)-1]
+		if len([]rune(tld)) < 2 || !mxLetters.MatchString(tld) || tld == "http" || tld == "https" {
+			return "", run, false
+		}
+	}
+	return t, run, true
+}
+
+// mxForeignLink reports the first link a linkifier would make in text to a
+// host outside ok (or with a scheme other than http(s)), "" when none.
+func mxForeignLink(text string, ok map[string]bool) string {
+	for i := 0; i < len(text); {
+		loc := mxLinkStart.FindStringIndex(text[i:])
+		if loc == nil {
+			return ""
+		}
+		at := i + loc[0]
+		scheme := strings.ToLower(text[at : i+loc[1]-1])
+		if at > 0 && strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-", rune(text[at-1])) {
+			i = i + loc[1]
+			continue
+		}
+		host, run, navigable := mxLinkHost(text[at:])
+		switch {
+		case scheme != "http" && scheme != "https":
+			if rest := text[i+loc[1]:]; rest != "" && !mxJSBlank([]rune(rest)[0]) && rest[0] != ':' {
+				return text[at:min(at+60, len(text))]
+			}
+		case navigable && !ok[mxRegHost(host)]:
+			return host
+		}
+		i = at + max(run, loc[1]-loc[0])
+	}
+	return ""
+}
+
+// The guarantee a Matrix sink rests on, checked on the OUTPUT — the HTML a
+// client renders AND the raw body a client without HTML (or an older one)
+// linkifies: for every input — the bypass vectors of three review rounds
+// and a seeded fuzz over the characters that make parsers disagree —
+// mx_html either refuses the digest, or every link it emits is a plain
+// ASCII URL to an allowed host and no link a linkifier would make, in the
+// HTML text or in the body, reaches a host outside the set. Refusal is the
+// safe outcome; a single clickable foreign host is the failure.
 func TestFeedWatch_MatrixLinksReachOnlyAllowedHosts(t *testing.T) {
 	t.Parallel()
 	allowed := []string{"example.org", "github.com"}
 	inputs := []string{
-		"[Advisory](https://github.com]@evil.test/phish)",
+		"[Advisory](https://git\u00adhub.com.evil.test/x) https://github\u200b.com.evil.test/x",
 		"[Advisory](https://evil.test\\@github.com/advisories)",
 		"[Advisory](https://github.com\\@evil.test/phish)",
 		"[Advisory](https://github.com>@evil.test/phish)",
@@ -814,10 +889,10 @@ func TestFeedWatch_MatrixLinksReachOnlyAllowedHosts(t *testing.T) {
 		"[Avis](https:/evil.test/phish)",
 		"[Avis](https://%65vil.test/phish)",
 		"[Avis](https://[2001:db8::1]/phish)",
-		"[Advisory](https://github.com\u3002evil.test/GHSA-x)",
-		"[Advisory](https://github.com\uff0eevil.test/x) https://github.com\uff61evil.test/x",
-		"[Advisory](https://git\u00adhub.com.evil.test/x) https://github\u200b.com.evil.test/x",
-		"[Advisory](https://github.com\u00bb.evil.test/x)",
+		"[Advisory](https://github.com。evil.test/GHSA-x)",
+		"[Advisory](https://github.com．evil.test/x) https://github.com｡evil.test/x",
+		"[Advisory](https://git­hub.com.evil.test/x) https://github​.com.evil.test/x",
+		"[Advisory](https://github.com».evil.test/x)",
 		"[A](https://github.com&#46;evil.test/x) [B](https:&#47;&#47;evil.test/x)",
 		"[Advisory](<https://github.com @evil.test/phish>)",
 		"[Advisory](//evil.test/phish)",
@@ -826,12 +901,24 @@ func TestFeedWatch_MatrixLinksReachOnlyAllowedHosts(t *testing.T) {
 		"```\nhttps://evil.test/in-fence\n```",
 		"[A](https://github.com/a)@evil.test",
 		"https://github.com/a\\@evil.test",
+		// Round 3: a slashless scheme glued to a link, a blank only Python
+		// sees, other schemes, dots in other scripts, a bare URL with
+		// parentheses, a nested URL.
+		"Correctif : https://github.com)https:@evil.test/login",
+		"[GHSA](https://github.com)http:@evil.test/login HTTP:@evil.test http:@1572395042",
+		"https://github.com)\u0085@evil.test/login",
+		"Miroir ftp://evil.test/payload.exe file:///etc/passwd mailto:x@evil.test xmpp:x@evil.test matrix:r/x:evil.test",
+		"http://github.com)。evil。test/x http://github.com)．evil.test/x http://github.com)%2Eevil.test/x",
+		"Lire https://github.com/wiki/A_(b.evil.test)",
+		"https://github.com/a(https://evil.test/y)",
+		"[Archive](https://github.com/web/2026/https://www.evil.test/x)",
 	}
 	rng := rand.New(rand.NewSource(20261216))
-	pieces := []string{"https://github.com", "https://example.org", "https://evil.test", "HTTPS://", "https:/", `https:\\`,
-		"http://", "@", `\`, "]", ")", "(", "<", ">", "[", "&#47;", "%40", "%2e", "\u3002", "\uff0e", "\u00ad", "\u200b",
-		"\u00bb", " ", "\t", "\n", "/", ".", "evil.test", "github.com", ":443", "`", "*", "_", "x", "](", "[A]("}
-	for i := 0; i < 3000; i++ {
+	pieces := []string{"https://github.com", "https://example.org", "https://evil.test", "HTTPS://", "https:", "https:/", `https:\\`,
+		"http://", "http:@", "@", `\`, "]", ")", "(", "<", ">", "[", "&#47;", "%40", "%2e", "%2E", "\u3002", "\uff0e", "\u00ad", "\u200b",
+		"\u0085", "»", " ", "\t", "\n", "/", ".", "evil.test", "github.com", ":443", "`", "*", "_", "x", "](", "[A](",
+		"ftp://", "mailto:", "(b.evil.test)", "x.evil.test", "/https://evil.test"}
+	for i := 0; i < 4000; i++ {
 		var b strings.Builder
 		for n := 1 + rng.Intn(8); n > 0; n-- {
 			b.WriteString(pieces[rng.Intn(len(pieces))])
@@ -856,10 +943,11 @@ func TestFeedWatch_MatrixLinksReachOnlyAllowedHosts(t *testing.T) {
 		}
 		text := mxTag.ReplaceAllString(mxAnchorE.ReplaceAllString(html, " "), " ")
 		text = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&", "&quot;", `"`).Replace(text)
-		for _, loc := range mxScheme.FindAllStringIndex(text, -1) {
-			if h := mxBrowserHost(text[loc[0]:]); h != "" && !ok[mxRegHost(h)] {
-				t.Fatalf("input %q left a scheme in the text that reaches %q\nhtml: %s", inputs[i], h, html)
-			}
+		if f := mxForeignLink(text, ok); f != "" {
+			t.Fatalf("input %q left a link in the HTML text that reaches %q\nhtml: %s", inputs[i], f, html)
+		}
+		if f := mxForeignLink(strings.ReplaceAll(inputs[i], "\x00", "�"), ok); f != "" {
+			t.Fatalf("input %q was delivered with a body a linkifier links to %q", inputs[i], f)
 		}
 	}
 	if refused == 0 || refused == len(res) {
@@ -882,6 +970,33 @@ func TestFeedWatch_MatrixRefusesWhatIsGluedToALink(t *testing.T) {
 		{"(voir https://github.com/a), puis", false},
 		{"«https://github.com/a».", false},
 		{"[A](https://a.org/x)[B](https://b.org/y)", false},
+		// A slashless scheme glued to a link, a blank only Python sees, dots
+		// from other scripts or percent-encoded: all read as an address.
+		{"Correctif : https://github.com)https:@evil.test/login", true},
+		{"https://github.com)\u0085@evil.test/login", true},
+		{"http://github.com)\u3002evil\u3002test/x", true},
+		{"http://github.com)%2Eevil.test/x", true},
+		{"Voir https:evil.test/x", true},
+		{"Le port http:80 reste ouvert", false},
+		// Text glued to a link WITHOUT a path is more of its host.
+		{"https://github.com%2Ehttps://github.com", true},
+		{"https://github.com_https://github.com", true},
+		{"https://github.com:443ftp://evil.test", true},
+		{"(https://github.com).", false},
+		// Each rule pinned where no other rule would refuse.
+		{"texte\u009b suite", true},
+		{"%40https://github.com/https://evil.test", true},
+		{"https://github.com/a)xftp://1572395042", true},
+		{"Voir x_ftp://1572395042", true},
+		{"https://github.com/a)https:@evil.test/login", true},
+		{"https://github.com/a)\u0085@evil.test/login", true},
+		{"http://github.com/a)evil%2Ecom", true},
+		{"http://github.com/a)evil\u3002com", true},
+		{"[A](https://a.org)[B](https://b.org)", false},
+		// Other schemes a client links are refused; the word in prose is not.
+		{"Miroir ftp://evil.test/payload.exe", true},
+		{"Écrire à mailto:x@evil.test", true},
+		{"La matrice (confusion matrix: précision et rappel)", false},
 		{"**[A](https://a.org/x)** · **[B](https://b.org/y)**", false},
 	}
 	var inputs []string
@@ -894,6 +1009,19 @@ func TestFeedWatch_MatrixRefusesWhatIsGluedToALink(t *testing.T) {
 		if got != c.refused {
 			t.Errorf("mx_html(%q): refused=%v, want %v (%v)", c.md, got, c.refused, res[i])
 		}
+	}
+}
+
+// A URL nested in an allowed one (an archive link) is part of its href,
+// not a link of its own: it renders whole instead of refusing the digest.
+func TestFeedWatch_MatrixRendersANestedURLWhole(t *testing.T) {
+	t.Parallel()
+	md := "[Archive](https://web.archive.org/web/2026/https://www.lemonde.fr/x)"
+	res := mxRender(t, []string{md}, []string{"archive.org"})
+	html, _ := res[0]["html"].(string)
+	want := `<a href="https://web.archive.org/web/2026/https://www.lemonde.fr/x">Archive</a>`
+	if !strings.Contains(html, want) {
+		t.Fatalf("want the archive link whole, got %v", res[0])
 	}
 }
 
@@ -1084,6 +1212,8 @@ func TestFeedWatch_MatrixMarkdownToHTML(t *testing.T) {
 		{"[A](https://a.org:8443/p?q=1&r=2#f)", `<p><a href="https://a.org:8443/p?q=1&amp;r=2#f">A</a></p>`},
 		// A numbered list continued from an earlier part keeps its numbers.
 		{"6. a\n7. b", `<ol start="6"><li>a</li><li>b</li></ol>`},
+		// A bare URL keeps its balanced parentheses, as a destination does.
+		{"Lire https://e.x/wiki/A_(b)", `<p>Lire <a href="https://e.x/wiki/A_(b)">https://e.x/wiki/A_(b)</a></p>`},
 		// Nested quotes fold into one level instead of one recursion each.
 		{"> > deep", "<blockquote><p>deep</p></blockquote>"},
 		// A list number beyond CommonMark's 9 digits is text, not a crash.

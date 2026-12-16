@@ -1544,7 +1544,7 @@ tool verify_message:
     # A control character can hide a URL from this scan and be dropped or
     # mapped away by a renderer downstream (a NUL inside `https`); a digest
     # never needs one.
-    ctrl = re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', message)
+    ctrl = re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', message)
     if ctrl:
         raise SystemExit('feed-watch: digest REJECTED -- it carries the control character ' +
                          repr(ctrl.group(0)) + ' at offset ' + str(ctrl.start()))
@@ -1618,7 +1618,7 @@ tool notify:
     ## for about one per second), and each event carries a transaction id
     ## derived from the run, so a retried PUT — or a resumed run replaying a
     ## part — is deduplicated by the homeserver instead of posted twice.
-    import hashlib, html, time, urllib.error, urllib.parse, uuid
+    import hashlib, html, time, unicodedata, urllib.error, urllib.parse, uuid
     ## Matrix caps an event at 64 KiB; the content keeps room for the
     ## envelope the homeserver adds.
     MX_MAX_BYTES = 60000
@@ -1699,30 +1699,86 @@ tool notify:
     MX_CHAR = r'[^\s()<>\[\]\\"' + chr(0) + r']'
     MX_HOST = r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)'
     MX_URL = r'(?i:https?)://' + MX_HOST + r'(?::\d{1,5})?(?:[/?#](?:' + MX_CHAR + r'|\(' + MX_CHAR + r'*\))*)?'
-    MX_BARE = r'(?i:https?)://' + MX_HOST + r'(?::\d{1,5})?(?:[/?#]' + MX_CHAR + r'*)?'
+    ## Bare URLs follow the same grammar, balanced parentheses included, so
+    ## the scan and the renderer cut every link at the same place.
+    MX_BARE = MX_URL
+    ## Other schemes a Matrix client makes clickable; a digest never needs
+    ## them, and nothing here checks where they lead.
+    ## A scheme is ASCII letters, digits, + . - : a `_` before one does not
+    ## extend it, so `_ftp://` still starts an ftp link.
+    MX_OTHER = (r'(?i)(?<![A-Za-z0-9+.-])(?:(?:ftps?|file|sftp|ssh|git|irc|ircs|smb|wss?|rtsp|svn|nntp|news|telnet|gopher|webcal)://'
+                r'|(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime):(?=[^\s:]))')
+
+    ## What may close a link right after its host: punctuation and the
+    ## markdown around a link, nothing a host could hold.
+    MX_CLOSERS = ')*_~,.;:!?\'"`\u00bb\u201d\u2019\u203a\u2026'
+
+    def mx_flat(text):
+        """The glued text as a host parser sees it: percent-decoded,
+        NFKC-folded (full-width letters and dots), invisible format
+        characters dropped, every ideographic full stop a dot."""
+        t = unicodedata.normalize('NFKC', urllib.parse.unquote(text))
+        t = ''.join(ch for ch in t if unicodedata.category(ch) != 'Cf')
+        return t.replace('\u3002', '.').replace('\uff0e', '.').replace('\uff61', '.')
+
+    def mx_refuse(frag, why):
+        raise SystemExit('feed-watch: Matrix rendering REFUSED -- ' + repr(frag[:120].split(chr(10))[0]) + ' ' + why)
 
     def mx_scan(md, allowed):
         """Refuse the digest unless every place a link can start — an http(s)
-        scheme followed by a slash or a backslash, in any case — opens a
-        link this converter emits, to a host of the allowed set, cleanly
-        ended. The firewall upstream reads URLs its own way; this check
-        reads them the way THIS renderer links them, so the two cannot
-        disagree about a link that reaches the room."""
-        for m in re.finditer(r'(?i)https?:(?=[/\\])', md):
+        scheme in any case, with or without slashes — opens a link this
+        converter emits, to a host of the allowed set, with nothing glued
+        to it that a reader or a client's linkifier would take for more of
+        the address. The firewall upstream reads URLs its own way; this
+        check reads them the way THIS renderer links them (and the raw
+        `body` a client may linkify), so the two cannot disagree about a
+        link that reaches the room."""
+        ctrl = re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', md)
+        if ctrl:
+            mx_refuse(md[max(ctrl.start() - 40, 0):], 'carries a control character')
+        other = re.search(MX_OTHER, md)
+        if other:
+            mx_refuse(md[other.start():], 'is a link scheme a Matrix room would make clickable')
+        covered = 0
+        for m in re.finditer(r'(?i)https?:', md):
+            if m.start() < covered:
+                # Inside a link already accepted (an archive URL nesting
+                # another): its href is the outer URL.
+                continue
             u = re.match(MX_URL, md[m.start():])
-            end = m.start() + u.end() if u else m.start()
-            # What stays glued to the link up to the next blank (or the next
-            # link): a domain-like word, an @ or a backslash there is
-            # something a client's autolinker or a reader takes for part of
-            # the address.
+            if u:
+                end = m.start() + u.end()
+                # Only a link a linkifier surely starts here covers what it
+                # nests: glued to a word (`x0https://`), it may not be one,
+                # and a nested scheme then counts as a link of its own.
+                if m.start() == 0 or not re.match(r'[A-Za-z0-9+.-]', md[m.start() - 1]):
+                    covered = end
+            elif re.match(r'(?i)https?:[/\\]', md[m.start():]):
+                mx_refuse(md[m.start():], 'is not a plain link (http(s)://, an ASCII host, a clean path)')
+            else:
+                # A scheme without slashes is prose ("http:80") unless what
+                # follows reads as an address: a browser takes
+                # https:example.org for https://example.org.
+                end = m.end()
+            # Glued: up to the next blank, or the next scheme (each one is
+            # checked on its own by this loop). Python's blanks differ from
+            # a JavaScript linkifier's only on control characters, refused
+            # above, and on U+FEFF, which \S keeps in the run.
             glued = re.match(r'\S*', md[end:]).group(0)
             glued = re.split(r'(?i)https?:', glued)[0]
-            if (not u or re.search(r'\.[^\W\d_]|[@\\]', glued)
-                    or mx_reg(u.group(1)) not in allowed):
-                frag = md[m.start():m.start() + 120].split(chr(10))[0]
-                raise SystemExit('feed-watch: Matrix rendering REFUSED -- the link ' + repr(frag) +
-                                 ' is not a plain link to an allowed host (item hosts: ' +
-                                 ', '.join(sorted(allowed)[:12]) + ')')
+            if re.search(r'\.[^\W\d_]|[@\\]|//', mx_flat(glued)):
+                mx_refuse(md[m.start():], 'has an address glued to it (a domain, an @, a backslash, a //)')
+            if u and not re.match(r'(?i:https?)://[^/?#]*[/?#]', u.group(0)):
+                # No path: nothing closes the authority, so what follows up
+                # to a / ? # \ (or a character no host may hold) is read as
+                # more of the HOST by a linkifier. Only closing punctuation
+                # may sit there.
+                cont = re.match(r'[^/?#\\\[\]<>^|\s]*', md[end:]).group(0)
+                if cont.strip(MX_CLOSERS):
+                    mx_refuse(md[m.start():], 'has text glued to its host')
+            if u and mx_reg(u.group(1)) not in allowed:
+                mx_refuse(md[m.start():], 'links ' + repr(u.group(1)) + ', not one of the ' +
+                          str(len(allowed)) + ' allowed hosts')
 
     def mx_emph(s):
         """Bold and italic over text that is already escaped."""
@@ -1748,7 +1804,7 @@ tool notify:
             return stash('<a href="' + html.escape(m.group(2), quote=True) + '">' + label + '</a>')
         def bare(m):
             url, trail = m.group(0), ''
-            while url and url[-1] in '.,;:!?)':
+            while url and url[-1] in '.,;:!?':
                 url, trail = url[:-1], url[-1] + trail
             return stash('<a href="' + html.escape(url, quote=True) + '">' + mx_text(url) + '</a>') + trail
         s = re.sub(r'`([^`]+)`', lambda m: stash('<code>' + mx_text(m.group(1)) + '</code>'), s)
@@ -2332,7 +2388,7 @@ tool notify_silence:
     ## for about one per second), and each event carries a transaction id
     ## derived from the run, so a retried PUT — or a resumed run replaying a
     ## part — is deduplicated by the homeserver instead of posted twice.
-    import hashlib, html, time, urllib.error, urllib.parse, uuid
+    import hashlib, html, time, unicodedata, urllib.error, urllib.parse, uuid
     ## Matrix caps an event at 64 KiB; the content keeps room for the
     ## envelope the homeserver adds.
     MX_MAX_BYTES = 60000
@@ -2413,30 +2469,86 @@ tool notify_silence:
     MX_CHAR = r'[^\s()<>\[\]\\"' + chr(0) + r']'
     MX_HOST = r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)'
     MX_URL = r'(?i:https?)://' + MX_HOST + r'(?::\d{1,5})?(?:[/?#](?:' + MX_CHAR + r'|\(' + MX_CHAR + r'*\))*)?'
-    MX_BARE = r'(?i:https?)://' + MX_HOST + r'(?::\d{1,5})?(?:[/?#]' + MX_CHAR + r'*)?'
+    ## Bare URLs follow the same grammar, balanced parentheses included, so
+    ## the scan and the renderer cut every link at the same place.
+    MX_BARE = MX_URL
+    ## Other schemes a Matrix client makes clickable; a digest never needs
+    ## them, and nothing here checks where they lead.
+    ## A scheme is ASCII letters, digits, + . - : a `_` before one does not
+    ## extend it, so `_ftp://` still starts an ftp link.
+    MX_OTHER = (r'(?i)(?<![A-Za-z0-9+.-])(?:(?:ftps?|file|sftp|ssh|git|irc|ircs|smb|wss?|rtsp|svn|nntp|news|telnet|gopher|webcal)://'
+                r'|(?:mailto|xmpp|tel|sms|magnet|matrix|im|sips?|geo|callto|skype|facetime):(?=[^\s:]))')
+
+    ## What may close a link right after its host: punctuation and the
+    ## markdown around a link, nothing a host could hold.
+    MX_CLOSERS = ')*_~,.;:!?\'"`\u00bb\u201d\u2019\u203a\u2026'
+
+    def mx_flat(text):
+        """The glued text as a host parser sees it: percent-decoded,
+        NFKC-folded (full-width letters and dots), invisible format
+        characters dropped, every ideographic full stop a dot."""
+        t = unicodedata.normalize('NFKC', urllib.parse.unquote(text))
+        t = ''.join(ch for ch in t if unicodedata.category(ch) != 'Cf')
+        return t.replace('\u3002', '.').replace('\uff0e', '.').replace('\uff61', '.')
+
+    def mx_refuse(frag, why):
+        raise SystemExit('feed-watch: Matrix rendering REFUSED -- ' + repr(frag[:120].split(chr(10))[0]) + ' ' + why)
 
     def mx_scan(md, allowed):
         """Refuse the digest unless every place a link can start — an http(s)
-        scheme followed by a slash or a backslash, in any case — opens a
-        link this converter emits, to a host of the allowed set, cleanly
-        ended. The firewall upstream reads URLs its own way; this check
-        reads them the way THIS renderer links them, so the two cannot
-        disagree about a link that reaches the room."""
-        for m in re.finditer(r'(?i)https?:(?=[/\\])', md):
+        scheme in any case, with or without slashes — opens a link this
+        converter emits, to a host of the allowed set, with nothing glued
+        to it that a reader or a client's linkifier would take for more of
+        the address. The firewall upstream reads URLs its own way; this
+        check reads them the way THIS renderer links them (and the raw
+        `body` a client may linkify), so the two cannot disagree about a
+        link that reaches the room."""
+        ctrl = re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]', md)
+        if ctrl:
+            mx_refuse(md[max(ctrl.start() - 40, 0):], 'carries a control character')
+        other = re.search(MX_OTHER, md)
+        if other:
+            mx_refuse(md[other.start():], 'is a link scheme a Matrix room would make clickable')
+        covered = 0
+        for m in re.finditer(r'(?i)https?:', md):
+            if m.start() < covered:
+                # Inside a link already accepted (an archive URL nesting
+                # another): its href is the outer URL.
+                continue
             u = re.match(MX_URL, md[m.start():])
-            end = m.start() + u.end() if u else m.start()
-            # What stays glued to the link up to the next blank (or the next
-            # link): a domain-like word, an @ or a backslash there is
-            # something a client's autolinker or a reader takes for part of
-            # the address.
+            if u:
+                end = m.start() + u.end()
+                # Only a link a linkifier surely starts here covers what it
+                # nests: glued to a word (`x0https://`), it may not be one,
+                # and a nested scheme then counts as a link of its own.
+                if m.start() == 0 or not re.match(r'[A-Za-z0-9+.-]', md[m.start() - 1]):
+                    covered = end
+            elif re.match(r'(?i)https?:[/\\]', md[m.start():]):
+                mx_refuse(md[m.start():], 'is not a plain link (http(s)://, an ASCII host, a clean path)')
+            else:
+                # A scheme without slashes is prose ("http:80") unless what
+                # follows reads as an address: a browser takes
+                # https:example.org for https://example.org.
+                end = m.end()
+            # Glued: up to the next blank, or the next scheme (each one is
+            # checked on its own by this loop). Python's blanks differ from
+            # a JavaScript linkifier's only on control characters, refused
+            # above, and on U+FEFF, which \S keeps in the run.
             glued = re.match(r'\S*', md[end:]).group(0)
             glued = re.split(r'(?i)https?:', glued)[0]
-            if (not u or re.search(r'\.[^\W\d_]|[@\\]', glued)
-                    or mx_reg(u.group(1)) not in allowed):
-                frag = md[m.start():m.start() + 120].split(chr(10))[0]
-                raise SystemExit('feed-watch: Matrix rendering REFUSED -- the link ' + repr(frag) +
-                                 ' is not a plain link to an allowed host (item hosts: ' +
-                                 ', '.join(sorted(allowed)[:12]) + ')')
+            if re.search(r'\.[^\W\d_]|[@\\]|//', mx_flat(glued)):
+                mx_refuse(md[m.start():], 'has an address glued to it (a domain, an @, a backslash, a //)')
+            if u and not re.match(r'(?i:https?)://[^/?#]*[/?#]', u.group(0)):
+                # No path: nothing closes the authority, so what follows up
+                # to a / ? # \ (or a character no host may hold) is read as
+                # more of the HOST by a linkifier. Only closing punctuation
+                # may sit there.
+                cont = re.match(r'[^/?#\\\[\]<>^|\s]*', md[end:]).group(0)
+                if cont.strip(MX_CLOSERS):
+                    mx_refuse(md[m.start():], 'has text glued to its host')
+            if u and mx_reg(u.group(1)) not in allowed:
+                mx_refuse(md[m.start():], 'links ' + repr(u.group(1)) + ', not one of the ' +
+                          str(len(allowed)) + ' allowed hosts')
 
     def mx_emph(s):
         """Bold and italic over text that is already escaped."""
@@ -2462,7 +2574,7 @@ tool notify_silence:
             return stash('<a href="' + html.escape(m.group(2), quote=True) + '">' + label + '</a>')
         def bare(m):
             url, trail = m.group(0), ''
-            while url and url[-1] in '.,;:!?)':
+            while url and url[-1] in '.,;:!?':
                 url, trail = url[:-1], url[-1] + trail
             return stash('<a href="' + html.escape(url, quote=True) + '">' + mx_text(url) + '</a>') + trail
         s = re.sub(r'`([^`]+)`', lambda m: stash('<code>' + mx_text(m.group(1)) + '</code>'), s)
