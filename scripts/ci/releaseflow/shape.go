@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,17 +26,22 @@ import (
 // intent says, a release changes data and version numbers:
 //   - package.json and charts/iterion/Chart.yaml: their version, nothing
 //     else (the base's bytes through setPackageVersion and setChartVersion);
-//   - a manifest.yaml: its engine floor `requires.iterion: ">= <version>"`,
-//     nothing else (bundle.PatchManifest over the base's bytes);
+//   - a bot's or an example's manifest.yaml whose parent floor is `next`
+//     (the manifests a cut realigns): its engine floor
+//     `requires.iterion: ">= <version>"`, nothing else (bundle.PatchManifest
+//     over the base's bytes);
 //   - a non-test .go file under pkg/: syntax-floor pins a cut claims —
 //     "next", or the next minor above the parent's release — in the value
 //     of a package-level const or var named *Since, rewritten to the
 //     version, every other byte the parent's;
 //   - CHANGELOG.md and the corpus golden: data, which nothing executes.
 //
-// Every rule reads the parent and the version alone, never a tool of main
-// that may move after the cut: the release it judges is not refused by a
-// later change to the aligner, the corpus reader or the changelog header.
+// Every rule reads the parent and the version; none runs the aligner, the
+// corpus reader or the changelog header, so a later change to them refuses
+// nothing. The writers it recomputes with — setPackageVersion,
+// setChartVersion, bundle.PatchManifest — are main's of the moment: a
+// change on main to the bytes one of them renders would refuse an older
+// release (ADR-187's residual).
 func checkReleaseShape(parentFile func(string) ([]byte, error), version string, carried map[string][]byte) error {
 	released := ""
 	parentRelease := func() (string, error) {
@@ -76,6 +82,9 @@ func checkReleaseShape(parentFile func(string) ([]byte, error), version string, 
 				return fmt.Errorf("the commit changes %s beyond its version and appVersion: a release writes %s there and nothing else", rel, version)
 			}
 		case path.Base(rel) == "manifest.yaml":
+			if err := symbolicManifest(rel, base); err != nil {
+				return err
+			}
 			want, _, err := bundle.PatchManifest(rel, base, bundle.ManifestPatch{Requires: &bundle.Requires{Iterion: ">= " + version}})
 			if err != nil {
 				return fmt.Errorf("the commit changes %s, which is no manifest a release realigns: %w", rel, err)
@@ -94,6 +103,31 @@ func checkReleaseShape(parentFile func(string) ([]byte, error), version string, 
 		default:
 			return fmt.Errorf("the commit changes %s: a release writes only package.json, %s, CHANGELOG.md, %s, manifests' engine floor and the release literals of syntax-floor pins", rel, chartFile, corpusGolden)
 		}
+	}
+	return nil
+}
+
+// shippedManifest is where a cut realigns a manifest's engine floor:
+// floorsalign's sweep of the shipped bots and examples.
+var shippedManifest = regexp.MustCompile(`^(bots|examples)/[^/]+/manifest\.yaml$`)
+
+// symbolicManifest reports whether a release may realign rel: a shipped
+// bot's or example's manifest whose floor, in the parent, is `next` — the
+// only manifests floorsalign's cut rewrites.
+func symbolicManifest(rel string, base []byte) error {
+	if !shippedManifest.MatchString(rel) {
+		return fmt.Errorf("the commit changes %s, which is no shipped bot's or example's manifest: a release realigns only bots/<name>/manifest.yaml and examples/<name>/manifest.yaml", rel)
+	}
+	m, err := bundle.DecodeManifest(base, rel)
+	if err != nil {
+		return fmt.Errorf("the parent's %s does not decode: %w", rel, err)
+	}
+	floor := ""
+	if m.Requires != nil {
+		floor = m.Requires.Iterion
+	}
+	if c, err := bundle.ParseEngineConstraint(floor); err != nil || !c.Next {
+		return fmt.Errorf("the commit changes %s, whose parent floor %q is not next: a release realigns only a symbolic engine floor", rel, floor)
 	}
 	return nil
 }

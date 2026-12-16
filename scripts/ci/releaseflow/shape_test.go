@@ -26,7 +26,8 @@ import (
 // Mutations seen red: the default arm accepting any path (the workflow and
 // the test file); the package.json and chart comparisons dropped (a script
 // added, a field added); the manifest comparison dropped (a manifest's name
-// changed); the token comparison accepting any literal (a literal rewritten
+// changed); the shipped-manifest check dropped (a manifest off bots/ and
+// examples/, a numeric floor raised); the token comparison accepting any literal (a literal rewritten
 // to another value); the claim rule dropped (a released pin moved); the
 // *Since span check dropped (a literal in a function body, a constant not
 // named *Since); the byte comparison dropped (a carriage return in a
@@ -34,15 +35,17 @@ import (
 func TestAReleaseChangesOnlyDataAndVersionNumbers(t *testing.T) {
 	const version = "1.1.0"
 	base := map[string]string{
-		"package.json":                  "{\n  \"name\": \"iterion\",\n  \"version\": \"1.0.0\",\n  \"scripts\": {}\n}\n",
-		chartFile:                       "apiVersion: v2\nname: iterion\nversion: 1.0.0\nappVersion: \"1.0.0\"\n",
-		"bots/review-pr/manifest.yaml":  "schema_version: 1\nname: review-pr\nversion: 1.0.0\nrequires:\n  iterion: \">= next\"\n",
-		"pkg/parser/floors.go":          "package parser\n\n// ContractSince pins the contract syntax.\nconst ContractSince = \"next\"\n\nvar ProfileSince = map[int]string{2: \"0.9.0\", 3: \"next\"}\n\nconst MinCLIVersion = \"next\"\n\nfunc symbol() string { return \"next\" }\n",
-		"pkg/parser/floors_test.go":     "package parser\n\nconst probe = \"next\"\n",
-		".github/workflows/release.yml": "on: push\n",
-		"CHANGELOG.md":                  "# Changelog\n",
-		corpusGolden:                    "pinned\n",
-		"cmd/elsewhere/floor.go":        "package main\n\nconst floor = \"next\"\n",
+		"package.json":                   "{\n  \"name\": \"iterion\",\n  \"version\": \"1.0.0\",\n  \"scripts\": {}\n}\n",
+		chartFile:                        "apiVersion: v2\nname: iterion\nversion: 1.0.0\nappVersion: \"1.0.0\"\n",
+		"bots/review-pr/manifest.yaml":   "schema_version: 1\nname: review-pr\nversion: 1.0.0\nrequires:\n  iterion: \">= next\"\n",
+		"bots/numeric/manifest.yaml":     "schema_version: 1\nname: numeric\nversion: 1.0.0\nrequires:\n  iterion: \">= 1.0.0\"\n",
+		"e2e/testdata/bot/manifest.yaml": "schema_version: 1\nname: e2e\nversion: 1.0.0\nrequires:\n  iterion: \">= next\"\n",
+		"pkg/parser/floors.go":           "package parser\n\n// ContractSince pins the contract syntax.\nconst ContractSince = \"next\"\n\nvar ProfileSince = map[int]string{2: \"0.9.0\", 3: \"next\"}\n\nconst MinCLIVersion = \"next\"\n\nfunc symbol() string { return \"next\" }\n",
+		"pkg/parser/floors_test.go":      "package parser\n\nconst probe = \"next\"\n",
+		".github/workflows/release.yml":  "on: push\n",
+		"CHANGELOG.md":                   "# Changelog\n",
+		corpusGolden:                     "pinned\n",
+		"cmd/elsewhere/floor.go":         "package main\n\nconst floor = \"next\"\n",
 	}
 	parent := func(rel string) ([]byte, error) {
 		b, ok := base[rel]
@@ -91,6 +94,12 @@ func TestAReleaseChangesOnlyDataAndVersionNumbers(t *testing.T) {
 			"a release rewrites a pin a cut claims"},
 		"a constant not named Since": {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "MinCLIVersion = \"next\"", "MinCLIVersion = \"1.1.0\"", 1)},
 			"outside the value of a package-level const or var named *Since"},
+		"a manifest off bots/ and examples/": {map[string]string{"e2e/testdata/bot/manifest.yaml": "schema_version: 1\nname: e2e\nversion: 1.0.0\nrequires:\n  iterion: \">= 1.1.0\"\n"},
+			"no shipped bot's or example's manifest"},
+		"a numeric floor raised": {map[string]string{"bots/numeric/manifest.yaml": "schema_version: 1\nname: numeric\nversion: 1.0.0\nrequires:\n  iterion: \">= 1.1.0\"\n"},
+			"is not next"},
+		"a pin file's tail dropped": {map[string]string{"pkg/parser/floors.go": strings.TrimSuffix(release["pkg/parser/floors.go"], "func symbol() string { return \"next\" }\n")},
+			"beyond release literals"},
 		"a carriage return in a comment": {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "contract syntax.\n", "contract syntax.\r\n", 1)},
 			"in bytes its tokens do not show"},
 		"a literal in a function body": {map[string]string{"pkg/parser/floors.go": strings.Replace(release["pkg/parser/floors.go"], "return \"next\"", "return \"1.1.0\"", 1)},
