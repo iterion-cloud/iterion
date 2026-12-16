@@ -995,6 +995,49 @@ func TestOnlyALostIntentGetsTheRecovery(t *testing.T) {
 			t.Errorf("reconcile when the derivation cannot run = %v\n%s", err, log)
 		}
 	})
+	// The recovery holds the commit to the shape a release writes, as the
+	// run's own cut did before recording anything (decide): main's helper of
+	// this moment derives a release line's *Since pin its registry lacks at
+	// `next`, the commit is that derivation byte for byte, and the release
+	// its own build refuses is never offered for publishing by hand (#4402).
+	t.Run("a lost intent's exact derivation that leaves a claimed pin behind", func(t *testing.T) {
+		w := newWorld(t)
+		w.baseSHA = landOnMain(t, w, "fix(parser): a hotfix syntax, pinned at next", map[string]string{
+			"pkg/parser/hotfix.go": "package parser\n\n// HotfixSince is a floor pin the registry does not name.\nconst HotfixSince = \"next\"\n",
+		})
+		gittest.Run(t, w.work, "pull", "-q", "--ff-only")
+		f, log := mustFlow(t, w)
+		r := releaseRunFixture(run)
+		r.Event = "workflow_run"
+		w.gh.actionsRuns[run] = r
+		w.gh.actionsJobs[run] = lostJobs()
+		forgeNoIntentRelease(t, w, f, run, "1.1.0")
+		err := f.reconcile(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "never publishes it") || !strings.Contains(err.Error(), "pkg/parser/hotfix.go") || strings.Contains(err.Error(), "never revert it") {
+			t.Errorf("reconcile over an exact derivation outside the shape = %v\n%s", err, log)
+		}
+	})
+	// A shape that cannot read the parent has judged nothing: the commit is
+	// not refused, and once the read works the next reconcile offers the
+	// recovery the message announces.
+	t.Run("a shape that cannot read is no verdict", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		r := releaseRunFixture(run)
+		r.Event = "workflow_run"
+		w.gh.actionsRuns[run] = r
+		w.gh.actionsJobs[run] = lostJobs()
+		forgeNoIntentRelease(t, w, f, run, "1.1.0")
+		gittest.Run(t, w.work, "config", "grep.threads", "-1")
+		err := f.reconcile(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "could not be checked") || !strings.Contains(err.Error(), "the next reconcile retries") || !strings.Contains(err.Error(), "grep.threads") || strings.Contains(err.Error(), "never publishes it") || strings.Contains(err.Error(), "never revert it") {
+			t.Errorf("reconcile when the shape cannot read = %v\n%s", err, log)
+		}
+		gittest.Run(t, w.work, "config", "--unset", "grep.threads")
+		if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "is tagged, so never revert it") {
+			t.Errorf("the next reconcile did not offer the recovery: %v\n%s", err, log)
+		}
+	})
 }
 
 // TestAReleaseCommitHasOneParent (A6): a commit that follows the base with

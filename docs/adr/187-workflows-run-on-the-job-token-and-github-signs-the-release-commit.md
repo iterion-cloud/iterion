@@ -303,7 +303,9 @@ cask. The last `uses:` of token-bureau goes with it, and so do its entry in
         (a publish job that skipped green or still runs records no intent
         by design) — and the commit is byte for byte the fresh derivation
         of a version that run could cut (the base release's patch or minor;
-        its major only for a dispatch main's hold releases): never revert
+        its major only for a dispatch main's hold releases), in the shape a
+        release writes (`releaseShape`, as the run's own cut judged it):
+        never revert
         (a reverted tagged release leaves a tag no release passes, and the
         next release is cut below it). Delete the pending marker only. The
         workflows that run `verify-tag` (`release.yml`,
@@ -324,7 +326,8 @@ cask. The last `uses:` of token-bureau goes with it, and so do its entry in
         `docs.yml`'s). The next release cuts above it;
       - any other commit with no intent is not adopted: an operator
         inspects it and never publishes it. A check that could not run (a
-        fetch, the derivation) says so, and the next reconcile retries.
+        fetch, the derivation, the shape's read of the parent) says so, and
+        the next reconcile retries.
   - **What a re-run's job listing carries.** `releaseflow` lists a run's
     jobs with `filter=all` (one page of 100, or a refusal): every attempt's
     jobs, each with its `run_attempt`, where `filter=latest` (GitHub's
@@ -734,7 +737,12 @@ realigned, removed since, or a changed aligner, corpus reader or changelog
 header, makes it differ:
 reconcile reports the honest commit as one its run could not have written
 ("never publishes it"). Either way the release falls to an operator reading
-the run's logs; run the recovery before main moves. The shape, on every
+the run's logs; run the recovery before main moves. The recovery holds
+its commit to the shape as well, as the run's cut held its derivation in
+decide: a derivation by main's helper of the moment that the shape refuses
+(a release line's `*Since` pin main's registry lacks, left at `next`) is a
+release its own build refuses, and reconcile reports it as one its run
+could not have written, never as one to publish by hand. The shape, on every
 path, recomputes bytes with main's writers of the moment (`setPackageVersion`,
 `setChartVersion`, `bundle.PatchManifest`) and judges with its readers
 (`bundle.NewestChangelogReleaseBelow`, `bundle.NextMinor`,

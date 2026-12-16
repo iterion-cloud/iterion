@@ -532,7 +532,8 @@ func (f *flow) findRelease(ctx context.Context, version, base, branch string) (r
 	if err != nil {
 		// A run with no intent proves nothing: the recovery reconcile names
 		// for it is only for a commit that is, byte for byte, the fresh
-		// derivation of a successor of its base's release.
+		// derivation of a successor of its base's release, in the shape a
+		// release writes.
 		if errors.Is(err, errNoIntent) {
 			if derr := f.derivedWithoutIntent(ctx, rc, msg); errors.Is(derr, errDiffers) {
 				return rc, false, fmt.Errorf("%s says it is the release commit of v%s, but %v, and the commit is not the release that run could have written (%v): not adopted — an operator inspects it and never publishes it", child, version, err, derr)
@@ -564,7 +565,9 @@ func (f *flow) findRelease(ctx context.Context, version, base, branch string) (r
 	if err := intentMatches(in, rc, run, carried); err != nil {
 		return rc, false, fmt.Errorf("%s is not what its run recorded: not adopted: %w", child, err)
 	}
-	if err := f.releaseShape(base, version, carried); err != nil {
+	if err := f.releaseShape(base, version, carried); errors.Is(err, errShapeUnread) {
+		return rc, false, fmt.Errorf("%s could not be checked against the shape a release writes: not adopted: %w", child, err)
+	} else if err != nil {
 		return rc, false, fmt.Errorf("%s is not a release's change: not adopted: %w", child, err)
 	}
 	return rc, true, nil
@@ -582,9 +585,10 @@ var errDiffers = errors.New("not the release its run could have written")
 // skipped green, or still runs, records no intent by design. The version
 // must be the base's release's patch or minor successor, or its major only
 // for a dispatch main's major hold releases; the base must carry commits
-// since that release; the section must be the plugin's, and the commit's
-// change the fresh derivation. A refusal wraps errDiffers; any other error
-// is a check that could not run.
+// since that release; the section must be the plugin's, the commit's
+// change the fresh derivation, and that change in the shape a release
+// writes (releaseShape). A refusal wraps errDiffers; any other error is a
+// check that could not run.
 func (f *flow) derivedWithoutIntent(ctx context.Context, rc releaseCommit, msg string) error {
 	id, err := releaseRunOf(msg)
 	if err != nil {
@@ -646,6 +650,15 @@ func (f *flow) derivedWithoutIntent(ctx context.Context, rc releaseCommit, msg s
 		return err
 	}
 	if err := f.sameChange(rc.Parent, rc.SHA, derived); err != nil {
+		return fmt.Errorf("%w: %v", errDiffers, err)
+	}
+	// The derivation is main's of this moment, and its run's cut judged its
+	// own by the shape before recording anything (decide): a change outside
+	// that shape is none the run could have written, whatever derives now.
+	// derived is the commit's change, byte for byte, once sameChange holds.
+	if err := f.releaseShape(rc.Parent, rc.Version, derived); errors.Is(err, errShapeUnread) {
+		return err
+	} else if err != nil {
 		return fmt.Errorf("%w: %v", errDiffers, err)
 	}
 	return nil

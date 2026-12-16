@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -569,6 +570,70 @@ func TestACutTheShapeWouldRefuseIsNeverWritten(t *testing.T) {
 	if len(w.gh.commits) != 0 || w.originRef("refs/tags/v1.1.0") != "" || refAt(w, pendingRef("1.1.0")) != "" || refAt(w, doneRef("1.1.0")) != "" {
 		t.Errorf("the refused cut wrote something: commits %d, tag %q, pending %q, done %q", len(w.gh.commits), w.originRef("refs/tags/v1.1.0"), refAt(w, pendingRef("1.1.0")), refAt(w, doneRef("1.1.0")))
 	}
+}
+
+// TestAShapeThatCannotReadIsNoVerdict: a shape check whose read of the
+// parent fails (a git grep the checkout's config breaks) has judged
+// nothing, and every site says so instead of a refusal of the change: the
+// cut refuses to cut without calling its derivation out of shape, reconcile
+// and verify-tag do not adopt without calling the commit no release's
+// change, and once the read works the next reconcile adopts it (the lost
+// intent's recovery is TestOnlyALostIntentGetsTheRecovery's).
+//
+// Mutations seen red: errShapeUnread unwrapped from the candidates reader
+// (the cut, the commit) or from the file reader (the parent's files); each
+// site's branch dropped (its refusal's wording).
+func TestAShapeThatCannotReadIsNoVerdict(t *testing.T) {
+	unread := func(t *testing.T, err error, want, refusal string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "grep.threads") || strings.Contains(err.Error(), refusal) {
+			t.Errorf("= %v, want %q over the failed read, not %q", err, want, refusal)
+		}
+	}
+	t.Run("the cut", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		gittest.Run(t, w.work, "config", "grep.threads", "-1")
+		w.prepare("1.1.0", punctuated, nil)
+		err := publishMain(w, f, collectCut(t, w, f))
+		unread(t, err, "could not be checked against the shape a release writes, refusing to cut", "does not have the shape")
+		if len(w.gh.commits) != 0 || len(w.gh.artifacts[f.runID]) != 0 {
+			t.Errorf("the unchecked cut wrote %d commit(s), %d intent(s)\n%s", len(w.gh.commits), len(w.gh.artifacts[f.runID]), log)
+		}
+	})
+	t.Run("the commit", func(t *testing.T) {
+		w := newWorld(t)
+		f, log := mustFlow(t, w)
+		rc := stopAfterCommit(t, w, f)
+		if err := f.tagRelease(context.Background(), rc); err != nil {
+			t.Fatal(err)
+		}
+		gittest.Run(t, w.work, "config", "grep.threads", "-1")
+		unread(t, f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &bytes.Buffer{}), "could not be checked against the shape a release writes: not adopted", "is not a release's change")
+		unread(t, f.reconcile(context.Background()), "could not be checked against the shape a release writes: not adopted", "is not a release's change")
+		if refAt(w, doneRef("1.1.0")) != "" {
+			t.Fatalf("the unchecked commit was adopted\n%s", log)
+		}
+		gittest.Run(t, w.work, "config", "--unset", "grep.threads")
+		if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+			t.Errorf("the next reconcile did not adopt the release: %v\n%s", err, log)
+		}
+	})
+	t.Run("the parent's files", func(t *testing.T) {
+		w := newWorld(t)
+		f, _ := mustFlow(t, w)
+		carried := map[string][]byte{"package.json": []byte("{\"version\": \"1.1.0\"}\n")}
+		if err := f.releaseShape(strings.Repeat("0", 40), "1.1.0", carried); !errors.Is(err, errShapeUnread) {
+			t.Errorf("a parent that cannot be read = %v, want errShapeUnread", err)
+		}
+		chart, err := f.git.show(w.baseSHA, chartFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.releaseShape(w.baseSHA, "1.1.0", map[string][]byte{chartFile: append(chart, "# more\n"...)}); err == nil || errors.Is(err, errShapeUnread) {
+			t.Errorf("a change out of shape over a readable parent = %v, want a refusal", err)
+		}
+	})
 }
 
 // TestTheClaimFollowsTheChangelogsRelease: the release a cut follows is the
