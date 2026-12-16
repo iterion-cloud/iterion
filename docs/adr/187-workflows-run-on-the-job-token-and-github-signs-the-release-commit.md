@@ -646,6 +646,53 @@ token cannot carry the release commit past them.
   posted by hand through the statuses API does not count. The app's bypass
   itself is proven by the first release after the ruleset.
 
+## Amendment — a release is proved on its recorded change, not re-derived (2026-12-16)
+
+Decided by jo on 2026-12-16 (#4402), after v7.57.0 shipped no binary.
+
+**What failed.** `verify-tag` (the `ref` job of `release.yml` and
+`desktop-release.yml`) and `reconcile` adopted a release commit only when a
+fresh derivation over its base had the intent's digest. Both run main's
+helper as of their own run (`ref: main`), not the helper that cut the
+release, and two things made that re-derivation diverge from the cut:
+- the release commit itself. Once it lands on main, main's floor registry
+  carries the numbers the cut wrote into its pins, and the aligner valued a
+  pin from that registry: a pin the cut realigned from `next` read as
+  released and dropped out of the derivation (v7.57.0, `bundle.TierSince`);
+- any change on main since the cut to what derives a release: a floor pin
+  added, renamed or removed, the aligner, the corpus reader, the changelog
+  header. `desktop-release.yml` runs only on dispatch, a `release.yml`
+  re-run re-runs `ref` against main's tip, and `reconcile` always runs on a
+  later main.
+
+**Decision.**
+1. `verify-tag` and `reconcile` hold the release commit to its intent: its
+   change over the base — each path modified in place, a regular
+   non-executable file on both sides (held apart, since no digest covers a
+   mode) — must have the digest the intent recorded, which the cut's own
+   derivation computed. They no longer re-derive it. The intent's provenance
+   (the run the `Release-Run` trailer names, its publish job, the window the
+   intent was created in) is proven through the Actions API as before.
+2. The derivation reads each floor pin's release from the base's source;
+   the registry of the build that runs it only names the pins. That holds
+   the cut, whose build may be newer than an automatic run's proven base,
+   and the recovery of a run that lost its intent, which still re-derives.
+3. Admissibility is unchanged: main's hold and bounds judge the facts the
+   intent recorded (event, input, the base's release, the recommendation).
+
+**What it gives up.** The re-derivation was a second, independent
+calculation: it would catch a cut whose own code was wrong and that main
+fixed since. That is not the threat the check answers — a commit or a tag a
+second writer forged — and the recorded intent, which no other token can
+add to the run, answers it.
+
+**What stays exposed.** The recovery of a run that lost its intent ("Re-run
+all jobs") re-derives with main's helper of its moment: a change on main
+since the cut to a floor pin's name, the aligner, the corpus reader or the
+changelog header refuses that recovery, and the release falls to an
+operator. A pin added on main is the common case; run the recovery before
+one lands.
+
 ## Options considered
 
 - **An `iterion-cloud` App right away.** A drop-in replacement for the

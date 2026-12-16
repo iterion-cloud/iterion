@@ -165,8 +165,8 @@ func packageVersion(src []byte) (string, error) {
 // wrote every release before it. The address carries the bot account's id,
 // which a name does not. It is read raw (`%ae`, which no .mailmap rewrites);
 // the identity alone proves nothing more than who wrote the commit — GitHub's
-// signature, the single parent, the run, its intent and the derivation
-// findRelease checks next decide whether it is the release.
+// signature, the single parent, the run, its intent and the recorded
+// change findRelease checks next decide whether it is the release.
 var releaseAuthors = map[string]bool{
 	"368886220+iterion-cloud-release[bot]@users.noreply.github.com": true,
 	"41898282+github-actions[bot]@users.noreply.github.com":         true,
@@ -462,7 +462,8 @@ func (f *flow) fetch(branch string) error {
 // is, but whose author, bump or provenance say otherwise, is an error: it is
 // never adopted. A found child is proven whole: GitHub's provenance (a
 // GitHub signature, no pull request), its run and the intent the run
-// recorded, the version's admissibility, the derivation.
+// recorded, the version's admissibility, and its change, the one the
+// intent's digest names.
 func (f *flow) findRelease(ctx context.Context, version, base, branch string) (rc releaseCommit, found bool, err error) {
 	if err := f.fetch(branch); err != nil {
 		return rc, false, err
@@ -530,35 +531,24 @@ func (f *flow) findRelease(ctx context.Context, version, base, branch string) (r
 	}
 	// Any writer with contents: write can create a marker and a signed bot
 	// commit: the commit is adopted only when its change is exactly the
-	// derivation the run recorded, of a version admissible for that run's
-	// event and input.
+	// change the run derived and recorded, of a version admissible for that
+	// run's event and input. The commit is held to the recorded digest, not
+	// re-derived: this helper is main's of its own moment, and a change on
+	// main since the cut to what derives — the floor registry's names, the
+	// aligner, the corpus reader, the changelog header — would refuse the
+	// release the cut derived (ADR-187, amended by #4402).
 	if err := f.fetchTags(); err != nil {
 		return rc, false, err
 	}
 	if err := f.admissible(rc, in); err != nil {
 		return rc, false, fmt.Errorf("%s: not adopted: %w", child, err)
 	}
-	newer, err := f.git.show(child, "CHANGELOG.md")
+	carried, err := f.committedChange(base, child)
 	if err != nil {
-		return rc, false, err
-	}
-	older, err := f.git.show(base, "CHANGELOG.md")
-	if err != nil {
-		return rc, false, err
-	}
-	section, err := sectionFrom(newer, older, f.header, version)
-	if err != nil {
-		return rc, false, fmt.Errorf("%s's CHANGELOG.md: not adopted: %w", child, err)
-	}
-	derived, err := f.derive(base, branch, version, section)
-	if err != nil {
-		return rc, false, fmt.Errorf("%s: not adopted: %w", child, err)
-	}
-	if err := intentMatches(in, rc, run, derived); err != nil {
-		return rc, false, fmt.Errorf("%s is not what its run recorded: not adopted: %w", child, err)
-	}
-	if err := f.sameChange(base, child, derived); err != nil {
 		return rc, false, fmt.Errorf("not adopted: %w", err)
+	}
+	if err := intentMatches(in, rc, run, carried); err != nil {
+		return rc, false, fmt.Errorf("%s is not what its run recorded: not adopted: %w", child, err)
 	}
 	return rc, true, nil
 }
@@ -1458,8 +1448,8 @@ func (f *flow) releaseLines(ctx context.Context, version string) ([]string, erro
 // reconcile finishes every release a run left pending. It reads the
 // pending markers only — never the history's messages — and adopts the
 // commit a marker stands for, on whichever release line carries it, only
-// once it proved that commit is the derivation of an admissible version,
-// written by a proven run. A marker whose attempt landed on no line is
+// once it proved that commit is the change its run derived and recorded,
+// of an admissible version, written by a proven run. A marker whose attempt landed on no line is
 // deleted; a done release is never touched; a ref that merely looks like a
 // marker is skipped. A marker it cannot finish is reported as an error and
 // the others are still reconciled; the run fails once all were tried.
@@ -1542,7 +1532,8 @@ func (f *flow) reconcileOne(ctx context.Context, marker namedRef) error {
 // the first-parent child of its parent on main or release/vX, GitHub-signed
 // outside any pull request, written by a proven run that recorded exactly
 // this intent, at a version admissible for that run's event and input, its
-// change the derivation (package.json and Chart.yaml at X.Y.Z among it). A
+// change the one the intent recorded (package.json and Chart.yaml at X.Y.Z
+// among it). A
 // marker only says the release finished; the commit is judged itself. It
 // prints version= for $GITHUB_OUTPUT.
 func (f *flow) verifyTag(ctx context.Context, ref, sha string, stdout io.Writer) error {

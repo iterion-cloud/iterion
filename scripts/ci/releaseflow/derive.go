@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -405,34 +406,52 @@ func readArtifactFile(dir, name string, max int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(fh, max+1))
 }
 
-// sameChange reports where a commit's change over base differs from the
-// derivation: a path either side has and the other does not, a mode other
-// than a regular non-executable file, or different bytes.
-func (f *flow) sameChange(base, sha string, derived map[string][]byte) error {
+// committedChange is a commit's change over base, path to bytes, in the
+// one shape a release writes: each path modified in place, a regular
+// non-executable file on both sides (a mode is no part of a change's
+// digest, so it is held here). verify-tag and reconcile hold it to the
+// intent's recorded digest; sameChange to a fresh derivation.
+func (f *flow) committedChange(base, sha string) (map[string][]byte, error) {
 	changes, err := f.git.rawChanges(base, sha)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	seen := map[string]bool{}
+	files := map[string][]byte{}
 	for _, c := range changes {
-		want, ok := derived[c.Path]
-		if c.Status != 'M' || !ok {
-			return fmt.Errorf("%s changes %s as %c, which the derivation does not", sha, c.Path, c.Status)
+		if c.Status != 'M' {
+			return nil, fmt.Errorf("%s changes %s as %c: a release only modifies files in place", sha, c.Path, c.Status)
 		}
 		if c.OldMode != "100644" || c.NewMode != "100644" {
-			return fmt.Errorf("%s changes %s's mode %s -> %s: a release writes regular files, mode 100644", sha, c.Path, c.OldMode, c.NewMode)
+			return nil, fmt.Errorf("%s changes %s's mode %s -> %s: a release writes regular files, mode 100644", sha, c.Path, c.OldMode, c.NewMode)
 		}
 		got, err := f.git.show(sha, c.Path)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !bytes.Equal(got, want) {
-			return fmt.Errorf("%s's %s is not the derived one", sha, c.Path)
-		}
-		seen[c.Path] = true
+		files[c.Path] = got
 	}
-	for rel := range derived {
-		if !seen[rel] {
+	return files, nil
+}
+
+// sameChange reports where a commit's change over base differs from the
+// derivation: a path either side has and the other does not, a shape
+// committedChange refuses, or different bytes.
+func (f *flow) sameChange(base, sha string, derived map[string][]byte) error {
+	carried, err := f.committedChange(base, sha)
+	if err != nil {
+		return err
+	}
+	for _, rel := range slices.Sorted(maps.Keys(carried)) {
+		want, ok := derived[rel]
+		if !ok {
+			return fmt.Errorf("%s changes %s, which the derivation does not", sha, rel)
+		}
+		if !bytes.Equal(carried[rel], want) {
+			return fmt.Errorf("%s's %s is not the derived one", sha, rel)
+		}
+	}
+	for _, rel := range slices.Sorted(maps.Keys(derived)) {
+		if _, ok := carried[rel]; !ok {
 			return fmt.Errorf("%s does not change %s, which the derivation does", sha, rel)
 		}
 	}

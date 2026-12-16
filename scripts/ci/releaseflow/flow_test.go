@@ -1206,10 +1206,10 @@ func TestReconcileActsOnMarkersOnly(t *testing.T) {
 	}{
 		{name: "a second token's release with a backdoor", files: func(w *world) map[string]string {
 			return full(w, map[string]string{"cmd/iterion/backdoor.go": "package main\n"})
-		}, want: "which the derivation does not"},
+		}, want: "a release only modifies files in place"},
 		{name: "a second token's release with altered floors", files: func(w *world) map[string]string {
 			return full(w, map[string]string{"pkg/parser/floors.go": "package parser\n\nconst ContractSince = \"1.1.0\"\n\nfunc init() {}\n"})
-		}, want: "is not the derived one"},
+		}, want: "is not the commit's"},
 		{name: "an unsigned child", files: func(w *world) map[string]string { return full(w, nil) },
 			forge: func(w *world, sha string) { w.gh.unsigned[sha] = true }, want: "signed-by-GitHub=false"},
 		{name: "a child from a pull request", files: func(w *world) map[string]string { return full(w, nil) },
@@ -1576,41 +1576,80 @@ func recordTrueIntent(t *testing.T, w *world, version, section string) {
 	w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, in.encode())
 }
 
-// TestABuildOfTheReleaseCommitDerivesWhatItsCutDerived: verify-tag (the
-// ref job of release.yml and desktop-release.yml) and reconcile run main's
-// build of their own moment, which carries the release commit once it has
-// landed: its floor registry carries the number the cut wrote into the pin.
-// The re-derivation over the base still finds the change the cut derived,
-// so the release is published and adopted (#4402). The world's flow is the
-// cut's build; a second flow over the same world is the later one.
-func TestABuildOfTheReleaseCommitDerivesWhatItsCutDerived(t *testing.T) {
-	releasedBuild := func() map[string]string { return map[string]string{"parser.ContractSince": "1.1.0"} }
-	t.Run("verify-tag", func(t *testing.T) {
-		w := newWorld(t)
-		f, log := mustFlow(t, w)
-		w.prepare("1.1.0", punctuated, nil)
-		if err := publishMain(w, f, collectCut(t, w, f)); err != nil {
-			t.Fatalf("publish: %v\n%s", err, log)
+// TestAReleaseIsProvedOnItsRecordedChangeWhateverMainBecame: verify-tag
+// (the ref job of release.yml and desktop-release.yml) and reconcile run
+// main's helper of their own moment — a re-run, a desktop dispatch days
+// later, a pending release a later run finishes. Whatever main changed
+// since the cut in what derives a release — the pins the release commit
+// itself rewrote, a pin added or renamed, the corpus reader, the changelog
+// header — the release is held to the change its run recorded, and is
+// published and adopted (#4402). The world's flow is the cut's helper; a
+// second flow over the same world is main's later one.
+//
+// Mutation seen red: findRelease re-deriving the commit again (the added
+// pin, the renamed pin, the corpus reader and the header cases).
+func TestAReleaseIsProvedOnItsRecordedChangeWhateverMainBecame(t *testing.T) {
+	registry := func(r map[string]string) func(*flow) {
+		return func(g *flow) { g.floors = func() map[string]string { return r } }
+	}
+	for _, tc := range []struct {
+		name  string
+		later map[string]string // what main lands after the release commit
+		build func(g *flow)     // main's helper of that moment
+	}{
+		{"main carries the pins the release commit rewrote", nil, registry(map[string]string{"parser.ContractSince": "1.1.0"})},
+		{"a pin added on main", map[string]string{"pkg/parser/probe.go": "package parser\n\nconst ProbeSince = \"9.9.9\"\n"},
+			registry(map[string]string{"parser.ContractSince": "1.1.0", "parser.ProbeSince": "9.9.9"})},
+		{"a pin renamed on main", map[string]string{"pkg/parser/floors.go": "package parser\n\nconst ContractSyntaxSince = \"1.1.0\"\n"},
+			registry(map[string]string{"parser.ContractSyntaxSince": "1.1.0"})},
+		{"main's corpus reader changed", nil, func(g *flow) {
+			g.cutCorpus = func(root string) error {
+				if err := fixtureCorpusCut(root); err != nil {
+					return err
+				}
+				golden := filepath.Join(root, "internal", "mdcode", "testdata", "committed-reading.txt")
+				b, err := os.ReadFile(golden)
+				if err != nil {
+					return err
+				}
+				return os.WriteFile(golden, append(b, "read by a later reader\n"...), 0o644)
+			}
+		}},
+		{"main's changelog header changed", nil, func(g *flow) { g.header = fixtureHeader + " Edited." }},
+	} {
+		later := tc.later
+		if later == nil {
+			later = map[string]string{"README.md": "moved on\n"}
 		}
-		g, later := mustFlow(t, w)
-		g.floors = releasedBuild
-		var out bytes.Buffer
-		if err := g.verifyTag(context.Background(), "refs/tags/v1.1.0", w.originRef("refs/tags/v1.1.0^{commit}"), &out); err != nil || out.String() != "version=1.1.0\n" {
-			t.Fatalf("verify-tag under a build that carries the release commit: %v (stdout %q)\n%s", err, out.String(), later)
-		}
-	})
-	t.Run("reconcile", func(t *testing.T) {
-		w := newWorld(t)
-		f, _ := mustFlow(t, w)
-		w.prepare("1.1.0", punctuated, nil)
-		pendingCommit(t, w, f)
-		g, later := mustFlow(t, w)
-		g.floors = releasedBuild
-		if err := g.reconcile(context.Background()); err != nil {
-			t.Fatalf("reconcile under a build of the release commit: %v\n%s", err, later)
-		}
-		if refAt(w, doneRef("1.1.0")) == "" || refAt(w, pendingRef("1.1.0")) != "" {
-			t.Errorf("the pending release was not adopted: done %q pending %q\n%s", refAt(w, doneRef("1.1.0")), refAt(w, pendingRef("1.1.0")), later)
-		}
-	})
+		t.Run(tc.name+"/verify-tag", func(t *testing.T) {
+			w := newWorld(t)
+			f, log := mustFlow(t, w)
+			w.prepare("1.1.0", punctuated, nil)
+			if err := publishMain(w, f, collectCut(t, w, f)); err != nil {
+				t.Fatalf("publish: %v\n%s", err, log)
+			}
+			landOnMain(t, w, "feat(parser): later work", later)
+			g, after := mustFlow(t, w)
+			tc.build(g)
+			var out bytes.Buffer
+			if err := g.verifyTag(context.Background(), "refs/tags/v1.1.0", w.originRef("refs/tags/v1.1.0^{commit}"), &out); err != nil || out.String() != "version=1.1.0\n" {
+				t.Fatalf("verify-tag under a later main: %v (stdout %q)\n%s", err, out.String(), after)
+			}
+		})
+		t.Run(tc.name+"/reconcile", func(t *testing.T) {
+			w := newWorld(t)
+			f, _ := mustFlow(t, w)
+			w.prepare("1.1.0", punctuated, nil)
+			pendingCommit(t, w, f)
+			landOnMain(t, w, "feat(parser): later work", later)
+			g, after := mustFlow(t, w)
+			tc.build(g)
+			if err := g.reconcile(context.Background()); err != nil {
+				t.Fatalf("reconcile under a later main: %v\n%s", err, after)
+			}
+			if refAt(w, doneRef("1.1.0")) == "" || refAt(w, pendingRef("1.1.0")) != "" {
+				t.Errorf("the pending release was not adopted: done %q pending %q\n%s", refAt(w, doneRef("1.1.0")), refAt(w, pendingRef("1.1.0")), after)
+			}
+		})
+	}
 }

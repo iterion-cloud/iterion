@@ -233,8 +233,8 @@ func (f *flow) recordedIntent(ctx context.Context, id string, win runWindow, at 
 // intentMatches holds a release commit to the intent its run recorded (the
 // run itself is held by recordedIntent: the intent names the run it is in):
 // the same base, version, branch and event, and the change the commit
-// carries is the intent's.
-func intentMatches(in intent, rc releaseCommit, run actionsRun, derived map[string][]byte) error {
+// carries (committedChange) is the one whose digest the intent recorded.
+func intentMatches(in intent, rc releaseCommit, run actionsRun, carried map[string][]byte) error {
 	switch {
 	case in.Base != rc.Parent:
 		return fmt.Errorf("the intent's base is %s, the commit's parent %s", in.Base, rc.Parent)
@@ -244,8 +244,8 @@ func intentMatches(in intent, rc releaseCommit, run actionsRun, derived map[stri
 		return fmt.Errorf("the intent releases %s, the commit lands on %s", in.Branch, rc.Branch)
 	case in.Event != run.Event:
 		return fmt.Errorf("the intent was judged as %s, but the run is a %s", in.Event, run.Event)
-	case in.Change != changeDigest(derived):
-		return fmt.Errorf("the intent's change %s is not the derivation %s", in.Change, changeDigest(derived))
+	case in.Change != changeDigest(carried):
+		return fmt.Errorf("the intent's change %s is not the commit's %s", in.Change, changeDigest(carried))
 	}
 	return nil
 }
