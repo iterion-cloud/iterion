@@ -67,10 +67,9 @@ births legacy; once it births exact, only Exact × Incarnation is born. The
 `RunValueFormatCreator` births protocol 0 only and refuses any other protocol
 with `ErrRunDataCapability`.
 
-**Fork** (P7b): legacy, a root `NewRunInvocation`, then its save; Exact, a
-`FreezeRunLaunch` birth parked before its checkpoint (a Mongo transition
-unsets keys an Exact checkpoint needs); a legacy parent:
-`runview.ErrForkOfLegacyRun`.
+**Fork** (P7b): legacy, a root `NewRunInvocation` then a save; Exact, a
+`FreezeRunLaunch` birth parked before its checkpoint (#4186); a legacy
+parent: `runview.ErrForkOfLegacyRun`.
 
 ## The launch preimage
 
@@ -116,7 +115,7 @@ primary) refuses with its cause
 (`TestOwnTransactionRefusesAConflictItCannotReadThrough`); a failure the
 driver labels transient (a context transaction the server already aborted)
 keeps its label, and the insert is retried until the holder leaves, the
-context ends or the driver's 120 s budget runs out. The read cannot tell the
+context ends or the driver's 120 s budget ends. The read cannot tell the
 caller's uncommitted row from a committed run its older snapshot still sees:
 an ID deleted after that snapshot is refused as `already exists` while
 another transaction holds it. Without a conflict
@@ -163,8 +162,8 @@ ones stand. A legacy run, and an explicit Exact binding
 on a legacy-policy store (no preimage), keep the stamp and save. Resume
 never reaches this stamp, so a re-stated override runs and the born one
 stands. Witnesses: `TestLaunchPreimage*` (among them
-`...CarriesEveryFactTheStampWrites`, a source census against the launch
-fields), `TestLegacyRunKeepsTheStampAndItsSave`, and, tagged,
+`...CarriesEveryFactTheStampWrites`, a source census),
+`TestLegacyRunKeepsTheStampAndItsSave`, and, tagged,
 `TestExactStart*`, `TestExactRestart*`, `TestExactFirstStart*` and their
 `TestMongoExact*` twins.
 
