@@ -235,8 +235,10 @@ $(entries "$sbom_dir")"
 		# bytes, in the job that holds the signing token: an SBOM is a JSON
 		# text, never a shape the probe would open as an archive.
 		[ "$(od -An -tx1 -N1 "$sbom_dir/$f" | tr -d ' \n')" = 7b ] || fail "$f does not open with {: an SBOM is a JSON document"
-		! od -An -tx1 -v "$sbom_dir/$f" | grep -q ' 00' || fail "$f holds a NUL byte: an SBOM is text"
-		[ "$(od -An -tx1 -j 257 -N 5 "$sbom_dir/$f" | tr -d ' \n')" != 7573746172 ] || fail "$f carries a tar header: an SBOM is text"
+		# grep reads to the end, never -q: under pipefail, a grep that exits on
+		# its first match kills od, and the negated pipeline passes.
+		! od -An -tx1 -v "$sbom_dir/$f" | grep ' 00' >/dev/null || fail "$f holds a NUL byte: an SBOM is text"
+		[ "$(od -An -tx1 -j 257 -N 5 "$sbom_dir/$f" 2>/dev/null | tr -d ' \n')" != 7573746172 ] || fail "$f carries a tar header: an SBOM is text"
 	done
 	for f in $sbom_files; do
 		cp "$sbom_dir/$f" "$set_dir/$f"

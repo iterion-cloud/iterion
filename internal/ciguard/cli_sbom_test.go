@@ -1,9 +1,12 @@
 package ciguard
 
 import (
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -57,15 +60,16 @@ func syftRunsIn(st cliStep) bool {
 // documentation, tests, test data and vendored code: a file that names syft
 // is in syftFiles, a "comment" file names it in comment lines alone, a
 // "runs" script is named by a "steps" workflow alone, no line `uses:` an
-// anchore or syft action or image, and no listed file has stopped naming
-// syft. A script or a task that runs syft out of a workflow's sight is
+// anchore or syft action or image, no syft configuration is tracked (syft
+// reads one from the directory it runs in), and no listed file has stopped
+// naming syft. A script or a task that runs syft out of a workflow's sight is
 // refused here, before the step that calls it.
 //
-// Mutations seen red: a scripts/ci/chart-sbom.sh that downloads syft
-// unpinned and scans the chart, called from publish-chart; a syft call in
-// verify-cli.sh outside a comment; a Taskfile task calling
+// Mutations seen red: a `syft scan` line added to scripts/ci/build-cli.sh,
+// a file syftFiles does not list; a syft call in verify-cli.sh outside a
+// comment; a Taskfile task calling
 // scripts/ci/cli-sbom.sh; `uses: docker://anchore/syft:v1.57.2` in
-// release.yml.
+// release.yml; a tracked .syft.yaml at the root.
 func TestNothingButTheListedFilesNamesSyft(t *testing.T) {
 	const root = "../.."
 	for rel, role := range syftFiles {
@@ -82,10 +86,15 @@ func TestNothingButTheListedFilesNamesSyft(t *testing.T) {
 		}
 		// A symlink or a submodule is no code of its own: what it points at
 		// is listed by its own path, or is another repository's.
-		if info, err := os.Lstat(filepath.Join(root, rel)); err != nil {
+		if info, err := os.Lstat(filepath.Join(root, rel)); errors.Is(err, fs.ErrNotExist) {
+			continue // deleted in the worktree: it runs nowhere
+		} else if err != nil {
 			t.Fatalf("stat %s: %v", rel, err)
 		} else if !info.Mode().IsRegular() {
 			continue
+		}
+		if base := path.Base(rel); base == ".syft.yaml" || base == ".syft.yml" || strings.HasSuffix(rel, ".syft/config.yaml") {
+			t.Errorf("%s is a syft configuration: syft reads one from the directory it runs in and changes what it writes", rel)
 		}
 		b, err := os.ReadFile(filepath.Join(root, rel))
 		if err != nil {
@@ -152,8 +161,20 @@ func TestSyftRunsFromItsPinnedArchiveNextToNoSigningToken(t *testing.T) {
 			continue
 		}
 		path := filepath.Join(workflowDir, e.Name())
-		if src := strings.ToLower(string(mustRead(t, path))); strings.Contains(src, "anchore/sbom-action") {
+		raw := string(mustRead(t, path))
+		src := strings.ToLower(raw)
+		if strings.Contains(src, "anchore/sbom-action") {
 			t.Errorf("%s names anchore/sbom-action: it runs syft's install script from syft's main branch with the job's whole environment", path)
+		}
+		// Only a workflow that names syft, an anchore action or a script
+		// that runs syft can run it: the others stay out of this parser,
+		// whose permissions are maps, not GitHub's scalar read-all.
+		touches := strings.Contains(src, "syft") || strings.Contains(src, "anchore/")
+		for rel, role := range syftFiles {
+			touches = touches || (role == "runs" && strings.Contains(raw, rel))
+		}
+		if !touches {
+			continue
 		}
 		wf := readCLIWorkflow(t, path)
 		for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
@@ -203,9 +224,11 @@ func TestSyftRunsFromItsPinnedArchiveNextToNoSigningToken(t *testing.T) {
 // another binary" passed; the per-file sha256 comparison dropped — "an SBOM
 // changed after the sbom job" passed; the SBOM directory's listing check
 // dropped from `sbom` — "a file more beside the SBOMs" passed; each of the
-// three shape checks dropped — its hostile shape passed; the SBOM
-// directory's listing check dropped from `sbom-sums` — "sbom-sums refuses an
-// SBOM directory" passed.
+// three shape checks dropped — its hostile shape passed; the NUL check's grep
+// given -q — a 128 KiB SBOM with a NUL passed (under pipefail, the early exit
+// kills od and the negated pipeline succeeds); the SBOM directory's listing
+// check dropped from `sbom-sums` — "sbom-sums refuses an SBOM directory"
+// passed.
 func TestTheSigningJobTakesTheSBOMsOfItsComparedBinaryAlone(t *testing.T) {
 	// fixture lays out what the sbom job wrote (the SBOMs, by default two
 	// small JSON documents, overridden by written) and hashed, then what
@@ -300,7 +323,7 @@ func TestTheSigningJobTakesTheSBOMsOfItsComparedBinaryAlone(t *testing.T) {
 		name, cdx, want string
 	}{
 		{"a zip", "PK\x03\x04 an archive the probe would unzip", "iterion-sbom.cdx.json does not open with {"},
-		{"a NUL byte", "{\"bomFormat\":\"\x00\"}", "iterion-sbom.cdx.json holds a NUL byte"},
+		{"a NUL byte", "{\"bomFormat\":\"\x00" + strings.Repeat("x", 1<<17) + "\"}", "iterion-sbom.cdx.json holds a NUL byte"},
 		{"a tar header", "{" + strings.Repeat(" ", 256) + "ustar  }", "iterion-sbom.cdx.json carries a tar header"},
 	} {
 		t.Run("refused: an SBOM shaped as "+tc.name, func(t *testing.T) {
