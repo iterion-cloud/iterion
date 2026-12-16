@@ -118,7 +118,15 @@ func (s *Store) beginValueDeletion(ctx context.Context, id string) (valueDeletio
 		}
 		target.At = time.Now().UTC().Truncate(time.Millisecond)
 		pending = true
-		update := bson.M{"$set": bson.M{"deleted_at": target.At, "status": "deleted", "updated_at": target.At, valueCleanupPendingField: true}, "$unset": bson.M{"checkpoint": "", "inputs": "", "inputs_pr_url": "", "launch_env": "", "model_overrides": "", "launch_model_overrides": "", "budget": "", "loop_overrides": "", "budget_raises": "", "attachments": "", "watched_issue_ids": "", "pre_engine_refusal": "", codemodeScratchField: "", resumePauseHandoffField: ""}}
+		set := bson.M{"deleted_at": target.At, "status": "deleted", "updated_at": target.At, valueCleanupPendingField: true}
+		unset := bson.M{"checkpoint": "", "inputs": "", "inputs_pr_url": "", "launch_env": "", "model_overrides": "", "launch_model_overrides": "", "budget": "", "loop_overrides": "", "budget_raises": "", "attachments": "", "watched_issue_ids": "", "pre_engine_refusal": "", codemodeScratchField: "", resumePauseHandoffField: ""}
+		// The inputs of an exact tombstone are the empty payload its codec
+		// requires present: the tombstone reads as deleted, not undecodable.
+		if f == store.ExactValueFormat {
+			delete(unset, "inputs")
+			set["inputs"] = exactDeletedInputs
+		}
+		update := bson.M{"$set": set, "$unset": unset}
 		filter := notDeleted(withTenantFilter(sc, bson.M{"_id": id, "$and": bson.A{valueFormatPredicate(f), correctionVersionFilter(r.CASVersion)}}))
 		resultUpdate, err := s.runs.UpdateOne(sc, filter, versionRunUpdate(update))
 		if err != nil {
