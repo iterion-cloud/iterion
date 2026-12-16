@@ -1,6 +1,6 @@
 ---
 name: notify-webhooks
-description: feed-watch delivery mechanics — Mattermost/Slack incoming-webhook payloads, the webhooks secret map, dry-run, partial-failure semantics, troubleshooting a digest that did not arrive.
+description: feed-watch delivery mechanics — Mattermost/Slack incoming-webhook payloads, Matrix (Tchap) room events, the webhooks secret map, dry-run, partial-failure semantics, troubleshooting a digest that did not arrive.
 ---
 
 # Webhook delivery (deterministic notify step)
@@ -14,6 +14,47 @@ configured sink to a Mattermost/Slack **incoming webhook**. Payload:
 
 - Mattermost accepts Slack-compatible incoming webhooks natively;
   `channel` override must be enabled on the Mattermost integration.
+
+## Matrix rooms (Tchap)
+
+Tchap has no incoming webhook and no service account: a bot is an
+ordinary account (its email prefixed `bot-`, renewed by email like any
+other) whose access token posts through the Matrix Client-Server API.
+A sink whose `webhooks` entry is
+`{"type": "matrix", "homeserver": URL, "access_token": TOKEN}` and
+which names a room id (`"room": "!opaque:server"`) gets one
+`m.room.message` per message:
+
+```
+PUT {homeserver}/_matrix/client/v3/rooms/{room}/send/m.room.message/{txnId}
+Authorization: Bearer <token>
+{"msgtype": "m.text", "body": "<markdown>", "format": "org.matrix.custom.html", "formatted_body": "<html>"}
+```
+
+- **The room is unencrypted.** The bot holds no end-to-end keys; on
+  Tchap create a « Salon public » or « Salon privé » (non chiffré), never
+  the default « Salon privé sécurisé ». The bot account must have
+  joined the room (invite it, then join).
+- **One token, reused.** Obtained once by logging the bot account in
+  (its own device); logging that device out revokes it. Tchap asks
+  bots never to log in per call.
+- **HTML** is converted from the digest markdown (headings, paragraphs,
+  lists, bold, italic, code, links, quotes, rules), every piece of text
+  escaped: no raw HTML from a digest reaches the room. The markdown
+  stays in `body` for clients without HTML.
+- **Provenance** rides a `<details>` fold in the last message's HTML
+  (Matrix has no Blocks); the run link stays in the text.
+- **Pacing and retries** — one call per second
+  (`FEED_WATCH_MATRIX_PACE_SECS` overrides it); a 429 waits the
+  advertised `retry_after_ms` (at most 3 times, 30 s each), a 5xx or a
+  network error is retried once. Every retry reuses the message's
+  transaction id, which is derived from the run, so the homeserver
+  drops a duplicate instead of posting it twice — a resumed run that
+  replays a part is deduplicated the same way.
+- **Size** — an event is capped at 64 KiB; a message whose event would
+  exceed 60000 bytes fails the run BEFORE anything is sent. Lower the
+  sink's `max_chars`.
+- `username`/`icon_emoji`/`channel` never apply to a Matrix sink.
 
 ## Long digests are SPLIT, not cut
 
@@ -43,7 +84,7 @@ the missing half points them somewhere they cannot go.
 ## Resolution chain
 
 `config sinks[].webhook` (a NAME) → looked up in the `webhooks` secret
-(JSON map name → URL, mounted read-only as a file). A name missing
+(JSON map name → URL or Matrix object, mounted read-only as a file). A name missing
 from the map fails the run loudly, listing the missing names. URLs
 never appear in the repo, in prompts, or in logs.
 
@@ -91,5 +132,11 @@ ends green having permanently dropped what it never delivered.
    handle, not its display name — renaming the handle silently breaks
    every sink pointing at the old one, and renaming only the display
    name changes nothing. Retarget the sinks in the config.
-5. The digest itself is always recoverable from the run artifacts
+5. Matrix sink: `M_UNKNOWN_TOKEN` — the bot's session was logged out or
+   expired: log the bot account in again and replace `access_token` in
+   the `webhooks` entry. `M_FORBIDDEN` — the bot is not a member of the
+   room (invite it and have it join) or may not send there.
+   `M_NOT_FOUND` — the room id is wrong. The token is never printed;
+   the error names the errcode and the remedy.
+6. The digest itself is always recoverable from the run artifacts
    (`synthesize` output) and `<state_dir>/<category>/digests/*.md`.
