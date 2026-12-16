@@ -104,8 +104,9 @@ type flow struct {
 	// floors is the syntax-floor registry the derivation realigns; nil is
 	// bundle.SyntaxFloors (tests inject a fixture's). Its names say which
 	// pins; each value is the derived tree's own (floorsalign.ResolvePins),
-	// so the tag's build (verify-tag) and a later main's (reconcile), whose
-	// pins the cut already rewrote, derive what the cut derived.
+	// so verify-tag and reconcile, which run main's build of their own
+	// moment — one that carries the release commit and the pins it rewrote
+	// once it has landed — derive what the cut derived.
 	floors func() map[string]string
 	// cutCorpus re-pins the corpus golden in a tree; nil is main's
 	// corpusreading cut (tests inject a fixture's).

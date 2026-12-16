@@ -1576,13 +1576,13 @@ func recordTrueIntent(t *testing.T, w *world, version, section string) {
 	w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, in.encode())
 }
 
-// TestABuildOfTheReleaseCommitDerivesWhatItsCutDerived: release.yml's
-// verify-tag runs the tag's own build, and reconcile a main that already
-// carries the release commit: both builds' floor registries carry the
-// number the cut wrote into the pin. Their re-derivation over the base still
-// finds the change the cut derived, so the release is published and adopted
-// (#4402). The world's flow is the cut's build; a
-// second flow over the same world is the later one.
+// TestABuildOfTheReleaseCommitDerivesWhatItsCutDerived: verify-tag (the
+// ref job of release.yml and desktop-release.yml) and reconcile run main's
+// build of their own moment, which carries the release commit once it has
+// landed: its floor registry carries the number the cut wrote into the pin.
+// The re-derivation over the base still finds the change the cut derived,
+// so the release is published and adopted (#4402). The world's flow is the
+// cut's build; a second flow over the same world is the later one.
 func TestABuildOfTheReleaseCommitDerivesWhatItsCutDerived(t *testing.T) {
 	releasedBuild := func() map[string]string { return map[string]string{"parser.ContractSince": "1.1.0"} }
 	t.Run("verify-tag", func(t *testing.T) {
@@ -1596,7 +1596,7 @@ func TestABuildOfTheReleaseCommitDerivesWhatItsCutDerived(t *testing.T) {
 		g.floors = releasedBuild
 		var out bytes.Buffer
 		if err := g.verifyTag(context.Background(), "refs/tags/v1.1.0", w.originRef("refs/tags/v1.1.0^{commit}"), &out); err != nil || out.String() != "version=1.1.0\n" {
-			t.Fatalf("verify-tag under the tag's own build: %v (stdout %q)\n%s", err, out.String(), later)
+			t.Fatalf("verify-tag under a build that carries the release commit: %v (stdout %q)\n%s", err, out.String(), later)
 		}
 	})
 	t.Run("reconcile", func(t *testing.T) {

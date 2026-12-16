@@ -46,8 +46,9 @@ func TestWritablePathsNameWhatTheCutCanChange(t *testing.T) {
 	}
 	// The registry names the pins; their values are the tree's. The tree's
 	// own registry, and a build's whose values disagree with this tree both
-	// ways — the cut's pin already realigned (a build of the release commit:
-	// releaseflow's verify-tag), a released pin read ahead — list the same.
+	// ways — the cut's pin already realigned (main's build once the release
+	// commit has landed: releaseflow's verify-tag), a released pin read
+	// ahead — list the same.
 	for name, registry := range map[string]map[string]string{
 		"the tree's own registry":       {"parser.ContractSince": "next", "parser.ImportSince": "0.9.0"},
 		"another build's, values moved": {"parser.ContractSince": "1.1.0", "parser.ImportSince": "1.2.0"},

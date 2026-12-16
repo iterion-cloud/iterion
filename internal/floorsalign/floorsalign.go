@@ -89,10 +89,11 @@ func ParsePinName(name string) (prefix, ident string, index int, err error) {
 // A pin's value is the tree's, never the registry's: the registry a build
 // carries is the tree it was compiled from, and a release is derived over
 // another one — releaseflow cuts a base with main's build, and re-derives
-// the release at every publication with the tag's build, whose pins the
-// cut already rewrote. Valued from the registry, a pin the cut realigned
-// from `next` reads as already released, and the re-derivation drops the
-// rewrite the release commit carries.
+// the release at every publication and reconcile with main's build of that
+// moment, which carries the release commit once it has landed, and with it
+// the pins the cut rewrote. Valued from the registry, a pin the cut
+// realigned from `next` reads as already released, and the re-derivation
+// drops the rewrite the release commit carries.
 //
 // A declaration is read from the file's syntax tree, never from its text: a
 // comment quoting the pin, a string literal naming it, or a `const (…)`
@@ -104,14 +105,22 @@ func ResolvePins(root string, names []string) ([]Pin, error) {
 
 	pins := make([]Pin, 0, len(names))
 	byIdent := map[string]bool{}
-	for i, name := range names {
-		if i > 0 && names[i-1] == name {
-			return nil, fmt.Errorf("floor pin %s is named twice", name)
-		}
+	// A pin is its declaration — the identifier and the map key — however
+	// its name spells the package or the index.
+	type declaration struct {
+		ident string
+		index int
+	}
+	named := map[declaration]string{}
+	for _, name := range names {
 		_, ident, index, err := ParsePinName(name)
 		if err != nil {
 			return nil, err
 		}
+		if first, ok := named[declaration{ident, index}]; ok {
+			return nil, fmt.Errorf("floor pins %s and %s name the same declaration twice", first, name)
+		}
+		named[declaration{ident, index}] = name
 		pins = append(pins, Pin{Name: name, Ident: ident, Index: index})
 		byIdent[ident] = true
 	}

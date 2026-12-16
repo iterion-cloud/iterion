@@ -252,8 +252,13 @@ func TestResolvePinsFollowsTheDeclarations(t *testing.T) {
 	if _, err := ResolvePins(root, []string{"bundle.MissingSince"}); err == nil {
 		t.Fatal("a pin that declares nowhere resolved silently")
 	}
-	if _, err := ResolvePins(root, []string{"bundle.FixtureSince", "bundle.FixtureSince"}); err == nil || !strings.Contains(err.Error(), "named twice") {
-		t.Fatalf("a pin named twice resolved, and the cut would plan its rewrite twice: %v", err)
+	for _, twice := range [][]string{
+		{"bundle.FixtureSince", "bundle.FixtureSince"},
+		{"bundle.FixtureSince", "other.FixtureSince"},
+	} {
+		if _, err := ResolvePins(root, twice); err == nil || !strings.Contains(err.Error(), "the same declaration twice") {
+			t.Fatalf("%v resolved, and the cut would plan one rewrite twice: %v", twice, err)
+		}
 	}
 
 	write("pkg/bundle/twin.go", "package bundle\n\nconst FixtureSince2 = \"3.0.0\"\nconst FixtureSince = \"3.181.0\"\n")

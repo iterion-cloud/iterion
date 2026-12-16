@@ -167,6 +167,22 @@ func TestALiteralTheCutCannotLocateLeavesEveryFileUntouched(t *testing.T) {
 	requireUntouched(t, floorFiles(root), before)
 }
 
+// A refusal leaves every file as it was even beside a pin the cut can
+// claim and rewrite: the contract floor at the next minor is planned for a
+// rewrite, the alias floor two minors ahead is refused, and nothing moves —
+// a run that wrote what it could before refusing would leave the contract
+// floor naming a release that was never cut.
+func TestARefusalBesideARealignmentLeavesEveryFileUntouched(t *testing.T) {
+	root := fixtureRepo(t, "3.180.0", "3.141.0", "3.178.0", "3.181.0")
+	before := snapshot(t, floorFiles(root))
+	bump(t, root, "3.179.1", "### Features\n\n* **dsl:** the contract syntax and the claw tool alias resolver")
+	err := Run(Options{Root: root, Apply: true, Floors: fixtureFloors("3.180.0", "3.141.0", "3.178.0", "3.181.0")})
+	if err == nil || !strings.Contains(err.Error(), "refusing the release") || !strings.Contains(err.Error(), "bundle.ToolAliasesSince") {
+		t.Fatalf("a pin two minors ahead did not refuse the release by name: %v", err)
+	}
+	requireUntouched(t, floorFiles(root), before)
+}
+
 // A write that fails leaves NOTHING moved. The pins are resolved in registry
 // order, so pkg/bundle is staged before pkg/dsl/parser: a run that wrote as
 // it went would leave the alias floor naming the release being cut and the
@@ -289,11 +305,12 @@ func TestAReleasedPinStaysUntouched(t *testing.T) {
 	}
 }
 
-// The cut aligns the tree it is given, whatever build runs it: a build of
-// the release commit carries the realigned number in its registry (that is
-// what releaseflow's verify-tag re-derives the release with), and the
-// aligner still reads the tree's pin, claims it and rewrites it — the
-// change the cut first derived. Valued from the registry, the pin reads as
+// The cut aligns the tree it is given, whatever build runs it: a build
+// that carries the release commit carries the realigned number in its
+// registry (main's, once the commit has landed, is what releaseflow's
+// verify-tag and reconcile re-derive the release with), and the aligner
+// still reads the tree's pin, claims it and rewrites it — the change the
+// cut first derived. Valued from the registry, the pin reads as
 // the release being cut, holds, and the file stays (#4402).
 func TestTheCutRealignsTheTreesPinWhateverTheBuildsRegistrySays(t *testing.T) {
 	root := fixtureRepo(t, "3.180.0", "3.141.0", "3.178.0", "3.179.0")
