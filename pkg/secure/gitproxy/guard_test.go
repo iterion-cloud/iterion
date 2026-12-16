@@ -99,7 +99,7 @@ func TestEnv_KeepsANumericSpellingOffItsAddress(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance("ls-remote", "http://"+host+":"+port+"/x.git")...)
-		cmd.Env = append(os.Environ(), append(untrustedEnv(), Env(endpoint)...)...)
+		cmd.Env = append(os.Environ(), append(append([]string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_SYSTEM=" + os.DevNull}, untrustedEnv()...), Env(endpoint)...)...)
 		out, err := cmd.CombinedOutput()
 		cancel()
 		stop()
@@ -351,5 +351,45 @@ func TestCloneUntrusted_OffersNoHostCredential(t *testing.T) {
 	}
 	if _, serr := os.Stat(ran); serr == nil {
 		t.Fatal("the askpass program of the server's environment ran")
+	}
+}
+
+// A credential the server's environment hands git as config (a credential
+// helper or an extra header, through GIT_CONFIG_COUNT or
+// GIT_CONFIG_PARAMETERS) is never offered to the origin of an untrusted
+// clone, and the helper never runs. The origin asks for credentials, so a
+// helper would be asked if git read it.
+func TestCloneUntrusted_OffersNoAmbientConfigCredential(t *testing.T) {
+	for _, c := range gitproxytest.AmbientConfigCredentials() {
+		t.Run(c.Name, func(t *testing.T) {
+			untrustedFixture(t)
+			ran := c.Set(t)
+			srv, requests, authorized := gitproxytest.ChallengeOrigin(t, true)
+			src := "https://git.origin.test:" + srvPort(t, srv) + "/x.git"
+			err := cloneUntrusted(t.Context(), gitproxytest.Resolver{"git.origin.test": "127.0.0.1"}, src, "", filepath.Join(t.TempDir(), "repo"))
+			if requests.Load() == 0 {
+				t.Fatalf("the origin was never reached (%v): the test proves nothing", err)
+			}
+			if n := authorized.Load(); n != 0 {
+				t.Fatalf("the origin received %d request(s) carrying a credential of this host", n)
+			}
+			if ran != "" {
+				if _, serr := os.Stat(ran); serr == nil {
+					t.Fatal("the credential helper of the server's environment ran")
+				}
+			}
+		})
+	}
+}
+
+// A connect that outlives its context still reports a timeout once its
+// error is reduced to carry no address.
+func TestAddressFree_ContextDeadlineIsATimeout(t *testing.T) {
+	err := &connError{op: "connect to", target: "git.origin.test:443", err: addressFree(fmt.Errorf("dial tcp 203.0.113.7:443: %w", context.DeadlineExceeded))}
+	if !err.Timeout() {
+		t.Fatalf("%v: Timeout() = false, want true", err)
+	}
+	if ip := gitproxytest.IPIn(err.Error()); ip != "" {
+		t.Fatalf("%v names the address %s", err, ip)
 	}
 }

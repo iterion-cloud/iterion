@@ -14,6 +14,7 @@ import (
 	"github.com/iterion-cloud/iterion/internal/envtrust"
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
+	"github.com/iterion-cloud/iterion/pkg/runtime"
 	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy"
 	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -125,10 +126,27 @@ func (s *Service) repoTargetedMergeRoot(runID string) string {
 	if runID == "" {
 		return ""
 	}
+	var dir string
 	if s.storeDir == "" {
-		return s.tempMergeRoot(runID)
+		dir = s.tempMergeRoot(runID)
+	} else {
+		dir = filepath.Join(s.storeDir, "merges", runID)
 	}
-	return filepath.Join(s.storeDir, "merges", runID)
+	isolateMergeRoot(dir)
+	return dir
+}
+
+// isolateMergeRoot registers a merge clone's root with
+// runtime.IsolateFromHostConfig: the merge pipeline's git commands in the
+// clone (merge, commit, status, add, reset) read the clone's own config and
+// none of this host's, so the team's .gitattributes can select no merge
+// driver, filter or other program this host's config defines. Every path to
+// the clone comes through repoTargetedMergeRoot or knownMergeRoot, which
+// register it, so a process that restarts re-registers it on first use.
+func isolateMergeRoot(dir string) {
+	if dir != "" {
+		runtime.IsolateFromHostConfig(dir)
+	}
 }
 
 // tempMergeRoot is the per-run temp fallback of repoTargetedMergeRoot: one
@@ -193,16 +211,21 @@ func (s *Service) knownMergeRoot(runID string) string {
 		return ""
 	}
 	if s.storeDir != "" {
-		return filepath.Join(s.storeDir, "merges", runID)
+		dir := filepath.Join(s.storeDir, "merges", runID)
+		isolateMergeRoot(dir)
+		return dir
 	}
 	s.mergeTempsMu.Lock()
 	defer s.mergeTempsMu.Unlock()
-	return s.mergeTemps[runID]
+	dir := s.mergeTemps[runID]
+	isolateMergeRoot(dir)
+	return dir
 }
 
 func (s *Service) removeRepoTargetedMergeRoot(runID string) {
 	if dir := s.knownMergeRoot(runID); dir != "" {
 		_ = os.RemoveAll(dir)
+		runtime.ForgetHostConfigIsolation(dir)
 	}
 }
 
@@ -294,10 +317,15 @@ func (s *Service) ensureRepoTargetedMergeRoot(ctx context.Context, r *store.Run,
 	}
 	defer remote.stop()
 	// Same SSRF hardening as the runner's clone: a redirect off the
-	// validated forge host must not be followed.
+	// validated forge host must not be followed. core.symlinks=false is
+	// written into the clone's config before its checkout: a symbolic link
+	// of the team's tree is checked out as a plain file holding the link's
+	// text, so no read or write of the clone follows one off it. The index
+	// keeps the link's mode (120000), and a commit of the merge records it
+	// as a link.
 	if _, err := runMergeGit(ctx, "", remote.url, token, remote.env,
 		"-c", "http.followRedirects=false",
-		"clone", "--no-tags", "--quiet", "--branch", target, remote.url, dir); err != nil {
+		"clone", "--config", "core.symlinks=false", "--no-tags", "--quiet", "--branch", target, remote.url, dir); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("clone %s at %q for the merge: %w", r.RepoURL, target, err)
 	}

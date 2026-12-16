@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy/gitproxytest"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
@@ -67,20 +68,22 @@ func TestMergeGitCmdWithoutTokenAddsNoHeader(t *testing.T) {
 // fetches and pushes with the forge token, and no git process it starts
 // carries the credential in argv — each authenticated call carries it in its
 // environment instead. A PATH-front git records every invocation's argv and
-// its GIT_CONFIG_* entries, then hands over to the real git; an operator
-// insteadOf maps the run's https forge URL onto the local bare forge.
+// its GIT_CONFIG_* entries, then hands over to the real git; the forge is
+// served over https under a name only the merge's resolver answers.
 func TestRepoTargetedMergeGitCarriesCredentialInEnvNotArgv(t *testing.T) {
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("git not on PATH")
 	}
-	bareURL, storageBranch, storageSHA := seedForge(t)
-	const repoURL = "https://127.0.0.1/o/r.git"
+	port, path, storageBranch, storageSHA, _ := servedForge(t, "", true)
+	origin := "https://git.forge.test:" + port
+	repoURL := origin + path
 	svc, runID := seedRepoTargetedRun(t, t.TempDir(), repoURL, storageBranch, storageSHA)
+	mergeEgressFixture(t)
+	t.Setenv(mergeAllowPrivateEnv, "1")
+	WithStrictMergeEgress()(svc)
+	svc.mergeResolver = gitproxytest.Resolver{"git.forge.test": "127.0.0.1"}
 	svc.forgeToken = func(context.Context, *store.Run) (string, error) { return mergeCloneTestToken, nil }
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "url."+bareURL+".insteadOf")
-	t.Setenv("GIT_CONFIG_VALUE_0", repoURL)
 
 	tmp := t.TempDir()
 	bin := filepath.Join(tmp, "bin")
@@ -110,7 +113,7 @@ func TestRepoTargetedMergeGitCarriesCredentialInEnvNotArgv(t *testing.T) {
 			t.Errorf("git argv carries the forge credential: %q", argv)
 		}
 		for _, verb := range []string{"clone", "fetch", "push"} {
-			if strings.Contains(" "+argv+" ", " "+verb+" ") && strings.Contains(env, "=http.https://127.0.0.1/.extraHeader") && strings.Contains(env, "="+header) {
+			if strings.Contains(" "+argv+" ", " "+verb+" ") && strings.Contains(env, "=http."+origin+"/.extraHeader") && strings.Contains(env, "="+header) {
 				authed[verb] = true
 			}
 		}

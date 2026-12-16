@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/sandbox/netproxy"
 	"github.com/iterion-cloud/iterion/pkg/secure/httpdial"
 )
@@ -260,7 +261,9 @@ func addressFree(err error) error {
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
-		return context.DeadlineExceeded
+		// A connect that outlives its context reports a timeout, as the
+		// error it replaces did.
+		return os.ErrDeadlineExceeded
 	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
@@ -316,30 +319,33 @@ func plainHost(host string) bool {
 // HostIsolation returns the environment entries that keep a git subprocess,
 // and every helper it forks, off this host's own git configuration and
 // credentials, and a cleanup that removes the HOME it creates. HOME (and
-// XDG_CONFIG_HOME under it) is a new empty directory, so no .netrc, git
-// config or ssh setup of the server's user is read; no global or system git
-// config applies (no credential helper, proxy or URL rewrite of the host);
-// no terminal prompt is opened; and GIT_ASKPASS and SSH_ASKPASS are set
-// empty, which git reads as "no askpass program" without falling back to
-// core.askPass, so no askpass program the server's environment names runs.
-// A caller that supplies its own credential program appends its
-// GIT_ASKPASS after these entries. Appended after the inherited
-// environment, they win.
+// XDG_CONFIG_HOME under it) is a new empty directory, so no .netrc or git
+// config of the server's user is read through it; no git config of this
+// host applies, neither the global or system file nor config handed through
+// the environment (GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS, see
+// gitlib.NoHostConfigEnv): no credential helper, extra header, proxy or URL
+// rewrite of the host; no terminal prompt is opened; and GIT_ASKPASS and
+// SSH_ASKPASS are set empty, which git reads as "no askpass program"
+// without falling back to core.askPass, so no askpass program the server's
+// environment names runs. The ssh client is not covered: OpenSSH reads its
+// user config and keys from the home directory of the user's passwd entry,
+// not from HOME, so an ssh remote still meets the server user's ssh setup;
+// a caller that reaches a host someone else names keeps to http(s). A
+// caller that supplies its own credential appends its GIT_ASKPASS or its
+// GIT_CONFIG_COUNT list after these entries, numbered from 0. Appended
+// after the inherited environment, they win.
 func HostIsolation() (env []string, cleanup func(), err error) {
 	home, err := os.MkdirTemp("", "iterion-git-home-")
 	if err != nil {
 		return nil, nil, fmt.Errorf("gitproxy: create an empty HOME for git: %w", err)
 	}
-	env = []string{
+	env = append([]string{
 		"HOME=" + home,
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ASKPASS=",
 		"SSH_ASKPASS=",
-	}
+	}, gitlib.NoHostConfigEnv()...)
 	return env, func() { _ = os.RemoveAll(home) }, nil
 }
 

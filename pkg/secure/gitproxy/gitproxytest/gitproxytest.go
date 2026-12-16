@@ -4,8 +4,9 @@
 // the next, a loopback canary counting the connections it receives, a
 // loopback listener resetting every connection, a git smart-HTTP origin that
 // can add a packfile-uris section to its fetch responses, an origin that
-// asks for credentials, an askpass program and a .netrc standing for the
-// server's own credentials, and a reader of the IP addresses a text spells.
+// asks for credentials, an askpass program, a .netrc and git config the
+// process environment carries standing for the server's own credentials,
+// and a reader of the IP addresses a text spells.
 // Imported by tests only.
 package gitproxytest
 
@@ -21,12 +22,13 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
 
 // Resolver answers the names it lists, with or without the root dot, and
@@ -110,7 +112,7 @@ func TCPCanary(t *testing.T) (addr string, conns *atomic.Int32) {
 // injected counts the responses that carried it.
 func GitOrigin(t *testing.T, root, uri string, useTLS bool) (srv *httptest.Server, injected *atomic.Int32) {
 	t.Helper()
-	gitPath, err := exec.LookPath("git")
+	gitPath, err := envtrust.LookPath("git")
 	if err != nil {
 		t.Skip("git not available")
 	}
@@ -203,7 +205,7 @@ func ResetServer(t *testing.T) (addr string, conns *atomic.Int32) {
 // or without a port or brackets), or "" when it spells none.
 func IPIn(s string) string {
 	tokens := strings.FieldsFunc(s, func(r rune) bool {
-		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F' || r == ':' || r == '.')
+		return (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') && r != ':' && r != '.'
 	})
 	for _, raw := range tokens {
 		for _, tok := range []string{raw, strings.TrimRight(raw, ".:"), strings.Trim(raw, ".:")} {
@@ -269,4 +271,62 @@ func NetrcHome(t *testing.T, host string) string {
 		t.Fatal(err)
 	}
 	return home
+}
+
+// AmbientConfigCredential is a credential this host's process environment
+// hands every git it starts, as git config: a credential.helper program or
+// an http.extraHeader, through GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS.
+// Set installs it for the test and returns the file the helper program
+// creates when it runs ("" for a header, which runs nothing).
+type AmbientConfigCredential struct {
+	Name string
+	Set  func(t *testing.T) (ran string)
+}
+
+// AmbientConfigCredentials lists every AmbientConfigCredential: both keys
+// through both environment spellings. An origin that receives the header,
+// or a challenge the helper answers, counts an Authorization header.
+func AmbientConfigCredentials() []AmbientConfigCredential {
+	header := "Authorization: Basic YW1iaWVudC11c2VyOmFtYmllbnQtc2VjcmV0"
+	count := func(t *testing.T, key, value string) {
+		t.Setenv("GIT_CONFIG_COUNT", "1")
+		t.Setenv("GIT_CONFIG_KEY_0", key)
+		t.Setenv("GIT_CONFIG_VALUE_0", value)
+	}
+	parameters := func(t *testing.T, key, value string) {
+		t.Setenv("GIT_CONFIG_PARAMETERS", "'"+key+"'='"+value+"'")
+	}
+	var out []AmbientConfigCredential
+	for _, spelling := range []struct {
+		name string
+		set  func(t *testing.T, key, value string)
+	}{{"GIT_CONFIG_COUNT", count}, {"GIT_CONFIG_PARAMETERS", parameters}} {
+		out = append(out,
+			AmbientConfigCredential{spelling.name + "/credential.helper", func(t *testing.T) string {
+				helper, ran := credentialHelperCanary(t)
+				spelling.set(t, "credential.helper", helper)
+				return ran
+			}},
+			AmbientConfigCredential{spelling.name + "/http.extraHeader", func(t *testing.T) string {
+				spelling.set(t, "http.extraHeader", header)
+				return ""
+			}},
+		)
+	}
+	return out
+}
+
+// credentialHelperCanary writes a credential helper that creates the file
+// ran when it runs and answers a fixed login, and returns the
+// credential.helper value naming it.
+func credentialHelperCanary(t *testing.T) (helper, ran string) {
+	t.Helper()
+	dir := t.TempDir()
+	program := filepath.Join(dir, "credential-helper.sh")
+	ran = filepath.Join(dir, "credential-helper.ran")
+	script := "#!/bin/sh\n: > '" + ran + "'\nprintf 'username=ambient-user\\npassword=ambient-secret\\n'\n"
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return "!" + program, ran
 }

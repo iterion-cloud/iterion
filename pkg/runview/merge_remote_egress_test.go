@@ -127,12 +127,14 @@ func TestRepoTargetedMerge_CloudRefusesANonHTTPSForge(t *testing.T) {
 }
 
 // The merge offers the forge none of this host's credentials: a .netrc in
-// the server's HOME granting the forge's host a login is not read, and an
-// askpass program the server's environment names never runs. The forge asks
-// for credentials, so either would be used if it were reachable.
+// the server's HOME granting the forge's host a login is not read, an
+// askpass program the server's environment names never runs, and neither
+// does a credential helper or extra header the environment hands git as
+// config. The forge asks for credentials, so any of them would be used if
+// it were reachable.
 func TestRepoTargetedMerge_OffersNoHostCredential(t *testing.T) {
 	mergeEgressFixture(t)
-	for _, tc := range []struct {
+	cases := []struct {
 		name  string
 		setup func(t *testing.T) (ran string)
 	}{
@@ -145,7 +147,15 @@ func TestRepoTargetedMerge_OffersNoHostCredential(t *testing.T) {
 			t.Setenv("GIT_ASKPASS", program)
 			return ran
 		}},
-	} {
+	}
+	// A credential the server's environment hands git as config.
+	for _, c := range gitproxytest.AmbientConfigCredentials() {
+		cases = append(cases, struct {
+			name  string
+			setup func(t *testing.T) (ran string)
+		}{c.Name, c.Set})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ran := tc.setup(t)
 			srv, requests, authorized := gitproxytest.ChallengeOrigin(t, false)
@@ -159,7 +169,7 @@ func TestRepoTargetedMerge_OffersNoHostCredential(t *testing.T) {
 			}
 			if ran != "" {
 				if _, serr := os.Stat(ran); serr == nil {
-					t.Fatal("the askpass program of the server's environment ran")
+					t.Fatal("the credential program of the server's environment ran")
 				}
 			}
 		})

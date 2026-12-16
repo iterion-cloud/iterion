@@ -1068,7 +1068,7 @@ so a new id-addressed route cannot land unclassified:
 | `POST` | `/api/runs/{id}/resume` | member | Resume (re-publishes through the queue) |
 | `POST` | `/api/runs/{id}/fork` | member | Fork at a prior turn |
 | `POST` | `/api/runs/{id}/merge` | member | Land the run's storage branch on a target branch. For a **repo-targeted** run — whose workspace is gone by the time it returns — the server materialises its own clone of the launch ref, runs the same merge pipeline, and pushes the advanced target back to the forge (never force). The merge is persisted as merged only once the forge has it; a refused push records `merge_status=failed`. |
-| `GET` | `/api/runs/{id}/merge/conflicts` | viewer | Conflicting paths left by a merge attempt |
+| `GET` | `/api/runs/{id}/merge/conflicts` | viewer | Conflicting paths left by a merge attempt; a path that is a symbolic link, or not a regular file inside the repository, is listed with a `read_err` refusal and no content (resolve it with git) |
 | `POST` | `/api/runs/{id}/merge/conflicts/resolve` | member | Resolve one conflicting path with supplied content |
 | `POST` | `/api/runs/{id}/merge/conflicts/resolve-with-agent` | member | Delegate one conflict to the resolver agent (`ITERION_CONFLICT_RESOLVER_MODEL`) |
 | `POST` | `/api/runs/{id}/merge/conflicts/finalize` | member | Commit the resolved merge and continue the pipeline |

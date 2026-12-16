@@ -68,7 +68,9 @@ func cloneUntrusted(ctx context.Context, res httpdial.HostResolver, source, ref,
 		return err
 	}
 	defer cleanup()
-	env := append(append(untrustedEnv(), isolation...), Env(endpoint)...)
+	// untrustedEnv comes after the isolation, whose GIT_CONFIG_COUNT=0 would
+	// otherwise end its list.
+	env := append(append(isolation, untrustedEnv()...), Env(endpoint)...)
 	return gitlib.ShallowCloneWithoutLinks(ctx, u.String(), ref, dest, env...)
 }
 

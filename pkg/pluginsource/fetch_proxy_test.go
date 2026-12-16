@@ -173,13 +173,15 @@ func TestFetch_ResetConnectionNamesNoAddress(t *testing.T) {
 }
 
 // A fetch without a team credential offers none of this host's: a .netrc in
-// the server's HOME granting the source's host a login is not read, and an
-// askpass program the server's environment names never runs. The source
-// asks for credentials, so either would be used if it were reachable.
+// the server's HOME granting the source's host a login is not read, an
+// askpass program the server's environment names never runs, and neither
+// does a credential helper or extra header the environment hands git as
+// config. The source asks for credentials, so any of them would be used if
+// it were reachable.
 func TestFetch_WithoutCredentialOffersNoHostCredential(t *testing.T) {
 	t.Setenv(AllowPrivateHostsEnv, "1")
 	noProxy(t)
-	for _, tc := range []struct {
+	cases := []struct {
 		name  string
 		setup func(t *testing.T) (ran string)
 	}{
@@ -192,7 +194,15 @@ func TestFetch_WithoutCredentialOffersNoHostCredential(t *testing.T) {
 			t.Setenv("GIT_ASKPASS", program)
 			return ran
 		}},
-	} {
+	}
+	// A credential the server's environment hands git as config.
+	for _, c := range gitproxytest.AmbientConfigCredentials() {
+		cases = append(cases, struct {
+			name  string
+			setup func(t *testing.T) (ran string)
+		}{c.Name, c.Set})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ran := tc.setup(t)
 			srv, requests, authorized := gitproxytest.ChallengeOrigin(t, false)
@@ -206,7 +216,7 @@ func TestFetch_WithoutCredentialOffersNoHostCredential(t *testing.T) {
 			}
 			if ran != "" {
 				if _, serr := os.Stat(ran); serr == nil {
-					t.Fatal("the askpass program of the server's environment ran")
+					t.Fatal("the credential program of the server's environment ran")
 				}
 			}
 		})
