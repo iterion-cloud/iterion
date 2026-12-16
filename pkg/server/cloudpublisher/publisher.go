@@ -5512,7 +5512,12 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 	// when a credential-pool grant serves the run. It rides the wire below
 	// AND stamps the doc's effective-caps snapshot further down — the same
 	// figure, so the studio never advertises a cap the run does not have.
+	// A max_duration this resume does not ask is the record's replayed, and
+	// the wire says so (ResumeSpec.DurationReplayed): the runner executes an
+	// Exact run's env-read replay on its birth's value, an asked one on the
+	// pod's expansion, and the two can carry the same string.
 	merged := runtime.MergeResumeBudgetAsk(spec.Budget, prior.BudgetOverrides)
+	durationReplayed := runtime.ResumeReplaysDuration(spec.Budget, prior.BudgetOverrides)
 	wire := clampBudgetToGrant(merged, wf, creds.grant, checkpointCostUSD(prior), p.logger, spec.RunID, creds.grants...)
 	var quotaPatch *queue.CodemodeQuotaPatch
 	if quota != (store.CodemodeScratchLimits{}) {
@@ -5540,6 +5545,7 @@ func (p *Publisher) SubmitResume(ctx context.Context, spec runview.ResumeSpec, w
 			AcceptScratchLoss: spec.AcceptScratchLoss,
 			CodemodeQuota:     quotaPatch,
 			Cause:             resumeCauseOfSpec(spec),
+			DurationReplayed:  durationReplayed,
 		},
 		SecretsRef: creds.secretsRef,
 		BundleDEK:  creds.dek,

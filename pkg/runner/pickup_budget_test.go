@@ -13,8 +13,10 @@ import (
 // TestAPickupBudgetDecidesTheBirthsTemplateByItsDelivery is the max_duration
 // a delivery of a run bound Exact × Incarnation executes on (pickupBudget):
 // the birth's value for the templates its birth expanded, the workflow's own
-// and a launch's ask, and the pod's expansion for a resume's own ask. The
-// delivery tells a launch from a resume (msg.Resume), never the run's record:
+// and a launch's ask, replayed by a resume that asks no duration included
+// (ResumeSpec.DurationReplayed), and the pod's expansion for a resume's own
+// ask, the launch's string asked again included. The delivery tells a launch
+// from a resume (msg.Resume), never the run's record:
 // a resume's publisher persists its merged ask (Run.BudgetOverrides) once its
 // message is published, so the pickup reads the record before or after that
 // write, and each resume case runs in both orderings.
@@ -57,6 +59,21 @@ func TestAPickupBudgetDecidesTheBirthsTemplateByItsDelivery(t *testing.T) {
 			msg:    &queue.RunMessage{Resume: &queue.ResumeSpec{}, Budget: &queue.BudgetOverrides{MaxTokens: 1000}},
 			podEnv: map[string]string{launchVar: "3h"},
 			want:   "30m"},
+		{name: "a resume that asks no duration replays the launch's env-read ask the pod expands looser",
+			declared: "2h", run: exact("10m", &store.RunBudgetOverrides{MaxDuration: launchAsk}),
+			msg:    &queue.RunMessage{Resume: &queue.ResumeSpec{DurationReplayed: true}, Budget: &queue.BudgetOverrides{MaxDuration: launchAsk}},
+			podEnv: map[string]string{launchVar: "3h"},
+			want:   "10m"},
+		{name: "a resume that asks no duration replays the launch's bare env-read ask the pod leaves unset",
+			declared: "2h", run: exact("10m", &store.RunBudgetOverrides{MaxDuration: "$" + launchVar}),
+			msg:    &queue.RunMessage{Resume: &queue.ResumeSpec{DurationReplayed: true}, Budget: &queue.BudgetOverrides{MaxDuration: "$" + launchVar}},
+			podEnv: map[string]string{launchVar: ""},
+			want:   "10m"},
+		{name: "a resume that asks the launch's env-read ask again expands it on the pod",
+			declared: "2h", run: exact("10m", &store.RunBudgetOverrides{MaxDuration: launchAsk}),
+			msg:    &queue.RunMessage{Resume: &queue.ResumeSpec{}, Budget: &queue.BudgetOverrides{MaxDuration: launchAsk}},
+			podEnv: map[string]string{launchVar: "3h"},
+			want:   "3h"},
 		{name: "a launch's env-read ask the pod expands looser",
 			declared: "2h", run: exact("10m", &store.RunBudgetOverrides{MaxDuration: launchAsk}),
 			msg:    &queue.RunMessage{Budget: &queue.BudgetOverrides{MaxDuration: launchAsk}},
@@ -75,6 +92,11 @@ func TestAPickupBudgetDecidesTheBirthsTemplateByItsDelivery(t *testing.T) {
 		{name: "a protocol-0 run expands on its pod",
 			declared: envDeclared, run: &store.Run{ID: "run-pickup-budget", FormatVersion: store.RunFormatVersion},
 			msg:    &queue.RunMessage{Budget: &queue.BudgetOverrides{MaxDuration: launchAsk}},
+			podEnv: map[string]string{launchVar: "3h"},
+			want:   "3h"},
+		{name: "a protocol-0 run's resume that asks no duration expands on its pod",
+			declared: envDeclared, run: &store.Run{ID: "run-pickup-budget", FormatVersion: store.RunFormatVersion, BudgetOverrides: &store.RunBudgetOverrides{MaxDuration: launchAsk}},
+			msg:    &queue.RunMessage{Resume: &queue.ResumeSpec{DurationReplayed: true}, Budget: &queue.BudgetOverrides{MaxDuration: launchAsk}},
 			podEnv: map[string]string{launchVar: "3h"},
 			want:   "3h"},
 	}
@@ -100,7 +122,8 @@ func TestAPickupBudgetDecidesTheBirthsTemplateByItsDelivery(t *testing.T) {
 // max_duration of a launch message the runner itself admits as a resume
 // (dispositionForStatus on a run that executed since, redeliveredResume on
 // an orphan's adoption): its ask is the launch's, which its birth expanded,
-// so it executes on the birth's value as its first delivery did. A resume
+// so it executes on the birth's value as its first delivery did, and so does
+// a resume message that replays it (ResumeSpec.DurationReplayed). A resume
 // message redelivered keeps its own ask's expansion on this pod.
 func TestALaunchTheRunnerAdmitsAsAResumeExecutesOnItsBirthsDuration(t *testing.T) {
 	const askVar = "PICKUP_BUDGET_TEST_REDELIVERED_DURATION"
@@ -155,6 +178,12 @@ func TestALaunchTheRunnerAdmitsAsAResumeExecutesOnItsBirthsDuration(t *testing.T
 		{name: "an adopted resume's ask expands on the pod",
 			status: store.RunStatusRunning, resume: &queue.ResumeSpec{}, admit: adopted,
 			ask: "${" + askVar + ":-30m}", podEnv: "4h", want: "4h"},
+		{name: "a redelivered resume that replays the launch's ask keeps the birth",
+			status: store.RunStatusFailedResumable, resume: &queue.ResumeSpec{DurationReplayed: true}, admit: redelivered,
+			ask: "${" + askVar + ":-30m}", podEnv: "4h", want: "30m"},
+		{name: "an adopted resume that replays the launch's ask keeps the birth",
+			status: store.RunStatusRunning, resume: &queue.ResumeSpec{DurationReplayed: true}, admit: adopted,
+			ask: "${" + askVar + ":-30m}", podEnv: "4h", want: "30m"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
