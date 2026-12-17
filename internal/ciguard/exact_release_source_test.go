@@ -286,7 +286,10 @@ func exactIsRefGate(st exactStep) bool {
 }
 
 // exactCode drops comment lines and joins backslash continuations: the text
-// a shell acts on, one logical line per element.
+// a shell acts on, one logical line per element. It is the stateless reading
+// the guards here were written against: a line whose first non-blank
+// character is `#` is a comment, and a line ending in a backslash (blanks
+// after it aside) continues on the next.
 func exactCode(text string) []string {
 	var lines []string
 	var cur strings.Builder
@@ -308,6 +311,197 @@ func exactCode(text string) []string {
 		lines = append(lines, cur.String())
 	}
 	return lines
+}
+
+// exactCodeQuoted is a second reading beside exactCode, closer to what a
+// shell does with quotes and comments. A line is a comment only when it
+// opens a fresh command: no quote is open at its start (a single-, double-
+// or ANSI-C-quoted string runs on across lines, `#` lines included) and no
+// backslash continuation is pending (bash joins the next line, `#` and all,
+// into the command). A line continues only where bash continues it: an odd
+// run of backslashes at its very end, outside a comment and outside a
+// single- or ANSI-C-quoted string (`echo a\\` ends its command, `echo x # y\`
+// too). The quote state is read line by line, without heredocs or nested
+// substitutions; it can stay open past the line bash closes it on, so this
+// reading is taken beside exactCode's and never instead of it.
+func exactCodeQuoted(text string) []string {
+	var lines []string
+	var cur strings.Builder
+	quote, pending := byte(0), false
+	for _, line := range strings.Split(text, "\n") {
+		if quote == 0 && !pending && strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		var codeEnd int
+		quote, codeEnd = exactQuoteAfter(line, quote)
+		run := len(line) - len(strings.TrimRight(line, `\`))
+		if codeEnd == len(line) && run%2 == 1 && quote != '\'' && quote != 'a' {
+			cur.WriteString(strings.TrimSuffix(line, `\`))
+			pending = true
+			continue
+		}
+		pending = false
+		cur.WriteString(line)
+		if strings.TrimSpace(cur.String()) != "" {
+			lines = append(lines, cur.String())
+		}
+		cur.Reset()
+	}
+	if strings.TrimSpace(cur.String()) != "" {
+		lines = append(lines, cur.String())
+	}
+	return lines
+}
+
+// exactCodeParity is the third reading: like exactCodeQuoted, but a line
+// continues on an odd run of trailing backslashes whatever its quote or
+// comment state. Where the state is misread, this reading still joins the
+// next line — and keeps it, whatever starts it, instead of dropping a `#`
+// line bash runs.
+func exactCodeParity(text string) []string {
+	var lines []string
+	var cur strings.Builder
+	quote, pending := byte(0), false
+	for _, line := range strings.Split(text, "\n") {
+		if quote == 0 && !pending && strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		quote, _ = exactQuoteAfter(line, quote)
+		if run := len(line) - len(strings.TrimRight(line, `\`)); run%2 == 1 {
+			cur.WriteString(strings.TrimSuffix(line, `\`))
+			pending = true
+			continue
+		}
+		pending = false
+		cur.WriteString(line)
+		if strings.TrimSpace(cur.String()) != "" {
+			lines = append(lines, cur.String())
+		}
+		cur.Reset()
+	}
+	if strings.TrimSpace(cur.String()) != "" {
+		lines = append(lines, cur.String())
+	}
+	return lines
+}
+
+// exactCodeAll is what a scan reads: the lines of the three readings,
+// exactCode's first. A line any one finds is read, so a scan reads every
+// line exactCode alone reads, and also a `#` line inside an open quote or
+// after a continuation, a line a trailing `echo a\\` or a backslash in a
+// comment does not glue to the next, and a continuation the stateful reading
+// missed.
+func exactCodeAll(text string) []string {
+	out := exactCode(text)
+	for _, r := range [][]string{exactCodeQuoted(text), exactCodeParity(text)} {
+		for _, l := range r {
+			if !slices.Contains(out, l) {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+// exactQuoteAfter reads one line of shell from the quote open at its start
+// (0 for none, the single or double quote character, or 'a' for an ANSI-C
+// string) and returns the quote open at its end, and where the line's code
+// ends: at a comment, or at its length. Outside quotes, a backslash escapes
+// the next character and a `#` that starts a word ends the line's code;
+// inside double quotes and ANSI-C strings, a backslash escapes the next
+// character; inside single quotes, nothing does. A `${…}` parameter
+// expansion or `$(…)` substitution is read as one unit with its own quotes
+// (exactSkipExpansion): a `#` inside it starts no comment, and a quote
+// inside it neither closes nor opens one outside.
+func exactQuoteAfter(line string, quote byte) (byte, int) {
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch quote {
+		case '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case '"', 'a':
+			switch {
+			case c == '\\':
+				i++
+			case quote == '"' && c == '$' && i+1 < len(line) && (line[i+1] == '(' || line[i+1] == '{'):
+				i = exactSkipExpansion(line, i) - 1
+			case quote == '"' && c == '"', quote == 'a' && c == '\'':
+				quote = 0
+			}
+		default:
+			switch {
+			case c == '\\':
+				i++
+			case c == '$' && i+1 < len(line) && (line[i+1] == '(' || line[i+1] == '{'):
+				i = exactSkipExpansion(line, i) - 1
+			case c == '\'' && i > 0 && line[i-1] == '$':
+				quote = 'a'
+			case c == '\'' || c == '"':
+				quote = c
+			case c == '#' && (i == 0 || strings.ContainsRune(" \t;&|()", rune(line[i-1]))):
+				return 0, i
+			}
+		}
+	}
+	return quote, len(line)
+}
+
+// exactSkipExpansion reads the `${…}` expansion or `$(…)` substitution that
+// starts at line[i] (the `$`) and returns the index just past its closing
+// brace or parenthesis, or len(line) when it is left open on the line.
+// Within it quotes pair among themselves: in `"$(printf '%s' " #")"` the
+// inner quotes are the substitution's own, and the `#` is text.
+func exactSkipExpansion(line string, i int) int {
+	open, close := byte('{'), byte('}')
+	if line[i+1] == '(' {
+		open, close = '(', ')'
+	}
+	depth, q := 1, byte(0)
+	j := i + 2
+	for ; j < len(line) && depth > 0; j++ {
+		ch := line[j]
+		switch {
+		case q == '\'':
+			if ch == '\'' {
+				q = 0
+			}
+		case q == '"':
+			switch ch {
+			case '\\':
+				j++
+			case '"':
+				q = 0
+			}
+		case ch == '\\':
+			j++
+		case ch == '\'' || ch == '"':
+			q = ch
+		case ch == open:
+			depth++
+		case ch == close:
+			depth--
+		}
+	}
+	return j
+}
+
+// exactStripComments cuts each line of a shell text at the `#` that opens a
+// comment: one that starts a word outside quotes, read with the quote
+// exactQuoteAfter carries from line to line.
+func exactStripComments(text string) string {
+	var b strings.Builder
+	var quote byte
+	for i, line := range strings.Split(text, "\n") {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		var codeEnd int
+		quote, codeEnd = exactQuoteAfter(line, quote)
+		b.WriteString(line[:codeEnd])
+	}
+	return b.String()
 }
 
 func exactUnquote(v string) string {
@@ -342,7 +536,7 @@ func stepShipMarkers(step exactStep) []string {
 	if strings.HasPrefix(uses, "docker://") || strings.HasPrefix(uses, "./") {
 		markers = append(markers, "uses "+step.Uses+", whose steps this guard cannot read")
 	}
-	for _, line := range exactCode(step.Run) {
+	for _, line := range exactCodeAll(step.Run) {
 		for _, m := range exactShipCommand.FindAllString(line, -1) {
 			markers = append(markers, "runs "+strings.TrimSpace(m))
 		}
@@ -355,7 +549,7 @@ func stepShipMarkers(step exactStep) []string {
 		if !ok {
 			continue
 		}
-		for _, line := range exactCode(input) {
+		for _, line := range exactCodeAll(input) {
 			for _, m := range exactShipCommand.FindAllString(line, -1) {
 				markers = append(markers, fmt.Sprintf("hands its %s input %s", key, strings.TrimSpace(m)))
 			}
@@ -367,7 +561,7 @@ func stepShipMarkers(step exactStep) []string {
 // exactScriptRefs lists the repository scripts code names.
 func exactScriptRefs(code string) []string {
 	var refs []string
-	for _, line := range exactCode(code) {
+	for _, line := range exactCodeAll(code) {
 		for _, m := range exactScriptRef.FindAllStringSubmatch(line, -1) {
 			refs = append(refs, m[1])
 		}
@@ -1196,7 +1390,7 @@ func (tree exactTree) exactScriptShipMarkers(step exactStep, dir string, strict,
 		}
 	}
 	shipMarkers := func(via, text string) {
-		for _, line := range exactCode(text) {
+		for _, line := range exactCodeAll(text) {
 			for _, m := range exactShipCommand.FindAllString(line, -1) {
 				markers = append(markers, fmt.Sprintf("%sruns %s", via, strings.TrimSpace(m)))
 			}
@@ -1463,7 +1657,7 @@ func exactShippingLines(text []byte) string {
 		return v.(string)
 	}
 	var kept []string
-	for _, line := range exactCode(string(text)) {
+	for _, line := range exactCodeAll(string(text)) {
 		if exactShipCommand.MatchString(line) || exactImageBuild.MatchString(line) {
 			kept = append(kept, line)
 		}
@@ -1636,7 +1830,7 @@ func exactClassName(name string) string {
 // exactRunShipsOnly reports whether every ship marker of a run script is
 // one re matches; an image build that pushes passes only when pushes is set.
 func exactRunShipsOnly(run string, re *regexp.Regexp, pushes bool) bool {
-	for _, line := range exactCode(run) {
+	for _, line := range exactCodeAll(run) {
 		for _, m := range exactShipCommand.FindAllString(line, -1) {
 			if !re.MatchString(m) {
 				return false
@@ -1795,7 +1989,7 @@ func (tree exactTree) exactBinaryWorkflowFindings(name string) []string {
 				findings = append(findings, fmt.Sprintf("%s: [route] sets %s, which hands its go commands' builds to code this guard cannot read", where, k))
 			}
 		}
-		for _, line := range exactCode(run) {
+		for _, line := range exactCodeAll(run) {
 			if (strings.Contains(line, "GITHUB_ENV") || strings.Contains(line, "GITHUB_PATH")) && exactEnvWrites[strings.TrimSpace(line)] == "" {
 				findings = append(findings, fmt.Sprintf("%s: [route] writes %q, a GITHUB_ENV or GITHUB_PATH line exactEnvWrites does not list: it can hand every later step's commands to code this guard cannot read", where, strings.TrimSpace(line)))
 			}
@@ -1991,7 +2185,7 @@ func (tree exactTree) exactImageBuilds() (dockerfiles, contexts, findings []stri
 		if !present {
 			continue
 		}
-		for _, line := range exactCode(tree.texts[name]) {
+		for _, line := range exactCodeAll(tree.texts[name]) {
 			if regexp.MustCompile(`(?:^|\s)(?:target:|--target\b|"target"\s*:)`).MatchString(line) {
 				findings = append(findings, fmt.Sprintf("%s: [image] selects a build target (%q): the image is the Dockerfile's last stage, which the probe gates", where, strings.TrimSpace(line)))
 			}
@@ -2042,7 +2236,7 @@ func (tree exactTree) exactImageBuilds() (dockerfiles, contexts, findings []stri
 						dockerfiles = append(dockerfiles, path.Join(m[1], m[2]))
 					}
 				}
-				for _, line := range exactCode(step.Run) {
+				for _, line := range exactCodeAll(step.Run) {
 					loc := exactImageBuild.FindStringIndex(line)
 					if loc == nil {
 						continue
@@ -2093,7 +2287,7 @@ func (tree exactTree) exactTaskClosure(t *testing.T, tf exactTaskfile) (map[stri
 		wf := tree.workflows[name]
 		for _, jobName := range slices.Sorted(maps.Keys(wf.Jobs)) {
 			for _, step := range wf.Jobs[jobName].Steps {
-				for _, line := range exactCode(step.Run) {
+				for _, line := range exactCodeAll(step.Run) {
 					for _, m := range exactTaskCall.FindAllStringSubmatch(line, -1) {
 						re := regexp.MustCompile("^" + exactTaskVar.ReplaceAllString(regexp.QuoteMeta(m[1]), "[^:]+") + "$")
 						matched := 0
