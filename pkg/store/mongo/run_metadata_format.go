@@ -246,9 +246,10 @@ func projectedRunDataHeader(ctx context.Context, raw bson.Raw) (store.RunDataHea
 // requirement, as the filesystem's requireRunJSONStorage does for a run whose
 // marker exists: raw is decoded again under the binding of its own header,
 // and ctx comes back bound to that header, so the deletion's later reads,
-// namespaces and transaction hold that incarnation. A record that is no
-// tombstone LoadRun reads, or that this second decode refuses, keeps
-// refusal.
+// namespaces and transaction hold that incarnation, and the tombstone's
+// cleanup state is read as every deletion reads it (valueCleanupPending). A
+// record that is no tombstone LoadRun reads keeps refusal; a record the
+// second decode refuses answers refusal and that decode's error.
 func decidedDeletion(ctx context.Context, runs *mongo.Collection, raw bson.Raw, refusal error) (context.Context, *store.Run, error) {
 	if !errors.Is(refusal, store.ErrRunDataBindingRequired) {
 		return ctx, nil, refusal
@@ -258,18 +259,21 @@ func decidedDeletion(ctx context.Context, runs *mongo.Collection, raw bson.Raw, 
 	}
 	header, err := projectedRunDataHeader(ctx, raw)
 	if err != nil {
-		return ctx, nil, refusal
+		return ctx, nil, fmt.Errorf("%w: %w", refusal, err)
 	}
 	binding, err := store.CaptureRunDataBinding(header)
 	if err != nil {
-		return ctx, nil, refusal
+		return ctx, nil, fmt.Errorf("%w: %w", refusal, err)
 	}
 	bound, err := store.WithRunDataBinding(ctx, binding)
 	if err != nil {
-		return ctx, nil, refusal
+		return ctx, nil, fmt.Errorf("%w: %w", refusal, err)
 	}
 	tombstone, _, err := decodeRunFormatRecord(bound, runs, raw, false, false)
-	if err != nil || tombstone == nil || tombstone.DeletedAt == nil {
+	if err != nil {
+		return ctx, nil, fmt.Errorf("%w: %w", refusal, err)
+	}
+	if tombstone == nil || tombstone.DeletedAt == nil {
 		return ctx, nil, refusal
 	}
 	return bound, tombstone, nil

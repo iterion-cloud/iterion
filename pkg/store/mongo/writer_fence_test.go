@@ -575,13 +575,185 @@ func finishMongoDeletion(ctx context.Context, s *Store, writer, id string) (int,
 	return s.PruneDeletionMarkers(ctx, time.Now())
 }
 
+// TestWriterFenceMongoKeepsAnUndecidedDeletionRefused gives DeleteRun,
+// unbound and bound to the run's header, and an unbound prune, on the
+// protocol-1 fixture, a tombstone whose deletion they must not finish. A
+// tombstone without its cleanup state (valueCleanupPendingField), the shape a
+// binary blind to the data header leaves, is refused, the state named, by
+// every one of them (valueCleanupPending): none takes its cleanup as complete
+// or reaps it, and every document, blob and scratch path, the note in the
+// run's incarnation namespace included, is unchanged. A record whose deletion
+// mark LoadRun's decode refuses answers each DeleteRun with that decode's
+// error, an unbound one with the unbound refusal too, both in the chain, and
+// is skipped by the prune, as a protocol-0 record whose mark LoadRun refuses
+// is, so the protocol-0 tombstone beside it is reaped and nothing else
+// changes. A build without iterion_exact refuses every call with the
+// capability fence, nothing changed.
+func TestWriterFenceMongoKeepsAnUndecidedDeletionRefused(t *testing.T) {
+	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
+	}
+	const legacy = "zzz-legacy-tombstone"
+	at := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Millisecond)
+	shapes := map[string]bson.M{
+		"unrecorded cleanup": {"$set": bson.M{"deleted_at": at, "status": "deleted"}, "$unset": bson.M{valueCleanupPendingField: ""}},
+		"undecodable mark":   {"$set": bson.M{"deleted_at": at, "Deleted_At": "not a date", "status": "deleted", valueCleanupPendingField: false}},
+	}
+	for shape, update := range shapes {
+		for _, writer := range []string{"DeleteRun", "bound DeleteRun", "PruneDeletionMarkers"} {
+			t.Run(shape+"/"+writer, func(t *testing.T) {
+				t.Parallel()
+				s, ctx := protocolOneMongoRun(t)
+				// The incarnation object namespaces a protocol-1 delete resolves
+				// before its tombstone transaction, so the call meets the state.
+				s.blob = &namespaceInboxBlob{&valueFormatTestBlob{newInMemoryBlob(), newInMemoryBlob()}}
+				bound := boundMongoFenceRun(t, ctx, s)
+				strictMongoNote(t, ctx, s)
+				if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": storetest.FenceRun}, update); err != nil {
+					t.Fatal(err)
+				}
+				skipped := storetest.ProtocolOneStorage && shape == "undecodable mark" && writer == "PruneDeletionMarkers"
+				if skipped {
+					if _, err := s.CreateRun(ctx, legacy, "wf", nil); err != nil {
+						t.Fatal(err)
+					}
+					if err := s.DeleteRun(ctx, legacy); err != nil {
+						t.Fatal(err)
+					}
+					stageMongoTombstone(t, ctx, s, legacy, false)
+				}
+				tombstone := rawRun(t, s, ctx, storetest.FenceRun)
+				before := mongoDigest(t, s)
+				var reaped int
+				var err error
+				if writer == "bound DeleteRun" {
+					err = s.DeleteRun(bound, storetest.FenceRun)
+				} else {
+					reaped, err = finishMongoDeletion(ctx, s, writer, storetest.FenceRun)
+				}
+				changed := diffMongoDigest(before, mongoDigest(t, s))
+				if skipped {
+					if err != nil || reaped != 1 {
+						t.Fatalf("the prune over a protocol-1 record whose mark LoadRun refuses = %d, %v; want it skipped and the protocol-0 tombstone reaped", reaped, err)
+					}
+					for _, c := range changed {
+						if !strings.Contains(c, legacy) {
+							t.Errorf("the prune changed %s; want the protocol-0 tombstone %s removed and nothing else", c, legacy)
+						}
+					}
+					if after := rawRun(t, s, ctx, storetest.FenceRun); !bytes.Equal(after, tombstone) {
+						t.Fatalf("the prune rewrote the protocol-1 record it skips:\n%v\nwas\n%v", after, tombstone)
+					}
+					return
+				}
+				if err == nil || reaped != 0 || len(changed) > 0 {
+					t.Fatalf("%s on the %s protocol-1 tombstone = %d, %v, changed %v; want it refused and no change", writer, shape, reaped, err, changed)
+				}
+				if !storetest.ProtocolOneStorage {
+					if !errors.Is(err, store.ErrRunDataCapability) {
+						t.Fatalf("%s on the %s protocol-1 tombstone in a build without iterion_exact = %v, want %v", writer, shape, err, store.ErrRunDataCapability)
+					}
+					return
+				}
+				switch shape {
+				case "unrecorded cleanup":
+					if !strings.Contains(err.Error(), "records no cleanup state ("+valueCleanupPendingField+")") {
+						t.Errorf("%s on a protocol-1 tombstone without its cleanup state = %v; want the refusal to name %s", writer, err, valueCleanupPendingField)
+					}
+				case "undecodable mark":
+					if !errors.Is(err, store.ErrRunMetadataUndecodable) || (writer == "DeleteRun") != errors.Is(err, store.ErrRunDataBindingRequired) {
+						t.Errorf("%s on a protocol-1 record whose mark LoadRun refuses = %v; want the decode's %v in the chain, and %v for an unbound delete only", writer, err, store.ErrRunMetadataUndecodable, store.ErrRunDataBindingRequired)
+					}
+				}
+			})
+		}
+	}
+}
+
+// boundMongoFenceRun returns ctx bound to the header of the protocol-1
+// fixture as an observation of the live run gives it.
+func boundMongoFenceRun(t *testing.T, ctx context.Context, s *Store) context.Context {
+	t.Helper()
+	header, err := s.ObserveRunDataHeader(ctx, storetest.FenceRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.CaptureRunDataBinding(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := store.WithRunDataBinding(ctx, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bound
+}
+
+// TestWriterFenceMongoDecidedDeletionJudgesAnUnboundRefusalOnly witnesses,
+// one scenario each, the two guards of decidedDeletion on a decided
+// protocol-1 tombstone, its cleanup completed: a refusal other than
+// store.ErrRunDataBindingRequired, and a refusal met under a binding (here
+// the tombstone's own), come back as they were, ctx unchanged and no run,
+// though the second decode under the tombstone's header accepts the record
+// in the iterion_exact build. The unbound binding refusal itself is judged
+// again: the iterion_exact build answers the tombstone and ctx bound to its
+// header; a build without it, that refusal and the capability fence's.
+func TestWriterFenceMongoDecidedDeletionJudgesAnUnboundRefusalOnly(t *testing.T) {
+	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
+	}
+	s, ctx := protocolOneMongoRun(t)
+	stageMongoTombstone(t, ctx, s, storetest.FenceRun, false)
+	_, raw, err := s.readRunFormatMetadata(ctx, storetest.FenceRun)
+	if !errors.Is(err, storetest.UnboundProtocolOneRefusal) || raw == nil {
+		t.Fatalf("fixture premise: the unbound read of the decided tombstone = %v, want %v and the record", err, storetest.UnboundProtocolOneRefusal)
+	}
+	header, err := projectedRunDataHeader(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.CaptureRunDataBinding(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := store.WithRunDataBinding(ctx, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		ctx     context.Context
+		refusal error
+	}{
+		"another refusal":         {ctx, fmt.Errorf("%w: another refusal", store.ErrRunDataIdentityChanged)},
+		"a refusal under binding": {bound, store.ErrRunDataBindingRequired},
+	} {
+		c, r, err := decidedDeletion(tc.ctx, s.runs, raw, tc.refusal)
+		if c != tc.ctx || r != nil || err != tc.refusal {
+			t.Errorf("decidedDeletion of %s = ctx kept %t, run %v, %v; want ctx, no run and %v as they were", name, c == tc.ctx, r, err, tc.refusal)
+		}
+	}
+	c, r, err := decidedDeletion(ctx, s.runs, raw, store.ErrRunDataBindingRequired)
+	if !storetest.ProtocolOneStorage {
+		if c != ctx || r != nil || !errors.Is(err, store.ErrRunDataBindingRequired) || !errors.Is(err, store.ErrRunDataCapability) {
+			t.Fatalf("decidedDeletion of the unbound refusal in a build without iterion_exact = ctx kept %t, run %v, %v; want ctx, no run, the refusal and %v", c == ctx, r, err, store.ErrRunDataCapability)
+		}
+		return
+	}
+	if err != nil || r == nil || r.DeletedAt == nil {
+		t.Fatalf("decidedDeletion of the unbound refusal = %v, %v; want the decided tombstone", r, err)
+	}
+	if b, ok := store.RunDataBindingFrom(c); !ok || b.Header() != header {
+		t.Fatalf("decidedDeletion bound ctx to %+v (%t), want the tombstone's own header %+v", b.Header(), ok, header)
+	}
+}
+
 // mongoWriterFenceCrossRunWriters are the methods of
 // storetest.WriterFenceNotRunScoped that reach a run's data on the Mongo
 // store and hold the writer fence on a protocol-1 run.
 // TestWriterFenceMongoCrossRunWritersHoldProtocolOne gives each its runtime
 // twin.
 var mongoWriterFenceCrossRunWriters = map[string]string{
-	"PruneDeletionMarkers": "the reap of an aged tombstone reads its record through decodeRunFormatRecord and the writer fence of a decided deletion (decidedDeletion): a build without iterion_exact refuses the call at a protocol-1 tombstone before it is reaped; the iterion_exact build, which stores protocol 1, reaps it",
+	"PruneDeletionMarkers": "the reap of an aged tombstone reads its record through decodeRunFormatRecord and the writer fence of a decided deletion (decidedDeletion): a build without iterion_exact refuses the call at a protocol-1 tombstone before it is reaped; the iterion_exact build, which stores protocol 1, reaps it once its tombstone records its cleanup completed",
 	"PutIRBlob":            "every run the key belongs to meets the writer fence first (fenceIRBlobOwners): a protocol-1 owner is refused before the ledger record and the object, for each shape of the run's IR family",
 }
 
@@ -598,7 +770,7 @@ func TestWriterFenceMongoCrossRunWritersHoldProtocolOne(t *testing.T) {
 		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
 	}
 	// named is whether the refusal names the protocol-1 run; decided is a
-	// call on a run whose tombstone exists.
+	// call on a run whose tombstone records its cleanup completed.
 	type twin struct {
 		writer  string
 		setup   func(ctx context.Context, s *Store) error
@@ -621,7 +793,7 @@ func TestWriterFenceMongoCrossRunWritersHoldProtocolOne(t *testing.T) {
 		"PruneDeletionMarkers": {
 			writer: "PruneDeletionMarkers",
 			setup: func(ctx context.Context, s *Store) error {
-				_, err := s.runs.UpdateOne(ctx, bson.M{"_id": storetest.FenceRun}, bson.M{"$set": bson.M{"deleted_at": time.Now().Add(-48 * time.Hour)}})
+				_, err := s.runs.UpdateOne(ctx, bson.M{"_id": storetest.FenceRun}, bson.M{"$set": bson.M{"deleted_at": time.Now().Add(-48 * time.Hour), valueCleanupPendingField: false}})
 				return err
 			},
 			call: func(ctx context.Context, s *Store) (int64, error) {
@@ -870,6 +1042,8 @@ func mongoDigest(t *testing.T, s *Store) map[string]string {
 	case *inMemoryBlob:
 		spaces["blob/"] = b
 	case *valueFormatTestBlob:
+		spaces["blob/"], spaces["blob-exact/"] = b.inMemoryBlob, b.exact
+	case *namespaceInboxBlob:
 		spaces["blob/"], spaces["blob-exact/"] = b.inMemoryBlob, b.exact
 	default:
 		t.Fatalf("writer fence digest needs an in-memory blob, got %T", s.blob)
