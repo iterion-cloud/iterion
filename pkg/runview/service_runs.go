@@ -97,7 +97,11 @@ var ErrRunNotDeletable = store.ErrRunNotDeletable
 //
 // The run is read through the read door and deleted under the binding it
 // observed: the delete removes the run the guard judged, never a successor
-// born under the ID since.
+// born under the ID since. A delete that stopped part-way leaves its marker
+// beside the record, so the door answers ErrRunDeleted to a retry and
+// `iterion runs prune` finishes the removal; a retry that finishes it needs
+// a store delete that decides under the store's own locks (#4479), which no
+// call under the caller's context can be.
 func (s *Service) DeleteRunCtx(ctx context.Context, runID string) error {
 	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
