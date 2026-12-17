@@ -11,25 +11,43 @@ pkg/backend/delegate/codemode_state.go	decodeStatePayload	1	typed: the codemode 
 pkg/backend/delegate/codex.go	inspectCodexRollout	1	frozen: codex's rollout file, refused for an Exact run's task before it runs
 pkg/backend/delegate/codex_web_search.go	codexCompletedToolErrored	1	frozen: codex's web-search event, refused for an Exact run's task before it runs
 pkg/backend/delegate/grok.go	parseGrokOutput	1	frozen: grok's answer, refused for an Exact run's task before it runs
+pkg/backend/delegate/io.go	(*IOTask).UnmarshalJSON	2	config: the task envelope's injected settings hooks (InjectedHooks), its one untyped field
+pkg/backend/delegate/io.go	DecodeIOResult	1	legacy: the legacy arm of a result envelope's reading, its Output read by json.Unmarshal as a legacy run has always read; the exact arm reads Output through delegate.ValueContract.DecodeObject
+pkg/backend/delegate/multiplexer.go	(*Multiplexer).Run	1	config: a permission ask's rule marker (PermissionAskData.Marker), from the operator's policy, display and audit only; the ask's input crosses as json.RawMessage
+pkg/backend/delegate/multiplexer.go	decodeEventData	1	legacy: the legacy arm of a relayed event's reading, as a legacy run has always read; the exact arm reads its payload through delegate.ValueContract.DecodeObject
 pkg/backend/delegate/opencode.go	parseOpenCodeOutput	1	frozen: opencode's answer, refused for an Exact run's task before it runs
 pkg/backend/delegate/parse.go	structuredObject	3	frozen: parseSDKOutput's structured answer, read for claude_code, codex, pi and the CLI agents only, every one refused for an Exact run's task before it runs
+pkg/backend/delegate/pi_ctrl.go	piEvaluatePermission	1	frozen: pi's permission request, its input read for the gate; pi is refused an Exact run's task before it runs
 pkg/backend/delegate/value_contract.go	ValueContract.DecodeObject	1	legacy: the legacy arm of the contract's object reading, json.Unmarshal as a legacy run has always read
 pkg/backend/delegate/value_contract.go	ValueContract.DecodeValue	1	legacy: the legacy arm of the contract's value reading, json.Unmarshal as a legacy run has always read
 pkg/backend/mcp/manager.go	decodeCallArguments	1	legacy: the legacy arm of an MCP call's arguments, json.Unmarshal as a legacy run has always read; the exact arm reads through delegate.ValueContract.DecodeObject
+pkg/backend/model/claw_backend.go	(*ClawBackend).Execute	2	transcript: the paused or completed conversation a node resumes or continues
 pkg/backend/model/claw_backend.go	(*ClawBackend).multiplexerHandler	1	decision: a forwarded call's arguments, read for the permission gate while the call runs on the raw bytes
 pkg/backend/model/claw_backend.go	applyAsyncAskExecs	1	tool: ask_user_async's own question and options
 pkg/backend/model/claw_sandbox_approval.go	(*ClawBackend).servePermissionAsk	1	decision: a permission ask's captured arguments, read for the gate while the approval binds the raw bytes
+pkg/backend/model/claw_step_budget.go	(*crossingTurns).observe	1	transcript: a conversation snapshot, read to count its turns
+pkg/backend/model/claw_step_budget.go	carriedConversation	2	transcript: the conversation a task resumes or continues, read to count its turns
+pkg/backend/model/claw_step_budget.go	newCrossingTurns	1	transcript: a replayed conversation, read to count its turns
 pkg/backend/model/executor.go	clawToolHint	1	decision: a tool input's string hint for a log line
+pkg/backend/model/executor_persist.go	(*ClawExecutor).UnpackSession	1	transcript: a persisted session's conversation (session: persist)
+pkg/backend/model/executor_reask.go	(*ClawExecutor).completedClawConversation	1	transcript: the answered pause's conversation a schema re-ask continues
 pkg/backend/model/executor_tool_action.go	decodeJSONValue	1	lexeme: an action parameter's JSON text, read with UseNumber
 pkg/backend/model/executor_toolresolve.go	(*ClawExecutor).scopeMCPServerNamingTool	1	decision: the MCP server an mcp tool call names, read to allow the call while it runs on the raw bytes
 pkg/backend/model/generation.go	assistantToolUseMessage	1	lexeme: a tool_use block's input replayed in the conversation, read with UseNumber
 pkg/backend/model/generation.go	decodeStructured	1	legacy: a structured answer of a typed T, and the legacy arm of an object answer; the exact arm reads through delegate.ValueContract.DecodeObject
 pkg/backend/model/generation_toolexec.go	executeOneToolWithApproval	1	decision: a tool call's arguments for the hooks and the permission gate, while the tool runs on the raw bytes
+pkg/backend/model/sandbox_relay.go	ApplyRelayedEvent	1	transcript: a relayed turn's conversation snapshot
 pkg/backend/model/sandbox_relay.go	decodeRelayed	1	typed: a relayed payload's typed wire form; its tool inputs and outputs are json.RawMessage, re-encoded from the lexemes an exact crossing decodes
 pkg/backend/model/sandbox_relay.go	relayEnvelope	1	lexeme: the relayed payload's map, read with UseNumber so a tool input crosses as the model wrote it
 pkg/backend/model/schema_shape.go	explicitSchemaShapeError	1	config: a node's declared output schema
+pkg/backend/model/session.go	(*nodeSessionStore).SaveSnapshot	1	transcript: a session's conversation snapshot
+pkg/backend/model/session.go	constrainSessionSnapshotForWire	1	transcript: a session's conversation snapshot, cut to the wire's bound
+pkg/backend/model/session.go	sanitizeClawPersistResume	1	transcript: the conversation a persisted session resumes
 pkg/backend/model/structured_recovery.go	endingShapedObject	1	decision: whether the reasoning's tail is an object of the schema's shape; the answer is read through the run's value contract
 pkg/backend/model/structured_recovery.go	wholeShapedObject	1	decision: whether the text is an object of the schema's shape; the answer is read through the run's value contract
 pkg/backend/tool/classifier.go	decodeArgs	1	decision: a tool call's arguments, read to classify the call while it runs on the raw bytes
 pkg/backend/tool/claw_builtins.go	registerClawTool	1	tool: a claw built-in's own arguments, consumed by the built-in; a built-in that forwards them into its result or an outbound request (clawBuiltinSpec.forwardsArguments: structured_output, remote_trigger) reads them through delegate.ValueContract.DecodeObject in an Exact run
+pkg/backend/tool/image_result.go	ImageResultContent	1	tool: the read_image built-in's own result, its text and image blocks; no block's tool input is read
 pkg/backend/tool/schema.go	SchemaFingerprint	1	config: a tool's declared input schema, read to fingerprint it
+pkg/connector/exec/exec.go	decodeJSON	1	legacy: a connector answer's reading with Executor.PreciseNumbers off, as a legacy run has always read; an Exact run's action node sets PreciseNumbers (decodePreciseJSON)
+pkg/connector/exec/exec.go	decodePreciseJSON	2	lexeme: a connector answer and its trailing-value check, read with UseNumber (Executor.PreciseNumbers)

@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/types"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,20 +35,27 @@ import (
 //   - TestValuePathDecodeCensusRefusesAPlantedDecode: a decode planted in a
 //     value-path function is off the census and refused.
 //
-// A binary64 sink is a target whose type, behind its pointer, is an
-// interface (`any`), a type parameter, or a map, slice or array whose
-// elements are one: what encoding/json fills with float64 numbers. A target
+// A binary64 sink is a target whose type, behind its pointers, is an
+// interface (`any`), a type parameter, a map, slice or array whose elements
+// are one, or a struct with a field encoding/json fills that is one (an
+// exported or promoted field no `json:"-"` tag skips and no shallower field
+// of its JSON name shadows): what encoding/json fills with float64 numbers.
+// So the exact arm of delegate.DecodeIOResult, whose json.RawMessage Output
+// shadows IOResult.Output, is no sink, and its legacy arm is one. A target
 // with its own UnmarshalJSON decodes itself and is no sink; its body is
-// judged where it calls the decoder. A struct target is judged by its type's
-// own decode, not walked: a struct holding an untyped field (IOResult.Output)
-// is read by the transport's own reader (delegate.DecodeIOResult), whose
-// exact arm this guard cannot see into — the witnesses of
-// pkg/backend/model/exact_transport_test.go hold those.
+// judged where it calls the decoder. A decoder taken as a value
+// (`decode := json.Unmarshal`, a method value `dec.Decode`, an argument) is
+// a site whatever it decodes into: the guard cannot see its target.
 //
-// A decode inside a dependency is out of the guard's reach: the MCP client
+// A decode outside the swept packages is out of the guard's reach, and the
+// path that reaches it is held where it enters them. The MCP client
 // (go-sdk) decodes a tool's structuredContent into binary64 numbers before
 // pkg/backend/mcp reads it, so its reader refuses it in an Exact run
 // (exactStructuredRefusal), held by pkg/backend/mcp/exact_values_test.go.
+// The board's native action transport (pkg/dispatcher/native/boardops)
+// decodes its answer into binary64 numbers, so the executor refuses an Exact
+// run's call to it before it runs (refuseInexactActionTransport), held by
+// pkg/backend/model/exact_actions_test.go.
 //
 // The census is debt with an owner, not a licence (valuePathDecodeTags): a
 // new value-path decode goes through the run's value contract, not onto the
@@ -55,12 +63,14 @@ import (
 
 // valuePathPackages are the packages a run's values cross a backend or a
 // sandbox in: the tools a node calls (the registry and the MCP client) among
-// them, since a tool node's output is its tool's text.
+// them, since a tool node's output is its tool's text, and the connector
+// executor, whose decoded answer is an action node's output.
 var valuePathPackages = []string{
 	"github.com/iterion-cloud/iterion/pkg/backend/delegate",
 	"github.com/iterion-cloud/iterion/pkg/backend/mcp",
 	"github.com/iterion-cloud/iterion/pkg/backend/model",
 	"github.com/iterion-cloud/iterion/pkg/backend/tool",
+	"github.com/iterion-cloud/iterion/pkg/connector/exec",
 	"github.com/iterion-cloud/iterion/pkg/scripthost",
 }
 
@@ -94,23 +104,44 @@ type valuePathDecodeEntry struct {
 	line   int
 }
 
-// isJSONDecode reports which argument of call is its decode target: the
-// second of encoding/json.Unmarshal, the first of (*json.Decoder).Decode.
-func jsonDecodeTarget(info *types.Info, call *ast.CallExpr) (ast.Expr, bool) {
-	var id *ast.Ident
+// jsonDecodeIdent is the identifier call names its function by: the call
+// itself for `f(...)`, the selector for `x.f(...)`; nil for any other form.
+func jsonDecodeIdent(call *ast.CallExpr) *ast.Ident {
 	switch fun := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
-		id = fun
+		return fun
 	case *ast.SelectorExpr:
-		id = fun.Sel
-	default:
-		return nil, false
+		return fun.Sel
+	}
+	return nil
+}
+
+// jsonDecodeName is the decoder id refers to — encoding/json.Unmarshal or
+// (*encoding/json.Decoder).Decode — or "".
+func jsonDecodeName(info *types.Info, id *ast.Ident) string {
+	if id == nil {
+		return ""
 	}
 	fn, ok := info.Uses[id].(*types.Func)
 	if !ok {
-		return nil, false
+		return ""
 	}
-	switch fn.Origin().FullName() {
+	switch name := fn.Origin().FullName(); name {
+	case "encoding/json.Unmarshal", "(*encoding/json.Decoder).Decode":
+		return name
+	}
+	return ""
+}
+
+// jsonDecodeFunc reports whether id refers to a JSON decoder.
+func jsonDecodeFunc(info *types.Info, id *ast.Ident) bool {
+	return jsonDecodeName(info, id) != ""
+}
+
+// jsonDecodeTarget reports which argument of call is its decode target: the
+// second of encoding/json.Unmarshal, the first of (*json.Decoder).Decode.
+func jsonDecodeTarget(info *types.Info, call *ast.CallExpr) (ast.Expr, bool) {
+	switch jsonDecodeName(info, jsonDecodeIdent(call)) {
 	case "encoding/json.Unmarshal":
 		if len(call.Args) == 2 {
 			return call.Args[1], true
@@ -147,12 +178,72 @@ func sinkType(t types.Type, seen map[types.Type]bool) bool {
 		return sinkType(u.Underlying(), seen)
 	case *types.Interface:
 		return true
+	case *types.Pointer:
+		return sinkType(u.Elem(), seen)
 	case *types.Map:
 		return sinkType(u.Elem(), seen)
 	case *types.Slice:
 		return sinkType(u.Elem(), seen)
 	case *types.Array:
 		return sinkType(u.Elem(), seen)
+	case *types.Struct:
+		return structSink(u, seen)
+	}
+	return false
+}
+
+// structSink reports whether encoding/json fills a binary64 sink through a
+// field of s it decodes into: an exported field, or a field promoted from an
+// embedded struct, that no `json:"-"` tag skips and no shallower field of
+// the same JSON name shadows (encoding/json's dominance rule; two fields of
+// one name at one depth both count, so an ambiguity is judged a sink).
+func structSink(s *types.Struct, seen map[types.Type]bool) bool {
+	level := []*types.Struct{s}
+	taken := map[string]bool{}
+	walked := map[types.Type]bool{}
+	for len(level) > 0 {
+		var next []*types.Struct
+		named := map[string]bool{}
+		for _, st := range level {
+			for i := range st.NumFields() {
+				f := st.Field(i)
+				tag := reflect.StructTag(st.Tag(i)).Get("json")
+				if tag == "-" {
+					continue
+				}
+				name, _, _ := strings.Cut(tag, ",")
+				if f.Embedded() && name == "" {
+					inner := types.Unalias(f.Type())
+					if p, ok := inner.(*types.Pointer); ok {
+						inner = types.Unalias(p.Elem())
+					}
+					if body, ok := inner.Underlying().(*types.Struct); ok {
+						if !walked[inner] {
+							walked[inner] = true
+							next = append(next, body)
+						}
+						continue
+					}
+				}
+				if !f.Exported() {
+					continue
+				}
+				if name == "" {
+					name = f.Name()
+				}
+				if taken[name] {
+					continue
+				}
+				named[name] = true
+				if sinkType(f.Type(), seen) {
+					return true
+				}
+			}
+		}
+		for name := range named {
+			taken[name] = true
+		}
+		level = next
 	}
 	return false
 }
@@ -179,17 +270,26 @@ func valuePathDecodes(p *modtypes.Package) map[valuePathDecodeSite]int {
 	for i, f := range p.Files {
 		rel := p.FileRels[i]
 		inspect := func(fn string, n ast.Node) {
+			called := map[*ast.Ident]bool{}
 			ast.Inspect(n, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				target, ok := jsonDecodeTarget(p.Info, call)
-				if !ok {
-					return true
-				}
-				if tv, ok := p.Info.Types[target]; ok && binary64Sink(tv.Type) {
-					out[valuePathDecodeSite{rel, fn}]++
+				switch n := n.(type) {
+				case *ast.CallExpr:
+					target, ok := jsonDecodeTarget(p.Info, n)
+					if !ok {
+						return true
+					}
+					called[jsonDecodeIdent(n)] = true
+					if tv, ok := p.Info.Types[target]; ok && binary64Sink(tv.Type) {
+						out[valuePathDecodeSite{rel, fn}]++
+					}
+				case *ast.Ident:
+					// A decoder taken as a value (`decode := json.Unmarshal`,
+					// a method value `dec.Decode`, an argument) decodes where
+					// the guard cannot see its target: the reference itself is
+					// the site.
+					if !called[n] && jsonDecodeFunc(p.Info, n) {
+						out[valuePathDecodeSite{rel, fn}]++
+					}
 				}
 				return true
 			})
@@ -331,6 +431,13 @@ type list []any
 type typed struct{ N int }
 type raw map[string]json.RawMessage
 type self struct{ m map[string]any }
+type wrapped struct{ Output map[string]any }
+type inner struct{ Output map[string]any }
+type promoted struct{ inner }
+type shadowed struct {
+	inner
+	Output json.RawMessage
+}
 
 func (s *self) UnmarshalJSON(b []byte) error { return nil }
 
@@ -351,18 +458,35 @@ func viaDecoder(b []byte) {
 }
 func inLiteral(b []byte) { f := func() { var v any; _ = json.Unmarshal(b, &v) }; f() }
 
-func intoTyped(b []byte)  { var v typed; _ = json.Unmarshal(b, &v) }
-func intoRaw(b []byte)    { var v raw; _ = json.Unmarshal(b, &v) }
-func intoSelf(b []byte)   { var v self; _ = json.Unmarshal(b, &v) }
-func intoString(b []byte) { var v string; _ = json.Unmarshal(b, &v) }
-func intoSlice(b []byte)  { var v []string; _ = json.Unmarshal(b, &v) }
+func intoWrapped(b []byte)   { var v wrapped; _ = json.Unmarshal(b, &v) }
+func intoAnonymous(b []byte) { var v struct{ V any }; _ = json.Unmarshal(b, &v) }
+func intoStructs(b []byte)   { var v []struct{ V any }; _ = json.Unmarshal(b, &v) }
+func intoPromoted(b []byte)  { var v promoted; _ = json.Unmarshal(b, &v) }
+func intoFieldPtr(b []byte)  { var v struct{ P *map[string]any }; _ = json.Unmarshal(b, &v) }
+var decode = json.Unmarshal
+func viaFuncValue(b []byte) { d := json.Unmarshal; var v typed; _ = d(b, &v) }
+func viaMethodValue(b []byte) {
+	f := json.NewDecoder(bytes.NewReader(b)).Decode
+	var v typed
+	_ = f(&v)
+}
+
+func intoTyped(b []byte)    { var v typed; _ = json.Unmarshal(b, &v) }
+func intoRaw(b []byte)      { var v raw; _ = json.Unmarshal(b, &v) }
+func intoSelf(b []byte)     { var v self; _ = json.Unmarshal(b, &v) }
+func intoString(b []byte)   { var v string; _ = json.Unmarshal(b, &v) }
+func intoSlice(b []byte)    { var v []string; _ = json.Unmarshal(b, &v) }
+func intoSkipped(b []byte)  { var v struct{ V any "json:\"-\"" }; _ = json.Unmarshal(b, &v) }
+func intoHidden(b []byte)   { var v struct{ v any }; _ = json.Unmarshal(b, &v) }
+func intoShadowed(b []byte) { var v shadowed; _ = json.Unmarshal(b, &v) }
 `
 	p, err := m.CheckSource("review/probe", "probe.go", src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := valuePathDecodes(p)
-	want := []string{"intoAny", "intoInterface", "intoMap", "intoAlias", "intoNamed", "intoList", "intoNested", "intoPointer", "intoGeneric", "viaDecoder", "inLiteral"}
+	want := []string{"intoAny", "intoInterface", "intoMap", "intoAlias", "intoNamed", "intoList", "intoNested", "intoPointer", "intoGeneric", "viaDecoder", "inLiteral",
+		"intoWrapped", "intoAnonymous", "intoStructs", "intoPromoted", "intoFieldPtr", "<package>", "viaFuncValue", "viaMethodValue"}
 	for _, fn := range want {
 		if got[valuePathDecodeSite{"probe.go", fn}] != 1 {
 			t.Errorf("the detector misses the decode of %s: %v", fn, got)
