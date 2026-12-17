@@ -15,7 +15,6 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/workflowfile"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
-	"github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
 // The server-wide admission control on DSL readings (#2693).
@@ -31,9 +30,7 @@ import (
 // aggregate past the ceiling waits a bounded grace, then is refused 503 +
 // Retry-After — the shape the authoring lock's TryLockContext timeout
 // already answers. The ceiling is per replica by design: N replicas admit
-// N × the ceiling, which is the per-pod OOM the ticket scopes. A merge
-// conflict listing takes its weight of the same ceiling
-// (admitConflictListing): one aggregate bounds both.
+// N × the ceiling, which is the per-pod OOM the ticket scopes.
 
 const (
 	// EnvReadAdmissionMaxBytes is the operator's override of the aggregate
@@ -148,12 +145,6 @@ func (g *readAdmissionGate) admit(ctx context.Context, inputBytes int64, info fu
 		}
 		w = g.capacity
 	}
-	return g.acquire(ctx, w)
-}
-
-// acquire takes w of the ceiling (w at most the capacity), blocking at most
-// the refusal grace.
-func (g *readAdmissionGate) acquire(ctx context.Context, w int64) (release func(), refused bool) {
 	if g.wait <= 0 {
 		// No grace: the answer is immediate — the slot or the refusal.
 		if !g.sem.TryAcquire(w) {
@@ -167,59 +158,6 @@ func (g *readAdmissionGate) acquire(ctx context.Context, w int64) (release func(
 		return nil, true
 	}
 	return func() { g.sem.Release(w) }, false
-}
-
-// conflictListingCode is the stable code of the 503 refusing a merge
-// conflict listing past the aggregate bound; conflictBoundsCode that of the
-// 500 a malformed conflict bound answers (the server log names the
-// variable).
-const (
-	conflictListingCode = "merge_conflict_admission"
-	conflictBoundsCode  = "merge_conflict_bounds"
-)
-
-// admitConflictListing gates a request that lists a run's merge conflicts
-// and encodes them on the same server-wide aggregate bound as the DSL
-// readings — one ceiling per replica: its weight is
-// runtime.ConflictListingWeight (the memory one listing and its response
-// may take under the conflict bounds) for each listing it holds at once.
-// A weight past the whole ceiling is admitted alone once the gate drains.
-// On refusal it has already written 503 + Retry-After, on a malformed
-// conflict bound a 500 (conflictBoundsCode; its logged detail names the
-// variable); the caller returns. The
-// release MUST run when the response is written (defer). A nil gate (the
-// operator's 0) is a no-op admission.
-func (s *Server) admitConflictListing(w http.ResponseWriter, r *http.Request, listings int64) (func(), bool) {
-	weight, err := runtime.ConflictListingWeight()
-	if err != nil {
-		s.httpErrorCode(w, r, http.StatusInternalServerError, conflictBoundsCode, "conflicts: %v", err)
-		return nil, false
-	}
-	g := s.readAdmission
-	if g == nil {
-		return func() {}, true
-	}
-	weight *= listings
-	if weight > g.capacity {
-		s.logger.Info("server: a merge conflict listing weighing %d bytes exceeds the admission ceiling (%d) alone — admitted by itself once concurrent readings drain (%s)", weight, g.capacity, EnvReadAdmissionMaxBytes)
-		weight = g.capacity
-	}
-	release, refused := g.acquire(r.Context(), weight)
-	if !refused {
-		return release, true
-	}
-	retryAfter := int(g.wait / time.Second)
-	if retryAfter < 1 {
-		retryAfter = 1
-	}
-	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-	s.httpErrorCode(w, r, http.StatusServiceUnavailable, conflictListingCode,
-		"the server's concurrent merge conflict listings and DSL readings are at their aggregate memory bound — retry in a few seconds (operators: %s, 0 disables; %s tunes the grace; the conflict bounds %s and %s set a listing's weight)",
-		EnvReadAdmissionMaxBytes, EnvReadAdmissionWait, runtime.EnvConflictMaxFileMB, runtime.EnvConflictMaxTotalMB)
-	if g.lastRefusalLog.swapIfOlder(time.Now(), 10*time.Second) {
-		s.logger.Warn("server: refusing merge conflict listings with 503 — the aggregate admission bound is reached (%s holds the ceiling)", EnvReadAdmissionMaxBytes)
-	}
-	return nil, false
 }
 
 // admitDSLRead gates one request's DSL reading on the server-wide aggregate

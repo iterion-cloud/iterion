@@ -102,20 +102,21 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 	if err != nil {
 		return nil, err
 	}
-	det, err := runtime.ParseConflicts(repoRoot)
+	promptMax, err := conflictAgentPromptMax()
+	if err != nil {
+		return nil, err
+	}
+	det, err := runtime.ParseConflictsCtx(ctx, repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("parse conflicts: %w", err)
 	}
 	if len(det.Files) == 0 {
 		// Nothing to resolve — return the empty snapshot so the UI
 		// reflects the (already-clean) state.
-		return &MergeConflictsResponse{
-			Files:            det.Files,
-			PendingMessage:   r.PendingMergeMessage,
-			PendingMergeInto: r.PendingMergeInto,
-		}, nil
+		return conflictsResponse(r, det.Files)
 	}
 	readable, unread := readConflicts(det.Files)
+	readable, unread = fitResolverPrompt(readable, unread, promptMax)
 	if len(readable) == 0 {
 		return nil, fmt.Errorf("no conflicted file the resolver can read — resolve them with git: %s", strings.Join(unread, "; "))
 	}
@@ -171,11 +172,53 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 	}); err != nil {
 		return nil, err
 	}
-	return &MergeConflictsResponse{
-		Files:            next.Files,
-		PendingMessage:   current.PendingMergeMessage,
-		PendingMergeInto: current.PendingMergeInto,
-	}, nil
+	return conflictsResponse(current, next.Files)
+}
+
+// EnvConflictAgentPromptMB bounds, in MiB, the prompt the merge-conflict
+// resolver sends its model: it shows the readable files in listing order
+// while the prompt stays under the bound, and a file past it is neither
+// shown nor written with an answer (fitResolverPrompt). The bound sets what
+// the model request may cost the server (MergeConflictsAgentWeight).
+const EnvConflictAgentPromptMB = "ITERION_MERGE_CONFLICT_AGENT_PROMPT_MB"
+
+// defaultConflictAgentPromptMB is about 250 thousand tokens of source: far
+// more than the resolver's answer can return whole (it rewrites every file
+// it shows within its 32000 output tokens).
+const defaultConflictAgentPromptMB = 1
+
+// conflictAgentPromptMax reads EnvConflictAgentPromptMB, in bytes; a value
+// that is no whole number of MiB from 1 to 1 TiB is an error naming it.
+func conflictAgentPromptMax() (int64, error) {
+	return runtime.ConflictBoundMB(EnvConflictAgentPromptMB, defaultConflictAgentPromptMB)
+}
+
+// The most buildResolverPrompt writes besides the files' paths and
+// contents: its first line, and each file's header with its three numbers
+// at their widest (twenty bytes each) and the newlines after its content.
+const (
+	resolverPromptIntroMax = 64
+	resolverPromptFileMax  = 86 + 2
+)
+
+// fitResolverPrompt keeps of readable, in order, the files whose prompt
+// stays under max bytes (resolverPromptIntroMax and, per file,
+// resolverPromptFileMax with its path and content) and moves the others to
+// unread with their refusal: the model never sees them, so none is written
+// with its answer.
+func fitResolverPrompt(readable []runtime.ConflictFile, unread []string, max int64) ([]runtime.ConflictFile, []string) {
+	size := int64(resolverPromptIntroMax)
+	var shown []runtime.ConflictFile
+	for _, f := range readable {
+		n := int64(resolverPromptFileMax + len(f.Path) + len(f.Content))
+		if size+n > max {
+			unread = append(unread, fmt.Sprintf("%s was not shown to the resolver: with the files before it, its prompt exceeds the %d MiB the resolver sends a model (%s); resolve it by hand", f.Path, max>>20, EnvConflictAgentPromptMB))
+			continue
+		}
+		size += n
+		shown = append(shown, f)
+	}
+	return shown, unread
 }
 
 // readConflicts splits a conflict listing into the files whose content it
@@ -217,7 +260,7 @@ func (s *Service) stageAgentResolutions(ctx context.Context, runID, repoRoot str
 	if current.MergeStatus != store.MergeStatusConflicted {
 		return nil, runtime.ConflictDetail{}, fmt.Errorf("%w: run %q is no longer conflicted (merge_status=%q); nothing staged", ErrConflictSetChanged, runID, current.MergeStatus)
 	}
-	live, err := runtime.ParseConflicts(repoRoot)
+	live, err := runtime.ParseConflictsCtx(ctx, repoRoot)
 	if err != nil {
 		return nil, runtime.ConflictDetail{}, fmt.Errorf("re-read conflicts: %w", err)
 	}
@@ -258,7 +301,7 @@ func (s *Service) stageAgentResolutions(ctx context.Context, runID, repoRoot str
 			return nil, runtime.ConflictDetail{}, fmt.Errorf("stage %s: %w", f.Path, err)
 		}
 	}
-	next, err := runtime.ParseConflicts(repoRoot)
+	next, err := runtime.ParseConflictsCtx(ctx, repoRoot)
 	if err != nil {
 		return nil, runtime.ConflictDetail{}, fmt.Errorf("re-parse conflicts: %w", err)
 	}

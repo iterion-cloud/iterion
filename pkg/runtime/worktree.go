@@ -894,7 +894,7 @@ func trySquashMerge(repoRoot, target, branchToMerge, originalBranch, message str
 		// the operator (or the conflict-resolver UI) needs the
 		// markers in the worktree to drive resolution. Genuine
 		// errors (corrupt index, bad ref, etc) still get the reset.
-		if conflicts, lsErr := unmergedPaths(repoRoot); lsErr == nil && len(conflicts) > 0 {
+		if conflicts, lsErr := unmergedPaths(context.Background(), repoRoot); lsErr == nil && len(conflicts) > 0 {
 			return "", &MergeConflictError{Files: conflicts, Output: string(out)}
 		}
 		rsCmd, rsCancel := gitCmd("-C", repoRoot, "reset", "--merge")
@@ -1021,6 +1021,12 @@ const (
 	// it (a single commit's verbatim body included).
 	maxSquashMessageBytes = 64 << 10
 )
+
+// MaxSquashMessageBytes is the bound of a squash commit message: the
+// message the server builds is cut under it (boundSquashMessage, which
+// appends a note of under 256 bytes), and a merge request's own message
+// over it is refused.
+const MaxSquashMessageBytes = maxSquashMessageBytes
 
 // boundSquashMessage cuts msg at a line boundary under maxSquashMessageBytes
 // and says so in the message itself — a silent cut would read as a complete

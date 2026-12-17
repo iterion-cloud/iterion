@@ -108,9 +108,9 @@ func TestParseConflictHunks_IsTheScannerParser(t *testing.T) {
 }
 
 // conflictEntryCost is the cost of the entry ParseConflicts builds: the
-// length encoding/json gives it, plus a string header per line its hunks
-// reference and a ConflictHunk per hunk, with the counts buildConflictHunks
-// takes.
+// length encoding/json gives it, plus what the allocator rounds its content
+// up to and its line references and hunks at their allocated sizes, with the
+// counts buildConflictHunks takes.
 func TestConflictEntryCost_IsTheBuiltEntrysCost(t *testing.T) {
 	check := func(path, content string) {
 		t.Helper()
@@ -124,7 +124,9 @@ func TestConflictEntryCost_IsTheBuiltEntrysCost(t *testing.T) {
 		for _, h := range built.Hunks {
 			refs += len(h.ContextBefore) + len(h.OursLines) + len(h.BaseLines) + len(h.TheirsLines) + len(h.ContextAfter)
 		}
-		want := int64(len(enc)) + int64(refs)*stringHeaderSize + int64(len(built.Hunks))*conflictHunkSize
+		size := int64(len(content))
+		want := int64(len(enc)) + allocSize(size) - size +
+			allocSize(int64(refs)*stringHeaderSize) + allocSize(int64(len(built.Hunks))*conflictHunkSize)
 		if cost != want || hunks != len(built.Hunks) || lines != refs {
 			t.Fatalf("path %q content %.200q: cost %d, %d hunks, %d lines; the built entry: %d, %d, %d", path, content, cost, hunks, lines, want, len(built.Hunks), refs)
 		}

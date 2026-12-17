@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -404,10 +405,43 @@ func (s *Service) PerformMerge(runID string, req MergeRequest) (*MergeResponse, 
 	return s.PerformMergeCtx(context.Background(), runID, req)
 }
 
+// ErrMergeRequestOverBound is a merge request whose commit message or
+// target exceeds what a run records of it (checkMergeRequestBounds): it is
+// refused before any claim, never cut.
+var ErrMergeRequestOverBound = errors.New("runview: a merge request field exceeds its bound")
+
+// maxMergeTargetBytes bounds a merge request's target branch name — a
+// path's length (PATH_MAX) — which a conflicted merge records and every
+// conflict listing serves back.
+const maxMergeTargetBytes = 4096
+
+// maxPendingMergeMessageBytes is the longest pending message a run holds:
+// a request's own message (runtime.MaxSquashMessageBytes at most) or the
+// one the server builds, cut under that bound with a note of under 256
+// bytes.
+const maxPendingMergeMessageBytes = runtime.MaxSquashMessageBytes + 256
+
+// checkMergeRequestBounds refuses a merge request whose commit message is
+// longer than runtime.MaxSquashMessageBytes or whose target is longer than
+// maxMergeTargetBytes: a conflicted merge records both on the run, and
+// every conflict listing serves them back.
+func checkMergeRequestBounds(req MergeRequest) error {
+	if n := len(req.CommitMessage); n > runtime.MaxSquashMessageBytes {
+		return fmt.Errorf("%w: commit_message is %d bytes, over the %d a merge records", ErrMergeRequestOverBound, n, runtime.MaxSquashMessageBytes)
+	}
+	if n := len(req.MergeInto); n > maxMergeTargetBytes {
+		return fmt.Errorf("%w: merge_into is %d bytes, over the %d a target branch name takes", ErrMergeRequestOverBound, n, maxMergeTargetBytes)
+	}
+	return nil
+}
+
 // PerformMergeCtx is the tenant-aware variant of PerformMerge.
 func (s *Service) PerformMergeCtx(ctx context.Context, runID string, req MergeRequest) (*MergeResponse, error) {
 	if runID == "" {
 		return nil, errors.New("runview: run_id is required")
+	}
+	if err := checkMergeRequestBounds(req); err != nil {
+		return nil, err
 	}
 	r, err := s.store.LoadRun(ctx, runID)
 	if err != nil {
@@ -808,6 +842,128 @@ type MergeConflictsResponse struct {
 	PendingMergeInto string `json:"pending_merge_into,omitempty"`
 }
 
+// The JSON MergeConflictsResponse writes around its fields.
+const (
+	conflictsResponseFilesKey   = `{"files":`
+	conflictsResponseMessageKey = `,"pending_message":`
+	conflictsResponseIntoKey    = `,"pending_merge_into":`
+)
+
+// JSONLen is the length of r as encoding/json encodes it, computed without
+// encoding it: what AppendJSON writes.
+func (r *MergeConflictsResponse) JSONLen() int64 {
+	n := int64(len(conflictsResponseFilesKey)) + runtime.ConflictFilesJSONLen(r.Files) + 1
+	if r.PendingMessage != "" {
+		n += int64(len(conflictsResponseMessageKey)) + runtime.JSONStringLen(r.PendingMessage)
+	}
+	if r.PendingMergeInto != "" {
+		n += int64(len(conflictsResponseIntoKey)) + runtime.JSONStringLen(r.PendingMergeInto)
+	}
+	return n
+}
+
+// AppendJSON appends r to dst as encoding/json encodes it, byte for byte,
+// writing JSONLen bytes: sized with JSONLen, the response is encoded in one
+// allocation of its own length.
+func (r *MergeConflictsResponse) AppendJSON(dst []byte) []byte {
+	dst = append(dst, conflictsResponseFilesKey...)
+	dst = runtime.AppendConflictFilesJSON(dst, r.Files)
+	if r.PendingMessage != "" {
+		dst = append(dst, conflictsResponseMessageKey...)
+		dst = runtime.AppendJSONString(dst, r.PendingMessage)
+	}
+	if r.PendingMergeInto != "" {
+		dst = append(dst, conflictsResponseIntoKey...)
+		dst = runtime.AppendJSONString(dst, r.PendingMergeInto)
+	}
+	return append(dst, '}')
+}
+
+// pendingMergeFieldsJSONMax is the most a response's pending message and
+// target encode to, keys included: six bytes a byte at worst (a \u escape).
+const pendingMergeFieldsJSONMax = int64(len(conflictsResponseMessageKey)+len(conflictsResponseIntoKey)) +
+	6*(maxPendingMergeMessageBytes+maxMergeTargetBytes) + 4
+
+// conflictsResponse is the response serving files for r: its pending
+// message and target, refused when longer than a merge records
+// (checkMergeRequestBounds) — a record written before the bound, which no
+// response of the weight MergeConflictsWeight admits could carry.
+func conflictsResponse(r *store.Run, files []runtime.ConflictFile) (*MergeConflictsResponse, error) {
+	if n := len(r.PendingMergeMessage); n > maxPendingMergeMessageBytes {
+		return nil, fmt.Errorf("run %q holds a pending commit message of %d bytes, over the %d a merge records — abort the merge and merge again with a shorter message", r.ID, n, maxPendingMergeMessageBytes)
+	}
+	if n := len(r.PendingMergeInto); n > maxMergeTargetBytes {
+		return nil, fmt.Errorf("run %q holds a pending merge target of %d bytes, over the %d a merge records — abort the merge and merge again", r.ID, n, maxMergeTargetBytes)
+	}
+	return &MergeConflictsResponse{
+		Files:            files,
+		PendingMessage:   r.PendingMergeMessage,
+		PendingMergeInto: r.PendingMergeInto,
+	}, nil
+}
+
+// MergeConflictsWeight is the memory, in bytes, a request that lists a
+// run's merge conflicts and answers with one listing may take under the
+// current conflict bounds: what its listings allocate
+// (runtime.ConflictListingBounds, Hold each — the agent's resolution holds
+// three at once) and the response AppendJSON fills, at its allocated size:
+// the listing's files, the pending message and target at their bounds. The
+// agent's resolution also holds the prompt it built from the listing's
+// files and the request the model client encodes (MergeConflictsAgentWeight).
+// The arithmetic saturates: the bounds are capped (1 TiB each), so it
+// never wraps. A malformed bound is an error naming its variable.
+func MergeConflictsWeight(listings int64) (int64, error) {
+	b, err := runtime.ConflictListingBounds()
+	if err != nil {
+		return 0, err
+	}
+	return satAdd(satMul(listings, b.Hold), runtime.AllocSize(b.FilesJSON+pendingMergeFieldsJSONMax+64)), nil
+}
+
+// conflictAgentRequestFactor bounds what the model client allocates to
+// encode and send a prompt, in multiples of the prompt's bound: its JSON
+// escapes a control byte to six, and its encoder's growing buffers and
+// copies allocate that about ten times over — 55 to 72 per byte of a
+// prompt of control bytes, measured (TestResolveWithAgent_HoldsWithinItsWeight).
+const conflictAgentRequestFactor = 80
+
+// MergeConflictsAgentWeight is MergeConflictsWeight for the agent's
+// resolution, which holds three listings at once (the one it showed its
+// model, the re-read it stages against, the one it answers with), the
+// prompt at its bound (EnvConflictAgentPromptMB; twice over for the
+// builder's growth) and the request the model client encodes from it
+// (conflictAgentRequestFactor times the bound), for as long as the model
+// call lasts: until the request ends — the model client bounds the wait for
+// an answer's headers, not a stream's length, and the request's context
+// cancels the call when its client leaves.
+func MergeConflictsAgentWeight() (int64, error) {
+	w, err := MergeConflictsWeight(3)
+	if err != nil {
+		return 0, err
+	}
+	prompt, err := conflictAgentPromptMax()
+	if err != nil {
+		return 0, err
+	}
+	return satAdd(satAdd(w, runtime.AllocSize(2*prompt)), satMul(conflictAgentRequestFactor, prompt)), nil
+}
+
+// satAdd and satMul are a+b and a*b for non-negative operands, held at
+// math.MaxInt64 instead of wrapping.
+func satAdd(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+func satMul(a, b int64) int64 {
+	if a != 0 && b > math.MaxInt64/a {
+		return math.MaxInt64
+	}
+	return a * b
+}
+
 // GetMergeConflicts inspects the worktree associated with runID and
 // returns the current conflict state. Returns (nil, nil) when the
 // run's merge_status is not "conflicted" — callers should treat that
@@ -817,7 +973,7 @@ func (s *Service) GetMergeConflicts(ctx context.Context, runID string) (*MergeCo
 	if err != nil {
 		return nil, err
 	}
-	det, err := runtime.ParseConflicts(repoRoot)
+	det, err := runtime.ParseConflictsCtx(ctx, repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("parse conflicts: %w", err)
 	}
@@ -827,11 +983,7 @@ func (s *Service) GetMergeConflicts(ctx context.Context, runID string) (*MergeCo
 	// deliberately don't auto-finalize run.json: the operator may not
 	// have run `git commit` yet. Surface the empty list below and let
 	// the UI drive the finalize.
-	return &MergeConflictsResponse{
-		Files:            det.Files,
-		PendingMessage:   r.PendingMergeMessage,
-		PendingMergeInto: r.PendingMergeInto,
-	}, nil
+	return conflictsResponse(r, det.Files)
 }
 
 // ResolveMergeConflictFile writes resolved content for one conflicted
@@ -857,7 +1009,7 @@ func (s *Service) ResolveMergeConflictFile(ctx context.Context, runID, path, con
 		return err
 	}
 	return s.underRepository(ctx, repoRoot, func() error {
-		paths, err := runtime.UnmergedPaths(repoRoot)
+		paths, err := runtime.UnmergedPathsCtx(ctx, repoRoot)
 		if err != nil {
 			return fmt.Errorf("list unmerged: %w", err)
 		}

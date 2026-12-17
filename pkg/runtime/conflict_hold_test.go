@@ -3,10 +3,12 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -121,6 +123,36 @@ func TestParseConflicts_AllocatesWithinItsHold(t *testing.T) {
 			}
 			if refused < 38 {
 				t.Errorf("%d of the 40 files refused, want all but the one or two the budget holds", refused)
+			}
+		},
+	}, {
+		// A content one byte past a size class takes a whole extra page
+		// (32769 bytes take 40960): the listing charges what the allocator
+		// takes, not the bytes it reads.
+		name: "contents just past a size class", fileMB: "1", totalMB: "4",
+		files: func(int) []string {
+			var names []string
+			for i := range 4<<20/32769 + 50 {
+				names = append(names, fmt.Sprintf("s%03d.txt", i))
+			}
+			return names
+		},
+		contents: func(t *testing.T, names []string) map[string][]byte {
+			out := map[string][]byte{}
+			for _, n := range names {
+				out[n] = []byte(strings.Repeat("a", 32769))
+			}
+			return out
+		},
+		check: func(t *testing.T, det ConflictDetail) {
+			shown := 0
+			for _, f := range det.Files {
+				if f.ReadErr == "" {
+					shown++
+				}
+			}
+			if shown == 0 || shown == len(det.Files) {
+				t.Errorf("%d of %d files shown, want the budget to show some and refuse the rest", shown, len(det.Files))
 			}
 		},
 	}, {
@@ -318,14 +350,32 @@ func TestConflictRefusals_NameNoServerPath(t *testing.T) {
 	}
 }
 
-// The weight of a listing under the default bounds is the one the operator
-// doc states: about 121 MiB.
-func TestConflictListingWeight_Defaults(t *testing.T) {
+// What one listing takes under the default bounds is what the operator
+// doc states: a 57 MiB hold, 32 MiB of files JSON.
+func TestConflictListingBounds_Defaults(t *testing.T) {
 	t.Setenv(EnvConflictMaxFileMB, "")
 	t.Setenv(EnvConflictMaxTotalMB, "")
-	w, err := ConflictListingWeight()
-	if err != nil || w>>20 != 121 {
-		t.Fatalf("ConflictListingWeight() = %d (%d MiB), %v; want 121 MiB", w, w>>20, err)
+	b, err := ConflictListingBounds()
+	if err != nil || b.Hold>>20 != 57 || b.FilesJSON != 32<<20 {
+		t.Fatalf("ConflictListingBounds() = %+v (hold %d MiB), %v; want a 57 MiB hold and 32 MiB of files JSON", b, b.Hold>>20, err)
+	}
+}
+
+// A bound past maxConflictBoundMB (1 TiB) fails naming its variable: the
+// weights a server builds from the bounds stay positive int64s.
+func TestConflictBounds_RefuseAValuePastTheCap(t *testing.T) {
+	for _, env := range []string{EnvConflictMaxFileMB, EnvConflictMaxTotalMB} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, strconv.Itoa(maxConflictBoundMB+1))
+			if _, err := ConflictListingBounds(); err == nil || !strings.Contains(err.Error(), env) {
+				t.Fatalf("ConflictListingBounds() = %v, want an error naming %s", err, env)
+			}
+			t.Setenv(env, strconv.Itoa(maxConflictBoundMB))
+			b, err := ConflictListingBounds()
+			if err != nil || b.Hold <= 0 || b.FilesJSON <= 0 || b.Hold > math.MaxInt64/16 {
+				t.Fatalf("at the cap: %+v, %v; want positive sizes far inside an int64", b, err)
+			}
+		})
 	}
 }
 

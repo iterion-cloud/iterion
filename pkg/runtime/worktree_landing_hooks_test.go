@@ -198,7 +198,7 @@ func TestFinalizeConflictMerge_RunsNoRepositoryHook(t *testing.T) {
 			writeFile(t, filepath.Join(dir, "file.txt"), "alpha\nthe operator's bravo\ncharlie\n")
 			gittest.Run(t, dir, "commit", "-qam", "the operator")
 			_, _ = gittest.Try(dir, "merge", "--squash", "run")
-			if files, err := unmergedPaths(dir); err != nil || len(files) != 1 {
+			if files, err := UnmergedPaths(dir); err != nil || len(files) != 1 {
 				t.Fatalf("the fixture must leave one conflicted file: %v %v", files, err)
 			}
 
