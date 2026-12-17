@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"reflect"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // runFieldClassificationProblems holds a classification table to a type: a
@@ -268,6 +271,188 @@ func TestALegacyReadingKeepsEncodingJSONsNameCollisionOrder(t *testing.T) {
 				t.Fatalf("phase 0 holds inputs %#v, want the name encoding/json writes last, %#v, holding %#v", p.launch.Inputs, oracle, tc.want)
 			}
 		})
+	}
+}
+
+// codecByte is a byte kind with a JSON codec of its own: encoding/json writes
+// a slice of it as an array of what the codec writes, never as base64 text.
+type codecByte uint8
+
+func (codecByte) MarshalJSON() ([]byte, error) { return []byte(`"custom"`), nil }
+
+// recordedInputBytes is the inputs of run id's run.json on s as written.
+func recordedInputBytes(t *testing.T, s *FilesystemRunStore, id string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(s.runJSONPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Inputs json.RawMessage `json:"inputs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, doc.Inputs); err != nil {
+		t.Fatal(err)
+	}
+	return compact.Bytes()
+}
+
+// TestALegacyLaunchBirthRecordsAnEmptyCustomCodecByteSliceAsTheLegacyBirth:
+// an empty slice of a byte kind with its own JSON codec is refused by the
+// exact codec like a populated one, so a launch birth on a store whose policy
+// births legacy records it as NewLegacyRunInvocation does, an empty array,
+// alone or beside another refused input (#4412).
+func TestALegacyLaunchBirthRecordsAnEmptyCustomCodecByteSliceAsTheLegacyBirth(t *testing.T) {
+	t.Parallel()
+	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	for name, inputs := range map[string]func() map[string]any{
+		"alone":                  func() map[string]any { return map[string]any{"b": []codecByte{}} },
+		"beside a refused input": func() map[string]any { return map[string]any{"b": []codecByte{}, "when": when} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			legacy, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := PrepareRunInvocation(ctx, legacy, NewLegacyRunInvocation{Spec: RunCreateSpec{ID: "run", WorkflowName: "wf", Inputs: inputs()}}); err != nil {
+				t.Fatalf("the creation spec's legacy birth: %v", err)
+			}
+			launched, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := FreezeRunLaunch(ctx, &Run{ID: "run", WorkflowName: "wf", Inputs: inputs()})
+			if err != nil {
+				t.Fatalf("phase 0: %v", err)
+			}
+			if p.inexact == nil {
+				t.Fatal("phase 0 holds no refusal of an empty custom-codec byte slice")
+			}
+			if _, err := PrepareRunInvocation(ctx, launched, LaunchBirthInvocation{Preimage: p}); err != nil {
+				t.Fatalf("the launch preimage's birth on a legacy store: %v", err)
+			}
+			want, got := recordedInputBytes(t, legacy, "run"), recordedInputBytes(t, launched, "run")
+			if !bytes.Equal(got, want) || !bytes.Contains(got, []byte(`"b":[]`)) {
+				t.Fatalf("the launch records inputs %s, the legacy birth %s, want both holding \"b\":[]", got, want)
+			}
+		})
+	}
+}
+
+// nestedIn is inner nested depth arrays deep.
+func nestedIn(inner any, depth int) any {
+	v := inner
+	for range depth {
+		v = []any{v}
+	}
+	return v
+}
+
+// TestALegacyReadingRefusesAnInputNestedDeeperThanALegacyRecordReads: beside
+// an input the exact codec refuses, phase 0 reads each input as a legacy JSON
+// record holds it, {"inputs":{"deep":...}} inside the run object, and refuses
+// one that record nests deeper than encoding/json reads back, naming it,
+// whether the codec copies it (kept as given) or refuses it (read through
+// JSON) (#4412): no legacy record holds it, and phase 0 is the only refusal
+// before any effect. The deepest input that record reads back is held, and
+// the legacy record of its reading is read back.
+func TestALegacyReadingRefusesAnInputNestedDeeperThanALegacyRecordReads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	// The run object and its inputs object add two levels to the reader's
+	// limit of 10000.
+	const held = 9998
+	for name, inputs := range map[string]func(depth int) map[string]any{
+		"copied beside a refused input": func(depth int) map[string]any {
+			return map[string]any{"deep": nestedIn(json.Number("1"), depth), "when": when}
+		},
+		"refused": func(depth int) map[string]any {
+			return map[string]any{"deep": nestedIn(when, depth)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, err := FreezeRunLaunch(ctx, &Run{ID: "deep", WorkflowName: "wf", Inputs: inputs(held)})
+			if err != nil {
+				t.Fatalf("phase 0 of an input nested %d deep: %v", held, err)
+			}
+			if p.inexact == nil {
+				t.Fatalf("phase 0 of an input nested %d deep holds no refusal", held)
+			}
+			raw, err := EncodeValueRecordJSON(ctx, LegacyValueFormat, ExactRun, &p.launch)
+			if err != nil {
+				t.Fatalf("the legacy record of the reading: %v", err)
+			}
+			var read Run
+			if err := DecodeValueRecordJSON(ctx, LegacyValueFormat, ExactRun, raw, &read); err != nil {
+				t.Fatalf("the legacy record of an input nested %d deep is not read back: %v", held, err)
+			}
+			got, err := json.Marshal(read.Inputs["deep"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := json.Marshal(p.launch.Inputs["deep"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("the legacy record reads the input nested %d deep back unlike phase 0 holds it", held)
+			}
+			p, err = FreezeRunLaunch(ctx, &Run{ID: "deep", WorkflowName: "wf", Inputs: inputs(held + 1)})
+			if p != nil || !errors.Is(err, ErrRunLaunchPreimage) || !strings.Contains(err.Error(), `input "deep"`) || !strings.Contains(err.Error(), "legacy JSON record") {
+				t.Fatalf("phase 0 of an input nested %d deep = %v, want ErrRunLaunchPreimage naming input \"deep\" and the legacy record's depth", held+1, err)
+			}
+		})
+	}
+}
+
+// endingContext is a context whose Err turns context.Canceled from its
+// (live+1)th call on, ending a phase 0 at each of its context checks in turn.
+type endingContext struct {
+	context.Context
+	calls, live int
+}
+
+func (c *endingContext) Err() error {
+	c.calls++
+	if c.calls > c.live {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestAPhase0ItsContextEndsIsNoRefusal: a phase 0 whose context ends, at any
+// of its context checks, returns the context's error and no refusal of the
+// launch's values, the per-input legacy reading included (#4412).
+func TestAPhase0ItsContextEndsIsNoRefusal(t *testing.T) {
+	t.Parallel()
+	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	launch := func() *Run {
+		return &Run{ID: "ending", WorkflowName: "wf", Inputs: map[string]any{"a": json.Number("1"), "when": when}}
+	}
+	ended := 0
+	for live := 0; ; live++ {
+		ctx := &endingContext{Context: context.Background(), live: live}
+		p, err := FreezeRunLaunch(ctx, launch())
+		if err == nil {
+			if p.inexact == nil {
+				t.Fatal("phase 0 holds no refusal of a time.Time input")
+			}
+			break
+		}
+		ended++
+		if p != nil || !errors.Is(err, context.Canceled) || errors.Is(err, ErrRunLaunchPreimage) || errors.Is(err, valuecodec.ErrUnsupportedValue) || strings.Contains(err.Error(), "cannot hold") {
+			t.Fatalf("phase 0 ended at context check %d = %v, want context.Canceled and no refusal", live+1, err)
+		}
+	}
+	if ended < 20 {
+		t.Fatalf("phase 0 ended at %d context checks, fewer than the 20 this test is built to end it at", ended)
 	}
 }
 
@@ -735,5 +920,26 @@ func TestReservedBirthUnderAGuardIsRefusedUnconsumed(t *testing.T) {
 	}
 	if prepared.Run == nil || prepared.Run.ID != spec.ID {
 		t.Fatalf("prepared = %+v", prepared)
+	}
+}
+
+// lazyCancelledValue is a launch value whose own encoding fails with a
+// context.Canceled of its own, while the launch's context is live.
+type lazyCancelledValue struct{}
+
+func (lazyCancelledValue) MarshalJSON() ([]byte, error) {
+	return nil, fmt.Errorf("fetch lazy value: %w", context.Canceled)
+}
+
+// TestAValuesOwnCancellationIsARefusalWhileItsContextIsLive: only the
+// launch's context ending makes phase 0 answer with the context's error. A
+// value whose encoding reports a cancellation of its own, under a live
+// context, is a launch value no record can hold: refused as one.
+func TestAValuesOwnCancellationIsARefusalWhileItsContextIsLive(t *testing.T) {
+	t.Parallel()
+	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	p, err := FreezeRunLaunch(context.Background(), &Run{ID: "lazy", WorkflowName: "wf", Inputs: map[string]any{"lazy": lazyCancelledValue{}, "when": when}})
+	if p != nil || !errors.Is(err, ErrRunLaunchPreimage) {
+		t.Fatalf("phase 0 of a value whose encoding reports its own cancellation = %v, want ErrRunLaunchPreimage under a live context", err)
 	}
 }

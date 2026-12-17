@@ -121,7 +121,8 @@ func (s *Store) sealResolvedLaunch(ctx context.Context, p *store.RunLaunchPreima
 	stampTenant(ctx, born)
 	raw, err := store.EncodeValueRecordBSON(ctx, format, store.ExactRun, born)
 	if err != nil {
-		if legacy, formatErr := store.NormalizeValueFormat(int(format)); formatErr == nil && legacy == store.LegacyValueFormat {
+		// A cancelled encoding is no refusal of an input.
+		if legacy, formatErr := store.NormalizeValueFormat(int(format)); ctx.Err() == nil && formatErr == nil && legacy == store.LegacyValueFormat {
 			return nil, nil, legacyInputsRefusal(born.ID, born.Inputs, err)
 		}
 		return nil, nil, err

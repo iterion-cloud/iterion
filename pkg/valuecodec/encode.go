@@ -126,7 +126,9 @@ func EncodeValue(ctx context.Context, value any) ([]any, error) {
 			nodes[id] = []any{v.Kind().String(), strconv.FormatFloat(n, 'g', -1, v.Type().Bits())}
 		case reflect.Array, reflect.Slice:
 			if v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 {
-				if v.Len() > 0 && hasCustomCodec(v.Type().Elem()) {
+				// encoding/json writes a slice of such elements, an empty one
+				// included, as an array, never as the base64 text of bytes.
+				if hasCustomCodec(v.Type().Elem()) {
 					return fail("custom byte-element codec; supply a decoded JSON value")
 				}
 				// Copy before encoding; aliases have the same binary representation.
