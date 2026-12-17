@@ -245,7 +245,7 @@ func (e *Engine) ResumeWithHostInputs(ctx context.Context, runID string, answers
 		// mode does not issue two S3 GETs for every immutable artifact body.
 		checkpointArtifacts = make(map[artifactRevisionKey]*store.Artifact)
 	}
-	if !preflightMatches && !e.artifactContractsChecked {
+	if !preflightMatches {
 		if err := validateArtifactContracts(ctx, e.store, r, e.workflow, e.workflowHash, waiveRevision, nil, true, checkpointArtifacts, false); err != nil {
 			// Refuse before claiming the checkpoint or touching the workspace.
 			if errors.Is(err, ErrArtifactContractUnavailable) {

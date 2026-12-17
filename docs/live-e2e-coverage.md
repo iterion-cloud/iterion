@@ -351,7 +351,7 @@ A new test is one file `e2e/live_bot_<name>_test.go` (or `live_feat_<name>_test.
    - `withWorkDir: true` for sandbox / `worktree: auto` bots.
 4. Assert reliability invariants on the returned `liveResult`:
    `assertNodesFinished`, `assertSchemaValid`, `assertOutputFieldsNonEmpty`,
-   `assertNoHallucinatedAssignees`, `assertCommitsBeyond`, `countFinished`
+   `assertNoHallucinatedAssignees`, `countFinished`
    (loop/convergence).
 5. Grade quality: `assessQuality(t, res, qualityInput{kind, name, persona,
    primaryFamily, task, workProduct})`. Gather `workProduct` with
