@@ -104,11 +104,15 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   lock per user and repository that it must take. A merge gh reports as
   failed is judged on the pull request's state: merged at the head it
   judged, it is followed; open or closed, it is no merge, said with gh's
-  reason; merged at another head, or unreadable, it exits 3. It names the red
+  reason; merged at another head, or unreadable, it exits 3. It refuses a
+  pull request whose title or commit messages hold one of GitHub's skip
+  instructions, which the squash message would carry onto `main`, where
+  GitHub would run no push workflow. It names the red
   advisory checks at the head (the Windows lane included), which the session
   repeats when it asks for the go. After the merge it checks the squash's
   tree against the merge-tree it predicted and follows `main`'s push run to
-  its end; either one wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
+  its end — cancelled by a later push, or skipped, the newest push run of
+  `main` that holds the squash; either one wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
   `internal/ciguard`'s `TestLand*` tests drive it against a stand-in forge.
 
 ## How it works

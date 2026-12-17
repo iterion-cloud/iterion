@@ -47,9 +47,10 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 //     of {name, status, conclusion, app: {id}}, ids given in order), either
 //     release workflow's runs (<workflow>.runs.json, else release-runs.json;
 //     LAND_FAKE_RELEASE_ERROR=1 fails them), main's push run of tests.yml at
-//     a sha — the squash's concluded $LAND_FAKE_MAINRUN (success), any other
-//     success — and the newest push run of main, at $LAND_FAKE_NEWEST, else
-//     main's tip;
+//     a sha — the squash's concluded $LAND_FAKE_MAINRUN (success; none
+//     answers no run, as for a push GitHub skipped), any other success —
+//     and the newest push run of main, at $LAND_FAKE_NEWEST, else main's
+//     tip;
 //   - `--jq` filters the answer as gh does (jq -r).
 //
 // Anything else fails with 64.
@@ -141,6 +142,7 @@ case "$1 $2" in
   *'/actions/runs?head_sha='*)
     sha="${2#*head_sha=}"; sha="${sha%%&*}"
     c=success; if [ -e "$d/merged" ] && [ "$sha" = "$(cat "$d/merged")" ]; then c="${LAND_FAKE_MAINRUN:-success}"; fi
+    if [ "$c" = none ]; then echo '{"workflow_runs": []}' | emit; exit 0; fi
     jq -n --arg sha "$sha" --arg c "$c" \
       '{workflow_runs: [{id: 1, path: ".github/workflows/tests.yml", head_sha: $sha, status: "completed", conclusion: $c, html_url: ("https://example.invalid/runs/" + $sha)}]}' | emit
     ;;
@@ -220,7 +222,7 @@ func newLandWorld(t *testing.T) *landWorld {
 
 	mustMkdir(t, w.gh)
 	mustMkdir(t, w.bin)
-	w.json("pr.json", map[string]any{"number": 7, "baseRefName": "main", "headRefName": "feat", "isCrossRepository": false})
+	w.json("pr.json", map[string]any{"number": 7, "title": "feat: line one", "baseRefName": "main", "headRefName": "feat", "isCrossRepository": false})
 	w.rules(landRequired...)
 	w.json("checks.json", landChecks(15368, "success", landRequired...))
 	w.json("release-runs.json", map[string]any{"workflow_runs": []any{}})
@@ -772,9 +774,11 @@ func TestLandRefusesWhatItCannotPin(t *testing.T) {
 // A run of main cancelled by a later push is followed on the newest push
 // run whose head holds the squash, never on one that does not.
 //
+// A push GitHub skipped has no run at all: it is followed the same way.
+//
 // Mutations seen red: the tree comparison dropped; a red main run read as
 // green; a cancelled run read as green; the follow dropped; its ancestry
-// check dropped.
+// check dropped; a push with no run not followed.
 func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 	t.Run("a squash tree that is not the merge-tree", func(t *testing.T) {
 		w := newLandWorld(t)
@@ -787,6 +791,15 @@ func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 		w := newLandWorld(t)
 		w.wrapGH(pushOnce(`"api repos/example/repo/actions/runs?head_sha="*`, "main", "b.txt", "later"))
 		out, code := w.land([]string{"LAND_FAKE_MAINRUN=cancelled"}, "7")
+		later := strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed"))))
+		if code != 0 || !strings.Contains(out, "cancelled; following "+later[:9]) || !strings.Contains(out, "MAINRUN success") {
+			t.Errorf("land = %d:\n%s", code, out)
+		}
+	})
+	t.Run("main's push skipped, a later push's run followed", func(t *testing.T) {
+		w := newLandWorld(t)
+		w.wrapGH(pushOnce(`"api repos/example/repo/actions/runs?head_sha="*`, "main", "b.txt", "later"))
+		out, code := w.land([]string{"LAND_FAKE_MAINRUN=none"}, "7")
 		later := strings.TrimSpace(string(mustRead(t, filepath.Join(w.gh, "pushed"))))
 		if code != 0 || !strings.Contains(out, "cancelled; following "+later[:9]) || !strings.Contains(out, "MAINRUN success") {
 			t.Errorf("land = %d:\n%s", code, out)
@@ -1600,5 +1613,45 @@ func TestMainsAttributesNameNoDriver(t *testing.T) {
 			}
 			t.Errorf(".gitattributes:%d names %s=%s: land.sh would run what the operator's configuration defines for it", i+1, m[1], m[2])
 		}
+	}
+}
+
+// TestLandRefusesASkipInstruction: the squash's message is the pull
+// request's title and its commit messages, and GitHub runs no push workflow
+// on a commit whose message holds a skip instruction — main's witness run
+// would never come. One in the title, in a commit message (any case), or a
+// skip-checks trailer is no merge; the words without their brackets are not
+// an instruction.
+//
+// Mutations seen red: the check dropped; the title not read; the trailer
+// form dropped; the case folding dropped.
+func TestLandRefusesASkipInstruction(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, message string
+		refused              bool
+	}{
+		{"in the title", "feat: line one [no ci]", "", true},
+		{"in a commit message", "feat: line one", "chore: quiet\n\nnothing to run [skip ci] here", true},
+		{"in another case", "feat: line one", "chore: quiet [Actions Skip]", true},
+		{"as a trailer", "feat: line one", "chore: quiet\n\nskip-checks: true", true},
+		{"the words without brackets", "feat: line one", "docs: say what skip ci does", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newLandWorld(t)
+			main := w.originRef("refs/heads/main")
+			w.json("pr.json", map[string]any{"number": 7, "title": tc.title, "baseRefName": "main", "headRefName": "feat", "isCrossRepository": false})
+			if tc.message != "" {
+				mustWriteFile(t, filepath.Join(w.work, "b.txt"), "b again\n")
+				gittest.Run(t, w.work, "commit", "-q", "-am", tc.message)
+				gittest.Run(t, w.work, "push", "-q", "origin", "feat")
+				w.head = gittest.Run(t, w.work, "rev-parse", "HEAD")
+			}
+			out, code := w.land(nil, "7")
+			if tc.refused {
+				w.notMerged(out, code, "skip-instruction-in-message", main)
+				return
+			}
+			w.merged(out, code, w.head, main)
+		})
 	}
 }

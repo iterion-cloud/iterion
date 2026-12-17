@@ -52,7 +52,9 @@
 #     below reports it).
 # It names the red advisory checks at the head. With a body file, the file's
 # GATE_PENDING line becomes the gate line, written to the pull request before
-# the merge (the file keeps its template beside it, <body-file>.tmpl). A
+# the merge (the file keeps its template beside it, <body-file>.tmpl). It
+# refuses a pull request whose title or commit messages hold a skip
+# instruction, which the squash message would carry onto main. A
 # merge gh reports as failed is judged on the pull request's state: merged
 # at the head it judged, it is followed like any other; open or closed, it
 # is no merge, said once; merged at another head, or unreadable, exit 3.
@@ -224,7 +226,7 @@ main() {
   local tmpl=""
   if [ -n "$body" ]; then tmpl="$body.tmpl"; cp -- "$body" "$tmpl" || return 2; fi
 
-  local note="" round st H WANT NWANT r c ok done_n i M B shared rd T n gline adv merr rerr verdict
+  local note="" round st H WANT NWANT r c ok done_n i M B shared rd T n gline adv merr rerr verdict msg log
   local lock="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/iterion-land-${R//\//-}.lock"
   for round in 1 2 3 4 5 6 7 8 9; do
     [ "$round" -le 8 ] || { say "LAND no-merge main-kept-moving"; return 1; }
@@ -292,6 +294,15 @@ main() {
     fi
     T=$(git -C "$top" merge-tree --write-tree "$M" "$H") || { say "LAND no-merge merge-tree-conflict"; return 1; }
     T=$(head -1 <<<"$T")
+    # The squash's message is the pull request's title and its commit
+    # messages (COMMIT_MESSAGES), and GitHub runs no push workflow on a
+    # commit whose message holds a skip instruction: main's witness run
+    # would never come.
+    msg=$(gh pr view "$pr" -R "$R" --json title --jq .title) || { say "LAND no-merge cannot-read-messages"; return 1; }
+    log=$(git -C "$top" log --format=%B "$B..$H") || { say "LAND no-merge cannot-read-messages"; return 1; }
+    if skips <<<"$msg"$'\n'"$log"; then
+      say "LAND no-merge skip-instruction-in-message"; return 1
+    fi
     for ((n = 0; ; n++)); do
       [ "$(release_running)" = 0 ] && break
       [ "$n" -lt "$polls" ] || { say "LAND no-merge release-run-in-progress"; return 1; }
@@ -329,6 +340,13 @@ main() {
   done
 }
 
+# skips — whether the text on stdin holds one of GitHub's skip
+# instructions: its five bracketed forms, in any case, or a skip-checks
+# trailer on a line of its own.
+skips() {
+  grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks: ?true[[:space:]]*$'
+}
+
 # fill TEMPLATE OUT LINE — OUT is TEMPLATE with each line holding GATE_PENDING
 # replaced by LINE, byte for byte otherwise.
 fill() {
@@ -357,7 +375,10 @@ watch_main() {
     run=$(gh api "repos/$R/actions/runs?head_sha=$w&event=push&per_page=20" \
       --jq '[.workflow_runs[]|select(.path==".github/workflows/tests.yml")]|max_by(.id)|"\(.status) \(.conclusion) \(.html_url)"')
     case "$run" in
-    "completed cancelled "*)
+    # A run cancelled by a later push (main's runs share a concurrency
+    # group), or none at all (a push GitHub skipped): the newest push run
+    # of main that holds the squash witnesses it.
+    "completed cancelled "* | "null "*)
       git --git-dir="$gd" fetch -q origin main
       nw=$(gh api "repos/$R/actions/runs?branch=main&event=push&per_page=20" \
         --jq '[.workflow_runs[]|select(.path==".github/workflows/tests.yml")]|max_by(.id)|.head_sha')
