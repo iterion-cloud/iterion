@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/numeric"
@@ -197,47 +198,149 @@ func (st *evalState) exactBinary(op string, a, b any) (any, error) {
 	return st.numberArithmetic(op, a, b)
 }
 
-// arithmeticOperand chooses the domain before conversion. A decimal fraction
-// stays fractional even if IEEE rounding later makes it an integral float.
-func (st *evalState) arithmeticOperand(v any) (int64, float64, bool, error) {
+// ErrInexactArithmetic refuses, under ExactNumeric, arithmetic whose result
+// cannot stay exact: an integer past int64 or an int64 overflow, an operand
+// that binary64 does not hold exactly (the decimal 0.1, an integer past 2^53)
+// meeting a fraction, and a fractional computation whose exact result binary64
+// does not hold (0.5 / 3, 2^53 - 1 + 0.5) or that leaves the finite range.
+// Decimal arithmetic is not implemented: a fraction computes only on operands
+// and to a result binary64 holds exactly, and the result is its decimal
+// lexeme. A native binary float (a declared `float`, run.cost_usd) is binary64
+// already, the domain a declared `float` chose. A native float holding an
+// int64 integer meets another integer as that integer, truncating division
+// included, as in a legacy run. Any other operation with a native float
+// computes in binary64: the other operand enters as IEEE 754 converts it (the
+// decimal 0.8 included), the result rounds as IEEE 754 does, and it is a
+// float64.
+var ErrInexactArithmetic = errors.New("expr: arithmetic cannot stay exact")
+
+// arithmeticOperand is one operand of an exact computation, in the domain
+// chosen before conversion: an int64 (fractional false), or a binary64 value
+// (fractional true). inexact is why the operand cannot enter an exact
+// computation (a decimal binary64 does not hold, an integer past int64); it
+// is refused only when no native float chose binary64 for the operation.
+type arithmeticOperand struct {
+	i          int64
+	f          float64
+	fractional bool
+	native     bool
+	inexact    error
+}
+
+// operand chooses the domain before conversion. A decimal fraction stays
+// fractional even if IEEE rounding later makes it an integral float. f is
+// its binary64 reading, exact unless inexact says why not.
+func (st *evalState) operand(v any) (arithmeticOperand, error) {
 	n, ok, err := st.readNumber(v)
 	if err != nil {
-		return 0, 0, false, err
+		return arithmeticOperand{}, err
 	}
 	if !ok {
-		return 0, 0, false, fmt.Errorf("expr: expected numeric operand, got %T", v)
+		return arithmeticOperand{}, fmt.Errorf("expr: expected numeric operand, got %T", v)
 	}
+	native := n.NativeFloat()
 	i, fits, fractional := n.Int64()
 	if fits {
-		return i, 0, false, nil
-	}
-	if !fractional && !n.NativeFloat() {
-		return 0, 0, false, fmt.Errorf("expr: exact integer is outside int64 arithmetic domain")
+		return arithmeticOperand{i: i, native: native}, nil
 	}
 	f, finite := n.Float64()
 	if !finite {
-		return 0, 0, false, fmt.Errorf("expr: number is outside finite IEEE arithmetic domain")
+		return arithmeticOperand{}, fmt.Errorf("%w: number is outside finite IEEE arithmetic domain", ErrInexactArithmetic)
 	}
-	return 0, f, true, nil
+	o := arithmeticOperand{f: f, fractional: true, native: native}
+	switch {
+	case native:
+	case !fractional:
+		o.inexact = fmt.Errorf("%w: exact integer is outside int64 arithmetic domain", ErrInexactArithmetic)
+	default:
+		o.inexact = st.requireBinary64(n, f)
+	}
+	return o, nil
+}
+
+// binary64 is the operand entering a fractional computation. Exact (no native
+// float in the operation), an int64 enters only when binary64 holds it
+// exactly (binary64Integer) and an inexact operand is refused; beside a
+// native float, every operand enters as IEEE 754 converts it.
+func (o arithmeticOperand) binary64(exact bool) (float64, error) {
+	if !exact {
+		if o.fractional {
+			return o.f, nil
+		}
+		return float64(o.i), nil
+	}
+	if o.inexact != nil {
+		return 0, o.inexact
+	}
+	if o.fractional {
+		return o.f, nil
+	}
+	return binary64Integer(o.i)
+}
+
+// requireBinary64 refuses a decimal whose binary64 reading f is not its
+// exact value: computing on f would approximate it silently.
+func (st *evalState) requireBinary64(n numeric.Number, f float64) error {
+	back, err := numeric.Read(st.numberContext(), f)
+	if err != nil {
+		return err
+	}
+	cmp, err := back.Compare(st.numberContext(), n)
+	if err != nil {
+		return err
+	}
+	if cmp != 0 {
+		return fmt.Errorf("%w: binary64 does not hold the decimal %v, and decimal arithmetic is not implemented", ErrInexactArithmetic, f)
+	}
+	return nil
+}
+
+// binary64Integer is i entering a float computation, refused when binary64
+// does not hold it exactly (past 2^53, i may round).
+func binary64Integer(i int64) (float64, error) {
+	f := float64(i)
+	if f < -0x1p63 || f >= 0x1p63 || int64(f) != i {
+		return 0, fmt.Errorf("%w: binary64 does not hold the integer %d", ErrInexactArithmetic, i)
+	}
+	return f, nil
 }
 
 func (st *evalState) numberArithmetic(op string, a, b any) (any, error) {
-	ai, af, aFloat, err := st.arithmeticOperand(a)
+	x, err := st.operand(a)
 	if err != nil {
 		return nil, err
 	}
-	bi, bf, bFloat, err := st.arithmeticOperand(b)
+	y, err := st.operand(b)
 	if err != nil {
 		return nil, err
 	}
-	if !aFloat && !bFloat {
-		return arith(op, ai, bi)
+	if !x.fractional && !y.fractional {
+		out, err := arith(op, x.i, y.i)
+		// arith refuses two integers for a zero divisor or an overflow; the
+		// overflow is the result that cannot stay exact.
+		zeroDivisor := (op == "/" || op == "%") && y.i == 0
+		if err != nil && !zeroDivisor {
+			err = fmt.Errorf("%w: %w", ErrInexactArithmetic, err)
+		}
+		return out, err
 	}
-	if !aFloat {
-		af = float64(ai)
+	exact := !x.native && !y.native
+	af, err := x.binary64(exact)
+	if err != nil {
+		return nil, err
 	}
-	if !bFloat {
-		bf = float64(bi)
+	bf, err := y.binary64(exact)
+	if err != nil {
+		return nil, err
+	}
+	if op != "+" && op != "-" && op != "*" && op != "/" {
+		return nil, fmt.Errorf("expr: %s requires integer operands", op)
+	}
+	if op == "/" && bf == 0 {
+		return nil, fmt.Errorf("expr: float division by zero")
+	}
+	if exact {
+		return exactFractionResult(op, af, bf)
 	}
 	var result float64
 	switch op {
@@ -247,30 +350,81 @@ func (st *evalState) numberArithmetic(op string, a, b any) (any, error) {
 		result = af - bf
 	case "*":
 		result = af * bf
-	case "/":
-		if bf == 0 {
-			return nil, fmt.Errorf("expr: float division by zero")
-		}
-		result = af / bf
 	default:
-		return nil, fmt.Errorf("expr: %s requires integer operands", op)
+		result = af / bf
 	}
 	if math.IsNaN(result) || math.IsInf(result, 0) {
-		return nil, fmt.Errorf("expr: float arithmetic overflow")
+		return nil, fmt.Errorf("%w: float arithmetic overflow", ErrInexactArithmetic)
 	}
 	return result, nil
 }
 
+// exactFractionResult computes af op bf, two binary64 values that hold their
+// operands exactly, on their exact values. The result is the decimal lexeme
+// of that exact value, refused when binary64 does not hold it: an IEEE result
+// would be its rounding, and a later operation would read the rounding as a
+// native float.
+func exactFractionResult(op string, af, bf float64) (json.Number, error) {
+	x, y := new(big.Rat).SetFloat64(af), new(big.Rat).SetFloat64(bf)
+	var r big.Rat
+	switch op {
+	case "+":
+		r.Add(x, y)
+	case "-":
+		r.Sub(x, y)
+	case "*":
+		r.Mul(x, y)
+	default:
+		r.Quo(x, y)
+	}
+	if _, exact := r.Float64(); !exact {
+		return "", fmt.Errorf("%w: binary64 does not hold the exact result of %v %s %v, and decimal arithmetic is not implemented", ErrInexactArithmetic, af, op, bf)
+	}
+	// A binary64 value's reduced denominator is 2^k: k decimal places spell
+	// it exactly.
+	return json.Number(r.FloatString(int(r.Denom().TrailingZeroBits()))), nil
+}
+
+// negateNumber negates exactly. A decimal lexeme outside int64 negates by its
+// text, so -0.1 stays the decimal it reads, never the binary64 near it.
 func (st *evalState) negateNumber(v any) (any, error) {
-	i, f, floating, err := st.arithmeticOperand(v)
+	if lexeme, ok := v.(json.Number); ok {
+		n, isNumber, err := st.readNumber(lexeme)
+		if err != nil {
+			return nil, err
+		}
+		if !isNumber {
+			return nil, fmt.Errorf("expr: cannot negate %T", v)
+		}
+		i, fits, _ := n.Int64()
+		if !fits {
+			return negateLexeme(lexeme), nil
+		}
+		if i == math.MinInt64 {
+			return nil, fmt.Errorf("%w: integer negation overflow", ErrInexactArithmetic)
+		}
+		return -i, nil
+	}
+	o, err := st.operand(v)
 	if err != nil {
 		return nil, err
 	}
-	if floating {
-		return -f, nil
+	if o.inexact != nil {
+		return nil, o.inexact
 	}
-	if i == math.MinInt64 {
-		return nil, fmt.Errorf("expr: integer negation overflow")
+	if o.fractional {
+		return -o.f, nil
 	}
-	return -i, nil
+	if o.i == math.MinInt64 {
+		return nil, fmt.Errorf("%w: integer negation overflow", ErrInexactArithmetic)
+	}
+	return -o.i, nil
+}
+
+// negateLexeme flips the sign of a valid JSON number's text.
+func negateLexeme(n json.Number) json.Number {
+	if strings.HasPrefix(string(n), "-") {
+		return n[1:]
+	}
+	return "-" + n
 }

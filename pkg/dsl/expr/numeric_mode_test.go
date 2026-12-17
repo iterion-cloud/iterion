@@ -66,6 +66,8 @@ func TestExactNumericOperations(t *testing.T) {
 		"ordered":  []any{n("9007199254740993"), n("9007199254740992")},
 		"mix":      []any{n("0.10000000000000001"), float64(0.1), n("0.1")},
 		"negative": n("-0.0000000000001"), "native": float64(1e20),
+		"half": n("0.5"), "tenth": n("0.1"), "negtenth": n("-0.1"),
+		"two52": n("4503599627370496"), "below53": n("9007199254740991"),
 	}
 	tests := []struct {
 		src  string
@@ -73,7 +75,12 @@ func TestExactNumericOperations(t *testing.T) {
 	}{
 		{"input.a > input.b", true}, {"input.a == input.b", false},
 		{"input.a + 1", int64(9007199254740994)}, {"input.index + 1", int64(2)},
-		{"input.fraction / 2", float64(0.5)}, {"input.native + 1", float64(1e20)},
+		{"input.half * 4", n("2")}, {"input.native + 1", float64(1e20)},
+		{"input.half / 2", n("0.25")}, {"(input.half / 2) / 2", n("0.125")}, {"input.half - 1", n("-0.5")},
+		{"input.half + 0.25 > 0.7", true}, {"input.two52 * 0.5", n("2251799813685248")},
+		{"input.native + 0.5", float64(1e20)}, {"input.native / 3", float64(1e20) / 3}, {"100 * 0.5", n("50")},
+		{"-input.tenth", n("-0.1")}, {"-input.negtenth", n("0.1")}, {"-input.huge", n("-1e400")},
+		{"input.negtenth == -0.1", true}, {"input.negtenth < -0.1", false}, {"-input.index", int64(-1)},
 		{"floor(input.edge)", int64(math.MaxInt64)}, {"round(input.edge)", int64(math.MaxInt64)},
 		{"floor(input.negative)", int64(-1)}, {"round(input.negative)", int64(0)},
 		{"input.arr[input.index]", "b"}, {"slice(input.arr, 1.0, 2.0)", []any{"b"}},
@@ -84,7 +91,8 @@ func TestExactNumericOperations(t *testing.T) {
 		{"sort(input.ordered)", []any{n("9007199254740992"), n("9007199254740993")}},
 		{"sort(input.mix)", []any{n("0.1"), float64(0.1), n("0.10000000000000001")}},
 		{"min(input.ordered)", n("9007199254740992")}, {"max(input.b, input.a)", n("9007199254740993")},
-		{"sum([input.a, 1])", int64(9007199254740994)}, {"sum([input.fraction, 1])", float64(2)},
+		{"sum([input.a, 1])", int64(9007199254740994)}, {"sum([input.half, 1])", n("1.5")},
+		{"sum([])", int64(0)}, {"sum([input.half, input.native])", float64(1e20)},
 		{"\"n=\" + input.huge", "n=1e400"}, {"join([input.a, input.huge], \",\")", "9007199254740993,1e400"},
 		{"filter([input.zero, input.tiny], x => x)", []any{n("1e-4000")}},
 		{"map([input.a], x => x + 1)", []any{int64(9007199254740994)}},
@@ -98,10 +106,33 @@ func TestExactNumericOperations(t *testing.T) {
 			}
 		})
 	}
-	for _, src := range []string{"input.huge + 0.5", "input.max + 1", "-input.min", "input.arr[input.fraction]", "floor(input.huge)", "sum([0.5, input.huge])"} {
+	for _, src := range []string{"input.arr[input.fraction]", "floor(input.huge)"} {
 		t.Run("refuse:"+src, func(t *testing.T) {
 			if got, err := MustParse(src).Eval(ctx); err == nil {
 				t.Fatalf("accepted %v", got)
+			}
+		})
+	}
+	// Arithmetic that cannot stay exact is refused, typed: never a result
+	// rounded through binary64, an operand or the result.
+	for _, src := range []string{
+		"input.below53 + 0.5", "input.below53 + 0.5 > 9007199254740991.5", "input.half / 3", "(input.half / 2) / 3", "0.5 / 3", "9007199254740991 + 0.5",
+		"input.two52 + 0.5", "input.two52 + 0.5 > input.two52", "sum([input.two52, 0.5])", "sum([input.half, input.half, input.half]) / 7.5",
+		"input.huge + 0.5", "input.max + 1", "input.min - 1", "input.max * 2", "-input.min", "sum([0.5, input.huge])", "sum([input.max, 1])",
+		"input.fraction / 2", "sum([input.fraction, 1])", "input.tenth + 1", "input.half * 0.1", "100 * 0.8", "input.a + 0.5", "sum([input.a, 0.5])",
+		"input.native * input.native * input.native * input.native * input.native * input.native * input.native * input.native * input.native * input.native * input.native * input.native * input.native * input.native * input.native * input.native",
+	} {
+		t.Run("inexact:"+src, func(t *testing.T) {
+			if got, err := MustParse(src).Eval(ctx); !errors.Is(err, ErrInexactArithmetic) {
+				t.Fatalf("got %T(%v), %v; want ErrInexactArithmetic", got, got, err)
+			}
+		})
+	}
+	// A zero divisor is no inexactness: it keeps its own refusal.
+	for _, src := range []string{"1 / 0", "1 % 0", "input.half / 0"} {
+		t.Run("zero:"+src, func(t *testing.T) {
+			if _, err := MustParse(src).Eval(ctx); err == nil || errors.Is(err, ErrInexactArithmetic) {
+				t.Fatalf("%s = %v, want a division refusal that is not ErrInexactArithmetic", src, err)
 			}
 		})
 	}
@@ -110,6 +141,57 @@ func TestExactNumericOperations(t *testing.T) {
 		if err != nil || got != (key == "tiny") {
 			t.Fatalf("EvalBool %s: %v %v", key, got, err)
 		}
+	}
+}
+
+// A native float (a declared `float`) holding an int64 integer meets another
+// integer as that integer, truncating division included; any other operation
+// of a native float with an operand binary64 holds computes in binary64 and
+// yields a float64: both as in a legacy run. A decimal that binary64 does not
+// hold is refused even beside a native float; the same value declared `float`
+// computes in binary64.
+func TestExactNumericNativeFloatArithmetic(t *testing.T) {
+	values := func() map[string]any {
+		return map[string]any{"three": float64(3), "frac": float64(1.5), "rate": float64(0.8)}
+	}
+	for _, tt := range []struct {
+		src  string
+		want any
+	}{
+		{"input.three / 2", int64(1)}, {"input.three / 2.0", int64(1)}, {"input.three * 2", int64(6)},
+		{"input.three * 0.5", float64(1.5)}, {"10 * input.rate", float64(8)}, {"input.frac + input.rate", float64(2.3)},
+	} {
+		t.Run(tt.src, func(t *testing.T) {
+			legacy, legacyErr := MustParse(tt.src).Eval(numericContext(LegacyNumeric, values()))
+			got, err := MustParse(tt.src).Eval(numericContext(ExactNumeric, values()))
+			if err != nil || !reflect.DeepEqual(got, tt.want) || legacyErr != nil || !reflect.DeepEqual(legacy, tt.want) {
+				t.Fatalf("exact %T(%v), %v; legacy %T(%v), %v; want %T(%v) in both", got, got, err, legacy, legacy, legacyErr, tt.want, tt.want)
+			}
+		})
+	}
+	// A native float chose binary64: the operand beside it enters binary64 as
+	// IEEE 754 converts it, a decimal binary64 does not hold or an integer past
+	// 2^53 included, and the result is the legacy reading's.
+	for _, src := range []string{"input.frac * 0.8", "input.three * 0.8", "input.frac + 0.1", "0.1 * input.rate", "input.frac + 9007199254740993"} {
+		t.Run("native:"+src, func(t *testing.T) {
+			legacy, legacyErr := MustParse(src).Eval(numericContext(LegacyNumeric, values()))
+			got, err := MustParse(src).Eval(numericContext(ExactNumeric, values()))
+			if _, isFloat := got.(float64); err != nil || legacyErr != nil || !isFloat || !reflect.DeepEqual(got, legacy) {
+				t.Fatalf("exact %T(%v), %v; want the legacy reading %T(%v), %v", got, got, err, legacy, legacy, legacyErr)
+			}
+		})
+	}
+	// Without a native float, nothing chose binary64: an operand it does not
+	// hold is refused.
+	for _, src := range []string{"0.1 * 3", "9007199254740993 + 0.5", "input.n * 0.1", "input.big + 1", "-input.big"} {
+		t.Run("inexact:"+src, func(t *testing.T) {
+			v := values()
+			v["n"] = json.Number("3")
+			v["big"] = uint64(math.MaxUint64)
+			if got, err := MustParse(src).Eval(numericContext(ExactNumeric, v)); !errors.Is(err, ErrInexactArithmetic) {
+				t.Fatalf("got %T(%v), %v; want ErrInexactArithmetic", got, got, err)
+			}
+		})
 	}
 }
 

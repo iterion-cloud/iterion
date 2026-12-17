@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
@@ -67,8 +68,11 @@ func (e *Engine) exprContextScoped(rs *runState, sc resolveScope, input map[stri
 		return resolveRunPath(rs, path)
 	}
 	return &expr.Context{
-		Vars:  mapResolver(sc.vars),
-		Input: mapResolver(input),
+		// The run's value contract chooses the numeric mode, never a value:
+		// an Exact run compares and computes on exact numbers.
+		NumericMode: rs.values.numericMode(),
+		Vars:        mapResolver(sc.vars),
+		Input:       mapResolver(input),
 		Outputs: func(path []string) any {
 			if len(path) == 0 {
 				return sc.outputs
@@ -89,7 +93,8 @@ func (e *Engine) exprContextScoped(rs *runState, sc resolveScope, input map[stri
 // edge's to skip — the selection logs it — unless the simulation says the
 // expression rested on a value it invented: then the stand-in decides the
 // edge, as a shaped bool would, and the pass reads the edge on both sides
-// across its two biases instead of never.
+// across its two biases instead of never. A failure that is the exact
+// contract's refusal (whenRefusal) is no skip: the selection fails on it.
 func (e *Engine) edgeWhenHolds(ctx context.Context, edge *ir.Edge, fromNodeID string, exprCtx *expr.Context) (bool, error) {
 	ok, err := edge.Expression.EvalBoolContext(ctx, exprCtx)
 	if err == nil {
@@ -107,4 +112,26 @@ func (e *Engine) edgeWhenHolds(ctx context.Context, edge *ir.Edge, fromNodeID st
 	}
 	holds, _ := standIn.(bool)
 	return holds, nil
+}
+
+// inexactArithmeticHint is the remedy of an expression the run's exact numeric
+// contract refuses.
+const inexactArithmeticHint = "an Exact run refuses arithmetic whose exact result binary64 cannot hold: compute without the inexact step (`n * 0.8 > 5` as `n * 4 > 25`), or declare the value `float` to compute in binary64"
+
+// whenRefusal is the selection's failure when err, the evaluation of edge's
+// `when`, is the run's exact contract refusing a computation
+// (expr.ErrInexactArithmetic), and nil for any other error. Such a refusal
+// fails the crossing, typed: read as a false `when`, it would hand the
+// crossing to a sibling or an `else` the expression never chose.
+func whenRefusal(edge *ir.Edge, fromNodeID string, err error) error {
+	if !errors.Is(err, expr.ErrInexactArithmetic) {
+		return nil
+	}
+	return &RuntimeError{
+		Code:    ErrCodeExpressionFailed,
+		Message: fmt.Sprintf("node %q: edge to %q: `when` expression %q: %v", fromNodeID, edge.To, expr.Excerpt(edge.ExpressionSrc), err),
+		NodeID:  fromNodeID,
+		Hint:    inexactArithmeticHint,
+		Cause:   err,
+	}
 }

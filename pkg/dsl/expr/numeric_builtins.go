@@ -3,7 +3,6 @@ package expr
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"reflect"
 	"sort"
 	"strings"
@@ -174,43 +173,20 @@ func exactSort(st *evalState, args []any) (any, error) {
 	return out, nil
 }
 
+// exactSum is the left fold of + over the array from the integer 0: it
+// computes and refuses as `a + b + c` does, step by step.
 func exactSum(st *evalState, args []any) (any, error) {
 	arr, err := st.elements(args[0])
 	if err != nil {
 		return nil, fmt.Errorf("expr: sum() expects array: %w", err)
 	}
-	var totalInt int64
-	var totalFloat float64
-	floating := false
+	var total any = int64(0)
 	for _, v := range arr {
-		i, f, isFloat, err := st.arithmeticOperand(v)
-		if err != nil {
-			return nil, err
-		}
-		if !floating && !isFloat {
-			n, ok := addCheckedInt64(totalInt, i)
-			if !ok {
-				return nil, fmt.Errorf("expr: sum() integer overflow")
-			}
-			totalInt = n
-			continue
-		}
-		if !floating {
-			totalFloat = float64(totalInt)
-			floating = true
-		}
-		if !isFloat {
-			f = float64(i)
-		}
-		totalFloat += f
-		if math.IsNaN(totalFloat) || math.IsInf(totalFloat, 0) {
-			return nil, fmt.Errorf("expr: sum() float overflow")
+		if total, err = st.numberArithmetic("+", total, v); err != nil {
+			return nil, fmt.Errorf("expr: sum(): %w", err)
 		}
 	}
-	if floating {
-		return totalFloat, nil
-	}
-	return totalInt, nil
+	return total, nil
 }
 
 func exactMin(st *evalState, args []any) (any, error) { return exactMinMax(st, args, false) }

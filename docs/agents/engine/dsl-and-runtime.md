@@ -45,6 +45,70 @@ See [backend compilation and resolution](../../backends.md#compilation-and-targe
 | **Fail** | Terminal: workflow failure |
 
 
+## The numeric contract of an execution
+
+ADR-181 P9 (`pkg/runtime/value_contract.go`). An execution reads its values
+under the contract its run's bound value format selects. `runValueContract`
+reads the format the context binds. `startRunState` builds the run state of
+a launch, a pause's resume and a failure's resume under it, and refuses a
+context that binds another format than the record
+(`store.ErrValueFormatChanged`). A fan-out branch inherits it. No site reads
+the format itself.
+
+| Site | Exact (format 2) | Legacy (format 1) |
+|---|---|---|
+| Expressions: `when`, compute, loop caps, `sized_by` | `expr.ExactNumeric` | `expr.LegacyNumeric` |
+| Vars, at a launch and at a resume | `ir.ResolveVarTextExact` | `ir.ResolveVarText` |
+| A `fan_out_each`/`foreach` collection given as JSON text | `valuecodec.DecodeJSON` | `encoding/json` |
+| A `json` or `string[]` answer given as text | `valuecodec.DecodeJSON` | `encoding/json` |
+| A loop cap given as a decimal lexeme | its exact integer | through binary64 |
+
+So 9007199254740993 stays that lexeme through a var, a branch, a loop, a
+child and a resume, and `n > 9007199254740992` takes the right edge.
+
+**Refusals.** `ErrExactValueRefused` refuses what the exact reading cannot
+hold: a var's text (a repeated key, invalid Unicode, a non-finite number)
+fails the run at its start, unless a launch value replaces that default; an
+answer refuses the resume before it writes; a fractional or out-of-range cap
+refuses the crossing; a foreach collection's JSON text fails its back-edge.
+A declared-type mismatch keeps its raw value, as in a legacy run.
+`expr.ErrInexactArithmetic` refuses arithmetic that cannot stay exact: an
+int64 overflow, an integer past int64, an operand binary64 does not hold
+exactly (the decimal 0.1, an integer past 2^53) meeting a fraction, and a
+fractional result binary64 does not hold. Decimal arithmetic is not
+implemented: a fraction computes on binary64-exact operands to a
+binary64-exact result, returned as its decimal lexeme. `100 * 0.5` is `50`;
+`100 * 0.8`, `0.5 / 3` and `9007199254740991 + 0.5` are refused. An
+operation with a native float (a declared `float`, `run.cost_usd`) computes
+in binary64 and rounds, its other operand converted as IEEE 754 does:
+`vars.budget * 0.8` with `budget: float` reads as in a legacy run. `sum()`
+and a `+` chain fold left, so a refused partial sum refuses the whole, and
+element order can decide a refusal. A decimal lexeme negates by its text, so `-0.1` is
+the decimal. A refusal fails the site that meets it, with
+`EXPRESSION_FAILED` at a crossing: a compute node, an edge's `when` (never
+read as false), a loop cap, a `sized_by` reading the guard prices with.
+
+A declared `float` (var, schema field, answer) is binary64 in both formats,
+and an Exact run compares it with a decimal literal exactly: a `float` 0.1
+is not the literal `0.1`. Declare `json` to keep the lexeme.
+
+**Not yet under the contract.** Backend and sandbox transports (P9b: the
+tool node's stdout, claw's output, delegate IPC), a model route's `when:`
+gate (`ClawExecutor.fallbackWhenActive`), the launch-time walks over launch
+vars (`ir.Workflow.LaunchVarEdgeFilter`, `ir.DecideOnLaunchVars`), the
+compute conformance of a `float` field (`model.ConformComputeOutput`), the
+legacy var readings beside the run (the supervisors' `Engine.ResolveVars`,
+the sandbox's file-secret vars in `startSandbox`, the credential
+admission's `credentialRouteView`), the dry run's passes (`pkg/dryrun`),
+the queue's v36 emission and HTTP ingress (P11b, P12), and the CLI's
+`--answers-file` read through `encoding/json`.
+
+Witnesses: `TestExactRunKeepsEveryNumberExact` and
+`TestExactRunFailsOnAWhenItCannotComputeExactly` (tagged, real Exact runs
+on the filesystem store), `TestLegacyRunKeepsItsNumericReading` (the legacy
+reading pinned), `TestExact*Refusal*`, `TestValueContract*`,
+`TestExactNumericOperations`.
+
 ## Where the rest went
 
 [DSL quick reference](dsl-quick-reference.md) · [errors, persistence and resume](dsl-errors-resume.md) · [worktree finalization](worktree-finalization.md).

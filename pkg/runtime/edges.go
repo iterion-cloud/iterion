@@ -38,8 +38,10 @@ func (e *Engine) edgeConditionHolds(edge *ir.Edge, fromNodeID, logPrefix string,
 		}
 		ok, err := e.edgeWhenHolds(rs.ctx, edge, fromNodeID, *exprCtx)
 		if err != nil {
-			// Selection reports the failure; staying quiet here avoids
-			// logging the same broken expression twice per crossing.
+			// Selection reports the failure — or fails on it, when the run's
+			// exact contract refused the expression (whenRefusal); staying
+			// quiet here avoids logging the same broken expression twice per
+			// crossing.
 			return false
 		}
 		return ok
@@ -197,7 +199,11 @@ func (e *Engine) evaluateEdgesWithLoopsRS(fromNodeID, logPrefix string, output m
 				// against what the budget has left. Skipping the back-edge
 				// hands the run to its exit path with the work it banked,
 				// where dying mid-iteration on the hard cap would strand it.
-				if v := e.loopBudgetShortfall(edge.LoopName, rs); v != nil {
+				v, err := e.loopBudgetShortfall(edge.LoopName, rs)
+				if err != nil {
+					return nil, &RuntimeError{Code: ErrCodeExpressionFailed, NodeID: fromNodeID, Message: err.Error(), Hint: inexactArithmeticHint, Cause: err}
+				}
+				if v != nil {
 					spent, remaining, _, _, unit := v.display()
 					e.logger.Warn("%s: node %q: edge to %q skipped — loop %q cannot fund another iteration (%s: %.2f%s left, last one took %.2f%s), falling through to the exit path",
 						logPrefix, fromNodeID, edge.To, edge.LoopName, v.dimension, remaining, unitSuffix(unit), spent, unitSuffix(unit))
@@ -224,7 +230,11 @@ func (e *Engine) evaluateEdgesWithLoopsRS(fromNodeID, logPrefix string, output m
 		// index+1 has reached the collection length.
 		if edge.ForeachName != "" {
 			if fe, ok := e.workflow.Foreaches[edge.ForeachName]; ok {
-				count := len(e.resolveForeachCollection(fe, rs.scope()))
+				coll, err := e.resolveForeachCollection(fe, rs.scope())
+				if err != nil {
+					return nil, &RuntimeError{Code: ErrCodeExpressionFailed, NodeID: fromNodeID, Message: err.Error(), Hint: "the run's exact numeric contract refuses this collection's JSON text: a repeated object key or invalid Unicode", Cause: err}
+				}
+				count := len(coll)
 				if idx := rs.loopCounters[foreachCounterKey(edge.ForeachName)]; idx+1 >= count {
 					e.logger.Warn("%s: node %q: edge to %q skipped — foreach %q exhausted (%d/%d)",
 						logPrefix, fromNodeID, edge.To, edge.ForeachName, idx+1, count)
@@ -248,6 +258,9 @@ func (e *Engine) evaluateEdgesWithLoopsRS(fromNodeID, logPrefix string, output m
 			}
 			ok, err := e.edgeWhenHolds(rs.ctx, edge, fromNodeID, exprCtx)
 			if err != nil {
+				if refusal := whenRefusal(edge, fromNodeID, err); refusal != nil {
+					return nil, refusal
+				}
 				e.logger.Warn("%s: node %q: edge `when` expression %q failed: %v — edge to %q skipped",
 					logPrefix, fromNodeID, edge.ExpressionSrc, err, edge.To)
 				continue

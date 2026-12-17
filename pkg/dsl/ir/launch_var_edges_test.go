@@ -709,7 +709,8 @@ func rewritesMapInPlace(call *ast.CallExpr) (string, bool) {
 }
 
 // buildsFromResolveVars reports whether an expression is a bare
-// `…resolveVars(…)` call — the one builder of a run's vars. A wrapper
+// `…resolveVars(…)` call, or `…resolveVarsUnder(…)`, the same reading under
+// the run's value contract — the builders of a run's vars. A wrapper
 // CONTAINING such a call is a second builder, and is not this.
 func buildsFromResolveVars(e ast.Expr) bool {
 	call, ok := e.(*ast.CallExpr)
@@ -717,14 +718,18 @@ func buildsFromResolveVars(e ast.Expr) bool {
 		return false
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	return ok && sel.Sel.Name == "resolveVars"
+	return ok && (sel.Sel.Name == "resolveVars" || sel.Sel.Name == "resolveVarsUnder")
 }
 
 // Source witness for the premise the whole reading rests on: a run's vars are
-// built ONCE, by resolveVars, and never written again — so a `when` that reads
-// nothing but them answers the same here and at the crossing. A per-key write,
-// an in-place rewrite or a second builder reddens here rather than in a
-// pre-flight that silently disagrees with the run.
+// built ONCE, by resolveVars (resolveVarsUnder at a run's start), and never
+// written again — so a `when` that reads nothing but them answers the same
+// here and at the crossing. A per-key write, an in-place rewrite or a second
+// builder reddens here rather than in a pre-flight that silently disagrees
+// with the run. The premise holds for a legacy run: this walk reads the legacy
+// contract, and an Exact run's crossing reads the exact one (ADR-181 P9), so
+// a var past 2^53 or a decimal can decide differently here until the walk's
+// callers state the run's format.
 //
 // The domain is the engine's whole source, read as the compiler reads it
 // (go/ast) and walked below pkg/runtime, the trees internal/treeskip names
@@ -735,7 +740,8 @@ func buildsFromResolveVars(e ast.Expr) bool {
 // Four shapes write that map, and the rule is the same for each — the value is
 // what resolveVars built, or it is named here with why it is that same map:
 //
-//   - `rs.vars = …`, which must be a bare `…resolveVars(…)` call;
+//   - `rs.vars = …`, which must be a bare `…resolveVars(…)` or
+//     `…resolveVarsUnder(…)` call;
 //   - `rs.vars[k] = …` per key, and an in-place `clear`, `delete` or `maps.…`;
 //   - a composite literal `runState{vars: …}`: the two legitimate ones hand on
 //     a map built elsewhere, and say below which;

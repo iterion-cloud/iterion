@@ -72,7 +72,7 @@ func (e *Engine) resolveLoopMaxBase(loop *ir.Loop, rs *runState) (int, error) {
 		}
 		value = e.resolveRef(loop.MaxIterationsExprRefs[0], rs.scope())
 	}
-	return loopCapInteger(value)
+	return rs.values.loopCap(rs.ctx, value)
 }
 
 // A missing, fractional, negative or overflowing value must never silently

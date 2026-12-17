@@ -195,7 +195,7 @@ func TestLoopBudgetGuard_SizedBySamplesSurviveResume(t *testing.T) {
 	resumed.outputs["probe"] = map[string]any{"pending": 10}
 	resumed.budget.RecordUsage(spendOf(2_500, 0))
 
-	v := eng.loopBudgetShortfall("reask", resumed)
+	v := mustShortfall(t, eng, "reask", resumed)
 	if v != nil {
 		t.Fatalf("resumed run declined the crossing at %.0f %s: the size sample did not survive the pause", v.spent, v.dimension)
 	}

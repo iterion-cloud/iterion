@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/dsl/expr"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -93,29 +95,36 @@ func (e *Engine) loopBudgetGuardEnabledFor(loopName string) bool {
 // sized_by "outputs.probe.pending"`, #2677) against the run's live
 // state. ok=false — the loop declares no signal, the expression fails,
 // or the reading is not a non-negative number — means "no reading": the
-// caller prices unscaled rather than inventing a size.
-func (e *Engine) loopWorkSize(loop *ir.Loop, rs *runState) (size float64, ok bool) {
+// caller prices unscaled rather than inventing a size. An expression the
+// run's exact contract refuses (expr.ErrInexactArithmetic) is no "no
+// reading": it returns the refusal, which fails the crossing the reading
+// prices (loopBudgetShortfall); a mark (markLoopBudget) keeps no sample on
+// it, as on any reading it does not get.
+func (e *Engine) loopWorkSize(loop *ir.Loop, rs *runState) (size float64, ok bool, err error) {
 	if loop == nil || loop.SizedByAST == nil {
-		return 0, false
+		return 0, false, nil
 	}
 	v, err := loop.SizedByAST.Eval(e.exprContext(rs, nil))
 	if err != nil {
+		if errors.Is(err, expr.ErrInexactArithmetic) {
+			return 0, false, fmt.Errorf("loop %q sized_by %q: %w", loop.Name, expr.Excerpt(loop.SizedByExpr), err)
+		}
 		e.logger.Warn("loop %q sized_by %q: %v — pricing this crossing unscaled",
 			loop.Name, loop.SizedByExpr, err)
-		return 0, false
+		return 0, false, nil
 	}
 	if v == nil {
 		// Not yet: the signal's producer has not run (the first crossing
 		// of a loop whose signal appears inside its own body). Unscaled,
 		// and quiet about it — this is the normal case, not a defect.
-		return 0, false
+		return 0, false, nil
 	}
 	size, ok = loopSizeNumber(v)
 	if !ok {
 		e.logger.Warn("loop %q sized_by %q read %v (%T), not a non-negative number — pricing this crossing unscaled",
 			loop.Name, loop.SizedByExpr, v, v)
 	}
-	return size, ok
+	return size, ok, nil
 }
 
 // loopSizeNumber coerces one reading of a loop's work signal to a
@@ -182,17 +191,17 @@ func ValidateLoopBudgetGuardMode(v string) error {
 // Declining the back-edge instead routes the run out through its own
 // exit path with what it has banked. The exceeded and hard-limit checks
 // stay as the backstop for a single node that overruns on its own.
-func (e *Engine) loopBudgetShortfall(loopName string, rs *runState) *loopBudgetVerdict {
+func (e *Engine) loopBudgetShortfall(loopName string, rs *runState) (*loopBudgetVerdict, error) {
 	if !e.loopBudgetGuardEnabledFor(loopName) || rs.branchLocal {
-		return nil
+		return nil, nil
 	}
 	axes := rs.budget.Axes()
 	if len(axes) == 0 {
-		return nil
+		return nil, nil
 	}
 	previous, marked := rs.loopBudgetMarks[loopName]
 	if !marked {
-		return nil
+		return nil, nil
 	}
 
 	// The loop's declared work signal (#2677): when both ends read, the
@@ -210,7 +219,11 @@ func (e *Engine) loopBudgetShortfall(loopName string, rs *runState) *loopBudgetV
 		loop = e.workflow.Loops[loopName]
 	}
 	if loop != nil && loop.SizedByAST != nil {
-		if now, ok := e.loopWorkSize(loop, rs); ok {
+		now, ok, err := e.loopWorkSize(loop, rs)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			if from, sampled := rs.loopBudgetSizes[loopName]; sampled && from > 0 {
 				sizeFrom, sizeTo, prorated = from, now, true
 			}
@@ -251,11 +264,11 @@ func (e *Engine) loopBudgetShortfall(loopName string, rs *runState) *loopBudgetV
 				sizedBy:   loop.SizedByExpr,
 				sizeFrom:  sizeFrom,
 				sizeTo:    sizeTo,
-			}
+			}, nil
 		}
 	}
 
-	return nil
+	return nil, nil
 }
 
 // eventData is the budget_warning payload of a declined back-edge, every
@@ -339,7 +352,7 @@ func (e *Engine) markLoopBudget(rs *runState, loopName string) {
 	if loop == nil || loop.SizedByAST == nil {
 		return
 	}
-	if size, ok := e.loopWorkSize(loop, rs); ok {
+	if size, ok, _ := e.loopWorkSize(loop, rs); ok {
 		if rs.loopBudgetSizes == nil {
 			rs.loopBudgetSizes = make(map[string]float64)
 		}

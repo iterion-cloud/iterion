@@ -191,7 +191,7 @@ func TestBranchLocalLoopBudgetGuardDoesNotPriceSiblingSpend(t *testing.T) {
 	branch := newBranchRunState(parent, nil, result)
 	engine.markLoopBudget(branch, "retry")
 	shared.RecordUsage(spendOf(5_000, 0)) // may have been spent by a sibling branch
-	if got := engine.loopBudgetShortfall("retry", branch); got != nil {
+	if got := mustShortfall(t, engine, "retry", branch); got != nil {
 		t.Fatalf("branch loop priced shared sibling spend: %+v", got)
 	}
 
@@ -199,7 +199,7 @@ func TestBranchLocalLoopBudgetGuardDoesNotPriceSiblingSpend(t *testing.T) {
 	shared.Restore(0, 0, 0, 0, 0, 0, 0)
 	engine.markLoopBudget(trunk, "retry")
 	shared.RecordUsage(spendOf(5_000, 0))
-	if got := engine.loopBudgetShortfall("retry", trunk); got == nil {
+	if got := mustShortfall(t, engine, "retry", trunk); got == nil {
 		t.Fatal("trunk loop budget guard unexpectedly disabled")
 	}
 }

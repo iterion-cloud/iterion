@@ -248,7 +248,7 @@ func TestLoopBudgetGuard_ReEnteredLoopReBasesItsPrice(t *testing.T) {
 
 	// One cheap inner iteration, then its first crossing of this instance.
 	rs.budget.RecordUsage(spendOf(1_000, 0))
-	if v := eng.loopBudgetShortfall("phase2", rs); v != nil {
+	if v := mustShortfall(t, eng, "phase2", rs); v != nil {
 		t.Fatalf("re-entered loop declined its first crossing: %s priced at %.0f with %.0f left — the mark was not re-based at entry",
 			v.dimension, v.spent, v.remaining)
 	}
@@ -333,7 +333,7 @@ func TestLoopBudgetGuard_MarksSurviveResume(t *testing.T) {
 	restoreBudgetAccounting(resumed, cp)
 	eng.baselineUnpricedLoops(resumed)
 
-	v := eng.loopBudgetShortfall("continuation", resumed)
+	v := mustShortfall(t, eng, "continuation", resumed)
 	if v == nil {
 		t.Fatal("resumed run reported no shortfall: it would launch a 3k pass with 2k left, stranding the work")
 	}
@@ -352,7 +352,7 @@ func TestLoopBudgetGuard_UnpricedLoopIsNotDeclined(t *testing.T) {
 	rs.budget = newSharedBudget(wf.Budget, eng.logger)
 
 	rs.budget.RecordUsage(spendOf(9_500, 0))
-	if v := eng.loopBudgetShortfall("continuation", rs); v != nil {
+	if v := mustShortfall(t, eng, "continuation", rs); v != nil {
 		t.Fatalf("declined an unmeasured loop on a %s guess", v.dimension)
 	}
 }
@@ -369,7 +369,7 @@ func TestLoopBudgetGuard_IgnoresUnenforcedAxes(t *testing.T) {
 
 	// A pass burning real dollars against an unlimited cost axis.
 	rs.budget.RecordUsage(spendOf(1_000, 500.0))
-	if v := eng.loopBudgetShortfall("continuation", rs); v != nil {
+	if v := mustShortfall(t, eng, "continuation", rs); v != nil {
 		t.Fatalf("reported a %q shortfall on an axis the workflow does not cap", v.dimension)
 	}
 }
@@ -642,7 +642,7 @@ func TestRestoreCheckpointBudget_LegacyMarksOfALateLoopAreDropped(t *testing.T) 
 				t.Fatalf("measured mark = %v, want 5000 kept", got)
 			}
 			eng.baselineUnpricedLoops(rs)
-			v := eng.loopBudgetShortfall("act_loop", rs)
+			v := mustShortfall(t, eng, "act_loop", rs)
 			if !tc.wantLate && v != nil {
 				t.Fatalf("a dropped mark is re-based by the session baseline; act_loop reports a shortfall right after the resume: %+v", v)
 			}
@@ -834,4 +834,15 @@ func TestLoopBudgetGuard_DeclineNamesItsEscapeHatches(t *testing.T) {
 		return
 	}
 	t.Fatal("no loop_budget_guard warning was emitted")
+}
+
+// mustShortfall is loopBudgetShortfall for a test whose work signal the
+// run's contract never refuses.
+func mustShortfall(t *testing.T, e *Engine, loopName string, rs *runState) *loopBudgetVerdict {
+	t.Helper()
+	v, err := e.loopBudgetShortfall(loopName, rs)
+	if err != nil {
+		t.Fatalf("loopBudgetShortfall(%q): %v", loopName, err)
+	}
+	return v
 }
