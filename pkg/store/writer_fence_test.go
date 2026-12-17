@@ -425,7 +425,27 @@ func TestWriterFenceFilesystemExceptionsRewriteProtocolOne(t *testing.T) {
 			n, err := call(ctx, s)
 			changed := diffDigest(before, treeDigest(t, s.Root()))
 			exception := storetest.WriterFenceProtocolOneExceptions[name]
-			if err != nil || n != int64(len(notes)) {
+			if !s.AtomicExactBirth() {
+				// Without the atomic birth publication (ADR-181 D2) the store
+				// opens no strict domain: the exception rewrites the legacy note
+				// and the erasure is answered incomplete, refused typed, with
+				// the strict note left as it was.
+				if !errors.Is(err, store.ErrRunDataCapability) || n != 1 {
+					t.Fatalf("%s on the protocol-1 run without the atomic birth publication = %d, %v; want the legacy note rewritten and %v (%s)", name, n, err, store.ErrRunDataCapability, exception)
+				}
+				raw, err := os.ReadFile(notes[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				var strict store.RunNote
+				if err := json.Unmarshal(raw, &strict); err != nil {
+					t.Fatal(err)
+				}
+				if strict.Author != writerFenceNoteAuthor {
+					t.Fatalf("%s rewrote the strict note to %q on a platform that refuses the strict domain", name, strict.Author)
+				}
+				notes = notes[:1]
+			} else if err != nil || n != int64(len(notes)) {
 				t.Fatalf("%s on the protocol-1 run = %d, %v; want both note domains rewritten, the named exception of the writer fence (%s)", name, n, err, exception)
 			}
 			for _, path := range notes {
