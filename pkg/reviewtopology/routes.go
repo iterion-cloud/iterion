@@ -16,7 +16,9 @@ import (
 // {openai} is "gpt". A subscription backs the family of its vendor (the
 // Claude forfait backs claude, the ChatGPT forfait backs gpt). The ChatGPT
 // forfait is read from the credential — the openai row on a host, the sealed
-// codex OAuth kind in the cloud — never from the codex CLI. Cloud providers
+// codex OAuth kind in the cloud — never from the codex CLI. The Claude
+// forfait is not read that way yet: on a host it is the claude_code backend
+// row, which needs the claude CLI beside the login. Cloud providers
 // (foundry/bedrock/vertex) do not participate.
 
 // FamilyInventory is the fact set about the review families on one launch
@@ -29,11 +31,11 @@ type FamilyInventory struct {
 // routeFacts is what a launch surface knows about credentials and
 // backends, flattened to the family questions.
 type routeFacts struct {
-	claudeForfait  bool // claude_code OAuth (the claude forfait)
+	claudeForfait  bool // host: the claude_code backend row; cloud: the sealed claude_code OAuth kind
 	anthropicKey   bool
 	zaiKey         bool
 	openaiCred     bool // OPENAI_API_KEY, or on a host the ChatGPT login too
-	chatGPTForfait bool // a sealed ChatGPT subscription (the codex OAuth kind)
+	chatGPTForfait bool // a sealed codex OAuth record, by its kind alone: its payload's auth mode is not read (#3986)
 }
 
 // Families derives the folded family set the plan-review pair and
