@@ -20,7 +20,6 @@ package nats
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -541,13 +540,19 @@ func (c *Conn) PublishRun(ctx context.Context, msg *queue.RunMessage) (*jetstrea
 	if c.nc == nil {
 		return nil, fmt.Errorf("queue/nats: connection not initialised")
 	}
+	// The emitted version is SchemaVersion: a consumer built with the
+	// iterion_exact tag reads queue.ExactSchemaVersion, and no producer emits
+	// it before the switch.
+	if msg.V > queue.SchemaVersion {
+		return nil, fmt.Errorf("queue/nats: RunMessage v%d for run %s is above the emitted wire version v%d", msg.V, msg.RunID, queue.SchemaVersion)
+	}
 	if err := msg.Validate(); err != nil {
 		return nil, fmt.Errorf("queue/nats: invalid RunMessage: %w", err)
 	}
 	if msg.PublishedAtRFC == "" {
 		msg.PublishedAtRFC = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	body, err := json.Marshal(msg)
+	body, err := queue.EncodeRunMessage(ctx, msg)
 	if err != nil {
 		return nil, fmt.Errorf("queue/nats: marshal RunMessage: %w", err)
 	}
@@ -1182,16 +1187,12 @@ type Delivery struct {
 
 func wrap(m jetstream.Msg) *Delivery { return &Delivery{raw: m} }
 
-// Decode unmarshals the body and validates it.
+// Decode reads the body through queue.DecodeRunMessage, which picks the
+// codec by the wire version and validates the message: a version this
+// build's consumer does not read is queue.ErrSchemaVersion. The decode does
+// no I/O and is bounded by the message size, so it takes no context.
 func (d *Delivery) Decode() (*queue.RunMessage, error) {
-	var msg queue.RunMessage
-	if err := json.Unmarshal(d.raw.Data(), &msg); err != nil {
-		return nil, fmt.Errorf("queue/nats: decode: %w", err)
-	}
-	if err := msg.Validate(); err != nil {
-		return nil, err
-	}
-	return &msg, nil
+	return queue.DecodeRunMessage(context.Background(), d.raw.Data())
 }
 
 // Envelope extracts the stable identity fields (v, run_id, tenant_id,

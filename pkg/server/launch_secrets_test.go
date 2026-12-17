@@ -358,6 +358,30 @@ func TestDLQPeek_NeverHandsOutThePublishGrant(t *testing.T) {
 		}
 	})
 
+	t.Run("a run message whose vars are an exact-value frame is withheld", func(t *testing.T) {
+		payload, err := queue.EncodeRunMessage(t.Context(), &queue.RunMessage{
+			V: queue.ExactSchemaVersion, RunID: "run-framed", WorkflowName: "review", TenantID: "team-1",
+			RunData: &queue.RunDataHeader{Format: store.ExactValueFormat, Protocol: store.IncarnationRunData, BirthID: "birth-framed"},
+			Vars:    map[string]any{"pr_url": "https://github.com/o/r/pull/7", store.ForgePublishTokenVar: publishGrantSentinel},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(payload, []byte(publishGrantSentinel)) {
+			t.Fatalf("the parked frame does not carry the grant, the case proves nothing: %s", payload)
+		}
+		w.seedRun(t, "run-framed", store.RunStatusQueued)
+		w.q.parkPayload(24, "run-framed", payload)
+
+		var note string
+		if err := json.Unmarshal(peek(t, 24), &note); err != nil {
+			t.Fatalf("the payload is not the withheld notice: %v", err)
+		}
+		if !strings.HasPrefix(note, "payload withheld") {
+			t.Errorf("payload = %q, want the withheld notice", note)
+		}
+	})
+
 	t.Run("a payload that is not a run message is withheld", func(t *testing.T) {
 		w.seedRun(t, "run-garbled", store.RunStatusQueued)
 		w.q.parkPayload(22, "run-garbled", json.RawMessage(store.ForgePublishTokenVar+"="+publishGrantSentinel))

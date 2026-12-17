@@ -381,7 +381,7 @@ func TestSchemaRolloutMixedFleet(t *testing.T) {
 	// Both directions of an out-of-window mismatch: this runner BEHIND a
 	// newer producer (server-first rolling upgrade), and this runner AHEAD
 	// of messages published before the dual-accept window opened (the Revi
-	// case on #481). Versions INSIDE [MinSchemaVersion, SchemaVersion]
+	// case on #481). Versions INSIDE [MinSchemaVersion, MaxSchemaVersion]
 	// decode normally (additive fields — pinned by the pkg/queue unit
 	// tests), so the "older" direction probes just below the window.
 	for _, dir := range []struct {
@@ -389,7 +389,7 @@ func TestSchemaRolloutMixedFleet(t *testing.T) {
 		v                 int
 		incompatibleShape bool
 	}{
-		{"newer producer than consumer, changed wire shape", queue.SchemaVersion + 1, true},
+		{"newer producer than consumer, changed wire shape", queue.MaxSchemaVersion + 1, true},
 		{"older producer than consumer", queue.MinSchemaVersion - 1, false},
 	} {
 		t.Run(dir.name, func(t *testing.T) {
@@ -617,7 +617,7 @@ func TestSchemaRolloutMixedFleet(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("save run: %v", err)
 		}
-		publishForeignVersion(t, conn, queue.SchemaVersion+1, runID, tenantID, false)
+		publishForeignVersion(t, conn, queue.MaxSchemaVersion+1, runID, tenantID, false)
 		cons, err := conn.NewConsumer(ctx)
 		if err != nil {
 			t.Fatalf("consumer: %v", err)

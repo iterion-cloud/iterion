@@ -2187,6 +2187,15 @@ func (r *Runner) processOne(parent context.Context, delivery *natsq.Delivery) {
 	if !ok {
 		return
 	}
+	// A message that names its run's birth binds the delivery to it before
+	// anything reads the run (deliveryRunContext): the pickup compares its
+	// observation with that birth, a redelivery's included.
+	parent, bindErr := deliveryRunContext(parent, msg)
+	if bindErr != nil {
+		r.cfg.Logger.Error("runner: %v — terming the delivery", bindErr)
+		logDeliveryErr(r.cfg.Logger, "term-run-data-header", msg.RunID, delivery.Term())
+		return
+	}
 
 	logger := r.cfg.Logger
 	// The attempt count on the opening line pairs the run with its JetStream

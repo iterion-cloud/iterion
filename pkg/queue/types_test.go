@@ -384,7 +384,7 @@ func TestValidate_DualAcceptWindow(t *testing.T) {
 			t.Errorf("v=%d: supported version refused: %v", v, err)
 		}
 	}
-	for _, v := range []int{MinSchemaVersion - 1, SchemaVersion + 1} {
+	for _, v := range []int{MinSchemaVersion - 1, MaxSchemaVersion + 1} {
 		err := base(v).Validate()
 		if !errors.Is(err, ErrSchemaVersion) {
 			t.Errorf("v=%d: want ErrSchemaVersion, got %v", v, err)
