@@ -47,14 +47,23 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
 
   Otherwise the session rebases, pushes, and waits for CI again. The session
   that merged watches its squash commit's push run on `main` until it ends,
-  and fixes a red one before anything else.
+  and fixes a red one before anything else. A squash with no push run (a
+  later push cancelled it, or GitHub skipped it) is witnessed by the next
+  push run of `main` whose head contains it.
 - **The merge.** It happens on the owner's direct go, through a guarded
   command that checks, in order:
   - the head, pinned by sha, and `main` read when the command runs;
   - the required check-runs of GitHub Actions (integration 15368), read
     back;
   - the overlap check above;
-  - no Release or Desktop Release run in progress.
+  - no Release or Desktop Release run in progress;
+  - no skip instruction in the pull request's title or commit messages:
+    GitHub's bracketed strings (`[skip ci]`, `[ci skip]`, `[no ci]`,
+    `[skip actions]`, `[actions skip]`; matched regardless of case, which
+    GitHub does not document) or a final `skip-checks: true` trailer. The squash message is those messages (the
+    repository's `COMMIT_MESSAGES` setting), and GitHub runs no push workflow
+    on a commit whose message holds one, even quoted in prose: `main`'s run
+    on the squash never happens.
 
   Only then does it run `gh pr merge --squash --match-head-commit`. The
   session names any red advisory check (the Windows lane included) when it
