@@ -52,6 +52,13 @@ func (r *Run) extractExport(stream io.Reader, hostDst string) (map[string]bool, 
 		if skip || rel == "." {
 			continue
 		}
+		if gitPrivatePath(rel) && hdr.Typeflag != tar.TypeDir && (hdr.Typeflag != tar.TypeReg || rel == ".git") {
+			// Under .git the host takes back repository data only, as plain
+			// files and directories: a link there, or a `.git` that is not a
+			// directory, would point the host clone's git somewhere else.
+			r.driver.logger.Warn("sandbox: export skipped %s: under .git the host takes back plain files and directories only, and the pod's archive carries it as type %q", rel, string(hdr.Typeflag))
+			continue
+		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			// A file where the archive carries a dir is replaced — the
@@ -129,6 +136,12 @@ func (r *Run) exportTarget(root, name string) (rel, abs string, skip bool, err e
 	return landing, abs, false, nil
 }
 
+// gitPrivatePath reports whether rel, a workspace-relative landing path, is
+// `.git` or lies under it.
+func gitPrivatePath(rel string) bool {
+	return rel == ".git" || strings.HasPrefix(rel, ".git/")
+}
+
 // untrustedExportExcluded reports whether rel — a landing path the export
 // extract was about to write — is git-private state an untrusted run never
 // delivers: the WHOLE `.git` tree (ADR-162 U5). The untrusted copy crossed
@@ -139,7 +152,7 @@ func (r *Run) exportTarget(root, name string) (rel, abs string, skip bool, err e
 // Decided HERE, host-side, on the landing path, for the same reason
 // exportExcluded is: a pattern the in-pod tar applies is a request.
 func untrustedExportExcluded(rel string) bool {
-	return rel == ".git" || strings.HasPrefix(rel, ".git/")
+	return gitPrivatePath(rel)
 }
 
 // writeExportFile writes one regular member. An existing symlink at the path

@@ -3011,9 +3011,17 @@ Architecture:
   `ExportWorkspace`) onto the host clone — before the pod is destroyed
   and before worktree finalization / the runner's git-metadata capture
   read the host workspace — so in-pod commits survive the pod and feed
-  the Commits/Files panels. The host's `.git/config`, its hooks and any
-  pod-side `.git/iterion-credentials` are excluded (host-authoritative). An
-  export failure is loud: warn log + a
+  the Commits/Files panels. Under `.git` the export takes back the
+  repository data only, as plain files and directories: the heads, the
+  index, refs, packed refs, reflogs, objects (without
+  `objects/info/alternates`) and the LFS object store. The host's
+  `.git/config`, its hooks, `.git/commondir`, `info/`, `worktrees/`,
+  `modules/` and any pod-side `.git/iterion-credentials` stay the host
+  clone's own (host-authoritative). The runner's git commands on the clone
+  read the clone's own `.git` (`GIT_COMMON_DIR`), reach only the transport
+  of the run's validated remote and of an operator's env-carried
+  rewrite of it (`GIT_ALLOW_PROTOCOL`), and run no
+  credential helper. An export failure is loud: warn log + a
   `sandbox_workspace_export_failed` run event.
 - **In-pod Claude forfait (blocker 3).** A run whose sealed bundle
   carries a materialised Claude Code OAuth `.credentials.json` ships it

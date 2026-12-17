@@ -207,12 +207,16 @@ func TestTheHostExtractDropsTheExcludedMembersWhateverTheArchiveCarries(t *testi
 // exportExcluded answers for a member and for everything under it, with or
 // without the archive's "./" prefix.
 func TestExportExcludedCoversTheTreeUnderEachMember(t *testing.T) {
-	for _, rel := range []string{".git/hooks", "./.git/hooks", ".git/hooks/pre-commit", "./.git/hooks/sub/dir/x", ".git/config", ".git/iterion-credentials"} {
+	for _, rel := range []string{".git/hooks", "./.git/hooks", ".git/hooks/pre-commit", "./.git/hooks/sub/dir/x", ".git/config", ".git/iterion-credentials",
+		".git/config.worktree", ".git/hooks-extra", ".git/commondir", ".git/c/config", ".git/objects/info/alternates", ".git/objects/info/http-alternates",
+		".git/info/exclude", ".git/worktrees/w/gitdir", ".git/modules/m/config", ".git/remotes/origin", ".git/branches/b", ".git/lfs/tmp/x"} {
 		if !exportExcluded(rel) {
 			t.Errorf("exportExcluded(%q) = false", rel)
 		}
 	}
-	for _, rel := range []string{".git/packed-refs", ".git/config.worktree", ".git/hooks-extra", "./src/.git/hooks", ".gitignore"} {
+	for _, rel := range []string{".git/packed-refs", ".git", ".git/HEAD", ".git/index", ".git/refs/heads/main", ".git/logs/HEAD",
+		".git/objects/ab/cdef", ".git/objects/pack/p.pack", ".git/objects/info", ".git/objects/info/packs", ".git/objects/info/commit-graphs/g",
+		".git/lfs", ".git/lfs/objects/ab/cd/x", "./src/.git/hooks", ".gitignore"} {
 		if exportExcluded(rel) {
 			t.Errorf("exportExcluded(%q) = true", rel)
 		}

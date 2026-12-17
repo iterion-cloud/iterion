@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -821,12 +822,88 @@ func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []s
 	// SanitizeEnv drops the variables that would override which repository,
 	// index or object store this runs against — the clone dir is chosen here.
 	env := append(gitlib.SanitizeEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
-	env, err := gitlib.AuthEnv(append(env, extraEnv...), remoteURL, authTok)
+	env, err := clonePins(append(env, extraEnv...), dir, remoteURL)
+	if err != nil {
+		return nil, 0, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	env, err = gitlib.AuthEnv(env, remoteURL, authTok)
 	if err != nil {
 		return nil, 0, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	cmd.Env = env
 	return cmd, drainBound, nil
+}
+
+// clonePins keeps a git command the runner runs on a run's clone on that
+// clone's own repository and on the remote the runner validated, whatever
+// the clone's configuration — which the run writes — says:
+//   - GIT_COMMON_DIR is the clone's own .git, so no commondir file names a
+//     directory whose configuration git would read instead; a .git that is
+//     not a directory is refused;
+//   - GIT_ALLOW_PROTOCOL lets a command that reaches remoteURL use its
+//     transport, and the transport of an operator's env-carried rewrite of
+//     it, and no other (an operator's own GIT_ALLOW_PROTOCOL can only narrow
+//     the list);
+//   - credential.helper is reset, so no helper a configuration names runs.
+//
+// The entries are numbered after those env carries, and the token header
+// AuthEnv adds comes after them.
+func clonePins(env []string, dir, remoteURL string) ([]string, error) {
+	if dir != "" {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s: %w", dir, err)
+		}
+		gitDir := filepath.Join(abs, ".git")
+		info, err := os.Lstat(gitDir)
+		switch {
+		case err == nil && info.IsDir():
+			env = append(env, "GIT_COMMON_DIR="+gitDir)
+		case err == nil:
+			return nil, fmt.Errorf("the clone's %s is not a directory, so git would read the repository it names", gitDir)
+		case !os.IsNotExist(err):
+			return nil, fmt.Errorf("inspect %s: %w", gitDir, err)
+		}
+	}
+	if remoteURL != "" {
+		allowed, err := gitlib.AllowedProtocols(env, remoteURL)
+		if err != nil {
+			return nil, err
+		}
+		if operator := lastEnv(env, "GIT_ALLOW_PROTOCOL"); operator != "" {
+			allowed = narrowProtocols(allowed, operator)
+			if allowed == "" {
+				return nil, fmt.Errorf("GIT_ALLOW_PROTOCOL=%q allows none of the transports this remote needs", operator)
+			}
+		}
+		env = append(env, "GIT_ALLOW_PROTOCOL="+allowed)
+	}
+	return gitlib.AppendConfigEnv(env, "credential.helper", "")
+}
+
+// lastEnv returns the value of the last key=... entry of env, as a child
+// process sees it.
+func lastEnv(env []string, key string) string {
+	value := ""
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == key {
+			value = v
+		}
+	}
+	return value
+}
+
+// narrowProtocols keeps the protocols of the colon-separated list want that
+// the colon-separated list allowed names too.
+func narrowProtocols(want, allowed string) string {
+	keep := []string{}
+	permitted := strings.Split(allowed, ":")
+	for _, p := range strings.Split(want, ":") {
+		if slices.Contains(permitted, p) {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, ":")
 }
 
 // bankRepoWorkspace pushes a repo-targeted run's work to the forge as a

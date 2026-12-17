@@ -1450,7 +1450,9 @@ func tarExcludeArgs() []string {
 
 // exportExcluded reports whether a workspace-relative path (slash-separated,
 // with or without the archive's "./" prefix) is one the export never carries
-// from the pod to the host — the member itself or anything under it.
+// from the pod to the host — the member itself or anything under it. Under
+// `.git` the export is an allowlist (exportGitAllowed): exportExcludes only
+// names the members the in-pod archiver is asked to leave out.
 func exportExcluded(rel string) bool {
 	rel = strings.TrimPrefix(rel, "./")
 	for _, ex := range exportExcludes {
@@ -1458,6 +1460,58 @@ func exportExcluded(rel string) bool {
 		if rel == ex || strings.HasPrefix(rel, ex+"/") {
 			return true
 		}
+	}
+	if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+		return !exportGitAllowed(strings.TrimPrefix(strings.TrimPrefix(rel, ".git"), "/"))
+	}
+	return false
+}
+
+// exportGitTopFiles are the files directly under `.git` the export carries
+// back: the heads git writes (HEAD and those of an operation the run left in
+// progress), the messages that go with them, the index, the packed refs and
+// the shallow list.
+var exportGitTopFiles = map[string]bool{
+	"HEAD": true, "ORIG_HEAD": true, "FETCH_HEAD": true, "MERGE_HEAD": true,
+	"CHERRY_PICK_HEAD": true, "REVERT_HEAD": true, "AUTO_MERGE": true,
+	"MERGE_MSG": true, "MERGE_MODE": true, "SQUASH_MSG": true, "COMMIT_EDITMSG": true,
+	"index": true, "packed-refs": true, "shallow": true, "description": true,
+}
+
+// exportGitObjectInfo are the members of `.git/objects/info` the export
+// carries back. Every other one — alternates and http-alternates included —
+// would make the host read objects from a place the run chose.
+var exportGitObjectInfo = map[string]bool{"packs": true, "commit-graph": true}
+
+// exportGitAllowed reports whether rel, a path under `.git` (slash-separated,
+// "" for `.git` itself), is repository data the host reads back from the
+// pod: the files above, refs, reflogs, objects and the LFS object store.
+// Everything else under `.git` — the config and anything that points git at
+// another configuration, another object store or another repository, hooks,
+// info, worktrees, modules, the legacy remotes — stays the host clone's own.
+func exportGitAllowed(rel string) bool {
+	if rel == "" {
+		return true
+	}
+	first, rest, nested := strings.Cut(rel, "/")
+	if !nested {
+		return exportGitTopFiles[first] || first == "refs" || first == "logs" || first == "objects" || first == "lfs"
+	}
+	switch first {
+	case "refs", "logs":
+		return true
+	case "objects":
+		sub, leaf, deeper := strings.Cut(rest, "/")
+		if sub != "info" {
+			return true
+		}
+		if !deeper {
+			return true // the objects/info directory itself
+		}
+		top, _, _ := strings.Cut(leaf, "/")
+		return exportGitObjectInfo[top] || top == "commit-graphs"
+	case "lfs":
+		return rest == "objects" || strings.HasPrefix(rest, "objects/")
 	}
 	return false
 }
