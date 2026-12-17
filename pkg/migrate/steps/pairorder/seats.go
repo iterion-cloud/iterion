@@ -52,8 +52,10 @@ type seat struct {
 	bumpVersion, stampUpdatedAt, stampUpdatedBy bool
 	// sealed names a bool field whose true value seals the document
 	// against every writer but the one that set it: such a document is
-	// reported and never written.
-	sealed string
+	// reported and never written, and Verify counts it while a rule
+	// rewrites its pair order. sealedBy names the field recording who
+	// set it, for the report.
+	sealed, sealedBy string
 	// expected names the field of a parked provisioning approval that
 	// records the integration and webhook config versions it reviewed.
 	expected string
@@ -141,7 +143,10 @@ var seats = []seat{
 		read:       func(db *migrate.ReadDB) *migrate.ReadCollection { return db.Collection(cloudsched.Collection) },
 		write:      func(db *mongo.Database) *mongo.Collection { return db.Collection(cloudsched.Collection) },
 		path:       "routing", tenant: "tenant_id",
-		fence: "updated_at", stampUpdatedAt: true,
+		// The schedules' writers commit against no token: an edit
+		// replaces the document by _id, and the ticker's claim, which
+		// stamps updated_at on every fire, fences on next_fire_at.
+		stampUpdatedAt: true,
 	},
 	{
 		name:   launchIntentsCollection,
@@ -160,7 +165,7 @@ var seats = []seat{
 		write:      func(db *mongo.Database) *mongo.Collection { return db.Collection(webhookConfigsCollection) },
 		path:       "routing", tenant: "tenant_id",
 		fence: "version", bumpVersion: true, stampUpdatedAt: true,
-		sealed: "provision_frozen",
+		sealed: "provision_frozen", sealedBy: "provision_integration_id",
 	},
 }
 

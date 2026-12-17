@@ -25,6 +25,7 @@ type memDoc struct {
 	updatedAt time.Time
 	updatedBy string
 	sealed    bool
+	sealedBy  string
 	expected  *expectation
 }
 
@@ -72,6 +73,9 @@ func (m *memStore) rowOf(s seat, d *memDoc) row {
 	r := row{id: rawOf(d.id), label: d.id, sealed: d.sealed, expected: d.expected}
 	if s.tenant != "" {
 		r.tenant = d.tenant
+	}
+	if s.sealedBy != "" {
+		r.sealedBy = d.sealedBy
 	}
 	r.policy = *d.policy
 	r.policy.PairOrder = slices.Clone(d.policy.PairOrder)

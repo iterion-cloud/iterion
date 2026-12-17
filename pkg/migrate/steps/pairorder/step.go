@@ -18,16 +18,27 @@
 // document as the apply read it — its pair order and, where its own
 // writers commit against one, its version or updated_at — and that bumps
 // the version where the document carries one, so a concurrent edit is
-// reported and kept, never overwritten, and an editor holding the
-// document as it was conflicts and reads it again. A webhook config
-// sealed by a webhook migration in flight (provision_frozen) is reported
-// and never written.
+// reported and kept, never overwritten. An editor holding the document
+// as it was conflicts and reads it again where its writes commit against
+// that token: the trigger subscriptions, the forge integrations and the
+// webhook configs (their version) and the routing-policy records
+// (updated_at). The other seats' writers check no token the apply moves,
+// so one that read the document before the apply can write the codex
+// pair back: Verify counts it, and a later apply rewrites it (--resume,
+// or once the step is applied --census then --apply).
+//
+// A webhook config sealed by a forge webhook migration (provision_frozen)
+// is never written: the seal holds the migration's snapshot, and no
+// writer unsets it, the migration once finished included. The census
+// reports it, and Verify counts it while it names a pair a rule
+// rewrites, so the step does not verify at zero while one remains.
 //
 // What the step does not rewrite, the census reports, one line per
 // finding, each opening with its kind:
 //
 //	rewrite         a seat document's pair order and the one the apply writes
-//	sealed          a sealed webhook config naming a codex pair, left as it is
+//	sealed          a sealed webhook config naming a pair a rule rewrites,
+//	                left as it is and counted by Verify
 //	codex           codex pairs no rule rewrites, left as they are
 //	no-gateway      a pair order naming no claw+openai_compatible_key
 //	override        an Override cell pinning backend codex
@@ -141,7 +152,8 @@ func (s *Step) clock() time.Time {
 // its seat and document, and what the plan decides of each — the order a
 // rewrite writes, with the fence value it writes against — so a document
 // whose pair order moved, or a document to rewrite written since, moves
-// it. The count is the pair orders to rewrite; the notes are the report
+// it. The count is the pair orders the apply writes, a sealed one not
+// among them; the notes are the report
 // (the package doc lists its kinds), whose reads beside the seats — the
 // bot sources, the runs, the credential owners and the env — are never
 // folded into the fingerprint: the apply writes seat documents alone.
@@ -232,11 +244,13 @@ func (s *Step) write(ctx context.Context, t target, sv survey) (int64, error) {
 // AppliedNotes is what an apply that rewrote pair orders tells the
 // operator (the runner joins it to the apply's report).
 func (*Step) AppliedNotes(changed int64) []string {
-	return []string{fmt.Sprintf("%d pair order(s) rewritten (%s): a run launched before keeps the pair order it froze, and the bot manifests, the env and the Override cells are left to their owners (the census names them); a forge integration and its webhook config are written one after the other, so a re-provision that restates neither is refused as diverged until the apply has written both",
+	return []string{fmt.Sprintf("%d pair order(s) rewritten (%s): a run launched before keeps the pair order it froze, and the bot manifests, the env and the Override cells are left to their owners (the census names them); a forge integration and its webhook config are written one after the other, so a re-provision that restates no routing is refused as diverged until the apply has written both, and for as long as the integration's webhook config is a sealed one, which the apply never writes (the census names it): restate the routing block",
 		changed, ruleText())}
 }
 
-// Verify implements migrate.Step: the pair orders still to rewrite.
+// Verify implements migrate.Step: the pair orders still to rewrite, the
+// sealed ones included — a sealed webhook config the apply never writes
+// still names a pair a rule rewrites.
 func (s *Step) Verify(ctx context.Context, src migrate.Source) (int64, error) {
 	if src.Backend != migrate.BackendMongo || src.Mongo == nil {
 		return 0, fmt.Errorf("pairorder: the verify reads the Mongo store, got a %s source", src.Backend)
@@ -245,7 +259,7 @@ func (s *Step) Verify(ctx context.Context, src migrate.Source) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return sv.count, nil
+	return sv.count + sv.sealed, nil
 }
 
 // verdict is what the plan decides of one seat document.
@@ -270,10 +284,12 @@ type plan struct {
 }
 
 // survey is every seat document planned, in the order read: the seats in
-// order, each by id.
+// order, each by id. count is the plans the apply writes, sealed the
+// plans a seal keeps it from writing.
 type survey struct {
 	plans       []plan
 	count       int64
+	sealed      int64
 	fingerprint string
 }
 
@@ -299,6 +315,7 @@ func surveyOf(ctx context.Context, src seatReader) (survey, error) {
 				p.next, p.verdict = next, verdictRewrite
 				if r.sealed {
 					p.verdict = verdictSealed
+					sv.sealed++
 				} else {
 					sv.count++
 				}

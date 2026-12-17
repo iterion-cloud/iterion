@@ -33,8 +33,10 @@ type row struct {
 	// fenced is the seat's fence field as read; its Type is 0 when the
 	// document has none.
 	fenced bson.RawValue
-	// sealed reports the seat's seal field set.
-	sealed bool
+	// sealed reports the seat's seal field set; sealedBy is the seat's
+	// field naming who set it, as read.
+	sealed   bool
+	sealedBy string
 	// expected is a provision approval's reviewed installation.
 	expected *expectation
 }
@@ -118,7 +120,7 @@ func scanRows(ctx context.Context, coll finder, s seat, visit func(row) error) e
 	filter := bson.D{{Key: s.path, Value: bson.D{{Key: "$type", Value: "object"}}}}
 	filter = append(filter, s.scope...)
 	proj := bson.D{{Key: "_id", Value: 1}, {Key: s.path, Value: 1}}
-	for _, f := range []string{s.tenant, s.fence, s.sealed, s.expected} {
+	for _, f := range []string{s.tenant, s.fence, s.sealed, s.sealedBy, s.expected} {
 		if f != "" {
 			proj = append(proj, bson.E{Key: f, Value: 1})
 		}
@@ -177,6 +179,9 @@ func decodeRow(s seat, doc bson.Raw) (row, error) {
 	}
 	if s.sealed != "" {
 		r.sealed, _ = doc.Lookup(s.sealed).BooleanOK()
+	}
+	if s.sealedBy != "" {
+		r.sealedBy, _ = doc.Lookup(s.sealedBy).StringValueOK()
 	}
 	if s.expected != "" {
 		if v, err := doc.LookupErr(s.expected); err == nil && v.Type == bson.TypeEmbeddedDocument {

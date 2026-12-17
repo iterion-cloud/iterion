@@ -116,8 +116,8 @@ func runner(t *testing.T, env migratetest.Env, step migrate.Step) *migrate.Runne
 // seedSeats writes, through each seat's own store, one document of every
 // seat naming the v7 pair order, and beside them documents the step does
 // not rewrite: a team routing policy, a subscription and a webhook config
-// naming no codex pair, a launch intent already done and a webhook config
-// sealed by a migration in flight, both naming the v7 order.
+// naming no codex pair, and a launch intent already done naming the v7
+// order.
 func seedSeats(t *testing.T, db *mongo.Database) {
 	t.Helper()
 	ctx := context.Background()
@@ -163,7 +163,6 @@ func seedSeats(t *testing.T, db *mongo.Database) {
 	hooks := webhooks.NewMongoStores(db).Configs
 	must("a webhook config", hooks.Create(ctx, webhooks.Config{ID: "wh-1", TenantID: "team-a", Name: "hook", Version: 1, Routing: v7(), UpdatedAt: pairorder.T0}))
 	must("a clean webhook config", hooks.Create(ctx, webhooks.Config{ID: "wh-2", TenantID: "team-a", Name: "hook-2", Version: 3, Routing: clean(), UpdatedAt: pairorder.T0}))
-	must("a sealed webhook config", hooks.Create(ctx, webhooks.Config{ID: "wh-old", TenantID: "team-a", Name: "old", Version: 5, ProvisionFrozen: true, Routing: v7(), UpdatedAt: pairorder.T0}))
 }
 
 // collections are those the step reads and writes.
@@ -207,7 +206,7 @@ func order(t *testing.T, db *mongo.Database, collection, id, path string) []stri
 }
 
 // The census reads every seat, counts each document naming a rewritten
-// pair but a done intent and a sealed config, and writes none; the apply
+// pair but a done intent, and writes none; the apply
 // rewrites them as their own stores read them back — the version bumped
 // where they carry one, so an editor holding the document as it was
 // conflicts — and leaves the others; verify then counts none. A second
@@ -235,13 +234,8 @@ func TestThePairOrderStepRewritesEverySeatOnMongo(t *testing.T) {
 			t.Errorf("the census lacks %q:\n%s", want, notes)
 		}
 	}
-	for _, want := range []string{
-		"sealed webhook_configs wh-old (tenant team-a): ",
-		"approval forge_provision_approvals ap-1 (tenant team-a): the apply rewrites its integration ri-1 (reviewed at version 1) and its webhook config wh-1 (reviewed at version 1)",
-	} {
-		if !strings.Contains(notes, want) {
-			t.Errorf("the census lacks %q:\n%s", want, notes)
-		}
+	if want := "approval forge_provision_approvals ap-1 (tenant team-a): the apply rewrites its integration ri-1 (reviewed at version 1) and its webhook config wh-1 (reviewed at version 1)"; !strings.Contains(notes, want) {
+		t.Errorf("the census lacks %q:\n%s", want, notes)
 	}
 	for _, unwanted := range []string{"rewrite llm_routing_policies team:team-b", "rewrite trigger_subscriptions sub-2", "rewrite webhook_configs wh-2", "T08:30:00Z"} {
 		if strings.Contains(notes, unwanted) {
@@ -320,9 +314,6 @@ func TestThePairOrderStepRewritesEverySeatOnMongo(t *testing.T) {
 	staleCfg.Version, staleCfg.Routing = 1, v7()
 	if err := hooks.Update(ctx, staleCfg); !errors.Is(err, webhooks.ErrConflict) {
 		t.Errorf("a webhook editor holding v1 wrote over the rewrite: %v", err)
-	}
-	if old, err := hooks.Get(ctx, "wh-old"); err != nil || !slices.Equal(old.Routing.PairOrder, pairorder.V7Order) || old.Version != 5 {
-		t.Errorf("the sealed webhook config was written: v%d %v (%v)", old.Version, old.Routing, err)
 	}
 	for _, kept := range [][3]string{{"webhook_configs", "wh-2", "routing"}, {trigger.SubscriptionsCollectionName, "sub-2", "routing"}, {platformcfg.ColRoutingPolicies, "team:team-b", "policy"}} {
 		if got := order(t, db, kept[0], kept[1], kept[2]); !slices.Equal(got, pairorder.CleanOrder) {
@@ -450,6 +441,132 @@ func TestAConcurrentPairOrderEditIsKeptOnMongo(t *testing.T) {
 	}
 	if got := order(t, db, forge.RepoIntegrationsCollectionName, "ri-1", "routing"); !slices.Equal(got, []string{"claw+openai_key", "claw+anthropic_key"}) {
 		t.Fatalf("after the resume: %v, want the edit rewritten", got)
+	}
+}
+
+// A webhook config a forge webhook migration sealed is never written, and
+// Verify counts it: the apply rewrites the integration beside it and ends
+// incomplete, the sealed config as it was, and a --resume writes nothing
+// and ends the same.
+func TestASealedWebhookConfigKeepsThePairOrderStepApplyingOnMongo(t *testing.T) {
+	env := newBackend(t).New(t)
+	db := env.Handles.Target().Mongo
+	ctx := context.Background()
+	if err := forge.NewMongoRepoIntegrationStore(db).Create(ctx, forge.RepoIntegration{
+		ID: "ri-1", TenantID: "team-a", ConnectionID: "conn", RepoFullName: "o/r", WebhookID: "wh-old", CandidateWebhookID: "wh-new", Version: 3, Routing: v7(), UpdatedAt: pairorder.T0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hooks := webhooks.NewMongoStores(db).Configs
+	if err := hooks.Create(ctx, webhooks.Config{ID: "wh-old", TenantID: "team-a", Name: "old", Version: 5, ProvisionFrozen: true, ProvisionIntegrationID: "ri-1", Routing: v7(), UpdatedAt: pairorder.T0}); err != nil {
+		t.Fatal(err)
+	}
+	sealedAsSeeded := func(when string) {
+		t.Helper()
+		if old, err := hooks.Get(ctx, "wh-old"); err != nil || !old.ProvisionFrozen || !slices.Equal(old.Routing.PairOrder, pairorder.V7Order) || old.Version != 5 {
+			t.Fatalf("the sealed webhook config %s: frozen %v v%d %v (%v)", when, old.ProvisionFrozen, old.Version, old.Routing, err)
+		}
+	}
+	r := runner(t, env, &pairorder.Step{})
+	reps, err := r.Census(ctx, nil)
+	if err != nil || reps[0].Count != 1 {
+		t.Fatalf("census = %+v %v, want the integration alone", reps, err)
+	}
+	want := "sealed webhook_configs wh-old (tenant team-a): [" + strings.Join(pairorder.V7Order, ", ") + "] is left as it is: provision_frozen is set by a forge webhook migration (repo integration ri-1) and no writer unsets it"
+	if notes := strings.Join(reps[0].Notes, "\n"); !strings.Contains(notes, want) {
+		t.Errorf("the census lacks %q:\n%s", want, notes)
+	}
+	if _, err := r.Apply(ctx, nil, migrate.ApplyOptions{}); !errors.Is(err, migrate.ErrIncomplete) {
+		t.Fatalf("apply = %v, want it incomplete on the sealed config", err)
+	}
+	if got := order(t, db, forge.RepoIntegrationsCollectionName, "ri-1", "routing"); !slices.Equal(got, pairorder.V7Rewritten) {
+		t.Errorf("the integration after the apply: %v", got)
+	}
+	sealedAsSeeded("after the apply")
+	vr, err := r.Verify(ctx, nil)
+	if !errors.Is(err, migrate.ErrNotDone) || vr[0].Count != 1 || vr[0].State != migrate.StateApplying {
+		t.Fatalf("verify = %+v %v, want the sealed config counted on an applying step", vr, err)
+	}
+	if _, err := runner(t, env, &pairorder.Step{}).Apply(ctx, nil, migrate.ApplyOptions{Resume: true}); !errors.Is(err, migrate.ErrIncomplete) {
+		t.Fatalf("resume = %v, want it incomplete on the sealed config", err)
+	}
+	sealedAsSeeded("after the resume")
+}
+
+// A schedule tick between the census and the apply, which claims the next
+// slot and stamps updated_at without touching the routing, leaves the
+// apply authorised: it rewrites the schedule, and the ticker claims the
+// slot after.
+func TestAScheduleTickBetweenCensusAndApplyKeepsTheApplyOnMongo(t *testing.T) {
+	env := newBackend(t).New(t)
+	db := env.Handles.Target().Mongo
+	ctx := context.Background()
+	sched := cloudsched.NewMongoStore(db)
+	if err := sched.Create(ctx, cloudsched.ScheduledBot{ID: "sched-1", TenantID: "team-a", BotID: "bot", Cron: "* * * * *", Routing: v7(), NextFireAt: pairorder.T0, UpdatedAt: pairorder.T0}); err != nil {
+		t.Fatal(err)
+	}
+	r := runner(t, env, &pairorder.Step{})
+	if reps, err := r.Census(ctx, nil); err != nil || reps[0].Count != 1 {
+		t.Fatalf("census = %+v %v", reps, err)
+	}
+	if ok, err := sched.ClaimTick(ctx, "sched-1", pairorder.T0, pairorder.T0.Add(time.Minute), pairorder.T0.Add(time.Second)); err != nil || !ok {
+		t.Fatalf("the tick = %v %v", ok, err)
+	}
+	reps, err := r.Apply(ctx, nil, migrate.ApplyOptions{})
+	if err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 1 {
+		t.Fatalf("apply after a tick = %+v %v, want the schedule rewritten", reps, err)
+	}
+	sb, err := sched.Get(ctx, "sched-1")
+	if err != nil || !slices.Equal(sb.Routing.PairOrder, pairorder.V7Rewritten) || !sb.NextFireAt.Equal(pairorder.T0.Add(time.Minute)) {
+		t.Fatalf("the schedule after the apply: %v next %s (%v)", sb.Routing, sb.NextFireAt, err)
+	}
+	if ok, err := sched.ClaimTick(ctx, "sched-1", pairorder.T0.Add(time.Minute), pairorder.T0.Add(2*time.Minute), pairorder.T0.Add(time.Minute+time.Second)); err != nil || !ok {
+		t.Fatalf("the tick after the apply = %v %v", ok, err)
+	}
+}
+
+// A schedule editor commits against nothing (cloudsched's Update reads,
+// patches and replaces by _id): one that read the schedule before the
+// apply writes the codex pair back. Verify counts it, and on the applied
+// step a census then an apply rewrite it, the editor's patch kept.
+func TestAnUnfencedEditorWritingTheCodexPairBackIsRewrittenAgainOnMongo(t *testing.T) {
+	env := newBackend(t).New(t)
+	db := env.Handles.Target().Mongo
+	ctx := context.Background()
+	sched := cloudsched.NewMongoStore(db)
+	if err := sched.Create(ctx, cloudsched.ScheduledBot{ID: "sched-1", TenantID: "team-a", BotID: "bot", Cron: "0 * * * *", Routing: v7(), NextFireAt: pairorder.T0, UpdatedAt: pairorder.T0}); err != nil {
+		t.Fatal(err)
+	}
+	editor, err := sched.Get(ctx, "sched-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(t, env, &pairorder.Step{})
+	if _, err := r.Census(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if reps, err := r.Apply(ctx, nil, migrate.ApplyOptions{}); err != nil || reps[0].Outcome != migrate.OutcomeApplied {
+		t.Fatalf("apply = %+v %v", reps, err)
+	}
+	editor.Cron = "5 * * * *"
+	if _, err := db.Collection(cloudsched.Collection).ReplaceOne(ctx, bson.D{{Key: "_id", Value: "sched-1"}}, editor); err != nil {
+		t.Fatal(err)
+	}
+	if got := order(t, db, cloudsched.Collection, "sched-1", "routing"); !slices.Equal(got, pairorder.V7Order) {
+		t.Fatalf("the editor's write: %v", got)
+	}
+	if vr, err := r.Verify(ctx, nil); !errors.Is(err, migrate.ErrNotDone) || vr[0].Count != 1 {
+		t.Fatalf("verify = %+v %v, want the schedule counted", vr, err)
+	}
+	if reps, err := r.Census(ctx, nil); err != nil || reps[0].Count != 1 {
+		t.Fatalf("census = %+v %v", reps, err)
+	}
+	if reps, err := r.Apply(ctx, nil, migrate.ApplyOptions{}); err != nil || reps[0].Outcome != migrate.OutcomeApplied || reps[0].Count != 1 {
+		t.Fatalf("apply = %+v %v, want the schedule rewritten again", reps, err)
+	}
+	sb, err := sched.Get(ctx, "sched-1")
+	if err != nil || !slices.Equal(sb.Routing.PairOrder, pairorder.V7Rewritten) || sb.Cron != "5 * * * *" {
+		t.Fatalf("the schedule after the second apply: %v %q (%v)", sb.Routing, sb.Cron, err)
 	}
 }
 

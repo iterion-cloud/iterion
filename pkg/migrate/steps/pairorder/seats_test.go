@@ -167,6 +167,11 @@ func TestEachSeatWritesTheStampsItsDocumentCarries(t *testing.T) {
 				t.Errorf("%s: sealed by %q, which is not a bool of its document", s.name, s.sealed)
 			}
 		}
+		if s.sealedBy != "" {
+			if f, ok := k[s.sealedBy]; s.sealed == "" || !ok || f.Type.Kind() != reflect.String {
+				t.Errorf("%s: names who sealed it by %q, which is not a string of its sealed document", s.name, s.sealedBy)
+			}
+		}
 		if s.expected != "" {
 			if f, ok := k[s.expected]; !ok || f.Type != reflect.TypeFor[*forge.ProvisionExpectation]() {
 				t.Errorf("%s: reads %q as a reviewed installation, which its document does not carry", s.name, s.expected)

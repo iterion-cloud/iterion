@@ -185,7 +185,7 @@ func seedEverySeat(m *memStore) {
 			m.add(st.name, &memDoc{id: st.name + "-2", tenant: "team-b", policy: &llmroute.Policy{PairOrder: slices.Clone(cleanOrder)}, version: 7, updatedAt: t0})
 		}
 	}
-	m.add(webhookConfigsCollection, &memDoc{id: "webhook-sealed", tenant: "team-c", policy: &llmroute.Policy{PairOrder: slices.Clone(v7Order)}, version: 2, updatedAt: t0, sealed: true})
+	m.add(webhookConfigsCollection, &memDoc{id: "webhook-sealed", tenant: "team-c", policy: &llmroute.Policy{PairOrder: slices.Clone(v7Order)}, version: 2, updatedAt: t0, sealed: true, sealedBy: "ri-old"})
 }
 
 // The census reads every seat, counts each document whose pair order a
@@ -219,7 +219,7 @@ func TestTheCensusCountsEverySeat(t *testing.T) {
 			t.Errorf("the census rewrites %s-2, whose pair order names no codex pair", st.name)
 		}
 	}
-	if !strings.Contains(notes, "sealed webhook_configs webhook-sealed (tenant team-c): "+list(v7Order)+" is left as it is: provision_frozen is set") {
+	if !strings.Contains(notes, "sealed webhook_configs webhook-sealed (tenant team-c): "+list(v7Order)+" is left as it is: provision_frozen is set by a forge webhook migration (repo integration ri-old) and no writer unsets it, so the step never writes it and Verify counts it: the step does not reach applied while it remains; while ri-old still names it as its webhook config, a re-provision of ri-old that restates no routing is refused as diverged once the apply rewrote ri-old: restate its routing block") {
 		t.Errorf("the census does not report the sealed webhook config:\n%s", notes)
 	}
 	wantSummary := "16 policy document(s) in the 8 seats, 16 with a pair order: 8 to rewrite (platform_settings/platform_credentials 1, llm_routing_policies 1, trigger_subscriptions 1, forge_provision_approvals 1, repo_integrations 1, scheduled_bots 1, schedule_launch_intents 1, webhook_configs 1), 1 sealed, "
@@ -229,9 +229,9 @@ func TestTheCensusCountsEverySeat(t *testing.T) {
 }
 
 // The apply writes every rewrite against the document as it read it, with
-// the stamps of its seat, and touches nothing else; verify then counts
-// none, and a second pass changes nothing: its census counts none and its
-// apply writes nothing.
+// the stamps of its seat, and touches nothing else; verify then counts the
+// sealed webhook config alone, and a second pass changes nothing: its
+// census counts none and its apply writes nothing.
 func TestTheApplyRewritesEverySeatAndASecondPassChangesNothing(t *testing.T) {
 	m := newMemStore()
 	seedEverySeat(m)
@@ -271,8 +271,8 @@ func TestTheApplyRewritesEverySeatAndASecondPassChangesNothing(t *testing.T) {
 	if sealed := m.doc(webhookConfigsCollection, "webhook-sealed"); !slices.Equal(sealed.policy.PairOrder, v7Order) || sealed.version != 2 {
 		t.Errorf("the sealed webhook config was written: v%d %v", sealed.version, sealed.policy.PairOrder)
 	}
-	if left, err := s.Verify(ctx, mongoSource); err != nil || left != 0 {
-		t.Fatalf("verify = %d, %v; want 0", left, err)
+	if left, err := s.Verify(ctx, mongoSource); err != nil || left != 1 {
+		t.Fatalf("verify = %d, %v; want the sealed webhook config alone", left, err)
 	}
 	applied := m.state()
 	again := census(t, s)
@@ -284,6 +284,35 @@ func TestTheApplyRewritesEverySeatAndASecondPassChangesNothing(t *testing.T) {
 	}
 	if m.state() != applied {
 		t.Fatalf("the second pass wrote:\n%s\nwant\n%s", m.state(), applied)
+	}
+}
+
+// A sealed webhook config naming a pair a rule rewrites is never written,
+// and Verify counts it: the census counts what the apply writes, the
+// apply writes the integration beside it, and Verify stays at one until
+// the sealed config is gone.
+func TestVerifyCountsASealedConfigTheApplyNeverWrites(t *testing.T) {
+	m := newMemStore()
+	m.add("repo_integrations", &memDoc{id: "ri-1", tenant: "team-a", policy: &llmroute.Policy{PairOrder: slices.Clone(v7Order)}, version: 4, updatedAt: t0})
+	m.add(webhookConfigsCollection, &memDoc{id: "wh-old", tenant: "team-a", policy: &llmroute.Policy{PairOrder: slices.Clone(v7Order)}, version: 5, updatedAt: t0, sealed: true, sealedBy: "ri-1"})
+	s := memStep(m)
+	ctx := context.Background()
+	c := census(t, s)
+	if c.Count != 1 {
+		t.Fatalf("census count = %d, want the integration alone", c.Count)
+	}
+	if n, err := s.ApplyCensused(ctx, mongoTarget, c.Count, c.Fingerprint); err != nil || n != 1 {
+		t.Fatalf("apply = %d, %v; want the integration rewritten", n, err)
+	}
+	if sealed := m.doc(webhookConfigsCollection, "wh-old"); !slices.Equal(sealed.policy.PairOrder, v7Order) || sealed.version != 5 {
+		t.Fatalf("the sealed webhook config was written: v%d %v", sealed.version, sealed.policy.PairOrder)
+	}
+	if left, err := s.Verify(ctx, mongoSource); err != nil || left != 1 {
+		t.Fatalf("verify = %d, %v; want the sealed webhook config counted", left, err)
+	}
+	m.docs[webhookConfigsCollection] = nil
+	if left, err := s.Verify(ctx, mongoSource); err != nil || left != 0 {
+		t.Fatalf("verify once the sealed config is gone = %d, %v; want 0", left, err)
 	}
 }
 
@@ -352,9 +381,11 @@ func TestAConcurrentEditIsKeptAndReadAgainByTheResume(t *testing.T) {
 
 // The fingerprint follows what the apply writes: a moved pair order, or a
 // document to rewrite written since, moves it, and the census-bound apply
-// then writes nothing; a document the apply does not write moves it only
-// when its pair order moves. An apply whose count is not the census's is
-// refused before any write.
+// then writes nothing; a schedule the ticker claimed since, which stamps
+// its updated_at and no token its writers commit against, does not, and
+// the apply writes under the earlier census; a document the apply does not
+// write moves it only when its pair order moves. An apply whose count is
+// not the census's is refused before any write.
 func TestTheFingerprintFollowsWhatTheApplyWrites(t *testing.T) {
 	ctx := context.Background()
 	fresh := func() (*memStore, *Step, migrate.Census) {
@@ -369,7 +400,7 @@ func TestTheFingerprintFollowsWhatTheApplyWrites(t *testing.T) {
 		moves bool
 	}{
 		{"a document to rewrite written since", func(m *memStore) { m.doc("repo_integrations", "repo_integrations-1").version++ }, true},
-		{"a schedule to rewrite touched since", func(m *memStore) { m.doc("scheduled_bots", "scheduled_bots-1").updatedAt = t0.Add(time.Second) }, true},
+		{"a schedule to rewrite claimed by a tick since", func(m *memStore) { m.doc("scheduled_bots", "scheduled_bots-1").updatedAt = t0.Add(time.Minute) }, false},
 		{"a pair order the apply does not write, moved", func(m *memStore) {
 			m.doc("repo_integrations", "repo_integrations-2").policy.PairOrder = []string{"claw+openai_key"}
 		}, true},
@@ -383,6 +414,9 @@ func TestTheFingerprintFollowsWhatTheApplyWrites(t *testing.T) {
 			continue
 		}
 		if !c.moves {
+			if n, err := s.ApplyCensused(ctx, mongoTarget, before.Count, before.Fingerprint); err != nil || n != before.Count {
+				t.Errorf("%s: apply under the earlier census = %d, %v; want the %d rewritten", c.name, n, err, before.Count)
+			}
 			continue
 		}
 		state := m.state()
@@ -494,7 +528,7 @@ func TestDecodeRowReadsWhatTheWriteFencesOn(t *testing.T) {
 	doc, err := bson.Marshal(bson.D{
 		{Key: "_id", Value: "wh-9"}, {Key: "tenant_id", Value: "team-a"},
 		{Key: "routing", Value: bson.D{{Key: "pair_order", Value: bson.A{"codex+openai_key"}}}},
-		{Key: "version", Value: int64(5)}, {Key: "provision_frozen", Value: true},
+		{Key: "version", Value: int64(5)}, {Key: "provision_frozen", Value: true}, {Key: "provision_integration_id", Value: "ri-9"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -503,7 +537,7 @@ func TestDecodeRowReadsWhatTheWriteFencesOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.label != "wh-9" || r.tenant != "team-a" || !slices.Equal(r.policy.PairOrder, []string{"codex+openai_key"}) || !r.sealed ||
+	if r.label != "wh-9" || r.tenant != "team-a" || !slices.Equal(r.policy.PairOrder, []string{"codex+openai_key"}) || !r.sealed || r.sealedBy != "ri-9" ||
 		r.fenced.Type != bson.TypeInt64 || r.fenced.Int64() != 5 || r.pairOrder.Type != bson.TypeArray {
 		t.Fatalf("decodeRow = %+v", r)
 	}

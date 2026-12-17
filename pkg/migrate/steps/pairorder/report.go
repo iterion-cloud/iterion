@@ -133,7 +133,7 @@ func (sv survey) report(o observed) []string {
 			lines = append(lines, fmt.Sprintf("rewrite %s: %s → %s", at, list(order), list(p.next)))
 		case verdictSealed:
 			sealed++
-			lines = append(lines, fmt.Sprintf("sealed %s: %s is left as it is: %s is set by a webhook migration in flight; retry the integration to finish it, then census again", at, list(order), st.sealed))
+			lines = append(lines, sealedLine(st, at, p.row))
 		}
 		if len(order) > 0 {
 			orders++
@@ -186,6 +186,24 @@ func (sv survey) report(o observed) []string {
 	summary := fmt.Sprintf("%d policy document(s) in the %d seats, %d with a pair order: %d to rewrite (%s), %d sealed, %d keep a codex pair no rule rewrites, %d name no gateway pair; %d Override cell(s) pin backend codex; %d parked approval(s) reviewed what the apply rewrites; %d bot source(s) name a codex pair, %d hold an undecodable manifest; %d run(s) that may run again froze a codex pair; %d scope(s) hold an OpenAI key and a ChatGPT forfait; %s %s",
 		len(sv.plans), len(seats), orders, sv.count, strings.Join(counts, ", "), sealed, left, noGateway, overrides, approvals, o.manifests, o.undecodable, len(o.runs), len(o.both), llmroute.EnvPairOrder, envState)
 	return append([]string{summary}, lines...)
+}
+
+// sealedLine is the report line of a sealed seat document a rule
+// rewrites: the step never writes it, no writer unsets the seal, and
+// Verify counts it. The repo integration whose migration sealed it is
+// named when the document records it: while that integration still names
+// the sealed config as its webhook config, the forge refuses its silent
+// re-provision once the apply rewrote it.
+func sealedLine(st seat, at string, r row) string {
+	line := fmt.Sprintf("sealed %s: %s is left as it is: %s is set by a forge webhook migration", at, list(r.policy.PairOrder), st.sealed)
+	if r.sealedBy != "" {
+		line += " (repo integration " + r.sealedBy + ")"
+	}
+	line += " and no writer unsets it, so the step never writes it and Verify counts it: the step does not reach applied while it remains"
+	if r.sealedBy != "" {
+		line += fmt.Sprintf("; while %s still names it as its webhook config, a re-provision of %s that restates no routing is refused as diverged once the apply rewrote %s: restate its routing block", r.sealedBy, r.sealedBy, r.sealedBy)
+	}
+	return line
 }
 
 // envLines adds the env's lines to lines and says what it names.
