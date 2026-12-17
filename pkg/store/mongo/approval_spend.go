@@ -13,11 +13,19 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 )
 
+// ClaimToolApprovalResume, SpendToolApproval and GrantOwnedToolPermission
+// are compare-and-set writes on the run document: each meets the writer fence
+// first (runWriteFence) and is held to the run it read.
 func (s *Store) ClaimToolApprovalResume(ctx context.Context, runID string, claim store.ToolApprovalClaim, expectedStatus store.RunStatus, expectedVersion int64) (bool, error) {
 	if claim.InteractionID == "" || claim.Token == "" || expectedVersion <= 0 || (expectedStatus != store.RunStatusPausedWaitingHuman && !expectedStatus.IsQueued()) {
 		return false, fmt.Errorf("store/mongo: tool approval resume requires a paused or queued run revision and an interaction claim")
 	}
+	pin, err := s.runWriteFence(ctx, runID)
+	if err != nil {
+		return false, fmt.Errorf("store/mongo: claim tool approval resume %s: %w", runID, err)
+	}
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": runID}))
+	pinRunWrite(filter, pin)
 	filter["status"] = expectedStatus
 	filter["version"] = expectedVersion
 	filter["unresolved_tool_approval"] = bson.M{"$exists": false}
@@ -36,7 +44,12 @@ func (s *Store) SpendToolApproval(ctx context.Context, runID string, claim store
 	if claim.InteractionID == "" || claim.Token == "" {
 		return false, fmt.Errorf("store/mongo: tool approval spend requires an interaction claim")
 	}
+	pin, err := s.runWriteFence(ctx, runID)
+	if err != nil {
+		return false, fmt.Errorf("store/mongo: spend tool approval %s/%s: %w", runID, claim.InteractionID, err)
+	}
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": runID}))
+	pinRunWrite(filter, pin)
 	filter["status"] = store.RunStatusRunning
 	filter["tool_approval_claim.interaction_id"] = claim.InteractionID
 	filter["tool_approval_claim.token"] = claim.Token
@@ -88,8 +101,13 @@ func (s *Store) CommitToolApprovalContinuation(ctx context.Context, id string, c
 }
 
 func (s *Store) GrantOwnedToolPermission(ctx context.Context, id string, claim store.ToolApprovalClaim, grants map[string][]string) (bool, error) {
+	pin, err := s.runWriteFence(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("store/mongo: grant owned tool permission %s: %w", id, err)
+	}
 	filter := notDeleted(withTenantFilter(ctx, bson.M{"_id": id, "status": store.RunStatusRunning,
 		"tool_approval_claim.interaction_id": claim.InteractionID, "tool_approval_claim.token": claim.Token}))
+	pinRunWrite(filter, pin)
 	result, err := s.updateNotDeleted(ctx, s.runs, id, filter, bson.M{
 		"$set": bson.M{"permission_grants": grants}, "$inc": bson.M{"version": 1},
 	})
@@ -131,6 +149,14 @@ func (s *Store) FailOwnedToolApproval(ctx context.Context, id string, claim stor
 		return "", fmt.Errorf("store/mongo: fail owned approval %s: %w", id, err)
 	}
 	return after.Code, nil
+}
+
+// pinRunWrite adds to filter the clauses runWriteFence returned, beside the
+// filter's own; nil clauses leave it as it is.
+func pinRunWrite(filter bson.M, pin bson.A) {
+	if pin != nil {
+		filter["$and"] = pin
+	}
 }
 
 var _ store.ToolApprovalSpender = (*Store)(nil)
