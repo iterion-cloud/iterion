@@ -16,9 +16,9 @@ cloud modes.
 | ☁️ [**Cloud / server**](cloud.md) | Multi-tenant deployment, shared run store, REST/WS API | `helm install iterion oci://ghcr.io/iterion-cloud/charts/iterion` |
 | 🎼 [**Dispatcher**](dispatcher.md) | Autonomous loop — poll a tracker, dispatch a workflow per issue | Bundled with the CLI: `iterion dispatch iterion.dispatcher.yaml` |
 | ⏰ [**Scheduler**](scheduling.md) | Cron or sub-minute keepalive runs without a resident Iterion daemon | Bundled with the CLI: `iterion schedule add … && iterion schedule install` |
-| 📦 [**TypeScript SDK**](../sdks/typescript/) | Programmatic invocation from Node/Deno/Bun apps | `npm install @iterion/sdk` |
+| 📦 [**TypeScript SDK**](#typescript-sdk) | Programmatic invocation from Node/Deno/Bun apps | Not published to npm — build from source: `task sdk:ts:build` |
 
-All eight use the same Go core. Pick CLI for automation, the web editor for daily editing, the desktop app for a one-click install with managed credentials, Docker for a self-contained runtime, cloud mode for a shared always-on instance, the dispatcher for an autonomous issue loop, the scheduler for recurring or keepalive runs, or the SDK to embed Iterion in a Node/Deno/Bun application.
+All eight use the same Go core. Pick CLI for automation, the web editor for daily editing, the desktop app for a one-click install with managed credentials, Docker for a self-contained runtime, cloud mode for a shared always-on instance, the dispatcher for an autonomous issue loop, the scheduler for recurring or keepalive runs, or the SDK, built from source, to embed Iterion in a Node/Deno/Bun application.
 
 ---
 
@@ -98,8 +98,10 @@ For the full operator runbook (secrets, NetworkPolicy, observability, resume, mi
 
 ## TypeScript SDK
 
+The TypeScript SDK in [`sdks/typescript/`](../sdks/typescript/) wraps the CLI with typed `run` / `resume` / `events` streaming for Node, Deno, and Bun apps. It is **not published to npm**: no registry serves `@iterion/sdk`, so it exists as source only. Build it from a checkout of this repository:
+
 ```bash
-npm install @iterion/sdk
+task sdk:ts:build   # emits sdks/typescript/dist/
 ```
 
-`@iterion/sdk` wraps the CLI with typed `run` / `resume` / `events` streaming for Node, Deno, and Bun apps. See [`sdks/typescript/`](../sdks/typescript/) for usage and API reference.
+Then depend on that directory by path from your application. The SDK shells out to the `iterion` binary, so install the [CLI](#cli) as well. See [`sdks/typescript/`](../sdks/typescript/) for the API reference.
