@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -20,6 +21,27 @@ import (
 // Each witness runs the entry the way the runtime calls it — the run's bound
 // context, no contract on it — over the real claw generation on a scripted
 // model, in an Exact run and in a legacy run.
+
+// walkerRunContext is the context shape the runtime hands a review gate's
+// companion and an interaction model: its walker context, not a node's
+// execContext, so no engine identity (WithRunID) and no template snapshot
+// name the run; the run's format is bound, and so is the data binding the
+// store binds beside it.
+func walkerRunContext(t *testing.T, runID string, format store.ValueFormat) context.Context {
+	t.Helper()
+	ctx, err := store.WithRunValueFormat(context.Background(), store.RunValueFormat{RunID: runID, Format: format})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.CaptureRunDataBinding(store.RunDataHeader{RunID: runID, Format: format, Protocol: store.IncarnationRunData, BirthID: "birth-" + runID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctx, err = store.WithRunDataBinding(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	return ctx
+}
 
 // fixtureEntryWorkflow declares the fixture's fields as a node schema.
 func fixtureEntryWorkflow() *ir.Workflow {
@@ -44,13 +66,13 @@ func TestTheReviewCompanionReadsAnExactRunsAnswerExactly(t *testing.T) {
 	t.Parallel()
 	node := &ir.HumanNode{BaseNode: ir.BaseNode{ID: "review"}, Model: "test/test-model", SchemaFields: ir.SchemaFields{OutputSchema: "fixture"}}
 
-	out, err := fixtureAnsweringExecutor().ExecuteReviewCompanion(exactRunContext(t, "run-exact", store.ExactValueFormat), node, "sys", "go")
+	out, err := fixtureAnsweringExecutor().ExecuteReviewCompanion(walkerRunContext(t, "run-exact", store.ExactValueFormat), node, "sys", "go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	requireExactFixture(t, out, "an Exact run's review companion")
 
-	out, err = fixtureAnsweringExecutor().ExecuteReviewCompanion(exactRunContext(t, "run-legacy", store.LegacyValueFormat), node, "sys", "go")
+	out, err = fixtureAnsweringExecutor().ExecuteReviewCompanion(walkerRunContext(t, "run-legacy", store.LegacyValueFormat), node, "sys", "go")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,13 +84,13 @@ func TestTheInteractionModelReadsAnExactRunsAnswersExactly(t *testing.T) {
 	asked := &ErrNeedsInteraction{NodeID: "ask", Questions: map[string]any{"big": "the id?", "dec": "the rate?", "tool": "the call?"}}
 	fields := ir.InteractionFields{Interaction: ir.InteractionLLM, InteractionModel: "test/test-model"}
 
-	answers, _, _, err := fixtureAnsweringExecutor().ExecuteHumanLLMForInteraction(exactRunContext(t, "run-exact", store.ExactValueFormat), "ask", asked, fields)
+	answers, _, _, err := fixtureAnsweringExecutor().ExecuteHumanLLMForInteraction(walkerRunContext(t, "run-exact", store.ExactValueFormat), "ask", asked, fields)
 	if err != nil {
 		t.Fatal(err)
 	}
 	requireExactFixture(t, answers, "an Exact run's interaction answers")
 
-	answers, _, _, err = fixtureAnsweringExecutor().ExecuteHumanLLMForInteraction(exactRunContext(t, "run-legacy", store.LegacyValueFormat), "ask", asked, fields)
+	answers, _, _, err = fixtureAnsweringExecutor().ExecuteHumanLLMForInteraction(walkerRunContext(t, "run-legacy", store.LegacyValueFormat), "ask", asked, fields)
 	if err != nil {
 		t.Fatal(err)
 	}
