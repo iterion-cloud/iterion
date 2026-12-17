@@ -66,11 +66,11 @@ main() {
   unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 
   say() { echo "$(date -u +%H:%M:%SZ) $*"; }
+  # The contexts main's ruleset requires, every page of every active rule
+  # (repository and organization).
   required() {
-    local extra=()
-    read -ra extra <<<"${LAND_EXTRA_CHECKS:-}"
-    { gh api --paginate "repos/$R/rules/branches/main?per_page=100" --jq '.[]|select(.type=="required_status_checks")|.parameters.required_status_checks[].context' &&
-      printf '%s\n' "${extra[@]}"; } | grep . | sort -u | jq -R . | jq -sc .
+    gh api --paginate "repos/$R/rules/branches/main?per_page=100" --jq '.[]|select(.type=="required_status_checks")|.parameters.required_status_checks[].context' |
+      grep . | sort -u | jq -R . | jq -sc .
   }
   # The newest run of each check name at a sha, every app's: the caller
   # selects GitHub Actions' for the gate.
@@ -131,7 +131,10 @@ main() {
     case "$st" in "OPEN "*) H=${st#OPEN } ;; *) say "LAND no-merge pr-not-open ($st)"; return 1 ;; esac
     git -C "$top" fetch -q origin main || { say "LAND no-merge fetch-failed"; return 1; }
     [ "$(git -C "$top" rev-parse HEAD)" = "$H" ] || { say "LAND no-merge worktree-head-is-not-the-pr-head ${H:0:9}"; return 1; }
-    WANT=$(required) && NWANT=$(jq length <<<"$WANT") && [ "$NWANT" -ge 4 ] || { say "LAND no-merge cannot-read-required-checks"; return 1; }
+    # The floor holds on the ruleset's own contexts: extras add to them.
+    WANT=$(required) && [ "$(jq length <<<"$WANT")" -ge 4 ] || { say "LAND no-merge cannot-read-required-checks"; return 1; }
+    WANT=$(jq -c --arg extra "${LAND_EXTRA_CHECKS:-}" '. + ($extra|split(" ")|map(select(. != "")))|unique' <<<"$WANT") || { say "LAND no-merge cannot-read-required-checks"; return 1; }
+    NWANT=$(jq length <<<"$WANT")
     c=""; ok=0
     for ((i = 1; i <= polls; i++)); do
       r=$(gate "$H" "$WANT") || r="[]"
