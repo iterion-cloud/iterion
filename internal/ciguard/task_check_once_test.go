@@ -3,6 +3,7 @@ package ciguard
 import (
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -22,14 +23,39 @@ type taskRunTree struct {
 	again map[string][][]string
 }
 
-// readTaskRunTree expands root's call tree in a Taskfile, depth-first, deps
-// before cmds, each in file order. It reads calls with taskCallName, the same
-// reader as taskClosure, and fails on a call to an undefined task and on a
-// cycle: go-task never finishes a cyclic tree, and a walk that stopped at the
-// loop would report a finite one. A repeated run is recorded and not expanded
-// again: its subtree repeats with it, and the report names the call that
-// repeats, not each task under it.
+// readTaskRunTree is walkTaskRunTree for a guard: a tree the walk cannot
+// count fails the test.
 func readTaskRunTree(t *testing.T, source string, taskfile []byte, root string) taskRunTree {
+	t.Helper()
+	tree, err := walkTaskRunTree(t, source, taskfile, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+// shellTaskCall matches a shell line that starts go-task itself — `task X`
+// at the start of a line (after an optional `exec`), or `{{.TASK_EXE}}`
+// anywhere. The child process runs X again whatever X's `run:` says, and the
+// walk reads only `task:` calls, so a line it matches is refused. A `task`
+// buried mid-line after `&&`, `;` or `|` is not matched.
+var shellTaskCall = regexp.MustCompile(`(?m)^\s*(exec\s+)?task\s|\{\{-?\s*\.TASK_EXE\s*-?\}\}`)
+
+// walkTaskRunTree expands root's call tree in a Taskfile, depth-first, deps
+// before cmds, each in file order. It reads calls with taskCallName, the same
+// reader as taskClosure. A repeated run of a task without `run: once` is
+// expanded again: go-task reruns its calls, so every task under it is
+// recorded under its own key, and a task added under a pinned repeat is a
+// repeat of its own.
+//
+// It refuses, with an error, a tree whose runs it cannot count: a call to an
+// undefined task; a cycle (go-task never finishes it, and a walk that stopped
+// at the loop would report a finite tree); a deferred task call (`defer:
+// {task: X}` runs X at the task's end, and go-task 3.48 swallows its failure,
+// so the call is no gate member either); a `run:` other than `always` or
+// `once` (`when_changed` dedupes on the call's vars, which the walk does not
+// compare); and a shell line shellTaskCall matches.
+func walkTaskRunTree(t *testing.T, source string, taskfile []byte, root string) (taskRunTree, error) {
 	t.Helper()
 	var tf struct {
 		Tasks map[string]struct {
@@ -39,23 +65,27 @@ func readTaskRunTree(t *testing.T, source string, taskfile []byte, root string) 
 		} `yaml:"tasks"`
 	}
 	if err := yaml.Unmarshal(taskfile, &tf); err != nil {
-		t.Fatalf("parse %s: %v", source, err)
+		return taskRunTree{}, fmt.Errorf("parse %s: %w", source, err)
 	}
 	if _, ok := tf.Tasks[root]; !ok {
-		t.Fatalf("%s defines no task %q — the call tree would be empty", source, root)
+		return taskRunTree{}, fmt.Errorf("%s defines no task %q — the call tree would be empty", source, root)
 	}
 	tree := taskRunTree{first: map[string][]string{}, again: map[string][][]string{}}
-	var visit func(path []string)
-	visit = func(path []string) {
+	var visit func(path []string) error
+	visit = func(path []string) error {
 		name := path[len(path)-1]
-		if _, ran := tree.first[name]; ran {
-			if tf.Tasks[name].Run != "once" {
-				tree.again[name] = append(tree.again[name], path)
-			}
-			return
-		}
-		tree.first[name] = path
 		entry := tf.Tasks[name]
+		if _, ran := tree.first[name]; ran {
+			if entry.Run == "once" {
+				return nil
+			}
+			tree.again[name] = append(tree.again[name], path)
+		} else {
+			tree.first[name] = path
+			if err := countableTask(name, entry.Run, entry.Cmds); err != nil {
+				return fmt.Errorf("%s: %w", source, err)
+			}
+		}
 		var calls []string
 		for _, node := range entry.Deps {
 			if called, ok := taskCallName(t, name, node, true); ok {
@@ -69,16 +99,56 @@ func readTaskRunTree(t *testing.T, source string, taskfile []byte, root string) 
 		}
 		for _, called := range calls {
 			if _, defined := tf.Tasks[called]; !defined {
-				t.Fatalf("task %q calls %q, which %s does not define", name, called, source)
+				return fmt.Errorf("task %q calls %q, which %s does not define", name, called, source)
 			}
 			if slices.Contains(path, called) {
-				t.Fatalf("%s has a call cycle: %s > %s — go-task never finishes this tree", source, strings.Join(path, " > "), called)
+				return fmt.Errorf("%s has a call cycle: %s > %s — go-task never finishes this tree", source, strings.Join(path, " > "), called)
 			}
-			visit(append(slices.Clip(path), called))
+			if err := visit(append(slices.Clip(path), called)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := visit([]string{root}); err != nil {
+		return taskRunTree{}, err
+	}
+	return tree, nil
+}
+
+// countableTask refuses a task whose runs walkTaskRunTree cannot count: its
+// `run:` and its cmds, read as walkTaskRunTree's godoc says.
+func countableTask(name, run string, cmds []yaml.Node) error {
+	switch run {
+	case "", "always", "once":
+	case "when_changed":
+		return fmt.Errorf("task %q declares `run: when_changed`: go-task dedupes its calls on their vars, which this walk does not compare — declare `run: once` or `run: always`", name)
+	default:
+		return fmt.Errorf("task %q declares `run: %s`, which go-task refuses as an invalid run", name, run)
+	}
+	for _, node := range cmds {
+		var shell []string
+		switch node.Kind {
+		case yaml.ScalarNode:
+			shell = append(shell, node.Value)
+		case yaml.MappingNode:
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				key, value := node.Content[i].Value, node.Content[i+1]
+				switch {
+				case (key == "cmd" || key == "defer") && value.Kind == yaml.ScalarNode:
+					shell = append(shell, value.Value)
+				case key == "defer" && value.Kind == yaml.MappingNode && mappingValue(value, "task") != nil:
+					return fmt.Errorf("task %q defers a call to %q: a deferred task runs at the task's end and its failure is swallowed — call it with `task:` or drop it", name, mappingValue(value, "task").Value)
+				}
+			}
+		}
+		for _, line := range shell {
+			if found := shellTaskCall.FindString(line); found != "" {
+				return fmt.Errorf("task %q starts go-task from a shell line (%q): the child process runs the task again whatever its `run:` says, and this walk reads only `task:` calls — call it with `task:`", name, strings.TrimSpace(found))
+			}
 		}
 	}
-	visit([]string{root})
-	return tree
+	return nil
 }
 
 // repeatedRuns reports each task the tree runs more than once, keyed by
@@ -172,29 +242,122 @@ func TestNoTaskRunsTwiceInCheck(t *testing.T) {
 func TestARepeatedTaskInCheckIsNamed(t *testing.T) {
 	t.Parallel()
 
-	var doc yaml.Node
-	if err := yaml.Unmarshal(mustRead(t, taskfilePath), &doc); err != nil {
-		t.Fatalf("parse %s: %v", taskfilePath, err)
-	}
-	cmds := mappingValue(mappingValue(mappingValue(doc.Content[0], "tasks"), "check"), "cmds")
-	if cmds == nil || cmds.Kind != yaml.SequenceNode {
-		t.Fatalf("%s: `check:` cmds is not a sequence", taskfilePath)
-	}
-	var planted yaml.Node
-	if err := yaml.Unmarshal([]byte("task: map:check\n"), &planted); err != nil {
-		t.Fatal(err)
-	}
-	cmds.Content = append(cmds.Content, planted.Content[0])
-	text, err := yaml.Marshal(&doc)
-	if err != nil {
-		t.Fatalf("marshal the planted Taskfile: %v", err)
-	}
+	text := plantedTaskfile(t, func(tasks *yaml.Node) {
+		appendCmd(t, tasks, "check", "task: map:check")
+	})
 
 	complaints := judgeRepeatedRuns(readTaskRunTree(t, "the planted Taskfile", text, "check"), repeatedRunsInCheck)
 	want := "under `task check`, map:check runs 2 times: check > gen:check > map:check | check > map:check — "
 	if len(complaints) != 1 || !strings.HasPrefix(complaints[0], want) {
 		t.Fatalf("judgement over a Taskfile whose `check` calls map:check twice = %q, want exactly one complaint starting %q", complaints, want)
 	}
+}
+
+// TestATaskUnderThePinnedRepeatIsARepeatOfItsOwn plants a call under
+// chart:check-version, the repeat repeatedRunsInCheck pins, in an in-memory
+// copy of the real Taskfile: go-task runs the planted task once per run of
+// chart:check-version, so the judgement names it with both paths while the
+// pin's own report stays as pinned.
+func TestATaskUnderThePinnedRepeatIsARepeatOfItsOwn(t *testing.T) {
+	t.Parallel()
+
+	text := plantedTaskfile(t, func(tasks *yaml.Node) {
+		appendCmd(t, tasks, "chart:check-version", "task: probe:child")
+		tasks.Content = append(tasks.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "probe:child"}, yamlNode(t, "cmds: [echo child]"))
+	})
+
+	complaints := judgeRepeatedRuns(readTaskRunTree(t, "the planted Taskfile", text, "check"), repeatedRunsInCheck)
+	want := "under `task check`, probe:child runs 2 times: check > gen:check > chart:check-version > probe:child | check > chart:check > chart:check-version > probe:child — "
+	if len(complaints) != 1 || !strings.HasPrefix(complaints[0], want) {
+		t.Fatalf("judgement over a Taskfile with a task planted under the pinned repeat = %q, want exactly one complaint starting %q", complaints, want)
+	}
+}
+
+// TestATreeTheWalkCannotCountIsRefused holds each refusal of
+// walkTaskRunTree's godoc to a fixture that must fail with it, beside the
+// neighbouring shapes that must not.
+func TestATreeTheWalkCannotCountIsRefused(t *testing.T) {
+	t.Parallel()
+
+	const taskfile = `version: "3"
+tasks:
+  root:
+    RUN
+    cmds:
+      - CMD
+  leaf:
+    cmds: [echo leaf]
+`
+	for _, tc := range []struct {
+		run, cmd string
+		want     string
+	}{
+		{cmd: "defer: {task: leaf}", want: `task "root" defers a call to "leaf"`},
+		{run: "run: when_changed", cmd: "task: leaf", want: "declares `run: when_changed`: go-task dedupes its calls on their vars"},
+		{run: "run: sometimes", cmd: "task: leaf", want: "declares `run: sometimes`"},
+		{cmd: "task leaf", want: `starts go-task from a shell line ("task")`},
+		{cmd: "exec task leaf", want: `starts go-task from a shell line ("exec task")`},
+		{cmd: "'{{.TASK_EXE}} leaf'", want: `starts go-task from a shell line ("{{.TASK_EXE}}")`},
+		{cmd: "|\n        echo first\n        task leaf", want: `starts go-task from a shell line ("task")`},
+		{cmd: "cmd: task leaf", want: `starts go-task from a shell line ("task")`},
+		{cmd: "defer: task leaf", want: `starts go-task from a shell line ("task")`},
+		{cmd: "task: leaf"},
+		{run: "run: always", cmd: "task: leaf"},
+		{run: "run: once", cmd: "task: leaf"},
+		{cmd: "defer: echo done"},
+		{cmd: `echo "the task leaf runs"`},
+		{cmd: "taskset -c 0 echo pinned"},
+		{cmd: "cmd: pnpm install"},
+	} {
+		text := strings.Replace(strings.Replace(taskfile, "RUN", tc.run, 1), "CMD", tc.cmd, 1)
+		_, err := walkTaskRunTree(t, "a fixture", []byte(text), "root")
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("run %q, cmd %q: walk refused a countable tree: %v", tc.run, tc.cmd, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("run %q, cmd %q: walk error = %v, want one containing %q", tc.run, tc.cmd, err, tc.want)
+		}
+	}
+}
+
+// plantedTaskfile returns the real Taskfile, re-marshalled after plant has
+// edited its `tasks:` mapping in memory.
+func plantedTaskfile(t *testing.T, plant func(tasks *yaml.Node)) []byte {
+	t.Helper()
+	var doc yaml.Node
+	if err := yaml.Unmarshal(mustRead(t, taskfilePath), &doc); err != nil {
+		t.Fatalf("parse %s: %v", taskfilePath, err)
+	}
+	tasks := mappingValue(doc.Content[0], "tasks")
+	if tasks == nil || tasks.Kind != yaml.MappingNode {
+		t.Fatalf("%s: `tasks:` is not a mapping", taskfilePath)
+	}
+	plant(tasks)
+	text, err := yaml.Marshal(&doc)
+	if err != nil {
+		t.Fatalf("marshal the planted Taskfile: %v", err)
+	}
+	return text
+}
+
+// appendCmd appends the cmds entry text to the task's cmds.
+func appendCmd(t *testing.T, tasks *yaml.Node, task, text string) {
+	t.Helper()
+	cmds := mappingValue(mappingValue(tasks, task), "cmds")
+	if cmds == nil || cmds.Kind != yaml.SequenceNode {
+		t.Fatalf("%s: `%s:` cmds is not a sequence", taskfilePath, task)
+	}
+	cmds.Content = append(cmds.Content, yamlNode(t, text))
+}
+
+// yamlNode parses text and returns its root node.
+func yamlNode(t *testing.T, text string) *yaml.Node {
+	t.Helper()
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatalf("parse %q: %v", text, err)
+	}
+	return doc.Content[0]
 }
 
 // TestARepeatedRunAllowanceIsHeldBothWays holds repeatedRunsInCheck to the
