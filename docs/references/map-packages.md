@@ -297,6 +297,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/migrate/migratetest` | the contract suite of pkg/migrate: the ledger contract both twins pass, the runner contract run on each backend, and the kill -9 witness of a… | `Backend`, `Records` |
 | `pkg/migrate/preflight` | holds the census items of the v8 cut (v8 L6-02): the read-only counts an operator reads, at T-weeks, T-7, T-1 and in the window, of what the store… | — |
 | `pkg/migrate/steps/dslv8` | the migration step that rewrites the bot sources the cloud store holds (pkg/botsource) with the remedies of `iterion fix --to v8` (pkg/dsl/fix): v8… | — |
+| `pkg/migrate/steps/pairorder` | the migration step that rewrites the routing pair orders the cloud store holds from the codex harness to claw, before the codex pairs are refused:… | — |
 | `pkg/modelcatalog` | crosses the four sources that together answer "which models can I actually use here": 	model.KnownModelSpecs() — what iterion knows about (curated… | — |
 | `pkg/modelprefs` | persists an operator's chosen model/backend/effort for a long-lived surface, so the choice survives the surface rather than being re-made every time… | `Store` |
 | `pkg/notify` | delivers run-completion webhooks — a generic "this run reached a terminal state, here is its final answer" callback POSTed to a URL supplied at… | — |
