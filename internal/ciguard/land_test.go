@@ -29,7 +29,11 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 //   - `pr merge --squash --match-head-commit H` refuses a head branch not at
 //     H, then writes on origin's main a commit of the merge-tree of main and
 //     H (LAND_FAKE_TREE=main writes main's own tree instead);
-//   - `api` answers the ruleset (rules.json), main's ref (origin's),
+//     LAND_FAKE_MERGE=refuse refuses as GitHub refuses a blocked pull
+//     request, LAND_FAKE_MERGE=fail-after merges then fails as a gateway
+//     error after the mutation does;
+//   - `api` answers the ruleset (rules.json: one page of per_page rules,
+//     30 by default, or every page with --paginate), main's ref (origin's),
 //     check-runs at any sha (checks.<sha>.json, else checks.json: an array
 //     of {name, status, conclusion, app: {id}}, ids given in order), either
 //     release workflow's runs (release-runs.json) and main's push run of
@@ -42,11 +46,11 @@ set -eu
 d="$LAND_GH"
 origin="$LAND_ORIGIN"
 echo "$*" >>"$d/gh.log"
-jqexpr=""; args=()
+jqexpr=""; args=(); paginate=""
 while [ $# -gt 0 ]; do
   case "$1" in
   --jq) jqexpr="$2"; shift 2 ;;
-  --paginate) shift ;;
+  --paginate) paginate=1; shift ;;
   *) args+=("$1"); shift ;;
   esac
 done
@@ -74,6 +78,7 @@ case "$1 $2" in
   [ ! -e "$d/merged" ] || { echo "Pull request is already merged" >&2; exit 1; }
   tip="$(git -C "$origin" rev-parse "refs/heads/$(head_branch)")"
   [ "$tip" = "$h" ] || { echo "Head branch was modified. Review and try the merge again." >&2; exit 1; }
+  [ "${LAND_FAKE_MERGE:-}" != refuse ] || { echo "Pull request #7 is not mergeable: the base branch policy prohibits the merge." >&2; exit 1; }
   main="$(git -C "$origin" rev-parse refs/heads/main)"
   tree="$(git -C "$origin" merge-tree --write-tree "$main" "$h" | head -1)"
   [ "${LAND_FAKE_TREE:-}" != main ] || tree="$(git -C "$origin" rev-parse "$main^{tree}")"
@@ -81,10 +86,15 @@ case "$1 $2" in
     git -c commit.gpgsign=false -C "$origin" commit-tree "$tree" -p "$main" -m squash)"
   git -C "$origin" update-ref refs/heads/main "$sq" "$main"
   echo "$sq" >"$d/merged"
+  [ "${LAND_FAKE_MERGE:-}" != fail-after ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
   ;;
 "api "*)
   case "$2" in
-  */rules/branches/main) emit <"$d/rules.json" ;;
+  */rules/branches/main*)
+    # One page of per_page rules (30 by default), every page with --paginate.
+    per=30; case "$2" in *per_page=*) per="${2#*per_page=}"; per="${per%%&*}" ;; esac
+    if [ -n "$paginate" ]; then emit <"$d/rules.json"; else jq --argjson n "$per" '.[:$n]' "$d/rules.json" | emit; fi
+    ;;
   */git/ref/heads/main) jq -n --arg s "$(git -C "$origin" rev-parse refs/heads/main)" '{object: {sha: $s}}' | emit ;;
   */commits/*/check-runs*)
     sha="${2#*/commits/}"; sha="${sha%%/*}"
@@ -176,11 +186,19 @@ func newLandWorld(t *testing.T) *landWorld {
 	if err := os.WriteFile(filepath.Join(w.bin, "gh"), []byte(standInLandGH), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The host's PATH minus its relative entries (./node_modules/.bin, say),
+	// which land.sh refuses as lying in the worktree.
+	path := []string{w.bin}
+	for _, e := range filepath.SplitList(os.Getenv("PATH")) {
+		if filepath.IsAbs(e) {
+			path = append(path, e)
+		}
+	}
 	w.env = append(gittest.Env(),
-		"PATH="+w.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"PATH="+strings.Join(path, string(os.PathListSeparator)),
 		"LAND_GH="+w.gh, "LAND_ORIGIN="+w.origin, "LAND_REPO=example/repo",
 		"LAND_POLL=0", "LAND_POLLS=3",
-		"HOME="+t.TempDir(), "TMPDIR="+t.TempDir())
+		"HOME="+t.TempDir(), "TMPDIR="+t.TempDir(), "XDG_RUNTIME_DIR="+t.TempDir())
 	return w
 }
 
@@ -193,13 +211,28 @@ func (w *landWorld) json(name string, v any) {
 	mustWriteFile(w.t, filepath.Join(w.gh, name), string(raw))
 }
 
-func (w *landWorld) rules(contexts ...string) {
-	w.t.Helper()
+func contextsOf(contexts ...string) []map[string]string {
 	var req []map[string]string
 	for _, c := range contexts {
 		req = append(req, map[string]string{"context": c})
 	}
-	w.json("rules.json", []any{map[string]any{"type": "pull_request"}, map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": req}}})
+	return req
+}
+
+func (w *landWorld) rules(contexts ...string) {
+	w.t.Helper()
+	w.json("rules.json", []any{map[string]any{"type": "pull_request"}, map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": contextsOf(contexts...)}}})
+}
+
+// pathEnv is the world's PATH with entry put first.
+func (w *landWorld) pathEnv(entry string) string {
+	for _, kv := range w.env {
+		if p, ok := strings.CutPrefix(kv, "PATH="); ok {
+			return "PATH=" + entry + string(os.PathListSeparator) + p
+		}
+	}
+	w.t.Fatal("the world has no PATH")
+	return ""
 }
 
 // onMain lands a commit on origin's main writing files, as another pull
@@ -318,14 +351,26 @@ func TestLandMergesAGreenHeadAsItStands(t *testing.T) {
 // checks are green again; a conflict or a replay that changes a commit is
 // no merge, and the worktree is left at the head it read (ADR-189 D2).
 //
+// A rebase flattens a merge commit, and its own content with it: the
+// rebased tree must also be the merge-tree of main and the head it judged.
+//
 // Mutations seen red: the overlap check dropped (shared: merged as it
 // stood); the range-diff check dropped (the replay that drops a commit
-// pushed); the conflict's abort dropped (worktree).
+// pushed); the conflict's abort dropped (worktree); the tree check dropped
+// (the merge commit's content lost); --no-update-refs dropped (the stacked
+// branch moved).
 func TestLandRebasesOnASharedPathAsAPureReplay(t *testing.T) {
 	t.Run("another hunk of the same file", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
+		// A branch stacked on the head stays where it is, whatever the
+		// operator's rebase.updateRefs.
+		gittest.Run(t, w.work, "config", "rebase.updateRefs", "true")
+		gittest.Run(t, w.work, "branch", "stack", w.head)
 		out, code := w.land(nil, "7")
+		if got := gittest.Run(t, w.work, "rev-parse", "stack"); got != w.head {
+			t.Errorf("the rebase moved the stacked branch to %s", got)
+		}
 		rebased := w.originRef("refs/heads/feat")
 		if rebased == w.head || w.originRef(rebased+"^") != main {
 			t.Fatalf("the head was not rebased onto main %s (feat %s):\n%s", main, rebased, out)
@@ -342,6 +387,29 @@ func TestLandRebasesOnASharedPathAsAPureReplay(t *testing.T) {
 		w.notMerged(out, code, "rebase-conflict", main)
 		if got := gittest.Run(t, w.work, "rev-parse", "HEAD"); got != w.head || gittest.Run(t, w.work, "status", "--porcelain") != "" {
 			t.Errorf("the worktree is at %s, dirty %q, after the conflict", got, gittest.Run(t, w.work, "status", "--porcelain"))
+		}
+		if got := w.originRef("refs/heads/feat"); got != w.head {
+			t.Errorf("the head was pushed to %s", got)
+		}
+	})
+	t.Run("a merge commit's own content", func(t *testing.T) {
+		w := newLandWorld(t)
+		gittest.Run(t, w.work, "checkout", "-q", "-b", "side", "main")
+		mustWriteFile(t, filepath.Join(w.work, "c.txt"), "c\n")
+		gittest.Run(t, w.work, "add", "c.txt")
+		gittest.Run(t, w.work, "commit", "-q", "-m", "side: c.txt")
+		gittest.Run(t, w.work, "checkout", "-q", "feat")
+		gittest.Run(t, w.work, "merge", "-q", "--no-ff", "--no-commit", "side")
+		mustWriteFile(t, filepath.Join(w.work, "guard.txt"), "only in the merge commit\n")
+		gittest.Run(t, w.work, "add", "guard.txt")
+		gittest.Run(t, w.work, "commit", "-q", "-m", "merge side, with a guard of its own")
+		gittest.Run(t, w.work, "push", "-q", "origin", "feat")
+		w.head = gittest.Run(t, w.work, "rev-parse", "HEAD")
+		main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "rebase-not-the-merge-tree", main)
+		if got := gittest.Run(t, w.work, "rev-parse", "HEAD"); got != w.head {
+			t.Errorf("the worktree is at %s, not the head it read", got)
 		}
 		if got := w.originRef("refs/heads/feat"); got != w.head {
 			t.Errorf("the head was pushed to %s", got)
@@ -367,7 +435,9 @@ func TestLandRebasesOnASharedPathAsAPureReplay(t *testing.T) {
 // ruleset that reads fewer than four contexts is no merge (ADR-189 D1).
 //
 // Mutations seen red: the app pin dropped (another app's success); the
-// four-context floor dropped.
+// four-context floor dropped; the ruleset read without --paginate (a rule
+// past the first page, as the endpoint returns every active rule of the
+// repository and the organization).
 func TestLandMergesOnlyOnGitHubActionsGreenChecks(t *testing.T) {
 	for _, tc := range []struct {
 		name, verdict string
@@ -383,6 +453,15 @@ func TestLandMergesOnlyOnGitHubActionsGreenChecks(t *testing.T) {
 			w.json("checks.json", append(append(landChecks(15368, "success", landRequired[:5]...), landChecks(15368, "failure", "vendor-check")...), landChecks(4242, "success", "vendor-check")...))
 		}},
 		{"a ruleset read with two contexts", "cannot-read-required-checks", func(w *landWorld) { w.rules("test", "brand") }},
+		{"a required check past the ruleset's first page", "required-check-red", func(w *landWorld) {
+			rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": contextsOf(landRequired...)}}}
+			for range 120 {
+				rules = append(rules, map[string]any{"type": "non_fast_forward"})
+			}
+			rules = append(rules, map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": contextsOf("cloud-e2e")}})
+			w.json("rules.json", rules)
+			w.json("checks.json", append(landChecks(15368, "success", landRequired...), landChecks(15368, "failure", "cloud-e2e")...))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newLandWorld(t)
@@ -478,6 +557,81 @@ func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 		out, code := w.land([]string{"LAND_FAKE_MAINRUN=failure"}, "7")
 		if code != 3 || !strings.Contains(out, "tree=merge-tree") || !strings.Contains(out, "MAINRUN failure") {
 			t.Errorf("land = %d:\n%s", code, out)
+		}
+	})
+}
+
+// TestLandRefusesAnEnvironmentTheWorktreeControls: the door is main's copy,
+// and what it calls cannot be swapped through the environment it inherits —
+// a gh function exported into it, which would answer the check-runs green,
+// is dropped; a BASH_ENV startup file, and a PATH entry inside the
+// worktree, are refused.
+//
+// Mutations seen red: the inherited functions kept; the BASH_ENV refusal
+// dropped; the PATH check dropped.
+func TestLandRefusesAnEnvironmentTheWorktreeControls(t *testing.T) {
+	red := func(w *landWorld) {
+		w.json("checks.json", append(landChecks(15368, "success", landRequired[:5]...), landChecks(15368, "failure", "vendor-check")...))
+	}
+	t.Run("an exported gh function", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		red(w)
+		green, err := json.Marshal(map[string]any{"check_runs": landChecks(15368, "success", landRequired...)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fn := `() { case "$*" in *check-runs*) echo '` + string(green) + `' ;; *) command gh "$@" ;; esac; }`
+		out, code := w.land([]string{"BASH_FUNC_gh%%=" + fn}, "7")
+		w.notMerged(out, code, "required-check-red", main)
+	})
+	t.Run("a BASH_ENV startup file", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		startup := filepath.Join(t.TempDir(), "startup.sh")
+		mustWriteFile(t, startup, ":\n")
+		out, code := w.land([]string{"BASH_ENV=" + startup}, "7")
+		if code != 2 || !strings.Contains(out, "BASH_ENV or ENV is set") || w.originRef("refs/heads/main") != main {
+			t.Errorf("land = %d:\n%s", code, out)
+		}
+	})
+	t.Run("a PATH entry in the worktree", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		out, code := w.land([]string{w.pathEnv(filepath.Join(w.work, "node_modules", ".bin"))}, "7")
+		if code != 2 || !strings.Contains(out, "lies in the worktree") || w.originRef("refs/heads/main") != main {
+			t.Errorf("land = %d:\n%s", code, out)
+		}
+	})
+}
+
+// TestLandFollowsWhatGitHubDidWithTheMerge: gh can fail after GitHub merged
+// (a gateway error after the mutation): the merged pull request is then
+// followed like any other — tree and main's run. A merge GitHub refuses is
+// no merge, said once with gh's reason, not retried.
+//
+// Mutations seen red: the state not read after a failed merge (exit 1 on a
+// merged pull request); the refusal retried.
+func TestLandFollowsWhatGitHubDidWithTheMerge(t *testing.T) {
+	t.Run("gh fails after the merge", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		out, code := w.land([]string{"LAND_FAKE_MERGE=fail-after"}, "7")
+		w.merged(out, code, w.head, main)
+		if !strings.Contains(out, "but the pull request is merged") {
+			t.Errorf("the failed answer is not said:\n%s", out)
+		}
+	})
+	t.Run("GitHub refuses the merge", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		out, code := w.land([]string{"LAND_FAKE_MERGE=refuse"}, "7")
+		w.notMerged(out, code, "merge-refused", main)
+		if !strings.Contains(out, "the base branch policy prohibits the merge") {
+			t.Errorf("gh's reason is not said:\n%s", out)
+		}
+		if n := strings.Count(string(mustRead(t, filepath.Join(w.gh, "gh.log"))), "pr merge "); n != 1 {
+			t.Errorf("the refused merge was tried %d times", n)
 		}
 	})
 }

@@ -51,24 +51,42 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   later push cancelled it, or GitHub skipped it) is witnessed by the next
   push run of `main` whose head contains it.
 - **The merge.** It happens on the owner's direct go, through
-  `scripts/ci/land.sh <pr> [body-file]` (`task ci:land`), run from the pull
-  request's worktree as `main`'s own copy: it refuses to run otherwise, so a
-  pull request cannot loosen the gate that merges it. Read when it runs, it
-  checks, in order:
+  `scripts/ci/land.sh <pr> [body-file]`. The door is `main`'s copy,
+  materialized outside the pull request's worktree, run with that worktree
+  as working directory and a PATH of absolute directories outside it:
+
+  ```sh
+  git -C <worktree> fetch -q origin main && f=$(mktemp --suffix=-land.sh) &&
+    git -C <worktree> show origin/main:scripts/ci/land.sh >"$f" &&
+    systemd-run --user --unit=land-<pr> --collect --working-directory=<worktree> \
+      --setenv=PATH=<absolute PATH> --setenv=HOME="$HOME" bash "$f" <pr> [<body-file>]
+  ```
+
+  A copy the pull request carries, or a command its Taskfile defines, would
+  be the pull request's own gate. The script checks its bytes are
+  `origin/main`'s, which catches a stale copy; and, since `main`'s copy
+  runs, it refuses a `BASH_ENV` or `ENV` startup file and a PATH entry
+  inside the worktree, and drops functions inherited from the environment.
+  Read when it runs, it checks, in order:
   - the head, pinned by sha, and `main`;
   - the required check-runs of GitHub Actions (integration 15368), for
-    every context of `main`'s ruleset;
+    every context of `main`'s ruleset, every page of it; a skipped required
+    check is no success;
   - the overlap check above: on a shared path it rebases as a pure replay
-    (every commit `=` in `git range-diff`), pushes with a lease, and waits
-    for CI again; a conflict is no merge;
+    (every commit `=` in `git range-diff`, and the rebased tree the
+    merge-tree of `main` and the head it judged, which a merge commit's own
+    content fails), pushes with a lease, and waits for CI again; a conflict
+    is no merge;
   - no Release or Desktop Release run queued or running.
 
-  Only then does it run `gh pr merge --squash --match-head-commit`. It names
-  the red advisory checks at the head (the Windows lane included), which the
-  session repeats when it asks for the go. After the merge it checks the
-  squash's tree against the merge-tree it predicted and follows `main`'s
-  push run to its end; either one wrong exits 3. `internal/ciguard`'s
-  `TestLand*` tests drive it against a stand-in forge.
+  Only then does it run `gh pr merge --squash --match-head-commit`; a merge
+  GitHub refuses is no merge, said with gh's reason. It names the red
+  advisory checks at the head (the Windows lane included), which the session
+  repeats when it asks for the go. After the merge (one gh reports as failed
+  after GitHub made it included) it checks the squash's tree against the
+  merge-tree it predicted and follows `main`'s push run to its end; either
+  one wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
+  `internal/ciguard`'s `TestLand*` tests drive it against a stand-in forge.
 
 ## How it works
 
