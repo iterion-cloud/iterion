@@ -270,6 +270,23 @@ func TestCloneUntrusted_IgnoresTheHostsGitConfig(t *testing.T) {
 	}
 }
 
+// The untrusted clone copies none of this host's git templates: a template
+// directory the server's environment names (GIT_TEMPLATE_DIR) puts neither
+// its config nor its files into the clone.
+func TestCloneUntrusted_CopiesNoHostTemplate(t *testing.T) {
+	untrustedFixture(t)
+	root, name := originRepo(t)
+	srv, _ := gitproxytest.GitOrigin(t, root, "", true)
+	src := "https://git.origin.test:" + srvPort(t, srv) + "/" + name
+	tpl := gitproxytest.HostTemplate(t)
+	t.Setenv("GIT_TEMPLATE_DIR", tpl)
+	dest := filepath.Join(t.TempDir(), "repo")
+	if err := cloneUntrusted(t.Context(), gitproxytest.Resolver{"git.origin.test": "127.0.0.1"}, src, "main", dest); err != nil {
+		t.Fatalf("clone: %v", err)
+	}
+	gitproxytest.AssertNoHostTemplate(t, filepath.Join(dest, ".git"))
+}
+
 // Strict, an origin on loopback is refused before git runs, and the refusal
 // names the operator's hatch; an ssh source is refused as not https.
 func TestCloneUntrusted_Refusals(t *testing.T) {

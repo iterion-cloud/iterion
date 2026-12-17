@@ -256,11 +256,24 @@ func ResolvePublicHost(ctx context.Context, host string, strict bool) (net.IP, e
 // same guard, same fail-closed reading, one injected lookup. A nil res is a
 // caller bug and panics — pass net.DefaultResolver for the system resolver.
 func ResolvePublicHostWith(ctx context.Context, res HostResolver, host string, strict bool) (net.IP, error) {
+	ips, err := ResolvePublicHostsWith(ctx, res, host, strict)
+	if err != nil {
+		return nil, err
+	}
+	return ips[0], nil
+}
+
+// ResolvePublicHostsWith is ResolvePublicHostWith returning every address
+// the guard judged, in the resolver's order, for a dialer that tries the
+// next when one does not connect: the guard admits all of them or refuses
+// the host, so any one of them is as safe to dial as the first. The result
+// is never empty without an error.
+func ResolvePublicHostsWith(ctx context.Context, res HostResolver, host string, strict bool) ([]net.IP, error) {
 	if err := CheckHost(host, strict); err != nil {
 		return nil, err
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		return ip, nil
+		return []net.IP{ip}, nil
 	}
 
 	// Under strict the lookup asks the absolute name — the caller's
@@ -279,12 +292,14 @@ func ResolvePublicHostWith(ctx context.Context, res HostResolver, host string, s
 	if len(addrs) == 0 {
 		return nil, fmt.Errorf("httpdial: resolve %q: no addresses", host)
 	}
+	ips := make([]net.IP, 0, len(addrs))
 	for _, a := range addrs {
 		if err := checkAddress(a.IP, strict, true); err != nil {
 			return nil, err
 		}
+		ips = append(ips, a.IP)
 	}
-	return addrs[0].IP, nil
+	return ips, nil
 }
 
 // CheckHost is the guard's verdict on host as far as it reaches without a

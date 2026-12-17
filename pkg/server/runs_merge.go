@@ -26,6 +26,11 @@ type mergeRunRequest struct {
 	CommitMessage string `json:"commit_message,omitempty"`
 }
 
+// mergeRequestOverBoundCode is the stable code of the 400 refusing a merge
+// request whose commit message or target exceeds what a run records of it
+// (runview.ErrMergeRequestOverBound).
+const mergeRequestOverBoundCode = "merge_request_over_bound"
+
 // mergeRunResponse echoes the persisted state after a successful merge,
 // so the studio can update its local snapshot without an extra GET.
 type mergeRunResponse struct {
@@ -74,6 +79,10 @@ func (s *Server) handleMergeRun(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if s.writeActionFailure(w, r, a, err) || s.writeBotTreeWait(w, r, err) {
+			return
+		}
+		if errors.Is(err, runview.ErrMergeRequestOverBound) {
+			s.httpErrorCode(w, r, http.StatusBadRequest, mergeRequestOverBoundCode, "merge: %v", err)
 			return
 		}
 		// The service's error messages are descriptive enough to surface
@@ -329,12 +338,20 @@ func (s *Server) handleGetMergeConflicts(w http.ResponseWriter, r *http.Request)
 		s.httpErrorFor(w, r, http.StatusBadRequest, "missing run id")
 		return
 	}
+	adm, ok := s.admitConflictListing(w, r, false)
+	if !ok {
+		return
+	}
+	defer adm.release()
 	res, err := s.runs.GetMergeConflicts(r.Context(), id)
 	if err != nil {
+		if s.writeConflictPendingRefusal(w, r, err) {
+			return
+		}
 		s.httpErrorFor(w, r, http.StatusNotFound, "conflicts: %v", err)
 		return
 	}
-	s.writeJSONFor(w, r, res)
+	s.writeConflictListing(w, r, adm, res)
 }
 
 // resolveMergeConflictRequest carries one file's resolved content. The
@@ -376,8 +393,13 @@ func (s *Server) handleResolveMergeConflict(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	adm, ok := s.admitConflictListing(w, r, false)
+	if !ok {
+		return
+	}
+	defer adm.release()
 	if err := s.runs.ResolveMergeConflictFile(ctx, id, req.Path, req.Content); err != nil {
-		if s.writeActionFailure(w, r, a, err) || s.writeBotTreeWait(w, r, err) {
+		if s.writeActionFailure(w, r, a, err) || s.writeBotTreeWait(w, r, err) || s.writeConflictPendingRefusal(w, r, err) {
 			return
 		}
 		s.httpErrorFor(w, r, http.StatusConflict, "resolve: %v", err)
@@ -387,13 +409,13 @@ func (s *Server) handleResolveMergeConflict(w http.ResponseWriter, r *http.Reque
 	// without polling.
 	res, err := s.runs.GetMergeConflicts(ctx, id)
 	if err != nil {
-		if s.writeActionFailure(w, r, a, err) {
+		if s.writeActionFailure(w, r, a, err) || s.writeConflictPendingRefusal(w, r, err) {
 			return
 		}
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "refresh: %v", err)
 		return
 	}
-	s.writeJSONFor(w, r, res)
+	s.writeConflictListing(w, r, adm, res)
 }
 
 // resolveConflictWithAgentRequest is the body of the "resolve all
@@ -447,9 +469,18 @@ func (s *Server) handleResolveConflictWithAgent(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	res, err := s.runs.ResolveAllConflictsWithAgent(ctx, id, req.Model)
+	// The agent's resolution is admitted for its first phase (the listing
+	// and the prompt), then resizes its share to each later one — the
+	// model call, the staging, its answer (runview.ConflictHold).
+	adm, ok := s.admitConflictListing(w, r, true)
+	if !ok {
+		return
+	}
+	defer adm.release()
+	res, err := s.runs.ResolveAllConflictsWithAgent(runview.WithConflictHold(ctx, adm), id, req.Model)
 	if err != nil {
-		if s.writeActionFailure(w, r, a, err) || s.writeContentBoundaryRefusedError(w, r, "agent resolve", err) || s.writeBotTreeWait(w, r, err) {
+		if s.writeActionFailure(w, r, a, err) || s.writeContentBoundaryRefusedError(w, r, "agent resolve", err) || s.writeBotTreeWait(w, r, err) ||
+			s.writeConflictAdmissionRefusal(w, r, err) || s.writeConflictPendingRefusal(w, r, err) {
 			return
 		}
 		if errors.Is(err, runview.ErrConflictSetChanged) {
@@ -459,7 +490,7 @@ func (s *Server) handleResolveConflictWithAgent(w http.ResponseWriter, r *http.R
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "agent resolve: %v", err)
 		return
 	}
-	s.writeJSONFor(w, r, res)
+	s.writeConflictListing(w, r, adm, res)
 }
 
 // finalizeMergeConflictRequest accepts an optional message override

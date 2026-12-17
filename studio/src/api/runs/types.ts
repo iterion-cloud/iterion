@@ -1512,6 +1512,15 @@ export interface MergeConflictsResponse {
   // without retyping a message.
   pending_message?: string;
   pending_merge_into?: string;
+  // On an agent's resolution: each conflicted file the resolver left
+  // conflicted (unreadable, past its prompt's bound, or answered with no
+  // resolution), with the reason.
+  agent_skipped?: AgentSkippedFile[];
+}
+
+export interface AgentSkippedFile {
+  path: string;
+  reason: string;
 }
 
 export interface ResolveMergeConflictRequest {

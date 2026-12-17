@@ -179,10 +179,8 @@ func (s *Server) admitDSLRead(w http.ResponseWriter, r *http.Request, inputBytes
 	if retryAfter < 1 {
 		retryAfter = 1
 	}
-	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-	s.httpErrorCode(w, r, http.StatusServiceUnavailable, "dsl_read_admission",
-		"the server's concurrent DSL readings are at their aggregate memory bound — retry in a few seconds (operators: %s, 0 disables; %s tunes the grace)",
-		EnvReadAdmissionMaxBytes, EnvReadAdmissionWait)
+	s.writeAdmissionRefusal(w, r, http.StatusServiceUnavailable, retryAfter, "dsl_read_admission",
+		"the server's concurrent DSL readings are at their aggregate memory bound — retry in a few seconds (operators: "+EnvReadAdmissionMaxBytes+", 0 disables; "+EnvReadAdmissionWait+" tunes the grace)")
 	if g.lastRefusalLog.swapIfOlder(time.Now(), 10*time.Second) {
 		s.logger.Warn("server: refusing DSL readings with 503 — the aggregate admission bound is reached (%s holds the ceiling)", EnvReadAdmissionMaxBytes)
 	}

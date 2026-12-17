@@ -434,6 +434,88 @@ start the server rather than read as the default.
 | `ITERION_MARKETPLACE_ALLOW_PRIVATE` | `1` admits a cloud [marketplace](cloud-rest-api.md) submission or download whose `repo_url` host is not public — loopback, private, link-local, shared, a cloud metadata address, or a name no public host carries — for a marketplace fed from a forge on the server's own network. Without it the cloud clone refuses such a host before git runs. The clone takes `https://` sources only, follows no redirect, reads none of the server's git config (files or `GIT_CONFIG_*` environment), `.netrc` or askpass program, and goes through a loopback proxy that admits the submitted host alone and judges its address again at connect time; the hatch makes that judgement non-strict and keeps the one-host proxy. The proxy dials the forge itself: an egress proxy the operator sets (`HTTPS_PROXY`, `ALL_PROXY`) is not used, as for [outbound callbacks](outbound-callbacks.md). Read per clone, inherited only: a value a project `.env` planted does not lift the guard. | unset (public hosts only) |
 | `ITERION_RUNNER_CLONE_ALLOW_PRIVATE` | `1` admits a repo-targeted run whose repository host is not public — loopback, private, link-local, shared, a cloud metadata address, or a name no public host carries — for a forge on the platform's own network. Read by the runner for its clone, and by the cloud server for the merge of such a run: the server clones, fetches and pushes over `https://` only, follows no redirect, reads none of the server's git config (files or `GIT_CONFIG_*` environment), `.netrc` or askpass program (the run's forge credential is the only one offered), and goes through a loopback proxy that admits the repository's host alone and judges its address again at connect time; the hatch makes that judgement non-strict and keeps the one-host proxy. The merge's proxy dials the forge itself: an egress proxy the operator sets (`HTTPS_PROXY`, `ALL_PROXY`) is not used, as for [outbound callbacks](outbound-callbacks.md). Set it on both the runner and the server. On the server, read per merge, inherited only. | unset (public hosts only) |
 
+## Merge conflict listing (server)
+
+The bounds of what one listing of a run's merge conflicts reads, holds and
+serves (`GET /api/runs/{id}/merge/conflicts`, the listing `resolve` answers
+with, and the resolver agent before it asks its model). A file over a bound
+is listed with a `read_err` naming the variable and no content: resolve it
+with git, or raise the bound. A file over the one-file bound is never read
+whole; one whose entry would not fit the listing's bound is read but never
+parsed. The resolver agent neither shows such a file to its model nor writes
+its answer for it. The response repeats a file's lines in its hunks and
+their context and JSON-escapes them (`<` takes six bytes), so it can serve
+about 24 times what it reads: the listing's bound counts the JSON each entry
+encodes to, the line references its hunks hold and each path's records, at
+what the allocator takes for them. As git lists the conflicted paths, each is
+reserved its longest refusal, so a path the listing reserved is always
+listed; a listing whose reservations exceed the bound fails with an error
+naming the variable. Read per listing, inherited only (a project `.env`
+never sets them); a value that is not a whole number of MiB from 1 to
+1048576 (1 TiB) fails the listing with an error naming the variable — on the
+routes a 500 (`merge_conflict_bounds`), the variable in the server log.
+
+Each request that lists conflicts — the three routes above — takes its
+weight of a ceiling of its own, never the DSL readings'
+([`ITERION_DSL_READ_ADMISSION_MAX_BYTES`](#reading-a-source)): about 45 MiB
+with the default bounds. The ceiling is an eighth of the server's Go memory
+limit (`GOMEMLIMIT`, or the one the server derives from its pod's memory
+limit): 115 MiB on the chart's default 1Gi server, 230 MiB on a 2Gi one, so
+that the listings at their ceiling, the garbage they leave and the DSL
+readings at theirs stay under the limit together; a server with no memory
+limit takes 256 MiB. The requests on one organization's runs hold at most
+half of it, so an organization at its share leaves room for another's
+listing: the share is the organization's, keyed on the organization of the
+run a request acts on, never on the team — teams are self-service, an
+organization is created by a super-admin, or one per sign-up under open
+signup, so several organizations (several sign-ups) still sum to the whole
+ceiling; a run whose team has no organization is keyed on its team. The
+ceiling is charged each request's whole weight (at most the ceiling itself);
+only the organization's ledger is held to its share, so a request heavier
+than the share — a lowered share, or raised bounds — is admitted only into
+an organization holding nothing, never charged less, and the server says so
+once at start. Past the ceiling a request is refused at once with 503 +
+`Retry-After` (`merge_conflict_admission`, the public 5xx text), past its
+organization's share with 429 + `Retry-After` (`merge_conflict_org_share`);
+refusals log one throttled warning, not one line each. The resolver agent is admitted for its first phase — the listing
+and its prompt, about 47 MiB — then holds, while its model answers, what the
+call keeps live (about ten times its prompt), and after it the conflicts it
+reads again to stage the answer, then the listing it answers with; a model
+call longer than its bound ends the resolution with an error naming the
+variable. A run whose recorded pending message or target is over the bound a
+merge records is refused 409 (`merge_pending_over_bound`) by every conflict
+route before it lists, stages or asks a model anything: abort the merge and
+merge again — a pending message recorded over the bound before it existed
+gets the same 409. Once encoded, a response holds only
+its body, written a MiB at a time, each under the write deadline, and the
+request keeps its share until the kernel has sent the last byte — the send
+queue drained at the same rate: a client that reads at least a MiB per
+deadline receives it whole; one that stops reading holds its share no longer
+than that, and its connection is reset (HTTP/1 on TCP: SO_LINGER 0 while the
+listing is written), so the unsent tail is dropped rather than kept in kernel
+socket memory, outside the ceiling and the memory limit, for as long as the
+client holds the connection. Behind an L7 proxy the stalled client is the
+proxy, whose own buffers and timeouts then decide how long a slow browser
+holds the proxy's memory; the server resets its side all the same. The
+drain is measured on Linux (SIOCOUTQ); elsewhere the write ends with its
+last flush. The resolver agent shows its model, in listing order, the files
+whose prompt stays under its bound; a file past it is neither shown nor
+written with an answer, and its response names each file it left conflicted
+and why (`agent_skipped`). The ceiling, the share and the deadline are read
+once at server start: `0` removes the ceiling or the deadline, and a value
+that is no count, no percent from 1 to 100 or no Go duration keeps the
+default, said once on stderr as an error no log level silences.
+
+| Variable | Effect | Default |
+|---|---|---|
+| `ITERION_MERGE_CONFLICT_MAX_FILE_MB` | Largest conflicted file, in MiB, the listing reads. | `4` |
+| `ITERION_MERGE_CONFLICT_MAX_TOTAL_MB` | What one listing holds and serves, in MiB — its entries' JSON, their line references and per-path records — in path order: once the entries listed first have used it, the next files are refused. | `16` |
+| `ITERION_MERGE_CONFLICT_ADMISSION_MAX_MB` | The server's ceiling, in MiB, on what concurrent conflict listings may cost together; per replica — N replicas admit N × this. | an eighth of the Go memory limit (256 with none) |
+| `ITERION_MERGE_CONFLICT_ORG_SHARE_PERCENT` | The share of that ceiling, in percent, the requests on one organization's runs may hold together. | `50` |
+| `ITERION_MERGE_CONFLICT_WRITE_TIMEOUT` | The time a client has to read each MiB of a listing's response, written or queued in the kernel (a Go duration). | `15s` |
+| `ITERION_MERGE_CONFLICT_AGENT_PROMPT_MB` | The prompt, in MiB, the resolver agent sends its model; read per resolution like the listing's bounds. | `1` |
+| `ITERION_MERGE_CONFLICT_AGENT_TIMEOUT` | How long the resolver agent's model call may last, every attempt included (a Go duration); read per resolution, `0` removes it, a value that is no Go duration fails the resolution naming the variable. | `3m` |
+
 ## Merge gate (server)
 
 The cadence of the [merge-gate sweep](merge-gate.md#two-triggers-because-one-event-is-not-a-guarantee),

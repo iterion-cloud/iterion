@@ -324,7 +324,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/runshell` | spawns interactive post-mortem shells in preserved run worktrees (the studio's "Open shell" on a failed run). | — |
 | `pkg/runtime` | — the cloud sandbox requirement. | `AmbiguousEffect`, `CapabilityDenial`, `Compactor`, `EffectiveBackendResolver`, `EffectiveFallbackResolver`, `EffectiveToolSurfaceResolver`, `InventedValues`, `NodeExecutor`, `OutputCorrector`, `OutputCorrectorWithUsage`, `ReviewCompanion`, `SecretScrubber`, `UndecidedRouteReporter`, `WarmHolder` |
 | `pkg/runtime/recovery` | defines typed recovery recipes that decide what to do when a node fails. | `Recipe` |
-| `pkg/runview` | — agent-driven merge-conflict resolution. | `CredentialFundingJudge`, `CredentialPreviewer`, `LaunchPublisher`, `ObservedEventFeed`, `PlatformTierJudge`, `RunLoader` |
+| `pkg/runview` | — agent-driven merge-conflict resolution. | `ConflictHold`, `CredentialFundingJudge`, `CredentialPreviewer`, `LaunchPublisher`, `ObservedEventFeed`, `PlatformTierJudge`, `RunLoader` |
 | `pkg/runview/runstream` | the store-agnostic run-streaming seam (ADR-053): one Source per store delivers BOTH the structured event timeline and the raw log bytes of any run… | `BoundObservationSource`, `EventCursorSource`, `EventSubscription`, `LogSubscription`, `MongoSelection`, `Source` |
 | `pkg/runwatch` | persists the link between a failed target run and the conversational assistant run that will inspect it. | `Store` |
 | `pkg/sandbox` | defines the iterion sandboxing abstraction. | `BindPathIdentity`, `Builder`, `CommandCancellationOwner`, `Driver`, `HostRun`, `ImageEnvScreener`, `PreparedSpec`, `ProcessIsolated`, `ProxiedRun`, `ProxyConfigurer`, `RootOpener`, `Run`, `SchedulingPolicyReporter`, `SecretFileRefresher`, `StartedEnvReader`, `WorkspaceExporter`, `WorkspaceFileRefresher`, `WorkspaceHeadCapturer` |
@@ -344,7 +344,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/secrets` | seals and unseals sensitive values (BYOK API keys, OAuth credentials, OIDC client secrets) at rest. | `ApiKeyStore`, `BotSecretBindingStore`, `GatewayKeyLookup`, `GenericSecretStore`, `KeyedSealer`, `OAuthPendingStore`, `OAuthStore`, `RunCloneTokenLister`, `RunSecretsStore`, `Sealer`, `UseRecorder` |
 | `pkg/secrets/keyagreement` | lets a process that writes under the secrets key ring check, before it writes, that the ring it holds is the one every live server holds. | `Ring`, `Store` |
 | `pkg/secure/gitproxy` | the connect-time guard of a git network fetch the server runs on a host named by someone else: a team's plugin source, a marketplace submission, a… | — |
-| `pkg/secure/gitproxy/gitproxytest` | holds the test doubles the tests of pkg/secure/gitproxy and of its callers share: a resolver answering fixed names, a resolver failing every lookup,… | — |
+| `pkg/secure/gitproxy/gitproxytest` | holds the test doubles the tests of pkg/secure/gitproxy and of its callers share: a resolver answering fixed names with one address or several, a… | — |
 | `pkg/secure/hostfold` | folds a URL hostname to the name a dial resolves. | — |
 | `pkg/secure/httpdial` | the single source of truth for iterion's SSRF guard: resolving an operator/admin-supplied host to a safe IP and dialing only that pinned IP… | `HostResolver` |
 | `pkg/server` | Admin team console: the super-admin surface for team-scoped settings an org admin must not touch. | `BoardMCPTokenStore`, `FleetRegistry`, `ForgePublishTokenStore`, `QueueBackend` |

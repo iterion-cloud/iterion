@@ -16,6 +16,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
@@ -89,10 +91,6 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 	// spec, and a credential-less host would otherwise answer "no LLM
 	// credential" (500) before the policy refusal (403) ever ran — the
 	// order the boundary witness pins on a blanked environment.
-	// The boundary refusal precedes every model question: it needs no
-	// spec, and a credential-less host would otherwise answer "no LLM
-	// credential" (500) before the policy refusal (403) ever ran — the
-	// order the boundary witness pins on a blanked environment.
 	if err := contentBoundaryRefusal(r.ContentBoundary); err != nil {
 		return nil, err
 	}
@@ -102,22 +100,41 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 	if r.MergeStatus != store.MergeStatusConflicted {
 		return nil, fmt.Errorf("run %q has no pending conflict (merge_status=%q)", runID, r.MergeStatus)
 	}
-	repoRoot := mergeRepoRoot(r)
-	if repoRoot == "" {
-		return nil, fmt.Errorf("run %q has no resolvable repo root", runID)
+	// The response serves the pending merge back: a record over its bound
+	// is refused before the model is asked or anything is staged.
+	if err := checkPendingMergeBounds(r); err != nil {
+		return nil, err
 	}
-	det, err := runtime.ParseConflicts(repoRoot)
+	repoRoot, err := s.mergeRootOf(r)
+	if err != nil {
+		return nil, err
+	}
+	promptMax, err := conflictAgentPromptMax()
+	if err != nil {
+		return nil, err
+	}
+	timeout, err := conflictAgentTimeout()
+	if err != nil {
+		return nil, err
+	}
+	hold := conflictHoldFrom(ctx)
+	det, err := runtime.ParseConflictsCtx(ctx, repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("parse conflicts: %w", err)
 	}
 	if len(det.Files) == 0 {
 		// Nothing to resolve — return the empty snapshot so the UI
 		// reflects the (already-clean) state.
-		return &MergeConflictsResponse{
-			Files:            det.Files,
-			PendingMessage:   r.PendingMergeMessage,
-			PendingMergeInto: r.PendingMergeInto,
-		}, nil
+		return conflictsResponse(r, det.Files)
+	}
+	readable, skipped := readConflicts(det.Files)
+	readable, skipped = fitResolverPrompt(readable, skipped, promptMax)
+	if len(readable) == 0 {
+		reasons := make([]string, len(skipped))
+		for i, f := range skipped {
+			reasons[i] = f.Reason
+		}
+		return nil, fmt.Errorf("no conflicted file the resolver can read — resolve them with git: %s", strings.Join(reasons, "; "))
 	}
 
 	registry := auxllm.Registry()
@@ -133,9 +150,20 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 		return nil, fmt.Errorf("resolve model %q: %w", spec, err)
 	}
 
-	prompt, err := buildResolverPrompt(det.Files)
+	prompt, err := buildResolverPrompt(readable)
 	if err != nil {
 		return nil, fmt.Errorf("build prompt: %w", err)
+	}
+	// What the staging compares the answer with: each shown file's path
+	// and content. The listing itself is garbage before the model call.
+	shown := make(map[string]string, len(readable))
+	var shownBytes int64
+	for _, f := range readable {
+		shown[f.Path] = f.Content
+		shownBytes += int64(len(f.Path) + len(f.Content))
+	}
+	if err := hold.Resize(ctx, agentModelCallWeight(int64(len(prompt)), shownBytes, promptMax)); err != nil {
+		return nil, err
 	}
 
 	opts := model.GenerationOptions{
@@ -146,36 +174,141 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 		SchemaName:     "merge_conflict_resolution",
 		MaxTokens:      32_000, // resolver can emit large files verbatim
 	}
-	res, err := model.GenerateObjectDirect[resolverResponse](ctx, client, opts)
+	callCtx, cancel := ctx, context.CancelFunc(func() {})
+	if timeout > 0 {
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	res, err := model.GenerateObjectDirect[resolverResponse](callCtx, client, opts)
+	timedOut := callCtx.Err() != nil && ctx.Err() == nil
+	cancel()
 	if err != nil {
+		if timedOut {
+			return nil, fmt.Errorf("agent call: the model did not answer within %s (%s): %w", timeout, EnvConflictAgentTimeout, err)
+		}
 		return nil, fmt.Errorf("agent call: %w", err)
 	}
 
+	// The staging holds the conflicts it reads again, then the listing it
+	// answers with and its skipped files, the last of them at most one per
+	// shown file answered with nothing.
+	worst := slices.Clone(skipped)
+	for path := range shown {
+		worst = append(worst, AgentSkippedFile{Path: path, Reason: agentNoResolution})
+	}
+	stage, answer, err := agentStageWeights(shownBytes, promptMax, agentSkippedJSONLen(worst))
+	if err != nil {
+		return nil, err
+	}
+	if err := hold.Resize(ctx, max(stage, answer)); err != nil {
+		return nil, err
+	}
 	// Validate + stage. Tolerate the model returning files not in the
 	// conflict set (skip them silently) but require at least one
 	// staged file — otherwise the operator clicked the button and
 	// nothing happened, which is worse than a clear error.
-	shown := make(map[string]runtime.ConflictFile, len(det.Files))
-	for _, f := range det.Files {
-		shown[f.Path] = f
-	}
 	// The model call above runs outside the host's hold on the repository,
 	// on a conflict read before it; the staging runs under the hold, on the
 	// conflict read again there (stageAgentResolutions).
 	var current *store.Run
 	var next runtime.ConflictDetail
 	if err := s.underRepository(ctx, repoRoot, func() error {
+		var staged map[string]bool
 		var err error
-		current, next, err = s.stageAgentResolutions(ctx, runID, repoRoot, shown, res.Object.Files)
-		return err
+		current, staged, err = s.stageAgentResolutions(ctx, runID, repoRoot, shown, res.Object.Files)
+		if err != nil {
+			return err
+		}
+		for path := range shown {
+			if !staged[path] {
+				skipped = append(skipped, AgentSkippedFile{Path: path, Reason: agentNoResolution})
+			}
+		}
+		res, shown = nil, nil
+		// A shrink: the staging's share was the larger of the two.
+		if err := hold.Resize(ctx, answer); err != nil {
+			return err
+		}
+		next, err = runtime.ParseConflictsCtx(ctx, repoRoot)
+		if err != nil {
+			return fmt.Errorf("re-parse conflicts: %w", err)
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
-	return &MergeConflictsResponse{
-		Files:            next.Files,
-		PendingMessage:   current.PendingMergeMessage,
-		PendingMergeInto: current.PendingMergeInto,
-	}, nil
+	resp, err := conflictsResponse(current, next.Files)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(skipped, func(i, j int) bool { return skipped[i].Path < skipped[j].Path })
+	resp.AgentSkipped = skipped
+	return resp, nil
+}
+
+// agentNoResolution is the reason of a shown file the model answered with
+// no resolution.
+const agentNoResolution = "the resolver returned no resolution for it; resolve it by hand or ask again"
+
+// EnvConflictAgentPromptMB bounds, in MiB, the prompt the merge-conflict
+// resolver sends its model: it shows the readable files in listing order
+// while the prompt stays under the bound, and a file past it is neither
+// shown nor written with an answer (fitResolverPrompt). The bound sets what
+// the prompt and the model call may cost the server
+// (MergeConflictsAgentWeight, agentModelCallWeight).
+const EnvConflictAgentPromptMB = "ITERION_MERGE_CONFLICT_AGENT_PROMPT_MB"
+
+// defaultConflictAgentPromptMB is about 250 thousand tokens of source: far
+// more than the resolver's answer can return whole (it rewrites every file
+// it shows within its 32000 output tokens).
+const defaultConflictAgentPromptMB = 1
+
+// conflictAgentPromptMax reads EnvConflictAgentPromptMB, in bytes; a value
+// that is no whole number of MiB from 1 to 1 TiB is an error naming it.
+func conflictAgentPromptMax() (int64, error) {
+	return runtime.ConflictBoundMB(EnvConflictAgentPromptMB, defaultConflictAgentPromptMB)
+}
+
+// The most buildResolverPrompt writes besides the files' paths and
+// contents: its first line, and each file's header with its three numbers
+// at their widest (twenty bytes each) and the newlines after its content.
+const (
+	resolverPromptIntroMax = 64
+	resolverPromptFileMax  = 86 + 2
+)
+
+// fitResolverPrompt keeps of readable, in order, the files whose prompt
+// stays under max bytes (resolverPromptIntroMax and, per file,
+// resolverPromptFileMax with its path and content) and moves the others to
+// unread with their refusal: the model never sees them, so none is written
+// with its answer.
+func fitResolverPrompt(readable []runtime.ConflictFile, unread []AgentSkippedFile, max int64) ([]runtime.ConflictFile, []AgentSkippedFile) {
+	size := int64(resolverPromptIntroMax)
+	var shown []runtime.ConflictFile
+	for _, f := range readable {
+		n := int64(resolverPromptFileMax + len(f.Path) + len(f.Content))
+		if size+n > max {
+			unread = append(unread, AgentSkippedFile{Path: f.Path, Reason: fmt.Sprintf("%s was not shown to the resolver: with the files before it, its prompt exceeds the %d MiB the resolver sends a model (%s); resolve it by hand", f.Path, max>>20, EnvConflictAgentPromptMB)})
+			continue
+		}
+		size += n
+		shown = append(shown, f)
+	}
+	return shown, unread
+}
+
+// readConflicts splits a conflict listing into the files whose content it
+// carries, the only ones the resolver shows the model and stages an answer
+// for, and the refusals of the others (ReadErr): a file the model never saw
+// is never overwritten with its answer.
+func readConflicts(files []runtime.ConflictFile) (readable []runtime.ConflictFile, unread []AgentSkippedFile) {
+	for _, f := range files {
+		if f.ReadErr != "" {
+			unread = append(unread, AgentSkippedFile{Path: f.Path, Reason: f.ReadErr})
+			continue
+		}
+		readable = append(readable, f)
+	}
+	return readable, unread
 }
 
 // ErrConflictSetChanged is an agent resolution answering a conflict that is
@@ -187,24 +320,25 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 var ErrConflictSetChanged = errors.New("runview: the merge conflict changed while the agent answered")
 
 // stageAgentResolutions writes the model's answer, under the host's hold on
-// repoRoot. shown is the conflict the model was given, read before the
-// hold; the run's status and the conflict are read again here, and the
-// answer is staged only when the run is still conflicted and every file it
-// resolves is still unmerged with the bytes the model saw. Otherwise nothing
-// is staged and the outcome is ErrConflictSetChanged. Every file is checked
-// before the first is written, so a refusal stages nothing. It returns the
-// run as read here and the conflict left once the answer is staged.
-func (s *Service) stageAgentResolutions(ctx context.Context, runID, repoRoot string, shown map[string]runtime.ConflictFile, answer []resolverFile) (*store.Run, runtime.ConflictDetail, error) {
+// repoRoot. shown is the conflict the model was given (each file's path and
+// content), read before the hold; the run's status and the conflict are
+// read again here, and the answer is staged only when the run is still
+// conflicted and every file it resolves is still unmerged with the bytes
+// the model saw. Otherwise nothing is staged and the outcome is
+// ErrConflictSetChanged. Every file is checked before the first is written,
+// so a refusal stages nothing. It returns the run as read here and the
+// paths it staged.
+func (s *Service) stageAgentResolutions(ctx context.Context, runID, repoRoot string, shown map[string]string, answer []resolverFile) (*store.Run, map[string]bool, error) {
 	current, err := s.store.LoadRun(ctx, runID)
 	if err != nil {
-		return nil, runtime.ConflictDetail{}, err
+		return nil, nil, err
 	}
 	if current.MergeStatus != store.MergeStatusConflicted {
-		return nil, runtime.ConflictDetail{}, fmt.Errorf("%w: run %q is no longer conflicted (merge_status=%q); nothing staged", ErrConflictSetChanged, runID, current.MergeStatus)
+		return nil, nil, fmt.Errorf("%w: run %q is no longer conflicted (merge_status=%q); nothing staged", ErrConflictSetChanged, runID, current.MergeStatus)
 	}
-	live, err := runtime.ParseConflicts(repoRoot)
+	live, err := runtime.ParseConflictsCtx(ctx, repoRoot)
 	if err != nil {
-		return nil, runtime.ConflictDetail{}, fmt.Errorf("re-read conflicts: %w", err)
+		return nil, nil, fmt.Errorf("re-read conflicts: %w", err)
 	}
 	unmerged := make(map[string]runtime.ConflictFile, len(live.Files))
 	for _, f := range live.Files {
@@ -220,34 +354,32 @@ func (s *Service) stageAgentResolutions(ctx context.Context, runID, repoRoot str
 		if runtime.HasConflictMarkers(f.Content) {
 			// Agent missed a marker — refuse rather than stage a
 			// file that still won't compile.
-			return nil, runtime.ConflictDetail{}, fmt.Errorf("agent left conflict markers in %q; resolve manually", f.Path)
+			return nil, nil, fmt.Errorf("agent left conflict markers in %q; resolve manually", f.Path)
 		}
 		now, still := unmerged[f.Path]
 		switch {
 		case !still:
 			moved = append(moved, fmt.Sprintf("%s is no longer conflicted", f.Path))
-		case now.Content != saw.Content || now.ReadErr != saw.ReadErr:
+		case now.Content != saw || now.ReadErr != "":
 			moved = append(moved, fmt.Sprintf("%s changed since the agent read it", f.Path))
 		default:
 			staging = append(staging, f)
 		}
 	}
 	if len(moved) > 0 {
-		return nil, runtime.ConflictDetail{}, fmt.Errorf("%w: %s; nothing staged — ask the agent again", ErrConflictSetChanged, strings.Join(moved, ", "))
+		return nil, nil, fmt.Errorf("%w: %s; nothing staged — ask the agent again", ErrConflictSetChanged, strings.Join(moved, ", "))
 	}
 	if len(staging) == 0 {
-		return nil, runtime.ConflictDetail{}, fmt.Errorf("agent returned no usable resolutions (responded with %d files, none matched the conflict set)", len(answer))
+		return nil, nil, fmt.Errorf("agent returned no usable resolutions (responded with %d files, none matched the conflict set)", len(answer))
 	}
+	staged := make(map[string]bool, len(staging))
 	for _, f := range staging {
 		if err := runtime.StageResolvedFile(repoRoot, f.Path, f.Content); err != nil {
-			return nil, runtime.ConflictDetail{}, fmt.Errorf("stage %s: %w", f.Path, err)
+			return nil, nil, fmt.Errorf("stage %s: %w", f.Path, err)
 		}
+		staged[f.Path] = true
 	}
-	next, err := runtime.ParseConflicts(repoRoot)
-	if err != nil {
-		return nil, runtime.ConflictDetail{}, fmt.Errorf("re-parse conflicts: %w", err)
-	}
-	return current, next, nil
+	return current, staged, nil
 }
 
 func init() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -404,10 +405,62 @@ func (s *Service) PerformMerge(runID string, req MergeRequest) (*MergeResponse, 
 	return s.PerformMergeCtx(context.Background(), runID, req)
 }
 
+// ErrMergeRequestOverBound is a merge request whose commit message or
+// target exceeds what a run records of it (checkMergeRequestBounds): it is
+// refused before any claim, never cut.
+var ErrMergeRequestOverBound = errors.New("runview: a merge request field exceeds its bound")
+
+// maxMergeTargetBytes bounds a merge request's target branch name — a
+// path's length (PATH_MAX) — which a conflicted merge records and every
+// conflict listing serves back.
+const maxMergeTargetBytes = 4096
+
+// maxPendingMergeMessageBytes is the longest pending message a run holds:
+// a request's own message or the one the server builds, both within
+// runtime.MaxSquashMessageBytes (the server's, its truncation note
+// included).
+const maxPendingMergeMessageBytes = runtime.MaxSquashMessageBytes
+
+// ErrPendingMergeOverBound is a conflicted run whose recorded pending
+// message or target is longer than a merge records today — a record
+// written before the bounds. Every conflict route refuses it before it
+// lists, stages or asks a model anything: the merge is aborted and made
+// again.
+var ErrPendingMergeOverBound = errors.New("runview: a conflicted run's pending merge exceeds its bound")
+
+// checkPendingMergeBounds refuses r when its pending message or target is
+// longer than a merge records (ErrPendingMergeOverBound).
+func checkPendingMergeBounds(r *store.Run) error {
+	if n := len(r.PendingMergeMessage); n > maxPendingMergeMessageBytes {
+		return fmt.Errorf("%w: run %q holds a pending commit message of %d bytes, over the %d a merge records — abort the merge and merge again with a shorter message", ErrPendingMergeOverBound, r.ID, n, maxPendingMergeMessageBytes)
+	}
+	if n := len(r.PendingMergeInto); n > maxMergeTargetBytes {
+		return fmt.Errorf("%w: run %q holds a pending merge target of %d bytes, over the %d a merge records — abort the merge and merge again", ErrPendingMergeOverBound, r.ID, n, maxMergeTargetBytes)
+	}
+	return nil
+}
+
+// checkMergeRequestBounds refuses a merge request whose commit message is
+// longer than runtime.MaxSquashMessageBytes or whose target is longer than
+// maxMergeTargetBytes: a conflicted merge records both on the run, and
+// every conflict listing serves them back.
+func checkMergeRequestBounds(req MergeRequest) error {
+	if n := len(req.CommitMessage); n > runtime.MaxSquashMessageBytes {
+		return fmt.Errorf("%w: commit_message is %d bytes, over the %d a merge records", ErrMergeRequestOverBound, n, runtime.MaxSquashMessageBytes)
+	}
+	if n := len(req.MergeInto); n > maxMergeTargetBytes {
+		return fmt.Errorf("%w: merge_into is %d bytes, over the %d a target branch name takes", ErrMergeRequestOverBound, n, maxMergeTargetBytes)
+	}
+	return nil
+}
+
 // PerformMergeCtx is the tenant-aware variant of PerformMerge.
 func (s *Service) PerformMergeCtx(ctx context.Context, runID string, req MergeRequest) (*MergeResponse, error) {
 	if runID == "" {
 		return nil, errors.New("runview: run_id is required")
+	}
+	if err := checkMergeRequestBounds(req); err != nil {
+		return nil, err
 	}
 	r, err := s.store.LoadRun(ctx, runID)
 	if err != nil {
@@ -806,6 +859,160 @@ type MergeConflictsResponse struct {
 	// PendingMergeInto is the target branch the original merge
 	// targeted; finalize must run with the same target.
 	PendingMergeInto string `json:"pending_merge_into,omitempty"`
+	// AgentSkipped lists, on an agent's resolution, each conflicted file
+	// the resolver left conflicted and why: unreadable, past its prompt's
+	// bound, or answered with no resolution.
+	AgentSkipped []AgentSkippedFile `json:"agent_skipped,omitempty"`
+}
+
+// AgentSkippedFile is a conflicted file an agent's resolution left
+// conflicted, with the reason.
+type AgentSkippedFile struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// The JSON MergeConflictsResponse writes around its fields.
+const (
+	conflictsResponseFilesKey   = `{"files":`
+	conflictsResponseMessageKey = `,"pending_message":`
+	conflictsResponseIntoKey    = `,"pending_merge_into":`
+	conflictsResponseSkippedKey = `,"agent_skipped":`
+	agentSkippedPathKey         = `{"path":`
+	agentSkippedReasonKey       = `,"reason":`
+)
+
+// JSONLen is the length of r as encoding/json encodes it, computed without
+// encoding it: what AppendJSON writes.
+func (r *MergeConflictsResponse) JSONLen() int64 {
+	n := int64(len(conflictsResponseFilesKey)) + runtime.ConflictFilesJSONLen(r.Files) + 1
+	if r.PendingMessage != "" {
+		n += int64(len(conflictsResponseMessageKey)) + runtime.JSONStringLen(r.PendingMessage)
+	}
+	if r.PendingMergeInto != "" {
+		n += int64(len(conflictsResponseIntoKey)) + runtime.JSONStringLen(r.PendingMergeInto)
+	}
+	if len(r.AgentSkipped) > 0 {
+		n += int64(len(conflictsResponseSkippedKey)) + agentSkippedJSONLen(r.AgentSkipped)
+	}
+	return n
+}
+
+// agentSkippedJSONLen is the encoded length of a non-empty skipped list.
+func agentSkippedJSONLen(skipped []AgentSkippedFile) int64 {
+	n := int64(2)
+	for i, f := range skipped {
+		if i > 0 {
+			n++
+		}
+		n += int64(len(agentSkippedPathKey)+len(agentSkippedReasonKey)+1) + runtime.JSONStringLen(f.Path) + runtime.JSONStringLen(f.Reason)
+	}
+	return n
+}
+
+// AppendJSON appends r to dst as encoding/json encodes it, byte for byte,
+// writing JSONLen bytes: sized with JSONLen, the response is encoded in one
+// allocation of its own length.
+func (r *MergeConflictsResponse) AppendJSON(dst []byte) []byte {
+	dst = append(dst, conflictsResponseFilesKey...)
+	dst = runtime.AppendConflictFilesJSON(dst, r.Files)
+	if r.PendingMessage != "" {
+		dst = append(dst, conflictsResponseMessageKey...)
+		dst = runtime.AppendJSONString(dst, r.PendingMessage)
+	}
+	if r.PendingMergeInto != "" {
+		dst = append(dst, conflictsResponseIntoKey...)
+		dst = runtime.AppendJSONString(dst, r.PendingMergeInto)
+	}
+	if len(r.AgentSkipped) > 0 {
+		dst = append(dst, conflictsResponseSkippedKey...)
+		dst = append(dst, '[')
+		for i, f := range r.AgentSkipped {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, agentSkippedPathKey...)
+			dst = runtime.AppendJSONString(dst, f.Path)
+			dst = append(dst, agentSkippedReasonKey...)
+			dst = runtime.AppendJSONString(dst, f.Reason)
+			dst = append(dst, '}')
+		}
+		dst = append(dst, ']')
+	}
+	return append(dst, '}')
+}
+
+// pendingMergeFieldsJSONMax is the most a response's pending message and
+// target encode to, keys included: six bytes a byte at worst (a \u escape).
+const pendingMergeFieldsJSONMax = int64(len(conflictsResponseMessageKey)+len(conflictsResponseIntoKey)) +
+	6*(maxPendingMergeMessageBytes+maxMergeTargetBytes) + 4
+
+// conflictsResponse is the response serving files for r: its pending
+// message and target, refused when longer than a merge records
+// (checkMergeRequestBounds) — a record written before the bound, which no
+// response of the weight MergeConflictsWeight admits could carry.
+func conflictsResponse(r *store.Run, files []runtime.ConflictFile) (*MergeConflictsResponse, error) {
+	if err := checkPendingMergeBounds(r); err != nil {
+		return nil, err
+	}
+	return &MergeConflictsResponse{
+		Files:            files,
+		PendingMessage:   r.PendingMergeMessage,
+		PendingMergeInto: r.PendingMergeInto,
+	}, nil
+}
+
+// MergeConflictsWeight is the memory, in bytes, a request that lists a
+// run's merge conflicts and answers with one listing may take under the
+// current conflict bounds: what its listings allocate
+// (runtime.ConflictListingBounds, Hold each) and the response AppendJSON
+// fills, at its allocated size: the listing's files, the pending message and
+// target at their bounds. The agent's resolution holds it, with its prompt,
+// in its first phase (MergeConflictsAgentWeight), then resizes its share to
+// each later one (ConflictHold).
+// The arithmetic saturates: the bounds are capped (1 TiB each), so it
+// never wraps. A malformed bound is an error naming its variable.
+func MergeConflictsWeight(listings int64) (int64, error) {
+	b, err := runtime.ConflictListingBounds()
+	if err != nil {
+		return 0, err
+	}
+	return satAdd(satMul(listings, b.Hold), runtime.AllocSize(b.FilesJSON+pendingMergeFieldsJSONMax+64)), nil
+}
+
+// MergeConflictsAgentWeight is what an agent's resolution is admitted for:
+// its first phase, the listing it reads (MergeConflictsWeight of one) and
+// the prompt it builds from it (EnvConflictAgentPromptMB, twice over for
+// the builder's growth). The resolution then resizes its share to each
+// later phase through the ConflictHold its context carries: the model call
+// (agentModelCallWeight), then the staging and the listing it answers with
+// (agentStageWeight).
+func MergeConflictsAgentWeight() (int64, error) {
+	w, err := MergeConflictsWeight(1)
+	if err != nil {
+		return 0, err
+	}
+	prompt, err := conflictAgentPromptMax()
+	if err != nil {
+		return 0, err
+	}
+	return satAdd(w, runtime.AllocSize(2*prompt)), nil
+}
+
+// satAdd and satMul are a+b and a*b for non-negative operands, held at
+// math.MaxInt64 instead of wrapping.
+func satAdd(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+func satMul(a, b int64) int64 {
+	if a != 0 && b > math.MaxInt64/a {
+		return math.MaxInt64
+	}
+	return a * b
 }
 
 // GetMergeConflicts inspects the worktree associated with runID and
@@ -817,7 +1024,7 @@ func (s *Service) GetMergeConflicts(ctx context.Context, runID string) (*MergeCo
 	if err != nil {
 		return nil, err
 	}
-	det, err := runtime.ParseConflicts(repoRoot)
+	det, err := runtime.ParseConflictsCtx(ctx, repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("parse conflicts: %w", err)
 	}
@@ -827,11 +1034,7 @@ func (s *Service) GetMergeConflicts(ctx context.Context, runID string) (*MergeCo
 	// deliberately don't auto-finalize run.json: the operator may not
 	// have run `git commit` yet. Surface the empty list below and let
 	// the UI drive the finalize.
-	return &MergeConflictsResponse{
-		Files:            det.Files,
-		PendingMessage:   r.PendingMergeMessage,
-		PendingMergeInto: r.PendingMergeInto,
-	}, nil
+	return conflictsResponse(r, det.Files)
 }
 
 // ResolveMergeConflictFile writes resolved content for one conflicted
@@ -852,12 +1055,17 @@ func (s *Service) ResolveMergeConflictFile(ctx context.Context, runID, path, con
 	if err := requireConflict(r, runID); err != nil {
 		return err
 	}
-	repoRoot := mergeRepoRoot(r)
-	if repoRoot == "" {
-		return fmt.Errorf("run %q has no resolvable repo root", runID)
+	// The response this resolution answers with serves the pending merge
+	// back: a record over its bound is refused before anything is staged.
+	if err := checkPendingMergeBounds(r); err != nil {
+		return err
+	}
+	repoRoot, err := s.mergeRootOf(r)
+	if err != nil {
+		return err
 	}
 	return s.underRepository(ctx, repoRoot, func() error {
-		paths, err := runtime.UnmergedPaths(repoRoot)
+		paths, err := runtime.UnmergedPathsCtx(ctx, repoRoot)
 		if err != nil {
 			return fmt.Errorf("list unmerged: %w", err)
 		}
@@ -996,9 +1204,8 @@ func mergeRepoRoot(r *store.Run) string {
 
 // loadRunForMerge fuses the three-step preamble shared by every
 // merge-side method: empty-runID rejection, LoadRun, and repo-root
-// resolution (with the empty-root rejection). Returns the resolved
-// repo root alongside the run so callers don't re-derive it. Error
-// values match what each call site previously returned inline.
+// resolution (mergeRootOf). Returns the resolved repo root alongside the
+// run so callers don't re-derive it.
 func (s *Service) loadRunForMerge(ctx context.Context, runID string) (*store.Run, string, error) {
 	if runID == "" {
 		return nil, "", errors.New("runview: run_id is required")
@@ -1007,16 +1214,26 @@ func (s *Service) loadRunForMerge(ctx context.Context, runID string) (*store.Run
 	if err != nil {
 		return nil, "", err
 	}
+	repoRoot, err := s.mergeRootOf(r)
+	if err != nil {
+		return nil, "", err
+	}
+	return r, repoRoot, nil
+}
+
+// mergeRootOf is the working tree every conflict method of r acts on: the
+// run's repository (mergeRepoRoot), or, for a repo-targeted run mid-conflict,
+// the server-side merge clone PerformMergeCtx materialised. A run with
+// neither is refused.
+func (s *Service) mergeRootOf(r *store.Run) (string, error) {
 	repoRoot := mergeRepoRoot(r)
 	if repoRoot == "" && r.RepoURL != "" && s.hasRepoTargetedMergeRoot(r.ID) {
-		// Repo-targeted run mid-conflict: the server-side merge clone
-		// (materialised by PerformMergeCtx) is the working tree.
 		repoRoot = s.repoTargetedMergeRoot(r.ID)
 	}
 	if repoRoot == "" {
-		return nil, "", fmt.Errorf("run %q has no resolvable repo root", runID)
+		return "", fmt.Errorf("run %q has no resolvable repo root", r.ID)
 	}
-	return r, repoRoot, nil
+	return repoRoot, nil
 }
 
 // requireConflict guards the three conflict-resolution methods

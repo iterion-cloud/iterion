@@ -1,12 +1,13 @@
 // Package gitproxytest holds the test doubles the tests of pkg/secure/gitproxy
-// and of its callers share: a resolver answering fixed names, a resolver
-// failing every lookup, a resolver whose answer changes from one lookup to
+// and of its callers share: a resolver answering fixed names with one
+// address or several, a resolver failing every lookup, a resolver whose answer changes from one lookup to
 // the next, a loopback canary counting the connections it receives, a
 // loopback listener resetting every connection, a git smart-HTTP origin that
 // can add a packfile-uris section to its fetch responses, an origin that
 // asks for credentials, an askpass program, a .netrc and git config the
 // process environment carries standing for the server's own credentials,
-// and a reader of the IP addresses a text spells.
+// a git template directory standing for the server's own, and a reader of
+// the IP addresses a text spells.
 // Imported by tests only.
 package gitproxytest
 
@@ -41,6 +42,23 @@ func (r Resolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, er
 		return []net.IPAddr{{IP: net.ParseIP(ip)}}, nil
 	}
 	return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+}
+
+// Answers answers the names it lists with all their addresses, in order,
+// with or without the root dot, and fails every other name as DNS would.
+type Answers map[string][]string
+
+// LookupIPAddr implements httpdial.HostResolver.
+func (r Answers) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	ips, ok := r[strings.TrimSuffix(host, ".")]
+	if !ok {
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	out := make([]net.IPAddr, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, net.IPAddr{IP: net.ParseIP(ip)})
+	}
+	return out, nil
 }
 
 // DNSFailure answers every lookup with Err.
@@ -329,4 +347,41 @@ func credentialHelperCanary(t *testing.T) (helper, ran string) {
 		t.Fatal(err)
 	}
 	return "!" + program, ran
+}
+
+// HostTemplateKey is the config key HostTemplate's config sets.
+const HostTemplateKey = "iteriontest.hosttemplate"
+
+// HostTemplateFile is the file HostTemplate holds besides its config.
+const HostTemplateFile = "host-template-marker"
+
+// HostTemplate is a git template directory standing for one of the server's
+// own: its config sets HostTemplateKey and it holds HostTemplateFile, so a
+// repository created from it carries both in its git directory.
+func HostTemplate(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[iteriontest]\n\thosttemplate = copied\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, HostTemplateFile), []byte("copied\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// AssertNoHostTemplate fails t when gitDir carries anything of HostTemplate:
+// its config key or its file.
+func AssertNoHostTemplate(t *testing.T, gitDir string) {
+	t.Helper()
+	cfg, err := os.ReadFile(filepath.Join(gitDir, "config"))
+	if err != nil {
+		t.Fatalf("read the repository's config: %v", err)
+	}
+	if strings.Contains(string(cfg), "hosttemplate") {
+		t.Errorf("the repository's config carries the host template's key %s:\n%s", HostTemplateKey, cfg)
+	}
+	if _, err := os.Stat(filepath.Join(gitDir, HostTemplateFile)); err == nil {
+		t.Errorf("the repository's git directory holds the host template's file %s", HostTemplateFile)
+	}
 }

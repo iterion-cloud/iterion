@@ -325,6 +325,22 @@ var operatorInfraNames = map[string]bool{
 	// (#3291): what data may cost the script file, "0" unbounding it, so
 	// no bot var may speak for it.
 	"ITERION_SCRIPT_DATA_SPILL_MAX": true,
+	// The bounds of a merge-conflict listing: what one conflicted file and
+	// one listing may cost the server that reads them. A stored bot var must
+	// never widen either.
+	"ITERION_MERGE_CONFLICT_MAX_FILE_MB":  true,
+	"ITERION_MERGE_CONFLICT_MAX_TOTAL_MB": true,
+	// The server's ceiling on concurrent merge-conflict listings, one
+	// organization's share of it, and the per-MiB write deadline of their
+	// responses: what listings may cost the process, what one organization
+	// may hold of it, and how long a client that stops reading may hold it.
+	"ITERION_MERGE_CONFLICT_ADMISSION_MAX_MB":  true,
+	"ITERION_MERGE_CONFLICT_ORG_SHARE_PERCENT": true,
+	"ITERION_MERGE_CONFLICT_WRITE_TIMEOUT":     true,
+	// The bound on the prompt the merge-conflict resolver sends its model,
+	// and on how long its model call may hold its share of the ceiling.
+	"ITERION_MERGE_CONFLICT_AGENT_PROMPT_MB": true,
+	"ITERION_MERGE_CONFLICT_AGENT_TIMEOUT":   true,
 	// The server-wide aggregate of concurrent readings and its refusal grace
 	// (#2693): bounds on what untrusted input may cost the PROCESS, 0
 	// removing the first. A stored bot var must never widen either.

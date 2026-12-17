@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
@@ -83,17 +84,12 @@ var hostConfigFree sync.Map
 // applies. A server-side clone of a repository someone else controls
 // registers here, so a merge driver, filter or other program its
 // attributes select can only be one the clone's own config defines.
+// A registration lasts for the process's life, the repository removed or
+// not: a removal racing a new clone at the same root never leaves that
+// clone's commands on the host's config. Each registration holds one path.
 func IsolateFromHostConfig(root string) {
 	if root != "" {
 		hostConfigFree.Store(filepath.Clean(root), struct{}{})
-	}
-}
-
-// ForgetHostConfigIsolation drops root's IsolateFromHostConfig
-// registration, once the repository is gone.
-func ForgetHostConfigIsolation(root string) {
-	if root != "" {
-		hostConfigFree.Delete(filepath.Clean(root))
 	}
 }
 
@@ -899,7 +895,7 @@ func trySquashMerge(repoRoot, target, branchToMerge, originalBranch, message str
 		// the operator (or the conflict-resolver UI) needs the
 		// markers in the worktree to drive resolution. Genuine
 		// errors (corrupt index, bad ref, etc) still get the reset.
-		if conflicts, lsErr := unmergedPaths(repoRoot); lsErr == nil && len(conflicts) > 0 {
+		if conflicts, lsErr := unmergedPaths(context.Background(), repoRoot); lsErr == nil && len(conflicts) > 0 {
 			return "", &MergeConflictError{Files: conflicts, Output: string(out)}
 		}
 		rsCmd, rsCancel := gitCmd("-C", repoRoot, "reset", "--merge")
@@ -1027,23 +1023,39 @@ const (
 	maxSquashMessageBytes = 64 << 10
 )
 
-// boundSquashMessage cuts msg at a line boundary under maxSquashMessageBytes
-// and says so in the message itself — a silent cut would read as a complete
-// report that happens to stop. The title line always survives.
+// MaxSquashMessageBytes is the bound of a squash commit message: the
+// message the server builds is cut to fit it, its truncation note included
+// (boundSquashMessage), and a merge request's own message over it is
+// refused — a request accepts every message the server can produce.
+const MaxSquashMessageBytes = maxSquashMessageBytes
+
+// squashTruncationNote is the note boundSquashMessage appends to a message
+// it cut, naming the bytes it elided.
+func squashTruncationNote(elided int) string {
+	return fmt.Sprintf("\n\n[message truncated by iterion: %d bytes elided — the run's storage branch carries the full text]\n", elided)
+}
+
+// boundSquashMessage cuts msg so that it and its truncation note fit in
+// maxSquashMessageBytes, and says so in the message itself — a silent cut
+// would read as a complete report that happens to stop. The cut lands at a
+// line boundary when the title line fits; a title line longer than the
+// bound is itself cut, at a UTF-8 rune boundary.
 func boundSquashMessage(msg string) string {
 	if len(msg) <= maxSquashMessageBytes {
 		return msg
 	}
-	cut := strings.LastIndex(msg[:maxSquashMessageBytes], "\n")
-	if firstLine := strings.Index(msg, "\n"); cut < firstLine {
-		cut = firstLine
+	// The note is reserved at its widest: it names at most len(msg) elided
+	// bytes, so the cut message and its note stay within the bound.
+	budget := maxSquashMessageBytes - len(squashTruncationNote(len(msg)))
+	cut := strings.LastIndex(msg[:budget], "\n")
+	if firstLine := strings.Index(msg, "\n"); firstLine < 0 || firstLine >= budget {
+		cut = budget
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
 	}
-	if cut < 0 {
-		cut = maxSquashMessageBytes
-	}
-	kept := strings.TrimRight(msg[:cut], "\n")
-	return fmt.Sprintf("%s\n\n[message truncated by iterion: %d bytes elided — the run's storage branch carries the full text]\n",
-		kept, len(msg)-len(kept))
+	kept := strings.TrimRight(msg[:cut], "\r\n")
+	return kept + squashTruncationNote(len(msg)-len(kept))
 }
 
 // RunDisplayName returns the human-friendly label for a run: its

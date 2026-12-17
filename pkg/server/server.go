@@ -142,7 +142,14 @@ type Server struct {
 	// readings (#2693): nil when the operator removed the bound
 	// (ITERION_DSL_READ_ADMISSION_MAX_BYTES=0).
 	readAdmission *readAdmissionGate
-	cfg           Config
+	// conflictAdmission bounds the memory of concurrent merge-conflict
+	// listings, on a ceiling of their own (conflict_admission.go): nil when
+	// the operator removed the bound (ITERION_MERGE_CONFLICT_ADMISSION_MAX_MB=0).
+	conflictAdmission *conflictAdmissionGate
+	// conflictWriteTimeout is the write deadline of a listing's response
+	// (ITERION_MERGE_CONFLICT_WRITE_TIMEOUT); 0 is none.
+	conflictWriteTimeout time.Duration
+	cfg                  Config
 	// extraOrigins are allowed environment origins resolved at construction.
 	extraOrigins           []string
 	logger                 *iterlog.Logger
@@ -1098,6 +1105,9 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		priceFeedStates:      cfg.PriceFeedStates,
 		priceFeedTransitions: map[string]string{},
 	}
+	// The merge-conflict listings' own ceiling and write deadline: resolved
+	// from the environment once per process, apart from the DSL readings'.
+	s.conflictAdmission, s.conflictWriteTimeout = conflictAdmissionFromEnv()
 	s.credUses = cfg.CredentialUses
 	s.forgeRoutingDefault, s.forgeRoutingDefaultErr = parseForgeRoutingDefault(os.Getenv(envForgeRoutingDefault))
 	s.operatorForgeHostsErr = validateOperatorForgeHosts()
@@ -1497,6 +1507,9 @@ func New(cfg Config, logger *iterlog.Logger) *Server {
 		Addr:              net.JoinHostPort(cfg.Bind, fmt.Sprintf("%d", cfg.Port)),
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		// A merge conflict listing whose client stopped reading resets its
+		// connection (abortableConn), which needs the connection.
+		ConnContext: withServedConn,
 	}
 	// Auto-register the boot workdir in the shared project registry so
 	// it shows up in the SPA's ProjectSwitcher — mirrors the desktop

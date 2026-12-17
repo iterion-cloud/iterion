@@ -10,6 +10,7 @@ import {
   getMergeConflicts,
   resolveMergeConflict,
   resolveMergeConflictWithAgent,
+  type AgentSkippedFile,
   type MergeConflictFile,
   type MergeConflictHunk,
   type MergeConflictsResponse,
@@ -39,6 +40,8 @@ export default function MergeConflictView({
   onMergeComplete,
 }: MergeConflictViewProps) {
   const [snapshot, setSnapshot] = useState<MergeConflictsResponse | null>(null);
+  // The files the last agent resolution left conflicted, with the reason.
+  const [agentSkipped, setAgentSkipped] = useState<AgentSkippedFile[]>([]);
   // Per-file local content the operator is editing. Keys are file
   // paths; values are the working text the next "Resolve" submission
   // will send. Preserved across background refreshes so a 50-line
@@ -111,6 +114,7 @@ export default function MergeConflictView({
     await runAction(async () => {
       const next = await resolveMergeConflictWithAgent(runId);
       setSnapshot(next);
+      setAgentSkipped(next.agent_skipped ?? []);
       // Agent overwrites content; fold the new server-side text into
       // our editable buffer so the operator can review + tweak.
       setWorking(() => {
@@ -208,6 +212,7 @@ export default function MergeConflictView({
           {error}
         </div>
       )}
+      <AgentSkippedNotice skipped={agentSkipped} />
       {remaining.length === 0 ? (
         <div className="px-3 py-3">
           <EmptyState message="Every file resolved. Finalize when ready." />
@@ -445,6 +450,29 @@ function HunkPane({
 // hasConflictMarkers returns true when content still includes a
 // `<<<<<<<` or `>>>>>>>` marker. Used to gate the "Resolve" button
 // so the operator can't stage a file that obviously isn't done.
+// AgentSkippedNotice lists the files the last agent resolution left
+// conflicted, each with the server's reason; nothing when there are none.
+export function AgentSkippedNotice({ skipped }: { skipped: AgentSkippedFile[] }) {
+  if (skipped.length === 0) return null;
+  return (
+    <div
+      role="status"
+      className="border-b border-border-default px-3 py-1 text-caption text-warning-fg bg-warning-soft"
+    >
+      <div className="font-semibold">
+        The agent left {skipped.length} file{skipped.length === 1 ? "" : "s"} conflicted:
+      </div>
+      <ul className="list-disc pl-4">
+        {skipped.map((f) => (
+          <li key={f.path}>
+            <span className="font-mono">{f.path}</span> — {f.reason}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function hasConflictMarkers(content: string): boolean {
   return /^(<{7}|={7}|>{7}|\|{7})/m.test(content);
 }
