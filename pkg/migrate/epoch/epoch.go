@@ -22,11 +22,12 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/migrate"
 	"github.com/iterion-cloud/iterion/pkg/migrate/preflight"
 	"github.com/iterion-cloud/iterion/pkg/migrate/steps/dslv8"
+	"github.com/iterion-cloud/iterion/pkg/migrate/steps/pairorder"
 )
 
 // stepIDs are the ids of steps(), named apart so the sealing step can be
 // told them without building the list it belongs to.
-var stepIDs = []string{dslv8.StepID, passwordseal.StepID}
+var stepIDs = []string{dslv8.StepID, passwordseal.StepID, pairorder.StepID}
 
 // steps returns the epoch's steps in apply order. A step joins by being
 // appended here; its id never changes once shipped.
@@ -38,6 +39,9 @@ func steps() []migrate.Step {
 		// Every bare Argon2id password hash sealed under the secrets key
 		// ring (ADR-190); it refuses a store migrated past this epoch.
 		passwordseal.NewFor(passwordseal.Compat{Steps: stepIDs, Capabilities: capabilities()}),
+		// The stored routing pair orders name claw where they named codex
+		// (v8 L2-02); applied once claw serves the ChatGPT forfait.
+		&pairorder.Step{},
 	}
 }
 

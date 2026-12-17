@@ -16,6 +16,7 @@ migrate epoch` runs a step. Steps live in `pkg/migrate/steps/<name>`:
 |---|---|---|
 | `bot-sources-dsl-v8` | Mongo | the stored bot sources, by `iterion fix --to v8` ([report](../../migrations/v8.md#stored-bot-sources-in-iterioncloud)) |
 | `password-hash-sealing` | Mongo | every bare password hash, sealed (a capability, not `Boot`: [rollout](../../cloud-admin.md#2-required-secrets-at-boot)) |
+| `pair-order` | Mongo | the stored routing pair orders, codex → claw (its report kinds: the package doc) |
 
 ## The step contract
 
