@@ -132,7 +132,7 @@ tasks:
       # TestExactLanePackagesAreComplete derives the set from the tree (a Go
       # file the lane compiles that references a lane helper, or a file only
       # the lane's build compiles) and holds the union of both lists to it.
-      EXACT_PACKAGES: ./internal/subbottest ./pkg/botreplay ./pkg/cli ./pkg/dispatcher ./pkg/queue ./pkg/queue/nats ./pkg/runner ./pkg/runtime ./pkg/runview ./pkg/runview/runstream ./pkg/server ./pkg/server/cloudpublisher ./pkg/store ./pkg/store/storetest
+      EXACT_PACKAGES: ./internal/subbottest ./pkg/botreplay ./pkg/cli ./pkg/dispatcher ./pkg/operatormcp ./pkg/queue ./pkg/queue/nats ./pkg/runner ./pkg/runtime ./pkg/runview ./pkg/runview/runstream ./pkg/server ./pkg/server/cloudpublisher ./pkg/store ./pkg/store/storetest
       # The Mongo store harness runs alone afterwards, as in CI's
       # mongo-conformance job: its transactions and change streams saturate a
       # shared mongod and starve the suites beside it; sharing one, it runs
