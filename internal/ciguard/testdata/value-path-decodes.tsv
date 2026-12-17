@@ -31,5 +31,5 @@ pkg/backend/model/schema_shape.go	explicitSchemaShapeError	1	config: a node's de
 pkg/backend/model/structured_recovery.go	endingShapedObject	1	decision: whether the reasoning's tail is an object of the schema's shape; the answer is read through the run's value contract
 pkg/backend/model/structured_recovery.go	wholeShapedObject	1	decision: whether the text is an object of the schema's shape; the answer is read through the run's value contract
 pkg/backend/tool/classifier.go	decodeArgs	1	decision: a tool call's arguments, read to classify the call while it runs on the raw bytes
-pkg/backend/tool/claw_builtins.go	registerClawTool	1	tool: a claw built-in's own arguments, consumed by the built-in
+pkg/backend/tool/claw_builtins.go	registerClawTool	1	tool: a claw built-in's own arguments, consumed by the built-in; a built-in that forwards them into its result or an outbound request (clawBuiltinSpec.forwardsArguments: structured_output, remote_trigger) reads them through delegate.ValueContract.DecodeObject in an Exact run
 pkg/backend/tool/schema.go	SchemaFingerprint	1	config: a tool's declared input schema, read to fingerprint it

@@ -74,7 +74,7 @@ var valuePathDecodeTags = map[string]string{
 	"decision":   "a tool's input read to decide on the call (permission, hook, routing, a hint for a log line) while the call runs on the raw bytes",
 	"transcript": "a model conversation (history, capture, replay): the transcript, not a run value; its exact twin is a named P9b follow-up",
 	"frozen":     "a backend that refuses an Exact run's task before it runs (ADR-178: claude_code and the CLI agents, refuseInexactBackend), so no Exact value reaches it",
-	"tool":       "a built-in tool's own arguments, consumed by the tool, never a node's output",
+	"tool":       "a built-in tool's own arguments, consumed by the tool; a built-in whose arguments cross into its result or an outbound request reads them through the run's value contract",
 	"typed":      "an `any` parameter its callers hand a pointer to a typed wire struct, whose value fields stay json.RawMessage or text",
 }
 
