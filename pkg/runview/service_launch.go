@@ -358,16 +358,22 @@ func (s *Service) Launch(parent context.Context, spec LaunchSpec) (*LaunchResult
 		}
 		runID = generated
 	} else if spec.SubmissionKey == "" {
-		if _, _, err := store.ObserveRunFrom(store.TeamBlind(context.WithoutCancel(parent)), s.store, runID, store.LockFreeObservation()); err == nil || errors.Is(err, store.ErrRunDeleted) {
-			// The id names a run in ANY team: refuse it before the launch
-			// reaches anything that acts on the id — the credential pool
-			// supersedes a run id's leases, and its lease query knows no
-			// team. The lookup is team-blind on purpose: a plain detached
-			// context would keep the caller's tenant stamp, and the query
-			// would only see the caller's own team. It goes through the
-			// read door, so an Exact run holds its id as a legacy one does,
-			// and takes no run write lock: it writes nothing.
+		// The id names a run in ANY team: refuse it before the launch
+		// reaches anything that acts on the id — the credential pool
+		// supersedes a run id's leases, and its lease query knows no team.
+		// The lookup is team-blind on purpose: a plain detached context
+		// would keep the caller's tenant stamp, and the query would only
+		// see the caller's own team. It goes through the read door, so an
+		// Exact run holds its id as a legacy one does, and takes no run
+		// write lock: it writes nothing. Only an absent run frees the id: a
+		// lookup that cannot tell (a store that observes no header, an
+		// unreadable record) refuses the launch with its cause.
+		_, _, err := store.ObserveRunFrom(store.TeamBlind(context.WithoutCancel(parent)), s.store, runID, store.LockFreeObservation())
+		switch {
+		case err == nil, errors.Is(err, store.ErrRunDeleted):
 			return nil, fmt.Errorf("%w: %q", ErrRunIDTaken, runID)
+		case !errors.Is(err, store.ErrRunNotFound):
+			return nil, fmt.Errorf("runview: look up run id %q before the launch: %w", runID, err)
 		}
 	}
 

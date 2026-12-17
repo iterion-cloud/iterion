@@ -19,10 +19,10 @@ import (
 // launch's taken-id lookup or a keyed submission's lookup of the run its key
 // derives, each the first store read of its gesture, reaching the store
 // first as the read door's header observation — and counts the ways its
-// context is not team-blind. It counts rather than fails: the taken-id check
-// reads a lookup error as "id free", so a probe error would be swallowed by
-// the very code it probes, and the engine's own later loads (unstamped,
-// unfiltered, by design) must pass through untouched.
+// context is not team-blind. It counts rather than fails: a probe error would
+// reach the code it probes as a lookup failure, which refuses the launch for
+// another reason than the one judged, and the engine's own later loads
+// (unstamped, unfiltered, by design) must pass through untouched.
 type teamBlindAssertStore struct {
 	store.RunStore
 	seen    atomic.Bool
@@ -168,6 +168,45 @@ func TestLaunch_RefusesARunIDAnotherRunAlreadyUses(t *testing.T) {
 	}
 	<-res.Done
 	<-fresh.Done
+}
+
+// headerBlindStore is a run store that observes no run header: the filesystem
+// store held as a bare store.RunStore, without its header capability
+// (store.RunDataHeaderStore) and unwrapping to nothing.
+type headerBlindStore struct {
+	store.RunStore
+}
+
+// A caller-chosen run id is free only when the taken-id lookup finds no run.
+// A lookup that cannot tell — on a store that observes no run header, the
+// read door refuses with store.ErrRunDataCapability — refuses the launch with
+// that cause, before the launch acts on the id: the bot it names is never
+// compiled, and no run is created under the id.
+func TestLaunch_ATakenIDLookupThatCannotTellRefusesTheLaunch(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := store.New(dir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	blind := headerBlindStore{RunStore: fs}
+	if store.AsRunDataHeaderStore(blind) != nil {
+		t.Fatal("fixture: the store observes run headers")
+	}
+	svc, err := NewService(dir, WithLogger(iterlog.Nop()), WithStore(blind), WithWorkDir(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	missingBot := filepath.Join(dir, "missing.bot")
+	res, err := svc.Launch(context.Background(), LaunchSpec{FilePath: missingBot, RunID: "header-blind"})
+	if res != nil && res.Done != nil {
+		<-res.Done
+	}
+	if !errors.Is(err, store.ErrRunDataCapability) || errors.Is(err, ErrRunIDTaken) {
+		t.Fatalf("launch under a run id a header-blind store cannot look up = %v, want the lookup's %v", err, store.ErrRunDataCapability)
+	}
+	if _, err := fs.LoadRun(context.Background(), "header-blind"); !errors.Is(err, store.ErrRunNotFound) {
+		t.Fatalf("the refused launch left a run under its id (LoadRun = %v)", err)
+	}
 }
 
 // irBlobSeamStore is a filesystem run store that also offers the IR blob
