@@ -234,6 +234,7 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, msg *queue.RunMessage
 	// dir — a refusal, which then leaves no tree an earlier attempt left on
 	// this pod (a process killed mid-preparation), and a preparation that
 	// fails after the clone, which leaves no clone behind.
+	isolateRunClones(r.cfg.WorkDir)
 	dir := filepath.Join(r.cfg.WorkDir, "repos", msg.RunID)
 	accepted := false
 	defer func() {
@@ -513,11 +514,20 @@ func gitAuthorEmail() string {
 // .claude/ dir (mirrored skills + claude_code's plan.md) — from the cloned
 // repo, so a bot's `git add -A` (which stages new files so the reviewers'
 // `git diff HEAD` can see them) doesn't drag that scratch into the review
-// diff. Writes .git/info/exclude (local, never committed or pushed);
-// best-effort, so a read-only or unusual .git layout simply no-ops.
+// diff. Writes .git/info/exclude (local, never committed or pushed),
+// creating it when the clone has none: the runner's clone copies no
+// template (newGitCmd), and git's default template is what used to create
+// it. A directory with no .git directory is left alone; best-effort, so a
+// read-only or unusual .git layout simply no-ops.
 func seedRunScratchIgnore(dir string) {
-	p := filepath.Join(dir, ".git", "info", "exclude")
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o644)
+	dotGit := filepath.Join(dir, ".git")
+	if fi, err := os.Stat(dotGit); err != nil || !fi.IsDir() {
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(dotGit, "info"), 0o755); err != nil {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(dotGit, "info", "exclude"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
 	}
@@ -756,10 +766,11 @@ func (r *Runner) runGitCmd(ctx context.Context, dir, tok, authTok, remoteURL str
 		ctx, cancel = context.WithTimeout(ctx, gitOpTimeout)
 		defer cancel()
 	}
-	cmd, drainBound, err := newGitCmd(ctx, dir, authTok, remoteURL, extraEnv, args...)
+	cmd, drainBound, cleanup, err := newGitCmd(ctx, dir, authTok, remoteURL, extraEnv, args...)
 	if err != nil {
 		return "", err
 	}
+	defer cleanup()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		detail, shown := strings.TrimSpace(string(out)), strings.Join(args, " ")
@@ -791,6 +802,20 @@ func (r *Runner) runGitCmd(ctx context.Context, dir, tok, authTok, remoteURL str
 	return string(out), nil
 }
 
+// isolateRunClones registers the directory the runner clones its runs'
+// repositories under (<workDir>/repos) with gitlib.IsolateRoot: the git
+// commands the engine (pkg/runtime) and pkg/git run there on the runner's
+// behalf — the commit of a run's leftover changes, a HEAD, a merge base, a
+// log — read no git config file of the host and no host template, as the
+// runner's own (newGitCmd), with the Git LFS filters when git-lfs is on
+// PATH. They are local commands: no HOME of their own is needed for them.
+func isolateRunClones(workDir string) {
+	gitlib.IsolateRoot(filepath.Join(workDir, "repos"), gitlib.HostIsolation{
+		Env:    gitlib.NoHostConfigFilesEnv(),
+		Config: gitlib.LFSFilterConfig(),
+	})
+}
+
 // newGitCmd builds one git subprocess of the runner without running it.
 // It is the ONE place this package builds a git subprocess, so the
 // guarantees below hold for every git command the runner runs.
@@ -807,7 +832,20 @@ func (r *Runner) runGitCmd(ctx context.Context, dir, tok, authTok, remoteURL str
 // authTok, when set, rides the environment as an extraHeader bound to
 // remoteURL's origin (gitlib.AuthEnv), never argv: argv is world-readable
 // through /proc/<pid>/cmdline while the command runs.
-func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []string, args ...string) (*exec.Cmd, time.Duration, error) {
+// No git config FILE of the host applies (gitlib.NoHostConfigFilesEnv): the
+// runner user's global config, the XDG config and the system config are
+// files a run executing on this host as the same user (the noop driver)
+// can write, and a filter, a driver or a program they define would run on
+// the next run's repository — the one its .gitattributes selects, during
+// the clone, with that run's token in the environment. Neither does the
+// host's template directory, nor anything under the runner user's HOME
+// (a fresh empty HOME per command, gitlib.ScratchHomeEnv; cleanup removes
+// it once the command has ended). The config the runner's own process
+// environment carries (GIT_CONFIG_COUNT, an operator's insteadOf) still
+// applies: a run cannot write it. The Git LFS filters `git lfs install`
+// would have written are handed to git when git-lfs is on PATH
+// (gitlib.LFSFilterConfig), so LFS paths are still smudged and uploaded.
+func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []string, args ...string) (*exec.Cmd, time.Duration, func(), error) {
 	cmd := exec.CommandContext(ctx, "git", gitlib.NoAutoMaintenance(gitlib.NoRunHooks(ownRemotePrograms(args)...)...)...)
 	if dir != "" {
 		cmd.Dir = dir
@@ -818,21 +856,27 @@ func newGitCmd(ctx context.Context, dir, authTok, remoteURL string, extraEnv []s
 	// final unblock if a helper still holds them after the group kill.
 	proc.TerminateGroupOnCancel(cmd)
 	drainBound := proc.SetWaitDelay(cmd, gitDrainBound)
-	// Never prompt for credentials (fail fast instead of hanging), and ignore
-	// any host-level git config in the runner image.
 	// SanitizeEnv drops the variables that would override which repository,
 	// index or object store this runs against — the clone dir is chosen here.
-	env := append(gitlib.SanitizeEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
-	env, err := clonePins(append(env, extraEnv...), dir, remoteURL)
+	// Never prompt for credentials (fail fast instead of hanging).
+	home, cleanup, err := gitlib.ScratchHomeEnv()
 	if err != nil {
-		return nil, 0, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		return nil, 0, nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
-	env, err = gitlib.AuthEnv(env, remoteURL, authTok)
+	env := append(append(gitlib.SanitizeEnv(os.Environ()), home...), gitlib.NoHostConfigFilesEnv()...)
+	env, err = gitlib.AppendConfigEnv(env, gitlib.LFSFilterConfig()...)
+	if err == nil {
+		env, err = clonePins(append(env, extraEnv...), dir, remoteURL)
+	}
+	if err == nil {
+		env, err = gitlib.AuthEnv(env, remoteURL, authTok)
+	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		cleanup()
+		return nil, 0, nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	cmd.Env = env
-	return cmd, drainBound, nil
+	return cmd, drainBound, cleanup, nil
 }
 
 // clonePins keeps a git command the runner runs on a run's clone on that
@@ -926,7 +970,7 @@ func clonePins(env []string, dir, remoteURL string) ([]string, error) {
 		{"push.gpgSign", "false"},
 	} {
 		var err error
-		if env, err = gitlib.AppendConfigEnv(env, kv[0], kv[1]); err != nil {
+		if env, err = gitlib.AppendConfigEnv(env, gitlib.ConfigEntry{Key: kv[0], Value: kv[1]}); err != nil {
 			return nil, err
 		}
 	}

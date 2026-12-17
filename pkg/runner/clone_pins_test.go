@@ -65,10 +65,11 @@ func TestClonePins_NoReplaceRefAnswersForTheClone(t *testing.T) {
 	gittest.Run(t, dir, "replace", "-f", real, other)
 	gittest.Run(t, dir, "config", "core.useReplaceRefs", "true")
 
-	built, _, err := newGitCmd(t.Context(), dir, "", "", nil, "show", real+":notes.txt")
+	built, _, cleanup, err := newGitCmd(t.Context(), dir, "", "", nil, "show", real+":notes.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer cleanup()
 	read := func(env []string) string {
 		t.Helper()
 		cmd := exec.Command("git", gitlib.NoAutoMaintenance("show", real+":notes.txt")...)

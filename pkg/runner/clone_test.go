@@ -382,7 +382,7 @@ func TestSeedRunScratchIgnore(t *testing.T) {
 		t.Errorf("exclude does not ignore .claude/: %q", got)
 	}
 
-	// Non-repo dir: no panic, nothing created (OpenFile without O_CREATE).
+	// Non-repo dir: no panic, nothing created.
 	bare := t.TempDir()
 	seedRunScratchIgnore(bare)
 	if _, err := os.Stat(filepath.Join(bare, ".git")); !os.IsNotExist(err) {

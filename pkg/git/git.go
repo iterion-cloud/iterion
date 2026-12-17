@@ -270,7 +270,11 @@ func run(dir string, args ...string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", NoRunHooks(args...)...)
 	cmd.Dir = dir
-	cmd.Env = gitEnv()
+	env, err := HostIsolationEnv(dir, gitEnv())
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	cmd.Env = env
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

@@ -239,6 +239,25 @@ waits `ITERION_GIT_GATEWAY_RESPONSE_TIMEOUT` (default `10m`) for the forge's
 answer to one request; `ITERION_GIT_GATEWAY_MAX_PACK` bounds one push (2 GiB).
 Both are the operator's: a stored bot variable may not set them.
 
+**The runner's git reads no git config file of its host.** The clone, the
+fetches, the bank, the LFS upload, the workspace checkpoint, the gateway's
+commands and the engine's own commands in a run's clone (under
+`<work dir>/repos`) read no global or system git config file, the XDG config
+included, and copy no template into the run's repository: those are files a
+run executing on the runner host as the same user (the noop driver) can
+write, and a filter or driver they define would run on the next run's
+repository — the one its `.gitattributes` selects — with that run's token in
+the environment. The network commands also take nothing from the runner
+user's home (a fresh empty `HOME` per command): a `.netrc` there would hand
+its credentials to whatever host a team names. What still applies: the
+repository's own config, and the git config the runner's process environment
+carries (`GIT_CONFIG_COUNT` with `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`, an
+operator's `insteadOf`), which a run cannot write. Trust a private forge's CA
+with `GIT_SSL_CAINFO` in the runner's environment, not with `http.sslCAInfo`
+in a config file. When `git-lfs` is on the runner's `PATH`, the runner hands
+git the filters `git lfs install` would have written, so LFS paths are still
+smudged and uploaded without a global config.
+
 **Per-run clone token (GitHub App connections).** When a repo-targeted run's
 clone credential is a GitHub App connection's managed secret, the publisher
 does not seal the connection-wide installation token as the run's

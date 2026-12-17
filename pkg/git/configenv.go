@@ -6,23 +6,36 @@ import (
 	"strings"
 )
 
-// AppendConfigEnv returns env with one git config entry added through
-// GIT_CONFIG_COUNT / GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n>, numbered after
-// the entries env already carries (nextConfigIndex), so it keeps them. git
-// reads these entries after every configuration file, the repository's own
-// included: an entry here decides over what the repository says.
-func AppendConfigEnv(env []string, key, value string) ([]string, error) {
+// ConfigEntry is one git config key and its value, handed to git through the
+// environment (AppendConfigEnv).
+type ConfigEntry struct {
+	Key, Value string
+}
+
+// AppendConfigEnv returns env with entries added as git config carried
+// through GIT_CONFIG_COUNT / GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n>:
+// each takes the index after the entries env already carries
+// (nextConfigIndex), so it keeps them, and the count follows the last one
+// added. No entries return env unchanged. git reads these entries after
+// every configuration file, the repository's own included: an entry here
+// decides over what the repository says.
+func AppendConfigEnv(env []string, entries ...ConfigEntry) ([]string, error) {
+	if len(entries) == 0 {
+		return env, nil
+	}
 	next, err := nextConfigIndex(env)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(env)+3)
+	out := make([]string, 0, len(env)+2*len(entries)+1)
 	out = append(out, env...)
-	return append(out,
-		fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", next, key),
-		fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", next, value),
-		fmt.Sprintf("GIT_CONFIG_COUNT=%d", next+1),
-	), nil
+	for _, e := range entries {
+		out = append(out,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", next, e.Key),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", next, e.Value))
+		next++
+	}
+	return append(out, fmt.Sprintf("GIT_CONFIG_COUNT=%d", next)), nil
 }
 
 // envConfigEntries returns the git config entries env carries through

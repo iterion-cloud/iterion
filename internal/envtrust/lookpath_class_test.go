@@ -333,6 +333,9 @@ func TestASeamLookupKeepsThePathItResolved(t *testing.T) {
 			reason: "pushLFSObjects only decides whether the bank's LFS upload is refused for want of git-lfs on the " +
 				"runner's PATH and spawns nothing itself: the spawn that follows is git's own (`git lfs`), which runs " +
 				"git-lfs from that PATH and, with none, an `lfs` alias the run's clone wrote"},
+		"pkg/git/hostconfig.go": {sites: 1,
+			reason: "LFSFilterConfig only decides whether the Git LFS filter configuration is handed to a git command that reads no " +
+				"host config file; it spawns nothing — git runs the git-lfs it finds on that PATH"},
 	}
 
 	var offenders []string

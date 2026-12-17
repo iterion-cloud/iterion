@@ -243,10 +243,11 @@ func (r *Runner) importCheckpointObjects(ctx context.Context, o sandboxObserverO
 	if _, err := pack.Seek(0, 0); err != nil {
 		return fmt.Errorf("rewind the checkpoint pack: %w", err)
 	}
-	cmd, _, err := newGitCmd(ctx, o.hostClone, "", "", nil, "index-pack", "--stdin")
+	cmd, _, cleanup, err := newGitCmd(ctx, o.hostClone, "", "", nil, "index-pack", "--stdin")
 	if err != nil {
 		return err
 	}
+	defer cleanup()
 	cmd.Stdin = pack
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("index the checkpoint pack in the host clone: %w: %s", err, strings.TrimSpace(string(out)))
