@@ -303,6 +303,134 @@ func TestWriterFenceMongoIRBlobPutReadsEachOwner(t *testing.T) {
 	})
 }
 
+// writerFenceIRShapes are the logical ids of run id's IR family PutIRBlob
+// writes: a frozen program, a bundle snapshot, a compiled IR's content id and
+// the run id itself.
+func writerFenceIRShapes(t *testing.T, id string) map[string]string {
+	t.Helper()
+	digest := strings.Repeat("d", 64)
+	content, err := store.IRContentLogicalID(id, digest, bytes.NewReader(make([]byte, 16)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{
+		"frozen program":  blob.FrozenProgramLogicalKey(id, "d"),
+		"bundle snapshot": id + store.IRBlobFamilyInfix + digest,
+		"compiled IR":     content,
+		"run id":          id,
+	}
+}
+
+// TestWriterFenceMongoBoundProtocolOneWrites: the iterion_exact build stores
+// protocol 1, so the fenced Mongo writers write a protocol-1 run under its
+// own binding: PutIRBlob each shape of the run's IR family (the bound owner
+// read under the binding, fenceIRBlobOwners), and the tool-approval writers
+// a document in the state their filter matches (runWriteFence read under
+// the binding). The same calls without the binding are refused
+// (storetest.UnboundProtocolOneRefusal), every document, blob and scratch
+// path unchanged, for each value format a protocol-1 run is born under. A
+// build without iterion_exact skips: it refuses protocol 1 to every caller.
+func TestWriterFenceMongoBoundProtocolOneWrites(t *testing.T) {
+	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
+	}
+	storetest.RequireIncarnation(t)
+	for _, f := range []store.ValueFormat{store.LegacyValueFormat, store.ExactValueFormat} {
+		t.Run(fmt.Sprintf("format %d", f), func(t *testing.T) {
+			t.Parallel()
+			s, ctx := valueFormatMongo(t, f == store.ExactValueFormat)
+			const id = "bound-protocol-one"
+			bound := bornTransitionRun(t, ctx, s, id, f, store.IncarnationRunData)
+			if header, err := s.ObserveRunDataHeader(bound, id); err != nil || header.Protocol != store.IncarnationRunData {
+				t.Fatalf("fixture header = %+v, %v; want protocol 1", header, err)
+			}
+			for shape, logicalID := range writerFenceIRShapes(t, id) {
+				before := mongoDigest(t, s)
+				_, err := s.PutIRBlob(ctx, logicalID, []byte("x"))
+				if changed := diffMongoDigest(before, mongoDigest(t, s)); !errors.Is(err, storetest.UnboundProtocolOneRefusal) || len(changed) > 0 {
+					t.Errorf("unbound PutIRBlob of the %s = %v, changed %v; want %v and no change", shape, err, changed, storetest.UnboundProtocolOneRefusal)
+				}
+				want, err := blob.IRBlobKey(logicalID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key, err := s.PutIRBlob(bound, logicalID, []byte("x"))
+				if changed := diffMongoDigest(before, mongoDigest(t, s)); err != nil || key != want || !slices.Contains(changed, "added blob/"+want) {
+					t.Errorf("bound PutIRBlob of the %s = %q, %v, changed %v; want %s written", shape, key, err, changed, want)
+				}
+			}
+			for _, w := range writerFenceApprovalWriters {
+				if _, err := s.runs.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": w.state}); err != nil {
+					t.Fatal(err)
+				}
+				before := mongoDigest(t, s)
+				wrote, err := w.call(ctx, s, id)
+				if changed := diffMongoDigest(before, mongoDigest(t, s)); !errors.Is(err, storetest.UnboundProtocolOneRefusal) || wrote || len(changed) > 0 {
+					t.Errorf("unbound %s = %v, %v, changed %v; want %v and no change", w.name, wrote, err, changed, storetest.UnboundProtocolOneRefusal)
+				}
+				wrote, err = w.call(bound, s, id)
+				if changed, want := diffMongoDigest(before, mongoDigest(t, s)), []string{fmt.Sprintf("changed runs %q", id)}; err != nil || !wrote || !slices.Equal(changed, want) {
+					t.Errorf("bound %s = %v, %v, changed %v; want a write of %v", w.name, wrote, err, changed, want)
+				}
+			}
+		})
+	}
+}
+
+// TestWriterFenceMongoBoundWriteOfAnAbsentRun: under the binding of a run
+// whose document is gone, the tool-approval writers and PutIRBlob answer
+// what a bound read of an absent run answers (store.CheckMissingRunDataParent),
+// writing nothing: ErrRunDataIdentityChanged for a protocol-0 birth, and
+// ErrRunNotFound for a protocol-1 one where the build stores protocol 1.
+// Without a binding the absent run passes the fence: the tool-approval
+// writers answer (false, nil) and PutIRBlob writes the key.
+func TestWriterFenceMongoBoundWriteOfAnAbsentRun(t *testing.T) {
+	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
+		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
+	}
+	protocols := []store.RunDataProtocol{store.HistoricalRunData}
+	if storetest.ProtocolOneStorage {
+		protocols = append(protocols, store.IncarnationRunData)
+	}
+	for _, p := range protocols {
+		t.Run(fmt.Sprintf("protocol %d", p), func(t *testing.T) {
+			t.Parallel()
+			s, ctx := valueFormatMongo(t, false)
+			const id = "gone"
+			bound := bornTransitionRun(t, ctx, s, id, store.LegacyValueFormat, p)
+			if b, _ := store.RunDataBindingFrom(bound); b.Header().BirthID == "" {
+				t.Fatal("fixture premise: the binding names no birth")
+			}
+			if _, err := s.runs.DeleteOne(ctx, bson.M{"_id": id}); err != nil {
+				t.Fatal(err)
+			}
+			want := store.ErrRunDataIdentityChanged
+			if p == store.IncarnationRunData {
+				want = store.ErrRunNotFound
+			}
+			before := mongoDigest(t, s)
+			for _, w := range writerFenceApprovalWriters {
+				if wrote, err := w.call(bound, s, id); !errors.Is(err, want) || wrote {
+					t.Errorf("bound %s on the absent run = %v, %v; want %v", w.name, wrote, err, want)
+				}
+				if wrote, err := w.call(ctx, s, id); err != nil || wrote {
+					t.Errorf("unbound %s on the absent run = %v, %v; want false, nil", w.name, wrote, err)
+				}
+			}
+			if _, err := s.PutIRBlob(bound, id, []byte("x")); !errors.Is(err, want) {
+				t.Errorf("bound PutIRBlob of the absent run = %v, want %v", err, want)
+			}
+			if changed := diffMongoDigest(before, mongoDigest(t, s)); len(changed) > 0 {
+				t.Errorf("the calls on the absent run changed %v", changed)
+			}
+			key, err := s.PutIRBlob(ctx, id, []byte("x"))
+			if changed := diffMongoDigest(before, mongoDigest(t, s)); err != nil || !slices.Equal(changed, []string{"added blob/" + key}) {
+				t.Errorf("unbound PutIRBlob of the absent run = %q, %v, changed %v; want it written", key, err, changed)
+			}
+		})
+	}
+}
+
 // writerFenceNoteAuthor is the author of the note the protocol-1 fixture seeds.
 const writerFenceNoteAuthor = "alice"
 
@@ -534,12 +662,19 @@ func mongoDigest(t *testing.T, s *Store) map[string]string {
 			t.Fatal(err)
 		}
 	}
-	blob, ok := s.blob.(*inMemoryBlob)
-	if !ok {
-		t.Fatalf("writer fence digest needs the in-memory blob, got %T", s.blob)
+	spaces := map[string]*inMemoryBlob{}
+	switch b := s.blob.(type) {
+	case *inMemoryBlob:
+		spaces["blob/"] = b
+	case *valueFormatTestBlob:
+		spaces["blob/"], spaces["blob-exact/"] = b.inMemoryBlob, b.exact
+	default:
+		t.Fatalf("writer fence digest needs an in-memory blob, got %T", s.blob)
 	}
-	for key, body := range blob.data {
-		out["blob/"+key] = fmt.Sprintf("%x", sha256.Sum256(body))
+	for prefix, space := range spaces {
+		for key, body := range space.data {
+			out[prefix+key] = fmt.Sprintf("%x", sha256.Sum256(body))
+		}
 	}
 	if s.runFilesScratch == "" {
 		t.Fatal("writer fence digest needs a run-files scratch root")

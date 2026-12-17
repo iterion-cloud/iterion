@@ -308,18 +308,22 @@ const writerFenceNoteAuthor = "alice"
 // TestWriterFenceFilesystemCrossRunWritersHoldProtocolOne gives each its
 // runtime twin.
 var fsWriterFenceCrossRunWriters = map[string]string{
-	"PruneDeletionMarkers": "the reap of an aged tombstone whose run.json survived beside its marker meets the writer fence (checkDeletionHeaderLocked): a protocol-1 tombstone refuses the call before it is reaped",
+	"PruneDeletionMarkers": "the reap of an aged tombstone whose run.json survived beside its marker meets the writer fence of a decided deletion (checkDeletionHeaderLocked): a build without iterion_exact refuses the call at a protocol-1 tombstone before it is reaped; the iterion_exact build, which stores protocol 1, reaps it",
 }
 
 // TestWriterFenceFilesystemCrossRunWritersHoldProtocolOne gives each fenced
 // filesystem cross-run writer its runtime twin on the protocol-1 fixture: the
 // call answers the refusal an unbound load gets in this build
 // (storetest.UnboundProtocolOneRefusal), names the protocol-1 run and leaves
-// the store byte-identical.
+// the store byte-identical. A twin that finishes a deletion its marker
+// already decided is refused that way in a build without iterion_exact only:
+// the iterion_exact build finishes it (requireRunJSONStorage).
 func TestWriterFenceFilesystemCrossRunWritersHoldProtocolOne(t *testing.T) {
 	type twin struct {
 		setup func(s *store.FilesystemRunStore) error
 		call  func(ctx context.Context, s *store.FilesystemRunStore) (int, error)
+		// decided is a call on a run whose deletion marker exists.
+		decided bool
 	}
 	cases := map[string]twin{
 		"PruneDeletionMarkers": {
@@ -332,6 +336,7 @@ func TestWriterFenceFilesystemCrossRunWritersHoldProtocolOne(t *testing.T) {
 			call: func(ctx context.Context, s *store.FilesystemRunStore) (int, error) {
 				return s.PruneDeletionMarkers(ctx, time.Now())
 			},
+			decided: true,
 		},
 	}
 	var want, got []string
@@ -362,6 +367,12 @@ func TestWriterFenceFilesystemCrossRunWritersHoldProtocolOne(t *testing.T) {
 			before := treeDigest(t, s.Root())
 			n, err := tc.call(ctx, s)
 			changed := diffDigest(before, treeDigest(t, s.Root()))
+			if tc.decided && storetest.ProtocolOneStorage {
+				if _, statErr := os.Stat(filepath.Join(s.Root(), "runs", storetest.FenceRun)); err != nil || n != 1 || !errors.Is(statErr, fs.ErrNotExist) {
+					t.Errorf("%s on the decided protocol-1 deletion = %d, %v (run directory: %v); want it reaped (%s)", name, n, err, statErr, fsWriterFenceCrossRunWriters[name])
+				}
+				return
+			}
 			if !errors.Is(err, storetest.UnboundProtocolOneRefusal) || !strings.Contains(fmt.Sprint(err), storetest.FenceRun) {
 				t.Errorf("%s on the protocol-1 run = %v, want %v naming %s (%s)", name, err, storetest.UnboundProtocolOneRefusal, storetest.FenceRun, unboundRefusalReason())
 			}
@@ -426,22 +437,101 @@ func TestWriterFenceFilesystemCrossRunWritersWriteProtocolOne(t *testing.T) {
 	}
 }
 
+// TestWriterFenceFilesystemFinishesADecidedDeletion: a protocol-1 run whose
+// deletion stopped after its marker, run.json kept beside it, is finished by
+// an unbound DeleteRun and reaped by the prune in the iterion_exact build,
+// which stores protocol 1: the marker already decided the deletion, so the
+// writer fence holds the capability and the run's identity
+// (requireRunJSONStorage), not a binding no read hands out for a deleted
+// run. The protocol-0 tombstone sorting after it is reaped by the same
+// prune. A build without iterion_exact refuses both calls with the
+// capability fence, the tree unchanged.
+func TestWriterFenceFilesystemFinishesADecidedDeletion(t *testing.T) {
+	const legacy = "zzz-legacy-tombstone"
+	for _, writer := range []string{"DeleteRun", "PruneDeletionMarkers"} {
+		t.Run(writer, func(t *testing.T) {
+			t.Parallel()
+			s, ctx := protocolOneFilesystemRun(t)
+			if _, err := s.CreateRun(ctx, legacy, "wf", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DeleteRun(ctx, legacy); err != nil {
+				t.Fatal(err)
+			}
+			runs := filepath.Join(s.Root(), "runs")
+			aged := time.Now().Add(-48 * time.Hour)
+			marker := filepath.Join(runs, storetest.FenceRun, ".deleted")
+			if err := errors.Join(os.WriteFile(marker, nil, 0o600), os.Chtimes(marker, aged, aged), os.Chtimes(filepath.Join(runs, legacy, ".deleted"), aged, aged)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := store.ObserveRun(ctx, s, storetest.FenceRun); !errors.Is(err, store.ErrRunDeleted) {
+				t.Fatalf("fixture premise: ObserveRun of the decided deletion = %v, want %v (no binding to carry)", err, store.ErrRunDeleted)
+			}
+			before := treeDigest(t, s.Root())
+			reaped := 0
+			var err error
+			if writer == "DeleteRun" {
+				err = s.DeleteRun(ctx, storetest.FenceRun)
+			} else {
+				reaped, err = s.PruneDeletionMarkers(ctx, time.Now())
+			}
+			changed := diffDigest(before, treeDigest(t, s.Root()))
+			if !storetest.ProtocolOneStorage {
+				if !errors.Is(err, store.ErrRunDataCapability) || reaped != 0 || len(changed) > 0 {
+					t.Fatalf("%s on a decided protocol-1 deletion = %d, %v, changed %v; want %v and no change", writer, reaped, err, changed, store.ErrRunDataCapability)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("%s on a decided protocol-1 deletion in the iterion_exact build = %v, want it finished", writer, err)
+			}
+			if _, err := os.Stat(filepath.Join(runs, storetest.FenceRun, "run.json")); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("%s kept the run.json of a decided deletion: %v", writer, err)
+			}
+			if writer == "DeleteRun" {
+				if _, err := os.Stat(marker); err != nil {
+					t.Fatalf("DeleteRun finishing a deletion lost its marker: %v", err)
+				}
+				return
+			}
+			for _, id := range []string{storetest.FenceRun, legacy} {
+				if _, err := os.Stat(filepath.Join(runs, id)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("the prune kept tombstone %s: %v", id, err)
+				}
+			}
+			if reaped != 2 {
+				t.Fatalf("PruneDeletionMarkers reaped %d, want both tombstones", reaped)
+			}
+		})
+	}
+}
+
 // TestWriterFenceFilesystemUnboundDeleteReadsTheProtocolClaim: an unbound
 // delete holds run.json to the writer fence only when it claims a data
 // protocol (requireRunJSONStorage). A run.json that claims none is a
 // protocol-0 run, deleted in every shape the format read accepts, a shape
 // the strict header parser refuses included. One that claims a protocol
 // under a spelling the strict parser folds to data_protocol is read by that
-// parser and refused, the tree unchanged.
+// parser and refused, the tree unchanged; so is one that claims protocol 0
+// under another run's ID, its deletion decided by a marker or not.
 func TestWriterFenceFilesystemUnboundDeleteReadsTheProtocolClaim(t *testing.T) {
+	otherID := func(doc map[string]json.RawMessage) {
+		doc["data_protocol"], doc["id"] = json.RawMessage(`0`), json.RawMessage(`"another-run"`)
+	}
 	for _, tc := range []struct {
 		name  string
 		patch func(doc map[string]json.RawMessage)
+		// strict is whether the strict header parser reads the patched run.json.
+		strict bool
+		// decided writes the deletion marker beside run.json first.
+		decided bool
 		// refusal is the delete's answer; nil deletes the run.
 		refusal error
 	}{
-		{"no claim and no id", func(doc map[string]json.RawMessage) { delete(doc, "id") }, nil},
-		{"claim spelled Data_Protocol", func(doc map[string]json.RawMessage) { doc["Data_Protocol"] = json.RawMessage(`1`) }, store.ErrInvalidRunDataIdentity},
+		{"no claim and no id", func(doc map[string]json.RawMessage) { delete(doc, "id") }, false, false, nil},
+		{"claim spelled Data_Protocol", func(doc map[string]json.RawMessage) { doc["Data_Protocol"] = json.RawMessage(`1`) }, false, false, store.ErrInvalidRunDataIdentity},
+		{"protocol 0 under another id", otherID, true, false, store.ErrRunDataIdentityChanged},
+		{"protocol 0 under another id, deletion decided", otherID, true, true, store.ErrRunDataIdentityChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -475,8 +565,13 @@ func TestWriterFenceFilesystemUnboundDeleteReadsTheProtocolClaim(t *testing.T) {
 			if err := os.WriteFile(path, patched, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := store.RunDataHeaderFromJSON(ctx, patched); err == nil {
-				t.Fatalf("fixture premise: the strict header parser reads %s", patched)
+			if _, err := store.RunDataHeaderFromJSON(ctx, patched); (err == nil) != tc.strict {
+				t.Fatalf("fixture premise: the strict header parser reads %s = %v, want read %t", patched, err, tc.strict)
+			}
+			if tc.decided {
+				if err := os.WriteFile(filepath.Join(filepath.Dir(path), ".deleted"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			before := treeDigest(t, s.Root())
 			err = s.DeleteRun(ctx, storetest.FenceRun)

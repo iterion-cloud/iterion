@@ -334,12 +334,15 @@ func (s *Store) readRunFormatParentShown(ctx context.Context, id string) (*store
 // reads nothing of the run, the tool-approval compare-and-set writers: the
 // read every fenced writer crosses (readRunFormatMetadata) refuses, before
 // the write, a run whose data protocol this binary cannot store or whose
-// binding the context does not carry. A tombstone and an absent run pass, so
-// the write's own filter answers them as before. The clauses it returns hold
-// the write to the run that read saw, as runMetadataFormat.filter holds a
-// metadata write: its value format, and under a binding its birth, so a
-// successor born under the same ID in between matches nothing. They are nil
-// for an absent run.
+// binding the context does not carry. It refuses a protocol or a binding,
+// never a deletion: a tombstone it passes is answered by the write's own
+// filter, as before. An absent run passes without a binding, so the write
+// answers it as before too; under a binding it answers what a bound read of
+// an absent run answers (store.CheckMissingRunDataParent). The clauses it
+// returns hold the write to the run that read saw, as
+// runMetadataFormat.filter holds a metadata write: its value format, and
+// under a binding its birth, so a successor born under the same ID in
+// between matches nothing. They are nil for an absent run.
 func (s *Store) runWriteFence(ctx context.Context, id string) (bson.A, error) {
 	parent, _, err := s.readRunFormatMetadata(ctx, id)
 	if err != nil {

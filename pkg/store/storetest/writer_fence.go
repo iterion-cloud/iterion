@@ -78,7 +78,7 @@ var WriterFenceNotRunScoped = map[string]string{
 	"EnsureRouterWatermark": "writes the deployment-wide router activation instant once, keyed by no run",
 	"HasCredSlotHolders":    "reads the credential-slot ledger keyed by fingerprint: whether its row names a holder; writes nothing",
 	"IRBlobBackend":         "names the IR blob backend; writes nothing",
-	"PruneDeletionMarkers":  "reaps every tombstone older than its cutoff; the reap of a tombstone that kept its run header meets the writer fence (filesystem checkDeletionHeaderLocked, Mongo decodeRunFormatRecord), so a protocol-1 tombstone refuses the call before it is reaped",
+	"PruneDeletionMarkers":  "reaps every tombstone older than its cutoff; the reap of a tombstone that kept its run header meets the writer fence (filesystem checkDeletionHeaderLocked, Mongo decodeRunFormatRecord), so a protocol-1 tombstone refuses the call before it is reaped, except a filesystem one in the iterion_exact build, which stores protocol 1 and finishes the deletion its marker decided",
 	"PutIRBlob":             "writes ir/<logicalID>.json, and logicalID is the run ID or one of its -bundle- IDs (IRBlobStore), so it writes the named run's legacy IR key space; mongo.Store holds every run the key belongs to to the writer fence first (fenceIRBlobOwners), so a protocol-1 owner is refused before the ledger record and the object",
 	"ReapStagedUploads":     "removes the pre-launch staged uploads older than its cutoff; their records name no run",
 	"ReattributeRunNotes":   "the erasure rewrites the matching author in the notes of every run, whatever its data protocol, so it rewrites a protocol-1 run's notes on both stores",

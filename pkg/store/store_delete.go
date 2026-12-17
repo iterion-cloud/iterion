@@ -289,9 +289,10 @@ func (s *FilesystemRunStore) pruneDeletionMarker(ctx context.Context, id string,
 // meet the writer fence of an unbound run.json read (requireRunJSONStorage):
 // a run.json without a data-protocol header keeps every shape the format
 // read accepts, which the strict header parser would refuse, and one that
-// claims protocol 1 is refused before the tombstone or the reap. A context
-// carrying a run data binding is compared with the run it would remove,
-// under the same locks (checkBoundDeletionLocked).
+// claims protocol 1 is refused before the tombstone or the reap unless this
+// build stores protocol 1 and the run's marker already decided its deletion.
+// A context carrying a run data binding is compared with the run it would
+// remove, under the same locks (checkBoundDeletionLocked).
 func (s *FilesystemRunStore) checkDeletionHeaderLocked(ctx context.Context, id string) error {
 	if ctx == nil {
 		return ErrInvalidValueFormat
@@ -309,7 +310,7 @@ func (s *FilesystemRunStore) checkDeletionHeaderLocked(ctx context.Context, id s
 		case bound:
 			err = checkBoundDeletionLocked(ctx, id, raw)
 		default:
-			err = requireRunJSONStorage(ctx, id, raw)
+			err = requireRunJSONStorage(ctx, id, raw, s.runDeleted(id))
 		}
 	} else if os.IsNotExist(err) {
 		err = nil
@@ -355,7 +356,14 @@ func checkBoundDeletionLocked(ctx context.Context, id string, raw []byte) error 
 // the strict header, RequireRunDataStorage, the run's identity and the
 // context's binding. A protocol-1 run is refused with the answer an unbound
 // load gets in this build, before the writer's first effect.
-func requireRunJSONStorage(ctx context.Context, id string, raw []byte) error {
+//
+// decided is a run whose deletion marker exists: the deletion that wrote it
+// already chose the run, no birth takes its ID until the reap, and no read
+// hands out a binding for a deleted run. Its writer finishes that deletion
+// under the capability and identity checks, without the binding check, so a
+// build that stores protocol 1 finishes a protocol-1 deletion that stopped
+// with run.json beside its marker, and one that does not refuses it.
+func requireRunJSONStorage(ctx context.Context, id string, raw []byte, decided bool) error {
 	claimed, err := runJSONClaimsDataProtocol(ctx, raw)
 	if err != nil {
 		return runJSONUndecodable(id, raw, err)
@@ -372,6 +380,9 @@ func requireRunJSONStorage(ctx context.Context, id string, raw []byte) error {
 	}
 	if header.RunID != id {
 		return ErrRunDataIdentityChanged
+	}
+	if decided {
+		return nil
 	}
 	return CheckRunDataBinding(ctx, header)
 }

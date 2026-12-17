@@ -68,9 +68,11 @@ func irBlobOwnerRuns(logicalID string) []string {
 // carries that run's binding. The binding names one run, so every other
 // owner is read without it. The IR key space is not partitioned by tenant,
 // so the read finds an owner whatever tenant the caller holds
-// (store.TeamBlind); it answers only a refusal. An absent owner and a
-// tombstone pass, as before the fence: it refuses a data protocol, not an
-// absence or a deletion.
+// (store.TeamBlind); it answers only a refusal. It refuses a data protocol
+// or a binding, not a deletion: a tombstone it passes is written as before
+// the fence, and so is an absent owner read without the binding. The owner
+// the binding names, absent, answers what a bound read of an absent run
+// answers (store.CheckMissingRunDataParent).
 func (s *Store) fenceIRBlobOwners(ctx context.Context, logicalID string) error {
 	blind := store.TeamBlind(ctx)
 	b, bound := store.RunDataBindingFrom(ctx)
