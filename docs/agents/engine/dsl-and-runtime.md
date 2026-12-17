@@ -108,8 +108,11 @@ compute conformance of a `float` field (`model.ConformComputeOutput`), the
 legacy var readings beside the run (the supervisors' `Engine.ResolveVars`,
 the sandbox's file-secret vars in `startSandbox`, the credential
 admission's `credentialRouteView`), the dry run's passes (`pkg/dryrun`),
-the queue's v36 emission and HTTP ingress (P11b, P12), and the CLI's
-`--answers-file` read through `encoding/json`.
+the queue's v36 emission and HTTP ingress (P11b, P12), the CLI's
+`--answers-file` read through `encoding/json`, and an action node's
+connector answer past its numbers: a repeated key keeps its last value and
+invalid UTF-8 is replaced (`exec.decodePreciseJSON`), where the exact
+reading refuses both.
 
 Witnesses: `TestExactRunKeepsEveryNumberExact` and
 `TestExactRunFailsOnAWhenItCannotComputeExactly` (tagged, real Exact runs
