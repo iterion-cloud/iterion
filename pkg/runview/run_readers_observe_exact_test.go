@@ -93,7 +93,9 @@ func TestALaunchFromAnExactRunIsBornExact(t *testing.T) {
 
 // TestRunviewReadersServeAnExactRun: the launch and export readers of the
 // run service read an Exact run through the read door, where a bare read
-// refuses it with store.ErrRunDataBindingRequired: the workflow export, the
+// refuses it with store.ErrRunDataBindingRequired: the workflow export (of a
+// run with no attempt, compiled from its file, and of a launched run, read
+// from its attempt snapshot under the binding the door observed), the
 // launch's taken-id lookup (an Exact run holds its ID as a legacy one does)
 // and the run a keyed submission's key derives.
 func TestRunviewReadersServeAnExactRun(t *testing.T) {
@@ -105,6 +107,21 @@ func TestRunviewReadersServeAnExactRun(t *testing.T) {
 		wf, err := svc.LoadWireWorkflowCtx(ctx, "exact")
 		if err != nil || wf.Name != "service_birth" || wf.Provenance != "filesystem_legacy" {
 			t.Fatalf("LoadWireWorkflowCtx on the Exact run = %+v, %v; want its workflow compiled from its file", wf, err)
+		}
+	})
+	t.Run("a launched run's workflow export (LoadWireWorkflowCtx)", func(t *testing.T) {
+		svc, state, bot := exactReaderService(t)
+		res, err := svc.Launch(ctx, serviceBirthSpec(bot, "run", ""))
+		if err != nil {
+			t.Fatalf("Launch under an exact policy: %v", err)
+		}
+		awaitRunCompletion(t, res.Done, "the launched run did not finish")
+		if got := observeServiceRun(t, state, "run"); got.DataProtocol != store.IncarnationRunData || len(got.Attempts) == 0 {
+			t.Fatalf("the launched run reads protocol %d with %d attempts, want an Exact birth with an attempt — the export below would not read a snapshot under a binding", got.DataProtocol, len(got.Attempts))
+		}
+		wf, err := svc.LoadWireWorkflowCtx(ctx, "run")
+		if err != nil || wf.Provenance != "attempt_snapshot" || wf.Attempt == nil || wf.Name != "service_birth" {
+			t.Fatalf("LoadWireWorkflowCtx on the launched Exact run = %+v, %v; want its workflow read from its attempt snapshot", wf, err)
 		}
 	})
 	t.Run("a launch naming an Exact run's ID (Launch)", func(t *testing.T) {

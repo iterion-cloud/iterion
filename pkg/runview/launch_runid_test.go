@@ -15,13 +15,14 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
 
-// teamBlindAssertStore watches the FIRST run read the service makes — the
-// launch's taken-id lookup, which is the first store read of a launch: the
-// read door's header observation, then its load — and counts the ones that
-// are not team-blind. It counts rather than fails: the check reads a lookup
-// error as "id free", so a probe error would be swallowed by the very code
-// it probes, and the engine's own later loads (unstamped, unfiltered, by
-// design) must pass through untouched.
+// teamBlindAssertStore watches the FIRST run read the service makes — a
+// launch's taken-id lookup or a keyed submission's lookup of the run its key
+// derives, each the first store read of its gesture, reaching the store
+// first as the read door's header observation — and counts the ways its
+// context is not team-blind. It counts rather than fails: the taken-id check
+// reads a lookup error as "id free", so a probe error would be swallowed by
+// the very code it probes, and the engine's own later loads (unstamped,
+// unfiltered, by design) must pass through untouched.
 type teamBlindAssertStore struct {
 	store.RunStore
 	seen    atomic.Bool
@@ -85,6 +86,35 @@ func TestLaunch_TheTakenIDLookupIsTeamBlind(t *testing.T) {
 	}
 	if n := probe.badCtxs.Load(); n != 0 {
 		t.Fatalf("the taken-id lookup was not team-blind (%d bad context(s))", n)
+	}
+}
+
+// A keyed submission's lookup of the run its key derives runs team-blind
+// like the taken-id lookup: the derived id is judged against the run that
+// holds it in ANY team. The caller's context is stamped with a tenant, which
+// the lookup must shed; a filesystem store ignores the context entirely, so
+// the counter is the only witness the wiring has.
+func TestAnswerSubmission_TheKeyedRunLookupIsTeamBlind(t *testing.T) {
+	dir := t.TempDir()
+	fs, err := store.New(dir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	probe := &teamBlindAssertStore{RunStore: fs}
+	svc, err := NewService(dir, WithLogger(iterlog.Nop()), WithStore(probe))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	spec := LaunchSpec{SubmissionKey: "team-blind-key"}
+	res, err := svc.AnswerSubmission(store.WithIdentity(context.Background(), "team-a", "owner-1"), &spec)
+	if err != nil || res != nil {
+		t.Fatalf("AnswerSubmission over a key no run holds = %+v, %v; want the launch still owed (nil, nil)", res, err)
+	}
+	if !probe.seen.Load() {
+		t.Fatal("the submission never looked up the run its key derives")
+	}
+	if n := probe.badCtxs.Load(); n != 0 {
+		t.Fatalf("the keyed submission's run lookup was not team-blind (%d bad context(s))", n)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -208,61 +209,69 @@ func TestResume_IsCompiledForTheRunsRecordedTrust(t *testing.T) {
 	}
 }
 
-// tenantProbeStore records, per store method, whether the context the service
-// handed it carried a tenant, or lifted the tenant filter on purpose
-// (store.WithoutTenantFilter: the team-blind taken-id lookup). On the Mongo
-// store a tenant-scoped method given a context with neither does not fail
-// soft — withTenantFilter PANICS — so "did the identity survive" is the
-// question, not "did the call succeed". The Mongo twin of this row runs in
-// pkg/store/mongo (TestServiceLaunch_…).
+// tenantProbeStore records every store call the service makes, in call
+// order: the method, the run it names, and how its context scopes it. On the
+// Mongo store a tenant-scoped method given a context with no tenant does not
+// fail soft — withTenantFilter PANICS — and one whose filter is lifted on
+// purpose (store.TeamBlind) sees the runs of every team, so "did the identity
+// survive" is the question, not "did the call succeed". The Mongo twin of
+// this row runs in pkg/store/mongo (TestServiceLaunch_…).
 type tenantProbeStore struct {
 	store.RunStore
-	mu   sync.Mutex
-	seen map[string][]bool // method → ctx carried a tenant or lifted the filter, per call
+	mu    sync.Mutex
+	trail []probedCall
 }
 
-func (p *tenantProbeStore) note(method string, ctx context.Context) {
-	_, ok := store.TenantFromContext(ctx)
-	ok = ok || store.IsWithoutTenantFilter(ctx)
+// probedCall is one store call as tenantProbeStore saw it.
+type probedCall struct {
+	method string
+	id     string
+	// tenant says the context carried a tenant: the Mongo filter scopes the
+	// call to that team.
+	tenant bool
+	// teamBlind says the context lifted the tenant filter
+	// (store.IsWithoutTenantFilter).
+	teamBlind bool
+}
+
+func (p *tenantProbeStore) note(ctx context.Context, method, id string) {
+	_, tenant := store.TenantFromContext(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.seen == nil {
-		p.seen = map[string][]bool{}
-	}
-	p.seen[method] = append(p.seen[method], ok)
+	p.trail = append(p.trail, probedCall{method: method, id: id, tenant: tenant, teamBlind: store.IsWithoutTenantFilter(ctx)})
 }
 
 func (p *tenantProbeStore) LockRun(ctx context.Context, id string) (store.RunLock, error) {
-	p.note("LockRun", ctx)
+	p.note(ctx, "LockRun", id)
 	return p.RunStore.LockRun(ctx, id)
 }
 
 func (p *tenantProbeStore) CreateChildRun(ctx context.Context, id, wf, parentRunID string, inputs map[string]any) (*store.Run, error) {
-	p.note("CreateChildRun", ctx)
+	p.note(ctx, "CreateChildRun", id)
 	return store.AsParentedRunCreator(p.RunStore).CreateChildRun(ctx, id, wf, parentRunID, inputs)
 }
 
 func (p *tenantProbeStore) PatchRunBudgetOverrides(ctx context.Context, id string, o *store.RunBudgetOverrides) error {
-	p.note("PatchRunBudgetOverrides", ctx)
+	p.note(ctx, "PatchRunBudgetOverrides", id)
 	return store.AsRunBudgetOverridesPatcher(p.RunStore).PatchRunBudgetOverrides(ctx, id, o)
 }
 
 func (p *tenantProbeStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
-	p.note("LoadRun", ctx)
+	p.note(ctx, "LoadRun", id)
 	return p.RunStore.LoadRun(ctx, id)
 }
 
 // ObserveRunDataHeader is the header observation of the read door
 // (store.ObserveRun), through which a parented launch reads its parent.
 func (p *tenantProbeStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
-	p.note("ObserveRunDataHeader", ctx)
+	p.note(ctx, "ObserveRunDataHeader", id)
 	return store.ObserveRunDataHeader(ctx, p.RunStore, id)
 }
 
 // SealRunLaunch is the birth of a launch preimage (store.PersistLaunchBirth),
 // how the service births a run.
 func (p *tenantProbeStore) SealRunLaunch(ctx context.Context, pre *store.RunLaunchPreimage) (store.RunLaunchBirth, error) {
-	p.note("SealRunLaunch", ctx)
+	p.note(ctx, "SealRunLaunch", pre.RunID())
 	return store.AsRunLaunchCreator(p.RunStore).SealRunLaunch(ctx, pre)
 }
 
@@ -271,13 +280,28 @@ func (p *tenantProbeStore) SealRunLaunch(ctx context.Context, pre *store.RunLaun
 func (p *tenantProbeStore) reset() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.seen = nil
+	p.trail = nil
 }
 
+// calls reports, per call of method in call order, whether its context
+// carried a tenant.
 func (p *tenantProbeStore) calls(method string) []bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]bool(nil), p.seen[method]...)
+	var out []bool
+	for _, c := range p.trail {
+		if c.method == method {
+			out = append(out, c.tenant)
+		}
+	}
+	return out
+}
+
+// calledTrail is every call noted so far, in call order.
+func (p *tenantProbeStore) calledTrail() []probedCall {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]probedCall(nil), p.trail...)
 }
 
 // TestSpawnRun_StoreCallsCarryTheLaunchIdentity: spawnRun detaches its store
@@ -318,15 +342,37 @@ func TestSpawnRun_StoreCallsCarryTheLaunchIdentity(t *testing.T) {
 	case <-runWaitContext(t).Done():
 		t.Fatal("run goroutine did not exit (expected an immediate human pause)")
 	}
-	for _, method := range []string{"LockRun", "ObserveRunDataHeader", "SealRunLaunch"} {
-		got := probe.calls(method)
-		if len(got) == 0 {
-			t.Fatalf("%s was never called — the probe proves nothing", method)
+	// One call may carry no tenant: the taken-id lookup, which observes the
+	// new run's own id before its birth team-blind on purpose
+	// (TestLaunch_TheTakenIDLookupIsTeamBlind). Every other call keeps the
+	// request's tenant, the parent's observation and the child's lock and
+	// birth included.
+	const child = "run-tenant-child"
+	judged := []string{"LockRun", "ObserveRunDataHeader", "SealRunLaunch"}
+	seen := map[string]int{}
+	born, lookups := false, 0
+	for _, c := range probe.calledTrail() {
+		if !slices.Contains(judged, c.method) {
+			continue
 		}
-		for i, carried := range got {
-			if !carried {
-				t.Errorf("%s call %d received a context with NO tenant and the tenant filter in force: on the Mongo store a tenant-scoped call there panics", method, i)
-			}
+		n := seen[c.method]
+		seen[c.method]++
+		if c.method == "SealRunLaunch" && c.id == child {
+			born = true
+		}
+		switch {
+		case c.tenant:
+		case c.method == "ObserveRunDataHeader" && c.id == child && !born && c.teamBlind && lookups == 0:
+			lookups++
+		case c.teamBlind:
+			t.Errorf("%s call %d (run %q) received a team-blind context: on the Mongo store it reads or writes across every team", c.method, n, c.id)
+		default:
+			t.Errorf("%s call %d (run %q) received a context with NO tenant: on the Mongo store a tenant-scoped call there panics", c.method, n, c.id)
+		}
+	}
+	for _, method := range judged {
+		if seen[method] == 0 {
+			t.Fatalf("%s was never called — the probe proves nothing", method)
 		}
 	}
 }
@@ -583,7 +629,7 @@ func TestLaunch_ARunLaunchedFromAForkRunExecutesOnItsPool(t *testing.T) {
 
 func (p *tenantProbeStore) CreateRunWithValueFormat(ctx context.Context, spec store.RunCreateSpec) (*store.Run, error) {
 	if spec.ParentRunID != "" {
-		p.note("CreateChildRun", ctx)
+		p.note(ctx, "CreateChildRun", spec.ID)
 	}
 	return store.CreateRunWithValueFormat(ctx, p.RunStore, spec)
 }
