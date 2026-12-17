@@ -12,6 +12,7 @@ import (
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/retrypolicy"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 	"github.com/iterion-cloud/iterion/pkg/trigger"
 	"github.com/iterion-cloud/iterion/pkg/usernotify"
 )
@@ -301,13 +302,13 @@ func (d *OpsDispatcher) classify(ctx context.Context, ev trigger.Event) (Alert, 
 			a.Reason = "no automatic retry armed — needs an operator resume"
 		}
 		if run.Error != "" {
-			a.Reason += " · " + truncate(run.Error, 200)
+			a.Reason += " · " + textclip.Clip(run.Error, 200, "…")
 		}
 		a.FailureCode = string(run.FailureCode)
 		return a, run, true
 	case store.RunStatusFailed:
 		a.Kind = KindRunFailed
-		a.Reason = truncate(run.Error, 200)
+		a.Reason = textclip.Clip(run.Error, 200, "…")
 		a.FailureCode = string(run.FailureCode)
 		return a, run, true
 	default:
@@ -429,11 +430,4 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

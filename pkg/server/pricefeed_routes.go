@@ -12,6 +12,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/auth"
 	"github.com/iterion-cloud/iterion/pkg/pricefeed"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // The price feed's control surface (ADR-163 §5): the platform's, an
@@ -303,7 +304,7 @@ func truncateFeedError(err string) string {
 	if len(err) <= 160 {
 		return err
 	}
-	return err[:157] + "…"
+	return textclip.Clip(err, 157, "…")
 }
 
 // execFeedsAllowedForCaller reports whether the PUT body's feed list is

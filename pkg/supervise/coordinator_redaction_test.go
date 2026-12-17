@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
@@ -55,5 +56,32 @@ func TestTheSteerLineRedactsBeforeItCuts(t *testing.T) {
 	}
 	if !strings.Contains(got, placeholder[:10]) {
 		t.Errorf("the logged steer shows no placeholder where the value was: %q", got)
+	}
+}
+
+// The steer line cuts the steer at 120 bytes on a rune boundary: a
+// multi-byte rune straddling the cut is dropped whole, never logged as half
+// its bytes.
+func TestTheSteerLineCutsOnARuneBoundary(t *testing.T) {
+	var buf bytes.Buffer
+	logger := iterlog.New(iterlog.LevelInfo, &buf)
+	c := New(&fakeObserver{ch: make(chan *store.Event)}, &recordInjector{}, "r1", Spec{Name: "wd"}, &stubEval{}, logger)
+	if c == nil {
+		t.Fatal("New returned nil")
+	}
+	head := strings.Repeat("y", 119)
+	if err := c.inject(head+"é then rerun the suite", "test-trigger"); err != nil {
+		t.Fatalf("inject: %v", err)
+	}
+
+	got := buf.String()
+	if !strings.Contains(got, "steered run r1") {
+		t.Fatalf("the steer line never reached the log, so this test proves nothing: %q", got)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("the steer line is not valid UTF-8: %q", got)
+	}
+	if !strings.Contains(got, ": "+head+"…") {
+		t.Fatalf("the steer line does not end the cut steer on the rune before the cut: %q", got)
 	}
 }

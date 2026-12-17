@@ -10,6 +10,7 @@ import (
 	"github.com/iterion-cloud/iterion/pkg/dispatcher/native"
 	"github.com/iterion-cloud/iterion/pkg/runview"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // finalOutputCacheMax bounds the memo so a long-lived studio can't leak: past
@@ -213,7 +214,7 @@ func (b *pipelineProjectionBuilder) cachedFinalOutput(run *store.Run) string {
 			return out
 		}
 	}
-	out := pipelineTruncate(b.finalOutput(run), pipelineOutputMaxLen)
+	out := textclip.Clip(b.finalOutput(run), pipelineOutputMaxLen, "…")
 	if b.finalOutputMemo != nil {
 		b.finalOutputMemo.put(run.ID, out)
 	}
@@ -500,13 +501,6 @@ func stringMapToAny(in map[string]string) map[string]any {
 	return out
 }
 
-func pipelineTruncate(s string, max int) string {
-	if max <= 0 || len(s) <= max {
-		return s
-	}
-	return s[:max] + "…"
-}
-
 // compactPipelineTitle turns any selected label into a bounded, single-line
 // card title. Inputs can legitimately contain entire Markdown briefs; those
 // belong in EntryInput, not in the board title or its JSON payload.
@@ -664,7 +658,7 @@ func titleFromContentInputs(inputs map[string]any) string {
 	// Last-resort content: a short prose field, truncated so it can't blow the card.
 	for _, k := range []string{"hook", "angle", "summary", "place", "period"} {
 		if s := get(k); s != "" {
-			return pipelineTruncate(s, 80)
+			return textclip.Clip(s, 80, "…")
 		}
 	}
 	return ""

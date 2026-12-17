@@ -13,6 +13,7 @@ import (
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // turnDebounce coalesces a burst of turn-boundary events (a node firing
@@ -843,7 +844,7 @@ func (c *Coordinator) inject(text, triggerFP string) error {
 	// CUTS it: the pass runs first, because a cut hands the run's matcher
 	// half a secret, which no matcher recognises (iterlog.WithRedactor's
 	// own trap). The record's own pass is then a no-op.
-	c.info("supervise[%s]: 📨 steered run %s (node=%q): %s", c.spec.Name, c.runID, scopeNode, truncate(c.logger.Redact(text), 120))
+	c.info("supervise[%s]: 📨 steered run %s (node=%q): %s", c.spec.Name, c.runID, scopeNode, textclip.Clip(c.logger.Redact(text), 120, "…"))
 	return nil
 }
 
@@ -857,11 +858,4 @@ func (c *Coordinator) warn(format string, args ...any) {
 	if c.logger != nil {
 		c.logger.Warn(format, args...)
 	}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

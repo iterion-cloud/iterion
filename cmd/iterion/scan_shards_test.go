@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
 )
@@ -262,5 +267,38 @@ func TestAwaitTerminal_PreDispatchFailureDoesNotHang(t *testing.T) {
 	}
 	if !strings.Contains(results[0].Error, "build launch request") {
 		t.Errorf("error = %q, want the original pre-dispatch error preserved (not a timeout)", results[0].Error)
+	}
+}
+
+// A server refusal reaches the shard report as an excerpt of its body: the
+// excerpt is cut back to a rune start, so a multi-byte rune straddling the
+// 512-byte budget never leaves half its bytes in the report.
+func TestDispatchCloud_RefusalExcerptKeepsRunesWhole(t *testing.T) {
+	body := strings.Repeat("x", 511) + "é and the rest of the refusal"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("ITERION_SERVER_URL", srv.URL)
+	t.Setenv("ITERION_SERVER_TOKEN", "")
+	workflow := filepath.Join(t.TempDir(), "scan.bot")
+	if err := os.WriteFile(workflow, []byte("workflow scan {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := scanShardsOpts.workflow
+	scanShardsOpts.workflow = workflow
+	t.Cleanup(func() { scanShardsOpts.workflow = prev })
+
+	results := dispatchCloud(context.Background(), planShards([]string{"a.go"}, 1, "parent-1"), nil)
+	if len(results) != 1 {
+		t.Fatalf("results = %d, want 1", len(results))
+	}
+	got := results[0].Error
+	if !utf8.ValidString(got) {
+		t.Fatalf("the shard error is not valid UTF-8: %q", got)
+	}
+	if want := "server returned 500: " + strings.Repeat("x", 511) + "...(truncated)"; got != want {
+		t.Fatalf("shard error = %q, want %q", got, want)
 	}
 }

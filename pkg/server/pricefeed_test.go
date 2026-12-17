@@ -528,3 +528,39 @@ func TestPriceFeedURLRedactionAndLateFailure(t *testing.T) {
 		t.Fatalf("the late failing refresh reverted the successful state: %+v", state)
 	}
 }
+
+// The stored refresh error a member reads is cut to 160 bytes on a rune
+// boundary: a multi-byte rune straddling the cut is dropped whole, never
+// served as half its bytes (which the JSON encoder would turn into U+FFFD).
+func TestPriceFeedViewErrorExcerptKeepsRunesWhole(t *testing.T) {
+	s, _ := priceFeedFixtureServer(t)
+	feed := liteLLMStub(t, 0.6, 1.8)
+	docID := pricefeed.TeamConfigDocID("team1")
+	if err := s.priceFeedConfigs.Put(context.Background(), docID, &pricefeed.ConfigRecord{Feeds: []pricefeed.FeedConfig{feed}}); err != nil {
+		t.Fatal(err)
+	}
+	head := strings.Repeat("x", 156)
+	state := &pricefeed.StateRecord{
+		Feed: feed.Name, Type: feed.Type, Status: pricefeed.StateFailing,
+		LastAttempt: time.Now(), LastError: head + "€ while fetching the tariff table", UpdatedAt: time.Now(),
+	}
+	if err := s.priceFeedStates.Put(context.Background(), pricefeed.StateDocID(docID, feed.Name), state); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	s.handleGetTeamPriceFeeds(w, priceFeedReq(asUser("u-teamadmin"), "GET", "/api/teams/team1/price-feeds", ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET = %d: %s", w.Code, w.Body.String())
+	}
+	var view priceFeedsView
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode view: %v", err)
+	}
+	if len(view.Feeds) != 1 {
+		t.Fatalf("feeds = %d, want 1: %s", len(view.Feeds), w.Body.String())
+	}
+	if got, want := view.Feeds[0].LastError, head+"…"; got != want {
+		t.Fatalf("last_error = %q, want %q", got, want)
+	}
+}

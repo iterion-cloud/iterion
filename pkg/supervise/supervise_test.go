@@ -210,18 +210,6 @@ func TestIsTerminal(t *testing.T) {
 	}
 }
 
-func TestTruncate(t *testing.T) {
-	if got := truncate("short", 10); got != "short" {
-		t.Errorf("truncate short = %q", got)
-	}
-	if got := truncate("exact", 5); got != "exact" {
-		t.Errorf("truncate exact-length = %q", got)
-	}
-	if got := truncate("abcdef", 3); got != "abc…" {
-		t.Errorf("truncate = %q; want %q", got, "abc…")
-	}
-}
-
 func TestFormatOperatorMessages(t *testing.T) {
 	if got := FormatOperatorMessages(nil); got != "" {
 		t.Errorf("empty slice = %q; want empty string", got)

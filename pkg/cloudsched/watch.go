@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // StallCause names which of the schedule row's own health fields shows the
@@ -123,9 +124,5 @@ func fingerprint(s string) string {
 
 // truncateReason bounds an error excerpt carried into an alert.
 func truncateReason(s string) string {
-	const limit = 300
-	if len(s) <= limit {
-		return s
-	}
-	return s[:limit] + "…"
+	return textclip.Clip(s, 300, "…")
 }

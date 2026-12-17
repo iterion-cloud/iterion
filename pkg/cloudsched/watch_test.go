@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/schedgate"
 )
@@ -94,6 +95,27 @@ func TestAssessScheduleStall(t *testing.T) {
 				t.Fatalf("reason = %q, want the bot, the cron and %q", got.Reason, tc.wantReason)
 			}
 		})
+	}
+}
+
+// The launch error a stall carries is cut at 300 bytes on a rune boundary:
+// a multi-byte rune straddling the cut is dropped whole, never sent to the
+// operator's channel as half its bytes.
+func TestAssessScheduleStallReasonKeepsRunesWhole(t *testing.T) {
+	now := time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC)
+	errAt := now.Add(-3 * time.Hour)
+	head := strings.Repeat("e", 299)
+	sb := ScheduledBot{ID: "sb-1", BotID: "feed-watch", Cron: "0 7 * * *",
+		NextFireAt: now.Add(22 * time.Hour), LastError: head + "😀 and the rest of the refusal", LastErrorAt: &errAt}
+	st := AssessScheduleStall(sb, now, 2*time.Hour)
+	if st == nil || st.Cause != StallLaunchRefused {
+		t.Fatalf("stall = %+v, want a launch refusal", st)
+	}
+	if !utf8.ValidString(st.Reason) {
+		t.Fatalf("the stall reason is not valid UTF-8: %q", st.Reason)
+	}
+	if !strings.HasSuffix(st.Reason, "last_error: "+head+"…") {
+		t.Fatalf("the stall reason does not end the excerpt on the rune before the cut: %q", st.Reason)
 	}
 }
 
