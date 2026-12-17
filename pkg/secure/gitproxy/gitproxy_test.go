@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/iterion-cloud/iterion/pkg/secure/gitproxy/gitproxytest"
 )
 
 // startEchoListener starts a loopback TCP listener standing in for an
@@ -137,6 +139,39 @@ func TestCloneGuardProxyAllowPrivateTunnels(t *testing.T) {
 	}
 	if strings.TrimSpace(echoed) != "ping" {
 		t.Fatalf("tunnel echo = %q; want ping", echoed)
+	}
+}
+
+// The proxy tries every address the guard admits, in the answer's order: a
+// name whose first address does not connect (the IPv6 loopback, where
+// nothing listens) still tunnels to the next (the IPv4 loopback the origin
+// listens on).
+func TestCloneGuardProxyFailsOverToTheNextAdmittedAddress(t *testing.T) {
+	echoAddr := startEchoListener(t)
+	_, port, err := net.SplitHostPort(echoAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := gitproxytest.Answers{"git.dual.test": {"::1", "127.0.0.1"}}
+	endpoint, shutdown, err := Start("git.dual.test", Options{Strict: false, Resolver: res})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer shutdown()
+
+	conn, token := dialProxy(t, endpoint)
+	status, r := connectStatus(t, conn, "git.dual.test:"+port, token, true)
+	if !strings.Contains(status, "200") {
+		t.Fatalf("CONNECT status = %q; want 200 through the second address", status)
+	}
+	if line, err := r.ReadString('\n'); err != nil || strings.TrimSpace(line) != "" {
+		t.Fatalf("expected empty line after 200, got %q err=%v", line, err)
+	}
+	if _, err := conn.Write([]byte("ping\n")); err != nil {
+		t.Fatalf("write through tunnel: %v", err)
+	}
+	if echoed, err := r.ReadString('\n'); err != nil || strings.TrimSpace(echoed) != "ping" {
+		t.Fatalf("tunnel echo = %q (%v); want ping", echoed, err)
 	}
 }
 

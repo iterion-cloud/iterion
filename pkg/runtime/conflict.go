@@ -24,7 +24,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+
+	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
 
 // ConflictHunk is a single `<<<<<<< … ======= … >>>>>>>` region inside
@@ -150,8 +153,8 @@ func unmergedPaths(repoRoot string) ([]string, error) {
 	return paths, nil
 }
 
-// unmergedEntry is one unmerged path and whether any of its index stages
-// records a symbolic link (mode 120000).
+// unmergedEntry is one unmerged path and whether its index records a
+// symbolic link the resolver would show or write (recordsLink).
 type unmergedEntry struct {
 	path string
 	link bool
@@ -159,6 +162,19 @@ type unmergedEntry struct {
 
 // gitLinkMode is the index mode of a symbolic link.
 const gitLinkMode = "120000"
+
+// mergeBaseStage is the index stage of the merge base's version of an
+// unmerged path; stages 2 and 3 are ours and theirs, 0 a resolved entry.
+const mergeBaseStage = "1"
+
+// recordsLink reports whether an index entry of the given mode and stage
+// makes its path a symbolic link for the resolver: a link at any stage but
+// the merge base's. The worktree holds ours or theirs, or the resolved
+// entry, never the base, so a base that was a link turns no conflict of
+// two regular files into a refusal.
+func recordsLink(mode, stage string) bool {
+	return mode == gitLinkMode && stage != mergeBaseStage
+}
 
 // unmergedEntries is unmergedPaths with each path's link flag, in git's
 // order.
@@ -179,7 +195,7 @@ func unmergedEntries(repoRoot string) ([]unmergedEntry, error) {
 	index := map[string]int{}
 	var entries []unmergedEntry
 	for _, rec := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
-		mode, path, ok := indexRecord(rec)
+		mode, stage, path, ok := indexRecord(rec)
 		if !ok {
 			continue
 		}
@@ -189,32 +205,36 @@ func unmergedEntries(repoRoot string) ([]unmergedEntry, error) {
 			index[path] = i
 			entries = append(entries, unmergedEntry{path: path})
 		}
-		if mode == gitLinkMode {
+		if recordsLink(mode, stage) {
 			entries[i].link = true
 		}
 	}
 	return entries, nil
 }
 
-// indexRecord splits one `ls-files -s`/`-u` record into its mode and path.
-func indexRecord(rec string) (mode, path string, ok bool) {
+// indexRecord splits one `ls-files -s`/`-u` record
+// (`<mode> <object> <stage>\t<path>`) into its mode, stage and path.
+func indexRecord(rec string) (mode, stage, path string, ok bool) {
 	tab := strings.IndexByte(rec, '\t')
 	if tab < 0 || tab+1 >= len(rec) {
-		return "", "", false
+		return "", "", "", false
 	}
-	mode, _, _ = strings.Cut(rec[:tab], " ")
-	return mode, rec[tab+1:], true
+	fields := strings.Fields(rec[:tab])
+	if len(fields) != 3 {
+		return "", "", "", false
+	}
+	return fields[0], fields[2], rec[tab+1:], true
 }
 
-// indexRecordsLink reports whether any index entry of path (any stage)
-// records a symbolic link.
+// indexRecordsLink reports whether the index records path as a symbolic
+// link for the resolver (recordsLink, at any of its stages).
 func indexRecordsLink(repoRoot, path string) (bool, error) {
 	out, stderr, err := runGit(repoRoot, "ls-files", "-s", "-z", "--", ":(literal)"+path)
 	if err != nil {
 		return false, fmt.Errorf("git ls-files -s %s: %v\nstderr: %s", path, err, stderr)
 	}
 	for _, rec := range strings.Split(out, "\x00") {
-		if mode, p, ok := indexRecord(rec); ok && p == path && mode == gitLinkMode {
+		if mode, stage, p, ok := indexRecord(rec); ok && p == path && recordsLink(mode, stage) {
 			return true, nil
 		}
 	}
@@ -234,23 +254,82 @@ func errConflictNotRegular(path string) error {
 	return fmt.Errorf("%s is not a regular file; resolve it with git", path)
 }
 
-// readConflictFile reads the worktree content of the conflicted path
-// through root: a path the index records as a link is refused, the path is
-// resolved inside the repository only, its final component must be a
-// regular file (Lstat), and the file opened must be that same file.
-func readConflictFile(root *os.Root, path string, link bool) ([]byte, error) {
+// errConflictLinkedParent is the refusal of a conflicted path one of whose
+// parent directories is a symbolic link, or is not the directory the walk
+// saw: the path would be reached through another directory of the
+// repository than the one it names.
+func errConflictLinkedParent(path string) error {
+	return fmt.Errorf("%s lies under a symbolic link or a directory that changed; resolve it with git", path)
+}
+
+// errConflictHardLinked is the refusal of a conflicted file that has other
+// names (hard links): its bytes are those of another path too.
+func errConflictHardLinked(path string) error {
+	return fmt.Errorf("%s has other names (hard links); resolve it with git", path)
+}
+
+// conflictParent opens, under root, the directory holding the conflicted
+// path and returns it with the path's last component. Each parent
+// component is opened as the very entry Lstat saw there (os.SameFile): a
+// symbolic link has an entry of its own, distinct from the directory it
+// names, so a parent that is a link, or that became one meanwhile, is
+// refused. os.Root alone keeps a path inside the repository but follows a
+// link from one of its directories to another, .git included. The caller
+// closes the returned root.
+func conflictParent(root *os.Root, path string) (*os.Root, string, error) {
+	parts := strings.Split(filepath.ToSlash(path), "/")
+	cur, err := root.OpenRoot(".")
+	if err != nil {
+		return nil, "", err
+	}
+	for _, comp := range parts[:len(parts)-1] {
+		fi, err := cur.Lstat(comp)
+		if err != nil {
+			_ = cur.Close()
+			return nil, "", err
+		}
+		sub, err := cur.OpenRoot(comp)
+		_ = cur.Close()
+		if err != nil {
+			return nil, "", err
+		}
+		opened, err := sub.Stat(".")
+		if err != nil {
+			_ = sub.Close()
+			return nil, "", err
+		}
+		if !os.SameFile(fi, opened) {
+			_ = sub.Close()
+			return nil, "", errConflictLinkedParent(path)
+		}
+		cur = sub
+	}
+	return cur, parts[len(parts)-1], nil
+}
+
+// readConflictFile reads at most limit bytes of the worktree content of the
+// conflicted path through root: a path the index records as a link is
+// refused, the path is resolved inside the repository only and through no
+// linked directory (conflictParent), its final component must be a regular
+// file (Lstat) with no other name, and the file opened must be that same
+// file. A file longer than limit is refused with over, never read whole.
+func readConflictFile(root *os.Root, path string, link bool, limit int64, over func(path string) error) ([]byte, error) {
 	if link {
 		return nil, errConflictLink(path)
 	}
-	name := filepath.FromSlash(path)
-	before, err := root.Lstat(name)
+	dir, name, err := conflictParent(root, path)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	before, err := dir.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
 	if !before.Mode().IsRegular() {
 		return nil, errConflictNotRegular(path)
 	}
-	f, err := root.Open(name)
+	f, err := dir.Open(name)
 	if err != nil {
 		return nil, err
 	}
@@ -258,11 +337,19 @@ func readConflictFile(root *os.Root, path string, link bool) ([]byte, error) {
 	if err := sameRegularFile(f, before, path); err != nil {
 		return nil, err
 	}
-	return io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, over(path)
+	}
+	return data, nil
 }
 
 // sameRegularFile refuses an opened file that is not the regular file
-// Lstat saw at its path: the entry changed in between.
+// Lstat saw at its path (the entry changed in between), and one that has
+// other names (hard links).
 func sameRegularFile(f *os.File, before os.FileInfo, path string) error {
 	opened, err := f.Stat()
 	if err != nil {
@@ -271,23 +358,31 @@ func sameRegularFile(f *os.File, before os.FileInfo, path string) error {
 	if !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
 		return errConflictNotRegular(path)
 	}
+	if hardLinked(opened) {
+		return errConflictHardLinked(path)
+	}
 	return nil
 }
 
 // writeConflictFile writes content to the conflicted path through root,
 // under readConflictFile's rules: a link-typed path is refused, the path
-// stays inside the repository, an existing entry must be a regular file and
-// is the file written, and an absent one is created, never opened through
-// an entry that appeared meanwhile.
+// stays inside the repository and reaches it through no linked directory,
+// an existing entry must be a regular file with no other name and is the
+// file written, and an absent one is created, never opened through an
+// entry that appeared meanwhile.
 func writeConflictFile(root *os.Root, path, content string, link bool) error {
 	if link {
 		return errConflictLink(path)
 	}
-	name := filepath.FromSlash(path)
-	before, err := root.Lstat(name)
+	dir, name, err := conflictParent(root, path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	before, err := dir.Lstat(name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		f, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err != nil {
 			return err
 		}
@@ -298,7 +393,7 @@ func writeConflictFile(root *os.Root, path, content string, link bool) error {
 	case !before.Mode().IsRegular():
 		return errConflictNotRegular(path)
 	}
-	f, err := root.OpenFile(name, os.O_WRONLY, 0)
+	f, err := dir.OpenFile(name, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -314,16 +409,59 @@ func writeConflictFile(root *os.Root, path, content string, link bool) error {
 	return errors.Join(werr, f.Close())
 }
 
+// EnvConflictMaxFileMB bounds, in MiB, the content of one conflicted file
+// ParseConflicts reads; EnvConflictMaxTotalMB bounds, in MiB, the content
+// of all the files of one listing. A file over either bound is listed with
+// its refusal in ReadErr and no content, never read whole.
+const (
+	EnvConflictMaxFileMB  = "ITERION_MERGE_CONFLICT_MAX_FILE_MB"
+	EnvConflictMaxTotalMB = "ITERION_MERGE_CONFLICT_MAX_TOTAL_MB"
+)
+
+// The default bounds of a conflict listing. The response repeats each
+// file's content in its hunks and JSON escapes it, so the bytes served are
+// a small multiple of the bytes read.
+const (
+	defaultConflictMaxFileMB  = 8
+	defaultConflictMaxTotalMB = 16
+)
+
+// conflictBoundMB reads the MiB bound env names, as the process inherited
+// it (a project .env never speaks for it): unset is def, anything but a
+// positive whole number of MiB is an error naming the variable.
+func conflictBoundMB(env string, def int64) (int64, error) {
+	raw := strings.TrimSpace(envtrust.Inherited(env))
+	if raw == "" {
+		return def << 20, nil
+	}
+	mb, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || mb <= 0 || mb > 1<<42 {
+		return 0, fmt.Errorf("%s=%q: want a positive whole number of MiB", env, raw)
+	}
+	return mb << 20, nil
+}
+
 // ParseConflicts inspects the worktree at repoRoot and returns the
 // current conflict state. The Files list is empty when nothing is
 // conflicted — callers should treat that as "no conflicts to resolve"
 // rather than an error. Each file is read through readConflictFile: a
-// path the index records as a symbolic link, or whose worktree entry is
-// not a regular file inside repoRoot, is listed with its refusal in
-// ReadErr and no content.
+// path the index records as a symbolic link, whose worktree entry is not a
+// regular file reached inside repoRoot through no linked directory, which
+// has other names, or whose content exceeds the bound of one file
+// (EnvConflictMaxFileMB) or what the files listed before it leave of the
+// listing's (EnvConflictMaxTotalMB) is listed with its refusal in ReadErr
+// and no content.
 func ParseConflicts(repoRoot string) (ConflictDetail, error) {
 	if repoRoot == "" {
 		return ConflictDetail{}, fmt.Errorf("repo root required")
+	}
+	maxFile, err := conflictBoundMB(EnvConflictMaxFileMB, defaultConflictMaxFileMB)
+	if err != nil {
+		return ConflictDetail{}, err
+	}
+	maxTotal, err := conflictBoundMB(EnvConflictMaxTotalMB, defaultConflictMaxTotalMB)
+	if err != nil {
+		return ConflictDetail{}, err
 	}
 	entries, err := unmergedEntries(repoRoot)
 	if err != nil {
@@ -338,14 +476,26 @@ func ParseConflicts(repoRoot string) (ConflictDetail, error) {
 		return ConflictDetail{}, fmt.Errorf("open repo root: %w", err)
 	}
 	defer root.Close()
+	overFile := func(path string) error {
+		return fmt.Errorf("%s is larger than the %d MiB of one file the resolver reads (%s); resolve it with git", path, maxFile>>20, EnvConflictMaxFileMB)
+	}
+	overTotal := func(path string) error {
+		return fmt.Errorf("%s was not read: with the files listed before it, it exceeds the %d MiB the resolver reads in one listing (%s); resolve it with git", path, maxTotal>>20, EnvConflictMaxTotalMB)
+	}
+	left := maxTotal
 	for _, e := range entries {
 		cf := ConflictFile{Path: e.path}
-		raw, readErr := readConflictFile(root, e.path, e.link)
+		limit, over := maxFile, overFile
+		if left < maxFile {
+			limit, over = left, overTotal
+		}
+		raw, readErr := readConflictFile(root, e.path, e.link, limit, over)
 		if readErr != nil {
 			cf.ReadErr = readErr.Error()
 			files = append(files, cf)
 			continue
 		}
+		left -= int64(len(raw))
 		cf.Content = string(raw)
 		cf.Hunks = parseConflictHunks(cf.Content)
 		files = append(files, cf)

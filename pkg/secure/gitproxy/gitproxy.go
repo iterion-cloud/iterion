@@ -75,18 +75,30 @@ func numericLabel(label string) bool {
 	return true
 }
 
-// Resolve judges host for a git connect: CheckHost and httpdial.CheckHost
+// Resolve judges host for a git connect and returns the first address it
+// admits (ResolveAll).
+func Resolve(ctx context.Context, res httpdial.HostResolver, host string, strict bool) (net.IP, error) {
+	ips, err := ResolveAll(ctx, res, host, strict)
+	if err != nil {
+		return nil, err
+	}
+	return ips[0], nil
+}
+
+// ResolveAll judges host for a git connect: CheckHost and httpdial.CheckHost
 // (the refusals made before any lookup, which name the host as given), then
-// httpdial.ResolvePublicHostWith (strict: public unicast only). A refusal of
-// a name's answer names the host alone, never the address it resolved to: the proxy
-// answers a refused connect with this text, and git hands it on to whoever
-// named the host. A refusal that the address is not public wraps
+// httpdial.ResolvePublicHostsWith (strict: public unicast only), which
+// returns every address of the answer, in its order, once all of them pass.
+// A refusal of a name's answer names the host alone, never the address it
+// resolved to: the proxy answers a refused connect with this text, and git
+// hands it on to whoever named the host. A refusal that the address is not
+// public wraps
 // httpdial.ErrNotPublic; any other refusal of an answer (an
 // IPv4-compatible address, refused at every strictness) does not. A lookup
 // failure is reported without the DNS server's or this host's address: it
 // says the name does not resolve, or that the lookup failed. A nil res is
 // the system resolver.
-func Resolve(ctx context.Context, res httpdial.HostResolver, host string, strict bool) (net.IP, error) {
+func ResolveAll(ctx context.Context, res httpdial.HostResolver, host string, strict bool) ([]net.IP, error) {
 	if err := CheckHost(host); err != nil {
 		return nil, err
 	}
@@ -96,9 +108,9 @@ func Resolve(ctx context.Context, res httpdial.HostResolver, host string, strict
 	if res == nil {
 		res = net.DefaultResolver
 	}
-	ip, err := httpdial.ResolvePublicHostWith(ctx, res, host, strict)
+	ips, err := httpdial.ResolvePublicHostsWith(ctx, res, host, strict)
 	if err == nil {
-		return ip, nil
+		return ips, nil
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
@@ -157,17 +169,21 @@ func ParseHTTP(raw string) (*url.URL, string, error) {
 type Options struct {
 	// Strict admits only a public unicast address at connect time
 	// (httpdial.ResolvePublicHost). False is an operator's escape hatch for
-	// a forge on a private network: the dial then takes the first address
-	// the name resolves to.
+	// a forge on a private network: the dial then takes the addresses the
+	// name resolves to, whatever their range.
 	Strict bool
 	// Resolver answers the connect-time lookup. Nil is the system resolver.
 	Resolver httpdial.HostResolver
 }
 
 // Start serves a loopback CONNECT proxy whose allowlist holds host alone and
-// whose every dial goes to the address Resolve admits for the requested
+// whose every dial goes to an address ResolveAll admits for the requested
 // host, judged at the moment of the connect: a DNS answer that changes
-// after the caller's pre-check meets the same guard again. A request for any
+// after the caller's pre-check meets the same guard again. The addresses
+// are tried in the answer's order until one connects (a dual-stack name
+// whose first address is unreachable from this host still connects), and a
+// dial that connects to none reports the first address's failure, as
+// net.Dialer does for a name. A request for any
 // other host, a redirect target or a packfile URI included, is refused
 // 403. The proxy requires the token its endpoint carries, so no other
 // process rides its allowlist. host must be a DNS name or an IP literal
@@ -193,15 +209,24 @@ func Start(host string, opts Options) (endpoint string, shutdown func(), err err
 			if err != nil {
 				return nil, err
 			}
-			ip, err := Resolve(ctx, opts.Resolver, h, opts.Strict)
+			ips, err := ResolveAll(ctx, opts.Resolver, h, opts.Strict)
 			if err != nil {
 				return nil, err
 			}
-			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			if err != nil {
-				return nil, &connError{op: "connect to", target: addr, err: addressFree(err)}
+			var first error
+			for _, ip := range ips {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if err == nil {
+					return &addressFreeConn{Conn: conn, target: addr}, nil
+				}
+				if first == nil {
+					first = err
+				}
+				if ctx.Err() != nil {
+					break
+				}
 			}
-			return &addressFreeConn{Conn: conn, target: addr}, nil
+			return nil, &connError{op: "connect to", target: addr, err: addressFree(first)}
 		},
 	})
 	if err != nil {

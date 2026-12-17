@@ -434,6 +434,24 @@ start the server rather than read as the default.
 | `ITERION_MARKETPLACE_ALLOW_PRIVATE` | `1` admits a cloud [marketplace](cloud-rest-api.md) submission or download whose `repo_url` host is not public — loopback, private, link-local, shared, a cloud metadata address, or a name no public host carries — for a marketplace fed from a forge on the server's own network. Without it the cloud clone refuses such a host before git runs. The clone takes `https://` sources only, follows no redirect, reads none of the server's git config (files or `GIT_CONFIG_*` environment), `.netrc` or askpass program, and goes through a loopback proxy that admits the submitted host alone and judges its address again at connect time; the hatch makes that judgement non-strict and keeps the one-host proxy. The proxy dials the forge itself: an egress proxy the operator sets (`HTTPS_PROXY`, `ALL_PROXY`) is not used, as for [outbound callbacks](outbound-callbacks.md). Read per clone, inherited only: a value a project `.env` planted does not lift the guard. | unset (public hosts only) |
 | `ITERION_RUNNER_CLONE_ALLOW_PRIVATE` | `1` admits a repo-targeted run whose repository host is not public — loopback, private, link-local, shared, a cloud metadata address, or a name no public host carries — for a forge on the platform's own network. Read by the runner for its clone, and by the cloud server for the merge of such a run: the server clones, fetches and pushes over `https://` only, follows no redirect, reads none of the server's git config (files or `GIT_CONFIG_*` environment), `.netrc` or askpass program (the run's forge credential is the only one offered), and goes through a loopback proxy that admits the repository's host alone and judges its address again at connect time; the hatch makes that judgement non-strict and keeps the one-host proxy. The merge's proxy dials the forge itself: an egress proxy the operator sets (`HTTPS_PROXY`, `ALL_PROXY`) is not used, as for [outbound callbacks](outbound-callbacks.md). Set it on both the runner and the server. On the server, read per merge, inherited only. | unset (public hosts only) |
 
+## Merge conflict listing (server)
+
+The bounds of what one listing of a run's merge conflicts reads
+(`GET /api/runs/{id}/merge/conflicts`, and the resolver agent before it asks
+its model). A file over a bound is listed with a `read_err` naming the
+variable and no content, never read whole: resolve it with git, or raise the
+bound. The resolver agent neither shows such a file to its model nor writes
+its answer for it. The response repeats a file's content in its hunks and
+JSON-escapes it, so it serves a small multiple of what it reads. Read per
+listing, inherited only (a project `.env` never sets them); a value that is
+not a positive whole number of MiB fails the listing with an error naming the
+variable.
+
+| Variable | Effect | Default |
+|---|---|---|
+| `ITERION_MERGE_CONFLICT_MAX_FILE_MB` | Largest conflicted file, in MiB, the listing reads. | `8` |
+| `ITERION_MERGE_CONFLICT_MAX_TOTAL_MB` | Content, in MiB, the listing reads across all its files, in path order: once the files listed first have used it, the next ones are refused. | `16` |
+
 ## Merge gate (server)
 
 The cadence of the [merge-gate sweep](merge-gate.md#two-triggers-because-one-event-is-not-a-guarantee),

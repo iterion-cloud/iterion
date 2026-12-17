@@ -83,17 +83,12 @@ var hostConfigFree sync.Map
 // applies. A server-side clone of a repository someone else controls
 // registers here, so a merge driver, filter or other program its
 // attributes select can only be one the clone's own config defines.
+// A registration lasts for the process's life, the repository removed or
+// not: a removal racing a new clone at the same root never leaves that
+// clone's commands on the host's config. Each registration holds one path.
 func IsolateFromHostConfig(root string) {
 	if root != "" {
 		hostConfigFree.Store(filepath.Clean(root), struct{}{})
-	}
-}
-
-// ForgetHostConfigIsolation drops root's IsolateFromHostConfig
-// registration, once the repository is gone.
-func ForgetHostConfigIsolation(root string) {
-	if root != "" {
-		hostConfigFree.Delete(filepath.Clean(root))
 	}
 }
 

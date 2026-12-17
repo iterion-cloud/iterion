@@ -222,10 +222,13 @@ func (s *Service) knownMergeRoot(runID string) string {
 	return dir
 }
 
+// removeRepoTargetedMergeRoot removes runID's merge clone. The root keeps
+// its isolation from the host's git config (runtime.IsolateFromHostConfig):
+// a merge of the same run may already hold the root, and clones into it
+// after this removal.
 func (s *Service) removeRepoTargetedMergeRoot(runID string) {
 	if dir := s.knownMergeRoot(runID); dir != "" {
 		_ = os.RemoveAll(dir)
-		runtime.ForgetHostConfigIsolation(dir)
 	}
 }
 

@@ -89,10 +89,6 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 	// spec, and a credential-less host would otherwise answer "no LLM
 	// credential" (500) before the policy refusal (403) ever ran — the
 	// order the boundary witness pins on a blanked environment.
-	// The boundary refusal precedes every model question: it needs no
-	// spec, and a credential-less host would otherwise answer "no LLM
-	// credential" (500) before the policy refusal (403) ever ran — the
-	// order the boundary witness pins on a blanked environment.
 	if err := contentBoundaryRefusal(r.ContentBoundary); err != nil {
 		return nil, err
 	}
@@ -102,9 +98,9 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 	if r.MergeStatus != store.MergeStatusConflicted {
 		return nil, fmt.Errorf("run %q has no pending conflict (merge_status=%q)", runID, r.MergeStatus)
 	}
-	repoRoot := mergeRepoRoot(r)
-	if repoRoot == "" {
-		return nil, fmt.Errorf("run %q has no resolvable repo root", runID)
+	repoRoot, err := s.mergeRootOf(r)
+	if err != nil {
+		return nil, err
 	}
 	det, err := runtime.ParseConflicts(repoRoot)
 	if err != nil {
@@ -118,6 +114,10 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 			PendingMessage:   r.PendingMergeMessage,
 			PendingMergeInto: r.PendingMergeInto,
 		}, nil
+	}
+	readable, unread := readConflicts(det.Files)
+	if len(readable) == 0 {
+		return nil, fmt.Errorf("no conflicted file the resolver can read — resolve them with git: %s", strings.Join(unread, "; "))
 	}
 
 	registry := auxllm.Registry()
@@ -133,7 +133,7 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 		return nil, fmt.Errorf("resolve model %q: %w", spec, err)
 	}
 
-	prompt, err := buildResolverPrompt(det.Files)
+	prompt, err := buildResolverPrompt(readable)
 	if err != nil {
 		return nil, fmt.Errorf("build prompt: %w", err)
 	}
@@ -155,8 +155,8 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 	// conflict set (skip them silently) but require at least one
 	// staged file — otherwise the operator clicked the button and
 	// nothing happened, which is worse than a clear error.
-	shown := make(map[string]runtime.ConflictFile, len(det.Files))
-	for _, f := range det.Files {
+	shown := make(map[string]runtime.ConflictFile, len(readable))
+	for _, f := range readable {
 		shown[f.Path] = f
 	}
 	// The model call above runs outside the host's hold on the repository,
@@ -176,6 +176,21 @@ func (s *Service) resolveAllConflictsWithAgent(ctx context.Context, runID, model
 		PendingMessage:   current.PendingMergeMessage,
 		PendingMergeInto: current.PendingMergeInto,
 	}, nil
+}
+
+// readConflicts splits a conflict listing into the files whose content it
+// carries, the only ones the resolver shows the model and stages an answer
+// for, and the refusals of the others (ReadErr): a file the model never saw
+// is never overwritten with its answer.
+func readConflicts(files []runtime.ConflictFile) (readable []runtime.ConflictFile, unread []string) {
+	for _, f := range files {
+		if f.ReadErr != "" {
+			unread = append(unread, f.ReadErr)
+			continue
+		}
+		readable = append(readable, f)
+	}
+	return readable, unread
 }
 
 // ErrConflictSetChanged is an agent resolution answering a conflict that is

@@ -325,6 +325,11 @@ var operatorInfraNames = map[string]bool{
 	// (#3291): what data may cost the script file, "0" unbounding it, so
 	// no bot var may speak for it.
 	"ITERION_SCRIPT_DATA_SPILL_MAX": true,
+	// The bounds of a merge-conflict listing: what one conflicted file and
+	// one listing may cost the server that reads them. A stored bot var must
+	// never widen either.
+	"ITERION_MERGE_CONFLICT_MAX_FILE_MB":  true,
+	"ITERION_MERGE_CONFLICT_MAX_TOTAL_MB": true,
 	// The server-wide aggregate of concurrent readings and its refusal grace
 	// (#2693): bounds on what untrusted input may cost the PROCESS, 0
 	// removing the first. A stored bot var must never widen either.

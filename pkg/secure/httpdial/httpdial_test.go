@@ -290,6 +290,25 @@ func TestResolvePublicHostWith_StrictRefusesReservedNames(t *testing.T) {
 	}
 }
 
+// The guard hands a dialer every address it judged, in the answer's order,
+// once all of them pass; one refused address refuses the host, whichever
+// position it holds.
+func TestResolvePublicHostsWith_EveryJudgedAddressInOrder(t *testing.T) {
+	ctx := context.Background()
+	ips, err := ResolvePublicHostsWith(ctx, answering("2606:4700::1111", "140.82.112.3"), "forge.example.test", true)
+	if err != nil || len(ips) != 2 || !ips[0].Equal(net.ParseIP("2606:4700::1111")) || !ips[1].Equal(net.ParseIP("140.82.112.3")) {
+		t.Errorf("strict dual-stack answer = %v, %v; want both addresses in the answer's order", ips, err)
+	}
+	for _, answer := range [][]string{{"140.82.112.3", "10.0.0.7"}, {"10.0.0.7", "140.82.112.3"}} {
+		if ips, err := ResolvePublicHostsWith(ctx, answering(answer...), "forge.example.test", true); !errors.Is(err, ErrNotPublic) {
+			t.Errorf("strict %v = %v, %v; want the host refused, wrapping ErrNotPublic", answer, ips, err)
+		}
+	}
+	if ip, err := ResolvePublicHostWith(ctx, answering("2606:4700::1111", "140.82.112.3"), "forge.example.test", true); err != nil || !ip.Equal(net.ParseIP("2606:4700::1111")) {
+		t.Errorf("ResolvePublicHostWith = %v, %v; want the first judged address", ip, err)
+	}
+}
+
 // An IPv6-only network with DNS64 answers an IPv4-only host with a
 // 64:ff9b::/96 address synthesized beside its A record: the strict guard
 // judges the synthesized address by the IPv4 address it carries, so a public

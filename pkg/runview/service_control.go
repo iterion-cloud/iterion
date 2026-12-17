@@ -852,9 +852,9 @@ func (s *Service) ResolveMergeConflictFile(ctx context.Context, runID, path, con
 	if err := requireConflict(r, runID); err != nil {
 		return err
 	}
-	repoRoot := mergeRepoRoot(r)
-	if repoRoot == "" {
-		return fmt.Errorf("run %q has no resolvable repo root", runID)
+	repoRoot, err := s.mergeRootOf(r)
+	if err != nil {
+		return err
 	}
 	return s.underRepository(ctx, repoRoot, func() error {
 		paths, err := runtime.UnmergedPaths(repoRoot)
@@ -996,9 +996,8 @@ func mergeRepoRoot(r *store.Run) string {
 
 // loadRunForMerge fuses the three-step preamble shared by every
 // merge-side method: empty-runID rejection, LoadRun, and repo-root
-// resolution (with the empty-root rejection). Returns the resolved
-// repo root alongside the run so callers don't re-derive it. Error
-// values match what each call site previously returned inline.
+// resolution (mergeRootOf). Returns the resolved repo root alongside the
+// run so callers don't re-derive it.
 func (s *Service) loadRunForMerge(ctx context.Context, runID string) (*store.Run, string, error) {
 	if runID == "" {
 		return nil, "", errors.New("runview: run_id is required")
@@ -1007,16 +1006,26 @@ func (s *Service) loadRunForMerge(ctx context.Context, runID string) (*store.Run
 	if err != nil {
 		return nil, "", err
 	}
+	repoRoot, err := s.mergeRootOf(r)
+	if err != nil {
+		return nil, "", err
+	}
+	return r, repoRoot, nil
+}
+
+// mergeRootOf is the working tree every conflict method of r acts on: the
+// run's repository (mergeRepoRoot), or, for a repo-targeted run mid-conflict,
+// the server-side merge clone PerformMergeCtx materialised. A run with
+// neither is refused.
+func (s *Service) mergeRootOf(r *store.Run) (string, error) {
 	repoRoot := mergeRepoRoot(r)
 	if repoRoot == "" && r.RepoURL != "" && s.hasRepoTargetedMergeRoot(r.ID) {
-		// Repo-targeted run mid-conflict: the server-side merge clone
-		// (materialised by PerformMergeCtx) is the working tree.
 		repoRoot = s.repoTargetedMergeRoot(r.ID)
 	}
 	if repoRoot == "" {
-		return nil, "", fmt.Errorf("run %q has no resolvable repo root", runID)
+		return "", fmt.Errorf("run %q has no resolvable repo root", r.ID)
 	}
-	return r, repoRoot, nil
+	return repoRoot, nil
 }
 
 // requireConflict guards the three conflict-resolution methods
