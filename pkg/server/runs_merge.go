@@ -345,6 +345,9 @@ func (s *Server) handleGetMergeConflicts(w http.ResponseWriter, r *http.Request)
 	defer adm.release()
 	res, err := s.runs.GetMergeConflicts(r.Context(), id)
 	if err != nil {
+		if s.writeConflictPendingRefusal(w, r, err) {
+			return
+		}
 		s.httpErrorFor(w, r, http.StatusNotFound, "conflicts: %v", err)
 		return
 	}
@@ -396,7 +399,7 @@ func (s *Server) handleResolveMergeConflict(w http.ResponseWriter, r *http.Reque
 	}
 	defer adm.release()
 	if err := s.runs.ResolveMergeConflictFile(ctx, id, req.Path, req.Content); err != nil {
-		if s.writeActionFailure(w, r, a, err) || s.writeBotTreeWait(w, r, err) {
+		if s.writeActionFailure(w, r, a, err) || s.writeBotTreeWait(w, r, err) || s.writeConflictPendingRefusal(w, r, err) {
 			return
 		}
 		s.httpErrorFor(w, r, http.StatusConflict, "resolve: %v", err)
@@ -406,7 +409,7 @@ func (s *Server) handleResolveMergeConflict(w http.ResponseWriter, r *http.Reque
 	// without polling.
 	res, err := s.runs.GetMergeConflicts(ctx, id)
 	if err != nil {
-		if s.writeActionFailure(w, r, a, err) {
+		if s.writeActionFailure(w, r, a, err) || s.writeConflictPendingRefusal(w, r, err) {
 			return
 		}
 		s.httpErrorFor(w, r, http.StatusInternalServerError, "refresh: %v", err)
@@ -466,17 +469,18 @@ func (s *Server) handleResolveConflictWithAgent(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	// The agent holds the listing it showed its model, its prompt and the
-	// model request while the model answers, then re-reads the conflicts
-	// twice (runview.MergeConflictsAgentWeight).
+	// The agent's resolution is admitted for its first phase (the listing
+	// and the prompt), then resizes its share to each later one — the
+	// model call, the staging, its answer (runview.ConflictHold).
 	adm, ok := s.admitConflictListing(w, r, true)
 	if !ok {
 		return
 	}
 	defer adm.release()
-	res, err := s.runs.ResolveAllConflictsWithAgent(ctx, id, req.Model)
+	res, err := s.runs.ResolveAllConflictsWithAgent(runview.WithConflictHold(ctx, adm), id, req.Model)
 	if err != nil {
-		if s.writeActionFailure(w, r, a, err) || s.writeContentBoundaryRefusedError(w, r, "agent resolve", err) || s.writeBotTreeWait(w, r, err) {
+		if s.writeActionFailure(w, r, a, err) || s.writeContentBoundaryRefusedError(w, r, "agent resolve", err) || s.writeBotTreeWait(w, r, err) ||
+			s.writeConflictAdmissionRefusal(w, r, err) || s.writeConflictPendingRefusal(w, r, err) {
 			return
 		}
 		if errors.Is(err, runview.ErrConflictSetChanged) {

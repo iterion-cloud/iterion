@@ -13,16 +13,24 @@ import type {
 } from "./types";
 
 // The stable codes of a conflict listing's refusals: the server's
-// concurrent listings at their memory ceiling (503), and a malformed
-// conflict bound on the server (500).
+// concurrent listings at their memory ceiling (503), this team's listings at
+// their share of it (429), a pending merge recorded over its bound (409),
+// and a malformed conflict bound on the server (500).
 export const MERGE_CONFLICT_ADMISSION_CODE = "merge_conflict_admission";
+export const MERGE_CONFLICT_TEAM_SHARE_CODE = "merge_conflict_team_share";
+export const MERGE_PENDING_OVER_BOUND_CODE = "merge_pending_over_bound";
 export const MERGE_CONFLICT_BOUNDS_CODE = "merge_conflict_bounds";
 
-// A 5xx body carries its code and no message ("internal server error"), so
-// the conflict view shows these sentences for the coded refusals.
+// The conflict view shows these sentences for the coded refusals: a 5xx
+// body carries its code and no message ("internal server error"), and the
+// others name the server's variables where the operator needs them.
 const CONFLICT_REFUSALS: Record<string, string> = {
   [MERGE_CONFLICT_ADMISSION_CODE]:
     "The server is listing other merge conflicts at its memory ceiling — retry in a few seconds.",
+  [MERGE_CONFLICT_TEAM_SHARE_CODE]:
+    "This team's other merge-conflict listings hold its share of the server's memory — retry when one of them ends.",
+  [MERGE_PENDING_OVER_BOUND_CODE]:
+    "This merge recorded a commit message or target longer than a merge keeps — abort the merge and merge again with a shorter message.",
   [MERGE_CONFLICT_BOUNDS_CODE]:
     "The server's merge-conflict bounds are misconfigured (ITERION_MERGE_CONFLICT_MAX_FILE_MB, ITERION_MERGE_CONFLICT_MAX_TOTAL_MB) — ask its operator.",
 };

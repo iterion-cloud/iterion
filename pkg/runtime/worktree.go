@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
@@ -1023,28 +1024,38 @@ const (
 )
 
 // MaxSquashMessageBytes is the bound of a squash commit message: the
-// message the server builds is cut under it (boundSquashMessage, which
-// appends a note of under 256 bytes), and a merge request's own message
-// over it is refused.
+// message the server builds is cut to fit it, its truncation note included
+// (boundSquashMessage), and a merge request's own message over it is
+// refused — a request accepts every message the server can produce.
 const MaxSquashMessageBytes = maxSquashMessageBytes
 
-// boundSquashMessage cuts msg at a line boundary under maxSquashMessageBytes
-// and says so in the message itself — a silent cut would read as a complete
-// report that happens to stop. The title line always survives.
+// squashTruncationNote is the note boundSquashMessage appends to a message
+// it cut, naming the bytes it elided.
+func squashTruncationNote(elided int) string {
+	return fmt.Sprintf("\n\n[message truncated by iterion: %d bytes elided — the run's storage branch carries the full text]\n", elided)
+}
+
+// boundSquashMessage cuts msg so that it and its truncation note fit in
+// maxSquashMessageBytes, and says so in the message itself — a silent cut
+// would read as a complete report that happens to stop. The cut lands at a
+// line boundary when the title line fits; a title line longer than the
+// bound is itself cut, at a UTF-8 rune boundary.
 func boundSquashMessage(msg string) string {
 	if len(msg) <= maxSquashMessageBytes {
 		return msg
 	}
-	cut := strings.LastIndex(msg[:maxSquashMessageBytes], "\n")
-	if firstLine := strings.Index(msg, "\n"); cut < firstLine {
-		cut = firstLine
-	}
-	if cut < 0 {
-		cut = maxSquashMessageBytes
+	// The note is reserved at its widest: it names at most len(msg) elided
+	// bytes, so the cut message and its note stay within the bound.
+	budget := maxSquashMessageBytes - len(squashTruncationNote(len(msg)))
+	cut := strings.LastIndex(msg[:budget], "\n")
+	if firstLine := strings.Index(msg, "\n"); firstLine < 0 || firstLine >= budget {
+		cut = budget
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
 	}
 	kept := strings.TrimRight(msg[:cut], "\n")
-	return fmt.Sprintf("%s\n\n[message truncated by iterion: %d bytes elided — the run's storage branch carries the full text]\n",
-		kept, len(msg)-len(kept))
+	return kept + squashTruncationNote(len(msg)-len(kept))
 }
 
 // RunDisplayName returns the human-friendly label for a run: its

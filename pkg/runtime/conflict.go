@@ -579,11 +579,13 @@ const (
 	EnvConflictMaxTotalMB = "ITERION_MERGE_CONFLICT_MAX_TOTAL_MB"
 )
 
-// The default bounds of a conflict listing: 8 MiB read of one file, 32 MiB
-// held and served by the listing.
+// The default bounds of a conflict listing: 4 MiB read of one file, 16 MiB
+// held and served by the listing — a listing's weight under them (about
+// 48 MiB) fits one team's share of the listings' ceiling on a 1Gi server
+// (pkg/server/conflict_admission.go).
 const (
-	defaultConflictMaxFileMB  = 8
-	defaultConflictMaxTotalMB = 32
+	defaultConflictMaxFileMB  = 4
+	defaultConflictMaxTotalMB = 16
 )
 
 // maxConflictBoundMB is the largest bound, in MiB, either variable takes

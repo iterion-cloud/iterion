@@ -351,13 +351,13 @@ func TestConflictRefusals_NameNoServerPath(t *testing.T) {
 }
 
 // What one listing takes under the default bounds is what the operator
-// doc states: a 57 MiB hold, 32 MiB of files JSON.
+// doc states: a 29 MiB hold, 16 MiB of files JSON.
 func TestConflictListingBounds_Defaults(t *testing.T) {
 	t.Setenv(EnvConflictMaxFileMB, "")
 	t.Setenv(EnvConflictMaxTotalMB, "")
 	b, err := ConflictListingBounds()
-	if err != nil || b.Hold>>20 != 57 || b.FilesJSON != 32<<20 {
-		t.Fatalf("ConflictListingBounds() = %+v (hold %d MiB), %v; want a 57 MiB hold and 32 MiB of files JSON", b, b.Hold>>20, err)
+	if err != nil || b.Hold>>20 != 29 || b.FilesJSON != 16<<20 {
+		t.Fatalf("ConflictListingBounds() = %+v (hold %d MiB), %v; want a 29 MiB hold and 16 MiB of files JSON", b, b.Hold>>20, err)
 	}
 }
 

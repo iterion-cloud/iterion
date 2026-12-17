@@ -196,6 +196,14 @@ func TestMergeConflictsResponse_AppendJSONIsTheEncodersOutput(t *testing.T) {
 		if r.IntN(2) == 0 {
 			res.PendingMergeInto = randomResponseText(r, r.IntN(5))
 		}
+		switch r.IntN(3) {
+		case 0:
+			res.AgentSkipped = []AgentSkippedFile{}
+		case 1:
+			for range 1 + r.IntN(3) {
+				res.AgentSkipped = append(res.AgentSkipped, AgentSkippedFile{Path: randomResponseText(r, r.IntN(4)), Reason: randomResponseText(r, r.IntN(8))})
+			}
+		}
 		for range r.IntN(4) {
 			f := runtime.ConflictFile{Path: randomResponseText(r, 1+r.IntN(4)), Content: randomResponseText(r, r.IntN(12)), Hunks: randomHunks(r)}
 			if r.IntN(5) == 0 {
@@ -260,8 +268,8 @@ func TestFitResolverPrompt_ShowsTheModelWhatFitsItsBound(t *testing.T) {
 	if got := strings.Join(names, ","); got != "a.txt,b.txt,d.txt" {
 		t.Fatalf("shown %s, want a.txt,b.txt,d.txt", got)
 	}
-	if len(unread) != 2 || !strings.HasPrefix(unread[0], "big.txt ") || !strings.HasPrefix(unread[1], "c.txt ") || !strings.Contains(unread[1], EnvConflictAgentPromptMB) {
-		t.Fatalf("unread = %q, want big.txt and c.txt refused naming %s", unread, EnvConflictAgentPromptMB)
+	if len(unread) != 2 || unread[0].Path != "big.txt" || !strings.HasPrefix(unread[0].Reason, "big.txt ") || unread[1].Path != "c.txt" || !strings.Contains(unread[1].Reason, EnvConflictAgentPromptMB) {
+		t.Fatalf("unread = %+v, want big.txt and c.txt refused naming %s", unread, EnvConflictAgentPromptMB)
 	}
 	prompt, err := buildResolverPrompt(shown)
 	if err != nil {

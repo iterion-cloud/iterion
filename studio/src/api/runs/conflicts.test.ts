@@ -4,6 +4,8 @@ import {
   getMergeConflicts,
   MERGE_CONFLICT_ADMISSION_CODE,
   MERGE_CONFLICT_BOUNDS_CODE,
+  MERGE_CONFLICT_TEAM_SHARE_CODE,
+  MERGE_PENDING_OVER_BOUND_CODE,
   resolveMergeConflict,
   resolveMergeConflictWithAgent,
 } from "./conflicts";
@@ -33,6 +35,28 @@ describe("conflict route refusals", () => {
         status: 503,
         errorCode: MERGE_CONFLICT_ADMISSION_CODE,
         message: expect.stringMatching(/memory ceiling.*retry in a few seconds/),
+      });
+    }
+  });
+
+  it("says the team's share is held, for each route's 429", async () => {
+    for (const call of calls) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refusal(429, MERGE_CONFLICT_TEAM_SHARE_CODE)));
+      await expect(call()).rejects.toMatchObject({
+        status: 429,
+        errorCode: MERGE_CONFLICT_TEAM_SHARE_CODE,
+        message: expect.stringMatching(/team's .*share.*retry/),
+      });
+    }
+  });
+
+  it("says to abort and merge again, for each route's 409 on an over-bound pending merge", async () => {
+    for (const call of calls) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refusal(409, MERGE_PENDING_OVER_BOUND_CODE)));
+      await expect(call()).rejects.toMatchObject({
+        status: 409,
+        errorCode: MERGE_PENDING_OVER_BOUND_CODE,
+        message: expect.stringContaining("abort the merge and merge again"),
       });
     }
   });

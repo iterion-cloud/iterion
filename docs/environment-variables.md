@@ -457,28 +457,45 @@ routes a 500 (`merge_conflict_bounds`), the variable in the server log.
 
 Each request that lists conflicts — the three routes above — takes its
 weight of a ceiling of its own, never the DSL readings'
-([`ITERION_DSL_READ_ADMISSION_MAX_BYTES`](#reading-a-source)): about 90 MiB
-with the default bounds, about 285 MiB for the resolver agent, which holds
-three listings, its prompt and the model request while the model answers —
-until the request ends: the model client bounds the wait for an answer's
-headers (60s), not a stream's length, and a client that leaves cancels the
-call. Past the ceiling a request
-is refused at once with 503 + `Retry-After` (`merge_conflict_admission`).
-Once encoded, a response holds only its body, written under a deadline: a
-client that stops reading holds its share no longer than that. The resolver
-agent shows its model, in listing order, the files whose prompt stays under
-its bound; a file past it is neither shown nor written with an answer. The
-ceiling and the deadline are read once at server start: `0` removes either,
-and a value that is no count (no Go duration) keeps the default, said once
-on stderr as an error no log level silences.
+([`ITERION_DSL_READ_ADMISSION_MAX_BYTES`](#reading-a-source)): about 45 MiB
+with the default bounds. The ceiling is an eighth of the server's Go memory
+limit (`GOMEMLIMIT`, or the one the server derives from its pod's memory
+limit): 115 MiB on the chart's default 1Gi server, 230 MiB on a 2Gi one, so
+that the listings at their ceiling, the garbage they leave and the DSL
+readings at theirs stay under the limit together; a server with no memory
+limit takes 256 MiB. One team's requests hold at most half of it, so a team
+at its share leaves room for another team's listing. Past the ceiling a
+request is refused at once with 503 + `Retry-After`
+(`merge_conflict_admission`), past its team's share with 429 + `Retry-After`
+(`merge_conflict_team_share`); refusals log one throttled warning, not one
+line each. The resolver agent is admitted for its first phase — the listing
+and its prompt, about 47 MiB — then holds, while its model answers, what the
+call keeps live (about ten times its prompt), and after it the conflicts it
+reads again to stage the answer, then the listing it answers with; a model
+call longer than its bound ends the resolution with an error naming the
+variable. A run whose recorded pending message or target is over the bound a
+merge records is refused 409 (`merge_pending_over_bound`) by every conflict
+route before it lists, stages or asks a model anything: abort the merge and
+merge again. Once encoded, a response holds only its body, written a MiB at a
+time, each under the write deadline: a client that reads at least a MiB per
+deadline receives it whole, one that stops reading holds its share no longer
+than that. The resolver agent shows its model, in listing order, the files
+whose prompt stays under its bound; a file past it is neither shown nor
+written with an answer, and its response names each file it left conflicted
+and why (`agent_skipped`). The ceiling, the share and the deadline are read
+once at server start: `0` removes the ceiling or the deadline, and a value
+that is no count, no percent from 1 to 100 or no Go duration keeps the
+default, said once on stderr as an error no log level silences.
 
 | Variable | Effect | Default |
 |---|---|---|
-| `ITERION_MERGE_CONFLICT_MAX_FILE_MB` | Largest conflicted file, in MiB, the listing reads. | `8` |
-| `ITERION_MERGE_CONFLICT_MAX_TOTAL_MB` | What one listing holds and serves, in MiB — its entries' JSON, their line references and per-path records — in path order: once the entries listed first have used it, the next files are refused. | `32` |
-| `ITERION_MERGE_CONFLICT_ADMISSION_MAX_MB` | The server's ceiling, in MiB, on what concurrent conflict listings may cost together (four listings under the default bounds, or an agent's resolution and one listing); per replica — N replicas admit N × this. | `384` |
-| `ITERION_MERGE_CONFLICT_WRITE_TIMEOUT` | The write deadline of a listing's response (a Go duration). | `30s` |
+| `ITERION_MERGE_CONFLICT_MAX_FILE_MB` | Largest conflicted file, in MiB, the listing reads. | `4` |
+| `ITERION_MERGE_CONFLICT_MAX_TOTAL_MB` | What one listing holds and serves, in MiB — its entries' JSON, their line references and per-path records — in path order: once the entries listed first have used it, the next files are refused. | `16` |
+| `ITERION_MERGE_CONFLICT_ADMISSION_MAX_MB` | The server's ceiling, in MiB, on what concurrent conflict listings may cost together; per replica — N replicas admit N × this. | an eighth of the Go memory limit (256 with none) |
+| `ITERION_MERGE_CONFLICT_TEAM_SHARE_PERCENT` | The share of that ceiling, in percent, one team's requests may hold together. | `50` |
+| `ITERION_MERGE_CONFLICT_WRITE_TIMEOUT` | The time a client has to read each MiB of a listing's response (a Go duration). | `15s` |
 | `ITERION_MERGE_CONFLICT_AGENT_PROMPT_MB` | The prompt, in MiB, the resolver agent sends its model; read per resolution like the listing's bounds. | `1` |
+| `ITERION_MERGE_CONFLICT_AGENT_TIMEOUT` | How long the resolver agent's model call may last, every attempt included (a Go duration); read per resolution, `0` removes it, a value that is no Go duration fails the resolution naming the variable. | `3m` |
 
 ## Merge gate (server)
 
