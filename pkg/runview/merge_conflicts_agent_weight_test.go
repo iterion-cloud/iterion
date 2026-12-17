@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	goruntime "runtime"
 	"slices"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iterion-cloud/iterion/internal/gittest"
 	"github.com/iterion-cloud/iterion/pkg/runtime"
 )
 
@@ -251,11 +251,7 @@ func TestConflictRoutes_RefuseAnOverBoundPendingMergeFirst(t *testing.T) {
 	}
 	unmerged := func() string {
 		t.Helper()
-		out, err := exec.Command("git", "-C", r.RepoRoot, "ls-files", "-u").Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(out)
+		return gittest.Run(t, r.RepoRoot, "ls-files", "-u")
 	}
 	before := unmerged()
 	if err := svc.ResolveMergeConflictFile(ctx, runID, "a.txt", "resolved\n"); !errors.Is(err, ErrPendingMergeOverBound) {
