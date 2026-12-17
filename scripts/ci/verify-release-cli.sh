@@ -100,10 +100,15 @@ die() {
 #     A line's tags verify while its branch exists;
 #   - it is the release flow's commit of that version: one parent, the
 #     subject `chore: release vX.Y.Z` (scripts/ci/releaseflow writes and
-#     checks it), and package.json at X.Y.Z.
-# Carried by main means written to main as its ruleset allows (a
-# squash-merged pull request with its required checks, or the release app's
-# bypass; ADR-189), not approved by a person.
+#     checks it), and package.json at X.Y.Z;
+#   - no merged pull request brought it: the flow writes its commit through
+#     the release app's bypass, never a pull request. Carried by main means
+#     written as main's ruleset allows — a squash-merged pull request with
+#     its required checks, or that bypass (ADR-189) — not approved by a
+#     person, so a release-shaped pull request a writer merges themself
+#     would otherwise pass. An open pull request whose branch holds the
+#     commit (the API lists those for a commit off the default branch)
+#     brought nothing.
 #
 # release_tag_on_its_line API REPO TAG COMMIT: API is the caller's function
 # `API PATH JQ` (gh api PATH --hostname github.com --jq JQ, in the caller's
@@ -113,7 +118,7 @@ die() {
 readonly -a release_lines=()
 release_tag_on_its_line() {
 	local api=$1 repo=$2 tag=$3 commit=$4
-	local version=${tag#v} line status carrier="" shape carried
+	local version=${tag#v} line status carrier="" shape merged carried
 	local lines=(main)
 	for line in ${release_lines[@]+"${release_lines[@]}"}; do
 		[[ $line != "release/v${version%%.*}" ]] || lines+=("$line")
@@ -148,6 +153,14 @@ release_tag_on_its_line() {
 	fi
 	if [[ $shape != "1 chore: release ${tag}" ]]; then
 		echo "release-tag-on-line: ${tag} names ${commit} on ${carrier}, which is not the release commit of ${tag} (parents and subject: '${shape}')" >&2
+		return 1
+	fi
+	if ! merged=$("$api" "/repos/${repo}/commits/${commit}/pulls?per_page=100" '[.[] | select(.merged_at != null)] | length'); then
+		echo "release-tag-on-line: cannot read the pull requests of ${commit}" >&2
+		return 1
+	fi
+	if [[ $merged != 0 ]]; then
+		echo "release-tag-on-line: ${tag} names ${commit} on ${carrier}, which a merged pull request brought (${merged}): the release flow writes its commit through the release app, never through a pull request" >&2
 		return 1
 	fi
 	if ! carried=$("$api" "/repos/${repo}/contents/package.json?ref=${commit}" '.content | gsub("\n"; "") | @base64d | fromjson | .version'); then

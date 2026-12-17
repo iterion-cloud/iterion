@@ -842,8 +842,9 @@ the tag to the digest the registry serves (`docker buildx imagetools
 inspect`) and to its commit (an annotated tag peeled), requires that commit
 to be the release commit of the tag's version on a release line (`main`, or
 a `release/vX` the script lists; one parent, the subject `chore: release
-vX.Y.Z`, `package.json` at that version: whoever creates a `v*` tag chooses
-the commit whose workflow signs, #4427), reads `_build-image.yml` at that
+vX.Y.Z`, `package.json` at that version, brought by no merged pull request:
+whoever creates a `v*` tag chooses the commit whose workflow signs, #4427),
+reads `_build-image.yml` at that
 commit, and runs one `cosign verify` of that digest. Every verify pins the issuer, the certificate's repository
 (`iterion-cloud/iterion`), workflow SHA (the tag's commit) and workflow ref
 (`refs/tags/<tag>`): a public reusable workflow can be called from another

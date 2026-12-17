@@ -30,7 +30,8 @@ const verifyReleaseImageScript = "../../scripts/ci/verify-release-image.sh"
 //     program: comparing with main answers the status GH_MAIN (default
 //     `behind`, main carries the commit), with a release/vX line GH_LINE or
 //     a 404 when it is unset; the commit has one parent and the subject
-//     GH_SUBJECT (default the release flow's `chore: release v9.9.9`);
+//     GH_SUBJECT (default the release flow's `chore: release v9.9.9`); its
+//     pull requests are GH_PULLS (default none);
 //     package.json carries GH_VERSION (default 9.9.9, the tests' tag);
 //   - _build-image.yml answers the base64 text of GH_CONTENTS_FILE, whatever
 //     the ref (an empty ref reads the default branch, as GitHub's does);
@@ -70,6 +71,8 @@ case "$2" in
   /repos/iterion-cloud/iterion/compare/refs/heads/release/*)
     [ -n "${GH_LINE:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     jq -n --arg s "$GH_LINE" '{status: $s}' | jq -r "$6" ;;
+  "/repos/iterion-cloud/iterion/commits/"*"/pulls?per_page=100")
+    printf '%s\n' "${GH_PULLS:-[]}" | jq -r "$6" ;;
   /repos/iterion-cloud/iterion/commits/*)
     jq -n --arg m "${GH_SUBJECT:-chore: release v9.9.9}" '{parents: [{sha: "p"}], commit: {message: ($m + "\n\n[skip ci]")}}' | jq -r "$6" ;;
   "/repos/iterion-cloud/iterion/contents/package.json?ref="*)
@@ -561,6 +564,7 @@ func TestTheReleaseImageVerifyScriptTakesATagOnlyOnItsReleaseLine(t *testing.T) 
 		{"on a branch merely named like a line", "", map[string]string{"GH_MAIN": "diverged", "GH_LINE": "behind"}, "which no release line carries (lines: main)"},
 		{"on no line", "", map[string]string{"GH_MAIN": "ahead"}, "which no release line carries"},
 		{"a commit of main that is not the release commit", "", map[string]string{"GH_SUBJECT": "feat: after the release"}, "is not the release commit of v9.9.9"},
+		{"a release-shaped commit a merged pull request brought", "", map[string]string{"GH_PULLS": `[{"number":1,"merged_at":"2026-12-16T21:30:00Z"}]`}, "which a merged pull request brought (1)"},
 		{"an older tree of main", "", map[string]string{"GH_VERSION": "9.0.0"}, "carries version '9.0.0', not 9.9.9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -580,7 +584,7 @@ func TestTheReleaseImageVerifyScriptTakesATagOnlyOnItsReleaseLine(t *testing.T) 
 				// The rule reads the commit the tag peels to, not another:
 				// the fake answers any commit alike, so the calls are read.
 				commit := env["GH_COMMIT"]
-				for _, read := range []string{"compare/refs/heads/main..." + commit + " ", "/commits/" + commit + " ", "package.json?ref=" + commit + " "} {
+				for _, read := range []string{"compare/refs/heads/main..." + commit + " ", "/commits/" + commit + " ", "/commits/" + commit + "/pulls?per_page=100 ", "package.json?ref=" + commit + " "} {
 					if !strings.Contains(r.gh, read) {
 						t.Errorf("gh never read %q: the rule judged another commit than the tag's\n%s", read, r.gh)
 					}

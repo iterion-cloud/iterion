@@ -201,8 +201,24 @@ func (s cliVerifyStandIns) releaseOf(t *testing.T, tag, commit string) {
 	t.Helper()
 	s.lineAnswer(t, "main", commit, "behind")
 	s.commitAnswer(t, commit, 1, "chore: release "+tag+"\n\n[skip ci]\n\nRelease-Run: https://github.com/iterion-cloud/iterion/actions/runs/1")
+	s.pullsAnswer(t, commit, "[]")
 	s.packageVersion(t, commit, strings.TrimPrefix(tag, "v"))
 }
+
+// pullsAnswer makes the API list body as the pull requests associated with
+// commit.
+func (s cliVerifyStandIns) pullsAnswer(t *testing.T, commit, body string) {
+	t.Helper()
+	writeFiles(t, s.fixtures, map[string]string{
+		strings.ReplaceAll("/repos/iterion-cloud/iterion/commits/"+commit+"/pulls?per_page=100", "/", "_"): body + "\n",
+	})
+}
+
+// A merged pull request and an open one, as the API lists them.
+const (
+	mergedPull = `[{"number":4440,"state":"closed","merged_at":"2026-12-16T21:30:00Z"}]`
+	openPull   = `[{"number":4450,"state":"open","merged_at":null}]`
+)
 
 // commitAnswer makes the commits API answer commit with that many parents
 // and that message.
@@ -549,9 +565,9 @@ func recordLines(t *testing.T, path string) []map[string]string {
 }
 
 // ghCallsOfALightweightTagOnMain are the API reads one verification of a
-// lightweight tag on main makes: the tag's ref, the line, the commit and its
-// package.json.
-const ghCallsOfALightweightTagOnMain = 4
+// lightweight tag on main makes: the tag's ref, the line, the commit, its
+// pull requests and its package.json.
+const ghCallsOfALightweightTagOnMain = 5
 
 // testProxy is a proxy with credentials, which must reach gh and cosign and
 // never show on a command line.
@@ -650,7 +666,7 @@ func TestVerifyReleaseCLIRunsGhOnItsOwnEnvironment(t *testing.T) {
 			}
 			records := recordLines(t, s.ghEnv)
 			if len(records) != ghCallsOfALightweightTagOnMain {
-				t.Fatalf("gh ran %d times, want %d (the tag's ref, the line, the commit, its package.json): each call is held below", len(records), ghCallsOfALightweightTagOnMain)
+				t.Fatalf("gh ran %d times, want %d (the tag's ref, the line, the commit, its pull requests, its package.json): each call is held below", len(records), ghCallsOfALightweightTagOnMain)
 			}
 			for _, fields := range records {
 				for _, name := range strings.Split(strings.TrimSuffix(fields["names"], ","), ",") {
@@ -1083,8 +1099,9 @@ const brewTapUpdateRun = "VERSION=\"${TAG#v}\"\nbash scripts/update-brew-tap.sh 
 // line: main, or a release/vX the script lists. A tag anyone with write
 // access creates on another commit — one no line carries, a branch merely
 // named like a line, an older tree of main relabelled, a commit of main that
-// is not the release flow's — is refused before cosign runs, and so is a
-// read the API cannot answer.
+// is not the release flow's, a release-shaped commit a merged pull request
+// brought — is refused before cosign runs, and so is a read the API cannot
+// answer; a pull request still open that holds the commit brought nothing.
 func TestVerifyReleaseCLITakesATagOnlyOnItsReleaseLine(t *testing.T) {
 	const tag = "v7.57.2"
 	release := "chore: release " + tag + "\n\n[skip ci]"
@@ -1135,6 +1152,26 @@ func TestVerifyReleaseCLITakesATagOnlyOnItsReleaseLine(t *testing.T) {
 			s.commitAnswer(t, releaseCLITestCommit, 2, release)
 			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
 		}, "parents and subject: '2 chore: release v7.57.2'"},
+		{"a release-shaped commit a merged pull request brought", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.pullsAnswer(t, releaseCLITestCommit, mergedPull)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, "which a merged pull request brought (1)"},
+		{"a release an open pull request holds", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.pullsAnswer(t, releaseCLITestCommit, openPull)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+		}, ""},
+		{"pull requests unreadable", "", func(t *testing.T, s cliVerifyStandIns) {
+			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
+			s.commitAnswer(t, releaseCLITestCommit, 1, release)
+			s.packageVersion(t, releaseCLITestCommit, "7.57.2")
+			if err := os.Remove(filepath.Join(s.fixtures, strings.ReplaceAll("/repos/iterion-cloud/iterion/commits/"+releaseCLITestCommit+"/pulls?per_page=100", "/", "_"))); err != nil {
+				t.Fatal(err)
+			}
+		}, "cannot read the pull requests of " + releaseCLITestCommit},
 		{"an older tree of main", "", func(t *testing.T, s cliVerifyStandIns) {
 			s.lineAnswer(t, "main", releaseCLITestCommit, "behind")
 			s.commitAnswer(t, releaseCLITestCommit, 1, release)
@@ -1161,6 +1198,7 @@ func TestVerifyReleaseCLITakesATagOnlyOnItsReleaseLine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newCLIVerifyStandIns(t, t.TempDir())
 			s.tagAnswers(t, map[string]apiObject{"/repos/iterion-cloud/iterion/git/ref/tags/" + tag: {"commit", releaseCLITestCommit}})
+			s.pullsAnswer(t, releaseCLITestCommit, "[]")
 			tc.prepare(t, s)
 			dir := t.TempDir()
 			sum := releaseArtefact(t, dir, "iterion-linux-arm64")
