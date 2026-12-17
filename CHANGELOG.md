@@ -3,6 +3,112 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.57.4](https://github.com/iterion-cloud/iterion/compare/v7.57.3...v7.57.4) (2026-12-17)
+
+### Features
+
+* **auth:** seal password hashes under the secrets key ring and rehash them at login ([#4450](https://github.com/iterion-cloud/iterion/issues/4450)) ([8608e8d](https://github.com/iterion-cloud/iterion/commit/8608e8d233d1b967f162b087cfa5ed56cdc0f3ae)), closes [#4336](https://github.com/iterion-cloud/iterion/issues/4336)
+
+    <details><summary>why</summary>
+
+    A database dump alone no longer lets anyone guess passwords offline. Every Argon2id PHC string is sealed with AES-256-GCM under the `secrets` key ring (additional data `password_hash:<user>`), and the cost parameters become configurable and are raised at the next login (ADR-190).
+
+    </details>
+* **cloudpublisher:** an acknowledged replay writes nothing, and a completion keeps the incarnation under its CAS precondition (Exact P8b, P8c) ([#4447](https://github.com/iterion-cloud/iterion/issues/4447)) ([587dffd](https://github.com/iterion-cloud/iterion/commit/587dffdaadd673b7176696c86f015e60603cfcf0)), references [#3958](https://github.com/iterion-cloud/iterion/issues/3958) [#3527](https://github.com/iterion-cloud/iterion/issues/3527) [#3959](https://github.com/iterion-cloud/iterion/issues/3959)
+
+    <details><summary>why</summary>
+
+    A keyed submission whose run was already handed on (claimed by a runner, parked by its admission) is answered from that run by priorSubmission, and the answer writes nothing. The witnesses replay both keys with a tripwire armed on every write surface the publisher has besides the run store (the run-secrets store, the credential-use recorder, the queue), and compare a digest of everything the run store holds before and after: every file of the filesystem store and the retries its spy armed,…
+
+    </details>
+* **runtime:** an Exact run keeps every number exact through expressions, branches, loops, children and resume (Exact P9) ([#4451](https://github.com/iterion-cloud/iterion/issues/4451)) ([33089a6](https://github.com/iterion-cloud/iterion/commit/33089a68c75a2fe9d39fec944252a6c0522f8f4a)), references [#3960](https://github.com/iterion-cloud/iterion/issues/3960)
+
+    <details><summary>why</summary>
+
+    ADR-181 P9: the runtime numeric contract derived from the run's bound value format, at one seam. runValueContract (pkg/runtime/value_contract.go) reads the format the context binds; startRunState builds the run state of a launch, a pause's resume and a failure's resume under it, refuses a context that binds another format than the record (store.ErrValueFormatChanged), and a fan-out branch inherits it. No site reads the format itself.
+
+    </details>
+* **runview:** a launch from an Exact run, its keyed submission and the workflow export read the run through the door (Exact P5e, runview group, part 1) ([#4456](https://github.com/iterion-cloud/iterion/issues/4456)) ([9f59894](https://github.com/iterion-cloud/iterion/commit/9f59894264ad0fd77ffe13c814996e833104ca0d)), references [#3952](https://github.com/iterion-cloud/iterion/issues/3952) [#3953](https://github.com/iterion-cloud/iterion/issues/3953)
+
+    <details><summary>why</summary>
+
+    Exact P5e (#3952), first pkg/runview group. The run service's launch readers and its workflow export read a run through the read door (store.ObserveRunFrom, ADR-181 D8) instead of a bare LoadRun, which refuses an Exact run with ErrRunDataBindingRequired:
+
+    </details>
+* **studio:** the pipeline card route /pipelines/cards/:kind/:id is mounted (v8 L8-21) ([#4460](https://github.com/iterion-cloud/iterion/issues/4460)) ([a0cdab6](https://github.com/iterion-cloud/iterion/commit/a0cdab643242da8ec85af0ac287f43ac0a01a46a)), references [#3586](https://github.com/iterion-cloud/iterion/issues/3586)
+
+    <details><summary>why</summary>
+
+    The board's "open full page" link, the card drawer's full-page link and the assistant's "Open pipeline" action all navigate to cardRoutePath(card), but the top-level Switch declared only /pipelines, so those links fell through to the home page and PipelineCardPage was never mounted.
+
+    </details>
+
+### Bug Fixes
+
+* **release:** the lost-intent recovery holds its commit to the release shape, and a check that could not run is no verdict ([#4402](https://github.com/iterion-cloud/iterion/issues/4402) sister) ([#4438](https://github.com/iterion-cloud/iterion/issues/4438)) ([575d96b](https://github.com/iterion-cloud/iterion/commit/575d96bb5e572a59414badca78458d23e0f6e35d))
+
+    <details><summary>why</summary>
+
+    reconcile offered the publish-by-hand recovery to a release commit whose run lost its intent when the commit was, byte for byte, the fresh derivation by main's helper of the moment. That derivation can carry what the run's own cut refused in decide (a release line's *Since pin main's registry lacks, left at next: a release its own build refuses). The recovery now holds the commit to releaseShape after sameChange; a refusal is "never publishes it".
+
+    </details>
+* **release:** the release app creates the release tag, and a dedicated job finishes a tagless pending release ([#4427](https://github.com/iterion-cloud/iterion/issues/4427)) ([#4453](https://github.com/iterion-cloud/iterion/issues/4453)) ([d0fb59d](https://github.com/iterion-cloud/iterion/commit/d0fb59d28fb717da170e72ff0acc7dfc305ecb92))
+
+    <details><summary>why</summary>
+
+    A signature of release.yml at refs/tags/<tag> proves the workflow as committed at the tag, and whoever creates a v* tag chooses that commit: ruleset 29414691 restricts the update and the deletion of v* tags, not their creation. The ruleset will gain a `creation` rule with the release app (Integration 6208162) as its only bypass, set on the operator's go once this flow is on main; the flow writes the tag with that app first.
+
+    </details>
+* **release:** the release verifiers refuse a release commit a merged pull request brought ([#4427](https://github.com/iterion-cloud/iterion/issues/4427)) ([#4452](https://github.com/iterion-cloud/iterion/issues/4452)) ([8e9c79c](https://github.com/iterion-cloud/iterion/commit/8e9c79c8ce70b356f5bbbb1283067bb9e0225b99)), references [#4440](https://github.com/iterion-cloud/iterion/issues/4440)
+
+    <details><summary>why</summary>
+
+    main requires no approval (ADR-189: the operator is the only writer and authors every pull request), so a writer could squash-merge a pull request titled `chore: release vX.Y.Z` with package.json at X.Y.Z and pass the release line rule. The flow's release commits never come through a pull request: releaseflow writes them with createCommitOnBranch under the release app's bypass (the API lists no pull request for 9cb1a19e or a5fba01cc, and #4440 for the squash commit 12ad2015a). Both verifiers'…
+
+    </details>
+* **release:** the release verifiers take a tag only on its version's release commit on a release line ([#4427](https://github.com/iterion-cloud/iterion/issues/4427)) ([#4448](https://github.com/iterion-cloud/iterion/issues/4448)) ([0082629](https://github.com/iterion-cloud/iterion/commit/00826290f69fca07475cc0ae61c7f51ab2fb20c7))
+
+    <details><summary>why</summary>
+
+    A signature of release.yml (or _sign-image.yml) at refs/tags/<tag> proves the workflow as committed at the tag, run on the tag's commit, and whoever creates a v* tag chooses that commit: ruleset 29414691 restricts the update and the deletion of v* tags, not their creation. Both verifiers now source scripts/ci/release-tag-on-line.sh and, before cosign runs, require the tag's commit to be its release: carried by main or the tag's release/vX line (the compare API's refs/heads/LINE...COMMIT…
+
+    </details>
+* **runtime,runview,server:** bound and admit merge-conflict listings, and stage resolutions by literal path ([#4463](https://github.com/iterion-cloud/iterion/issues/4463)) ([adeb567](https://github.com/iterion-cloud/iterion/commit/adeb567b2656ffd54f5052cf5995ddd882487aca))
+
+    <details><summary>why</summary>
+
+    Merge conflict listing (pkg/runtime/conflict.go): - One listing reads at most ITERION_MERGE_CONFLICT_MAX_FILE_MB of one file (default 8) and ITERION_MERGE_CONFLICT_MAX_TOTAL_MB across its files (default 16), through io.LimitReader. A file over a bound is listed with a read_err naming the variable and no content. Both are operator-only (envtrust inventory, read inherited); a malformed value fails the listing with the variable's name. - A symbolic link recorded at the merge base's stage (1) no…
+
+    </details>
+* **store,operatormcp:** the Exact store follow-ups — the completion seam is a writer, a decided Mongo deletion finishes, account erasure is the fence's named exception, local_run refuses under the birth's lock ([#4465](https://github.com/iterion-cloud/iterion/issues/4465)) ([403674d](https://github.com/iterion-cloud/iterion/commit/403674d2cdf9e9b410d69d60bf32e23cd7438311)), references [#4443](https://github.com/iterion-cloud/iterion/issues/4443) [#4446](https://github.com/iterion-cloud/iterion/issues/4446) [#4444](https://github.com/iterion-cloud/iterion/issues/4444) [#4445](https://github.com/iterion-cloud/iterion/issues/4445) [#4418](https://github.com/iterion-cloud/iterion/issues/4418)
+
+    <details><summary>why</summary>
+
+    The completion seam of both stores was ResolveRunLaunchCompletion. Resolve is a reader verb of the protocol-1 writer-fence derivation (storetest readerVerbs), so the derivation took the seam for an observer and never required its conformance row, although the completion it returns writes the run. The seam is now SealRunLaunchCompletion, a writer verb as the birth's SealRunLaunch is: RunLaunchCompleter, the filesystem and Mongo implementations, PersistLaunchCompletion and the exact tests follow.…
+
+    </details>
+* **store,valuecodec:** the per-input legacy reading's edge cases — an empty custom-codec byte slice, a too-deep input refused at phase 0, a cancelled seal is no refusal (Exact P6 follow-ups) ([#4455](https://github.com/iterion-cloud/iterion/issues/4455)) ([19bea92](https://github.com/iterion-cloud/iterion/commit/19bea922dbe8353b0ff4d81acb070f93fc43293c)), references [#4412](https://github.com/iterion-cloud/iterion/issues/4412)
+
+    <details><summary>why</summary>
+
+    Three lows of #4330's bounded round (items 1-3 of #4412):
+
+    </details>
+* **store:** the writers the protocol-1 fence witness recorded as gaps refuse a protocol-1 run before any effect, and a decided deletion can be finished (Exact P10, fence gaps) ([#4446](https://github.com/iterion-cloud/iterion/issues/4446)) ([ec54c20](https://github.com/iterion-cloud/iterion/commit/ec54c20371c0bdfe9b8ee72ce4a1b327fce4fb57)), references [#3945](https://github.com/iterion-cloud/iterion/issues/3945) [#3988](https://github.com/iterion-cloud/iterion/issues/3988) [#3962](https://github.com/iterion-cloud/iterion/issues/3962)
+
+    <details><summary>why</summary>
+
+    The protocol-1 writer fence gaps the P2 witness recorded (#3945, #3988) close on both stores, each with the refusal an unbound load gets in its build (ErrRunDataCapability without iterion_exact, ErrRunDataBindingRequired under it), before the writer's first effect:
+
+    </details>
+* **text:** one rune-safe clip helper replaces the byte-cutting truncate copies (v8 L1-06) ([#4467](https://github.com/iterion-cloud/iterion/issues/4467)) ([af3087d](https://github.com/iterion-cloud/iterion/commit/af3087da355a2c318aec8f1dbf3289bc0e17a9d0)), references [#3556](https://github.com/iterion-cloud/iterion/issues/3556)
+
+    <details><summary>why</summary>
+
+    pkg/textclip.Clip(s, maxBytes, marker) cuts s back to the last rune boundary at or before maxBytes and appends the marker, so an excerpt stays valid UTF-8 wherever the budget falls. The walk back is bounded by utf8.UTFMax-1 bytes: malformed input keeps the full budget.
+
+    </details>
+
 ## [7.57.3](https://github.com/iterion-cloud/iterion/compare/v7.57.2...v7.57.3) (2026-12-17)
 
 ### Features
