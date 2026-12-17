@@ -22,13 +22,16 @@
 #     GH_CONFIG_DIR, GNUPGHOME or SSH_AUTH_SOCK directory that is not
 #     absolute, not a directory, or, by file identity, the worktree or under
 #     it, whatever its spelling, and passes each on in its canonical
-#     spelling (the real path), so no link is looked through again once the
-#     rebase rewrites the worktree; then it runs itself again on the
-#     variables it needs and nothing else, and checks git's top-level is
-#     the working directory;
-#   - git's attributes read from main's tree (GIT_ATTR_SOURCE), never the
-#     worktree's .gitattributes, which could name a merge driver or a filter
-#     the operator's configuration defines.
+#     spelling (the real path of its longest existing prefix, then what does
+#     not exist yet; for SSH_AUTH_SOCK, of its directory), so no link is
+#     looked through again once the rebase rewrites the worktree; then it
+#     runs itself again on the variables it needs and nothing else, and
+#     checks git's top-level is the working directory;
+#   - git's attributes read from main's tree (GIT_ATTR_SOURCE, git 2.43 or
+#     newer, which the script checks), never the worktree's .gitattributes,
+#     which could name a merge driver or a filter the operator's
+#     configuration defines. Main's own attributes are trusted to name none
+#     (internal/ciguard's TestMainsAttributesNameNoDriver holds it).
 #
 # Read when it runs, never when it was written, it merges only when:
 #   - D1: every required check of main's ruleset (plus LAND_EXTRA_CHECKS) is a
@@ -196,6 +199,12 @@ main() {
   top=$(git rev-parse --show-toplevel) || { echo "land: not in a git worktree" >&2; return 2; }
   [ "$(cd -P -- "$top" && pwd -P)" = "$(pwd -P)" ] || { echo "land: run from the worktree's top, $top" >&2; return 2; }
   top=$(pwd -P)
+  # GIT_ATTR_SOURCE is git 2.41's (2.43 fixed merge-tree with it); an older
+  # git ignores it without a word and reads the worktree's attributes. A
+  # source that does not exist must make this one fail.
+  if GIT_ATTR_SOURCE=refs/land/no-attribute-source git -C "$top" check-attr -a -- .gitattributes >/dev/null 2>&1; then
+    echo "land: this git ignores GIT_ATTR_SOURCE: land.sh needs git 2.43 or newer" >&2; return 2
+  fi
   gd=$(git rev-parse --path-format=absolute --git-common-dir) || return 2
   br=$(git symbolic-ref --short -q HEAD) || { echo "land: HEAD is detached: run from the pull request's branch" >&2; return 2; }
   if [ -n "$body" ]; then

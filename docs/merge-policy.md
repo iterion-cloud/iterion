@@ -79,13 +79,15 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   `SSH_AUTH_SOCK` directory that is not absolute, not a directory, or, by
   file identity, the worktree or under it, whatever its spelling (a leading
   `//`, an alias of the worktree, a link in or out, a directory the rebase
-  could create). It passes each on as its real path, so no link is looked
+  could create). It passes each on as the real path of its longest existing
+  prefix (for `SSH_AUTH_SOCK`, of its directory), so no link is looked
   through again once the rebase rewrites the worktree; then it runs itself
   again on the variables it needs and nothing else, and checks its bytes
   are `origin/main`'s (a stale copy's check). git reads its attributes from
-  `main`'s tree (`GIT_ATTR_SOURCE`), never the worktree's `.gitattributes`,
-  which could name a merge driver or a filter the operator's configuration
-  defines.
+  `main`'s tree (`GIT_ATTR_SOURCE`, git 2.43 or newer, which the script
+  checks), never the worktree's `.gitattributes`, which could name a merge
+  driver or a filter the operator's configuration defines; `main`'s own
+  `.gitattributes` names none (`TestMainsAttributesNameNoDriver`).
   Read when it runs, it checks, in order:
   - the head, pinned by sha, and `main`;
   - the required check-runs of GitHub Actions (integration 15368), for

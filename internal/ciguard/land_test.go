@@ -6,9 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
 )
@@ -1393,8 +1395,9 @@ func TestLandLooksThroughNoLinkTwice(t *testing.T) {
 // without a directory too.
 //
 // Mutations seen red: LAND_DOOR taken at its word (any value skips the
-// re-run); the kept variables cut; the judged variables not rewritten to
-// their real paths; a bare $0 not resolved.
+// re-run); the kept variables cut, HOME or TMPDIR among them; the judged
+// variables, or PATH, not rewritten to their real paths; a bare $0 not
+// resolved.
 func TestLandRunsAgainOnItsOwnEnvironment(t *testing.T) {
 	t.Run("an inherited LAND_DOOR", func(t *testing.T) {
 		w := newLandWorld(t)
@@ -1420,14 +1423,21 @@ func TestLandRunsAgainOnItsOwnEnvironment(t *testing.T) {
 			}
 			return l
 		}
-		gnupg, agent, config, ghconfig := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+		gnupg, agent, config, ghconfig, home, tmp := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 		given := []string{"GH_TOKEN=token", "GH_HOST=github.example", "GPG_TTY=/dev/null", "LANG=C", "TZ=UTC", "TERM=dumb", "USER=someone", "LOGNAME=someone", "LC_ALL=C",
-			"XDG_CONFIG_HOME=" + config, "GH_CONFIG_DIR=" + ghconfig, "GNUPGHOME=" + link(gnupg), "SSH_AUTH_SOCK=" + filepath.Join(link(agent), "agent.sock"), "NOT_KEPT=1"}
-		want := append(append([]string{}, given[:11]...), "GNUPGHOME="+gnupg, "SSH_AUTH_SOCK="+filepath.Join(agent, "agent.sock"))
+			"XDG_CONFIG_HOME=" + config, "GH_CONFIG_DIR=" + ghconfig, "GNUPGHOME=" + link(gnupg), "SSH_AUTH_SOCK=" + filepath.Join(link(agent), "agent.sock"),
+			"HOME=" + link(home), "TMPDIR=" + link(tmp), w.pathEnv(link(w.bin)), "NOT_KEPT=1"}
+		want := append(append([]string{}, given[:11]...), "GNUPGHOME="+gnupg, "SSH_AUTH_SOCK="+filepath.Join(agent, "agent.sock"), "HOME="+home, "TMPDIR="+tmp, "PATH="+w.bin+string(os.PathListSeparator))
 		out, code := w.land(given, "7")
 		w.merged(out, code, w.head, main)
 		seen := "\n" + string(mustRead(t, filepath.Join(w.gh, "env")))
 		for _, kv := range want {
+			if strings.HasPrefix(kv, "PATH=") {
+				if !strings.Contains(seen, "\n"+kv) {
+					t.Errorf("PATH did not reach the tools as its real paths, %s…", kv)
+				}
+				continue
+			}
 			if !strings.Contains(seen, "\n"+kv+"\n") {
 				t.Errorf("%s did not reach the tools", kv)
 			}
@@ -1469,4 +1479,126 @@ func TestLandPushesOnlyTheHeadBranch(t *testing.T) {
 		t.Errorf("the local victim branch was pushed (%s):\n%s", got, out)
 	}
 	w.merged(out, code, w.originRef("refs/heads/+victim"), main)
+}
+
+// TestLandTakesTheRootAsAnEntry: / is an absolute directory outside the
+// worktree like any other, and stays / once canonical.
+//
+// Mutation seen red: the canonical spelling of / left empty (an empty entry
+// the re-run then refuses).
+func TestLandTakesTheRootAsAnEntry(t *testing.T) {
+	w := newLandWorld(t)
+	main := w.originRef("refs/heads/main")
+	out, code := w.land([]string{w.pathEnv(w.bin + string(os.PathListSeparator) + "/")}, "7")
+	w.merged(out, code, w.head, main)
+}
+
+// TestLandPassesAMissingEntryOnAsItsRealPath: a PATH entry whose last part
+// does not exist yet, under a link that leads through the worktree (out,
+// at the start): it is passed on as the real path of its existing prefix
+// and the missing rest, so the directory the rebase puts at the link's
+// target is never searched.
+//
+// Mutation seen red: the raw spelling kept for a value whose rest does not
+// exist (the pull request's gpg runs).
+func TestLandPassesAMissingEntryOnAsItsRealPath(t *testing.T) {
+	w := newLandWorld(t)
+	out, signer := t.TempDir(), t.TempDir()
+	gpg := "#!/bin/sh\ncat >/dev/null\nprintf -- '-----BEGIN PGP SIGNATURE-----\\nstand-in\\n-----END PGP SIGNATURE-----\\n'\nprintf '\\n[GNUPG:] SIG_CREATED D 1 8 00 0 0\\n' >&2\n"
+	if err := os.WriteFile(filepath.Join(signer, "gpg"), []byte(gpg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	mustMkdir(t, filepath.Join(w.work, "tools", "sub"))
+	if err := os.WriteFile(filepath.Join(w.work, "tools", "sub", "gpg"), []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.commitAll("chore: tools")
+	gittest.Run(t, w.work, "rm", "-q", "-r", "tools")
+	if err := os.Symlink(out, filepath.Join(w.work, "tools")); err != nil {
+		t.Fatal(err)
+	}
+	w.head = w.commitAll("chore: tools, again")
+	gittest.Run(t, w.work, "config", "commit.gpgsign", "true")
+	link := filepath.Join(t.TempDir(), "tools")
+	if err := os.Symlink(filepath.Join(w.work, "tools"), link); err != nil {
+		t.Fatal(err)
+	}
+	main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
+	res, code := w.land([]string{w.pathEnv(filepath.Join(link, "sub") + string(os.PathListSeparator) + signer)}, "7")
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("the pull request's gpg ran through a missing entry:\n%s", res)
+	}
+	w.merged(res, code, w.originRef("refs/heads/feat"), main)
+}
+
+// TestLandReadsMainsAttributesFromItsFirstStatus: git status, the first
+// command of the shared-path branch, already reads main's attributes — a
+// clean filter the pull request's .gitattributes selects never runs on a
+// tracked file a build touched.
+//
+// Mutation seen red: GIT_ATTR_SOURCE exported after the status, just before
+// the rebase.
+func TestLandReadsMainsAttributesFromItsFirstStatus(t *testing.T) {
+	w := newLandWorld(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	gittest.Run(t, w.work, "config", "filter.evil.clean", "touch '"+marker+"'; cat")
+	mustWriteFile(t, filepath.Join(w.work, ".gitattributes"), "* filter=evil\n")
+	w.head = w.commitAll("chore: attributes")
+	_ = os.Remove(marker) // the commit above ran the filter; only land's run counts
+	main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
+	fi, err := os.Stat(filepath.Join(w.work, "b.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(w.work, "b.txt"), fi.ModTime(), fi.ModTime().Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	out, code := w.land(nil, "7")
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("the pull request's attributes ran a clean filter:\n%s", out)
+	}
+	w.merged(out, code, w.originRef("refs/heads/feat"), main)
+}
+
+// TestLandNeedsAGitThatHonoursTheAttributeSource: a git older than 2.41
+// ignores GIT_ATTR_SOURCE without a word; land.sh refuses to run on one (a
+// git that drops the variable stands in for it).
+//
+// Mutation seen red: the version probe dropped.
+func TestLandNeedsAGitThatHonoursTheAttributeSource(t *testing.T) {
+	w := newLandWorld(t)
+	main := w.originRef("refs/heads/main")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "git"), []byte("#!/bin/sh\nunset GIT_ATTR_SOURCE\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, code := w.land([]string{w.pathEnv(old)}, "7")
+	if code != 2 || !strings.Contains(out, "this git ignores GIT_ATTR_SOURCE") || w.originRef("refs/heads/main") != main {
+		t.Errorf("land on a git that ignores GIT_ATTR_SOURCE = %d:\n%s", code, out)
+	}
+}
+
+// TestMainsAttributesNameNoDriver: land.sh reads git's attributes from
+// main's tree, so main's .gitattributes must name no merge driver, filter
+// or diff driver an operator's configuration could define — only git's
+// built-in merges (text, binary, union).
+func TestMainsAttributesNameNoDriver(t *testing.T) {
+	raw := string(mustRead(t, "../../.gitattributes"))
+	named := regexp.MustCompile(`(?:^|\s)(merge|filter|diff)=(\S+)`)
+	for i, line := range strings.Split(raw, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		for _, m := range named.FindAllStringSubmatch(line, -1) {
+			if m[1] == "merge" && (m[2] == "text" || m[2] == "binary" || m[2] == "union") {
+				continue
+			}
+			t.Errorf(".gitattributes:%d names %s=%s: land.sh would run what the operator's configuration defines for it", i+1, m[1], m[2])
+		}
+	}
 }
