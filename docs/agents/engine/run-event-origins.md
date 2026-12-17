@@ -138,8 +138,9 @@ admission and the default stream migration remain separately gated.
 
 ## Snapshot scan binding
 
-BuildSnapshot loads metadata through LoadRunWithValueFormat, then scans events
-with that run's observation — its header and the tenant its store recorded —
+BuildSnapshot reads metadata through the read door (`store.ObserveRunFrom`,
+lock-free), then scans events with that run's observation — its header and
+the tenant its store recorded —
 bound into the context. A native filesystem or Mongo store then refuses a run
 recreated under the same ID with a different header, or in another tenant,
 between those two reads, as it already refused a deleted one: the HTTP and WS
