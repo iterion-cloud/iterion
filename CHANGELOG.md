@@ -3,6 +3,84 @@
 Generated from Conventional Commits at each release. Older majors are archived
 under [docs/changelog/](https://github.com/iterion-cloud/iterion/tree/main/docs/changelog).
 
+## [7.57.3](https://github.com/iterion-cloud/iterion/compare/v7.57.2...v7.57.3) (2026-12-17)
+
+### Features
+
+* **queue:** a tagged consumer reads the schema window [27,36] and decodes an Exact run message exactly, release builds stay at 35 (Exact P11a) ([#4440](https://github.com/iterion-cloud/iterion/issues/4440)) ([12ad201](https://github.com/iterion-cloud/iterion/commit/12ad2015a8eb8920c2cef11239f8a8a7d272711c)), references [#3963](https://github.com/iterion-cloud/iterion/issues/3963) [#3013](https://github.com/iterion-cloud/iterion/issues/3013)
+
+    <details><summary>why</summary>
+
+    ADR-181 D8, P11a. queue.ExactSchemaVersion (36) is the wire of an Exact run's message: RunMessage.RunData names the run's data header (value format, data protocol, birth), and Vars and the resume's Answers and HostInputs ride as exact-value frames through ExactRunMessageCodec, so their numbers keep their lexemes. queue.DecodeRunMessage reads the version first and picks the codec before any other field; EncodeRunMessage is its twin, byte for byte encoding/json below 36. A legacy-format run's v36…
+
+    </details>
+
+### Bug Fixes
+
+* **release:** a Homebrew tap update's brand check verifies the formula's hashes ([#4433](https://github.com/iterion-cloud/iterion/issues/4433) sibling) ([#4437](https://github.com/iterion-cloud/iterion/issues/4437)) ([631c3e9](https://github.com/iterion-cloud/iterion/commit/631c3e9815474ed7b68018f3415767e089ea3e3f)), references [#4366](https://github.com/iterion-cloud/iterion/issues/4366)
+
+    <details><summary>why</summary>
+
+    brand proved that a pull request titled as a tap update moves only version and sha256 values, not which values: whoever can push to a tap branch could write any digest, and brew checks every download against the one that lands. A second unconditional brand step, scripts/ci/tap-formula-check.sh, fed the same predicate and the job's token, reads Formula/iterion.rb from the test merge and, when the merge moves it, downloads the release's four CLI binaries with their .sig and .pem from the release…
+
+    </details>
+* **release:** a release realigns every floor a cut claims, and a later main keeps reading what older releases carry ([#4402](https://github.com/iterion-cloud/iterion/issues/4402) sister) ([#4420](https://github.com/iterion-cloud/iterion/issues/4420)) ([dd4439d](https://github.com/iterion-cloud/iterion/commit/dd4439d1f7b708e42e7797710244ed4964c17752))
+
+    <details><summary>why</summary>
+
+    Round 4 of #4410's review: the shape accepted a release realigning only some of the claimed floors (a planted intent leaving a shipped bot at `next`, which the release's own engine then refuses), and judged a pin by a span that also covered literals floorsalign never writes (a string-keyed map entry, a function body, a call argument inside a *Since value).
+
+    </details>
+* **release:** the CLI verifier keeps the token and proxy credentials off command lines and ignores CDPATH ([#4433](https://github.com/iterion-cloud/iterion/issues/4433) sibling) ([#4435](https://github.com/iterion-cloud/iterion/issues/4435)) ([c278cd2](https://github.com/iterion-cloud/iterion/commit/c278cd24d1f630db2bc053c5dd71f8b912020fff)), references [#4366](https://github.com/iterion-cloud/iterion/issues/4366)
+
+    <details><summary>why</summary>
+
+    Round 5 of #4433's review found two regressions of its round 4:
+
+    </details>
+* **release:** the cut judges its own derivation by the rule its commit is judged by ([#4402](https://github.com/iterion-cloud/iterion/issues/4402) sister) ([#4426](https://github.com/iterion-cloud/iterion/issues/4426)) ([6f388b1](https://github.com/iterion-cloud/iterion/commit/6f388b13314f19aeb4e910d63edab480118a5eab)), references [#4410](https://github.com/iterion-cloud/iterion/issues/4410) [#4420](https://github.com/iterion-cloud/iterion/issues/4420)
+
+    <details><summary>why</summary>
+
+    Every stranding the reviews of #4410 and #4420 found had one root: the cut never checked its derivation against the rule verify-tag and reconcile would later judge its commit by, so any disagreement between the two landed after the commit, the tag and the done marker — a release that never ships a binary. The last instance (#4420's bounded round, medium): a release line carrying a *Since pin main's registry lacks is derived by main's aligner, which leaves the pin, while the shape claims it.
+
+    </details>
+* **release:** the image verifier runs cosign on an environment of its own ([#4433](https://github.com/iterion-cloud/iterion/issues/4433) sibling) ([#4436](https://github.com/iterion-cloud/iterion/issues/4436)) ([b58b9d1](https://github.com/iterion-cloud/iterion/commit/b58b9d1103d640b71858606ccf6159953514ab66)), references [#4366](https://github.com/iterion-cloud/iterion/issues/4366)
+
+    <details><summary>why</summary>
+
+    #4433's review proved on the CLI verifier, with the real cosign v2.5.2, that a caller's environment can widen what cosign accepts: every flag cosign is not given reads COSIGN_<FLAG> (options.BindViper: a certificate chain plus skipping the transparency log made a forged certificate verify; an identity regexp replaces the exact identity), its roots read SIGSTORE_* and TUF_*, and SSL_CERT_FILE/SSL_CERT_DIR change what it trusts for a certificate without an embedded SCT.…
+
+    </details>
+* **runner,cloudpublisher:** an Exact resume that asks no duration takes its birth's env-read value, the publisher marking a replayed ask ([#4428](https://github.com/iterion-cloud/iterion/issues/4428)) ([a13eb4b](https://github.com/iterion-cloud/iterion/commit/a13eb4b9e5b1d52934bf6fa2991014b23c464976)), references [#4186](https://github.com/iterion-cloud/iterion/issues/4186) [#4411](https://github.com/iterion-cloud/iterion/issues/4411)
+
+    <details><summary>why</summary>
+
+    A resume that asks no max_duration replays the run record's ask (runtime.MergeResumeBudgetAsk), and the runner could not tell that replay from a resume asking the same string: it expanded the launch's env-read ask on the pod instead of taking the birth's value (ADR-181 D3).
+
+    </details>
+* **runview,runtime,gitproxy:** run the server-side merge through the connect-time guard and keep conflict files inside the merge repository ([#4430](https://github.com/iterion-cloud/iterion/issues/4430)) ([1333c7d](https://github.com/iterion-cloud/iterion/commit/1333c7d5a3328fb1a75ec6ff100d818f5e27dc96))
+
+    <details><summary>why</summary>
+
+    Server-side merge of a repo-targeted run (pkg/runview/merge_remote.go):
+
+    </details>
+* **runview,server:** a pinned Exact fork is a typed 409, an Exact child shares its grant and keeps its parent's tenant (P7b follow-ups) ([#4429](https://github.com/iterion-cloud/iterion/issues/4429)) ([0df0068](https://github.com/iterion-cloud/iterion/commit/0df00682657149d595f93d76ebf1726778a83d19)), references [#4417](https://github.com/iterion-cloud/iterion/issues/4417) [#4416](https://github.com/iterion-cloud/iterion/issues/4416) [#4186](https://github.com/iterion-cloud/iterion/issues/4186) [#4425](https://github.com/iterion-cloud/iterion/issues/4425)
+
+    <details><summary>why</summary>
+
+    The follow-ups the Exact P7b loop left open (#4417), all dormant in release builds (no release store births Exact):
+
+    </details>
+* **store/mongo:** a status transition keeps an Exact checkpoint decodable, so a finished, parked or resumed Exact run reads back ([#4425](https://github.com/iterion-cloud/iterion/issues/4425)) ([6d1fbfc](https://github.com/iterion-cloud/iterion/commit/6d1fbfc8e278fb3dbb01535d2dd43f872e0bb3f2)), references [#4186](https://github.com/iterion-cloud/iterion/issues/4186)
+
+    <details><summary>why</summary>
+
+    The Mongo store emptied two payloads of an Exact record by removing their element, where the exact codec requires every payload present on read:
+
+    </details>
+
 ## [7.57.2](https://github.com/iterion-cloud/iterion/compare/v7.57.1...v7.57.2) (2026-12-16)
 
 ### Features
