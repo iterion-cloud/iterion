@@ -26,10 +26,12 @@ const verifyReleaseImageScript = "../../scripts/ci/verify-release-image.sh"
 //     as a gh before 2.57 does;
 //   - the tag ref answers GH_REF (`<type> <sha>`), or a 502 when GH_REF is
 //     `error`; a tag object answers `commit $GH_COMMIT`;
-//   - the release line: comparing with main answers GH_MAIN (default
+//   - the release line, as API-shaped JSON run through the call's --jq
+//     program: comparing with main answers the status GH_MAIN (default
 //     `behind`, main carries the commit), with a release/vX line GH_LINE or
-//     a 404 when it is unset; package.json's version is GH_VERSION (default
-//     9.9.9, the tests' tag);
+//     a 404 when it is unset; the commit has one parent and the subject
+//     GH_SUBJECT (default the release flow's `chore: release v9.9.9`);
+//     package.json carries GH_VERSION (default 9.9.9, the tests' tag);
 //   - _build-image.yml answers the base64 text of GH_CONTENTS_FILE, whatever
 //     the ref (an empty ref reads the default branch, as GitHub's does);
 //     GH_CONTENTS `missing` answers a Not Found 404, `badref` a 404 for a
@@ -63,11 +65,15 @@ case "$2" in
     if [ "$GH_REF" = error ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
     echo "$GH_REF" ;;
   */git/tags/*) echo "commit $GH_COMMIT" ;;
-  /repos/iterion-cloud/iterion/compare/refs/heads/main...*) echo "${GH_MAIN:-behind}" ;;
+  /repos/iterion-cloud/iterion/compare/refs/heads/main...*)
+    jq -n --arg s "${GH_MAIN:-behind}" '{status: $s}' | jq -r "$6" ;;
   /repos/iterion-cloud/iterion/compare/refs/heads/release/*)
     [ -n "${GH_LINE:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-    echo "$GH_LINE" ;;
-  "/repos/iterion-cloud/iterion/contents/package.json?ref="*) echo "${GH_VERSION:-9.9.9}" ;;
+    jq -n --arg s "$GH_LINE" '{status: $s}' | jq -r "$6" ;;
+  /repos/iterion-cloud/iterion/commits/*)
+    jq -n --arg m "${GH_SUBJECT:-chore: release v9.9.9}" '{parents: [{sha: "p"}], commit: {message: ($m + "\n\n[skip ci]")}}' | jq -r "$6" ;;
+  "/repos/iterion-cloud/iterion/contents/package.json?ref="*)
+    jq -n --arg v "${GH_VERSION:-9.9.9}" '{content: ({name: "iterion", version: $v} | tojson | @base64), encoding: "base64"}' | jq -r "$6" ;;
   "/repos/iterion-cloud/iterion/contents/.github/workflows/_build-image.yml?ref="*)
     case "${GH_CONTENTS:-}" in
       missing) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -449,13 +455,10 @@ func TestTheReleaseImageVerifyScriptChecksItsRegexEngine(t *testing.T) {
 		t.Fatalf("%s defines signer_call on %d lines, want 1", verifyReleaseImageScript, n)
 	}
 	broken := def.ReplaceAllLiteralString(script, "readonly signer_call='^a line no call matches$'")
-	copyDir := t.TempDir()
-	copyPath := filepath.Join(copyDir, "verify-release-image.sh")
+	copyPath := filepath.Join(t.TempDir(), "verify-release-image.sh")
 	if err := os.WriteFile(copyPath, []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The release line rule the script sources from beside itself.
-	mustWriteFile(t, filepath.Join(copyDir, "release-tag-on-line.sh"), string(mustRead(t, releaseTagOnLineScript)))
 	commit := "0123456789abcdef0123456789abcdef01234567"
 	r := runVerifyScript(t, copyPath, map[string]string{
 		"GH_REF":              "commit " + commit,
@@ -541,26 +544,35 @@ func TestTheReleaseImageVerifyScriptRunsCosignOnItsOwnEnvironment(t *testing.T) 
 	}
 }
 
-// The image verifier takes a tag only on its commit's release line and
-// version, as the CLI verifier does (release-tag-on-line.sh): a tag on a
-// commit no line carries, or on an older tree of main, is refused before
-// cosign runs; a tag on its maintenance line verifies.
+// The image verifier takes a tag only on its version's release commit on a
+// release line, as the CLI verifier does (the rule both carry): a tag on a
+// commit no line carries, on a branch merely named like a line, on a commit
+// that is not the release flow's or on an older tree of main is refused
+// before cosign runs; a tag on a listed maintenance line verifies.
 func TestTheReleaseImageVerifyScriptTakesATagOnlyOnItsReleaseLine(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		lines   string // the release_lines the script runs with; empty: as shipped
 		extra   map[string]string
 		refused string // empty: verified
 	}{
-		{"on its maintenance line", map[string]string{"GH_MAIN": "diverged", "GH_LINE": "behind"}, ""},
-		{"on no line", map[string]string{"GH_MAIN": "ahead"}, "which neither main release/v9 carries"},
-		{"an older tree of main", map[string]string{"GH_VERSION": "9.0.0"}, "carries version '9.0.0', not 9.9.9"},
+		{"on main", "", nil, ""},
+		{"on a listed maintenance line", "release/v9", map[string]string{"GH_MAIN": "diverged", "GH_LINE": "behind"}, ""},
+		{"on a branch merely named like a line", "", map[string]string{"GH_MAIN": "diverged", "GH_LINE": "behind"}, "which no release line carries (lines: main)"},
+		{"on no line", "", map[string]string{"GH_MAIN": "ahead"}, "which no release line carries"},
+		{"a commit of main that is not the release commit", "", map[string]string{"GH_SUBJECT": "feat: after the release"}, "is not the release commit of v9.9.9"},
+		{"an older tree of main", "", map[string]string{"GH_VERSION": "9.0.0"}, "carries version '9.0.0', not 9.9.9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := imageVerifyOKEnv(t)
 			for k, v := range tc.extra {
 				env[k] = v
 			}
-			r := runVerifyScript(t, verifyReleaseImageScript, env, "v9.9.9", "iterion")
+			script := verifyReleaseImageScript
+			if tc.lines != "" {
+				script = scriptListingLine(t, verifyReleaseImageScript, tc.lines)
+			}
+			r := runVerifyScript(t, script, env, "v9.9.9", "iterion")
 			if tc.refused == "" {
 				if r.code != 0 || len(r.cosign) != 1 {
 					t.Fatalf("want the image verified, got exit %d, cosign %q\nstderr:\n%s", r.code, r.cosign, r.stderr)
@@ -574,5 +586,27 @@ func TestTheReleaseImageVerifyScriptTakesATagOnlyOnItsReleaseLine(t *testing.T) 
 				t.Errorf("cosign ran on a tag that is not a release: %q", r.cosign)
 			}
 		})
+	}
+}
+
+// Both verifiers carry the release line rule, byte for byte: the rule is the
+// one thing they must agree on, and a copy that drifts would make the tap and
+// the image runbook disagree about what a release is.
+func TestTheReleaseVerifiersCarryTheSameReleaseLineRule(t *testing.T) {
+	const start, end = "# --- release line rule:", "# --- end of the release line rule ---"
+	var rules []string
+	for _, script := range []string{verifyReleaseCLIScript, verifyReleaseImageScript} {
+		src := string(mustRead(t, script))
+		if strings.Count(src, start) != 1 || strings.Count(src, end) != 1 {
+			t.Fatalf("%s carries %d rule starts and %d ends, want one each", script, strings.Count(src, start), strings.Count(src, end))
+		}
+		rule := src[strings.Index(src, start) : strings.Index(src, end)+len(end)]
+		if !strings.Contains(rule, releaseLinesShipped) {
+			t.Errorf("%s's rule does not ship %q: a line enters it by a reviewed change, never by default", script, releaseLinesShipped)
+		}
+		rules = append(rules, rule)
+	}
+	if rules[0] != rules[1] {
+		t.Errorf("the release line rules of %s and %s differ: keep them byte for byte", verifyReleaseCLIScript, verifyReleaseImageScript)
 	}
 }

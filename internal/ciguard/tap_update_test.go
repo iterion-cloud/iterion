@@ -27,8 +27,7 @@ var (
 	regexpVersionValue = regexp.MustCompile(`(?m)^([ \t]*version[ \t]+)"[0-9.]+"`)
 )
 
-// tapTree copies the script, the CLI verifier it calls (with the release line
-// rule it sources) and the real tap files
+// tapTree copies the script, the CLI verifier it calls and the real tap files
 // into a scratch tree, sets each file's version, and writes artefacts for the
 // four CLI platforms, each with its .sig and .pem, and the desktop ZIP. The
 // stand-in gh and cosign the verifier meets live in the tree's
@@ -51,14 +50,9 @@ func tapTree(t *testing.T, formula, cask string) (root, artefacts string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line, err := os.ReadFile(releaseTagOnLineScript)
-	if err != nil {
-		t.Fatal(err)
-	}
 	writeFiles(t, root, map[string]string{
-		"scripts/update-brew-tap.sh":        string(script),
-		"scripts/ci/verify-release-cli.sh":  string(verifier),
-		"scripts/ci/release-tag-on-line.sh": string(line),
+		"scripts/update-brew-tap.sh":       string(script),
+		"scripts/ci/verify-release-cli.sh": string(verifier),
 	})
 	newCLIVerifyStandIns(t, filepath.Join(root, ".tap-standins"))
 	artefacts = t.TempDir()
