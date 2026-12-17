@@ -441,16 +441,18 @@ The bounds of what one listing of a run's merge conflicts reads
 its model). A file over a bound is listed with a `read_err` naming the
 variable and no content, never read whole: resolve it with git, or raise the
 bound. The resolver agent neither shows such a file to its model nor writes
-its answer for it. The response repeats a file's content in its hunks and
-JSON-escapes it, so it serves a small multiple of what it reads. Read per
-listing, inherited only (a project `.env` never sets them); a value that is
-not a positive whole number of MiB fails the listing with an error naming the
-variable.
+its answer for it. The response repeats a file's lines in its hunks and
+their context and JSON-escapes them (`<` takes six bytes), so it can serve
+about 24 times what it reads: the listing's bound counts the JSON each entry
+encodes to, refusals included, and a listing whose refusals alone exceed it
+fails with an error naming the variable. Read per listing, inherited only (a
+project `.env` never sets them); a value that is not a positive whole number
+of MiB fails the listing with an error naming the variable.
 
 | Variable | Effect | Default |
 |---|---|---|
 | `ITERION_MERGE_CONFLICT_MAX_FILE_MB` | Largest conflicted file, in MiB, the listing reads. | `8` |
-| `ITERION_MERGE_CONFLICT_MAX_TOTAL_MB` | Content, in MiB, the listing reads across all its files, in path order: once the files listed first have used it, the next ones are refused. | `16` |
+| `ITERION_MERGE_CONFLICT_MAX_TOTAL_MB` | JSON, in MiB, the listing's entries encode to, in path order: once the entries listed first have used it, the next files are refused. | `32` |
 
 ## Merge gate (server)
 

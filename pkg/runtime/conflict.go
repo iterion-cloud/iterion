@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
@@ -153,28 +154,18 @@ func unmergedPaths(repoRoot string) ([]string, error) {
 	return paths, nil
 }
 
-// unmergedEntry is one unmerged path and whether its index records a
-// symbolic link the resolver would show or write (recordsLink).
+// unmergedEntry is one unmerged path and whether any of its index stages
+// records a symbolic link.
 type unmergedEntry struct {
 	path string
 	link bool
 }
 
-// gitLinkMode is the index mode of a symbolic link.
+// gitLinkMode is the index mode of a symbolic link. A link at ANY stage
+// refuses the path, the merge base's included: under core.symlinks=false,
+// `git add` of an unmerged path takes its mode from stage 2, else stage 1,
+// so a base link with no stage 2 would stage the resolution as a link.
 const gitLinkMode = "120000"
-
-// mergeBaseStage is the index stage of the merge base's version of an
-// unmerged path; stages 2 and 3 are ours and theirs, 0 a resolved entry.
-const mergeBaseStage = "1"
-
-// recordsLink reports whether an index entry of the given mode and stage
-// makes its path a symbolic link for the resolver: a link at any stage but
-// the merge base's. The worktree holds ours or theirs, or the resolved
-// entry, never the base, so a base that was a link turns no conflict of
-// two regular files into a refusal.
-func recordsLink(mode, stage string) bool {
-	return mode == gitLinkMode && stage != mergeBaseStage
-}
 
 // unmergedEntries is unmergedPaths with each path's link flag, in git's
 // order.
@@ -195,7 +186,7 @@ func unmergedEntries(repoRoot string) ([]unmergedEntry, error) {
 	index := map[string]int{}
 	var entries []unmergedEntry
 	for _, rec := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
-		mode, stage, path, ok := indexRecord(rec)
+		mode, path, ok := indexRecord(rec)
 		if !ok {
 			continue
 		}
@@ -205,36 +196,32 @@ func unmergedEntries(repoRoot string) ([]unmergedEntry, error) {
 			index[path] = i
 			entries = append(entries, unmergedEntry{path: path})
 		}
-		if recordsLink(mode, stage) {
+		if mode == gitLinkMode {
 			entries[i].link = true
 		}
 	}
 	return entries, nil
 }
 
-// indexRecord splits one `ls-files -s`/`-u` record
-// (`<mode> <object> <stage>\t<path>`) into its mode, stage and path.
-func indexRecord(rec string) (mode, stage, path string, ok bool) {
+// indexRecord splits one `ls-files -s`/`-u` record into its mode and path.
+func indexRecord(rec string) (mode, path string, ok bool) {
 	tab := strings.IndexByte(rec, '\t')
 	if tab < 0 || tab+1 >= len(rec) {
-		return "", "", "", false
+		return "", "", false
 	}
-	fields := strings.Fields(rec[:tab])
-	if len(fields) != 3 {
-		return "", "", "", false
-	}
-	return fields[0], fields[2], rec[tab+1:], true
+	mode, _, _ = strings.Cut(rec[:tab], " ")
+	return mode, rec[tab+1:], true
 }
 
-// indexRecordsLink reports whether the index records path as a symbolic
-// link for the resolver (recordsLink, at any of its stages).
+// indexRecordsLink reports whether any index entry of path (any stage)
+// records a symbolic link.
 func indexRecordsLink(repoRoot, path string) (bool, error) {
 	out, stderr, err := runGit(repoRoot, "ls-files", "-s", "-z", "--", ":(literal)"+path)
 	if err != nil {
 		return false, fmt.Errorf("git ls-files -s %s: %v\nstderr: %s", path, err, stderr)
 	}
 	for _, rec := range strings.Split(out, "\x00") {
-		if mode, stage, p, ok := indexRecord(rec); ok && p == path && recordsLink(mode, stage) {
+		if mode, p, ok := indexRecord(rec); ok && p == path && mode == gitLinkMode {
 			return true, nil
 		}
 	}
@@ -410,21 +397,141 @@ func writeConflictFile(root *os.Root, path, content string, link bool) error {
 }
 
 // EnvConflictMaxFileMB bounds, in MiB, the content of one conflicted file
-// ParseConflicts reads; EnvConflictMaxTotalMB bounds, in MiB, the content
-// of all the files of one listing. A file over either bound is listed with
-// its refusal in ReadErr and no content, never read whole.
+// ParseConflicts reads; EnvConflictMaxTotalMB bounds, in MiB, the JSON the
+// listing's files encode to (conflictFileJSONLen), which repeats a file's
+// lines in its hunks and their context and escapes them, so it can reach
+// about 24 times the bytes read. A file over either bound is listed with
+// its refusal in ReadErr and no content, never read whole; a listing whose
+// refusals alone exceed the JSON bound fails, naming the variable.
 const (
 	EnvConflictMaxFileMB  = "ITERION_MERGE_CONFLICT_MAX_FILE_MB"
 	EnvConflictMaxTotalMB = "ITERION_MERGE_CONFLICT_MAX_TOTAL_MB"
 )
 
-// The default bounds of a conflict listing. The response repeats each
-// file's content in its hunks and JSON escapes it, so the bytes served are
-// a small multiple of the bytes read.
+// The default bounds of a conflict listing: 8 MiB read of one file, 32 MiB
+// of JSON for the listing's files.
 const (
 	defaultConflictMaxFileMB  = 8
-	defaultConflictMaxTotalMB = 16
+	defaultConflictMaxTotalMB = 32
 )
+
+// jsonStringLen is the length of s as encoding/json encodes it with its
+// default HTML escaping (the encoder the HTTP routes use), quotes included,
+// computed without encoding it. It follows appendString of
+// encoding/json/encode.go byte for byte; TestConflictFileJSONLen_IsTheEncodedLength
+// holds it to the encoder's output.
+func jsonStringLen(s string) int64 {
+	n := int64(2)
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			switch {
+			case b == '\\' || b == '"' || b == '\b' || b == '\f' || b == '\n' || b == '\r' || b == '\t':
+				n += 2
+			case b < 0x20 || b == '<' || b == '>' || b == '&':
+				n += 6
+			default:
+				n++
+			}
+			i++
+			continue
+		}
+		c, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case c == utf8.RuneError && size == 1:
+			n += 6
+		case c == '\u2028' || c == '\u2029':
+			n += 6
+		default:
+			n += int64(size)
+		}
+		i += size
+	}
+	return n
+}
+
+// jsonStringsLen is the encoded length of a []string field's value: null
+// for a nil slice, else the bracketed, comma-separated strings.
+func jsonStringsLen(ss []string) int64 {
+	if ss == nil {
+		return 4
+	}
+	n := int64(2)
+	for i, s := range ss {
+		if i > 0 {
+			n++
+		}
+		n += jsonStringLen(s)
+	}
+	return n
+}
+
+// jsonIntLen is the encoded length of an int.
+func jsonIntLen(v int) int64 {
+	return int64(len(strconv.Itoa(v)))
+}
+
+// conflictHunkJSONLen is the encoded length of h, by ConflictHunk's json
+// tags: a key costs its quoted name and a colon, a field after the first a
+// comma, an omitempty string or slice field is absent when empty.
+func conflictHunkJSONLen(h ConflictHunk) int64 {
+	n := int64(2) // {}
+	field := func(name string, v int64) {
+		if n > 2 {
+			n++
+		}
+		n += int64(len(name)) + 3 + v
+	}
+	field("start_line", jsonIntLen(h.StartLine))
+	field("end_line", jsonIntLen(h.EndLine))
+	if h.OursLabel != "" {
+		field("ours_label", jsonStringLen(h.OursLabel))
+	}
+	if h.TheirsLabel != "" {
+		field("theirs_label", jsonStringLen(h.TheirsLabel))
+	}
+	field("ours_lines", jsonStringsLen(h.OursLines))
+	if len(h.BaseLines) > 0 {
+		field("base_lines", jsonStringsLen(h.BaseLines))
+	}
+	field("theirs_lines", jsonStringsLen(h.TheirsLines))
+	if len(h.ContextBefore) > 0 {
+		field("context_before", jsonStringsLen(h.ContextBefore))
+	}
+	if len(h.ContextAfter) > 0 {
+		field("context_after", jsonStringsLen(h.ContextAfter))
+	}
+	return n
+}
+
+// conflictFileJSONLen is the encoded length of f, by ConflictFile's json
+// tags, without encoding it.
+func conflictFileJSONLen(f ConflictFile) int64 {
+	n := int64(2) // {}
+	field := func(name string, v int64) {
+		if n > 2 {
+			n++
+		}
+		n += int64(len(name)) + 3 + v
+	}
+	field("path", jsonStringLen(f.Path))
+	field("content", jsonStringLen(f.Content))
+	hunks := int64(4) // null
+	if f.Hunks != nil {
+		hunks = 2
+		for i, h := range f.Hunks {
+			if i > 0 {
+				hunks++
+			}
+			hunks += conflictHunkJSONLen(h)
+		}
+	}
+	field("hunks", hunks)
+	if f.ReadErr != "" {
+		field("read_err", jsonStringLen(f.ReadErr))
+	}
+	return n
+}
 
 // conflictBoundMB reads the MiB bound env names, as the process inherited
 // it (a project .env never speaks for it): unset is def, anything but a
@@ -448,9 +555,11 @@ func conflictBoundMB(env string, def int64) (int64, error) {
 // path the index records as a symbolic link, whose worktree entry is not a
 // regular file reached inside repoRoot through no linked directory, which
 // has other names, or whose content exceeds the bound of one file
-// (EnvConflictMaxFileMB) or what the files listed before it leave of the
-// listing's (EnvConflictMaxTotalMB) is listed with its refusal in ReadErr
-// and no content.
+// (EnvConflictMaxFileMB) is listed with its refusal in ReadErr and no
+// content. Every entry is charged its encoded JSON length against the
+// listing's bound (EnvConflictMaxTotalMB): a file whose entry would exceed
+// what the entries before it leave is listed with that refusal instead, and
+// a refusal that no longer fits fails the listing.
 func ParseConflicts(repoRoot string) (ConflictDetail, error) {
 	if repoRoot == "" {
 		return ConflictDetail{}, fmt.Errorf("repo root required")
@@ -480,11 +589,13 @@ func ParseConflicts(repoRoot string) (ConflictDetail, error) {
 		return fmt.Errorf("%s is larger than the %d MiB of one file the resolver reads (%s); resolve it with git", path, maxFile>>20, EnvConflictMaxFileMB)
 	}
 	overTotal := func(path string) error {
-		return fmt.Errorf("%s was not read: with the files listed before it, it exceeds the %d MiB the resolver reads in one listing (%s); resolve it with git", path, maxTotal>>20, EnvConflictMaxTotalMB)
+		return fmt.Errorf("%s was not shown: with the files listed before it, its listing exceeds the %d MiB of JSON one conflict listing serves (%s); resolve it with git", path, maxTotal>>20, EnvConflictMaxTotalMB)
 	}
 	left := maxTotal
-	for _, e := range entries {
+	for i, e := range entries {
 		cf := ConflictFile{Path: e.path}
+		// An entry's JSON holds its content at least once, so no more
+		// than what is left of the listing's bound is read.
 		limit, over := maxFile, overFile
 		if left < maxFile {
 			limit, over = left, overTotal
@@ -492,12 +603,18 @@ func ParseConflicts(repoRoot string) (ConflictDetail, error) {
 		raw, readErr := readConflictFile(root, e.path, e.link, limit, over)
 		if readErr != nil {
 			cf.ReadErr = readErr.Error()
-			files = append(files, cf)
-			continue
+		} else {
+			cf.Content = string(raw)
+			cf.Hunks = parseConflictHunks(cf.Content)
+			if conflictFileJSONLen(cf)+1 > left {
+				cf = ConflictFile{Path: e.path, ReadErr: overTotal(e.path).Error()}
+			}
 		}
-		left -= int64(len(raw))
-		cf.Content = string(raw)
-		cf.Hunks = parseConflictHunks(cf.Content)
+		size := conflictFileJSONLen(cf) + 1 // and the comma before the next entry
+		if size > left {
+			return ConflictDetail{}, fmt.Errorf("the conflict listing exceeds the %d MiB of JSON it serves (%s) with %d of its %d conflicted paths listed; resolve them with git", maxTotal>>20, EnvConflictMaxTotalMB, i, len(entries))
+		}
+		left -= size
 		files = append(files, cf)
 	}
 	return ConflictDetail{Files: files}, nil
