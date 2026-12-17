@@ -164,7 +164,9 @@ func TestTheReleaseWritesEachStageThroughTheAPI(t *testing.T) {
 		if want := []string{"CHANGELOG.md", "bots/review-pr/manifest.yaml", "charts/iterion/Chart.yaml", "internal/mdcode/testdata/committed-reading.txt", "package.json", "pkg/parser/floors.go"}; !slices.Equal(paths, want) {
 			t.Errorf("additions = %v, want %v", paths, want)
 		}
-		if err := f.sameChange(w.baseSHA, sha, derivedFiles(t, w, f)); err != nil {
+		if carried, err := f.committedChange(w.baseSHA, sha); err != nil {
+			t.Errorf("the landed commit is not the derivation: %v", err)
+		} else if err := sameChange(sha, carried, derivedFiles(t, w, f)); err != nil {
 			t.Errorf("the landed commit is not the derivation: %v", err)
 		}
 		if got := gittest.Run(t, w.work, "rev-parse", "HEAD"); got != w.baseSHA {
@@ -224,7 +226,9 @@ func TestTheHandoverIsReadForItsSectionOnly(t *testing.T) {
 			t.Fatalf("publish: %v\n%s", err, log)
 		}
 		sha := w.originRef("refs/tags/v1.1.0^{commit}")
-		if err := f.sameChange(w.baseSHA, sha, derivedFiles(t, w, f)); err != nil {
+		if carried, err := f.committedChange(w.baseSHA, sha); err != nil {
+			t.Fatalf("the landed commit is not the derivation: %v", err)
+		} else if err := sameChange(sha, carried, derivedFiles(t, w, f)); err != nil {
 			t.Fatalf("the landed commit is not the derivation: %v", err)
 		}
 		for _, bad := range []string{"PWNED", "attacker.invalid", "smuggled-comment"} {

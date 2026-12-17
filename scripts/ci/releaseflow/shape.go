@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -338,11 +339,28 @@ func pinLiterals(rel string, src []byte, visit func(ident string, offset int, va
 	return nil
 }
 
+// errShapeUnread marks a shape check that could not read the parent it
+// judges against: a check that did not run, no verdict on the commit.
+var errShapeUnread = errors.New("the parent the shape is judged against could not be read")
+
 // releaseShape is checkReleaseShape over the commit's parent in this
-// repository.
+// repository. A failed read of the parent wraps errShapeUnread; any other
+// error is the shape's refusal.
 func (f *flow) releaseShape(parent, version string, carried map[string][]byte) error {
 	return checkReleaseShape(releaseParent{
-		file:       func(rel string) ([]byte, error) { return f.git.show(parent, rel) },
-		candidates: func() ([]string, error) { return f.git.releaseCandidates(parent) },
+		file: func(rel string) ([]byte, error) {
+			src, err := f.git.show(parent, rel)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", errShapeUnread, err)
+			}
+			return src, nil
+		},
+		candidates: func() ([]string, error) {
+			paths, err := f.git.releaseCandidates(parent)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", errShapeUnread, err)
+			}
+			return paths, nil
+		},
 	}, version, carried)
 }

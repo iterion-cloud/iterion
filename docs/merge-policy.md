@@ -1018,7 +1018,8 @@ own moment, and a change on main since the cut to what derives a release
 (a floor pin, the aligner, the corpus reader, the changelog header) would
 refuse the release the cut derived
 ([ADR-187, amended](adr/187-workflows-run-on-the-job-token-and-github-signs-the-release-commit.md#amendment--a-release-is-proved-on-its-recorded-change-not-re-derived-2026-12-16)).
-Only the recovery of a run that lost its intent still re-derives. A marker only says a
+Only the recovery of a run that lost its intent still re-derives, and it holds
+what it re-derives to the same shape. A marker only says a
 release finished. A marker whose attempt landed nowhere is
 deleted; a marker it cannot finish is reported as an error, the others are
 still finished, and the run fails, so no release is cut over an unfinished
