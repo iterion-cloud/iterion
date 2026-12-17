@@ -218,10 +218,12 @@ type User struct {
 	LockedUntil  *time.Time `bson:"locked_until,omitempty" json:"-"`
 	// GrantRevocationPending marks an account a credential grant was
 	// written to (the bootstrap reconcile's) whose revocation after the
-	// write has not completed: set by the grant's own write, cleared once
-	// the revocation after it ended what the account minted. A reconcile
-	// that finds it set runs the grant's revocation again.
-	GrantRevocationPending bool   `bson:"grant_revocation_pending,omitempty" json:"-"`
+	// write has not completed: the id of the grant that set it, written by
+	// the grant's own write and cleared, only while it still names that
+	// grant (UserPatch.IfGrantRevocationPending), once the revocation after
+	// it ended what the account minted. A reconcile that finds it set runs
+	// the grant's revocation again.
+	GrantRevocationPending string `bson:"grant_revocation_pending,omitempty" json:"-"`
 	DefaultTeamID          string `bson:"default_team_id,omitempty" json:"default_team_id,omitempty"`
 	// DefaultOrgID is the user's preferred active org for new sessions.
 	DefaultOrgID string `bson:"default_org_id,omitempty" json:"default_org_id,omitempty"`
@@ -724,6 +726,10 @@ var (
 	// ErrUserLocked is UserPatch.IfNotLockedAt refusing the write: the row
 	// is locked by the brute-force lockout at the instant the caller named.
 	ErrUserLocked = errors.New("identity: user locked under this write")
+	// ErrGrantRevocationMarkChanged is UserPatch.IfGrantRevocationPending
+	// refusing the write: the row's grant revocation mark is no longer the
+	// one the caller set.
+	ErrGrantRevocationMarkChanged = errors.New("identity: user grant revocation mark changed under this write")
 	// ErrEmailPatchUnguarded is a UserPatch naming Email without IfEmail: an
 	// address change is written over the address it replaces, never blind.
 	ErrEmailPatchUnguarded = errors.New("identity: an email change names the address it replaces (IfEmail)")
@@ -843,9 +849,15 @@ type UserPatch struct {
 	// FailedLogins and LockedUntil move together or not at all — a counter
 	// written without the deadline it produced is a half-landed lockout.
 	Lockout *UserLockout
-	// GrantRevocationPending, when non-nil, sets or clears
-	// User.GrantRevocationPending.
-	GrantRevocationPending *bool
+	// GrantRevocationPending, when non-nil, sets User.GrantRevocationPending
+	// to the grant id it points at, or clears it when that is empty.
+	GrantRevocationPending *string
+	// IfGrantRevocationPending, when non-nil, is a precondition evaluated
+	// with the write: the row's GrantRevocationPending must still equal it,
+	// or the row is left untouched and the call returns
+	// ErrGrantRevocationMarkChanged. A grant clears its own mark under it, so
+	// a later grant's mark is never erased by an earlier grant's clear.
+	IfGrantRevocationPending *string
 	// IfNotStatus is the patch's PRECONDITION, evaluated atomically with the
 	// write by both stores: a row whose status is one of these is left
 	// untouched and the call returns ErrUserStatusChanged. It is what makes
@@ -956,6 +968,9 @@ func (p UserPatch) precondition(u User) error {
 	}
 	if p.IfNotLockedAt != nil && u.LockedUntil != nil && u.LockedUntil.After(*p.IfNotLockedAt) {
 		return ErrUserLocked
+	}
+	if p.IfGrantRevocationPending != nil && u.GrantRevocationPending != *p.IfGrantRevocationPending {
+		return ErrGrantRevocationMarkChanged
 	}
 	return nil
 }

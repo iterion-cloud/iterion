@@ -361,6 +361,14 @@ func userPatchFilter(id string, p UserPatch) bson.M {
 	if p.IfEmail != nil {
 		filter["email"] = NormalizeEmail(*p.IfEmail)
 	}
+	if p.IfGrantRevocationPending != nil {
+		// No mark is an absent field (omitempty): the empty precondition
+		// matches it.
+		filter["grant_revocation_pending"] = *p.IfGrantRevocationPending
+		if *p.IfGrantRevocationPending == "" {
+			filter["grant_revocation_pending"] = bson.M{"$in": bson.A{nil, ""}}
+		}
+	}
 	if p.IfNotLockedAt != nil {
 		// locked_until null matches the field absent too.
 		filter["$or"] = bson.A{

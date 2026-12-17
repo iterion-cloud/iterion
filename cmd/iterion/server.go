@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/cobra"
 
@@ -1659,7 +1660,7 @@ func grantReason(installed bool, patch identity.UserPatch) string {
 	if patch.Status != nil && *patch.Status == identity.UserStatusActive {
 		what = append(what, "re-activates the account")
 	}
-	if patch.GrantRevocationPending != nil && *patch.GrantRevocationPending {
+	if patch.GrantRevocationPending != nil && *patch.GrantRevocationPending != "" {
 		what = append(what, "completes the revocation an earlier grant left pending")
 	}
 	return strings.Join(what, ", ")
@@ -1667,19 +1668,27 @@ func grantReason(installed bool, patch identity.UserPatch) string {
 
 // grantUnderRevocation runs commit, the reconcile's write that grants
 // account u what why names, under the revocation, and says at warn what it
-// ended. commit writes the account's GrantRevocationPending marker with
-// its grant; once the revocation after the write completed the marker is
-// cleared, so a grant whose revocation after it failed — or whose commit's
-// answer was lost after the write landed — is found by the next boot's
-// reconcile and revoked again. commit's error is returned as it is, for the
-// caller to answer.
-func grantUnderRevocation(ctx context.Context, store bootstrapAdminStore, revoker accountRevoker, u identity.User, why string, logger *iterlog.Logger, commit func(context.Context) error) error {
-	ended, err := revoker.GrantUnderRevocation(ctx, u.ID, commit)
+// ended. commit writes the account's GrantRevocationPending mark — mark, an
+// id drawn for this grant — with its grant; once the revocation after the
+// write completed, the mark is cleared only while it still names this
+// grant (UserPatch.IfGrantRevocationPending): a later grant's mark, set
+// once this one released the claim, is never erased by this clear. A grant
+// whose revocation after it failed — or whose commit's answer was lost
+// after the write landed — leaves its mark, and the next boot's reconcile
+// revokes again. commit's error is returned as it is, for the caller to
+// answer.
+func grantUnderRevocation(ctx context.Context, store bootstrapAdminStore, revoker accountRevoker, u identity.User, why string, logger *iterlog.Logger, commit func(ctx context.Context, mark string) error) error {
+	mark := uuid.NewString()
+	ended, err := revoker.GrantUnderRevocation(ctx, u.ID, func(ctx context.Context) error { return commit(ctx, mark) })
 	if err != nil {
 		return err
 	}
-	done := false
-	if _, cerr := store.PatchUser(ctx, u.ID, identity.UserPatch{GrantRevocationPending: &done}); cerr != nil {
+	none := ""
+	_, cerr := store.PatchUser(ctx, u.ID, identity.UserPatch{GrantRevocationPending: &none, IfGrantRevocationPending: &mark})
+	switch {
+	case errors.Is(cerr, identity.ErrGrantRevocationMarkChanged):
+		logger.Debug("server: BOOTSTRAP super-admin %s: the revocation after the reconcile completed; the pending mark now names another grant, which clears its own", u.Email)
+	case cerr != nil:
 		logger.Warn("server: BOOTSTRAP super-admin %s: the revocation after the reconcile completed, and its pending mark could not be cleared (%v): the next boot revokes again", u.Email, cerr)
 	}
 	logger.Warn("server: BOOTSTRAP super-admin %s: every session, %d personal access token(s), %d SSO link(s) and %d pending invitation(s) a session created revoked before and after the reconcile %s — nothing minted before it survives", u.Email, ended.PATs, ended.SSOLinks, ended.Invitations, why)
@@ -1694,7 +1703,7 @@ const grantFailedAdvice = "the grant may have been written while what the accoun
 // lostConcurrentChange reports a reconcile write refused by its
 // precondition: the account changed while the reconcile read it.
 func lostConcurrentChange(err error) bool {
-	return errors.Is(err, identity.ErrUserPasswordChanged) || errors.Is(err, identity.ErrUserStatusChanged)
+	return errors.Is(err, identity.ErrUserPasswordChanged) || errors.Is(err, identity.ErrUserStatusChanged) || errors.Is(err, identity.ErrGrantRevocationMarkChanged)
 }
 
 type bootstrapAdminStore interface {
@@ -1755,8 +1764,8 @@ func bootstrapAdminDrift(ctx context.Context, hasher bootstrapAdminAuth, existin
 	}
 	// An earlier grant whose revocation after the write never completed:
 	// the reconcile runs it again, under the revocation.
-	if existing.GrantRevocationPending {
-		pending := true
+	if existing.GrantRevocationPending != "" {
+		pending := existing.GrantRevocationPending
 		patch.GrantRevocationPending = &pending
 	}
 	var drift bootstrapPasswordDrift
@@ -1924,7 +1933,7 @@ func reconcileExistingAdmin(ctx context.Context, identityStore bootstrapAdminSto
 		// whose fresh read finds a grant to make — the account disabled,
 		// demoted or holding another password since — stops before writing
 		// (errGrantFoundFresh) and runs again under the revocation.
-		writeAs := func(underRevocation bool) func(ctx context.Context) error {
+		writeAs := func(underRevocation bool, mark string) func(ctx context.Context) error {
 			return func(ctx context.Context) error {
 				var err error
 				for attempt := 0; attempt < declaredWriteAttempts; attempt++ {
@@ -1940,12 +1949,15 @@ func reconcileExistingAdmin(ctx context.Context, identityStore bootstrapAdminSto
 						return errGrantFoundFresh
 					}
 					if underRevocation {
-						pending := true
-						fresh.GrantRevocationPending = &pending
+						// This grant's mark replaces the mark read, only
+						// while it is still the one read.
+						readMark := cur.GrantRevocationPending
+						fresh.GrantRevocationPending = &mark
+						fresh.IfGrantRevocationPending = &readMark
 					}
 					read := cur.PasswordHash
 					fresh.IfPasswordHash = &read
-					if _, err = identityStore.PatchUser(ctx, cur.ID, fresh); !errors.Is(err, identity.ErrUserPasswordChanged) {
+					if _, err = identityStore.PatchUser(ctx, cur.ID, fresh); !errors.Is(err, identity.ErrUserPasswordChanged) && !errors.Is(err, identity.ErrGrantRevocationMarkChanged) {
 						return err
 					}
 				}
@@ -1955,12 +1967,14 @@ func reconcileExistingAdmin(ctx context.Context, identityStore bootstrapAdminSto
 		err = nil
 		why := grantReason(drift.installed, patch)
 		if why == "" && !patch.Empty() {
-			if err = writeAs(false)(ctx); errors.Is(err, errGrantFoundFresh) {
+			if err = writeAs(false, "")(ctx); errors.Is(err, errGrantFoundFresh) {
 				why = "grants what a fresh read of the account asks (it changed since the boot read it)"
 			}
 		}
 		if why != "" {
-			err = grantUnderRevocation(ctx, identityStore, revoker, existing, why, logger, writeAs(true))
+			err = grantUnderRevocation(ctx, identityStore, revoker, existing, why, logger, func(ctx context.Context, mark string) error {
+				return writeAs(true, mark)(ctx)
+			})
 		}
 		if lostConcurrentChange(err) {
 			logger.Warn("server: BOOTSTRAP super-admin %s changed while it was reconciled (its hash moved under the write %d times: sign-ins' rewrites, another pod's reconcile): nothing written — the next boot reconciles it", email, declaredWriteAttempts)
@@ -1990,17 +2004,17 @@ func reconcileExistingAdmin(ctx context.Context, identityStore bootstrapAdminSto
 		// hash and the status read, so a rotation of the temporary
 		// password committed meanwhile wins, and the password issued
 		// here, never stored, is never printed.
-		read := existing.PasswordHash
-		pending := true
-		err = grantUnderRevocation(ctx, identityStore, revoker, existing, "re-issues its temporary password", logger, func(ctx context.Context) error {
+		read, readMark := existing.PasswordHash, existing.GrantRevocationPending
+		err = grantUnderRevocation(ctx, identityStore, revoker, existing, "re-issues its temporary password", logger, func(ctx context.Context, mark string) error {
 			_, err := identityStore.PatchUser(ctx, existing.ID, identity.UserPatch{
 				PasswordHash: &hash,
 				// A new password clears the brute-force lockout: the
 				// re-issued temporary password is usable at once.
-				Lockout:                &identity.UserLockout{},
-				GrantRevocationPending: &pending,
-				IfPasswordHash:         &read,
-				IfNotStatus:            append(identity.SignInRefusingStatuses(), identity.UserStatusActive),
+				Lockout:                  &identity.UserLockout{},
+				GrantRevocationPending:   &mark,
+				IfGrantRevocationPending: &readMark,
+				IfPasswordHash:           &read,
+				IfNotStatus:              append(identity.SignInRefusingStatuses(), identity.UserStatusActive),
 			})
 			return err
 		})
@@ -2015,10 +2029,19 @@ func reconcileExistingAdmin(ctx context.Context, identityStore bootstrapAdminSto
 			logger.Warn("server: BOOTSTRAP super-admin %s was locked (%d failed sign-ins): the re-issued temporary password clears the lockout", email, existing.FailedLogins)
 		}
 		logger.Warn("server: BOOTSTRAP super-admin %s still pending — re-issued temp_password=%s (rotate via POST /api/auth/password/change, or set ITERION_BOOTSTRAP_ADMIN_PASSWORD)", email, pw)
-	case existing.GrantRevocationPending:
+	case existing.GrantRevocationPending != "":
 		// No declared password, an active account, and an earlier grant's
-		// revocation never completed: it runs again, with nothing to write.
-		err := grantUnderRevocation(ctx, identityStore, revoker, existing, "completes the revocation an earlier grant left pending", logger, func(context.Context) error { return nil })
+		// revocation never completed: it runs again, its own mark replacing
+		// the one read while that is still the one read.
+		readMark := existing.GrantRevocationPending
+		err := grantUnderRevocation(ctx, identityStore, revoker, existing, "completes the revocation an earlier grant left pending", logger, func(ctx context.Context, mark string) error {
+			_, err := identityStore.PatchUser(ctx, existing.ID, identity.UserPatch{GrantRevocationPending: &mark, IfGrantRevocationPending: &readMark})
+			return err
+		})
+		if errors.Is(err, identity.ErrGrantRevocationMarkChanged) {
+			logger.Warn("server: BOOTSTRAP super-admin %s: another grant replaced its pending revocation mark while it was revoked again: that grant revokes, and clears its own mark", email)
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("server: reconcile bootstrap admin: %w; %s", err, grantFailedAdvice)
 		}

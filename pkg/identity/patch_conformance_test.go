@@ -494,6 +494,34 @@ func runPatchSuite(t *testing.T, s Store) {
 		}
 	})
 
+	t.Run("user: a grant clears only its own revocation mark", func(t *testing.T) {
+		seedUser("gr1", "gr1@example.org", User{})
+		a, b, none := "grant-a", "grant-b", ""
+		// Grant a sets its mark over none; grant b replaces it, under a's.
+		if _, err := s.PatchUser(ctx, "gr1", UserPatch{GrantRevocationPending: &a, IfGrantRevocationPending: &none}); err != nil {
+			t.Fatalf("grant a's mark over none: %v", err)
+		}
+		if _, err := s.PatchUser(ctx, "gr1", UserPatch{GrantRevocationPending: &b, IfGrantRevocationPending: &none}); !errors.Is(err, ErrGrantRevocationMarkChanged) {
+			t.Fatalf("a mark set over none while a's stands: %v, want ErrGrantRevocationMarkChanged", err)
+		}
+		if _, err := s.PatchUser(ctx, "gr1", UserPatch{GrantRevocationPending: &b, IfGrantRevocationPending: &a}); err != nil {
+			t.Fatalf("grant b's mark over a's: %v", err)
+		}
+		// a's late clear does nothing: b's mark survives.
+		if _, err := s.PatchUser(ctx, "gr1", UserPatch{GrantRevocationPending: &none, IfGrantRevocationPending: &a}); !errors.Is(err, ErrGrantRevocationMarkChanged) {
+			t.Fatalf("grant a's late clear over b's mark: %v, want ErrGrantRevocationMarkChanged", err)
+		}
+		if u, err := s.GetUser(ctx, "gr1"); err != nil || u.GrantRevocationPending != b {
+			t.Fatalf("after a's late clear the mark is %q (%v), want b's", u.GrantRevocationPending, err)
+		}
+		if _, err := s.PatchUser(ctx, "gr1", UserPatch{GrantRevocationPending: &none, IfGrantRevocationPending: &b}); err != nil {
+			t.Fatalf("grant b's own clear: %v", err)
+		}
+		if u, err := s.GetUser(ctx, "gr1"); err != nil || u.GrantRevocationPending != "" {
+			t.Fatalf("after b's clear the mark is %q (%v), want none", u.GrantRevocationPending, err)
+		}
+	})
+
 	t.Run("org: unknown id is ErrNotFound", func(t *testing.T) {
 		name := "ghost"
 		if _, err := s.PatchOrg(ctx, "nope", OrgPatch{Name: &name}); !errors.Is(err, ErrNotFound) {

@@ -115,7 +115,8 @@ Four facts made it worse than it needs to be:
      sign-on link and pending invitation a session created, before the write and again after
      every attempt at it, the re-issue of a temporary password included: a leaked declared
      password, rotated, leaves its holder nothing on that account. The write itself marks the
-     account as owing that second pass, and only a pass that succeeded clears the mark; a boot
+     account as owing that second pass, with an id of that grant, and only the grant's own pass
+     that succeeded clears it, by compare-and-set on that id; a boot
      that finds the mark set runs the revocation again, and a boot that fails says to sign the
      account out everywhere. The claim bounds every pass, retries included. Signing out
      everywhere and an administrator's disable end the same four. A single sign-on that mints a

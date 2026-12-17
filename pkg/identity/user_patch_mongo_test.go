@@ -49,7 +49,7 @@ func userPatchSeed() User {
 		LastLoginAt:            &login,
 		FailedLogins:           7,
 		LockedUntil:            &locked,
-		GrantRevocationPending: true,
+		GrantRevocationPending: "seed-grant",
 		DefaultTeamID:          "seed-team",
 		DefaultOrgID:           "seed-org",
 		GitHubOrgs:             []string{"seed-org-login"},
@@ -128,6 +128,7 @@ func TestUserPatchSetWritesTheSameRowAsTheMemoryTwin(t *testing.T) {
 	name, hash, team, org := "After Name", "after-hash", "after-team", "after-org"
 	pending := UserStatusPendingPasswordChange
 	notSuper := false
+	noMark := ""
 	orgs := []string{"after-one", "after-two"}
 	noOrgs := []string{}
 	// A non-nil pointer to a NIL slice: the shape a caller producing an empty
@@ -154,7 +155,8 @@ func TestUserPatchSetWritesTheSameRowAsTheMemoryTwin(t *testing.T) {
 		{"last_login_at", UserPatch{LastLoginAt: &patchAfterTime}},
 		{"lockout set", UserPatch{Lockout: &UserLockout{FailedLogins: 2, LockedUntil: &lockedAt}}},
 		{"lockout cleared", UserPatch{Lockout: &UserLockout{}}},
-		{"grant_revocation_pending cleared", UserPatch{GrantRevocationPending: &notSuper}},
+		{"grant_revocation_pending set", UserPatch{GrantRevocationPending: &team}},
+		{"grant_revocation_pending cleared", UserPatch{GrantRevocationPending: &noMark}},
 		{"email", UserPatch{Email: &newAddr, IfEmail: &seedAddr}},
 		{"email back to one the history holds", UserPatch{Email: &pastAddr, IfEmail: &seedAddr}},
 		{"every field at once", UserPatch{
@@ -162,7 +164,7 @@ func TestUserPatchSetWritesTheSameRowAsTheMemoryTwin(t *testing.T) {
 			DefaultTeamID: &team, DefaultOrgID: &org, GitHubOrgs: &orgs,
 			LastLoginAt:            &patchAfterTime,
 			Lockout:                &UserLockout{FailedLogins: 2, LockedUntil: &lockedAt},
-			GrantRevocationPending: &notSuper,
+			GrantRevocationPending: &noMark,
 			Email:                  &newAddr, IfEmail: &seedAddr,
 		}},
 	}

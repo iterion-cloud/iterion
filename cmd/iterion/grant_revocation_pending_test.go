@@ -91,8 +91,8 @@ func TestAGrantWhosePassAfterFailedIsRunAgainAtTheNextBoot(t *testing.T) {
 	if !strings.Contains(err.Error(), "sign the account out everywhere") {
 		t.Errorf("boot 2's refusal %q does not tell the operator to sign the account out everywhere", err)
 	}
-	if u, gerr := mem.GetUserByEmail(ctx, email); gerr != nil || !u.GrantRevocationPending {
-		t.Errorf("after boot 2 the account's revocation pending mark = %v (%v), want set", u.GrantRevocationPending, gerr)
+	if u, gerr := mem.GetUserByEmail(ctx, email); gerr != nil || u.GrantRevocationPending == "" {
+		t.Errorf("after boot 2 the account's revocation pending mark = %q (%v), want set", u.GrantRevocationPending, gerr)
 	}
 	// Boot 3: a plain restart.
 	logs.Reset()
@@ -111,8 +111,8 @@ func TestAGrantWhosePassAfterFailedIsRunAgainAtTheNextBoot(t *testing.T) {
 	if res, err := svc.Refresh(ctx, attacker.RefreshToken, "attacker", "203.0.113.9"); err == nil {
 		t.Errorf("OUTLIVES: the leaked password's refresh token still rotates (new session %s)", res.User.ID)
 	}
-	if u, gerr := mem.GetUserByEmail(ctx, email); gerr != nil || u.GrantRevocationPending {
-		t.Errorf("after boot 3 the account's revocation pending mark = %v (%v), want cleared", u.GrantRevocationPending, gerr)
+	if u, gerr := mem.GetUserByEmail(ctx, email); gerr != nil || u.GrantRevocationPending != "" {
+		t.Errorf("after boot 3 the account's revocation pending mark = %q (%v), want cleared", u.GrantRevocationPending, gerr)
 	}
 }
 
@@ -188,5 +188,96 @@ func TestAGrantWhoseCommitAnswerWasLostRunsItsPassAfter(t *testing.T) {
 	}
 	if _, err := svc.CheckStanding(ctx, id); err == nil {
 		t.Errorf("OUTLIVES: the session signed in with the leaked declared password stands after the next boot")
+	}
+}
+
+// lateClear runs before, once, ahead of the first clear of a grant's
+// revocation mark that passes through it: the pod whose grant finished its
+// pass after the write, released the claim, and is delayed before its clear.
+type lateClear struct {
+	identity.Store
+	once   atomic.Bool
+	before func()
+}
+
+func (l *lateClear) PatchUser(ctx context.Context, id string, p identity.UserPatch) (identity.User, error) {
+	if p.GrantRevocationPending != nil && *p.GrantRevocationPending == "" && l.once.CompareAndSwap(false, true) {
+		l.before()
+	}
+	return l.Store.PatchUser(ctx, id, p)
+}
+
+// Two pods reconcile the declared admin at once, as a rollout does. Pod A's
+// grant completes its revocation, releases the claim, and is delayed
+// before it clears its mark; pod B takes the claim, writes its own grant and
+// mark — A's password, leaked, signs in inside B's grant — and its pass
+// after the write fails. A's late clear erases only its own mark: B's
+// survives, and the next boot revokes again — the session signed in inside
+// B's grant ends then. Both stores.
+func TestAnEarlierGrantsLateClearLeavesALaterGrantsMark(t *testing.T) {
+	for _, set := range podStoreSets(t) {
+		t.Run(set.name, func(t *testing.T) {
+			ctx := context.Background()
+			const email, first, rotatedA, rotatedB = "root@example.org", "first-declared-secret-1", "rotated-declared-secret-2", "rotated-declared-secret-3"
+			sessions := &raiseFails{SessionStore: set.sessions}
+			signer := testJWTSigner(t)
+			svc, err := iterauth.NewService(iterauth.Config{
+				Store: set.users, Sessions: sessions, Signer: signer,
+				RefreshTTL: time.Hour, PasswordHash: cheapPasswordHash, PasswordSealer: testKeyRing(t, "k1"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var logs lockedBuffer
+			logger := iterlog.New(iterlog.LevelInfo, &logs)
+			if err := bootstrapAdmin(ctx, bootstrapConfig(email, first), set.users, svc, revokerOf(svc), false, logger); err != nil {
+				t.Fatalf("boot 0: %v", err)
+			}
+			var attacker iterauth.LoginResult
+			var loginErr, bootB error
+			var markB string
+			// Pod B: its grant's window lets the leaked password sign in, then
+			// the session store fails its pass after the write.
+			podB := windowRevoker{svc: svc, pats: pat.NewMemoryStore(), inWindow: func() {
+				attacker, loginErr = svc.Login(ctx, email, rotatedA, "attacker", "203.0.113.9")
+				sessions.failing.Store(true)
+			}}
+			a := &lateClear{Store: set.users, before: func() {
+				bootB = bootstrapAdmin(ctx, bootstrapConfig(email, rotatedB), set.users, svc, podB, false, logger)
+				sessions.failing.Store(false)
+				u, err := set.users.GetUserByEmail(ctx, email)
+				if err != nil {
+					t.Fatal(err)
+				}
+				markB = u.GrantRevocationPending
+			}}
+			if err := bootstrapAdmin(ctx, bootstrapConfig(email, rotatedA), a, svc, revokerOf(svc), false, logger); err != nil {
+				t.Fatalf("pod A: %v", err)
+			}
+			if loginErr != nil {
+				t.Fatalf("A's password, leaked, inside B's grant: %v", loginErr)
+			}
+			if bootB == nil || markB == "" {
+				t.Fatalf("pod B: %v, mark %q — want its pass after the write failed, its mark left", bootB, markB)
+			}
+			if u, err := set.users.GetUserByEmail(ctx, email); err != nil || u.GrantRevocationPending != markB {
+				t.Fatalf("after A's late clear the mark is %q (%v), want B's %q: A erased a mark it did not set", u.GrantRevocationPending, err, markB)
+			}
+			// The next boot finds B's mark and revokes again.
+			if err := bootstrapAdmin(ctx, bootstrapConfig(email, rotatedB), set.users, svc, revokerOf(svc), false, logger); err != nil {
+				t.Fatalf("the next boot: %v", err)
+			}
+			svc.WaitRevocationPasses()
+			id, err := signer.Verify(attacker.AccessToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.CheckStanding(ctx, id); err == nil {
+				t.Errorf("the session signed in with A's leaked password inside B's grant stands after the next boot")
+			}
+			if u, err := set.users.GetUserByEmail(ctx, email); err != nil || u.GrantRevocationPending != "" {
+				t.Errorf("after the next boot the mark is %q (%v), want cleared", u.GrantRevocationPending, err)
+			}
+		})
 	}
 }
