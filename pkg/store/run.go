@@ -1867,7 +1867,7 @@ type Run struct {
 	// the deferred merge hit content conflicts. Preserved so the
 	// conflict-resolver UI can finalize with the same message the
 	// original attempt was going to use, without recomputing (the
-	// upstream `git log` walk that BuildSquashMessage runs is
+	// upstream `git log` walk that BuildSquashMessageForMerge runs is
 	// non-trivial). Cleared on merge success or abort.
 	PendingMergeMessage string `json:"pending_merge_message,omitempty" bson:"pending_merge_message,omitempty"`
 	// PendingMergeInto is the target branch the original merge attempt
