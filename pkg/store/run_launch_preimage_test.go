@@ -271,6 +271,121 @@ func TestALegacyReadingKeepsEncodingJSONsNameCollisionOrder(t *testing.T) {
 	}
 }
 
+// codecByte is a byte kind with a JSON codec of its own: encoding/json writes
+// a slice of it as an array of what the codec writes, never as base64 text.
+type codecByte uint8
+
+func (codecByte) MarshalJSON() ([]byte, error) { return []byte(`"custom"`), nil }
+
+// recordedInputBytes is the inputs of run id's run.json on s as written.
+func recordedInputBytes(t *testing.T, s *FilesystemRunStore, id string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(s.runJSONPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Inputs json.RawMessage `json:"inputs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, doc.Inputs); err != nil {
+		t.Fatal(err)
+	}
+	return compact.Bytes()
+}
+
+// TestALegacyLaunchBirthRecordsAnEmptyCustomCodecByteSliceAsTheLegacyBirth:
+// an empty slice of a byte kind with its own JSON codec is refused by the
+// exact codec like a populated one, so a launch birth on a store whose policy
+// births legacy records it as NewLegacyRunInvocation does, an empty array,
+// alone or beside another refused input (#4412).
+func TestALegacyLaunchBirthRecordsAnEmptyCustomCodecByteSliceAsTheLegacyBirth(t *testing.T) {
+	t.Parallel()
+	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	for name, inputs := range map[string]func() map[string]any{
+		"alone":                  func() map[string]any { return map[string]any{"b": []codecByte{}} },
+		"beside a refused input": func() map[string]any { return map[string]any{"b": []codecByte{}, "when": when} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			legacy, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := PrepareRunInvocation(ctx, legacy, NewLegacyRunInvocation{Spec: RunCreateSpec{ID: "run", WorkflowName: "wf", Inputs: inputs()}}); err != nil {
+				t.Fatalf("the creation spec's legacy birth: %v", err)
+			}
+			launched, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := FreezeRunLaunch(ctx, &Run{ID: "run", WorkflowName: "wf", Inputs: inputs()})
+			if err != nil {
+				t.Fatalf("phase 0: %v", err)
+			}
+			if p.inexact == nil {
+				t.Fatal("phase 0 holds no refusal of an empty custom-codec byte slice")
+			}
+			if _, err := PrepareRunInvocation(ctx, launched, LaunchBirthInvocation{Preimage: p}); err != nil {
+				t.Fatalf("the launch preimage's birth on a legacy store: %v", err)
+			}
+			want, got := recordedInputBytes(t, legacy, "run"), recordedInputBytes(t, launched, "run")
+			if !bytes.Equal(got, want) || !bytes.Contains(got, []byte(`"b":[]`)) {
+				t.Fatalf("the launch records inputs %s, the legacy birth %s, want both holding \"b\":[]", got, want)
+			}
+		})
+	}
+}
+
+// nestedInput is a JSON array nested depth levels deep around one number.
+func nestedInput(depth int) any {
+	var v any = json.Number("1")
+	for range depth {
+		v = []any{v}
+	}
+	return v
+}
+
+// TestALegacyReadingRefusesAKeptInputNestedDeeperThanJSONReads: beside an
+// input the exact codec refuses, phase 0 keeps a sibling the codec copies as
+// given, and refuses one that encoding/json writes nested deeper than its
+// reader reads back, naming it, as it refuses a refused input that deep
+// (#4412): no legacy record holds it, and phase 0 is the only refusal before
+// any effect. The deepest input the reader reads back is kept.
+func TestALegacyReadingRefusesAKeptInputNestedDeeperThanJSONReads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	// {"deep": ...} adds one level: the reader's limit is 10000 levels.
+	const kept = 9999
+	for depth, refused := range map[int]bool{kept: false, kept + 1: true} {
+		raw, err := json.Marshal(map[string]any{"deep": nestedInput(depth)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if valid := json.Valid(raw); valid == refused {
+			t.Fatalf("encoding/json reads back an input nested %d deep: %v, want %v", depth, valid, !refused)
+		}
+		p, err := FreezeRunLaunch(ctx, &Run{ID: "deep", WorkflowName: "wf", Inputs: map[string]any{"deep": nestedInput(depth), "when": when}})
+		if !refused {
+			if err != nil {
+				t.Fatalf("phase 0 of an input nested %d deep: %v", depth, err)
+			}
+			if p.inexact == nil || !reflect.DeepEqual(p.launch.Inputs["deep"], nestedInput(depth)) {
+				t.Fatalf("phase 0 holds the input nested %d deep unlike given (refusal %v)", depth, p.inexact)
+			}
+			continue
+		}
+		if p != nil || !errors.Is(err, ErrRunLaunchPreimage) || !strings.Contains(err.Error(), `input "deep"`) || !strings.Contains(err.Error(), "exceeded max depth") {
+			t.Fatalf("phase 0 of an input nested %d deep beside a refused one = %v, want ErrRunLaunchPreimage naming input \"deep\" and the reader's depth limit", depth, err)
+		}
+	}
+}
+
 // TestAdmitJoinsEachOutputOnceBeforeTheSeal: phase 1 joins the admission
 // outputs, the injected inputs replacing the launch's of their name; an
 // output given twice is refused, as is any admission once the preimage is

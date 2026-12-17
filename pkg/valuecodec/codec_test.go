@@ -326,8 +326,10 @@ func TestExactFrameCancellationDuringWalk(t *testing.T) {
 	}
 }
 
-// Every custom codec spelling is refused before a scalar, key or populated
-// byte slice can normalize it. Empty containers contain no element to inspect.
+// Every custom codec spelling is refused before a scalar, key or byte slice
+// can normalize it, an empty slice included: encoding/json writes a slice of
+// such elements as an array, never as the base64 text of bytes. A nil slice
+// and an empty array hold no element to inspect.
 type byteJSONValue uint8
 type byteJSONPointer uint8
 type byteTextValue uint8
@@ -364,7 +366,7 @@ func TestExactFrameByteElementsRespectCustomCodecs(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			for kind, value := range map[string]any{"scalar": tc.scalar, "slice": tc.slice, "array": tc.array, "nested": tc.nested, "key": tc.key} {
+			for kind, value := range map[string]any{"scalar": tc.scalar, "slice": tc.slice, "array": tc.array, "nested": tc.nested, "key": tc.key, "empty": tc.empty} {
 				t.Run(kind, func(t *testing.T) {
 					before := byteCodecCalls.Load()
 					frame, err := valuecodec.EncodeValue(t.Context(), value)
@@ -376,7 +378,7 @@ func TestExactFrameByteElementsRespectCustomCodecs(t *testing.T) {
 					}
 				})
 			}
-			for kind, value := range map[string]any{"empty": tc.empty, "nil": tc.nilSlice, "zero-array": tc.zeroArray} {
+			for kind, value := range map[string]any{"nil": tc.nilSlice, "zero-array": tc.zeroArray} {
 				t.Run(kind, func(t *testing.T) {
 					before := byteCodecCalls.Load()
 					frame, err := valuecodec.EncodeValue(t.Context(), value)
@@ -389,9 +391,6 @@ func TestExactFrameByteElementsRespectCustomCodecs(t *testing.T) {
 					}
 					if kind == "nil" && got != nil {
 						t.Fatalf("nil became %#v", got)
-					}
-					if kind == "empty" && !reflect.DeepEqual(got, []byte{}) {
-						t.Fatalf("empty bytes became %#v", got)
 					}
 					if kind == "zero-array" && !reflect.DeepEqual(got, []any{}) {
 						t.Fatalf("empty array became %#v", got)
