@@ -52,7 +52,11 @@ name: 🏷️ Version
 # release-it:
 #   - reconcile (contents + actions: write) runs main's helper only: it
 #     finishes every release a previous run left pending, before any guard
-#     can turn this run away;
+#     can turn this run away, and leaves to reconcile-tag a release whose
+#     tag is still to write: it holds no release app token, and only that
+#     app may create a v* tag (ruleset 29414691, #4427);
+#   - reconcile-tag (contents + actions: write, the environment `release`)
+#     runs only then: main's helper again, with the release app's token;
 #   - gate (read-only) runs main's scripts and helper: the heavy-run proof,
 #     the daily cap, and the plan — the base commit (the branch's tip, the
 #     proven one on an automatic run), its release (its package.json
@@ -71,7 +75,8 @@ name: 🏷️ Version
 #     derives the tree (the version in package.json and Chart.yaml, the
 #     section, main's floors aligner, main's corpus re-pin), and writes the
 #     pending marker, the commit (GitHub signs it; it names this run) under
-#     a compare-and-swap on the base, the annotated tag, the Release, the
+#     a compare-and-swap on the base, the annotated tag (its ref with the
+#     release app's token, as the commit), the Release, the
 #     dispatches of every workflow the tag's push and the commit's push used
 #     to start (a push of the job token starts none; trivy aside), then the
 #     done marker.
@@ -154,6 +159,9 @@ jobs:
       actions: write
     outputs:
       branch: ${{ steps.line.outputs.branch }}
+      # The pending releases whose tag is still to write: this job holds no
+      # release app token, and only that app may create a v* tag (#4427).
+      tags: ${{ steps.reconcile.outputs.tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -197,11 +205,77 @@ jobs:
         id: reconcile
         env:
           GH_TOKEN: ${{ github.token }}
+        run: '"${RUNNER_TEMP}/release-guards/releaseflow" reconcile -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh" >> "$GITHUB_OUTPUT"'
+
+  # Finishes, with the release app's token, the pending releases reconcile
+  # left for want of their tag: ruleset 29414691 lets that app alone create
+  # a v* tag (#4427). It runs, enters the environment and mints the token
+  # only when reconcile named such a tag — a release a publish job left
+  # between its commit and its tag. Main's helper, nothing else.
+  reconcile-tag:
+    needs: reconcile
+    if: needs.reconcile.outputs.tags != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The release app's key lives in this environment, which only main's
+    # workflow runs may enter (ADR-187, amended for #4427).
+    environment: release
+    permissions:
+      # The tag, the Release and the markers of a pending release.
+      contents: write
+      # Its dispatches, and the runs it reads to skip the ones done.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          # No restored build cache: another workflow could have written it.
+          cache: false
+
+      - name: Take main's release machinery
+        id: helper
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/release-guards"
+          cp scripts/ci/release-major-hold.sh scripts/ci/release-line-latest.sh "${RUNNER_TEMP}/release-guards/"
+          go build -mod=vendor -o "${RUNNER_TEMP}/release-guards/releaseflow" ./scripts/ci/releaseflow
+
+      # The release app's installation token, as publish mints it: narrowed
+      # to this repository's contents, handed to the next step alone, which
+      # creates the tags' refs with it and writes everything else with the
+      # job token. The action revokes it when the job ends.
+      - name: Mint the release tag token
+        id: committer
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: iterion-cloud
+          repositories: iterion
+          permission-contents: write
+
+      - name: Finish the releases left for their tag
+        # The same reconciliation, now holding the app's token: it proves
+        # each pending release again, writes its tag, then every later stage.
+        id: reconcile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT_TOKEN: ${{ steps.committer.outputs.token }}
         run: '"${RUNNER_TEMP}/release-guards/releaseflow" reconcile -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh"'
 
   # Decides whether to cut, and what: main's scripts and helper, read-only.
+  # It waits for reconcile-tag, which a run without a deferred tag skips: a
+  # skipped dependency would skip this job, so the condition says which
+  # outcomes let it run.
   gate:
-    needs: reconcile
+    needs: [reconcile, reconcile-tag]
+    if: ${{ !cancelled() && needs.reconcile.result == 'success' && (needs.reconcile-tag.result == 'success' || needs.reconcile-tag.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -413,7 +487,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # The release app's key lives in this environment, which only main's
-    # workflow runs may enter: this job, and no other, mints its token.
+    # workflow runs may enter: this job and reconcile-tag alone mint its
+    # token.
     environment: release
     permissions:
       # The markers, the commit, the tag and the Release.

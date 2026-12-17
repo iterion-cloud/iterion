@@ -68,7 +68,7 @@ exists, so no line is ever open to direct pushes: a `release/*` ruleset
 mirroring `main`'s (pull request, required checks, no force push, no
 deletion) plus **restrict creations**, so only an admin creates a line. The
 release commit is written through the API by the release app
-`iterion-cloud-release`, and the tag by the job's `GITHUB_TOKEN` (ADR-187):
+`iterion-cloud-release`, and the tag's ref by the same app (ADR-187, #4427):
 the app is the one bypass the ruleset grants `main`'s release commit, and the
 line's ruleset grants it the same. The release verifiers
 (`scripts/ci/verify-release-cli.sh`, `verify-release-image.sh`) take a

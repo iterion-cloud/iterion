@@ -817,3 +817,32 @@ older form, never an edit of the golden.
 - The desktop updater's signing key (`UPDATER_ED25519_PRIVATE`,
   `desktop-release.yml:527`) signs artefacts, not git objects. Its rotation
   is not decided here.
+
+## Amendment — the release app creates the release tag too (2026-12-17)
+
+A signature of `release.yml` at `refs/tags/<tag>` proves the workflow as
+committed at the tag, run on the tag's commit, and whoever creates a `v*` tag
+chooses that commit; ruleset 29414691 restricted the update and the deletion
+of `v*` tags, not their creation (#4427). The owner decided on 2026-12-17:
+
+- The ruleset gains a `creation` rule whose only bypass is the release app
+  (`iterion-cloud-release`, Integration 6208162), applied once the flow below
+  is on `main`.
+- `scripts/ci/releaseflow` creates the tag's ref with the app's token (the
+  annotated tag object, which is no ref, stays on the job token).
+- The `reconcile` job keeps no key: a pending release whose tag is missing
+  (a publish job that stopped between its commit and its tag) is deferred,
+  and `reconcile` names its tag on its `tags` output. A dedicated job,
+  `reconcile-tag`, runs only then: it enters the environment `release`, mints
+  the app's token as publish does, and finishes those releases. Two jobs now
+  reach the key, publish and reconcile-tag; `gate` waits for both, a skipped
+  reconcile-tag included. `internal/ciguard`'s release-app guard and the
+  release pins hold the two jobs step for step.
+- A `release/*` ruleset (creation restricted, pull request, no force push,
+  no deletion, the app as bypass) is set beside it, so no writer can open a
+  line the flow would release on.
+- Requiring an approval on `main` was considered and withdrawn: the owner is
+  the only writer and authors every pull request, GitHub forbids approving
+  one's own, and every merge would go through the admin bypass, which skips
+  the required checks too. The release verifiers refuse instead a release
+  commit that a merged pull request brought (#4452).

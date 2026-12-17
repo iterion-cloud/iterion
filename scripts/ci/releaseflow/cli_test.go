@@ -37,7 +37,13 @@ func workflowHelperCalls(t *testing.T, file string) map[string]string {
 	for _, job := range wf.Jobs {
 		for _, st := range job.Steps {
 			if m := call.FindStringSubmatch(st.Run); m != nil {
-				calls[st.ID] = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m[1]), `>> "$GITHUB_OUTPUT"`))
+				args := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m[1]), `>> "$GITHUB_OUTPUT"`))
+				// reconcile and reconcile-tag share the step id: one call,
+				// read from either job, so the two must agree.
+				if prev, seen := calls[st.ID]; seen && prev != args {
+					t.Fatalf("%s runs the helper as %q and %q under the step id %q: one id, one call", file, prev, args, st.ID)
+				}
+				calls[st.ID] = args
 			}
 		}
 	}
@@ -123,7 +129,7 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 			t.Errorf("releaseflow %v printed %q, want %q", words, out.String(), wantOut)
 		}
 	}
-	step(version["reconcile"], "")
+	step(version["reconcile"], "tags=\n")
 	step(version["plan"], "base="+w.baseSHA+"\n")
 	step(version["collect"], "version=1.1.0\n")
 	step(version["intent"], "cut=true\n")
@@ -133,11 +139,18 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 	}
 	w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, recorded)
 	if committers != 0 {
-		t.Errorf("%d subcommand(s) before publish asked for the release app's token: only publish holds it", committers)
+		t.Errorf("%d subcommand(s) before publish asked for the release app's token: reconcile holds it in the reconcile-tag job alone, which sets RELEASE_COMMIT_TOKEN", committers)
 	}
 	step(version["publish"], "")
 	if committers != 1 {
 		t.Errorf("publish asked for the release app's token %d time(s), want once", committers)
+	}
+	// reconcile as the reconcile-tag job runs it, the minted token in its
+	// environment: it takes the release app's token for the tags it writes.
+	t.Setenv("RELEASE_COMMIT_TOKEN", "minted")
+	step(version["reconcile"], "tags=\n")
+	if committers != 2 {
+		t.Errorf("reconcile with RELEASE_COMMIT_TOKEN set asked for the release app's token %d time(s) in all, want once more than publish", committers)
 	}
 	sha := w.originRef("refs/tags/v1.1.0^{commit}")
 	if refAt(w, doneRef("1.1.0")) == "" {

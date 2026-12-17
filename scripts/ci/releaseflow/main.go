@@ -37,15 +37,17 @@
 // stage is written. reconcile acts on pending markers only; a done release
 // is never touched again.
 //
-// plan, collect and verify-tag print `key=value` lines on stdout for
+// plan, collect, verify-tag and reconcile print `key=value` lines on stdout for
 // $GITHUB_OUTPUT; every other line goes to stderr.
 //
 // Run from the root of a checkout whose `origin` is the repository.
 // Environment: GITHUB_API_URL, GITHUB_GRAPHQL_URL, GITHUB_SERVER_URL,
 // GITHUB_REPOSITORY (set by Actions) and GH_TOKEN, for every subcommand but
 // collect, which reads the checkout only; GITHUB_RUN_ID and
-// RELEASE_COMMIT_TOKEN for publish — the release app's installation token,
-// which writes the release commit and nothing else (ADR-187).
+// RELEASE_COMMIT_TOKEN for publish, and RELEASE_COMMIT_TOKEN for reconcile in
+// the reconcile-tag job — the release app's installation token, which writes
+// the release commit and the release tag's ref, nothing else (ADR-187,
+// #4427).
 package main
 
 import (
@@ -190,7 +192,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		f.gh, f.git, f.repo = gh, r, gh.repo
 		f.runID = os.Getenv("GITHUB_RUN_ID")
 	}
-	if sub == "publish" {
+	// publish always writes with the release app's token; reconcile does
+	// in the reconcile-tag job, which mints it, and defers the tags it
+	// cannot write in the reconcile job, which holds none.
+	if sub == "publish" || (sub == "reconcile" && os.Getenv("RELEASE_COMMIT_TOKEN") != "") {
 		c, err := newCommitter()
 		if err != nil {
 			return err
@@ -210,7 +215,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	switch sub {
 	case "reconcile":
-		return f.reconcile(ctx)
+		return f.reconcile(ctx, stdout)
 	case "plan":
 		p, err := f.plan(ctx, get("branch"), get("event"), get("input"), get("proven"), "")
 		if err != nil {

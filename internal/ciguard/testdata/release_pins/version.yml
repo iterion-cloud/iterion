@@ -32,6 +32,7 @@ jobs:
             actions: write
         outputs:
             branch: ${{ steps.line.outputs.branch }}
+            tags: ${{ steps.reconcile.outputs.tags }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
               with:
@@ -58,9 +59,51 @@ jobs:
               id: reconcile
               env:
                 GH_TOKEN: ${{ github.token }}
+              run: '"${RUNNER_TEMP}/release-guards/releaseflow" reconcile -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh" >> "$GITHUB_OUTPUT"'
+    reconcile-tag:
+        needs: reconcile
+        if: needs.reconcile.outputs.tags != ''
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        environment: release
+        permissions:
+            contents: write
+            actions: write
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                ref: main
+                fetch-depth: 0
+                persist-credentials: false
+            - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+              with:
+                go-version-file: go.mod
+                cache: false
+            - name: Take main's release machinery
+              id: helper
+              run: |
+                set -euo pipefail
+                mkdir -p "${RUNNER_TEMP}/release-guards"
+                cp scripts/ci/release-major-hold.sh scripts/ci/release-line-latest.sh "${RUNNER_TEMP}/release-guards/"
+                go build -mod=vendor -o "${RUNNER_TEMP}/release-guards/releaseflow" ./scripts/ci/releaseflow
+            - name: Mint the release tag token
+              id: committer
+              uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+              with:
+                client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+                private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+                owner: iterion-cloud
+                repositories: iterion
+                permission-contents: write
+            - name: Finish the releases left for their tag
+              id: reconcile
+              env:
+                GH_TOKEN: ${{ github.token }}
+                RELEASE_COMMIT_TOKEN: ${{ steps.committer.outputs.token }}
               run: '"${RUNNER_TEMP}/release-guards/releaseflow" reconcile -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh"'
     gate:
-        needs: reconcile
+        needs: [reconcile, reconcile-tag]
+        if: ${{ !cancelled() && needs.reconcile.result == 'success' && (needs.reconcile-tag.result == 'success' || needs.reconcile-tag.result == 'skipped') }}
         runs-on: ubuntu-latest
         timeout-minutes: 15
         permissions:

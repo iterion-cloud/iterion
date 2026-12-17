@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -313,7 +314,7 @@ func TestAPlantedIntentCarriesNoCode(t *testing.T) {
 	in := intent{Run: fakeRunID, Event: "workflow_dispatch", Branch: "main", Base: w.baseSHA, Version: "1.1.0", Recommended: "1.1.0", Change: changeDigest(carried)}
 	w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, in.encode())
 	sha := forgeCommit(t, w, files)
-	if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "is not a release's change") || refAt(w, doneRef("1.1.0")) != "" {
+	if err := f.reconcile(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "is not a release's change") || refAt(w, doneRef("1.1.0")) != "" {
 		t.Fatalf("reconcile adopted a planted intent's workflow rewrite: %v\n%s", err, log)
 	}
 	rc := releaseCommit{SHA: sha, Parent: w.baseSHA, Version: "1.1.0", Branch: "main"}
@@ -473,7 +474,7 @@ func TestAPlantedIntentRealignsEveryClaimedFloor(t *testing.T) {
 			in := intent{Run: fakeRunID, Event: "workflow_dispatch", Branch: "main", Base: w.baseSHA, Version: "1.1.0", Recommended: "1.1.0", Change: changeDigest(carried)}
 			w.gh.addArtifact(fakeRunID, intentArtifact, intentFile, in.encode())
 			sha := forgeCommit(t, w, files)
-			if err := f.reconcile(context.Background()); err == nil || !strings.Contains(err.Error(), "leaves") || !strings.Contains(err.Error(), omitted) || refAt(w, doneRef("1.1.0")) != "" {
+			if err := f.reconcile(context.Background(), io.Discard); err == nil || !strings.Contains(err.Error(), "leaves") || !strings.Contains(err.Error(), omitted) || refAt(w, doneRef("1.1.0")) != "" {
 				t.Fatalf("reconcile adopted a release leaving %s behind: %v\n%s", omitted, err, log)
 			}
 			if err := f.tagRelease(context.Background(), releaseCommit{SHA: sha, Parent: w.baseSHA, Version: "1.1.0", Branch: "main"}); err != nil {
@@ -614,12 +615,12 @@ func TestAShapeThatCannotReadIsNoVerdict(t *testing.T) {
 		}
 		gittest.Run(t, w.work, "config", "grep.threads", "-1")
 		unread(t, f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &bytes.Buffer{}), "could not be checked against the shape a release writes: not adopted", "is not a release's change")
-		unread(t, f.reconcile(context.Background()), "could not be checked against the shape a release writes: not adopted", "is not a release's change")
+		unread(t, f.reconcile(context.Background(), io.Discard), "could not be checked against the shape a release writes: not adopted", "is not a release's change")
 		if refAt(w, doneRef("1.1.0")) != "" {
 			t.Fatalf("the unchecked commit was adopted\n%s", log)
 		}
 		gittest.Run(t, w.work, "config", "--unset", "grep.threads")
-		if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil || refAt(w, doneRef("1.1.0")) == "" {
 			t.Errorf("the next reconcile did not adopt the release: %v\n%s", err, log)
 		}
 	})
@@ -633,12 +634,12 @@ func TestAShapeThatCannotReadIsNoVerdict(t *testing.T) {
 		arm := breakGit(t, "show", rc.Parent+":CHANGELOG.md")
 		arm(true)
 		unread(t, f.verifyTag(context.Background(), "refs/tags/v1.1.0", rc.SHA, &bytes.Buffer{}), "could not be checked against the shape a release writes: not adopted", "is not a release's change", "a read the test breaks")
-		unread(t, f.reconcile(context.Background()), "could not be checked against the shape a release writes: not adopted", "is not a release's change", "a read the test breaks")
+		unread(t, f.reconcile(context.Background(), io.Discard), "could not be checked against the shape a release writes: not adopted", "is not a release's change", "a read the test breaks")
 		if refAt(w, doneRef("1.1.0")) != "" {
 			t.Fatalf("the unchecked commit was adopted\n%s", log)
 		}
 		arm(false)
-		if err := f.reconcile(context.Background()); err != nil || refAt(w, doneRef("1.1.0")) == "" {
+		if err := f.reconcile(context.Background(), io.Discard); err != nil || refAt(w, doneRef("1.1.0")) == "" {
 			t.Errorf("the next reconcile did not adopt the release: %v\n%s", err, log)
 		}
 		// A refusal over a readable parent is a verdict, not a failed read.

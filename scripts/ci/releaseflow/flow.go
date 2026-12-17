@@ -935,8 +935,16 @@ func withoutSignature(msg string) string {
 	return signatureBlock.ReplaceAllString(msg, "")
 }
 
+// errTagNeedsApp is a release whose tag is still to write, in a run that
+// holds no release app token: ruleset 29414691 lets the release app alone
+// create a v* tag (#4427), so reconcile leaves the tag, and every stage
+// after it, to the reconcile-tag job, which mints that token.
+var errTagNeedsApp = errors.New("the tag is written with the release app's token, and this run holds none")
+
 // tagRelease creates the annotated tag object of rc and refs/tags/vX on it,
-// unless this program's tag is already there.
+// unless this program's tag is already there. The ref is created with the
+// release app's token (the committer): the tag ruleset lets that app alone
+// create a v* tag. The tag object is no ref, and the job token writes it.
 func (f *flow) tagRelease(ctx context.Context, rc releaseCommit) error {
 	if ok, err := f.ownTag(ctx, rc); err != nil {
 		return err
@@ -944,12 +952,15 @@ func (f *flow) tagRelease(ctx context.Context, rc releaseCommit) error {
 		f.say("%s already tags %s", rc.tag(), rc.SHA)
 		return nil
 	}
+	if f.committer == nil {
+		return fmt.Errorf("create refs/tags/%s: %w", rc.tag(), errTagNeedsApp)
+	}
 	who := tagger{Name: botAuthor, Email: "41898282+github-actions[bot]@users.noreply.github.com", Date: f.now().UTC().Format(time.RFC3339)}
 	obj, err := f.gh.CreateTagObject(ctx, rc.tag(), tagMessage(rc.Version), rc.SHA, who)
 	if err != nil {
 		return fmt.Errorf("create the tag object of %s: %w", rc.tag(), err)
 	}
-	err = f.gh.CreateRef(ctx, "refs/tags/"+rc.tag(), obj)
+	err = f.committer.CreateRef(ctx, "refs/tags/"+rc.tag(), obj)
 	if err == nil {
 		f.say("tagged %s as %s (tag object %s)", rc.SHA, rc.tag(), obj)
 		return nil
@@ -1491,7 +1502,11 @@ func (f *flow) releaseLines(ctx context.Context, version string) ([]string, erro
 // deleted; a done release is never touched; a ref that merely looks like a
 // marker is skipped. A marker it cannot finish is reported as an error and
 // the others are still reconciled; the run fails once all were tried.
-func (f *flow) reconcile(ctx context.Context) error {
+// reconcile finishes every pending release it can, and prints on stdout
+// `tags=` followed by the tags it left to write (comma-separated, empty when
+// none): a run without the release app's token defers a release whose tag
+// is missing, and the reconcile-tag job finishes it with that token.
+func (f *flow) reconcile(ctx context.Context, stdout io.Writer) error {
 	pending, err := f.gh.MatchingRefs(ctx, pendingPrefix)
 	if err != nil {
 		return err
@@ -1501,8 +1516,15 @@ func (f *flow) reconcile(ctx context.Context) error {
 		f.say("nothing pending")
 	}
 	var stuck []error
+	var deferred []string
 	for _, marker := range pending {
-		if err := f.reconcileOne(ctx, marker); err != nil {
+		err := f.reconcileOne(ctx, marker)
+		switch {
+		case err == nil:
+		case f.committer == nil && errors.Is(err, errTagNeedsApp):
+			f.say("::notice::%s waits for its tag, which the reconcile-tag job writes with the release app's token", marker.Ref)
+			deferred = append(deferred, "v"+strings.TrimPrefix(marker.Ref, "refs/"+pendingPrefix+"v"))
+		default:
 			f.say("::error::%s is stuck: %v", marker.Ref, err)
 			stuck = append(stuck, fmt.Errorf("%s: %w", marker.Ref, err))
 		}
@@ -1510,6 +1532,7 @@ func (f *flow) reconcile(ctx context.Context) error {
 	if len(stuck) > 0 {
 		return fmt.Errorf("%d pending release(s) could not be finished: %w", len(stuck), errors.Join(stuck...))
 	}
+	fmt.Fprintf(stdout, "tags=%s\n", strings.Join(deferred, ","))
 	return nil
 }
 

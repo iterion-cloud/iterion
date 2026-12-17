@@ -22,13 +22,15 @@ import (
 // names, and the secrets and steps contexts, are case-insensitive — never
 // by the spelling a breach would avoid:
 //
-//   - only version.yml's publish job enters the environment, named as a
-//     plain string;
+//   - only version.yml's publish and reconcile-tag jobs enter the
+//     environment, named as a plain string (reconcile-tag creates the tag a
+//     publish left unwritten: ruleset 29414691 lets the release app alone
+//     create a v* tag, #4427);
 //   - no workflow reads the secrets context whole or indexed, and the key's
 //     name appears in the mint step's `with.private-key` alone;
 //   - no job calls a reusable workflow outside this repository (it could
 //     enter the environment out of sight);
-//   - publish's steps are exactly the expected ones, with no container,
+//   - each such job's steps are exactly the expected ones, with no container,
 //     services, defaults or job env (the workflow's env reaches it too, and
 //     the two rules above refuse the key and the secrets context there), and in it the steps context is read as
 //     `steps.intent.outputs.cut` or, by the write step's env alone, as the
@@ -72,12 +74,37 @@ var publishSteps = []struct{ step, uses string }{
 	{releaseWriteStepID, ""},
 }
 
-// publishJobKeys are the only keys publish may set.
+// publishJobKeys are the only keys a job holding the key may set.
 var publishJobKeys = map[string]bool{"environment": true, "if": true, "needs": true, "permissions": true, "runs-on": true, "steps": true, "timeout-minutes": true}
 
 // publishStepsRefs are the only `steps.` references publish's expressions
 // may hold; the token's is admitted at one place, the write step's env.
 var publishStepsRefs = map[string]bool{"steps.intent.outputs.cut": true, releaseMintTokenRef: true}
+
+// reconcileTagSteps are reconcile-tag's steps in order: main's helper, the
+// mint, and the reconciliation that writes with the token.
+var reconcileTagSteps = []struct{ step, uses string }{
+	{"", "actions/checkout@"},
+	{"", "actions/setup-go@"},
+	{"helper", ""},
+	{releaseMintStepID, releaseMintAction},
+	{"reconcile", ""},
+}
+
+// keyJob is a version.yml job that enters the environment holding the
+// release app's key, and what it may hold beside it.
+type keyJob struct {
+	steps     []struct{ step, uses string }
+	stepsRefs map[string]bool // the steps references its expressions may hold
+	refsText  string          // those references, for the finding
+	writeStep string          // the one step whose env receives the token
+}
+
+// keyJobs are the only jobs that may enter the environment.
+var keyJobs = map[string]keyJob{
+	publishJob:      {steps: publishSteps, stepsRefs: publishStepsRefs, refsText: "steps.intent.outputs.cut", writeStep: releaseWriteStepID},
+	"reconcile-tag": {steps: reconcileTagSteps, stepsRefs: map[string]bool{releaseMintTokenRef: true}, refsText: "nothing but the token", writeStep: "reconcile"},
+}
 
 // namedSecret is the one shape of a secrets reference that reads a single,
 // named secret.
@@ -209,19 +236,23 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 				findings = append(findings, "version.yml's workflow env reaches the mint process and every step of publish: it holds RELEASE_TAG alone, as a plain mapping")
 			}
 		}
-		// Every scalar of the file: the secrets context and the key's name.
-		mintKeyPath := ""
-		mintKeyAt := fmt.Sprintf("version.yml.jobs.%s.steps[%d].with.private-key", publishJob, slices.IndexFunc(publishSteps, func(s struct{ step, uses string }) bool { return s.step == releaseMintStepID }))
+		// Every scalar of the file: the secrets context and the key's name,
+		// which each key job's mint step alone may hold.
+		mintKeyAt := map[string]string{}
+		mintKeyFound := map[string]bool{}
+		for id, kj := range keyJobs {
+			mintKeyAt[fmt.Sprintf("version.yml.jobs.%s.steps[%d].with.private-key", id, slices.IndexFunc(kj.steps, func(s struct{ step, uses string }) bool { return s.step == releaseMintStepID }))] = id
+		}
 		nodeScalars(root, name, func(path, value string) {
 			for _, ref := range exprRefs(value) {
 				if (strings.HasPrefix(ref, "secrets") && !namedSecret.MatchString(ref)) || strings.Contains(ref, "(secrets") || strings.Contains(ref, ",secrets") || strings.Contains(ref, "[secrets") {
 					findings = append(findings, fmt.Sprintf("%s reads the secrets context whole or indexed (%q): any secret, the release app's key included, would be in reach", path, ref))
 				}
 			}
-			if strings.Contains(strings.ToLower(value), strings.ToLower(releaseAppKeySecret)) && path != mintKeyAt {
+			if id, mint := mintKeyAt[path]; strings.Contains(strings.ToLower(value), strings.ToLower(releaseAppKeySecret)) && !mint {
 				findings = append(findings, fmt.Sprintf("%s names the release app's key: only the mint step's with.private-key may", path))
 			} else if strings.Contains(strings.ToLower(value), strings.ToLower(releaseAppKeySecret)) {
-				mintKeyPath = path
+				mintKeyFound[id] = true
 			}
 		})
 		jobs := mappingValue(root, "jobs")
@@ -231,7 +262,8 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 		for i := 0; i+1 < len(jobs.Content); i += 2 {
 			id, job := jobs.Content[i].Value, jobs.Content[i+1]
 			where := name + "/" + id
-			isPublish := name == "version.yml" && id == publishJob
+			kj, isKeyJob := keyJobs[id]
+			isKeyJob = isKeyJob && name == "version.yml"
 			// A called workflow declares its own jobs, environment included,
 			// and GitHub resolves a local path verbatim (any depth, any
 			// extension): it is in sight only when it is one of the files read
@@ -257,15 +289,15 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 			}
 			enters := strings.EqualFold(envName, releaseAppEnvironment)
 			switch {
-			case enters && !isPublish:
-				findings = append(findings, fmt.Sprintf("%s enters the environment %q (names are case-insensitive), which holds the release app's key: only version.yml's publish job may", where, envName))
-			case isPublish && envName != releaseAppEnvironment:
+			case enters && !isKeyJob:
+				findings = append(findings, fmt.Sprintf("%s enters the environment %q (names are case-insensitive), which holds the release app's key: only version.yml's publish and reconcile-tag jobs may", where, envName))
+			case isKeyJob && envName != releaseAppEnvironment:
 				findings = append(findings, fmt.Sprintf("%s enters %q, not the environment %q: the mint step cannot read the release app's key", where, envName, releaseAppEnvironment))
 			}
-			if !isPublish {
+			if !isKeyJob {
 				continue
 			}
-			if mintKeyPath == "" {
+			if !mintKeyFound[id] {
 				findings = append(findings, fmt.Sprintf("%s: no mint step reads the release app's key", where))
 			}
 			// publish's keys are an allowlist: container, services,
@@ -273,7 +305,7 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 			// would reach every step beside the release app's key.
 			for k := 0; k+1 < len(job.Content); k += 2 {
 				if key := job.Content[k].Value; !publishJobKeys[key] {
-					findings = append(findings, fmt.Sprintf("%s sets `%s:`, which reaches every step beside the release app's key: publish holds %v alone", where, key, slices.Sorted(maps.Keys(publishJobKeys))))
+					findings = append(findings, fmt.Sprintf("%s sets `%s:`, which reaches every step beside the release app's key: %s holds %v alone", where, key, id, slices.Sorted(maps.Keys(publishJobKeys))))
 				}
 			}
 			if runsOn := scalar(mappingValue(job, "runs-on")); runsOn != "ubuntu-latest" {
@@ -284,8 +316,8 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 				findings = append(findings, fmt.Sprintf("%s has no steps list", where))
 				continue
 			}
-			if len(steps.Content) != len(publishSteps) {
-				findings = append(findings, fmt.Sprintf("%s has %d steps, want exactly %d beside the release app's key", where, len(steps.Content), len(publishSteps)))
+			if len(steps.Content) != len(kj.steps) {
+				findings = append(findings, fmt.Sprintf("%s has %d steps, want exactly %d beside the release app's key", where, len(steps.Content), len(kj.steps)))
 			}
 			// publish's job-level keys (outputs, if, …) read no steps
 			// context: the token stays inside its step.
@@ -314,8 +346,8 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 				}
 				uses := scalar(mappingValue(st, "uses"))
 				at := fmt.Sprintf("%s step %d (%s)", where, si, label)
-				if si < len(publishSteps) {
-					want := publishSteps[si]
+				if si < len(kj.steps) {
+					want := kj.steps[si]
 					if (want.step != "" && stepID != want.step) || (want.uses == "" && uses != "") || (want.uses != "" && !strings.HasPrefix(uses, want.uses)) {
 						findings = append(findings, fmt.Sprintf("%s is id %q uses %q, want id %q uses %q", at, stepID, uses, want.step, want.uses))
 					}
@@ -346,7 +378,7 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 					if strings.HasSuffix(path, ".if") && !strings.Contains(value, "${{") {
 						value = "${{ " + value + " }}"
 					}
-					if strings.Contains(strings.ToLower(value), strings.ToLower(releaseCommitTokenEnv)) && (stepID != releaseWriteStepID || path != at+".env."+releaseCommitTokenEnv+"(key)") {
+					if strings.Contains(strings.ToLower(value), strings.ToLower(releaseCommitTokenEnv)) && (stepID != kj.writeStep || path != at+".env."+releaseCommitTokenEnv+"(key)") {
 						findings = append(findings, fmt.Sprintf("%s names the release app's token: only the write step's env.%s holds it", path, releaseCommitTokenEnv))
 					}
 					for _, ref := range exprRefs(value) {
@@ -354,12 +386,12 @@ func releaseAppFindings(t *testing.T, files map[string][]byte) []string {
 							continue
 						}
 						isToken := ref == releaseMintTokenRef
-						if isToken && stepID == releaseWriteStepID && strings.HasSuffix(path, ".env."+releaseCommitTokenEnv) {
+						if isToken && stepID == kj.writeStep && strings.HasSuffix(path, ".env."+releaseCommitTokenEnv) {
 							receivers++
 							continue
 						}
-						if !publishStepsRefs[ref] || isToken {
-							findings = append(findings, fmt.Sprintf("%s reads %q: in publish the steps context is read as steps.intent.outputs.cut, and the token by the write step's env.%s alone", path, ref, releaseCommitTokenEnv))
+						if !kj.stepsRefs[ref] || isToken {
+							findings = append(findings, fmt.Sprintf("%s reads %q: in %s the steps context is read as %s, and the token by the write step's env.%s alone", path, ref, id, kj.refsText, releaseCommitTokenEnv))
 						}
 					}
 				})
@@ -409,8 +441,8 @@ func TestTheReleaseAppGuardRefusesEachBreach(t *testing.T) {
 	}{
 		{"the token handed to the intent step too", "version.yml", "          INPUT: ${{ github.event.inputs.version }}\n          PROVEN: ${{ github.event.workflow_run.head_sha }}\n        run: '\"${RUNNER_TEMP}/release-guards/releaseflow\" intent", "          INPUT: ${{ github.event.inputs.version }}\n          PROVEN: ${{ github.event.workflow_run.head_sha }}\n          LEAK: ${{ steps.committer.outputs.token }}\n        run: '\"${RUNNER_TEMP}/release-guards/releaseflow\" intent", "the token by the write step's env"},
 		{"the token through a checkout's with", "version.yml", mint, strings.Replace(checkoutAfterMint, "XXX", "${{ steps.committer.outputs.token }}", 1), "the token by the write step's env"},
-		{"the token through toJSON(steps)", "version.yml", write, write + "          ALL: ${{ toJSON(steps) }}\n", "steps.intent.outputs.cut"},
-		{"the token through an index", "version.yml", write, write + "          IDX: ${{ steps['committer'].outputs.token }}\n", "steps.intent.outputs.cut"},
+		{"the token through toJSON(steps)", "version.yml", write, write + "          ALL: ${{ toJSON(steps) }}\n", "and the token by the write step's env"},
+		{"the token through an index", "version.yml", write, write + "          IDX: ${{ steps['committer'].outputs.token }}\n", "and the token by the write step's env"},
 		{"the token under another case", "version.yml", write, write + "          UP: ${{ steps.COMMITTER.outputs.token }}\n", "the token by the write step's env"},
 		{"the steps context under another case", "version.yml", write, write + "          CTX: ${{ Steps.committer.outputs.token }}\n", "the token by the write step's env"},
 		{"every secret through secrets.*", "version.yml", write, write + "          K: ${{ join(secrets.*, ' ') }}\n", "whole or indexed"},
@@ -427,7 +459,7 @@ func TestTheReleaseAppGuardRefusesEachBreach(t *testing.T) {
 		{"a container beside the key", "version.yml", "    environment: release\n", "    environment: release\n    container: node:22\n", "sets `container:`"},
 		{"the key in the workflow env", "version.yml", "permissions: {}\n", "permissions: {}\nenv:\n  K: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}\n", "names the release app's key"},
 		{"the key under another case", "version.yml", write, write + "          K: ${{ secrets.release_app_private_key }}\n", "names the release app's key"},
-		{"the gate entering the environment", "version.yml", "  gate:\n", "  gate:\n    environment: release\n", "only version.yml's publish job may"},
+		{"the gate entering the environment", "version.yml", "  gate:\n", "  gate:\n    environment: release\n", "only version.yml's publish and reconcile-tag jobs may"},
 		{"publish out of the environment", "version.yml", "    environment: release\n", "", "not the environment"},
 		{"another workflow entering Release", "other.yml", "ENV", "environment: Release", "case-insensitive"},
 		{"another workflow entering it by mapping", "other.yml", "ENV", "environment:\n      name: RELEASE", "case-insensitive"},
@@ -439,7 +471,7 @@ func TestTheReleaseAppGuardRefusesEachBreach(t *testing.T) {
 		{"a local call to a file without the workflow extension", "other.yml", "    runs-on: ubuntu-latest\n    ENV\n    steps:\n      - run: echo \"$S\"\n        env:\n          S: VALUE\n", "    uses: ./.github/workflows/leak.yml.txt\n", "does not read"},
 		{"a local call outside the workflows directory", "other.yml", "    runs-on: ubuntu-latest\n    ENV\n    steps:\n      - run: echo \"$S\"\n        env:\n          S: VALUE\n", "    uses: ./.github/private/leak.yml\n", "does not read"},
 		{"a padded environment name", "other.yml", "ENV", "environment: \"release \"", "not a plain name"},
-		{"a snapshot on publish", "version.yml", "    environment: release\n", "    environment: release\n    snapshot: leak\n", "publish holds"},
+		{"a snapshot on publish", "version.yml", "    environment: release\n", "    environment: release\n    snapshot: leak\n", "holds [environment"},
 		{"an alias key spelling environment", "other.yml", "ENV", "name: &e environment\n    *e : release", "is an alias"},
 		{"NODE_OPTIONS in the workflow env", "version.yml", "permissions: {}\n", "permissions: {}\nenv:\n  NODE_OPTIONS: x\n", "RELEASE_TAG alone"},
 		{"workflow defaults", "version.yml", "permissions: {}\n", "permissions: {}\ndefaults:\n  run:\n    shell: bash {0}\n", "workflow-level `defaults:`"},

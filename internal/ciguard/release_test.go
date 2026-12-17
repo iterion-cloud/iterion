@@ -124,13 +124,15 @@ func TestReleaseRunsNeverOverlap(t *testing.T) {
 // The automatic release rule (#3741): a release follows a green HEAVY run of
 // 🧪 Tests on main, at most once a day, for the commit that run proved.
 const (
-	// The four jobs: reconcile and publish write and run main's helper
-	// only; gate reads and runs main's scripts and helper; prepare runs
+	// The five jobs: reconcile, reconcile-tag and publish write and run
+	// main's helper only (reconcile-tag and publish with the release app's
+	// token); gate reads and runs main's scripts and helper; prepare runs
 	// release-it and is untrusted by design (ADR-187).
-	reconcileJob   = "reconcile"
-	releaseGateJob = "gate"
-	prepareJob     = "prepare"
-	publishJob     = "publish"
+	reconcileJob    = "reconcile"
+	reconcileTagJob = "reconcile-tag"
+	releaseGateJob  = "gate"
+	prepareJob      = "prepare"
+	publishJob      = "publish"
 
 	lineStepID  = "line"
 	heavyStepID = "heavy"
@@ -244,8 +246,8 @@ func TestTheTrustedJobsArePinnedExactly(t *testing.T) {
 	}
 	pin := yamlValue(t, mustRead(t, filepath.Join(releasePinsDir, "version.yml"))).(map[string]any)
 	jobs := doc["jobs"].(map[string]any)
-	if got := slices.Sorted(maps.Keys(jobs)); !slices.Equal(got, []string{releaseGateJob, prepareJob, publishJob, reconcileJob}) {
-		t.Errorf("version.yml's jobs are %v, want exactly gate, prepare, publish and reconcile", got)
+	if got := slices.Sorted(maps.Keys(jobs)); !slices.Equal(got, []string{releaseGateJob, prepareJob, publishJob, reconcileJob, reconcileTagJob}) {
+		t.Errorf("version.yml's jobs are %v, want exactly gate, prepare, publish, reconcile and reconcile-tag", got)
 	}
 	top := map[string]any{}
 	for k, v := range doc {
