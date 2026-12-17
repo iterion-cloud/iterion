@@ -17,6 +17,12 @@ type birthRefusalStore struct {
 	creates int
 }
 
+// ObserveRunDataHeader is the wrapped store's header observation, so the
+// launch's taken-id lookup observes through this double.
+func (s *birthRefusalStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
+
 func (s *birthRefusalStore) CreateRun(context.Context, string, string, map[string]any) (*store.Run, error) {
 	s.creates++
 	return nil, s.cause
@@ -162,6 +168,12 @@ func TestServiceNormalCompletionStillPublishesOutcome(t *testing.T) {
 type birthCancellationStore struct {
 	store.RunStore
 	cancel context.CancelFunc
+}
+
+// ObserveRunDataHeader is the wrapped store's header observation, so the
+// launch's taken-id lookup observes through this double.
+func (s *birthCancellationStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
 }
 
 func (s *birthCancellationStore) CreateRun(ctx context.Context, id, name string, inputs map[string]any) (*store.Run, error) {

@@ -144,8 +144,9 @@ message is added: older studios, runners and CLIs see the same wire.
   keep following the ID after a replacement.
 - The confirm read: "lost" is monotone, "intact" is a read a later replacement
   can overtake; under a non-primary Mongo read preference both reads can lag.
-- The socket's act rung reads the run's team (`runTenant`) unbound right after
-  `originHolds`, under DisableAuth's dev identity as under a credential.
+- The socket's act rung reads the run's team (`runTenant`) without the
+  socket's origin right after `originHolds`, under DisableAuth's dev identity
+  as under a credential: its read door binds only the header it observes.
 - A bound delete racing another delete of its run answers 204 on Mongo (the
   tombstone keeps the birth: the idempotent success) and 409 on the filesystem
   (`ErrRunDeleted`); neither reaches another run.

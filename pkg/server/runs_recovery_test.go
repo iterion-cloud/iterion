@@ -114,6 +114,15 @@ type recoveryReadStore struct {
 	scans   int
 }
 
+// ObserveRunDataHeader is the read door's header observation, under the
+// tenant boundary LoadRun holds: another tenant observes no run.
+func (s *recoveryReadStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	if tid, _ := store.TenantFromContext(ctx); tid != "tenant-a" {
+		return store.RunDataHeader{}, store.ErrRunNotFound
+	}
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
+
 func (s *recoveryReadStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	if tid, _ := store.TenantFromContext(ctx); tid != "tenant-a" {
 		return nil, store.ErrRunNotFound

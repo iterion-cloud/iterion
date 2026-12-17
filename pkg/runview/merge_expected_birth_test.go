@@ -29,6 +29,13 @@ type mergeBirthSwapStore struct {
 	exits       []error
 }
 
+// ObserveRunDataHeader is the wrapped store's header observation, so the
+// read door (store.ObserveRun) observes through this decorator and its
+// overrides stay in force.
+func (s *mergeBirthSwapStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
+
 func (s *mergeBirthSwapStore) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	if hook := s.beforeLoad; hook != nil {
 		s.beforeLoad = nil
@@ -362,6 +369,13 @@ type commitFinalizeSwapStore struct {
 	swap       func()
 	armed      bool
 	exits      []error
+}
+
+// ObserveRunDataHeader is the wrapped store's header observation, so the
+// read door (store.ObserveRun) observes through this decorator and its
+// overrides stay in force.
+func (s *commitFinalizeSwapStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
 }
 
 func (s *commitFinalizeSwapStore) SaveRun(ctx context.Context, r *store.Run) error {

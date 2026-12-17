@@ -97,11 +97,16 @@ func (s *Service) Pause(runID string) error {
 }
 
 // CancelInactiveCtx is the tenant-aware variant of CancelInactive.
+//
+// The run is read through the read door (store.ObserveRunFrom), and the
+// status flip, the re-read and the finalize recovery run under the binding
+// it observed: a successor born under the ID since the read is refused,
+// never cancelled.
 func (s *Service) CancelInactiveCtx(ctx context.Context, runID string) (bool, error) {
 	if runID == "" {
 		return false, errors.New("runview: run_id is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
 		return false, fmt.Errorf("load run: %w", err)
 	}
@@ -144,18 +149,18 @@ func (s *Service) CancelInactiveCtx(ctx context.Context, runID string) (bool, er
 	}
 	// An operator cancel is the one server-side writer that KNOWS the
 	// continuation: nobody owns this run's future any more (final).
-	if _, err := s.store.UpdateRunOutcome(ctx, runID, store.RunStatusCancelled, reason,
+	if _, err := s.store.UpdateRunOutcome(bound, runID, store.RunStatusCancelled, reason,
 		store.RunOutcomeMeta{Code: store.FailureCancelled, Continuation: store.ContinuationFinal}, nil); err != nil {
 		return false, fmt.Errorf("update status: %w", err)
 	}
 	// Re-load post-flip so RecoverFinalize sees the new status.
-	r, err = s.store.LoadRun(ctx, runID)
+	bound, r, err = store.ObserveRunFrom(bound, s.store, runID)
 	if err == nil {
 		// The RUN's logger, which carries its secret matcher when this
 		// process holds the run: RecoverFinalize logs git output on the
 		// handle it is given (iterion#2822).
 		rl := s.runLoggerFor(runID)
-		if recErr := runtime.RecoverFinalize(ctx, s.store, r, rl); recErr != nil && rl != nil {
+		if recErr := runtime.RecoverFinalize(bound, s.store, r, rl); recErr != nil && rl != nil {
 			rl.Warn("runview: post-cancel-inactive finalize for %s: %v", runID, recErr)
 		}
 	}
@@ -173,6 +178,10 @@ func (s *Service) CancelInactiveCtx(ctx context.Context, runID string) (bool, er
 // (between agent-loop iterations for claw, at the next human pause
 // for claude_code / codex) — there is no preemption of the running
 // agent.
+//
+// The run is read through the read door (store.ObserveRunFrom), and the
+// message is appended and announced under the binding it observed: a
+// message judged for one run never lands on a successor born under its ID.
 func (s *Service) QueueMessage(ctx context.Context, runID, text string, opts ...QueueMessageOption) (*store.QueuedUserMessage, error) {
 	if runID == "" {
 		return nil, errors.New("runview: run_id is required")
@@ -180,7 +189,7 @@ func (s *Service) QueueMessage(ctx context.Context, runID, text string, opts ...
 	if text == "" {
 		return nil, errors.New("runview: message text is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	ctx, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
 		return nil, fmt.Errorf("load run: %w", err)
 	}
@@ -462,7 +471,11 @@ func (s *Service) PerformMergeCtx(ctx context.Context, runID string, req MergeRe
 	if err := checkMergeRequestBounds(req); err != nil {
 		return nil, err
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	// The run is read through the read door (store.ObserveRunFrom), and
+	// every run write below (the claim, its release, the outcome) is made
+	// under the binding it observed. The forge, the clone and the git work
+	// take the caller's context: they write no run.
+	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +496,7 @@ func (s *Service) PerformMergeCtx(ctx context.Context, runID string, req MergeRe
 	// consumed by exactly one conditional persist below. It expects the
 	// birth loaded above: a successor recreated under the same ID since
 	// is never claimed, so no exit below can wedge it in "merging".
-	claimed, prior, claimToken, err := s.store.ClaimMerge(ctx, runID, time.Now().Add(-mergeClaimStaleAfter), store.ExpectBirthOf(r))
+	claimed, prior, claimToken, err := s.store.ClaimMerge(bound, runID, time.Now().Add(-mergeClaimStaleAfter), store.ExpectBirthOf(r))
 	if err != nil {
 		return nil, err
 	}
@@ -502,7 +515,7 @@ func (s *Service) PerformMergeCtx(ctx context.Context, runID string, req MergeRe
 	// disconnect or ingress timeout must not be able to leak the claim
 	// or lose the outcome — a cancelled release would wedge the run in
 	// "merging" for the whole staleness window.
-	wctx := context.WithoutCancel(ctx)
+	wctx := context.WithoutCancel(bound)
 	r.MergeStatus = store.MergeStatusMerging
 	// Until an outcome is persisted, every exit restores the pre-claim
 	// state so an aborted attempt (bad token, unreachable repo) leaves
@@ -760,7 +773,10 @@ func (s *Service) CommitAndFinalizeCtx(ctx context.Context, runID, message strin
 	if runID == "" {
 		return nil, errors.New("runview: run_id is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	// The run is read through the read door (store.ObserveRunFrom); the
+	// commit's finalize, the re-read and the merge flip run under the
+	// binding it observed.
+	ctx, r, err := store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -775,7 +791,7 @@ func (s *Service) CommitAndFinalizeCtx(ctx context.Context, runID, message strin
 	// post-write snapshot to send back). The re-read must still be the run
 	// just finalized: a successor recreated under the ID since answers
 	// ErrRunDataIdentityChanged and never receives the flip below.
-	r, err = s.store.LoadRun(ctx, runID)
+	_, r, err = store.ObserveRunFrom(ctx, s.store, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -1020,7 +1036,7 @@ func satMul(a, b int64) int64 {
 // run's merge_status is not "conflicted" — callers should treat that
 // as "no conflicts pending".
 func (s *Service) GetMergeConflicts(ctx context.Context, runID string) (*MergeConflictsResponse, error) {
-	r, repoRoot, err := s.loadRunForMerge(ctx, runID)
+	_, r, repoRoot, err := s.loadRunForMerge(ctx, runID, store.LockFreeObservation())
 	if err != nil {
 		return nil, err
 	}
@@ -1048,7 +1064,9 @@ func (s *Service) ResolveMergeConflictFile(ctx context.Context, runID, path, con
 	if path == "" {
 		return errors.New("runview: path is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	// The run is read through the read door; the staging writes the
+	// worktree, never the run, so the read takes no run write lock.
+	_, r, err := store.ObserveRunFrom(ctx, s.store, runID, store.LockFreeObservation())
 	if err != nil {
 		return err
 	}
@@ -1107,7 +1125,7 @@ const finalizeUnresolvedNamed = 20
 // on the run unless the caller supplies an override. On success the
 // run.json is updated the same way the conflict-free path would.
 func (s *Service) FinalizeMergeAfterConflict(ctx context.Context, runID, messageOverride string) (*MergeResponse, error) {
-	r, repoRoot, err := s.loadRunForMerge(ctx, runID)
+	bound, r, repoRoot, err := s.loadRunForMerge(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -1156,20 +1174,20 @@ func (s *Service) FinalizeMergeAfterConflict(ctx context.Context, runID, message
 		if pushErr := s.pushRepoTargetedMerge(ctx, repoRoot, r.RepoURL, token, target); pushErr != nil {
 			return nil, fmt.Errorf("conflict resolved and committed in the server-side clone but the push failed — %s does NOT carry the merge: %w", target, pushErr)
 		}
-		resp, perr := s.persistMergeSuccess(ctx, r, sha, target, store.MergeStrategySquash, []store.MergeStatus{store.MergeStatusConflicted}, time.Time{})
+		resp, perr := s.persistMergeSuccess(bound, r, sha, target, store.MergeStrategySquash, []store.MergeStatus{store.MergeStatusConflicted}, time.Time{})
 		if perr == nil {
 			s.removeRepoTargetedMergeRoot(r.ID)
 		}
 		return resp, perr
 	}
-	return s.persistMergeSuccess(ctx, r, sha, target, store.MergeStrategySquash, []store.MergeStatus{store.MergeStatusConflicted}, time.Time{})
+	return s.persistMergeSuccess(bound, r, sha, target, store.MergeStrategySquash, []store.MergeStatus{store.MergeStatusConflicted}, time.Time{})
 }
 
 // AbortMergeConflict discards the in-progress squash merge: runs
 // `git reset --merge` on the repo root and flips merge_status back to
 // "failed" so the operator can decide what to do next.
 func (s *Service) AbortMergeConflict(ctx context.Context, runID string) error {
-	r, repoRoot, err := s.loadRunForMerge(ctx, runID)
+	bound, r, repoRoot, err := s.loadRunForMerge(ctx, runID)
 	if err != nil {
 		return err
 	}
@@ -1182,7 +1200,7 @@ func (s *Service) AbortMergeConflict(ctx context.Context, runID string) error {
 	r.MergeStatus = store.MergeStatusFailed
 	r.PendingMergeMessage = ""
 	r.PendingMergeInto = ""
-	changed, err := s.store.UpdateRunMergeIf(ctx, r.ID, mergeUpdateFromRun(r), []store.MergeStatus{store.MergeStatusConflicted})
+	changed, err := s.store.UpdateRunMergeIf(bound, r.ID, mergeUpdateFromRun(r), []store.MergeStatus{store.MergeStatusConflicted})
 	if mergeRepoRoot(r) == "" && r.RepoURL != "" {
 		// Repo-targeted run: the server-side clone is disposable — drop
 		// it so a retried merge starts from a fresh checkout. Done even
@@ -1211,22 +1229,28 @@ func mergeRepoRoot(r *store.Run) string {
 }
 
 // loadRunForMerge fuses the three-step preamble shared by every
-// merge-side method: empty-runID rejection, LoadRun, and repo-root
+// merge-side method: empty-runID rejection, the run's read, and repo-root
 // resolution (mergeRootOf). Returns the resolved repo root alongside the
 // run so callers don't re-derive it.
-func (s *Service) loadRunForMerge(ctx context.Context, runID string) (*store.Run, string, error) {
+//
+// The run is read through the read door (store.ObserveRunFrom, with opts),
+// and the returned context carries the binding it observed: a caller that
+// writes the run writes it under that context, so a successor born under
+// the ID since the read is refused. A caller that writes no run passes
+// store.LockFreeObservation.
+func (s *Service) loadRunForMerge(ctx context.Context, runID string, opts ...store.ObserveRunOption) (context.Context, *store.Run, string, error) {
 	if runID == "" {
-		return nil, "", errors.New("runview: run_id is required")
+		return nil, nil, "", errors.New("runview: run_id is required")
 	}
-	r, err := s.store.LoadRun(ctx, runID)
+	bound, r, err := store.ObserveRunFrom(ctx, s.store, runID, opts...)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	repoRoot, err := s.mergeRootOf(r)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
-	return r, repoRoot, nil
+	return bound, r, repoRoot, nil
 }
 
 // mergeRootOf is the working tree every conflict method of r acts on: the

@@ -141,7 +141,7 @@ func TestRepoTargetedMerge_LinkConflictReadsNoServerFile(t *testing.T) {
 			}
 			// The clone itself holds no link: p is checked out as a plain
 			// file holding the link's text.
-			_, clone, err := svc.loadRunForMerge(context.Background(), runID)
+			_, _, clone, err := svc.loadRunForMerge(context.Background(), runID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -166,7 +166,7 @@ func TestRepoTargetedMerge_ResolvingALinkConflictWritesNoServerFile(t *testing.T
 	// The run-level route resolves its repository from the run record,
 	// which names none for a repo-targeted run; the clone's own root is
 	// where a write would land.
-	_, root2, err := svc.loadRunForMerge(context.Background(), runID)
+	_, _, root2, err := svc.loadRunForMerge(context.Background(), runID)
 	if err != nil {
 		t.Fatal(err)
 	}

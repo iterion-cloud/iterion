@@ -78,6 +78,16 @@ func (s *gateMongoStore) LoadRun(ctx context.Context, id string) (*store.Run, er
 	return r, err
 }
 
+// ObserveRunDataHeader is the read door's header observation
+// (store.ObserveRun), probed: on Mongo every reader through the door
+// observes the run's header here before its bound load.
+func (s *gateMongoStore) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	if err := s.probe.observe(ctx, "ObserveRunDataHeader", id); err != nil {
+		return store.RunDataHeader{}, err
+	}
+	return s.Store.ObserveRunDataHeader(ctx, id)
+}
+
 func (s *gateMongoStore) SaveRun(ctx context.Context, r *store.Run) error {
 	if err := s.probe.observe(ctx, "SaveRun", r.ID); err != nil {
 		return err
@@ -217,9 +227,11 @@ func mongoRunPicture(ctx context.Context, ms *mongostore.Store) (string, error) 
 // SaveRun preimage, the inbox append and the metadata predicate of the
 // watched set. W2m: A replaced by an actionable B right after the gate's
 // read → 409 run_origin_lost, B's document and inbox unchanged, no write
-// landed, the repository unchanged, every access of the action bound but
-// the confirm read. W3: at the current birth, HEAD's status, the path's run
-// only, no bound access behind the response. Then the delete race: another
+// landed, the repository unchanged, every access of the action bound to the
+// admitted origin but the confirm read, the read door's header observation
+// among them. W3: at the current birth, HEAD's status, the path's run only,
+// every access after the gate's read bound to the origin, no bound access
+// behind the response. Then the delete race: another
 // delete of A between the service's load and the store's — a delete bound
 // to A's tombstone is the Mongo store's idempotent success (204), one bound
 // to a reaped A refuses typed (409). Gated on ITERION_TEST_MONGO_URI.
@@ -281,17 +293,9 @@ func TestBoundMutationsNativeMongo(t *testing.T) {
 			if len(landed) != 0 {
 				t.Fatalf("writes landed on the successor: %v", landed)
 			}
-			var unbound []storeCall
-			bound := 0
-			for _, c := range calls {
-				if c.bound {
-					bound++
-				} else {
-					unbound = append(unbound, c)
-				}
-			}
-			if bound == 0 || len(unbound) != 1 || unbound[0].method != "LoadRun" {
-				t.Fatalf("after the replacement: %d bound accesses and the unbound %+v, want bound accesses and one unbound confirm read", bound, unbound)
+			assertOriginUntilConfirmRead(t, calls)
+			if len(calls) < 2 {
+				t.Fatalf("after the replacement: %+v, want the action's access bound to the origin before the confirm read: on Mongo the read door's header observation is probed", calls)
 			}
 		})
 		t.Run("W3-"+name, func(t *testing.T) {
@@ -311,8 +315,8 @@ func TestBoundMutationsNativeMongo(t *testing.T) {
 				t.Fatalf("%s: %d probed accesses, want the gate's and the action's", name, len(calls))
 			}
 			for i, c := range calls {
-				if c.runID != actionRunID || c.bound && c.after || i > 0 && !c.bound {
-					t.Fatalf("%s access %d %+v: want the path's run, bound after the gate's read, none bound behind the response (all %+v)", name, i, c, calls)
+				if c.runID != actionRunID || c.bound && c.after || i > 0 && !c.origin {
+					t.Fatalf("%s access %d %+v: want the path's run, bound to the admitted origin after the gate's read, none bound behind the response (all %+v)", name, i, c, calls)
 				}
 			}
 		})

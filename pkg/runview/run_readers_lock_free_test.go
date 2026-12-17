@@ -17,7 +17,10 @@ import (
 // observe its header without the run's write lock (store.LockFreeObservation):
 // a launch's taken-id lookup, a keyed submission's lookup of the run its key
 // derives, the launch-source reading of a parent and of a delegation source
-// (launchSourceFacts), and the workflow export. On the filesystem store the
+// (launchSourceFacts), the workflow export, the run's read (LoadRunCtx), a
+// snapshot (SnapshotCtx: its merge reconciliation's read and BuildSnapshot's),
+// the pending async interactions, the merge conflicts listing and the staging
+// of a conflict's resolution. On the filesystem store the
 // read door's default observation takes that lock: it waits up to 10 s on a
 // held one, then refuses, and it leaves its file under .run-write-locks, even
 // for a run the store never held. Each witness runs on the service's own
@@ -68,6 +71,38 @@ func TestRunReadersPlantNoLockFileForARunTheStoreNeverHeld(t *testing.T) {
 			_, err := svc.LaunchSourceAdmission(ctx, src.parent, src.delegation)
 			if !errors.Is(err, store.ErrChildParentUnreadable) || !errors.Is(err, store.ErrRunNotFound) {
 				t.Fatalf("the admission of a launch from a run the store never held = %v, want ErrChildParentUnreadable over ErrRunNotFound", err)
+			}
+			storetest.RequireNoRunWriteLocks(t, dir)
+		})
+	}
+	for _, reader := range []struct {
+		name string
+		read func(svc *Service) error
+	}{
+		{"the run's read (LoadRunCtx)", func(svc *Service) error {
+			_, err := svc.LoadRunCtx(ctx, "never-born")
+			return err
+		}},
+		{"a snapshot (SnapshotCtx)", func(svc *Service) error {
+			_, err := svc.SnapshotCtx(ctx, "never-born")
+			return err
+		}},
+		{"the pending async interactions", func(svc *Service) error {
+			_, err := svc.PendingAsyncInteractions(ctx, "never-born")
+			return err
+		}},
+		{"the merge conflicts listing", func(svc *Service) error {
+			_, err := svc.GetMergeConflicts(ctx, "never-born")
+			return err
+		}},
+		{"the staging of a conflict's resolution", func(svc *Service) error {
+			return svc.ResolveMergeConflictFile(ctx, "never-born", "f.txt", "resolved")
+		}},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			svc, dir, _ := lockFreeReaderService(t)
+			if err := reader.read(svc); !errors.Is(err, store.ErrRunNotFound) {
+				t.Fatalf("%s of a run the store never held = %v, want ErrRunNotFound", reader.name, err)
 			}
 			storetest.RequireNoRunWriteLocks(t, dir)
 		})

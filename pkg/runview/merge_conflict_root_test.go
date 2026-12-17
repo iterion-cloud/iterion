@@ -44,7 +44,7 @@ func conflictedCloudMerge(t *testing.T) (svc *Service, runID, clone string) {
 	if !errors.As(err, &ce) {
 		t.Fatalf("fixture: want a merge conflict, got %v", err)
 	}
-	_, clone, err = svc.loadRunForMerge(context.Background(), runID)
+	_, _, clone, err = svc.loadRunForMerge(context.Background(), runID)
 	if err != nil {
 		t.Fatal(err)
 	}

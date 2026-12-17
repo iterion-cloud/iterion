@@ -26,8 +26,11 @@ import (
 // wsOriginStore is the native filesystem store with race hooks: each hook
 // runs once inside the named read, then the read is forwarded unchanged with
 // the caller's context. The write probes only record whether a mutating write
-// carried a run binding. The identity policy under test stays in the native
-// store, the stream source and the socket.
+// carried the socket's binding: one that observes the run's tenant, as
+// store.BindRunObservation binds an origin. The run service's own read door
+// binds a write to the header that read observed, a binding that observes no
+// tenant. The identity policy under test stays in the native store, the
+// stream source and the socket.
 type wsOriginStore struct {
 	*store.FilesystemRunStore
 	mu             sync.Mutex
@@ -37,7 +40,7 @@ type wsOriginStore struct {
 	logRangeHit    bool
 	hookErr        error
 	writes         atomic.Int32
-	boundWrites    atomic.Int32
+	originWrites   atomic.Int32
 }
 
 func (s *wsOriginStore) runHook(hook *func() error, hit *bool) {
@@ -90,8 +93,10 @@ func (s *wsOriginStore) ReadRunLogRange(ctx context.Context, id string, from, un
 
 func (s *wsOriginStore) observeWrite(ctx context.Context) {
 	s.writes.Add(1)
-	if _, bound := store.RunDataBindingFrom(ctx); bound {
-		s.boundWrites.Add(1)
+	if b, bound := store.RunDataBindingFrom(ctx); bound {
+		if _, tenantObserved := b.TenantID(); tenantObserved {
+			s.originWrites.Add(1)
+		}
 	}
 }
 
@@ -470,8 +475,9 @@ func TestRunWSOriginLogRangeRefusesSuccessor(t *testing.T) {
 }
 
 // T6: for a live origin the mutating envelopes behave as before, and their
-// actions run under the unbound context — the binding is for reads only, so a
-// resume or a child run never inherits it.
+// actions run under a context without the socket's binding — that binding is
+// for reads only, so a resume or a child run never inherits it. The run
+// service writes the run under the binding its own read door observed.
 func TestRunWSOriginMutationsServeLiveOrigin(t *testing.T) {
 	fx := newOriginWSFixture(t)
 	ctx := t.Context()
@@ -498,7 +504,7 @@ func TestRunWSOriginMutationsServeLiveOrigin(t *testing.T) {
 	if fx.store.writes.Load() < 2 {
 		t.Fatalf("write probes saw %d writes", fx.store.writes.Load())
 	}
-	if n := fx.store.boundWrites.Load(); n != 0 {
+	if n := fx.store.originWrites.Load(); n != 0 {
 		t.Fatalf("%d mutating writes ran under the socket's read binding", n)
 	}
 }

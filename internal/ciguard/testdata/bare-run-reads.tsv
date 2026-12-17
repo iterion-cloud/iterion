@@ -124,8 +124,6 @@ pkg/runview/fork.go	(*Service).Fork	LoadRun	2	P5e: an API or background reader
 pkg/runview/fork.go	(*Service).Fork	PrepareRunInvocation	2	P5e: kept: a birth through the invocation port (NewRunInvocation for a legacy child, LaunchBirthInvocation for an Exact one); PrepareRunInvocation is a relay for its existing-run arm alone, whose read is the port's own line, and this caller takes the birth arms
 pkg/runview/log_origin.go	(*Service).checkLogProducerFailure	LoadRun	1	P5e: an API or background reader
 pkg/runview/log_origin.go	(*Service).resolveLogDecision	LoadRun	1	P5e: an API or background reader
-pkg/runview/node_changes.go	(*Service).NodeChanges	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/runview/node_changes.go	(*Service).NodeFileDiff	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/runview/pipeline_scheduler.go	(*Service).rebuildPipelineQueue	LoadRun	1	P5e: an API or background reader
 pkg/runview/pipeline_scheduler.go	(*Service).startQueuedRun	LoadRun	1	P5e: an API or background reader
 pkg/runview/pool_guard.go	(*Service).frozenContentBoundary	LoadRun	1	P5e: an API or background reader
@@ -137,19 +135,6 @@ pkg/runview/rewind_files.go	(*Service).RestoreWorkspaceSnapshot	LoadRun	2	P5e: a
 pkg/runview/run_origin.go	CaptureRunOriginIn	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runview/service.go	(*Service).buildAlertManager	LoadRun	3	P5e: an API or background reader
 pkg/runview/service_artifacts.go	(*Service).listAllArtifactsFromIndex	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_commands.go	(*Service).AnswerHumanExpecting	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/runview/service_commands.go	(*Service).steerPrecheck	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/runview/service_control.go	(*Service).AbortMergeConflict	loadRunForMerge	1	P5e: an API or background reader, through (*Service).loadRunForMerge (pkg/runview/service_control.go)
-pkg/runview/service_control.go	(*Service).CancelInactiveCtx	LoadRun	2	P5e: an API or background reader
-pkg/runview/service_control.go	(*Service).CommitAndFinalizeCtx	LoadRun	2	P5e: an API or background reader
-pkg/runview/service_control.go	(*Service).FinalizeMergeAfterConflict	loadRunForMerge	1	P5e: an API or background reader, through (*Service).loadRunForMerge (pkg/runview/service_control.go)
-pkg/runview/service_control.go	(*Service).GetMergeConflicts	loadRunForMerge	1	P5e: an API or background reader, through (*Service).loadRunForMerge (pkg/runview/service_control.go)
-pkg/runview/service_control.go	(*Service).PerformMergeCtx	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_control.go	(*Service).QueueMessage	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_control.go	(*Service).ResolveMergeConflictFile	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_control.go	(*Service).loadRunForMerge	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_interactions.go	(*Service).AnswerInteractionExpecting	LoadRunCtx	2	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/runview/service_interactions.go	(*Service).PendingAsyncInteractions	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/runview/service_launch.go	(*Service).PreflightResume	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runview/service_launch.go	(*Service).Resume	LoadRunWithValueFormat	2	P5e: an API or background reader
 pkg/runview/service_launch.go	(*Service).Resume	reconcileRun	1	P5e: an API or background reader, through (*Service).reconcileRun (pkg/runview/service_lifecycle.go)
@@ -168,11 +153,6 @@ pkg/runview/service_live_logs.go	(*liveLogMerge).statusPoll	LoadRun	1	P5e: an AP
 pkg/runview/service_live_logs.go	(*liveLogMerge).stillTerminal	LoadRun	1	P5e: an API or background reader
 pkg/runview/service_log.go	(*Service).classifyRunLogExit	LoadRun	1	P5e: an API or background reader
 pkg/runview/service_log.go	(*Service).recordLogBirth	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_runs.go	(*Service).DeleteRunCtx	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_runs.go	(*Service).LoadRun	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_runs.go	(*Service).LoadRunCtx	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_runs.go	(*Service).RenameRunCtx	LoadRun	1	P5e: an API or background reader
-pkg/runview/service_runs.go	(*Service).SnapshotCtx	LoadRun	1	P5e: an API or background reader
 pkg/runview/service_stream.go	(*Service).eventTerminalCatchUp	LoadRun	1	P5e: an API or background reader
 pkg/runview/service_stream.go	(*Service).loadLogAdmission	LoadRun	1	P5e: an API or background reader
 pkg/runview/service_stream.go	(*Service).planLogs	LoadRun	1	P5e: an API or background reader
@@ -180,7 +160,6 @@ pkg/runview/service_stream.go	(*Service).retryLogAdmission	loadLogAdmission	1	P5
 pkg/runview/service_stream.go	(*svcSource).SubscribeLogs	loadLogAdmission	1	P5e: an API or background reader, through (*Service).loadLogAdmission (pkg/runview/service_stream.go)
 pkg/runview/service_stream.go	(*svcSource).SubscribeLogs	retryLogAdmission	2	P5e: an API or background reader, through (*Service).retryLogAdmission (pkg/runview/service_stream.go)
 pkg/runview/skills.go	(*Service).ListRunBundleSkills	LoadRun	1	P5e: an API or background reader
-pkg/runview/snapshot.go	BuildSnapshot	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runview/subbot.go	(*Service).subbotRunnerUnder	LoadRunWithValueFormat	1	P5e: an API or background reader
 pkg/runview/subbot.go	(*Service).subbotRunnerUnder	PrepareInvocation	1	P5e: an API or background reader, through (*SubbotLease).PrepareInvocation (pkg/runview/subbot_invocation.go)
 pkg/runview/subbot.go	AwaitSubbotTerminal	LoadRunWithValueFormat	1	P5e: an API or background reader
@@ -193,36 +172,8 @@ pkg/runview/workspace_checkpoint.go	LoadWorkspaceCheckpoint	LoadRun	1	P5e: an AP
 pkg/schedgate/live_runs.go	LiveAndStaleRunsForSchedule	LoadRun	1	P5e: kept: the overlap gate reads through ScheduleRunLister, whose production adapter (pkg/server/schedules_gate.go, a later P5e group) stamps the tenant on each call and observes no header; the door needs that interface widened in both packages at once
 pkg/trigger/runoutcome.go	BuildRunOutcome	LoadRun	1	P5e: kept: runview makes this read from its launch after the spawn took the run lock, and TestExpectedMutationExecutionStaysUnbound (pkg/runview, a later P5e group; action-origin W9) holds every store access of a launch after its spawn unbound: a read through the door binds, so this reader migrates in that group, with its witness
 pkg/server/assistant_context.go	loadAssistantRunExpecting	LoadRun	1	P5e: an API or background reader
-pkg/server/assistant_host_event.go	(*Server).deliverHostEventWithService	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_mission.go	(*Server).handleCreateAssistantMission	LoadRunCtx	3	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_mission.go	(*Server).handleGetAssistantMission	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_mission.go	(*Server).handleListAssistantMissions	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_mission.go	(*Server).handleStopAssistantMission	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_mission.go	(*assistantMissionCoordinator).attempt	LoadRunCtx	2	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/assistant_mission.go	(*assistantMissionCoordinator).rewindCurrentSourceAt	LoadRun	1	P5e: an API or background reader
-pkg/server/assistant_run_watch.go	(*Server).handleCreateAssistantWatch	LoadRunCtx	3	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*Server).handleListAssistantWatches	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*Server).handleListRunVeille	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*Server).handleStopAssistantWatch	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*Server).hasActiveVeille	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).attempt	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).coveringWatches	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).findCoveringAncestorWatch	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).listCoveringAssistantWatches	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).loadWatchTree	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).observeFailure	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).observePausedHumanGates	loadWatchTree	1	P5e: an API or background reader, through (*assistantWatchCoordinator).loadWatchTree (pkg/server/assistant_run_watch.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).observeRunHealth	loadWatchTree	1	P5e: an API or background reader, through (*assistantWatchCoordinator).loadWatchTree (pkg/server/assistant_run_watch.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).observeTerminal	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).pausedGateStillActive	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).reconcileArmedWatches	LoadRun	1	P5e: an API or background reader
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).sweep	LoadRunCtx	2	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/assistant_run_watch.go	(*assistantWatchCoordinator).sweep	loadWatchTree	1	P5e: an API or background reader, through (*assistantWatchCoordinator).loadWatchTree (pkg/server/assistant_run_watch.go)
-pkg/server/assistant_run_watch_health.go	(*Server).handleAssistantWatchHealth	LoadRunCtx	2	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/boarddispatch.go	(*Server).boardIssueRuns	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/boarddispatch.go	(*Server).boardRun	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/boarddispatch.go	(*Server).boardRunStatus	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/boarddispatch.go	(*Server).processBoardCard	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/cloudpublisher/capacity_subjects.go	(*Publisher).lostCapacityStampRefusal	LoadRun	1	P5e: an API or background reader
 pkg/server/cloudpublisher/publisher.go	(*Publisher).CancelRunWithReason	LoadRun	2	P5e: an API or background reader
 pkg/server/cloudpublisher/publisher.go	(*Publisher).SubmitLaunch	priorSubmission	1	P5e: an API or background reader, through (*Publisher).priorSubmission (pkg/server/cloudpublisher/publisher.go)
@@ -239,64 +190,16 @@ pkg/server/outcome_router.go	(*Server).routeOutcomeOfferBefore	LoadRun	2	P5e: an
 pkg/server/outcome_spine.go	(*Server).stampRunOutcome	LoadRun	1	P5e: an API or background reader
 pkg/server/pipeline_admission.go	(*Server).reconcileFinishedTickets	LoadRun	1	P5e: an API or background reader
 pkg/server/pipeline_admission.go	pipelineTicketLaunchable	LoadRun	1	P5e: an API or background reader
-pkg/server/pipeline_board_actions.go	(*Server).cancelPipelineRun	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/pipeline_board_actions.go	(*Server).handlePipelineBoardTaskReset	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/queue_sweeper.go	(*Server).handleDLQReplay	LoadRun	1	P5e: an API or background reader
 pkg/server/retry_probe.go	(*Server).standDownProbedRetry	LoadRun	1	P5e: an API or background reader
 pkg/server/retry_sweeper.go	(*Server).resumeDueRetry	LoadRun	2	P5e: an API or background reader
 pkg/server/retry_sweeper.go	(*Server).retryMaxAttempts	LoadRun	1	P5e: an API or background reader
 pkg/server/run_delegation.go	(*Server).prepareRunDelegation	LoadRun	1	P5e: an API or background reader
-pkg/server/run_delegation.go	(*Server).prepareRunDelegation	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/run_scope.go	(*Server).runTenant	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_artifacts.go	(*Server).handleGetArtifact	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_artifacts.go	(*Server).handleGetArtifactFile	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_artifacts.go	(*Server).handleGetToolBlob	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_artifacts.go	(*Server).handleListAllArtifacts	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_artifacts.go	(*Server).handleListArtifactFiles	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_artifacts.go	(*Server).handleListArtifacts	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_browser.go	(*Server).handleBrowserAttach	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_browser.go	(*Server).handleBrowserCDP	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_commits.go	(*Server).handleGetRunCommit	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_commits.go	(*Server).handleGetRunCommitFileDiff	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_commits.go	(*Server).handleListRunCommits	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_control.go	(*Server).handleCancelRun	LoadRunCtx	2	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_control.go	(*Server).handlePauseRun	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_control.go	(*Server).handleRewindRun	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_detail.go	(*Server).handleListPlans	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_files.go	(*Server).handleGetRunFileContent	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_files.go	(*Server).handleGetRunFileDiff	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_files.go	(*Server).handleListRunFiles	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_files.go	(*Server).handleSaveRunFileContent	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_files_touched.go	(*Server).handleListRunTouchedFiles	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_launch.go	(*Server).handleResumeRun	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_loc.go	(*Server).enrichRunLOC	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_log.go	(*Server).handleGetRunLog	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_notes.go	(*Server).handleAddNote	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_notes.go	(*Server).handleListNotes	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_preview.go	(*Server).handlePreviewProxy	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_rename.go	(*Server).handleRenameRun	RenameRunCtx	1	P5e: an API or background reader, through (*Service).RenameRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_review_scope.go	(*Server).handleGetRunReviewDiff	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_review_scope.go	(*Server).handleGetRunReviewScope	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_review_scope.go	(*Server).handleGetRunWorkspaceFile	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_route_decisions.go	(*Server).handleListRouteDecisions	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_shell.go	(*Server).handleRunShell	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_tags.go	(*Server).handleGetRunTags	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_tags.go	(*Server).handleSetRunTags	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_ws.go	(*runConn).handleAnswer	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/runs_ws.go	(*runConn).originHolds	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/schedules_gate.go	tenantRunLister.LoadRun	LoadRun	1	P5e: an API or background reader
 pkg/server/server.go	(*Server).boardMCPServiceOption	LoadRun	1	P5e: an API or background reader
-pkg/server/server_lifecycle.go	(*Server).ListenAndServe	boardIssueRuns	1	P5e: an API or background reader, through (*Server).boardIssueRuns (pkg/server/boarddispatch.go)
-pkg/server/server_lifecycle.go	(*Server).ListenAndServe	boardRun	1	P5e: an API or background reader, through (*Server).boardRun (pkg/server/boarddispatch.go)
 pkg/server/watch_coordinator.go	(*watchCoordinator).fanOut	LoadRun	1	P5e: an API or background reader
 pkg/server/webhooks_common.go	(*Server).runIsStoppable	LoadRun	1	P5e: an API or background reader
-pkg/server/webhooks_common.go	(*Server).webhookRunLive	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/server/webhooks_handoff.go	(*Server).realWebhookHandoff	LoadRun	1	P5e: an API or background reader
-pkg/server/webhooks_trigger_lane.go	(*Server).webhookRunActive	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/workspace_handoff.go	(*WorkspaceHost).bindHandoff	validatedDestinationRun	1	P5e: an API or background reader, through (*WorkspaceHost).validatedDestinationRun (pkg/server/workspace_handoff.go)
-pkg/server/workspace_handoff.go	(*WorkspaceHost).completeHandoff	validatedDestinationRun	1	P5e: an API or background reader, through (*WorkspaceHost).validatedDestinationRun (pkg/server/workspace_handoff.go)
-pkg/server/workspace_handoff.go	(*WorkspaceHost).createHandoff	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
-pkg/server/workspace_handoff.go	(*WorkspaceHost).validatedDestinationRun	LoadRunCtx	1	P5e: an API or background reader, through (*Service).LoadRunCtx (pkg/runview/service_runs.go)
 pkg/store/attempt.go	(*FilesystemRunStore).LoadAttempt	LoadRun	1	store: a store method's own read below the door, under its caller's context
 pkg/store/birth_policy.go	(*LaunchResolution).Verify	ResolveBirth	1	birth: the parent a child birth inherits from, read under the birth's context (ADR-181 D4), re-read inside a sealed birth's insert (ADR-181 D3), through ResolveBirth (pkg/store/birth_policy.go)
 pkg/store/birth_policy.go	ResolveBirth	loadBirthParent	1	birth: the parent a child birth inherits from, read under the birth's context (ADR-181 D4), through loadBirthParent (pkg/store/birth_policy.go)

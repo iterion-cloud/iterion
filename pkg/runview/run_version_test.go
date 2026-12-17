@@ -14,6 +14,13 @@ type mutateBeforeSave struct {
 	at    int
 }
 
+// ObserveRunDataHeader is the wrapped store's header observation, so the
+// read door (store.ObserveRun) observes through this decorator and its
+// overrides stay in force.
+func (s *mutateBeforeSave) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
+
 func (s *mutateBeforeSave) SaveRun(ctx context.Context, run *store.Run) error {
 	s.saves++
 	if s.saves == s.at {

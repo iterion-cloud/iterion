@@ -151,6 +151,12 @@ type blockingWatchRunLoad struct {
 	err           error
 }
 
+// ObserveRunDataHeader is the wrapped store's header observation, so the
+// read door observes through this double and blocks in its load.
+func (s *blockingWatchRunLoad) ObserveRunDataHeader(ctx context.Context, id string) (store.RunDataHeader, error) {
+	return store.ObserveRunDataHeader(ctx, s.RunStore, id)
+}
+
 func (s *blockingWatchRunLoad) LoadRun(ctx context.Context, id string) (*store.Run, error) {
 	if id != s.target || !s.armed.CompareAndSwap(true, false) {
 		return s.RunStore.LoadRun(ctx, id)
