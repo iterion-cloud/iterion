@@ -34,3 +34,8 @@ committed instead of timing out, and the degraded tests, which write their
 
 A mutant of these paths runs the same way: build the binary with
 `go test -c -overlay <mutant.json>` and run it on the network.
+
+The `iterion_exact` lane (`task test:exact`) provides no PSA set. Its skip
+census lists a skip that names `ITERION_TEST_MONGO_PSA_*` without refusing it,
+unless the reason also names Exact admission
+(`internal/ciguard` `laneSkip`).
