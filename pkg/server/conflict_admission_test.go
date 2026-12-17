@@ -752,8 +752,30 @@ func TestConflictShareKey_IsTheRunsOrganization(t *testing.T) {
 	if ka, kb := conflictShareKey(a), conflictShareKey(b); ka != kb || ka != "org:org-1" {
 		t.Fatalf("two teams of org-1 key %q and %q, want one org:org-1", ka, kb)
 	}
-	if k := conflictShareKey(auth.Identity{TeamID: "t-orphan"}); k != "team:t-orphan" {
-		t.Fatalf("a team with no organization keys %q, want its team", k)
+}
+
+// A run whose team has no organization — an operator migration's leftover:
+// a tenant cannot create one — keys on the caller's own organization, or on
+// the team when the caller's credential names none.
+func TestConflictShareKey_AnOrphanTeamKeysOnTheCallersOrganization(t *testing.T) {
+	srv, _ := newRunScopeServer(t)
+	ctx := context.Background()
+	if _, err := srv.authStore().CreateTeam(ctx, identity.Team{ID: "t-orphan", Slug: "orphan", Name: "Orphan"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.authStore().UpsertMembership(ctx, identity.Membership{UserID: "u-member-a", TeamID: "t-orphan", Role: identity.RoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	for credOrg, want := range map[string]string{"": "team:t-orphan", "org-x": "org:org-x"} {
+		id := caller("u-member-a", "t-orphan")
+		id.OrgID = credOrg
+		got, ok, err := identityInTeamOn(srv.authStore(), ctx, id, "t-orphan", true)
+		if err != nil || !ok {
+			t.Fatalf("re-scope on the orphan team: %v %t", err, ok)
+		}
+		if k := conflictShareKey(got); k != want {
+			t.Errorf("a caller whose credential names %q keys %q on a team with no organization, want %q", credOrg, k, want)
+		}
 	}
 }
 

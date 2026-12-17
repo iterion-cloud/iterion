@@ -61,7 +61,8 @@ const (
 	// the requests on one organization's runs may hold together.
 	EnvConflictOrgSharePercent = "ITERION_MERGE_CONFLICT_ORG_SHARE_PERCENT"
 	// EnvConflictWriteTimeout is the time a client has to read each MiB
-	// of a listing's response (a Go duration). 0 removes the deadline.
+	// of a listing's response, counted from the response's start (a Go
+	// duration). 0 removes the deadline.
 	EnvConflictWriteTimeout = "ITERION_MERGE_CONFLICT_WRITE_TIMEOUT"
 
 	// conflictCeilingDivisor derives the ceiling from the Go memory
@@ -76,12 +77,17 @@ const (
 	// on a 1Gi server, and so does every phase of an agent's resolution.
 	defaultConflictOrgSharePercent = 50
 	// defaultConflictWriteTimeout is a minimum transfer rate of about
-	// 68 KiB/s: a slow link reads every slice in time, a client that stops
-	// reading frees its share within it.
+	// 68 KiB/s, judged over the whole response: a slow link reads every
+	// slice in time, a client that stops reading frees its share within
+	// conflictStallWindows of them.
 	defaultConflictWriteTimeout = 15 * time.Second
-	// conflictWriteSlice is what a listing's response writes under one
-	// deadline.
+	// conflictWriteSlice is the MiB of a listing's response each write
+	// deadline counts.
 	conflictWriteSlice = 1 << 20
+	// conflictStallWindows is how many write deadlines a client may go
+	// without progress, however far ahead of the minimum rate it was: the
+	// lead it carries never holds a stalled response longer than this.
+	conflictStallWindows = 2
 	// conflictGrowWait is how long an agent's resolution waits for the
 	// ceiling to grow its share to its next phase, after its model
 	// answered — the answer is lost past it.
@@ -120,9 +126,11 @@ type conflictAdmissionGate struct {
 // conflictShareKey is the ledger key of a request acting as id: the
 // organization of the run it acts on — the route's scope re-anchors the
 // identity on the run's team and that team's organization
-// (identityInTeam) — or, for a run whose team has no organization, the
-// team. A super-admin keeps its own organization; a local server (no
-// identity) shares one unnamed key.
+// (identityInTeam). A run whose team has no organization (an operator
+// migration's leftover; a tenant cannot create one) keeps the caller's own
+// organization, or the team when the caller's credential names none. A
+// super-admin keeps its own organization; a local server (no identity)
+// shares one unnamed key.
 func conflictShareKey(id auth.Identity) string {
 	switch {
 	case id.OrgID != "":
@@ -388,9 +396,13 @@ func (s *Server) admitConflictListing(w http.ResponseWriter, r *http.Request, ag
 
 // writeConflictListing answers with res: encoded at its exact length in one
 // allocation (runview.MergeConflictsResponse.AppendJSON), after which the
-// request holds only the body of its admission, then written a slice at a
-// time, each under the write deadline (EnvConflictWriteTimeout) — a client
-// that stops reading ends the write, and the request's share, within it.
+// request holds only the body of its admission, then written a slice (a
+// MiB) at a time at a minimum rate judged over the whole response: the k-th
+// MiB is due k write deadlines (EnvConflictWriteTimeout) after the write
+// began, so a client ahead of the rate carries its lead from one slice to
+// the next, but never more than conflictStallWindows deadlines after that
+// slice's write begins — a client that stops reading ends the write, and
+// the request's share, within them.
 //
 // The response is not over when the server's writes are: what the kernel
 // has accepted but the peer has not, it keeps in the socket's send queue —
@@ -399,9 +411,10 @@ func (s *Server) admitConflictListing(w http.ResponseWriter, r *http.Request, ag
 // So, over HTTP/1 on TCP (abortableConn), the connection is set to reset on
 // close (SO_LINGER 0) for the length of the write: a write the deadline
 // ends closes it with its queued tail dropped. After the last flush the
-// request waits, still holding its share, for the send queue to drain at
-// the same minimum rate (sendQueueDrains); a queue that stops draining is
-// reset, a drained one gets its graceful close back.
+// request waits, still holding its share, for the send queue to drain by
+// the response's whole budget plus one deadline, with no stall longer than
+// conflictStallWindows deadlines (sendQueueDrains); a queue that does not
+// drain is reset, a drained one gets its graceful close back.
 func (s *Server) writeConflictListing(w http.ResponseWriter, r *http.Request, a *conflictAdmission, res *runview.MergeConflictsResponse) {
 	body := res.AppendJSON(make([]byte, 0, res.JSONLen()+1))
 	body = append(body, '\n')
@@ -413,11 +426,18 @@ func (s *Server) writeConflictListing(w http.ResponseWriter, r *http.Request, a 
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	d := s.conflictWriteTimeout
 	rc := http.NewResponseController(w)
-	setDeadline := func() {
+	start := time.Now()
+	// setDeadline bounds the write of the response's first mib MiB: mib
+	// deadlines after the start, and at most conflictStallWindows from now.
+	setDeadline := func(mib int) {
 		if d <= 0 {
 			return
 		}
-		if err := rc.SetWriteDeadline(time.Now().Add(d)); err != nil {
+		due := start.Add(time.Duration(mib) * d)
+		if stall := time.Now().Add(conflictStallWindows * d); due.After(stall) {
+			due = stall
+		}
+		if err := rc.SetWriteDeadline(due); err != nil {
 			s.logger.Warn("server: the merge conflict listing of %s is written with no deadline: %v", r.URL.Path, err)
 			d = 0
 		}
@@ -428,8 +448,10 @@ func (s *Server) writeConflictListing(w http.ResponseWriter, r *http.Request, a 
 			conn = nil
 		}
 	}
+	slices := 0
 	for off := 0; off < len(body); off += conflictWriteSlice {
-		setDeadline()
+		slices++
+		setDeadline(slices)
 		if _, err := w.Write(body[off:min(off+conflictWriteSlice, len(body))]); err != nil {
 			return
 		}
@@ -437,9 +459,9 @@ func (s *Server) writeConflictListing(w http.ResponseWriter, r *http.Request, a 
 	if d <= 0 {
 		return
 	}
-	// The last bytes the server buffers go out under a deadline too; the
-	// connection's next request is written with none.
-	setDeadline()
+	// The last bytes the server buffers go out within the response's
+	// budget too; the connection's next request is written with none.
+	setDeadline(slices)
 	if err := rc.Flush(); err != nil {
 		return
 	}
@@ -447,33 +469,33 @@ func (s *Server) writeConflictListing(w http.ResponseWriter, r *http.Request, a 
 	if conn == nil {
 		return
 	}
-	if !sendQueueDrains(conn, d) {
+	if !sendQueueDrains(conn, start.Add(time.Duration(slices+1)*d), conflictStallWindows*d) {
 		_ = conn.Close()
 		return
 	}
 	_ = conn.SetLinger(-1)
 }
 
-// sendQueueDrains waits until c's kernel send queue is empty, at the
-// listing's minimum rate: the queue must shrink by a MiB (or to empty)
-// within each perMiB. It reports false when it stops draining, true once
-// empty — or at once where the queue cannot be read (socketSendQueue).
-func sendQueueDrains(c *net.TCPConn, perMiB time.Duration) bool {
+// sendQueueDrains waits until c's kernel send queue is empty: by until, and
+// with no stretch longer than stall in which the queue does not shrink. It
+// reports false when it does not drain so, true once empty — or at once
+// where the queue cannot be read (socketSendQueue).
+func sendQueueDrains(c *net.TCPConn, until time.Time, stall time.Duration) bool {
 	q, ok := socketSendQueue(c)
 	if !ok {
 		return true
 	}
-	mark, since := q, time.Now()
+	last, progressed := q, time.Now()
 	for q > 0 {
-		if time.Since(since) > perMiB {
+		if now := time.Now(); now.After(until) || now.Sub(progressed) > stall {
 			return false
 		}
 		time.Sleep(20 * time.Millisecond)
 		if q, ok = socketSendQueue(c); !ok {
 			return true
 		}
-		if mark-q >= min(1<<20, mark) {
-			mark, since = q, time.Now()
+		if q < last {
+			last, progressed = q, time.Now()
 		}
 	}
 	return true

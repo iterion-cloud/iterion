@@ -23,12 +23,12 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	gitlib "github.com/iterion-cloud/iterion/pkg/git"
 	"github.com/iterion-cloud/iterion/pkg/internal/proc"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 )
 
 // gitCmdTimeout bounds every git invocation made through gitCmd. Without
@@ -1039,7 +1039,7 @@ func squashTruncationNote(elided int) string {
 // maxSquashMessageBytes, and says so in the message itself — a silent cut
 // would read as a complete report that happens to stop. The cut lands at a
 // line boundary when the title line fits; a title line longer than the
-// bound is itself cut, at a UTF-8 rune boundary.
+// bound is itself cut, at a UTF-8 rune boundary (textclip.Clip).
 func boundSquashMessage(msg string) string {
 	if len(msg) <= maxSquashMessageBytes {
 		return msg
@@ -1047,14 +1047,11 @@ func boundSquashMessage(msg string) string {
 	// The note is reserved at its widest: it names at most len(msg) elided
 	// bytes, so the cut message and its note stay within the bound.
 	budget := maxSquashMessageBytes - len(squashTruncationNote(len(msg)))
-	cut := strings.LastIndex(msg[:budget], "\n")
-	if firstLine := strings.Index(msg, "\n"); firstLine < 0 || firstLine >= budget {
-		cut = budget
-		for cut > 0 && !utf8.RuneStart(msg[cut]) {
-			cut--
-		}
+	kept := textclip.Clip(msg, budget, "")
+	if firstLine := strings.Index(msg, "\n"); firstLine >= 0 && firstLine < budget {
+		kept = msg[:strings.LastIndex(msg[:budget], "\n")]
 	}
-	kept := strings.TrimRight(msg[:cut], "\r\n")
+	kept = strings.TrimRight(kept, "\r\n")
 	return kept + squashTruncationNote(len(msg)-len(kept))
 }
 
