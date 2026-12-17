@@ -101,8 +101,8 @@ CI; a later Revi finding is fixed forward). **Any admin landing** runs
 ## How a pull request lands
 
 `main` has **no merge queue** since 2026-12-01 (#3757), and a session's pull
-request is not auto-merged: it lands on the owner's direct go, through the
-guarded command of
+request is not auto-merged: it lands on the owner's direct go, through
+`scripts/ci/land.sh`, the guarded merge of
 [the CI is the gate](../../merge-policy.md#the-ci-is-the-gate) — the head
 pinned, the required check-runs read back, `main`'s move since the base
 checked for overlap — then `gh pr merge --squash --match-head-commit`.

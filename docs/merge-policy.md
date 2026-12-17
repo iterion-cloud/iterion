@@ -50,24 +50,77 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   and fixes a red one before anything else. A squash with no push run (a
   later push cancelled it, or GitHub skipped it) is witnessed by the next
   push run of `main` whose head contains it.
-- **The merge.** It happens on the owner's direct go, through a guarded
-  command that checks, in order:
-  - the head, pinned by sha, and `main` read when the command runs;
-  - the required check-runs of GitHub Actions (integration 15368), read
-    back;
-  - the overlap check above;
-  - no Release or Desktop Release run in progress;
-  - no skip instruction in the pull request's title or commit messages:
-    GitHub's bracketed strings (`[skip ci]`, `[ci skip]`, `[no ci]`,
-    `[skip actions]`, `[actions skip]`; matched regardless of case, which
-    GitHub does not document) or a final `skip-checks: true` trailer. The squash message is those messages (the
-    repository's `COMMIT_MESSAGES` setting), and GitHub runs no push workflow
-    on a commit whose message holds one, even quoted in prose: `main`'s run
-    on the squash never happens.
+- **The merge.** It happens on the owner's direct go, through
+  `scripts/ci/land.sh <pr> [body-file]`. The door is `main`'s copy,
+  materialized outside the pull request's worktree, run in an environment
+  the door sets (`env -i`), by a privileged shell found by its absolute
+  path (`/bin/bash -p`), with that worktree's top as working directory:
 
-  Only then does it run `gh pr merge --squash --match-head-commit`. The
-  session names any red advisory check (the Windows lane included) when it
-  asks for the go.
+  ```sh
+  git -C <worktree> fetch -q origin main && f=$(mktemp --suffix=-land.sh) &&
+    git -C <worktree> show origin/main:scripts/ci/land.sh >"$f" &&
+    systemd-run --user --unit=land-<pr> --collect --working-directory=<worktree> \
+      -p StandardOutput=append:<log> -p StandardError=append:<log> \
+      /usr/bin/env -i HOME="$HOME" PATH=<absolute directories outside the worktree> \
+        XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} \
+        /bin/bash -p "$f" <pr> [<body-file>]
+  ```
+
+  A copy the pull request carries, or a command its Taskfile defines, would
+  be the pull request's own gate; an environment that ran code before the
+  script's first line (a `BASH_ENV` file, an imported function, a
+  `SHELLOPTS`) has won already, which `env -i` and `/bin/bash -p` prevent;
+  a `bash` looked up on the PATH the door sets would run before the script
+  could judge that PATH. The script refuses to run unprivileged, and, with
+  builtins only before any command is looked up, requires a working
+  directory holding the worktree's `.git` (git's top-level is checked
+  against it once git can run) and refuses a PATH entry, `HOME`, `TMPDIR`,
+  `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `GH_CONFIG_DIR`, `GNUPGHOME` or
+  `SSH_AUTH_SOCK` directory that is not absolute, not a directory, or, by
+  file identity, the worktree or under it, whatever its spelling (a leading
+  `//`, an alias of the worktree, a link in or out, a directory the rebase
+  could create). It passes each on as the real path of its longest existing
+  prefix (for `SSH_AUTH_SOCK`, of its directory), so no link is looked
+  through again once the rebase rewrites the worktree; then it runs itself
+  again on the variables it needs and nothing else, and checks its bytes
+  are `origin/main`'s (a stale copy's check). git reads its attributes from
+  `main`'s tree (`GIT_ATTR_SOURCE`: git 2.43 or newer by its version, and a
+  probe that the source matters), never the worktree's `.gitattributes`,
+  which could name a merge driver or a filter the operator's configuration
+  defines; no `.gitattributes` of `main`'s tree names one
+  (`TestMainsAttributesNameNoDriver` reads them all).
+  Read when it runs, it checks, in order:
+  - the head, pinned by sha, and `main`;
+  - the required check-runs of GitHub Actions (integration 15368), for
+    every context of `main`'s ruleset, every page of it; a skipped required
+    check is no success;
+  - the overlap check above: on a shared path it rebases as a pure replay
+    (every commit `=` in `git range-diff`, and the rebased tree the
+    merge-tree of `main` and the head it judged, which a merge commit's own
+    content fails), pushes with a lease, and waits for CI again; a conflict
+    is no merge;
+  - no Release or Desktop Release run queued or running.
+
+  Only then does it run `gh pr merge --squash --match-head-commit`, under a
+  lock per user and repository that it must take. A merge gh reports as
+  failed is judged on the pull request's state: merged at the head it
+  judged, it is followed; open or closed, it is no merge, said with gh's
+  reason; merged at another head, or unreadable, it exits 3. It refuses a
+  pull request whose title or commit messages hold one of GitHub's skip
+  instructions (the bracketed `[skip ci]`, `[ci skip]`, `[no ci]`,
+  `[skip actions]` and `[actions skip]`, matched regardless of case, which
+  GitHub does not document, or a `skip-checks: true` trailer), judged each
+  round before anything is rebased or pushed: the squash message would
+  carry it onto `main`, where GitHub would run no push workflow. It merges
+  with its own subject and body, made of the title and commit messages it
+  judged, so GitHub composes nothing (no `Co-authored-by` trailer, whose
+  name a commit's author picks). It names the red advisory checks at the
+  head (the Windows lane included), which the session repeats when it asks
+  for the go. After the merge it checks the squash's
+  tree against the merge-tree it predicted and follows `main`'s push run to
+  its end — cancelled by a later push, or skipped, the newest push run of
+  `main` that holds the squash; either one wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
+  `internal/ciguard`'s `TestLand*` tests drive it against a stand-in forge.
 
 ## How it works
 

@@ -42,7 +42,7 @@ A session no longer owes the full local gate. Before a push it runs the tests of
 - `git merge-tree --write-tree <main> <head>` is clean;
 - no path the pull request changes (base to head) also changed on `main` (base to `main`).
 
-Otherwise the session rebases, pushes, and waits for CI again. The guarded merge command reads `main` when it runs, not when it was written, and carries the overlap check. It becomes one reviewed script in #4332's second slice; until then the session writes the checks into the command it hands the owner. The session that merged watches its squash commit's push run on `main` until it ends. A red run there is that session's to fix before anything else.
+Otherwise the session rebases, pushes, and waits for CI again. The guarded merge command reads `main` when it runs, not when it was written, and carries the overlap check. It is one reviewed script, `scripts/ci/land.sh` (#4332's second slice), which runs only as `main`'s own copy. The session that merged watches its squash commit's push run on `main` until it ends. A red run there is that session's to fix before anything else.
 
 **D3 — Hosted runners are the CI's only runners.** The self-hosted scaffolding is removed:
 - the `CI_SELF_HOSTED` switch;
