@@ -830,7 +830,9 @@ tasks:
   check:
     desc: Run all checks (bot format + lint + deadcode + test + golden replay + studio + pi extension + chart render gate)
     cmds:
-      # gen:check carries map:check, so the map freshness gate runs once.
+      # gen:check carries map:check, so the map freshness gate runs once:
+      # TestNoTaskRunsTwiceInCheck (internal/ciguard) holds every task to one
+      # run, or to the declared repeat its repeatedRunsInCheck pins.
       - task: gen:check
       - task: chart:check
       - task: fmt:check
