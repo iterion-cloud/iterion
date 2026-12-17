@@ -1468,15 +1468,17 @@ func exportExcluded(rel string) bool {
 }
 
 // exportGitTopFiles are the files directly under `.git` the export carries
-// back: HEAD, the index, the packed refs and the description. The index's
-// shared part, when the run split it, comes too (sharedIndexFile). What a
-// run left of an operation in progress (ORIG_HEAD, FETCH_HEAD, MERGE_HEAD,
-// CHERRY_PICK_HEAD, REVERT_HEAD, AUTO_MERGE and their messages) stays in the
-// pod: a later commit on the host clone would take a parent the run chose.
-// So does a shallow list: the host clone is complete, and a shallow one
-// cannot be pushed to the forge.
+// back: HEAD, the index, the packed refs, the shallow list and the
+// description. The index's shared part, when the run split it, comes too
+// (sharedIndexFile). The shallow list describes the objects that arrive: a
+// run that fetched with a depth brings commits whose parents it never
+// fetched, and without the list the host clone could not walk its history.
+// What a run left of an operation in progress (ORIG_HEAD, FETCH_HEAD,
+// MERGE_HEAD, CHERRY_PICK_HEAD, REVERT_HEAD, AUTO_MERGE and their messages)
+// stays in the pod: a later commit on the host clone would take a parent the
+// run chose.
 var exportGitTopFiles = map[string]bool{
-	"HEAD": true, "index": true, "packed-refs": true, "description": true,
+	"HEAD": true, "index": true, "packed-refs": true, "shallow": true, "description": true,
 }
 
 // sharedIndexFile reports whether name is the shared part of a split index,

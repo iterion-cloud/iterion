@@ -3014,10 +3014,10 @@ Architecture:
   the Commits/Files panels. Under `.git` the export takes back the
   repository data only, as plain files and directories: `HEAD`, the index
   (with its shared part when the run split it), refs, packed refs,
-  reflogs, objects (without `objects/info/alternates` or a commit graph)
-  and the LFS object store. The host's `.git/config`, its hooks,
-  `.git/commondir`, `info/`, `worktrees/`, `modules/`, a shallow list,
-  what the run left of an operation in progress (`MERGE_HEAD`,
+  reflogs, the shallow list of a fetch with a depth, objects (without
+  `objects/info/alternates` or a commit graph) and the LFS object store.
+  The host's `.git/config`, its hooks, `.git/commondir`, `info/`,
+  `worktrees/`, `modules/`, what the run left of an operation in progress (`MERGE_HEAD`,
   `ORIG_HEAD` and the like) and any pod-side `.git/iterion-credentials`
   stay the host clone's own (host-authoritative); one warning per export
   names the `.git` members left in the pod. A member whose type clashes

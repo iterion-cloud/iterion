@@ -228,10 +228,9 @@ func TestSharedIndexFile_IsTheSharedIndexNameOnly(t *testing.T) {
 	}
 }
 
-// What the run left of an operation in progress, a shallow list and a commit
-// graph stay in the pod: a later commit on the host clone takes no parent
-// the run chose, the host clone stays complete (so its push to the forge is
-// accepted), and git reads parents and trees from the commits themselves.
+// What the run left of an operation in progress and a commit graph stay in
+// the pod: a later commit on the host clone takes no parent the run chose,
+// and git reads parents and trees from the commits themselves.
 func TestExportGitState_LeavesOperationStateAndDerivedFilesInThePod(t *testing.T) {
 	host, pod, base := exportStateHost(t)
 	gittest.Run(t, pod, "commit", "-q", "--allow-empty", "-m", "side")
@@ -241,8 +240,7 @@ func TestExportGitState_LeavesOperationStateAndDerivedFilesInThePod(t *testing.T
 		"ORIG_HEAD": side + "\n", "FETCH_HEAD": side + "\n", "MERGE_HEAD": side + "\n",
 		"CHERRY_PICK_HEAD": side + "\n", "REVERT_HEAD": side + "\n", "AUTO_MERGE": side + "\n",
 		"MERGE_MSG": "merge\n", "MERGE_MODE": "no-ff\n", "SQUASH_MSG": "squash\n", "COMMIT_EDITMSG": "change\n",
-		"shallow": base + "\n", "objects/info/commit-graph": "graph",
-		"objects/info/commit-graphs/commit-graph-chain": "chain\n",
+		"objects/info/commit-graph": "graph", "objects/info/commit-graphs/commit-graph-chain": "chain\n",
 	}
 	for rel, body := range members {
 		path := filepath.Join(pod, ".git", filepath.FromSlash(rel))
@@ -263,12 +261,46 @@ func TestExportGitState_LeavesOperationStateAndDerivedFilesInThePod(t *testing.T
 			t.Errorf(".git/%s from the pod's archive reached the host clone", rel)
 		}
 	}
-	if got := strings.TrimSpace(gittest.Run(t, host, "rev-parse", "--is-shallow-repository")); got != "false" {
-		t.Errorf("the host clone is shallow after the export: %s", got)
-	}
 	gittest.Run(t, host, "commit", "-q", "--allow-empty", "-m", "host commit")
 	if parents := strings.Fields(gittest.Run(t, host, "rev-list", "--parents", "-n", "1", "HEAD")); len(parents) != 2 {
 		t.Errorf("a host commit after the export has parents %v, want one", parents[1:])
+	}
+}
+
+// A run that fetched with a depth comes back with its shallow list: the
+// host clone walks the history the run left, down to the boundary its
+// fetch drew, instead of failing on a parent it never received.
+func TestExportGitState_TakesBackTheShallowListOfADepthFetch(t *testing.T) {
+	host, pod, _ := exportStateHost(t)
+	upstream := filepath.Join(filepath.Dir(host), "upstream")
+	if err := os.MkdirAll(upstream, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, upstream, "init", "-q")
+	for _, msg := range []string{"one", "two", "three"} {
+		writeFile(t, filepath.Join(upstream, "upstream.txt"), msg+"\n")
+		gittest.Run(t, upstream, "add", "upstream.txt")
+		gittest.Run(t, upstream, "commit", "-q", "-m", msg)
+	}
+	gittest.Run(t, pod, "fetch", "-q", "--depth=1", "file://"+filepath.ToSlash(upstream), "HEAD:refs/heads/shallow-work")
+	gittest.Run(t, pod, "checkout", "-q", "shallow-work")
+	writeFile(t, filepath.Join(pod, "upstream.txt"), "run\n")
+	gittest.Run(t, pod, "commit", "-q", "-am", "run")
+	want := gittest.Run(t, pod, "log", "--format=%H %s")
+
+	run, _ := exportLoggedRun(host)
+	if _, err := run.extractExport(bytes.NewReader(exportTreeArchive(t, pod)), host); err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, host, "rev-parse", "--is-shallow-repository")); got != "true" {
+		t.Errorf("the host clone has no shallow list after the export: %s", got)
+	}
+	out, err := gittest.Try(host, "log", "--format=%H %s")
+	if err != nil {
+		t.Fatalf("the host clone cannot walk the run's history: %v\n%s", err, out)
+	}
+	if out != want {
+		t.Errorf("the host clone walks\n%s\nwant the pod's\n%s", out, want)
 	}
 }
 
