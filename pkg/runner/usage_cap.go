@@ -680,7 +680,14 @@ func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *qu
 	// stay zero for the same rule, and the walk reads no fallback chain.
 	// Every uncertainty answers "reachable". A supervisor the run will
 	// spawn is a route too — one every execution takes (model.SupervisorSiteID).
-	launchVars, haveLaunch, err := r.launchReading(ctx, msg, logger)
+	// The walks read the launch under the run's own numeric contract
+	// (ir.RunValueContract, the format ctx binds for the run): an Exact run's
+	// edge decides here as its crossing does.
+	values, err := ir.RunValueContract(ctx, msg.RunID)
+	if err != nil {
+		return fmt.Errorf("runner: run %s: the value contract of the usage-cap walk: %w", msg.RunID, err)
+	}
+	launchVars, haveLaunch, err := r.launchReading(ctx, msg, values, logger)
 	if err != nil {
 		return err
 	}
@@ -693,7 +700,7 @@ func (r *Runner) usageCapPreflight(ctx context.Context, wf *ir.Workflow, msg *qu
 	// One reading of the run's own topology, shared by the supervisor walk
 	// and the park decision: a transition this launch decided against is on
 	// no execution of this run.
-	open := launchVarEdges(wf, launchVars, haveLaunch)
+	open := launchVarEdges(ctx, wf, values, launchVars, haveLaunch)
 	sups := preflightSupervisors(ctx, wf, msg, view.DecidedVars(), open, logger)
 	// The adaptive-routing ladder's escapes (ADR-121 §1): a node whose
 	// PRIMARY rides the capped wire but whose computed ladder carries an
@@ -1081,9 +1088,18 @@ func (k runCredKeys) supervisorKey(ctx context.Context, spec, hint string) (key 
 // the run document's Inputs. Reading the document is what makes the retry
 // honour the instant the park promised: a woken resume must walk the same
 // topology the launch did, or it parks again past it.
-func (r *Runner) launchReading(ctx context.Context, msg *queue.RunMessage, logger *iterlog.Logger) (map[string]any, bool, error) {
+//
+// An Exact run (values, the run's contract) reads the run document's Inputs
+// whatever the message carries: its born inputs, in their exact value class,
+// the values its start and its resume execute on (pickupLaunchVars). The
+// message's vars a release build decoded through encoding/json hold 2^53+1
+// as 2^53.
+func (r *Runner) launchReading(ctx context.Context, msg *queue.RunMessage, values ir.ValueContract, logger *iterlog.Logger) (map[string]any, bool, error) {
 	if msg == nil {
 		return nil, false, nil
+	}
+	if values.Exact() {
+		return r.storedLaunchVars(ctx, msg, logger)
 	}
 	if len(msg.Vars) > 0 {
 		return msg.Vars, true, nil
@@ -1102,14 +1118,15 @@ func (r *Runner) launchReading(ctx context.Context, msg *queue.RunMessage, logge
 // (ir.Workflow.LaunchVarEdgeFilter decides which transitions qualify).
 // Both Via walks derive the same node-end annotation from this filter; an
 // excluded exit is never restored to disguise a node's own death as progress.
-// launch is the pre-flight's shared reading (launchReading); !have keeps the
-// whole-graph answer — folding declared defaults would speak for a launch
+// launch is the pre-flight's shared reading (launchReading), read under the
+// run's contract values, the reading the run's crossings take; !have keeps
+// the whole-graph answer — folding declared defaults would speak for a launch
 // that may have overridden them.
-func launchVarEdges(wf *ir.Workflow, launch map[string]any, have bool) ir.EdgeFilter {
+func launchVarEdges(ctx context.Context, wf *ir.Workflow, values ir.ValueContract, launch map[string]any, have bool) ir.EdgeFilter {
 	if wf == nil || !have {
 		return nil
 	}
-	return wf.LaunchVarEdgeFilter(launch)
+	return wf.LaunchVarEdgeFilterUnder(ctx, values, launch)
 }
 
 // storedLaunchVars reads the launch inputs off the run document — the vars a

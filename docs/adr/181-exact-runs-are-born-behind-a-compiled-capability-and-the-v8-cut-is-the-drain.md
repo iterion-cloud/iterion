@@ -422,6 +422,7 @@ under a named code mutation and runs the D9 lane, tagged and untagged.
 | P8d | Runner starts a cloud-born Exact run: the delivery binds the protocol-1 execution; the publisher births through the runner's stamp projection; host facts (D3) | P8a, P5c |
 | P9 | Runtime numeric contract from the bound format | P5b, P6, P7a |
 | P9b | Backend and sandbox value transport + class guard (D8): claw in process and sandboxed carry the fixture, the sandbox marker is the exact task frame; claude_code, frozen by [ADR-178](178-claw-is-the-only-harness.md), refuses an Exact run's task, typed, so the parity is claw's two paths and claude_code's refusal | P3 |
+| P9c | Launch-time walks and the remaining legacy readers under the run's contract (#4449): the usage-cap pre-flight walks an Exact run's born inputs under it; a spend decoded as a `json.Number` counts | P9, P9b |
 | P10 | Remaining protocol-1 gates, one PR each: rewind, Mongo query and index paths, cleanup, signed URLs, stream selection | P1, D7 |
 | P11a | Queue: tagged consumer window [27,36] + exact message codec (truly dormant: release builds stay at 35) | P5c |
 | P12 | Exact HTTP/WS ingress and egress | P5e, P11a |

@@ -1,6 +1,7 @@
 package ir
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -76,7 +77,7 @@ func ApplyRunFallback(w *Workflow, routes []Fallback, sandboxed bool, vars map[s
 	// that this process's answer IS the route (the comment above), so a
 	// name whose text consults the environment is resolved with it — where
 	// a launch-time GATE must hold the late names undecided (ADR-129 §4).
-	view, _ := launchVarsView(w, vars)
+	view, _ := launchVarsView(context.Background(), ValueContract{}, w, vars)
 	run := runBackend.withVars(view)
 
 	var refusals []string
@@ -196,6 +197,13 @@ func ApplyRunFallback(w *Workflow, routes []Fallback, sandboxed bool, vars map[s
 // reading: the screen's `--var` text, and the queue message's already-typed
 // `Vars` (LaunchVarEdgeFilter).
 //
+// values is the run's numeric contract, the reading resolveVars takes of the
+// same text (ValueContract.readVar): a legacy run's for the screens, the
+// run's own for a walk that holds it (LaunchVarEdgeFilterUnder). Under the
+// exact contract a value the exact reading fails on is left out — the run
+// refuses it at its start, or keeps a raw value this view does not read — so
+// the name stays undecided.
+//
 // The second return is the LATE set — the names whose value the READING
 // process decided, not the run: a text that consults the environment (the
 // same probe the filter below applies, which is also the precise spelling of
@@ -204,7 +212,7 @@ func ApplyRunFallback(w *Workflow, routes []Fallback, sandboxed bool, vars map[s
 // through a late name is as opaque as the raw `${…}` it came from: the
 // runner will expand it with a different environment, so a launch-time gate
 // must treat it as undecided (ADR-129 §4, rule 1). Nil when nothing is late.
-func launchVarsView[V any](w *Workflow, overrides map[string]V) (map[string]any, map[string]bool) {
+func launchVarsView[V any](ctx context.Context, values ValueContract, w *Workflow, overrides map[string]V) (map[string]any, map[string]bool) {
 	if w == nil || len(w.Vars) == 0 {
 		return nil, nil
 	}
@@ -226,7 +234,14 @@ func launchVarsView[V any](w *Workflow, overrides map[string]V) (map[string]any,
 		if referencesEngineSuppliedName(raw, vt) {
 			return
 		}
-		v, err := ResolveVarText(raw, vt, LookupEnv)
+		v, err := values.readVar(ctx, raw, vt, LookupEnv)
+		if err != nil && values.exact {
+			// The exact reading refuses the value, or reads it with the
+			// context ended: the run either refuses it at its start
+			// (runtime.ErrExactValueRefused) or keeps a raw value this view
+			// does not read. The name stays undecided.
+			return
+		}
 		if err != nil {
 			// resolveVars' own fallback: a coercion failure logs and runs
 			// the RAW value, env-expanded (engine_resolve.go) — a flat
@@ -285,7 +300,7 @@ func launchVarsView[V any](w *Workflow, overrides map[string]V) (map[string]any,
 // that half (model.RouteViewForLaunch's trusted set), not this reading,
 // whose premise is provenance of the TEXT alone.
 func LaunchVarsView[V any](w *Workflow, overrides map[string]V) (map[string]any, map[string]bool) {
-	return launchVarsView(w, overrides)
+	return launchVarsView(context.Background(), ValueContract{}, w, overrides)
 }
 
 // DeclaredVarsOnly returns the launch values that name a var of w —
@@ -432,7 +447,7 @@ func probesEnvName(s string, policy expandPolicy, match func(string) bool) bool 
 // pkg/backend/model (routing_twin_test) — its only caller; a host
 // screening a launch belongs on ApplyRunFallback itself.
 func LaunchBackendName(w *Workflow, overrides map[string]string, field string) string {
-	view, _ := launchVarsView(w, overrides)
+	view, _ := launchVarsView(context.Background(), ValueContract{}, w, overrides)
 	return runBackend.withVars(view).name(field)
 }
 
@@ -488,7 +503,7 @@ type PolicyLadderReading struct {
 // defaults under the launch's overrides, launchVarsView), the view the
 // screen itself builds.
 func NewPolicyLadderReading[V any](w *Workflow, vars map[string]V) PolicyLadderReading {
-	view, _ := launchVarsView(w, vars)
+	view, _ := launchVarsView(context.Background(), ValueContract{}, w, vars)
 	return PolicyLadderReading{view: view}
 }
 
@@ -608,7 +623,7 @@ func ApplyPolicyLadder(w *Workflow, stages []PolicyLadderStage, sandboxed bool, 
 	// ApplyRunFallback), so a name whose text consults the environment is
 	// resolved with it — where a launch-time GATE must hold the late names
 	// undecided (ADR-129 §4).
-	view, _ := launchVarsView(w, vars)
+	view, _ := launchVarsView(context.Background(), ValueContract{}, w, vars)
 	run := runBackend.withVars(view)
 	reading := PolicyLadderReading{view: view}
 

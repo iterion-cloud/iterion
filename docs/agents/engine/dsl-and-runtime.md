@@ -99,11 +99,19 @@ judged by `success_when` and the board's native transport refuse an Exact
 run's call:
 [backend-selection](../backends/backend-selection.md#an-exact-runs-values-across-a-backend).
 
+**Launch-time walks (P9c).** The usage-cap pre-flight walks an Exact run's
+topology on its born inputs under the run's contract (`ir.RunValueContract`,
+`ir.Workflow.LaunchVarEdgeFilterUnder`, `ir.DecideOnLaunchVars`), so
+`vars.big > 9007199254740992` decides there as at the crossing. A spend an
+output holds as a `json.Number` counts (`extractUsage`).
+
 **Not yet under the contract.** The conversation transcripts a backend
 captures and replays, the literals a js or py `script:` body renders (its
-interpreter's own numbers), a model route's `when:`
-gate (`ClawExecutor.fallbackWhenActive`), the launch-time walks over launch
-vars (`ir.Workflow.LaunchVarEdgeFilter`, `ir.DecideOnLaunchVars`), the
+interpreter's own numbers), a model route's `when:` gate, at dispatch
+(`ClawExecutor.fallbackWhenActive`) and in the route walks
+(`model.FallbackWhenActive`, legacy so the two agree), the launch-time
+screens (`ir.ApplyRunFallback`, `ir.ApplyPolicyLadder`, the runner's ladder
+escapes, the publisher's route views), the
 compute conformance of a `float` field (`model.ConformComputeOutput`), the
 legacy var readings beside the run (the supervisors' `Engine.ResolveVars`,
 the sandbox's file-secret vars in `startSandbox`, the credential
@@ -118,7 +126,8 @@ Witnesses: `TestExactRunKeepsEveryNumberExact` and
 `TestExactRunFailsOnAWhenItCannotComputeExactly` (tagged, real Exact runs
 on the filesystem store), `TestLegacyRunKeepsItsNumericReading` (the legacy
 reading pinned), `TestExact*Refusal*`, `TestValueContract*`,
-`TestExactNumericOperations`.
+`TestExactNumericOperations`, `TestTheUsageCapWalkOfAnExactRunDecidesAsItsExecution`
+(tagged) and `TestLaunchVarEdgeFilterReadsTheRunsContract`.
 
 ## Where the rest went
 

@@ -434,7 +434,10 @@ func FallbackWhenActive(vars map[string]any, nodeID string, fb ir.Fallback, warn
 		}
 		return true
 	}
-	holds, decided := ir.DecideOnLaunchVars(ast, vars)
+	// The legacy mode is the one dispatch's own reading of the gate takes
+	// (fallbackWhenActive): a walk that decided the gate in another mode
+	// would drop a route dispatch takes.
+	holds, decided := ir.DecideOnLaunchVars(ast, vars, ir.ValueContract{})
 	if !decided {
 		return true
 	}
