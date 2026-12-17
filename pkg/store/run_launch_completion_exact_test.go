@@ -130,11 +130,11 @@ func TestALaunchCompletionIsConditionalOnTheVersionItRead(t *testing.T) {
 	s := exactCompletionStore(t)
 	ctx := t.Context()
 	bound, born := bornKeyed(t, ctx, s, Run{ID: "keyed", WorkflowName: "wf"})
-	first, err := s.ResolveRunLaunchCompletion(ctx, keyedLaunch(t, ctx, Run{ID: "keyed", WorkflowName: "wf", Inputs: map[string]any{"attempt": "first"}}), born)
+	first, err := s.SealRunLaunchCompletion(ctx, keyedLaunch(t, ctx, Run{ID: "keyed", WorkflowName: "wf", Inputs: map[string]any{"attempt": "first"}}), born)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.ResolveRunLaunchCompletion(ctx, keyedLaunch(t, ctx, Run{ID: "keyed", WorkflowName: "wf", Inputs: map[string]any{"attempt": "second"}}), born)
+	second, err := s.SealRunLaunchCompletion(ctx, keyedLaunch(t, ctx, Run{ID: "keyed", WorkflowName: "wf", Inputs: map[string]any{"attempt": "second"}}), born)
 	if err != nil {
 		t.Fatal(err)
 	}

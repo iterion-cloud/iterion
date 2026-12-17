@@ -340,6 +340,29 @@ func WriterFenceRows() []WriterFenceRow {
 			_, _, err := s.ScheduleRunRetry(ctx, FenceRun, now.Add(time.Hour), now.Add(time.Hour), "reason", "code", 3)
 			return err
 		}),
+		// A completion writes through its seal's Write: the row seals the
+		// completion of FenceRun as a caller read it before its header claimed
+		// a protocol (a legacy birth, so the seal's own encoding passes in
+		// every build) by a keyed attempt frozen as a cloud launch's phase 0
+		// freezes it, then writes it, so the refusal is the store's read of
+		// the run under the Write.
+		row("SealRunLaunchCompletion", func(ctx context.Context, s store.RunLaunchCompleter) error {
+			p, err := store.FreezeRunLaunch(ctx, &store.Run{ID: FenceRun, WorkflowName: "wf", Status: store.RunStatusQueued})
+			if err != nil {
+				return err
+			}
+			if err := p.RecordSubmissionAttempt(); err != nil {
+				return err
+			}
+			prior := &store.Run{ID: FenceRun, WorkflowName: "wf", Status: store.RunStatusQueued, BirthID: "birth", CASVersion: 1, CreatedAt: now, FormatVersion: int(store.LegacyValueFormat)}
+			completion, err := s.SealRunLaunchCompletion(ctx, p, prior)
+			if err != nil {
+				// Not wrapped: the seal reads no run, so its refusal never
+				// answers for the fence.
+				return fmt.Errorf("storetest: the completion seal refused its input: %v", err)
+			}
+			return completion.Write(ctx)
+		}),
 		row("ClearWarmHold", func(ctx context.Context, s store.WarmHoldStore) error {
 			return s.ClearWarmHold(ctx, FenceRun, now)
 		}),

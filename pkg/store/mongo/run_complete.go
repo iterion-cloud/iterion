@@ -11,14 +11,14 @@ import (
 
 var _ store.RunLaunchCompleter = (*Store)(nil)
 
-// ResolveRunLaunchCompletion is Mongo's completion (ADR-181 D3): it resolves
-// the completed run (store.LaunchCompletionOf) and encodes its document once,
-// as a birth's (sealResolvedLaunch): the exact or legacy record, the PR URL
-// projection, and for a completion its admission parks, the park's arming.
-// It reads and writes nothing. The completion's Write replaces the run's
+// SealRunLaunchCompletion is Mongo's completion (ADR-181 D3): it resolves
+// the completed run (store.LaunchCompletionOf) and seals its document,
+// encoded once as a birth's is (sealResolvedLaunch): the exact or legacy
+// record, the PR URL projection, and for a completion its admission parks,
+// the park's arming. The seal reads and writes nothing. The completion's Write replaces the run's
 // document with those bytes in one update through the metadata guard
 // (writeLaunchCompletion), the park's retry armed by its second stage.
-func (s *Store) ResolveRunLaunchCompletion(ctx context.Context, p *store.RunLaunchPreimage, prior *store.Run) (store.RunLaunchCompletion, error) {
+func (s *Store) SealRunLaunchCompletion(ctx context.Context, p *store.RunLaunchPreimage, prior *store.Run) (store.RunLaunchCompletion, error) {
 	completed, park, err := store.LaunchCompletionOf(ctx, p, prior, time.Now().UTC())
 	if err != nil {
 		return nil, err

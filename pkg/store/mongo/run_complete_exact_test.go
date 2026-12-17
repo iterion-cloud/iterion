@@ -95,11 +95,11 @@ func requireMongoCompletionOf(t *testing.T, completed, born *store.Run, status s
 func TestMongoLaunchCompletionKeepsWhatItsBirthMinted(t *testing.T) {
 	s, ctx := exactCompletionMongo(t)
 	bound, born := mongoBornKeyed(t, ctx, s, store.Run{ID: "keyed", WorkflowName: "wf", Inputs: map[string]any{"attempt": "birth"}})
-	first, err := s.ResolveRunLaunchCompletion(ctx, mongoKeyedLaunch(t, ctx, store.Run{ID: "keyed", WorkflowName: "wf", Inputs: map[string]any{"attempt": "first"}}), born)
+	first, err := s.SealRunLaunchCompletion(ctx, mongoKeyedLaunch(t, ctx, store.Run{ID: "keyed", WorkflowName: "wf", Inputs: map[string]any{"attempt": "first"}}), born)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.ResolveRunLaunchCompletion(ctx, mongoKeyedLaunch(t, ctx, store.Run{ID: "keyed", WorkflowName: "wf", Inputs: map[string]any{"attempt": "second"}}), born)
+	second, err := s.SealRunLaunchCompletion(ctx, mongoKeyedLaunch(t, ctx, store.Run{ID: "keyed", WorkflowName: "wf", Inputs: map[string]any{"attempt": "second"}}), born)
 	if err != nil {
 		t.Fatal(err)
 	}
