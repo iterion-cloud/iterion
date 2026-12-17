@@ -296,7 +296,7 @@ func TestParseConflicts_RefusesAMalformedBound(t *testing.T) {
 // U+2028/U+2029, multi-byte runes and invalid UTF-8 bytes.
 func randomJSONText(r *mrand.Rand, n int) string {
 	pieces := []string{"a", "Z", "0", " ", "\x7f", "\"", "\\", "<", ">", "&", "\n", "\r", "\t", "\b", "\f", "\x00", "\x01", "\x1f",
-		"é", "€", "😀", " ", " ", "\xff", "\xc3", "\xe2\x82", "=======", "<<<<<<< ", ">>>>>>> ", "|||||||"}
+		"é", "€", "😀", "\u2028", "\u2029", "\xff", "\xc3", "\xe2\x82", "=======", "<<<<<<< ", ">>>>>>> ", "|||||||"}
 	var b strings.Builder
 	for range n {
 		b.WriteString(pieces[r.IntN(len(pieces))])

@@ -1072,9 +1072,9 @@ so a new id-addressed route cannot land unclassified:
 | `POST` | `/api/runs/{id}/resume` | member | Resume (re-publishes through the queue) |
 | `POST` | `/api/runs/{id}/fork` | member | Fork at a prior turn |
 | `POST` | `/api/runs/{id}/merge` | member | Land the run's storage branch on a target branch. For a **repo-targeted** run — whose workspace is gone by the time it returns — the server materialises its own clone of the launch ref, runs the same merge pipeline, and pushes the advanced target back to the forge (never force). The merge is persisted as merged only once the forge has it; a refused push records `merge_status=failed`. |
-| `GET` | `/api/runs/{id}/merge/conflicts` | viewer | Conflicting paths left by a merge attempt; a path that is a symbolic link, not a regular file inside the repository, under a linked directory, a file with other names (hard links), or over the listing's [bounds](environment-variables.md#merge-conflict-listing-server) is listed with a `read_err` refusal and no content (resolve it with git) |
-| `POST` | `/api/runs/{id}/merge/conflicts/resolve` | member | Resolve one conflicting path with supplied content |
-| `POST` | `/api/runs/{id}/merge/conflicts/resolve-with-agent` | member | Delegate one conflict to the resolver agent (`ITERION_CONFLICT_RESOLVER_MODEL`) |
+| `GET` | `/api/runs/{id}/merge/conflicts` | viewer | Conflicting paths left by a merge attempt; a path that is a symbolic link, not a regular file inside the repository, under a linked directory, a file with other names (hard links), or over the listing's [bounds](environment-variables.md#merge-conflict-listing-server) is listed with a `read_err` refusal and no content (resolve it with git); 503 + `Retry-After` (`merge_conflict_admission`) past the server's aggregate memory bound |
+| `POST` | `/api/runs/{id}/merge/conflicts/resolve` | member | Resolve one conflicting path with supplied content; answers the fresh listing, under the same bound and 503 |
+| `POST` | `/api/runs/{id}/merge/conflicts/resolve-with-agent` | member | Delegate one conflict to the resolver agent (`ITERION_CONFLICT_RESOLVER_MODEL`); answers the fresh listing, under the same bound and 503 |
 | `POST` | `/api/runs/{id}/merge/conflicts/finalize` | member | Commit the resolved merge and continue the pipeline |
 | `POST` | `/api/runs/{id}/merge/conflicts/abort` | member | Abandon the merge; the storage branch is preserved |
 | `POST` | `/api/runs/{id}/commit-and-finalize` | member | Commit pending work and finalise |

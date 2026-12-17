@@ -297,7 +297,7 @@ its own env assembly, for a stale marker in a child.
 | Variable | Effect | Default |
 |---|---|---|
 | `ITERION_DSL_READ_BUDGET` | How much one bot may ask its reader to record, its files together. Of `.bot` files: records — every word, value, punctuation mark, prompt line (blank or not), line end, indentation step and the end of each file is one, a comment two; the lexer spends them while it reads, so a bot past the budget is refused (E001) at the record it ran out on, in whichever file, before the work it asks for. Of a YAML twin: its values and comment lines, a value one and a comment line two, counted on what it decodes (E050) — before the decode runs, the values its `:` `,` `?` `-` `[` `{` could open and the comments its `#` could hang on them, two each, outside the text of a `|` or `>` block, may reach twice the count — then the records of the `.bot` it spells (E001), which the fragments it imports share. A frontmatter block is held to it by the values its decode can build. Of an expression — a `compute` field's, a quoted `when`'s, a loop cap's, a fallback `when:` — its tokens (names, values, operators, brackets, punctuation), one each, and its end one, the expressions of a bot together on a budget of the same count, counted on what the compiler reads — a group's expressions once per `use`, a loop cap once per edge that carries it (C320): an expression lives inside one string, which the lexer counts as a single record. The 10 MiB size cap bounds a file's bytes, not what they turn into: read whole, a flat list of one-letter names would cost some 600 bytes of memory per byte of text. A larger count raises it; `0` removes it, and with it the caps of the diagnostics a reading reports (1000 of each code, 2000 of each severity). A value that is no count keeps the default, and the process says so once on stderr, as an error no log level silences. Set it wherever a bot is read — the CLI, the server, the runner — or a bot one of them accepts is refused by another. The files of a bot share it — the main and every `lib/` fragment it imports — so a bot in several files costs its reader what it would in one, and splitting it is no way past the budget: raising the count is. | `1048576` (2^20) |
-| `ITERION_DSL_READ_ADMISSION_MAX_BYTES` | The server-wide bound on what CONCURRENT DSL readings may cost together (#2693) — the read budget above bounds one reading, this bounds the aggregate: every `/api/parse`, `/api/unparse`, `/api/validate` and bot-source write acquires a weight of 512 per input byte against this ceiling, and a request that would push past it waits the grace below, then is refused 503 + `Retry-After` (`dsl_read_admission`). One input heavier than the whole ceiling is admitted alone once the gate drains — the bound is against concurrency, never against one large reading. Sized so two budget-edge readings (~0.5 GiB each measured) cannot overlap under the chart's default 1Gi server limit; per replica — N replicas admit N × this. `0` removes the bound; a value that is no count keeps the default, said once on stderr as an error no log level silences. | `536870912` (512 MiB) |
+| `ITERION_DSL_READ_ADMISSION_MAX_BYTES` | The server-wide bound on what CONCURRENT DSL readings may cost together (#2693) — the read budget above bounds one reading, this bounds the aggregate: every `/api/parse`, `/api/unparse`, `/api/validate` and bot-source write acquires a weight of 512 per input byte against this ceiling, and every [merge conflict listing](#merge-conflict-listing-server) the weight its bounds allow (`merge_conflict_admission` on refusal), and a request that would push past it waits the grace below, then is refused 503 + `Retry-After` (`dsl_read_admission`). One input heavier than the whole ceiling is admitted alone once the gate drains — the bound is against concurrency, never against one large reading. Sized so two budget-edge readings (~0.5 GiB each measured) cannot overlap under the chart's default 1Gi server limit; per replica — N replicas admit N × this. `0` removes the bound; a value that is no count keeps the default, said once on stderr as an error no log level silences. | `536870912` (512 MiB) |
 | `ITERION_DSL_READ_ADMISSION_WAIT` | The grace (a Go duration) a request past the admission ceiling waits for headroom before its 503; `0` refuses immediately. | `2s` |
 
 
@@ -436,23 +436,31 @@ start the server rather than read as the default.
 
 ## Merge conflict listing (server)
 
-The bounds of what one listing of a run's merge conflicts reads
-(`GET /api/runs/{id}/merge/conflicts`, and the resolver agent before it asks
-its model). A file over a bound is listed with a `read_err` naming the
-variable and no content, never read whole: resolve it with git, or raise the
-bound. The resolver agent neither shows such a file to its model nor writes
+The bounds of what one listing of a run's merge conflicts reads, holds and
+serves (`GET /api/runs/{id}/merge/conflicts`, the listing `resolve` answers
+with, and the resolver agent before it asks its model). A file over a bound
+is listed with a `read_err` naming the variable and no content: resolve it
+with git, or raise the bound. A file over the one-file bound is never read
+whole; one whose entry would not fit the listing's bound is read but never
+parsed. The resolver agent neither shows such a file to its model nor writes
 its answer for it. The response repeats a file's lines in its hunks and
 their context and JSON-escapes them (`<` takes six bytes), so it can serve
 about 24 times what it reads: the listing's bound counts the JSON each entry
-encodes to, refusals included, and a listing whose refusals alone exceed it
-fails with an error naming the variable. Read per listing, inherited only (a
-project `.env` never sets them); a value that is not a positive whole number
-of MiB fails the listing with an error naming the variable.
+encodes to, the line references its hunks hold and each path's records. As
+git lists the conflicted paths, each is reserved its longest refusal, so a
+path the listing reserved is always listed; a listing whose reservations
+exceed the bound fails with an error naming the variable. Each listing also
+takes its weight of the server's
+[`ITERION_DSL_READ_ADMISSION_MAX_BYTES`](#reading-a-source) ceiling (about
+121 MiB with the defaults, twice that for the resolver agent), refused 503
+past it. Read per listing, inherited only (a project `.env` never sets
+them); a value that is not a positive whole number of MiB fails the listing
+with an error naming the variable.
 
 | Variable | Effect | Default |
 |---|---|---|
 | `ITERION_MERGE_CONFLICT_MAX_FILE_MB` | Largest conflicted file, in MiB, the listing reads. | `8` |
-| `ITERION_MERGE_CONFLICT_MAX_TOTAL_MB` | JSON, in MiB, the listing's entries encode to, in path order: once the entries listed first have used it, the next files are refused. | `32` |
+| `ITERION_MERGE_CONFLICT_MAX_TOTAL_MB` | What one listing holds and serves, in MiB — its entries' JSON, their line references and per-path records — in path order: once the entries listed first have used it, the next files are refused. | `32` |
 
 ## Merge gate (server)
 

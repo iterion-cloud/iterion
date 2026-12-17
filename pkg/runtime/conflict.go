@@ -15,6 +15,7 @@ package runtime
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/iterion-cloud/iterion/internal/envtrust"
 )
@@ -154,11 +156,13 @@ func unmergedPaths(repoRoot string) ([]string, error) {
 	return paths, nil
 }
 
-// unmergedEntry is one unmerged path and whether any of its index stages
-// records a symbolic link.
+// unmergedEntry is one unmerged path, whether any of its index stages
+// records a symbolic link, and what a bounded listing reserves for it
+// (conflictRefusals.reserve; 0 in an unbounded read).
 type unmergedEntry struct {
-	path string
-	link bool
+	path    string
+	link    bool
+	reserve int64
 }
 
 // gitLinkMode is the index mode of a symbolic link. A link at ANY stage
@@ -168,39 +172,116 @@ type unmergedEntry struct {
 const gitLinkMode = "120000"
 
 // unmergedEntries is unmergedPaths with each path's link flag, in git's
-// order.
+// order, with no bound.
 func unmergedEntries(repoRoot string) ([]unmergedEntry, error) {
+	entries, _, err := streamUnmergedEntries(repoRoot, nil, 0)
+	return entries, err
+}
+
+// errUnmergedOverBudget ends a bounded read of the unmerged paths: what the
+// paths read so far reserve exceeds the listing's budget.
+var errUnmergedOverBudget = errors.New("the unmerged paths exceed the listing's budget")
+
+// streamUnmergedEntries reads `git ls-files --unmerged -z` as git writes
+// it — one NUL-terminated `<mode> <object> <stage>\t<path>` record per stage
+// entry — and returns each path once, in git's order, with its link flag.
+// The records go through one fixed 64 KiB buffer (a longer record is
+// gathered in a second one) and only a new path's bytes are copied. With reserve, each new path is reserved its share of budget as it
+// arrives, and once the sum passes budget the read stops, git is killed and
+// the error is errUnmergedOverBudget: no more paths are held than the
+// listing could list.
+func streamUnmergedEntries(repoRoot string, reserve func(path string) int64, budget int64) ([]unmergedEntry, int64, error) {
 	cmd, cancel := gitCmd("-C", repoRoot, "ls-files", "--unmerged", "-z")
-	out, err := cmd.Output()
-	cancel()
+	defer cancel()
+	stderr := &headWriter{max: 4 << 10}
+	cmd.Stderr = stderr
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("git ls-files --unmerged: %w", err)
+		return nil, 0, fmt.Errorf("git ls-files --unmerged: %w", err)
 	}
-	if len(out) == 0 {
-		return nil, nil
+	if err := cmd.Start(); err != nil {
+		return nil, 0, fmt.Errorf("git ls-files --unmerged: %w", err)
 	}
-	// `ls-files -u -z` emits one NUL-terminated record per stage entry
-	// (so a 3-stage conflict produces 3 lines). Format:
-	//     <mode> <sha1> <stage>\t<path>\0
-	// We de-dup paths because the resolver acts at file granularity.
+	stop := func(err error) ([]unmergedEntry, int64, error) {
+		cancel()
+		_ = cmd.Wait()
+		return nil, 0, err
+	}
+	br := bufio.NewReaderSize(stdout, 64<<10)
 	index := map[string]int{}
 	var entries []unmergedEntry
-	for _, rec := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
-		mode, path, ok := indexRecord(rec)
-		if !ok {
-			continue
+	var reserved int64
+	var long []byte
+	for {
+		rec, rerr := br.ReadSlice(0)
+		if rerr == bufio.ErrBufferFull {
+			long = append(long[:0], rec...)
+			for rerr == bufio.ErrBufferFull {
+				if reserve != nil && int64(len(long)) > budget {
+					return stop(errUnmergedOverBudget)
+				}
+				rec, rerr = br.ReadSlice(0)
+				long = append(long, rec...)
+			}
+			rec = long
 		}
-		i, seen := index[path]
-		if !seen {
-			i = len(entries)
-			index[path] = i
-			entries = append(entries, unmergedEntry{path: path})
+		if rerr != nil && rerr != io.EOF {
+			return stop(fmt.Errorf("git ls-files --unmerged: %w", rerr))
 		}
-		if mode == gitLinkMode {
-			entries[i].link = true
+		if n := len(rec); n > 0 && rec[n-1] == 0 {
+			rec = rec[:n-1]
+		}
+		if mode, path, ok := indexRecordBytes(rec); ok {
+			link := string(mode) == gitLinkMode
+			if i, seen := index[string(path)]; seen {
+				entries[i].link = entries[i].link || link
+			} else {
+				e := unmergedEntry{path: string(path), link: link}
+				if reserve != nil {
+					e.reserve = reserve(e.path)
+					reserved += e.reserve
+					if reserved > budget {
+						return stop(errUnmergedOverBudget)
+					}
+				}
+				index[e.path] = len(entries)
+				entries = append(entries, e)
+			}
+		}
+		if rerr == io.EOF {
+			break
 		}
 	}
-	return entries, nil
+	if err := cmd.Wait(); err != nil {
+		return nil, 0, fmt.Errorf("git ls-files --unmerged: %w: %s", err, strings.TrimSpace(string(stderr.b)))
+	}
+	return entries, reserved, nil
+}
+
+// headWriter keeps the first max bytes written to it and drops the rest.
+type headWriter struct {
+	b   []byte
+	max int
+}
+
+func (w *headWriter) Write(p []byte) (int, error) {
+	if room := w.max - len(w.b); room > 0 {
+		w.b = append(w.b, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
+}
+
+// indexRecordBytes is indexRecord over a record's bytes, copying nothing.
+func indexRecordBytes(rec []byte) (mode, path []byte, ok bool) {
+	tab := bytes.IndexByte(rec, '\t')
+	if tab < 0 || tab+1 >= len(rec) {
+		return nil, nil, false
+	}
+	mode = rec[:tab]
+	if sp := bytes.IndexByte(mode, ' '); sp >= 0 {
+		mode = mode[:sp]
+	}
+	return mode, rec[tab+1:], true
 }
 
 // indexRecord splits one `ls-files -s`/`-u` record into its mode and path.
@@ -228,31 +309,79 @@ func indexRecordsLink(repoRoot, path string) (bool, error) {
 	return false, nil
 }
 
+// conflictRefusal is why the resolver neither shows nor writes a
+// conflicted path: the repository-relative path and one reason of a fixed
+// set, never a server path. Its text is the read_err the listing serves
+// and the error a resolution returns.
+type conflictRefusal struct {
+	path   string
+	reason string
+}
+
+func (e *conflictRefusal) Error() string { return e.path + " " + e.reason }
+
+// The reasons of a refusal that depend on no bound. With the bounded ones
+// (conflictRefusals) and the operating system's capped word
+// (asConflictRefusal), they are every reason a refusal carries, so the
+// listing knows the longest refusal of a path before reading it.
+const (
+	reasonLink         = "is a symbolic link; resolve it with git"
+	reasonNotRegular   = "is not a regular file; resolve it with git"
+	reasonLinkedParent = "lies under a symbolic link or a directory that changed; resolve it with git"
+	reasonHardLinked   = "has other names (hard links); resolve it with git"
+	reasonChanged      = "changed while it was read; resolve it with git"
+	reasonOSPrefix     = "could not be accessed ("
+	reasonOSSuffix     = "); resolve it with git"
+)
+
+// conflictErrDetailMax caps the operating system's word kept in a refusal.
+const conflictErrDetailMax = 64
+
 // errConflictLink is the refusal of a conflicted path the index records as
 // a symbolic link: its content is the link itself, which the resolver
 // neither shows nor writes.
-func errConflictLink(path string) error {
-	return fmt.Errorf("%s is a symbolic link; resolve it with git", path)
-}
+func errConflictLink(path string) error { return &conflictRefusal{path, reasonLink} }
 
 // errConflictNotRegular is the refusal of a conflicted path whose worktree
 // entry is not a regular file (a link, a directory, a device).
-func errConflictNotRegular(path string) error {
-	return fmt.Errorf("%s is not a regular file; resolve it with git", path)
-}
+func errConflictNotRegular(path string) error { return &conflictRefusal{path, reasonNotRegular} }
 
 // errConflictLinkedParent is the refusal of a conflicted path one of whose
 // parent directories is a symbolic link, or is not the directory the walk
 // saw: the path would be reached through another directory of the
 // repository than the one it names.
 func errConflictLinkedParent(path string) error {
-	return fmt.Errorf("%s lies under a symbolic link or a directory that changed; resolve it with git", path)
+	return &conflictRefusal{path, reasonLinkedParent}
 }
 
 // errConflictHardLinked is the refusal of a conflicted file that has other
 // names (hard links): its bytes are those of another path too.
-func errConflictHardLinked(path string) error {
-	return fmt.Errorf("%s has other names (hard links); resolve it with git", path)
+func errConflictHardLinked(path string) error { return &conflictRefusal{path, reasonHardLinked} }
+
+// asConflictRefusal is err as the refusal of path: a refusal as it is, any
+// other error reduced to the operating system's own word on it — the
+// PathError's cause, without the path it names, which is the server's
+// absolute path of the clone — kept as printable ASCII JSON writes as is,
+// at most conflictErrDetailMax bytes.
+func asConflictRefusal(path string, err error) error {
+	var r *conflictRefusal
+	if errors.As(err, &r) {
+		return r
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	msg := err.Error()
+	detail := make([]byte, 0, min(len(msg), conflictErrDetailMax))
+	for i := 0; i < len(msg) && len(detail) < conflictErrDetailMax; i++ {
+		c := msg[i]
+		if c < 0x20 || c > 0x7e || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			c = '?'
+		}
+		detail = append(detail, c)
+	}
+	return &conflictRefusal{path, reasonOSPrefix + string(detail) + reasonOSSuffix}
 }
 
 // conflictParent opens, under root, the directory holding the conflicted
@@ -294,44 +423,67 @@ func conflictParent(root *os.Root, path string) (*os.Root, string, error) {
 	return cur, parts[len(parts)-1], nil
 }
 
-// readConflictFile reads at most limit bytes of the worktree content of the
-// conflicted path through root: a path the index records as a link is
-// refused, the path is resolved inside the repository only and through no
-// linked directory (conflictParent), its final component must be a regular
-// file (Lstat) with no other name, and the file opened must be that same
-// file. A file longer than limit is refused with over, never read whole.
-func readConflictFile(root *os.Root, path string, link bool, limit int64, over func(path string) error) ([]byte, error) {
+// readConflictFile reads the worktree content of the conflicted path
+// through root into *buf and returns its length: a path the index records
+// as a link is refused, the path is resolved inside the repository only and
+// through no linked directory (conflictParent), its final component must be
+// a regular file (Lstat) with no other name, and the file opened must be
+// that same file. At most limit bytes are read: a longer file is refused
+// with the over reason, never read whole, and one that grew past the size
+// Lstat saw is refused as changed. *buf is reused from one call to the
+// next; it grows to at least twice its capacity, up to bufMax bytes. Every
+// error is a *conflictRefusal (asConflictRefusal).
+func readConflictFile(root *os.Root, path string, link bool, limit int64, buf *[]byte, bufMax int64, over string) (n int, err error) {
+	defer func() {
+		if err != nil {
+			err = asConflictRefusal(path, err)
+		}
+	}()
 	if link {
-		return nil, errConflictLink(path)
+		return 0, errConflictLink(path)
 	}
 	dir, name, err := conflictParent(root, path)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	defer dir.Close()
 	before, err := dir.Lstat(name)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	if !before.Mode().IsRegular() {
-		return nil, errConflictNotRegular(path)
+		return 0, errConflictNotRegular(path)
 	}
 	f, err := dir.Open(name)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	defer f.Close()
 	if err := sameRegularFile(f, before, path); err != nil {
-		return nil, err
+		return 0, err
 	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
+	want := min(before.Size(), limit) + 1
+	if int64(cap(*buf)) < want {
+		*buf = make([]byte, max(want, min(2*int64(cap(*buf)), bufMax)))
 	}
-	if int64(len(data)) > limit {
-		return nil, over(path)
+	b := (*buf)[:want]
+	for n < len(b) {
+		m, rerr := f.Read(b[n:])
+		n += m
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return 0, rerr
+		}
 	}
-	return data, nil
+	if int64(n) > limit {
+		return 0, &conflictRefusal{path, over}
+	}
+	if int64(n) > before.Size() {
+		return 0, &conflictRefusal{path, reasonChanged}
+	}
+	return n, nil
 }
 
 // sameRegularFile refuses an opened file that is not the regular file
@@ -356,8 +508,14 @@ func sameRegularFile(f *os.File, before os.FileInfo, path string) error {
 // stays inside the repository and reaches it through no linked directory,
 // an existing entry must be a regular file with no other name and is the
 // file written, and an absent one is created, never opened through an
-// entry that appeared meanwhile.
-func writeConflictFile(root *os.Root, path, content string, link bool) error {
+// entry that appeared meanwhile. Every error is a *conflictRefusal
+// (asConflictRefusal).
+func writeConflictFile(root *os.Root, path, content string, link bool) (err error) {
+	defer func() {
+		if err != nil {
+			err = asConflictRefusal(path, err)
+		}
+	}()
 	if link {
 		return errConflictLink(path)
 	}
@@ -397,23 +555,79 @@ func writeConflictFile(root *os.Root, path, content string, link bool) error {
 }
 
 // EnvConflictMaxFileMB bounds, in MiB, the content of one conflicted file
-// ParseConflicts reads; EnvConflictMaxTotalMB bounds, in MiB, the JSON the
-// listing's files encode to (conflictFileJSONLen), which repeats a file's
-// lines in its hunks and their context and escapes them, so it can reach
-// about 24 times the bytes read. A file over either bound is listed with
-// its refusal in ReadErr and no content, never read whole; a listing whose
-// refusals alone exceed the JSON bound fails, naming the variable.
+// ParseConflicts reads. EnvConflictMaxTotalMB bounds, in MiB, what one
+// listing holds and serves: the JSON its entries encode to (which repeats a
+// file's lines in its hunks and their context and escapes them, up to
+// about 24 times the bytes read), the line references and hunks it builds,
+// and its per-path records. A file over either bound is listed with its
+// refusal in ReadErr and no content, never read whole nor parsed; every
+// path is reserved its longest refusal as git lists it, and a listing whose
+// reservations exceed the bound fails, naming the variable.
 const (
 	EnvConflictMaxFileMB  = "ITERION_MERGE_CONFLICT_MAX_FILE_MB"
 	EnvConflictMaxTotalMB = "ITERION_MERGE_CONFLICT_MAX_TOTAL_MB"
 )
 
 // The default bounds of a conflict listing: 8 MiB read of one file, 32 MiB
-// of JSON for the listing's files.
+// held and served by the listing.
 const (
 	defaultConflictMaxFileMB  = 8
 	defaultConflictMaxTotalMB = 32
 )
+
+// conflictBoundMB reads the MiB bound env names, as the process inherited
+// it (a project .env never speaks for it): unset is def, anything but a
+// positive whole number of MiB is an error naming the variable.
+func conflictBoundMB(env string, def int64) (int64, error) {
+	raw := strings.TrimSpace(envtrust.Inherited(env))
+	if raw == "" {
+		return def << 20, nil
+	}
+	mb, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || mb <= 0 || mb > 1<<42 {
+		return 0, fmt.Errorf("%s=%q: want a positive whole number of MiB", env, raw)
+	}
+	return mb << 20, nil
+}
+
+// conflictBounds reads the bound of one file and of one listing, in bytes.
+func conflictBounds() (maxFile, maxTotal int64, err error) {
+	if maxFile, err = conflictBoundMB(EnvConflictMaxFileMB, defaultConflictMaxFileMB); err != nil {
+		return 0, 0, err
+	}
+	if maxTotal, err = conflictBoundMB(EnvConflictMaxTotalMB, defaultConflictMaxTotalMB); err != nil {
+		return 0, 0, err
+	}
+	return maxFile, maxTotal, nil
+}
+
+// conflictListingFixed is what a listing allocates whatever its paths: the
+// git call that lists them and its 64 KiB reader, the repository root.
+const conflictListingFixed = 1 << 20
+
+// conflictListingHold bounds what ParseConflicts holds under these bounds,
+// and what it allocates besides the transient walk of each path it opens
+// (its directories' handles and stats, garbage once the next path is
+// opened): the listing's budget, its file buffer (grown to at least twice
+// its size each time, up to the one-file bound: less than three times that
+// bound summed) and conflictListingFixed.
+func conflictListingHold(maxFile, maxTotal int64) int64 {
+	return maxTotal + 3*(maxFile+1) + conflictListingFixed
+}
+
+// ConflictListingWeight is the memory, in bytes, one conflict listing and
+// the JSON response that carries it may take under the current bounds —
+// what a caller admits it for against a process-wide ceiling: what
+// ParseConflicts allocates (conflictListingHold) and twice the listing's
+// budget for the encoder that writes the response. A malformed bound is an
+// error naming its variable.
+func ConflictListingWeight() (int64, error) {
+	maxFile, maxTotal, err := conflictBounds()
+	if err != nil {
+		return 0, err
+	}
+	return conflictListingHold(maxFile, maxTotal) + 2*maxTotal, nil
+}
 
 // jsonStringLen is the length of s as encoding/json encodes it with its
 // default HTML escaping (the encoder the HTTP routes use), quotes included,
@@ -450,11 +664,17 @@ func jsonStringLen(s string) int64 {
 	return n
 }
 
-// jsonStringsLen is the encoded length of a []string field's value: null
-// for a nil slice, else the bracketed, comma-separated strings.
-func jsonStringsLen(ss []string) int64 {
+// jsonList is a []string field as encoding/json writes it: its element
+// count and its encoded length — null for a nil slice.
+type jsonList struct {
+	n   int
+	len int64
+}
+
+// listOf is ss as a jsonList.
+func listOf(ss []string) jsonList {
 	if ss == nil {
-		return 4
+		return jsonList{0, 4}
 	}
 	n := int64(2)
 	for i, s := range ss {
@@ -463,59 +683,85 @@ func jsonStringsLen(ss []string) int64 {
 		}
 		n += jsonStringLen(s)
 	}
-	return n
+	return jsonList{len(ss), n}
 }
 
-// jsonIntLen is the encoded length of an int.
+// jsonIntLen is the encoded length of an int: its decimal digits and sign,
+// counted without formatting it.
 func jsonIntLen(v int) int64 {
-	return int64(len(strconv.Itoa(v)))
-}
-
-// conflictHunkJSONLen is the encoded length of h, by ConflictHunk's json
-// tags: a key costs its quoted name and a colon, a field after the first a
-// comma, an omitempty string or slice field is absent when empty.
-func conflictHunkJSONLen(h ConflictHunk) int64 {
-	n := int64(2) // {}
-	field := func(name string, v int64) {
-		if n > 2 {
-			n++
-		}
-		n += int64(len(name)) + 3 + v
+	n := int64(1)
+	if v < 0 {
+		n++
 	}
-	field("start_line", jsonIntLen(h.StartLine))
-	field("end_line", jsonIntLen(h.EndLine))
-	if h.OursLabel != "" {
-		field("ours_label", jsonStringLen(h.OursLabel))
-	}
-	if h.TheirsLabel != "" {
-		field("theirs_label", jsonStringLen(h.TheirsLabel))
-	}
-	field("ours_lines", jsonStringsLen(h.OursLines))
-	if len(h.BaseLines) > 0 {
-		field("base_lines", jsonStringsLen(h.BaseLines))
-	}
-	field("theirs_lines", jsonStringsLen(h.TheirsLines))
-	if len(h.ContextBefore) > 0 {
-		field("context_before", jsonStringsLen(h.ContextBefore))
-	}
-	if len(h.ContextAfter) > 0 {
-		field("context_after", jsonStringsLen(h.ContextAfter))
+	for v <= -10 || v >= 10 {
+		v /= 10
+		n++
 	}
 	return n
 }
 
-// conflictFileJSONLen is the encoded length of f, by ConflictFile's json
-// tags, without encoding it.
-func conflictFileJSONLen(f ConflictFile) int64 {
-	n := int64(2) // {}
-	field := func(name string, v int64) {
-		if n > 2 {
-			n++
-		}
-		n += int64(len(name)) + 3 + v
+// jsonObject accumulates the encoded length of a JSON object field by
+// field: a key costs its quoted name and a colon, a field after the first a
+// comma.
+type jsonObject struct{ n int64 }
+
+func (o *jsonObject) field(name string, v int64) {
+	if o.n > 0 {
+		o.n++
 	}
-	field("path", jsonStringLen(f.Path))
-	field("content", jsonStringLen(f.Content))
+	o.n += int64(len(name)) + 3 + v
+}
+
+func (o *jsonObject) len() int64 { return o.n + 2 }
+
+// hunkJSONLen is the encoded length of a ConflictHunk with these fields,
+// by its json tags: an omitempty string or slice field is absent when
+// empty.
+func hunkJSONLen(startLine, endLine int, oursLabel, theirsLabel string, ours, base, theirs, before, after jsonList) int64 {
+	var o jsonObject
+	o.field("start_line", jsonIntLen(startLine))
+	o.field("end_line", jsonIntLen(endLine))
+	if oursLabel != "" {
+		o.field("ours_label", jsonStringLen(oursLabel))
+	}
+	if theirsLabel != "" {
+		o.field("theirs_label", jsonStringLen(theirsLabel))
+	}
+	o.field("ours_lines", ours.len)
+	if base.n > 0 {
+		o.field("base_lines", base.len)
+	}
+	o.field("theirs_lines", theirs.len)
+	if before.n > 0 {
+		o.field("context_before", before.len)
+	}
+	if after.n > 0 {
+		o.field("context_after", after.len)
+	}
+	return o.len()
+}
+
+// conflictHunkJSONLen is the encoded length of h.
+func conflictHunkJSONLen(h ConflictHunk) int64 {
+	return hunkJSONLen(h.StartLine, h.EndLine, h.OursLabel, h.TheirsLabel,
+		listOf(h.OursLines), listOf(h.BaseLines), listOf(h.TheirsLines), listOf(h.ContextBefore), listOf(h.ContextAfter))
+}
+
+// fileJSONLen is the encoded length of a ConflictFile from its fields'
+// encoded lengths, by its json tags; readErr 0 is an absent read_err.
+func fileJSONLen(path, content, hunks, readErr int64) int64 {
+	var o jsonObject
+	o.field("path", path)
+	o.field("content", content)
+	o.field("hunks", hunks)
+	if readErr > 0 {
+		o.field("read_err", readErr)
+	}
+	return o.len()
+}
+
+// conflictFileJSONLen is the encoded length of f, without encoding it.
+func conflictFileJSONLen(f ConflictFile) int64 {
 	hunks := int64(4) // null
 	if f.Hunks != nil {
 		hunks = 2
@@ -526,26 +772,56 @@ func conflictFileJSONLen(f ConflictFile) int64 {
 			hunks += conflictHunkJSONLen(h)
 		}
 	}
-	field("hunks", hunks)
+	var readErr int64
 	if f.ReadErr != "" {
-		field("read_err", jsonStringLen(f.ReadErr))
+		readErr = jsonStringLen(f.ReadErr)
 	}
-	return n
+	return fileJSONLen(jsonStringLen(f.Path), jsonStringLen(f.Content), hunks, readErr)
 }
 
-// conflictBoundMB reads the MiB bound env names, as the process inherited
-// it (a project .env never speaks for it): unset is def, anything but a
-// positive whole number of MiB is an error naming the variable.
-func conflictBoundMB(env string, def int64) (int64, error) {
-	raw := strings.TrimSpace(envtrust.Inherited(env))
-	if raw == "" {
-		return def << 20, nil
+// conflictRefusalJSONLen is the encoded length of the entry refusing path
+// for reason (read_err `<path> <reason>`), without building it. A string's
+// encoded length is the sum of its parts' when they are cut at an ASCII
+// byte, as here: an ASCII byte never belongs to a multi-byte rune.
+func conflictRefusalJSONLen(path, reason string) int64 {
+	p := jsonStringLen(path)
+	return fileJSONLen(p, 2, 4, p+1+jsonStringLen(reason)-2)
+}
+
+// conflictEntryRecords is the memory the listing keeps for one path
+// besides its entry's JSON and hunks: the path's bytes, its record while
+// git lists it (the slice that holds the records grows to at most twice
+// their count), its map slot and its entry.
+func conflictEntryRecords(path string) int64 {
+	return int64(len(path)) + 2*int64(unsafe.Sizeof(unmergedEntry{})) + 64 + int64(unsafe.Sizeof(ConflictFile{}))
+}
+
+// conflictRefusals holds a listing's refusal reasons that depend on its
+// bounds, and the longest reason any of its refusals can carry.
+type conflictRefusals struct {
+	overFile, overTotal string
+	longest             string
+}
+
+func newConflictRefusals(maxFile, maxTotal int64) conflictRefusals {
+	r := conflictRefusals{
+		overFile:  fmt.Sprintf("is larger than the %d MiB of one file the resolver reads (%s); resolve it with git", maxFile>>20, EnvConflictMaxFileMB),
+		overTotal: fmt.Sprintf("was not shown: with the files listed before it, its listing exceeds the %d MiB one conflict listing holds and serves (%s); resolve it with git", maxTotal>>20, EnvConflictMaxTotalMB),
 	}
-	mb, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || mb <= 0 || mb > 1<<42 {
-		return 0, fmt.Errorf("%s=%q: want a positive whole number of MiB", env, raw)
+	for _, reason := range []string{reasonLink, reasonNotRegular, reasonLinkedParent, reasonHardLinked, reasonChanged,
+		reasonOSPrefix + strings.Repeat("?", conflictErrDetailMax) + reasonOSSuffix, r.overFile, r.overTotal} {
+		if jsonStringLen(reason) > jsonStringLen(r.longest) {
+			r.longest = reason
+		}
 	}
-	return mb << 20, nil
+	return r
+}
+
+// reserve is what the listing sets aside for path as git lists it: its
+// longest refusal's entry, the comma after it, and the path's records. A
+// path the listing then shows is charged its real cost in place of it.
+func (r conflictRefusals) reserve(path string) int64 {
+	return conflictRefusalJSONLen(path, r.longest) + 1 + conflictEntryRecords(path)
 }
 
 // ParseConflicts inspects the worktree at repoRoot and returns the
@@ -556,23 +832,25 @@ func conflictBoundMB(env string, def int64) (int64, error) {
 // regular file reached inside repoRoot through no linked directory, which
 // has other names, or whose content exceeds the bound of one file
 // (EnvConflictMaxFileMB) is listed with its refusal in ReadErr and no
-// content. Every entry is charged its encoded JSON length against the
-// listing's bound (EnvConflictMaxTotalMB): a file whose entry would exceed
-// what the entries before it leave is listed with that refusal instead, and
-// a refusal that no longer fits fails the listing.
+// content. The listing holds and serves at most EnvConflictMaxTotalMB: as
+// git lists the paths, each is reserved its longest refusal (the listing
+// fails, naming the variable, once the reservations exceed the bound); a
+// read file is measured before it is parsed (conflictEntryCost) and shown
+// only if its cost fits its reservation and what the files before it left,
+// else listed with that refusal — never parsed.
 func ParseConflicts(repoRoot string) (ConflictDetail, error) {
 	if repoRoot == "" {
 		return ConflictDetail{}, fmt.Errorf("repo root required")
 	}
-	maxFile, err := conflictBoundMB(EnvConflictMaxFileMB, defaultConflictMaxFileMB)
+	maxFile, maxTotal, err := conflictBounds()
 	if err != nil {
 		return ConflictDetail{}, err
 	}
-	maxTotal, err := conflictBoundMB(EnvConflictMaxTotalMB, defaultConflictMaxTotalMB)
-	if err != nil {
-		return ConflictDetail{}, err
+	refusals := newConflictRefusals(maxFile, maxTotal)
+	entries, reserved, err := streamUnmergedEntries(repoRoot, refusals.reserve, maxTotal)
+	if errors.Is(err, errUnmergedOverBudget) {
+		return ConflictDetail{}, fmt.Errorf("the conflicted paths exceed the %d MiB one conflict listing holds and serves (%s), each reserved its longest refusal; resolve them with git", maxTotal>>20, EnvConflictMaxTotalMB)
 	}
-	entries, err := unmergedEntries(repoRoot)
 	if err != nil {
 		return ConflictDetail{}, err
 	}
@@ -585,130 +863,241 @@ func ParseConflicts(repoRoot string) (ConflictDetail, error) {
 		return ConflictDetail{}, fmt.Errorf("open repo root: %w", err)
 	}
 	defer root.Close()
-	overFile := func(path string) error {
-		return fmt.Errorf("%s is larger than the %d MiB of one file the resolver reads (%s); resolve it with git", path, maxFile>>20, EnvConflictMaxFileMB)
-	}
-	overTotal := func(path string) error {
-		return fmt.Errorf("%s was not shown: with the files listed before it, its listing exceeds the %d MiB of JSON one conflict listing serves (%s); resolve it with git", path, maxTotal>>20, EnvConflictMaxTotalMB)
-	}
-	left := maxTotal
-	for i, e := range entries {
-		cf := ConflictFile{Path: e.path}
-		// An entry's JSON holds its content at least once, so no more
-		// than what is left of the listing's bound is read.
-		limit, over := maxFile, overFile
-		if left < maxFile {
-			limit, over = left, overTotal
+	left := maxTotal - reserved
+	var buf []byte
+	for _, e := range entries {
+		avail := left + e.reserve
+		limit, over := maxFile, refusals.overFile
+		if avail < maxFile {
+			limit, over = avail, refusals.overTotal
 		}
-		raw, readErr := readConflictFile(root, e.path, e.link, limit, over)
-		if readErr != nil {
-			cf.ReadErr = readErr.Error()
-		} else {
-			cf.Content = string(raw)
-			cf.Hunks = parseConflictHunks(cf.Content)
-			if conflictFileJSONLen(cf)+1 > left {
-				cf = ConflictFile{Path: e.path, ReadErr: overTotal(e.path).Error()}
-			}
+		n, rerr := readConflictFile(root, e.path, e.link, limit, &buf, maxFile+1, over)
+		if rerr != nil {
+			files = append(files, ConflictFile{Path: e.path, ReadErr: rerr.Error()})
+			continue
 		}
-		size := conflictFileJSONLen(cf) + 1 // and the comma before the next entry
-		if size > left {
-			return ConflictDetail{}, fmt.Errorf("the conflict listing exceeds the %d MiB of JSON it serves (%s) with %d of its %d conflicted paths listed; resolve them with git", maxTotal>>20, EnvConflictMaxTotalMB, i, len(entries))
+		// The cost pass reads the buffer in place: the view is gone
+		// before the buffer is written again, and nothing keeps it.
+		var view string
+		if n > 0 {
+			view = unsafe.String(&buf[0], n)
 		}
-		left -= size
-		files = append(files, cf)
+		cost, hunks, lines := conflictEntryCost(e.path, view)
+		charge := cost + 1 + conflictEntryRecords(e.path)
+		if charge > avail {
+			files = append(files, ConflictFile{Path: e.path, ReadErr: (&conflictRefusal{e.path, refusals.overTotal}).Error()})
+			continue
+		}
+		content := string(buf[:n])
+		files = append(files, ConflictFile{Path: e.path, Content: content, Hunks: buildConflictHunks(content, hunks, lines)})
+		left = avail - charge
 	}
 	return ConflictDetail{Files: files}, nil
 }
 
-// parseConflictHunks scans content for `<<<<<<<` / `|||||||` / `=======`
-// / `>>>>>>>` markers and returns one ConflictHunk per matched region.
-// Robust to:
+// conflictLineMax is the length of the first line, its newline excluded,
+// the hunk parser does not read: the parse ends before it, where the
+// bufio.Scanner with a 4 MiB token the parser was first written with ended
+// (TestParseConflictHunks_IsTheScannerParser holds the two together).
+const conflictLineMax = 4 << 20
+
+// nextConflictLine is the line of content at off as bufio.ScanLines cuts
+// it — one trailing \r dropped — and the offset after its newline. ok is
+// false at the end of content and at a line of conflictLineMax bytes or
+// more.
+func nextConflictLine(content string, off int) (line string, next int, ok bool) {
+	if off >= len(content) {
+		return "", off, false
+	}
+	rest := content[off:]
+	raw, next := rest, len(content)
+	if i := strings.IndexByte(rest, '\n'); i >= 0 {
+		raw, next = rest[:i], off+i+1
+	}
+	if len(raw) >= conflictLineMax {
+		return "", off, false
+	}
+	if n := len(raw); n > 0 && raw[n-1] == '\r' {
+		raw = raw[:n-1]
+	}
+	return raw, next, true
+}
+
+// lineSpan is a run of n whole lines of content, from offset off to end.
+type lineSpan struct{ off, end, n int }
+
+// conflictHunkSpan is one hunk of a content as offsets into it: its marker
+// lines' numbers and labels, and each of its line lists as a lineSpan.
+type conflictHunkSpan struct {
+	startLine, endLine                int
+	oursLabel, theirsLabel            string
+	before, ours, base, theirs, after lineSpan
+}
+
+// walkConflictHunks scans content for `<<<<<<<` / `|||||||` / `=======` /
+// `>>>>>>>` markers and calls visit with each matched region, copying
+// nothing. Robust to:
 //   - 2-way (`<<<<<<<`, `=======`, `>>>>>>>`) and diff3
 //     (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>`) conflict styles.
 //   - Markers with optional trailing label (`<<<<<<< HEAD`, etc).
 //   - Stray markers (e.g. one `<<<<<<<` without a matching closer) are
-//     skipped — the caller surfaces the partial state via Files but
-//     the hunk list stops at the last complete region.
-func parseConflictHunks(content string) []ConflictHunk {
-	var hunks []ConflictHunk
-	lines := splitLinesPreserve(content)
+//     skipped — the region list stops at the last complete one.
+//
+// A region's context is up to 3 lines before its first marker and after
+// its last. The scan ends at a line it cannot read (nextConflictLine).
+func walkConflictHunks(content string, visit func(*conflictHunkSpan)) {
+	var recent [3]int // the offsets of the last three lines
+	var cur conflictHunkSpan
 	state := 0 // 0=outside, 1=in-ours, 2=in-base (diff3), 3=in-theirs
-	var cur ConflictHunk
-	for i, ln := range lines {
+	for i, off := 0, 0; ; i++ {
+		ln, next, ok := nextConflictLine(content, off)
+		if !ok {
+			return
+		}
 		switch {
 		case state == 0 && strings.HasPrefix(ln, "<<<<<<<"):
-			cur = ConflictHunk{
-				StartLine: i + 1,
-				OursLabel: strings.TrimSpace(strings.TrimPrefix(ln, "<<<<<<<")),
+			k := min(i, 3)
+			from := off
+			if k > 0 {
+				from = recent[(i-k)%3]
+			}
+			cur = conflictHunkSpan{
+				startLine: i + 1,
+				oursLabel: strings.TrimSpace(strings.TrimPrefix(ln, "<<<<<<<")),
+				before:    lineSpan{from, off, k},
+				ours:      lineSpan{next, next, 0},
 			}
 			state = 1
 		case state == 1 && strings.HasPrefix(ln, "|||||||"):
+			cur.base = lineSpan{next, next, 0}
 			state = 2
 		case (state == 1 || state == 2) && strings.HasPrefix(ln, "======="):
+			cur.theirs = lineSpan{next, next, 0}
 			state = 3
 		case state == 3 && strings.HasPrefix(ln, ">>>>>>>"):
-			cur.EndLine = i + 1
-			cur.TheirsLabel = strings.TrimSpace(strings.TrimPrefix(ln, ">>>>>>>"))
-			cur.ContextBefore = takeContext(lines, cur.StartLine-1, -3)
-			cur.ContextAfter = takeContext(lines, cur.EndLine-1, +3)
-			hunks = append(hunks, cur)
-			cur = ConflictHunk{}
+			cur.endLine = i + 1
+			cur.theirsLabel = strings.TrimSpace(strings.TrimPrefix(ln, ">>>>>>>"))
+			end, k := next, 0
+			for ; k < 3; k++ {
+				_, after, ok := nextConflictLine(content, end)
+				if !ok {
+					break
+				}
+				end = after
+			}
+			cur.after = lineSpan{next, end, k}
+			visit(&cur)
+			cur = conflictHunkSpan{}
 			state = 0
 		case state == 1:
-			cur.OursLines = append(cur.OursLines, ln)
+			cur.ours.end, cur.ours.n = next, cur.ours.n+1
 		case state == 2:
-			cur.BaseLines = append(cur.BaseLines, ln)
+			cur.base.end, cur.base.n = next, cur.base.n+1
 		case state == 3:
-			cur.TheirsLines = append(cur.TheirsLines, ln)
+			cur.theirs.end, cur.theirs.n = next, cur.theirs.n+1
 		}
+		recent[i%3] = off
+		off = next
 	}
-	return hunks
 }
 
-// takeContext returns up to abs(n) lines around lines[idx] (excluding
-// idx itself). Negative n grabs preceding lines (in original order),
-// positive n grabs following lines.
-func takeContext(lines []string, idx, n int) []string {
-	if n == 0 {
+// spanLines calls yield with each line of s.
+func spanLines(content string, s lineSpan, yield func(string)) {
+	off := s.off
+	for range s.n {
+		ln, next, _ := nextConflictLine(content, off)
+		yield(ln)
+		off = next
+	}
+}
+
+// spanJSON is s as the jsonList of the field that holds its lines: null
+// when it holds none.
+func spanJSON(content string, s lineSpan) jsonList {
+	if s.n == 0 {
+		return jsonList{0, 4}
+	}
+	l := int64(1 + s.n) // the brackets and the commas
+	off := s.off
+	for range s.n {
+		ln, next, _ := nextConflictLine(content, off)
+		l += jsonStringLen(ln)
+		off = next
+	}
+	return jsonList{s.n, l}
+}
+
+// The memory a built hunk list holds besides content: a string header per
+// line it references and a ConflictHunk per hunk.
+const (
+	stringHeaderSize = int64(unsafe.Sizeof(""))
+	conflictHunkSize = int64(unsafe.Sizeof(ConflictHunk{}))
+)
+
+// conflictEntryCost is what the entry of path with this content costs the
+// listing, computed without building it: the length of the JSON it encodes
+// to (conflictFileJSONLen of the entry ParseConflicts would build) and the
+// memory its hunks hold — and the hunk and line counts buildConflictHunks
+// takes.
+func conflictEntryCost(path, content string) (cost int64, hunks, lines int) {
+	list := int64(2)
+	walkConflictHunks(content, func(h *conflictHunkSpan) {
+		if hunks > 0 {
+			list++
+		}
+		list += hunkJSONLen(h.startLine, h.endLine, h.oursLabel, h.theirsLabel,
+			spanJSON(content, h.ours), spanJSON(content, h.base), spanJSON(content, h.theirs),
+			spanJSON(content, h.before), spanJSON(content, h.after))
+		hunks++
+		lines += h.before.n + h.ours.n + h.base.n + h.theirs.n + h.after.n
+	})
+	if hunks == 0 {
+		list = 4 // null
+	}
+	cost = fileJSONLen(jsonStringLen(path), jsonStringLen(content), list, 0) +
+		int64(lines)*stringHeaderSize + int64(hunks)*conflictHunkSize
+	return cost, hunks, lines
+}
+
+// buildConflictHunks returns content's hunks (walkConflictHunks), holding
+// exactly hunks ConflictHunks and lines line references — the counts
+// conflictEntryCost gives: every line is a substring of content, none is
+// copied. A list with no line is nil, and so is a content with no hunk.
+func buildConflictHunks(content string, hunks, lines int) []ConflictHunk {
+	if hunks == 0 {
 		return nil
 	}
-	if n < 0 {
-		start := idx + n
-		if start < 0 {
-			start = 0
-		}
-		if start >= idx {
+	out := make([]ConflictHunk, 0, hunks)
+	refs := make([]string, 0, lines)
+	take := func(s lineSpan) []string {
+		if s.n == 0 {
 			return nil
 		}
-		out := make([]string, idx-start)
-		copy(out, lines[start:idx])
-		return out
+		from := len(refs)
+		spanLines(content, s, func(ln string) { refs = append(refs, ln) })
+		return refs[from:len(refs):len(refs)]
 	}
-	end := idx + 1 + n
-	if end > len(lines) {
-		end = len(lines)
-	}
-	if idx+1 >= end {
-		return nil
-	}
-	out := make([]string, end-(idx+1))
-	copy(out, lines[idx+1:end])
+	walkConflictHunks(content, func(h *conflictHunkSpan) {
+		hunk := ConflictHunk{StartLine: h.startLine, EndLine: h.endLine, OursLabel: h.oursLabel, TheirsLabel: h.theirsLabel}
+		hunk.ContextBefore = take(h.before)
+		hunk.OursLines = take(h.ours)
+		hunk.BaseLines = take(h.base)
+		hunk.TheirsLines = take(h.theirs)
+		hunk.ContextAfter = take(h.after)
+		out = append(out, hunk)
+	})
 	return out
 }
 
-// splitLinesPreserve splits content into lines without using
-// strings.Split (which loses the empty-trailing-newline distinction).
-// We use bufio.Scanner with the default SplitLines, which strips the
-// terminator — that's fine because the parser only inspects content
-// per-line and doesn't reassemble the file.
-func splitLinesPreserve(content string) []string {
-	var lines []string
-	sc := bufio.NewScanner(strings.NewReader(content))
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
-	}
-	return lines
+// parseConflictHunks returns one ConflictHunk per conflict region of
+// content (walkConflictHunks), its lines substrings of content.
+func parseConflictHunks(content string) []ConflictHunk {
+	var hunks, lines int
+	walkConflictHunks(content, func(h *conflictHunkSpan) {
+		hunks++
+		lines += h.before.n + h.ours.n + h.base.n + h.theirs.n + h.after.n
+	})
+	return buildConflictHunks(content, hunks, lines)
 }
 
 // StageResolvedFile writes content to <repoRoot>/<path> (overwriting
@@ -742,7 +1131,7 @@ func StageResolvedFile(repoRoot, path, content string) error {
 	if werr != nil {
 		return fmt.Errorf("write %s: %w", path, werr)
 	}
-	cmd, cancel := gitCmd("-C", repoRoot, "add", "--", path)
+	cmd, cancel := gitCmd("-C", repoRoot, "add", "--", ":(literal)"+path)
 	out, err := cmd.CombinedOutput()
 	cancel()
 	if err != nil {
@@ -808,7 +1197,7 @@ func checkStagedAgainstVerdict(repoRoot string, verdict *LandingVerdict) error {
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
-		out, stderr, err := runGit(repoRoot, "ls-files", "-s", "-z", "--", p)
+		out, stderr, err := runGit(repoRoot, "ls-files", "-s", "-z", "--", ":(literal)"+p)
 		if err != nil {
 			return fmt.Errorf("cannot read the staged entry of %s: %v\nstderr: %s", p, err, stderr)
 		}
@@ -826,7 +1215,7 @@ func checkStagedAgainstVerdict(repoRoot string, verdict *LandingVerdict) error {
 			return fmt.Errorf("cannot read the staged entry of %s: %q", p, entries[0])
 		}
 		staged := fields[1]
-		out, stderr, err = runGit(repoRoot, "ls-tree", "--no-abbrev", base, "--", p)
+		out, stderr, err = runGit(repoRoot, "ls-tree", "--no-abbrev", base, "--", ":(literal)"+p)
 		if err != nil {
 			return fmt.Errorf("cannot read %s at the landed commit %s: %v\nstderr: %s", p, base[:min(12, len(base))], err, stderr)
 		}

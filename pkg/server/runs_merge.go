@@ -329,6 +329,11 @@ func (s *Server) handleGetMergeConflicts(w http.ResponseWriter, r *http.Request)
 		s.httpErrorFor(w, r, http.StatusBadRequest, "missing run id")
 		return
 	}
+	release, ok := s.admitConflictListing(w, r, 1)
+	if !ok {
+		return
+	}
+	defer release()
 	res, err := s.runs.GetMergeConflicts(r.Context(), id)
 	if err != nil {
 		s.httpErrorFor(w, r, http.StatusNotFound, "conflicts: %v", err)
@@ -376,6 +381,11 @@ func (s *Server) handleResolveMergeConflict(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	release, ok := s.admitConflictListing(w, r, 1)
+	if !ok {
+		return
+	}
+	defer release()
 	if err := s.runs.ResolveMergeConflictFile(ctx, id, req.Path, req.Content); err != nil {
 		if s.writeActionFailure(w, r, a, err) || s.writeBotTreeWait(w, r, err) {
 			return
@@ -447,6 +457,13 @@ func (s *Server) handleResolveConflictWithAgent(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
+	// The agent holds the listing it showed its model while it re-reads
+	// the conflicts: two listings at once.
+	release, ok := s.admitConflictListing(w, r, 2)
+	if !ok {
+		return
+	}
+	defer release()
 	res, err := s.runs.ResolveAllConflictsWithAgent(ctx, id, req.Model)
 	if err != nil {
 		if s.writeActionFailure(w, r, a, err) || s.writeContentBoundaryRefusedError(w, r, "agent resolve", err) || s.writeBotTreeWait(w, r, err) {
