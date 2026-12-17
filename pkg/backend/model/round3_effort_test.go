@@ -71,7 +71,7 @@ func TestR3_G8CarriedEnvSeam(t *testing.T) {
 	ctx := withCarriedEnv(context.Background(), carriedEnv{"OPENAI_COMPATIBLE_REASONING_EFFORTS": r3Table})
 	e := newTestClawExecutor(NewRegistry(), verdictWorkflow(), WithLogger(iterlog.Nop()))
 	b := &r3EffortBackend{}
-	_, err := e.executeDelegate(ctx, b, delegate.Task{NodeID: "n", Model: "openai_compatible/deepseek", ReasoningEffort: "medium"})
+	_, err := e.executeDelegate(ctx, "test", b, delegate.Task{NodeID: "n", Model: "openai_compatible/deepseek", ReasoningEffort: "medium"})
 	if err != nil || b.effort != "high" {
 		t.Fatalf("carried mapping: effort=%s err=%v", b.effort, err)
 	}

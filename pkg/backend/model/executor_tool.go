@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/iterion-cloud/iterion/internal/envtrust"
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/rewrite"
 	"github.com/iterion-cloud/iterion/pkg/backend/secretguard"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
@@ -233,8 +234,12 @@ func (e *ClawExecutor) executeToolNodeRecipe(ctx context.Context, node *ir.ToolN
 
 	// Try to parse tool output as JSON map, otherwise wrap as text.
 	// Registry-tool path preserves untrimmed stdout in the fallback;
-	// the shell/script paths trim (see parseToolNodeOutput).
-	return parseToolNodeOutput(outputStr, outputStr), nil
+	// the shell/script paths trim (see readToolNodeOutput).
+	output, _, err := readToolNodeOutput(ctx, outputStr, outputStr)
+	if err != nil {
+		return nil, fmt.Errorf("model: tool node %q: %w", node.ID, err)
+	}
+	return output, nil
 }
 
 // emitToolNodeStarted fires the OnToolStarted hook for shell/script tool
@@ -315,34 +320,39 @@ func (e *ClawExecutor) deliverToolNodeFiles(nodeID, output string) error {
 	return nil
 }
 
-// parseToolNodeOutput parses stdout as a JSON object; on failure wraps
-// `fallback` under the conventional `result` key. The two arguments
-// differ across call sites: the registry-tool path passes the raw
-// stdout for both (preserving any trailing newline in the fallback),
-// while shell/script paths pass `strings.TrimSpace(stdout)` as the
-// fallback so shell newlines don't leak into the structured wrapper.
-// The unmarshal target itself is whitespace-tolerant (Go's json package
-// skips leading/trailing whitespace), so the raw stdout is always
-// acceptable for the parse attempt.
-func parseToolNodeOutput(stdout, fallback string) map[string]any {
-	output, _ := parseToolNodeOutputWrapped(stdout, fallback)
-	return output
-}
-
-// parseToolNodeOutputWrapped is parseToolNodeOutput plus WHICH of the two
-// shapes came back: wrapped reports that stdout did not parse and the map is
-// the `result` text wrapper. A caller that knows the drain of this output was
-// cut short needs that answer, because the two shapes differ in what they can
-// hide — bytes that parsed carry no EVIDENCE of a cut, since a prefix of a
-// JSON object does not parse at all, while the wrapper may be a prefix of
-// anything. No evidence is not proof of whole: bytes cut where they happen
-// to parse are published unmarked, and [toolNodeDrainCutKey] names that
-// hole.
-func parseToolNodeOutputWrapped(stdout, fallback string) (output map[string]any, wrapped bool) {
-	if json.Unmarshal([]byte(stdout), &output) != nil {
-		return map[string]any{"result": fallback}, true
+// readToolNodeOutput parses stdout as a JSON object under the value contract
+// ctx carries (delegate.ValueContract.DecodeObject); stdout that is no JSON
+// object wraps `fallback` under the conventional `result` key. The two
+// arguments differ across call sites: the registry-tool path passes the raw
+// stdout for both (preserving any trailing newline in the fallback), while
+// shell/script paths pass `strings.TrimSpace(stdout)` as the fallback so
+// shell newlines don't leak into the structured wrapper. The decode is
+// whitespace-tolerant, so the raw stdout is always acceptable for the parse
+// attempt.
+//
+// Under the legacy contract it is the json.Unmarshal reading a tool node has
+// always had. Under the exact contract (an Exact run, ADR-181 P9b) a number
+// keeps its lexeme and its integer range, and a JSON object the exact
+// reading cannot hold (a repeated key, invalid Unicode) is refused
+// (delegate.ErrExactValueRefused) rather than wrapped as text.
+//
+// wrapped reports WHICH of the two shapes came back: stdout did not parse
+// and the map is the `result` text wrapper. A caller that knows the drain of
+// this output was cut short needs that answer, because the two shapes differ
+// in what they can hide — bytes that parsed carry no EVIDENCE of a cut,
+// since a prefix of a JSON object does not parse at all, while the wrapper
+// may be a prefix of anything. No evidence is not proof of whole: bytes cut
+// where they happen to parse are published unmarked, and
+// [toolNodeDrainCutKey] names that hole.
+func readToolNodeOutput(ctx context.Context, stdout, fallback string) (output map[string]any, wrapped bool, err error) {
+	object, ok, err := delegate.ValueContractFrom(ctx).DecodeObject(ctx, []byte(stdout))
+	if err != nil {
+		return nil, false, fmt.Errorf("stdout: %w", err)
 	}
-	return output, false
+	if !ok {
+		return map[string]any{"result": fallback}, true, nil
+	}
+	return object, false, nil
 }
 
 // executeToolNodeCommon is the shared execution skeleton for the two
@@ -575,7 +585,18 @@ func (e *ClawExecutor) runToolNodeCore(
 
 	deliveryErr := e.emitToolNodeFinish(node.ID, toolName, resolved, outputStr, stderrStr, duration, runErr)
 
-	output, wrapped := parseToolNodeOutputWrapped(outputStr, strings.TrimSpace(outputStr))
+	output, wrapped, readErr := readToolNodeOutput(ctx, outputStr, strings.TrimSpace(outputStr))
+	if readErr != nil {
+		if runErr == nil {
+			// The recipe succeeded and its answer is a JSON object the run's
+			// exact contract cannot hold: refused, never read as its text.
+			return recipeResult{stdout: outputStr, stderr: stderrStr, resolved: resolved, repair: tc.repair, repairData: tc.repairData, deliveryErr: deliveryErr, drainCut: drainCut},
+				fmt.Errorf("model: tool node %q: %w", node.ID, readErr)
+		}
+		// A failed recipe's verdict is its failure: its stdout is carried as
+		// the text it printed, no number read from it.
+		output, wrapped = map[string]any{"result": strings.TrimSpace(outputStr)}, true
+	}
 	if drainCut && wrapped {
 		// The success and the bytes stand — the verdict is the exit status
 		// — but these bytes did not parse as the node's answer, and the

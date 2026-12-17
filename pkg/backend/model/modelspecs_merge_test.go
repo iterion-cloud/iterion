@@ -34,6 +34,11 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// The same binary is the exact-transport sandbox double's runner
+	// (exact_transport_runner_test.go), for the same reason.
+	if len(os.Args) > 1 && os.Args[1] == exactRunnerDoubleCommand {
+		os.Exit(runExactRunnerDouble(os.Stdin, os.Stdout, os.Stderr, os.Args[2:]))
+	}
 	capParallelism()
 	restore := pricingtest.Isolate()
 	restoreProviders := isolateProviders()

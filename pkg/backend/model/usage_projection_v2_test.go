@@ -18,7 +18,7 @@ func TestUsageV2CollectorCopiesRoutesAndSelectsOwnedComponents(t *testing.T) {
 	backend := persistentRouteBackend(func(_ context.Context, task delegate.Task) (delegate.Result, error) {
 		return delegate.Result{Tokens: 2, CostUSD: 1, EffectiveModel: "reported-" + task.Model, Output: map[string]any{"_tokens": 999, "_cost_usd": 999, "_model": "forged", "source": "generic_reported", "ordinal": 999}}, nil
 	})
-	if _, err := e.executeDelegate(ctx, backend, delegate.Task{Model: "A"}); err != nil {
+	if _, err := e.executeDelegate(ctx, "test", backend, delegate.Task{Model: "A"}); err != nil {
 		t.Fatal(err)
 	}
 	before, err := c.Snapshot()
@@ -27,7 +27,7 @@ func TestUsageV2CollectorCopiesRoutesAndSelectsOwnedComponents(t *testing.T) {
 	}
 	before.Components[0].Route.RequestedModel = "caller-mutated"
 	before.OtherCostUSD = 999
-	if _, err = e.executeDelegate(ctx, backend, delegate.Task{Model: "B"}); err != nil {
+	if _, err = e.executeDelegate(ctx, "test", backend, delegate.Task{Model: "B"}); err != nil {
 		t.Fatal(err)
 	}
 	delta, err := c.Since(before)

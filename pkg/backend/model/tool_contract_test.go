@@ -562,3 +562,13 @@ func TestEveryRunBodyThatRendersOutputsAsksWhatItsProducersOwe(t *testing.T) {
 		t.Fatalf("read %d production files of this package — the walk lost the package", files)
 	}
 }
+
+// parseToolNodeOutputWrapped is readToolNodeOutput under the legacy
+// contract, which reads every stdout: no error is possible there.
+func parseToolNodeOutputWrapped(stdout, fallback string) (map[string]any, bool) {
+	output, wrapped, err := readToolNodeOutput(context.Background(), stdout, fallback)
+	if err != nil {
+		panic(err)
+	}
+	return output, wrapped
+}

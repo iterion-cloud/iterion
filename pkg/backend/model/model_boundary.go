@@ -36,7 +36,16 @@ import (
 // decided it (recordReasoningEffort) — the fact travels with the result, so
 // a reader of the node's output never reconstructs it from the node, the
 // overrides and the environment.
-func (e *ClawExecutor) executeDelegate(ctx context.Context, backend delegate.Backend, task delegate.Task) (delegate.Result, error) {
+//
+// And it is where a task takes the value contract the node's context
+// carries (Task.Values, ADR-181 P9b): an exact task reaches only a backend
+// that reads its output under it, any other is refused before it runs
+// (refuseInexactBackend). backendName names the backend in that refusal.
+func (e *ClawExecutor) executeDelegate(ctx context.Context, backendName string, backend delegate.Backend, task delegate.Task) (delegate.Result, error) {
+	task.Values = delegate.ValueContractFrom(ctx)
+	if err := refuseInexactBackend(backendName, backend, task); err != nil {
+		return delegate.Result{}, err
+	}
 	requested := task.ReasoningEffort
 	applied, mappedBy := e.routeReasoningEffort(ctx, task.NodeID, task.Model, requested)
 	task.ReasoningEffort = applied

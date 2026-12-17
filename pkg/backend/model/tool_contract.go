@@ -157,7 +157,11 @@ func declaredAnswer(ctx context.Context, node *ir.ToolNode, res recipeResult) (m
 		return res.output, nil
 	}
 	if answer != res.stdout {
-		if object, wrapped := parseToolNodeOutputWrapped(answer, ""); !wrapped && object != nil {
+		object, wrapped, err := readToolNodeOutput(ctx, answer, "")
+		if err != nil {
+			return nil, err
+		}
+		if !wrapped && object != nil {
 			return object, nil
 		}
 	}

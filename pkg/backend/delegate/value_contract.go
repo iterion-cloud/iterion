@@ -1,0 +1,154 @@
+package delegate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
+)
+
+// ValueContract is the numeric contract a run's values cross a backend or a
+// sandbox under (ADR-181 P9b): the backend-side twin of the runtime's value
+// contract, derived from the same bound format. Under the exact contract
+// (an Exact run, format 2) a JSON value a backend reads — a tool node's
+// stdout, claw's answer, the sandboxed runner's result and relays — decodes
+// through valuecodec.DecodeJSON: a number keeps its lexeme and its integer
+// range (json.Number), and a JSON text the exact reading cannot hold (a
+// repeated key, invalid Unicode) is refused (ErrExactValueRefused). The
+// legacy contract (format 1) is the reading a run has always had. The zero
+// value is legacy.
+//
+// It is derived once per node execution (RunValueContract, at the model
+// executor's entry), carried on the context inside a process
+// (WithValueContract) and on the task across the backend boundary
+// (Task.Values) and the sandbox wire (the exact task frame, IOTask).
+type ValueContract struct{ exact bool }
+
+// ExactValueContract is the contract of an Exact run.
+func ExactValueContract() ValueContract { return ValueContract{exact: true} }
+
+// Exact reports whether c is the exact contract.
+func (c ValueContract) Exact() bool { return c.exact }
+
+// String names the contract for logs and errors.
+func (c ValueContract) String() string {
+	if c.exact {
+		return "exact"
+	}
+	return "legacy"
+}
+
+// RunValueContract derives the contract from the value format ctx binds for
+// runID (store.ValueFormatForWrite), the read runtime.runValueContract makes:
+// exact for format 2, legacy for format 1 and for a context that binds no
+// run. A context bound to another run than runID is refused
+// (store.ErrValueFormatChanged), never read as legacy.
+func RunValueContract(ctx context.Context, runID string) (ValueContract, error) {
+	format, err := store.ValueFormatForWrite(ctx, runID)
+	if err != nil {
+		return ValueContract{}, err
+	}
+	return ValueContract{exact: format == store.ExactValueFormat}, nil
+}
+
+type valueContractKey struct{}
+
+// WithValueContract returns ctx carrying c: every read below it in this
+// process — the claw generation, the tool node's stdout, the script host's
+// frames — decodes under c.
+func WithValueContract(ctx context.Context, c ValueContract) context.Context {
+	return context.WithValue(ctx, valueContractKey{}, c)
+}
+
+// ValueContractFrom is the contract ctx carries; legacy when it carries none.
+func ValueContractFrom(ctx context.Context) ValueContract {
+	if ctx == nil {
+		return ValueContract{}
+	}
+	c, _ := ctx.Value(valueContractKey{}).(ValueContract)
+	return c
+}
+
+// ErrExactValueRefused refuses a value an Exact run cannot carry across a
+// backend or a sandbox without changing it: a JSON text whose exact reading
+// fails (a repeated object key, invalid Unicode), a structured frame the
+// script host's binary64 numbers cannot hold. The value is never rounded nor
+// read as its raw text.
+var ErrExactValueRefused = errors.New("backend: the run's exact numeric contract refuses this value")
+
+// CapabilityExactValues is the capability an ErrCapabilityUnsupported names
+// when a backend or a sandbox image cannot carry an Exact run's values.
+const CapabilityExactValues = "an Exact run's values (ADR-181: numbers keep their lexeme and integer range)"
+
+// exactValuesBackend is the capability of a backend that reads its output
+// under the task's value contract (Task.Values): a `CarriesExactValues() bool`
+// method answering true, which a backend implements to opt in. A backend
+// that does not — claude_code, frozen by ADR-178, and every CLI-agent
+// backend whose SDK decodes the answer into binary64 before iterion reads
+// it — is refused an Exact run's task before it runs
+// (ErrCapabilityUnsupported).
+type exactValuesBackend interface {
+	CarriesExactValues() bool
+}
+
+// CarriesExactValues reports whether b reads an Exact run's values exactly.
+func CarriesExactValues(b Backend) bool {
+	exact, ok := b.(exactValuesBackend)
+	return ok && exact.CarriesExactValues()
+}
+
+// DecodeObject reads data as one JSON object under c. ok is false where the
+// legacy reading (json.Unmarshal into a map) fails — text that is no JSON,
+// JSON of another kind — so a caller keeps its own answer for it; a JSON
+// null is (nil, true), as there. Under the legacy contract it is that
+// reading, byte for byte. Under the exact contract, valid JSON the exact
+// reading cannot hold is refused (ErrExactValueRefused) rather than read as
+// text, and a number the legacy reading cannot hold as a float64 (1e400)
+// keeps its lexeme.
+func (c ValueContract) DecodeObject(ctx context.Context, data []byte) (object map[string]any, ok bool, err error) {
+	if !c.exact {
+		if json.Unmarshal(data, &object) != nil {
+			return nil, false, nil
+		}
+		return object, true, nil
+	}
+	if !json.Valid(data) {
+		return nil, false, nil
+	}
+	value, err := valuecodec.DecodeJSON(ctx, data)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, false, cerr
+		}
+		return nil, false, fmt.Errorf("%w: %w", ErrExactValueRefused, err)
+	}
+	if value == nil {
+		return nil, true, nil
+	}
+	object, ok = value.(map[string]any)
+	return object, ok, nil
+}
+
+// DecodeValue reads data as one JSON value of any kind under c: under the
+// legacy contract json.Unmarshal into an interface, under the exact contract
+// valuecodec.DecodeJSON, its failure refused (ErrExactValueRefused).
+func (c ValueContract) DecodeValue(ctx context.Context, data []byte) (any, error) {
+	if !c.exact {
+		var value any
+		if err := json.Unmarshal(data, &value); err != nil {
+			return nil, err
+		}
+		return value, nil
+	}
+	value, err := valuecodec.DecodeJSON(ctx, data)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
+		return nil, fmt.Errorf("%w: %w", ErrExactValueRefused, err)
+	}
+	return value, nil
+}

@@ -92,8 +92,13 @@ A declared `float` (var, schema field, answer) is binary64 in both formats,
 and an Exact run compares it with a decimal literal exactly: a `float` 0.1
 is not the literal `0.1`. Declare `json` to keep the lexeme.
 
-**Not yet under the contract.** Backend and sandbox transports (P9b: the
-tool node's stdout, claw's output, delegate IPC), a model route's `when:`
+**Backends and sandbox (P9b).** A tool node's stdout, claw's answer in
+process and through the sandbox wire, and the script host's frames read
+under the same contract, and claude_code refuses an Exact run's task:
+[backend-selection](../backends/backend-selection.md#an-exact-runs-values-across-a-backend).
+
+**Not yet under the contract.** The conversation transcripts a backend
+captures and replays, a model route's `when:`
 gate (`ClawExecutor.fallbackWhenActive`), the launch-time walks over launch
 vars (`ir.Workflow.LaunchVarEdgeFilter`, `ir.DecideOnLaunchVars`), the
 compute conformance of a `float` field (`model.ConformComputeOutput`), the

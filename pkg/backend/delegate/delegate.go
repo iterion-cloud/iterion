@@ -928,6 +928,14 @@ type Task struct {
 	// carry a closure (see io.go).
 	ScreenModelText func(string) string
 
+	// Values is the numeric contract the run's values cross this backend
+	// under (ADR-181 P9b): the executor stamps it at the seam every task
+	// crosses (model.ClawExecutor.executeDelegate) from the contract the
+	// node's context carries, and the sandbox wire carries it to the
+	// in-container runner in the exact task frame (IOTask). A backend that
+	// does not read it (CarriesExactValues) is refused an exact task.
+	Values ValueContract
+
 	// CursorFragments are resolved prompt-engineering cursor fragments
 	// to append to the system prompt under a "## Calibration" section.
 	// Each entry is one cursor activation, pre-formatted as
@@ -2185,6 +2193,12 @@ type Result struct {
 
 	// BackendName identifies which backend produced this result (e.g. "claude_code", "codex").
 	BackendName string
+
+	// Values is the contract the backend read Output under: the claw backend
+	// stamps the task's (Task.Values) on every result it returns. Across the
+	// sandbox wire it is the in-container runner's announcement
+	// (IOResult.ValueFormat) that it ran an exact task exactly.
+	Values ValueContract
 
 	// RawOutputLen is the byte length of raw stdout before parsing.
 	RawOutputLen int

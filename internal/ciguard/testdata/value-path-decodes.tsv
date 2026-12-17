@@ -1,0 +1,31 @@
+# The decodes of the value-path packages into a binary64 sink (ADR-181 D8,
+# Exact P9b, #3961), held by TestValuePathDecodesAreOnTheCensus: file,
+# function, count and the tagged reason, tab-separated. A value that crosses
+# a backend or a sandbox is read through the run's value contract
+# (delegate.ValueContract), never added here; a line names a decode that
+# reads no run value, or the legacy arm of the contract's own reading.
+pkg/backend/delegate/claude_code.go	(*ClaudeCodeBackend).Execute	1	frozen: claude_code's CLI result, refused for an Exact run's task before it runs (ADR-178)
+pkg/backend/delegate/claude_code.go	(*ClaudeCodeBackend).formatOutput	1	frozen: claude_code's formatting pass, refused for an Exact run's task before it runs (ADR-178)
+pkg/backend/delegate/cliagent.go	parseStreamJSONText	1	frozen: a CLI agent's stream (kimi, grok, opencode), refused for an Exact run's task before it runs
+pkg/backend/delegate/codemode_state.go	decodeStatePayload	1	typed: the codemode state relay's StateRequest and StateReply, their values base64 bytes
+pkg/backend/delegate/codex.go	inspectCodexRollout	1	frozen: codex's rollout file, refused for an Exact run's task before it runs
+pkg/backend/delegate/codex_web_search.go	codexCompletedToolErrored	1	frozen: codex's web-search event, refused for an Exact run's task before it runs
+pkg/backend/delegate/grok.go	parseGrokOutput	1	frozen: grok's answer, refused for an Exact run's task before it runs
+pkg/backend/delegate/opencode.go	parseOpenCodeOutput	1	frozen: opencode's answer, refused for an Exact run's task before it runs
+pkg/backend/delegate/parse.go	structuredObject	3	frozen: parseSDKOutput's structured answer, read for claude_code, codex, pi and the CLI agents only, every one refused for an Exact run's task before it runs
+pkg/backend/delegate/value_contract.go	ValueContract.DecodeObject	1	legacy: the legacy arm of the contract's object reading, json.Unmarshal as a legacy run has always read
+pkg/backend/delegate/value_contract.go	ValueContract.DecodeValue	1	legacy: the legacy arm of the contract's value reading, json.Unmarshal as a legacy run has always read
+pkg/backend/model/claw_backend.go	(*ClawBackend).multiplexerHandler	1	decision: a forwarded call's arguments, read for the permission gate while the call runs on the raw bytes
+pkg/backend/model/claw_backend.go	applyAsyncAskExecs	1	tool: ask_user_async's own question and options
+pkg/backend/model/claw_sandbox_approval.go	(*ClawBackend).servePermissionAsk	1	decision: a permission ask's captured arguments, read for the gate while the approval binds the raw bytes
+pkg/backend/model/executor.go	clawToolHint	1	decision: a tool input's string hint for a log line
+pkg/backend/model/executor_tool_action.go	decodeJSONValue	1	lexeme: an action parameter's JSON text, read with UseNumber
+pkg/backend/model/executor_toolresolve.go	(*ClawExecutor).scopeMCPServerNamingTool	1	decision: the MCP server an mcp tool call names, read to allow the call while it runs on the raw bytes
+pkg/backend/model/generation.go	assistantToolUseMessage	1	lexeme: a tool_use block's input replayed in the conversation, read with UseNumber
+pkg/backend/model/generation.go	decodeStructured	1	legacy: a structured answer of a typed T, and the legacy arm of an object answer; the exact arm reads through delegate.ValueContract.DecodeObject
+pkg/backend/model/generation_toolexec.go	executeOneToolWithApproval	1	decision: a tool call's arguments for the hooks and the permission gate, while the tool runs on the raw bytes
+pkg/backend/model/sandbox_relay.go	decodeRelayed	1	typed: a relayed payload's typed wire form; its tool inputs and outputs are json.RawMessage, re-encoded from the lexemes an exact crossing decodes
+pkg/backend/model/sandbox_relay.go	relayEnvelope	1	lexeme: the relayed payload's map, read with UseNumber so a tool input crosses as the model wrote it
+pkg/backend/model/schema_shape.go	explicitSchemaShapeError	1	config: a node's declared output schema
+pkg/backend/model/structured_recovery.go	endingShapedObject	1	decision: whether the reasoning's tail is an object of the schema's shape; the answer is read through the run's value contract
+pkg/backend/model/structured_recovery.go	wholeShapedObject	1	decision: whether the text is an object of the schema's shape; the answer is read through the run's value contract

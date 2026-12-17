@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/backend/permission"
 	"github.com/iterion-cloud/iterion/pkg/backend/tool"
 	"github.com/iterion-cloud/iterion/pkg/claw/pkg/api"
@@ -248,6 +249,21 @@ func (s *scriptToolServer) CallTool(worker context.Context, name string, input j
 	}
 	out := scripthost.ToolOutcome{Text: toolResultText(block), IsError: block.IsError}
 	if raw, ok := sink.Result(); ok {
+		// An Exact run's structured result crosses into the program only
+		// when the program's binary64 numbers carry it exactly (ADR-181
+		// P9b): otherwise the call is refused, as the script host refuses a
+		// call — a result the program must catch, never a payload it reads
+		// rounded. The tool ran: the refusal says so, so a program does not
+		// read it as a call it may simply retry.
+		if delegate.ValueContractFrom(s.ctx).Exact() {
+			if err := scripthost.CarriesExactly(ctx, raw); err != nil {
+				if errors.Is(err, scripthost.ErrInexactValue) {
+					return scripthost.ToolOutcome{IsError: true, Text: fmt.Sprintf(
+						"refused: tool %q ran, and its structured result cannot reach this program in an Exact run: %v. Read the call from the node's own turn instead, where the value keeps its lexeme", name, err)}, nil
+				}
+				return scripthost.ToolOutcome{}, err
+			}
+		}
 		out.Structured = raw
 	}
 	return out, nil
