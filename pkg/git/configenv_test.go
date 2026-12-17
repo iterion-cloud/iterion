@@ -61,3 +61,28 @@ func TestAppendConfigEnv_NumbersAfterTheEntriesInForce(t *testing.T) {
 		}
 	}
 }
+
+// The transport a remote selects once the operator's env-carried rewrites
+// apply: the longest matching insteadOf / pushInsteadOf value decides, and a
+// rewrite whose value is no prefix of the remote leaves it as it is.
+func TestRewrittenProtocol_AppliesTheLongestEnvRewrite(t *testing.T) {
+	env := []string{
+		"GIT_CONFIG_COUNT=3",
+		"GIT_CONFIG_KEY_0=url./srv/.insteadOf", "GIT_CONFIG_VALUE_0=https://forge.example/",
+		"GIT_CONFIG_KEY_1=url.ssh://git@forge.example/o/.pushInsteadOf", "GIT_CONFIG_VALUE_1=https://forge.example/o/",
+		"GIT_CONFIG_KEY_2=url./srv/other.insteadOf", "GIT_CONFIG_VALUE_2=https://elsewhere.example/",
+	}
+	for remote, want := range map[string]string{
+		"https://forge.example/x/r.git":     "file",
+		"https://forge.example/o/r.git":     "ssh",
+		"https://unrelated.example/o/r.git": "https",
+	} {
+		got, err := RewrittenProtocol(env, remote)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("RewrittenProtocol(%s) = %q, want %q", remote, got, want)
+		}
+	}
+}

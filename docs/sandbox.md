@@ -3026,7 +3026,14 @@ Architecture:
   (`GIT_COMMON_DIR`), reach only the transport of the run's validated
   remote and of an operator's env-carried rewrite of it
   (`GIT_ALLOW_PROTOCOL`), run no credential helper and apply no replace
-  ref (`GIT_NO_REPLACE_OBJECTS`); the git commands iterion runs under
+  ref (`GIT_NO_REPLACE_OBJECTS`). They also run no askpass, ssh command,
+  transfer agent, alternate-refs command or signing program the clone's
+  configuration names (an empty `GIT_ASKPASS` unless the runner's
+  environment sets one, a `GIT_SSH_COMMAND` unless it sets
+  `GIT_SSH_COMMAND` or `GIT_SSH`; `--upload-pack` / `--receive-pack`;
+  `lfs.standalonetransferagent`, `core.alternateRefsCommand`,
+  `push.gpgSign`), and the bank uploads LFS objects only through an
+  installed git-lfs; the git commands iterion runs under
   `gitlib.NoRunHooks` read an object id as that object
   (`core.useReplaceRefs=false`). An export
   failure is loud: warn log + a `sandbox_workspace_export_failed` run

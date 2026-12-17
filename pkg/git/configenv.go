@@ -111,6 +111,41 @@ func AllowedProtocols(env []string, remoteURL string) (string, error) {
 	return strings.Join(protos, ":"), nil
 }
 
+// RewrittenProtocol is the transport remoteURL selects once the
+// url.<base>.insteadOf / pushInsteadOf entries env carries are applied: the
+// entry whose value is the longest prefix of remoteURL replaces that prefix
+// with its base, as git rewrites a URL. A rewrite the repository's own
+// configuration names is not applied: env alone carries the operator's.
+func RewrittenProtocol(env []string, remoteURL string) (string, error) {
+	entries, err := envConfigEntries(env)
+	if err != nil {
+		return "", err
+	}
+	best, bestBase := -1, ""
+	for _, e := range entries {
+		lower := strings.ToLower(e[0])
+		if !strings.HasPrefix(lower, "url.") {
+			continue
+		}
+		var base string
+		switch {
+		case strings.HasSuffix(lower, ".pushinsteadof"):
+			base = e[0][len("url.") : len(e[0])-len(".pushinsteadof")]
+		case strings.HasSuffix(lower, ".insteadof"):
+			base = e[0][len("url.") : len(e[0])-len(".insteadof")]
+		default:
+			continue
+		}
+		if e[1] != "" && strings.HasPrefix(remoteURL, e[1]) && len(e[1]) > best {
+			best, bestBase = len(e[1]), base+remoteURL[len(e[1]):]
+		}
+	}
+	if best < 0 {
+		return URLProtocol(remoteURL), nil
+	}
+	return URLProtocol(bestBase), nil
+}
+
 func containsString(list []string, s string) bool {
 	for _, x := range list {
 		if x == s {
