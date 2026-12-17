@@ -87,9 +87,10 @@ var (
 	// exactBinaryWorkflows ship files: every shipping step is immediately
 	// preceded by a probe step over what it ships.
 	exactBinaryWorkflows = map[string]string{
-		"release.yml":         "the CLI release binaries and the Helm chart",
-		"desktop-release.yml": "the desktop packages, attached to the GitHub release",
-		"reproducibility.yml": "the CLI release's dry run: release.yml's builds and rebuild, handed between its jobs as run artifacts, signed and attached nowhere (ADR-188)",
+		"release.yml":                "the CLI release binaries and the Helm chart",
+		"desktop-release.yml":        "the desktop packages, attached to the GitHub release",
+		"reproducibility.yml":        "the CLI release's dry run: release.yml's builds and rebuild, handed between its jobs as run artifacts, signed and attached nowhere (ADR-188)",
+		"sigstore-qualification.yml": "the Sigstore qualification: a text subject of its own run, signed under its own identity and attached nowhere (#4361)",
 	}
 	// exactImageWorkflows build and push images: every Dockerfile they build
 	// ends with the exact-tag-probe stage.

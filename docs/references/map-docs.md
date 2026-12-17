@@ -302,6 +302,7 @@ One row per page under `docs/`, ADRs included. An ADR's **status** is the column
 | [`docs/agents/workflow/release-line.md`](../agents/workflow/release-line.md) | The release line — hotfixes while main is held for a major | Once the first breaking change (a `!` commit such as `feat!:`) lands on `main`, | — |
 | [`docs/agents/workflow/release.md`](../agents/workflow/release.md) | Release and changelog — how the cut reaches `main` | Floors, mirrors, refused cuts and the changelog pipeline, for the change that | — |
 | [`docs/agents/workflow/review-and-merge.md`](../agents/workflow/review-and-merge.md) | Before merge — the required loop, and how a change reaches `main` | Every change lands through a pull request whose `revi/review` gate is green. | — |
+| [`docs/agents/workflow/sigstore-qualification.md`](../agents/workflow/sigstore-qualification.md) | Sigstore qualification — a signing algorithm before the release moves | `sigstore-qualification.yml` (dispatch only; #4361, S1a under #4286) | — |
 | [`docs/agents/workflow/worktrees.md`](../agents/workflow/worktrees.md) | Worktrees — where an interactive session changes files | Where an interactive session makes its changes: a dedicated worktree per task, | — |
 | [`docs/architecture.md`](../architecture.md) | Architecture | Iterion is organized around one compiled workflow and runtime model with | — |
 | [`docs/assistant-dock.md`](../assistant-dock.md) | The assistant dock | The studio's assistant is reachable from **every** authenticated route, | — |
