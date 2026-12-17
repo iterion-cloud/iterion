@@ -75,6 +75,10 @@ belong to this administrative operation. It preserves acknowledged modification
 counts with domain errors; independent updates are retryable, not atomic across
 collections. Counts describe this attempt, not previous attempts or unknown writes.
 Unacknowledged write outcomes return an error; no completion or count is inferred.
+This is the one named exception to the protocol-1 writer fence, in every build:
+the erasure rewrites a protocol-1 run's notes, legacy and strict, without the
+run's binding (`storetest.WriterFenceProtocolOneExceptions`, witnessed per store
+by `TestWriterFence{Filesystem,Mongo}ExceptionsRewriteProtocolOne`).
 
 Memory and Mongo twins of each seam stay in lock-step through the shared
 conformance suites (`runEraseSuite`, `runSessionStoreSuite`,

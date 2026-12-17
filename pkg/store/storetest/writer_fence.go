@@ -64,9 +64,9 @@ var WriterFenceExempt = map[string]string{
 // an entry NotRunScopedMethods no longer answers fails as stale. The entries
 // that reach a run's data and hold the writer fence on a protocol-1 run are
 // shown by their runtime twin per store (fsWriterFenceCrossRunWriters,
-// mongoWriterFenceCrossRunWriters); those that write a protocol-1 run today
-// are recorded beside theirs (fsWriterFenceCrossRunGaps,
-// mongoWriterFenceCrossRunGaps).
+// mongoWriterFenceCrossRunWriters); those that rewrite a protocol-1 run on
+// purpose are the fence's named exceptions
+// (WriterFenceProtocolOneExceptions).
 var WriterFenceNotRunScoped = map[string]string{
 	"AtomicExactBirth":      "answers the store's platform capability for an exact birth (BirthPolicyOf); writes nothing",
 	"AdoptIRCopies":         "lists the IR key space once and records the copies written before the ledger, keyed by content id (ADR-186); writes no run data",
@@ -81,13 +81,23 @@ var WriterFenceNotRunScoped = map[string]string{
 	"PruneDeletionMarkers":  "reaps every tombstone older than its cutoff; the reap of a tombstone that kept its run header meets the writer fence of a decided deletion (filesystem checkDeletionHeaderLocked, Mongo decidedDeletion): the capability and the identity, not a binding, so a protocol-1 tombstone refuses the call before it is reaped in a build without iterion_exact, and the iterion_exact build, which stores protocol 1, finishes the deletion its tombstone decided",
 	"PutIRBlob":             "writes ir/<logicalID>.json, and logicalID is the run ID or one of its -bundle- IDs (IRBlobStore), so it writes the named run's legacy IR key space; mongo.Store holds every run the key belongs to to the writer fence first (fenceIRBlobOwners), so a protocol-1 owner is refused before the ledger record and the object",
 	"ReapStagedUploads":     "removes the pre-launch staged uploads older than its cutoff; their records name no run",
-	"ReattributeRunNotes":   "the erasure rewrites the matching author in the notes of every run, whatever its data protocol, so it rewrites a protocol-1 run's notes on both stores",
+	"ReattributeRunNotes":   "the erasure rewrites the matching author in the notes of every run, whatever its data protocol, so it rewrites a protocol-1 run's notes on both stores: a named exception of the writer fence (WriterFenceProtocolOneExceptions)",
 	"RecordRetrySuccess":    "resets the retry circuit keyed by its circuit key",
 	"RetryCircuitOpen":      "reads the retry circuit keyed by its circuit key; writes nothing",
 	"SealRunLaunch":         "reads the birth policy and the parent and encodes one birth (ADR-181 D3, phase 2); writes nothing: the sealed birth's Insert creates the run, under the creation boundary",
 	"Root":                  "answers the store root path; writes nothing",
 	"SetSpendOverride":      "writes the daily spend ledger keyed by date",
 	"StageUpload":           "writes one pre-launch staged upload by upload ID; the record names no run",
+}
+
+// WriterFenceProtocolOneExceptions are the methods of WriterFenceNotRunScoped
+// that rewrite a protocol-1 run's data on purpose, in every build and without
+// its binding: the named exceptions to the protocol-1 writer fence, each with
+// the page that states it. Each store's witness shows the method rewriting
+// protocol-1 data in every domain it sweeps and fails once it stops, so an
+// exception cannot outlive the behaviour it names.
+var WriterFenceProtocolOneExceptions = map[string]string{
+	"ReattributeRunNotes": "account erasure (docs/agents/engine/account-erasure.md): an administrative operation that rewrites the erased address to the account id in the notes of every run and tenant, the legacy and the strict note domains, retired and orphan rows included, whatever the run's data protocol; fencing it would leave a protocol-1 run's notes naming the erased person",
 }
 
 // RunDataMutator is one exported store method that writes data of the run it

@@ -654,8 +654,8 @@ func TestWriterFenceMongoCrossRunWritersHoldProtocolOne(t *testing.T) {
 		if !covered[name] {
 			t.Errorf("cross-run writer %s has no runtime twin", name)
 		}
-		if _, ok := mongoWriterFenceCrossRunGaps[name]; ok {
-			t.Errorf("%s is both a fenced cross-run writer and a recorded gap", name)
+		if _, ok := storetest.WriterFenceProtocolOneExceptions[name]; ok {
+			t.Errorf("%s is both a fenced cross-run writer and a named exception of the fence", name)
 		}
 	}
 	for name, tc := range cases {
@@ -689,52 +689,102 @@ func TestWriterFenceMongoCrossRunWritersHoldProtocolOne(t *testing.T) {
 	}
 }
 
-// mongoWriterFenceCrossRunGaps are the methods of
-// storetest.WriterFenceNotRunScoped that write the Mongo protocol-1 run today.
-// TestWriterFenceMongoCrossRunWritersWriteProtocolOne shows each one writing
-// and fails once it stops, so the record cannot outlive the gap.
-var mongoWriterFenceCrossRunGaps = map[string]string{
-	"ReattributeRunNotes": "the erasure rewrites the matching author in both note domains with no run filter, a protocol-1 run's notes included",
-}
-
-// TestWriterFenceMongoCrossRunWritersWriteProtocolOne gives each Mongo
-// cross-run gap its runtime twin on the protocol-1 fixture.
-func TestWriterFenceMongoCrossRunWritersWriteProtocolOne(t *testing.T) {
+// TestWriterFenceMongoExceptionsRewriteProtocolOne is the Mongo twin of
+// TestWriterFenceFilesystemExceptionsRewriteProtocolOne: each named exception
+// of the protocol-1 writer fence (storetest.WriterFenceProtocolOneExceptions)
+// rewrites the protocol-1 fixture in every build. Account erasure
+// (docs/agents/engine/account-erasure.md) rewrites the erased author of the
+// run's note in the legacy note collection and in the strict one
+// (run_data_v1_notes, under the run's birth namespace), with no binding and
+// in a build that refuses every other unbound write of the run. The test
+// fails once the exception stops rewriting either domain.
+func TestWriterFenceMongoExceptionsRewriteProtocolOne(t *testing.T) {
 	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
 		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
 	}
-	cases := map[string]func(ctx context.Context, s *Store) error{
-		"ReattributeRunNotes": func(ctx context.Context, s *Store) error {
-			n, err := s.ReattributeRunNotes(ctx, writerFenceNoteAuthor, "erased")
-			t.Logf("ReattributeRunNotes rewrote %d", n)
-			return err
+	cases := map[string]func(ctx context.Context, s *Store) (int64, error){
+		"ReattributeRunNotes": func(ctx context.Context, s *Store) (int64, error) {
+			return s.ReattributeRunNotes(ctx, writerFenceNoteAuthor, "erased")
 		},
 	}
-	for name := range mongoWriterFenceCrossRunGaps {
+	for name := range storetest.WriterFenceProtocolOneExceptions {
 		if _, ok := storetest.WriterFenceNotRunScoped[name]; !ok {
-			t.Errorf("%s is a cross-run gap but not in storetest.WriterFenceNotRunScoped", name)
+			t.Errorf("%s is a named exception but not in storetest.WriterFenceNotRunScoped", name)
 		}
 		if _, ok := cases[name]; !ok {
-			t.Errorf("cross-run gap %s has no runtime twin", name)
+			t.Errorf("named exception %s has no runtime twin", name)
+		}
+	}
+	for name := range cases {
+		if _, ok := storetest.WriterFenceProtocolOneExceptions[name]; !ok {
+			t.Errorf("twin %s names no exception of storetest.WriterFenceProtocolOneExceptions", name)
 		}
 	}
 	for name, call := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, ctx := protocolOneMongoRun(t)
-			before := mongoDigest(t, s)
-			err := call(ctx, s)
-			changed := diffMongoDigest(before, mongoDigest(t, s))
-			switch {
-			case len(changed) == 0:
-				t.Fatalf("%s no longer writes the protocol-1 run (err=%v): remove it from mongoWriterFenceCrossRunGaps", name, err)
-			case err != nil:
-				t.Fatalf("%s wrote the protocol-1 run and failed: %v (%v)", name, err, changed)
-			default:
-				t.Logf("recorded gap %s wrote the protocol-1 run (%s): %v", name, mongoWriterFenceCrossRunGaps[name], changed)
+			if _, err := s.AppendRunNote(ctx, storetest.FenceRun, store.RunNote{Body: "x"}); !errors.Is(err, storetest.UnboundProtocolOneRefusal) {
+				t.Fatalf("fixture premise: AppendRunNote on the protocol-1 run = %v, want %v", err, storetest.UnboundProtocolOneRefusal)
 			}
+			strict := strictMongoNote(t, ctx, s)
+			domains := map[string]bson.M{
+				s.runNotes.Name():   {"run_id": storetest.FenceRun},
+				colIncarnationNotes: {"run_id": storetest.FenceRun, "data_namespace": strict},
+			}
+			for coll, filter := range domains {
+				if n, err := s.db.Collection(coll).CountDocuments(ctx, bson.M{"$and": bson.A{filter, bson.M{"author": writerFenceNoteAuthor}}}); err != nil || n != 1 {
+					t.Fatalf("fixture premise: %s holds %d notes of %s (%v), want 1", coll, n, writerFenceNoteAuthor, err)
+				}
+			}
+			before := mongoDigest(t, s)
+			n, err := call(ctx, s)
+			changed := diffMongoDigest(before, mongoDigest(t, s))
+			exception := storetest.WriterFenceProtocolOneExceptions[name]
+			if err != nil || n != int64(len(domains)) {
+				t.Fatalf("%s on the protocol-1 run = %d, %v; want both note domains rewritten, the named exception of the writer fence (%s)", name, n, err, exception)
+			}
+			for coll, filter := range domains {
+				if n, err := s.db.Collection(coll).CountDocuments(ctx, bson.M{"$and": bson.A{filter, bson.M{"author": "erased"}}}); err != nil || n != 1 {
+					t.Errorf("%s rewrote %d notes of the protocol-1 run in %s (%v), want 1: the named exception of the writer fence (%s) no longer holds", name, n, coll, err, exception)
+				}
+			}
+			t.Logf("named exception %s rewrote the protocol-1 run: %v", name, changed)
 		})
 	}
+}
+
+// strictMongoNote inserts, in the strict note collection under the
+// protocol-1 fixture's birth namespace, a note authored by
+// writerFenceNoteAuthor, and returns that namespace.
+func strictMongoNote(t *testing.T, ctx context.Context, s *Store) string {
+	t.Helper()
+	header, err := s.ObserveRunDataHeader(ctx, storetest.FenceRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.CaptureRunDataBinding(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := store.WithRunDataBinding(ctx, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := store.ResolveIncarnationDataScope(bound, header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	namespace, err := scope.BlobPrefix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant, _ := store.TenantFromContext(ctx)
+	row := bson.M{"run_id": storetest.FenceRun, "seq": 0, "tenant_id": tenant, "data_namespace": namespace, "author": writerFenceNoteAuthor, "body": "strict"}
+	if _, err := s.db.Collection(colIncarnationNotes).InsertOne(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	return namespace
 }
 
 // protocolOneMongoRun seeds a historical run with one record of every
