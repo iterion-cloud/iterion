@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Scope controls who may browse an entry once it is approved. The zero
@@ -61,6 +62,69 @@ const (
 // (the stored status no longer matches the expected one) — surfaced as
 // HTTP 409 by the moderation handlers.
 var ErrStatusConflict = errors.New("marketplace: status transition conflict")
+
+// ErrNotOwner is returned by UpsertGuarded when the stored entry does not
+// admit the writer its WriteGuard names; the store is left unchanged.
+var ErrNotOwner = errors.New("marketplace: the entry belongs to another submitter")
+
+// KindConflictError is returned by UpsertGuarded when the stored entry is
+// of another kind than the one written (a bot slug stays a bot, a plugin
+// slug stays a plugin); the store is left unchanged.
+type KindConflictError struct {
+	Slug     string
+	Existing Kind
+}
+
+func (e *KindConflictError) Error() string {
+	return fmt.Sprintf("marketplace: slug %q already exists as a %s entry", e.Slug, e.Existing)
+}
+
+// WriteGuard names who writes an entry through UpsertGuarded. A stored
+// entry admits the write when the guard is Any (a super-admin, or the sole
+// operator of a local host), when UserID submitted it, or when it is
+// org-scoped and owned by TeamID (a teammate refreshing the team's entry).
+type WriteGuard struct {
+	UserID string
+	TeamID string
+	Any    bool
+}
+
+// admits reports whether stored admits a write of e under g: the same
+// effective kind, and an owner g names. It is the rule both store twins
+// apply inside their atomic write.
+func (g WriteGuard) admits(stored, e Entry) error {
+	if EffectiveKind(stored) != EffectiveKind(e) {
+		return &KindConflictError{Slug: e.Slug, Existing: EffectiveKind(stored)}
+	}
+	if g.Any {
+		return nil
+	}
+	if g.UserID != "" && stored.SubmittedBy == g.UserID {
+		return nil
+	}
+	if g.TeamID != "" && stored.Scope == ScopeOrg && stored.OrgID == g.TeamID {
+		return nil
+	}
+	return ErrNotOwner
+}
+
+// OrgSlugSeparator joins an org-scoped entry's name slug to its owning
+// team (name@team): a slug derived from a submitted name never holds it,
+// so no name takes the shape of another team's org-scoped slug.
+const OrgSlugSeparator = "@"
+
+// CheckNameSlug refuses a slug derived from a submitted bot or plugin name
+// that cannot be a marketplace slug: empty, or holding the org-scope
+// separator.
+func CheckNameSlug(slug string) error {
+	if strings.TrimSpace(slug) == "" {
+		return errors.New("marketplace: the name derives an empty slug")
+	}
+	if strings.Contains(slug, OrgSlugSeparator) {
+		return fmt.Errorf("marketplace: name slug %q must not contain %q (it joins an org-scoped entry to its team)", slug, OrgSlugSeparator)
+	}
+	return nil
+}
 
 // Entry is one bot listing in the marketplace registry.
 //
@@ -394,6 +458,14 @@ type Store interface {
 	List(ctx context.Context, q Query) ([]Entry, error)
 	Get(ctx context.Context, slug string) (*Entry, bool, error)
 	Upsert(ctx context.Context, e Entry) error
+
+	// UpsertGuarded writes e in one atomic step: it inserts e when the slug
+	// is free, and replaces the stored entry only when that entry admits
+	// the write under g (WriteGuard). A replace keeps the stored entry's
+	// SubmittedBy, OrgID, CreatedAt and install count: only an insert sets
+	// them. A refused write returns *KindConflictError or ErrNotOwner and
+	// changes nothing.
+	UpsertGuarded(ctx context.Context, e Entry, g WriteGuard) error
 	IncrementInstalls(ctx context.Context, slug string) error
 
 	// SetStatus transitions an entry's moderation status. When expect is

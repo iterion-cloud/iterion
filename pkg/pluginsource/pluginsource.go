@@ -92,10 +92,12 @@ var (
 	ErrNameConflict  = errors.New("pluginsource: a source with this name already exists for the team")
 )
 
-// Validate checks a source before it is persisted. Errors are explicit —
-// a malformed source must fail at write time, not silently contribute nothing
-// at launch time.
+// Validate checks a source before it is persisted, after normalising its
+// git URL and ref in place to the form Fetch uses (Normalized): what passes
+// here is what the fetch receives. Errors are explicit — a malformed source
+// must fail at write time, not silently contribute nothing at launch time.
 func (s *PluginSource) Validate() error {
+	*s = s.Normalized()
 	if s.TenantID == "" {
 		return ErrTenantMissing
 	}
@@ -147,6 +149,26 @@ func isHex(s string) bool {
 
 func isSupportedGitURL(u string) bool {
 	return gitlib.ValidateFetchURL(u) == nil
+}
+
+// Normalized returns s with its git URL and ref in the form a fetch hands
+// to git: surrounding space trimmed, and the URL's scheme lower-cased (git
+// picks a transport by the scheme exactly as written, while the validators
+// read it case-insensitively). Validate and Fetch both apply it, so the
+// source a write accepts is the source a fetch uses.
+func (s PluginSource) Normalized() PluginSource {
+	s.GitURL = NormalizeGitURL(s.GitURL)
+	s.Ref = strings.TrimSpace(s.Ref)
+	return s
+}
+
+// NormalizeGitURL trims raw and lower-cases its scheme, if it has one.
+func NormalizeGitURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if i := strings.Index(u, "://"); i > 0 {
+		u = strings.ToLower(u[:i]) + u[i:]
+	}
+	return u
 }
 
 // ValidName mirrors the plugin registry's naming rule so a source cannot

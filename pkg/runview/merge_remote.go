@@ -328,7 +328,7 @@ func (s *Service) ensureRepoTargetedMergeRoot(ctx context.Context, r *store.Run,
 	// as a link.
 	if _, err := runMergeGit(ctx, "", remote.url, token, remote.env,
 		"-c", "http.followRedirects=false",
-		"clone", "--config", "core.symlinks=false", "--no-tags", "--quiet", "--branch", target, remote.url, dir); err != nil {
+		"clone", "--config", "core.symlinks=false", "--no-tags", "--quiet", "--branch", target, "--", remote.url, dir); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("clone %s at %q for the merge: %w", r.RepoURL, target, err)
 	}

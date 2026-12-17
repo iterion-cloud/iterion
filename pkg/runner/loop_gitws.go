@@ -328,7 +328,7 @@ func (r *Runner) prepareRepoWorkspace(ctx context.Context, msg *queue.RunMessage
 	// -c http.followRedirects=false closes SSRF vector (b): a 302 from the
 	// validated canonical https host to an internal address must not be
 	// auto-followed by git.
-	if err := r.runGitAuthEnv(ctx, "", tok, msg.RepoURL, gitEnv, "-c", "http.followRedirects=false", "clone", "--no-tags", "--quiet", msg.RepoURL, dir); err != nil {
+	if err := r.runGitAuthEnv(ctx, "", tok, msg.RepoURL, gitEnv, "-c", "http.followRedirects=false", "clone", "--no-tags", "--quiet", "--", msg.RepoURL, dir); err != nil {
 		if tok == "" {
 			// The clone ran with NO clone credential in the run's bundle —
 			// for a private repo that fails on symptoms that never name this

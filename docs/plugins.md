@@ -194,7 +194,9 @@ The repo may carry a full `plugin.yaml` or be a bare `skills/` library (a
 skills-only manifest is synthesized, as with `iterion plugin install`).
 `git_url` names a remote — `http(s)://`, `ssh://` or `user@host:path` — and
 the fetch refuses git's local transport, so a path or `file://` URL of the
-server is never read. Its host must be public: the fetch resolves it,
+server is never read. Registration stores `git_url` and `ref` trimmed, with
+the URL's scheme in lower case, which is the form the fetch hands to git,
+and refuses a URL, or a user or host it names, that starts with `-`. Its host must be public: the fetch resolves it,
 refuses a loopback, private, link-local or metadata address (or a name no
 public host carries, or a host spelled as numbers) before the credential is
 resolved, and runs git through a loopback proxy that admits that host alone

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -229,6 +230,10 @@ func (s *Server) handleMarketplaceSubmit(w http.ResponseWriter, r *http.Request)
 		s.httpErrorFor(w, r, http.StatusBadRequest, "marketplace: %s has no name", info.Kind)
 		return
 	}
+	if err := marketplace.CheckNameSlug(slug); err != nil {
+		s.httpErrorFor(w, r, http.StatusBadRequest, "%v", err)
+		return
+	}
 	if cloud {
 		// Resolve + validate the requested scope, land the entry pending,
 		// and stamp the submitter. Org-scoped slugs are namespaced by org
@@ -240,30 +245,30 @@ func (s *Server) handleMarketplaceSubmit(w http.ResponseWriter, r *http.Request)
 		entry.SubmittedBy = submitter.UserID
 		entry.OrgID = submitter.TeamID
 		if entry.Scope == marketplace.ScopeOrg && submitter.TeamID != "" {
-			entry.Slug = slug + "@" + submitter.TeamID
+			entry.Slug = slug + marketplace.OrgSlugSeparator + submitter.TeamID
 			slug = entry.Slug
 		}
 	}
-	// A slug can't change kind through a re-submit: a bot slug stays a
-	// bot, a plugin slug stays a plugin (409 instead of a silent morph).
-	existing, exists, err := s.marketplace.Get(r.Context(), slug)
-	if err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: get: %v", err)
-		return
+	// One guarded write decides the re-submit: a slug keeps its kind (a bot
+	// slug stays a bot, a plugin slug stays a plugin), and a cloud entry is
+	// replaced only by its submitter, by a teammate of the team owning an
+	// org-scoped entry, or by a super-admin; a replace keeps the entry's
+	// submitter and owning team. The local host's sole operator writes any
+	// entry of the same kind.
+	guard := marketplace.WriteGuard{Any: true}
+	if cloud {
+		guard = marketplace.WriteGuard{UserID: submitter.UserID, TeamID: submitter.TeamID, Any: submitter.IsSuperAdmin}
 	}
-	if exists && marketplace.EffectiveKind(*existing) != marketplace.EffectiveKind(entry) {
-		s.httpErrorFor(w, r, http.StatusConflict, "marketplace: slug %q already exists as a %s entry", slug, marketplace.EffectiveKind(*existing))
-		return
-	}
-	// A cloud re-submit updates the submitter's own entry: an entry another
-	// account submitted, or one the host seeded, is not replaced by whoever
-	// names the same slug (a super-admin still can).
-	if cloud && exists && existing.SubmittedBy != submitter.UserID && !submitter.IsSuperAdmin {
-		s.httpErrorFor(w, r, http.StatusConflict, "marketplace: slug %q belongs to another submitter", slug)
-		return
-	}
-	if err := s.marketplace.Upsert(r.Context(), entry); err != nil {
-		s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: upsert: %v", err)
+	if err := s.marketplace.UpsertGuarded(r.Context(), entry, guard); err != nil {
+		var kindErr *marketplace.KindConflictError
+		switch {
+		case errors.As(err, &kindErr):
+			s.httpErrorFor(w, r, http.StatusConflict, "%v", kindErr)
+		case errors.Is(err, marketplace.ErrNotOwner):
+			s.httpErrorFor(w, r, http.StatusConflict, "marketplace: slug %q belongs to another submitter", slug)
+		default:
+			s.httpErrorFor(w, r, http.StatusInternalServerError, "marketplace: upsert: %v", err)
+		}
 		return
 	}
 	// Re-read so the response carries the canonical persisted entry

@@ -197,6 +197,27 @@ func (s *JSONStore) Upsert(_ context.Context, e Entry) error {
 	return s.writeLocked()
 }
 
+// UpsertGuarded writes e under s.mu: the stored entry, if any, is judged by
+// g and replaced in the same critical section (see Store.UpsertGuarded).
+func (s *JSONStore) UpsertGuarded(_ context.Context, e Entry, g WriteGuard) error {
+	if strings.TrimSpace(e.Slug) == "" {
+		return errors.New("marketplace: slug required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if prev, ok := s.entries[e.Slug]; ok {
+		if err := g.admits(prev, e); err != nil {
+			return err
+		}
+		e.SubmittedBy, e.OrgID, e.CreatedAt = prev.SubmittedBy, prev.OrgID, prev.CreatedAt
+		if e.Installs == 0 {
+			e.Installs = prev.Installs
+		}
+	}
+	s.entries[e.Slug] = e
+	return s.writeLocked()
+}
+
 // IncrementInstalls bumps the install counter for slug. Missing slug
 // returns an error.
 func (s *JSONStore) IncrementInstalls(_ context.Context, slug string) error {

@@ -185,7 +185,25 @@ func (s *MongoStore) Upsert(ctx context.Context, e Entry) error {
 	if e.Slug == "" {
 		return errors.New("marketplace: slug required")
 	}
-	set := bson.M{
+	set, setOnInsert := upsertFields(e)
+	set["org_id"] = e.OrgID
+	set["submitted_by"] = e.SubmittedBy
+	_, err := s.col.UpdateOne(ctx,
+		bson.M{"_id": e.Slug},
+		bson.M{"$set": set, "$setOnInsert": setOnInsert},
+		options.UpdateOne().SetUpsert(true),
+	)
+	if err != nil {
+		return fmt.Errorf("marketplace: upsert: %w", err)
+	}
+	return nil
+}
+
+// upsertFields is the $set and $setOnInsert of an entry's write, without
+// its owner fields (org_id, submitted_by), which Upsert sets and
+// UpsertGuarded sets on insert only.
+func upsertFields(e Entry) (set, setOnInsert bson.M) {
+	set = bson.M{
 		"kind":          string(e.Kind),
 		"categories":    e.Categories,
 		"name":          e.Name,
@@ -202,16 +220,14 @@ func (s *MongoStore) Upsert(ctx context.Context, e Entry) error {
 		"presets":       e.Presets,
 		"updated_at":    e.UpdatedAt,
 		"scope":         string(e.Scope),
-		"org_id":        e.OrgID,
 		"status":        string(e.Status),
 		"source":        string(e.Source),
 		"bundle_ref":    e.BundleRef,
-		"submitted_by":  e.SubmittedBy,
 		"reviewed_by":   e.ReviewedBy,
 		"reviewed_at":   e.ReviewedAt,
 		"reject_reason": e.RejectReason,
 	}
-	setOnInsert := bson.M{
+	setOnInsert = bson.M{
 		"installs":   0,
 		"created_at": e.CreatedAt,
 	}
@@ -221,15 +237,72 @@ func (s *MongoStore) Upsert(ctx context.Context, e Entry) error {
 		set["installs"] = e.Installs
 		delete(setOnInsert, "installs")
 	}
+	return set, setOnInsert
+}
+
+// UpsertGuarded writes e in one update whose match carries g's rule
+// (WriteGuard.admits): the slug, the effective kind, and an owner g names.
+// A stored entry the match misses makes the upsert insert under an _id
+// that exists, which the unique _id refuses; the refusal is then named by
+// reading the stored entry. Owner fields and the creation time are set on
+// insert only.
+func (s *MongoStore) UpsertGuarded(ctx context.Context, e Entry, g WriteGuard) error {
+	if e.Slug == "" {
+		return errors.New("marketplace: slug required")
+	}
+	set, setOnInsert := upsertFields(e)
+	setOnInsert["org_id"] = e.OrgID
+	setOnInsert["submitted_by"] = e.SubmittedBy
 	_, err := s.col.UpdateOne(ctx,
-		bson.M{"_id": e.Slug},
+		guardMatch(e, g),
 		bson.M{"$set": set, "$setOnInsert": setOnInsert},
 		options.UpdateOne().SetUpsert(true),
 	)
-	if err != nil {
-		return fmt.Errorf("marketplace: upsert: %w", err)
+	if err == nil {
+		return nil
 	}
-	return nil
+	if !mongo.IsDuplicateKeyError(err) {
+		return fmt.Errorf("marketplace: guarded upsert: %w", err)
+	}
+	stored, ok, gerr := s.Get(ctx, e.Slug)
+	if gerr != nil {
+		return fmt.Errorf("marketplace: guarded upsert of %q refused, and reading the stored entry failed: %w", e.Slug, gerr)
+	}
+	if ok {
+		if aerr := g.admits(*stored, e); aerr != nil {
+			return aerr
+		}
+	}
+	return fmt.Errorf("marketplace: entry %q changed during the write; retry", e.Slug)
+}
+
+// guardMatch is the match of a guarded write of e: its slug, an entry of
+// the same effective kind (an empty or absent kind reads as a bot), and,
+// unless g is Any, an owner g names.
+func guardMatch(e Entry, g WriteGuard) bson.M {
+	kind := bson.M{"kind": string(EffectiveKind(e))}
+	if EffectiveKind(e) == KindBot {
+		kind = bson.M{"$or": bson.A{
+			bson.M{"kind": string(KindBot)},
+			bson.M{"kind": bson.M{"$in": bson.A{"", nil}}},
+		}}
+	}
+	conds := bson.A{kind}
+	if !g.Any {
+		owners := bson.A{}
+		if g.UserID != "" {
+			owners = append(owners, bson.M{"submitted_by": g.UserID})
+		}
+		if g.TeamID != "" {
+			owners = append(owners, bson.M{"scope": string(ScopeOrg), "org_id": g.TeamID})
+		}
+		if len(owners) == 0 {
+			// No owner named: no stored entry admits the write.
+			owners = append(owners, bson.M{"_id": bson.M{"$exists": false}})
+		}
+		conds = append(conds, bson.M{"$or": owners})
+	}
+	return bson.M{"_id": e.Slug, "$and": conds}
 }
 
 // IncrementInstalls bumps installs by 1. Returns an error when slug is
