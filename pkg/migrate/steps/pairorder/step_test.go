@@ -290,16 +290,21 @@ func TestTheApplyRewritesEverySeatAndASecondPassChangesNothing(t *testing.T) {
 // A sealed webhook config naming a pair a rule rewrites is never written,
 // and Verify counts it: the census counts what the apply writes, the
 // apply writes the integration beside it, and Verify stays at one until
-// the sealed config is gone.
+// the sealed config is gone. A sealed config whose pair order no rule
+// rewrites is neither reported nor counted.
 func TestVerifyCountsASealedConfigTheApplyNeverWrites(t *testing.T) {
 	m := newMemStore()
 	m.add("repo_integrations", &memDoc{id: "ri-1", tenant: "team-a", policy: &llmroute.Policy{PairOrder: slices.Clone(v7Order)}, version: 4, updatedAt: t0})
 	m.add(webhookConfigsCollection, &memDoc{id: "wh-old", tenant: "team-a", policy: &llmroute.Policy{PairOrder: slices.Clone(v7Order)}, version: 5, updatedAt: t0, sealed: true, sealedBy: "ri-1"})
+	m.add(webhookConfigsCollection, &memDoc{id: "wh-clean", tenant: "team-a", policy: &llmroute.Policy{PairOrder: slices.Clone(cleanOrder)}, version: 2, updatedAt: t0, sealed: true, sealedBy: "ri-x"})
 	s := memStep(m)
 	ctx := context.Background()
 	c := census(t, s)
 	if c.Count != 1 {
 		t.Fatalf("census count = %d, want the integration alone", c.Count)
+	}
+	if notes := strings.Join(c.Notes, "\n"); strings.Contains(notes, "sealed webhook_configs wh-clean") {
+		t.Fatalf("the census reports the sealed config naming no codex pair:\n%s", notes)
 	}
 	if n, err := s.ApplyCensused(ctx, mongoTarget, c.Count, c.Fingerprint); err != nil || n != 1 {
 		t.Fatalf("apply = %d, %v; want the integration rewritten", n, err)
@@ -308,11 +313,14 @@ func TestVerifyCountsASealedConfigTheApplyNeverWrites(t *testing.T) {
 		t.Fatalf("the sealed webhook config was written: v%d %v", sealed.version, sealed.policy.PairOrder)
 	}
 	if left, err := s.Verify(ctx, mongoSource); err != nil || left != 1 {
-		t.Fatalf("verify = %d, %v; want the sealed webhook config counted", left, err)
+		t.Fatalf("verify = %d, %v; want the sealed webhook config naming a codex pair counted alone", left, err)
 	}
-	m.docs[webhookConfigsCollection] = nil
+	m.docs[webhookConfigsCollection] = slices.DeleteFunc(m.docs[webhookConfigsCollection], func(d *memDoc) bool { return d.id == "wh-old" })
+	if m.doc(webhookConfigsCollection, "wh-clean") == nil {
+		t.Fatal("the sealed config naming no codex pair is gone with wh-old: the last verify would read nothing sealed")
+	}
 	if left, err := s.Verify(ctx, mongoSource); err != nil || left != 0 {
-		t.Fatalf("verify once the sealed config is gone = %d, %v; want 0", left, err)
+		t.Fatalf("verify once the sealed config naming a codex pair is gone = %d, %v; want 0", left, err)
 	}
 }
 
