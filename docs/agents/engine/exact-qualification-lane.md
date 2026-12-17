@@ -116,7 +116,7 @@ only by the window's rotation of the Mongo and S3 credentials. A cell in
 | Binary | Read protocol 0 | Read protocol 1 | Mutate protocol 1 | Birth Exact | Mongo `v` accepted | Boot floor |
 |---|---|---|---|---|---|---|
 | Pre-7.26 (no data headers) | yes | unfenced: blind to the header, reads the run as legacy and none of its protocol-1 data | unfenced (a named residual) | no | ≤ 1 | none: credential rotation only |
-| v7.26+ default build (every v7 release) | yes | header only; payload refused (`ErrRunDataCapability`) | refused before any durable effect (writer fence), save [account erasure](account-erasure.md): it rewrites legacy and strict notes | refused | ≤ 1 | none before P15; *refuses (no token) from P15* |
+| v7.26+ default build (every v7 release) | yes | header only; payload refused (`ErrRunDataCapability`) | refused before any durable effect (writer fence), save [account erasure](account-erasure.md) | refused | ≤ 1 | none before P15; *refuses (no token) from P15* |
 | v7 `iterion_exact` (the lane, never released) | yes | yes | yes | minted only in a test holding the grant, on an applied ledger; an explicit binding while the store births legacy | ≤ 1; *2 on Exact documents from P16* | *refuses (no token) from P15* |
 | v8 before the flip (the store has no `exact-births` step yet) | yes | yes | yes | *refused (typed), or genesis on an empty store* | *≤ 2* | *passes: nothing applied* |
 | v8 after the flip (`exact-births` applied) | yes; legacy resume and fork refused (typed) | yes | yes | *Exact × Incarnation only* | *≤ 2* | *passes: `exact-births/1` advertised* |
