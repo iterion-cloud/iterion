@@ -161,8 +161,14 @@ func BuildWireWorkflowFromStore(ctx context.Context, s store.RunStore, runID str
 func BuildWireWorkflowAttemptFromStore(ctx context.Context, s store.RunStore, runID, attemptID string, resolve LegacyWorkflowResolver) (*WireWorkflow, error) {
 	return buildWireWorkflow(ctx, s, runID, attemptID, resolve, nil)
 }
+
+// buildWireWorkflow reads the run through the read door
+// (store.ObserveRunFrom), without the run write lock (the export writes
+// nothing), so an Exact run is exported, and reads its attempt snapshot
+// under the binding that read observed. A legacy resolver is handed the
+// caller's context: it reads the bot's source, never the run.
 func buildWireWorkflow(ctx context.Context, st store.RunStore, runID, attemptID string, resolve LegacyWorkflowResolver, cache *wireWorkflowCache) (*WireWorkflow, error) {
-	r, err := st.LoadRun(ctx, runID)
+	bound, r, err := store.ObserveRunFrom(ctx, st, runID, store.LockFreeObservation())
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +196,7 @@ func buildWireWorkflow(ctx context.Context, st store.RunStore, runID, attemptID 
 	if snapshots == nil {
 		return nil, unavailable("attempt_snapshot_missing", a.ID)
 	}
-	captured, err := snapshots.LoadAttempt(ctx, r.ID, a.ID)
+	captured, err := snapshots.LoadAttempt(bound, r.ID, a.ID)
 	if errors.Is(err, store.ErrAttemptNotFound) {
 		return nil, unavailable("attempt_snapshot_missing", a.ID)
 	}

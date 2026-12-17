@@ -291,6 +291,12 @@ func (s *Server) runWorkflowError(w http.ResponseWriter, r *http.Request, err er
 		s.writeJSONFor(w, r, missing)
 		return
 	}
+	if errors.Is(err, store.ErrRunDeleted) {
+		// 410, as the run's snapshot answers: the run existed and its
+		// deletion has begun.
+		s.httpErrorFor(w, r, http.StatusGone, "run was deleted")
+		return
+	}
 	if errors.Is(err, store.ErrRunNotFound) {
 		s.httpErrorFor(w, r, http.StatusNotFound, "run not found")
 		return

@@ -181,12 +181,12 @@ parked, promoted, announced or re-offered. A run this build cannot serve
 (`ErrRunDataCapability`) is re-offered with a delay, archived on the DLQ on
 its last delivery, never terminated.
 
-**Small readers (P5e, first group)** read through the door:
-`iterion inspect`, runops, the benchmark parsers, the notifiers, the
-supervisors, the worktree pool, the org purge, `migrate`, `scan-shards`; the outcome builder
-and the completion webhook stay unbound until the `pkg/runview` group
+**Small readers (P5e)** read through the door: `iterion inspect`, runops,
+the benchmark parsers, the notifiers, the supervisors, the worktree pool, the
+org purge, `migrate`, `scan-shards`, runview's launch sources and ids and its
+export. The outcome builder and the completion webhook stay unbound
 (`TestExpectedMutationExecutionStaysUnbound`). A reader handed its context
 calls `store.ObserveRunFrom` (drops another run's binding, compares this
 run's); one that builds its own calls `store.ObserveRun`. Its next reads of
 the run run under the returned context. Protocol-1 proofs: `pkg/cli`
-`readers_door_exact_test.go`.
+`readers_door_exact_test.go`, `pkg/runview` `run_readers_observe_exact_test.go`.

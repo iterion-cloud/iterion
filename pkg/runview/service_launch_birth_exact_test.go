@@ -21,10 +21,8 @@ import (
 // launch facts no engine option states; its start finds the birth equal to
 // its stamp and the run finishes. A birth through the creation spec
 // (store.NewLegacyRunInvocation) states the legacy binding, which this store
-// refuses. A parented launch reads its parent's provenance bare first
-// (launchSourceFacts), which refuses an Exact parent until that reader moves
-// to the read door (Exact P5e): its birth is witnessed through the engine's
-// direct birth (pkg/runtime).
+// refuses. A launch from an Exact run (a child of an Exact parent, a run
+// delegated from one) is witnessed by TestALaunchFromAnExactRunIsBornExact.
 func TestServiceLaunchIsBornExact(t *testing.T) {
 	storetest.RequireIncarnation(t)
 	storetest.GrantExactBirths(t)
