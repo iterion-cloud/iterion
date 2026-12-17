@@ -107,6 +107,22 @@ var laneSkipReason = regexp.MustCompile(`(?i)` + admissionWords + `|ITERION_TEST
 	`|requires? (a |the )?mongo|\bno mongo|\bmongo(db)? (is )?(unavailable|unreachable|not (set|available|reachable|running))` +
 	`|\bmongodb(\+srv)?://|\bnats\b|jetstream|replica[- ]?set`)
 
+// psaHarnessSkip names the primary-secondary-arbiter set's variables. Its
+// tests run under their own harness (task test:mongo:psa,
+// docs/agents/ops/mongo-psa-harness.md), which stalls and stops a secondary;
+// no lane provides that topology, so their skip is listed, not refused.
+var psaHarnessSkip = regexp.MustCompile(`ITERION_TEST_MONGO_PSA_`)
+
+// laneSkip reports whether the census refuses a skip with this reason: a
+// missing service or admission, except a PSA harness test's own variables,
+// which stay refused when the reason also names admission.
+func laneSkip(reason string) bool {
+	if psaHarnessSkip.MatchString(reason) && !admissionReason.MatchString(reason) {
+		return false
+	}
+	return laneSkipReason.MatchString(reason)
+}
+
 // goSource is one Go file of the tree, repository-relative.
 type goSource struct {
 	rel string
@@ -1236,7 +1252,7 @@ func censusStreams(streams ...io.Reader) (laneCensus, error) {
 			reason = append(reason, l)
 		}
 		entry := fmt.Sprintf("%s %s: %s", rec.pkg, rec.test, strings.Join(reason, " | "))
-		if laneSkipReason.MatchString(strings.Join(reason, "\n")) {
+		if laneSkip(strings.Join(reason, "\n")) {
 			c.laneSkips = append(c.laneSkips, entry)
 		} else {
 			c.otherSkips = append(c.otherSkips, entry)
@@ -1383,9 +1399,9 @@ func TestExactLaneSkipCensusClassifies(t *testing.T) {
 	}
 }
 
-// TestExactLaneSkipReasonNamesAMissingService pins laneSkipReason both ways:
-// a reason naming admission or a missing service is the lane's, a design skip
-// that merely names the Mongo twin is not.
+// TestExactLaneSkipReasonNamesAMissingService pins laneSkip both ways: a
+// reason naming admission or a missing service is the lane's, a design skip
+// that merely names the Mongo twin is not, nor the PSA harness's own variables.
 func TestExactLaneSkipReasonNamesAMissingService(t *testing.T) {
 	for reason, lane := range map[string]bool{
 		"incarnation admission remains disabled":                                                                true,
@@ -1407,9 +1423,11 @@ func TestExactLaneSkipReasonNamesAMissingService(t *testing.T) {
 		"the insert-then-read window is the Mongo twin's":                       false,
 		"symlinks unsupported on this filesystem":                               false,
 		"backend does not implement WatcherCursorStore":                         false,
+		"ITERION_TEST_MONGO_PSA_URI / ITERION_TEST_MONGO_PSA_SECONDARY_URI not set; skipping the PSA replica set case": false,
+		"ITERION_TEST_MONGO_PSA_URI not set; incarnation admission remains disabled":                                   true,
 	} {
-		if got := laneSkipReason.MatchString(reason); got != lane {
-			t.Errorf("laneSkipReason(%q) = %v, want %v", reason, got, lane)
+		if got := laneSkip(reason); got != lane {
+			t.Errorf("laneSkip(%q) = %v, want %v", reason, got, lane)
 		}
 	}
 }
