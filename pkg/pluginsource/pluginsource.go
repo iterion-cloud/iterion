@@ -162,13 +162,10 @@ func (s PluginSource) Normalized() PluginSource {
 	return s
 }
 
-// NormalizeGitURL trims raw and lower-cases its scheme, if it has one.
+// NormalizeGitURL trims raw and lower-cases its scheme, if it has one: the
+// form every clone hands git (gitlib.NormalizeSource).
 func NormalizeGitURL(raw string) string {
-	u := strings.TrimSpace(raw)
-	if i := strings.Index(u, "://"); i > 0 {
-		u = strings.ToLower(u[:i]) + u[i:]
-	}
-	return u
+	return gitlib.NormalizeSource(raw)
 }
 
 // ValidName mirrors the plugin registry's naming rule so a source cannot

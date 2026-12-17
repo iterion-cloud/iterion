@@ -226,3 +226,23 @@ func TestMarketplaceCache_Refresh(t *testing.T) {
 		t.Errorf("cache mtime should have been refreshed; got %v", info.ModTime())
 	}
 }
+
+// The marketplace clone hands git its source and cache directory as
+// operands: a source that starts with '-' (here a repository path named so)
+// is cloned from, never read as an option.
+func TestMarketplaceClone_TakesItsSourceAsAnOperand(t *testing.T) {
+	bare := makeFakeMarketplace(t)
+	parent := filepath.Dir(bare)
+	dashed := filepath.Join(parent, "-option.git")
+	if err := os.Rename(bare, dashed); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(parent)
+	cache := filepath.Join(t.TempDir(), "cache")
+	if err := ensureMarketplaceClone(cache, "-option.git"); err != nil {
+		t.Fatalf("clone of a source that starts with '-': %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "plugins", "claude-md-management", "skills", "claude-md-improver", "SKILL.md")); err != nil {
+		t.Fatalf("the clone did not check the marketplace out: %v", err)
+	}
+}

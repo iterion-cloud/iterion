@@ -117,7 +117,7 @@ func pinSource(source string) (string, error) {
 	if err := ValidateCloneSource(s); err != nil {
 		return "", err
 	}
-	return s, nil
+	return NormalizeSource(s), nil
 }
 
 // isRepositoryDir reports whether dir looks like a repository git can serve —

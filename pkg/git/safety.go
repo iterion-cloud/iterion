@@ -79,6 +79,19 @@ func ValidateRelPath(p string) error {
 	return nil
 }
 
+// NormalizeSource is the form of a clone source that ValidateCloneSource
+// judges and git can use: raw trimmed, its scheme lower-cased. git takes a
+// scheme as spelled — an upper-case `HTTPS://` or `SSH://` names a remote
+// helper (`git-remote-HTTPS`) no install carries, and a leading space a
+// protocol it does not support — so a clone hands git this form.
+func NormalizeSource(raw string) string {
+	u := strings.TrimSpace(raw)
+	if i := strings.Index(u, "://"); i > 0 {
+		u = strings.ToLower(u[:i]) + u[i:]
+	}
+	return u
+}
+
 // ValidateCloneSource gates the URL passed to `git clone`. The `--` sentinel
 // in ShallowClone already blocks command-line flag injection, but it does NOT
 // constrain git's URL transports: git supports remote-helper transports such

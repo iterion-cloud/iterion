@@ -26,7 +26,7 @@ func ShallowClone(ctx context.Context, url, ref, dest string) error {
 	if err := ValidateCloneSource(url); err != nil {
 		return err
 	}
-	return shallowClone(ctx, url, ref, dest)
+	return shallowClone(ctx, NormalizeSource(url), ref, dest)
 }
 
 // ShallowCloneWithoutLinks is ShallowClone for a tree read on behalf of a
@@ -49,7 +49,7 @@ func ShallowCloneWithoutLinks(ctx context.Context, url, ref, dest string, env ..
 	if err := ValidateCloneSource(url); err != nil {
 		return err
 	}
-	return shallowCloneEnv(ctx, env, url, ref, dest, untrustedCloneConfig()...)
+	return shallowCloneEnv(ctx, env, NormalizeSource(url), ref, dest, untrustedCloneConfig()...)
 }
 
 // linkFreeCloneConfig checks a link out as a plain file holding its text.

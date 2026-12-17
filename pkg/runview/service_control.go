@@ -1097,6 +1097,11 @@ func storedLandingVerdict(r *store.Run) *runtime.LandingVerdict {
 	return nil
 }
 
+// finalizeUnresolvedNamed is how many still-unmerged paths a refused
+// finalize names: it only needs to know whether one is left, so it holds
+// no more than these and stops git at the next.
+const finalizeUnresolvedNamed = 20
+
 // FinalizeMergeAfterConflict commits the squash merge once every
 // conflicted file has been staged. Reuses the pending message stored
 // on the run unless the caller supplies an override. On success the
@@ -1111,9 +1116,12 @@ func (s *Service) FinalizeMergeAfterConflict(ctx context.Context, runID, message
 	}
 	var sha string
 	if err := s.underRepository(ctx, repoRoot, func() error {
-		remaining, err := runtime.UnmergedPaths(repoRoot)
+		remaining, more, err := runtime.UnmergedPathsUpTo(ctx, repoRoot, finalizeUnresolvedNamed)
 		if err != nil {
 			return fmt.Errorf("list unmerged: %w", err)
+		}
+		if more {
+			return fmt.Errorf("still unresolved: %v and more", remaining)
 		}
 		if len(remaining) > 0 {
 			return fmt.Errorf("still unresolved: %v", remaining)

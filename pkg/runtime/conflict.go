@@ -146,6 +146,32 @@ func UnmergedPathsCtx(ctx context.Context, repoRoot string) ([]string, error) {
 	return unmergedPaths(ctx, repoRoot)
 }
 
+// UnmergedPathsUpTo is UnmergedPathsCtx for a caller that needs to know
+// whether any path is unmerged and to name at most limit of them: it holds
+// no more than limit paths, more reports that git listed another one, and
+// git is stopped as soon as it does. Once ctx is done, git is stopped and
+// the error is ctx's.
+func UnmergedPathsUpTo(ctx context.Context, repoRoot string, limit int) (paths []string, more bool, err error) {
+	if repoRoot == "" {
+		return nil, false, fmt.Errorf("repo root required")
+	}
+	if limit < 1 {
+		return nil, false, fmt.Errorf("unmerged paths: limit %d, want at least 1", limit)
+	}
+	one := func(string) int64 { return 1 }
+	entries, _, err := streamUnmergedEntries(ctx, repoRoot, one, int64(limit))
+	if errors.Is(err, errUnmergedOverBudget) {
+		more, err = true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	for _, e := range entries {
+		paths = append(paths, e.path)
+	}
+	return paths, more, nil
+}
+
 // unmergedPaths returns the repo-root-relative paths git considers
 // unmerged (any stage 1/2/3 entry from `git ls-files -u`). Returns nil
 // + nil when the merge cleanly completed (no conflicts). Returns nil +
@@ -178,8 +204,8 @@ type unmergedEntry struct {
 // so a base link with no stage 2 would stage the resolution as a link.
 const gitLinkMode = "120000"
 
-// errUnmergedOverBudget ends a bounded read of the unmerged paths: what the
-// paths read so far reserve exceeds the listing's budget.
+// errUnmergedOverBudget ends a bounded read of the unmerged paths: the next
+// path's reservation would take the sum past the read's budget.
 var errUnmergedOverBudget = errors.New("the unmerged paths exceed the listing's budget")
 
 // streamUnmergedEntries reads `git ls-files --unmerged -z` as git writes
@@ -187,9 +213,9 @@ var errUnmergedOverBudget = errors.New("the unmerged paths exceed the listing's 
 // entry — and returns each path once, in git's order, with its link flag.
 // The records go through one fixed 64 KiB buffer (a longer record is
 // gathered in a second one) and only a new path's bytes are copied. With reserve, each new path is reserved its share of budget as it
-// arrives, and once the sum passes budget the read stops, git is killed and
-// the error is errUnmergedOverBudget: no more paths are held than the
-// listing could list. Once ctx is done, git is killed and the error is
+// arrives, and once the next one would pass budget the read stops, git is
+// killed, and the paths read before it come back with errUnmergedOverBudget:
+// no more paths are held than the listing could list. Once ctx is done, git is killed and the error is
 // ctx's.
 func streamUnmergedEntries(ctx context.Context, repoRoot string, reserve func(path string) int64, budget int64) ([]unmergedEntry, int64, error) {
 	if err := ctx.Err(); err != nil {
@@ -223,7 +249,9 @@ func streamUnmergedEntries(ctx context.Context, repoRoot string, reserve func(pa
 			long = append(long[:0], rec...)
 			for rerr == bufio.ErrBufferFull {
 				if reserve != nil && int64(len(long)) > budget {
-					return stop(errUnmergedOverBudget)
+					cancel()
+					_ = cmd.Wait()
+					return entries, reserved, errUnmergedOverBudget
 				}
 				rec, rerr = br.ReadSlice(0)
 				long = append(long, rec...)
@@ -247,10 +275,12 @@ func streamUnmergedEntries(ctx context.Context, repoRoot string, reserve func(pa
 				e := unmergedEntry{path: string(path), link: link}
 				if reserve != nil {
 					e.reserve = reserve(e.path)
-					reserved += e.reserve
-					if reserved > budget {
-						return stop(errUnmergedOverBudget)
+					if reserved+e.reserve > budget {
+						cancel()
+						_ = cmd.Wait()
+						return entries, reserved, errUnmergedOverBudget
 					}
+					reserved += e.reserve
 				}
 				index[e.path] = len(entries)
 				entries = append(entries, e)

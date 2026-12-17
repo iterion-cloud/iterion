@@ -198,6 +198,12 @@ func (r *Runner) recordWorkspaceReset(ctx context.Context, msg *queue.RunMessage
 // whose LFS smudge downloads objects — authenticates through git's
 // environment (runGitAuthEnv), which dies with the process.
 func (r *Runner) prepareRepoWorkspace(ctx context.Context, msg *queue.RunMessage) (string, string, error) {
+	// Every git call of the run — the clone and fetches here, the bank and
+	// the pushes later — reads msg.RepoURL: it holds the form the
+	// validation below judges and git can use (gitlib.NormalizeSource),
+	// never a scheme spelled in upper case or a padded URL git would refuse
+	// after it validated.
+	msg.RepoURL = gitlib.NormalizeSource(msg.RepoURL)
 	// A pin with no ref to fetch would never be compared: verifyFetchedCommit
 	// is reached only from inside the `RepoSHA != ""` block below, so such a
 	// message would run the clone's DEFAULT BRANCH while the run document
