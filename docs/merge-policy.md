@@ -53,8 +53,8 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
 - **The merge.** It happens on the owner's direct go, through
   `scripts/ci/land.sh <pr> [body-file]`. The door is `main`'s copy,
   materialized outside the pull request's worktree, run in an environment
-  the door sets (`env -i`), by a privileged shell (`bash -p`), with that
-  worktree's top as working directory:
+  the door sets (`env -i`), by a privileged shell found by its absolute
+  path (`/bin/bash -p`), with that worktree's top as working directory:
 
   ```sh
   git -C <worktree> fetch -q origin main && f=$(mktemp --suffix=-land.sh) &&
@@ -63,20 +63,23 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
       -p StandardOutput=append:<log> -p StandardError=append:<log> \
       /usr/bin/env -i HOME="$HOME" PATH=<absolute directories outside the worktree> \
         XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} \
-        bash -p "$f" <pr> [<body-file>]
+        /bin/bash -p "$f" <pr> [<body-file>]
   ```
 
   A copy the pull request carries, or a command its Taskfile defines, would
   be the pull request's own gate; an environment that ran code before the
   script's first line (a `BASH_ENV` file, an imported function, a
-  `SHELLOPTS`) has won already, which `env -i` and `bash -p` prevent. The
-  script refuses to run unprivileged, checks its bytes are `origin/main`'s
-  (a stale copy's check), narrows the environment to the variables it
-  needs, and, with builtins only before any command is looked up, refuses a
-  PATH entry, `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `GNUPGHOME` or
-  `SSH_AUTH_SOCK` directory that is not absolute or lies in the worktree, by
-  its real path or by the path it is reached through (a devbox profile links
-  out of the worktree).
+  `SHELLOPTS`) has won already, which `env -i` and `/bin/bash -p` prevent;
+  a `bash` looked up on the PATH the door sets would run before the script
+  could judge that PATH. The script refuses to run unprivileged, and, with
+  builtins only before any command is looked up, requires the worktree's
+  top as working directory and refuses a PATH entry, `HOME`, `TMPDIR`,
+  `XDG_RUNTIME_DIR`, `GNUPGHOME` or `SSH_AUTH_SOCK` directory that is not
+  absolute or that is, by file identity, the worktree or under it, whatever
+  its spelling (a leading `//`, an alias of the worktree, a link in or out,
+  a directory the rebase could create). It then runs itself again on the
+  variables it needs and nothing else, and checks its bytes are
+  `origin/main`'s (a stale copy's check).
   Read when it runs, it checks, in order:
   - the head, pinned by sha, and `main`;
   - the required check-runs of GitHub Actions (integration 15368), for

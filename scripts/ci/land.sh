@@ -2,7 +2,7 @@
 # land.sh — the guarded merge of one pull request, on the owner's direct go
 # (ADR-189 D2 and D4; docs/merge-policy.md#the-ci-is-the-gate).
 #
-# Usage: env -i <variables> bash -p <main's copy> <pr> [body-file]
+# Usage: /usr/bin/env -i <variables> /bin/bash -p <main's copy> <pr> [body-file]
 #   with the pull request's worktree, on its head branch, as working
 #   directory (docs/merge-policy.md#the-ci-is-the-gate gives the command).
 #   The door is the pull request's adversary's, never its own:
@@ -11,16 +11,17 @@
 #     carries, or a command its Taskfile defines, is its own gate. The
 #     script checks its bytes are origin/main's, which catches a stale copy,
 #     not a hostile one;
-#   - an environment the door sets (env -i) and a privileged shell (bash -p:
-#     no BASH_ENV or ENV file read, no function imported, no SHELLOPTS,
-#     BASHOPTS, CDPATH or GLOBIGNORE taken from the environment). An
-#     environment that ran code before the script's first line has won
-#     already; the script refuses to run unprivileged, then, with builtins
-#     only and before any command is looked up, narrows the environment to
-#     the variables it needs and refuses a PATH entry, HOME, TMPDIR,
-#     XDG_RUNTIME_DIR, GNUPGHOME or SSH_AUTH_SOCK directory that is not
-#     absolute or lies in the worktree, by its real path or by the path it
-#     is reached through (a devbox profile links out of the worktree).
+#   - an environment the door sets (env -i) and a privileged shell found
+#     by its absolute path (/bin/bash -p: no BASH_ENV or ENV file read, no
+#     function imported, no SHELLOPTS, BASHOPTS, CDPATH or GLOBIGNORE taken
+#     from the environment). An environment that ran code before the
+#     script's first line has won already; the script refuses to run
+#     unprivileged, then, with builtins only and before any command is
+#     looked up, requires the worktree's top as working directory and
+#     refuses a PATH entry, HOME, TMPDIR, XDG_RUNTIME_DIR, GNUPGHOME or
+#     SSH_AUTH_SOCK directory that is not absolute or that is, by file
+#     identity, the worktree or under it, whatever its spelling; then it
+#     runs itself again on the variables it needs and nothing else.
 #
 # Read when it runs, never when it was written, it merges only when:
 #   - D1: every required check of main's ruleset (plus LAND_EXTRA_CHECKS) is a
@@ -61,34 +62,45 @@
 set -uo pipefail
 # A keyword: no function stands for it (unprivileged, an imported printf or
 # exit could, but such an environment has run its code already).
-[[ $- == *p* ]] || { printf '%s\n' "land: run as env -i <variables> bash -p <main's copy> (docs/merge-policy.md#the-ci-is-the-gate)" >&2; exit 2; }
+[[ $- == *p* ]] || { printf '%s\n' "land: run as /usr/bin/env -i <variables> /bin/bash -p <main's copy> (docs/merge-policy.md#the-ci-is-the-gate)" >&2; exit 2; }
 
 # door — builtins only, before any command is looked up on PATH: the
-# environment narrowed to what the script and the tools it runs need, then
-# every directory a command or a configuration is read from judged against
-# the working directory, the pull request's worktree, by its real path and
-# by the path it is reached through.
+# working directory must be the worktree's top (its .git), and every
+# directory a command or a configuration is read from — each PATH entry,
+# HOME, TMPDIR, XDG_RUNTIME_DIR, GNUPGHOME and SSH_AUTH_SOCK's — must be
+# absolute and neither the worktree nor under it. Judged by file identity
+# ([[ -ef ]]: device and inode), so no spelling passes for another (a
+# leading //, a link, an alias of the worktree): the real path of every
+# prefix that exists, the prefix itself first, walked up to /. A prefix
+# that does not exist ends the walk (nothing below it lies in the worktree,
+# so nothing the run writes can appear there); a link that resolves to
+# nothing cannot be judged.
 door() {
-  local v e p l here_p here_l
-  for v in $(compgen -e); do
-    case $v in
-    PATH | HOME | USER | LOGNAME | LANG | LC_* | TZ | TERM | TMPDIR | XDG_RUNTIME_DIR | SSH_AUTH_SOCK | GNUPGHOME | GPG_TTY | GH_TOKEN | GH_HOST | LAND_*) ;;
-    *) unset "$v" ;;
-    esac
-  done
-  here_p=$(pwd -P) && here_l=$(pwd -L) || return 1
-  outside() { [[ $1/ != "$here_p"/* && $1/ != "$here_l"/* ]]; }
-  # judge NAME VALUE: VALUE an absolute directory outside the worktree, by
-  # both paths; one that does not exist yet by its name.
+  local v e
+  [[ -e ./.git ]] || { printf 'land: run from the worktree'"'"'s top, the directory that holds its .git\n' >&2; return 1; }
   judge() {
-    [[ $2 == /* ]] || { printf 'land: %s entry "%s" is not absolute\n' "$1" "$2" >&2; return 1; }
-    if p=$(cd -P -- "$2" 2>/dev/null && pwd -P) && l=$(cd -L -- "$2" 2>/dev/null && pwd -L); then
-      outside "$p" && outside "$l" && return 0
-    elif outside "$2"; then
-      return 0
-    fi
-    printf 'land: %s entry "%s" lies in the worktree, which the pull request controls\n' "$1" "$2" >&2
-    return 1
+    local rest=$2 pre="" c p
+    [[ $rest == /* ]] || { printf 'land: %s entry "%s" is not absolute\n' "$1" "$2" >&2; return 1; }
+    while :; do
+      while [[ $rest == /* ]]; do rest=${rest#/}; done
+      [[ -n $rest ]] || return 0
+      c=${rest%%/*}
+      rest=${rest#"$c"}
+      pre+=/$c
+      if [[ ! -e $pre ]]; then
+        [[ ! -L $pre ]] || { printf 'land: %s entry "%s" holds a link that resolves to nothing\n' "$1" "$2" >&2; return 1; }
+        return 0
+      fi
+      [[ -d $pre ]] || return 0
+      p=$(cd -P -- "$pre" 2>/dev/null && pwd -P) || { printf 'land: %s entry "%s" cannot be judged\n' "$1" "$2" >&2; return 1; }
+      while [[ -n $p && $p != / ]]; do
+        if [[ $p -ef . ]]; then
+          printf 'land: %s entry "%s" lies in the worktree, which the pull request controls\n' "$1" "$2" >&2
+          return 1
+        fi
+        p=${p%/*}
+      done
+    done
   }
   # An empty entry is the working directory; read splits one line only.
   [[ -n $PATH && $PATH != :* && $PATH != *: && $PATH != *::* ]] || { printf 'land: PATH has an empty entry, the worktree\n' >&2; return 1; }
@@ -102,13 +114,32 @@ door() {
   [[ -z ${SSH_AUTH_SOCK:-} ]] || judge SSH_AUTH_SOCK "${SSH_AUTH_SOCK%/*}" || return 1
 }
 
+# reenter — once the door is judged, the script runs again on an
+# environment of the variables it needs and nothing else: env -i drops what
+# the shell cannot name (BASH_FUNC_x%%, A-B), which its children would
+# still inherit.
+reenter() {
+  local v dir0 me
+  local -a kept=()
+  for v in $(compgen -e); do
+    case $v in
+    LAND_DOOR) ;;
+    PATH | HOME | USER | LOGNAME | LANG | LC_* | TZ | TERM | TMPDIR | XDG_RUNTIME_DIR | SSH_AUTH_SOCK | GNUPGHOME | GPG_TTY | GH_TOKEN | GH_HOST | LAND_*) kept+=("$v=${!v}") ;;
+    esac
+  done
+  case $0 in */*) dir0=${0%/*} ;; *) dir0=. ;; esac
+  me="$(cd -P -- "$dir0" && pwd -P)/${0##*/}" || return 1
+  exec /usr/bin/env -i "${kept[@]}" "LAND_DOOR=$$" "$BASH" -p "$me" "$@"
+}
+
 main() {
   local pr=${1:-} body=${2:-}
   if ! [[ $pr =~ ^[1-9][0-9]*$ ]] || [ $# -gt 2 ]; then
-    echo "usage: env -i <variables> bash -p <main's copy of scripts/ci/land.sh> <pr> [body-file]" >&2
+    echo "usage: /usr/bin/env -i <variables> /bin/bash -p <main's copy of scripts/ci/land.sh> <pr> [body-file]" >&2
     return 2
   fi
   door || return 2
+  [[ ${LAND_DOOR:-} == "$$" ]] || { reenter "$@"; return 2; }
   local R=${LAND_REPO:-iterion-cloud/iterion} poll=${LAND_POLL:-30} polls=${LAND_POLLS:-240}
   local actions=15368 self=scripts/ci/land.sh
   local tool
@@ -156,7 +187,7 @@ main() {
   fi
   git -C "$top" fetch -q origin main || { echo "land: cannot fetch origin main" >&2; return 2; }
   if [ "$(git -C "$top" hash-object --no-filters -- "$me")" != "$(git -C "$top" rev-parse -q --verify "origin/main:$self")" ]; then
-    echo "land: $0 is not main's $self: run main's copy (git show origin/main:$self > <file>; env -i <variables> bash -p <file> $*)" >&2
+    echo "land: $0 is not main's $self: run main's copy (git show origin/main:$self > <file>; /usr/bin/env -i <variables> /bin/bash -p <file> $*)" >&2
     return 2
   fi
   facts=$(gh pr view "$pr" -R "$R" --json baseRefName,headRefName,isCrossRepository --jq '.baseRefName+" "+.headRefName+" "+(.isCrossRepository|tostring)') ||
@@ -167,7 +198,7 @@ main() {
   local tmpl=""
   if [ -n "$body" ]; then tmpl="$body.tmpl"; cp -- "$body" "$tmpl" || return 2; fi
 
-  local note="" round st H WANT NWANT r c ok done_n i M B shared rd T n gline adv merr
+  local note="" round st H WANT NWANT r c ok done_n i M B shared rd T n gline adv merr rerr verdict
   local lock="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/iterion-land-${R//\//-}.lock"
   for round in 1 2 3 4 5 6 7 8 9; do
     [ "$round" -le 8 ] || { say "LAND no-merge main-kept-moving"; return 1; }
@@ -205,9 +236,10 @@ main() {
       if [ -n "$shared" ]; then
         say "main ${B:0:9}..${M:0:9} shares paths with the PR: $shared- rebase, push, CI again"
         [ -z "$(git -C "$top" status --porcelain --untracked-files=no)" ] || { say "LAND no-merge worktree-dirty"; return 1; }
-        if ! git -C "$top" rebase -q --no-update-refs "$M"; then
+        if ! rerr=$(git -C "$top" rebase -q --no-update-refs "$M" 2>&1); then
+          if [ -n "$(git -C "$top" ls-files -u)" ]; then verdict=rebase-conflict; else verdict="rebase-failed: $(head -1 <<<"$rerr")"; fi
           git -C "$top" rebase --abort
-          say "LAND no-merge rebase-conflict"; return 1
+          say "LAND no-merge $verdict"; return 1
         fi
         rd=$(git -C "$top" range-diff -s "$B..$H" "$M..HEAD"); echo "$rd"
         if [ -z "$rd" ] || grep -qvE '^ *[0-9]+: +[0-9a-f]+ = +[0-9]+: +[0-9a-f]+ ' <<<"$rd"; then

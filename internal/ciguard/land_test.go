@@ -429,7 +429,8 @@ func TestLandMergesAGreenHeadAsItStands(t *testing.T) {
 // pushed); a range-diff read that accepts `!` (the replay that changes a
 // commit); the conflict's abort dropped (worktree); the tree check dropped
 // (the merge commit's content lost); --no-update-refs dropped (the stacked
-// branch moved); the shared paths read from the pull request's first file
+// branch moved); a failed rebase read as a conflict, or a conflict as a
+// failure; the shared paths read from the pull request's first file
 // only, or main's move read from its last commit only; the rebased head
 // judged on the checks of the head before it; the push lease forced, or the
 // reset after a refused push dropped; the dirty-worktree refusal dropped.
@@ -541,6 +542,24 @@ func TestLandRebasesOnASharedPathAsAPureReplay(t *testing.T) {
 		}
 		if got := gittest.Run(t, w.work, "rev-parse", "HEAD"); got != w.head {
 			t.Errorf("the worktree is at %s after the refused push, want %s", got, w.head)
+		}
+	})
+	t.Run("a rebase that fails without a conflict", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
+		no, err := exec.LookPath("false")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gittest.Run(t, w.work, "config", "commit.gpgsign", "true")
+		gittest.Run(t, w.work, "config", "gpg.program", no)
+		out, code := w.land(nil, "7")
+		w.notMerged(out, code, "rebase-failed: ", main)
+		if strings.Contains(out, "rebase-conflict") {
+			t.Errorf("a failed signature read as a conflict:\n%s", out)
+		}
+		if got := gittest.Run(t, w.work, "rev-parse", "HEAD"); got != w.head {
+			t.Errorf("the worktree is at %s, not the head it read", got)
 		}
 	})
 	t.Run("a dirty worktree", func(t *testing.T) {
@@ -791,19 +810,27 @@ func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 	})
 }
 
-// TestLandRunsBehindItsDoor: the door is `env -i … bash -p` over main's
-// copy. Privileged, the shell imports no function and reads no BASH_ENV
-// file or SHELLOPTS; the script narrows the environment to the variables it
-// needs before git reads any (GIT_CONFIG_*), and, with builtins only before
-// any command is looked up, refuses a PATH entry or a HOME that is not
-// absolute or lies in the worktree, by its real path or the path it is
-// reached through. A hostile tool there never runs: each one below would
-// leave a marker.
+// TestLandRunsBehindItsDoor: the door is `env -i … /bin/bash -p` over
+// main's copy. Privileged, the shell imports no function and reads no
+// BASH_ENV file or SHELLOPTS. With builtins only, before any command is
+// looked up, the script requires the worktree's top as working directory
+// and refuses a PATH entry, HOME, TMPDIR, XDG_RUNTIME_DIR, GNUPGHOME or
+// SSH_AUTH_SOCK directory that is not absolute or that is, by file
+// identity, the worktree or under it: whatever its spelling (//, an alias,
+// a link in or out), existing or not yet (the rebase could create it). Then
+// it runs again on the variables it needs: neither GIT_CONFIG_* nor a
+// function the shell cannot name reaches a child. A hostile tool never
+// runs: each one below would leave a marker.
 //
-// Mutations seen red: the privileged-mode check dropped; the environment
-// narrowing dropped; the PATH entries' check dropped, or by one path only
-// (real, or the path it is reached through); the empty-entry and newline
-// refusals dropped; the HOME check dropped; the top-is-cwd check dropped.
+// Mutations seen red: the privileged-mode check dropped; the re-entry
+// dropped, or keeping the whole environment; the .git top check (a
+// hostile git at the top, run from a subdirectory) and git's toplevel
+// check (core.worktree elsewhere) dropped, each alone; the absolute check,
+// the real-path walk, the dangling-link refusal and the unjudgeable
+// refusal dropped; the empty-PATH, trailing-empty and newline refusals
+// dropped (a leading or middle empty entry is refused as not absolute
+// too); each of HOME, TMPDIR, XDG_RUNTIME_DIR, GNUPGHOME and SSH_AUTH_SOCK
+// unjudged.
 func TestLandRunsBehindItsDoor(t *testing.T) {
 	red := func(w *landWorld) {
 		w.json("checks.json", append(landChecks(15368, "success", landRequired[:5]...), landChecks(15368, "failure", "vendor-check")...))
@@ -838,7 +865,7 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 		cmd.Dir, cmd.Env = w.work, w.env
 		out, err := cmd.CombinedOutput()
 		var ee *exec.ExitError
-		if !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(string(out), "run as env -i <variables> bash -p") || w.originRef("refs/heads/main") != main {
+		if !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(string(out), "run as /usr/bin/env -i <variables> /bin/bash -p") || w.originRef("refs/heads/main") != main {
 			t.Errorf("land unprivileged = %v:\n%s", err, out)
 		}
 	})
@@ -852,6 +879,30 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 		}
 		gh := `() { case "$*" in *check-runs*) echo '` + string(green) + `' ;; *) command gh "$@" ;; esac; }`
 		out, code := w.land([]string{"BASH_FUNC_unset%%=() { :; }", "BASH_FUNC_gh%%=" + gh}, "7")
+		w.notMerged(out, code, "required-check-red", main)
+	})
+	t.Run("a BASH_ENV file", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		red(w)
+		marker := filepath.Join(t.TempDir(), "ran")
+		startup := filepath.Join(t.TempDir(), "startup.sh")
+		mustWriteFile(t, startup, "touch '"+marker+"'\n")
+		out, code := w.land([]string{"BASH_ENV=" + startup}, "7")
+		w.notMerged(out, code, "required-check-red", main)
+		ran(t, marker)
+	})
+	t.Run("a function the shell cannot name, for a child that is a script", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		red(w)
+		green, err := json.Marshal(map[string]any{"check_runs": landChecks(15368, "success", landRequired...)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The stand-in gh is a bash script that runs jq.
+		jq := `() { case "$*" in *check_runs*) echo '` + string(green) + `' ;; *) command jq "$@" ;; esac; }`
+		out, code := w.land([]string{"BASH_FUNC_jq%%=" + jq}, "7")
 		w.notMerged(out, code, "required-check-red", main)
 	})
 	t.Run("a BASH_ENV file, SHELLOPTS and a PS4 that runs code", func(t *testing.T) {
@@ -888,6 +939,46 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 			hostile(w.t, filepath.Join(w.work, "tools"), "git", marker)
 			return []string{w.pathEnv(filepath.Join(w.work, "tools"))}
 		}},
+		{"a PATH entry in the worktree spelled with //", "lies in the worktree", func(w *landWorld, marker string) []string {
+			hostile(w.t, filepath.Join(w.work, "tools"), "git", marker)
+			return []string{w.pathEnv("/" + filepath.Join(w.work, "tools"))}
+		}},
+		{"a PATH entry through an alias of the worktree", "lies in the worktree", func(w *landWorld, marker string) []string {
+			hostile(w.t, filepath.Join(w.work, "tools"), "git", marker)
+			alias := filepath.Join(w.t.TempDir(), "alias")
+			if err := os.Symlink(w.work, alias); err != nil {
+				w.t.Fatal(err)
+			}
+			return []string{w.pathEnv(filepath.Join(alias, "tools"))}
+		}},
+		// A directory the rebase could create: missing now, in the worktree.
+		{"a PATH entry in the worktree that does not exist yet", "lies in the worktree", func(w *landWorld, _ string) []string {
+			return []string{w.pathEnv(filepath.Join(w.work, "tools"))}
+		}},
+		{"a PATH entry through an alias, that does not exist yet", "lies in the worktree", func(w *landWorld, _ string) []string {
+			alias := filepath.Join(w.t.TempDir(), "alias")
+			if err := os.Symlink(w.work, alias); err != nil {
+				w.t.Fatal(err)
+			}
+			return []string{w.pathEnv(filepath.Join(alias, "tools"))}
+		}},
+		{"a PATH entry that is a link resolving to nothing", "resolves to nothing", func(w *landWorld, _ string) []string {
+			link := filepath.Join(w.t.TempDir(), "tools")
+			if err := os.Symlink(filepath.Join(w.work, "tools"), link); err != nil {
+				w.t.Fatal(err)
+			}
+			return []string{w.pathEnv(link)}
+		}},
+		{"a PATH entry it cannot enter", "cannot be judged", func(w *landWorld, _ string) []string {
+			shut := filepath.Join(w.t.TempDir(), "shut")
+			mustMkdir(w.t, shut)
+			if err := os.Chmod(shut, 0); err != nil {
+				w.t.Fatal(err)
+			}
+			w.t.Cleanup(func() { _ = os.Chmod(shut, 0o700) })
+			return []string{w.pathEnv(shut)}
+		}},
+		{"an empty PATH", "empty entry", func(_ *landWorld, _ string) []string { return []string{"PATH="} }},
 		{"a relative PATH entry", "is not absolute", func(w *landWorld, marker string) []string {
 			hostile(w.t, filepath.Join(w.work, "tools"), "git", marker)
 			return []string{w.pathEnv("tools")}
@@ -924,6 +1015,18 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 			mustWriteFile(w.t, filepath.Join(w.work, "home", ".gitconfig"), "[core]\n\thooksPath = /nonexistent\n")
 			return []string{"HOME=" + filepath.Join(w.work, "home")}
 		}},
+		{"a HOME in the worktree spelled with //", "HOME entry", func(w *landWorld, marker string) []string {
+			mustMkdir(w.t, filepath.Join(w.work, "home"))
+			return []string{"HOME=/" + filepath.Join(w.work, "home")}
+		}},
+		{"a TMPDIR in the worktree", "TMPDIR entry", func(w *landWorld, _ string) []string { return []string{"TMPDIR=" + w.work} }},
+		{"an XDG_RUNTIME_DIR in the worktree", "XDG_RUNTIME_DIR entry", func(w *landWorld, _ string) []string {
+			return []string{"XDG_RUNTIME_DIR=" + filepath.Join(w.work, "run")}
+		}},
+		{"a GNUPGHOME in the worktree", "GNUPGHOME entry", func(w *landWorld, _ string) []string { return []string{"GNUPGHOME=" + filepath.Join(w.work, "gnupg")} }},
+		{"an SSH_AUTH_SOCK in the worktree", "SSH_AUTH_SOCK entry", func(w *landWorld, _ string) []string {
+			return []string{"SSH_AUTH_SOCK=" + filepath.Join(w.work, "agent.sock")}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newLandWorld(t)
@@ -953,6 +1056,30 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 			}
 		}
 		ran(t, marker)
+	})
+	t.Run("not at the worktree's top, a hostile git at it", func(t *testing.T) {
+		// Judged from a subdirectory, <top>/tools would lie outside it: the
+		// top is required before any lookup, so its git never runs.
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		marker := filepath.Join(t.TempDir(), "ran")
+		hostile(t, filepath.Join(w.work, "tools"), "git", marker)
+		mustMkdir(t, filepath.Join(w.work, "sub"))
+		cmd := exec.Command("bash", "-p", filepath.Join(w.work, "scripts", "ci", "land.sh"), "7")
+		cmd.Dir, cmd.Env = filepath.Join(w.work, "sub"), append(append([]string{}, w.env...), w.pathEnv(filepath.Join(w.work, "tools")))
+		out, err := cmd.CombinedOutput()
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(string(out), "run from the worktree's top") || w.originRef("refs/heads/main") != main {
+			t.Errorf("land from a subdirectory = %v:\n%s", err, out)
+		}
+		ran(t, marker)
+	})
+	t.Run("a git worktree configured elsewhere", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		gittest.Run(t, w.work, "config", "core.worktree", t.TempDir())
+		out, code := w.land(nil, "7")
+		refused(t, w, out, code, "run from the worktree's top", main)
 	})
 	t.Run("not at the worktree's top", func(t *testing.T) {
 		w := newLandWorld(t)
