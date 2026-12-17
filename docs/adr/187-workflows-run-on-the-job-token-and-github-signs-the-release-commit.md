@@ -841,6 +841,22 @@ of `v*` tags, not their creation (#4427). The owner decided on 2026-12-17:
 - A `release/*` ruleset (creation restricted, pull request, no force push,
   no deletion, the app as bypass) is set beside it, so no writer can open a
   line the flow would release on.
+- This supersedes the 2026-12-14 rule that the tag is never created with the
+  app's token. A tag the app creates is a push by an app, which starts the
+  `push: tags` runs of `release.yml`, `release-images.yml` and `image.yml`
+  unless their head commit's message carries a skip instruction: the
+  release commit's `[skip ci]` paragraph is what keeps those runs from
+  starting a second time beside the dispatches. GitHub documents the skip for
+  pushes, not for tags in particular, so the first release cut after this
+  change is watched: each tag workflow must run exactly once, as the
+  dispatch (`releaseflow`'s dispatch reader lists `workflow_dispatch` runs
+  only, and would not see a duplicate).
+- reconcile-tag runs the helper's `reconcile-tag` subcommand, which requires
+  the app's token: an empty token fails the job rather than defer again and
+  end green. The jobs after it carry a status function and require each job
+  they need to have succeeded, since GitHub applies a skip to every job down
+  the chain — a skipped reconcile-tag would otherwise skip prepare and
+  publish in every run.
 - Requiring an approval on `main` was considered and withdrawn: the owner is
   the only writer and authors every pull request, GitHub forbids approving
   one's own, and every merge would go through the admin bypass, which skips

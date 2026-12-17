@@ -135,8 +135,11 @@ var statusFunction = regexp.MustCompile(`\b(success|failure|always|cancelled)\(\
 
 // jobRunner answers whether each job of jobs runs on an event, the way GitHub
 // decides it: a job whose `if:` carries no status-check function runs only
-// when every job it `needs:` concluded success — one that skipped or failed
-// skips it — and then only when its condition holds; a job whose `if:` does
+// when every job up its `needs:` chain concluded success — one that skipped
+// or failed anywhere upstream skips it, even behind a job that ran on a
+// status function ("a failure or skip applies to all jobs in the dependency
+// chain from the point of failure or skip onwards") — and then only when its
+// condition holds; a job whose `if:` does
 // carry one (`!cancelled()`) runs on its condition alone. A decider's result
 // comes from the event's `needs` context, which the event models; any other
 // job needed concludes success where it runs and skipped where it does not.
@@ -156,6 +159,19 @@ func jobRunner(t *testing.T, jobs map[string]map[string]any, github, needs map[s
 		}
 		return "skipped"
 	}
+	// chainSucceeded: every job up job's needs chain concluded success; a
+	// decider's own needs are the event's, not modelled.
+	var chainSucceeded func(job string) bool
+	chainSucceeded = func(job string) bool {
+		needed, _ := jobs[job]["needs"].([]any)
+		for _, n := range needed {
+			name := fmt.Sprint(n)
+			if result(name) != "success" || (!deciderJobs[name] && !chainSucceeded(name)) {
+				return false
+			}
+		}
+		return true
+	}
 	runs = func(job string) bool {
 		if v, ok := memo[job]; ok {
 			return v
@@ -172,15 +188,7 @@ func jobRunner(t *testing.T, jobs map[string]map[string]any, github, needs map[s
 			t.Fatalf("no job %q", job)
 		}
 		cond := str(def["if"])
-		got := true
-		if !statusFunction.MatchString(cond) {
-			needed, _ := def["needs"].([]any)
-			for _, n := range needed {
-				if result(fmt.Sprint(n)) != "success" {
-					got = false
-				}
-			}
-		}
+		got := statusFunction.MatchString(cond) || chainSucceeded(job)
 		if got && strings.TrimSpace(cond) != "" {
 			v, err := evalContexts(cond, github, needs)
 			if err != nil {
@@ -207,6 +215,11 @@ func TestTheJobRunnerReadsGitHubsNeedsRule(t *testing.T) {
 		"transitive":    {"needs": []any{"plain"}},
 		"behind-gate":   {"needs": []any{heavyGateJob}},
 		heavyGateJob:    {"if": heavyGateIf},
+		// A skip up the chain reaches a job without a status function even
+		// behind one that ran on its own (skylines-project/skylines runs
+		// 48980256617 and 48981870599, #4427).
+		"behind-status": {"needs": []any{"status"}, "if": "github.event_name == 'push'"},
+		"status-behind": {"needs": []any{"status"}, "if": "${{ !cancelled() && github.event_name == 'push' }}"},
 	}
 	github := map[string]any{"event_name": "push", "event": map[string]any{}}
 	for _, tc := range []struct {
@@ -222,6 +235,8 @@ func TestTheJobRunnerReadsGitHubsNeedsRule(t *testing.T) {
 		{"behind-gate", "success", true},
 		{"behind-gate", "failure", false},
 		{"behind-gate", "skipped", false},
+		{"behind-status", "success", false},
+		{"status-behind", "success", true},
 	} {
 		runs, _ := jobRunner(t, jobs, github, gateNeeds(tc.gate, ""))
 		if got := runs(tc.job); got != tc.wants {

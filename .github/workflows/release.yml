@@ -4,8 +4,10 @@ on:
   push:
     tags:
       - "v*"
-  # version.yml writes the tag with the job's own token, whose push starts no
-  # run, and dispatches this workflow at the tag (ADR-187). A dispatch can
+  # version.yml creates the tag with the release app's token (the only actor
+  # ruleset 29414691 lets create a v* tag, #4427) on a release commit whose
+  # `[skip ci]` keeps that push from starting this workflow, and dispatches
+  # it at the tag (ADR-187). A dispatch can
   # name any ref: the ref job below refuses everything but a release tag,
   # and every job that signs, uploads or pushes needs it.
   workflow_dispatch:

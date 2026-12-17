@@ -261,13 +261,15 @@ jobs:
           permission-contents: write
 
       - name: Finish the releases left for their tag
-        # The same reconciliation, now holding the app's token: it proves
-        # each pending release again, writes its tag, then every later stage.
-        id: reconcile
+        # The same reconciliation, now holding the app's token, which
+        # reconcile-tag requires (an empty token fails rather than defers
+        # again): it proves each pending release again, writes its tag, then
+        # every later stage.
+        id: finish
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_COMMIT_TOKEN: ${{ steps.committer.outputs.token }}
-        run: '"${RUNNER_TEMP}/release-guards/releaseflow" reconcile -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh"'
+        run: '"${RUNNER_TEMP}/release-guards/releaseflow" reconcile-tag -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh"'
 
   # Decides whether to cut, and what: main's scripts and helper, read-only.
   # It waits for reconcile-tag, which a run without a deferred tag skips: a
@@ -417,7 +419,10 @@ jobs:
   # section's text out of the file, nothing else.
   prepare:
     needs: gate
-    if: needs.gate.outputs.base != ''
+    # A status function, so that a skipped reconcile-tag — every run without
+    # a deferred tag — does not skip this job: GitHub applies a skip or a
+    # failure to every job down the chain, not to the direct needs alone.
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -483,7 +488,8 @@ jobs:
   # Writes the release it derives itself. Main's helper, nothing else.
   publish:
     needs: [reconcile, gate, prepare]
-    if: needs.prepare.outputs.version != ''
+    # As prepare's: a skipped reconcile-tag upstream must not skip it.
+    if: ${{ !cancelled() && needs.reconcile.result == 'success' && needs.gate.result == 'success' && needs.prepare.result == 'success' && needs.prepare.outputs.version != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # The release app's key lives in this environment, which only main's
@@ -553,8 +559,9 @@ jobs:
       # The release app's installation token (ADR-187): the one identity
       # main's ruleset lets write without a pull request. Narrowed to this
       # repository's contents, handed to the next step alone, which writes
-      # the release commit with it and everything else with the job token.
-      # The action revokes it when the job ends.
+      # the release commit and the tag's ref with it (the only actor the tag
+      # ruleset lets create a v* tag, #4427) and everything else with the job
+      # token. The action revokes it when the job ends.
       - name: Mint the release commit token
         id: committer
         if: steps.intent.outputs.cut == 'true'

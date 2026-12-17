@@ -44,10 +44,10 @@
 // Environment: GITHUB_API_URL, GITHUB_GRAPHQL_URL, GITHUB_SERVER_URL,
 // GITHUB_REPOSITORY (set by Actions) and GH_TOKEN, for every subcommand but
 // collect, which reads the checkout only; GITHUB_RUN_ID and
-// RELEASE_COMMIT_TOKEN for publish, and RELEASE_COMMIT_TOKEN for reconcile in
-// the reconcile-tag job — the release app's installation token, which writes
-// the release commit and the release tag's ref, nothing else (ADR-187,
-// #4427).
+// RELEASE_COMMIT_TOKEN for publish and reconcile-tag (reconcile with the
+// token, run by the reconcile-tag job) — the release app's installation
+// token, which writes the release commit and the release tag's ref, nothing
+// else (ADR-187, #4427).
 package main
 
 import (
@@ -131,14 +131,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	// Each subcommand's flags; those named in optional may be empty (an
 	// automatic run has no input, a dispatch no proven commit).
 	flags := map[string][]string{
-		"reconcile":  {"latest-script", "hold-script"},
-		"plan":       {"branch", "event", "input", "proven", "hold-script"},
-		"collect":    {"out", "recommended"},
-		"intent":     {"dir", "base", "branch", "event", "input", "proven", "hold-script", "out"},
-		"publish":    {"dir", "base", "branch", "event", "input", "proven", "latest-script", "hold-script", "intent"},
-		"verify-tag": {"ref", "sha", "hold-script"},
-		"retract":    {"version"},
-		"notes":      {"version", "repo"},
+		"reconcile": {"latest-script", "hold-script"},
+		// reconcile with the release app's token, which it requires: the
+		// reconcile-tag job, which writes the tags reconcile deferred.
+		"reconcile-tag": {"latest-script", "hold-script"},
+		"plan":          {"branch", "event", "input", "proven", "hold-script"},
+		"collect":       {"out", "recommended"},
+		"intent":        {"dir", "base", "branch", "event", "input", "proven", "hold-script", "out"},
+		"publish":       {"dir", "base", "branch", "event", "input", "proven", "latest-script", "hold-script", "intent"},
+		"verify-tag":    {"ref", "sha", "hold-script"},
+		"retract":       {"version"},
+		"notes":         {"version", "repo"},
 	}
 	optional := map[string]bool{"input": true, "proven": true, "recommended": true}
 	names, ok := flags[sub]
@@ -192,17 +195,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		f.gh, f.git, f.repo = gh, r, gh.repo
 		f.runID = os.Getenv("GITHUB_RUN_ID")
 	}
-	// publish always writes with the release app's token; reconcile does
-	// in the reconcile-tag job, which mints it, and defers the tags it
-	// cannot write in the reconcile job, which holds none.
-	if sub == "publish" || (sub == "reconcile" && os.Getenv("RELEASE_COMMIT_TOKEN") != "") {
+	// publish and reconcile-tag write with the release app's token and
+	// require it; reconcile holds none, and defers the tags it cannot write.
+	if sub == "publish" || sub == "reconcile-tag" {
 		c, err := newCommitter()
 		if err != nil {
 			return err
 		}
 		f.committer = c
 	}
-	if sub == "intent" || sub == "publish" || sub == "reconcile" || sub == "verify-tag" {
+	if sub == "intent" || sub == "publish" || sub == "reconcile" || sub == "reconcile-tag" || sub == "verify-tag" {
 		// The header is main's: the workflow runs the helper from main's
 		// checkout.
 		src, err := os.ReadFile("scripts/changelog-writer.mjs")
@@ -214,7 +216,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	switch sub {
-	case "reconcile":
+	case "reconcile", "reconcile-tag":
 		return f.reconcile(ctx, stdout)
 	case "plan":
 		p, err := f.plan(ctx, get("branch"), get("event"), get("input"), get("proven"), "")

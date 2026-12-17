@@ -103,10 +103,11 @@ var (
 // next run's reconcile finishes from the pending marker.
 type flow struct {
 	gh *client
-	// committer writes the release commit and nothing else: a client on the
-	// release app's installation token, the one identity main's ruleset lets
-	// write without a pull request (ADR-187). Every other call goes through
-	// gh, the job token.
+	// committer writes the release commit and the release tag's ref, nothing
+	// else: a client on the release app's installation token, the one
+	// identity main's ruleset lets write without a pull request and the tag
+	// ruleset lets create a v* tag (ADR-187, #4427). Every other call goes
+	// through gh, the job token.
 	committer *client
 	git       repo
 	repo      string // owner/name

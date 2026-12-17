@@ -13,8 +13,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The release app's token (ADR-187, amendment of 2026-12-14) writes the
-// release commit and nothing else. Its key is a secret of the environment
+// The release app's token (ADR-187, amendments of 2026-12-14 and 2026-12-17)
+// writes the release commit and the release tag's ref, nothing else. Its key
+// is a secret of the environment
 // `release`, which every job whose run is on main may enter; once main
 // requires checks, this guard (run by `test`) is the one barrier between a
 // pull request and a key that bypasses them. It reads every workflow as YAML
@@ -88,7 +89,7 @@ var reconcileTagSteps = []struct{ step, uses string }{
 	{"", "actions/setup-go@"},
 	{"helper", ""},
 	{releaseMintStepID, releaseMintAction},
-	{"reconcile", ""},
+	{"finish", ""},
 }
 
 // keyJob is a version.yml job that enters the environment holding the
@@ -103,7 +104,7 @@ type keyJob struct {
 // keyJobs are the only jobs that may enter the environment.
 var keyJobs = map[string]keyJob{
 	publishJob:      {steps: publishSteps, stepsRefs: publishStepsRefs, refsText: "steps.intent.outputs.cut", writeStep: releaseWriteStepID},
-	"reconcile-tag": {steps: reconcileTagSteps, stepsRefs: map[string]bool{releaseMintTokenRef: true}, refsText: "nothing but the token", writeStep: "reconcile"},
+	"reconcile-tag": {steps: reconcileTagSteps, stepsRefs: map[string]bool{releaseMintTokenRef: true}, refsText: "nothing but the token", writeStep: "finish"},
 }
 
 // namedSecret is the one shape of a secrets reference that reads a single,
@@ -477,22 +478,44 @@ func TestTheReleaseAppGuardRefusesEachBreach(t *testing.T) {
 		{"workflow defaults", "version.yml", "permissions: {}\n", "permissions: {}\ndefaults:\n  run:\n    shell: bash {0}\n", "workflow-level `defaults:`"},
 		{"an external reusable workflow", "other.yml", "    runs-on: ubuntu-latest\n    ENV\n    steps:\n      - run: echo \"$S\"\n        env:\n          S: VALUE\n", "    uses: someone/else/.github/workflows/x.yml@main\n    secrets: inherit\n", "outside this repository"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			files := map[string][]byte{"version.yml": []byte(version)}
-			if tc.file == "version.yml" {
-				if !strings.Contains(version, tc.old) {
-					t.Fatalf("the breach's anchor %q is not in version.yml: keep this table in step", tc.old)
+		// A breach anchored in text every key job carries is applied to each
+		// key job in turn, inside that job's own block: the first match
+		// alone would test one job and leave the other unwitnessed.
+		targets := []string{""}
+		if tc.file == "version.yml" {
+			var holders []string
+			for _, job := range slices.Sorted(maps.Keys(keyJobs)) {
+				if start, end := jobBlock(t, version, job); strings.Contains(version[start:end], tc.old) {
+					holders = append(holders, job)
 				}
-				files["version.yml"] = []byte(strings.Replace(version, tc.old, tc.new, 1))
-			} else {
-				breached := strings.Replace(other, tc.old, tc.new, 1)
-				files[tc.file] = []byte(strings.NewReplacer("ENV", "", "VALUE", "x").Replace(breached))
 			}
-			findings := releaseAppFindings(t, files)
-			if !slices.ContainsFunc(findings, func(f string) bool { return strings.Contains(f, tc.want) }) {
-				t.Errorf("the breach %q is not named (want %q); findings: %q", tc.name, tc.want, findings)
+			if len(holders) > 1 {
+				targets = holders
 			}
-		})
+		}
+		for _, job := range targets {
+			t.Run(strings.TrimSpace(tc.name+" "+job), func(t *testing.T) {
+				files := map[string][]byte{"version.yml": []byte(version)}
+				switch {
+				case tc.file != "version.yml":
+					breached := strings.Replace(other, tc.old, tc.new, 1)
+					files[tc.file] = []byte(strings.NewReplacer("ENV", "", "VALUE", "x").Replace(breached))
+				case job != "":
+					files["version.yml"] = []byte(replaceInJob(t, version, job, tc.old, tc.new))
+				default:
+					if !strings.Contains(version, tc.old) {
+						t.Fatalf("the breach's anchor %q is not in version.yml: keep this table in step", tc.old)
+					}
+					files["version.yml"] = []byte(strings.Replace(version, tc.old, tc.new, 1))
+				}
+				findings := releaseAppFindings(t, files)
+				if !slices.ContainsFunc(findings, func(f string) bool {
+					return strings.Contains(f, tc.want) && (job == "" || strings.Contains(f, job))
+				}) {
+					t.Errorf("the breach %q in %q is not named (want %q naming the job); findings: %q", tc.name, job, tc.want, findings)
+				}
+			})
+		}
 	}
 	// GitHub's recommended same-repository spelling resolves like `./`.
 	callee := "name: callee\non: workflow_call\njobs:\n  c:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
@@ -506,4 +529,32 @@ func TestTheReleaseAppGuardRefusesEachBreach(t *testing.T) {
 	if f := releaseAppFindings(t, map[string][]byte{"version.yml": []byte(version), "other.yml": []byte(strings.NewReplacer("ENV", "", "VALUE", "x").Replace(other))}); len(f) != 0 {
 		t.Errorf("the unbreached baseline has findings: %q", f)
 	}
+}
+
+// jobBlock is the span of job's block in a workflow: from its `  job:` line
+// to the next job.
+func jobBlock(t *testing.T, src, job string) (start, end int) {
+	t.Helper()
+	start = strings.Index(src, "\n  "+job+":\n")
+	if start < 0 {
+		t.Fatalf("version.yml has no job %q", job)
+	}
+	start++
+	end = len(src)
+	if m := regexp.MustCompile(`\n  [A-Za-z0-9_-]+:\n`).FindStringIndex(src[start+len(job)+3:]); m != nil {
+		end = start + len(job) + 3 + m[0]
+	}
+	return start, end
+}
+
+// replaceInJob replaces the first old inside job's block of a workflow, and
+// fails when the block lacks it.
+func replaceInJob(t *testing.T, src, job, old, new string) string {
+	t.Helper()
+	start, end := jobBlock(t, src, job)
+	block := src[start:end]
+	if !strings.Contains(block, old) {
+		t.Fatalf("the breach's anchor %q is not in version.yml's %s job", old, job)
+	}
+	return src[:start] + strings.Replace(block, old, new, 1) + src[end:]
 }

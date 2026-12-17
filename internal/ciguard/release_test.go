@@ -314,6 +314,12 @@ func TestThePrepareJobIsUntrustedByConstruction(t *testing.T) {
 // directory. Nothing of the event, the token, the secrets, the vars.
 var prepareExpression = regexp.MustCompile(`^(?:needs\.gate\.outputs\.[a-z_]+|steps\.[a-z_]+\.outputs\.[a-z_]+|runner\.temp)$`)
 
+// prepareJobIfExpression is what prepare's job-level `if:` may read besides:
+// the gate's result and cancelled(), the status function that keeps a
+// skipped reconcile-tag upstream from skipping it. GitHub evaluates that
+// condition before the job starts; the job's own steps get neither.
+var prepareJobIfExpression = regexp.MustCompile(`^(?:needs\.gate\.outputs\.[a-z_]+|needs\.gate\.result|cancelled\()$`)
+
 // prepareContexts lists the context references of an expression, string
 // literals dropped: each dotted or indexed name, and each function call.
 func prepareContexts(expr string) []string {
@@ -339,11 +345,15 @@ func prepareFindings(t *testing.T, src []byte) []string {
 	node := doc.Jobs[prepareJob]
 	var findings []string
 	var walk func(n *yaml.Node, key string)
+	jobIf := (*yaml.Node)(nil)
 	walk = func(n *yaml.Node, key string) {
 		switch n.Kind {
 		case yaml.MappingNode:
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				walk(n.Content[i], "")
+				if n == &node && n.Content[i].Value == "if" {
+					jobIf = n.Content[i+1]
+				}
 				walk(n.Content[i+1], n.Content[i].Value)
 			}
 		case yaml.SequenceNode, yaml.DocumentNode:
@@ -364,8 +374,10 @@ func prepareFindings(t *testing.T, src []byte) []string {
 			}
 			for _, e := range exprs {
 				for _, c := range prepareContexts(e) {
-					if !prepareExpression.MatchString(strings.Join(strings.Fields(c), "")) {
-						findings = append(findings, fmt.Sprintf("version.yml's prepare job reads %q in %q: it reads only what the gate proved, its steps' outputs and runner.temp", c, strings.TrimSpace(e)))
+					c = strings.Join(strings.Fields(c), "")
+					allowedHere := prepareExpression.MatchString(c) || (n == jobIf && prepareJobIfExpression.MatchString(c))
+					if !allowedHere {
+						findings = append(findings, fmt.Sprintf("version.yml's prepare job reads %q in %q: it reads only what the gate proved, its steps' outputs and runner.temp (its job-level if, the gate's result and cancelled() besides)", c, strings.TrimSpace(e)))
 					}
 				}
 			}
@@ -444,14 +456,17 @@ func TestThePrepareGuardRefusesEachBreach(t *testing.T) {
 		{"the token in capitals", envAnchor, envAnchor + "          TOK: ${{ GITHUB.TOKEN }}\n", `reads "GITHUB.TOKEN"`},
 		{"the event's input", envAnchor, envAnchor + "          IN: ${{ github.event.inputs.version }}\n", `reads "github.event.inputs.version"`},
 		{"a condition on vars", "        if: steps.recommend.outputs.recommended != ''", "        if: vars.RELEASE != '' && steps.recommend.outputs.recommended != ''", `reads "vars.RELEASE"`},
-		{"a self-hosted runner", "    if: needs.gate.outputs.base != ''\n    runs-on: ubuntu-latest\n", "    if: needs.gate.outputs.base != ''\n    runs-on: [self-hosted, arc]\n", "not the pinned ubuntu-latest"},
-		{"an environment", "    if: needs.gate.outputs.base != ''\n", "    if: needs.gate.outputs.base != ''\n    environment: release\n", "sets environment"},
-		{"a container", "    if: needs.gate.outputs.base != ''\n", "    if: needs.gate.outputs.base != ''\n    container: node:24\n", "sets container"},
-		{"services", "    if: needs.gate.outputs.base != ''\n", "    if: needs.gate.outputs.base != ''\n    services:\n      db:\n        image: x\n", "sets services"},
+		{"a self-hosted runner", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n    runs-on: ubuntu-latest\n", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n    runs-on: [self-hosted, arc]\n", "not the pinned ubuntu-latest"},
+		{"an environment", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n    environment: release\n", "sets environment"},
+		{"a container", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n    container: node:24\n", "sets container"},
+		{"services", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n    services:\n      db:\n        image: x\n", "sets services"},
 		{"a cached setup-go", "          # Nothing restored, nothing saved: no cache crosses this job.\n          cache: false\n", "", "restores or saves a build cache"},
 		{"an alias of a trusted job's token", envAnchor, envAnchor + "          TOK: *tok\n", `reads "github.token"`},
 		{"github-script", "      - name: Install deps\n", "      - uses: actions/github-script@v7\n        with:\n          script: console.log(1)\n\n      - name: Install deps\n", "uses actions/github-script"},
 		{"a docker step", "      - name: Install deps\n", "      - uses: docker://alpine:3\n\n      - name: Install deps\n", "uses docker://alpine:3"},
+		{"the event in the job's condition", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: ${{ !cancelled() && github.actor == 'x' && needs.gate.outputs.base != '' }}\n", `reads "github.actor"`},
+		{"another status function in the job's condition", "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.base != '' }}\n", "    if: ${{ always() && needs.gate.outputs.base != '' }}\n", `reads "always("`},
+		{"a status function in a step's condition", "        if: steps.recommend.outputs.recommended != ''", "        if: ${{ !cancelled() && steps.recommend.outputs.recommended != '' }}", `reads "cancelled("`},
 		{"a second document", "", "\n---\njobs:\n  evil:\n    runs-on: ubuntu-latest\n    steps: [{run: echo x}]\n", "a second YAML document"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -678,5 +693,95 @@ func TestTheDailyCapLetsOneAutomaticReleaseADay(t *testing.T) {
 				t.Errorf("log does not say %q:\n%s", tc.wantLog, r.log)
 			}
 		})
+	}
+}
+
+// TestTheReleaseChainRunsPastASkippedReconcileTag: reconcile-tag is skipped
+// in every run without a deferred tag, and GitHub applies a skip to every
+// job down the chain whose condition carries no status function — not to
+// the direct needs alone. Every job downstream of it therefore carries
+// `!cancelled()` and requires each job it needs to have succeeded (a
+// skipped reconcile-tag admitted where it is needed directly), or the
+// release would never be cut, with every run green (#4427).
+func TestTheReleaseChainRunsPastASkippedReconcileTag(t *testing.T) {
+	var wf struct {
+		Jobs map[string]struct {
+			If      string            `yaml:"if"`
+			Needs   any               `yaml:"needs"`
+			Outputs map[string]string `yaml:"outputs"`
+			Steps   []struct {
+				ID  string `yaml:"id"`
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yamlSingle(mustRead(t, releaseWorkflowPath), &wf); err != nil {
+		t.Fatal(err)
+	}
+	// The deferred tags reach reconcile-tag only through reconcile's
+	// output: the reconcile step's stdout appended to $GITHUB_OUTPUT, the
+	// job's `tags` output, reconcile-tag's condition on it.
+	reconcile := wf.Jobs[reconcileJob]
+	if got := reconcile.Outputs["tags"]; got != "${{ steps.reconcile.outputs.tags }}" {
+		t.Errorf("%s's tags output is %q, want the reconcile step's", reconcileJob, got)
+	}
+	appended := false
+	for _, st := range reconcile.Steps {
+		if st.ID == "reconcile" && strings.HasSuffix(strings.TrimSpace(st.Run), `reconcile -latest-script "${RUNNER_TEMP}/release-guards/release-line-latest.sh" -hold-script "${RUNNER_TEMP}/release-guards/release-major-hold.sh" >> "$GITHUB_OUTPUT"`) {
+			appended = true
+		}
+	}
+	if !appended {
+		t.Errorf("%s's reconcile step does not append the helper's stdout to $GITHUB_OUTPUT: a deferred tag would never reach %s", reconcileJob, reconcileTagJob)
+	}
+	if got := strings.TrimSpace(wf.Jobs[reconcileTagJob].If); got != "needs.reconcile.outputs.tags != ''" {
+		t.Errorf("%s runs on %q, want exactly when reconcile deferred a tag", reconcileTagJob, got)
+	}
+	needsOf := func(job string) []string {
+		switch v := wf.Jobs[job].Needs.(type) {
+		case string:
+			return []string{v}
+		case []any:
+			var out []string
+			for _, n := range v {
+				out = append(out, fmt.Sprint(n))
+			}
+			return out
+		}
+		return nil
+	}
+	downstream := map[string]bool{}
+	for changed := true; changed; {
+		changed = false
+		for job := range wf.Jobs {
+			if downstream[job] {
+				continue
+			}
+			for _, n := range needsOf(job) {
+				if n == reconcileTagJob || downstream[n] {
+					downstream[job], changed = true, true
+				}
+			}
+		}
+	}
+	for _, want := range []string{releaseGateJob, prepareJob, publishJob} {
+		if !downstream[want] {
+			t.Fatalf("%s is not downstream of %s: the chain this guard reads changed", want, reconcileTagJob)
+		}
+	}
+	for job := range downstream {
+		cond := strings.Join(strings.Fields(wf.Jobs[job].If), " ")
+		if !strings.Contains(cond, "!cancelled()") {
+			t.Errorf("%s's condition %q carries no !cancelled(): a skipped %s upstream skips it", job, cond, reconcileTagJob)
+		}
+		for _, n := range needsOf(job) {
+			want := "needs." + n + ".result == 'success'"
+			if n == reconcileTagJob {
+				want = "(needs." + n + ".result == 'success' || needs." + n + ".result == 'skipped')"
+			}
+			if !strings.Contains(cond, want) {
+				t.Errorf("%s's condition %q does not require %q: a status function alone would run it after %s failed", job, cond, want, n)
+			}
+		}
 	}
 }

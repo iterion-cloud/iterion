@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -145,12 +146,17 @@ func TestTheWorkflowsCallTheHelperItKnows(t *testing.T) {
 	if committers != 1 {
 		t.Errorf("publish asked for the release app's token %d time(s), want once", committers)
 	}
-	// reconcile as the reconcile-tag job runs it, the minted token in its
-	// environment: it takes the release app's token for the tags it writes.
-	t.Setenv("RELEASE_COMMIT_TOKEN", "minted")
-	step(version["reconcile"], "tags=\n")
+	// reconcile-tag, as its job runs it: it takes the release app's token
+	// for the tags it writes, and without one it fails rather than defer
+	// again and end green.
+	step(version["finish"], "tags=\n")
 	if committers != 2 {
-		t.Errorf("reconcile with RELEASE_COMMIT_TOKEN set asked for the release app's token %d time(s) in all, want once more than publish", committers)
+		t.Errorf("reconcile-tag asked for the release app's token %d time(s) in all, want once more than publish", committers)
+	}
+	newCommitter = restoreCommitter
+	t.Setenv("RELEASE_COMMIT_TOKEN", "")
+	if err := run(context.Background(), shellWords(t, version["finish"], env), io.Discard, &log); err == nil || !strings.Contains(err.Error(), "RELEASE_COMMIT_TOKEN") {
+		t.Errorf("reconcile-tag with an empty RELEASE_COMMIT_TOKEN: %v, want the missing token named", err)
 	}
 	sha := w.originRef("refs/tags/v1.1.0^{commit}")
 	if refAt(w, doneRef("1.1.0")) == "" {
