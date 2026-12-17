@@ -289,6 +289,7 @@ One row per package of this module, excluding vendored and generated trees. The 
 | `pkg/log` | provides a leveled logger with emoji-rich console output for the iterion workflow engine. | — |
 | `pkg/mail` | iterion's minimal transactional mailer: stdlib SMTP (explicit STARTTLS) + embedded templates for the two flows that need email — invitations and… | `Mailer` |
 | `pkg/marketplace` | the hosted bot registry that sits on top of pkg/botinstall. | `Store` |
+| `pkg/marketplace/marketplacetest` | holds the conformance suite both marketplace store twins (the JSON file store and the Mongo store) run, so the rule they apply is checked once… | — |
 | `pkg/memlimit` | derives the Go GC's memory limit from the container's cgroup ceiling at startup (#2693), so the collector works harder as the pod nears its limit… | — |
 | `pkg/memory` | provides the per-workspace iterion memory tree at ~/.iterion/projects/<encoded-workdir>/memory/<scope>/. | — |
 | `pkg/migrate` | the data-migration runner: every persisted-data migration is a registered Step of one runner, and a ledger records what each step counted, changed… | `AsOfCensus`, `CensusItem`, `CommittedReader`, `Ledger`, `PreApplier`, `Scoped`, `Step` |

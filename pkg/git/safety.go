@@ -114,6 +114,12 @@ func ValidateCloneSource(src string) error {
 	if strings.ContainsRune(s, 0) {
 		return fmt.Errorf("git: clone url contains null byte")
 	}
+	// A source, or the user or host it names, that starts with '-' reads
+	// as an option of the program git hands it to (ssh): refused whatever
+	// its shape.
+	if strings.HasPrefix(s, "-") {
+		return fmt.Errorf("git: clone source %q must not start with '-'", src)
+	}
 	// `::` is git's remote-helper transport marker (`ext::`, `transport::addr`).
 	// Reject it in any position before scheme parsing so `ext::sh -c …` cannot
 	// slip through as a path-shaped value.
@@ -124,6 +130,9 @@ func ValidateCloneSource(src string) error {
 		scheme := strings.ToLower(s[:i])
 		switch scheme {
 		case "https", "ssh":
+			if u, err := url.Parse(s); err == nil && optionShaped(u) {
+				return fmt.Errorf("git: clone source %q names a user or host that starts with '-'", src)
+			}
 			return nil
 		default:
 			return fmt.Errorf("git: clone source %q uses an unsupported transport %q (only https:// and ssh git URLs are allowed)", src, scheme)
@@ -137,6 +146,9 @@ func ValidateCloneSource(src string) error {
 		host := s[:colon]
 		if at := strings.LastIndex(host, "@"); at >= 0 {
 			host = host[at+1:]
+		}
+		if strings.HasPrefix(host, "-") || strings.HasPrefix(strings.TrimPrefix(host, "["), "-") {
+			return fmt.Errorf("git: clone source %q names a host that starts with '-'", src)
 		}
 		if host != "" {
 			return nil
@@ -166,12 +178,24 @@ func ValidateFetchURL(raw string) error {
 		if err != nil || u.Host == "" || strings.ContainsRune(s, 0) {
 			return fmt.Errorf("git: %q must be an http(s) or ssh git URL with a host", raw)
 		}
+		if optionShaped(u) {
+			return fmt.Errorf("git: %q names a user or host that starts with '-'", raw)
+		}
 		return nil
 	}
 	if err := ValidateCloneSource(s); err != nil {
 		return fmt.Errorf("git: %q must be an http(s) or ssh git URL (git@host:path)", raw)
 	}
 	return nil
+}
+
+// optionShaped reports whether a URL's user or host starts with '-', a
+// value the ssh client git hands it to would read as an option.
+func optionShaped(u *url.URL) bool {
+	if u.User != nil && strings.HasPrefix(u.User.Username(), "-") {
+		return true
+	}
+	return strings.HasPrefix(u.Hostname(), "-") || strings.HasPrefix(u.Host, "-")
 }
 
 // ValidateBranchName accepts a branch/ref name coming from a user-controlled

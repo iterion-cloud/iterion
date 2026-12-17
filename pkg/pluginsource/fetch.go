@@ -77,6 +77,7 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	if f.CacheDir == "" {
 		return "", fmt.Errorf("pluginsource: fetcher has no cache dir")
 	}
+	s = s.Normalized()
 	key := cacheKey(s)
 	dest := filepath.Join(f.CacheDir, key)
 
@@ -143,7 +144,7 @@ func (f *Fetcher) Fetch(ctx context.Context, s PluginSource) (string, error) {
 	if err := f.git(ctx, staging, cred, gitEnv, "init", "--quiet"); err != nil {
 		return "", err
 	}
-	if err := f.git(ctx, staging, cred, gitEnv, "remote", "add", "origin", rem.url); err != nil {
+	if err := f.git(ctx, staging, cred, gitEnv, "remote", "add", "--end-of-options", "origin", rem.url); err != nil {
 		return "", err
 	}
 	// --end-of-options: the ref is the team's text, never an option of the

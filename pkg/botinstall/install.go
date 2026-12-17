@@ -430,6 +430,12 @@ func Fetch(ctx context.Context, opts Options) (dir string, cleanup func(), err e
 		rcleanup()
 		return "", func() {}, err
 	}
+	if opts.RemoteOnly {
+		if err := refuseLinkedPerimeter(ctx, repoRoot, botDir); err != nil {
+			rcleanup()
+			return "", func() {}, err
+		}
+	}
 	if _, err := bundle.OpenDir(botDir); err != nil {
 		rcleanup()
 		return "", func() {}, fmt.Errorf("not a valid bot bundle at %s: %w", botDir, err)
@@ -463,7 +469,34 @@ func FetchRaw(ctx context.Context, opts Options) (dir string, cleanup func(), er
 			return "", func() {}, err
 		}
 	}
+	if opts.RemoteOnly {
+		if err := refuseLinkedPerimeter(ctx, repoRoot, dir); err != nil {
+			rcleanup()
+			return "", func() {}, err
+		}
+	}
 	return dir, rcleanup, nil
+}
+
+// refuseLinkedPerimeter refuses a remote-only checkout whose tree under dir
+// (the directory a caller packs) holds an entry the repository records as
+// a symbolic link. A remote-only clone checks a link out as a plain file
+// holding the link's text (core.symlinks=false), which a packed archive
+// would carry as that file's content; the source is refused instead, by
+// what its index records.
+func refuseLinkedPerimeter(ctx context.Context, repoRoot, dir string) error {
+	rel, err := filepath.Rel(repoRoot, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%s is not inside the checkout %s", dir, repoRoot)
+	}
+	links, err := gitlib.LinkedEntries(ctx, repoRoot, filepath.ToSlash(rel))
+	if err != nil {
+		return fmt.Errorf("reading the source's index: %w", err)
+	}
+	if len(links) > 0 {
+		return fmt.Errorf("the source records %d symbolic link(s) under %q (first: %s); a source named by someone who does not own this host is packed without links — replace each link with the file it points to", len(links), filepath.ToSlash(rel), links[0])
+	}
+	return nil
 }
 
 // splitSourceRef splits "url#ref" into (url, ref). A '#' whose prefix is an

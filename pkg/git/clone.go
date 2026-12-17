@@ -144,3 +144,31 @@ func cloneGitOutput(ctx context.Context, env []string, args ...string) (string, 
 	}
 	return stdout.String(), nil
 }
+
+// LinkedEntries lists the paths under dir (repository-relative, forward
+// slashes; "" or "." for the whole tree) that the index of the repository
+// at root records as symbolic links (mode 120000), in index order. It
+// reads the index, not the checkout: a clone made with core.symlinks=false
+// checks a link out as a plain file, and only the index still says it is a
+// link. git runs off this host's git config (NoHostConfigEnv).
+func LinkedEntries(ctx context.Context, root, dir string) ([]string, error) {
+	args := []string{"-C", root, "ls-files", "--stage", "-z"}
+	if d := strings.Trim(dir, "/"); d != "" && d != "." {
+		args = append(args, "--", ":(literal)"+d)
+	}
+	out, err := cloneGitOutput(ctx, NoHostConfigEnv(), args...)
+	if err != nil {
+		return nil, err
+	}
+	var links []string
+	for _, rec := range strings.Split(out, "\x00") {
+		tab := strings.IndexByte(rec, '\t')
+		if tab < 0 {
+			continue
+		}
+		if mode, _, _ := strings.Cut(rec[:tab], " "); mode == "120000" {
+			links = append(links, rec[tab+1:])
+		}
+	}
+	return links, nil
+}
