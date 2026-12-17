@@ -1,6 +1,7 @@
 package delegate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -106,10 +107,12 @@ func CarriesExactValues(b Backend) bool {
 // legacy reading (json.Unmarshal into a map) fails — text that is no JSON,
 // JSON of another kind — so a caller keeps its own answer for it; a JSON
 // null is (nil, true), as there. Under the legacy contract it is that
-// reading, byte for byte. Under the exact contract, valid JSON the exact
-// reading cannot hold is refused (ErrExactValueRefused) rather than read as
-// text, and a number the legacy reading cannot hold as a float64 (1e400)
-// keeps its lexeme.
+// reading, byte for byte. Under the exact contract, an object the exact
+// reading cannot hold (a repeated key, invalid Unicode) is refused
+// (ErrExactValueRefused) rather than read as text, and a number the legacy
+// reading cannot hold as a float64 (1e400) keeps its lexeme. JSON of another
+// kind is no object under the exact contract either, and is not read: what
+// the caller keeps for it (a text wrapper) holds its bytes as they are.
 func (c ValueContract) DecodeObject(ctx context.Context, data []byte) (object map[string]any, ok bool, err error) {
 	if !c.exact {
 		if json.Unmarshal(data, &object) != nil {
@@ -118,6 +121,10 @@ func (c ValueContract) DecodeObject(ctx context.Context, data []byte) (object ma
 		return object, true, nil
 	}
 	if !json.Valid(data) {
+		return nil, false, nil
+	}
+	// Valid JSON opens, past its whitespace, on the byte that names its kind.
+	if kind := bytes.TrimLeft(data, " \t\r\n")[0]; kind != '{' && kind != 'n' {
 		return nil, false, nil
 	}
 	value, err := valuecodec.DecodeJSON(ctx, data)

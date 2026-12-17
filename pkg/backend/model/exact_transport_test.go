@@ -138,7 +138,8 @@ func TestExactRunKeepsTheFixtureThroughAToolNodesStdout(t *testing.T) {
 }
 
 // An object the exact reading cannot hold is refused, typed, never wrapped
-// as its text; text that is no JSON object keeps the wrapper it always had.
+// as its text; text that is no JSON object keeps the wrapper it always had,
+// JSON of another kind included, even one the exact reading could not hold.
 func TestExactRunRefusesAToolNodesStdoutItCannotHold(t *testing.T) {
 	t.Parallel()
 	exec := newTestClawExecutor(NewRegistry(), &ir.Workflow{Prompts: map[string]*ir.Prompt{}, Schemas: map[string]*ir.Schema{}})
@@ -157,6 +158,15 @@ func TestExactRunRefusesAToolNodesStdoutItCannotHold(t *testing.T) {
 	out, err := exec.Execute(ctx, text, map[string]any{})
 	if err != nil || out["result"] != "not an object" {
 		t.Fatalf("text read as %v (%v), want the result wrapper", out, err)
+	}
+
+	const list = `[{"n":1,"n":2}]`
+	array, _ := exactFixtureToolNode(t, "list", list)
+	for name, run := range map[string]context.Context{"an Exact run": ctx, "a legacy run": context.Background()} {
+		out, err := exec.Execute(run, array, map[string]any{})
+		if err != nil || out["result"] != list {
+			t.Fatalf("%s read a list with a repeated key as %v (%v), want the result wrapper of its text", name, out, err)
+		}
 	}
 }
 

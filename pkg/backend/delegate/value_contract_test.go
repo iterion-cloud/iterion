@@ -65,7 +65,9 @@ func TestDecodeObjectKeepsTheLegacyReadingAndTheExactLexemes(t *testing.T) {
 	nested := exact["tool"].(map[string]any)["input"].(map[string]any)
 	requireLexeme(t, nested["n"], "9007199254740993", "tool.input.n")
 
-	for _, text := range []string{"not json", "[1,2]", `"s"`, "42"} {
+	// JSON of another kind is no object under either contract, even one the
+	// exact reading could not hold: the caller keeps its own answer for it.
+	for _, text := range []string{"not json", "[1,2]", `"s"`, "42", `[{"a":1,"a":2}]`, "\"a\xffb\"", `["\ud800"]`, " true"} {
 		for _, c := range []ValueContract{{}, ExactValueContract()} {
 			if _, ok, err := c.DecodeObject(ctx, []byte(text)); ok || err != nil {
 				t.Errorf("%s reads %q as an object (ok=%t, err=%v), want no object and no refusal", c, text, ok, err)
