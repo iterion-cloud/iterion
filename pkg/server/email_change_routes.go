@@ -48,7 +48,7 @@ func (s *Server) handleRequestMyEmailChange(w http.ResponseWriter, r *http.Reque
 	}
 	pending, err := s.authSvc.RequestEmailChange(r.Context(), id.UserID, req.CurrentPassword, req.NewEmail)
 	if err != nil {
-		if errors.Is(err, auth.ErrInvalidCredentials) {
+		if emailChangeProofRefused(err) {
 			s.auditLoginFailed(r, loginAttempt{method: loginMethodPassword, flow: loginFlowEmailChange, account: id.UserID}, err)
 		}
 		s.emailChangeError(w, r, err)
@@ -58,6 +58,15 @@ func (s *Server) handleRequestMyEmailChange(w http.ResponseWriter, r *http.Reque
 		PendingEmail: pending.Email,
 		ExpiresAt:    pending.ExpiresAt.UTC().Format(time.RFC3339),
 	})
+}
+
+// emailChangeProofRefused reports whether an address change's error is a
+// refusal of its password proof, audited as a refused sign-in: every error a
+// sign-in path annotated with a refusal reason — a wrong password answered
+// busy (bad_password, the budget full) included — and the plain refusal.
+func emailChangeProofRefused(err error) bool {
+	_, typed := auth.ReasonOf(err)
+	return typed || errors.Is(err, auth.ErrInvalidCredentials)
 }
 
 // handleConfirmEmailChange redeems the link POST /api/me/email sent: the

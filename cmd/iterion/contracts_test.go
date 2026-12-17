@@ -25,13 +25,27 @@ func TestContracts(t *testing.T) {
 			Format int `json:"run_format_version"`
 			Mongo  int `json:"mongo_schema_version"`
 		} `json:"store"`
-		Skew string `json:"build_skew"`
+		Skew  string `json:"build_skew"`
+		Epoch struct {
+			Steps []struct {
+				ID           string   `json:"id"`
+				Capabilities []string `json:"capabilities"`
+			} `json:"steps"`
+			Capabilities []string `json:"capabilities"`
+		} `json:"migrate_epoch"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Queue.Schema != queue.SchemaVersion || got.Queue.Min != queue.MinSchemaVersion || got.Store.Format != store.RunFormatVersion || got.Store.Mongo != mongostore.SchemaVersion || got.Skew == "" {
 		t.Fatalf("contracts: %+v", got)
+	}
+	sealing := false
+	for _, st := range got.Epoch.Steps {
+		sealing = sealing || (st.ID == "password-hash-sealing" && len(st.Capabilities) == 1 && st.Capabilities[0] == "password-hash-sealing")
+	}
+	if !sealing || len(got.Epoch.Capabilities) != 1 || got.Epoch.Capabilities[0] != "password-hash-sealing" {
+		t.Fatalf("contracts migrate_epoch = %+v, want the password-hash-sealing step and capability", got.Epoch)
 	}
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })

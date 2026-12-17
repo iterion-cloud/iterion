@@ -323,19 +323,20 @@ func TestVerifyExpiredToken(t *testing.T) {
 }
 
 func TestPasswordHashAndVerify(t *testing.T) {
-	hash, err := HashPassword("correcthorse")
+	ctx := context.Background()
+	h := newTestHasher(t, PasswordHasherOptions{})
+	hash, err := h.Hash(ctx, "u1", "correcthorse")
 	if err != nil {
-		t.Fatalf("HashPassword: %v", err)
+		t.Fatalf("Hash: %v", err)
 	}
-	ok, err := VerifyPassword("correcthorse", hash)
-	if err != nil || !ok {
-		t.Fatalf("VerifyPassword: %v, ok=%v", err, ok)
+	ok, rehash, err := h.Verify(ctx, "u1", "correcthorse", hash)
+	if err != nil || !ok || rehash {
+		t.Fatalf("Verify: ok=%v rehash=%v err=%v, want a match needing no rehash", ok, rehash, err)
 	}
-	ok, _ = VerifyPassword("wrong", hash)
-	if ok {
-		t.Fatal("VerifyPassword accepted wrong password")
+	if ok, _, _ = h.Verify(ctx, "u1", "wrong", hash); ok {
+		t.Fatal("Verify accepted wrong password")
 	}
-	if _, err := VerifyPassword("anything", "$invalid$hash$format$"); !errors.Is(err, ErrInvalidPasswordHash) {
+	if _, _, err := h.Verify(ctx, "u1", "anything", "$invalid$hash$format$"); !errors.Is(err, ErrInvalidPasswordHash) {
 		t.Fatalf("expected ErrInvalidPasswordHash, got %v", err)
 	}
 }

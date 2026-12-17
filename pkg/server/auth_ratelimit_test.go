@@ -8,16 +8,16 @@ import (
 	"time"
 )
 
-// peekJSONField is the cheap helper /api/auth/login uses to extract
+// peekJSONEmail is the cheap helper /api/auth/login uses to extract
 // `email` for the per-account rate-limit tier without breaking
 // downstream json.Unmarshal. Its three branches (nil body, parse
 // failure, value extracted) each have non-trivial consequences for
 // distributed brute-force protection.
 
-func TestPeekJSONField_ExtractedValue(t *testing.T) {
+func TestPeekJSONEmail_ExtractedValue(t *testing.T) {
 	body := []byte(`{"email":"alice@example.com","password":"x"}`)
 	r := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
-	got := peekJSONField(r, "email")
+	got := peekJSONEmail(r)
 	if got != "alice@example.com" {
 		t.Errorf("got %q", got)
 	}
@@ -29,33 +29,33 @@ func TestPeekJSONField_ExtractedValue(t *testing.T) {
 	}
 }
 
-func TestPeekJSONField_MissingField(t *testing.T) {
+func TestPeekJSONEmail_MissingField(t *testing.T) {
 	body := []byte(`{"foo":"bar"}`)
 	r := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
-	if got := peekJSONField(r, "email"); got != "" {
+	if got := peekJSONEmail(r); got != "" {
 		t.Errorf("missing field should return empty, got %q", got)
 	}
 }
 
-func TestPeekJSONField_NilBody(t *testing.T) {
+func TestPeekJSONEmail_NilBody(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/login", nil)
 	r.Body = nil
-	if got := peekJSONField(r, "email"); got != "" {
+	if got := peekJSONEmail(r); got != "" {
 		t.Errorf("nil body should return empty, got %q", got)
 	}
 }
 
-func TestPeekJSONField_MalformedJSON(t *testing.T) {
+func TestPeekJSONEmail_MalformedJSON(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader([]byte(`{not json`)))
-	if got := peekJSONField(r, "email"); got != "" {
+	if got := peekJSONEmail(r); got != "" {
 		t.Errorf("malformed JSON should return empty, got %q", got)
 	}
 }
 
-func TestPeekJSONField_NonStringValue(t *testing.T) {
+func TestPeekJSONEmail_NonStringValue(t *testing.T) {
 	// Numeric / boolean fields don't satisfy the type assertion → "".
 	r := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader([]byte(`{"email":42}`)))
-	if got := peekJSONField(r, "email"); got != "" {
+	if got := peekJSONEmail(r); got != "" {
 		t.Errorf("non-string field should return empty, got %q", got)
 	}
 }

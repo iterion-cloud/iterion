@@ -403,7 +403,7 @@ func TestMongoSessionStore_ARevocationRecordIsNeverReaped(t *testing.T) {
 	if err := st.RecordLineageRevocation(ctx, "user-kept", "lineage-kept", now); err != nil {
 		t.Fatalf("RecordLineageRevocation: %v", err)
 	}
-	if _, err := st.RecordAccountRevocation(ctx, "user-kept", now); err != nil {
+	if _, err := st.RecordAccountRevocation(ctx, "user-kept", now, false); err != nil {
 		t.Fatalf("RecordAccountRevocation: %v", err)
 	}
 	cur, err := st.revocations.Find(ctx, bson.M{})

@@ -17,6 +17,7 @@ import (
 
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/migrate"
+	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
 )
 
 // appliedByANewerBinary records, in l, a step applied by a binary that
@@ -143,8 +144,11 @@ func TestMigrateEpochReportsAnUnknownStepAsTheFloorReadsIt(t *testing.T) {
 	t.Setenv("ITERION_MODE", "")
 	saved, savedJSON := migrateEpochOpts, jsonOutput
 	t.Cleanup(func() { migrateEpochOpts, jsonOutput = saved, savedJSON })
-	migrateEpochOpts.verify, migrateEpochOpts.storeDir = true, root
 	migrateEpochCmd.SetContext(ctx)
+	// The registered steps are applied (nothing to change on a filesystem
+	// store), so --verify passes on them and reports the unknown entries.
+	applyRegisteredSteps(t, root)
+	migrateEpochOpts.verify, migrateEpochOpts.storeDir = true, root
 
 	jsonOutput = false
 	text := captureStdout(t, func() error { return runMigrateEpoch(migrateEpochCmd, nil) })
@@ -315,4 +319,26 @@ func returnsRefusal(ifs *ast.IfStmt, floor string) bool {
 	}
 	ret, ok := ifs.Body.List[0].(*ast.ReturnStmt)
 	return ok && len(ret.Results) == 1 && types.ExprString(ret.Results[0]) == "err"
+}
+
+// applyRegisteredSteps censuses and applies every registered step on the
+// filesystem store at root, through the runner `migrate epoch` drives.
+func applyRegisteredSteps(t *testing.T, root string) {
+	t.Helper()
+	reg, err := epoch.Registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := migrate.OpenFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	r := &migrate.Runner{Registry: reg, Ledger: migrate.NewFSLedger(root), Handles: h, Capabilities: epoch.Capabilities(), Actor: "test"}
+	if _, err := r.Census(context.Background(), nil); err != nil {
+		t.Fatalf("census the registered steps: %v", err)
+	}
+	if _, err := r.Apply(context.Background(), nil, migrate.ApplyOptions{}); err != nil {
+		t.Fatalf("apply the registered steps: %v", err)
+	}
 }

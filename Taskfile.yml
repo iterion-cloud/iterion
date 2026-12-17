@@ -966,6 +966,11 @@ tasks:
     cmds:
       - bash scripts/ci/vendor-check.sh
 
+  test:mongo:psa:
+    desc: "The password-hash sealing tests gated on ITERION_TEST_MONGO_PSA_*: a three-member primary-secondary-arbiter set on its own docker network (enableTestCommands=1), a healthy phase (the tests stall the secondary with the stopReplProducer failpoint) and a degraded one (secondary stopped, primary restarted into a new term). No CI job runs it: it needs docker. docs/agents/ops/mongo-psa-harness.md"
+    cmds:
+      - bash scripts/tests/mongo-psa.sh
+
   ci:mongo-conformance:
     desc: "The local member of CI's held `mongo-conformance` job (heavy layer: push, nightly, dispatch, ci:full) — a real one-member mongo:8.0 replica set (change streams + transactions), then BOTH `go test` invocations READ FROM the job itself rather than restated here. Needs docker; `ITERION_CI_GATE_EVIDENCE=<dir>` keeps the per-invocation logs and the exit-code matrix"
     cmds:

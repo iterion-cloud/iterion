@@ -263,7 +263,11 @@ the `409` above and opens no session. "Sign out everywhere" also revokes
 every personal access token of the account and removes every SSO identity
 a signed-in session connected (`GET /api/me/sso/{provider}/link/start`) —
 the one the account was created or first signed in with through SSO stays;
-a password change and the resets keep both. An administrator's disable
+a password change and the resets keep both. Such an identity is void for
+sign-in from the moment sign out everywhere starts, even one a session
+connects while it runs: a session-connected identity signs in only when the
+session that connected it was born after the account's last sign out
+everywhere (or disable). An administrator's disable
 (`PATCH /api/admin/users/{id}`) ends the sessions, revokes the personal
 access tokens and removes those SSO identities once the status landed, and
 answers `500` with the account disabled when that revocation fails. An

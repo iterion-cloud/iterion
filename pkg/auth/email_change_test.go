@@ -60,7 +60,7 @@ func newEmailChangeFixture(t *testing.T, mutate func(*Config)) *emailChangeFixtu
 		t.Fatal(err)
 	}
 	f.svc.now = func() time.Time { return f.now }
-	hash, _ := HashPassword(emailChangeTestPassword)
+	hash, _ := hashForTest(emailChangeTestPassword)
 	for _, u := range []identity.User{
 		{ID: "u1", Email: "old@example.org", PasswordHash: hash, Status: identity.UserStatusActive},
 		{ID: "u2", Email: "other@example.org", PasswordHash: hash, Status: identity.UserStatusActive},

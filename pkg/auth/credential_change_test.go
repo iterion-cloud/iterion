@@ -323,11 +323,11 @@ type failingRecord struct {
 	armed bool
 }
 
-func (s *failingRecord) RecordAccountRevocation(ctx context.Context, userID string, at time.Time) (int64, error) {
+func (s *failingRecord) RecordAccountRevocation(ctx context.Context, userID string, at time.Time, floorLinks bool) (int64, error) {
 	if s.armed {
 		return 0, errStoreUnreachable
 	}
-	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at)
+	return s.MemorySessionStore.RecordAccountRevocation(ctx, userID, at, floorLinks)
 }
 
 // TestConfirmPasswordReset_ARevocationThatFailsGivesTheLinkBack: the link is

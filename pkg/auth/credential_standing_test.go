@@ -129,7 +129,7 @@ func TestSSOLinks_WhatASessionWroteEndsWithTheCompromiseResponse(t *testing.T) {
 	}
 	link := func(subject, lineage string) {
 		t.Helper()
-		created, err := f.svc.LinkExternalToUser(ctx, oidc.ExternalUser{Provider: "github", Subject: subject, Email: "rotation@example.org"}, f.userID, lineage)
+		created, err := f.svc.LinkExternalToUser(ctx, oidc.ExternalUser{Provider: "github", Subject: subject, Email: "rotation@example.org"}, f.userID, lineage, 0)
 		if err != nil || !created {
 			t.Fatalf("link %s from lineage %s: created=%v err=%v", subject, lineage, created, err)
 		}

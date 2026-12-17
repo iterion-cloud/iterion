@@ -45,7 +45,7 @@ const account = {
 
 // The server's own sentences, as pkg/server answers them.
 const CHANGED = "password changed, but no session could be opened: sign in with the new password";
-const BUSY = "another password change of this account is in progress: try again in a moment";
+const BUSY = "another credential change of this account is in progress: try again in a moment";
 
 type Answer = { status: number; body: unknown };
 const CHANGED_409: Answer = { status: 409, body: { error: CHANGED, error_code: "password_changed_sign_in" } };

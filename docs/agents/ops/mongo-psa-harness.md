@@ -1,0 +1,36 @@
+# The PSA harness — majority-dependent tests (`task test:mongo:psa`)
+
+**Read it when** you change what the password-hash sealing does on a replica
+set missing its majority: the key-id pins, the migration ledger's majority
+writes and reads, the sealing arming's fallback, or the password-hashes
+report ([ADR-190](../../adr/190-a-password-hash-is-sealed-under-the-secrets-key-ring-and-rehashed-at-login.md),
+[migration-ledger-majority.md](migration-ledger-majority.md)).
+
+A one-member `rs0` set (`ITERION_TEST_MONGO_URI`, CI's `mongo-conformance`
+job) always has its majority. These tests need a set that can lose it, so
+they are gated on their own variables and no CI job runs them:
+
+| Variable | What it names | Tests |
+|---|---|---|
+| `ITERION_TEST_MONGO_PSA_URI` + `ITERION_TEST_MONGO_PSA_SECONDARY_URI` | a healthy primary-secondary-arbiter set, and a direct connection to its secondary: the test stops the secondary's replication itself (failpoint `stopReplProducer`, which needs `enableTestCommands=1`) | `TestPinsOnAPSASetWithoutItsSecondary`, `TestSchemaMigrations_ASwapNoMajorityAcknowledgesIsRefusedInTime`, `TestASealingApplyWithoutAMajorityArmsNoServer` |
+| `ITERION_TEST_MONGO_PSA_DEGRADED_URI` | the primary of a set whose secondary is stopped and whose primary restarted into a new term: no majority read answers | `TestAPinnedBootOnADegradedPSASetAnswers`, `TestTheReportAnswersOnADegradedPSASet`, `TestAnArmedFleetArmsOnAPrimaryWithoutItsMajority` |
+
+`task test:mongo:psa` ([`scripts/tests/mongo-psa.sh`](../../../scripts/tests/mongo-psa.sh))
+builds each package's test binary, starts `iterion-psa-p-<run>` (priority
+2), `iterion-psa-s-<run>` and `iterion-psa-a-<run>` (arbiter) on the
+`iterion-psa-net-<run>` network — `<run>` the suffix of its own `mktemp`
+work dir, so two runs never meet — waits for all three before
+`rs.initiate`, runs the healthy phase, then stops the secondary and
+restarts the primary and runs the degraded phase. The tests run in a
+throwaway alpine container on that network, where the members' host names
+resolve. On exit the run removes, by exact name, only what it created, then
+its work dir once checked to be the one it made under `$TMPDIR`.
+
+The image is `mongo:8` (`ITERION_PSA_MONGO_IMAGE` overrides it). The
+degraded phase depends on the server version: on 8.0 a primary restarted
+without its majority answers majority reads from the snapshot it last knew
+committed instead of timing out, and the degraded tests, which write their
+"committed" fixtures at `w:1` on that primary, then read none of it.
+
+A mutant of these paths runs the same way: build the binary with
+`go test -c -overlay <mutant.json>` and run it on the network.

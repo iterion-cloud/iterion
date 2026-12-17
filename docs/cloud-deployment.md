@@ -313,6 +313,17 @@ kubectl create secret generic iterion-auth \
   --namespace iterion
 ```
 
+The Secret is not the only copy of the key ring you may keep: store the
+current `ITERION_SECRETS_KEY` (later, every key of `ITERION_SECRETS_KEYS`)
+**outside the cluster** too — a password manager or a KMS — and update that
+copy at every rotation. A lost cluster takes the Secret with it, and a Mongo
+archive restored without the ring that sealed it loses every account
+password and every sealed credential
+([cloud-backup.md](cloud-backup.md#things-that-are-not-backed-up-by-this-runbook)).
+Generating the key straight into the Secret, as above, leaves no other copy:
+read it back once, into the off-cluster store, through the private-file
+export of [cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot).
+
 Reference it from values-prod.yaml:
 
 ```yaml
@@ -320,6 +331,25 @@ secrets:
   auth:
     existingSecret: iterion-auth
 ```
+
+The same key seals the account password hashes, once the rollout is done:
+with every server and runner on the new release, apply the
+`password-hash-sealing` step from a pod with the server's environment —
+`iterion migrate epoch --census --step password-hash-sealing`, then
+`iterion migrate epoch --apply --step password-hash-sealing` (by name: the
+epoch holds other steps) —
+and every server arms within one arm poll
+([cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot)). The first
+server to boot pins the key to its id (`default` for a bare
+`ITERION_SECRETS_KEY`): a different key later takes a **new id** through the
+ring — `ITERION_SECRETS_KEYS="<new id>=<key>"` with
+`ITERION_SECRETS_KEY_ID=<new id>`, the old key alongside when it is still
+held — never a new bare `ITERION_SECRETS_KEY`, which every server refuses at
+boot ([secrets-reference.md](secrets-reference.md#the-key-id-pins)). A key
+believed lost is first read back from any server pod (or main-deployment
+runner pod; pool runner pods hold no key ring) still running, before
+anything restarts
+([cloud-admin.md §2](cloud-admin.md#2-required-secrets-at-boot)).
 
 On the first boot of an empty users collection,
 `ITERION_BOOTSTRAP_ADMIN_EMAIL` creates a super-admin account with a
@@ -1190,7 +1220,10 @@ live run.
 `schema_version` / `min_schema_version`, the local run format and Mongo run
 schema versions, and its build. It opens no connection and disables telemetry
 initialization. `pkg/store` has no compiled migration registry; the probe says
-so explicitly. Server/runner build skew is **unknown** from one executable:
+so explicitly. `migrate_epoch` lists the data-migration steps
+(`pkg/migrate/epoch`) and the capabilities the binary compiles in — what the
+boot floor of a store `iterion migrate epoch` migrated asks of it
+(`password-hash-sealing` today). Server/runner build skew is **unknown** from one executable:
 compare the output of the two deployed binaries offline, not a pod count.
 
 A super-admin can read or replace the `maintenance` record in the existing

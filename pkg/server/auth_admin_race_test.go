@@ -137,7 +137,7 @@ func TestAdminResetPasswordLosesToConcurrentDisable(t *testing.T) {
 	t.Run("the reset must not revive an account disabled under it", func(t *testing.T) {
 		p := newPlacementE2E(t)
 		ctx := context.Background()
-		oldHash, err := auth.HashPassword("old-test-password")
+		oldHash, err := testHashPassword("old-test-password")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,7 +203,7 @@ func TestAdminResetPasswordLosesToConcurrentDisable(t *testing.T) {
 	t.Run("the disable must not restore the password the reset replaced", func(t *testing.T) {
 		p := newPlacementE2E(t)
 		ctx := context.Background()
-		oldHash, err := auth.HashPassword("old-test-password")
+		oldHash, err := testHashPassword("old-test-password")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -244,7 +244,7 @@ func TestAdminResetPasswordLosesToConcurrentDisable(t *testing.T) {
 		if after.PasswordHash == oldHash {
 			t.Error("the deactivation restored the password hash the reset had replaced")
 		}
-		if ok, err := auth.VerifyPassword(minted.TempPassword, after.PasswordHash); err != nil || !ok {
+		if ok, err := testVerifyPassword(minted.TempPassword, after.PasswordHash); err != nil || !ok {
 			t.Errorf("the deactivation discarded the rotated credential: %v", err)
 		}
 	})
@@ -302,7 +302,7 @@ func TestAdminDisableRevokesSessionsEvenWhenTheReadIsStale(t *testing.T) {
 	p := newPlacementE2E(t)
 	ctx := context.Background()
 	const password = "stale-read-password-321"
-	hash, err := auth.HashPassword(password)
+	hash, err := testHashPassword(password)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestAdminDisableRevokesSessionsEvenWhenTheReadIsStale(t *testing.T) {
 // reset-password route below, which replaces the credential too.
 func TestAdminEditThatDoesNotDisableKeepsTheSessionsAlive(t *testing.T) {
 	const password = "keep-my-session-123"
-	hash, err := auth.HashPassword(password)
+	hash, err := testHashPassword(password)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +450,7 @@ func TestAdminEditThatDoesNotDisableKeepsTheSessionsAlive(t *testing.T) {
 // session now rather than at the refresh TTL.
 func TestAdminPasswordResetRevokesTheLiveSessions(t *testing.T) {
 	const password = "the-old-credential-123"
-	hash, err := auth.HashPassword(password)
+	hash, err := testHashPassword(password)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestAdminPasswordResetRevokesTheLiveSessions(t *testing.T) {
 func TestAdminForcedRotationEndsTheSessionsAtTheirNextRefresh(t *testing.T) {
 	t.Parallel()
 	const password = "rotate-me-please-123"
-	hash, err := auth.HashPassword(password)
+	hash, err := testHashPassword(password)
 	if err != nil {
 		t.Fatal(err)
 	}

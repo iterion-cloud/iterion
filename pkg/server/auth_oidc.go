@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -524,14 +523,15 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, deeplink.Path("/account")+"?sso_link_error="+url.QueryEscape(linkErrorCode(err)), http.StatusFound)
 			return
 		}
-		created, err := s.authSvc.LinkExternalToUser(r.Context(), ext, pending.LinkUserID, pending.LinkSessionLineage)
+		written, err := s.authSvc.ConnectExternal(r.Context(), ext, pending.LinkUserID, pending.LinkSessionLineage, pending.LinkSessionGeneration)
+		created := written.Created
 		if err != nil {
 			// The write's answer may have been lost AFTER the row landed (the
 			// lost-commit class): the row THIS flow wrote — same account, this
 			// flow's session lineage — is removed before the caller is told
 			// anything, exactly like the refusal path below. A row another
 			// flow wrote is not ours to remove.
-			if uerr := s.authSvc.RemoveFlowSSOLink(context.WithoutCancel(r.Context()), pending.LinkUserID, ext.Provider, ext.Subject, pending.LinkSessionLineage); uerr != nil {
+			if uerr := s.authSvc.UndoLinkWrite(r.Context(), written); uerr != nil {
 				s.identityFailure(w, r, fmt.Errorf("remove the SSO link %s/%s of user %s after a write whose answer was lost: %w (write error: %v)", ext.Provider, ext.Subject, pending.LinkUserID, uerr, err))
 				return
 			}
@@ -550,7 +550,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		// anything.
 		if created {
 			if _, err := s.checkDerivation(r.Context(), started, auth.MintSSOLink); err != nil {
-				uerr := s.authSvc.RemoveFlowSSOLink(context.WithoutCancel(r.Context()), pending.LinkUserID, ext.Provider, ext.Subject, pending.LinkSessionLineage)
+				uerr := s.authSvc.UndoLinkWrite(r.Context(), written)
 				if uerr != nil {
 					s.identityFailure(w, r, fmt.Errorf("remove the SSO link %s/%s of user %s written from a session refused since: %w (refusal: %v)", ext.Provider, ext.Subject, pending.LinkUserID, uerr, err))
 					return
@@ -704,6 +704,10 @@ func (s *Server) handleUnlinkMySSO(w http.ResponseWriter, r *http.Request) {
 	if err := s.authSvc.UnlinkExternal(r.Context(), id.UserID, provider, subject); err != nil {
 		if errors.Is(err, auth.ErrLastSignInMethod) {
 			s.httpErrorCode(w, r, http.StatusConflict, "last_sign_in_method", "%s", auth.ErrLastSignInMethod.Error())
+			return
+		}
+		if errors.Is(err, auth.ErrLastSSOIdentity) {
+			s.httpErrorCode(w, r, http.StatusConflict, "last_sso_identity", "%s", auth.ErrLastSSOIdentity.Error())
 			return
 		}
 		s.authError(w, r, err)

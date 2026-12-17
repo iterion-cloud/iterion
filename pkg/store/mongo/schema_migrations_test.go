@@ -175,7 +175,7 @@ func TestSchemaMigrations_HelperProcess(t *testing.T) {
 }
 
 // The v7.x boot: a database that never ran a migration has no
-// schema_migrations collection, and the dormant epoch passes it without
+// schema_migrations collection, and the epoch (no step boot-required) passes it without
 // creating one; an existing empty collection passes too.
 func TestSchemaMigrations_TheDormantFloorPassesAMissingAndAnEmptyCollection(t *testing.T) {
 	env := newMigrationBackend(t).New(t)
@@ -187,7 +187,7 @@ func TestSchemaMigrations_TheDormantFloorPassesAMissingAndAnEmptyCollection(t *t
 	}
 	db := env.Handles.Target().Mongo
 	if err := migrate.EnforceFloor(ctx, env.Ledger, reg, epoch.Capabilities(), false, nil); err != nil {
-		t.Fatalf("a missing collection refused the dormant epoch: %v", err)
+		t.Fatalf("a missing collection refused the epoch: %v", err)
 	}
 	names, err := db.ListCollectionNames(ctx, map[string]any{})
 	if err != nil {
@@ -200,7 +200,7 @@ func TestSchemaMigrations_TheDormantFloorPassesAMissingAndAnEmptyCollection(t *t
 		t.Fatal(err)
 	}
 	if err := migrate.EnforceFloor(ctx, env.Ledger, reg, epoch.Capabilities(), false, nil); err != nil {
-		t.Fatalf("an empty collection refused the dormant epoch: %v", err)
+		t.Fatalf("an empty collection refused the epoch: %v", err)
 	}
 }
 

@@ -7,7 +7,7 @@ This runbook covers the durable state iterion owns in cloud-mode:
 | Run docs + checkpoints | Mongo (`runs` collection) | Authoritative for resume | Runs un-resumable; events orphan |
 | Events stream | Mongo (`events` collection, TTL) | Observability replay | Editor "run console" goes blank for affected runs |
 | Interactions | Mongo (`interactions`) | Pause/resume answers | Affected runs stuck at `paused_waiting_human` |
-| Identity + auth | Mongo (`users`/`teams`/`memberships`/`sessions`/`session_revocations`/`oidc_links`) | Login + RBAC | All users logged out, RBAC lost |
+| Identity + auth | Mongo (`users`/`teams`/`memberships`/`sessions`/`session_revocations`/`oidc_links`); password hashes sealed with `ITERION_SECRETS_KEY` once the sealing migration is applied | Login + RBAC | All users logged out, RBAC lost; every password lost if the secrets key is also lost |
 | Secrets (BYOK, OAuth, run secrets) | Mongo, encrypted with `ITERION_SECRETS_KEY` | Per-tenant credentials | Secrets unrecoverable if the secrets key is also lost |
 | Artifact bodies | S3 / blob | Versioned `artifacts/<run-id>/<node>/<v>.json` | Artifacts lost; checkpoints reference dead keys |
 
@@ -18,8 +18,47 @@ the deferred login (account, lineage, landing team) keyed by the ticket's
 SHA-256, and the session is minted at redemption
 ([#2635](https://github.com/iterion-cloud/iterion/issues/2635);
 [cloud-admin.md](cloud-admin.md) §2). The sealed BYOK/OAuth rows a dump does
-hold stay unreadable without `ITERION_SECRETS_KEY`. Store, restrict and
-destroy the archives accordingly.
+hold stay unreadable without `ITERION_SECRETS_KEY`, and so do the account
+password hashes once the `password-hash-sealing` migration is applied. A dump
+taken before it still holds bare Argon2id hashes, which can be guessed against
+offline: keep destroying those archives on schedule, they do not become safe
+when the migration runs. Hashes written unsealed in the window between the
+migration and the arming of every server are bare too, until a sign-in or
+`iterion migrate password-hashes --apply` seals them: an archive taken in
+that window holds them. A restore needs the key ring that sealed the hashes
+it holds: without the key, every restored password is lost (recovery:
+[cloud-admin.md](cloud-admin.md) §2 — first read the key back from any
+server pod (or main-deployment runner pod; pool runner pods hold no key
+ring) still running, before restarting anything
+(`iterion migrate password-hashes --export-key <id>` in the pod, redirected
+to a private file); only a key
+no pod holds is lost, and its replacement takes a new id
+through the ring, `ITERION_SECRETS_KEYS="<new id>=<key>"` with
+`ITERION_SECRETS_KEY_ID=<new id>`, never a new bare `ITERION_SECRETS_KEY`,
+whose id `default` stays pinned to the lost key). To restore an archive taken under
+another key ring, put every key that sealed it back in the ring
+**alongside** the current one (`ITERION_SECRETS_KEYS`, the current key
+unchanged — never an old key instead of the one that replaced it), then run
+`iterion migrate password-hashes --apply` to seal its hashes again under
+the current key; keep every retired key offline for as long as an archive
+sealed under it is retained (13 months in the cold tier below).
+`secrets_key_checks` and `secrets_key_pins` hold only key check values
+(HMAC-SHA-384 under each key, never the key). The two are restored
+differently. `secrets_key_checks` is the live servers' liveness records:
+the archived ones are the archived servers', not the restored ones', so
+the drill drops it after the restore and before any server starts (step
+3b). `mongorestore` cannot leave it out of an `--oplog` dump
+(`--nsExclude` is refused with `--oplogReplay`), hence the drop.
+`secrets_key_pins` is durable truth — the key each key id was first seen
+with ([secrets-reference.md](secrets-reference.md#the-key-id-pins)) — and
+is restored as it is: a server whose ring holds another key under a pinned
+id then refuses to boot. An archive taken before the `password-hash-sealing` step
+was applied restores a ledger without its apply and bare hashes: apply the
+step again (`iterion migrate epoch --census --step password-hash-sealing`,
+then `--apply --step password-hash-sealing`, servers up) before the
+restored deployment serves; the census also runs the epoch's other census
+items (the v8 run-store preflight), whatever `--step` names.
+Store, restrict and destroy the archives accordingly.
 
 **Critical invariant:** the bucket copy starts after the Mongo dump
 ends. A dump taken with `--oplog` restores the base as it stood when the
@@ -401,6 +440,23 @@ finding, not a formality.
        --drop \
        --oplogReplay   # only when the dump used --oplog
    ```
+   3b. **Drop the archived liveness records** before any server starts —
+   never `secrets_key_pins`, which is restored as it is:
+   ```sh
+   mongosh "${RESTORE_MONGO_URI}" --quiet \
+     --eval 'db.getSiblingDB("<db>").secrets_key_checks.drop()'
+   ```
+3c. **Put the archive's keys back into the ring** before any server
+   starts, every key fetched from the off-cluster copy of the ring (a
+   password manager or a KMS — never the cluster being restored, which
+   may be the one lost): the current ring as it is, and every key that
+   sealed the archive and is retired since back into
+   `ITERION_SECRETS_KEYS` under its own id, **alongside** the current
+   key (`ITERION_SECRETS_KEY_ID` unchanged — never an old key instead of
+   the one that replaced it); once the server runs (step 5),
+   `iterion migrate password-hashes --apply`, inside its pod, seals the
+   archive's hashes again under the current key, and the report must exit
+   0 before those keys leave the ring again.
 4. **Re-stamp the KMS key** if you rotate per-environment. Without it
    `pkg/secrets` cannot unseal stored BYOK / OAuth bundles and the
    per-tenant credentials path stays broken.
@@ -581,6 +637,14 @@ No drill has run against this chart's copy yet.
 - **Dispatcher in-flight retry windows**: same as JetStream — restore
   re-creates the tracker view; in-flight retries restart from the
   tracker's source of truth (GitHub Issues, Forgejo, native kanban).
+- **The secrets key ring** (`ITERION_SECRETS_KEY`, `ITERION_SECRETS_KEYS`):
+  it lives in a Kubernetes Secret, which neither `mongodump` nor a blob
+  backup holds. Keep the current ring **outside the cluster** — a password
+  manager or a KMS — updated at every rotation: a dump restored without the
+  keys that sealed it loses every account password and every sealed
+  BYOK/OAuth credential, and a lost cluster takes the Secret with it (the
+  case the off-cluster archive exists for). The restore drill fetches the
+  ring from that copy (step 3c).
 
 ### What JetStream holds, and for how long
 

@@ -45,6 +45,12 @@ type Store interface {
 	// lists everyone; see UserFilter for what a non-empty Query selects.
 	ListUsers(ctx context.Context, f UserFilter) ([]User, error)
 	UserCount(ctx context.Context) (int64, error)
+	// RecordFailedLogin counts one failed password proof of the account, as
+	// one atomic write: failed_logins is incremented, and locked_until is
+	// set to lockUntil when the new count reaches threshold. Concurrent
+	// failures all count. It returns the row as it stands after, and
+	// ErrNotFound for an account that is gone or erased.
+	RecordFailedLogin(ctx context.Context, id string, threshold int, lockUntil time.Time) (User, error)
 	// MarkUserErased sets the row's status to erased and nothing else — the
 	// address stays — and returns the row as it stands after. It is the
 	// first write of an account erasure (auth.Service.EraseUser): from it
@@ -148,6 +154,13 @@ type Store interface {
 	// its creator (one a personal access token emailed reads that token's
 	// standing — Invitation.MintedWith).
 	DeleteInvitationsByInviter(ctx context.Context, userID string) (int64, error)
+	// DeletePendingSessionInvitations removes every not-yet-accepted
+	// invitation userID created from a session (Invitation.MintedWith
+	// empty), in every team, and answers how many it removed: accepting one
+	// reads nothing of the session that minted it, so ending the account's
+	// sessions ends them too. One a personal access token minted is ended
+	// by that token's revocation (ListPendingInvitationsMintedWith).
+	DeletePendingSessionInvitations(ctx context.Context, userID string) (int64, error)
 	// ListPendingInvitationsMintedWith answers every not-yet-accepted
 	// invitation the personal access token credentialID minted
 	// (Invitation.MintedWith), in every team: what revoking that token ends.
@@ -161,8 +174,22 @@ type Store interface {
 	// DeleteSessionOIDCLinks deletes the links of userID a signed-in session
 	// wrote (OIDCLink.SessionLineage): every one when lineageID is empty,
 	// only that lineage's otherwise. A link an SSO sign-in wrote itself is
-	// never selected. It answers how many it deleted.
+	// never selected. It answers how many it deleted. An account with no
+	// password every link of which the removal matches keeps its oldest one
+	// (the keep rule, in both twins). A known residual: an account with no
+	// password and session-written links only (none an SSO sign-in wrote)
+	// whose unlink of one link races a sign out everywhere removing the
+	// other can end with no link — the unlink holds the credential-change
+	// claim, the sign out does not, since a compromise response never
+	// answers "busy". Its owner recovers through the email reset or an
+	// admin's temporary password.
 	DeleteSessionOIDCLinks(ctx context.Context, userID, lineageID string) (int64, error)
+	// RestoreOIDCLink writes prior back over the link of the same provider
+	// and subject, only while that link still names the same account and
+	// carries ifLineage (a compare-and-set on the flow that wrote it): an
+	// undo of a re-stamp puts the row back as it was read. restored is false
+	// when the link moved, or is gone.
+	RestoreOIDCLink(ctx context.Context, prior OIDCLink, ifLineage string) (restored bool, err error)
 }
 
 // Page is a simple offset/limit cursor used by list endpoints.

@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/iterion-cloud/iterion/pkg/auth/orgsso"
 	"github.com/iterion-cloud/iterion/pkg/identity"
 	iterlog "github.com/iterion-cloud/iterion/pkg/log"
 	"github.com/iterion-cloud/iterion/pkg/mail"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // Sentinel errors raised by Service. Handlers map them to HTTP
@@ -67,17 +69,18 @@ func passwordProofLocked(now time.Time, u identity.User) bool {
 
 // countPasswordProofFailure records a failed current-password proof into the
 // account's brute-force counter and locks it at LockoutThreshold for
-// LockoutDuration. Login and ChangePassword feed the same counter, so the
-// current-password proof is no cheaper to brute-force than the sign-in it
-// stands for. The write is best-effort (the same trade the login counter
-// makes): the caller's answer does not change.
+// LockoutDuration. Login and the authenticated proofs feed the same
+// counter, so the current-password proof is no cheaper to brute-force than
+// the sign-in it stands for. The increment is atomic in the store
+// (identity.Store.RecordFailedLogin): concurrent failures all count. It is
+// written on a context detached from the request's, bounded by
+// sessionOpTimeout, so a client that hangs up once the comparison failed
+// still has its failure counted. The write is best-effort (the same trade
+// the login counter makes): the caller's answer does not change.
 func (s *Service) countPasswordProofFailure(ctx context.Context, u identity.User) {
-	lockout := identity.UserLockout{FailedLogins: u.FailedLogins + 1}
-	if lockout.FailedLogins >= LockoutThreshold {
-		lockUntil := s.now().UTC().Add(LockoutDuration)
-		lockout.LockedUntil = &lockUntil
-	}
-	if _, persistErr := s.store.PatchUser(ctx, u.ID, identity.UserPatch{Lockout: &lockout}); persistErr != nil && s.logger != nil {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionOpTimeout)
+	defer cancel()
+	if _, persistErr := s.store.RecordFailedLogin(wctx, u.ID, LockoutThreshold, s.now().UTC().Add(LockoutDuration)); persistErr != nil && s.logger != nil {
 		s.logger.Error("auth: persist failed-login counter for %s: %v", u.ID, persistErr)
 	}
 }
@@ -185,6 +188,9 @@ type Service struct {
 	teamRankReconcile TeamRankReconcile
 	// passes tracks the detached passes of recorded revocations (runPass).
 	passes sync.WaitGroup
+	// passwords hashes, verifies and burns every password this service
+	// handles (password_hasher.go).
+	passwords *PasswordHasher
 }
 
 // TeamGrantSweep takes the pending invitations kept on userID's grant in
@@ -268,6 +274,19 @@ type Config struct {
 	// BootstrapAdminEmail is ITERION_BOOTSTRAP_ADMIN_EMAIL: the account
 	// holding it keeps it — its reconcile at boot is keyed on it.
 	BootstrapAdminEmail string
+	// PasswordHash tunes the Argon2id cost and the hashing memory budget;
+	// zero fields take the RFC 9106 defaults (PasswordHashConfig).
+	PasswordHash PasswordHashConfig
+	// PasswordSealer opens every sealed password hash and, once sealing is
+	// armed (Service.ArmPasswordSealing), seals every hash written, bound to
+	// its account. nil reads and writes unsealed PHC strings only: a test or
+	// an auth-disabled local process. A cloud server passes the ring
+	// (cmd/iterion buildAuthStack).
+	PasswordSealer secrets.KeyedSealer
+	// PasswordUnsealedAfterArming counts the unsealed hashes read once
+	// sealing is armed (iterion_password_hash_unsealed_after_arming_total);
+	// nil counts nothing.
+	PasswordUnsealedAfterArming prometheus.Counter
 }
 
 // NewService validates the config and returns a wired Service.
@@ -316,7 +335,17 @@ func NewService(cfg Config) (*Service, error) {
 			trusted[p] = struct{}{}
 		}
 	}
+	passwords, err := NewPasswordHasher(PasswordHasherOptions{
+		Config:              cfg.PasswordHash,
+		Sealer:              cfg.PasswordSealer,
+		UnsealedAfterArming: cfg.PasswordUnsealedAfterArming,
+		Logger:              cfg.Logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &Service{
+		passwords:                passwords,
 		store:                    grantGuard{Store: cfg.Store},
 		sessions:                 cfg.Sessions,
 		signer:                   cfg.Signer,
@@ -417,53 +446,65 @@ type DesktopLogin struct {
 func (s *Service) Login(ctx context.Context, email, password, userAgent, ip string) (LoginResult, error) {
 	u, err := s.store.GetUserByEmail(ctx, email)
 	if errors.Is(err, identity.ErrNotFound) {
-		// Spend the same time hashing a dummy password so we don't
-		// leak account existence via response timing.
-		_, _ = VerifyPassword(password, dummyHash)
+		// Every refusal does a wrong password's work (PasswordHasher.Refuse):
+		// neither timing nor a busy answer tells whether the account exists.
+		if err := s.passwords.Refuse(ctx, password); err != nil {
+			return LoginResult{}, err
+		}
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonUnknownAccount)
 	}
 	if err != nil {
 		return LoginResult{}, err
 	}
 	if refusal := accountRefusal(u); refusal != nil {
+		if err := s.passwords.Refuse(ctx, password); err != nil {
+			return LoginResult{}, err
+		}
 		return LoginResult{}, refusal
 	}
 	if u.LockedUntil != nil && s.now().Before(*u.LockedUntil) {
-		// Spend the same argon2id cycles a real attempt would, so a
-		// network observer can't distinguish "locked" from "wrong
-		// password" by response timing. The LockoutDuration docstring
-		// promises this; the gate must honour it.
-		_, _ = VerifyPassword(password, dummyHash)
+		// Spend the work a real attempt would, so a network observer can't
+		// distinguish "locked" from "wrong password" by response timing.
+		// The LockoutDuration docstring promises this; the gate must honour
+		// it.
+		if err := s.passwords.Refuse(ctx, password); err != nil {
+			return LoginResult{}, err
+		}
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonLocked)
 	}
-	ok, err := VerifyPassword(password, u.PasswordHash)
+	// Brute-force lockout: a failed comparison increments the failed
+	// counter and locks the account when it reaches LockoutThreshold — the
+	// moment the comparison failed, before the rest of the refusal's work,
+	// so neither a busy budget nor a client hanging up skips the count. The
+	// gate at the top of Login then short-circuits subsequent attempts
+	// during LockoutDuration. The counter persistence is best-effort — a
+	// write failure logs at error but doesn't surface to the caller, since
+	// the response shape must remain indistinguishable from a non-locked
+	// invalid-credentials case (per the dummy burn above).
+	v, err := s.passwords.verify(ctx, u.ID, password, u.PasswordHash, func() { s.countPasswordProofFailure(ctx, u) })
 	if err != nil {
-		// A non-nil error from VerifyPassword is structural (corrupt
-		// stored hash, unknown algorithm prefix) — distinct from a
-		// plain mismatch. Swallowing it as ErrInvalidCredentials
-		// leaves the account permanently un-loginable with no signal
-		// for the operator. Log the failure under the user id so it
-		// surfaces in audit aggregation without leaking the hash.
-		if s.logger != nil {
-			s.logger.Error("auth: stored password hash for user %s is unparseable: %v", u.ID, err)
-		}
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCorruptPasswordHash)
+		return LoginResult{}, s.proofFailure(ctx, u.ID, password, err)
 	}
-	if !ok {
-		// Brute-force lockout: increment the failed counter and lock
-		// the account when it reaches LockoutThreshold. The gate at
-		// the top of Login then short-circuits subsequent attempts
-		// during LockoutDuration. The counter persistence is
-		// best-effort — a write failure logs at error but doesn't
-		// surface to the caller, since the response shape must remain
-		// indistinguishable from a non-locked invalid-credentials
-		// case (per the comment on dummyHash above).
-		// The counter and the deadline it produced are one fact, and the only
-		// fact this path owns: a whole-row write would also restore the
-		// status, the privilege flag and the password hash it read.
-		s.countPasswordProofFailure(ctx, u)
+	if !v.ok {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonBadPassword)
 	}
+	// The proof is decided here, before anything answers differently for a
+	// right password: a lock a burst landed while it was being checked
+	// refuses it as locked, after a wrong password's work.
+	claimed, err := s.claimProof(ctx, u, password, v)
+	if errors.Is(err, identity.ErrUserStatusChanged) {
+		// stampLogin's answer to a status moved since the read.
+		return LoginResult{}, ErrAccountDisabled
+	}
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if claimed.PasswordHash != u.PasswordHash {
+		// Another replica rewrote the hash meanwhile, for this password
+		// (claimProof re-verified it): nothing is left to rewrite.
+		v = verdict{ok: true}
+	}
+	u = claimed
 
 	// Password verified — but a pending_password_change status must
 	// not yield a fully-privileged session. Returning the dedicated
@@ -489,14 +530,65 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ip stri
 	// its own, so a session minted after it would be a session on a
 	// credential the admin had already replaced — and the hash the password
 	// was verified against.
+	// The lock stays a precondition of the stamp, behind claimProof: a lock
+	// landed between the claim and the stamp stands too.
 	verified := u.PasswordHash
-	u, err = s.stampLogin(ctx, u, s.now().UTC(), identity.UserPatch{
+	stampAt := s.now().UTC()
+	patch := identity.UserPatch{
 		Lockout:        &identity.UserLockout{},
 		IfNotStatus:    append(identity.SignInRefusingStatuses(), identity.UserStatusPendingPasswordChange),
 		IfPasswordHash: &verified,
-	})
+		IfNotLockedAt:  &stampAt,
+	}
+	// The stored hash may be behind: under a lower cost (rewritten at the
+	// configured cost), or — once sealing is armed — unsealed or under an
+	// old key (sealed again at its own cost). The stamp stores the rewrite
+	// under the same precondition. The password is unchanged: no session
+	// ends, no mail goes out, no change is audited. The rewrite is
+	// optional: one that cannot be computed (the budget busy, the seal
+	// failing) leaves the hash for the next sign-in, and the verified login
+	// proceeds.
+	fresh, err := s.passwords.rewrite(ctx, u.ID, password, v)
+	switch {
+	case err != nil:
+		if s.logger != nil {
+			s.logger.Warn("auth: the password hash of user %s is not rewritten at this sign-in, the next one retries: %v", u.ID, err)
+		}
+	case fresh != "":
+		patch.PasswordHash = &fresh
+	}
+	userID := u.ID
+	u, err = s.stampPasswordLogin(ctx, u, password, patch)
+	if errors.Is(err, ErrAccountDisabled) {
+		// The stamp's first failing condition is the status: the row is read
+		// again, as claimProof does, so a lock landed meanwhile answers
+		// locked whatever else moved.
+		current, gerr := s.store.GetUser(ctx, userID)
+		if gerr != nil {
+			return LoginResult{}, fmt.Errorf("auth: re-read user %s after its sign-in stamp was refused: %w", userID, gerr)
+		}
+		if passwordProofLocked(s.now(), current) {
+			err = refused(ErrInvalidCredentials, ReasonLocked)
+		}
+	}
+	if r, _ := ReasonOf(err); r == ReasonLocked || errors.Is(err, ErrAccountDisabled) {
+		// Refused between the claim and the stamp — locked, or its status
+		// moved: answered after the complement of the verification's work,
+		// the same work as any refusal.
+		if berr := s.passwords.burnComplement(ctx, password, v); berr != nil {
+			return LoginResult{}, berr
+		}
+		return LoginResult{}, err
+	}
 	if err != nil {
 		return LoginResult{}, err
+	}
+	if v.unsealedArmed && fresh != "" && u.PasswordHash == fresh && s.logger != nil {
+		if IsUnsealedPasswordHash(fresh) {
+			s.logger.Warn("auth: the stored password hash of user %s was unsealed while sealing is armed: rehashed at the configured cost, still unsealed — the servers do not agree on the key ring, a later sign-in seals it", userID)
+		} else {
+			s.logger.Warn("auth: the stored password hash of user %s was unsealed while sealing is armed: sealed at this sign-in", userID)
+		}
 	}
 	lc, err := s.prepareLogin(ctx, u, "")
 	if err != nil {
@@ -506,6 +598,219 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ip stri
 		return LoginResult{}, err
 	}
 	return s.commitLogin(ctx, lc, u, userAgent, ip)
+}
+
+// claimProof commits a verified password proof of account u — the one
+// decision point every password proof passes right after the password
+// matched, before anything answers differently for a right password (the
+// pending status, a rewrite, the routes' own checks, a revocation). One
+// write, conditioned on the account not being locked now, still holding
+// the hash verified (v) and still in the status it was read in (no status
+// that refuses sign-in, nor the other of active and
+// pending_password_change), clears the brute-force counter. A lock landed
+// while the proof was being checked refuses it as locked, after the
+// complement of the verification's work (PasswordHasher.burnComplement):
+// the same work and the same answer as any refusal of a locked account —
+// whatever else moved meanwhile, since a refused claim reads the row again
+// before anything else. A status moved meanwhile is
+// identity.ErrUserStatusChanged, for the caller to answer, after the same
+// complement. A hash moved meanwhile is re-verified once (stillProven):
+// another replica's rewrite of the same password is claimed under its new
+// value; any other value is a credential replaced. It returns the row as
+// written.
+func (s *Service) claimProof(ctx context.Context, u identity.User, password string, v verdict) (identity.User, error) {
+	refusing := identity.SignInRefusingStatuses()
+	switch u.Status {
+	case identity.UserStatusActive:
+		refusing = alsoRefusing(refusing, identity.UserStatusPendingPasswordChange)
+	case identity.UserStatusPendingPasswordChange:
+		refusing = alsoRefusing(refusing, identity.UserStatusActive)
+	}
+	claim := func(row identity.User) (identity.User, error) {
+		at := s.now().UTC()
+		hash := row.PasswordHash
+		return s.store.PatchUser(ctx, row.ID, identity.UserPatch{
+			Lockout:        &identity.UserLockout{},
+			IfNotStatus:    refusing,
+			IfNotLockedAt:  &at,
+			IfPasswordHash: &hash,
+		})
+	}
+	statusMoved := func(err error) (identity.User, error) {
+		if berr := s.passwords.burnComplement(ctx, password, v); berr != nil {
+			return identity.User{}, berr
+		}
+		return identity.User{}, err
+	}
+	locked := func() (identity.User, error) {
+		if berr := s.passwords.burnComplement(ctx, password, v); berr != nil {
+			return identity.User{}, berr
+		}
+		return identity.User{}, refused(ErrInvalidCredentials, ReasonLocked)
+	}
+	claimed, err := claim(u)
+	for retried := false; errors.Is(err, identity.ErrUserPasswordChanged) || errors.Is(err, identity.ErrUserStatusChanged); retried = true {
+		// The store reports the first condition that failed (the status,
+		// then the hash, then the lock): the row is read again so a lock
+		// landed meanwhile answers locked whatever else moved, after the
+		// same work as any refusal of a locked account — on the first
+		// claim and on its retry alike.
+		current, gerr := s.store.GetUser(ctx, u.ID)
+		if gerr != nil {
+			return identity.User{}, fmt.Errorf("auth: re-read user %s after its claim was refused: %w", u.ID, gerr)
+		}
+		if passwordProofLocked(s.now(), current) {
+			return locked()
+		}
+		if errors.Is(err, identity.ErrUserStatusChanged) {
+			return statusMoved(err)
+		}
+		if retried {
+			return identity.User{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+		}
+		if _, perr := s.stillProven(ctx, current, password, u.PasswordHash); perr != nil {
+			return identity.User{}, perr
+		}
+		claimed, err = claim(current)
+	}
+	switch {
+	case errors.Is(err, identity.ErrUserLocked):
+		return locked()
+	case err != nil:
+		return identity.User{}, fmt.Errorf("auth: record the verified password proof of user %s: %w", u.ID, err)
+	}
+	return claimed, nil
+}
+
+// proofFailure answers a verification of account userID's password that
+// failed with err. A failed comparison whose remaining work met a busy
+// budget or an ended context (errPasswordMismatch) was already counted; it
+// answers the transient error — the same answer any request gets under
+// that load, so no oracle — annotated ReasonBadPassword, so the audit log
+// keeps the wrong guess. Anything else is storedHashRefusal's.
+func (s *Service) proofFailure(ctx context.Context, userID, password string, err error) error {
+	if errors.Is(err, errPasswordMismatch) {
+		return refused(err, ReasonBadPassword)
+	}
+	return s.storedHashRefusal(ctx, userID, password, err)
+}
+
+// storedHashRefusal answers a verification of account userID's stored hash
+// that failed. A structural failure is the operator's problem, logged
+// under the user id (never the hash) and refused as a credential with its
+// reason — a hash this server cannot parse (or none: an SSO-only account),
+// or a sealed hash no ring key opens — after the work of every refusal
+// (PasswordHasher.Refuse), which the failed verification did not do. A
+// transient one (ErrPasswordHashingBusy, the context's error) is returned
+// as it is, so the caller retries rather than reads a refusal.
+func (s *Service) storedHashRefusal(ctx context.Context, userID, password string, err error) error {
+	var reason RefusalReason
+	switch {
+	case errors.Is(err, ErrPasswordKeyUnavailable):
+		reason = ReasonPasswordKeyUnavailable
+		if s.logger != nil {
+			s.logger.Error("auth: the stored password hash of user %s cannot be opened: %v", userID, err)
+		}
+	case errors.Is(err, ErrInvalidPasswordHash):
+		reason = ReasonCorruptPasswordHash
+		if s.logger != nil {
+			s.logger.Error("auth: the stored password hash of user %s is unparseable: %v", userID, err)
+		}
+	default:
+		return err
+	}
+	if rerr := s.passwords.Refuse(ctx, password); rerr != nil {
+		return rerr
+	}
+	return refused(ErrInvalidCredentials, reason)
+}
+
+// stampPasswordLogin stamps a verified password login (stampLogin). A
+// stamp refused because the stored hash moved since it was verified is
+// answered by the row that moved it: when the same password verifies
+// against the new stored value — another replica rehashed it, the account
+// was set to the same password — the stamp is retried once under the new
+// value and the same status preconditions, without rehashing again;
+// otherwise the refusal stands (ReasonCredentialReplaced).
+func (s *Service) stampPasswordLogin(ctx context.Context, u identity.User, password string, patch identity.UserPatch) (identity.User, error) {
+	stamped, err := s.stampLogin(ctx, u, s.now().UTC(), patch)
+	if reason, _ := ReasonOf(err); reason != ReasonCredentialReplaced {
+		return stamped, err
+	}
+	replaced := err
+	current, gerr := s.store.GetUser(ctx, u.ID)
+	if gerr != nil {
+		return identity.User{}, fmt.Errorf("auth: re-read user %s after its stored password hash moved: %w", u.ID, gerr)
+	}
+	ok, _, verr := s.passwords.Verify(ctx, current.ID, password, current.PasswordHash)
+	if verr != nil {
+		// A mismatch is known even when the work after it met a busy
+		// budget: the credential was replaced, the answer stillProven gives.
+		if errors.Is(verr, errPasswordMismatch) || errors.Is(verr, ErrInvalidPasswordHash) || errors.Is(verr, ErrPasswordKeyUnavailable) {
+			return identity.User{}, replaced
+		}
+		return identity.User{}, verr
+	}
+	if !ok {
+		return identity.User{}, replaced
+	}
+	retry := patch
+	retry.PasswordHash = nil
+	retry.IfPasswordHash = &current.PasswordHash
+	return s.stampLogin(ctx, current, s.now().UTC(), retry)
+}
+
+// HashPassword returns the value to store as account userID's password
+// hash for pw, through the service's hasher (PasswordHasher.Hash): the
+// one way a password enters the store, the admin's temporary password and
+// the bootstrap admin's declared one included.
+func (s *Service) HashPassword(ctx context.Context, userID, pw string) (string, error) {
+	return s.passwords.Hash(ctx, userID, pw)
+}
+
+// SetPasswordResealGate sets the hasher's reseal gate
+// (PasswordHasher.SetResealGate).
+func (s *Service) SetPasswordResealGate(gate func(context.Context) bool) {
+	s.passwords.SetResealGate(gate)
+}
+
+// ResealStoredPassword returns account userID's stored hash sealed again at
+// its own cost when it is behind on its seal only
+// (PasswordHasher.ResealStored), "" when nothing is to be written.
+func (s *Service) ResealStoredPassword(ctx context.Context, userID, stored string) (string, error) {
+	return s.passwords.ResealStored(ctx, userID, stored)
+}
+
+// SetPasswordSealGate sets the hasher's seal gate
+// (PasswordHasher.SetSealGate).
+func (s *Service) SetPasswordSealGate(gate func() bool) { s.passwords.SetSealGate(gate) }
+
+// ReviewPassword verifies pw against account userID's stored hash and, when
+// it matches and the hash is behind, returns what to store instead: the
+// password at the configured cost when the stored cost is lower, else the
+// stored hash sealed again at its own cost (the sign-in's rewrite). rewrite
+// is empty when nothing is to be written.
+func (s *Service) ReviewPassword(ctx context.Context, userID, pw, stored string) (ok bool, rewrite string, err error) {
+	v, err := s.passwords.verify(ctx, userID, pw, stored, nil)
+	if err != nil || !v.ok {
+		return false, "", err
+	}
+	rewrite, err = s.passwords.rewrite(ctx, userID, pw, v)
+	return true, rewrite, err
+}
+
+// ArmPasswordSealing arms the service's hasher (PasswordHasher.ArmSealing):
+// every password hash written from now on is sealed. One-way.
+func (s *Service) ArmPasswordSealing() error { return s.passwords.ArmSealing() }
+
+// PasswordSealingArmed reports whether the service seals the password
+// hashes it writes.
+func (s *Service) PasswordSealingArmed() bool { return s.passwords.SealingArmed() }
+
+// VerifyPassword checks pw against account userID's stored hash through
+// the service's hasher (PasswordHasher.Verify).
+func (s *Service) VerifyPassword(ctx context.Context, userID, pw, stored string) (ok, needsRehash bool, err error) {
+	return s.passwords.Verify(ctx, userID, pw, stored)
 }
 
 // stampLogin records a successful login on u — the last-login time, plus
@@ -539,6 +844,11 @@ func (s *Service) stampLogin(ctx context.Context, u identity.User, at time.Time,
 		// The password the caller verified was replaced while it was being
 		// checked: it no longer signs the account in.
 		return identity.User{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	if errors.Is(err, identity.ErrUserLocked) {
+		// The brute-force lockout landed while the password was being
+		// checked (UserPatch.IfNotLockedAt): the lock stands.
+		return identity.User{}, refused(ErrInvalidCredentials, ReasonLocked)
 	}
 	if err != nil {
 		return u, err
@@ -583,7 +893,9 @@ func (s *Service) ChangePasswordPending(ctx context.Context, email, currentPassw
 		// Spend the same argon2id cycles a real attempt would so a
 		// network observer can't distinguish "no such account" from
 		// "wrong temp password" by response timing (matches Login).
-		_, _ = VerifyPassword(currentPassword, dummyHash)
+		if err := s.passwords.Refuse(ctx, currentPassword); err != nil {
+			return LoginResult{}, err
+		}
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonUnknownAccount)
 	}
 	if err != nil {
@@ -591,17 +903,17 @@ func (s *Service) ChangePasswordPending(ctx context.Context, email, currentPassw
 	}
 	if u.Status != identity.UserStatusPendingPasswordChange {
 		// Same timing-equalisation for the wrong-status branch.
-		_, _ = VerifyPassword(currentPassword, dummyHash)
+		if err := s.passwords.Refuse(ctx, currentPassword); err != nil {
+			return LoginResult{}, err
+		}
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonWrongStatus)
 	}
-	ok, err := VerifyPassword(currentPassword, u.PasswordHash)
-	if err != nil {
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCorruptPasswordHash)
+	// The temporary password is a password proof like any other: refused
+	// while the account is locked, and a wrong one feeds the lockout.
+	if err := s.provePassword(ctx, u, currentPassword); err != nil {
+		return LoginResult{}, err
 	}
-	if !ok {
-		return LoginResult{}, refused(ErrInvalidCredentials, ReasonBadPassword)
-	}
-	hash, err := HashPassword(newPassword)
+	hash, err := s.passwords.Hash(ctx, u.ID, newPassword)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -616,8 +928,11 @@ func (s *Service) ChangePasswordPending(ctx context.Context, email, currentPassw
 	if u, err = s.store.GetUser(ctx, u.ID); err != nil {
 		return LoginResult{}, fmt.Errorf("auth: read the account whose temporary password is changed: %w", err)
 	}
-	if u.Status != identity.UserStatusPendingPasswordChange || u.PasswordHash != verified {
+	if u.Status != identity.UserStatusPendingPasswordChange {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	if verified, err = s.stillProven(ctx, u, currentPassword, verified); err != nil {
+		return LoginResult{}, err
 	}
 	// The session's reads run before the rotation commits: a read that fails
 	// then leaves the temporary password the holder's to use again.
@@ -649,9 +964,15 @@ func (s *Service) ChangePasswordPending(ctx context.Context, email, currentPassw
 		LastLoginAt:    &now,
 		IfNotStatus:    append(identity.SignInRefusingStatuses(), identity.UserStatusActive),
 		IfPasswordHash: &verified,
+		// A lock landed while the temporary password was being checked
+		// stands: the rotation does not clear it.
+		IfNotLockedAt: &now,
 	})
 	if errors.Is(err, identity.ErrUserPasswordChanged) {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonCredentialReplaced)
+	}
+	if errors.Is(err, identity.ErrUserLocked) {
+		return LoginResult{}, refused(ErrInvalidCredentials, ReasonLocked)
 	}
 	if errors.Is(err, identity.ErrUserStatusChanged) {
 		return LoginResult{}, refused(ErrInvalidCredentials, ReasonWrongStatus)
@@ -662,10 +983,10 @@ func (s *Service) ChangePasswordPending(ctx context.Context, email, currentPassw
 	return s.openSessionAfterChange(ctx, lc, u, userAgent, ip)
 }
 
-// changeRevocationAttempts bounds the revocation a credential change runs
-// once its new password is committed (openSessionAfterChange), or may be
-// (commitUnconfirmed).
-const changeRevocationAttempts = 3
+// changeRevocationAttempts counts the tries of the revocation a credential
+// change runs once its new password is committed (openSessionAfterChange),
+// or may be (commitUnconfirmed): paced by retryAfterWrite.
+var changeRevocationAttempts = len(afterWriteBackoff) + 1
 
 // commitUnconfirmed answers a credential change whose commit was sent and
 // failed with anything but its precondition's refusal — a cancelled request,
@@ -674,12 +995,10 @@ const changeRevocationAttempts = 3
 // sessions born since the revocation before it), and the failure is returned
 // for the caller to answer; a reset link it used is not given back.
 func (s *Service) commitUnconfirmed(ctx context.Context, userID string, cause error) error {
-	var err error
-	for attempt := 0; attempt < changeRevocationAttempts; attempt++ {
-		if _, err = s.revokeAccount(ctx, userID); err == nil {
-			break
-		}
-	}
+	err := retryAfterWrite(ctx, func() error {
+		_, err := s.revokeAccount(ctx, userID)
+		return err
+	})
 	if err != nil && s.logger != nil {
 		s.logger.Error("auth: the password change of user %s may have been saved (its commit answered: %v), and the revocation after it failed %d times (last: %v): a sign-in with the old password during the change may survive it — sign the account out everywhere", userID, cause, changeRevocationAttempts, err)
 	}
@@ -703,12 +1022,11 @@ func (s *Service) commitUnconfirmed(ctx context.Context, userID string, cause er
 func (s *Service) openSessionAfterChange(ctx context.Context, lc loginContext, u identity.User, userAgent, ip string) (LoginResult, error) {
 	changed := LoginResult{User: u}
 	var generation int64
-	var err error
-	for attempt := 0; attempt < changeRevocationAttempts; attempt++ {
-		if generation, err = s.revokeAccount(ctx, u.ID); err == nil {
-			break
-		}
-	}
+	err := retryAfterWrite(ctx, func() error {
+		var err error
+		generation, err = s.revokeAccount(ctx, u.ID)
+		return err
+	})
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Error("auth: the password of user %s is changed, but the revocation after the change failed %d times (last: %v): a sign-in with the old password during the change may survive it — sign the account out everywhere", u.ID, changeRevocationAttempts, err)
@@ -750,12 +1068,8 @@ func (s *Service) commitLogin(ctx context.Context, lc loginContext, u identity.U
 // otherwise; the per-org SSO flow uses it so a user who logs in via an
 // org's own Keycloak lands in that org rather than their stored default —
 // mints tokens, and records the refresh session.
-func (s *Service) issueLoginInTeam(ctx context.Context, u identity.User, preferredTeamID, userAgent, ip string) (LoginResult, error) {
+func (s *Service) issueLoginInTeam(ctx context.Context, u identity.User, root SessionRoot, preferredTeamID, userAgent, ip string) (LoginResult, error) {
 	lc, err := s.prepareLogin(ctx, u, preferredTeamID)
-	if err != nil {
-		return LoginResult{}, err
-	}
-	root, err := NewSessionRoot(ctx, s.sessions, u.ID)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -780,21 +1094,20 @@ func (s *Service) issueNewAccountLogin(ctx context.Context, u identity.User, pre
 }
 
 // finishExternalLogin ends an SSO login of an existing account — the tails
-// of LoginWithExternal and LoginWithExternalForOrg share it. With desktop nil
+// of LoginWithExternal and LoginWithExternalForOrg share it — under root,
+// the session root its caller read BEFORE it last read the SSO link
+// (rootUnderLink): a revocation that ends the account's links and raises
+// its generation meanwhile covers the session. With desktop nil
 // it mints and delivers the session at once (issueLoginInTeam). With one, it
 // DEFERS the mint to the desktop ticket's redemption: what redemption needs
 // is captured (the account, the lineage its session will be born under — read
 // now so a revoke-all landing meanwhile covers it — and the landing team the
 // login resolved), and nothing is signed and no session is written (#2635).
-func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, preferredTeamID, userAgent, ip string, desktop *DesktopLogin) (LoginResult, error) {
+func (s *Service) finishExternalLogin(ctx context.Context, u identity.User, root SessionRoot, preferredTeamID, userAgent, ip string, desktop *DesktopLogin) (LoginResult, error) {
 	if desktop == nil {
-		return s.issueLoginInTeam(ctx, u, preferredTeamID, userAgent, ip)
+		return s.issueLoginInTeam(ctx, u, root, preferredTeamID, userAgent, ip)
 	}
 	lc, err := s.prepareLogin(ctx, u, preferredTeamID)
-	if err != nil {
-		return LoginResult{}, err
-	}
-	root, err := NewSessionRoot(ctx, s.sessions, u.ID)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -1370,16 +1683,23 @@ const revocationTimeout = 2 * sessionOpTimeout
 // its outcome.
 func (s *Service) reuseDetected(ctx context.Context, prev Session) error {
 	if prev.LineageID == "" {
-		if _, err := s.revokeAccount(ctx, prev.UserID); err != nil {
+		// The account's sessions end with the links they wrote, the links
+		// first (endMinted), whether or not the presenter still waits.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*sessionOpTimeout)
+		ended, err := s.endMinted(rctx, prev.UserID, SessionSSOLinks, nil)
+		cancel()
+		if !ended.Raised {
 			if s.logger != nil {
 				s.logger.Error("auth: refresh-token reuse: session %s of user %s, written before lineages, presented outside its window; revoking every session of the account failed: %v", prev.ID, prev.UserID, err)
 			}
 			return fmt.Errorf("auth: revoke every session of user %s after a refresh-token reuse: %w", prev.UserID, err)
 		}
 		if s.logger != nil {
-			s.logger.Warn("auth: refresh-token reuse: session %s of user %s, written before lineages, presented outside its window; every session of the account revoked", prev.ID, prev.UserID)
+			s.logger.Warn("auth: refresh-token reuse: session %s of user %s, written before lineages, presented outside its window; every session of the account revoked, %d SSO link(s) the sessions wrote removed", prev.ID, prev.UserID, ended.SSOLinks)
+			if err != nil {
+				s.logger.Error("auth: refresh-token reuse: removing the SSO links the sessions of user %s wrote failed: %v (they stand until sign out everywhere removes them)", prev.UserID, err)
+			}
 		}
-		s.removeReusedSSOLinks(ctx, prev.UserID, "")
 		return ErrSessionRevoked
 	}
 	if err := s.revokeLineage(ctx, prev.UserID, prev.LineageID); err != nil {
@@ -1395,12 +1715,13 @@ func (s *Service) reuseDetected(ctx context.Context, prev Session) error {
 	return ErrSessionRevoked
 }
 
-// removeReusedSSOLinks removes, after a reuse revocation landed, the SSO links
-// the revoked lineage wrote from the account settings — every link a session
-// wrote when the reused row predates lineages, which revokes the account. It
-// runs whether or not the presenter still waits, bounded by sessionOpTimeout;
-// a removal that fails is logged as the error it is: the links stand until
-// "sign out everywhere" removes them.
+// removeReusedSSOLinks removes, after a lineage's reuse revocation landed,
+// the SSO links the revoked lineage wrote from the account settings. Its
+// order against the revocation does not matter: a sign-in through such a
+// link starts a lineage of its own, which a lineage revocation never
+// covers. It runs whether or not the presenter still waits, bounded by
+// sessionOpTimeout; a removal that fails is logged as the error it is: the
+// links stand until "sign out everywhere" removes them.
 func (s *Service) removeReusedSSOLinks(ctx context.Context, userID, lineageID string) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionOpTimeout)
 	defer cancel()
@@ -1409,9 +1730,6 @@ func (s *Service) removeReusedSSOLinks(ctx context.Context, userID, lineageID st
 		return
 	}
 	scope := "lineage " + lineageID
-	if lineageID == "" {
-		scope = "every session"
-	}
 	if err != nil {
 		s.logger.Error("auth: refresh-token reuse: removing the SSO links %s of user %s wrote failed: %v (they stand until sign out everywhere removes them)", scope, userID, err)
 		return
@@ -1649,10 +1967,10 @@ func (s *Service) confirmSuccessor(ctx context.Context, next Session) error {
 // access token minted before it at its next request (CheckStanding, which
 // the identity middleware asks of every access token), and a session
 // written while it runs is covered too. The pass that marks the live rows
-// revoked runs detached (runPass). Used by "sign out everywhere", a
-// credential change and the admin disable. A record that fails is
-// returned, for the caller to answer as the failure it is: nothing was
-// revoked.
+// revoked runs detached (runPass). It ends the sessions alone: "sign out
+// everywhere" and the admin disable end what they minted too, around the
+// raise (EndSessionsAndWhatTheyMinted). A record that fails is returned,
+// for the caller to answer as the failure it is: nothing was revoked.
 func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
 	_, err := s.revokeAccount(ctx, userID)
 	return err
@@ -1934,19 +2252,25 @@ func (s *Service) Register(ctx context.Context, email, password, name, invitatio
 }
 
 func (s *Service) registerOpen(ctx context.Context, email, password, name, userAgent, ip string) (LoginResult, error) {
-	hash, err := HashPassword(password)
+	// The id exists before the hash: a sealed hash is bound to its account.
+	id := uuid.NewString()
+	hash, err := s.passwords.Hash(ctx, id, password)
 	if err != nil {
 		return LoginResult{}, err
 	}
 	now := s.now().UTC()
 	u := identity.User{
-		ID:           uuid.NewString(),
+		ID:           id,
 		Email:        email,
 		Name:         name,
 		PasswordHash: hash,
 		Status:       identity.UserStatusActive,
 		CreatedAt:    now,
 		UpdatedAt:    now,
+	}
+	// After the work a taken address costs, and answered as one.
+	if err := s.refuseDeclaredRegistration(email); err != nil {
+		return LoginResult{}, err
 	}
 	if u, err = s.store.CreateUser(ctx, u); err != nil {
 		return LoginResult{}, err
@@ -1989,13 +2313,14 @@ func (s *Service) registerWithInvitation(ctx context.Context, email, password, n
 	if err := s.mintingCredentialStands(ctx, inv); err != nil {
 		return LoginResult{}, err
 	}
-	hash, err := HashPassword(password)
+	id := uuid.NewString()
+	hash, err := s.passwords.Hash(ctx, id, password)
 	if err != nil {
 		return LoginResult{}, err
 	}
 	now := s.now().UTC()
 	u := identity.User{
-		ID:           uuid.NewString(),
+		ID:           id,
 		Email:        email,
 		Name:         name,
 		PasswordHash: hash,
@@ -2007,6 +2332,11 @@ func (s *Service) registerWithInvitation(ctx context.Context, email, password, n
 	// a read that fails leaves no account behind and the invitation unspent.
 	grant, err := s.planOrgGrantForTeam(ctx, u.ID, inv.TeamID, inv.OrgRoleOnAccept(), now)
 	if err != nil {
+		return LoginResult{}, err
+	}
+	// After the invitation's checks and the work a taken address costs,
+	// and answered as one.
+	if err := s.refuseDeclaredRegistration(email); err != nil {
 		return LoginResult{}, err
 	}
 	if u, err = s.store.CreateUser(ctx, u); err != nil {
@@ -2992,7 +3322,8 @@ func (s *Service) CreateUserAndPersonalTeam(ctx context.Context, email, name, pa
 	if _, err := identity.ValidateEmail(email); err != nil {
 		return identity.User{}, identity.Team{}, fmt.Errorf("auth: provision an account for %q: %w", email, err)
 	}
-	hash, err := HashPassword(password)
+	id := uuid.NewString()
+	hash, err := s.passwords.Hash(ctx, id, password)
 	if err != nil {
 		return identity.User{}, identity.Team{}, err
 	}
@@ -3001,7 +3332,7 @@ func (s *Service) CreateUserAndPersonalTeam(ctx context.Context, email, name, pa
 	}
 	now := s.now().UTC()
 	u := identity.User{
-		ID:           uuid.NewString(),
+		ID:           id,
 		Email:        email,
 		Name:         name,
 		PasswordHash: hash,
@@ -3180,10 +3511,3 @@ func defaultPersonalTeamName(u identity.User) string {
 func hashInvitationToken(token string) string {
 	return HashRefreshToken(token)
 }
-
-// dummyHash is a pre-computed argon2id hash of a fixed string used
-// to spend equivalent CPU on a not-found lookup so an attacker
-// cannot enumerate accounts via timing. The plaintext is unknown to
-// VerifyPassword, so it always returns (false, nil).
-const dummyHash = "$argon2id$v=19$m=65536,t=2,p=1$YWFhYWFhYWFhYWFhYWFhYQ$" +
-	"sBzKvHEqs+sN1iUqXQU8/lLrUgnExwa3JG6lFfCh9HE"

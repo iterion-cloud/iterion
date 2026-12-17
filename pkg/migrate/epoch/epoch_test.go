@@ -76,16 +76,16 @@ func importers(files map[string]*ast.File, match func(path string) bool) []strin
 
 // Appending a step leaves a v7.x deployment dormant: nothing runs an epoch
 // step but `iterion migrate epoch`. A step package is imported by the
-// epoch list alone, the epoch list by the command and the boot floor
-// alone, and the one runner built over it is the command's — the floor
-// reads the ledger and runs no step.
+// epoch list alone, the epoch list by the command, the boot floor and
+// `iterion contracts` (which lists them) alone, and the one runner built
+// over it is the command's — the floor reads the ledger and runs no step.
 func TestOnlyTheOperatorsCommandRunsTheEpochSteps(t *testing.T) {
 	files := productionFiles(t)
 	if got := importers(files, func(p string) bool { return strings.HasPrefix(p, module+"pkg/migrate/steps/") }); !slices.Equal(got, []string{"pkg/migrate/epoch/epoch.go"}) {
 		t.Fatalf("a step package is imported by %v, want the epoch list alone", got)
 	}
-	if got := importers(files, func(p string) bool { return p == module+"pkg/migrate/epoch" }); !slices.Equal(got, []string{"cmd/iterion/migrate_epoch.go", "cmd/iterion/migrate_floor.go"}) {
-		t.Fatalf("the epoch is imported by %v, want the command and the boot floor alone", got)
+	if got := importers(files, func(p string) bool { return p == module+"pkg/migrate/epoch" }); !slices.Equal(got, []string{"cmd/iterion/contracts.go", "cmd/iterion/migrate_epoch.go", "cmd/iterion/migrate_floor.go"}) {
+		t.Fatalf("the epoch is imported by %v, want the command, the boot floor and `iterion contracts` (which lists the steps and runs none) alone", got)
 	}
 	var runners []string
 	for name, f := range files {
@@ -145,5 +145,22 @@ func TestTheEpochOnAFilesystemStoreRecordsNothing(t *testing.T) {
 		if _, err := os.Stat(l.Path()); !os.IsNotExist(err) {
 			t.Fatalf("%s on a filesystem store wrote the ledger (stat: %v)", op, err)
 		}
+	}
+}
+
+// StepIDs, which the sealing step is told to know the epoch by, is the
+// ids of the registered steps, in order: a step appended without it would
+// read, to the sealing step's refusal, as a step this binary does not know.
+func TestStepIDsAreTheRegisteredSteps(t *testing.T) {
+	reg, err := epoch.Registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, s := range reg.Steps() {
+		ids = append(ids, s.ID())
+	}
+	if !slices.Equal(ids, epoch.StepIDs()) {
+		t.Fatalf("epoch.StepIDs() = %v, the registry holds %v", epoch.StepIDs(), ids)
 	}
 }

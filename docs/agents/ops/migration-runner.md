@@ -15,6 +15,7 @@ migrate epoch` runs a step. Steps live in `pkg/migrate/steps/<name>`:
 | Step | Store | Changes |
 |---|---|---|
 | `bot-sources-dsl-v8` | Mongo | the stored bot sources, by `iterion fix --to v8` ([report](../../migrations/v8.md#stored-bot-sources-in-iterioncloud)) |
+| `password-hash-sealing` | Mongo | every bare password hash, sealed (a capability, not `Boot`: [rollout](../../cloud-admin.md#2-required-secrets-at-boot)) |
 
 ## The step contract
 
@@ -27,6 +28,7 @@ A step implements `migrate.Step`:
 | `Verify` | `Source`, read-only | records still to change; 0 = done |
 | `Requirements` | — | compiled capabilities `Apply` needs; `Boot` = the floor waits for it |
 | `AppliesTo` (`Scoped`, optional) | `Backend` | false + why: reported `not-applicable`, nothing run or recorded |
+| `PreApply` (optional) | `Target` | before the apply's swap; a refusal leaves ledger and records as they were |
 
 The read-only `Source` carries an `fs.FS` confined to the store root (every
 file opened read-only) or a `ReadDB` that exposes reads only and refuses an
@@ -75,18 +77,9 @@ queue, blob) is a new field of `Source`/`Target`, wired by the CLI.
 
 ## The ledger — two twins, one contract
 
-| Store | Ledger | Written |
-|---|---|---|
-| filesystem | `<store root>/schema_migrations.json` (`format: 1`) | under `schema_migrations.json.lock`, atomic rename |
-| Mongo | `schema_migrations` collection, `_id` = step id | insert / filtered replace |
-
-Both pass `migratetest.LedgerContract`; the runner contract and the kill
-witness run on both (`pkg/migrate` for the filesystem, `pkg/store/mongo` for
-Mongo — the package CI's `mongo-conformance` job already runs). A missing file
-or collection is an empty ledger, and nothing creates either until a step
-records something. An entry (16 MiB at most on Mongo) keeps the head of
-census notes and of an apply error (`migrate.Recorded*Bytes`); the output
-has all.
+Filesystem (`schema_migrations.json`) and Mongo (`schema_migrations`): their
+storage, contract and what needs a majority are in
+[migration-ledger-majority.md](migration-ledger-majority.md).
 
 ## Running it
 
@@ -136,6 +129,9 @@ generation is drained — no fleet registry member runs a binary that does
 not know the step. The one-shot commands that write records into the cloud
 store, `iterion migrate to-cloud` and `iterion migrate orgs`, do not check
 the floor: run them with a binary that knows every step the ledger records.
+
+`password-hash-sealing` applies while servers run: the v8 drain's order is
+in [cloud-admin.md §2](../../cloud-admin.md#2-required-secrets-at-boot).
 
 **Escape hatch:** `--skip-migration-floor`, one flag per process —
 `iterion server --skip-migration-floor`, `iterion runner

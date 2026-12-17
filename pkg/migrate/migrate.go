@@ -49,8 +49,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
+
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // Step is one registered data migration. Implementations are stateless
@@ -126,6 +129,36 @@ func appliesTo(s Step, b Backend) (bool, string) {
 	return applies, reason
 }
 
+// PreApplier is an optional Step hook the runner calls before it records
+// anything of an apply: on an --apply, once the live census matched the
+// recorded one, and again on every --resume — each time BEFORE the claim
+// swap (the ledger swap that records the apply: state applying, an Apply
+// record, the step's capabilities). A PreApply that refuses leaves the
+// ledger entry exactly as it was (censused with no Apply record on a first
+// apply, applying on a resume) and the step's records untouched — it must
+// write nothing — and the runner answers ErrPreApplyRefused wrapping the
+// step's error, the report carrying the ledger's state. A PreApply that
+// succeeds may write (what the apply then depends on, a snapshot it
+// takes); the runner records nothing of that write but the opaque id the
+// step answers for it (empty: none), and a later refusal of the claim swap
+// leaves the write in place, so such a write must be one a rerun can take
+// again.
+//
+// The id is bound to the claim: the claim swap records it on the entry
+// (Entry.ClaimSnapshot), in the same compare-and-set that records the
+// apply, so of two runners racing an --apply the one that loses the swap
+// records nothing and the recorded id names exactly the snapshot the
+// winner took. Only the step's first claim sets it: a later claim after a
+// re-census, a --resume and a --verify never replace it (a resume records
+// its own only on an entry that holds none); every claim's id is also on
+// its apply-start event. A step whose Apply depends on the check keeps it
+// in Apply too: PreApply is the gate that keeps the ledger from
+// contracting on a refused apply, not a substitute for the step's own
+// refusal.
+type PreApplier interface {
+	PreApply(ctx context.Context, dst Target) (snapshot string, err error)
+}
+
 // Requirements is what a step asks of the binary that runs it.
 type Requirements struct {
 	// Capabilities the binary must compile in before Apply (or a resume)
@@ -148,6 +181,27 @@ type Census struct {
 	// Notes are signals for the operator: records the step will not
 	// change but someone should look at. Recorded with the census.
 	Notes []string `json:"notes,omitempty"`
+	// Cutoff, set by an AsOfCensus step's census, is the instant (on the
+	// store's clock) before which the census counted records: recorded with
+	// the census (CensusRecord.Cutoff) and handed back to the live census
+	// of the --apply and the --resume it authorises.
+	Cutoff time.Time `json:"cutoff,omitzero"`
+}
+
+// AsOfCensus is a Step whose census counts — and fingerprints — only the
+// records written before a cutoff it takes on the store's clock (its own
+// skew bound before the census), so a record written after the census
+// (an account signing up) does not move what an --apply finds. The runner
+// records the cutoff with the census (CensusRecord.Cutoff) and hands that
+// recorded cutoff — never a new one — to the live census of an --apply
+// and of a --resume (CensusAsOf) and to the apply (ApplyAsOf), which
+// checks its count against the records written before the cutoff and
+// changes every record that needs the step, whatever its age; Verify
+// counts them all. A census recorded without a cutoff is honoured as
+// before (Census, Apply).
+type AsOfCensus interface {
+	CensusAsOf(ctx context.Context, src Source, cutoff time.Time) (Census, error)
+	ApplyAsOf(ctx context.Context, dst Target, expected int64, cutoff time.Time) (int64, error)
 }
 
 func (c Census) validate(stepID string) error {
@@ -188,6 +242,10 @@ type Target struct {
 	StoreRoot string
 	// Mongo is the database Apply writes to.
 	Mongo *mongo.Database
+	// Sealer is the secrets key ring, for a step that seals what it
+	// writes (Handles.WithSealer); nil when the runner was given none, and
+	// such a step refuses to apply.
+	Sealer secrets.KeyedSealer
 }
 
 // Handles hold the store a runner migrates: the read-only Source handed to
@@ -232,6 +290,13 @@ func ForMongo(db *mongo.Database) (*Handles, error) {
 	}, nil
 }
 
+// WithSealer hands the secrets key ring to every Apply through Target, and
+// returns h.
+func (h *Handles) WithSealer(sealer secrets.KeyedSealer) *Handles {
+	h.target.Sealer = sealer
+	return h
+}
+
 // Backend reports which store the handles reach.
 func (h *Handles) Backend() Backend { return h.source.Backend }
 
@@ -254,9 +319,17 @@ type CountMismatchError struct {
 	StepID   string
 	Expected int64
 	Live     int64
+	// Applying is a refusal met inside an apply the ledger records as
+	// applying: a census is refused on that entry, and --resume counts the
+	// records again and applies under the count it finds.
+	Applying bool
 }
 
 func (e *CountMismatchError) Error() string {
+	if e.Applying {
+		return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; the step is applying, where a census is refused: run --resume, which counts again and applies under what it finds",
+			e.StepID, e.Live, e.Expected)
+	}
 	return fmt.Sprintf("migrate: step %s: %d records to change, the census authorised %d: the data moved since the census; run --census again",
 		e.StepID, e.Live, e.Expected)
 }
@@ -277,6 +350,9 @@ var (
 	// interrupted; only --resume may continue it, and a census of the step
 	// is refused until it is applied.
 	ErrInterrupted = errors.New("migrate: interrupted apply")
+	// ErrPreApplyRefused: the step's PreApply refused; the ledger records
+	// nothing of the apply.
+	ErrPreApplyRefused = errors.New("migrate: the step refused to start its apply")
 	// ErrCapabilityMissing: the step needs a capability this binary does
 	// not compile in.
 	ErrCapabilityMissing = errors.New("migrate: capability not compiled in")

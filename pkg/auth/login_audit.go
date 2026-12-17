@@ -29,6 +29,10 @@ const (
 	// ReasonCorruptPasswordHash: the stored hash is unparseable — an
 	// operator problem, logged under the user id by the login path.
 	ReasonCorruptPasswordHash RefusalReason = "corrupt_password_hash"
+	// ReasonPasswordKeyUnavailable: the stored hash is sealed under a key
+	// the secrets key ring no longer holds, or its seal does not open — an
+	// operator problem, logged under the user id by the login path.
+	ReasonPasswordKeyUnavailable RefusalReason = "password_key_unavailable"
 	// ReasonWrongStatus: the path is reserved for accounts in another status
 	// (a forced rotation on an account that is not pending one).
 	ReasonWrongStatus RefusalReason = "wrong_status"
@@ -47,6 +51,10 @@ const (
 	// ReasonErased: the account has been erased by anonymization and no
 	// session may ever open on it again.
 	ReasonErased RefusalReason = "erased"
+	// ReasonDeclaredAddress: a new account under the address the operator
+	// declared as the bootstrap admin's — no one but the operator's
+	// declaration creates that account.
+	ReasonDeclaredAddress RefusalReason = "declared_address"
 )
 
 // refusalErr wraps a sentinel with the reason the audit log records. Error() is
@@ -65,6 +73,10 @@ func (r refusalErr) Unwrap() error { return r.err }
 func refused(err error, reason RefusalReason) error {
 	return refusalErr{err: err, reason: reason}
 }
+
+// RefusedForTest annotates err with reason the way a sign-in path does: a
+// test of the audit mapping builds the errors the paths answer.
+func RefusedForTest(err error, reason RefusalReason) error { return refused(err, reason) }
 
 // ReasonOf answers the refusal reason annotated on err, and false when err
 // carries none (a bare sentinel, a store failure).

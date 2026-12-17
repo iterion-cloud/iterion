@@ -28,15 +28,22 @@ There are two paths, and which one you get depends on whether
 **Declarative (recommended for GitOps).** Set
 `ITERION_BOOTSTRAP_ADMIN_EMAIL` **and**
 `ITERION_BOOTSTRAP_ADMIN_PASSWORD` (typically from a k8s Secret). The
-account is created **active** with that password and reconciled to it on
-**every** boot: super-admin flag restored, status forced back to active,
-password reset only on drift so idempotent restarts are no-ops. The
+account is created **active** with that password — on any deployment:
+the declared address is reserved, no signup, invitation or SSO sign-in
+creates an account under it — and reconciled to it on **every** boot: super-admin flag restored, status
+forced back to active, password reset only on drift so idempotent restarts
+are no-ops. A brute-force lockout is cleared only when a boot installs the
+password: one that finds the declared password already in place leaves a
+lock standing; a new declared password and a restart clear it. The
 secret is authoritative — rotate by updating it and restarting, and note
 that a password changed through the UI **reverts on the next restart**
-by design. A password this reconciliation replaces at boot ends none of
-the account's sessions and none of its personal access tokens: after a
-rotation meant to shut someone out, sign the account out everywhere.
-Nothing is logged on this path.
+by design. A reconcile that installs the declared password (a rotation, a
+drift), grants the super-admin flag or re-activates the account ends,
+before its write and after it, every session, personal access token and
+SSO link of the account: a rotation meant to shut someone out does. What
+that someone did with the account's rights stays in the audit log
+([cloud-admin.md §3](cloud-admin.md#3-bootstrap-the-first-super-admin)).
+The password is never logged on this path.
 
 **One-time temp password (when no password is declared).** Set only
 `ITERION_BOOTSTRAP_ADMIN_EMAIL` and roll the chart. The server creates
@@ -52,7 +59,11 @@ prints a one-time password at WARN level
 log (pod restarted, log aggregator misconfigured, …) and the bootstrap
 user is still in `pending_password_change`, restart the server pod — the
 bootstrap code path re-issues a fresh temp password for that one
-specific state. An already-active account is **never** force-reset this
+specific state, at boot only (a pod arming password sealing later
+re-issues nothing). Every booting pod re-issues one, so with several pods
+only the last password printed works. A rotation of the temporary
+password committed while a pod re-issues one wins: that pod writes and
+prints nothing. An already-active account is **never** force-reset this
 way. With `ITERION_BOOTSTRAP_ADMIN_PASSWORD` set this recovery is
 unnecessary: the declared secret already is the password.
 

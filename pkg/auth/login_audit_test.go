@@ -143,7 +143,7 @@ func TestReasonOf_EverySignInRefusalNamesItsReason(t *testing.T) {
 // password underneath the change — an admin reset landing mid-change.
 func replacePassword(t *testing.T, f *changeFixture) func() {
 	return func() {
-		hash, err := HashPassword("an-admin-set-password-1")
+		hash, err := hashForTest("an-admin-set-password-1")
 		if err != nil {
 			t.Errorf("hash: %v", err)
 			return

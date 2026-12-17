@@ -2,8 +2,10 @@ package main
 
 import (
 	"os"
+	"sort"
 
 	"github.com/iterion-cloud/iterion/pkg/cli"
+	"github.com/iterion-cloud/iterion/pkg/migrate/epoch"
 	"github.com/iterion-cloud/iterion/pkg/queue"
 	"github.com/iterion-cloud/iterion/pkg/store"
 	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
@@ -24,9 +26,31 @@ var contractsCmd = &cobra.Command{
 			"queue":  map[string]int{"schema_version": queue.SchemaVersion, "min_schema_version": queue.MinSchemaVersion},
 			"store": map[string]any{"run_format_version": store.RunFormatVersion, "mongo_schema_version": mongostore.SchemaVersion,
 				"migrations": "no compiled migration registry in pkg/store"},
-			"build_skew": "unknown: server and runner builds cannot be compared from this binary alone",
+			"build_skew":    "unknown: server and runner builds cannot be compared from this binary alone",
+			"migrate_epoch": compiledMigrateEpoch(),
 		})
 	},
+}
+
+// compiledMigrateEpoch describes the data-migration steps and capabilities
+// this binary compiles in (pkg/migrate/epoch): what the boot floor of a
+// store migrated by `iterion migrate epoch` asks of it.
+func compiledMigrateEpoch() map[string]any {
+	reg, err := epoch.Registry()
+	if err != nil {
+		return map[string]any{"error": err.Error()}
+	}
+	steps := []map[string]any{}
+	for _, s := range reg.Steps() {
+		req := s.Requirements()
+		steps = append(steps, map[string]any{"id": s.ID(), "capabilities": req.Capabilities, "boot": req.Boot})
+	}
+	caps := []string{}
+	for c := range epoch.Capabilities() {
+		caps = append(caps, c)
+	}
+	sort.Strings(caps)
+	return map[string]any{"steps": steps, "capabilities": caps}
 }
 
 // Even opt-in telemetry must not turn the local probe into network traffic.

@@ -154,6 +154,33 @@ func loadEnv(cfg *Config) error {
 	if err := lookupDuration("ITERION_REFRESH_REUSE_GRACE", &cfg.Auth.RefreshReuseGrace); err != nil {
 		return err
 	}
+	if err := lookupUint32("ITERION_PASSWORD_ARGON2_MEMORY_KIB", &cfg.Auth.PasswordHash.MemoryKiB); err != nil {
+		return err
+	}
+	if err := lookupUint32("ITERION_PASSWORD_ARGON2_TIME", &cfg.Auth.PasswordHash.Time); err != nil {
+		return err
+	}
+	if err := lookupUint8("ITERION_PASSWORD_ARGON2_THREADS", &cfg.Auth.PasswordHash.Threads); err != nil {
+		return err
+	}
+	if err := lookupUint64("ITERION_PASSWORD_HASH_BUDGET_KIB", &cfg.Auth.PasswordHash.BudgetKiB); err != nil {
+		return err
+	}
+	if err := lookupDuration("ITERION_PASSWORD_HASH_WAIT", &cfg.Auth.PasswordHash.Wait); err != nil {
+		return err
+	}
+	if err := lookupDuration("ITERION_PASSWORD_HASH_ARM_POLL", &cfg.Auth.PasswordHash.ArmPoll); err != nil {
+		return err
+	}
+	for name, dst := range map[string]*time.Duration{
+		"ITERION_MIGRATE_LEDGER_WRITE_TIMEOUT":  &cfg.Auth.PasswordHash.LedgerWriteTimeout,
+		"ITERION_SECRETS_KEY_PIN_WRITE_TIMEOUT": &cfg.Auth.PasswordHash.KeyPinWriteTimeout,
+		"ITERION_SECRETS_KEY_AGREEMENT_TIMEOUT": &cfg.Auth.PasswordHash.KeyAgreementTimeout,
+	} {
+		if err := lookupDuration(name, dst); err != nil {
+			return err
+		}
+	}
 	if v, ok := lookup("ITERION_BOOTSTRAP_ADMIN_EMAIL"); ok {
 		cfg.Auth.BootstrapAdminEmail = strings.ToLower(strings.TrimSpace(v))
 	}
@@ -267,6 +294,34 @@ func lookupUint64(key string, dst *uint64) error {
 		return fmt.Errorf("%s: %w", key, err)
 	}
 	*dst = n
+	return nil
+}
+
+// lookupUint32 overlays a non-negative base-10 integer that fits 32 bits.
+func lookupUint32(key string, dst *uint32) error {
+	v, ok := lookup(key)
+	if !ok {
+		return nil
+	}
+	n, err := strconv.ParseUint(v, 10, 32)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = uint32(n)
+	return nil
+}
+
+// lookupUint8 overlays a non-negative base-10 integer that fits 8 bits.
+func lookupUint8(key string, dst *uint8) error {
+	v, ok := lookup(key)
+	if !ok {
+		return nil
+	}
+	n, err := strconv.ParseUint(v, 10, 8)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	*dst = uint8(n)
 	return nil
 }
 
