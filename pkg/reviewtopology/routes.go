@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/iterion-cloud/iterion/pkg/backend/detect"
+	"github.com/iterion-cloud/iterion/pkg/secrets"
 )
 
 // The family inventory: the credential-level fact a bot cannot probe —
@@ -12,8 +13,12 @@ import (
 //
 // The fold (operator decision): {anthropic, zai} are the SAME family
 // "claude" — there is no true cross-family verification between them — and
-// {openai} is "gpt". A backend credential backs the family its nodes run
-// (the claude_code forfait backs claude, codex backs gpt). Cloud providers
+// {openai} is "gpt". A subscription backs the family of its vendor (the
+// Claude forfait backs claude, the ChatGPT forfait backs gpt). The ChatGPT
+// forfait is read from the credential — the openai row on a host, the sealed
+// codex OAuth kind in the cloud — never from the codex CLI. The Claude
+// forfait is not read that way yet: on a host it is the claude_code backend
+// row, which needs the claude CLI beside the login. Cloud providers
 // (foundry/bedrock/vertex) do not participate.
 
 // FamilyInventory is the fact set about the review families on one launch
@@ -26,11 +31,11 @@ type FamilyInventory struct {
 // routeFacts is what a launch surface knows about credentials and
 // backends, flattened to the family questions.
 type routeFacts struct {
-	claudeForfait  bool // claude_code OAuth (the claude forfait)
+	claudeForfait  bool // host: the claude_code backend row; cloud: the sealed claude_code OAuth kind
 	anthropicKey   bool
 	zaiKey         bool
-	openaiCred     bool // OPENAI_API_KEY or the ChatGPT forfait
-	chatGPTForfait bool
+	openaiCred     bool // OPENAI_API_KEY, or on a host the ChatGPT login too
+	chatGPTForfait bool // a sealed codex OAuth record, by its kind alone: its payload's auth mode is not read (#3986)
 }
 
 // Families derives the folded family set the plan-review pair and
@@ -47,14 +52,15 @@ func (inv FamilyInventory) Families() FamilySet {
 }
 
 // InventoryFromReport builds the inventory from a host detection report.
+// The gpt family is the openai provider row alone: detect marks it available
+// on OPENAI_API_KEY or on a ChatGPT-mode login in the Codex auth.json, with
+// or without a codex CLI. The codex backend row — the CLI plus any auth.json —
+// is a harness, not a credential, and is not read.
 func InventoryFromReport(rep detect.Report) FamilyInventory {
 	var f routeFacts
 	for _, b := range rep.Backends {
-		switch b.Name {
-		case detect.BackendClaudeCode:
+		if b.Name == detect.BackendClaudeCode {
 			f.claudeForfait = b.Available
-		case detect.BackendCodex:
-			f.chatGPTForfait = b.Available
 		}
 	}
 	for _, p := range rep.Providers {
@@ -75,8 +81,9 @@ func InventoryFromReport(rep detect.Report) FamilyInventory {
 
 // InventoryFromCredentialNames is the cloud publisher's counterpart of
 // InventoryFromReport: it knows what sealed into the run's bundle, not what
-// a host probe would see.
-func InventoryFromCredentialNames(providers, backends []string) FamilyInventory {
+// a host probe would see. providers are the bundle's API-key providers,
+// oauthKinds the kinds of its OAuth subscriptions (secrets.OAuthKind).
+func InventoryFromCredentialNames(providers, oauthKinds []string) FamilyInventory {
 	var f routeFacts
 	for _, p := range providers {
 		switch strings.ToLower(strings.TrimSpace(p)) {
@@ -88,11 +95,11 @@ func InventoryFromCredentialNames(providers, backends []string) FamilyInventory 
 			f.openaiCred = true
 		}
 	}
-	for _, b := range backends {
-		switch strings.ToLower(strings.TrimSpace(b)) {
-		case detect.BackendClaudeCode:
+	for _, k := range oauthKinds {
+		switch secrets.OAuthKind(strings.ToLower(strings.TrimSpace(k))) {
+		case secrets.OAuthKindClaudeCode:
 			f.claudeForfait = true
-		case detect.BackendCodex:
+		case secrets.OAuthKindCodex:
 			f.chatGPTForfait = true
 		}
 	}
