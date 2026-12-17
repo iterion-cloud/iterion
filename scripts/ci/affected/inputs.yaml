@@ -69,6 +69,9 @@ packages:
     reads: ["bots/**", "examples/**", ".botz/**", ".gitignore", "README.md", "SKILL.md", "cmd/iterion/**", "connectors/**", "docs/adr/**", "package.json", "skills/**"]
     reach: [cmd/iterion, examples/mcp_test_server]
     why: "fixtures resolve under bots/ then examples/, ValidBots walks bots/, examples/ and .botz/; cli_server_boot and mcp_server build cmd/iterion (and live tests examples/mcp_test_server); plus paths named literally in cli_server_boot_test.go, connector_action_test.go, extra_skills_test.go, live_bot_adr_cartograph_test.go, live_test.go, prod_watch_budget_test.go"
+  internal/adr191model:
+    reads: ["docs/adr/191-*.md"]
+    why: "the tests hold ADR-191's witness W-ids and reversal table to the frozen model's committed run log, model.run.log beside them"
   internal/automaintguard:
     reads: ["docs/auto-maintenance.md", "scripts/auto-maintenance-check.sh"]
     why: "tests read paths named literally in preflight_test.go"

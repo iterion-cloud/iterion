@@ -2,6 +2,7 @@
 
 - **Status**: Accepted — the operator decided it on 2026-11-03 (DA↔repository gap 2, arbitration Q8: "the code is correct, the documentation lies"). This record changes no code path: it names the primitive the tree already uses, fixes the prose that contradicted it, and draws the line a future hash must not cross.
 - **Date**: 2026-11-03
+- **Amended by**: [ADR-191](191-a-session-carries-its-assurance-and-every-session-mint-passes-the-second-factor-gate.md) — from its slice 1, a pepper — for a code below 128 bits, and for the keyed digest that binds a credential act's id to its inputs, every password and secret value left out of it — derives from the `secrets` key ring by HKDF-SHA-384, its key id stored with each batch or record, not from the JWT signer's `derivedKey`
 - **Relates to**: [secrets-reference.md](../secrets-reference.md) (the token table this record backs) · [docs/adr/076-scoped-config-share-editor.md](076-scoped-config-share-editor.md) (its dated addendum, an erratum) · [ADR-146](146-secret-boundary-v2-grants-and-sinks.md) (secret boundary v2 — a digest is not a sealed secret) · [data-model-knowledge.md](../diagrams/data-model-knowledge.md) and [data-model-forge-bots.md](../diagrams/data-model-forge-bots.md) (the two diagrams that already said "unsalted")
 
 ## Context

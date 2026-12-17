@@ -170,6 +170,12 @@ var catalogHostAllowlist = map[string]string{
 	"publicsuffix.org": "the public suffix list",
 	"man7.org":         "public manual pages cited in a runbook",
 	"arxiv.org":        "a public preprint server cited in a document",
+	"words.filippo.io": "a public cryptography article ADR-191 cites for its reading of the December 2026 NSA advisory",
+
+	// Public OpenID Connect issuers a record names by their documented issuer
+	// URL: ADR-191 judges an identity provider's tokens by issuer.
+	"accounts.google.com":       "Google's public OpenID Connect issuer, named in ADR-191",
+	"login.microsoftonline.com": "Microsoft Entra ID's public OpenID Connect authority, named in ADR-191",
 
 	// Competing products named in a published comparison. Naming a competitor's
 	// PUBLIC documentation is the point of a comparison; none of these is
