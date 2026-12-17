@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/iterion-cloud/iterion/pkg/valuecodec"
 )
 
 // runFieldClassificationProblems holds a classification table to a type: a
@@ -341,48 +343,115 @@ func TestALegacyLaunchBirthRecordsAnEmptyCustomCodecByteSliceAsTheLegacyBirth(t 
 	}
 }
 
-// nestedInput is a JSON array nested depth levels deep around one number.
-func nestedInput(depth int) any {
-	var v any = json.Number("1")
+// nestedIn is inner nested depth arrays deep.
+func nestedIn(inner any, depth int) any {
+	v := inner
 	for range depth {
 		v = []any{v}
 	}
 	return v
 }
 
-// TestALegacyReadingRefusesAKeptInputNestedDeeperThanJSONReads: beside an
-// input the exact codec refuses, phase 0 keeps a sibling the codec copies as
-// given, and refuses one that encoding/json writes nested deeper than its
-// reader reads back, naming it, as it refuses a refused input that deep
-// (#4412): no legacy record holds it, and phase 0 is the only refusal before
-// any effect. The deepest input the reader reads back is kept.
-func TestALegacyReadingRefusesAKeptInputNestedDeeperThanJSONReads(t *testing.T) {
+// TestALegacyReadingRefusesAnInputNestedDeeperThanALegacyRecordReads: beside
+// an input the exact codec refuses, phase 0 reads each input as a legacy JSON
+// record holds it, {"inputs":{"deep":...}} inside the run object, and refuses
+// one that record nests deeper than encoding/json reads back, naming it,
+// whether the codec copies it (kept as given) or refuses it (read through
+// JSON) (#4412): no legacy record holds it, and phase 0 is the only refusal
+// before any effect. The deepest input that record reads back is held, and
+// the legacy record of its reading is read back.
+func TestALegacyReadingRefusesAnInputNestedDeeperThanALegacyRecordReads(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
-	// {"deep": ...} adds one level: the reader's limit is 10000 levels.
-	const kept = 9999
-	for depth, refused := range map[int]bool{kept: false, kept + 1: true} {
-		raw, err := json.Marshal(map[string]any{"deep": nestedInput(depth)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if valid := json.Valid(raw); valid == refused {
-			t.Fatalf("encoding/json reads back an input nested %d deep: %v, want %v", depth, valid, !refused)
-		}
-		p, err := FreezeRunLaunch(ctx, &Run{ID: "deep", WorkflowName: "wf", Inputs: map[string]any{"deep": nestedInput(depth), "when": when}})
-		if !refused {
+	// The run object and its inputs object add two levels to the reader's
+	// limit of 10000.
+	const held = 9998
+	for name, inputs := range map[string]func(depth int) map[string]any{
+		"copied beside a refused input": func(depth int) map[string]any {
+			return map[string]any{"deep": nestedIn(json.Number("1"), depth), "when": when}
+		},
+		"refused": func(depth int) map[string]any {
+			return map[string]any{"deep": nestedIn(when, depth)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, err := FreezeRunLaunch(ctx, &Run{ID: "deep", WorkflowName: "wf", Inputs: inputs(held)})
 			if err != nil {
-				t.Fatalf("phase 0 of an input nested %d deep: %v", depth, err)
+				t.Fatalf("phase 0 of an input nested %d deep: %v", held, err)
 			}
-			if p.inexact == nil || !reflect.DeepEqual(p.launch.Inputs["deep"], nestedInput(depth)) {
-				t.Fatalf("phase 0 holds the input nested %d deep unlike given (refusal %v)", depth, p.inexact)
+			if p.inexact == nil {
+				t.Fatalf("phase 0 of an input nested %d deep holds no refusal", held)
 			}
-			continue
+			raw, err := EncodeValueRecordJSON(ctx, LegacyValueFormat, ExactRun, &p.launch)
+			if err != nil {
+				t.Fatalf("the legacy record of the reading: %v", err)
+			}
+			var read Run
+			if err := DecodeValueRecordJSON(ctx, LegacyValueFormat, ExactRun, raw, &read); err != nil {
+				t.Fatalf("the legacy record of an input nested %d deep is not read back: %v", held, err)
+			}
+			got, err := json.Marshal(read.Inputs["deep"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := json.Marshal(p.launch.Inputs["deep"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("the legacy record reads the input nested %d deep back unlike phase 0 holds it", held)
+			}
+			p, err = FreezeRunLaunch(ctx, &Run{ID: "deep", WorkflowName: "wf", Inputs: inputs(held + 1)})
+			if p != nil || !errors.Is(err, ErrRunLaunchPreimage) || !strings.Contains(err.Error(), `input "deep"`) || !strings.Contains(err.Error(), "legacy JSON record") {
+				t.Fatalf("phase 0 of an input nested %d deep = %v, want ErrRunLaunchPreimage naming input \"deep\" and the legacy record's depth", held+1, err)
+			}
+		})
+	}
+}
+
+// endingContext is a context whose Err turns context.Canceled from its
+// (live+1)th call on, ending a phase 0 at each of its context checks in turn.
+type endingContext struct {
+	context.Context
+	calls, live int
+}
+
+func (c *endingContext) Err() error {
+	c.calls++
+	if c.calls > c.live {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestAPhase0ItsContextEndsIsNoRefusal: a phase 0 whose context ends, at any
+// of its context checks, returns the context's error and no refusal of the
+// launch's values, the per-input legacy reading included (#4412).
+func TestAPhase0ItsContextEndsIsNoRefusal(t *testing.T) {
+	t.Parallel()
+	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	launch := func() *Run {
+		return &Run{ID: "ending", WorkflowName: "wf", Inputs: map[string]any{"a": json.Number("1"), "when": when}}
+	}
+	ended := 0
+	for live := 0; ; live++ {
+		ctx := &endingContext{Context: context.Background(), live: live}
+		p, err := FreezeRunLaunch(ctx, launch())
+		if err == nil {
+			if p.inexact == nil {
+				t.Fatal("phase 0 holds no refusal of a time.Time input")
+			}
+			break
 		}
-		if p != nil || !errors.Is(err, ErrRunLaunchPreimage) || !strings.Contains(err.Error(), `input "deep"`) || !strings.Contains(err.Error(), "exceeded max depth") {
-			t.Fatalf("phase 0 of an input nested %d deep beside a refused one = %v, want ErrRunLaunchPreimage naming input \"deep\" and the reader's depth limit", depth, err)
+		ended++
+		if p != nil || !errors.Is(err, context.Canceled) || errors.Is(err, ErrRunLaunchPreimage) || errors.Is(err, valuecodec.ErrUnsupportedValue) || strings.Contains(err.Error(), "cannot hold") {
+			t.Fatalf("phase 0 ended at context check %d = %v, want context.Canceled and no refusal", live+1, err)
 		}
+	}
+	if ended < 20 {
+		t.Fatalf("phase 0 ended at %d context checks, fewer than the 20 this test is built to end it at", ended)
 	}
 }
 

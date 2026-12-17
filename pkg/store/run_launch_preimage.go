@@ -85,8 +85,8 @@ type RunLaunchPreimage struct {
 // and only a birth that records its inputs exactly refuses them, at its seal
 // (SealLaunchBirth). Inputs neither the exact codec nor encoding/json holds
 // (a non-finite number, a cycle) are refused here, as a legacy birth refuses
-// them, and so is, beside a refused input, one nested deeper than
-// encoding/json reads back (readLaunch).
+// them, and so is, beside a refused input, one a legacy JSON record nests
+// deeper than encoding/json reads back (readLaunch).
 func FreezeRunLaunch(ctx context.Context, launch *Run) (*RunLaunchPreimage, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidValueFormat)
@@ -244,13 +244,14 @@ type launchReading struct {
 // is refused by the Mongo seal, naming its input. An input the codec copies
 // reaches that seal as given, as it does when the codec refuses no input, so
 // one the BSON driver cannot encode (a uint64 past int64, a uintptr) is
-// refused there, naming it, whatever its siblings hold. An input the codec
-// copies that encoding/json writes nested deeper than its reader reads back
-// is refused here, naming it, as a refused input that deep is: no legacy
-// record holds it, a JSON one by that limit, a BSON one by the server's
-// (180 levels) (legacyKeptInput). A name the codec refuses may read as a
-// sibling's name: the reading keeps the one encoding/json writes later
-// (legacyLaunchInputs).
+// refused there, naming it, whatever its siblings hold. An input that a
+// legacy JSON record nests deeper than encoding/json reads back, the run and
+// its inputs object counted, is refused here, naming it, whether the codec
+// copies or refuses it: no legacy record holds it, a JSON one by that limit, a
+// BSON one by the server's (180 levels) (legacyKeptInput,
+// legacyLaunchInput). A name the codec refuses may read as a sibling's name:
+// the reading keeps the one encoding/json writes later (legacyLaunchInputs).
+// A reading its context ends is no refusal: it returns the context's error.
 func readLaunch(ctx context.Context, launch *Run) (launchReading, error) {
 	frozen, err := copyLaunchExact(ctx, launch)
 	if err == nil || !errors.Is(err, valuecodec.ErrUnsupportedValue) {
@@ -258,6 +259,9 @@ func readLaunch(ctx context.Context, launch *Run) (launchReading, error) {
 	}
 	inexact := err
 	inputs, err := legacyLaunchInputs(ctx, launch.Inputs)
+	if isContextEnd(err) {
+		return launchReading{}, fmt.Errorf("run %s: read its launch inputs: %w", launch.ID, err)
+	}
 	if err != nil {
 		return launchReading{}, fmt.Errorf("%w; a legacy record cannot hold them either: %w", inexact, err)
 	}
@@ -287,9 +291,9 @@ func legacyLaunchInputs(ctx context.Context, inputs map[string]any) (map[string]
 	read := make(map[string]any, len(names))
 	for _, name := range names {
 		value := inputs[name]
-		_, err := valuecodec.EncodeValue(ctx, map[string]any{name: value})
+		frame, err := valuecodec.EncodeValue(ctx, map[string]any{name: value})
 		if err == nil {
-			if err := legacyKeptInput(name, value); err != nil {
+			if err := legacyKeptInput(frame); err != nil {
 				return nil, fmt.Errorf("input %q: %w", name, err)
 			}
 			read[name] = value
@@ -307,29 +311,93 @@ func legacyLaunchInputs(ctx context.Context, inputs map[string]any) (map[string]
 	return read, nil
 }
 
-// legacyKeptInput checks that a legacy record reads back an input the exact
-// codec copies, which the reading keeps as given (legacyLaunchInputs):
-// encoding/json writes every value the codec copies, a value nested deeper
-// than its reader reads back included, and phase 0 refuses that one as it
-// refuses a refused input that deep (readLaunch).
-func legacyKeptInput(name string, value any) error {
-	raw, err := json.Marshal(map[string]any{name: value})
+// legacyJSONMaxDepth is the deepest nesting encoding/json reads back, the
+// limit of the scanner json.Indent, json.Valid and its decoders share.
+const legacyJSONMaxDepth = 10000
+
+// legacyRunEnvelope is the nesting a legacy JSON record puts around its
+// inputs object: the run object.
+const legacyRunEnvelope = 1
+
+// legacyKeptInput checks that a legacy JSON record reads back an input the
+// exact codec copies, which the reading keeps as given (legacyLaunchInputs),
+// from frame, the codec's encoding of {name: input}: encoding/json nests such
+// a value as its frame nests arrays and objects, and phase 0 refuses one a
+// record nests deeper than its reader reads back, as it refuses a refused
+// input that deep (legacyLaunchInput). The depth is read off the frame, never
+// through encoding/json, whose writer recurses once per level.
+func legacyKeptInput(frame []any) error {
+	depth, err := frameNesting(frame)
 	if err != nil {
 		return err
 	}
-	if json.Valid(raw) {
-		return nil
+	if legacyRunEnvelope+depth > legacyJSONMaxDepth {
+		return fmt.Errorf("a legacy JSON record nests it %d levels deep, past the %d levels encoding/json reads back", legacyRunEnvelope+depth, legacyJSONMaxDepth)
 	}
-	// The reader refuses what json.Valid refuses, and its refusal states why.
-	return json.Unmarshal(raw, new(json.RawMessage))
+	return nil
+}
+
+// frameNesting is how deep the arrays and objects of an exact frame
+// (valuecodec.EncodeValue) nest. The codec numbers a node before its
+// children, so one pass in node order gives each child its parent's depth.
+func frameNesting(frame []any) (int, error) {
+	malformed := func(why string) (int, error) {
+		return 0, fmt.Errorf("%w: exact frame: %s", ErrInvalidValueFormat, why)
+	}
+	if len(frame) != 2 {
+		return malformed("not a version and its nodes")
+	}
+	nodes, ok := frame[1].([]any)
+	if !ok {
+		return malformed("no node list")
+	}
+	enclosing := make([]int, len(nodes))
+	deepest := 0
+	for id, n := range nodes {
+		node, ok := n.([]any)
+		if !ok || len(node) != 2 {
+			return malformed(fmt.Sprintf("node %d is not a kind and its payload", id))
+		}
+		kind, _ := node[0].(string)
+		if kind != "array" && kind != "object" {
+			continue
+		}
+		items, ok := node[1].([]any)
+		if !ok {
+			return malformed(fmt.Sprintf("%s node %d holds no item list", kind, id))
+		}
+		depth := enclosing[id] + 1
+		deepest = max(deepest, depth)
+		for _, item := range items {
+			if kind == "object" {
+				pair, ok := item.([]any)
+				if !ok || len(pair) != 2 {
+					return malformed(fmt.Sprintf("object node %d holds a member that is no key and value", id))
+				}
+				item = pair[1]
+			}
+			child, ok := item.(int)
+			if !ok || child <= id || child >= len(nodes) {
+				return malformed(fmt.Sprintf("%s node %d names no later node", kind, id))
+			}
+			enclosing[child] = depth
+		}
+	}
+	return deepest, nil
 }
 
 // legacyLaunchInput is one input as a legacy record reads it back
-// (legacyLaunchInputs): its name and its value.
+// (legacyLaunchInputs): its name and its value. A value the record nests
+// deeper than encoding/json reads back is refused with the reader's error.
 func legacyLaunchInput(name string, value any) (string, any, error) {
 	raw, err := json.Marshal(map[string]any{name: value})
 	if err != nil {
 		return "", nil, err
+	}
+	record := slices.Concat([]byte(`{"inputs":`), raw, []byte(`}`))
+	if !json.Valid(record) {
+		// The reader refuses what json.Valid refuses, and its refusal states why.
+		return "", nil, fmt.Errorf("a legacy JSON record cannot read it back: %w", json.Unmarshal(record, new(json.RawMessage)))
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -345,21 +413,33 @@ func legacyLaunchInput(name string, value any) (string, any, error) {
 	return "", nil, fmt.Errorf("encoding/json read %d inputs back from one", len(read))
 }
 
+// isContextEnd reports whether err is its context's end, a cancellation or a
+// deadline, which no launch value causes.
+func isContextEnd(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // copyLaunchExact copies launch through the exact run codec: the round trip
 // validates every value the codec owns (Inputs) and detaches every value the
 // caller still holds. The fields JSON omits (SchemaVersion, FrozenProgram,
-// SourceOmitted) are zero in a launch (checkLaunchValues).
+// SourceOmitted) are zero in a launch (checkLaunchValues). A copy its context
+// ends is no refusal: it returns the context's error, untyped.
 func copyLaunchExact(ctx context.Context, launch *Run) (Run, error) {
 	codec, err := ExactRecordCodec(ExactRun)
 	if err != nil {
 		return Run{}, err
 	}
 	raw, err := codec.EncodeJSON(ctx, launch)
+	if isContextEnd(err) {
+		return Run{}, fmt.Errorf("run %s: copy its launch values: %w", launch.ID, err)
+	}
 	if err != nil {
 		return Run{}, fmt.Errorf("%w: run %s: the exact codec refuses its launch values: %w", ErrRunLaunchPreimage, launch.ID, err)
 	}
 	var out Run
-	if err := codec.DecodeJSON(ctx, raw, &out); err != nil {
+	if err := codec.DecodeJSON(ctx, raw, &out); isContextEnd(err) {
+		return Run{}, fmt.Errorf("run %s: copy its launch values: %w", launch.ID, err)
+	} else if err != nil {
 		return Run{}, fmt.Errorf("%w: run %s: copy its launch values: %w", ErrRunLaunchPreimage, launch.ID, err)
 	}
 	return out, nil
