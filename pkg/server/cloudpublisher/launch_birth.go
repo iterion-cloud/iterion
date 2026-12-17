@@ -34,8 +34,12 @@ import (
 //     park of a store without a capacity park, the queue's own) and never a
 //     second save of the preimage.
 //
+// A completion of a keyed launch born Exact × Incarnation (its run still
+// queued by its own attempt) takes phases 0 and 1 the same way, and its phase
+// 2 writes the launch over the incarnation it read (complete), never a birth.
+//
 // A legacy launch keeps its whole-document save (PersistLaunchRun), byte for
-// byte.
+// byte, and so does the completion of a legacy run.
 type launchBirth struct {
 	preimage *store.RunLaunchPreimage
 }
@@ -159,6 +163,28 @@ func (b *launchBirth) birth(ctx context.Context, runs store.RunStore, runID stri
 		return nil, fmt.Errorf("cloudpublisher: birth run %s: %w", runID, err)
 	}
 	return born, nil
+}
+
+// complete is phase 2 of the completion of prior, a keyed launch's run born
+// Exact × Incarnation and still queued by its own attempt, as the caller read
+// it (ADR-181 D3, a completion never mints): one write of the sealed preimage
+// over prior's incarnation under the launch's persistence guard
+// (store.PersistLaunchCompletion), conditional on the version the caller
+// read, made under ctx bound to that incarnation (bornContext). The run
+// keeps its birth identity, format, protocol, epoch and creation instant. A
+// run written since that read refuses the completion with
+// store.ErrRunConflict, and nothing is written. The completed run is returned
+// only once the guard returned nil.
+func (b *launchBirth) complete(ctx context.Context, runs store.RunStore, prior *store.Run) (*store.Run, error) {
+	bound, err := bornContext(ctx, prior)
+	if err != nil {
+		return nil, fmt.Errorf("cloudpublisher: bind the completion of run %s to its incarnation: %w", prior.ID, err)
+	}
+	completed, err := store.PersistLaunchCompletion(bound, runs, b.preimage, prior)
+	if err != nil {
+		return nil, fmt.Errorf("cloudpublisher: complete run %s: %w", prior.ID, err)
+	}
+	return completed, nil
 }
 
 // bornContexts are ctx bound to the run a birth committed (bornContext):

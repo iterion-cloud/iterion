@@ -5,108 +5,37 @@ package cloudpublisher
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/iterion-cloud/iterion/pkg/cloudsched"
-	"github.com/iterion-cloud/iterion/pkg/internal/mongotest"
 	"github.com/iterion-cloud/iterion/pkg/runview"
-	"github.com/iterion-cloud/iterion/pkg/secrets"
 	"github.com/iterion-cloud/iterion/pkg/store"
-	mongostore "github.com/iterion-cloud/iterion/pkg/store/mongo"
 	"github.com/iterion-cloud/iterion/pkg/store/storetest"
-	"github.com/iterion-cloud/iterion/pkg/usagecap"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 // The tests of this file hold the process-wide exact-births grant: none calls
 // t.Parallel (storetest.GrantExactBirths).
 
-// exactArtifactsBlob is a blob client that keeps artifact namespaces apart by
-// value format (blob.ValueFormatArtifacts), the Mongo store's platform
-// capability for an exact birth. A launch writes no artifact: every call
-// refuses.
-type exactArtifactsBlob struct{ nopBlobClient }
-
-var errNoArtifactInALaunch = errors.New("a launch writes no artifact")
-
-func (exactArtifactsBlob) PutArtifactForFormat(context.Context, int, string, string, int, []byte) error {
-	return errNoArtifactInALaunch
-}
-func (exactArtifactsBlob) GetArtifactForFormat(context.Context, int, string, string, int) ([]byte, error) {
-	return nil, errNoArtifactInALaunch
-}
-func (exactArtifactsBlob) ListArtifactVersionsForFormat(context.Context, int, string, string) ([]int, error) {
-	return nil, errNoArtifactInALaunch
-}
-func (exactArtifactsBlob) DeleteRunArtifactsForFormat(context.Context, int, string) error {
-	return errNoArtifactInALaunch
-}
-
-// exactMongoFixture is a Mongo run store whose birth policy is exact, the
-// schedule guard over its database, and a team key capped at max alive runs.
-type exactMongoFixture struct {
-	rst       *mongostore.Store
-	sched     *cloudsched.MongoStore
-	keys      *secrets.MemoryApiKeyStore
-	sealer    secrets.Sealer
-	caps      usagecap.Store
-	published *publishedRuns
-	ctx       context.Context
-	keyID     string
-}
-
-func newExactMongoFixture(t *testing.T, max int) *exactMongoFixture {
+// newExactMongoFixture is a Mongo capped fixture whose birth policy is exact:
+// the test grant and an applied exact-births ledger.
+func newExactMongoFixture(t *testing.T, max int) *mongoCappedFixture {
 	t.Helper()
 	storetest.RequireIncarnation(t)
-	uri := os.Getenv("ITERION_TEST_MONGO_URI")
-	if uri == "" {
-		storetest.MissingInfrastructure(t, "ITERION_TEST_MONGO_URI")
-	}
-	ctx, cancel := mongotest.Ctx(t)
-	t.Cleanup(cancel)
-	dbName := "iterion_exact_launch_" + strings.ReplaceAll(time.Now().UTC().Format("20060102150405.000000000"), ".", "_")
-	rst, err := mongostore.New(ctx, mongostore.Config{URI: uri, Database: dbName, Blob: exactArtifactsBlob{}})
-	if err != nil {
-		t.Fatalf("mongostore.New: %v", err)
-	}
-	t.Cleanup(func() {
-		dctx, dcancel := mongotest.TeardownCtx()
-		defer dcancel()
-		_ = rst.DB().Drop(dctx)
-		_ = rst.Close(dctx)
-	})
-	if err := cloudsched.EnsureSchema(ctx, rst.DB()); err != nil {
-		t.Fatal(err)
-	}
+	f := newMongoCappedFixture(t, max)
 	storetest.GrantExactBirths(t)
-	storetest.SetExactBirthsLedger(t, rst, store.ExactBirthsApplied)
-	sealer, err := secrets.NewKeyRingSealer(map[string][]byte{"default": make([]byte, 32)}, "default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &exactMongoFixture{
-		rst: rst, sched: cloudsched.NewMongoStore(rst.DB()), keys: secrets.NewMemoryApiKeyStore(), sealer: sealer,
-		caps: usagecap.NewMemStore(), published: &publishedRuns{}, ctx: store.WithIdentity(ctx, cappedTeam, "owner1"),
-	}
-	f.keyID = seedCappedKey(t, f.keys, sealer, cappedTeam, secrets.ProviderAnthropic, "sk-capped", cappedFP, cappedKeyName, max)
+	storetest.SetExactBirthsLedger(t, f.rst, store.ExactBirthsApplied)
 	return f
 }
 
-func (f *exactMongoFixture) publisher() *Publisher {
-	return cappedKeyPublisher(f.rst, f.keys, f.sealer, f.caps, f.published)
-}
-
 // launch launches runID on the capped key, under ctx.
-func (f *exactMongoFixture) launch(ctx context.Context, runID string) (runview.LaunchSubmission, error) {
+func (f *mongoCappedFixture) launch(ctx context.Context, runID string) (runview.LaunchSubmission, error) {
 	return f.publisher().SubmitLaunch(ctx, runID, launchSpec(map[string]string{"anthropic": f.keyID}), cappedWorkflow(), &runview.CompiledSource{Hash: "hash"})
 }
 
 // observe reads run id through store.ObserveRun, the read a protocol-1 run
 // requires.
-func (f *exactMongoFixture) observe(t *testing.T, id string) *store.Run {
+func (f *mongoCappedFixture) observe(t *testing.T, id string) *store.Run {
 	t.Helper()
 	_, r, err := store.ObserveRun(f.ctx, f.rst, id)
 	if err != nil {
@@ -116,7 +45,7 @@ func (f *exactMongoFixture) observe(t *testing.T, id string) *store.Run {
 }
 
 // rows counts the documents the runs collection holds under id.
-func (f *exactMongoFixture) rows(t *testing.T, id string) int64 {
+func (f *mongoCappedFixture) rows(t *testing.T, id string) int64 {
 	t.Helper()
 	n, err := f.rst.DB().Collection("runs").CountDocuments(f.ctx, bson.M{"_id": id})
 	if err != nil {
@@ -127,7 +56,7 @@ func (f *exactMongoFixture) rows(t *testing.T, id string) int64 {
 
 // underSchedule runs launch inside the schedule guard of schedule, the
 // guard's write wrapped by around in the guard's own transaction.
-func (f *exactMongoFixture) underSchedule(t *testing.T, schedule string, around func(tx context.Context, write func(context.Context) error) error, launch func(context.Context)) {
+func (f *mongoCappedFixture) underSchedule(t *testing.T, schedule string, around func(tx context.Context, write func(context.Context) error) error, launch func(context.Context)) {
 	t.Helper()
 	ok, err := f.sched.WithSchedule(f.ctx, schedule, func(fctx context.Context) {
 		launch(store.WithLaunchPersistenceGuard(fctx, func(_ context.Context, write func(context.Context) error) error {
