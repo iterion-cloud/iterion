@@ -259,7 +259,7 @@ func readLaunch(ctx context.Context, launch *Run) (launchReading, error) {
 	}
 	inexact := err
 	inputs, err := legacyLaunchInputs(ctx, launch.Inputs)
-	if isContextEnd(err) {
+	if isContextEnd(ctx, err) {
 		return launchReading{}, fmt.Errorf("run %s: read its launch inputs: %w", launch.ID, err)
 	}
 	if err != nil {
@@ -413,10 +413,11 @@ func legacyLaunchInput(name string, value any) (string, any, error) {
 	return "", nil, fmt.Errorf("encoding/json read %d inputs back from one", len(read))
 }
 
-// isContextEnd reports whether err is its context's end, a cancellation or a
-// deadline, which no launch value causes.
-func isContextEnd(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+// isContextEnd reports whether err is ctx's end: ctx has ended, and err is a
+// cancellation or a deadline. A value whose own encoding reports one under a
+// live ctx is a launch value no record holds, refused as one.
+func isContextEnd(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 }
 
 // copyLaunchExact copies launch through the exact run codec: the round trip
@@ -430,14 +431,14 @@ func copyLaunchExact(ctx context.Context, launch *Run) (Run, error) {
 		return Run{}, err
 	}
 	raw, err := codec.EncodeJSON(ctx, launch)
-	if isContextEnd(err) {
+	if isContextEnd(ctx, err) {
 		return Run{}, fmt.Errorf("run %s: copy its launch values: %w", launch.ID, err)
 	}
 	if err != nil {
 		return Run{}, fmt.Errorf("%w: run %s: the exact codec refuses its launch values: %w", ErrRunLaunchPreimage, launch.ID, err)
 	}
 	var out Run
-	if err := codec.DecodeJSON(ctx, raw, &out); isContextEnd(err) {
+	if err := codec.DecodeJSON(ctx, raw, &out); isContextEnd(ctx, err) {
 		return Run{}, fmt.Errorf("run %s: copy its launch values: %w", launch.ID, err)
 	} else if err != nil {
 		return Run{}, fmt.Errorf("%w: run %s: copy its launch values: %w", ErrRunLaunchPreimage, launch.ID, err)

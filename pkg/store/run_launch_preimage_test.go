@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"reflect"
@@ -919,5 +920,26 @@ func TestReservedBirthUnderAGuardIsRefusedUnconsumed(t *testing.T) {
 	}
 	if prepared.Run == nil || prepared.Run.ID != spec.ID {
 		t.Fatalf("prepared = %+v", prepared)
+	}
+}
+
+// lazyCancelledValue is a launch value whose own encoding fails with a
+// context.Canceled of its own, while the launch's context is live.
+type lazyCancelledValue struct{}
+
+func (lazyCancelledValue) MarshalJSON() ([]byte, error) {
+	return nil, fmt.Errorf("fetch lazy value: %w", context.Canceled)
+}
+
+// TestAValuesOwnCancellationIsARefusalWhileItsContextIsLive: only the
+// launch's context ending makes phase 0 answer with the context's error. A
+// value whose encoding reports a cancellation of its own, under a live
+// context, is a launch value no record can hold: refused as one.
+func TestAValuesOwnCancellationIsARefusalWhileItsContextIsLive(t *testing.T) {
+	t.Parallel()
+	when := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	p, err := FreezeRunLaunch(context.Background(), &Run{ID: "lazy", WorkflowName: "wf", Inputs: map[string]any{"lazy": lazyCancelledValue{}, "when": when}})
+	if p != nil || !errors.Is(err, ErrRunLaunchPreimage) {
+		t.Fatalf("phase 0 of a value whose encoding reports its own cancellation = %v, want ErrRunLaunchPreimage under a live context", err)
 	}
 }
