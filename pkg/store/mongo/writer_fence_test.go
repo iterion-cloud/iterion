@@ -695,9 +695,14 @@ func boundMongoFenceRun(t *testing.T, ctx context.Context, s *Store) context.Con
 // store.ErrRunDataBindingRequired, and a refusal met under a binding (here
 // the tombstone's own), come back as they were, ctx unchanged and no run,
 // though the second decode under the tombstone's header accepts the record
-// in the iterion_exact build. The unbound binding refusal itself is judged
-// again: the iterion_exact build answers the tombstone and ctx bound to its
-// header; a build without it, that refusal and the capability fence's.
+// in the iterion_exact build. A re-bind that ctx refuses answers the unbound
+// refusal and that refusal's cause, ctx unchanged and no run, in both builds,
+// one scenario per refusing site: a cancelled ctx fails the projection of the
+// header (projectedRunDataHeader), a ctx whose value format intent names
+// another run fails the binding (store.WithRunDataBinding). The unbound
+// binding refusal itself is judged again: the iterion_exact build answers the
+// tombstone and ctx bound to its header; a build without it, that refusal and
+// the capability fence's.
 func TestWriterFenceMongoDecidedDeletionJudgesAnUnboundRefusalOnly(t *testing.T) {
 	if os.Getenv("ITERION_TEST_MONGO_URI") == "" {
 		t.Skip("ITERION_TEST_MONGO_URI not set; skipping the Mongo writer fence")
@@ -730,6 +735,24 @@ func TestWriterFenceMongoDecidedDeletionJudgesAnUnboundRefusalOnly(t *testing.T)
 		c, r, err := decidedDeletion(tc.ctx, s.runs, raw, tc.refusal)
 		if c != tc.ctx || r != nil || err != tc.refusal {
 			t.Errorf("decidedDeletion of %s = ctx kept %t, run %v, %v; want ctx, no run and %v as they were", name, c == tc.ctx, r, err, tc.refusal)
+		}
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	anotherIntent, err := store.WithRunValueFormat(ctx, store.RunValueFormat{RunID: storetest.FenceRun + "-another", Format: header.Format})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		ctx   context.Context
+		cause error
+	}{
+		"a cancelled ctx":                       {cancelled, context.Canceled},
+		"another run's value format intent ctx": {anotherIntent, store.ErrRunDataIdentityChanged},
+	} {
+		c, r, err := decidedDeletion(tc.ctx, s.runs, raw, store.ErrRunDataBindingRequired)
+		if c != tc.ctx || r != nil || !errors.Is(err, store.ErrRunDataBindingRequired) || !errors.Is(err, tc.cause) {
+			t.Errorf("decidedDeletion of the unbound refusal under %s = ctx kept %t, run %v, %v; want ctx, no run, the refusal and %v", name, c == tc.ctx, r, err, tc.cause)
 		}
 	}
 	c, r, err := decidedDeletion(ctx, s.runs, raw, store.ErrRunDataBindingRequired)
