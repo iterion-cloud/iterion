@@ -72,14 +72,20 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   `SHELLOPTS`) has won already, which `env -i` and `/bin/bash -p` prevent;
   a `bash` looked up on the PATH the door sets would run before the script
   could judge that PATH. The script refuses to run unprivileged, and, with
-  builtins only before any command is looked up, requires the worktree's
-  top as working directory and refuses a PATH entry, `HOME`, `TMPDIR`,
-  `XDG_RUNTIME_DIR`, `GNUPGHOME` or `SSH_AUTH_SOCK` directory that is not
-  absolute or that is, by file identity, the worktree or under it, whatever
-  its spelling (a leading `//`, an alias of the worktree, a link in or out,
-  a directory the rebase could create). It then runs itself again on the
-  variables it needs and nothing else, and checks its bytes are
-  `origin/main`'s (a stale copy's check).
+  builtins only before any command is looked up, requires a working
+  directory holding the worktree's `.git` (git's top-level is checked
+  against it once git can run) and refuses a PATH entry, `HOME`, `TMPDIR`,
+  `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `GH_CONFIG_DIR`, `GNUPGHOME` or
+  `SSH_AUTH_SOCK` directory that is not absolute, not a directory, or, by
+  file identity, the worktree or under it, whatever its spelling (a leading
+  `//`, an alias of the worktree, a link in or out, a directory the rebase
+  could create). It passes each on as its real path, so no link is looked
+  through again once the rebase rewrites the worktree; then it runs itself
+  again on the variables it needs and nothing else, and checks its bytes
+  are `origin/main`'s (a stale copy's check). git reads its attributes from
+  `main`'s tree (`GIT_ATTR_SOURCE`), never the worktree's `.gitattributes`,
+  which could name a merge driver or a filter the operator's configuration
+  defines.
   Read when it runs, it checks, in order:
   - the head, pinned by sha, and `main`;
   - the required check-runs of GitHub Actions (integration 15368), for

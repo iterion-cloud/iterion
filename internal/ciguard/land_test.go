@@ -22,8 +22,8 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 
 // standInLandGH is the forge land.sh talks to, over a bare origin
 // ($LAND_ORIGIN) and a state directory ($LAND_GH), logging every call in
-// $LAND_GH/gh.log. A `pr` command names pr.json's number, or fails as gh
-// does for another:
+// $LAND_GH/gh.log, and the environment of its first call in $LAND_GH/env.
+// A `pr` command names pr.json's number, or fails as gh does for another:
 //   - `pr view` answers pr.json (number, baseRefName, headRefName,
 //     isCrossRepository, state, OPEN unless set) with the head branch's tip
 //     on origin as headRefOid, MERGED and its mergeCommit once `pr merge`
@@ -56,6 +56,7 @@ set -eu
 d="$LAND_GH"
 origin="$LAND_ORIGIN"
 echo "$*" >>"$d/gh.log"
+[ -e "$d/env" ] || env >"$d/env"
 jqexpr=""; args=(); paginate=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -555,6 +556,9 @@ func TestLandRebasesOnASharedPathAsAPureReplay(t *testing.T) {
 		gittest.Run(t, w.work, "config", "gpg.program", no)
 		out, code := w.land(nil, "7")
 		w.notMerged(out, code, "rebase-failed: ", main)
+		if !strings.Contains(out, "rebase-failed: error: gpg failed to sign") {
+			t.Errorf("git's own line is not in the verdict:\n%s", out)
+		}
 		if strings.Contains(out, "rebase-conflict") {
 			t.Errorf("a failed signature read as a conflict:\n%s", out)
 		}
@@ -1024,6 +1028,10 @@ func TestLandRunsBehindItsDoor(t *testing.T) {
 			return []string{"XDG_RUNTIME_DIR=" + filepath.Join(w.work, "run")}
 		}},
 		{"a GNUPGHOME in the worktree", "GNUPGHOME entry", func(w *landWorld, _ string) []string { return []string{"GNUPGHOME=" + filepath.Join(w.work, "gnupg")} }},
+		{"an XDG_CONFIG_HOME in the worktree", "XDG_CONFIG_HOME entry", func(w *landWorld, _ string) []string {
+			return []string{"XDG_CONFIG_HOME=" + filepath.Join(w.work, "config")}
+		}},
+		{"a GH_CONFIG_DIR in the worktree", "GH_CONFIG_DIR entry", func(w *landWorld, _ string) []string { return []string{"GH_CONFIG_DIR=" + filepath.Join(w.work, "gh")} }},
 		{"an SSH_AUTH_SOCK in the worktree", "SSH_AUTH_SOCK entry", func(w *landWorld, _ string) []string {
 			return []string{"SSH_AUTH_SOCK=" + filepath.Join(w.work, "agent.sock")}
 		}},
@@ -1278,4 +1286,187 @@ func TestLandNeedsItsGateLineWritten(t *testing.T) {
 	mustWriteFile(t, body, "x\n\nGATE_PENDING\n")
 	out, code := w.land([]string{"LAND_FAKE_EDIT_FAIL=1"}, "7", body)
 	w.notMerged(out, code, "body-update-failed", main)
+}
+
+// commitAll commits the worktree's changes on its branch and pushes it,
+// returning the new head.
+func (w *landWorld) commitAll(msg string) string {
+	w.t.Helper()
+	gittest.Run(w.t, w.work, "add", "-A")
+	gittest.Run(w.t, w.work, "commit", "-q", "-m", msg)
+	gittest.Run(w.t, w.work, "push", "-q", "origin", "HEAD")
+	return gittest.Run(w.t, w.work, "rev-parse", "HEAD")
+}
+
+// TestLandReadsMainsAttributes: the worktree's .gitattributes is the pull
+// request's, and could name a merge driver the operator's configuration
+// defines (one run with the worktree as working directory loads the pull
+// request's code); git reads main's attributes instead.
+//
+// Mutation seen red: GIT_ATTR_SOURCE not set (the driver runs).
+func TestLandReadsMainsAttributes(t *testing.T) {
+	w := newLandWorld(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	gittest.Run(t, w.work, "config", "merge.evil.driver", "touch '"+marker+"'; false")
+	mustWriteFile(t, filepath.Join(w.work, ".gitattributes"), "a.txt merge=evil\n")
+	w.head = w.commitAll("chore: attributes")
+	main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
+	out, code := w.land(nil, "7")
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("the pull request's attributes ran a merge driver:\n%s", out)
+	}
+	w.merged(out, code, w.originRef("refs/heads/feat"), main)
+}
+
+// TestLandLooksThroughNoLinkTwice: a PATH entry outside the worktree that
+// links into it is judged on what it leads to at the start; the rebase then
+// rewrites the worktree. A link to a file there is refused (no directory),
+// and a link to a link leading out is passed on as its real path, so the
+// directory the rebase puts in its place is never searched.
+//
+// Mutations seen red: a prefix that is no directory accepted; the PATH not
+// rewritten to its canonical spelling.
+func TestLandLooksThroughNoLinkTwice(t *testing.T) {
+	// out holds a gpg that signs (git asks it on PATH): the rebase gets past
+	// the first commit, up to the one that puts tools/ back.
+	signer := func(t *testing.T) string {
+		out := t.TempDir()
+		gpg := "#!/bin/sh\ncat >/dev/null\nprintf -- '-----BEGIN PGP SIGNATURE-----\\nstand-in\\n-----END PGP SIGNATURE-----\\n'\nprintf '\\n[GNUPG:] SIG_CREATED D 1 8 00 0 0\\n' >&2\n"
+		if err := os.WriteFile(filepath.Join(out, "gpg"), []byte(gpg), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name   string
+		tools  func(w *landWorld, out string) // what tools/ is at the head
+		refuse string
+	}{
+		{"a link to a file", func(w *landWorld, _ string) { mustWriteFile(w.t, filepath.Join(w.work, "tools"), "a file\n") }, "is no directory"},
+		{"a link to a link leading out", func(w *landWorld, out string) {
+			if err := os.Symlink(out, filepath.Join(w.work, "tools")); err != nil {
+				w.t.Fatal(err)
+			}
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newLandWorld(t)
+			out := signer(t)
+			marker := filepath.Join(t.TempDir(), "ran")
+			// The history first carries a hostile gpg in tools/, which the
+			// rebase replays, then the head makes tools something else.
+			mustMkdir(t, filepath.Join(w.work, "tools"))
+			if err := os.WriteFile(filepath.Join(w.work, "tools", "gpg"), []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			w.commitAll("chore: tools")
+			gittest.Run(t, w.work, "rm", "-q", "-r", "tools")
+			tc.tools(w, out)
+			w.head = w.commitAll("chore: tools, again")
+			gittest.Run(t, w.work, "config", "commit.gpgsign", "true")
+			link := filepath.Join(t.TempDir(), "tools")
+			if err := os.Symlink(filepath.Join(w.work, "tools"), link); err != nil {
+				t.Fatal(err)
+			}
+			main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
+			res, code := w.land([]string{w.pathEnv(link + string(os.PathListSeparator) + out)}, "7")
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatalf("the pull request's gpg ran:\n%s", res)
+			}
+			if tc.refuse != "" {
+				if code != 2 || !strings.Contains(res, tc.refuse) || w.originRef("refs/heads/main") != main {
+					t.Errorf("land = %d, want 2 and %q:\n%s", code, tc.refuse, res)
+				}
+				return
+			}
+			// Signed by out's gpg through the canonical PATH, the rebase
+			// lands.
+			w.merged(res, code, w.originRef("refs/heads/feat"), main)
+		})
+	}
+}
+
+// TestLandRunsAgainOnItsOwnEnvironment: the re-run on env -i happens unless
+// this very shell is the re-run (LAND_DOOR is its pid), whatever the
+// environment says; it keeps the variables the tools need, in their
+// canonical spelling, and drops every other; it runs from a copy named
+// without a directory too.
+//
+// Mutations seen red: LAND_DOOR taken at its word (any value skips the
+// re-run); the kept variables cut; the judged variables not rewritten to
+// their real paths; a bare $0 not resolved.
+func TestLandRunsAgainOnItsOwnEnvironment(t *testing.T) {
+	t.Run("an inherited LAND_DOOR", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		w.json("checks.json", append(landChecks(15368, "success", landRequired[:5]...), landChecks(15368, "failure", "vendor-check")...))
+		green, err := json.Marshal(map[string]any{"check_runs": landChecks(15368, "success", landRequired...)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		jq := `() { case "$*" in *check_runs*) echo '` + string(green) + `' ;; *) command jq "$@" ;; esac; }`
+		out, code := w.land([]string{"LAND_DOOR=1", "BASH_FUNC_jq%%=" + jq}, "7")
+		w.notMerged(out, code, "required-check-red", main)
+	})
+	t.Run("the variables the tools need, and no other", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		// GNUPGHOME and the agent's directory are given through links: the
+		// tools see their real paths.
+		link := func(real string) string {
+			l := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(real, l); err != nil {
+				t.Fatal(err)
+			}
+			return l
+		}
+		gnupg, agent, config, ghconfig := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+		given := []string{"GH_TOKEN=token", "GH_HOST=github.example", "GPG_TTY=/dev/null", "LANG=C", "TZ=UTC", "TERM=dumb", "USER=someone", "LOGNAME=someone", "LC_ALL=C",
+			"XDG_CONFIG_HOME=" + config, "GH_CONFIG_DIR=" + ghconfig, "GNUPGHOME=" + link(gnupg), "SSH_AUTH_SOCK=" + filepath.Join(link(agent), "agent.sock"), "NOT_KEPT=1"}
+		want := append(append([]string{}, given[:11]...), "GNUPGHOME="+gnupg, "SSH_AUTH_SOCK="+filepath.Join(agent, "agent.sock"))
+		out, code := w.land(given, "7")
+		w.merged(out, code, w.head, main)
+		seen := "\n" + string(mustRead(t, filepath.Join(w.gh, "env")))
+		for _, kv := range want {
+			if !strings.Contains(seen, "\n"+kv+"\n") {
+				t.Errorf("%s did not reach the tools", kv)
+			}
+		}
+		if strings.Contains(seen, "\nNOT_KEPT=") {
+			t.Errorf("a variable outside the list reached the tools")
+		}
+	})
+	t.Run("a copy named without a directory", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		mustWriteFile(t, filepath.Join(w.work, "land.sh"), string(mustRead(t, filepath.Join(w.work, "scripts", "ci", "land.sh"))))
+		cmd := exec.Command("bash", "-p", "land.sh", "7")
+		cmd.Dir, cmd.Env = w.work, w.env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("land.sh run by its bare name = %v:\n%s", err, out)
+		}
+		w.merged(string(out), 0, w.head, main)
+	})
+}
+
+// TestLandPushesOnlyTheHeadBranch: a head branch named +<name> is pushed as
+// itself, never read as a forced push of a local <name>.
+//
+// Mutation seen red: the push given the branch name as its refspec.
+func TestLandPushesOnlyTheHeadBranch(t *testing.T) {
+	w := newLandWorld(t)
+	gittest.Run(t, w.work, "branch", "-q", "victim", "main")
+	gittest.Run(t, w.work, "checkout", "-q", "victim")
+	mustWriteFile(t, filepath.Join(w.work, "b.txt"), "private\n")
+	gittest.Run(t, w.work, "commit", "-q", "-am", "private local work")
+	gittest.Run(t, w.work, "checkout", "-q", "-b", "+victim", "feat")
+	gittest.Run(t, w.work, "push", "-q", "origin", "HEAD:refs/heads/+victim")
+	w.json("pr.json", map[string]any{"number": 7, "baseRefName": "main", "headRefName": "+victim", "isCrossRepository": false})
+	main := w.onMain(map[string]string{"a.txt": strings.Replace(landLines, "ten\n", "TEN\n", 1)})
+	out, code := w.land(nil, "7")
+	if got := w.originRef("refs/heads/victim"); got != "" {
+		t.Errorf("the local victim branch was pushed (%s):\n%s", got, out)
+	}
+	w.merged(out, code, w.originRef("refs/heads/+victim"), main)
 }

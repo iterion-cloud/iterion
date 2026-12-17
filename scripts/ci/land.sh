@@ -17,11 +17,18 @@
 #     from the environment). An environment that ran code before the
 #     script's first line has won already; the script refuses to run
 #     unprivileged, then, with builtins only and before any command is
-#     looked up, requires the worktree's top as working directory and
-#     refuses a PATH entry, HOME, TMPDIR, XDG_RUNTIME_DIR, GNUPGHOME or
-#     SSH_AUTH_SOCK directory that is not absolute or that is, by file
-#     identity, the worktree or under it, whatever its spelling; then it
-#     runs itself again on the variables it needs and nothing else.
+#     looked up, requires a working directory holding .git and refuses a
+#     PATH entry, HOME, TMPDIR, XDG_RUNTIME_DIR, XDG_CONFIG_HOME,
+#     GH_CONFIG_DIR, GNUPGHOME or SSH_AUTH_SOCK directory that is not
+#     absolute, not a directory, or, by file identity, the worktree or under
+#     it, whatever its spelling, and passes each on in its canonical
+#     spelling (the real path), so no link is looked through again once the
+#     rebase rewrites the worktree; then it runs itself again on the
+#     variables it needs and nothing else, and checks git's top-level is
+#     the working directory;
+#   - git's attributes read from main's tree (GIT_ATTR_SOURCE), never the
+#     worktree's .gitattributes, which could name a merge driver or a filter
+#     the operator's configuration defines.
 #
 # Read when it runs, never when it was written, it merges only when:
 #   - D1: every required check of main's ruleset (plus LAND_EXTRA_CHECKS) is a
@@ -65,10 +72,12 @@ set -uo pipefail
 [[ $- == *p* ]] || { printf '%s\n' "land: run as /usr/bin/env -i <variables> /bin/bash -p <main's copy> (docs/merge-policy.md#the-ci-is-the-gate)" >&2; exit 2; }
 
 # door — builtins only, before any command is looked up on PATH: the
-# working directory must be the worktree's top (its .git), and every
-# directory a command or a configuration is read from — each PATH entry,
-# HOME, TMPDIR, XDG_RUNTIME_DIR, GNUPGHOME and SSH_AUTH_SOCK's — must be
-# absolute and neither the worktree nor under it. Judged by file identity
+# working directory must hold a .git (git's top-level is checked against it
+# once git can run), and every directory the environment names for a
+# command or a configuration — each PATH entry, HOME, TMPDIR,
+# XDG_RUNTIME_DIR, XDG_CONFIG_HOME, GH_CONFIG_DIR, GNUPGHOME and
+# SSH_AUTH_SOCK's — must be absolute, a directory, and neither the worktree
+# nor under it, and is rewritten to its canonical spelling. Judged by file identity
 # ([[ -ef ]]: device and inode), so no spelling passes for another (a
 # leading //, a link, an alias of the worktree): the real path of every
 # prefix that exists, the prefix itself first, walked up to /. A prefix
@@ -78,21 +87,27 @@ set -uo pipefail
 door() {
   local v e
   [[ -e ./.git ]] || { printf 'land: run from the worktree'"'"'s top, the directory that holds its .git\n' >&2; return 1; }
+  # judge NAME VALUE sets canon to VALUE's canonical spelling: the real
+  # path of its longest existing prefix, then what does not exist yet. The
+  # door passes that spelling on, so no link is looked through again after
+  # it was judged (the rebase rewrites the worktree a link may lead into).
   judge() {
-    local rest=$2 pre="" c p
+    local rest=$2 pre="" real="" c p
     [[ $rest == /* ]] || { printf 'land: %s entry "%s" is not absolute\n' "$1" "$2" >&2; return 1; }
     while :; do
       while [[ $rest == /* ]]; do rest=${rest#/}; done
-      [[ -n $rest ]] || return 0
+      if [[ -z $rest ]]; then canon=${real:-/}; return 0; fi
       c=${rest%%/*}
       rest=${rest#"$c"}
       pre+=/$c
       if [[ ! -e $pre ]]; then
         [[ ! -L $pre ]] || { printf 'land: %s entry "%s" holds a link that resolves to nothing\n' "$1" "$2" >&2; return 1; }
+        canon=$real/$c$rest
         return 0
       fi
-      [[ -d $pre ]] || return 0
+      [[ -d $pre ]] || { printf 'land: %s entry "%s" holds %s, which is no directory\n' "$1" "$2" "$pre" >&2; return 1; }
       p=$(cd -P -- "$pre" 2>/dev/null && pwd -P) || { printf 'land: %s entry "%s" cannot be judged\n' "$1" "$2" >&2; return 1; }
+      real=$p
       while [[ -n $p && $p != / ]]; do
         if [[ $p -ef . ]]; then
           printf 'land: %s entry "%s" lies in the worktree, which the pull request controls\n' "$1" "$2" >&2
@@ -106,12 +121,14 @@ door() {
   [[ -n $PATH && $PATH != :* && $PATH != *: && $PATH != *::* ]] || { printf 'land: PATH has an empty entry, the worktree\n' >&2; return 1; }
   [[ $PATH != *$'\n'* ]] || { printf 'land: PATH holds a newline\n' >&2; return 1; }
   local -a entries
+  local canon path=""
   IFS=: read -ra entries <<<"$PATH"
-  for e in "${entries[@]}"; do judge PATH "$e" || return 1; done
-  for v in HOME TMPDIR XDG_RUNTIME_DIR GNUPGHOME; do
-    [[ -z ${!v:-} ]] || judge "$v" "${!v}" || return 1
+  for e in "${entries[@]}"; do judge PATH "$e" || return 1; path+=${path:+:}$canon; done
+  PATH=$path
+  for v in HOME TMPDIR XDG_RUNTIME_DIR XDG_CONFIG_HOME GH_CONFIG_DIR GNUPGHOME; do
+    [[ -z ${!v:-} ]] || { judge "$v" "${!v}" && printf -v "$v" '%s' "$canon"; } || return 1
   done
-  [[ -z ${SSH_AUTH_SOCK:-} ]] || judge SSH_AUTH_SOCK "${SSH_AUTH_SOCK%/*}" || return 1
+  [[ -z ${SSH_AUTH_SOCK:-} ]] || { judge SSH_AUTH_SOCK "${SSH_AUTH_SOCK%/*}" && SSH_AUTH_SOCK=$canon/${SSH_AUTH_SOCK##*/}; } || return 1
 }
 
 # reenter — once the door is judged, the script runs again on an
@@ -124,7 +141,7 @@ reenter() {
   for v in $(compgen -e); do
     case $v in
     LAND_DOOR) ;;
-    PATH | HOME | USER | LOGNAME | LANG | LC_* | TZ | TERM | TMPDIR | XDG_RUNTIME_DIR | SSH_AUTH_SOCK | GNUPGHOME | GPG_TTY | GH_TOKEN | GH_HOST | LAND_*) kept+=("$v=${!v}") ;;
+    PATH | HOME | USER | LOGNAME | LANG | LC_* | TZ | TERM | TMPDIR | XDG_RUNTIME_DIR | XDG_CONFIG_HOME | GH_CONFIG_DIR | SSH_AUTH_SOCK | GNUPGHOME | GPG_TTY | GH_TOKEN | GH_HOST | LAND_*) kept+=("$v=${!v}") ;;
     esac
   done
   case $0 in */*) dir0=${0%/*} ;; *) dir0=. ;; esac
@@ -173,9 +190,9 @@ main() {
     echo "$total"
   }
 
-  local top gd br facts me dir0
-  case $0 in */*) dir0=${0%/*} ;; *) dir0=. ;; esac
-  me="$(cd -P -- "$dir0" && pwd -P)/${0##*/}" || return 2
+  local top gd br facts me
+  # reenter ran this shell on the script's real path.
+  me=$0
   top=$(git rev-parse --show-toplevel) || { echo "land: not in a git worktree" >&2; return 2; }
   [ "$(cd -P -- "$top" && pwd -P)" = "$(pwd -P)" ] || { echo "land: run from the worktree's top, $top" >&2; return 2; }
   top=$(pwd -P)
@@ -228,6 +245,11 @@ main() {
       '[.[]|select((.app.id==$app and (.name as $n|$want|index($n)))|not)|select(.conclusion=="failure" or .conclusion=="timed_out" or .conclusion=="action_required" or .conclusion=="startup_failure")|.name]|unique|join(" ")') || adv="(unread)"
     [ -z "$adv" ] || say "advisory red at ${H:0:9}: $adv"
     M=$(main_sha) || { say "LAND no-merge gh-error"; return 1; }
+    # The working tree is the pull request's: its .gitattributes could name
+    # a merge driver or a filter the operator's config defines (a driver run
+    # with the worktree as working directory loads the pull request's code).
+    # Every git command from here reads main's attributes instead.
+    export GIT_ATTR_SOURCE=$M
     git -C "$top" fetch -q origin main || { say "LAND no-merge fetch-failed"; return 1; }
     [ "$(git -C "$top" rev-parse origin/main)" = "$M" ] || { say "main moved during the fetch, again"; continue; }
     B=$(git -C "$top" merge-base "$H" "$M") || { say "LAND no-merge no-merge-base"; return 1; }
@@ -250,7 +272,7 @@ main() {
           git -C "$top" reset -q --keep "$H"
           say "LAND no-merge rebase-not-the-merge-tree"; return 1
         fi
-        git -C "$top" push -q --force-with-lease="$br:$H" --force-if-includes origin "$br" || {
+        git -C "$top" push -q --force-with-lease="refs/heads/$br:$H" --force-if-includes origin "HEAD:refs/heads/$br" || {
           git -C "$top" reset -q --keep "$H"
           say "LAND no-merge push-failed"; return 1
         }
