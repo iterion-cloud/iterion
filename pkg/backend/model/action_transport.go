@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iterion-cloud/iterion/pkg/backend/delegate"
 	"github.com/iterion-cloud/iterion/pkg/connector/spec"
 	"github.com/iterion-cloud/iterion/pkg/dsl/ir"
 )
@@ -146,6 +147,9 @@ func (e *ClawExecutor) executeToolNodeNativeAction(ctx context.Context, node *ir
 	if err := checkOperationUsable(node, pkg, op); err != nil {
 		return nil, err
 	}
+	if err := refuseInexactActionTransport(ctx, node, transport); err != nil {
+		return nil, err
+	}
 
 	params, err := e.renderActionParams(ctx, node, op, input, secretsAsPlaceholders)
 	if err != nil {
@@ -179,4 +183,34 @@ func (e *ClawExecutor) executeToolNodeNativeAction(ctx context.Context, node *ir
 	rendered, _ := json.Marshal(out)
 	_ = e.emitToolNodeFinish(node.ID, actionToolName(node), node.Action, string(rendered), "", time.Since(start), nil)
 	return out, nil
+}
+
+// exactValuesTransport is the capability of a native action transport that
+// hands an Exact run's values back exactly (ADR-181 P9b): a
+// `CarriesExactValues() bool` method answering true, which a transport
+// implements to opt in, as a backend does (delegate.CarriesExactValues).
+type exactValuesTransport interface {
+	CarriesExactValues() bool
+}
+
+// refuseInexactActionTransport refuses an Exact run's call to a native
+// transport that does not declare it carries the run's values, before the
+// call runs, so no write lands and no number is read rounded. The board's
+// transport (boardops.ActionTransport) declares no such capability: its Call
+// decodes the store's answer with encoding/json into an interface, every
+// number a float64. Typed (ErrCapabilityUnsupported), as a backend that
+// cannot carry the values is refused.
+func refuseInexactActionTransport(ctx context.Context, node *ir.ToolNode, transport ActionTransport) error {
+	if !delegate.ValueContractFrom(ctx).Exact() {
+		return nil
+	}
+	if exact, ok := transport.(exactValuesTransport); ok && exact.CarriesExactValues() {
+		return nil
+	}
+	return &delegate.ErrCapabilityUnsupported{
+		NodeID:     node.ID,
+		Backend:    transport.Connector() + " (native action transport)",
+		Capability: delegate.CapabilityExactValues,
+		Remedy:     "this transport hands its answer back with binary64 numbers, so an Exact run cannot call it until it declares it carries the run's values (CarriesExactValues)",
+	}
 }
