@@ -948,7 +948,7 @@ tasks:
       - bash scripts/ci/gate.sh {{.CLI_ARGS}}
 
   ci:release-pins:
-    desc: "Regenerate internal/ciguard/testdata/release_pins from version.yml and release.yml (after a reviewed change of the release flow's trusted jobs, a Renovate action bump included)"
+    desc: "Regenerate internal/ciguard/testdata/release_pins from version.yml, release.yml and the Sigstore qualification (after a reviewed change of the release flow's trusted jobs or of the qualification, a Renovate action bump included)"
     cmds:
       - ITERION_REGEN_RELEASE_PINS=1 go test -count=1 -run '^TestRegenerateReleasePins$' ./internal/ciguard/
 

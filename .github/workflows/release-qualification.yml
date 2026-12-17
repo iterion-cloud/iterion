@@ -26,8 +26,8 @@ name: 🔏 Release qualification
 # it would sign the scratch image under a release's identity and commit.
 #
 # Dispatch only: no pull_request, push or schedule trigger reaches its
-# id-token and packages grants. S1a (#4361) extends it to the signing
-# algorithms. The release path it qualifies:
+# id-token and packages grants. The signing algorithms are qualified by
+# sigstore-qualification.yml (#4361). The release path it qualifies:
 # docs/agents/workflow/release-images.md.
 
 on:

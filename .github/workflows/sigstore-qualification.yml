@@ -1,0 +1,134 @@
+name: 🔏 Sigstore qualification
+
+# Qualifies the signing algorithm of the release chain against the real
+# Sigstore (Fulcio, Rekor) before the release moves (#4361, S1a; ADR-188).
+# Every release step installs v2.5.2 today: it signs keyless with an ECDSA
+# P-256 key, which the NSA advisory of 2026-12-01 flags, and has no algorithm
+# flag. v3 offers `sign-blob --signing-algorithm ecdsa-sha2-384-nistp384`
+# (P-384 over SHA-384), and none on `sign` or `attest`: the images and the
+# chart stay on P-256 until it does (#4361). This workflow answers:
+#   - keyless signing in P-384 works end to end: a Fulcio leaf on secp384r1,
+#     a SHA-384 digest, a Rekor entry (asserted);
+#   - which version verifies it: v3.1.5 (asserted), v2.5.2 (recorded);
+#   - v3.1.5 still verifies what releases already published, through the
+#     release verifiers themselves: the latest release's CLI and server image
+#     (asserted);
+#   - which files each format writes (recorded).
+# The subject is a text file of random bytes this run writes (the probe
+# passes text), signed under this workflow's own identity, which every
+# release verifier refuses; nothing is attached to a release or pushed to a
+# registry. Dispatch only, never at a v* tag. Each verify job's summary is
+# its part of the report: docs/agents/workflow/sigstore-qualification.md.
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Refuse a caller outside iterion-cloud/iterion, or a release tag
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REPOSITORY == iterion-cloud/iterion && $GITHUB_REPOSITORY_ID == 1187131318 ]] || { echo "::error::this workflow runs for iterion-cloud/iterion (id 1187131318) only, not for ${GITHUB_REPOSITORY} (id ${GITHUB_REPOSITORY_ID})"; exit 1; }
+          [[ $GITHUB_REF != refs/tags/v* ]] || { echo "::error::the qualification does not run at ${GITHUB_REF}: at a v* tag it would sign under a release's ref and commit"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+
+      - name: Check the installed version
+        run: |
+          set -euo pipefail
+          got="$(cosign version --json | jq -r .gitVersion)"
+          [ "$got" = v3.1.5 ] || { echo "::error::the installer gave ${got}, want v3.1.5"; exit 1; }
+
+      - name: Write the subject
+        run: |
+          set -euo pipefail
+          mkdir q
+          # A fixed first line: the probe reads a file's leading bytes, and
+          # random base64 can open with a magic number (MZ, BZh).
+          { echo sigstore qualification subject; head -c 786432 /dev/urandom | base64 -w 76; } > q/subject.txt
+
+      - name: Probe the subject before signing it
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload q/subject.txt
+
+      # Three signatures of one subject: P-384 in the bundle v3 writes by
+      # default, P-256 (no algorithm flag) as the control that the flag is
+      # what changes the key, and P-384 in the legacy .sig/.pem pair the
+      # releases publish today. A format this version refuses is recorded,
+      # not fatal: the report says which formats exist.
+      - name: Sign the subject (cosign keyless OIDC)
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes --signing-algorithm=ecdsa-sha2-384-nistp384 --bundle=q/p384.sigstore.json q/subject.txt
+          cosign sign-blob --yes --bundle=q/p256.sigstore.json q/subject.txt
+          rc=0
+          cosign sign-blob --yes --signing-algorithm=ecdsa-sha2-384-nistp384 --new-bundle-format=false --use-signing-config=false --output-signature=q/legacy-p384.sig --output-certificate=q/legacy-p384.pem q/subject.txt 2> q/legacy-p384.log || rc=$?
+          echo "$rc" > q/legacy-p384.rc
+
+      # The bundle's own fields, read without the tool that wrote them: the
+      # leaf certificate Fulcio issued (its public key's curve), the digest
+      # algorithm of the signed message, and the transparency log entry.
+      - name: Check what each bundle carries
+        run: |
+          set -euo pipefail
+          # check BUNDLE CURVE DIGEST
+          check() {
+            local leaf der text
+            leaf="$(jq -r '.verificationMaterial.certificate.rawBytes // .verificationMaterial.x509CertificateChain.certificates[0].rawBytes // empty' "$1")"
+            [ -n "$leaf" ] || { echo "::error::$1 holds no leaf certificate"; exit 1; }
+            # Outside q/: the artifact's probe refuses a DER file.
+            der="$RUNNER_TEMP/${1##*/}.leaf.der"
+            base64 -d <<< "$leaf" > "$der"
+            text="$(openssl x509 -inform DER -in "$der" -noout -text)"
+            grep -q "ASN1 OID: $2" <<< "$text" || { echo "::error::$1: the leaf certificate's key is not on $2"; exit 1; }
+            jq -e --arg d "$3" '.messageSignature.messageDigest.algorithm == $d' "$1" > /dev/null || { echo "::error::$1: the message digest is $(jq -r .messageSignature.messageDigest.algorithm "$1"), want $3"; exit 1; }
+            jq -e '(.verificationMaterial.tlogEntries | length) >= 1' "$1" > /dev/null || { echo "::error::$1 carries no transparency log entry"; exit 1; }
+            echo "$1: leaf on $2, digest $3, $(jq '.verificationMaterial.tlogEntries | length' "$1") log entry"
+          }
+          check q/p384.sigstore.json secp384r1 SHA2_384
+          check q/p256.sigstore.json prime256v1 SHA2_256
+
+      - name: Probe what the artifact uploads
+        shell: bash
+        run: sh scripts/ci/exact-tag-probe.sh --payload q
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sigstore-qualification-signed
+          path: q
+          if-no-files-found: error
+          retention-days: 30
+
+  # Each version verifies in its own job, with only that version installed;
+  # _sigstore-verify.yml ships nothing (it uploads nothing and signs
+  # nothing), so it may run the release verifiers, whose code this
+  # workflow's guard does not read.
+  verify:
+    needs: sign
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [v3.1.5, v2.5.2]
+    uses: ./.github/workflows/_sigstore-verify.yml
+    with:
+      version: ${{ matrix.version }}

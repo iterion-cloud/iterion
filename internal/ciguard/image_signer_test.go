@@ -26,7 +26,10 @@ import (
 // (docs/agents/workflow/release-images.md).
 
 const (
-	signImageWorkflow     = "_sign-image.yml"
+	signImageWorkflow = "_sign-image.yml"
+	// sigstoreQualification signs a scratch blob of its own run, under its own
+	// identity, which every release verifier refuses (#4361, S1a).
+	sigstoreQualification = "sigstore-qualification.yml"
 	qualifyImageWorkflow  = "_qualify-image.yml"
 	qualificationWorkflow = "release-qualification.yml"
 	// signerIdentityLine is how every verifier in a workflow spells the
@@ -263,7 +266,8 @@ func cosignVerbFindings(where, code string) []string {
 // TestOnlyTheImageSignerSigns: no workflow but _sign-image.yml writes a
 // cosign signature or attestation, and no script under scripts/ does;
 // release.yml's CLI and chart signers are out of this guard's scope
-// (reproducible_cli_test.go holds the CLI's). This guard does not stop a
+// (reproducible_cli_test.go holds the CLI's), and so is the Sigstore
+// qualification's scratch blob (TestTheSigstoreQualificationSignsOnlyItsSubject). This guard does not stop a
 // build job from signing: the amd64 leg holds `id-token: write`, and code
 // it runs could still sign, under the `_build-image.yml` identity, which
 // every verifier refuses. Every occurrence of cosign in every workflow's
@@ -290,7 +294,7 @@ func TestOnlyTheImageSignerSigns(t *testing.T) {
 	for _, path := range paths {
 		name := filepath.Base(path)
 		text := string(mustRead(t, path))
-		if name != signImageWorkflow && name != "release.yml" {
+		if name != signImageWorkflow && name != "release.yml" && name != sigstoreQualification {
 			for _, line := range exactCode(text) {
 				if m := imageSignCommand.FindString(shellQuoteRemoval(line)); m != "" {
 					t.Errorf("%s runs %q: only %s signs an image (%q)", name, m, signImageWorkflow, strings.TrimSpace(line))

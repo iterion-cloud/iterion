@@ -10,8 +10,9 @@ import (
 )
 
 // TestRegenerateReleasePins rewrites testdata/release_pins from the
-// workflows as they are: version.yml without its prepare job, and
-// release.yml's ref job, comments stripped. It runs only under `task
+// workflows as they are: version.yml without its prepare job, release.yml's
+// ref job, and the Sigstore qualification's two workflows whole, comments
+// stripped. It runs only under `task
 // ci:release-pins`, after a reviewed change of the trusted jobs — a
 // Renovate bump of an action they pin included: the pin test is red until
 // the pins are regenerated in the same change.
@@ -69,4 +70,12 @@ func TestRegenerateReleasePins(t *testing.T) {
 	}
 	strip(&tagRelease)
 	encode(value(value(tagRelease.Content[0], "jobs"), "ref"), filepath.Join(releasePinsDir, "ref-job.yml"))
+	for _, name := range []string{sigstoreQualification, sigstoreVerifyWorkflow} {
+		var wf yaml.Node
+		if err := yamlSingle(mustRead(t, filepath.Join(workflowDir, name)), &wf); err != nil {
+			t.Fatal(err)
+		}
+		strip(&wf)
+		encode(&wf, filepath.Join(releasePinsDir, name))
+	}
 }
