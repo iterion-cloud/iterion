@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iterion-cloud/iterion/pkg/alert"
 	"github.com/iterion-cloud/iterion/pkg/store"
@@ -376,5 +377,39 @@ func TestOpsDispatcher_EmptyCodeParksDiscriminateByError(t *testing.T) {
 	_ = d.Handle(context.Background(), trigger.BuildRunOutcome(context.Background(), rs, run.ID, nil))
 	if got := len(sink.alerts()); got != 2 {
 		t.Fatalf("a NEW unclassified failure was silenced: %d alerts, want 2", got)
+	}
+}
+
+// The run error an alert carries is cut at 200 bytes on a rune boundary, on
+// both the failed and the parked reason: a multi-byte rune straddling the cut
+// is dropped whole, never sent to the operator's channel as half its bytes.
+func TestOpsDispatcher_ReasonExcerptKeepsRunesWhole(t *testing.T) {
+	head := strings.Repeat("z", 199)
+	for _, tc := range []struct {
+		status store.RunStatus
+		want   string
+	}{
+		{store.RunStatusFailed, head + "…"},
+		{store.RunStatusFailedResumable, "no automatic retry armed — needs an operator resume · " + head + "…"},
+	} {
+		t.Run(string(tc.status), func(t *testing.T) {
+			d, rs, sink := opsWorld(t)
+			run := seedOpsRun(t, rs, tc.status, func(r *store.Run) {
+				r.Error = head + "€ — and the rest of the provider error"
+			})
+			if err := d.Handle(context.Background(), trigger.BuildRunOutcome(context.Background(), rs, run.ID, nil)); err != nil {
+				t.Fatalf("handle: %v", err)
+			}
+			got := sink.alerts()
+			if len(got) != 1 {
+				t.Fatalf("delivered %d alerts, want 1", len(got))
+			}
+			if !utf8.ValidString(got[0].Reason) {
+				t.Fatalf("the alert reason is not valid UTF-8: %q", got[0].Reason)
+			}
+			if got[0].Reason != tc.want {
+				t.Fatalf("reason = %q, want %q", got[0].Reason, tc.want)
+			}
+		})
 	}
 }

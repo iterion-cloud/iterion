@@ -31,6 +31,7 @@ import (
 
 	"github.com/iterion-cloud/iterion/pkg/cli"
 	"github.com/iterion-cloud/iterion/pkg/store"
+	"github.com/iterion-cloud/iterion/pkg/textclip"
 	"github.com/spf13/cobra"
 )
 
@@ -394,13 +395,6 @@ func dispatchShards(plans []shardPlan, do func(p shardPlan, r *shardResult)) []s
 	return results
 }
 
-func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "...(truncated)"
-}
-
 // dispatchLocal spawns child `iterion run` subprocesses sharing the
 // parent's --store-dir. cmd.Output blocks per shard, so children are
 // guaranteed terminal when this returns — the downstream awaitTerminal
@@ -435,7 +429,7 @@ func dispatchLocal(ctx context.Context, plans []shardPlan, baseVars map[string]s
 		cmd.Stderr = os.Stderr
 		out, runErr := cmd.Output()
 		if runErr != nil {
-			r.Error = fmt.Sprintf("%v: %s", runErr, truncate(string(out), 512))
+			r.Error = fmt.Sprintf("%v: %s", runErr, textclip.Clip(string(out), 512, "...(truncated)"))
 		}
 	})
 }
@@ -508,7 +502,7 @@ func dispatchCloud(ctx context.Context, plans []shardPlan, baseVars map[string]s
 		defer resp.Body.Close()
 		respBody, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode >= 300 {
-			r.Error = fmt.Sprintf("server returned %d: %s", resp.StatusCode, truncate(string(respBody), 512))
+			r.Error = fmt.Sprintf("server returned %d: %s", resp.StatusCode, textclip.Clip(string(respBody), 512, "...(truncated)"))
 		}
 	})
 }
