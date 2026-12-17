@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/iterion-cloud/iterion/internal/gittest"
@@ -34,8 +35,10 @@ var landRequired = []string{"brand", "fmt-check", "golangci", "helm-lint", "test
 //     main a commit of that merge-tree (LAND_FAKE_TREE=main writes main's
 //     own tree instead);
 //     LAND_FAKE_MERGE=refuse refuses as GitHub refuses a blocked pull
-//     request, LAND_FAKE_MERGE=fail-after merges then fails as a gateway
-//     error after the mutation does;
+//     request, =refuse-closed closes it and refuses, =fail-after merges
+//     then fails as a gateway error after the mutation does, =other lets
+//     another actor push to the head and merge it first;
+//     LAND_FAKE_VIEW_FAIL_AFTER_MERGE=1 fails `pr view` once merged;
 //   - `api` answers the ruleset (rules.json: one page of per_page rules,
 //     30 by default, or every page with --paginate), main's ref (origin's),
 //     check-runs at any sha (checks.<sha>.json, else checks.json: an array
@@ -70,7 +73,10 @@ esac
 case "$1 $2" in
 "pr view")
   state="$(jq -r '.state // "OPEN"' "$d/pr.json")"; merge=""
-  if [ -e "$d/merged" ]; then state=MERGED; merge="$(cat "$d/merged")"; fi
+  if [ -e "$d/merged" ]; then
+    [ -z "${LAND_FAKE_VIEW_FAIL_AFTER_MERGE:-}" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+    state=MERGED; merge="$(cat "$d/merged")"
+  fi
   tip="$(git -C "$origin" rev-parse "refs/heads/$(head_branch)")"
   jq --arg state "$state" --arg tip "$tip" --arg merge "$merge" \
     '. + {state: $state, headRefOid: $tip, mergeCommit: (if $merge == "" then null else {oid: $merge} end)}' "$d/pr.json" | emit
@@ -90,6 +96,16 @@ case "$1 $2" in
   tip="$(git -C "$origin" rev-parse "refs/heads/$(head_branch)")"
   [ "$tip" = "$h" ] || { echo "Head branch was modified. Review and try the merge again." >&2; exit 1; }
   [ "${LAND_FAKE_MERGE:-}" != refuse ] || { echo "Pull request #7 is not mergeable: the base branch policy prohibits the merge." >&2; exit 1; }
+  if [ "${LAND_FAKE_MERGE:-}" = refuse-closed ]; then
+    jq '.state = "CLOSED"' "$d/pr.json" >"$d/pr.next" && mv "$d/pr.next" "$d/pr.json"
+    echo "Pull request #7 is closed" >&2; exit 1
+  fi
+  if [ "${LAND_FAKE_MERGE:-}" = other ]; then
+    # Another actor pushes a commit to the head and merges it first.
+    h="$(GIT_AUTHOR_NAME=other GIT_AUTHOR_EMAIL=other@example.invalid GIT_COMMITTER_NAME=other GIT_COMMITTER_EMAIL=other@example.invalid \
+      git -c commit.gpgsign=false -C "$origin" commit-tree "$tip^{tree}" -p "$tip" -m another)"
+    git -C "$origin" update-ref "refs/heads/$(head_branch)" "$h" "$tip"
+  fi
   main="$(git -C "$origin" rev-parse refs/heads/main)"
   tree="$(git -C "$origin" merge-tree --write-tree "$main" "$h")" || { echo "Pull request #7 is not mergeable: merge conflict." >&2; exit 1; }
   tree="$(head -1 <<<"$tree")"
@@ -99,6 +115,7 @@ case "$1 $2" in
   git -C "$origin" update-ref refs/heads/main "$sq" "$main"
   echo "$sq" >"$d/merged"
   [ "${LAND_FAKE_MERGE:-}" != fail-after ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+  [ "${LAND_FAKE_MERGE:-}" != other ] || { echo "Pull request #7 was already merged" >&2; exit 1; }
   ;;
 "api "*)
   case "$2" in
@@ -222,7 +239,7 @@ func newLandWorld(t *testing.T) *landWorld {
 		"HOME="+t.TempDir(), "TMPDIR="+t.TempDir(), "XDG_RUNTIME_DIR="+t.TempDir(),
 		// The host's own values of the knobs never reach a test.
 		"LAND_EXTRA_CHECKS=", "LAND_FAKE_MAINRUN=", "LAND_FAKE_TREE=", "LAND_FAKE_MERGE=",
-		"LAND_FAKE_NEWEST=", "LAND_FAKE_RELEASE_ERROR=", "LAND_FAKE_EDIT_FAIL=")
+		"LAND_FAKE_NEWEST=", "LAND_FAKE_RELEASE_ERROR=", "LAND_FAKE_EDIT_FAIL=", "LAND_FAKE_VIEW_FAIL_AFTER_MERGE=")
 	return w
 }
 
@@ -248,15 +265,19 @@ func (w *landWorld) rules(contexts ...string) {
 	w.json("rules.json", []any{map[string]any{"type": "pull_request"}, map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": contextsOf(contexts...)}}})
 }
 
-// pathEnv is the world's PATH with entry put first.
+// pathEnv is the world's PATH — the last PATH= of its environment, as exec
+// reads it — with entry put first.
 func (w *landWorld) pathEnv(entry string) string {
+	path := ""
 	for _, kv := range w.env {
 		if p, ok := strings.CutPrefix(kv, "PATH="); ok {
-			return "PATH=" + entry + string(os.PathListSeparator) + p
+			path = p
 		}
 	}
-	w.t.Fatal("the world has no PATH")
-	return ""
+	if path == "" {
+		w.t.Fatal("the world has no PATH")
+	}
+	return "PATH=" + entry + string(os.PathListSeparator) + path
 }
 
 // wrapGH puts a wrapper in front of the stand-in: body is bash run before
@@ -299,11 +320,11 @@ func (w *landWorld) onMain(files map[string]string) string {
 	return gittest.Run(w.t, other, "rev-parse", "HEAD")
 }
 
-// land runs the worktree's land.sh (main's bytes) and returns its combined
-// output and exit status.
+// land runs the worktree's land.sh (main's bytes) as the door does, `bash
+// -p`, and returns its combined output and exit status.
 func (w *landWorld) land(env []string, args ...string) (string, int) {
 	w.t.Helper()
-	cmd := exec.Command("bash", append([]string{filepath.Join(w.work, "scripts", "ci", "land.sh")}, args...)...)
+	cmd := exec.Command("bash", append([]string{"-p", filepath.Join(w.work, "scripts", "ci", "land.sh")}, args...)...)
 	cmd.Dir = w.work
 	cmd.Env = append(append([]string{}, w.env...), env...)
 	out, err := cmd.CombinedOutput()
@@ -770,19 +791,58 @@ func TestLandReportsWhatFollowsTheMerge(t *testing.T) {
 	})
 }
 
-// TestLandRefusesAnEnvironmentTheWorktreeControls: the door is main's copy,
-// and what it calls cannot be swapped through the environment it inherits —
-// a gh function exported into it, which would answer the check-runs green,
-// is dropped; a BASH_ENV startup file, and a PATH entry inside the
-// worktree, are refused.
+// TestLandRunsBehindItsDoor: the door is `env -i … bash -p` over main's
+// copy. Privileged, the shell imports no function and reads no BASH_ENV
+// file or SHELLOPTS; the script narrows the environment to the variables it
+// needs before git reads any (GIT_CONFIG_*), and, with builtins only before
+// any command is looked up, refuses a PATH entry or a HOME that is not
+// absolute or lies in the worktree, by its real path or the path it is
+// reached through. A hostile tool there never runs: each one below would
+// leave a marker.
 //
-// Mutations seen red: the inherited functions kept; the BASH_ENV refusal
-// dropped; the PATH check dropped.
-func TestLandRefusesAnEnvironmentTheWorktreeControls(t *testing.T) {
+// Mutations seen red: the privileged-mode check dropped; the environment
+// narrowing dropped; the PATH entries' check dropped, or by one path only
+// (real, or the path it is reached through); the empty-entry and newline
+// refusals dropped; the HOME check dropped; the top-is-cwd check dropped.
+func TestLandRunsBehindItsDoor(t *testing.T) {
 	red := func(w *landWorld) {
 		w.json("checks.json", append(landChecks(15368, "success", landRequired[:5]...), landChecks(15368, "failure", "vendor-check")...))
 	}
-	t.Run("an exported gh function", func(t *testing.T) {
+	hostile := func(t *testing.T, dir, name, marker string) {
+		t.Helper()
+		mustMkdir(t, dir)
+		real, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\ntouch '"+marker+"'\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ran := func(t *testing.T, marker string) {
+		t.Helper()
+		if _, err := os.Stat(marker); err == nil {
+			t.Errorf("a hostile tool ran (%s)", marker)
+		}
+	}
+	refused := func(t *testing.T, w *landWorld, out string, code int, want, main string) {
+		t.Helper()
+		if code != 2 || !strings.Contains(out, want) || w.originRef("refs/heads/main") != main {
+			t.Errorf("land = %d, want 2 and %q:\n%s", code, want, out)
+		}
+	}
+	t.Run("not privileged", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		cmd := exec.Command("bash", filepath.Join(w.work, "scripts", "ci", "land.sh"), "7")
+		cmd.Dir, cmd.Env = w.work, w.env
+		out, err := cmd.CombinedOutput()
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(string(out), "run as env -i <variables> bash -p") || w.originRef("refs/heads/main") != main {
+			t.Errorf("land unprivileged = %v:\n%s", err, out)
+		}
+	})
+	t.Run("exported unset and gh functions", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
 		red(w)
@@ -790,27 +850,150 @@ func TestLandRefusesAnEnvironmentTheWorktreeControls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fn := `() { case "$*" in *check-runs*) echo '` + string(green) + `' ;; *) command gh "$@" ;; esac; }`
-		out, code := w.land([]string{"BASH_FUNC_gh%%=" + fn}, "7")
+		gh := `() { case "$*" in *check-runs*) echo '` + string(green) + `' ;; *) command gh "$@" ;; esac; }`
+		out, code := w.land([]string{"BASH_FUNC_unset%%=() { :; }", "BASH_FUNC_gh%%=" + gh}, "7")
 		w.notMerged(out, code, "required-check-red", main)
 	})
-	t.Run("a BASH_ENV startup file", func(t *testing.T) {
+	t.Run("a BASH_ENV file, SHELLOPTS and a PS4 that runs code", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
+		red(w)
+		marker := filepath.Join(t.TempDir(), "ran")
 		startup := filepath.Join(t.TempDir(), "startup.sh")
-		mustWriteFile(t, startup, ":\n")
-		out, code := w.land([]string{"BASH_ENV=" + startup}, "7")
-		if code != 2 || !strings.Contains(out, "BASH_ENV or ENV is set") || w.originRef("refs/heads/main") != main {
-			t.Errorf("land = %d:\n%s", code, out)
+		mustWriteFile(t, startup, "touch '"+marker+"'\n")
+		out, code := w.land([]string{"BASH_ENV=" + startup, "ENV=" + startup, "SHELLOPTS=xtrace", "PS4=$(touch '" + marker + "')"}, "7")
+		w.notMerged(out, code, "required-check-red", main)
+		ran(t, marker)
+	})
+	t.Run("git configuration from the environment", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		marker := filepath.Join(t.TempDir(), "ran")
+		hooks := filepath.Join(t.TempDir(), "hooks")
+		mustMkdir(t, hooks)
+		for _, hook := range []string{"reference-transaction", "post-checkout", "pre-push"} {
+			if err := os.WriteFile(filepath.Join(hooks, hook), []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, code := w.land([]string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=" + hooks}, "7")
+		w.merged(out, code, w.head, main)
+		ran(t, marker)
+	})
+	for _, tc := range []struct {
+		name, want string
+		env        func(w *landWorld, marker string) []string
+	}{
+		{"a PATH entry in the worktree", "lies in the worktree", func(w *landWorld, marker string) []string {
+			hostile(w.t, filepath.Join(w.work, "tools"), "git", marker)
+			return []string{w.pathEnv(filepath.Join(w.work, "tools"))}
+		}},
+		{"a relative PATH entry", "is not absolute", func(w *landWorld, marker string) []string {
+			hostile(w.t, filepath.Join(w.work, "tools"), "git", marker)
+			return []string{w.pathEnv("tools")}
+		}},
+		// A trailing empty entry, which read drops, is the working directory.
+		{"an empty PATH entry", "empty entry", func(w *landWorld, marker string) []string {
+			hostile(w.t, w.work, "git", marker)
+			return []string{w.pathEnv("/nonexistent") + ":"}
+		}},
+		// read splits the first line only: an entry after a newline escapes it.
+		{"a PATH holding a newline", "holds a newline", func(w *landWorld, marker string) []string {
+			hostile(w.t, filepath.Join(w.work, "tools"), "git", marker)
+			return []string{w.pathEnv("/nonexistent\n:" + filepath.Join(w.work, "tools"))}
+		}},
+		{"a link from outside into the worktree", "lies in the worktree", func(w *landWorld, marker string) []string {
+			hostile(w.t, filepath.Join(w.work, "tools"), "git", marker)
+			link := filepath.Join(w.t.TempDir(), "tools")
+			if err := os.Symlink(filepath.Join(w.work, "tools"), link); err != nil {
+				w.t.Fatal(err)
+			}
+			return []string{w.pathEnv(link)}
+		}},
+		{"a link in the worktree to outside, as a devbox profile", "lies in the worktree", func(w *landWorld, marker string) []string {
+			profile := filepath.Join(w.t.TempDir(), "profile")
+			hostile(w.t, profile, "git", marker)
+			mustMkdir(w.t, filepath.Join(w.work, ".devbox"))
+			if err := os.Symlink(profile, filepath.Join(w.work, ".devbox", "bin")); err != nil {
+				w.t.Fatal(err)
+			}
+			return []string{w.pathEnv(filepath.Join(w.work, ".devbox", "bin"))}
+		}},
+		{"a HOME in the worktree", "HOME entry", func(w *landWorld, marker string) []string {
+			mustMkdir(w.t, filepath.Join(w.work, "home"))
+			mustWriteFile(w.t, filepath.Join(w.work, "home", ".gitconfig"), "[core]\n\thooksPath = /nonexistent\n")
+			return []string{"HOME=" + filepath.Join(w.work, "home")}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newLandWorld(t)
+			main := w.originRef("refs/heads/main")
+			marker := filepath.Join(t.TempDir(), "ran")
+			out, code := w.land(tc.env(w, marker), "7")
+			refused(t, w, out, code, tc.want, main)
+			ran(t, marker)
+		})
+	}
+	t.Run("the worktree reached through a link", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		marker := filepath.Join(t.TempDir(), "ran")
+		hostile(t, filepath.Join(w.work, "tools"), "git", marker)
+		link := filepath.Join(t.TempDir(), "work")
+		if err := os.Symlink(w.work, link); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []string{filepath.Join(w.work, "tools"), filepath.Join(link, "tools")} {
+			cmd := exec.Command("bash", "-p", filepath.Join(w.work, "scripts", "ci", "land.sh"), "7")
+			cmd.Dir, cmd.Env = link, append(append([]string{}, w.env...), w.pathEnv(entry), "PWD="+link)
+			out, err := cmd.CombinedOutput()
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(string(out), "lies in the worktree") || w.originRef("refs/heads/main") != main {
+				t.Errorf("land through %s with %s on PATH = %v:\n%s", link, entry, err, out)
+			}
+		}
+		ran(t, marker)
+	})
+	t.Run("not at the worktree's top", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		mustMkdir(t, filepath.Join(w.work, "sub"))
+		cmd := exec.Command("bash", "-p", filepath.Join(w.work, "scripts", "ci", "land.sh"), "7")
+		cmd.Dir, cmd.Env = filepath.Join(w.work, "sub"), w.env
+		out, err := cmd.CombinedOutput()
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(string(out), "run from the worktree's top") || w.originRef("refs/heads/main") != main {
+			t.Errorf("land from a subdirectory = %v:\n%s", err, out)
 		}
 	})
-	t.Run("a PATH entry in the worktree", func(t *testing.T) {
+}
+
+// TestLandTakesItsLock: the merge runs under a lock per user and repository;
+// one it cannot take — held past the wait, or under a directory it cannot
+// write — is no merge.
+//
+// Mutation seen red: the lock's failure ignored (held and unwritable).
+func TestLandTakesItsLock(t *testing.T) {
+	t.Run("held by another run", func(t *testing.T) {
 		w := newLandWorld(t)
 		main := w.originRef("refs/heads/main")
-		out, code := w.land([]string{w.pathEnv(filepath.Join(w.work, "node_modules", ".bin"))}, "7")
-		if code != 2 || !strings.Contains(out, "lies in the worktree") || w.originRef("refs/heads/main") != main {
-			t.Errorf("land = %d:\n%s", code, out)
+		runtime := t.TempDir()
+		f, err := os.Create(filepath.Join(runtime, "iterion-land-example-repo.lock"))
+		if err != nil {
+			t.Fatal(err)
 		}
+		defer f.Close()
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		out, code := w.land([]string{"XDG_RUNTIME_DIR=" + runtime}, "7")
+		w.notMerged(out, code, "lock-unavailable", main)
+	})
+	t.Run("under a directory it cannot write", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		out, code := w.land([]string{"XDG_RUNTIME_DIR=" + filepath.Join(t.TempDir(), "missing")}, "7")
+		w.notMerged(out, code, "lock-unavailable", main)
 	})
 }
 
@@ -819,8 +1002,13 @@ func TestLandRefusesAnEnvironmentTheWorktreeControls(t *testing.T) {
 // followed like any other — tree and main's run. A merge GitHub refuses is
 // no merge, said once with gh's reason, not retried.
 //
+// A merge it cannot account for — the state unreadable, or merged at a head
+// it did not judge — is exit 3, never "no merge" nor "merged".
+//
 // Mutations seen red: the state not read after a failed merge (exit 1 on a
-// merged pull request); the refusal retried.
+// merged pull request); the refusal retried; any MERGED followed whatever
+// its head; an unreadable state read as a refusal; a closed pull request
+// read as unaccounted.
 func TestLandFollowsWhatGitHubDidWithTheMerge(t *testing.T) {
 	t.Run("gh fails after the merge", func(t *testing.T) {
 		w := newLandWorld(t)
@@ -830,6 +1018,26 @@ func TestLandFollowsWhatGitHubDidWithTheMerge(t *testing.T) {
 		if !strings.Contains(out, "but the pull request is merged") {
 			t.Errorf("the failed answer is not said:\n%s", out)
 		}
+	})
+	t.Run("gh fails after the merge, and so does the state's read", func(t *testing.T) {
+		w := newLandWorld(t)
+		out, code := w.land([]string{"LAND_FAKE_MERGE=fail-after", "LAND_FAKE_VIEW_FAIL_AFTER_MERGE=1"}, "7")
+		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || !strings.Contains(out, "unreadable") || strings.Contains(out, "no-merge") {
+			t.Errorf("land = %d:\n%s", code, out)
+		}
+	})
+	t.Run("another actor merged another head", func(t *testing.T) {
+		w := newLandWorld(t)
+		out, code := w.land([]string{"LAND_FAKE_MERGE=other"}, "7")
+		if code != 3 || !strings.Contains(out, "LAND merge-unaccounted") || strings.Contains(out, "LAND merged") {
+			t.Errorf("land = %d:\n%s", code, out)
+		}
+	})
+	t.Run("GitHub closes it instead", func(t *testing.T) {
+		w := newLandWorld(t)
+		main := w.originRef("refs/heads/main")
+		out, code := w.land([]string{"LAND_FAKE_MERGE=refuse-closed"}, "7")
+		w.notMerged(out, code, "merge-refused", main)
 	})
 	t.Run("GitHub refuses the merge", func(t *testing.T) {
 		w := newLandWorld(t)

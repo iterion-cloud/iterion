@@ -2,17 +2,25 @@
 # land.sh — the guarded merge of one pull request, on the owner's direct go
 # (ADR-189 D2 and D4; docs/merge-policy.md#the-ci-is-the-gate).
 #
-# Usage: bash <main's copy> <pr> [body-file]
+# Usage: env -i <variables> bash -p <main's copy> <pr> [body-file]
 #   with the pull request's worktree, on its head branch, as working
-#   directory. The door is main's copy, materialized outside the worktree
-#   (git show origin/main:scripts/ci/land.sh > <file>): a copy the pull
-#   request carries, or a command its Taskfile defines, is the pull request's
-#   own gate. The script checks its bytes are origin/main's, which catches a
-#   stale copy, not a hostile one; and, since main's copy runs, it refuses
-#   an environment the worktree controls: a BASH_ENV or ENV startup file, a
-#   PATH entry inside the worktree; functions inherited from the environment
-#   are dropped before anything runs (docs/merge-policy.md#the-ci-is-the-gate
-#   gives the command).
+#   directory (docs/merge-policy.md#the-ci-is-the-gate gives the command).
+#   The door is the pull request's adversary's, never its own:
+#   - main's copy, materialized outside the worktree (git show
+#     origin/main:scripts/ci/land.sh > <file>): a copy the pull request
+#     carries, or a command its Taskfile defines, is its own gate. The
+#     script checks its bytes are origin/main's, which catches a stale copy,
+#     not a hostile one;
+#   - an environment the door sets (env -i) and a privileged shell (bash -p:
+#     no BASH_ENV or ENV file read, no function imported, no SHELLOPTS,
+#     BASHOPTS, CDPATH or GLOBIGNORE taken from the environment). An
+#     environment that ran code before the script's first line has won
+#     already; the script refuses to run unprivileged, then, with builtins
+#     only and before any command is looked up, narrows the environment to
+#     the variables it needs and refuses a PATH entry, HOME, TMPDIR,
+#     XDG_RUNTIME_DIR, GNUPGHOME or SSH_AUTH_SOCK directory that is not
+#     absolute or lies in the worktree, by its real path or by the path it
+#     is reached through (a devbox profile links out of the worktree).
 #
 # Read when it runs, never when it was written, it merges only when:
 #   - D1: every required check of main's ruleset (plus LAND_EXTRA_CHECKS) is a
@@ -27,36 +35,80 @@
 #   - D4: no Release or Desktop Release run is queued or running (their ref
 #     jobs run main's helper, which a merge moves), the head is pinned
 #     by --match-head-commit, and one merge runs at a time per user and
-#     repository (a lock under XDG_RUNTIME_DIR), which narrows, without
-#     closing, the window in which main moves between the last read and the
-#     merge (GitHub's merge pins no base; the tree check below reports it).
+#     repository (a lock under XDG_RUNTIME_DIR, which it must take), which
+#     narrows, without closing, the window in which main moves between the
+#     last read and the merge (GitHub's merge pins no base; the tree check
+#     below reports it).
 # It names the red advisory checks at the head. With a body file, the file's
 # GATE_PENDING line becomes the gate line, written to the pull request before
 # the merge (the file keeps its template beside it, <body-file>.tmpl). A
-# merge gh refuses is no merge, said once; one gh reports as failed after
-# GitHub made it is followed like any other. After the merge, the squash
+# merge gh reports as failed is judged on the pull request's state: merged
+# at the head it judged, it is followed like any other; open or closed, it
+# is no merge, said once; merged at another head, or unreadable, exit 3.
+# After the merge, the squash
 # commit's tree must be the merge-tree it predicted, and it follows main's
 # push run of tests.yml that holds the squash to its end.
 #
 # Output: timestamped lines on stdout. The verdict is `LAND <verdict> ...`,
 # then `MAINRUN <conclusion> <url>`. Exit status: 0 merged and main's run
 # green; 1 no merge; 2 usage or environment; 3 merged, but main's run is not
-# green or the squash tree is not the predicted one (main is fixed first).
+# green or the squash tree is not the predicted one, or a merge it cannot
+# account for (main is fixed first).
 #
 # Knobs: LAND_REPO (iterion-cloud/iterion), LAND_POLL (seconds between two
 # reads, 30), LAND_POLLS (reads per wait, 240), LAND_EXTRA_CHECKS (contexts
 # required beside the ruleset's, space-separated).
 set -uo pipefail
-# Functions exported into the environment (BASH_FUNC_*) would shadow the
-# tools this script calls: none survives.
-while read -r _ _ inherited; do unset -f "$inherited"; done < <(declare -F)
+# A keyword: no function stands for it (unprivileged, an imported printf or
+# exit could, but such an environment has run its code already).
+[[ $- == *p* ]] || { printf '%s\n' "land: run as env -i <variables> bash -p <main's copy> (docs/merge-policy.md#the-ci-is-the-gate)" >&2; exit 2; }
+
+# door — builtins only, before any command is looked up on PATH: the
+# environment narrowed to what the script and the tools it runs need, then
+# every directory a command or a configuration is read from judged against
+# the working directory, the pull request's worktree, by its real path and
+# by the path it is reached through.
+door() {
+  local v e p l here_p here_l
+  for v in $(compgen -e); do
+    case $v in
+    PATH | HOME | USER | LOGNAME | LANG | LC_* | TZ | TERM | TMPDIR | XDG_RUNTIME_DIR | SSH_AUTH_SOCK | GNUPGHOME | GPG_TTY | GH_TOKEN | GH_HOST | LAND_*) ;;
+    *) unset "$v" ;;
+    esac
+  done
+  here_p=$(pwd -P) && here_l=$(pwd -L) || return 1
+  outside() { [[ $1/ != "$here_p"/* && $1/ != "$here_l"/* ]]; }
+  # judge NAME VALUE: VALUE an absolute directory outside the worktree, by
+  # both paths; one that does not exist yet by its name.
+  judge() {
+    [[ $2 == /* ]] || { printf 'land: %s entry "%s" is not absolute\n' "$1" "$2" >&2; return 1; }
+    if p=$(cd -P -- "$2" 2>/dev/null && pwd -P) && l=$(cd -L -- "$2" 2>/dev/null && pwd -L); then
+      outside "$p" && outside "$l" && return 0
+    elif outside "$2"; then
+      return 0
+    fi
+    printf 'land: %s entry "%s" lies in the worktree, which the pull request controls\n' "$1" "$2" >&2
+    return 1
+  }
+  # An empty entry is the working directory; read splits one line only.
+  [[ -n $PATH && $PATH != :* && $PATH != *: && $PATH != *::* ]] || { printf 'land: PATH has an empty entry, the worktree\n' >&2; return 1; }
+  [[ $PATH != *$'\n'* ]] || { printf 'land: PATH holds a newline\n' >&2; return 1; }
+  local -a entries
+  IFS=: read -ra entries <<<"$PATH"
+  for e in "${entries[@]}"; do judge PATH "$e" || return 1; done
+  for v in HOME TMPDIR XDG_RUNTIME_DIR GNUPGHOME; do
+    [[ -z ${!v:-} ]] || judge "$v" "${!v}" || return 1
+  done
+  [[ -z ${SSH_AUTH_SOCK:-} ]] || judge SSH_AUTH_SOCK "${SSH_AUTH_SOCK%/*}" || return 1
+}
 
 main() {
   local pr=${1:-} body=${2:-}
   if ! [[ $pr =~ ^[1-9][0-9]*$ ]] || [ $# -gt 2 ]; then
-    echo "usage: scripts/ci/land.sh <pr> [body-file]" >&2
+    echo "usage: env -i <variables> bash -p <main's copy of scripts/ci/land.sh> <pr> [body-file]" >&2
     return 2
   fi
+  door || return 2
   local R=${LAND_REPO:-iterion-cloud/iterion} poll=${LAND_POLL:-30} polls=${LAND_POLLS:-240}
   local actions=15368 self=scripts/ci/land.sh
   local tool
@@ -90,20 +142,12 @@ main() {
     echo "$total"
   }
 
-  local top gd br facts me entry
-  if [ -n "${BASH_ENV:-}${ENV:-}" ]; then
-    echo "land: BASH_ENV or ENV is set, so a startup file ran before this script: run it with a clean environment" >&2
-    return 2
-  fi
-  me=$(realpath -- "$0") || return 2
+  local top gd br facts me dir0
+  case $0 in */*) dir0=${0%/*} ;; *) dir0=. ;; esac
+  me="$(cd -P -- "$dir0" && pwd -P)/${0##*/}" || return 2
   top=$(git rev-parse --show-toplevel) || { echo "land: not in a git worktree" >&2; return 2; }
-  top=$(realpath -- "$top") || return 2
-  # An empty entry is the working directory, the worktree.
-  while IFS= read -r -d: entry; do
-    case "$(realpath -m -- "${entry:-.}")/" in
-    "$top"/*) echo "land: PATH entry \"$entry\" lies in the worktree, which the pull request controls: run with a PATH outside it" >&2; return 2 ;;
-    esac
-  done <<<"$PATH:"
+  [ "$(cd -P -- "$top" && pwd -P)" = "$(pwd -P)" ] || { echo "land: run from the worktree's top, $top" >&2; return 2; }
+  top=$(pwd -P)
   gd=$(git rev-parse --path-format=absolute --git-common-dir) || return 2
   br=$(git symbolic-ref --short -q HEAD) || { echo "land: HEAD is detached: run from the pull request's branch" >&2; return 2; }
   if [ -n "$body" ]; then
@@ -112,7 +156,7 @@ main() {
   fi
   git -C "$top" fetch -q origin main || { echo "land: cannot fetch origin main" >&2; return 2; }
   if [ "$(git -C "$top" hash-object --no-filters -- "$me")" != "$(git -C "$top" rev-parse -q --verify "origin/main:$self")" ]; then
-    echo "land: $0 is not main's $self: run main's copy (git show origin/main:$self > <file>; bash <file> $*)" >&2
+    echo "land: $0 is not main's $self: run main's copy (git show origin/main:$self > <file>; env -i <variables> bash -p <file> $*)" >&2
     return 2
   fi
   facts=$(gh pr view "$pr" -R "$R" --json baseRefName,headRefName,isCrossRepository --jq '.baseRefName+" "+.headRefName+" "+(.isCrossRepository|tostring)') ||
@@ -196,7 +240,9 @@ main() {
       fill "$tmpl" "$body" "$gline" && ! grep -q GATE_PENDING "$body" && gh pr edit "$pr" -R "$R" --body-file "$body" >/dev/null ||
         { say "LAND no-merge body-update-failed"; return 1; }
     fi
-    exec 6>"$lock"; flock 6
+    if ! { exec 6>"$lock" && flock -w "$((poll * polls + 1))" 6; }; then
+      say "LAND no-merge lock-unavailable ($lock)"; return 1
+    fi
     if [ "$(main_sha)" = "$M" ] && [ "$(pr_state)" = "OPEN $H" ] &&
       [ "$(gate "$H" "$WANT" | jq 'map(select(.conclusion=="success"))|length')" = "$NWANT" ] &&
       [ "$(release_running)" = 0 ]; then
@@ -205,12 +251,15 @@ main() {
         watch_main "$H" "$M" "$T"; return
       fi
       flock -u 6
-      # gh can fail after GitHub merged (a timeout, a 502): the state says.
-      if [ "$(gh pr view "$pr" -R "$R" --json state --jq .state)" = MERGED ]; then
-        say "gh answered \"$(tr '\n' ' ' <<<"$merr")\" but the pull request is merged"
-        watch_main "$H" "$M" "$T"; return
-      fi
-      say "LAND no-merge merge-refused: $(tr '\n' ' ' <<<"$merr")"; return 1
+      # gh can fail after GitHub merged (a timeout, a 502): the state says,
+      # and only a merge of the head it judged is followed as its own.
+      merr=$(tr '\n' ' ' <<<"$merr")
+      st=$(gh pr view "$pr" -R "$R" --json state,headRefOid --jq '.state+" "+.headRefOid') || st="unreadable"
+      case "$st" in
+      "MERGED $H") say "gh answered \"$merr\" but the pull request is merged"; watch_main "$H" "$M" "$T"; return ;;
+      "OPEN "* | "CLOSED "*) say "LAND no-merge merge-refused: $merr"; return 1 ;;
+      *) say "LAND merge-unaccounted: gh answered \"$merr\", the pull request is $st: read it and main before anything else"; return 3 ;;
+      esac
     fi
     flock -u 6
     say "main=$(main_sha) pr=$(pr_state): a condition failed before the merge, again"

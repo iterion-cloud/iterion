@@ -52,21 +52,31 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   push run of `main` whose head contains it.
 - **The merge.** It happens on the owner's direct go, through
   `scripts/ci/land.sh <pr> [body-file]`. The door is `main`'s copy,
-  materialized outside the pull request's worktree, run with that worktree
-  as working directory and a PATH of absolute directories outside it:
+  materialized outside the pull request's worktree, run in an environment
+  the door sets (`env -i`), by a privileged shell (`bash -p`), with that
+  worktree's top as working directory:
 
   ```sh
   git -C <worktree> fetch -q origin main && f=$(mktemp --suffix=-land.sh) &&
     git -C <worktree> show origin/main:scripts/ci/land.sh >"$f" &&
     systemd-run --user --unit=land-<pr> --collect --working-directory=<worktree> \
-      --setenv=PATH=<absolute PATH> --setenv=HOME="$HOME" bash "$f" <pr> [<body-file>]
+      -p StandardOutput=append:<log> -p StandardError=append:<log> \
+      /usr/bin/env -i HOME="$HOME" PATH=<absolute directories outside the worktree> \
+        XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} \
+        bash -p "$f" <pr> [<body-file>]
   ```
 
   A copy the pull request carries, or a command its Taskfile defines, would
-  be the pull request's own gate. The script checks its bytes are
-  `origin/main`'s, which catches a stale copy; and, since `main`'s copy
-  runs, it refuses a `BASH_ENV` or `ENV` startup file and a PATH entry
-  inside the worktree, and drops functions inherited from the environment.
+  be the pull request's own gate; an environment that ran code before the
+  script's first line (a `BASH_ENV` file, an imported function, a
+  `SHELLOPTS`) has won already, which `env -i` and `bash -p` prevent. The
+  script refuses to run unprivileged, checks its bytes are `origin/main`'s
+  (a stale copy's check), narrows the environment to the variables it
+  needs, and, with builtins only before any command is looked up, refuses a
+  PATH entry, `HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `GNUPGHOME` or
+  `SSH_AUTH_SOCK` directory that is not absolute or lies in the worktree, by
+  its real path or by the path it is reached through (a devbox profile links
+  out of the worktree).
   Read when it runs, it checks, in order:
   - the head, pinned by sha, and `main`;
   - the required check-runs of GitHub Actions (integration 15368), for
@@ -79,13 +89,15 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
     is no merge;
   - no Release or Desktop Release run queued or running.
 
-  Only then does it run `gh pr merge --squash --match-head-commit`; a merge
-  GitHub refuses is no merge, said with gh's reason. It names the red
+  Only then does it run `gh pr merge --squash --match-head-commit`, under a
+  lock per user and repository that it must take. A merge gh reports as
+  failed is judged on the pull request's state: merged at the head it
+  judged, it is followed; open or closed, it is no merge, said with gh's
+  reason; merged at another head, or unreadable, it exits 3. It names the red
   advisory checks at the head (the Windows lane included), which the session
-  repeats when it asks for the go. After the merge (one gh reports as failed
-  after GitHub made it included) it checks the squash's tree against the
-  merge-tree it predicted and follows `main`'s push run to its end; either
-  one wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
+  repeats when it asks for the go. After the merge it checks the squash's
+  tree against the merge-tree it predicted and follows `main`'s push run to
+  its end; either one wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
   `internal/ciguard`'s `TestLand*` tests drive it against a stand-in forge.
 
 ## How it works
