@@ -144,6 +144,40 @@ func TestExactNumericOperations(t *testing.T) {
 	}
 }
 
+// A native float (a declared `float`) holding an int64 integer meets another
+// integer as that integer, truncating division included; any other operation
+// of a native float with an operand binary64 holds computes in binary64 and
+// yields a float64: both as in a legacy run. A decimal that binary64 does not
+// hold is refused even beside a native float; the same value declared `float`
+// computes in binary64.
+func TestExactNumericNativeFloatArithmetic(t *testing.T) {
+	values := func() map[string]any {
+		return map[string]any{"three": float64(3), "frac": float64(1.5), "rate": float64(0.8)}
+	}
+	for _, tt := range []struct {
+		src  string
+		want any
+	}{
+		{"input.three / 2", int64(1)}, {"input.three / 2.0", int64(1)}, {"input.three * 2", int64(6)},
+		{"input.three * 0.5", float64(1.5)}, {"10 * input.rate", float64(8)}, {"input.frac + input.rate", float64(2.3)},
+	} {
+		t.Run(tt.src, func(t *testing.T) {
+			legacy, legacyErr := MustParse(tt.src).Eval(numericContext(LegacyNumeric, values()))
+			got, err := MustParse(tt.src).Eval(numericContext(ExactNumeric, values()))
+			if err != nil || !reflect.DeepEqual(got, tt.want) || legacyErr != nil || !reflect.DeepEqual(legacy, tt.want) {
+				t.Fatalf("exact %T(%v), %v; legacy %T(%v), %v; want %T(%v) in both", got, got, err, legacy, legacy, legacyErr, tt.want, tt.want)
+			}
+		})
+	}
+	for _, src := range []string{"input.frac * 0.8", "input.three * 0.8", "input.frac + 0.1"} {
+		t.Run("inexact:"+src, func(t *testing.T) {
+			if got, err := MustParse(src).Eval(numericContext(ExactNumeric, values())); !errors.Is(err, ErrInexactArithmetic) {
+				t.Fatalf("got %T(%v), %v; want ErrInexactArithmetic", got, got, err)
+			}
+		})
+	}
+}
+
 func TestExactNumericBudgetBeforeReading(t *testing.T) {
 	t.Setenv(EvalEnv, "100")
 	long := json.Number("1." + strings.Repeat("0", 1000))
