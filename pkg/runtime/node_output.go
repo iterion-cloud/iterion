@@ -410,6 +410,11 @@ func (e *Engine) persistCorrectionEpisode(ctx context.Context, runID, ledgerKey 
 
 // extractUsage reads conventional _tokens and _cost_usd keys from a node
 // output. Returns zeros if absent.
+//
+// An Exact run's output holds a number it decoded — a sandboxed node's
+// result, a tool node's stdout, a checkpoint's outputs — as its json.Number
+// lexeme (ADR-181), where a legacy run's holds a float64: both are its spend,
+// read the way the float64 is.
 func extractUsage(output map[string]any) (tokens int, costUSD float64) {
 	if v, ok := output["_tokens"]; ok {
 		switch t := v.(type) {
@@ -419,6 +424,12 @@ func extractUsage(output map[string]any) (tokens int, costUSD float64) {
 			tokens = int(t)
 		case int64:
 			tokens = int(t)
+		case json.Number:
+			if n, err := t.Int64(); err == nil {
+				tokens = int(n)
+			} else if f, err := t.Float64(); err == nil {
+				tokens = int(f)
+			}
 		}
 	}
 	if v, ok := output["_cost_usd"]; ok {
@@ -427,6 +438,10 @@ func extractUsage(output map[string]any) (tokens int, costUSD float64) {
 			costUSD = t
 		case int:
 			costUSD = float64(t)
+		case json.Number:
+			if f, err := t.Float64(); err == nil {
+				costUSD = f
+			}
 		}
 	}
 	// `cost.Annotate` writes `_cost_usd` only when a price was resolved, so
