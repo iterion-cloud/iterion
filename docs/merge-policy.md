@@ -107,14 +107,16 @@ pull request's head: `test` (which aggregates its legs), `vendor-check`,
   judged, it is followed; open or closed, it is no merge, said with gh's
   reason; merged at another head, or unreadable, it exits 3. It refuses a
   pull request whose title or commit messages hold one of GitHub's skip
-  instructions, judged each round before anything is rebased or pushed: the
-  squash message would carry it onto `main`, where GitHub would run no push
-  workflow. It merges with its own subject and body, made of the title and
-  commit messages it judged, so GitHub composes nothing (no
-  `Co-authored-by` trailer, whose name a commit's author picks). It names
-  the red
-  advisory checks at the head (the Windows lane included), which the session
-  repeats when it asks for the go. After the merge it checks the squash's
+  instructions (the bracketed `[skip ci]`, `[ci skip]`, `[no ci]`,
+  `[skip actions]` and `[actions skip]`, matched regardless of case, which
+  GitHub does not document, or a `skip-checks: true` trailer), judged each
+  round before anything is rebased or pushed: the squash message would
+  carry it onto `main`, where GitHub would run no push workflow. It merges
+  with its own subject and body, made of the title and commit messages it
+  judged, so GitHub composes nothing (no `Co-authored-by` trailer, whose
+  name a commit's author picks). It names the red advisory checks at the
+  head (the Windows lane included), which the session repeats when it asks
+  for the go. After the merge it checks the squash's
   tree against the merge-tree it predicted and follows `main`'s push run to
   its end — cancelled by a later push, or skipped, the newest push run of
   `main` that holds the squash; either one wrong exits 3. Its verdict lines are `LAND …`, then `MAINRUN …`.
